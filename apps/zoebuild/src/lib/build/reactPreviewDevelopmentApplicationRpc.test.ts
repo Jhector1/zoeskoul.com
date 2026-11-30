@@ -1,13 +1,13 @@
 import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
-import { requireOwnedReactPreviewProject } from "@/lib/build/reactPreviewServer";
+import { requireOwnedReactPreviewHead } from "@/lib/build/reactPreviewServer";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
 import { checkDurablePreviewGrant } from "./reactPreviewDevelopmentDurableGrant";
 import { executeTrustedDevelopmentApplicationGetAtRunner, executeTrustedDevelopmentApplicationPostAtRunner } from "./reactPreviewRunnerClient";
 import { handleDevelopmentApplicationRpc,validatedApplicationRpcResponse,validApplicationRpcOrigin } from "./reactPreviewDevelopmentApplicationRpc";
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:vi.fn()}));
-vi.mock("@/lib/build/reactPreviewServer",()=>({requireOwnedReactPreviewProject:vi.fn(),ReactPreviewRequestError:class extends Error{},parseReactPreviewId:vi.fn()}));
+vi.mock("@/lib/build/reactPreviewServer",()=>({requireOwnedReactPreviewHead:vi.fn(),ReactPreviewRequestError:class extends Error{},parseReactPreviewId:vi.fn()}));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 vi.mock("./reactPreviewDevelopmentDurableGrant",()=>({checkDurablePreviewGrant:vi.fn()}));
 vi.mock("./reactPreviewRunnerClient",()=>({executeTrustedDevelopmentApplicationGetAtRunner:vi.fn(),executeTrustedDevelopmentApplicationPostAtRunner:vi.fn(),issueTrustedReactDevelopmentHmrTicketAtRunner:vi.fn()}));
@@ -17,7 +17,7 @@ const token="dpg1."+"a".repeat(43);
 const body={grantToken:token,path:"_serverFn/abc",sourceVersion:9};
 const headers={"content-type":"application/json","x-tss-serialized":"true"};
 const response={status:200,headers,bodyBase64:Buffer.from('{"result":{"data":"fixture"}}').toString("base64")};
-const auth=vi.mocked(loadCurrentBuildAccessSnapshot), project=vi.mocked(requireOwnedReactPreviewProject), grant=vi.mocked(checkDurablePreviewGrant), runner=vi.mocked(executeTrustedDevelopmentApplicationGetAtRunner);
+const auth=vi.mocked(loadCurrentBuildAccessSnapshot), project=vi.mocked(requireOwnedReactPreviewHead), grant=vi.mocked(checkDurablePreviewGrant), runner=vi.mocked(executeTrustedDevelopmentApplicationGetAtRunner);
 function req(value:unknown=body,requestOrigin:string|null=origin,site="same-origin") {
   const h=new Headers({"content-type":"application/json","sec-fetch-site":site});if(requestOrigin!==null)h.set("origin",requestOrigin);
   return new Request(origin+"/rpc",{method:"POST",headers:h,body:JSON.stringify(value)});

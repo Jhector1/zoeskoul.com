@@ -23,6 +23,7 @@ export function assertCommittedManagedBinaryIntents(
   const byId = new Map(intents.map(item => [item.assetId, item]));
   const newlyUploaded: string[] = [];
   for (const binding of bindings) {
+    if (binding.variant !== undefined) return fail("MANAGED_DB_VARIANT_COMMIT_NOT_ENABLED");
     const intent = byId.get(binding.assetId);
     if (!intent || intent.ownerId !== scope.ownerId ||
         intent.buildProjectId !== scope.buildProjectId ||
@@ -42,12 +43,22 @@ export function assertCommittedManagedBinaryIntents(
 }
 
 
+/** Narrow local rollout. This never enables general writes for other projects. */
+export function managedBinaryCatalogProjectEnabled(projectId:string, env:Readonly<Record<string,string|undefined>>=process.env):boolean {
+  return !!projectId && (env.NODE_ENV === "development" || env.NODE_ENV === "test") &&
+    env.ZOEBUILD_MANAGED_R2_READS === "1" && env.ZOEBUILD_MANAGED_R2_WRITES === "1" &&
+    env.ZOEBUILD_MANAGED_R2_CATALOG_PROJECT_ID === projectId && !!env.ZOEBUILD_MANAGED_R2_CATALOG_OWNER_ID;
+}
+export function managedBinaryCatalogWritesEnabled(scope:ManagedBinaryScope, env:Readonly<Record<string,string|undefined>>=process.env):boolean {
+  return managedBinaryCatalogProjectEnabled(scope.buildProjectId,env) && env.ZOEBUILD_MANAGED_R2_CATALOG_OWNER_ID === scope.ownerId;
+}
+
 /** Server-owned rollout selection. Keep explicit disposable pilot identity on
  * its stricter lane; general activation never bypasses its database guard. */
 export function managedBinaryWriteLane(projectId:string, env:Readonly<Record<string,string|undefined>>=process.env): "pilot" | "general" | null {
   if (!projectId || env.ZOEBUILD_MANAGED_R2_WRITES !== "1") return null;
   if (env.ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID === projectId) return "pilot";
-  return env.ZOEBUILD_MANAGED_R2_READS === "1" && env.ZOEBUILD_MANAGED_R2_GENERAL_WRITES === "1" ? "general" : null;
+  return managedBinaryCatalogProjectEnabled(projectId,env) || (env.ZOEBUILD_MANAGED_R2_READS === "1" && env.ZOEBUILD_MANAGED_R2_GENERAL_WRITES === "1") ? "general" : null;
 }
 
 export function generalManagedProjectEligible(project:Readonly<{stackId:string|null;codeProject:Readonly<{visibility:string;shareToken:string|null}>}>):boolean {

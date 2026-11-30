@@ -51,7 +51,7 @@ describe("P3B7E4B1 trusted TanStack edit review assembly",()=>{
     expect(proposal.edits[0]?.beforeSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(proposal.edits[0]?.afterPreview).toContain("Updated");
     expect((before as {content:string}).content).toContain("Home");
-    expect(proposal.summary).toContain("Worker build verification is required");
+    expect(proposal.summary).toContain("Production build and browser rendering are not verified.");
   });
   it("can propose a new static route and reusable component atomically",()=>{
     const proposal=prepareTanstackReviewedEdit({workspace:ws(),baseVersion:3,summary:"Add contact",

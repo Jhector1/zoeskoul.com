@@ -9,11 +9,14 @@ type Input = ParametersOfCommit[0];
 
 const original = "import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/')({component:()=> <main>Before</main>});";
 const changed = "import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/')({component:()=> <main>After</main>});";
-function workspace(): WorkspaceStateV2 {
+function workspace(extraFiles:Record<string,string> = {}): WorkspaceStateV2 {
   const files = {
     "src/router.tsx":"export const router = {};",
     "src/routes/__root.tsx":"export const Route = {};",
     "src/routes/index.tsx":original,
+    "src/styles.css":"body { background: white; }",
+    "src/components/Hero.tsx":"export const Hero=()=> <h1>Before</h1>;",
+    ...extraFiles,
   };
   const nodes: Record<string,unknown>[]=[];
   const folders=new Map<string,string>();
@@ -127,5 +130,261 @@ describe("P3B7E4B2D trusted reviewed TanStack source commit",()=>{
     expect(patch).toContain("saveBuildProjectSourceCommand({");
     expect(patch).toContain("createPrismaBuildProjectSourceWriter(prisma)");
     expect(patch).toContain('code:"BUILD_EDIT_BUILD_NOT_VERIFIED"');
+  });
+});
+
+function stylesheetInput(): Input {
+  return {...build(),allowDevelopmentStylesheetSave:true,edits:[{
+    path:"src/styles.css",beforeSha256:sha256("body { background: white; }"),
+    content:"body { background: lightblue; }",
+  }]};
+}
+
+describe("AI5D2C shared development source save",()=>{
+  it("saves an eligible exact stylesheet candidate through the same CAS port without production compilation",async()=>{
+    const input=stylesheetInput(), d=deps();
+    const result=await commitVerifiedTanstackReviewedEdit(input,d.dependencies);
+    expect(result).toEqual({kind:"saved",sourceVersion:13,verification:null});
+    expect(d.verify).not.toHaveBeenCalled();
+    expect(d.persist).toHaveBeenCalledTimes(1);
+    const saved=d.persist.mock.calls[0]![0];
+    expect(saved.baseVersion).toBe(12);
+    expect(saved.workspace.nodes.filter(n=>n.kind==="file" && n.name!=="styles.css"))
+      .toEqual(input.workspace.nodes.filter(n=>n.kind==="file" && n.name!=="styles.css"));
+    expect(saved.workspace.nodes.find(n=>n.kind==="file" && n.name==="styles.css"))
+      .toMatchObject({content:"body { background: lightblue; }"});
+  });
+  it("keeps full verification for disabled rollout, new files, other paths and mixed edits",async()=>{
+    const style=(stylesheetInput().edits as Array<{path:string;beforeSha256:string;content:string}>)[0]!;
+    for(const input of [
+      {...stylesheetInput(),allowDevelopmentStylesheetSave:false},
+      {...build(),allowDevelopmentStylesheetSave:true},
+      {...stylesheetInput(),edits:[style,...edits()]},
+      {...stylesheetInput(),edits:[{path:"src/components/New.css",create:true,beforeSha256:sha256(""),content:"body { color: blue; }"}]},
+    ]) {
+      const d=deps({...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null});
+      expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toMatchObject({kind:"not-verified"});
+      expect(d.verify).toHaveBeenCalledTimes(1);
+      expect(d.persist).not.toHaveBeenCalled();
+    }
+  });
+  it("rejects stale, unchanged, forged hash and protected-path edits before either port",async()=>{
+    const style=(stylesheetInput().edits as Array<{path:string;beforeSha256:string;content:string}>)[0]!;
+    for(const input of [
+      {...stylesheetInput(),baseVersion:11},
+      {...stylesheetInput(),edits:[{...style,beforeSha256:"0".repeat(64)}]},
+      {...stylesheetInput(),edits:[{...style,content:"body { background: white; }"}]},
+      {...stylesheetInput(),edits:[{...style,path:"src/router.tsx"}]},
+    ]) {
+      const d=deps();
+      await expect(commitVerifiedTanstackReviewedEdit(input,d.dependencies)).rejects.toThrow();
+      expect(d.verify).not.toHaveBeenCalled();
+      expect(d.persist).not.toHaveBeenCalled();
+    }
+  });
+  it("preserves the CAS conflict and missing-project behavior on the development lane",async()=>{
+    const d=deps(), conflict=new Error("BUILD_SOURCE_CONFLICT");
+    const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>{throw conflict;});
+    await expect(commitVerifiedTanstackReviewedEdit(stylesheetInput(),{...d.dependencies,persist})).rejects.toBe(conflict);
+    const missing=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>null);
+    expect(await commitVerifiedTanstackReviewedEdit(stylesheetInput(),{...d.dependencies,persist:missing})).toEqual({kind:"not-found",verification:null});
+    expect(d.verify).not.toHaveBeenCalled();
+  });
+  it("keeps rollout server-owned and both edit origins on the same persistence and preview path",async()=>{
+    const fs=await import("node:fs");
+    const read=(path:string)=>fs.readFileSync(new URL(path,import.meta.url),"utf8");
+    const ai=read("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts");
+    const manual=read("../../app/api/build/projects/[buildProjectId]/source/route.ts");
+    const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
+    expect(ai).toContain('allowDevelopmentStylesheetSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
+    expect(ai).not.toContain("body.allowDevelopmentStylesheetSave");
+    for(const route of [ai,manual]) {
+      expect(route).toContain("saveBuildProjectSourceCommand({");
+      expect(route).toContain("createPrismaBuildProjectSourceWriter(prisma)");
+      expect(route).toContain("requireAuthority:true");
+    }
+    expect(shell.match(/useProjectDevelopmentPreview\(\{/g)).toHaveLength(1);
+    expect(shell).toContain("setPreviewSourceVersion(latest.sourceVersion)");
+    expect(shell).toContain("setPreviewSourceVersion(current => Math.max(current, sourceVersion))");
+    expect(shell).toContain("if (codeDirtyRef.current) throw new Error(\"APPLIED_EDITOR_BECAME_DIRTY\")");
+  });
+});
+
+
+describe("AI5D2H local presentation development save",()=>{
+  const failed={...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null};
+  const style=()=> (stylesheetInput().edits as Array<{path:string;beforeSha256:string;content:string}>)[0]!;
+  it("saves an existing component, TSX route and CSS together in one canonical CAS",async()=>{
+    const hero={path:"src/components/Hero.tsx",beforeSha256:sha256("export const Hero=()=> <h1>Before</h1>;"),
+      content:"export const Hero=()=> <h1>After</h1>;"};
+    const input={...build(),allowDevelopmentPresentationSave:true,edits:[...edits(),style(),hero]};
+    const d=deps(failed);
+    expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
+    expect(d.verify).not.toHaveBeenCalled();
+    expect(d.persist).toHaveBeenCalledTimes(1);
+    const saved=d.persist.mock.calls[0]![0];
+    expect(saved.baseVersion).toBe(12);
+    expect(saved.workspace.nodes.find(n=>n.id==="file:src/routes/index.tsx")).toMatchObject({content:changed});
+    expect(saved.workspace.nodes.find(n=>n.id==="file:src/styles.css")).toMatchObject({content:style().content});
+    expect(saved.workspace.nodes.find(n=>n.id==="file:src/components/Hero.tsx")).toMatchObject({content:hero.content});
+    expect(input.workspace.nodes.find(n=>n.id==="file:src/routes/index.tsx")).toMatchObject({content:original});
+  });
+  it("does not save part of a multi-file edit if another hash is stale",async()=>{
+    const d=deps();
+    await expect(commitVerifiedTanstackReviewedEdit({...build(),allowDevelopmentPresentationSave:true,
+      edits:[...edits(),{...style(),beforeSha256:"0".repeat(64)}]},d.dependencies)).rejects.toThrow();
+    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).not.toHaveBeenCalled();
+  });
+  it("keeps production and new-file proposals on full trusted verification",async()=>{
+    for(const input of [
+      {...build(),allowDevelopmentPresentationSave:false,edits:[...edits(),style()]},
+      {...build(),allowDevelopmentPresentationSave:true,edits:[...edits(),{path:"src/components/New.css",create:true,beforeSha256:sha256(""),content:".new {color:blue}"}]},
+    ]) {
+      const d=deps(failed);
+      expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toMatchObject({kind:"not-verified"});
+      expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).not.toHaveBeenCalled();
+    }
+  });
+  it("keeps save conflicts atomic for the new lane",async()=>{
+    const d=deps();const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>{throw new Error("CAS conflict");});
+    await expect(commitVerifiedTanstackReviewedEdit({...build(),allowDevelopmentPresentationSave:true,
+      edits:[...edits(),style()]},{...d.dependencies,persist})).rejects.toThrow("CAS conflict");
+    expect(persist).toHaveBeenCalledTimes(1);expect(d.verify).not.toHaveBeenCalled();
+  });
+});
+
+describe("AI5E creation remains compile-before-commit",()=>{
+  const page={path:"src/routes/about.tsx",create:true as const,beforeSha256:sha256(""),
+    content:"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/about')({component:()=> <main>About</main>});"};
+  const component={path:"src/components/AboutCard.tsx",create:true as const,beforeSha256:sha256(""),
+    content:"export const AboutCard=()=> <article>About</article>;"};
+  it("creates both files and edits the existing page with one verified CAS save",async()=>{
+    const input={...build(),allowDevelopmentPresentationSave:true,edits:[page,component,...edits()]};
+    const d=deps();
+    expect(await commitVerifiedTanstackReviewedEdit(input,d.dependencies)).toMatchObject({kind:"saved",sourceVersion:13,verification:validReceipt()});
+    expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).toHaveBeenCalledTimes(1);
+    expect(d.verify.mock.invocationCallOrder[0]).toBeLessThan(d.persist.mock.invocationCallOrder[0]);
+    const saved=d.persist.mock.calls[0]![0];
+    expect(saved.workspace.nodes.find(n=>n.kind==="file" && n.name==="about.tsx")).toMatchObject({content:page.content});
+    expect(saved.workspace.nodes.find(n=>n.kind==="file" && n.name==="AboutCard.tsx")).toMatchObject({content:component.content});
+    expect(input.workspace.nodes.some(n=>n.name==="about.tsx")).toBe(false);
+  });
+  it("rejects creation hash and existing path conflicts before build or save",async()=>{
+    for(const bad of [{...page,beforeSha256:"a".repeat(64)},{...component,path:"src/components/Hero.tsx"}]){
+      const d=deps();
+      await expect(commitVerifiedTanstackReviewedEdit({...build(),allowDevelopmentPresentationSave:true,edits:[bad,...edits()]},d.dependencies)).rejects.toThrow();
+      expect(d.verify).not.toHaveBeenCalled();expect(d.persist).not.toHaveBeenCalled();
+    }
+  });
+});
+
+
+describe("AI5G local creation development lane",()=>{
+  const page={path:"src/routes/about.tsx",create:true as const,beforeSha256:sha256(""),
+    content:"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/about')({component:()=> <main>About</main>});"};
+  const component={path:"src/components/AboutCard.tsx",create:true as const,beforeSha256:sha256(""),
+    content:"export const AboutCard=()=> <article>About</article>;"};
+  const input=()=>({...build(),allowDevelopmentCreationSave:true,edits:[page,component,...edits()]});
+  const failed={...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null};
+  it("saves a flat route, component and existing page together without a Worker build",async()=>{
+    const request=input(),d=deps(failed);
+    expect(await commitVerifiedTanstackReviewedEdit(request,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
+    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+    const saved=d.persist.mock.calls[0]![0];
+    expect(saved.baseVersion).toBe(12);
+    expect(saved.workspace.nodes.find(n=>n.kind==="file" && n.name==="about.tsx")).toMatchObject({content:page.content});
+    expect(saved.workspace.nodes.find(n=>n.kind==="file" && n.name==="AboutCard.tsx")).toMatchObject({content:component.content});
+    expect(saved.workspace.nodes.find(n=>n.id==="file:src/routes/index.tsx")).toMatchObject({content:changed});
+    expect(request.workspace.nodes.some(n=>n.name==="about.tsx")).toBe(false);
+  });
+  it("keeps the Worker gate when local creation rollout is disabled",async()=>{
+    const d=deps(failed);
+    expect(await commitVerifiedTanstackReviewedEdit({...input(),allowDevelopmentCreationSave:false},d.dependencies)).toMatchObject({kind:"not-verified"});
+    expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).not.toHaveBeenCalled();
+  });
+  it("keeps the Worker gate on ambiguous route graphs, overlapping branches or unknown route conventions",async()=>{
+    for (const path of ["src/routes/about.index.tsx","src/routes/about/index.tsx","src/routes/about/team.tsx","src/routes/$slug.tsx"]) {
+      const d=deps(failed);
+      expect(await commitVerifiedTanstackReviewedEdit({...input(),workspace:workspace({[path]:"export const Route = {};"})},d.dependencies)).toMatchObject({kind:"not-verified"});
+      expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).not.toHaveBeenCalled();
+    }
+  });
+  it("allows component-only creation without modifying an existing complex route graph",async()=>{
+    const d=deps(failed);
+    expect(await commitVerifiedTanstackReviewedEdit({...input(),edits:[component],workspace:workspace({"src/routes/$slug.tsx":"export const Route = {};"})},d.dependencies)).toMatchObject({kind:"saved",verification:null});
+    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+  });
+  it("preserves stale hashes, invalid creation, duplicates and atomic CAS failure",async()=>{
+    for(const request of [{...input(),baseVersion:11},{...input(),edits:[page,{...component,beforeSha256:"0".repeat(64)}]},
+      {...input(),edits:[page,page]},{...input(),edits:[{...component,path:"src/components/Hero.tsx"}]}]) {
+      const d=deps();await expect(commitVerifiedTanstackReviewedEdit(request,d.dependencies)).rejects.toThrow();
+      expect(d.verify).not.toHaveBeenCalled();expect(d.persist).not.toHaveBeenCalled();
+    }
+    const d=deps(), conflict=new Error("CAS conflict");
+    const persist=vi.fn(async (_request:Parameters<Dependencies["persist"]>[0])=>{throw conflict;});
+    await expect(commitVerifiedTanstackReviewedEdit(input(),{...d.dependencies,persist})).rejects.toBe(conflict);
+    expect(d.verify).not.toHaveBeenCalled();expect(persist).toHaveBeenCalledTimes(1);
+  });
+  it("does not broaden the fast lane to unsupported new paths",async()=>{
+    const d=deps(failed);
+    const nested={...page,path:"src/routes/about/team.tsx",content:page.content.replace("/about","/about/team")};
+    expect(await commitVerifiedTanstackReviewedEdit({...input(),edits:[nested]},d.dependencies)).toMatchObject({kind:"not-verified"});
+    expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).not.toHaveBeenCalled();
+  });
+  it("keeps the rollout server-owned",async()=>{
+    const fs=await import("node:fs");
+    const source=fs.readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
+    expect(source).toContain('allowDevelopmentCreationSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
+    expect(source).not.toContain("body.allowDevelopmentCreationSave");
+  });
+});
+
+
+describe("AI5G2 route plus navigation creation",()=>{
+  it("fast-saves a new flat page, existing shared layout and CSS with another public page present",async()=>{
+    const layout="export const SiteLayout=()=> <nav>Home About</nav>;";
+    const d=deps({...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null});
+    const request={...build(),allowDevelopmentCreationSave:true,
+      workspace:workspace({"src/layouts/SiteLayout.tsx":layout,
+        "src/routes/about.tsx":"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/about')({component:()=> <main>About</main>});"}),
+      edits:[{path:"src/routes/contact.tsx",create:true as const,beforeSha256:sha256(""),
+        content:"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/contact')({component:()=> <main>Contact</main>});"},
+        {path:"src/layouts/SiteLayout.tsx",beforeSha256:sha256(layout),content:layout.replace("Home About","Home About Contact")},
+        ...(stylesheetInput().edits as Array<{path:string;beforeSha256:string;content:string}>)]};
+    expect(await commitVerifiedTanstackReviewedEdit(request,d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
+    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+    expect(d.persist.mock.calls[0]![0].workspace.nodes.find(n=>n.name==="contact.tsx")).toMatchObject({content:request.edits[0]!.content});
+    expect(d.persist.mock.calls[0]![0].workspace.nodes.find(n=>n.name==="SiteLayout.tsx")).toMatchObject({content:request.edits[1]!.content});
+  });
+});
+
+
+describe("AI5G3 canonical protected health route",()=>{
+  const health="import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/api/health')({server:{handlers:{GET:()=> new Response('ok')}}});";
+  const healthPath="src/routes/api.health.ts";
+  const page={path:"src/routes/services.tsx",create:true as const,beforeSha256:sha256(""),
+    content:"import {createFileRoute} from '@tanstack/react-router'; export const Route=createFileRoute('/services')({component:()=> <main>Services</main>});"};
+  const request=(extra:Record<string,string>={})=>({...build(),allowDevelopmentCreationSave:true,
+    workspace:workspace({[healthPath]:health,...extra}),edits:[page,...edits()]});
+  const failed={...validReceipt(),state:"failed",reason:"runner-build-rejected",artifactSha256:null};
+  it("allows unrelated public creation and preserves the exact health endpoint bytes",async()=>{
+    const d=deps(failed);
+    expect(await commitVerifiedTanstackReviewedEdit(request(),d.dependencies)).toEqual({kind:"saved",sourceVersion:13,verification:null});
+    expect(d.verify).not.toHaveBeenCalled();expect(d.persist).toHaveBeenCalledTimes(1);
+    expect(d.persist.mock.calls[0]![0].workspace.nodes.find(n=>n.id===`file:${healthPath}`)).toMatchObject({content:health});
+  });
+  it("does not exempt other server routes, dynamic routes or collisions",async()=>{
+    for(const path of ["src/routes/api.other.ts","src/routes/$slug.tsx","src/routes/services/index.tsx"]){
+      const d=deps(failed);
+      expect(await commitVerifiedTanstackReviewedEdit(request({[path]:"export const Route = {};"}),d.dependencies)).toMatchObject({kind:"not-verified"});
+      expect(d.verify).toHaveBeenCalledTimes(1);expect(d.persist).not.toHaveBeenCalled();
+    }
+  });
+  it("does not permit editing or creating protected API routes",async()=>{
+    for(const edit of [{path:healthPath,beforeSha256:sha256(health),content:health.replace("'ok'","'changed'")},
+      {path:"src/routes/api.other.ts",create:true as const,beforeSha256:sha256(""),content:health.replace("/api/health","/api/other")}]){
+      const d=deps();await expect(commitVerifiedTanstackReviewedEdit({...request(),edits:[page,edit]},d.dependencies)).rejects.toThrow();
+      expect(d.verify).not.toHaveBeenCalled();expect(d.persist).not.toHaveBeenCalled();
+    }
   });
 });

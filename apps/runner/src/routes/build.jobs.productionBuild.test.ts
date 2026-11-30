@@ -24,6 +24,11 @@ describe("trusted TanStack Worker compilation route", () => {
     const route = app.indexOf('app.post("/build/jobs/production-build", executeBuildProductionRoute);');
     expect(auth).toBeGreaterThan(-1);
     expect(route).toBeGreaterThan(auth);
+    const raw = app.indexOf('express.raw({type:DETACHED_WORKER_CONTENT_TYPE');
+    expect(raw).toBeGreaterThan(auth);
+    expect(raw).toBeLessThan(route);
+    expect(app).toContain('guardDetachedWorkerBody,');
+    expect(app).toContain('limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false');
     const guard = read("src/middleware/executionPoolGuard.ts");
     expect(guard).toContain('if (pool === "zoebuild")');
     expect(guard).toContain('return path.startsWith("/sessions/")');

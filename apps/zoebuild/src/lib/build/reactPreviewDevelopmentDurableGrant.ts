@@ -77,7 +77,10 @@ export async function lookupDurablePreviewGrant(token:string):Promise<DurablePre
       !(row.absoluteExpiresAt instanceof Date)) throw new DurablePreviewGrantError();
   return row;
 }
-export async function checkDurablePreviewGrant(token:string,identity:DurablePreviewGrantIdentity):Promise<void> {
+// The optional margin is used only to reuse an existing grant without extending
+// its lifetime. Compare against the database clock, not the browser clock.
+export async function checkDurablePreviewGrant(token:string,identity:DurablePreviewGrantIdentity,
+  reuseWithoutRenewal=false):Promise<void> {
   if (!identityValid(identity)) throw new DurablePreviewGrantError();
   const digest=digestDurablePreviewGrant(token);
   const rows=await prisma.$queryRaw<DurablePreviewGrantRow[]>`
@@ -85,6 +88,8 @@ export async function checkDurablePreviewGrant(token:string,identity:DurablePrev
       FROM "BuildDevelopmentPreviewReadGrant"
       WHERE "id"=${digest} AND "revokedAt" IS NULL
         AND "expiresAt">NOW() AND "absoluteExpiresAt">NOW()
+        AND (NOT ${reuseWithoutRenewal} OR
+          ("expiresAt">NOW()+INTERVAL '60 seconds' AND "absoluteExpiresAt">NOW()+INTERVAL '60 seconds'))
       LIMIT 1
   `;
   if (!validRow(rows[0],identity)) throw new DurablePreviewGrantError();

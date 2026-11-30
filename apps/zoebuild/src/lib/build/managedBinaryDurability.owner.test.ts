@@ -4,11 +4,13 @@ import {join} from "node:path";
 const source = (file:string) => readFileSync(join(import.meta.dirname,file),"utf8");
 
 describe("AI4B4E2C durable storage admission source ownership",()=>{
- it("journals R2 object intent before the PUT and requires a real PNG decoder",()=>{
+ it("journals R2 object intent before the PUT and requires a real trusted decoder",()=>{
   const code=source("managedBinaryUploadJournal.ts");
   expect(code.indexOf("tx.buildManagedBinaryUploadIntent.create(")).toBeGreaterThan(-1);
   expect(code.indexOf("tx.buildManagedBinaryUploadIntent.create(")).toBeLessThan(code.indexOf("store.putIfAbsent("));
   expect(code).toContain("await input.inspectPng(bytes)");
+  expect(code).toContain("await raster(bytes,request.mimeType)");
+  expect(code).toContain("isManagedNativeRasterMime(request.mimeType) && input.inspectRaster");
   expect(code).toContain("request.mimeType !== \"image/png\"");
   expect(code).not.toContain("NEXT_PUBLIC_");
  });

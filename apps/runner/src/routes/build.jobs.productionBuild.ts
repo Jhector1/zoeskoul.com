@@ -5,6 +5,7 @@ import type {
 
 import {
   BuildExecutorContractError,
+  DETACHED_WORKER_CONTENT_TYPE,
   parseTrustedBuildJobRequest,
 } from "@zoeskoul/build-executor-contracts";
 
@@ -12,6 +13,7 @@ import {
   BuildPreparationError,
 } from "@zoeskoul/build-preparation";
 
+import { detachedWorkerAdmissionAllowed, resolveWorkerCandidateFrame } from "../services/build/tanstackWorkerCandidateTransport.js";
 import { executeTanstackWorkerBuild } from "../services/build/tanstackWorkerBuild.js";
 import { assertTanstackWorkerBuildRequest } from "../services/build/tanstackWorkerBuildPolicy.js";
 import { referenceOperatorAllowed, shouldRunReferenceWorkerSmoke, WORKER_REFERENCE_PROJECT, generalWorkerVerificationEnabled } from "../services/build/tanstackWorkerRuntimePolicy.js";
@@ -23,6 +25,14 @@ import {
   ZoeBuildBuildCapacityError,
 } from "../services/build/zoeBuildBuildCapacity.js";
 
+/** Called after global service authentication, before route-scoped raw parsing. */
+export const guardDetachedWorkerBody: RequestHandler = (req,res,next) => {
+  if (req.is(DETACHED_WORKER_CONTENT_TYPE) && !detachedWorkerAdmissionAllowed(req.header("x-actor-key"))) {
+    res.status(403).json({ok:false,error:"Forbidden."}); return;
+  }
+  next();
+};
+
 export const executeBuildProductionRoute:
   RequestHandler =
     async (
@@ -31,10 +41,14 @@ export const executeBuildProductionRoute:
     ) => {
       let candidatePaths: ReadonlySet<string> = new Set();
       try {
-        const request =
-          parseTrustedBuildJobRequest(
-            req.body,
-          );
+        const detached = Boolean(req.is(DETACHED_WORKER_CONTENT_TYPE));
+        if (detached && !detachedWorkerAdmissionAllowed(req.header("x-actor-key")))
+          return res.status(403).json({ok:false,error:"Forbidden."});
+        if (detached && !Buffer.isBuffer(req.body))
+          throw new BuildExecutorContractError("Invalid detached Worker body.");
+        const request = detached
+          ? await resolveWorkerCandidateFrame(req.body,req.header("x-actor-key"))
+          : parseTrustedBuildJobRequest(req.body);
 
         if (
           request.operation !==

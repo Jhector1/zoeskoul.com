@@ -22,6 +22,16 @@ describe("V12K5C3 saved-source build verification boundary",()=>{
     expect(shell).toContain('zoe-saved-build-verification');
     expect(shell).toContain('JSON.stringify({sourceVersion})');
     expect(shell).toContain('codeDirtyRef.current || assistantRequestInFlight.current');
+    const history=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectRevisionHistory.tsx",import.meta.url),"utf8");
+    const threadStart=shell.indexOf('className="zb-project-assistant-thread"');
+    expect(threadStart).toBeGreaterThan(0);
+    expect(shell.indexOf("<ProjectRevisionHistory")).toBeGreaterThan(0);
+    expect(shell.indexOf("<ProjectRevisionHistory")).toBeLessThan(threadStart);
+    expect(shell.indexOf('Verify saved build (no AI)')).toBeLessThan(threadStart);
+    expect(shell).toContain("buildVerification={!pendingFileEdit ? (");
+    expect(history).toContain("{expanded ? <div className={styles.body}>");
+    expect(history).toContain("{props.buildVerification}");
+    expect(history.indexOf("{props.buildVerification}")).toBeGreaterThan(history.indexOf("{expanded ? <div className={styles.body}>"));
   });
 });
 
@@ -62,7 +72,16 @@ describe("U20 ordinary saved route (mocked ports, no DB or Runner)",()=>{
     m.project.mockResolvedValue(saved);expect((await send({sourceVersion:2})).status).toBe(409);
     expect((await send({sourceVersion:3,files:[]})).status).toBe(400);expect(m.verify).not.toHaveBeenCalled();
   });
+  it("reports a missing saved specification without running a build",async()=>{
+    m.project.mockResolvedValue({...saved,specification:null});
+    const response=await send();expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ok:false,code:"BUILD_VERIFY_SPECIFICATION_MISSING"});
+    expect(m.verify).not.toHaveBeenCalled();expect(m.legacy).not.toHaveBeenCalled();
+  });
   it("does not enable the ordinary lane when the operator flag is absent",async()=>{
-    vi.stubEnv("ZOEBUILD_GENERAL_WORKER_VERIFICATION","");expect((await send()).status).toBe(422);expect(m.verify).not.toHaveBeenCalled();
+    vi.stubEnv("ZOEBUILD_GENERAL_WORKER_VERIFICATION","");
+    const response=await send();expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ok:false,code:"BUILD_VERIFY_WORKER_DISABLED"});
+    expect(m.verify).not.toHaveBeenCalled();
   });
 });

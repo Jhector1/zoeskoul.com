@@ -2,7 +2,7 @@ import "server-only";
 /** Trusted, owner-scoped read adapter. Never return an R2 key or stripped source. */
 import type {PrismaClient} from "@zoeskoul/db";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
-import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
+import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
 import {managedBinaryReadsEnabled,resolveOwnedBuildWorkspace} from "./managedBinaryReadPolicy";
 
@@ -22,6 +22,7 @@ export async function readCanonicalOwnedBuildWorkspace(input: Readonly<{
   buildProjectId: string;
   sourceVersion: number;
   legacyWorkspace: unknown;
+  readObject?: typeof readManagedBinaryR2Object;
 }>): Promise<WorkspaceStateV2> {
   const enabled = isManagedBinaryReadCutoverEnabled();
   return resolveOwnedBuildWorkspace({
@@ -30,6 +31,6 @@ export async function readCanonicalOwnedBuildWorkspace(input: Readonly<{
     sourceVersion:input.sourceVersion,
     legacyWorkspace:input.legacyWorkspace,
     port: createPrismaManagedBinaryPort(input.client),
-    readObject: async key => createZoeBuildPrivateR2ObjectStore().read(key),
+    readObject: input.readObject ?? readManagedBinaryR2Object,
   });
 }

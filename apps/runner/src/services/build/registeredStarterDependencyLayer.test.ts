@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { PROJECT_DEPENDENCY_APPROVAL_PATH } from "@zoeskoul/build-preparation";
+import { registeredStarterDependencyLayer } from "./registeredStarterDependencyLayer.js";
+import { registeredStarterLockIdentity } from "./executeDependencyLockBootstrap.js";
+
+vi.mock("../../lib/env.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../lib/env.js")>();
+  return {...actual,env:{...actual.env,workspaceFilesystemPolicy:"shared-group-v1"}};
+});
+// Exact public registry fixture; no extra Runner workspace dependency.
+const starterFiles = [
+  {
+    "path": "package.json",
+    "content": "{\n  \"name\": \"zoebuild-tanstack-reference\",\n  \"private\": true,\n  \"version\": \"0.0.0\",\n  \"type\": \"module\",\n  \"packageManager\": \"pnpm@10.33.0\",\n  \"scripts\": {\n    \"dev\": \"vite dev --host 0.0.0.0 --port 5173 --strictPort\",\n    \"build\": \"vite build && tsc --noEmit\",\n    \"preview\": \"vite preview --host 0.0.0.0\",\n    \"typecheck\": \"tsc --noEmit\",\n    \"cf-typegen\": \"wrangler types\"\n  },\n  \"dependencies\": {\n    \"@tanstack/react-router\": \"1.170.46\",\n    \"@tanstack/react-start\": \"1.169.4\",\n    \"react\": \"19.2.3\",\n    \"react-dom\": \"19.2.3\"\n  },\n  \"devDependencies\": {\n    \"@cloudflare/vite-plugin\": \"1.64.0\",\n    \"@types/react\": \"19.2.14\",\n    \"@types/react-dom\": \"19.2.3\",\n    \"@vitejs/plugin-react\": \"6.0.4\",\n    \"typescript\": \"6.0.3\",\n    \"vite\": \"8.1.5\",\n    \"wrangler\": \"4.156.1\"\n  }\n}\n"
+  },
+  {
+    "path": "vite.config.ts",
+    "content": "import { defineConfig } from \"vite\";\nimport { tanstackStart } from \"@tanstack/react-start/plugin/vite\";\nimport { cloudflare } from \"@cloudflare/vite-plugin\";\nimport react from \"@vitejs/plugin-react\";\n\n// Vite config executes in Node, but generated TS types intentionally include only\n// vite/client. Declare these server-side preview flags locally; no runtime shim.\ndeclare const process: {\n  readonly env: {\n    readonly ZOEBUILD_PREVIEW_BASE_PATH?: string;\n    readonly ZOEBUILD_PREVIEW_HMR_ENABLED?: string;\n  };\n};\n\nexport default defineConfig({\n  plugins: [\n    cloudflare({ viteEnvironment: { name: \"ssr\" } }),\n    tanstackStart({ router: { basepath: process.env.ZOEBUILD_PREVIEW_BASE_PATH?.replace(/\\/$/, \"\") || \"/\" } }),\n    react(),\n  ],\n  server: {\n    host: \"0.0.0.0\",\n    port: 5173,\n    strictPort: true,\n    // Current ZoeBuild iframe proxy cannot expose a Vite HMR WebSocket.\n    // Source changes are tracked through the authenticated runner sync.\n    // HMR stays off for immutable previews and ordinary projects. Only the\n    // Runner may inject this flag for a development lease AFTER a trusted\n    // WebSocket gateway is implemented and authenticated.\n    hmr: process.env.ZOEBUILD_PREVIEW_HMR_ENABLED === \"true\",\n  },\n});\n"
+  },
+  {
+    "path": "wrangler.jsonc",
+    "content": "{\n  \"$schema\": \"node_modules/wrangler/config-schema.json\",\n  \"name\": \"zoebuild-tanstack-reference-local\",\n  \"main\": \"@tanstack/react-start/server-entry\",\n  \"compatibility_date\": \"2026-10-01\",\n  \"compatibility_flags\": [\"nodejs_compat\"]\n}\n"
+  },
+  {
+    "path": "src/router.tsx",
+    "content": "import { createRouter } from \"@tanstack/react-router\";\nimport { routeTree } from \"./routeTree.gen\";\n\n// New router instance per SSR request. Never share mutable request state.\nexport function getRouter() {\n  return createRouter({ routeTree, scrollRestoration: true, basepath: import.meta.env.BASE_URL.replace(/\\/$/, \"\") || \"/\" });\n}\n\ndeclare module \"@tanstack/react-router\" {\n  interface Register {\n    router: ReturnType<typeof getRouter>;\n  }\n}\n"
+  }
+];
+const lock = "lockfileVersion: '9.0'\n";
+const image = {runtimeImageId:`sha256:${"a".repeat(64)}`};
+function request(): ProductionBuildJobRequestV1 {
+  return {protocolVersion:1,operation:"production-build",buildProjectId:"project-a",sourceVersion:2,
+    stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",
+    files:[...starterFiles,
+      {path:"pnpm-lock.yaml",content:lock}, {path:PROJECT_DEPENDENCY_APPROVAL_PATH,content:"project-specific-approval"}]};
+}
+describe("FAST14B2 registry-only dependency layer identity",()=>{
+  it("uses only registry manifest and exact trusted lock; preserves one key across projects",async()=>{
+    const read=vi.fn(async (_root:string,_key:string)=>lock);
+    const a=request();
+    const first=await registeredStarterDependencyLayer(a,image,read);
+    expect(first?.files).toEqual([a.files.find(f=>f.path==="package.json"),{path:"pnpm-lock.yaml",content:lock}]);
+    expect(read.mock.calls[0]?.[1]).toBe(registeredStarterLockIdentity(first!.files.slice(0,1),image.runtimeImageId));
+    const second=await registeredStarterDependencyLayer({...a,buildProjectId:"project-b",sourceVersion:42,
+      files:a.files.map(f=>f.path.startsWith("src/")||f.path===PROJECT_DEPENDENCY_APPROVAL_PATH?{...f,content:"different private content"}:f)},image,read);
+    expect(second).toEqual(first);
+    expect((await registeredStarterDependencyLayer(a,{runtimeImageId:`sha256:${"b".repeat(64)}`},read))?.key).not.toBe(first?.key);
+  });
+  it("fails closed without a matching trusted lock",async()=>{
+    for(const value of [null,"different lock"]){
+      expect(await registeredStarterDependencyLayer(request(),image,async()=>value)).toBeNull();
+    }
+    expect(await registeredStarterDependencyLayer(request(),{runtimeImageId:"mutable:tag"},async()=>lock)).toBeNull();
+  });
+  it.each(["package.json","vite.config.ts","wrangler.jsonc"])("keeps modified %s private",async pathname=>{
+    const a=request();const read=vi.fn(async()=>lock);
+    expect(await registeredStarterDependencyLayer({...a,files:a.files.map(f=>f.path===pathname?{...f,content:f.content+"\n"}:f)},image,read)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+  it.each([".npmrc","src/.pnpmfile.cjs","src/package.json","private.txt","pnpm-lock.yaml"])("rejects added %s",async pathname=>{
+    const a=request();expect(await registeredStarterDependencyLayer({...a,files:[...a.files,{path:pathname,content:"x"}]},image,async()=>lock)).toBeNull();
+  });
+});

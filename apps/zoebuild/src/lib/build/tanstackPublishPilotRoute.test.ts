@@ -134,3 +134,11 @@ describe("PUB3A5C4 explicit hosted pilot activation",()=>{
     expect(await res.json()).toEqual({ok:false,code:"BUILD_PILOT_NOT_ENTITLED_OR_NOT_SELECTED"});
   });
 });
+
+it("blocks preview-only media references before compilation or staging",async()=>{
+  m.project.mockResolvedValue({sourceVersion:3,status:"draft",stackId:"tanstack-start-v1",specification:{},workspace:{nodes:[{kind:"file",content:"const url = '__zoebuild_media/v1/example';"}]}});
+  const response=await POST(req(),ctx);
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({code:"BUILD_PUBLISH_MEDIA_NOT_READY"});
+  expect(m.execute).not.toHaveBeenCalled();expect(m.stage).not.toHaveBeenCalled();
+});

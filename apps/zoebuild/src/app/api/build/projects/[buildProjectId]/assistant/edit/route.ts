@@ -1,4 +1,8 @@
 import { NextResponse } from "next/server";
+import {stageZoeMediaPlacement} from "@/lib/build/zoeMediaPlacementServer";
+import {assertZoeReferencePlacementReferences,readZoeReferencePlacementReferences} from "@/lib/build/zoeVideoReferencePlacement";
+import {assertZoeMediaPlacementReference,type ZoeMediaPlacementReceipt} from "@/lib/build/zoeMediaPlacement";
+import { measureZoeAssistantPhase } from "@/lib/build/zoeAssistantPerformance";
 import {resolveZoeCapabilityReality} from "@/lib/build/zoeCapabilityReality";
 import {ZOE_CAPABILITY_CONVERSATION_POLICY} from "@/lib/build/zoeCapabilityEvidence";
 import {ZOE_NATURAL_CONVERSATION_POLICY} from "@/lib/build/zoeConversationV2";
@@ -77,6 +81,13 @@ async function jsonBody(req: Request, maxBytes = MAX_PROMPT_REQUEST): Promise<Re
   } catch { return null; }
   finally { reader.releaseLock(); }
 }
+function requirePlacementReference(edits:readonly {content:string}[],receipt:ZoeMediaPlacementReceipt) {
+  try {
+    if(receipt.usage)assertZoeReferencePlacementReferences({nodes:edits.map(edit=>({kind:"file",content:edit.content}))},readZoeReferencePlacementReferences(receipt.assetId,receipt.usage,receipt.references));
+    else assertZoeMediaPlacementReference(edits,receipt.assetId);
+  }
+  catch {throw new ZoeEditInputError("BUILD_EDIT_INVALID","The proposed source did not reference the selected media. The website is unchanged.");}
+}
 function editingTransport() {
   if (process.env.ZOEBUILD_AI_ROUTING_MODE?.trim().toLowerCase() === "manual") {
     return createZoeBuildAiJsonTransport(resolveZoeBuildAiConfig(process.env));
@@ -104,6 +115,30 @@ function editSchema() {
       } },
     },
   };
+}
+/** Explicit local auto-edit mode preflight: same authoritative access as generation,
+ * no model call, reservation, or source mutation. General conversation keeps its
+ * existing context route so its entitlement semantics do not change. */
+export async function GET(req: Request, ctx: { params: Promise<{buildProjectId: string}> }) {
+  const requestId = crypto.randomUUID();
+  if (process.env.NODE_ENV !== "development") return result(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+  let access: Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
+  try { access = await loadCurrentBuildAccessSnapshot(req, {requireAuthority:true}); }
+  catch { return result(requestId,{ok:false,code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
+  if (!access.userId) return result(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+  if (!resolveBuildAccess(access).canEditWithAi)
+    return result(requestId,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"},403);
+  const {buildProjectId} = await ctx.params;
+  try {
+    const project = await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma)});
+    if (!project) return result(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+    if (project.status === "archived") return result(requestId,{ok:false,code:"BUILD_PROJECT_ARCHIVED"},409);
+    return result(requestId,{ok:true,project:{title:project.title,stackId:project.stackId,
+      sourceVersion:project.sourceVersion,activePath:project.activePath,entryPath:project.entryPath}});
+  } catch (error) {
+    if (error instanceof BuildAccessError) return result(requestId,{ok:false,code:error.code},403);
+    return result(requestId,{ok:false,code:"BUILD_SERVICE_UNAVAILABLE"},503);
+  }
 }
 export async function POST(req: Request, ctx: { params: Promise<{buildProjectId: string}> }) {
   const requestId = crypto.randomUUID();
@@ -141,7 +176,7 @@ export async function POST(req: Request, ctx: { params: Promise<{buildProjectId:
     if (project.status === "archived") return result(requestId, { ok: false, code: "BUILD_PROJECT_ARCHIVED" }, 409);
     // Canonical TanStack proposal generation. Reuse the existing read-only Zoé
     // inspection agent and the exact same server-owned AI billing/transport policy.
-    // Save remains a separate user-reviewed PATCH with a trusted Worker compile.
+    // Saving remains a separately authorized, revision-checked PATCH.
     if (project.stackId === "tanstack-start-v1") {
       if (!project.specification || project.specification.stackId !== "tanstack-start-v1")
         return result(requestId,{ok:false,code:"BUILD_EDIT_STACK_UNSUPPORTED",
@@ -150,6 +185,8 @@ export async function POST(req: Request, ctx: { params: Promise<{buildProjectId:
           typeof body.pagePath !== "string")
         return result(requestId,{ok:false,code:"BUILD_EDIT_PAGE_UNSUPPORTED"},400);
       const requestedPage = typeof body?.pagePath === "string" ? body.pagePath : null;
+      if(body?.placementUsage!==undefined&&body.placementAssetId===undefined)return result(requestId,{ok:false,code:"BUILD_EDIT_INPUT_INVALID"},400);
+      const placement=body?.placementAssetId === undefined ? null : await stageZoeMediaPlacement({userId:access.userId,buildProjectId,assetId:body.placementAssetId,usage:body.placementUsage,workspace:project.workspace});
       // Preflight the selected public route BEFORE selecting a billable model.
       if (requestedPage !== null) resolveTanstackRequestedPage(project.workspace, requestedPage);
       generationStage = "transport_setup";
@@ -163,16 +200,17 @@ export async function POST(req: Request, ctx: { params: Promise<{buildProjectId:
         ? createZoeBuildAiJsonTransport(resolveFirstReviewedPaidEditModel())
         : editingTransport();
       const generate: Parameters<typeof runZoeProjectAgent>[0]["generate"] = (request,stepIndex) =>
-        (requiredMetering
+        measureZoeAssistantPhase("edit_transport", () => (requiredMetering
           ? createRequiredZoeBuildAssistantTransport({
               transport:selectedTransport,userId:access.userId!,operationId:meteringOperationId,
               purpose:"edit",stepIndex,
-            }) : selectedTransport).generateJsonText(request);
+            }) : selectedTransport).generateJsonText(request), {requestId, stepIndex});
       const capabilityEvidence = await resolveZoeCapabilityReality({
         buildProjectId,project,aiEditAllowed:resolveBuildAccess(access).canEditWithAi,
       });
       const system = [
         "You are Zoé editing the EXISTING user's TanStack Start React/TypeScript project, not creating a new runtime.",
+        ...(placement?.receipt.usage?.startsWith("image-") ? [`Place the already optimized image using the exact quoted logical path: ${JSON.stringify(placement.receipt.references)}. Use import.meta.env.BASE_URL + the literal path as the image source. Use responsive sizing, appropriate alt text and preserve unrelated content. Do not create a binary file, remote URL, or another generation. Preview only; do not claim publication.`] : placement?.receipt.usage ? [`Place the already optimized video using these exact quoted logical paths: ${JSON.stringify(placement.receipt.references)}. Use import.meta.env.BASE_URL + each literal path. Use every selected path in actual source, with the poster and video sources. ${placement.receipt.usage==="video-background"?"Use muted autoplay, loop and playsInline, respecting reduced motion and preserve readable content.":"Use a normal controllable video, preserve audio, poster and responsive desktop/mobile selection."} Do not create binary files, remote URLs, credentials, or another generation. Preserve unrelated source. Preview only; do not claim publication.`] : placement ? [`The user's requested image already exists in the candidate as ${placement.receipt.path}. Do NOT generate another image, use a remote URL, or create binary source. Implement only the requested placement with the exact path relative to public/; in JSX use import.meta.env.BASE_URL + "${placement.receipt.path.slice(7)}" so it works with prefixed preview URLs. Preserve unrelated source. At least one proposed changed file must reference the asset. Do not claim placement succeeded before saving.`] : []),
         ZOE_CAPABILITY_CONVERSATION_POLICY,
         ZOE_NATURAL_CONVERSATION_POLICY,
         "Implement the actual requested application or change, whatever its purpose. Choose structure, visual design, algorithms, state, events, data and reusable modules from the user's requirements and inspected project. Do not assume a website, marketing content, navigation, footer, a domain category, or a mandatory set of pages.",
@@ -186,12 +224,15 @@ export async function POST(req: Request, ctx: { params: Promise<{buildProjectId:
       const makeTanstackProposal = async () => {
         generationStage = "agent_inspection";
         const outcome = await generateTanstackAgentProposal({
-          workspace:project.workspace,
+          workspace:placement?.workspace ?? project.workspace,
           project:{title:project.title,stackId:project.stackId,sourceVersion:project.sourceVersion,
             activePath:project.activePath},
           userRequest:prompt,conversation,requestedPage,system,generate,capabilityEvidence,
+          // Preserve exact required-metering model request bindings on replay.
+          targetedInitialInspection:process.env.NODE_ENV === "development" && !requiredMetering,
         });
         generationStage = "proposal_validation";
+        if(placement && outcome.kind==="proposal")requirePlacementReference(outcome.proposal.edits,placement.receipt);
         return outcome;
       };
       if (!wantsStream) {
@@ -590,31 +631,46 @@ export async function PATCH(req: Request, ctx: { params: Promise<{buildProjectId
   if (!limited) return result(requestId, { ok: false, code: "BUILD_SERVICE_UNAVAILABLE" }, 503);
   if (!limited.ok) return result(requestId, { ok: false, code: "BUILD_RATE_LIMITED" }, 429);
   const body = await jsonBody(req, MAX_APPLY_REQUEST);
-  if (!body || !Number.isInteger(body.baseVersion) || Number(body.baseVersion) < 1) return result(requestId, { ok: false, code: "BUILD_EDIT_INPUT_INVALID" }, 400);
+  if (!body || !Number.isInteger(body.baseVersion) || Number(body.baseVersion) < 1 ||
+      (body.requireWorkerVerification !== undefined && body.requireWorkerVerification !== true))
+    return result(requestId, { ok: false, code: "BUILD_EDIT_INPUT_INVALID" }, 400);
   try {
     const project = await getBuildProjectCommand({ access, buildProjectId, reader: createPrismaBuildProjectReader(prisma) });
     if (!project) return result(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
     if (project.status === "archived") return result(requestId, { ok: false, code: "BUILD_PROJECT_ARCHIVED" }, 409);
-    // B2D: user-reviewed TanStack edits compile in the trusted isolated Runner
-    // before the existing owner-scoped, sourceVersion-CAS save can execute.
-    // POST proposal generation remains gated until the AI proposal path is migrated.
+    // Eligible local presentation saves use the same CAS writer as Code.
+    // Other reviewed edits still require the trusted isolated Worker compile.
     if (project.stackId === "tanstack-start-v1") {
       if (project.sourceVersion !== body.baseVersion) return result(requestId,
         {ok:false,code:"BUILD_EDIT_STALE",message:"A newer source exists. Reload and replan."},409);
       if (!project.specification || project.specification.stackId !== "tanstack-start-v1")
         return result(requestId,{ok:false,code:"BUILD_VERIFY_STACK_UNSUPPORTED",
           message:"TanStack Worker build configuration is unavailable. No source was saved."},422);
+      if(body.placementUsage!==undefined&&body.placementAssetId===undefined)return result(requestId,{ok:false,code:"BUILD_EDIT_INPUT_INVALID"},400);
+      const placement=body.placementAssetId === undefined ? null : await stageZoeMediaPlacement({userId:access.userId,buildProjectId,assetId:body.placementAssetId,usage:body.placementUsage,workspace:project.workspace});
+      if(placement) {
+        const checked=validateZoeEdits(placement.workspace,body.edits);
+        requirePlacementReference(checked,placement.receipt);
+      }
       const outcome = await commitVerifiedTanstackReviewedEdit({
-        userId:access.userId, buildProjectId, workspace:project.workspace,
+        userId:access.userId, buildProjectId, workspace:placement?.workspace ?? project.workspace,
         edits:body.edits, specification:project.specification,
         baseVersion:body.baseVersion as number, sourceVersion:project.sourceVersion,
         verificationId:requestId,
+        allowDevelopmentStylesheetSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true,
+        allowDevelopmentPresentationSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true,
+        allowDevelopmentCreationSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true,
       }, {
-        verify:verifyTanstackWorkerEditCandidate,
-        persist:({workspace,baseVersion}) => saveBuildProjectSourceCommand({
-          access,buildProjectId,baseVersion,workspace,
-          writer:createPrismaBuildProjectSourceWriter(prisma),
-        }),
+        ...(placement && !placement.receipt.usage ? {verify:(request:Parameters<typeof verifyTanstackWorkerEditCandidate>[0])=>verifyTanstackWorkerEditCandidate({...request,requiredPublicAsset:placement.receipt})} : {verify:verifyTanstackWorkerEditCandidate}),
+        persist:async ({workspace,baseVersion}) => {
+          if(placement?.receipt.usage){
+            const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+            if(fresh.userId!==access.userId||!resolveBuildAccess(fresh).canEditWithAi)throw new ZoeEditInputError("BUILD_EDIT_INVALID","Media placement access changed. No website change was saved.");
+            const rechecked=await stageZoeMediaPlacement({userId:access.userId!,buildProjectId,assetId:placement.receipt.assetId,usage:placement.receipt.usage,workspace:project.workspace});
+            if(JSON.stringify(rechecked.receipt)!==JSON.stringify(placement.receipt))throw new ZoeEditInputError("BUILD_EDIT_INVALID","Media placement changed. No website change was saved.");
+          }
+          return saveBuildProjectSourceCommand({access,buildProjectId,baseVersion,workspace,writer:createPrismaBuildProjectSourceWriter(prisma)});
+        },
       });
       if (outcome.kind === "not-verified") {
         const verification = outcome.verification;
@@ -629,7 +685,8 @@ export async function PATCH(req: Request, ctx: { params: Promise<{buildProjectId
       }
       if (outcome.kind === "not-found")
         return result(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
-      return result(requestId,{ok:true,sourceVersion:outcome.sourceVersion});
+      return result(requestId,{ok:true,sourceVersion:outcome.sourceVersion,
+        productionBuild:outcome.verification ? "passed" : "not-run",...(placement?{placement:placement.receipt}:{})});
     }
     // Retired stacks cannot reach the legacy save implementation below.
     const runtimeGate = zoeTanstackEditRuntimeGate(project.stackId);

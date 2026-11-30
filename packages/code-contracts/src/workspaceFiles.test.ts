@@ -99,6 +99,26 @@ describe("workspace binary payloads", () => {
     expect(workspaceBase64DecodedByteLength("abc")).toBeNull();
   });
 
+  it("validates large binary payloads without exhausting the regex stack", () => {
+    for (const size of [5 * 1024 * 1024, 20 * 1024 * 1024]) {
+      const remainder = size % 3;
+      const base64 = "AAAA".repeat(Math.floor(size / 3)) +
+        (remainder === 1 ? "AA==" : remainder === 2 ? "AAA=" : "");
+      expect(normalizeWorkspaceBase64(base64)).toBe(base64);
+      expect(workspaceBase64DecodedByteLength(base64)).toBe(size);
+    }
+  });
+
+  it("rejects invalid alphabet and misplaced padding even near the end of large data", () => {
+    const prefix = "AAAA".repeat(1024 * 1024);
+    for (const suffix of ["AAA!", "A=AA", "A===", "====", "AA=A", "AA-_", "AAA"]) {
+      expect(normalizeWorkspaceBase64(prefix + suffix)).toBeNull();
+    }
+    for (const suffix of ["AAAA", "AA==", "AAA="]) {
+      expect(normalizeWorkspaceBase64(prefix + suffix)).toBe(prefix + suffix);
+    }
+  });
+
   it("accepts a size-matched binary entry", () => {
     expect(
       binaryWorkspaceFileEntrySchema.parse({

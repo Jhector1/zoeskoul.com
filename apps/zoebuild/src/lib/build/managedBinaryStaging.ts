@@ -43,7 +43,7 @@ const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/avi
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // current FullIDE import limit
 const MAX_TOTAL_BYTES = 8 * 1024 * 1024; // current canonical source workspace limit
 const MAX_FILES = 150;
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 
 function fail(code: string): never { throw new ManagedBinaryRevisionError(code); }
 
@@ -83,7 +83,7 @@ function assertImageHeader(bytes: Uint8Array, mimeType: string): void {
   if (!valid) fail("MANAGED_BINARY_SIGNATURE_INVALID");
 }
 
-function extractImageNodes(nodes: readonly NativeBinaryNode[]): readonly Readonly<{
+function extractImageNodes(nodes: readonly NativeBinaryNode[], managedVideoIds: ReadonlySet<string>): readonly Readonly<{
   nodeId: string;
   path: string;
   bytes: Uint8Array;
@@ -101,19 +101,20 @@ function extractImageNodes(nodes: readonly NativeBinaryNode[]): readonly Readonl
   const seenPaths = new Set<string>();
   let totalBytes = 0;
   for (const node of nodes) {
-    if (node.kind !== "file" || !node.binary || !IMAGE_MIMES.has(node.binary.mimeType)) continue;
+    if (node.kind !== "file" || !node.binary || !(IMAGE_MIMES.has(node.binary.mimeType) || (node.binary.mimeType === "video/mp4" && managedVideoIds.has(node.id)))) continue;
     const path = validateManagedBinaryPath(fullPath(node.id,byId,new Set<string>(),cache),node.binary.mimeType);
     const folded = path.toLocaleLowerCase("en-US");
     if (seenPaths.has(folded)) return fail("MANAGED_BINARY_PATH_CONFLICT");
     seenPaths.add(folded);
     const b = node.binary;
-    if (b.encoding !== "base64" || typeof b.data !== "string" || !BASE64.test(b.data) ||
+    if (b.encoding !== "base64" || typeof b.data !== "string" ||
         b.data.length === 0 || b.data.length > 4*Math.ceil(MAX_IMAGE_BYTES/3) || !Number.isSafeInteger(b.sizeBytes) || b.sizeBytes < 1 ||
         b.sizeBytes > MAX_IMAGE_BYTES || node.content !== "") return fail("MANAGED_BINARY_INPUT_INVALID");
     const bytes = Buffer.from(b.data,"base64");
     if (bytes.byteLength !== b.sizeBytes || bytes.toString("base64") !== b.data)
       return fail("MANAGED_BINARY_BASE64_INVALID");
-    assertImageHeader(bytes,b.mimeType);
+    // MP4 is admitted only by a prior pinned binding or a verified catalog derivative.
+    if (b.mimeType !== "video/mp4") assertImageHeader(bytes,b.mimeType);
     totalBytes += bytes.byteLength;
     if (totalBytes > MAX_TOTAL_BYTES) return fail("MANAGED_BINARY_TOTAL_LIMIT");
     images.push({nodeId:node.id,path,bytes:Uint8Array.from(bytes),mimeType:b.mimeType});
@@ -127,6 +128,9 @@ async function digest(bytes: Uint8Array): Promise<string> {
   const hash=await crypto.subtle.digest("SHA-256",copy.buffer);
   return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,"0")).join("");
 }
+
+/** Server-owned catalog admission, never a browser/request-supplied R2 key. */
+export type VerifiedManagedVariantNode = Readonly<{nodeId:string;asset:ServerVerifiedBinaryAsset}>;
 
 export type ManagedBinaryStagingResult = Readonly<{
   revision: ManagedBinaryRevision;
@@ -144,23 +148,56 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
   previous: ManagedBinaryRevision;
   baseVersion: number;
   nodes: readonly NativeBinaryNode[];
+  verifiedVariants?: readonly VerifiedManagedVariantNode[];
   upload: PrivateStagingUpload;
   /** Called immediately for every newly staged R2 object, including when a subsequent stage fails. */
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
 }>): Promise<ManagedBinaryStagingResult> {
   const previous=validateManagedBinaryRevision(input.previous,input.scope,input.baseVersion);
-  // Validate every eligible node and its bytes BEFORE any private upload.
-  const files=extractImageNodes(input.nodes);
   const prior=new Map(previous.bindings.map(binding=>[binding.nodeId,binding]));
+  const selected=new Map<string,ServerVerifiedBinaryAsset>();
+  if ((input.verifiedVariants?.length ?? 0)>MAX_FILES) fail("MANAGED_BINARY_FILE_LIMIT");
+  for (const item of input.verifiedVariants ?? []) {
+    const asset=validateServerVerifiedBinaryAsset(item.asset,input.scope);
+    if (!asset.variant || selected.has(item.nodeId)) fail("MANAGED_BINARY_VARIANT_SELECTION_INVALID");
+    selected.set(item.nodeId,asset);
+  }
+  const managedVideoIds=new Set([...prior.values()].filter(b=>b.variant && b.mimeType==="video/mp4").map(b=>b.nodeId));
+  for (const [id,a] of selected) if (a.mimeType==="video/mp4") managedVideoIds.add(id);
+  // Validate every eligible node and selected digest BEFORE any private upload.
+  const files=extractImageNodes(input.nodes,managedVideoIds);
+  const hashes=new Map<string,string>();
+  const seen=new Set<string>();
+  for (const file of files) {
+    const hash=await digest(file.bytes);hashes.set(file.nodeId,hash);
+    const chosen=selected.get(file.nodeId), old=prior.get(file.nodeId);
+    if (chosen) {
+      if (chosen.sha256!==hash || chosen.mimeType!==file.mimeType || chosen.byteLength!==file.bytes.length) fail("MANAGED_BINARY_VARIANT_BYTES_MISMATCH");
+      seen.add(file.nodeId);
+    } else if (file.mimeType==="video/mp4" && (!old?.variant || old.sha256!==hash || old.mimeType!==file.mimeType || old.byteLength!==file.bytes.length)) {
+      fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
+    }
+  }
+  // A former managed node may be removed, but cannot silently become an inline
+  // unbound video or other binary when its data/type changes.
+  for (const node of input.nodes) if (prior.get(node.id)?.variant && node.kind==="file" && node.binary && !hashes.has(node.id)) fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
+  if (seen.size!==selected.size) fail("MANAGED_BINARY_VARIANT_SELECTION_UNUSED");
   const nextFiles: ManagedBinaryRevisionFile[]=[];
   const newlyStored: ServerVerifiedBinaryAsset[]=[];
   // Dedup is scoped to this one private project. Never reuse cross-project keys.
   const stagedByDigest=new Map<string,ServerVerifiedBinaryAsset>();
+  const catalogAssets=new Map<string,ServerVerifiedBinaryAsset>();
   for (const file of files) {
-    const hash=await digest(file.bytes);
+    const hash=hashes.get(file.nodeId)!;
+    const chosen=selected.get(file.nodeId);
     const retained=prior.get(file.nodeId);
-    if (retained?.sha256===hash && retained.mimeType===file.mimeType && retained.byteLength===file.bytes.length) {
+    if (retained?.sha256===hash && retained.mimeType===file.mimeType && retained.byteLength===file.bytes.length && (!chosen || retained.assetId===chosen.assetId)) {
       nextFiles.push({nodeId:file.nodeId,path:file.path,assetId:retained.assetId});
+      continue;
+    }
+    if (chosen) {
+      catalogAssets.set(chosen.assetId,chosen);
+      nextFiles.push({nodeId:file.nodeId,path:file.path,assetId:chosen.assetId});
       continue;
     }
     const key=`${file.mimeType}:${file.bytes.length}:${hash}`;
@@ -179,7 +216,7 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
   }
   const revision=planNextManagedBinaryRevision({
     scope:input.scope,previous,baseVersion:input.baseVersion,nextVersion:input.baseVersion+1,
-    files:nextFiles,newlyStored,
+    files:nextFiles,newlyStored:[...newlyStored,...catalogAssets.values()],
   });
   return {revision,newlyStored};
 }

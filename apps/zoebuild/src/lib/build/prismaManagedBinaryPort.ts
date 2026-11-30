@@ -22,6 +22,7 @@ import {
 import type { ManagedBinaryAtomicSourcePort } from "./managedBinaryCommit";
 import type { ManagedBinaryStoredSnapshot } from "./managedBinaryWorkspace";
 import {assertCommittedManagedBinaryIntents,generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
+import {managedVariantIdentity,assertManagedVariantCatalog,assertManagedVariantPins} from "./managedBinaryVariantPins";
 import {activeSavedHistoryVersion} from "./activeSavedHistoryVersion";
 
 // This is still an immutable source revision, not a user-visible saved version.
@@ -77,7 +78,7 @@ function assertStrippedWorkspace(
  */
 export function createPrismaManagedBinaryPort(
   client: PrismaClient,
-  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean}> = {},
+  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean}> = {},
 ): ManagedBinaryAtomicSourcePort<WorkspaceStateV2> {
   return {
     async commitOwnedRevision(prepared) {
@@ -108,7 +109,12 @@ export function createPrismaManagedBinaryPort(
         if (workspace.language !== project.codeProject.language) {
           return fail("MANAGED_DB_LANGUAGE_MISMATCH");
         }
-        const intentIds = [...new Set(revision.bindings.map(item => item.assetId))];
+        const variants = revision.bindings.filter(item=>item.variant !== undefined);
+        if (variants.length && (!options.allowCatalogVariants || !generalManagedProjectEligible(project))) {
+          return fail("MANAGED_DB_VARIANT_COMMIT_NOT_ENABLED");
+        }
+        const ordinaryBindings = revision.bindings.filter(item=>item.variant === undefined);
+        const intentIds = [...new Set(ordinaryBindings.map(item => item.assetId))];
         const intents = intentIds.length
           ? await tx.buildManagedBinaryUploadIntent.findMany({where: {
               ownerId: scope.ownerId, buildProjectId: scope.buildProjectId,
@@ -116,8 +122,14 @@ export function createPrismaManagedBinaryPort(
             }})
           : [];
         const newIds = assertCommittedManagedBinaryIntents(
-          revision.bindings, scope, prepared.expectedBaseVersion, intents,
+          ordinaryBindings, scope, prepared.expectedBaseVersion, intents,
         );
+        const catalogRows = variants.length ? await tx.buildMediaVariant.findMany({where:{
+          ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,
+          identity:{in:[...new Set(variants.map(managedVariantIdentity))]},
+          source:{visibility:"private",state:"ready"},
+        }}) : [];
+        const pins = assertManagedVariantCatalog(revision, catalogRows);
         let preparedMeta: Prisma.InputJsonValue | undefined;
         const restoreVersion = options.historicalRestoreVersion;
         if (restoreVersion !== undefined) {
@@ -150,6 +162,7 @@ export function createPrismaManagedBinaryPort(
             activeHistoryVersion:restoreVersion,activeHistorySourceVersion:prepared.sourceVersion});
         }
         if (options.internalDependencyPreparation) {
+          if (pins.length) return fail("MANAGED_DB_VARIANT_PREPARATION_NOT_ENABLED");
           // An internal preparation only runs on an already-managed source head
           // and always retains the existing visible history selection.
           const selected = activeSavedHistoryVersion(prepared.expectedBaseVersion, project.codeProject.meta);
@@ -203,6 +216,10 @@ export function createPrismaManagedBinaryPort(
           ownerId: scope.ownerId,
           manifest: json(revision),
         }});
+        if (pins.length) {
+          const inserted = await tx.buildManagedBinaryVariantPin.createMany({data:[...pins]});
+          if (inserted.count !== pins.length) return fail("MANAGED_DB_VARIANT_PIN_CONFLICT");
+        }
         for (const assetId of newIds) {
           const marked = await tx.buildManagedBinaryUploadIntent.updateMany({
             where: {assetId, ownerId: scope.ownerId, buildProjectId: scope.buildProjectId,
@@ -257,6 +274,12 @@ export function createPrismaManagedBinaryPort(
           managed.manifest as unknown as ManagedBinaryRevision,
           scope, input.sourceVersion,
         );
+        if (revision.bindings.some(item=>item.variant !== undefined)) {
+          const pins = await tx.buildManagedBinaryVariantPin.findMany({where:{
+            ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,sourceVersion:input.sourceVersion,
+          }});
+          assertManagedVariantPins(revision,pins);
+        }
         return {kind: "managed" as const,
           revision,
           snapshot: {format: "zoebuild-r2-binary-snapshot-v1" as const,

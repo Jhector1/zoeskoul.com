@@ -73,50 +73,50 @@ export default function AiCreditPacksPanel({locale}:{locale:string}){
   const live=catalog?.mode==="live";
   const test=catalog?.mode==="sandbox-only";
   const hasTestOffer=Boolean(test&&catalog?.available);
-  return <section aria-labelledby="zoebuild-credit-buy-heading" className="ui-page-surface min-w-0 rounded-2xl border border-current/10 p-5 sm:p-6">
-    <div className="flex flex-wrap items-start justify-between gap-3">
+  return <section aria-labelledby="zoebuild-credit-buy-heading" className="min-w-0 border-t border-current/15 pt-3">
+    <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
-        <p className="text-xs font-semibold uppercase tracking-widest opacity-60">One-time top-up</p>
-        <h3 id="zoebuild-credit-buy-heading" className="mt-1 text-xl font-bold sm:text-2xl">Buy AI credits</h3>
+        <p className="text-xs font-semibold uppercase tracking-wide opacity-60">One-time top-up</p>
+        <h2 id="zoebuild-credit-buy-heading" className="mt-1 text-base font-bold sm:text-lg">Buy AI credits</h2>
         <p className="mt-1 text-sm opacity-70">100 credits per $1 · One-time payment · No renewal</p>
       </div>
     </div>
 
-    {notice&&<p role="status" className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-sm">{notice}</p>}
-    {error&&<div role="alert" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/5 p-3 text-sm">
+    {notice&&<p role="status" className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-sm">{notice}</p>}
+    {error&&<div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/5 p-2.5 text-sm">
       <span>{error}</span>
       <button type="button" disabled={loading||busy} onClick={()=>void loadCatalog()}
-        className="min-h-10 rounded-lg border border-current/20 px-3 py-2 text-sm font-semibold disabled:opacity-50">Try again</button>
+        className="min-h-9 rounded-lg border border-current/20 px-3 py-2 text-sm font-semibold disabled:opacity-50">Try again</button>
     </div>}
-    {loading&&<p role="status" className="mt-5 text-sm opacity-70">Loading credit options…</p>}
+    {loading&&<p role="status" className="mt-3 text-sm opacity-70">Loading credit options…</p>}
 
     {!loading&&catalog&&<>
-      {test&&<div role="status" className="mt-4 inline-flex items-center gap-2 rounded-full bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
+      {test&&<div role="status" className="mt-2 inline-flex items-center gap-2 rounded-full bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
         <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-500"/>Stripe test mode · No real charge
       </div>}
-      {live&&<p role="status" className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm font-semibold">Stripe live mode · A confirmed purchase initiates a real charge.</p>}
-      {!catalog.available&&<p role="status" className="mt-4 rounded-xl border border-current/10 bg-slate-500/5 p-3 text-sm opacity-75">{creditCatalogAvailabilityMessage(catalog.mode)}</p>}
+      {live&&<p role="status" className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-sm font-semibold">Stripe live mode · A confirmed purchase initiates a real charge.</p>}
+      {!catalog.available&&<p role="status" className="mt-2 rounded-md border border-current/10 bg-slate-500/5 p-2.5 text-sm opacity-75">{creditCatalogAvailabilityMessage(catalog.mode)}</p>}
 
-      {catalog.mode!=="live"&&<div className="mx-auto mt-5 w-full max-w-3xl">
+      {catalog.mode!=="live"&&<div className="mt-3 w-full">
         <CustomAiCreditTopUp locale={locale} enabled={Boolean(hasTestOffer)&&!busy}
           onCheckoutReconciled={onCheckoutReconciled}/>
       </div>}
 
-      {live&&catalog.available&&<div className="mt-5 space-y-4">
-        <label className="flex items-start gap-2 rounded-xl border border-amber-500/30 p-3 text-sm">
+      {live&&catalog.available&&<div className="mt-3 space-y-2.5">
+        <label className="flex items-start gap-2 rounded-md border border-amber-500/30 p-2.5 text-sm">
           <input type="checkbox" checked={liveAcknowledged} disabled={busy} onChange={event=>setLiveAcknowledged(event.target.checked)} className="mt-1"/>
           <span>I understand this is a real one-time payment, separate from my subscription.</span>
         </label>
-        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">{catalog.packs.map(pack=><article key={pack.priceId} className="rounded-xl border border-current/15 p-4">
-          <p className="text-2xl font-bold tabular-nums">{formatBuilderBillingAmount(locale,"USD",pack.amountUsdMinor)}</p>
+        <div className="grid items-start gap-2 sm:grid-cols-2 lg:grid-cols-3">{catalog.packs.map(pack=><article key={pack.priceId} className="rounded-md border border-current/15 p-2.5">
+          <p className="text-lg font-bold tabular-nums">{formatBuilderBillingAmount(locale,"USD",pack.amountUsdMinor)}</p>
           <p className="mt-1 text-sm opacity-75">{formatPackCreditValue(pack.creditUnits,locale)}</p>
-          <button type="button" disabled={busy||!liveAcknowledged} onClick={()=>void purchase(pack)} className="mt-4 min-h-11 w-full rounded-xl bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-slate-950">
+          <button type="button" disabled={busy||!liveAcknowledged} onClick={()=>void purchase(pack)} className="mt-2 min-h-10 w-full rounded-md bg-slate-950 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-slate-950">
             {busy?"Opening Stripe…":"Buy · Real payment"}</button>
         </article>)}</div>
       </div>}
     </>}
 
-    <details className="mt-5 border-t border-current/10 pt-3 text-xs leading-5 opacity-70">
+    <details className="mt-3 border-t border-current/10 pt-3 text-xs leading-relaxed opacity-70">
       <summary className="cursor-pointer font-medium">How do credit purchases work?</summary>
       <p className="mt-2">Credit purchases are one-time payments. We check payment status and add credits automatically. If you have a payment in progress, you can finish it safely before starting another.</p>
     </details>

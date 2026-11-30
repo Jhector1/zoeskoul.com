@@ -1,6 +1,7 @@
 "use client";
 
 import {useCallback, useEffect, useRef, useState} from "react";
+import { verifyDevelopmentPreviewDocument } from "@/lib/build/reactDevelopmentPreviewDocumentVerification";
 import type {ThumbnailStatus} from "@/lib/build/projectThumbnailRetry";
 import { registerDevelopmentHmrDocument, subscribeDevelopmentNavigation, sendDevelopmentNavigation, type DevelopmentNavigationState } from "@/lib/build/reactPreviewDevelopmentHmrIframeBridge";
 import {PreviewAddressBar} from "@zoeskoul/learner-workspace/runner/components/RemoteWebPreview";
@@ -31,7 +32,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   preview: RemoteWebPreviewDescriptor;
 }>) {
   const thumbnailStatus=(preview as RemoteWebPreviewDescriptor & {thumbnailStatus?:ThumbnailStatus}).thumbnailStatus;
-  const thumbnailMessage=thumbnailStatus==="waiting"?"Homepage capture scheduled":thumbnailStatus==="capturing"?"Capturing homepage…":thumbnailStatus==="retrying"?"Homepage capture will retry":thumbnailStatus==="failed"?"Thumbnail unavailable · retry from projects":null;
+  const thumbnailMessage=thumbnailStatus==="failed"?"Thumbnail unavailable · retry from projects":null;
   const root = isTrustedDevelopmentPreviewRoot(preview.src) ? preview.src : null;
   const [documentRoute,setDocumentRoute]=useState(ROOT_ROUTE);
   const [page,setPage]=useState(ROOT_ROUTE);
@@ -43,6 +44,12 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   const [delivery, setDelivery] = useState<Delivery>("loading");
   const unregisterFrame = useRef<(() => void) | null>(null);
   const latestProbe = useRef(0);
+  const probeController = useRef<AbortController | null>(null);
+  const cancelProbe = useCallback(() => {
+    latestProbe.current++;
+    probeController.current?.abort();
+    probeController.current = null;
+  }, []);
   // The src and key depend on explicit reload/recovery only, never on the
   // current route reported by the application.
   const documentUrl = root ? developmentPreviewDocumentUrl(root, documentRoute) : null;
@@ -51,7 +58,10 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     if(frame && root && documentUrl)unregisterFrame.current=registerDevelopmentHmrDocument(root,documentUrl,frame);
   },[root,documentUrl]);
 
-  useEffect(() => { setDelivery("loading"); latestProbe.current++; }, [documentUrl, refresh]);
+  useEffect(() => {
+    setDelivery("loading");
+    return cancelProbe;
+  }, [documentUrl, refresh, cancelProbe]);
   useEffect(() => {
     setDocumentRoute(ROOT_ROUTE);setPage(ROOT_ROUTE);setRefresh(0);setNavigationError(false);
     if(!root){setNavigation(null);return;}
@@ -85,6 +95,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   }
   function reload() {
     if (preview.state === "error") { preview.onRetry?.(); return; }
+    cancelProbe();
     setDelivery("loading");
     setNavigationError(false);
     setDocumentRoute(page);
@@ -92,18 +103,15 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   }
   async function verifyDocumentLoaded() {
     if (!documentUrl) return;
-    const probe = ++latestProbe.current;
-    try {
-      const response = await fetch(documentUrl, {
-        method:"HEAD",credentials:"omit",cache:"no-store",
-        signal:AbortSignal.timeout(12000),
-      });
-      if (latestProbe.current !== probe) return;
-      setDelivery(response.status === 200 && /^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "")
-        ? "delivered" : "unavailable");
-    } catch {
-      if (latestProbe.current === probe) setDelivery("unavailable");
-    }
+    cancelProbe();
+    const probe = latestProbe.current;
+    const controller = new AbortController();
+    probeController.current = controller;
+    setDelivery("loading");
+    const delivered = await verifyDevelopmentPreviewDocument({url:documentUrl,signal:controller.signal});
+    if (latestProbe.current !== probe || controller.signal.aborted) return;
+    probeController.current = null;
+    setDelivery(delivered ? "delivered" : "unavailable");
   }
 
   const message = !root && preview.src ? "Untrusted development preview URL." :
@@ -143,7 +151,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         referrerPolicy="no-referrer"
         className="h-full w-full border-0 bg-white"
         onLoad={() => {void verifyDocumentLoaded();}}
-        onError={() => setDelivery("unavailable")}
+        onError={() => {cancelProbe();setDelivery("unavailable");}}
       /> : null}
       {(!documentUrl || preview.state === "error" || delivery === "unavailable") ? <div
         role="status" className="absolute inset-0 grid place-items-center bg-white/95 p-5 text-center text-sm text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">

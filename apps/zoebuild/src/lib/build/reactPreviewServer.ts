@@ -2,11 +2,14 @@ import "server-only";
 
 import {
   BuildAccessError,
+  assertAuthenticatedBuildUser,
+  parseProjectSpecification,
   getBuildProjectCommand,
 } from "@zoeskoul/build-application";
 import {
   BuildPreparationError,
   createRegisteredProductionBuildJob,
+  createRegisteredDetachedProductionBuildJob,
   prepareRegisteredBuildArtifactPlan,
 } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
@@ -45,13 +48,13 @@ export function parseReactPreviewId(value: unknown) {
 export async function requireOwnedReactPreviewProject(args: Readonly<{
   access: Parameters<typeof getBuildProjectCommand>[0]["access"];
   buildProjectId: string;
-}>) {
+}>, readObject?: (key:string)=>Promise<Uint8Array|null>) {
   let project;
   try {
     project = await getBuildProjectCommand({
       access: args.access,
       buildProjectId: args.buildProjectId,
-      reader: createPrismaBuildProjectReader(prisma),
+      reader: createPrismaBuildProjectReader(prisma, readObject ? {readObject} : undefined),
     });
   } catch (error) {
     if (error instanceof BuildAccessError) {
@@ -91,6 +94,32 @@ export async function requireOwnedReactPreviewProject(args: Readonly<{
     ...project,
     specification,
   };
+}
+
+/** Current owner/stack/revision fence for control and data-plane reads.
+ * Never select workspace, history snapshots or managed binary bytes. No cached
+ * authorization: callers re-run this check after upstream reads as needed. */
+export async function requireOwnedReactPreviewHead(args: Parameters<typeof requireOwnedReactPreviewProject>[0]): Promise<{sourceVersion:number}> {
+  let ownerId: string;
+  try { ownerId = assertAuthenticatedBuildUser(args.access); }
+  catch (error) {
+    if (error instanceof BuildAccessError)
+      throw new ReactPreviewRequestError(error.code,error.message,error.code === "BUILD_AUTH_REQUIRED" ? 401 : 403);
+    throw error;
+  }
+  const projectId = typeof args.buildProjectId === "string" ? args.buildProjectId.trim() : "";
+  if (!projectId) throw new ReactPreviewRequestError("BUILD_PROJECT_NOT_FOUND","Project not found.",404);
+  const row = await prisma.buildProject.findFirst({where:{id:projectId,status:{not:"archived"},
+    codeProject:{ownerId,archivedAt:null}},select:{stackId:true,specification:true,
+    codeProject:{select:{currentVersion:true}}}});
+  if (!row) throw new ReactPreviewRequestError("BUILD_PROJECT_NOT_FOUND","Project not found.",404);
+  const specification = row.specification == null ? null : parseProjectSpecification(row.specification);
+  if (row.stackId !== "tanstack-start-v1" || specification?.stackId !== "tanstack-start-v1")
+    throw new ReactPreviewRequestError("BUILD_PREVIEW_UNSUPPORTED","Trusted live preview requires a registered TanStack Start project.",409);
+  const sourceVersion=row.codeProject.currentVersion;
+  if (!Number.isSafeInteger(sourceVersion) || sourceVersion<1)
+    throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
+  return {sourceVersion};
 }
 
 export async function createOwnedReactPreviewBuildRequest(args: Readonly<{
@@ -186,15 +215,15 @@ export async function createOwnedReactPreviewBuildRequest(args: Readonly<{
  * IMPORTANT: this is only an authority primitive; it does not create a
  * development lease, expose an update route, or authorize HMR transport.
  */
-export async function createOwnedReactPreviewBuildRequestFromSavedSource(args: Readonly<{
+async function prepareOwnedSavedPreviewSource(args: Readonly<{
   access: Parameters<typeof getBuildProjectCommand>[0]["access"];
   buildProjectId: string;
   sourceVersion: unknown;
-}>) {
+}>, readObject?: (key:string)=>Promise<Uint8Array|null>) {
   const project = await requireOwnedReactPreviewProject({
     access: args.access,
     buildProjectId: args.buildProjectId,
-  });
+  },readObject);
 
   if (
     !Number.isSafeInteger(args.sourceVersion) ||
@@ -243,13 +272,33 @@ export async function createOwnedReactPreviewBuildRequestFromSavedSource(args: R
     );
   }
 
+  return {
+    buildProjectId: project.buildProjectId,
+    specification: project.specification,
+    workspace,
+    sourceVersion: project.sourceVersion,
+  };
+}
+
+type SavedPreviewInput = Parameters<typeof prepareOwnedSavedPreviewSource>[0];
+
+export async function createOwnedReactPreviewBuildRequestFromSavedSource(args: SavedPreviewInput) {
+  const source = await prepareOwnedSavedPreviewSource(args);
   try {
-    return createRegisteredProductionBuildJob({
-      buildProjectId: project.buildProjectId,
-      specification: project.specification,
-      workspace,
-      sourceVersion: project.sourceVersion,
-    });
+    return createRegisteredProductionBuildJob(source);
+  } catch (error) {
+    if (error instanceof BuildPreparationError) {
+      throw new ReactPreviewRequestError(error.code, error.message, 409);
+    }
+    throw error;
+  }
+}
+
+/** Same persisted-source and dependency approval checks as the inline lane. */
+export async function createOwnedDetachedReactPreviewSourceFromSavedSource(args: SavedPreviewInput, readObject?: (key:string)=>Promise<Uint8Array|null>) {
+  const source = await prepareOwnedSavedPreviewSource(args,readObject);
+  try {
+    return createRegisteredDetachedProductionBuildJob(source);
   } catch (error) {
     if (error instanceof BuildPreparationError) {
       throw new ReactPreviewRequestError(error.code, error.message, 409);

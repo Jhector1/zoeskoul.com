@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 const read=(p:string)=>readFileSync(new URL(p,import.meta.url),"utf8");
 const adopt=read("./adoptRestoredReactDependencyLock.ts");
 const route=read("../../app/api/build/projects/[buildProjectId]/dependency-lock/bootstrap/route.ts");
-const preview=read("../../components/builder/useReactVitePreview.ts");
+const preview=read("../../components/builder/useProjectDevelopmentPreview.ts");
 const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
 describe("V12K12K3 automatic saved-history dependency restoration",()=>{
   it("never regenerates an existing historical lock and never overwrites an approval",()=>{

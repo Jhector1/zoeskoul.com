@@ -14,10 +14,17 @@ import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
 import {loadHydratedManagedBinaryRevision, prepareAndCommitManagedBinaryRevision} from "./managedBinaryCommit";
 import {createDurableManagedBinaryUploader} from "./managedBinaryUploadJournal";
 import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
+import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
 import {inspectPrivatePng} from "./privatePngInspector";
+import {canAdmitManagedNativeRaster} from "./managedNativeRasterPolicy";
 import {hydrateVerifiedManagedBinaryWorkspace} from "./managedBinaryWorkspace";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
-import {generalManagedProjectEligible,managedBinaryWriteLane} from "./managedBinaryPrismaPolicy";
+import {generalManagedProjectEligible,managedBinaryWriteLane,managedBinaryCatalogProjectEnabled,managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
+
+import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
+
+/** Trusted server constructor options, never serialized into an API request. */
+export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[]}>;
 
 /** Disposable rehearsal only. The local browser mode also requires an exact
  * database-created owner/project/nonce marker. Production remains denied.
@@ -72,13 +79,13 @@ async function requireManagedWriteLane(client:PrismaClient,projectId:string,owne
 /** Reuse the actual source-save writer, validator and dependency invalidation.
  * Undefined means the selected legacy project has no managed PNGs and can use
  * the ordinary source writer. A failed managed operation NEVER falls back.
- * Non-PNG formats have not passed full decoder/manifest parity; refuse mixed
- * eligible-image saves in this pilot rather than invent a decoder.
+ * JPEG/WebP native uploads are admitted only in an existing managed project
+ * within the exact local catalog rollout. Catalog derivatives remain pinned.
  */
 export async function savePilotManagedBinarySource(
   client: PrismaClient,
   input: BuildSourceSavePersistenceInput,
-  options: Readonly<{createRevision?:boolean}> = {},
+  options: ManagedSourceWriterOptions = {},
   trustedDependencyMode?: "automatic" | "explicit",
 ): Promise<BuildSourceSavePersistenceResult | null | undefined> {
   const general = (await requireManagedWriteLane(client,input.buildProjectId,input.ownerId)) === "general";
@@ -99,34 +106,64 @@ export async function savePilotManagedBinarySource(
   const head = await readHead();
   if (!head) return null;
   if (head.codeProject.currentVersion !== input.baseVersion) return conflict(head);
+  const catalogSelected = managedBinaryCatalogProjectEnabled(scope.buildProjectId);
+  const allowCatalogVariants = general && managedBinaryCatalogWritesEnabled(scope);
+  if (catalogSelected && (!allowCatalogVariants || !generalManagedProjectEligible(head))) {
+    throw new BuildSourceInputError("Managed catalog project scope is not eligible.");
+  }
+  if (options.verifiedManagedVariants !== undefined && (!allowCatalogVariants || trustedDependencyMode || !options.verifiedManagedVariants.length)) {
+    throw new BuildSourceInputError("Managed catalog selection requires a trusted enabled source writer.");
+  }
   if (general && !generalManagedProjectEligible(head)) return undefined; // legacy writer independently rejects a managed head
   if (head.codeProject.visibility !== "private") throw new BuildSourceInputError("Managed source requires a private project.");
   const parsed = parseBuildWorkspaceMutation(input.workspace);
   if (parsed.language !== head.codeProject.language) throw new BuildWorkspaceMutationError([
     "Workspace language cannot change during a ZoeBuild source save.",
   ]);
-  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general});
+  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants});
   const existing = await port.readOwnedRevision({scope,sourceVersion:input.baseVersion});
   if (!existing) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
   const hasPng = parsed.nodes.some(node => node.kind === "file" && node.binary?.mimeType === "image/png");
+  const hasCatalogFormat = parsed.nodes.some(node => node.kind === "file" && node.binary && ["image/jpeg","image/webp","image/avif","video/mp4"].includes(node.binary.mimeType));
   // Bootstrap must use a server-selected mode, not a browser-controlled clientInstanceId.
   const bootstrap = input.clientInstanceId === "zoebuild-lock-bootstrap";
-  if (existing.kind === "legacy" && (trustedDependencyMode || !hasPng)) return undefined;
+  if (options.verifiedManagedVariants !== undefined && existing.kind !== "legacy") {
+    throw new BuildSourceInputError("Initial managed catalog migration requires a legacy source revision.");
+  }
+  if (existing.kind === "managed" && existing.revision.bindings.some(b=>b.variant) && !allowCatalogVariants) {
+    throw new BuildSourceInputError("Managed catalog source writes are disabled.");
+  }
+  if (existing.kind === "legacy" && (trustedDependencyMode || (!hasPng && !(allowCatalogVariants && hasCatalogFormat) && options.verifiedManagedVariants === undefined))) return undefined;
   if (bootstrap !== Boolean(trustedDependencyMode) ||
       (options.createRevision === false) !== (trustedDependencyMode === "automatic")) {
     throw new BuildSourceInputError("Managed dependency preparation requires a trusted server writer.");
   }
-  const unsupported = new Set(["image/jpeg","image/webp","image/avif"]);
-  if (parsed.nodes.some(node => node.kind === "file" && node.binary && unsupported.has(node.binary.mimeType))) {
-    throw new BuildSourceInputError("Managed source supports PNG only; other eligible image formats are not yet enabled.");
-  }
-  // Require the browser's checksum for managed PNGs so a newly saved workspace
-  // matches the checksum-bearing canonical hydration used by Runner attestation.
+  const unsupported = new Set(["image/jpeg","image/webp","image/avif","video/mp4"]);
+  const prior = new Map(existing.kind === "managed" ? existing.revision.bindings.map(b=>[b.nodeId,b] as const) : []);
+  const selected = new Map((options.verifiedManagedVariants ?? []).map(v=>[v.nodeId,v.asset] as const));
+  // Check candidate checksums and catalog identity before any upload. New
+  // JPEG/WebP bytes require the scoped native decoder and durable journal.
   for (const node of parsed.nodes) {
-    if (node.kind!=="file" || node.binary?.mimeType!=="image/png") continue;
-    const digest=createHash("sha256").update(Buffer.from(node.binary.data,"base64")).digest("hex");
-    if (node.binary.checksum!==`sha256:${digest}`) {
-      throw new BuildSourceInputError("Managed PNG import requires a matching SHA-256 checksum. Re-import using the FullIDE editor.");
+    if (node.kind!=="file" || !node.binary) continue;
+    const binary=node.binary;
+    if (binary.mimeType !== "image/png" && !unsupported.has(binary.mimeType)) continue;
+    // Preserve the previous non-catalog MP4 admission behavior.
+    if (binary.mimeType === "video/mp4" && !allowCatalogVariants) continue;
+    if (binary.mimeType !== "image/png" && !allowCatalogVariants) {
+      throw new BuildSourceInputError("Managed source supports PNG only; other eligible image formats are not yet enabled.");
+    }
+    const digest=createHash("sha256").update(Buffer.from(binary.data,"base64")).digest("hex");
+    if (binary.checksum!==`sha256:${digest}`) {
+      throw new BuildSourceInputError(binary.mimeType === "image/png" ? "Managed PNG import requires a matching SHA-256 checksum. Re-import using the FullIDE editor." : "Managed binary requires a matching SHA-256 checksum. Re-import using the FullIDE editor.");
+    }
+    if (binary.mimeType === "image/png") continue;
+    const binding=selected.get(node.id) ?? prior.get(node.id);
+    if (canAdmitManagedNativeRaster({mimeType:binary.mimeType,
+        scopedCatalog:allowCatalogVariants, managedHead:existing.kind === "managed",
+        hasCatalogBinding:Boolean(binding?.variant), serverSelected:selected.has(node.id)})) continue;
+    if (!allowCatalogVariants || !binding?.variant || binding.sha256!==digest ||
+        binding.mimeType!==binary.mimeType || binding.byteLength!==binary.sizeBytes) {
+      throw new BuildSourceInputError("Managed source requires an exact verified catalog variant for non-PNG media.");
     }
   }
   // Lazily resolve the trusted object store; no R2 secret access for legacy/no-op paths.
@@ -136,7 +173,7 @@ export async function savePilotManagedBinarySource(
     read: key => (objectStore ??= createZoeBuildPrivateR2ObjectStore()).read(key),
   };
   const before = existing.kind === "legacy" ? parseBuildWorkspaceMutation(head.codeProject.workspace)
-    : await loadHydratedManagedBinaryRevision({scope,sourceVersion:input.baseVersion,port,readObject:key=>store.read(key)});
+    : await loadHydratedManagedBinaryRevision({scope,sourceVersion:input.baseVersion,port,readObject:readManagedBinaryR2Object});
   if (!before) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
   const previousWorkspace = parseBuildWorkspaceMutation(before);
   if (trustedDependencyMode) {
@@ -166,17 +203,22 @@ export async function savePilotManagedBinarySource(
     return {sourceVersion: input.baseVersion,changed:false,workspaceChanged:false,updatedAt:current.codeProject.updatedAt.toISOString()};
   }
   const uploader = createDurableManagedBinaryUploader({scope,baseVersion:input.baseVersion,client,store,
-    inspectPng:async bytes=>inspectPrivatePng(bytes),general});
+    inspectPng:async bytes=>inspectPrivatePng(bytes),general,
+    inspectRaster:allowCatalogVariants && existing.kind === "managed"
+      ? async (bytes,mimeType) => (await import("./privateNativeRasterInspector")).inspectPrivateNativeRaster(bytes,mimeType)
+      : undefined});
   let committed: Awaited<ReturnType<typeof prepareAndCommitManagedBinaryRevision>>;
   try {
     committed = await prepareAndCommitManagedBinaryRevision({scope,baseVersion:input.baseVersion,
       previous:existing.kind === "managed" ? existing.revision : {...scope,sourceVersion:input.baseVersion,bindings:[]},
-      workspace,upload:uploader.upload,journal:uploader.journal,port});
+      workspace,verifiedVariants:options.verifiedManagedVariants,upload:uploader.upload,journal:uploader.journal,port});
   } catch (error) {
     // R2 staging may see a stale base before the DB CAS, or the DB may reject
     // concurrent Serializable writes. Preserve the domain's conflict response.
     const current = await readHead();
     if (current && current.codeProject.currentVersion !== input.baseVersion) return conflict(current);
+    if (error instanceof ManagedBinaryRevisionError && error.code === "MANAGED_NATIVE_RASTER_DECODE_INVALID")
+      throw new BuildSourceInputError("JPEG or WebP image failed safe decoding. Existing source is unchanged.");
     if (error instanceof ManagedBinaryRevisionError && error.code === "MANAGED_UPLOAD_STORAGE_LIMIT")
       throw new BuildSourceInputError("Managed image storage limit reached. Existing saved versions are preserved.");
     throw error;
@@ -219,7 +261,7 @@ export async function restorePilotManagedBinaryHistory(client: PrismaClient, arg
   // before any source mutation. The returned workspace is not persisted inline.
   const hydrated=await hydrateVerifiedManagedBinaryWorkspace({scope,revision:target.revision,
     sourceVersion:args.restoreVersion,stored:target.snapshot,
-    readObject:key=>createZoeBuildPrivateR2ObjectStore().read(key)});
+    readObject:readManagedBinaryR2Object});
   parseBuildWorkspaceMutation(hydrated);
   const sourceVersion=args.expectedVersion+1;
   const restored=await port.commitOwnedRevision({scope,expectedBaseVersion:args.expectedVersion,sourceVersion,

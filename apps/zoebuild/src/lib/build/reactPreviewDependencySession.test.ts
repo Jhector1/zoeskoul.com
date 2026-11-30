@@ -3,7 +3,6 @@ import type { WorkspaceSyncEntry } from "@zoeskoul/code-contracts";
 import { previewDependencySnapshotChanged } from "./reactPreviewDependencySession";
 import { mayAutoRecoverReactPreviewDependencies } from "./reactPreviewDependencyRecovery";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 const f = (path: string, content: string): WorkspaceSyncEntry => ({kind: "file", path, content});
 const v1 = [f("package.json", "{\"name\":\"v1\"}"), f("src/App.tsx", "Old")];
@@ -25,12 +24,11 @@ describe("K18 dependency-aware preview session transitions", () => {
     expect(mayAutoRecoverReactPreviewDependencies({status:409,code:"BUILD_DEPENDENCY_MANIFEST_UNSUPPORTED",message:"Project dependencies require owner-approved, versioned resolution."})).toBe(true);
     expect(mayAutoRecoverReactPreviewDependencies({status:409,code:"BUILD_DEPENDENCY_MANIFEST_UNSUPPORTED",message:"Project dependency signature was not issued by ZoeBuild."})).toBe(false);
   });
-  it("the existing hook routes changed snapshots and specific sync failures into its one-shot restart", () => {
-    const hook=readFileSync(join(process.cwd(),"src/components/builder/useReactVitePreview.ts"),"utf8");
-    expect(hook).toContain("decideTanstackPreviewSync({");
-    expect(hook).not.toContain('/sync`');
-    expect(hook).toContain('throw new Error("PREVIEW_RESTART_REQUIRED")');
-    expect(hook).toContain('await cancelCurrent();');
-    expect(hook).toContain('await start();');
+  it("native lifecycle uses a source-fenced restart after a trusted update rejection",()=>{
+    const lifecycle=readFileSync(new URL("./reactPreviewDevelopmentEditorLifecycle.ts",import.meta.url),"utf8");
+    expect(lifecycle).toContain('error.code==="RESTART_REQUIRED"');
+    expect(lifecycle).toContain('attemptedAction==="update"');
+    expect(lifecycle).toContain("session=await input.controller.restart(version)");
+    expect(lifecycle).toContain("selectedVersion !== session.sourceVersion");
   });
 });

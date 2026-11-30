@@ -17,7 +17,7 @@ import { resolveTrustedBuildOperation } from "./trustedBuildOperations.js";
 import { trustedRuntimeCommandEnv } from "./runtimeCommandEnv.js";
 import { workspaceRuntimeEnvironment } from "../workspace/workspaceFilesystemPolicy.js";
 import { trustedPnpmWorkspaceEnvironment } from "./trustedPnpmWorkspaceEnvironment.js";
-import { bootstrapLockCacheKey, resolveBootstrapLockOnce } from "./dependencyLockBootstrapCache.js";
+import { bootstrapLockCacheKey, registeredStarterBootstrapLockCacheKey, resolveBootstrapLockOnce } from "./dependencyLockBootstrapCache.js";
 import { reportTrustedBuildFailure } from "./trustedBuildFailureDiagnostics.js";
 import { startTrustedInstallProgressDiagnostics } from "./trustedInstallProgressDiagnostics.js";
 export { classifyTrustedBuildFailure as classifyDependencyBootstrapFailure } from "./trustedBuildFailureDiagnostics.js";
@@ -76,6 +76,19 @@ export function buildDependencyLockBootstrapContainerOptions(args: Readonly<{
       Tmpfs: { ...sandboxProfile.tmpfs },
     },
   };
+}
+
+/** One identity contract for registry-only lock production and consumption. */
+export function registeredStarterLockIdentity(
+  files: readonly Readonly<{path:string;content:string}>[], imageId:string,
+  command:readonly string[] = ["pnpm","install","--lockfile-only","--ignore-scripts"],
+): string {
+  return registeredStarterBootstrapLockCacheKey({
+    files, imageId,
+    resolverPolicy: JSON.stringify([process.arch, buildDependencyLockBootstrapContainerOptions({
+      workspaceDir: "/registered-starter-identity", command,
+    })]),
+  });
 }
 
 async function waitForBootstrapContainer(
@@ -137,15 +150,15 @@ export async function executeDependencyLockBootstrap(
 ): Promise<DependencyLockBootstrapExecutionResponseV1> {
   const plan = resolveTrustedBuildOperation(request);
 
-  assertRegisteredDependencyBootstrapFiles({
+  const authorizedStarterFiles = assertRegisteredDependencyBootstrapFiles({
     stackId: request.stackId,
     templateId: request.templateId,
     buildProjectId: request.buildProjectId,
     files: request.files,
   });
 
-  // Cache only verified successful lockfile outputs and only for the SAME
-  // owned project + exact file bytes + trusted command + runtime image.
+  // Private requests retain project-scoped cache identity. The only shared
+  // artifact is a successful lock generated from registry-owned starter bytes.
   // No request sourceVersion in the key: history restores advance the CAS
   // token without changing the package inputs. The caller still revalidates
   // ownership and the source-version fence on every request.
@@ -158,12 +171,16 @@ export async function executeDependencyLockBootstrap(
     .then(image => typeof image.Id === "string" && /^sha256:[a-f0-9]{64}$/.test(image.Id)
       ? image.Id : null)
     .catch(() => null);
-  const cacheKey = bootstrapLockCacheKey({
-    projectId: request.buildProjectId,
-    files: request.files,
-    command: plan.command,
-    image: imageId ?? sandboxImage,
-  });
+  const starterFiles = imageId ? authorizedStarterFiles : null;
+  const sharedStarter = starterFiles !== null && imageId !== null;
+  const cacheKey = sharedStarter
+    ? registeredStarterLockIdentity(starterFiles, imageId, plan.command)
+    : bootstrapLockCacheKey({
+        projectId: request.buildProjectId,
+        files: request.files,
+        command: plan.command,
+        image: imageId ?? sandboxImage,
+      });
   let persistentHit = false;
   const resolved = await resolveBootstrapLockOnce(cacheKey, async () => {
     if (imageId) {
@@ -175,7 +192,7 @@ export async function executeDependencyLockBootstrap(
     }
     const startedAt = Date.now();
     const workspaceDir = await createWorkspace(
-      request.files.map((file) => ({
+      (starterFiles ?? request.files).map((file) => ({
         path: file.path,
         content: file.content,
       })),
@@ -189,10 +206,14 @@ export async function executeDependencyLockBootstrap(
       // createWorkspace already normalized the initial, dependency-free tree.
       // No duplicate recursive chmod before a trusted one-shot container.
       container = await docker.createContainer(
-        buildDependencyLockBootstrapContainerOptions({
-          workspaceDir,
-          command: plan.command,
-        }),
+        {
+          ...buildDependencyLockBootstrapContainerOptions({
+            workspaceDir,
+            command: plan.command,
+          }),
+          // Resolve against exactly the image whose identity keys the result.
+          ...(sharedStarter ? { Image: imageId } : {}),
+        },
       );
 
       await container.start();
@@ -244,6 +265,7 @@ export async function executeDependencyLockBootstrap(
   });
   console.info("RUNNER trusted dependency bootstrap cache", {
     mode: resolved.mode === "resolved" && persistentHit ? "persistent-hit" : resolved.mode,
+    scope: sharedStarter ? "registered-starter" : "project",
   });
   return {
     ok: true,

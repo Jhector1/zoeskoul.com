@@ -1,3 +1,5 @@
+import { copyFileSync as copyRecoveryFixture } from "node:fs";
+import { dirname as recoveryDir, join as recoveryJoin } from "node:path";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -17,17 +19,30 @@ async function freePort() {
   return port;
 }
 
-async function temporaryApp({ failHealth = false } = {}) {
+async function temporaryApp({ failHealth = false, failRoute = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'zoebuild-dev-startup-test-'));
   const app = join(root, 'apps', 'zoebuild');
   const scripts = join(app, 'scripts');
   await mkdir(scripts, { recursive: true });
   await copyFile(source, join(scripts, 'zoebuild-dev-verified.mjs'));
+  await copyFile(join(dirname(source),'zoebuild-dev-profile.mjs'),join(scripts,'zoebuild-dev-profile.mjs'));
+  await copyFile(join(dirname(source),'zoebuild-dev-route-readiness.mjs'),join(scripts,'zoebuild-dev-route-readiness.mjs'));
+  copyRecoveryFixture(new URL("./zoebuild-dev-recovery.mjs", import.meta.url), recoveryJoin(recoveryDir(join(scripts, 'zoebuild-dev-verified.mjs')), "zoebuild-dev-recovery.mjs"));
   await writeFile(join(app, 'package.json'), JSON.stringify({ private:true, scripts: {
     'dev:server':'node fake-server.mjs',
   } }, null, 2));
   await writeFile(join(app, 'fake-server.mjs'), `import { createServer } from 'node:http';
-    const s = createServer((req,res) => { res.writeHead(200, {'Content-Type':'text/plain'}); res.end('ok'); });
+    if(process.env.ZOEBUILD_MANAGED_R2_READS!=='1'||process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED!=='true')throw new Error('profile missing');
+    const s = createServer((req,res) => {
+      if(req.method==='POST'){
+        if(req.headers.cookie||req.headers.authorization||req.headers['x-zoebuild-preview-authority'])throw Error('probe sent credentials');
+        if(${failRoute}&&req.url.endsWith('/read-access')){res.writeHead(404,{'Content-Type':'text/html'});res.end('missing');return;}
+        const authority=req.url==='/api/internal/build/preview-source-authority';
+        res.writeHead(authority?403:401,{'Content-Type':'application/json'});
+        res.end(JSON.stringify(authority?{ok:false}:{ok:false,code:'BUILD_AUTH_REQUIRED'}));return;
+      }
+      res.writeHead(200, {'Content-Type':'text/plain'}); res.end('ok');
+    });
     s.listen(Number(process.env.ZOEBUILD_DEV_PORT), '127.0.0.1');
     process.on('SIGTERM', () => s.close(() => process.exit(0)));
     process.on('SIGINT', () => s.close(() => process.exit(0)));
@@ -48,7 +63,7 @@ async function temporaryApp({ failHealth = false } = {}) {
 function execWrapper(app, port, args = []) {
   const child = spawn(process.execPath, [app.launcher, ...args], {
     cwd: app.app,
-    env: { ...process.env, ZOEBUILD_DEV_PORT: String(port), ZOEBUILD_DEV_START_TIMEOUT_MS: '10000', ZOEBUILD_DEV_WATCH_INTERVAL_MS: '30000' },
+    env: { ...process.env, ZOEBUILD_MANAGED_R2_READS:'0', ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED:'false', ZOEBUILD_DEV_PORT: String(port), ZOEBUILD_DEV_START_TIMEOUT_MS: '10000', ZOEBUILD_DEV_WATCH_INTERVAL_MS: '30000' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -94,7 +109,8 @@ test('successful startup checks health and stops only its own server', async () 
   const port = await freePort();
   const run = execWrapper(app, port);
   try {
-    await until(() => run.readOutput().includes('ZOEBUILD_DEV_INFRA=READY'));
+    await until(() => run.readOutput().includes('ZOEBUILD_DEV_APPLICATION=READY'));
+    assert.match(run.readOutput(), /ZOEBUILD_DEV_ROUTE_READINESS=PASS/);
     assert.equal(await probe(port), true);
     assert.match(run.readOutput(), /ZOEBUILD_DEV_MONITOR=ENABLED/);
     run.child.kill('SIGTERM');
@@ -132,4 +148,19 @@ test('already occupied port safely stops without touching existing listener', as
     await new Promise(resolve => server.close(resolve));
     await rm(app.root, { force: true, recursive: true });
   }
+});
+
+
+test('HTML 404 on critical route fails application readiness and stops only owned server', async () => {
+  const app = await temporaryApp({failRoute:true});
+  const port = await freePort();
+  const run = execWrapper(app,port);
+  try {
+    const result=await run.done;
+    assert.notEqual(result.code,0);
+    assert.match(result.output,/"route":"read-access","ok":false,"status":404,"reason":"non_json_response"/);
+    assert.match(result.output,/ZOEBUILD_DEV_APPLICATION=FAILED_SERVER_STOPPING/);
+    assert.doesNotMatch(result.output,/ZOEBUILD_DEV_APPLICATION=READY/);
+    assert.equal(await probe(port),false);
+  } finally {run.child.kill('SIGTERM');await rm(app.root,{force:true,recursive:true});}
 });

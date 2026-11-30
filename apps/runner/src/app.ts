@@ -1,5 +1,5 @@
 import express from "express";
-import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, DETACHED_WORKER_CONTENT_TYPE, observeReleaseFlags } from "@zoeskoul/build-executor-contracts";
 import { requireServiceAuth } from "./middleware/serviceAuth.js";
 import { executionPoolGuard } from "./middleware/executionPoolGuard.js";
 import { claimLearningIdeWindowRoute } from "./routes/sessions.ide.claim.js";
@@ -21,7 +21,7 @@ import { activeSessionsRoute } from "./routes/sessions.active.js";
 import { reattachAdminSessionRoute } from "./routes/sessions.admin.reattach.js";
 import { validateBuildJobRoute } from "./routes/build.jobs.validate.js";
 import { executeBuildDependencyLockBootstrapRoute } from "./routes/build.jobs.dependencyLockBootstrap.js";
-import { executeBuildProductionRoute } from "./routes/build.jobs.productionBuild.js";
+import { executeBuildProductionRoute, guardDetachedWorkerBody } from "./routes/build.jobs.productionBuild.js";
 import { startBuildPreviewOperationRoute, statusBuildPreviewOperationRoute, cancelBuildPreviewOperationRoute } from "./routes/build.previews.operations.js";
 import { syncBuildPreviewRoute } from "./routes/build.previews.sync.js";
 import { updateTanstackDevelopmentPreviewRoute } from "./routes/build.previews.developmentUpdate.js";
@@ -109,7 +109,7 @@ app.use(requireServiceAuth);
 // Authenticated healthcheck for Caddy/smoke tests.
 app.get("/health", (_req, res) => {
   res.status(200).json({ ok: true, stats: getSessionStats(),
-    ...(process.env.RUNNER_EXECUTION_POOL === "zoebuild" ? {zoebuildDeployment: zoebuildDeploymentSnapshot()} : {}),
+    ...(process.env.RUNNER_EXECUTION_POOL === "zoebuild" ? {zoebuildDeployment: zoebuildDeploymentSnapshot(), zoebuildFlags: observeReleaseFlags("runner", process.env, process.env.NODE_ENV)} : {}),
   });
 });
 
@@ -151,6 +151,10 @@ app.get("/metrics", async (_req, res) => {
 
 app.post("/build/jobs/validate", validateBuildJobRoute);
 app.post("/build/jobs/dependency-lock-bootstrap", executeBuildDependencyLockBootstrapRoute);
+// Only this service-authenticated endpoint accepts the raw framed candidate.
+// The existing JSON limit and all other routes are unchanged.
+app.post("/build/jobs/production-build", guardDetachedWorkerBody,
+  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
 app.post("/build/jobs/production-build", executeBuildProductionRoute);
 app.post("/build/previews/operations/start", startBuildPreviewOperationRoute);
 app.post("/build/previews/operations/:operationId/status", statusBuildPreviewOperationRoute);

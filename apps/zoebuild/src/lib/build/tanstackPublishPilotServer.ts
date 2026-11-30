@@ -1,3 +1,4 @@
+import {hasUnpublishedZoeMediaReferences} from "./zoeMediaPreviewReference";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getBuildProjectCommand, resolveBuildAccess } from "@zoeskoul/build-application";
@@ -91,6 +92,7 @@ export async function runPrivatePublish(req:Request, ctx:{params:Promise<{buildP
     stage="read";
     const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma)});
     if (!project) return reply("BUILD_PROJECT_NOT_FOUND",404);
+    if(hasUnpublishedZoeMediaReferences(project.workspace)) return reply("BUILD_PUBLISH_MEDIA_NOT_READY",409);
     const sourceVersion=activate ? project.sourceVersion : Number(versionText);
     if (!Number.isSafeInteger(sourceVersion) || sourceVersion<1 || project.status==="archived" || project.sourceVersion!==sourceVersion || project.stackId!=="tanstack-start-v1" || !project.specification)
       return reply("BUILD_PILOT_SOURCE_OR_STACK_INVALID",409);

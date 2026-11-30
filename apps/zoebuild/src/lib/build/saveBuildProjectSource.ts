@@ -1,5 +1,6 @@
 import "server-only";
 import {managedBinaryWriteLane} from "./managedBinaryPrismaPolicy";
+import type {ManagedSourceWriterOptions} from "./managedBinaryPilotSourceWriter";
 
 import {
   BuildSourceConflictError,
@@ -28,7 +29,7 @@ function toPrismaJson(value: unknown): Prisma.InputJsonValue {
 
 export function createPrismaBuildProjectSourceWriter(
   client: PrismaClient,
-  options: Readonly<{createRevision?:boolean}> = {},
+  options: ManagedSourceWriterOptions = {},
   trustedDependencyMode?: "automatic" | "explicit",
 ): BuildProjectSourceWritePort {
   return {
@@ -39,6 +40,9 @@ export function createPrismaBuildProjectSourceWriter(
         const rehearsed = await (await import("./managedBinaryPilotSourceWriter"))
           .savePilotManagedBinarySource(client, input, options, trustedDependencyMode);
         if (rehearsed !== undefined) return rehearsed;
+      }
+      if (options.verifiedManagedVariants !== undefined) {
+        throw new BuildSourceInputError("Managed catalog selection cannot fall back to inline source storage.");
       }
       return client.$transaction(async (tx) => {
         const userId = input.ownerId.trim();

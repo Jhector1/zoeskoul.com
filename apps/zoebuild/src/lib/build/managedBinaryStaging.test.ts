@@ -32,6 +32,17 @@ describe("AI4B4E2A isolated native R2 staging",()=>{
   expect(result.revision.bindings[0].path).toBe("public/assets/images/hero.png");
   expect(upload).toHaveBeenCalledOnce();expect(journal).toHaveBeenCalledOnce();
  });
+ it("stages ordinary JPEG and preserves its binding on rename",async()=>{
+  const bytes=Uint8Array.of(255,216,255,217);
+  const jpeg={...image("file_img","folder_img",bytes),name:"hero.jpeg",binary:{...image("file_img","folder_img",bytes).binary!,mimeType:"image/jpeg"}};
+  const n=nodes();n[3]=jpeg;
+  const upload=vi.fn(async()=>asset(bytes,{mimeType:"image/jpeg"}));
+  const {result}=await run({nodes:n,upload});expect(result.revision.bindings[0].mimeType).toBe("image/jpeg");expect(upload).toHaveBeenCalledOnce();
+  n[3]={...jpeg,name:"renamed.jpg"};upload.mockClear();
+  const next=await run({nodes:n,upload,previous:result.revision,baseVersion:7});
+  expect(next.result.revision.bindings[0].path).toBe("public/assets/images/renamed.jpg");
+  expect(next.result.revision.bindings[0].assetId).toBe(result.revision.bindings[0].assetId);expect(upload).not.toHaveBeenCalled();
+ });
  it("does not reupload unchanged content after rename",async()=>{
   const prior=await asset();const old:ManagedBinaryRevision={...scope,sourceVersion:6,bindings:[{...prior,nodeId:"file_img",path:"public/assets/images/old.png"}]};
   const {result,upload}=await run({previous:old});

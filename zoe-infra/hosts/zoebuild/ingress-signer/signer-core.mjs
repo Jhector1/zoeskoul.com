@@ -13,6 +13,7 @@ const HOP_FIELDS = new Set([
   "transfer-encoding", "proxy-authenticate", "proxy-authorization", "host",
   ...SIGNED_FIELDS, ...EDGE_FIELDS,
   "x-forwarded-for", "x-real-ip", "cf-connecting-ip",
+  "x-zoebuild-admin-monitor-secret",
 ]);
 
 function equalSecret(supplied, expected) {
@@ -76,6 +77,10 @@ export function createSignerHandler({ edgeSecret, signingKey, upstreamHost, upst
     }
     if (!pathname.startsWith("/") || !req.method || !/^[A-Z]+$/.test(req.method)) {
       reject(400, "Invalid request target");
+      return;
+    }
+    if (pathname === "/api/internal/admin/feature-flags" || pathname.startsWith("/api/internal/admin/feature-flags/")) {
+      reject(404, "Not found");
       return;
     }
     const timestamp = String(Math.floor(now() / 1000));

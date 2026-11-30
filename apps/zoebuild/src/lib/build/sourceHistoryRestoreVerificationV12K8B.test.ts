@@ -23,7 +23,11 @@ describe("historical source restore activation", () => {
     expect(restoreWriter).toContain("parseBuildWorkspaceMutation(previous.snapshot)");
     expect(restoreWriter).toContain("settings: json(savedSettings)");
     // A version selection updates the head with CAS but must not add a saved revision.
-    expect(restoreWriter).toContain("createRevision: false");
+    expect(restoreWriter).toContain("createRevision: tanstack");
+    expect(restoreWriter).toContain('const tanstack = stackId === "tanstack-start-v1"');
+    expect(restoreWriter).toContain("revisionNote: tanstack ? ORDINARY_HISTORY_RESTORE_NOTE");
+    expect(restoreWriter).toContain("committed?.note !== ORDINARY_HISTORY_RESTORE_NOTE");
+    expect(route).toContain("notIn:[...MANAGED_INTERNAL_HISTORY_NOTES,ORDINARY_HISTORY_RESTORE_NOTE]");
     expect(route).not.toContain("decoded.workspace");
   });
 });

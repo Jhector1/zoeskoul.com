@@ -280,12 +280,17 @@ export function normalizeWorkspaceBase64(value: unknown): string | null {
   const source = value.replace(/\s+/g, "");
   if (!source) return "";
   if (source.length % 4 !== 0) return null;
-  if (
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      source,
-    )
-  ) {
-    return null;
+  // Repeated regex groups can exhaust the JS engine stack on valid multi-MiB
+  // images. Scan the alphabet once, excluding only the final 0–2 padding chars.
+  // Preserve the existing whitespace, length, alphabet and padding contract.
+  const padding = source.endsWith("==") ? 2 : source.endsWith("=") ? 1 : 0;
+  const end = source.length - padding;
+  for (let i = 0; i < end; i++) {
+    const code = source.charCodeAt(i);
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) || code === 43 || code === 47)) {
+      return null;
+    }
   }
   return source;
 }

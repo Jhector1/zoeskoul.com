@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROJECT_DEPENDENCY_APPROVAL_PATH,
   assertRegisteredDependencyBootstrapFiles,
@@ -62,6 +62,36 @@ describe("V12K12 immutable project-owned dependency approval", () => {
     } finally {
       if (previous === undefined) delete process.env.ZOEBUILD_DEPENDENCY_APPROVAL_SECRET;
       else process.env.ZOEBUILD_DEPENDENCY_APPROVAL_SECRET = previous;
+    }
+  });
+
+  it("selects identical public resolver input for distinct browser bootstrap seals", () => {
+    vi.stubEnv("ZOEBUILD_DEPENDENCY_APPROVAL_SECRET", secret);
+    try {
+      const createRequest = (buildProjectId: string) => ({
+        buildProjectId, stackId: "tanstack-start-v1", templateId: "tanstack-start-v1",
+        files: [...TANSTACK_START_TEMPLATE_V1.files,
+          { path: "src/personalized.ts", content: `export const project = ${JSON.stringify(buildProjectId)};` },
+          { path: PROJECT_DEPENDENCY_APPROVAL_PATH,
+            content: sealProjectDependencies({ projectId: buildProjectId, packageJson, secret }) },
+        ],
+      });
+      const a = createRequest("browser-starter-a");
+      const b = createRequest("browser-starter-b");
+      expect(a.files.at(-1)?.content).not.toBe(b.files.at(-1)?.content);
+      const expected = [{ path: "package.json", content: packageJson }];
+      expect(assertRegisteredDependencyBootstrapFiles(a)).toEqual(expected);
+      expect(assertRegisteredDependencyBootstrapFiles(b)).toEqual(expected);
+
+      expect(() => assertRegisteredDependencyBootstrapFiles({
+        ...b, files: a.files,
+      })).toThrow();
+      expect(assertRegisteredDependencyBootstrapFiles({
+        ...a, files: a.files.map(file => file.path === "vite.config.ts"
+          ? { ...file, content: file.content + "\n" } : file),
+      })).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

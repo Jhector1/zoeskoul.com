@@ -1,3 +1,4 @@
+import {isZoeMediaPreviewPath} from "@/lib/build/zoeMediaPreviewReference";
 import { readOwnedDevelopmentPreviewBrowserContent } from "@/lib/build/reactPreviewDevelopmentBrowserRead";
 import { normalizeDevelopmentPreviewBrowserPath } from "@/lib/build/reactPreviewDevelopmentBrowserPath";
 export const runtime="nodejs";
@@ -24,6 +25,7 @@ async function read(req:Request,ctx:Context,method:"GET"|"HEAD") {
   root=path==="" || path==="/";
   stage="browser_read";
   const result=await readOwnedDevelopmentPreviewBrowserContent({token,buildProjectId,previewId,path,method,
+    ...(isZoeMediaPreviewPath(path)&&req.headers.has("range")?{range:req.headers.get("range")!}:{}),
     accept:/^text\/css(?:[,;]|$)/i.test(req.headers.get("accept")??"")?"text/css":"*/*"});
   stage="response";diagnostic(result.status);return result;
  } catch {diagnostic(404);return new Response(null,{status:404,headers:ERROR_HEADERS});}

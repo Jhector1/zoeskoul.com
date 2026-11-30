@@ -3,7 +3,7 @@
 # Image tags are immutable Git SHAs selected separately from zoeskoul-web:prod.
 services:
   zoebuild:
-    image: ghcr.io/${GHCR_OWNER:?required}/zoeskoul-zoebuild:${ZOEBUILD_IMAGE_TAG:?required}
+    image: ghcr.io/${GHCR_OWNER:?required}/zoeskoul-zoebuild:${ZOEBUILD_IMAGE_TAG:?required}${ZOEBUILD_APP_IMAGE_SUFFIX:-}
     restart: unless-stopped
     env_file:
       - .env.zoebuild.app

@@ -47,8 +47,9 @@ export type ManagedBinaryStoredSnapshot<W extends ManagedWorkspace> = Readonly<{
 const MAX_BINARY_BYTES = 5 * 1024 * 1024;
 const MAX_TOTAL_BINARY_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_FILES = 150;
+const HYDRATION_READ_CONCURRENCY = 3;
 const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
-const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 
 function fail(code: string): never {
   throw new ManagedBinaryRevisionError(code);
@@ -134,7 +135,7 @@ function decodeInline(binary: Binary, mimeType: string, byteLength: number): Uin
   if (binary.encoding !== "base64" || binary.mimeType !== mimeType ||
       !Number.isSafeInteger(binary.sizeBytes) || binary.sizeBytes !== byteLength ||
       byteLength <= 0 || byteLength > MAX_BINARY_BYTES ||
-      !BASE64.test(binary.data) || !binary.data) {
+      typeof binary.data !== "string" || binary.data.length !== 4*Math.ceil(byteLength/3)) {
     fail("MANAGED_WORKSPACE_INLINE_INVALID");
   }
   const bytes = Buffer.from(binary.data, "base64");
@@ -200,22 +201,34 @@ export async function hydrateVerifiedManagedBinaryWorkspace<W extends ManagedWor
   assertManifestMatchesWorkspace(input.stored.workspace, revision, false);
   if (revision.bindings.length > MAX_IMAGE_FILES) fail("MANAGED_WORKSPACE_IMAGE_LIMIT");
   let totalBytes = 0;
-  // Read only the manifest-pinned object keys. Each read independently checks
-  // declared length and SHA-256. Keep all reads scoped to the supplied revision.
-  const loaded = new Map<string, Binary>();
+  // Check the complete byte budget before starting any external reads.
   for (const binding of revision.bindings) {
     if (binding.byteLength > MAX_BINARY_BYTES) fail("MANAGED_WORKSPACE_FILE_LIMIT");
     totalBytes += binding.byteLength;
     if (totalBytes > MAX_TOTAL_BINARY_BYTES) fail("MANAGED_WORKSPACE_TOTAL_LIMIT");
-    const bytes = await readVerifiedManagedBinary({
-      scope: input.scope, revision, sourceVersion: input.sourceVersion,
-      nodeId: binding.nodeId, readObject: input.readObject,
-    });
-    loaded.set(binding.nodeId, {
-      encoding:"base64", data:Buffer.from(bytes).toString("base64"),
-      mimeType:binding.mimeType,sizeBytes:binding.byteLength,
-      checksum:`sha256:${binding.sha256}`,
-    });
+  }
+  // Bounded batches of immutable, independently verified objects. Drain a
+  // failed batch before propagating its first error; never expose partial
+  // hydration or start later batches after failure. No authorization caching.
+  const loaded = new Map<string, Binary>();
+  for (let offset = 0; offset < revision.bindings.length; offset += HYDRATION_READ_CONCURRENCY) {
+    const batch = revision.bindings.slice(offset, offset + HYDRATION_READ_CONCURRENCY);
+    const results = await Promise.allSettled(batch.map(async binding => {
+      const bytes = await readVerifiedManagedBinary({
+        scope: input.scope, revision, sourceVersion: input.sourceVersion,
+        nodeId: binding.nodeId, readObject: input.readObject,
+      });
+      const binary: Binary = {
+        encoding:"base64", data:Buffer.from(bytes).toString("base64"),
+        mimeType:binding.mimeType,sizeBytes:binding.byteLength,
+        checksum:`sha256:${binding.sha256}`,
+      };
+      return {nodeId:binding.nodeId,binary};
+    }));
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+      loaded.set(result.value.nodeId,result.value.binary);
+    }
   }
   const nodes = input.stored.workspace.nodes.map(node => {
     const binary = loaded.get(node.id);

@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {createOwnedReactPreviewBuildRequestFromSavedSource} from "./reactPreviewServer";
+import {createOwnedReactPreviewBuildRequestFromSavedSource,createOwnedDetachedReactPreviewSourceFromSavedSource} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import {startTrustedReactDevelopmentPreviewAtRunner} from "./reactPreviewRunnerClient";
 import {startOwnedReactDevelopmentPreviewFromSavedSource} from "./reactPreviewDevelopmentStart";
@@ -10,6 +10,7 @@ vi.mock("./reactPreviewServer",()=>({
     constructor(public code:string,message:string,public status:number){super(message);}
   },
   createOwnedReactPreviewBuildRequestFromSavedSource:vi.fn(),
+  createOwnedDetachedReactPreviewSourceFromSavedSource:vi.fn(),
 }));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 vi.mock("./reactPreviewRunnerClient",()=>({startTrustedReactDevelopmentPreviewAtRunner:vi.fn()}));
@@ -19,6 +20,7 @@ const preview={previewId:"preview-id",basePath:"/",sourceVersion:4};
 beforeEach(()=>{
   vi.resetAllMocks();
   vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED","true");
+  vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
   vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockResolvedValue(req as never);
   vi.mocked(requireRunnerActorKey).mockResolvedValue(`u:${"a".repeat(64)}`);
   vi.mocked(startTrustedReactDevelopmentPreviewAtRunner).mockResolvedValue(preview as never);
@@ -45,6 +47,20 @@ describe("Phase 4D server-only DB-authoritative development start",()=>{
       buildProjectId:"build-project",sourceVersion:4});
     expect(startTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledWith({
       actorKey:`u:${"a".repeat(64)}`,request:req});
+  });
+  it("submits only the saved descriptor request when the detached pilot is enabled",async()=>{
+    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
+    const manifest={...req,transport:"detached-media-v1",binaryManifest:[]};
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue({request:manifest,binaryFiles:[{data:"must-not-send"}]} as never);
+    const input={access,buildProjectId:"build-project",sourceVersion:4};
+    await expect(startOwnedReactDevelopmentPreviewFromSavedSource(input)).resolves.toEqual(preview);
+    expect(createOwnedReactPreviewBuildRequestFromSavedSource).not.toHaveBeenCalled();
+    expect(startTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledWith({actorKey:`u:${"a".repeat(64)}`,request:manifest});
+    vi.mocked(startTrustedReactDevelopmentPreviewAtRunner).mockClear();
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockRejectedValueOnce(new Error("stale"));
+    await expect(startOwnedReactDevelopmentPreviewFromSavedSource(input)).rejects.toThrow("stale");
+    expect(startTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();
+    expect(createOwnedReactPreviewBuildRequestFromSavedSource).not.toHaveBeenCalled();
   });
   it("never submits a stale or unapproved saved source",async()=>{
     vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockRejectedValue(new Error("stale"));

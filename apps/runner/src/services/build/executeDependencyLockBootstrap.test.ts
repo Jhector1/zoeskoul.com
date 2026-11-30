@@ -107,6 +107,10 @@ describe("restricted Build dependency-lock bootstrap container", () => {
     expect(source).toContain("Promise.race");
     expect(source).toContain("setTimeout");
     expect(source).toContain("imageId ?? sandboxImage");
+    expect(source).toContain("const authorizedStarterFiles = assertRegisteredDependencyBootstrapFiles({");
+    expect(source).toContain("const starterFiles = imageId ? authorizedStarterFiles : null");
+    expect(source).toContain("(starterFiles ?? request.files).map");
+    expect(source).toContain("...(sharedStarter ? { Image: imageId } : {})");
     expect(source).toContain("readPersistedBootstrapLock(env.workspaceRoot, cacheKey)");
     expect(source).toContain("persistBootstrapLock(env.workspaceRoot, cacheKey, content)");
   });

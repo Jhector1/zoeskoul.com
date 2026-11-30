@@ -1,9 +1,16 @@
-import { BuildExecutorContractError, parseTrustedBuildJobRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { BuildExecutorContractError, parseTrustedBuildJobRequest, splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
 
 export function assertTanstackWorkerBuildRequest(
   request: ProductionBuildJobRequestV1,
 ): void {
-  const parsed = parseTrustedBuildJobRequest(request);
+  // Legacy HTTP input cannot opt into this lane. Only the in-process resolver
+  // can mark frozen, checksum-verified bytes, after an authorized read.
+  const parsed = isResolvedDetachedTanstackSource(request) &&
+    (process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true" ||
+      process.env.ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED === "true")
+    ? splitDetachedTanstackBuildRequest(request).request
+    : parseTrustedBuildJobRequest(request);
   if (parsed.operation !== "production-build" ||
     parsed.stackId !== "tanstack-start-v1" ||
     parsed.templateId !== "tanstack-start-v1") {

@@ -64,12 +64,16 @@ describe("H10W2C separated native listener and SSR readiness", () => {
     const telemetry=metrics.beginOperation({startKind:"cold",reuseCandidate:false});
     const driver={...fakeDriver(steps), now:()=>clock,
       sleep:async(ms:number)=>{clock+=ms;},
-      probeListener:async(_id:string, budget:number)=>{
+      probeListener:async(_id:string, budget:number, readinessBudget?:number)=>{
         expect(budget).toBeLessThanOrEqual(1000);
+        expect(readinessBudget).toBe(60_000-clock);
         steps.push("listener");clock+=100;
         return ++attempts===2;
       },
-      probe:async()=>{steps.push("ssr");clock+=200;return good;},
+      probe:async(_id:string, readinessBudget?:number)=>{
+        expect(readinessBudget).toBe(60_000-clock);
+        steps.push("ssr");clock+=200;return good;
+      },
     };
     await startIsolatedTanstackPreview(driver,{telemetry});
     expect(steps).toEqual(["prepare","launch","listener","listener","ssr"]);
@@ -269,6 +273,7 @@ describe("ZoeBuild preview automatic cold-start forensics", () => {
           steps.push("diagnose");
           return {containerState:"running",exitCode:null,oomKilled:false,
             memoryLimitMiB:384,cpuLimitMillicores:800,nodeProcessCount:0,
+            resourceUsage:null,
             logProbe:"available",logCategory:"module-resolution"};
         },
       };

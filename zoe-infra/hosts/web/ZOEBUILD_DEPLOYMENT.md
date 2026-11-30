@@ -18,7 +18,7 @@
    Use real independent secrets; both Compose and Caddy must share ONLY the
    edge-auth secret, while only signer and App share the HMAC signing key.
 3. In `.env.zoebuild.app`, point to the **existing Zoéskoul Web PostgreSQL
-   database on `postgres:5432`**, using compatible schema and existing shared
+   database on `zoeskoul-postgres17:5432`**, using compatible schema and existing shared
    auth/session configuration; do not create a second auth implementation.
    Verify private runner API connectivity and all provider credentials separately.
 4. Confirm the **real** edge Caddy is on the Compose external `public` network;
@@ -54,3 +54,14 @@ Shopify is not production accepted: real store/test checkout and database
 migration application remain unverified.
 
 No new VPS or separate rootless Docker worker is introduced by this patch.
+
+
+## Native editor release selection and Admin flag monitoring
+
+For a native-HMR build, dispatch `build-zoebuild-image.yml` with `native_hmr=true` on the exact reviewed main SHA. Check the app digest (tag `<sha>-native-hmr`), signer digest (tag `<sha>`), and Runner digest (tag `sha-<sha>`) against the workflow receipt before any activation. The opt-in deployer accepts `--check --native-hmr <sha>`; it never chooses the native variant implicitly. The signer stays on the matching unsuffixed SHA. This corrects image selection only; the existing tag-based deployer still needs an explicit digest/rollback acceptance gate before production activation.
+
+Admin `/zoebuild/feature-flags` reads Web's existing authenticated Admin API. Web requests the app on the private Compose network; the app queries the dedicated Runner's existing authenticated health endpoint. Install an independently generated, matching 64-lowercase-hex-character `ZOEBUILD_ADMIN_MONITOR_SECRET` in the existing Web `.env` and ZoeBuild `.env.zoebuild.app` on the Web host (local development uses shared private env). Do not reuse the Runner, ingress, auth or source-authority secret. Never print or commit the secret. Replace the two application containers through their approved deployment workflows; Admin needs a rebuilt Vite bundle. No credential is installed by this source patch. The signer strips the monitor header and denies the exact monitor route. Missing/unreachable services and workflow/per-lease settings are displayed as unknown, not disabled. Production public build values and the native-HMR build argument come from a root-owned read-only image receipt; missing/invalid receipts are unknown. Actual browser runtime still needs acceptance.
+
+This monitor does not mutate flags, enable pilots, query arbitrary environment variables, grant Docker access, or change existing Learning behavior. The local catalog raster and AI media policies remain deliberately scoped. Hosted publication, paid media, and general managed media write acceptance are separate release gates.
+
+Production Health Center now uses the same private monitor for ZoeBuild only. It reports fresh configuration and partial authenticated connectivity, not actual preview, database migration, R2, host capacity or publishing readiness. Platform and Learning production observations remain unconfigured. Deploy preflight requires the canonical DB17 guard; native-HMR deployment additionally requires an independently generated matching Web/ZoeBuild monitor secret. No new migrations or production flag activation are performed here.

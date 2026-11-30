@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BuildPreparationError, createRegisteredProductionBuildJob } from "./index";
+import { BuildPreparationError, createRegisteredProductionBuildJob, createRegisteredDetachedProductionBuildJob, createRegisteredWorkerVerificationJob } from "./index";
 import { fresh, withLock, withSignedLock, specification, projectId, secret } from "./tanstackTestFixtures";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -55,5 +55,30 @@ describe("managed image source is materialized as binary bytes", () => {
       content:"",createdAt:2,updatedAt:2,
     }]};
     expect(()=>run(withImage)).toThrow(BuildPreparationError);
+  });
+});
+
+
+describe("detached preparation uses the same signed dependency gate",()=>{
+  it("prepares a public MP4 as a descriptor and preserves exact binary data",()=>{
+    vi.stubEnv("ZOEBUILD_DEPENDENCY_APPROVAL_SECRET",secret);
+    const workspace=withSignedLock();
+    const parent=workspace.nodes.find(n=>n.kind==="folder"&&n.name==="public"&&n.parentId===null);
+    const withVideo={...workspace,nodes:[...workspace.nodes,...(parent?[]:[{id:"native-public",kind:"folder" as const,name:"public",parentId:null,createdAt:2,updatedAt:2}]),{
+      id:"native-video",kind:"file" as const,name:"native-video.mp4",parentId:parent?.id??"native-public",content:"",createdAt:2,updatedAt:2,
+      binary:{encoding:"base64" as const,data:"YWJj",mimeType:"video/mp4",sizeBytes:3,checksum:"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+    }]};
+    const input={buildProjectId:projectId,specification,workspace:withVideo,sourceVersion:4};
+    const prepared=createRegisteredDetachedProductionBuildJob(input);
+    expect(prepared.request.binaryManifest).toMatchObject([{path:"public/native-video.mp4",mimeType:"video/mp4",sizeBytes:3}]);
+    expect(prepared.binaryFiles[0]?.data).toBe("YWJj");
+    expect(()=>createRegisteredProductionBuildJob(input)).toThrow(BuildPreparationError);
+    expect(()=>createRegisteredDetachedProductionBuildJob({...input,buildProjectId:"other-project"})).toThrow(BuildPreparationError);
+    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED","false");
+    expect(()=>createRegisteredWorkerVerificationJob(input)).toThrow(BuildPreparationError);
+    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED","true");
+    expect(createRegisteredWorkerVerificationJob(input).binaryFiles?.[0]).toEqual(prepared.binaryFiles[0]);
+    expect(()=>createRegisteredWorkerVerificationJob({...input,buildProjectId:"other-project"})).toThrow(BuildPreparationError);
+    expect(()=>createRegisteredWorkerVerificationJob({...input,workspace:withLock()})).toThrow(BuildPreparationError);
   });
 });

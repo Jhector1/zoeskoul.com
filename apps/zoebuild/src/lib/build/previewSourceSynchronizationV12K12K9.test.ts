@@ -21,22 +21,19 @@ describe("V12K12K9 authoritative preview sync",()=>{
         new Response(JSON.stringify({ok:true,project:candidate}),{status}))})).rejects.toThrow();
     }
   });
-  it("guards unsaved edits and races and handles conflict on both preview paths",()=>{
+  it("guards unsaved edits and races on the single native preview path",()=>{
+    const native=readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts",import.meta.url),"utf8");
+    const lifecycle=readFileSync(new URL("./reactPreviewDevelopmentEditorLifecycle.ts",import.meta.url),"utf8");
+    const browser=readFileSync(new URL("./reactPreviewDevelopmentBrowserSession.ts",import.meta.url),"utf8");
     const shell=read("app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-    const hook=read("components/builder/useReactVitePreview.ts");
     expect(shell).toContain("codeDirtyRef.current || assistantRequestInFlight.current");
     expect(shell).toContain("previewSourceTokenRef.current !== attemptedSourceVersion");
     expect(shell).not.toContain("internal saved-source revision");
     expect(shell).toContain("setEditorHydrationEpoch(current => current + 1)");
     expect(shell).toContain("activeEditorEpochRef.current !== editorHydrationEpoch");
-    // Start and operation-status polling fence the saved revision. The browser
-    // never sends a mutating /sync request to an immutable TanStack lease.
-    expect(hook.match(/BUILD_PREVIEW_SOURCE_CONFLICT/g)).toHaveLength(2);
-    expect(hook).not.toContain('/sync`');
-    expect(hook).toContain('decideTanstackPreviewSync');
-    expect(hook).toContain('statusResponse.status === 409 && statusPayload?.code === "BUILD_PREVIEW_SOURCE_CONFLICT"');
-    expect(hook).toContain("setResyncFromVersion(attemptedVersion)");
-    expect(hook).toContain("triedResyncVersionsRef.current.has(attemptedVersion)");
-    expect(hook).not.toContain("Reload source v");
+    expect(native).toContain("selectedRef.current.savedSourceReady");
+    expect(lifecycle).toContain("selectedVersion !== session.sourceVersion");
+    expect(browser).toContain("body: JSON.stringify({ sourceVersion, ...extra })");
+    expect(browser).not.toContain("startingWorkspace");
   });
 });

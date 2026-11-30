@@ -2,7 +2,8 @@ import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contr
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { docker } from "../docker/dockerClient.js";
-import { createWorkspace } from "../workspace/createWorkspace.js";
+import { normalizeWorkspaceEntries } from "../workspace/workspacePolicy.js";
+import { createWorkspace, completeRegisteredStarterWorkspace } from "../workspace/createWorkspace.js";
 import { env } from "../../lib/env.js";
 import { createTanstackRecoveryJournal, removeTanstackWorkspaceStrict } from "./tanstackPreviewDurableRecovery.js";
 import { ensureWorkspaceWritableForShellUser } from "../workspace/workspacePermissions.js";
@@ -23,8 +24,10 @@ import {
   previewDependencyLayerKey,
   previewDependencyLayerStore,
   type DependencyLayerLease,
+  type DependencyLayerLookup,
 } from "./previewDependencyLayerStore.js";
 import { resolveSandboxProfile } from "../execution/sandboxProfile.js";
+import { registeredStarterDependencyLayer } from "./registeredStarterDependencyLayer.js";
 import { captureTanstackStartupEvidence } from "./tanstackPreviewStartupDiagnostics.js";
 
 export function tanstackPreviewDependencyKey(
@@ -61,6 +64,35 @@ export function tanstackPreviewDependencyKey(
   });
 }
 
+/** Start the exact owner/project dependency verification while its private
+ * workspace is materialized. Every acquisition remains fully verified.
+ * A failed workspace must return a late-arriving lease, including when lookup
+ * finishes after the failure. No install or container starts from this task. */
+export function beginTanstackPreviewDependencyLookup(
+  store: Pick<PreviewDependencyLayerStore, "lookup">, key: string,
+) {
+  const settled = Promise.resolve().then(() => store.lookup(key)).then(
+    value => ({ ok: true as const, value }),
+    error => ({ ok: false as const, error }),
+  );
+  let consumed = false;
+  return {
+    async take(): Promise<DependencyLayerLookup> {
+      if (consumed) throw new Error("Dependency lookup already consumed.");
+      consumed = true;
+      const result = await settled;
+      if (!result.ok) throw result.error;
+      return result.value;
+    },
+    async discard(): Promise<void> {
+      if (consumed) return;
+      consumed = true;
+      const result = await settled;
+      if (result.ok) result.value.lease?.release();
+    },
+  };
+}
+
 /** One authorized dependency decision. A hit never calls install; a miss
  * keeps the caller's private tree and publishes only a detached verified copy. */
 export async function prepareTanstackPreviewDependencies(input: Readonly<{
@@ -69,11 +101,17 @@ export async function prepareTanstackPreviewDependencies(input: Readonly<{
   workspaceDir: string;
   install: () => Promise<void>;
   telemetry?: PreviewOperationTelemetry;
+  lookup?: () => Promise<DependencyLayerLookup>;
 }>): Promise<Readonly<{ mode: "hit" | "private-install"; lease: DependencyLayerLease | null }>> {
-  const cached = await input.store.lookup(input.key);
+  const cached = await (input.lookup ? input.lookup() : input.store.lookup(input.key));
   if (cached.lease) {
-    input.telemetry?.skipped("dependency_install", "cache_hit");
-    return { mode: "hit", lease: cached.lease };
+    try {
+      input.telemetry?.skipped("dependency_install", "cache_hit");
+      return { mode: "hit", lease: cached.lease };
+    } catch (error) {
+      cached.lease.release();
+      throw error;
+    }
   }
   const endDependency = input.telemetry?.begin("dependency_install");
   const endInstallMetric = previewObservability.beginDependencyInstall();
@@ -175,15 +213,60 @@ export function makeTanstackPreviewDockerDriver(
     if (mountedContainerId === id) mountedContainerId = null;
     releaseDependencyLease();
   }
+  async function installWorkspace(workspaceDir: string) {
+    await ensureWorkspaceWritableForShellUser(workspaceDir);
+    await executeBuildStep({
+      workspaceDir, command:TANSTACK_PREVIEW_INSTALL_COMMAND,
+      step:"install", resourceContext:"tanstack-preview-install",
+      strictCleanup:true, tanstackRunId:journal.runId,
+      onContainerCreated:async id => journal.write({containerId:id}),
+      onContainerRemoved:async () => journal.write({containerId:null}),
+      immutableImageId:identity.runtimeImageId,
+    });
+  }
   return {
     async prepare(onPhase) {
       onPhase?.("recovery_journal");
       await journal.write();
+      // Only the native development path overlaps the existing independent
+      // read-only lookup. Capacity and authority have already been admitted.
+      let starterMiss: Awaited<ReturnType<typeof registeredStarterDependencyLayer>> = null;
+      let privateLookupDone = false;
+      try {
+        if (hmrOptions.mode === "development") {
+          const starter = await registeredStarterDependencyLayer(request, identity);
+          if (starter) {
+            // Preserve the private warm path. Only an eligible, approved
+            // starter may acquire a public registry-only dependency layer.
+            const existing = await dependencyStore.lookup(dependencyKey);
+            privateLookupDone = true;
+            dependencyLease = existing.lease;
+            if (!dependencyLease) {
+              const publicLookup = await dependencyStore.lookup(starter.key);
+              dependencyLease = publicLookup.lease;
+              if (publicLookup.outcome === "miss" && !dependencyLease) {
+                normalizeWorkspaceEntries([...request.files], {dropRunnerManaged:true});
+                starterMiss = starter;
+              }
+              if (dependencyLease) console.info("RUNNER registered starter dependency layer", {mode:"hit"});
+            }
+          }
+        }
+      } catch (error) {
+        releaseDependencyLease();
+        await journal.clear();
+        throw error;
+      }
+      const pendingLookup = hmrOptions.mode === "development" && !privateLookupDone
+        ? beginTanstackPreviewDependencyLookup(dependencyStore, dependencyKey) : null;
       let workspaceDir: string | null = null;
       const endWorkspace = telemetry?.begin("workspace_create");
       try {
         onPhase?.("workspace");
-        workspaceDir = await createWorkspace([...request.files, ...(request.binaryFiles ?? [])], {
+        // The cold public lane writes ONLY the registry manifest and proven
+        // lock before installing. Project source is materialized after the
+        // detached layer publication and before any preview code executes.
+        workspaceDir = await createWorkspace(starterMiss ? starterMiss.files : [...request.files, ...(request.binaryFiles ?? [])], {
           onWorkspaceAllocated: async (allocated) => {
             // Durable identity precedes creation; even an in-flight write or
             // failed rollback leaves a precise recovery record.
@@ -194,6 +277,8 @@ export function makeTanstackPreviewDockerDriver(
         endWorkspace?.("ok");
       } catch (error) {
         endWorkspace?.("error");
+        await pendingLookup?.discard();
+        releaseDependencyLease();
         if (workspaceDir) {
           const orphan = workspaceDir;
           try { await measuredCleanup(() => removeWorkspace(orphan)); }
@@ -209,32 +294,55 @@ export function makeTanstackPreviewDockerDriver(
       }
       // Capture a stable non-null identity for deferred recovery closures.
       const preparedWorkspaceDir = workspaceDir;
-      if (!preparedWorkspaceDir) throw new Error("TanStack workspace allocation was not recorded.");
+      if (!preparedWorkspaceDir) {
+        await pendingLookup?.discard();
+        releaseDependencyLease();
+        throw new Error("TanStack workspace allocation was not recorded.");
+      }
       try {
         onPhase?.("dependencies");
+        if (dependencyLease) {
+          telemetry?.skipped("dependency_install", "cache_hit");
+          return preparedWorkspaceDir;
+        }
+        if (starterMiss) {
+          const endDependency = telemetry?.begin("dependency_install");
+          const endInstallMetric = previewObservability.beginDependencyInstall();
+          try { await installWorkspace(preparedWorkspaceDir); }
+          catch (error) {
+            endDependency?.("error"); endInstallMetric("error"); throw error;
+          }
+          endDependency?.("ok"); endInstallMetric("ok");
+          const starter = starterMiss;
+          await completeRegisteredStarterWorkspace({
+            workspaceDir:preparedWorkspaceDir, files:[...request.files], trustedFiles:starter.files,
+            beforeSource:async () => {
+              // Frozen install has exited and the public inputs were checked
+              // again. The published copy is detached and fully attested by
+              // the existing store. Never publish this key after source writes.
+              const published = await dependencyStore.publish(starter.key, preparedWorkspaceDir)
+                .catch(() => null);
+              published?.release();
+              console.info("RUNNER registered starter dependency layer", {mode:published ? "published" : "private-fallback"});
+            },
+          });
+          // Use the original private install for the first project, including
+          // if publication was rejected; no second pnpm install is necessary.
+          return preparedWorkspaceDir;
+        }
         const dependencies = await prepareTanstackPreviewDependencies({
           store: dependencyStore,
           key: dependencyKey,
           workspaceDir: preparedWorkspaceDir,
           telemetry,
-          install: async () => {
-            await ensureWorkspaceWritableForShellUser(preparedWorkspaceDir);
-            await executeBuildStep({
-              workspaceDir: preparedWorkspaceDir,
-              command: TANSTACK_PREVIEW_INSTALL_COMMAND,
-              step: "install",
-              resourceContext: "tanstack-preview-install",
-              strictCleanup: true,
-              tanstackRunId: journal.runId,
-              onContainerCreated: async id => journal.write({containerId:id}),
-              onContainerRemoved: async () => journal.write({containerId:null}),
-              immutableImageId: identity.runtimeImageId,
-            });
-          },
+          ...(pendingLookup ? {lookup: () => pendingLookup.take()} : {}),
+          install: () => installWorkspace(preparedWorkspaceDir),
         });
         dependencyLease = dependencies.lease;
         return preparedWorkspaceDir;
       } catch (error) {
+        await pendingLookup?.discard();
+        releaseDependencyLease();
         // A build/install container can outlive its command if Docker removal
         // fails. Never delete its mounted workspace while it might still run.
         const recover = async () => {
@@ -317,13 +425,13 @@ export function makeTanstackPreviewDockerDriver(
       }
     },
     ...(hmrOptions.mode === "development" ? {
-      probeListener: (containerId:string, timeoutMs:number) =>
-        probeTanstackListenerInsideSandbox(containerId, timeoutMs),
+      probeListener: (containerId:string, timeoutMs:number, readinessBudgetMs?:number) =>
+        probeTanstackListenerInsideSandbox(containerId, timeoutMs, readinessBudgetMs),
     } : {}),
-    async probe(containerId) {
+    async probe(containerId, readinessBudgetMs) {
       return fetchTanstackHttpInsideSandbox(containerId, {
         method: "GET", path: basePath, headers: { accept: "text/html" }, bodyBase64: "",
-      },{purpose:"readiness"});
+      },{purpose:"readiness",readinessBudgetMs});
     },
     diagnose: async id => captureTanstackStartupEvidence(docker.getContainer(id)),
     destroy: removePreviewContainer,

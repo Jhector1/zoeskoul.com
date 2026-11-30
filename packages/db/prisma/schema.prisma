@@ -204,8 +204,88 @@ model BuildMediaAsset {
   updatedAt      DateTime     @updatedAt
   buildProject   BuildProject @relation(fields:[buildProjectId], references:[id], onDelete:Cascade)
 
+  variants BuildMediaVariant[]
+
+  @@unique([id, ownerId, buildProjectId, sha256], map: "BuildMediaAsset_variant_scope_key")
   @@index([buildProjectId, createdAt])
   @@index([ownerId, buildProjectId, createdAt])
+}
+
+/** Private immutable web derivatives; source and publication remain independent. */
+model BuildMediaVariant {
+  identity       String @id @db.VarChar(576)
+  sourceAssetId  String @db.VarChar(128)
+  ownerId        String @db.VarChar(128)
+  buildProjectId String
+  sourceSha256   String @db.VarChar(64)
+  profileId      String @db.VarChar(64)
+  providerId     String @db.VarChar(64)
+  objectKey      String @unique @db.VarChar(640)
+  sha256         String @db.VarChar(64)
+  mimeType       String @db.VarChar(128)
+  byteLength     Int
+  width          Int
+  height         Int
+  durationMs     Int?
+  hasAudio       Boolean
+  createdAt      DateTime @default(now())
+  source         BuildMediaAsset @relation(fields:[sourceAssetId,ownerId,buildProjectId,sourceSha256],references:[id,ownerId,buildProjectId,sha256],onDelete:Cascade,onUpdate:Restrict,map:"BuildMediaVariant_source_scope_fkey")
+
+  managedRevisionPins BuildManagedBinaryVariantPin[]
+
+  @@unique([identity,ownerId,buildProjectId,sha256], map:"BuildMediaVariant_managed_pin_key")
+  @@index([ownerId,buildProjectId,sourceAssetId], map:"BuildMediaVariant_scope_idx")
+}
+
+/** Durable optimization spend fence; retained after asset deletion. */
+model BuildMediaOptimizationAttempt {
+  identity       String   @id @db.VarChar(576)
+  ownerId        String   @db.VarChar(128)
+  buildProjectId String
+  sourceAssetId  String   @db.VarChar(128)
+  sourceSha256   String   @db.VarChar(64)
+  profileId      String   @db.VarChar(64)
+  utcDay         String   @db.VarChar(10)
+  dailySlot      Int
+  state          String   @db.VarChar(16)
+  createdAt      DateTime @default(now())
+  finishedAt     DateTime?
+
+  @@unique([ownerId, utcDay, dailySlot], map: "BuildMediaOptimizationAttempt_daily_slot_key")
+}
+
+/** Durable media dispatch audit. Scope is intentionally retained after project
+ * deletion so deletion cannot reset the operator's daily spend cap. No prompt,
+ * binary bytes, provider secrets or customer credit balance are stored here. */
+model BuildMediaGenerationJob {
+  id              String   @id @db.VarChar(36)
+  ownerId         String   @db.VarChar(128)
+  buildProjectId  String
+  kind            String   @db.VarChar(16)
+  providerId      String   @db.VarChar(64)
+  modelId         String   @db.VarChar(128)
+  requestSha256   String   @db.VarChar(64)
+  assetId         String   @unique @db.VarChar(128)
+  state           String   @db.VarChar(24)
+  funding         String   @db.VarChar(32)
+  utcDay          String   @db.VarChar(10)
+  dailySlot       Int
+  providerJobId   String?  @db.VarChar(200)
+  videoAspectRatio String? @db.VarChar(4)
+  videoDurationSeconds Int?
+  failureCode     String?  @db.VarChar(32)
+  videoImportStage String? @db.VarChar(24)
+  videoImportAttempts Int @default(0)
+  nextPollAt      DateTime?
+  pollLeaseId     String?  @db.VarChar(36)
+  pollLeaseUntil  DateTime?
+  pollAttempts    Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([ownerId, utcDay, dailySlot], map: "BuildMediaGenerationJob_daily_slot_key")
+  @@index([ownerId, buildProjectId, createdAt], map: "BuildMediaGenerationJob_scope_idx")
+  @@index([kind, state, nextPollAt], map: "BuildMediaGenerationJob_poll_idx")
 }
 
 /** ZoeBuild-only server-side revision manifests, never exposed in browser source JSON. */
@@ -217,8 +297,26 @@ model BuildManagedBinaryRevision {
   createdAt DateTime @default(now())
   buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
 
+  variantPins BuildManagedBinaryVariantPin[]
+
   @@id([buildProjectId, sourceVersion])
+  @@unique([buildProjectId,sourceVersion,ownerId], map:"BuildManagedBinaryRevision_pin_scope_key")
   @@index([ownerId, buildProjectId, sourceVersion], map: "BuildManagedBinaryRevision_ownerId_buildProjectId_sourceVersion")
+}
+
+/** Existing derivative retained by an immutable managed source revision.
+ * Removing a file from the head does not remove historical pins. */
+model BuildManagedBinaryVariantPin {
+  buildProjectId String
+  sourceVersion Int
+  ownerId String @db.VarChar(128)
+  variantIdentity String @db.VarChar(576)
+  variantSha256 String @db.VarChar(64)
+  revision BuildManagedBinaryRevision @relation(fields:[buildProjectId,sourceVersion,ownerId],references:[buildProjectId,sourceVersion,ownerId],onDelete:Cascade,onUpdate:Restrict,map:"BuildManagedBinaryVariantPin_revision_fkey")
+  variant BuildMediaVariant @relation(fields:[variantIdentity,ownerId,buildProjectId,variantSha256],references:[identity,ownerId,buildProjectId,sha256],onDelete:NoAction,onUpdate:Restrict,map:"BuildManagedBinaryVariantPin_variant_fkey")
+
+  @@id([buildProjectId,sourceVersion,variantIdentity])
+  @@index([variantIdentity,ownerId,buildProjectId,variantSha256], map:"BuildManagedBinaryVariantPin_variant_idx")
 }
 
 /** Durable intent exists BEFORE the first private R2 PUT; not an exposed media catalog. */

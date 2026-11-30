@@ -1,10 +1,12 @@
 "use client";
 
-import {useEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState, type ReactNode} from "react";
 import styles from "./ProjectRevisionHistory.module.css";
 import {groupRevisionsByDate} from "@/lib/build/historyDateGroups";
 import type {VersionFileChange} from "@/lib/build/compareSavedVersions";
-import {canSwitchHistoryRevision, canDeleteHistoryRevision} from "@/lib/build/historyRevisionActions";
+import {canSwitchHistoryRevision, canDeleteHistoryRevision, historyFocusVersion, focusedHistoryQuery, focusedHistoryStatus} from "@/lib/build/historyRevisionActions";
+
+import { matchesZoeUndo, type ZoeUndoScope } from "@/lib/build/zoeRevisionRecovery";
 
 type Revision = Readonly<{version:number; createdAt:string; note:string|null; workspaceHash:string|null; restoreAvailable?:boolean}>;
 type FilePreview = Readonly<{path:string; content:string; truncated:boolean}>;
@@ -15,6 +17,10 @@ export default function ProjectRevisionHistory(props: Readonly<{
   stackId: string;
   currentVersion: number;
   disabled: boolean;
+  openRequest?: number;
+  focusVersion?: number | null;
+  undoRequest?: ZoeUndoScope | null;
+  buildVerification?: ReactNode;
   onRestored: (savedVersion:number, fromVersion:number) => Promise<void>;
   onBeforeSwitch?: () => Promise<void>;
   onSwitchStart?: (version:number) => void;
@@ -22,6 +28,17 @@ export default function ProjectRevisionHistory(props: Readonly<{
   onStaleSource?: (attemptedSourceVersion:number) => Promise<boolean>;
 }>) {
   const [expanded,setExpanded] = useState(false);
+  const [focusVersion,setFocusVersion] = useState<number|null>(null);
+  const headingRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!props.openRequest) return;
+    setFocusVersion(historyFocusVersion(props.focusVersion, props.currentVersion));
+    setExpanded(true);
+    headingRef.current?.focus({preventScroll: true});
+    headingRef.current?.scrollIntoView({block: "nearest", inline: "nearest"});
+  // A request is explicit; a source change must not reopen the history panel.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.openRequest]);
   const [revisions,setRevisions] = useState<Revision[]>([]);
   const [hasMore,setHasMore] = useState(false);
   // This is the active saved snapshot, distinct from the monotonic source CAS version.
@@ -30,7 +47,8 @@ export default function ProjectRevisionHistory(props: Readonly<{
   const [loading,setLoading] = useState(false);
   const [busy,setBusy] = useState(false);
   const restoringRef = useRef(false);
-  const [pendingAction,setPendingAction] = useState<{kind:"switch"|"delete";version:number}|null>(null);
+  const consumedUndoRef = useRef<ZoeUndoScope|null>(null);
+  const [pendingAction,setPendingAction] = useState<{kind:"switch"|"delete";version:number;pageKey:string;activeVersion:number|null}|null>(null);
   const [deleteConfirmation,setDeleteConfirmation] = useState("");
   const confirmationDialogRef = useRef<HTMLDialogElement|null>(null);
   const [selected,setSelected] = useState<number|null>(null);
@@ -38,6 +56,14 @@ export default function ProjectRevisionHistory(props: Readonly<{
   const [comparison,setComparison] = useState<{version:number;changes:VersionFileChange[];counts:Record<VersionFileChange["group"],number>;scannedFiles:number}|null>(null);
   const groups = useMemo(()=>groupRevisionsByDate(revisions),[revisions]);
   const baseUrl = `/api/build/projects/${encodeURIComponent(props.buildProjectId)}/source-history`;
+  const pageUrl = baseUrl + focusedHistoryQuery(focusVersion);
+  const pageKey = `${pageUrl}:${props.currentVersion}`;
+  const [loadedPageKey,setLoadedPageKey] = useState<string|null>(null);
+  const pageKeyRef = useRef(pageKey);
+  pageKeyRef.current = pageKey;
+  const pageReady = loadedPageKey === pageKey;
+  const focusStatus = focusVersion !== null && pageReady
+    ? focusedHistoryStatus(focusVersion,revisions,activeVersion,props.stackId) : null;
 
   // Native dialog top-layer handles focus containment and avoids clipping inside
   // the narrow, scrollable version-history sidebar. No browser confirm/prompt.
@@ -50,27 +76,31 @@ export default function ProjectRevisionHistory(props: Readonly<{
   }, [pendingAction]);
 
   function requestAction(kind:"switch"|"delete", version:number) {
-    if (busy || restoringRef.current || props.disabled || version === activeVersion) return;
+    if (!pageReady || loading || busy || restoringRef.current || props.disabled || version === activeVersion) return;
     const revision = revisions.find(item => item.version === version);
     if (kind === "switch" && !canSwitchHistoryRevision(props.stackId, revision)) return;
     if (kind === "delete" && !canDeleteHistoryRevision(props.stackId)) return;
     setDeleteConfirmation("");
-    setPendingAction({kind,version});
+    setPendingAction({kind,version,pageKey,activeVersion});
   }
 
 
   useEffect(() => {
     if (!expanded) return;
     let active = true;
-    setHistoryError(null);setLoading(true);
-    void fetch(baseUrl,{credentials:"same-origin",cache:"no-store"})
+    setHistoryError(null);setLoading(true);setLoadedPageKey(null);
+    setRevisions([]);setHasMore(false);setActiveVersion(null);
+    setSelected(null);setPreview(null);setComparison(null);setPendingAction(null);
+    void fetch(pageUrl,{credentials:"same-origin",cache:"no-store"})
       .then(async response => {
         const data: unknown = await response.json().catch(() => null);
         if (!response.ok || !data || typeof data !== "object") throw new Error("Version history is unavailable.");
-        const payload = data as {ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number};
-        if (!payload.ok || !Array.isArray(payload.revisions)) throw new Error("Version history is unavailable.");
+        const payload = data as {ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number;currentVersion?:number};
+        if (!payload.ok || !Array.isArray(payload.revisions) || payload.currentVersion !== props.currentVersion ||
+            !Number.isSafeInteger(payload.activeVersion)) throw new Error("Version history is unavailable or stale.");
         if (active) {
           setRevisions(payload.revisions);
+          setLoadedPageKey(pageKey);
           setHasMore(Boolean(payload.hasMore));
           setActiveVersion(Number.isSafeInteger(payload.activeVersion) ? payload.activeVersion! : null);
         }
@@ -78,39 +108,56 @@ export default function ProjectRevisionHistory(props: Readonly<{
       .catch(() => {if (active) setHistoryError("Couldn't load saved versions. Close and reopen History to retry.");})
       .finally(() => {if (active) setLoading(false);});
     return () => {active=false;};
-  },[expanded,baseUrl,props.currentVersion]);
+  },[expanded,pageUrl,pageKey,props.currentVersion]);
+
+  // An explicit Undo click loads the exact previous snapshot using the same
+  // focused history API. It can open (never auto-confirm) the existing dialog.
+  useEffect(() => {
+    const undo=props.undoRequest;
+    if (!undo || consumedUndoRef.current===undo || !expanded || !pageReady || loading || busy ||
+        props.disabled || focusVersion!==undo.target) return;
+    consumedUndoRef.current=undo;
+    if (!matchesZoeUndo(undo,{projectId:props.buildProjectId,sourceVersion:props.currentVersion,activeSavedVersion:activeVersion}) ||
+        focusStatus!=="available") return;
+    requestAction("switch",undo.target);
+  },[props.undoRequest,props.buildProjectId,props.currentVersion,props.disabled,expanded,pageReady,loading,busy,focusVersion,focusStatus,activeVersion]);
 
   async function refreshHistoryAfterConflict() {
     // A dependency bootstrap can advance the internal source token without
     // adding a saved version. Re-read the owner-scoped current history instead
     // of leaving a stale "Current" badge or replaying a restore automatically.
-    const response = await fetch(baseUrl,{credentials:"same-origin",cache:"no-store"});
+    const response = await fetch(pageUrl,{credentials:"same-origin",cache:"no-store"});
     const payload = await response.json().catch(()=>null) as {
-      ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number;
+      ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number;currentVersion?:number;
     }|null;
-    if (!response.ok || !payload?.ok || !Array.isArray(payload.revisions)) return false;
+    if (!response.ok || !payload?.ok || !Array.isArray(payload.revisions) ||
+        payload.currentVersion !== props.currentVersion) return false;
+    if (pageKeyRef.current !== pageKey) return false;
     setRevisions(payload.revisions);
     setHasMore(Boolean(payload.hasMore));
     setActiveVersion(Number.isSafeInteger(payload.activeVersion) ? payload.activeVersion! : null);
+    setLoadedPageKey(pageKey);
     return true;
   }
 
   async function loadOlderVersions() {
-    if (loading || busy || !hasMore || !revisions.length) return;
+    if (!pageReady || loading || busy || !hasMore || !revisions.length) return;
     setLoading(true);setHistoryError(null);
     try {
       const oldest = Math.min(...revisions.map(revision=>revision.version));
       const response = await fetch(`${baseUrl}?beforeVersion=${oldest}`,{credentials:"same-origin",cache:"no-store"});
-      const payload = await response.json().catch(()=>null) as {ok?:boolean;revisions?:Revision[];hasMore?:boolean}|null;
-      if (!response.ok || !payload?.ok || !Array.isArray(payload.revisions)) throw new Error();
+      const payload = await response.json().catch(()=>null) as {ok?:boolean;revisions?:Revision[];hasMore?:boolean;currentVersion?:number;activeVersion?:number}|null;
+      if (!response.ok || !payload?.ok || !Array.isArray(payload.revisions) ||
+          payload.currentVersion !== props.currentVersion || payload.activeVersion !== activeVersion) throw new Error();
+      if (pageKeyRef.current !== pageKey) return;
       setRevisions(existing=>{
         const byVersion = new Map(existing.map(r=>[r.version,r]));
         payload.revisions!.forEach(r=>byVersion.set(r.version,r));
         return [...byVersion.values()];
       });
       setHasMore(Boolean(payload.hasMore));
-    } catch {setHistoryError("Older versions could not be loaded. Retry.");}
-    finally {setLoading(false);}
+    } catch {if (pageKeyRef.current === pageKey) setHistoryError("Older versions could not be loaded. Retry.");}
+    finally {if (pageKeyRef.current === pageKey) setLoading(false);}
   }
 
   async function viewVersion(version:number) {
@@ -145,7 +192,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
   }
 
   async function restoreVersion(version:number) {
-    if (busy || restoringRef.current || props.disabled || version === activeVersion || version > props.currentVersion ||
+    if (!pageReady || loading || busy || restoringRef.current || props.disabled || version === activeVersion || version > props.currentVersion ||
         !canSwitchHistoryRevision(props.stackId, revisions.find(item => item.version === version))) return;
 
     restoringRef.current = true;
@@ -153,6 +200,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
     let savedVersion: number|null = null;
     try {
       await props.onBeforeSwitch?.();
+      if (pageKeyRef.current!==pageKey) throw new Error("The saved project changed before restore. Select the version again.");
       props.onSwitchStart?.(version);
       const response = await fetch(baseUrl,{
         method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},
@@ -187,7 +235,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
   }
 
   async function deleteVersion(version:number) {
-    if (busy || restoringRef.current || props.disabled || version === activeVersion ||
+    if (!pageReady || loading || busy || restoringRef.current || props.disabled || version === activeVersion ||
         !canDeleteHistoryRevision(props.stackId)) return;
 
     setBusy(true);setHistoryError(null);
@@ -207,23 +255,34 @@ export default function ProjectRevisionHistory(props: Readonly<{
   }
 
   return <section className={styles.history} aria-label="Saved project versions" data-testid="zoebuild-revision-history">
-    <button type="button" className={styles.headingButton} aria-expanded={expanded}
-      onClick={()=>{setExpanded(!expanded);setSelected(null);setPreview(null);setComparison(null);}}>
+    <button ref={headingRef} type="button" className={styles.headingButton} aria-expanded={expanded}
+      onClick={()=>{if(expanded) consumedUndoRef.current=props.undoRequest??null;setExpanded(!expanded);setFocusVersion(null);setSelected(null);setPreview(null);setComparison(null);}}>
       <span className={styles.headingText}><span aria-hidden="true">◷</span> Version history
-        <span className={styles.headingSubtitle}>Saved snapshots{activeVersion === null ? "" : ` · Current V${activeVersion}`}</span>
+        {activeVersion === null ? null : <span className={styles.headingSubtitle}>V{activeVersion}</span>}
       </span>
       <span className={styles.chevron} aria-hidden="true">{expanded?"⌃":"⌄"}</span>
     </button>
     {expanded ? <div className={styles.body}>
       <p className={styles.description}>{props.stackId === "tanstack-start-v1"
-        ? "Review saved versions. Managed image revisions can be restored without reuploading assets. Legacy versions are read-only; your published site is unchanged."
+        ? "Review and switch to eligible saved versions, including supported image revisions. Ineligible versions remain read-only. Your published site is unchanged."
         : "Switch versions without adding saves. The selected version becomes Current; your live site remains unchanged."}</p>
+      {props.buildVerification}
+      {focusVersion !== null ? <div className={styles.preview} aria-label="Message version lookup">
+        <div className={styles.previewHeading}><strong>Saved version V{focusVersion}</strong>
+          <button type="button" disabled={busy || loading} onClick={()=>setFocusVersion(null)}>Recent versions</button></div>
+        <p className={styles.muted}>This is the message's saved-version label, not an undo of that individual edit.</p>
+        {focusStatus === "current" ? <p className={styles.muted}>This version is already current.</p> : null}
+        {focusStatus === "missing" ? <p className={styles.muted}>No visible saved snapshot matches this message version.</p> : null}
+        {focusStatus === "read-only" ? <p className={styles.muted}>This saved version cannot be restored in the current project.</p> : null}
+        {focusStatus === "available" ? <button type="button" className={styles.restoreButton}
+          disabled={loading || busy || props.disabled} onClick={()=>requestAction("switch",focusVersion)}>Switch to V{focusVersion}…</button> : null}
+      </div> : null}
       {props.disabled ? <p className={styles.notice}>Save unsaved code and finish the current action before restoring.</p> : null}
       {historyError ? <p role="alert" className={styles.error}>{historyError}</p> : null}
       {loading && !revisions.length ? <p role="status" className={styles.muted}>Loading versions…</p> : null}
       {!loading && !revisions.length && !historyError ? <p className={styles.muted}>No saved versions yet.</p> : null}
       <div className={styles.dateList}>
-        {groups.map(group=><details key={group.key} className={styles.dateGroup}>
+        {pageReady && groups.map(group=><details key={group.key} className={styles.dateGroup}>
           <summary className={styles.dateSummary}>
             <span className={styles.dateTitle}>{group.label}</span>
             <span className={styles.dateCount}>{group.revisions.length} {group.revisions.length===1?"version":"versions"}</span>
@@ -260,7 +319,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
           </div>
         </details>)}
       </div>
-      {hasMore ? <button type="button" className={styles.moreButton} disabled={loading||busy}
+      {pageReady && hasMore ? <button type="button" className={styles.moreButton} disabled={loading||busy}
         onClick={()=>void loadOlderVersions()}>{loading?"Loading…":"Load older versions"}</button> : null}
       {selected!==null&&comparison ? <section className={styles.preview} aria-label={`Version ${selected} comparison`}>
         <div className={styles.previewHeading}><strong>Current vs Version {selected}</strong>
@@ -301,7 +360,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
         <p id="zoebuild-version-dialog-description">
           {pendingAction.kind === "switch"
             ? (props.stackId === "tanstack-start-v1"
-              ? "This verified managed revision will become current without uploading the images again. An internal source version will advance, but no duplicate visible history entry will be created. The published site stays unchanged."
+              ? "Its saved files and dependencies will become current. The internal source version may advance without adding a duplicate visible history entry. Your published site stays unchanged."
               : "Its saved files and dependencies will become current. Your published website, orders, and connections will not change. No new version will be created.")
             : "This permanently deletes the selected saved version. Your current website is unchanged. This cannot be undone."}
         </p>
@@ -316,10 +375,12 @@ export default function ProjectRevisionHistory(props: Readonly<{
             onClick={()=>setPendingAction(null)} autoFocus>Cancel</button>
           <button type="button"
             className={pendingAction.kind === "delete" ? styles.confirmDanger : styles.confirmPrimary}
-            disabled={pendingAction.kind === "delete" && deleteConfirmation !== `DELETE V${pendingAction.version}`}
+            disabled={props.disabled || busy || !pageReady || pendingAction.pageKey!==pageKey ||
+              pendingAction.activeVersion!==activeVersion || (pendingAction.kind === "delete" && deleteConfirmation !== `DELETE V${pendingAction.version}`)}
             onClick={()=>{
               const {kind,version}=pendingAction;
               setPendingAction(null);
+              if (props.disabled || busy || !pageReady || pendingAction.pageKey!==pageKey || pendingAction.activeVersion!==activeVersion) return;
               if (kind === "switch") void restoreVersion(version);
               else void deleteVersion(version);
             }}>

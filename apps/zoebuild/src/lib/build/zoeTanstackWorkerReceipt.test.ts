@@ -181,3 +181,35 @@ describe("U20 saved-source receipt",()=>{
     expect(()=>verifyTanstackWorkerBuildReceipt({request:{...request,binaryFiles:[assets[0]!,assets[0]!] },inspectBinaryAssets:true,execution:response()})).toThrow();
   });
 });
+
+describe("large Worker artifact validation",()=>{
+  it("verifies a multi-megabyte client file within the existing artifact budget",()=>{
+    const data="x".repeat(6*1024*1024);
+    const result=validate(response([...outputs,{path:"client/assets/large.bin",data}]));
+    expect(result.state).toBe("passed");
+    expect(result.artifactBytes).toBeGreaterThan(data.length);
+  });
+  it("rejects malformed large artifact bytes before accepting a receipt",()=>{
+    const original=response([...outputs,{path:"client/assets/large.bin",data:"x".repeat(6*1024*1024)}]);
+    const files=original.result.artifact.files.map(f=>f.path.endsWith("large.bin")?{...f,data:"!"+f.data.slice(1)}:f);
+    expect(()=>validate({...original,result:{...original.result,artifact:{...original.result.artifact,files}}})).toThrow();
+  });
+});
+
+
+describe("detached Worker exact public output receipt",()=>{
+  it("requires the complete source digest and the exact public video output",()=>{
+    const data="video fixture";
+    const source:ProductionBuildJobRequestV1={...request,files:[{path:"package.json",content:"{}"},{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'"}],
+      binaryFiles:[{path:"public/videos/clip.mp4",mimeType:"video/mp4",sizeBytes:Buffer.byteLength(data),encoding:"base64",data:Buffer.from(data).toString("base64"),checksum:"sha256:"+createHash("sha256").update(data).digest("hex")}]};
+    const snapshotSha256=createHash("sha256").update(JSON.stringify({files:source.files,binaryFiles:source.binaryFiles})).digest("hex");
+    const verify=(result:unknown)=>verifyTanstackWorkerBuildReceipt({request:source,execution:{ok:true,result},requireDetachedSnapshot:true});
+    const correct=response([...outputs,{path:"client/videos/clip.mp4",data}]).result;
+    expect(()=>verify(correct)).toThrow();
+    expect(()=>verify({...correct,snapshotSha256:"0".repeat(64)})).toThrow();
+    expect(()=>verify({...response().result,snapshotSha256})).toThrow();
+    expect(()=>verify({...response([...outputs,{path:"client/videos/other.mp4",data}]).result,snapshotSha256})).toThrow();
+    expect(()=>verify({...response([...outputs,{path:"client/videos/clip.mp4",data:"corrupt"}]).result,snapshotSha256})).toThrow();
+    expect(verify({...correct,snapshotSha256}).binaryAssets?.[0]?.clientFileMatch).toBe(true);
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  bootstrapLockCacheKey, cachedBootstrapLock, rememberBootstrapLock, resolveBootstrapLockOnce,
+  bootstrapLockCacheKey, registeredStarterBootstrapLockCacheKey, cachedBootstrapLock, rememberBootstrapLock, resolveBootstrapLockOnce,
 } from "./dependencyLockBootstrapCache.js";
 import { classifyDependencyBootstrapFailure } from "./executeDependencyLockBootstrap.js";
 
@@ -73,5 +73,29 @@ describe("K20D2C2 same-input in-flight bootstrap coalescing", () => {
     expect(cachedBootstrapLock(a)).toBeNull();
     await expect(resolveBootstrapLockOnce(a, async () => "lock-a")).resolves.toMatchObject({mode: "resolved", lock:"lock-a"});
     await expect(resolveBootstrapLockOnce(b, async () => "lock-b")).resolves.toMatchObject({mode: "resolved", lock:"lock-b"});
+  });
+});
+
+
+describe("FAST14B1 separate registered starter lock cache namespace", () => {
+  const starter = {files:input.files,imageId:"sha256:"+"a".repeat(64),resolverPolicy:"policy-v1"};
+  it("pins image, policy and exact public manifest, never aliases private cache", () => {
+    const key = registeredStarterBootstrapLockCacheKey(starter);
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+    expect(registeredStarterBootstrapLockCacheKey({...starter,imageId:"sha256:"+"b".repeat(64)})).not.toBe(key);
+    expect(registeredStarterBootstrapLockCacheKey({...starter,resolverPolicy:"policy-v2"})).not.toBe(key);
+    expect(registeredStarterBootstrapLockCacheKey({...starter,files:[{path:"package.json",content:"{}"}]})).not.toBe(key);
+    expect(bootstrapLockCacheKey({...input,image:starter.imageId})).not.toBe(key);
+    expect(()=>registeredStarterBootstrapLockCacheKey({...starter,imageId:"runtime:latest"})).toThrow();
+  });
+  it("reuses successful public lock output, not custom project outputs", async () => {
+    const key = registeredStarterBootstrapLockCacheKey({...starter,resolverPolicy:"policy-test"});
+    const privateKey = bootstrapLockCacheKey({...input,projectId:"private-test"});
+    await resolveBootstrapLockOnce(privateKey,async()=>"private-lock");
+    let calls=0;
+    const resolve = async()=>{calls++;return "starter-lock";};
+    expect(await resolveBootstrapLockOnce(key,resolve)).toMatchObject({lock:"starter-lock",mode:"resolved"});
+    expect(await resolveBootstrapLockOnce(key,resolve)).toMatchObject({lock:"starter-lock",mode:"hit"});
+    expect(calls).toBe(1);
   });
 });

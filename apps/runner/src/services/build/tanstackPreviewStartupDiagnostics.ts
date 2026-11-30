@@ -13,6 +13,15 @@ type LogCategory =
   | "module-resolution" | "port-in-use" | "runtime-configuration"
   | "cloudflare-initialization" | "unclassified" | "no-output";
 
+type StartupResourceUsage = Readonly<{
+  memoryUsedMiB: number | null;
+  pidsCurrent: number | null;
+  pidsLimit: number | null;
+  cpuPeriods: number | null;
+  cpuThrottledPeriods: number | null;
+  cpuThrottledMs: number | null;
+}>;
+
 export type TanstackStartupEvidence = Readonly<{
   containerState: StateCategory;
   exitCode: number | null;
@@ -20,6 +29,7 @@ export type TanstackStartupEvidence = Readonly<{
   memoryLimitMiB: number | null;
   cpuLimitMillicores: number | null;
   nodeProcessCount: number | null;
+  resourceUsage: StartupResourceUsage | null;
   logProbe: "available" | "empty" | "unavailable";
   logCategory: LogCategory;
 }>;
@@ -48,12 +58,18 @@ export function classifyTanstackStartupLog(output: string): LogCategory {
 }
 
 /** Bound Docker calls independently; never block mandatory failure cleanup. */
-async function bounded<T>(work: () => Promise<T>, fallback: T): Promise<T> {
+async function bounded<T>(work: (signal: AbortSignal) => Promise<T>, fallback: T): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      Promise.resolve().then(work).catch(() => fallback),
-      new Promise<T>(resolve => { timer = setTimeout(() => resolve(fallback), PROBE_TIMEOUT_MS); }),
+      Promise.resolve().then(() => work(controller.signal)).catch(() => fallback),
+      new Promise<T>(resolve => {
+        timer = setTimeout(() => {
+          controller.abort();
+          resolve(fallback);
+        }, PROBE_TIMEOUT_MS);
+      }),
     ]);
   } finally {
     if (timer) clearTimeout(timer);
@@ -64,14 +80,25 @@ function finiteNonnegative(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+function scaleCounter(value: unknown, divisor: number): number | null {
+  const count = finiteNonnegative(value);
+  return count === null ? null : Math.floor(count / divisor);
+}
+
 export async function captureTanstackStartupEvidence(
-  container: Pick<PreviewContainer, "inspect" | "logs" | "top">,
+  container: Pick<PreviewContainer, "inspect" | "logs" | "top" | "stats">,
 ): Promise<TanstackStartupEvidence> {
-  const [inspected, raw, processes] = await Promise.all([
+  const [inspected, raw, processes, stats] = await Promise.all([
     bounded(() => container.inspect(), null),
     bounded(() => container.logs({ follow: false, stdout: true, stderr: true, tail: MAX_TAIL_LINES }), null),
     // Only process *names*, never command lines or arguments (which may carry capabilities).
     bounded(() => container.top({ ps_args: "-eo comm" }), null),
+    // Docker's one-shot snapshot measures cgroup totals without a sampling
+    // delay or stream. Limit collection to the failure path and abort on timeout.
+    bounded(signal => {
+      const options = { stream: false as const, "one-shot": true, abortSignal: signal };
+      return container.stats(options);
+    }, null),
   ]);
   const state = inspected?.State;
   const containerState: StateCategory = state?.Running === true ? "running"
@@ -81,10 +108,9 @@ export async function captureTanstackStartupEvidence(
     && Number.isInteger(observedExitCode) && observedExitCode >= 0 && observedExitCode <= 255
     ? observedExitCode : null;
   const oomKilled = typeof state?.OOMKilled === "boolean" ? state.OOMKilled : null;
-  const memoryBytes = finiteNonnegative(inspected?.HostConfig?.Memory);
   const cpuPeriod = finiteNonnegative(inspected?.HostConfig?.CpuPeriod);
   const cpuQuota = finiteNonnegative(inspected?.HostConfig?.CpuQuota);
-  const memoryLimitMiB = memoryBytes === null ? null : Math.floor(memoryBytes / 1048576);
+  const memoryLimitMiB = scaleCounter(inspected?.HostConfig?.Memory, 1048576);
   const cpuLimitMillicores = cpuQuota !== null && cpuPeriod !== null && cpuPeriod > 0
     ? Math.floor(cpuQuota / cpuPeriod * 1000) : null;
   const bytes = Buffer.isBuffer(raw) ? raw.subarray(-MAX_LOG_BYTES) : null;
@@ -96,8 +122,19 @@ export async function captureTanstackStartupEvidence(
   const nodeProcessCount = names === null ? null : Math.min(256, names.filter((row: unknown) =>
     Array.isArray(row) && row.length === 1 && typeof row[0] === "string" &&
     /^(?:node|pnpm|vite|esbuild)$/.test(row[0])).length);
+  const throttling = stats?.cpu_stats?.throttling_data;
+  const usage: StartupResourceUsage = {
+    memoryUsedMiB: scaleCounter(stats?.memory_stats?.usage, 1048576),
+    pidsCurrent: finiteNonnegative(stats?.pids_stats?.current),
+    pidsLimit: finiteNonnegative(stats?.pids_stats?.limit),
+    cpuPeriods: finiteNonnegative(throttling?.periods),
+    cpuThrottledPeriods: finiteNonnegative(throttling?.throttled_periods),
+    cpuThrottledMs: scaleCounter(throttling?.throttled_time, 1_000_000),
+  };
   return {
     containerState, exitCode, oomKilled, memoryLimitMiB,
-    cpuLimitMillicores, nodeProcessCount, logProbe, logCategory,
+    cpuLimitMillicores, nodeProcessCount,
+    resourceUsage: Object.values(usage).some(value => value !== null) ? usage : null,
+    logProbe, logCategory,
   };
 }

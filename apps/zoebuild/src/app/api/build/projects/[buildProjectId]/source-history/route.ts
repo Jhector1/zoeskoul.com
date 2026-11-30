@@ -12,7 +12,8 @@ import { BuildWorkspaceMutationError, parseBuildWorkspaceMutation } from "@/lib/
 import {readCanonicalOwnedBuildWorkspace,isManagedBinaryReadCutoverEnabled} from "@/lib/build/prismaManagedBinaryRead";
 import { verifyZoeReactCandidateAtRunner } from "@/lib/build/zoeReactIsolatedBuild";
 import { buildRevisionFilePreview, parseRevisionRestoreRequest } from "@/lib/build/sourceRevisionPolicy";
-import { restoreSavedReactVersion, SavedReactRestoreError } from "@/lib/build/restoreSavedReactVersion";
+import { restoreSavedReactVersion, restoreSavedBuildVersion, SavedReactRestoreError } from "@/lib/build/restoreSavedReactVersion";
+import { ORDINARY_HISTORY_RESTORE_NOTE, ordinaryTanstackRestoreAvailable, hasManagedBinaryRevisionMarker } from "@/lib/build/savedRevisionRestorePolicy";
 import { activeSavedHistoryVersion } from "@/lib/build/activeSavedHistoryVersion";
 import { MANAGED_INTERNAL_HISTORY_NOTES } from "@/lib/build/prismaManagedBinaryPort";
 import { restorePilotManagedBinaryHistory } from "@/lib/build/managedBinaryPilotSourceWriter";
@@ -25,14 +26,6 @@ import { historicalReactSourceMetadata, historicReactRecoverySpecification,
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 type Context = {params: Promise<{buildProjectId: string}>};
-
-/** Metadata marker is present on committed R2-managed source revisions.
- * Protect old write paths even if the feature flag is later switched off.
- */
-function hasManagedBinaryRevisionMarker(value: unknown): boolean {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value) &&
-    Object.prototype.hasOwnProperty.call(value,"managedBinaryRevisionDigest"));
-}
 
 function reply(requestId: string, payload: Record<string, unknown>, status = 200) {
   const res = NextResponse.json({...payload, requestId}, {status});
@@ -63,7 +56,7 @@ export async function GET(req: Request, ctx: Context) {
     // sourceVersion remains the internal CAS token used for save/restore.
     const currentSource = await prisma.codeProject.findFirst({
       where: {id: project.codeProjectId, ownerId: access.userId, archivedAt: null},
-      select: {currentVersion: true, meta: true},
+      select: {currentVersion: true, meta: true, settings: true, visibility: true, shareToken: true},
     });
     if (!currentSource) return reply(requestId, {ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     const activeVersion = activeSavedHistoryVersion(currentSource.currentVersion, currentSource.meta);
@@ -123,34 +116,33 @@ export async function GET(req: Request, ctx: Context) {
       return reply(requestId,{ok:false,code:"BUILD_HISTORY_INPUT_INVALID"},400);
     const records = await prisma.codeProjectRevision.findMany({
       where: {projectId:project.codeProjectId,
-        OR: [{note:null}, {note:{notIn:MANAGED_INTERNAL_HISTORY_NOTES}}],
+        OR: [{note:null}, {note:{notIn:[...MANAGED_INTERNAL_HISTORY_NOTES,ORDINARY_HISTORY_RESTORE_NOTE]}}],
         ...(before === null ? {} : {version: {lt: Number(before)}})},
       orderBy:{version:"desc"}, take:51,
-      select:{version:true, note:true, createdAt:true, workspaceHash:true, meta:true},
+      select:{version:true, note:true, createdAt:true, workspaceHash:true, meta:true, settings:true},
     });
-    // The history sidebar must not offer a dangerous legacy restore on
-    // TanStack. This flag is only advisory UI metadata: the POST handler and
-    // the isolated pilot database independently enforce ownership, markers,
-    // permissions, complete object hydration and source-version CAS.
+    // Both storage lanes share one metadata lookup. GET is advisory; the
+    // selected writer independently checks the exact persisted source in its transaction.
     const lane = managedBinaryWriteLane(project.buildProjectId);
+    const ordinaryRestore = new Set<number>();
     const managedRestore = project.stackId === "tanstack-start-v1" && isManagedBinaryReadCutoverEnabled() &&
       (lane === "general" || (lane === "pilot" && (process.env.NODE_ENV === "test" ||
         (process.env.NODE_ENV === "development" && process.env.AI4B4E2P_BROWSER_CONFIRM === "LOCAL_BROWSER_ONLY"))));
     let eligible = new Set<number>();
-    if (managedRestore) {
-      const headRecord = await prisma.codeProjectRevision.findUnique({
-        where:{projectId_version:{projectId:project.codeProjectId,version:currentSource.currentVersion}},
-        select:{meta:true},
-      });
-      if (hasManagedBinaryRevisionMarker(headRecord?.meta)) {
-        const candidateVersions=records.filter(r=>hasManagedBinaryRevisionMarker(r.meta))
-          .map(r=>r.version);
-        const manifests=candidateVersions.length ? await prisma.buildManagedBinaryRevision.findMany({
-          where:{ownerId:access.userId,buildProjectId:project.buildProjectId,
-            sourceVersion:{in:[currentSource.currentVersion,...candidateVersions]}},
-          select:{sourceVersion:true},
-        }) : [];
-        const available=new Set(manifests.map(row=>row.sourceVersion));
+    if (project.stackId === "tanstack-start-v1") {
+      const [headRevision, manifests] = await Promise.all([
+        prisma.codeProjectRevision.findUnique({where:{projectId_version:{
+          projectId:project.codeProjectId,version:currentSource.currentVersion}},select:{meta:true}}),
+        prisma.buildManagedBinaryRevision.findMany({where:{buildProjectId:project.buildProjectId,
+          sourceVersion:{in:[currentSource.currentVersion,...records.map(r=>r.version)]}},select:{sourceVersion:true,ownerId:true}}),
+      ]);
+      const manifestVersions = new Set(manifests.map(row=>row.sourceVersion));
+      for (const target of records) {
+        if (ordinaryTanstackRestoreAvailable({stackId:project.stackId,head:currentSource,
+          headRevisionMeta:headRevision?.meta,target,manifestVersions})) ordinaryRestore.add(target.version);
+      }
+      if (managedRestore && hasManagedBinaryRevisionMarker(headRevision?.meta)) {
+        const available = new Set(manifests.filter(row=>row.ownerId===access.userId).map(row=>row.sourceVersion));
         if (available.has(currentSource.currentVersion)) eligible=available;
       }
     }
@@ -158,8 +150,8 @@ export async function GET(req: Request, ctx: Context) {
       hasMore:records.length > 50,
       revisions:records.slice(0,50).map(r => ({version:r.version, note:r.note, createdAt:r.createdAt.toISOString(),
         workspaceHash:r.workspaceHash?.slice(0,12) ?? null,
-        restoreAvailable:managedRestore && eligible.has(r.version) && r.version < currentSource.currentVersion &&
-          hasManagedBinaryRevisionMarker(r.meta)}))});
+        restoreAvailable:ordinaryRestore.has(r.version) || (managedRestore && eligible.has(r.version) && r.version < currentSource.currentVersion &&
+          hasManagedBinaryRevisionMarker(r.meta))}))});
   } catch (error) {
     if (error instanceof BuildAccessError) return reply(requestId, {ok:false,code:error.code},403);
     if (error instanceof BuildWorkspaceMutationError) return reply(requestId,{ok:false,code:"BUILD_REVISION_INVALID"},422);
@@ -217,18 +209,20 @@ export async function POST(req: Request, ctx: Context) {
     }
     const revision = await prisma.codeProjectRevision.findFirst({
       where:{projectId:project.codeProjectId,version:restore.restoreVersion},
-      select:{snapshot:true,settings:true,meta:true},
+      select:{snapshot:true,settings:true,meta:true,note:true},
     });
     if (!revision) return reply(requestId,{ok:false,code:"BUILD_REVISION_NOT_FOUND"},404);
+    if (revision.note === ORDINARY_HISTORY_RESTORE_NOTE)
+      return reply(requestId,{ok:false,code:"BUILD_HISTORY_STACK_UNSUPPORTED",message:"Internal source records cannot be selected as saved versions."},422);
     const head = await prisma.codeProjectRevision.findFirst({
       where:{projectId:project.codeProjectId,version:project.sourceVersion},
       select:{meta:true},
     });
     const marked = hasManagedBinaryRevisionMarker(revision.meta) || hasManagedBinaryRevisionMarker(head?.meta);
-    const managed = isManagedBinaryReadCutoverEnabled() ? await prisma.buildManagedBinaryRevision.count({where:{
-      ownerId:access.userId,buildProjectId:project.buildProjectId,
+    const managed = await prisma.buildManagedBinaryRevision.count({where:{
+      buildProjectId:project.buildProjectId,
       sourceVersion:{in:[project.sourceVersion,restore.restoreVersion]},
-    }}) : 0;
+    }});
     if (marked || managed) {
       if (project.stackId === "tanstack-start-v1" && managed &&
           isManagedBinaryReadCutoverEnabled() && managedBinaryWriteLane(project.buildProjectId)) {
@@ -240,6 +234,17 @@ export async function POST(req: Request, ctx: Context) {
       }
       return reply(requestId,{ok:false,code:"BUILD_HISTORY_MANAGED_RESTORE_UNAVAILABLE",
         message:"Managed binary revisions cannot be restored by the legacy history writer."},409);
+    }
+    // Ordinary TanStack history stays on the same stack, without a build or
+    // dependency installation. Historical React recovery remains separate.
+    if (project.stackId === "tanstack-start-v1" && !historicalReactSourceMetadata(revision.settings, revision.meta)) {
+      const saved = await restoreSavedBuildVersion(prisma, {
+        ownerId:access.userId,buildProjectId:project.buildProjectId,stackId:"tanstack-start-v1",
+        expectedVersion:project.sourceVersion,restoreVersion:restore.restoreVersion,
+      });
+      if (!saved) return reply(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+      return reply(requestId,{ok:true,sourceVersion:saved.sourceVersion,restoredFromVersion:restore.restoreVersion,
+        activeVersion:restore.restoreVersion,changed:saved.changed,buildVerified:false,specificationRestored:saved.specificationRestored});
     }
     const workspace = parseBuildWorkspaceMutation(revision.snapshot);
     if (project.stackId !== "react-vite-v1") {
@@ -281,7 +286,7 @@ export async function POST(req: Request, ctx: Context) {
     if (error instanceof SavedReactRestoreError) {
       const messages = {
         BUILD_HISTORY_STALE: "A newer source version or active operation exists. Reload and retry.",
-        BUILD_HISTORY_STACK_UNSUPPORTED: "The saved version is not a verified React/Vite snapshot. It cannot be restored exactly under the React-only project stack.",
+        BUILD_HISTORY_STACK_UNSUPPORTED: "The saved version is not eligible for an exact same-stack restore. No source was changed.",
         BUILD_RESTORE_NO_CHANGE: "The selected version already matches the currently saved source and settings.",
         BUILD_HISTORY_SPEC_UNAVAILABLE: "This revision requires a different project capability configuration. Its runtime settings cannot be safely restored.",
       } as const;
@@ -352,9 +357,9 @@ export async function DELETE(req: Request, ctx: Context) {
       ]);
       if (run || deployment || artifact) return "protected" as const;
       const revisionMetadata=await tx.codeProjectRevision.findUnique({
-        where:{projectId_version:{projectId:owned.codeProjectId,version}},select:{meta:true},
+        where:{projectId_version:{projectId:owned.codeProjectId,version}},select:{meta:true,note:true},
       });
-      if (hasManagedBinaryRevisionMarker(revisionMetadata?.meta)) return "protected" as const;
+      if (revisionMetadata?.note === ORDINARY_HISTORY_RESTORE_NOTE || hasManagedBinaryRevisionMarker(revisionMetadata?.meta)) return "protected" as const;
       // A managed manifest is an immutable revision binding. Do not delete
       // only the source row while leaving the R2 manifest dangling.
       const managed=await tx.buildManagedBinaryRevision.findUnique({

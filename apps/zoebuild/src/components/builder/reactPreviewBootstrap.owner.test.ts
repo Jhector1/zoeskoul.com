@@ -22,21 +22,19 @@ describe("ZoeBuild TanStack preview dependency preparation", () => {
     expect(server).toContain('"BUILD_DEPENDENCY_LOCK_INVALID"');
   });
 
-  it("uses bounded CAS-scoped dependency bootstrap without weakening the Worker build gate", () => {
-    const hook = source("./useReactVitePreview.ts");
-    const shell = source(
-      "../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",
-    );
-
-    expect(hook).toContain("mayAutoRecoverReactPreviewDependencies({");
-    const shared = source("../../lib/build/sharedPreviewDependencyPreparation.ts");
-    expect(shared).toContain("/dependency-lock/bootstrap");
-    expect(hook).toContain("requestSavedPreviewDependencyPreparation({");
+  it("uses one CAS-scoped dependency gate before native admission",()=>{
+    const hook=source("./useProjectDevelopmentPreview.ts");
+    const preparation=source("./useSharedPreviewDependencyPreparation.ts");
+    const shared=source("../../lib/build/sharedPreviewDependencyPreparation.ts");
+    const native=source("./useReactDevelopmentPreview.ts");
+    const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(hook).toContain("useSharedPreviewDependencyPreparation(input)");
-    expect(hook.match(/!preparation\.blocked/g)).toHaveLength(2);
-    expect(hook).toContain("bootstrapAllowedRef.current");
-    expect(hook).not.toContain("window.location.reload()");
-    expect(hook).toContain("await reconcilePreparedDependencies(startingVersion)");
+    expect(hook).toContain("enabled: input.enabled && !preparation.blocked");
+    expect(preparation).toContain("blocked && input.allowDependencyBootstrap");
+    expect(shared).toContain("/dependency-lock/bootstrap");
+    expect(shared).toContain("reconcileExisting:true,baseVersion:input.sourceVersion");
+    expect(native).toContain("requestSavedPreviewDependencyPreparation({");
+    expect(native).not.toContain("window.location.reload()");
     expect(shell).toContain("allowDependencyBootstrap: !codeDirty");
   });
 });

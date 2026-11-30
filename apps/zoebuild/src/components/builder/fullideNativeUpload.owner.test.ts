@@ -14,19 +14,22 @@ describe("ZoeBuild canonical FullIDE file and image uploads", () => {
     expect(shell).not.toContain("<ProjectMediaLibrary");
   });
 
-  it("retains owner-scoped R2 open-in-Code integration for existing images", () => {
-    expect(shell).toContain("ZOE_MEDIA_OPEN");
+  it("keeps private media outside Code and retains explicit application import", () => {
+    expect(shell).not.toContain("ZOE_MEDIA_OPEN");
+    expect(shell).toContain("ZOE_MEDIA_IMPORT");
     expect(workspace).toContain("useZoeProjectMediaExplorer");
     expect(workspace).toContain("externalWorkspace={mediaExplorer.externalWorkspace}");
     expect(workspace).toContain("onWorkspaceChange={mediaExplorer.onWorkspaceChange}");
+    expect(mediaHook).not.toContain("projectPrivateMediaIntoFullIDE");
+    expect(mediaHook).not.toContain("ZOE_MEDIA_OPEN");
+    expect(mediaHook).not.toContain("addEventListener(ZOE_MEDIA_UPDATED");
+    expect(mediaHook).toContain("copyPrivatePngIntoApplication");
+    expect(mediaHook).toContain("hasRetiredPrivateMediaProjection(workspace)");
+    expect(mediaHook).toContain("setOverlay({workspace:next,revision:++revisionRef.current})");
   });
-
-  it("does not restart media refresh on parent callback changes or hydrate empty media", () => {
-    expect(mediaHook).toContain("canonicalChangeRef.current = onCanonicalWorkspaceChange");
-    expect(mediaHook).toContain("[buildProjectId,emitCanonicalChange,publishProjection,sourceWorkspaceRef]");
-    expect(mediaHook).not.toContain("[buildProjectId,onCanonicalWorkspaceChange,publishProjection,sourceWorkspaceRef]");
-    expect(mediaHook).toContain("images.length === 0 && (!projectionRef.current ||");
-    expect(mediaHook).toContain("projectionRef.current.virtualNodeIds.size === 0)) return;");
+  it("keeps the canonical callback stable across parent renders", () => {
+    expect(mediaHook).toContain("canonicalChangeRef.current=onCanonicalWorkspaceChange");
+    expect(mediaHook).toContain("[buildProjectId,emitCanonicalChange,sourceWorkspaceRef]");
   });
   it("uses the real FullIDE import controls for files including supported images", () => {
     expect(workspace).toContain("<FullIDE");

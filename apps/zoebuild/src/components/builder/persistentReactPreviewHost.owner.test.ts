@@ -10,7 +10,7 @@ describe("ZoeBuild persistent React preview host",()=>{
  const client=read("src/app/[locale]/projects/[buildProjectId]/BuildWorkspaceClient.tsx");
 
  it("owns one RemoteWebPreview with Preview and Code outlets",()=>{
-  expect(host.match(/<RemoteWebPreview/g)?.length??0).toBe(1);
+  expect(host.match(/<DevelopmentRemoteWebPreview/g)?.length??0).toBe(1);
   expect(shell).toContain('slotId="project-preview"');
   expect(client).toContain('slotId="code-preview"');
   expect(host).toContain("activeSlotId");
@@ -51,13 +51,14 @@ it("clears retained backdrop on disable, project change or terminal preview erro
  it("uses one shared route input and a connection-derived native status",()=>{
   const native=read("src/components/builder/DevelopmentRemoteWebPreview.tsx");
   const hook=read("src/components/builder/useReactDevelopmentPreview.ts");
-  const selector=read("src/components/builder/useReactVitePreview.ts");
+  const selector=read("src/components/builder/useProjectDevelopmentPreview.ts");
   expect(native).toContain("<PreviewAddressBar");
   expect(native).not.toContain("<select");
   expect(native).not.toContain('"Document loaded"');
   expect(native).toContain('preview.hmrConnection === "live" && delivery === "delivered"');
   expect(hook).toContain("onConnectionState:state=>");
-  expect(selector).toContain('runtimeMode:"fallback"');
+  expect(selector).toContain("useReactDevelopmentPreview({");
+  expect(selector).not.toContain("NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_PREVIEW_EDITOR_ENABLED");
  });
 
 it("keeps the development iframe source independent from client-side navigation",()=>{

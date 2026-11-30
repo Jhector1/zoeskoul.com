@@ -12,7 +12,7 @@ case "$MODE" in
     cat <<'HELP'
 Usage: bash scripts/zoebuild-startup-health.sh [--check|--prepare|--watch]
   --check   One read-only infrastructure/authority health report.
-  --prepare Safely restore the existing loopback-only VM 33004 SSH tunnel if absent,
+  --prepare Safely restore missing loopback-only ingress and authority SSH tunnels,
             then run the same checks. Start Mac Next.js on 3004 first.
   --watch   Repeat read-only checks every 60 seconds until Ctrl+C.
 Both checks save redacted timestamped output in ~/.zoeskoul/logs/zoebuild-startup/.
@@ -22,6 +22,9 @@ HELP
   *) printf 'ERROR=UNKNOWN_MODE\n' >&2;exit 2;;
 esac
 
+if [[ "${NODE_ENV:-}" == production ]];then
+  echo 'STARTUP_INFRA_STATUS=FAIL_PRODUCTION_MODE'; exit 1
+fi
 HOME_DIR="${HOME:?HOME not set}"
 # Portable project-relative source location (no user-home worktree assumption).
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -33,7 +36,7 @@ touch "$LOG_FILE"
 chmod 600 "$LOG_FILE"
 exec > >(tee -a "$LOG_FILE") 2>&1
 echo "REDACTED_REPORT_LOG=$LOG_FILE"
-SSH=(/usr/bin/ssh -q -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=7 -o ControlMaster=no)
+SSH=(/usr/bin/ssh -q -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=7 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ClearAllForwardings=yes)
 
 print_actions() {
   local action seen='|'
@@ -62,7 +65,13 @@ one_check() {
     branch="$(git -C "$APP" branch --show-current 2>/dev/null || true)"
     if [[ -n "$branch" ]];then echo 'MAC_GIT_BRANCH=DETECTED';else echo 'MAC_GIT_BRANCH=UNAVAILABLE';((failures+=1));actions+=(VERIFY_ZOEBUILD_GIT_WORKTREE);fi
   fi
-  mac_status="$(curl --noproxy '*' -sS -o /dev/null --connect-timeout 2 --max-time 7 -w '%{http_code}' http://127.0.0.1:3004/ 2>/dev/null || true)"
+  local mac_probe_exit=0
+  mac_status="$(curl --noproxy '*' -sS -o /dev/null --connect-timeout 2 --max-time 7 -w '%{http_code}' http://127.0.0.1:3004/ 2>/dev/null)" || mac_probe_exit=$?
+  # A partial HTTP response is not a successful health check.
+  if (( mac_probe_exit != 0 ));then
+    mac_status=000
+    echo "MAC_3004_PROBE_EXIT=$mac_probe_exit"
+  fi
   echo "MAC_3004_HTTP=${mac_status:-000}"
   if [[ "$mac_status" != 200 ]];then ((failures+=1));actions+=(START_EXISTING_MAC_NEXTJS_3004);fi
 
@@ -71,7 +80,45 @@ import sys,hashlib,re
 from pathlib import Path
 app=Path(sys.argv[1]); p=app/'.env.development.local'; base=app/'.env.local'
 print('MAC_DEV_OVERLAY='+('PRESENT' if p.is_file() and not p.is_symlink() else 'ABSENT_OR_UNSAFE'))
-print('MAC_BASE_ENV_SYMLINK='+('PRESERVED' if base.is_symlink() else 'NOT_SYMLINK'))
+import os,stat,subprocess
+
+canonical = (
+    Path.home()
+    / 'Documents/NextJSProject/zoeskoul-web-infra'
+)
+canonical_app = canonical / 'apps/zoebuild'
+
+base_ok = False
+
+if app.resolve() == canonical_app.resolve():
+    try:
+        metadata = base.lstat()
+        branch = subprocess.check_output(
+            ['git', '-C', str(canonical),
+             'branch', '--show-current'],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5
+        ).strip()
+
+        base_ok = (
+            (canonical / '.git').is_dir()
+            and branch == 'main'
+            and stat.S_ISREG(metadata.st_mode)
+            and metadata.st_uid == os.getuid()
+            and stat.S_IMODE(metadata.st_mode) == 0o600
+            and os.access(base, os.R_OK)
+        )
+    except (OSError, subprocess.SubprocessError):
+        base_ok = False
+
+    print('MAC_BASE_ENV_MODE=CANONICAL_REGULAR_FILE')
+else:
+    base_ok = base.is_symlink()
+    print('MAC_BASE_ENV_MODE=LEGACY_WORKTREE_SYMLINK')
+
+print('MAC_BASE_ENV_CONTRACT='+('PASS' if base_ok else 'FAIL'))
+
 vals={}
 if p.is_file() and not p.is_symlink():
     for line in p.read_text(errors='replace').splitlines():
@@ -82,24 +129,33 @@ if p.is_file() and not p.is_symlink():
         if len(v)>=2 and v[0]==v[-1] and v[0] in ('"',"'"):v=v[1:-1]
         vals[k]=v
 for key in ('ZOEBUILD_PREVIEW_AUTHORITY_ENABLED','ZOEBUILD_DEVELOPMENT_PREVIEW_WEB_ENABLED','ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED','ZOEBUILD_NATIVE_IFRAME_HMR_ENABLED'):
-    print('MAC_FLAG_'+key+'='+('PASS' if vals.get(key)=='true' else 'MISSING_OR_FALSE'))
+    print('MAC_FLAG_'+key+'='+('PASS' if os.environ.get(key,vals.get(key))=='true' else 'MISSING_OR_FALSE'))
 secret=vals.get('ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET','')
 print('MAC_AUTHORITY_SECRET='+('PRESENT_NOT_PRINTED' if secret else 'MISSING'))
 print('_INTERNAL_MAC_SECRET_SHA='+hashlib.sha256(secret.encode('utf8')).hexdigest() if secret else '_INTERNAL_MAC_SECRET_SHA=NONE')
-print('MAC_FLAG_CHECK_SCOPE=DEV_OVERLAY_NOT_RUNNING_PROCESS')
+print('MAC_FLAG_CHECK_SCOPE=INHERITED_ENV_OR_DEV_OVERLAY_NOT_RUNNING_PROCESS')
 PY
   )" || mac_details='MAC_ENV_CHECK=UNAVAILABLE'
   mac_digest="$(printf '%s\n' "$mac_details" | sed -n 's/^_INTERNAL_MAC_SECRET_SHA=//p' | tail -1)"
   printf '%s\n' "$mac_details" | grep -v '^_INTERNAL_' || true
-  if [[ "$mac_details" != *'MAC_BASE_ENV_SYMLINK=PRESERVED'* || "$mac_details" != *'MAC_DEV_OVERLAY=PRESENT'* || "$mac_details" != *'MAC_AUTHORITY_SECRET=PRESENT_NOT_PRINTED'* ]];then ((failures+=1));actions+=(VERIFY_MAC_AUTHORITY_OVERLAY_AND_SYMLINK);fi
+  if [[ "$mac_details" != *'MAC_BASE_ENV_CONTRACT=PASS'* || "$mac_details" != *'MAC_DEV_OVERLAY=PRESENT'* || "$mac_details" != *'MAC_AUTHORITY_SECRET=PRESENT_NOT_PRINTED'* ]];then ((failures+=1));actions+=(VERIFY_MAC_AUTHORITY_OVERLAY_AND_ENV_CONTRACT);fi
   for flag in ZOEBUILD_PREVIEW_AUTHORITY_ENABLED ZOEBUILD_DEVELOPMENT_PREVIEW_WEB_ENABLED ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED ZOEBUILD_NATIVE_IFRAME_HMR_ENABLED; do
     if [[ "$mac_details" != *"MAC_FLAG_${flag}=PASS"* ]];then ((failures+=1));actions+=(VERIFY_MAC_HMR_FLAGS);fi
   done
 
   echo '=== VERIFIED DEV VM ==='
-  vm_identity="$("${SSH[@]}" zoeskoul-dev 'printf "%s|%s" "$(hostname)" "$(id -un)"' 2>/dev/null || true)"
-  if [[ "$vm_identity" != 'jean-VirtualBox|jean' ]];then
-    echo 'SSH_DEV_VM=FAIL_UNAVAILABLE_OR_UNEXPECTED_IDENTITY';((failures+=1));actions+=(VERIFY_KEYBASED_SSH_ALIAS_ZOESKOUL_DEV)
+  local ssh_probe_exit=0
+  vm_identity="$("${SSH[@]}" zoeskoul-dev 'printf "%s|%s" "$(hostname)" "$(id -un)"' 2>/dev/null)" || ssh_probe_exit=$?
+  if (( ssh_probe_exit != 0 )) || [[ "$vm_identity" != 'jean-VirtualBox|jean' ]];then
+    if (( ssh_probe_exit != 0 ));then
+      echo 'SSH_DEV_VM=FAIL_INSPECTION_UNAVAILABLE'
+      echo "SSH_DEV_VM_PROBE_EXIT=$ssh_probe_exit"
+    elif [[ -z "$vm_identity" ]];then
+      echo 'SSH_DEV_VM=FAIL_INSPECTION_UNAVAILABLE'
+    else
+      echo 'SSH_DEV_VM=FAIL_UNEXPECTED_IDENTITY'
+    fi
+    ((failures+=1));actions+=(VERIFY_KEYBASED_SSH_ALIAS_ZOESKOUL_DEV)
     echo 'RUNNER_CHECK=SKIPPED_SSH_NOT_VERIFIED'
     echo 'AUTHORITY_SECRET_COMPARE=NOT_CHECKED'
     print_actions "${actions[@]}"
@@ -109,15 +165,32 @@ PY
   fi
   echo 'SSH_DEV_VM=PASS'
 
-  if [[ "$active_mode" == --prepare ]];then
-    listeners="$("${SSH[@]}" zoeskoul-dev "ss -H -ltn '( sport = :33004 )' | wc -l" 2>/dev/null | tr -d '[:space:]' || true)"
+  # A failed local contract may be inspected, but never repaired automatically.
+  local tunnel_mode=--check ingress_output ingress_ok=0
+  if [[ "$active_mode" == --prepare && "$failures" == 0 ]];then tunnel_mode=--prepare;fi
+  echo '=== MAC RUNNER INGRESS ==='
+  if ingress_output="$(cd "$APP" && node ../../scripts/run-with-shared-env.mjs node scripts/zoebuild-runner-tunnel-ensure.mjs "$tunnel_mode" 2>&1)";then
+    if grep -Eq '^RUNNER_TUNNEL_8080=(REUSED_HEALTHY_EXISTING|RESTORED_AND_HTTP_RESPONDING)$' <<< "$ingress_output";then ingress_ok=1;fi
+  fi
+  printf '%s\n' "$ingress_output" | grep -E '^(RUNNER_TUNNEL_8080=(MISSING|REUSED_HEALTHY_EXISTING|RESTORED_AND_HTTP_RESPONDING)|RUNNER_TUNNEL_HTTP=[0-9]{3}|RUNNER_TUNNEL_CHECK=[A-Z_]+)$' || true
+  if [[ "$ingress_ok" != 1 ]];then ((failures+=1));actions+=(VERIFY_MAC_RUNNER_INGRESS);tunnel_mode=--check;fi
+
+  # Failed listener inspection is not evidence of absence.
+  listeners="$("${SSH[@]}" zoeskoul-dev "set -o pipefail; ss -H -ltn '( sport = :33004 )' | awk 'END {print NR+0}'" 2>/dev/null)" || listeners=UNAVAILABLE
+  if [[ "$listeners" =~ ^[0-9]+$ ]];then
+    echo "VM_AUTHORITY_LISTENER_COUNT=$listeners"
+  else
+    echo 'VM_AUTHORITY_LISTENER_COUNT=UNAVAILABLE'
+    ((failures+=1));actions+=(INSPECT_VM_PORT_33004_LISTENERS)
+  fi
+  if [[ "$tunnel_mode" == --prepare ]];then
     case "$listeners" in
       0)
         if [[ "$mac_status" != 200 ]];then
           echo 'TUNNEL_RECOVERY=SKIPPED_MAC_NOT_READY';((failures+=1));actions+=(START_MAC_BEFORE_TUNNEL_REPAIR)
         else
           if /usr/bin/ssh -fNT -o BatchMode=yes -o ConnectTimeout=7 -o StrictHostKeyChecking=yes \
-            -o ExitOnForwardFailure=yes -o ControlMaster=no -o ServerAliveInterval=20 \
+            -o ExitOnForwardFailure=yes -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=20 \
             -o ServerAliveCountMax=3 -R 127.0.0.1:33004:127.0.0.1:3004 \
             zoeskoul-dev </dev/null >/dev/null 2>&1; then
             echo 'TUNNEL_RECOVERY=RESTORED_LOOPBACK_ONLY'
@@ -133,7 +206,9 @@ PY
   echo '=== VM TUNNEL AND VERIFIED RUNNER ==='
   vm_output="$("${SSH[@]}" zoeskoul-dev 'bash -s' 2>/dev/null <<'VM'
 set -uo pipefail
-printf 'VM_33004_LISTENERS='; ss -H -ltn '( sport = :33004 )' 2>/dev/null | wc -l
+if listeners=$(ss -H -ltn '( sport = :33004 )' 2>/dev/null);then
+  printf '%s\n' "$listeners" | awk 'NF {n++; if ($4 == "127.0.0.1:33004") loopback++} END {print "VM_33004_LISTENERS=" n+0; print "VM_33004_LOOPBACK=" (n==1 && loopback==1 ? "PASS" : "FAIL")}'
+else echo 'VM_33004_LISTENERS=UNAVAILABLE';fi
 result="$(curl --noproxy '*' -sS -o /dev/null --connect-timeout 2 --max-time 7 -w '%{http_code}' http://127.0.0.1:33004/ 2>/dev/null || true)"
 echo "VM_33004_HTTP=${result:-000}"
 D=(docker --host unix:///var/run/docker.sock)
@@ -144,7 +219,8 @@ if [[ "$meta" != 'true|/run/user/1001/docker.sock' ]];then
   exit 0
 fi
 echo 'RUNNER_UID1001=PASS'
-timeout 12 "${D[@]}" exec -i "$TARGET" node - <<'NODE' 2>/dev/null || echo 'RUNNER_AUTHORITY_PROBE=FAILED'
+# Allow a bounded cold-start interval for Docker exec plus the HTTP probe.
+timeout 35 "${D[@]}" exec -i "$TARGET" node - <<'NODE' 2>/dev/null || echo "RUNNER_AUTHORITY_PROBE=FAILED"
 const http=require('node:http'), https=require('node:https'),crypto=require('node:crypto');
 const secret=process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||'';
 console.log('RUNNER_AUTHORITY_SECRET='+(secret?'PRESENT_NOT_PRINTED':'MISSING'));
@@ -155,12 +231,12 @@ if(u.hostname!=='172.31.254.1'||u.port!=='3004'||!['http:','https:'].includes(u.
 }
 console.log('RUNNER_AUTHORITY_ENDPOINT=PASS_EXPECTED_BRIDGE');
 const client=u.protocol==='https:'?https:http;
-const req=client.get(new URL('/',u),{timeout:5000},res=>{console.log('RUNNER_AUTHORITY_HTTP='+res.statusCode);res.resume()});
+const req=client.get(new URL('/',u),{timeout:15000},res=>{console.log('RUNNER_AUTHORITY_HTTP='+res.statusCode);res.resume()});
 req.on('timeout',()=>{console.log('RUNNER_AUTHORITY_HTTP=000_TIMEOUT');req.destroy()});
 req.on('error',()=>console.log('RUNNER_AUTHORITY_HTTP=000_CONNECTION_ERROR'));
 NODE
 # Logs are filtered in place. Never send raw Runner logs across SSH.
-timeout 10 "${D[@]}" logs --since 5m --tail 2000 "$TARGET" 2>/dev/null | python3 -c '
+timeout 10 "${D[@]}" logs --since 5m --tail 2000 "$TARGET" 2>&1 | python3 -c '
 import sys,re
 s=sys.stdin.read()
 matches=list(re.finditer(r"RUNNER development preview start failed",s))
@@ -175,6 +251,7 @@ VM
   )" || vm_output='VM_INSPECTION=FAILED'
   vm_digest="$(printf '%s\n' "$vm_output" | sed -n 's/^_INTERNAL_RUNNER_SECRET_SHA=//p' | tail -1)"
   printf '%s\n' "$vm_output" | grep -v '^_INTERNAL_' || true
+  if ! grep -qx 'VM_33004_LISTENERS=1' <<< "$vm_output" || ! grep -qx 'VM_33004_LOOPBACK=PASS' <<< "$vm_output";then ((failures+=1));actions+=(INSPECT_VM_PORT_33004_LISTENERS);fi
   if [[ "$vm_output" != *'VM_33004_HTTP=200'* ]];then ((failures+=1));actions+=(RUN_PREPARE_TO_RECOVER_OR_DIAGNOSE_33004);fi
   if [[ "$vm_output" != *'RUNNER_UID1001=PASS'* ]];then ((failures+=1));actions+=(INSPECT_EXACT_UID1001_RUNNER);fi
   if [[ "$vm_output" != *'RUNNER_AUTHORITY_HTTP=200'* ]];then ((failures+=1));actions+=(INSPECT_RUNNER_AUTHORITY_BRIDGE);fi

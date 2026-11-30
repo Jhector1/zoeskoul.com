@@ -1,6 +1,6 @@
 import "server-only";
 
-import { ReactPreviewRequestError, parseReactPreviewId, requireOwnedReactPreviewProject } from "@/lib/build/reactPreviewServer";
+import { ReactPreviewRequestError, parseReactPreviewId, requireOwnedReactPreviewHead } from "@/lib/build/reactPreviewServer";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
 import { issueTrustedReactDevelopmentHmrTicketAtRunner } from "@/lib/build/reactPreviewRunnerClient";
 
@@ -30,17 +30,17 @@ export function requireConfiguredDevelopmentHmrOrigin(requestOrigin: string | nu
  * This deliberately does not return a private Runner URL or Docker capability.
  */
 export async function issueOwnedDevelopmentPreviewHmrTicket(input: Readonly<{
-  access: Parameters<typeof requireOwnedReactPreviewProject>[0]["access"];
+  access: Parameters<typeof requireOwnedReactPreviewHead>[0]["access"];
   buildProjectId: string;
   previewId: string;
   sourceVersion: number;
   requestOrigin: string | null;
 }>, deps: Readonly<{
-  requireProject: typeof requireOwnedReactPreviewProject;
+  requireProject: typeof requireOwnedReactPreviewHead;
   actorKey: typeof requireRunnerActorKey;
   runnerTicket: typeof issueTrustedReactDevelopmentHmrTicketAtRunner;
 }> = {
-  requireProject: requireOwnedReactPreviewProject,
+  requireProject: requireOwnedReactPreviewHead,
   actorKey: requireRunnerActorKey,
   runnerTicket: issueTrustedReactDevelopmentHmrTicketAtRunner,
 }): Promise<Readonly<{ ticket: string; expiresInMs: number }>> {

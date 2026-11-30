@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response, NextFunction } from "express";
-import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
-import { makeTanstackDevelopmentUpdateRoute } from "./build.previews.developmentUpdate.js";
+import { splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { makeTanstackDevelopmentUpdateRoute, parseTanstackDevelopmentUpdateSource } from "./build.previews.developmentUpdate.js";
 import { DevelopmentPreviewUpdateFailure } from "../services/build/tanstackDevelopmentPreviewUpdate.js";
 
 const previewId = "preview_12345678-1234-4123-8123-123456789abc";
@@ -138,5 +138,48 @@ describe("U20H bounded Runner restart reason",()=>{
     expect(result).toEqual({code:409,payload:{ok:false,code:"RESTART_REQUIRED",
       sourceVersion:7,restartReason:"protected_files_changed"}});
     expect(JSON.stringify(result)).not.toContain("private/secrets.png");
+  });
+});
+
+describe("detached saved-source development update boundary",()=>{
+  const manifest=splitDetachedTanstackBuildRequest({...next,files:[...next.files,{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'"}]}).request;
+  it("requires all detached route flags and retains the legacy parser",()=>{
+    try {
+      for (const name of ["ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED"]) vi.stubEnv(name,"false");
+      expect(()=>parseTanstackDevelopmentUpdateSource(manifest)).toThrow("disabled");
+      const {transport:_,binaryManifest:__,...inline}=manifest;
+      expect(parseTanstackDevelopmentUpdateSource(inline)).toEqual(inline);
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
+      expect(()=>parseTanstackDevelopmentUpdateSource(manifest)).toThrow("disabled");
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","true");
+      expect(parseTanstackDevelopmentUpdateSource(manifest)).toEqual(manifest);
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it("does not resolve bytes before the ownership and stale revision gates",async()=>{
+    const resolveDetached=vi.fn(async()=>next);
+    for (const lease of [null,{mode:"development",ownerKey:"foreign",buildProjectId:next.buildProjectId,sourceVersion:7,basePath:"/preview/"},
+      {mode:"development",ownerKey:actorKey,buildProjectId:next.buildProjectId,sourceVersion:8,basePath:"/preview/"}]) {
+      const h=setup({parse:()=>manifest,readLease:()=>lease,resolveDetached});
+      expect([404,409]).toContain((await h.call()).code);
+      expect(h.commit).not.toHaveBeenCalled();
+    }
+    expect(resolveDetached).not.toHaveBeenCalled();
+  });
+  it("passes the resolved request to the existing two-check coordinator",async()=>{
+    const resolved={...next,files:manifest.files};
+    const resolveDetached=vi.fn(async()=>resolved);
+    const h=setup({parse:()=>manifest,resolveDetached});
+    expect((await h.call()).code).toBe(200);
+    expect(resolveDetached).toHaveBeenCalledExactlyOnceWith(actorKey,previewId,manifest);
+    expect(h.saved).toHaveBeenCalledTimes(2);
+    expect(h.saved).toHaveBeenNthCalledWith(1,actorKey,resolved);
+    expect(h.saved).toHaveBeenNthCalledWith(2,actorKey,resolved);
+  });
+  it("fails closed when the detached read fails",async()=>{
+    const h=setup({parse:()=>manifest,resolveDetached:async()=>{throw Error("authority rejected");}});
+    expect((await h.call()).code).toBe(503);
+    expect(h.commit).not.toHaveBeenCalled();
+    expect(h.saved).not.toHaveBeenCalled();
   });
 });

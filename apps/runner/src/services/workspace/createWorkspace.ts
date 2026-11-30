@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { constants } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { FileEntry } from "@zoeskoul/code-contracts";
@@ -11,7 +12,7 @@ import {
   type NormalizedWorkspaceEntry,
 } from "./workspacePolicy.js";
 import { ensureWorkspaceWritableForShellUser } from "./workspacePermissions.js";
-import { ensureManagedWorkspaceDirectory, workspaceFileMode } from "./workspaceFilesystemPolicy.js";
+import { ensureManagedWorkspaceDirectory, workspaceFileMode, verifyPrivateWorkspaceRoot } from "./workspaceFilesystemPolicy.js";
 
 export type WorkspaceSyncEntry =
   | (FileEntry & { kind?: "file" })
@@ -170,4 +171,73 @@ export async function createWorkspace(
     if(root && allocated)await fs.rm(root,{recursive:true,force:true}).catch(()=>{});
     throw err;
   } finally {releaseCapacity?.();}
+}
+
+/** Complete an internally allocated, dependency-only starter workspace AFTER
+ * the frozen install container has been removed. No untrusted code has run.
+ * The only existing project files must be the exact trusted manifest and lock.
+ * Publish a detached layer before adding any project-specific files; even a
+ * cache miss/rejection can continue with the first project's private install.
+ * Not an HTTP endpoint or generic workspace editing API. */
+export async function completeRegisteredStarterWorkspace(input: Readonly<{
+  workspaceDir: string;
+  files: WorkspaceSyncEntry[];
+  trustedFiles: readonly Readonly<{path:string;content:string}>[];
+  beforeSource: () => Promise<void>;
+}>): Promise<void> {
+  const root = path.resolve(input.workspaceDir);
+  if (root !== input.workspaceDir || path.dirname(root) !== path.resolve(env.workspaceRoot) ||
+      !/^zoeskoul-run-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(path.basename(root)))
+    throw new Error("Invalid registered starter workspace identity.");
+  const st = await fs.lstat(root);
+  if (!st.isDirectory() || st.isSymbolicLink() || await fs.realpath(root) !== path.join(await fs.realpath(env.workspaceRoot),path.basename(root)))
+    throw new Error("Unsafe registered starter workspace.");
+  await verifyPrivateWorkspaceRoot(root);
+  const expected = new Map(input.trustedFiles.map(file => [file.path,file.content]));
+  if (input.trustedFiles.length !== 2 || expected.size !== 2 ||
+      !expected.has("package.json") || !expected.has("pnpm-lock.yaml"))
+    throw new Error("Invalid registered starter dependency files.");
+  // Apply the same complete workspace quotas as the normal initial writer.
+  const normalized = normalizeWorkspaceEntries(input.files, {dropRunnerManaged:true});
+  if (normalized.some(file => file.kind !== "file" || file.storage !== "text"))
+    throw new Error("Registered starter source must be text-only.");
+  const remaining = normalized.filter(file => !expected.has(file.path));
+  // No path into an installed dependency or runtime-managed tree is eligible.
+  // Existing root entries are also rejected: the initial source writer may
+  // create new source directories but never follows a pre-existing symlink.
+  const allowedRoot = new Set(["package.json","pnpm-lock.yaml","node_modules",".zoebuild-runtime",".bash_history"]);
+  for (const entry of await fs.readdir(root)) {
+    if (!allowedRoot.has(entry)) throw new Error("Unexpected registered starter workspace entry.");
+  }
+  for (const file of remaining) {
+    if (allowedRoot.has(file.path.split("/")[0]!)) throw new Error("Registered starter source overlaps installed files.");
+  }
+  for (const [name, content] of expected) {
+    const source = normalized.find(file => file.path === name);
+    if (source?.kind !== "file" || source.storage !== "text" || source.content !== content)
+      throw new Error("Registered starter source dependency mismatch.");
+    const handle = await fs.open(path.join(root,name),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.nlink !== 1 || info.size !== Buffer.byteLength(content,"utf8") ||
+          !Buffer.from(content,"utf8").equals(await handle.readFile()))
+        throw new Error("Registered starter installed dependency input changed.");
+    } finally { await handle.close(); }
+  }
+  const installed = await fs.lstat(path.join(root,"node_modules"));
+  if (!installed.isDirectory() || installed.isSymbolicLink())
+    throw new Error("Unsafe registered starter installed dependency root.");
+  const incoming = remaining.reduce((sum,file) => sum +
+    (file.kind === "file" && file.storage === "text" ? Buffer.byteLength(file.content,"utf8") : 0),0);
+  let releaseCapacity: (()=>void) | null = null;
+  try {
+    if (env.workspaceFilesystemPolicy === "shared-group-v1")
+      releaseCapacity = await reserveWorkspaceRootCapacity(env.workspaceRoot,incoming);
+    else await assertWorkspaceRootHasCapacity(env.workspaceRoot);
+    // Hold source headroom before publication so the cache cannot consume
+    // storage reserved for the actual preview. No source is written yet.
+    await input.beforeSource();
+    await writeInitialEntries(root,remaining);
+    await ensureWorkspaceWritableForShellUser(root);
+  } finally { releaseCapacity?.(); }
 }

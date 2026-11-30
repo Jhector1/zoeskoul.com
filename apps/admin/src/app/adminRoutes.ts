@@ -1,4 +1,11 @@
+export type AdminProduct = "zoebuild" | "zoelearning";
+export type AdminHealthScope = AdminProduct | "platform";
+
 export type AdminRoute =
+  | { kind: "applications" }
+  | { kind: "zoebuild" }
+  | { kind: "zoebuild-flags" }
+  | { kind: "health"; scope: AdminHealthScope }
   | { kind: "overview" }
   | { kind: "questions" }
   | { kind: "curriculum" }
@@ -18,23 +25,31 @@ function cleanPathname(pathname: string) {
 export function resolveAdminRoute(pathname: string): AdminRoute {
   const path = cleanPathname(pathname);
 
-  if (path === "/" || path === "/admin") {
+  if (path === "/") return { kind: "applications" };
+  if (path === "/zoebuild") return { kind: "zoebuild" };
+  if (path === "/zoebuild/feature-flags") return { kind: "zoebuild-flags" };
+  if (path === "/zoebuild/health") return { kind: "health", scope: "zoebuild" };
+  if (path === "/zoelearning/health") return { kind: "health", scope: "zoelearning" };
+  if (path === "/system") return { kind: "health", scope: "platform" };
+  // Preserve the former Admin overview through /admin and its new product entry.
+  if (path === "/zoelearning" || path === "/admin") {
     return { kind: "overview" };
   }
 
-  if (path === "/questions" || path === "/admin/questions") {
+  if (path === "/questions" || path === "/admin/questions" || path === "/zoelearning/questions") {
     return { kind: "questions" };
   }
 
   if (
     path === "/curriculum" ||
     path === "/curriculum/drafts" ||
-    path === "/admin/curriculum"
+    path === "/admin/curriculum" ||
+    path === "/zoelearning/curriculum"
   ) {
     return { kind: "curriculum" };
   }
 
-  if (path === "/learning-visibility" || path === "/admin/learning-visibility") {
+  if (path === "/learning-visibility" || path === "/admin/learning-visibility" || path === "/zoelearning/learning-visibility") {
     return { kind: "learning-visibility" };
   }
 
@@ -49,11 +64,11 @@ export function resolveAdminRoute(pathname: string): AdminRoute {
     return { kind: "promotions" };
   }
 
-  if (path === "/campaigns" || path === "/admin/campaigns") {
+  if (path === "/campaigns" || path === "/admin/campaigns" || path === "/zoelearning/campaigns") {
     return { kind: "campaigns" };
   }
 
-  const match = path.match(/^\/(?:admin\/)?learners\/([^/]+)$/);
+  const match = path.match(/^\/(?:admin\/|zoelearning\/)?learners\/([^/]+)$/);
   if (match?.[1]) {
     try {
       return {

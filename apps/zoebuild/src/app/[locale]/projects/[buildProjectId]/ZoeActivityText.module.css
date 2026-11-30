@@ -1,0 +1,50 @@
+/* Presentation only: callers opt in while actual work is in flight. */
+.shimmer.shimmer {
+  color: color-mix(in srgb, currentColor 82%, transparent);
+}
+
+.proposalSummary.proposalSummary {
+  font-weight: 400;
+}
+
+/* Keep streamed rich Markdown readable; shimmer the real phase label instead. */
+.liveSummary.liveSummary {
+  color: color-mix(in srgb, currentColor 82%, transparent);
+}
+
+@supports (color: color-mix(in srgb, black 80%, transparent)) and ((background-clip: text) or (-webkit-background-clip: text)) {
+  .shimmer.shimmer {
+    background-image: linear-gradient(
+      105deg,
+      currentColor 35%,
+      color-mix(in srgb, currentColor 55%, transparent) 50%,
+      currentColor 65%
+    );
+    background-size: 240% 100%;
+    background-repeat: no-repeat;
+    background-clip: text;
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: zoeActivitySweep 2.8s linear infinite;
+  }
+}
+
+@keyframes zoeActivitySweep {
+  from { background-position: 100% 50%; }
+  to { background-position: 0% 50%; }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .shimmer.shimmer {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+@media (forced-colors: active) {
+  .shimmer.shimmer,
+  .liveSummary.liveSummary {
+    color: CanvasText;
+  }
+}

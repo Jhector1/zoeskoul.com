@@ -55,6 +55,10 @@ type PendingReply = {
   timer: ReturnType<typeof setTimeout>;
   expired: boolean;
 };
+type WorkerRegistration = Readonly<{
+  result: Promise<PreviewHttpWorker>;
+  cancel: () => void;
+}>;
 type PreviewHttpWorker = {
   containerId: string;
   stream: NodeJS.ReadWriteStream & Readonly<{destroy():void}>;
@@ -64,7 +68,7 @@ type PreviewHttpWorker = {
   buffer: Buffer;
   nextId: number;
   closed: boolean;
-  registration?: Promise<PreviewHttpWorker>;
+  registration?: WorkerRegistration;
 };
 const MAX_REPLY = 9 * 1024 * 1024;
 const MAX_PENDING = 32;
@@ -73,7 +77,7 @@ const REQUEST_DEADLINE_MS = 24_000;
 // until that reply arrives, or retire the entire stuck worker after a bounded
 // grace period. This is not cancellation of the upstream operation.
 const EXPIRED_REPLY_GRACE_MS = 24_000;
-const workers = new Map<string,Promise<PreviewHttpWorker>>();
+const workers = new Map<string,WorkerRegistration>();
 
 function failWorker(worker:PreviewHttpWorker,error:TanstackPreviewTransportError) {
   if(worker.closed)return;
@@ -88,16 +92,27 @@ function failWorker(worker:PreviewHttpWorker,error:TanstackPreviewTransportError
     workers.delete(worker.containerId);
 }
 
-async function createWorker(containerId:string):Promise<PreviewHttpWorker> {
-  const endDockerExec=previewObservability.beginDockerExec();
-  try {
-  const exec = await docker.getContainer(containerId).exec({
+async function createWorker(containerId:string, signal:AbortSignal,
+  onAttaching:()=>void):Promise<PreviewHttpWorker> {
+  const createOptions = {
     Cmd: ["python3", "-u", "-c", TANSTACK_PREVIEW_HTTP_WORKER],
     AttachStdin: true, AttachStdout: true, AttachStderr: false, Tty: false,
-  }).catch(() => { throw new TanstackPreviewTransportError("docker_exec_create"); });
-  const stream = await exec.start({ hijack: true, stdin: true })
+    abortSignal: signal,
+  };
+  const exec = await docker.getContainer(containerId).exec(createOptions)
+    .catch(() => { throw new TanstackPreviewTransportError("docker_exec_create"); });
+  if (signal.aborted) throw new TanstackPreviewTransportError("docker_exec_create");
+  onAttaching();
+  const startOptions = { hijack: true, stdin: true, abortSignal: signal };
+  const stream = await exec.start(startOptions)
     .catch(() => { throw new TanstackPreviewTransportError("docker_exec_attach"); }) as
       PreviewHttpWorker["stream"];
+  if (signal.aborted) {
+    // A Docker client can still deliver a late socket after cancellation.
+    stream.on("error", () => {});
+    stream.destroy();
+    throw new TanstackPreviewTransportError("docker_exec_attach");
+  }
   const worker:PreviewHttpWorker={containerId,stream,stdout:new PassThrough(),stderr:new PassThrough(),
     pending:new Map(),buffer:Buffer.alloc(0),nextId:1,closed:false};
   docker.modem.demuxStream(stream,worker.stdout,worker.stderr);
@@ -137,38 +152,78 @@ async function createWorker(containerId:string):Promise<PreviewHttpWorker> {
   worker.stdout.on("error",()=>failWorker(worker,new TanstackPreviewTransportError("worker_protocol")));
   stream.on("error",()=>failWorker(worker,new TanstackPreviewTransportError("docker_exec_attach")));
   stream.on("close",()=>failWorker(worker,new TanstackPreviewTransportError("worker_protocol")));
-  endDockerExec("ok");
   return worker;
-  } catch(error) {
-    endDockerExec("error");
-    throw error;
-  }
 }
 
-async function acquireWorker(containerId:string) {
-  let worker=workers.get(containerId);
-  if(!worker){
-    worker=createWorker(containerId);
-    workers.set(containerId,worker);
-    const registration=worker;
-    void registration.then(value=>{
-      value.registration=registration;
-      if(value.closed && workers.get(containerId)===registration)workers.delete(containerId);
-    },()=>{if(workers.get(containerId)===registration)workers.delete(containerId);});
+function acquireWorker(containerId:string):Promise<PreviewHttpWorker> {
+  const existing = workers.get(containerId);
+  if (existing) return existing.result;
+
+  const endDockerExec = previewObservability.beginDockerExec();
+  const controller = new AbortController();
+  const { signal } = controller;
+  let stage: "docker_exec_create" | "docker_exec_attach" = "docker_exec_create";
+  let finished = false;
+  let rejectHandoff: (error: TanstackPreviewTransportError)=>void = () => {};
+  const interrupted = new Promise<never>((_, reject) => { rejectHandoff = reject; });
+  const cancel = () => {
+    if (finished) return;
+    rejectHandoff(new TanstackPreviewTransportError(stage));
+    controller.abort();
+  };
+  const timer = setTimeout(cancel, REQUEST_DEADLINE_MS);
+  const opening = createWorker(containerId, signal, () => { stage = "docker_exec_attach"; });
+  const result = Promise.race([opening, interrupted]).finally(() => {
+    finished = true;
+    clearTimeout(timer);
+  });
+  const registration = {result, cancel};
+  workers.set(containerId, registration);
+  void result.then(worker => {
+    worker.registration = registration;
+    endDockerExec("ok");
+    if (worker.closed && workers.get(containerId) === registration) workers.delete(containerId);
+  }, () => {
+    endDockerExec("error");
+    if (workers.get(containerId) === registration) workers.delete(containerId);
+  });
+  return result;
+}
+
+function remainingTransportMs(deadline: number | undefined, maximum: number): number {
+  if (deadline === undefined) return maximum;
+  const remaining = Math.floor(deadline - performance.now());
+  if (!Number.isFinite(remaining) || remaining < 1) throw new TanstackPreviewTransportError("deadline");
+  return Math.min(remaining, maximum);
+}
+
+async function acquireReadinessWorker(containerId: string, deadline: number | undefined) {
+  if (deadline === undefined) return acquireWorker(containerId);
+  const remaining = remainingTransportMs(deadline, REQUEST_DEADLINE_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      acquireWorker(containerId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new TanstackPreviewTransportError("deadline")), remaining);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  return worker;
 }
 
 /** Explicit lifecycle hook. Destruction is idempotent and never exposes the
  * worker stream or waits on customer-controlled output. */
 export async function retireTanstackHttpWorker(containerId:string):Promise<void> {
-  const pending=workers.get(containerId);
+  const registration=workers.get(containerId);
   workers.delete(containerId);
-  if(!pending)return;
-  try{
-    const worker=await pending;
-    failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));
-  }catch{/* an already-failed worker has no live transport */}
+  if(!registration)return;
+  registration.cancel();
+  // Cancellation settles the handoff independently of the Docker RPC. Await
+  // only the local result so any already attached stream closes before removal.
+  const worker=await registration.result.catch(()=>null);
+  if(worker)failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));
 }
 
 type ListenerProbeRequest = Readonly<{operation:"probe-listener";timeoutMs:number}>;
@@ -212,12 +267,15 @@ async function requestWorker(worker:PreviewHttpWorker,
 
 /** Private startup-only probe. Never reachable from the application HTTP
  * request grammar. Correlates on the same isolated Docker worker. */
-export async function probeTanstackListenerInsideSandbox(containerId:string, timeoutMs:number):Promise<boolean> {
+export async function probeTanstackListenerInsideSandbox(containerId:string, timeoutMs:number,
+  readinessBudgetMs?:number):Promise<boolean> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 1000)
     throw new TanstackPreviewTransportError("worker_protocol");
-  const worker = await acquireWorker(containerId);
-  const reply = await requestWorker(worker,{operation:"probe-listener",timeoutMs},
-    Math.min(REQUEST_DEADLINE_MS, timeoutMs + 2000));
+  const deadline = readinessBudgetMs === undefined ? undefined : performance.now() + readinessBudgetMs;
+  const worker = await acquireReadinessWorker(containerId, deadline);
+  const socketTimeoutMs = remainingTransportMs(deadline, timeoutMs);
+  const reply = await requestWorker(worker,{operation:"probe-listener",timeoutMs:socketTimeoutMs},
+    remainingTransportMs(deadline, socketTimeoutMs + 2000));
   if (Object.keys(reply).length !== 2 || !("listening" in reply) || typeof reply.listening !== "boolean")
     throw new TanstackPreviewTransportError("worker_protocol");
   return reply.listening;
@@ -228,7 +286,7 @@ export async function probeTanstackListenerInsideSandbox(containerId:string, tim
  * This is deliberately not the HMR/WebSocket bridge. */
 export async function fetchTanstackHttpInsideSandbox(containerId: string,
   request: TanstackPreviewTransportRequest,
-  options:Readonly<{purpose?:"readiness"|"application"}>={},
+  options:Readonly<{purpose?:"readiness"|"application";readinessBudgetMs?:number}>={},
 ): Promise<Readonly<{
     status: number;
     headers: Readonly<Record<string,string>>;
@@ -243,11 +301,13 @@ export async function fetchTanstackHttpInsideSandbox(containerId: string,
   if(request.applicationRpc!==undefined && request.applicationRpc!==TANSTACK_JSON_GET_RPC &&
     request.applicationRpc!=="tanstack-json-post-v1")
     throw new TanstackPreviewTransportError("worker_protocol");
-  const worker=await acquireWorker(containerId);
+  const deadline = options.purpose === "readiness" && options.readinessBudgetMs !== undefined
+    ? startedAt + options.readinessBudgetMs : undefined;
+  const worker=await acquireReadinessWorker(containerId, deadline);
   if(request.applicationRpc==="tanstack-json-post-v1" &&
     (typeof request.mutationDeadlineMs!=="number" || Date.now()>=request.mutationDeadlineMs))
     throw new TanstackPreviewTransportError("deadline");
-  const reply=await requestWorker(worker,request);
+  const reply=await requestWorker(worker,request,remainingTransportMs(deadline, REQUEST_DEADLINE_MS));
   // No Set-Cookie, Location, or caller-supplied authentication can emerge.
   let normalized: ReturnType<typeof normalizeTanstackPreviewHttpResponse>;
   try { normalized = normalizeTanstackPreviewHttpResponse(reply,request.applicationRpc); }

@@ -637,3 +637,11 @@ export * from "./prismaBuildMediaCatalogCore";
 
 // AI4B4A hotfix: one canonical media contract surface for the editor app.
 export { BuildMediaContractError, BUILD_MEDIA_LIMITS } from "@zoeskoul/build-contracts";
+
+export * from "./cloudflareMediaOptimizer";
+
+export * from "./projectMediaVariants";
+
+export {buildMediaOptimizationProfile,planBuildMediaOptimization,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-contracts";
+
+export * from "./projectMediaOptimization";

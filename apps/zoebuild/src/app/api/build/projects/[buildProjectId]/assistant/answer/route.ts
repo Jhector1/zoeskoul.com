@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { measureZoeAssistantPhase } from "@/lib/build/zoeAssistantPerformance";
 import { BuildAccessError, getBuildProjectCommand, resolveBuildAccess } from "@zoeskoul/build-application";
 import { parseAiJsonText } from "@zoeskoul/ai-json";
 import { enforceSameOriginPost, exceedsContentLength } from "@zoeskoul/platform-server/http";
@@ -98,7 +99,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
     const deploymentEvidence=await resolveZoeDeploymentReality({
       ownerId:access.userId,buildProjectId,currentSourceVersion:project.sourceVersion,
     });
-    const output=await transport.generateJsonText({schemaName:"ZoeProfessionalAnswerV1",
+    const output=await measureZoeAssistantPhase("answer_transport", () => transport.generateJsonText({schemaName:"ZoeProfessionalAnswerV1",
       responseJsonSchema:schema,
       system:[
         "You are Zoé, a knowledgeable professional software-development assistant.",
@@ -118,7 +119,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
       user:JSON.stringify({project:{title:project.title,stackId:project.stackId,
         sourceVersion:project.sourceVersion,activePath:project.activePath,filePaths:paths,
         sourceEvidence:evidence},providerDirectory:zoeProviderDirectoryEvidence(),capabilityEvidence,deploymentEvidence,conversation,instruction:prompt}),
-    });
+    }), {requestId});
     const parsed:unknown=parseAiJsonText(output.text);
     if (!parsed||typeof parsed!=="object"||Array.isArray(parsed)||
         typeof (parsed as Record<string,unknown>).text!=="string"||

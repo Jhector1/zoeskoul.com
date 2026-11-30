@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   authorizeBuildMediaOwner, assertBuildMediaImageSignature,
   ingestPrivateBuildMediaImage, readPrivateBuildMediaImage,
+  ingestPrivateBuildMediaVideo, readPrivateBuildMedia,
   type BuildMediaMetadataRepository, type BuildMediaPrivateObjectStore,
 } from "./projectMediaStorage";
 import type { BuildMediaAsset } from "@zoeskoul/build-contracts";
@@ -108,5 +109,28 @@ describe("AI4B1 authenticated immutable private media service",()=>{
   });
   it("returns missing media as null, not an arbitrary storage object",async()=>{
     const h=harness();await expect(readPrivateBuildMediaImage({...h.access,assetId,store:h.store,catalog:h.catalog})).resolves.toBe(null);
+  });
+});
+
+
+describe("generated private video storage",()=>{
+  const video=Uint8Array.of(0,0,0,12,102,116,121,112,105,115,111,109);
+  const input=(h:ReturnType<typeof harness>)=>({...h.input,bytes:video,inspector:{async inspect(){return {mimeType:"video/mp4" as const,width:1280,height:720,durationMs:5000};}}});
+  it("reuses immutable storage and returns identical video on retry",async()=>{
+    const h=harness();const a=await ingestPrivateBuildMediaVideo(input(h));
+    expect(a).toMatchObject({kind:"video",mimeType:"video/mp4",durationMs:5000,visibility:"private"});
+    expect(await ingestPrivateBuildMediaVideo(input(h))).toEqual(a);expect(h.puts).toBe(1);
+    const args={...h.access,assetId,store:h.store,catalog:h.catalog};
+    expect(await readPrivateBuildMedia(args)).toEqual({asset:a,bytes:video});
+    await expect(readPrivateBuildMediaImage(args)).rejects.toThrow("BUILD_MEDIA_PRIVATE_IMAGE_REQUIRED");
+    h.objects.set(a.objectKey,new Uint8Array(video.length));
+    await expect(readPrivateBuildMedia(args)).rejects.toThrow("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
+  });
+  it("rejects a failed inspector, forged ownership and oversized input before writes",async()=>{
+    const h=harness(),v=input(h);
+    await expect(ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){throw Error("invalid");}}})).rejects.toThrow();
+    await expect(ingestPrivateBuildMediaVideo({...v,actorUserId:"other_user"})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
+    await expect(ingestPrivateBuildMediaVideo({...v,bytes:new Uint8Array(20*1024*1024+1)})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
+    expect(h.puts).toBe(0);
   });
 });

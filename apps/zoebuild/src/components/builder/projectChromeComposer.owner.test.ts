@@ -107,19 +107,18 @@ describe(
           "zb-prompt-textarea",
         );
 
-        expect(
-          css,
-        ).toContain(
-          "ZOEBUILD_ICON_COMPOSER_V301E6R6A",
-        );
+        expect(css).not.toContain(".zb-project-assistant-composer .zb-prompt-textarea");
+        expect(composer.match(/className=\{composerStyles.composerRow\}/g)).toHaveLength(1);
+        expect(composer).toContain("composerStyles.editorComposer");
+        expect(compactCss).toContain("min-height: 48px");
 
         expect(compactCss).toContain("min-height: 36px");
         expect(compactCss).toContain("max-height: 144px");
         expect(composer).toContain("useLayoutEffect");
         expect(composer).toContain("rows={1}");
-        expect(compactCss).toContain("min-height: 30px !important");
-        expect(compactCss).toContain("border: 0 !important");
-        expect(compactCss).toContain("height: 30px !important");
+        expect(compactCss).toContain("min-height: 32px !important");
+        expect(compactCss).toContain("border: 0;");
+        expect(compactCss).toContain("height: 32px !important");
         expect(composer).toContain("shouldSubmitZoePromptOnEnter");
         expect(composer).toContain("form?.requestSubmit()");
       },
@@ -139,7 +138,7 @@ describe(
         expect(
           shell,
         ).toContain(
-          'placeholder=""',
+          'placeholder="Ask Zoé…"',
         );
       },
     );

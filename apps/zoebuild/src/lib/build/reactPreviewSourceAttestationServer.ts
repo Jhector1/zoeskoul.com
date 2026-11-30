@@ -1,11 +1,14 @@
 import "server-only";
 
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
-import { createOwnedReactPreviewBuildRequestFromSavedSource } from "@/lib/build/reactPreviewServer";
+import { createOwnedReactPreviewBuildRequestFromSavedSource, createOwnedDetachedReactPreviewSourceFromSavedSource } from "@/lib/build/reactPreviewServer";
+import { parseDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
+import { createPreviewAuthorityMediaCache } from "./previewAuthorityMediaCache";
 import { matchesSavedTanstackPreviewRequest } from "@/lib/build/reactPreviewSourceAttestation";
 
+const mediaCache=createPreviewAuthorityMediaCache();
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,160}$/;
 const ACTOR_PATTERN = /^u:[a-f0-9]{64}$/;
 
@@ -20,18 +23,18 @@ function equal(a: string, b: string): boolean {
  * is trusted. This function is safe to invoke repeatedly (before AND after a
  * potential write), and deliberately never returns source or user data.
  */
-export async function attestCurrentTanstackSavedPreviewSource(input: Readonly<{
+async function resolveSavedPreviewOwner(input: Readonly<{
   actorKey: unknown;
   request: unknown;
-}>): Promise<boolean> {
+}>) {
   const actorKey = input.actorKey;
   const request = input.request;
   if (typeof actorKey !== "string" || !ACTOR_PATTERN.test(actorKey) ||
-      !request || typeof request !== "object" || Array.isArray(request)) return false;
+      !request || typeof request !== "object" || Array.isArray(request)) return null;
   const record = request as Record<string, unknown>;
   if (typeof record.buildProjectId !== "string" ||
       !PROJECT_ID_PATTERN.test(record.buildProjectId) ||
-      !Number.isSafeInteger(record.sourceVersion) || Number(record.sourceVersion) < 1) return false;
+      !Number.isSafeInteger(record.sourceVersion) || Number(record.sourceVersion) < 1) return null;
 
   // The owner is read from the database, not asserted in the request body.
   const row = await prisma.buildProject.findFirst({
@@ -43,19 +46,81 @@ export async function attestCurrentTanstackSavedPreviewSource(input: Readonly<{
     select: { codeProject: { select: { ownerId: true } } },
   });
   const ownerId = row?.codeProject.ownerId;
-  if (!ownerId || !equal(actorKey, await requireRunnerActorKey(ownerId))) return false;
+  if (!ownerId || !equal(actorKey, await requireRunnerActorKey(ownerId))) return null;
 
+  return { access: { userId: ownerId, entitlements: [] }, buildProjectId: record.buildProjectId, sourceVersion: record.sourceVersion };
+}
+
+export async function attestCurrentTanstackSavedPreviewSource(input: Readonly<{actorKey: unknown; request: unknown}>): Promise<boolean> {
+  const source = await resolveSavedPreviewOwner(input);
+  if (!source) return false;
   // Phase 4A performs all of the persisted-workspace, revision, TanStack
   // specification and signed dependency checks using the owner-scoped reader.
   // Any changed revision/bytes or revoked owner must fail closed.
   try {
-    const saved = await createOwnedReactPreviewBuildRequestFromSavedSource({
-      access: { userId: ownerId, entitlements: [] },
-      buildProjectId: record.buildProjectId,
-      sourceVersion: record.sourceVersion,
-    });
-    return matchesSavedTanstackPreviewRequest(request, saved);
+    const saved = await createOwnedReactPreviewBuildRequestFromSavedSource(source);
+    return matchesSavedTanstackPreviewRequest(input.request, saved);
   } catch {
     return false;
   }
+}
+
+export type DetachedAuthorityStage = "manifest_parse" | "owner_check" | "saved_source_preparation" |
+  "manifest_identity" | "text_match" | "binary_descriptor" | "binary_integrity" | "head_recheck" | "verified";
+
+/** Private service-only read. Re-authorize the current persisted revision and
+ * exact complete manifest, then return raw bytes in submitted manifest order.
+ * No storage key, arbitrary URL, browser identity or cache is accepted. */
+export async function readCurrentDetachedTanstackSavedPreviewMedia(input: Readonly<{
+  actorKey: unknown; request: unknown;
+  reportStage?: (stage: DetachedAuthorityStage) => void;
+  mode?: "read"|"attest";
+  reportCache?: (stats:{cacheHits:number;r2Reads:number;r2Bytes:number})=>void;
+}>): Promise<Uint8Array | null> {
+  input.reportStage?.("manifest_parse");
+  let submitted;
+  try { submitted = parseDetachedTanstackBuildRequest(input.request); }
+  catch { return null; }
+  input.reportStage?.("owner_check");
+  const owner = await resolveSavedPreviewOwner(input);
+  if (!owner) return null;
+  try {
+    input.reportStage?.("saved_source_preparation");
+    const cache=mediaCache.begin({ownerId:owner.access.userId,buildProjectId:owner.buildProjectId,
+      sourceVersion:submitted.sourceVersion},input.mode??"read",async key=>
+        (await import("./managedBinaryR2Read")).readManagedBinaryR2Object(key));
+    const {request: saved, binaryFiles} = await createOwnedDetachedReactPreviewSourceFromSavedSource(owner,cache.readObject);
+    input.reportStage?.("manifest_identity");
+    if (saved.buildProjectId !== submitted.buildProjectId || saved.sourceVersion !== submitted.sourceVersion ||
+        saved.stackId !== submitted.stackId || saved.templateId !== submitted.templateId ||
+        saved.files.length !== submitted.files.length || saved.binaryManifest.length !== submitted.binaryManifest.length)
+      return null;
+    input.reportStage?.("text_match");
+    const texts = new Map(saved.files.map(file => [file.path, file.content]));
+    if (!submitted.files.every(file => texts.has(file.path) && texts.get(file.path) === file.content)) return null;
+    const binaries = new Map(binaryFiles.map(file => [file.path, file]));
+    const chunks: Buffer[] = [];
+    for (const descriptor of submitted.binaryManifest) {
+      input.reportStage?.("binary_descriptor");
+      const pinned = binaries.get(descriptor.path);
+      if (!pinned || pinned.mimeType !== descriptor.mimeType || pinned.sizeBytes !== descriptor.sizeBytes ||
+          pinned.checksum !== descriptor.checksum) return null;
+      input.reportStage?.("binary_integrity");
+      const bytes = Buffer.from(pinned.data, "base64");
+      if (bytes.length !== descriptor.sizeBytes ||
+          `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== descriptor.checksum) return null;
+      chunks.push(bytes);
+    }
+    // Recheck current ownership and source head after potentially slow R2 reads.
+    input.reportStage?.("head_recheck");
+    const head = await prisma.buildProject.findFirst({where:{id:owner.buildProjectId,
+      status:{not:"archived"},
+      codeProject:{archivedAt:null,ownerId:owner.access.userId,currentVersion:submitted.sourceVersion}},select:{id:true}});
+    if (!head) return null;
+    cache.commitVerifiedRead();
+    input.reportCache?.(cache.stats());
+    const result = new Uint8Array(Buffer.concat(chunks));
+    input.reportStage?.("verified");
+    return result;
+  } catch { return null; }
 }

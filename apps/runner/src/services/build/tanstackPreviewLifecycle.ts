@@ -63,8 +63,8 @@ export type TanstackPreviewDriver = Readonly<{
   launch(workspaceDir: string): Promise<string>;
   /** Native startup can separate TCP listener and full application readiness.
    * Optional for legacy drivers and test doubles. */
-  probeListener?(containerId:string, timeoutMs:number):Promise<boolean>;
-  probe(containerId: string): Promise<Readonly<{status: number; headers: Readonly<Record<string,string>>; bodyBase64: string}>>;
+  probeListener?(containerId:string, timeoutMs:number, readinessBudgetMs?:number):Promise<boolean>;
+  probe(containerId: string, readinessBudgetMs?:number): Promise<Readonly<{status: number; headers: Readonly<Record<string,string>>; bodyBase64: string}>>;
   /** Failure-path only: sanitized Docker state before cleanup removes the container. */
   diagnose?(containerId: string): Promise<TanstackStartupEvidence>;
   destroy(containerId: string): Promise<void>;
@@ -107,8 +107,8 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
       attempts++;
       try {
         if (!listenerReady && driver.probeListener) {
-          const budget = Math.max(1, Math.min(1000, Math.floor(timeoutMs - (driver.now() - startedAt))));
-          listenerReady = await driver.probeListener(containerId, budget);
+          const budget = Math.max(1, Math.floor(timeoutMs - (driver.now() - startedAt)));
+          listenerReady = await driver.probeListener(containerId, Math.min(1000, budget), budget);
           if (!listenerReady) {
             result = "transport_error";
             transportStage = "loopback_connection";
@@ -127,7 +127,8 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
           endFirstSsr = opts.telemetry?.begin("first_ssr") ?? null;
         }
         if (opts.signal?.aborted || driver.now() - startedAt >= timeoutMs) break;
-        const response = await driver.probe(containerId);
+        const response = await driver.probe(containerId, driver.probeListener
+          ? Math.max(1, Math.floor(timeoutMs - (driver.now() - startedAt))) : undefined);
         if (opts.signal?.aborted) throw new Error("Preview cancelled.");
         if (driver.probeListener && driver.now() - startedAt >= timeoutMs) {
           result = "transport_error"; transportStage = "deadline"; lastHttpStatus = null;

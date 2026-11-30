@@ -35,3 +35,11 @@ describe("Phase 4E2B2 tokenized read-only public HTTP",()=>{
   expect(await answer.text()).not.toContain("capability");
  });
 });
+
+it("passes a Range only for the reserved media namespace",async()=>{
+ const path="__zoebuild_media/v1/asset_"+"a".repeat(32)+"/video-mobile-v1/"+"b".repeat(64)+".mp4";
+ await GET(new Request(prefix+path,{headers:{Range:"bytes=0-1023",Cookie:"never-forward"}}),ctx);
+ expect(readOwnedDevelopmentPreviewBrowserContent).toHaveBeenLastCalledWith({token,previewId,buildProjectId:"project_1",path,method:"GET",accept:"*/*",range:"bytes=0-1023"});
+ await GET(new Request(prefix+"images/a.png",{headers:{Range:"bytes=0-1023"}}),ctx);
+ expect(readOwnedDevelopmentPreviewBrowserContent).toHaveBeenLastCalledWith({token,previewId,buildProjectId:"project_1",path:"images/a.png",method:"GET",accept:"*/*"});
+});

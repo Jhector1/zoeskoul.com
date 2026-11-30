@@ -1,3 +1,4 @@
+import {hasUnpublishedZoeMediaReferences} from "@/lib/build/zoeMediaPreviewReference";
 import {
   NextResponse,
 } from "next/server";
@@ -373,6 +374,9 @@ export async function POST(
       );
     }
 
+    if (hasUnpublishedZoeMediaReferences(project.workspace)) {
+      return json(requestId,{ok:false,code:"BUILD_PUBLISH_MEDIA_NOT_READY",message:"Website media publication is not enabled yet."},409);
+    }
     const preparation =
       prepareRegisteredBuildArtifactPlan({
       buildProjectId: project.buildProjectId,

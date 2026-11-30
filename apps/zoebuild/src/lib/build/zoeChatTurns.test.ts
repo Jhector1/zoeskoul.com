@@ -24,6 +24,15 @@ describe("E17J real chat roles and readable right-side user bubbles", () => {
     expect(source).not.toContain('`You: ${submission.prompt');
     expect(source).not.toContain("isZoeUserTurn");
   });
+  it("animates only a locally recorded reply and clears that identity before history restoration", () => {
+    const source = readFileSync(shell, "utf8");
+    expect(source).toContain("useState<{projectId:string; turnId:string}|null>(null)");
+    expect(source).toContain('setLiveChatReply(role === "assistant" && turn.clientTurnId');
+    expect(source).toContain("liveChatReply?.projectId === props.project.buildProjectId");
+    expect(source).toContain("liveChatReply.turnId === message.clientTurnId");
+    expect(source).toMatch(/historyRestoreInFlightRef\.current = true;\s*setLiveChatReply\(null\);/);
+    expect(source).not.toContain('animate={message.role === "assistant" && index === messages.length - 1}');
+  });
   it("renders user messages literally on the right while preserving shared Markdown for assistant replies", () => {
     const source = readFileSync(component, "utf8");
     expect(source).toContain('if (role === "user")');
@@ -36,10 +45,19 @@ describe("E17J real chat roles and readable right-side user bubbles", () => {
   });
   it("right-aligns subtle user bubbles without styling preview or generated storefront", () => {
     const source = readFileSync(css, "utf8");
-    expect(source).toContain('.bubble.userBubble');
-    expect(source).toContain('margin: 9px 0 14px auto');
-    expect(source).toContain('.bubble.assistantBubble');
-    expect(source).toContain('margin: 9px auto 14px 0');
+    const user = source.match(/\.bubble\.userBubble\s*\{([^}]+)\}/)?.[1];
+    const darkUser = source.match(/:global\(\.dark\)\s*\.bubble\.userBubble\s*\{([^}]+)\}/)?.[1];
+    const assistant = source.match(/\.bubble\.assistantBubble\s*\{([^}]+)\}/)?.[1];
+    expect(user).toContain('margin: 5px 0 3px auto');
+    expect(user).toContain('max-width: min(84%, 32rem)');
+    expect(user).toContain('background: #e0eee4');
+    expect(user).toContain('border: 1px solid #c2d8c8');
+    expect(user).toContain('overflow-wrap: anywhere');
+    expect(darkUser).toContain('background: #233a2c');
+    expect(darkUser).toContain('border-color: #365640');
+    expect(assistant).toContain('margin: 5px auto 3px 0');
+    expect(assistant).toContain('background: transparent');
+    expect(assistant).toContain('border: 0');
     expect(source.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/(?:^|[,}])\s*iframe\s*[{,.#:>]/m);
   });
 });

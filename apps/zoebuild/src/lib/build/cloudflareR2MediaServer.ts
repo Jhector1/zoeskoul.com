@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   createCloudflareR2PrivateObjectStore,
+  createCloudflareR2VariantStore,
   createCloudflareR2ThumbnailStore,
   createCloudflareR2PublishBundleStore,
   type BuildMediaR2Configuration,
@@ -16,6 +17,11 @@ const FILE_NAME = "zoebuild-media-r2.json";
 /** Trusted media service only: never invoked by generated code or an unauthenticated route. */
 export function createZoeBuildPrivateR2ObjectStore(): BuildMediaPrivateObjectStore {
   return createCloudflareR2PrivateObjectStore(readPrivateR2Configuration(FILE_NAME));
+}
+
+/** Separate trusted derivative namespace in the same private media bucket. */
+export function createZoeBuildPrivateR2VariantStore(): BuildMediaPrivateObjectStore {
+  return createCloudflareR2VariantStore(readPrivateR2Configuration(FILE_NAME));
 }
 
 /** Private project-thumbnail namespace; never part of generated project media. */

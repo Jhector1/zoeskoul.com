@@ -82,6 +82,7 @@ export default async function ZoeBuildWorkspacePage({
 
   return (
     <ProjectBuilderShell
+      key={project.buildProjectId}
       locale={locale}
       project={{
         buildProjectId:

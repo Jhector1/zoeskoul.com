@@ -3,6 +3,7 @@ import { classifyTanstackPreviewTransition } from "@zoeskoul/build-executor-cont
 import type { FullStackPreviewLease } from "./sharedPreviewRegistry.js";
 import { createTanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 import { authorizeTanstackPreviewSource } from "./tanstackPreviewSourceAuthorization.js";
+import { isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
 
 /**
  * Runner-side, side-effect-free candidate admission for a FUTURE development
@@ -56,10 +57,19 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
   // Recheck the server's cryptographic approval for the exact pinned
   // dependency set, even for a CSS-only update. Do not trust user claims.
   authorizeTanstackPreviewSource(next);
-  const transition = classifyTanstackPreviewTransition({
+  let transition = classifyTanstackPreviewTransition({
     mode: "development", previous, next,
     allowBinaryLive: process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED === "true",
   });
+  // Keep the existing 5 MiB mutation budget even for an 8 MiB detached
+  // inventory. Restart rather than quarantine a valid but oversized edit.
+  if (transition.action === "live_candidate" && isResolvedDetachedTanstackSource(next)) {
+    const changed = new Set(transition.changedPaths);
+    const bytes = (source: ProductionBuildJobRequestV1) => (source.binaryFiles ?? [])
+      .filter(file=>changed.has(file.path)).reduce((total,file)=>total+file.sizeBytes,0);
+    if (bytes(previous) > 5 * 1024 * 1024 || bytes(next) > 5 * 1024 * 1024)
+      transition = {...transition,action:"restart",reason:"protected_files_changed"};
+  }
   if (transition.action === "reject" || transition.action === "hold" ||
       transition.action === "unchanged")
     throw new Error("Invalid development preview transition.");

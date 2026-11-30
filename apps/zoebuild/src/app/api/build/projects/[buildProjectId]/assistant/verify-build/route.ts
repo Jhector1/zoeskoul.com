@@ -115,6 +115,12 @@ export async function POST(req: Request, ctx: {params: Promise<{buildProjectId: 
     }
     if (!canEditWithAi)
       return reply(requestId,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"},403);
+    // Expose only bounded capability codes, after the existing owner/version fence.
+    if (project.stackId === "tanstack-start-v1") {
+      if (!project.specification)
+        return reply(requestId,{ok:false,code:"BUILD_VERIFY_SPECIFICATION_MISSING"},422);
+      return reply(requestId,{ok:false,code:"BUILD_VERIFY_WORKER_DISABLED"},422);
+    }
     if (project.stackId !== "react-vite-v1" || !project.specification)
       return reply(requestId,{ok:false,code:"BUILD_VERIFY_STACK_UNSUPPORTED"},422);
     const verification=await verifyZoeReactCandidateAtRunner({

@@ -17,7 +17,12 @@ describe("ZoeBuild source-write persistence ownership", () => {
     expect(source).toContain("saveCodeProjectInTransaction(tx");
     // Ordinary manual source saves retain canonical history by default.
     // Only the narrowly scoped history switch/auto-recovery callers opt out.
-    expect(source).toContain("options: Readonly<{createRevision?:boolean}> = {}");
+    expect(source).toContain("options: ManagedSourceWriterOptions = {}");
+    const managedWriter = read("./managedBinaryPilotSourceWriter.ts");
+    expect(managedWriter).toContain("export type ManagedSourceWriterOptions = Readonly<");
+    expect(managedWriter).toContain("createRevision?:boolean");
+    expect(managedWriter).toContain("verifiedManagedVariants?:readonly VerifiedManagedVariantNode[]");
+    expect(source).toContain("Managed catalog selection cannot fall back to inline source storage.");
     expect(source).toContain("createRevision: options.createRevision ?? true");
     expect(source).toContain("baseVersion: input.baseVersion");
 

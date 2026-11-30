@@ -85,7 +85,7 @@ export function prepareTanstackReviewedEdit(input: Readonly<{
   applyZoeEditsToWorkspace(workspace, checked);
   const summary = input.summary.trim() || "Proposed TanStack source changes";
   return previewZoeEdits(baseVersion, workspace,
-    `${summary} Worker build verification is required before saving; browser rendering is not verified.`, checked);
+    `${summary} Production build and browser rendering are not verified.`, checked);
 }
 
 /** Reject retired stacks. TanStack proposal POST and verified reviewed PATCH

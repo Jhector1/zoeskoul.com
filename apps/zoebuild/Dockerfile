@@ -24,6 +24,7 @@ RUN case "$ZOEBUILD_BUILD_NATIVE_HMR" in true|false) ;; *) exit 1 ;; esac \
     && pnpm --filter @zoeskoul/db exec prisma generate \
     && NODE_ENV=development pnpm --filter '@zoeskoul/zoebuild^...' --filter '@zoeskoul/db...' --filter '@zoeskoul/curriculum-registry...' --filter '@zoeskoul/curriculum-runtime...' --fail-if-no-match run --if-present build \
     && NODE_ENV=production pnpm --filter @zoeskoul/zoebuild build \
+    && node apps/zoebuild/scripts/write-release-flag-build-receipt.mjs \
     && mkdir -p /app/apps/zoebuild/.next/cache \
     && chown -R node:node /app/apps/zoebuild/.next
 

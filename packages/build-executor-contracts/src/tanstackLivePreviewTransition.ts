@@ -72,6 +72,16 @@ export function isTanstackLiveSourcePath(path: string): boolean {
   // configuration, generated output or dependency identity always restarts.
   // The canonical TanStack template imports this root stylesheet.
   if (path === "src/styles.css") return true;
+  // The canonical TanStack template uses shared layouts and presentation data.
+  // Admit only ordinary named modules in these two additional directories;
+  // never expand the existing rules for generated, infrastructure or binary paths.
+  const presentation = /^src\/(layouts|data)\/((?:[A-Za-z][A-Za-z0-9_-]*\/)*[A-Za-z][A-Za-z0-9_-]*)\.(tsx|jsx|css|ts|json)$/.exec(path);
+  if (presentation) {
+    const [,folder,stem,extension] = presentation;
+    const protectedSegments = /^(?:server|functions|api|auth|secrets?|node_modules|dist|build|generated|config|routetree|env)$/i;
+    return !stem!.split("/").some(segment => protectedSegments.test(segment)) &&
+      (folder === "layouts" ? ["tsx","jsx","css"].includes(extension!) : ["ts","json"].includes(extension!));
+  }
   return /^src\/(?:routes|components|hooks|styles|lib)\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:tsx?|jsx?|css|scss)$/.test(path);
 }
 
@@ -156,8 +166,17 @@ export function classifyTanstackPreviewTransition(input: Readonly<{
       [...oldBinaries.keys()].some(p => [...newBinaries.keys()].some(q => q !== p && q.toLowerCase() === p.toLowerCase())) ||
       [...binaryCaseKeys].some(p => [...oldFiles.keys(), ...newFiles.keys()].some(t => t.toLowerCase() === p)))
     return result("reject", "invalid_files");
+  // Inline and detached materializers can construct the same binary record in
+  // different property orders. Compare the actual fields, not object insertion
+  // order, while retaining exact data equality as well as the checksum.
   const binaryChanges = [...new Set([...oldBinaries.keys(), ...newBinaries.keys()])]
-    .filter(path => JSON.stringify(oldBinaries.get(path)) !== JSON.stringify(newBinaries.get(path)))
+    .filter(path => {
+      const before = oldBinaries.get(path), after = newBinaries.get(path);
+      return !before || !after || before.path !== after.path ||
+        before.encoding !== after.encoding || before.mimeType !== after.mimeType ||
+        before.sizeBytes !== after.sizeBytes || before.checksum !== after.checksum ||
+        before.data !== after.data;
+    })
     .sort();
   changes.push(...binaryChanges);
   changes.sort();

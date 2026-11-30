@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import type { ProductionBuildJobRequestV1, DetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { runnerPost } from "@zoeskoul/platform-server/server/runnerClient";
 
 export type ReactPreviewStartResult = Readonly<{
@@ -146,10 +146,12 @@ export async function cancelTrustedReactPreviewOperationAtRunner(args: Readonly<
  * have derived the request from the currently saved, owned DB workspace. */
 export async function startTrustedReactDevelopmentPreviewAtRunner(args: Readonly<{
   actorKey: string;
-  request: ProductionBuildJobRequestV1;
+  request: ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
+  requestId?: string;
 }>): Promise<ReactPreviewStartResult> {
   const result = await runnerPost<{ ok: true; preview: ReactPreviewStartResult }>(
-    "/build/previews/development/start", args.actorKey, args.request);
+    "/build/previews/development/start", args.actorKey, args.request,
+    ...(args.requestId === undefined ? [] as const : [{requestId:args.requestId}] as const));
   return result.preview;
 }
 
@@ -158,7 +160,7 @@ export async function startTrustedReactDevelopmentPreviewAtRunner(args: Readonly
 export async function updateTrustedReactDevelopmentPreviewAtRunner(args: Readonly<{
   actorKey: string;
   previewId: string;
-  request: ProductionBuildJobRequestV1;
+  request: ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
 }>): Promise<Readonly<{ action: "updated"; sourceVersion: number }>> {
   return runnerPost<{ ok: true; action: "updated"; sourceVersion: number }>(
     `/build/previews/${encodeURIComponent(args.previewId)}/development-update`,

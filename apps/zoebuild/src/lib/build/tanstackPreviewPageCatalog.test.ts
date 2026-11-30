@@ -60,9 +60,9 @@ describe("saved TanStack Start preview navigation", () => {
   });
 
   it("wires the browser preview directly to the TanStack page catalog", () => {
-    const hook = readFileSync(new URL("../../components/builder/useReactVitePreview.ts", import.meta.url), "utf8");
+    const hook = readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts", import.meta.url), "utf8");
     expect(hook).toContain('from "@/lib/build/tanstackPreviewPageCatalog"');
-    expect(hook).toContain("registeredTanstackPreviewRoutes(initialWorkspaceEntries)");
+    expect(hook).toContain("registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes))");
     expect(hook).not.toContain("registeredReactPreviewRoutes");
   });
 });

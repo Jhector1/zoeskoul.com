@@ -7,6 +7,7 @@ import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { parseZoeChatSubmission } from "@/lib/build/zoeChatHistoryContract";
 import {decodeZoeVersionChatScope, matchingZoeVersionScope, scopeForCodeProject} from "@/lib/build/zoeVersionChatScope";
 import {Prisma} from "@zoeskoul/db";
+import {zoeChatAncestors,ZOE_CHAT_REVISION_SCAN_LIMIT} from "@/lib/build/zoeChatRevisionAncestry";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,25 +47,42 @@ export async function GET(req: Request, ctx: Context) {
     const auth = await ownedProject(req, buildProjectId);
     if (auth.kind === "unauthorized") return reply({ok:false,code:"BUILD_AUTH_REQUIRED"},401);
     if (auth.kind === "missing") return reply({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
-    const scope = await currentScope(prisma,auth.codeProjectId,auth.userId);
-    if (!scope) return reply({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     const requested = new URL(req.url).searchParams;
     if (requested.size !== 2) return reply({ok:false,code:"BUILD_CHAT_SCOPE_REQUIRED"},400);
     const expected = decodeZoeVersionChatScope({
       savedVersion:Number(requested.get("savedVersion")),
       sourceVersion:Number(requested.get("sourceVersion")),
     });
-    if (!matchingZoeVersionScope(expected,scope))
-      return reply({ok:false,code:"BUILD_CHAT_VERSION_STALE",...scope},409);
-    const rows = await prisma.zoeBuildChatMessage.findMany({
-      where: {buildProjectId,savedVersion:scope.savedVersion},
-      orderBy: [{createdAt:"desc"},{id:"desc"}],
-      take: KEEP_MESSAGES, select: {clientTurnId:true,role:true,text:true},
-    });
-    const messages = rows.reverse().filter(row =>
-      row.role === "user" || row.role === "assistant",
-    ).map(row => ({clientTurnId:row.clientTurnId,role:row.role,text:row.text}));
-    return reply({ok:true,...scope,messages});
+    return await prisma.$transaction(async tx => {
+      const scope = await currentScope(tx,auth.codeProjectId,auth.userId);
+      if (!scope) return reply({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+      if (!matchingZoeVersionScope(expected,scope))
+        return reply({ok:false,code:"BUILD_CHAT_VERSION_STALE",...scope},409);
+      const rows = await tx.zoeBuildChatMessage.findMany({
+        where: {buildProjectId,savedVersion:scope.savedVersion},
+        orderBy: [{createdAt:"desc"},{id:"desc"}],
+        take: KEEP_MESSAGES, select: {clientTurnId:true,role:true,text:true},
+      });
+      // One selected-version bucket owns the tail and existing AI context.
+      // Earlier display turns are allowed only through persisted revision ancestry.
+      const messages = rows.reverse().filter(row =>
+        row.role === "user" || row.role === "assistant",
+      ).map(row => ({clientTurnId:row.clientTurnId,role:row.role,text:row.text}));
+      const remaining=KEEP_MESSAGES-messages.length;
+      const links=remaining>0 ? await tx.codeProjectRevision.findMany({
+        where:{projectId:auth.codeProjectId,version:{lte:scope.savedVersion}},
+        orderBy:{version:"desc"},take:ZOE_CHAT_REVISION_SCAN_LIMIT,
+        select:{version:true,meta:true,createdAt:true,note:true},
+      }) : [];
+      const ancestors=zoeChatAncestors(scope.savedVersion,links);
+      const prefix=remaining>0 && ancestors.length ? await tx.zoeBuildChatMessage.findMany({
+        where:{buildProjectId,OR:ancestors},orderBy:[{createdAt:"desc"},{id:"desc"}],
+        take:remaining,select:{clientTurnId:true,role:true,text:true,savedVersion:true},
+      }) : [];
+      const timeline=[...prefix.reverse().filter(row=>row.role==="user" || row.role==="assistant"),
+        ...messages.map(row=>({...row,savedVersion:scope.savedVersion}))];
+      return reply({ok:true,...scope,messages,timeline});
+    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
   } catch (error) {
     if (error instanceof BuildAccessError) return reply({ok:false,code:error.code},
       error.code === "BUILD_AUTH_REQUIRED" ? 401 : 403);

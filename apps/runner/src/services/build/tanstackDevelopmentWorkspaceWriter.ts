@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isTanstackLiveBinaryPath, isTanstackLiveSourcePath, tanstackLiveRootImageMimeType,
   type BuildExecutorBinaryFile, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { docker } from "../docker/dockerClient.js";
+import { isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
 
 /**
  * Internal, non-routed source writer for a future authenticated development
@@ -30,15 +31,21 @@ export async function applySuspendedTanstackDevelopmentSource(input: Readonly<{
   previous?: Pick<ProductionBuildJobRequestV1, "files" | "binaryFiles">;
   next: Pick<ProductionBuildJobRequestV1, "files" | "binaryFiles">;
 }>): Promise<void> {
+  // Detached sources may contain unchanged public video and more than 5 MiB
+  // in aggregate. Mutation permissions and per-update byte limits are unchanged.
+  const detachedInventory = isResolvedDetachedTanstackSource(input.next) &&
+    process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true" &&
+    process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED === "true" &&
+    process.env.ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED === "true";
   const changes = validateChanges(input.changedPaths, input.next.files,
     input.next.binaryFiles ?? [],
-    process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED === "true");
+    process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED === "true",detachedInventory);
   const imagePaths = input.changedPaths.filter(candidate =>
     isTanstackLiveBinaryPath(candidate) || tanstackLiveRootImageMimeType(candidate) !== null);
   if (imagePaths.length && !input.previous)
     throw new Error("Trusted previous image snapshot required.");
   const priorImages = imagePaths.length && input.previous
-    ? validateChanges(imagePaths, input.previous.files, input.previous.binaryFiles ?? [], true)
+    ? validateChanges(imagePaths, input.previous.files, input.previous.binaryFiles ?? [], true,detachedInventory)
     : [];
   // An absent-to-absent image path is not a source transition.
   const nextImagePaths = new Set((input.next.binaryFiles ?? []).map(file => file.path));
@@ -150,7 +157,7 @@ export function validateDevelopmentSourceChanges(
 
 function validateChanges(
   changedPaths: readonly string[], files: readonly {path:string;content:string}[],
-  binaryFiles: readonly BuildExecutorBinaryFile[], allowBinaryLive: boolean,
+  binaryFiles: readonly BuildExecutorBinaryFile[], allowBinaryLive: boolean, detachedInventory = false,
 ): readonly SourceChange[] {
   if (!Array.isArray(changedPaths) || !changedPaths.length ||
       changedPaths.length > MAX_CHANGED_FILES || !Array.isArray(files) || files.length > 300 ||
@@ -173,7 +180,9 @@ function validateChanges(
     const extension = /\.[^./]+$/.exec(entry?.path ?? "")?.[0]?.toLowerCase();
     const mimeByExtension: Record<string,string> = {".png":"image/png", ".jpg":"image/jpeg",
       ".jpeg":"image/jpeg", ".webp":"image/webp", ".avif":"image/avif"};
-    const mime = extension ? mimeByExtension[extension] : undefined;
+    const mime = detachedInventory && extension === ".mp4" && entry.path.startsWith("public/") &&
+      !entry.path.split("/").some((part: string)=>part.startsWith(".")) ? "video/mp4" :
+      extension ? mimeByExtension[extension] : undefined;
     if (!entry || !safePath(entry.path) || allKeys.has(entry.path.toLowerCase()) ||
         entry.encoding !== "base64" || typeof entry.data !== "string" ||
         entry.data.length !== 4 * Math.ceil(entry.sizeBytes / 3) ||
@@ -182,7 +191,7 @@ function validateChanges(
         !/^sha256:[0-9a-f]{64}$/.test(entry.checksum))
       throw new Error("Invalid development preview binary manifest.");
     declaredBinaryBytes += entry.sizeBytes;
-    if (declaredBinaryBytes > MAX_BINARY_BYTES)
+    if (declaredBinaryBytes > (detachedInventory ? 8 * 1024 * 1024 : MAX_BINARY_BYTES))
       throw new Error("Development preview binary manifest too large.");
     allKeys.add(entry.path.toLowerCase());
     byBinary.set(entry.path,entry);

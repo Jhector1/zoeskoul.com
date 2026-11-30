@@ -17,19 +17,28 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
     return response(requestId,{ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404);
   if(!enforceSameOriginPost(req))
     return response(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+  let stage:"session"|"revision"|"startup"|"response_identity"="session";
   try {
     const access=await loadCurrentBuildAccessSnapshot();
     if(!access.userId) return response(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+    stage="revision";
     const sourceVersion=await readDevelopmentPreviewRevision(req);
     const {buildProjectId}=await ctx.params;
+    stage="startup";
     const preview=await startOwnedReactDevelopmentPreviewFromSavedSource({
-      access,buildProjectId,sourceVersion,
+      access,buildProjectId,sourceVersion,requestId,
     });
     // Runner responses are treated as untrusted. Never return a capability
     // token, Docker network location, or arbitrary URL to a browser.
+    stage="response_identity";
     const previewId=parseReactPreviewId(preview.previewId);
     if(preview.buildProjectId!==buildProjectId || preview.sourceVersion!==sourceVersion)
       throw new Error("Runner preview identity mismatch.");
     return response(requestId,{ok:true,previewId,sourceVersion});
-  } catch(error) {return browserError(requestId,error);}
+  } catch(error) {
+    const result=browserError(requestId,error);
+    if(process.env.NODE_ENV==="development" && stage!=="startup")
+      console.info("[ZOE-HMR-START-ROUTE]",JSON.stringify({requestId,stage,status:result.status,success:false}));
+    return result;
+  }
 }

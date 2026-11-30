@@ -15,12 +15,17 @@ describe("K20D3K1 history chat fast path source contract", () => {
     for (const required of [
       "chatScopeRef.current = null", "setChatSavedVersion(null)",
       "historyLoadRef.current = null", "chatHistoryRef.current = []",
-      "setMessages([])", "setChatHistoryError(null)",
+      "setChatHistoryError(null)",
     ]) expect(region).toContain(required);
+    expect(region).toContain("setMessages([])");
+    expect(region).toContain("previousAssistantInstructions.current = []");
+    expect(region).toContain("chatFollowRef.current = true");
+    expect(region).toContain("chatScopeEpochRef.current += 1");
+    expect(region).toContain("setChatScopeRefreshEpoch(value => value + 1)");
   });
 
   it("retains effect-driven chat scope verification and standard apply behavior", () => {
-    expect(shell).toContain("},[props.project.buildProjectId,previewSourceVersion]);");
+    expect(shell).toContain("},[props.project.buildProjectId,previewSourceVersion,chatScopeRefreshEpoch]);");
     expect(shell).toContain("const ready = await resolveChatScope(previewSourceVersion);");
     expect(shell).toContain("if (ready) await ensureChatHistoryLoaded();");
     expect(shell).toContain("if (await resolveChatScope(expectedVersion)) await ensureChatHistoryLoaded();");

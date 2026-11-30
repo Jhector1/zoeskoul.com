@@ -1,67 +1,15 @@
-/* Scoped only to the shared Zoé composer: no change to FullIDE inputs. */
-.compactComposer {
-  gap: 5px;
-  padding: 8px 10px !important;
-}
-.compactComposer :global(.zb-prompt-textarea) {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
-  height: 36px;
-  min-height: 36px !important;
-  max-height: 144px !important;
-  padding: 7px 10px;
-  line-height: 20px;
-  overflow-y: auto;
-  resize: none !important;
-}
-.compactComposer :global(.zb-prompt-actions) {
-  margin-top: 0;
+/* One shared row for homepage and editor. The editor only changes density. */
+.rowComposer:global(.zb-prompt-composer) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  padding: 0;
   gap: 6px;
-  min-height: 30px;
-}
-/* Keep the + and microphone accessible but remove circular button chrome. */
-.compactComposer :global(.zb-media-button) {
-  width: 28px !important;
-  height: 28px !important;
-  min-width: 28px;
-  border: 0 !important;
-  border-radius: 7px !important;
-  padding: 4px !important;
-  background: transparent !important;
-  box-shadow: none !important;
-}
-.compactComposer :global(.zb-media-button:hover) {
-  background: rgba(145, 155, 174, .12) !important;
-}
-.compactComposer :global(.zb-media-button:focus-visible) {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-}
-.compactComposer :global(.zb-composer-action-icon) {
-  width: 18px;
-  height: 18px;
-}
-.compactComposer :global(.zb-build-button) {
-  min-height: 30px !important;
-  height: 30px !important;
-  padding: 0 12px !important;
-  min-width: 0 !important;
-  width: auto;
-  line-height: 1.2;
-  font-size: 12px;
-  border-radius: 9px;
-}
-
-/* Home only: a single compact row, with room to grow for multiline prompts. */
-.homeComposer.compactComposer {
-  padding: 0 !important;
-  gap: 8px;
   border: 0;
   background: transparent;
   box-shadow: none;
 }
-.homeRow {
+.composerRow {
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -74,30 +22,33 @@
   background: rgb(var(--ui-surface));
   box-shadow: 0 4px 20px rgb(0 0 0 / .045);
 }
-.homeRow:focus-within {
+.composerRow:focus-within {
   border-color: var(--zb-home-accent, #15803d);
   box-shadow: 0 0 0 2px rgb(21 128 61 / .09);
 }
-.homeComposer :global(.zb-prompt-textarea) {
+.rowComposer :global(.zb-prompt-textarea) {
   flex: 1 1 0;
   width: 0;
   min-width: 0;
   height: 40px;
   min-height: 40px !important;
   max-height: 200px !important;
+  box-sizing: border-box;
   padding: 9px 2px;
+  resize: none;
+  overflow-y: auto;
   font-size: 16px;
   line-height: 22px;
   overflow-wrap: anywhere;
 }
-.homeLeadingAction, .homeTrailingActions {
+.leadingAction, .trailingActions {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   min-height: 40px;
 }
-.homeComposer .homeTrailingActions { gap: 6px; justify-content: flex-end; }
-.homeComposer :global(.zb-media-button) {
+.rowComposer .trailingActions { gap: 6px; justify-content: flex-end; }
+.rowComposer :global(.zb-media-button) {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -105,10 +56,15 @@
   min-width: 36px;
   height: 36px !important;
   min-height: 36px;
+  border: 0;
+  padding: 0;
+  background: transparent;
   border-radius: 50% !important;
 }
-.homeComposer :global(.zb-composer-action-icon) { width: 22px; height: 22px; }
-.homeComposer :global(.zb-build-button) {
+.rowComposer :global(.zb-media-button:hover:not(:disabled)) { background: rgb(var(--ui-text) / .06); }
+.rowComposer :global(.zb-media-button:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
+.rowComposer :global(.zb-composer-action-icon) { width: 22px; height: 22px; flex: none; }
+.rowComposer :global(.zb-build-button) {
   flex: 0 0 auto;
   background: #166534;
   color: white;
@@ -120,7 +76,7 @@
   font-weight: 650;
   white-space: nowrap;
 }
-.homeCreditStatus {
+.creditStatus {
   margin: 0 12px;
   color: var(--zb-muted);
   font-size: 11px;
@@ -128,12 +84,50 @@
   text-align: right;
   overflow-wrap: anywhere;
 }
-:global(.dark) .homeComposer :global(.zb-build-button) { background: #86efac; color: #052e16; }
-.homeComposer :global(.zb-build-button:focus-visible) { outline: 2px solid currentColor; outline-offset: 3px; }
+:global(.dark) .rowComposer :global(.zb-build-button) { background: #86efac; color: #052e16; }
+.rowComposer :global(.zb-build-button:focus-visible) { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 480px) {
-  .homeRow { padding: 7px; gap: 4px; }
-  .homeComposer .homeTrailingActions { gap: 2px; }
-  .homeComposer :global(.zb-build-button) { padding: 0 12px !important; }
-  .homeComposer :global(.zb-prompt-textarea) { font-size: 16px; }
-  .homeCreditStatus { text-align: center; }
+  .composerRow { padding: 7px; gap: 4px; }
+  .rowComposer .trailingActions { gap: 2px; }
+  .rowComposer :global(.zb-build-button) { padding: 0 12px !important; }
+  .rowComposer :global(.zb-prompt-textarea) { font-size: 16px; }
+  .creditStatus { text-align: center; }
+}
+
+/* Compact rail, including when the user drags its separator. */
+.editorComposer .composerRow {
+  min-height: 48px;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 24px;
+  box-shadow: none;
+}
+.editorComposer :global(.zb-prompt-textarea) {
+  height: 36px;
+  min-height: 36px !important;
+  max-height: 144px !important;
+  padding: 8px 2px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.editorComposer .leadingAction, .editorComposer .trailingActions { min-height: 36px; }
+.editorComposer .trailingActions { gap: 3px; }
+.editorComposer :global(.zb-media-button) { width: 30px !important; min-width: 30px; height: 30px !important; min-height: 30px; }
+.editorComposer :global(.zb-composer-action-icon) { width: 18px; height: 18px; }
+.editorComposer :global(.zb-build-button) { min-height: 32px !important; height: 32px !important; padding: 0 10px !important; font-size: 12px; }
+.editorComposer .creditStatus { margin: 0 4px; font-size: 10px; line-height: 14px; text-align: left; }
+@media (max-width: 480px) {
+  .editorComposer :global(.zb-prompt-textarea) { font-size: 16px; }
+}
+
+/* The desktop rail can be resized down to 72px. Keep every control reachable. */
+@container zoe-editor-composer (max-width: 240px) {
+  .editorComposer .composerRow { flex-wrap: wrap; border-radius: 14px; }
+  .editorComposer .trailingActions { flex: 1 1 100%; flex-wrap: wrap; }
+}
+@container zoe-editor-composer (max-width: 120px) {
+  .editorComposer .composerRow { flex-direction: column; align-items: stretch; padding: 4px; }
+  .editorComposer :global(.zb-prompt-textarea) { flex: 0 0 auto; width: 100%; }
+  .editorComposer .leadingAction, .editorComposer .trailingActions { flex: 0 0 auto; justify-content: center; }
+  .editorComposer :global(.zb-build-button) { max-width: 100%; height: auto !important; padding: 4px !important; white-space: normal; overflow-wrap: anywhere; }
 }

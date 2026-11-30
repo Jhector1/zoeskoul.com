@@ -11,7 +11,7 @@ type Input = Readonly<{
   onDependencyPrepared?: (attemptedSourceVersion:number) => Promise<boolean>;
 }>;
 type Attempt = {key:string;kind:"pending"|"prepared"|"error"|"superseded";message:string};
-/** A single pre-admission gate shared by both preview lanes. The server still
+/** The pre-admission gate for the canonical development preview. The server still
  * checks exact saved source, ownership, approval and every Runner request. */
 export function useSharedPreviewDependencyPreparation(input: Input) {
   const selection = {buildProjectId:input.buildProjectId, sourceVersion:input.sourceVersion,

@@ -5,7 +5,9 @@ import type {
 } from "@zoeskoul/build-contracts";
 import {
   BUILD_EXECUTOR_PROTOCOL_VERSION,
+  requiresDetachedWorkerTransport,
   parseTrustedBuildJobRequest,
+  splitDetachedTanstackBuildRequest,
   type BuildExecutorBinaryFile,
   type DependencyLockBootstrapJobRequestV1,
   type DependencyLockBootstrapExecutionResponseV1,
@@ -669,7 +671,7 @@ export type CreateProductionBuildJobInput = Readonly<{
   sourceVersion: number;
 }>;
 
-export function createRegisteredProductionBuildJob(
+function prepareRegisteredProductionBuildSource(
   input: CreateProductionBuildJobInput,
 ): ProductionBuildJobRequestV1 {
   const buildProjectId =
@@ -787,14 +789,21 @@ export function createRegisteredProductionBuildJob(
         ),
     );
 
+  return {
+    protocolVersion: BUILD_EXECUTOR_PROTOCOL_VERSION,
+    operation: "production-build", buildProjectId,
+    sourceVersion: plan.sourceVersion, stackId: plan.stackId,
+    templateId: plan.templateId, files,
+    ...(binaryFiles.length ? {binaryFiles} : {}),
+  };
+}
+
+export function createRegisteredProductionBuildJob(
+  input: CreateProductionBuildJobInput,
+): ProductionBuildJobRequestV1 {
+  const source = prepareRegisteredProductionBuildSource(input);
   try {
-    const parsed = parseTrustedBuildJobRequest({
-      protocolVersion: BUILD_EXECUTOR_PROTOCOL_VERSION,
-      operation: "production-build", buildProjectId,
-      sourceVersion: plan.sourceVersion, stackId: plan.stackId,
-      templateId: plan.templateId, files,
-      ...(binaryFiles.length ? {binaryFiles} : {}),
-    });
+    const parsed = parseTrustedBuildJobRequest(source);
     if (parsed.operation !== "production-build") {
       throw new Error("Invalid operation");
     }
@@ -802,6 +811,37 @@ export function createRegisteredProductionBuildJob(
   } catch {
     throw new BuildPreparationError("BUILD_PREPARATION_INVALID",
       "Trusted TanStack source contains unsupported or oversized image bytes.");
+  }
+}
+
+/** Server-side candidate preparation only. The identical dependency approval
+ * and registered template checks run before any detached request is emitted.
+ * No live callers should select this until detached service authorization and
+ * transport are installed on both ends. */
+export function createRegisteredDetachedProductionBuildJob(input: CreateProductionBuildJobInput) {
+  const source = prepareRegisteredProductionBuildSource(input);
+  try { return splitDetachedTanstackBuildRequest(source); }
+  catch { throw new BuildPreparationError("BUILD_PREPARATION_INVALID",
+    "Trusted TanStack source contains unsupported or oversized detached media."); }
+}
+
+/** Server-owned Worker candidate preparation, using the same registered stack
+ * and signed project dependency checks as the legacy build preparation. */
+export function createRegisteredWorkerVerificationJob(input: CreateProductionBuildJobInput): ProductionBuildJobRequestV1 {
+  if (process.env.ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED !== "true")
+    return createRegisteredProductionBuildJob(input);
+  const source = prepareRegisteredProductionBuildSource(input);
+  try {
+    if (!requiresDetachedWorkerTransport(source)) {
+      const parsed = parseTrustedBuildJobRequest(source);
+      if (parsed.operation !== "production-build") throw new Error("Invalid operation");
+      return parsed;
+    }
+    const {request,binaryFiles} = splitDetachedTanstackBuildRequest(source);
+    const {transport: _transport,binaryManifest: _manifest,...text} = request;
+    return {...text,binaryFiles};
+  } catch {
+    throw new BuildPreparationError("BUILD_PREPARATION_INVALID", "Trusted Worker source contains unsupported or oversized media.");
   }
 }
 
@@ -938,13 +978,14 @@ export type DependencyBootstrapFile = Readonly<{
  * This deliberately reuses the same registered stack/template dependency
  * policy as preparation planning so an internal caller cannot bypass the web
  * preparation gate with a hand-crafted package.json.
+ * Returns the public resolver input only after the original request passes.
  */
 export function assertRegisteredDependencyBootstrapFiles(input: Readonly<{
   stackId: string;
   templateId: string;
   buildProjectId?: string;
   files: readonly DependencyBootstrapFile[];
-}>): void {
+}>): readonly DependencyBootstrapFile[] | null {
   const stack = requireBuildStack(input.stackId);
   const template = requireBuildTemplate(input.templateId);
 
@@ -983,6 +1024,48 @@ export function assertRegisteredDependencyBootstrapFiles(input: Readonly<{
     files,
     buildProjectId: input.buildProjectId,
   });
+
+  // The browser flow includes a project-bound bootstrap seal. It was verified
+  // above and is never resolver input for the public registered starter.
+  return registeredStarterBootstrapFiles({
+    stackId: input.stackId,
+    templateId: input.templateId,
+    files: input.files.filter(file => file.path !== PROJECT_DEPENDENCY_APPROVAL_PATH),
+  });
+}
+
+/** Public registered starter lock reuse only. The bootstrap executor must
+ * first authorize the original request; this helper does not grant approval.
+ * Personalized source/public files are NEVER passed to a shared resolver.
+ * Unknown or changed root configuration and install controls stay private.
+ */
+export function registeredStarterBootstrapFiles(input: Readonly<{
+  stackId: string;
+  templateId: string;
+  files: readonly DependencyBootstrapFile[];
+}>): readonly DependencyBootstrapFile[] | null {
+  if (input.stackId !== "tanstack-start-v1" || input.templateId !== "tanstack-start-v1") return null;
+  const template = requireBuildTemplate(input.templateId);
+  const roots = new Map(template.files.filter(file => !file.path.includes("/"))
+    .map(file => [file.path, file.content]));
+  const seen = new Set<string>();
+  for (const file of input.files) {
+    const pathname = file.path;
+    const parts = pathname.split("/");
+    if (seen.has(pathname.toLowerCase()) || /[\\\u0000-\u001f\u007f]/.test(pathname) ||
+        parts.some(part => !part || part.startsWith("."))) return null;
+    seen.add(pathname.toLowerCase());
+    if (roots.has(pathname)) {
+      if (roots.get(pathname) !== file.content) return null;
+      continue;
+    }
+    if (parts.length < 2 || (parts[0] !== "src" && parts[0] !== "public") ||
+        parts.some(part => /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|node_modules)$/i.test(part))) return null;
+  }
+  const manifest = roots.get("package.json");
+  if (manifest === undefined || !input.files.some(file => file.path === "package.json" && file.content === manifest)) return null;
+  // Only registry-owned manifest bytes enter the shared resolver workspace.
+  return [{ path: "package.json", content: manifest }];
 }
 
 export class BuildBootstrapOutputError extends Error {

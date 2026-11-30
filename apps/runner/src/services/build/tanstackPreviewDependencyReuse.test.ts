@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { PreviewDependencyLayerStore } from "./previewDependencyLayerStore.js";
 import {
   prepareTanstackPreviewDependencies,
+  beginTanstackPreviewDependencyLookup,
   tanstackPreviewDependencyKey,
 } from "./tanstackPreviewDockerDriver.js";
 import { createTanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
@@ -134,5 +135,58 @@ describe("Wave 3 verified TanStack dependency reuse", () => {
     expect(result).toEqual({ mode: "private-install", lease: null });
     expect(installs).toBe(1);
     expect(store.snapshot()).toMatchObject({ unavailable: 1, publishSkipped: 1 });
+  });
+});
+
+
+describe("FAST14 overlapping native dependency verification", () => {
+  it("begins lookup before workspace completion and transfers a hit only once", async () => {
+    const lease = {nodeModulesDir:"/private/tree",release:vi.fn()};
+    const lookup = vi.fn(async () => ({outcome:"hit" as const,verificationMs:5,lease}));
+    const pending = beginTanstackPreviewDependencyLookup({lookup}, "a".repeat(64));
+    await Promise.resolve();
+    expect(lookup).toHaveBeenCalledOnce();
+    expect((await pending.take()).lease).toBe(lease);
+    await pending.discard();
+    expect(lease.release).not.toHaveBeenCalled();
+    await expect(pending.take()).rejects.toThrow("already consumed");
+    lease.release();
+  });
+
+  it("returns a lease arriving after a workspace failure exactly once", async () => {
+    const lease = {nodeModulesDir:"/private/tree",release:vi.fn()};
+    let resolve!: (value: {outcome:"hit";verificationMs:number;lease:typeof lease})=>void;
+    const pending = beginTanstackPreviewDependencyLookup({lookup:()=>new Promise(r=>{resolve=r;})}, "a".repeat(64));
+    await Promise.resolve();
+    const discarded = pending.discard();
+    resolve({outcome:"hit",verificationMs:5,lease});
+    await discarded;
+    await pending.discard();
+    expect(lease.release).toHaveBeenCalledOnce();
+    await expect(pending.take()).rejects.toThrow("already consumed");
+  });
+
+  it("settles failed lookup safely before a workspace is ready", async () => {
+    const failure=Error("verification unavailable");
+    const failed=()=>beginTanstackPreviewDependencyLookup({lookup:async()=>{throw failure;}}, "b".repeat(64));
+    const pending=failed();
+    await Promise.resolve();
+    await expect(pending.take()).rejects.toBe(failure);
+    await expect(failed().discard()).resolves.toBeUndefined();
+  });
+
+  it("uses the prefetched hit without another lookup or install", async () => {
+    const root=await scratch();
+    const store=new PreviewDependencyLayerStore(root);
+    const lease={nodeModulesDir:"/private/tree",release:vi.fn()};
+    const lookup=vi.spyOn(store,"lookup").mockResolvedValue({outcome:"hit",verificationMs:5,lease});
+    const install=vi.fn(async()=>undefined);
+    const key="c".repeat(64);
+    const pending=beginTanstackPreviewDependencyLookup(store,key);
+    const result=await prepareTanstackPreviewDependencies({store,key,workspaceDir:root,install,lookup:()=>pending.take()});
+    expect(result).toEqual({mode:"hit",lease});
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(install).not.toHaveBeenCalled();
+    lease.release();
   });
 });

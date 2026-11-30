@@ -9,7 +9,7 @@ function source(relative: string) {
 describe("ZoeBuild isolated full-stack live preview ownership", () => {
   it("uses one controller for Preview mode and the Code dock", () => {
     const shell = source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-    expect(shell).toContain("useReactVitePreview");
+    expect(shell).toContain("useProjectDevelopmentPreview");
     expect(shell).toContain("<PersistentReactPreviewSlot");
     expect(shell).toContain("remoteWebPreview={fullStackPreview}");
     expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
@@ -18,18 +18,18 @@ describe("ZoeBuild isolated full-stack live preview ownership", () => {
     expect(shell).toContain("remoteWebPreview={fullStackPreview}");
   });
 
-  it("keeps browser code away from runner origin and port", () => {
-    const hook = source("./useReactVitePreview.ts");
-    expect(hook).toContain("/api/build/projects/");
-    expect(hook).not.toContain("RUNNER_BASE_URL");
-    expect(hook).not.toContain("5173");
+  it("keeps browser code away from private Runner endpoints",()=>{
+    const browser=source("../../lib/build/reactPreviewDevelopmentBrowserSession.ts");
+    expect(browser).toContain("/api/build/projects/");
+    expect(browser).not.toContain("RUNNER_BASE_URL");
+    expect(browser).not.toContain("5173");
   });
 
-  it("does not bootstrap a dependency lock over unsaved edits", () => {
-    const hook = source("./useReactVitePreview.ts");
-    const shell = source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-    expect(hook).toContain("bootstrapAllowedRef.current");
-    expect(hook).toContain("Save your changes before ZoeBuild prepares the React dependency lock.");
+  it("does not bootstrap a dependency lock over unsaved edits",()=>{
+    const hook=source("./useSharedPreviewDependencyPreparation.ts");
+    const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
+    expect(hook).toContain("blocked && input.allowDependencyBootstrap");
+    expect(hook).toContain("Save your changes before preparing dependencies.");
     expect(shell).toContain("allowDependencyBootstrap: !codeDirty");
   });
 
@@ -55,24 +55,20 @@ describe("ZoeBuild isolated full-stack live preview ownership", () => {
     expect(content).not.toContain("loadCurrentBuildAccessSnapshot");
     expect(remote).not.toContain("allow-same-origin");
   });
-  it("keeps the last loaded frame while an expired preview restarts", () => {
-    const hook = source("./useReactVitePreview.ts");
-    expect(hook).toContain("src: current?.src ?? null");
-    expect(hook).toContain("revision: current?.revision ?? 0");
-    expect(hook).toContain('error.message === "PREVIEW_EXPIRED"');
-    expect(hook).toContain("restart();");
+  it("keeps only the same-project prior frame as an inert reference during native recovery",()=>{
+    const host=source("./PersistentReactPreviewHost.tsx");
+    expect(host).toContain("lastReadyPreviewRef.current?.projectId===entry?.buildProjectId");
+    expect(host).toContain("inert={Boolean(previousPreview)}");
+    expect(host).toContain('entry.preview?.state === "error"');
   });
 
-  it("uses bounded server-owned preview operations without blocking the browser for package installation", () => {
-    const hook = source("./useReactVitePreview.ts");
-    expect(hook).toContain("PREVIEW_START_SLOW_NOTICE_MS = 15_000");
-    expect(hook).toContain("PREVIEW_START_TIMEOUT_MS = 120_000");
-    expect(hook).not.toContain("PREVIEW_OPERATION_TIMEOUT_MS");
-   expect(hook).toContain("The runner owns the operation deadline");
-    expect(hook).toContain("new AbortController()");
-    expect(hook).toContain("signal: startController.signal");
-    expect(hook).toContain("preview/operations/${encodeURIComponent(operationId)}");
-    expect(hook).toContain('current.state === "ready"');
+  it("uses revision-only native admission and bounded recovery",()=>{
+    const browser=source("../../lib/build/reactPreviewDevelopmentBrowserSession.ts");
+    const lifecycle=source("../../lib/build/reactPreviewDevelopmentEditorLifecycle.ts");
+    expect(browser).toContain("body: JSON.stringify({ sourceVersion, ...extra })");
+    expect(browser).not.toContain("startingWorkspace");
+    expect(lifecycle).toContain("recoveryAttempts<maxRecoveryAttempts");
+    expect(lifecycle).toContain("selectedVersion !== session.sourceVersion");
   });
 
 });

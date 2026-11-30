@@ -9,6 +9,9 @@
  * bindings directly to generated application source or browser clients.
  */
 
+import {createHash} from "node:crypto";
+import {parseZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
+
 export class ManagedBinaryRevisionError extends Error {
   constructor(readonly code: string) {
     super(code);
@@ -30,6 +33,8 @@ export type ServerVerifiedBinaryAsset = Readonly<{
   sha256: string;
   mimeType: string;
   byteLength: number;
+  /** Existing optimized object, never a new upload intent. */
+  variant?: Readonly<{sourceAssetId:string;sourceSha256:string;profileId:string}>;
 }>;
 
 export type ManagedBinaryBinding = ServerVerifiedBinaryAsset & Readonly<{
@@ -59,6 +64,7 @@ const SUPPORTED_MIME_BY_EXT: Readonly<Record<string, string>> = {
   jpeg: "image/jpeg",
   webp: "image/webp",
   avif: "image/avif",
+  mp4: "video/mp4",
 };
 const DENIED_SEGMENTS = new Set([".git", ".ssh", ".env", "node_modules"]);
 
@@ -98,7 +104,12 @@ export function validateManagedBinaryPath(path: string, mimeType: string): strin
   return path;
 }
 
-/** R2 currently supports 4 image types. Additional binaries require a new store contract. */
+/** Stable private binding identity, distinct from original upload IDs. */
+export function managedVariantAssetId(objectKey:string):string {
+  return `variant_${createHash("sha256").update(objectKey).digest("hex")}`;
+}
+
+/** A variant must match the exact scoped immutable object namespace and profile. */
 export function validateServerVerifiedBinaryAsset(
   asset: ServerVerifiedBinaryAsset,
   trusted: ManagedBinaryScope,
@@ -116,6 +127,21 @@ export function validateServerVerifiedBinaryAsset(
       !Object.values(SUPPORTED_MIME_BY_EXT).includes(asset.mimeType)) {
     fail("MANAGED_BINARY_METADATA_INVALID");
   }
+  if (asset.variant !== undefined) {
+    const v = asset.variant;
+    if (!v || typeof v.sourceAssetId !== "string" || typeof v.sourceSha256 !== "string" || typeof v.profileId !== "string" ||
+        !/^asset_[a-f0-9]{32}$/.test(v.sourceAssetId) || !DIGEST.test(v.sourceSha256)) {
+      return fail("MANAGED_BINARY_VARIANT_IDENTITY_INVALID");
+    }
+    const ext = asset.mimeType === "video/mp4" ? "mp4" : asset.mimeType === "image/webp" ? "webp" : asset.mimeType === "image/jpeg" ? "jpg" : "";
+    const reference = parseZoeMediaPreviewReference(`__zoebuild_media/v1/${v.sourceAssetId}/${v.profileId}/${asset.sha256}.${ext}`);
+    const key = `project-media-variants/${trusted.ownerId}/${trusted.buildProjectId}/${v.sourceAssetId}/${v.sourceSha256}/${v.profileId}/${asset.sha256}`;
+    if (!reference || reference.profileId !== v.profileId || asset.objectKey !== key || asset.assetId !== managedVariantAssetId(key)) {
+      return fail("MANAGED_BINARY_VARIANT_IDENTITY_INVALID");
+    }
+    return {...asset,variant:{sourceAssetId:v.sourceAssetId,sourceSha256:v.sourceSha256,profileId:v.profileId}};
+  }
+  if (asset.mimeType === "video/mp4" || asset.assetId.startsWith("variant_")) return fail("MANAGED_BINARY_METADATA_INVALID");
   const expectedKey = `project-media/${trusted.ownerId}/${trusted.buildProjectId}/${asset.assetId}/${asset.sha256}`;
   if (asset.objectKey !== expectedKey) {
     fail("MANAGED_BINARY_OBJECT_KEY_MISMATCH");

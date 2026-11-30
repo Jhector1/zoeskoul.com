@@ -80,15 +80,19 @@ describe("exclusive development recovery handoff",()=>{
     expect(decide).toHaveBeenCalledTimes(1);
     expect(circuit.snapshot().failures).toBe(1);
   });
-  it("stays native until terminal fallback, with no retry delay after fallback",()=>{
+  it("stops native recovery at exhaustion without a second engine",()=>{
     const circuit=createDevelopmentRecoveryCircuit({maxFailures:3,baseDelayMs:100,maxDelayMs:500});
     const next=()=>createDevelopmentRecoveryHandoff(()=>circuit.fail("project"));
     expect(next().request()).toEqual({kind:"development",delayMs:100});
     expect(next().request()).toEqual({kind:"development",delayMs:200});
     const last=next();
-    expect(last.request()).toEqual({kind:"immutable"});
+    expect(last.request()).toEqual({kind:"stopped"});
     expect(last.request()).toBeNull();
     expect(circuit.snapshot().circuitOpen).toBe(true);
+    expect(circuit.resetForRetry("other")).toBe(false);
+    expect(next().request()).toEqual({kind:"stopped"});
+    expect(circuit.resetForRetry("project")).toBe(true);
+    expect(next().request()).toEqual({kind:"development",delayMs:100});
   });
   it("ignores retired controller callbacks without charging the new circuit",()=>{
     const decide=vi.fn(()=>({attempt:1,retry:true,delayMs:100}));

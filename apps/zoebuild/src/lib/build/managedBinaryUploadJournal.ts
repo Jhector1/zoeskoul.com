@@ -19,6 +19,7 @@ import {
   type ServerVerifiedBinaryAsset,
 } from "./managedBinaryRevision";
 import type {PrivateStagingUpload} from "./managedBinaryStaging";
+import {isManagedNativeRasterMime} from "./managedNativeRasterPolicy";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 function fail(code: string): never { throw new ManagedBinaryRevisionError(code); }
@@ -35,8 +36,9 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
   baseVersion: number;
   client: PrismaClient;
   store: BuildMediaPrivateObjectStore;
-  /** Real binary decoder from the trusted server. PNG only until vetted other decoders exist. */
+  /** Real binary decoders from trusted server callers, never browser options. */
   inspectPng: (bytes: Uint8Array) => Promise<Readonly<{mimeType: string}>>;
+  inspectRaster?: (bytes: Uint8Array, mimeType: string) => Promise<Readonly<{mimeType: string}>>;
 }>): Readonly<{
   upload: PrivateStagingUpload;
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
@@ -54,16 +56,16 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
     }
   }
   const upload: PrivateStagingUpload = async request => {
-    // Current server image inspector supports real PNG decoding. Until other
-    // formats have equivalent decoders, never claim they were validated.
-    if (request.mimeType !== "image/png" || !(request.bytes instanceof Uint8Array) ||
+    // Non-PNG ingress requires the explicit trusted scoped raster decoder.
+    const raster = isManagedNativeRasterMime(request.mimeType) && input.inspectRaster;
+    if ((request.mimeType !== "image/png" && !raster) || !(request.bytes instanceof Uint8Array) ||
         !request.bytes.byteLength || request.bytes.byteLength > MAX_BYTES) {
       return fail("MANAGED_UPLOAD_UNSUPPORTED_OR_OVERSIZE");
     }
     validateManagedBinaryPath(request.path, request.mimeType);
     const bytes = Uint8Array.from(request.bytes);
     assertBuildMediaImageSignature(bytes, request.mimeType);
-    const inspected = await input.inspectPng(bytes);
+    const inspected = raster ? await raster(bytes,request.mimeType) : await input.inspectPng(bytes);
     if (inspected.mimeType !== request.mimeType) return fail("MANAGED_UPLOAD_DECODE_MISMATCH");
     const sha = await sha256(bytes);
     const assetId = `asset_${crypto.randomUUID().replaceAll("-", "")}`;

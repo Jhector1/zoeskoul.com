@@ -7,15 +7,17 @@ const history=source("../../app/[locale]/projects/[buildProjectId]/ProjectRevisi
 describe("K20 conversation isolation and migration policy",()=>{
   it("authorizes the project and binds GET/POST to authoritative selected source",()=>{
     expect(route).toContain("getBuildProjectCommand(");
-    expect(route).toContain("currentScope(prisma,auth.codeProjectId,auth.userId)");
+    expect(route).toContain("savedVersion:{lte:scope.sourceVersion}");
     expect(route).toContain("currentScope(tx,auth.codeProjectId,auth.userId)");
     expect(route).toContain("BUILD_CHAT_VERSION_STALE");
     expect(route).toContain("savedVersion:scope.savedVersion");
     expect(route).toContain("TransactionIsolationLevel.Serializable");
   });
-  it("drops old visible chat before loading new selection and rejects late results",()=>{
+  it("invalidates old context while retaining the mounted transcript and rejecting late results",()=>{
     expect(shell).toContain("chatHistoryRef.current = [];");
-    expect(shell).toContain("setMessages([]);");
+    const activation = shell.slice(shell.indexOf("function activateChatScope"),shell.indexOf("async function resolveChatScope"));
+    expect(activation).not.toContain("setMessages([])");
+    expect(shell).toContain("setMessages(mergeZoeChatHistory(timeline,local).slice(-120))");
     expect(shell).toContain("matchingZoeVersionScope(chatScopeRef.current,scope)");
     expect(shell).toContain("await historyWritesRef.current;");
     expect(history).toContain("await props.onBeforeSwitch?.()");

@@ -16,14 +16,14 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(composer).toContain('props.variant === "home" ? 40 : 36');
     expect(composer).toContain("submitInFlightRef.current");
   });
-  it("uses a single home row with attachment, text, and trailing actions in order", () => {
+  it("uses a single shared row with attachment, text, and trailing actions in order", () => {
     const css = read("./ZoeBuildPromptComposer.module.css");
-    expect(composer).toMatch(/homeRow}[^]*?homeLeadingAction}>{addMedia}[^]*?{promptInput}[^]*?homeTrailingActions}[^]*?{recordVoice}[^]*?{buildButton}/);
+    expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{recordVoice}[^]*?{buildButton}/);
     expect(composer).toContain('props.variant === "home" ? 200 : 144');
     expect(composer).toContain("new ResizeObserver");
-    expect(css).toMatch(/\.homeRow\s*\{[^}]*min-height: 60px;[^}]*border-radius: 30px;/);
-    expect(css).toMatch(/\.homeComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
-    expect(composer).toContain("composerStyles.homeCreditStatus");
+    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 60px;[^}]*border-radius: 30px;/);
+    expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
+    expect(composer).toContain("composerStyles.creditStatus");
   });
   it("keeps project navigation separate from the destructive action", () => {
     expect(page).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton variant="menu"/);
@@ -50,7 +50,7 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(landingCss).not.toContain("zb-heading-rotate");
     expect(landing).toContain('aria-label="What will you build today?"');
     expect(landing).toContain("HOME_ACTION_WORDS");
-    expect(composer).toContain("composerStyles.compactComposer");
+    expect(composer).toContain("composerStyles.rowComposer");
   });
 });
 

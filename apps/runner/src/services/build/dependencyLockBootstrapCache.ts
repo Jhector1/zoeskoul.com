@@ -20,6 +20,23 @@ export function bootstrapLockCacheKey(args: Readonly<{
     .digest("hex");
 }
 
+/** Separate namespace for the public canonical starter artifact. No owner
+ * or project data enters this cache. Caller must supply registry-only files
+ * and pin the actual resolver container to the inspected immutable image.
+ */
+export function registeredStarterBootstrapLockCacheKey(args: Readonly<{
+  files: readonly Readonly<{ path: string; content: string }>[];
+  imageId: string;
+  resolverPolicy: string;
+}>): string {
+  if (!/^sha256:[a-f0-9]{64}$/.test(args.imageId)) throw new Error("Starter lock requires immutable runtime image.");
+  const files = [...args.files].sort((a, b) => a.path.localeCompare(b.path));
+  return createHash("sha256").update(JSON.stringify([
+    "zoebuild-registered-starter-lock-v1", args.imageId, args.resolverPolicy,
+    files.map(file => [file.path, file.content]),
+  ])).digest("hex");
+}
+
 export function cachedBootstrapLock(key: string, now = Date.now()): string | null {
   const value = cache.get(key);
   if (!value) return null;
@@ -45,7 +62,7 @@ export function rememberBootstrapLock(key: string, lock: string, now = Date.now(
   }
 }
 
-// Coalesce only identical, already validated project-scoped resolutions.
+// Coalesce only identical, already validated private or public starter resolutions.
 // A rejected attempt is removed immediately, never cached and remains retryable.
 // Limit retained promises independently of the positive cache: if capacity is
 // reached, a new unrelated key executes as before instead of failing closed.

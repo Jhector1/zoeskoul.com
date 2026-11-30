@@ -21,7 +21,10 @@ describe("saved version selection is idempotent and hides stale previews",()=>{
  });
  it("switches exact snapshots without appending duplicate revisions",()=>{
   const source=read("./restoreSavedReactVersion.ts");
-  expect(source).toContain("createRevision: false");
+  expect(source).toContain("createRevision: tanstack");
+  expect(source).toContain('const tanstack = stackId === "tanstack-start-v1"');
+  expect(source).toContain("revisionNote: tanstack ? ORDINARY_HISTORY_RESTORE_NOTE");
+  expect(source).toContain("committed?.note !== ORDINARY_HISTORY_RESTORE_NOTE");
   expect(source).not.toContain("createRevision: true");
   expect(source).toContain("if (activeVersion === args.restoreVersion)");
   expect(source).toContain("baseVersion: args.expectedVersion");
@@ -29,14 +32,14 @@ describe("saved version selection is idempotent and hides stale previews",()=>{
  });
  it("blocks stale editor and runner content during switch",()=>{
   const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-  const hook=read("../../components/builder/useReactVitePreview.ts");
+  const hook=read("../../components/builder/useReactDevelopmentPreview.ts");
   expect(shell).toContain("<HistoryPreviewTransition");
   expect(read("../../app/[locale]/projects/[buildProjectId]/HistoryPreviewTransition.tsx"))
     .toContain('data-testid="zoebuild-history-switch-overlay"');
   expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
   expect(shell).toContain("onSwitchStart=");
   expect(shell).toContain("onSwitchFailure=");
-  expect(hook).toContain("setConfirmedSourceVersion(startingVersion)");
-  expect(hook).toContain("if (changedDuringStart) setConfirmedSourceVersion(null)");
+  expect(hook).toContain("resultForProject.confirmed === input.sourceVersion && input.savedSourceReady");
+  expect(hook).toContain("confirmedSourceVersion: ready ? resultForProject.confirmed : null");
  });
 });

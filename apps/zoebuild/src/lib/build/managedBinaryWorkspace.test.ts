@@ -106,3 +106,43 @@ describe("AI4B4E2B1: private R2-backed source envelope",()=>{
     expect(opened.nodes).toEqual(w.nodes);
   });
 });
+
+
+describe("FAST15B2 bounded verified hydration",()=>{
+  async function fixture(){
+    const w=workspace();
+    const bindings=Array.from({length:7},(_,i)=>({...revision.bindings[0],
+      nodeId:`batch_node_${i}`,path:`public/assets/images/batch-${i}.png`,
+      assetId:`asset_batch_${i}`,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/asset_batch_${i}/${hash}`}));
+    w.nodes.splice(3,1,...bindings.map((binding,i)=>({...image,id:binding.nodeId,name:`batch-${i}.png`})));
+    w.activeFileId=bindings[0].nodeId;w.openTabs=[w.activeFileId];
+    const rev={...revision,bindings};
+    const stored=await stripVerifiedManagedBinaryWorkspace({scope,revision:rev,sourceVersion:7,workspace:w});
+    return {w,rev,stored};
+  }
+  it("overlaps reads, caps each batch at three, preserves exact bytes and order",async()=>{
+    const {w,rev,stored}=await fixture();let active=0,peak=0,reads=0;
+    const restored=await hydrateVerifiedManagedBinaryWorkspace({scope,revision:rev,sourceVersion:7,stored,
+      readObject:async()=>{reads++;active++;peak=Math.max(peak,active);await new Promise<void>(r=>setTimeout(r,5));active--;return bytes;}});
+    expect(reads).toBe(7);expect(peak).toBe(3);expect(active).toBe(0);
+    expect(restored.nodes.map(n=>n.id)).toEqual(w.nodes.map(n=>n.id));
+    expect(restored.nodes.filter(n=>n.binary).map(n=>n.binary?.checksum)).toEqual(Array(7).fill(`sha256:${hash}`));
+  });
+  it("drains the failed batch and never starts later batches",async()=>{
+    const {rev,stored}=await fixture();let active=0,reads=0;
+    await expect(hydrateVerifiedManagedBinaryWorkspace({scope,revision:rev,sourceVersion:7,stored,
+      readObject:async key=>{reads++;active++;try{
+        if(key===rev.bindings[0].objectKey)return null;
+        await new Promise<void>(r=>setTimeout(r,10));return bytes;
+      }finally{active--;}}})).rejects.toThrow("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
+    expect(reads).toBe(3);expect(active).toBe(0);
+    expect(stored.workspace.nodes.every(n=>!n.binary)).toBe(true);
+  });
+  it("rejects the full byte budget before any object read",async()=>{
+    const {rev,stored}=await fixture();let reads=0;
+    const oversized={...rev,bindings:rev.bindings.map(b=>({...b,byteLength:2*1024*1024}))};
+    await expect(hydrateVerifiedManagedBinaryWorkspace({scope,revision:oversized,sourceVersion:7,stored,
+      readObject:async()=>{reads++;return bytes;}})).rejects.toThrow("MANAGED_WORKSPACE_TOTAL_LIMIT");
+    expect(reads).toBe(0);
+  });
+});

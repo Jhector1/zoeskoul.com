@@ -213,78 +213,78 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
     else if(recovery.kind==="problem")void reconcile();
     else if(buying)void buy();
   }
-  return <div className="min-w-0 space-y-4 rounded-xl border border-current/15 p-4 sm:p-5" aria-label="Buy AI credits">
+  return <div className="min-w-0 space-y-2.5" aria-label="Buy AI credits">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h4 className="text-base font-semibold">{buying?"Choose your amount":"Your credit purchase"}</h4>
+      <h3 className="text-sm font-semibold">{buying?"Choose your amount":"Your credit purchase"}</h3>
       <span className="rounded-full bg-slate-500/10 px-2.5 py-1 text-[11px] font-medium">One-time payment</span>
     </div>
     {buying&&<>
-      <div className="grid grid-cols-4 gap-2" aria-label="Suggested credit amounts">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Suggested credit amounts">
         {[5,10,20,50].map(dollars=><button type="button" key={dollars} disabled={busy}
           aria-pressed={quote?.amountUsdMinor===dollars*100}
           onClick={()=>{setUnit("usd");setEntry(String(dollars));setError("");}}
-          className={`min-h-11 rounded-xl border px-2 py-2 text-sm font-semibold transition-colors disabled:opacity-50 ${quote?.amountUsdMinor===dollars*100?"border-slate-950 bg-slate-950 text-white dark:border-white dark:bg-white dark:text-slate-950":"border-current/15 hover:border-current/50"}`}>
+          className={`min-h-10 rounded-md border px-2 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quote?.amountUsdMinor===dollars*100?"border-slate-950 bg-slate-950 text-white dark:border-white dark:bg-white dark:text-slate-950":"border-current/15 hover:border-current/50"}`}>
           ${dollars}
         </button>)}
       </div>
-      <fieldset className="space-y-3" disabled={busy}>
-        <legend className="text-xs font-semibold uppercase tracking-wider opacity-65">Or enter a custom amount</legend>
-        <div className="inline-flex gap-1 rounded-xl bg-slate-500/10 p-1 text-sm" aria-label="Choose dollar or credit entry">
-          <label className={`cursor-pointer rounded-lg px-3 py-2 font-medium ${unit==="usd"?"bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
+      <fieldset className="space-y-2" disabled={busy}>
+        <legend className="text-xs font-semibold uppercase tracking-wide opacity-65">Or enter a custom amount</legend>
+        <div className="inline-flex gap-1 rounded-md bg-slate-500/10 p-1 text-sm" aria-label="Choose dollar or credit entry">
+          <label className={`cursor-pointer rounded-md px-3 py-1.5 font-medium focus-within:ring-2 focus-within:ring-current/40 ${unit==="usd"?"bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
             <input type="radio" name="custom-topup-unit" checked={unit==="usd"} onChange={()=>changeUnit("usd")} className="sr-only"/> Dollars
           </label>
-          <label className={`cursor-pointer rounded-lg px-3 py-2 font-medium ${unit==="credits"?"bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
+          <label className={`cursor-pointer rounded-md px-3 py-1.5 font-medium focus-within:ring-2 focus-within:ring-current/40 ${unit==="credits"?"bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
             <input type="radio" name="custom-topup-unit" checked={unit==="credits"} onChange={()=>changeUnit("credits")} className="sr-only"/> Credits
           </label>
         </div>
         <label className="block text-sm font-medium" htmlFor="zoebuild-custom-topup-value">{unit==="usd"?"Amount (USD)":"Credits"}</label>
         <div className="relative">
-          {unit==="usd"&&<span aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-lg font-semibold opacity-60">$</span>}
+          {unit==="usd"&&<span aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-base font-semibold opacity-60">$</span>}
           <input id="zoebuild-custom-topup-value" inputMode={unit==="usd"?"decimal":"numeric"} autoComplete="off" value={entry}
             onChange={event=>{setEntry(event.target.value);setError("");}}
             aria-invalid={!quote} aria-describedby="zoebuild-custom-topup-help"
-            className={`min-h-12 w-full rounded-xl border border-current/20 bg-transparent py-3 pr-4 text-lg font-semibold tabular-nums outline-none focus:border-current/60 focus:ring-2 focus:ring-current/10 ${unit==="usd"?"pl-9":"pl-4"}`}
+            className={`min-h-10 w-full rounded-md border border-current/20 bg-transparent py-2 pr-3 text-base sm:text-sm font-semibold tabular-nums outline-none focus:border-current/60 focus:ring-2 focus:ring-current/10 ${unit==="usd"?"pl-9":"pl-4"}`}
             placeholder={unit==="usd"?"17.25":"1725"}/>
         </div>
         <p id="zoebuild-custom-topup-help" className="text-xs opacity-65">$5 minimum · $500 maximum · 100 credits per $1</p>
       </fieldset>
       {!quote&&<p role="status" className="text-sm text-amber-700 dark:text-amber-300">{calculation.error}</p>}
-      {quote&&<div className="rounded-xl bg-slate-500/10 p-4" aria-live="polite">
+      {quote&&<div className="flex flex-wrap items-center justify-between gap-2 border-y border-current/10 py-2" aria-live="polite">
         <p className="text-xs font-medium opacity-65">You'll receive</p>
-        <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <p className="text-2xl font-bold tabular-nums">{quote.customerCredits.toLocaleString(locale)} <span className="text-sm font-medium opacity-70">credits</span></p>
-          <p className="text-lg font-semibold tabular-nums">{formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}</p>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <p className="text-lg font-bold tabular-nums">{quote.customerCredits.toLocaleString(locale)} <span className="text-sm font-medium opacity-70">credits</span></p>
+          <p className="text-base font-semibold tabular-nums">{formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}</p>
         </div>
       </div>}
     </>}
-    {recovery.kind==="finish"&&<p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
+    {recovery.kind==="finish"&&<p role="status" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-sm">
       You have an unfinished payment{recovery.amountUsdMinor!==null?` for ${formatBuilderBillingAmount(locale,"USD",recovery.amountUsdMinor)}`:""}.
       You can finish it, change your amount, or cancel. No new charge has been made.
     </p>}
-    {recovery.kind==="finish"&&<div className="flex flex-wrap items-center gap-3">
+    {recovery.kind==="finish"&&<div className="flex flex-wrap items-center gap-2">
       <button type="button" disabled={busy} onClick={()=>void abandonCheckout("change")}
-        className="min-h-10 rounded-lg border border-current/25 px-4 py-2 text-sm font-semibold disabled:opacity-50">
+        className="min-h-9 rounded-lg border border-current/25 px-3 py-2 text-sm font-semibold disabled:opacity-50">
         Change amount
       </button>
       <button type="button" disabled={busy} onClick={()=>void abandonCheckout("cancel")}
-        className="min-h-10 px-3 py-2 text-sm underline underline-offset-4 opacity-75 hover:opacity-100 disabled:opacity-50">
+        className="min-h-9 px-3 py-2 text-sm underline underline-offset-4 opacity-75 hover:opacity-100 disabled:opacity-50">
         Cancel checkout
       </button>
     </div>}
     {recovery.kind==="checking"&&<p role="status" className="text-sm opacity-75">Checking your previous payment…</p>}
-    {recovery.kind==="settling"&&<p role="status" className="rounded-xl border border-current/15 p-4 text-sm">
+    {recovery.kind==="settling"&&<p role="status" className="rounded-md border border-current/15 p-2.5 text-sm">
       Your payment is being confirmed. We'll add your credits once it's complete. You can return to this page later.
     </p>}
-    {recovery.kind==="problem"&&<p role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
+    {recovery.kind==="problem"&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-sm">
       We couldn't confirm your earlier payment. Please try again. If this continues, contact support before making another payment.
     </p>}
-    {notice&&buying&&<p role="status" className="rounded-xl border border-current/15 p-3 text-sm">{notice}</p>}
-    {error&&<p role="alert" className="rounded-lg border border-red-500/30 p-3 text-sm">{error}</p>}
+    {notice&&buying&&<p role="status" className="rounded-md border border-current/15 p-2.5 text-sm">{notice}</p>}
+    {error&&<p role="alert" className="rounded-lg border border-red-500/30 p-2.5 text-sm">{error}</p>}
     <button type="button" onClick={primaryAction} disabled={buttonDisabled}
-      className="min-h-12 w-full rounded-xl bg-slate-950 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200">
+      className="min-h-10 w-full rounded-md bg-slate-950 px-3 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200">
       {busy?"Checking…":primaryLabel}
     </button>
-    {!enabled&&<p role="status" className="text-xs leading-5 opacity-70">Credit purchases aren't available right now.</p>}
-    <p className="text-xs leading-5 opacity-65">One-time payment. No subscription or automatic renewal.</p>
+    {!enabled&&<p role="status" className="text-xs leading-relaxed opacity-70">Credit purchases aren't available right now.</p>}
+    <p className="text-xs leading-relaxed opacity-65">One-time payment. No subscription or automatic renewal.</p>
   </div>;
 }

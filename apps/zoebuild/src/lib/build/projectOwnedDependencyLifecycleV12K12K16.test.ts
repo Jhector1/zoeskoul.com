@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 const read = (path: string) => readFileSync(new URL(path,import.meta.url),"utf8");
 const api = read("../../app/api/build/projects/[buildProjectId]/dependency-lock/bootstrap/route.ts");
-const preview = read("../../components/builder/useReactVitePreview.ts");
+const preview = read("../../components/builder/useProjectDevelopmentPreview.ts");
 
 
 describe("K16 project-owned dependencies lifecycle",()=>{

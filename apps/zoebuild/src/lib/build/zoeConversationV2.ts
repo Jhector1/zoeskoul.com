@@ -19,7 +19,7 @@ export type ZoeActionReceipt =
   | Readonly<{kind:"settings-opened";providerName:string;setupAvailable:boolean}>
   | Readonly<{kind:"source-proposed";summary:string;fileCount:number}>
   | Readonly<{kind:"source-saved";sourceVersion:number}>
-  | Readonly<{kind:"source-verified";sourceVersion:number;verifiedPaths:readonly string[]}>
+  | Readonly<{kind:"source-verified";sourceVersion:number;verifiedPaths:readonly string[];productionBuild?:"passed"|"not-run"}>
   | Readonly<{kind:"source-sync-unverified"}>
   | Readonly<{kind:"plan-applied";sourceVersion:number}>;
 
@@ -35,6 +35,8 @@ export function describeZoeActionReceipt(receipt: ZoeActionReceipt):string {
     case "source-saved":
       return `Saved your approved changes as source version ${receipt.sourceVersion}. I'm checking the saved files now.`;
     case "source-verified":
+      if (receipt.productionBuild === "not-run")
+        return `Verified ${receipt.verifiedPaths.length} saved ${receipt.verifiedPaths.length===1?"file":"files"} in version ${receipt.sourceVersion}. Live preview updates separately. Production build not run.`;
       return `Verified ${receipt.verifiedPaths.length} saved ${receipt.verifiedPaths.length===1?"file":"files"} in version ${receipt.sourceVersion}. Preview has the updated source; the visual result still needs checking.`;
     case "source-sync-unverified":
       return "The files were saved, but I couldn't verify the refreshed workspace. Don't apply the same changes again—reload and inspect the saved version first.";

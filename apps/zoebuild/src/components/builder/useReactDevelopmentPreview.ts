@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay, type ThumbnailStatus } from "@/lib/build/projectThumbnailRetry";
+import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay, thumbnailCaptureDelay, type ThumbnailStatus } from "@/lib/build/projectThumbnailRetry";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
@@ -31,7 +31,7 @@ const LIFECYCLE_FAILURE_LIMIT = 3;
 type Active = ReturnType<typeof createDevelopmentPreviewEditorLifecycle>;
 
 /**
- * Phase 4E3B optional editor read-only iframe integration.
+ * Canonical saved-source development preview.
  * The network never sees the unsaved workspace; it receives sourceVersion only.
  * Saved revisions update the running Vite workspace without cold startup.
  * Native HMR is separately gated and uses an editor-owned authenticated
@@ -42,12 +42,16 @@ export function useReactDevelopmentPreview(input: Readonly<{
   buildProjectId: string;
   sourceVersion: number;
   savedSourceReady: boolean;
+  thumbnailPaused?: boolean;
+  renewalPaused?: () => boolean;
+  onDevelopmentError?: (sourceVersion:number, kind?: "vite" | "startup")=>void;
+  onPreviewDocumentReady?: (sourceVersion: number) => void;
   workspace: WorkspaceStateV2;
   restoredDependencyPinned?: boolean;
   onSourceConflict?: (version:number)=>Promise<boolean>;
   onDependencyPrepared?: (version:number)=>Promise<boolean>;
-}>): Readonly<{ preview: Preview | null; fallback: boolean }> {
-  const activeRef = useRef<{ projectId: string; lifecycle: Active; recover: () => void } | null>(null);
+}>): Preview | null {
+  const activeRef = useRef<{ projectId: string; lifecycle: Active; recover: (reason?: string) => void } | null>(null);
   // The committed editor inputs fence the old lease before passive effects
   // can schedule the next update. Bind readiness to the exact document too.
   const selectedRef = useRef({
@@ -58,6 +62,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   admissionCallbacksRef.current=input;
   const bridgeWakeRef = useRef<(() => void) | null>(null);
   const recoveryCircuitRef = useRef<ReturnType<typeof createDevelopmentRecoveryCircuit> | null>(null);
+  const [retryGeneration, setRetryGeneration] = useState(0);
   const [recoveryPlan, setRecoveryPlan] = useState<{projectId:string;delayMs:number} | null>(null);
   if (!recoveryCircuitRef.current) recoveryCircuitRef.current=createDevelopmentRecoveryCircuit({
     maxFailures:LIFECYCLE_FAILURE_LIMIT,baseDelayMs:1_000,maxDelayMs:8_000,
@@ -71,16 +76,22 @@ export function useReactDevelopmentPreview(input: Readonly<{
     previewId: string | null;
     confirmed: number | null;
     attempted: number | null;
-    fallback: boolean;
   } | null>(null);
 
   // Both source and project changes are fenced. A different project must never
   // briefly receive a prior project's tokenized iframe URL on first render.
   const resultForProject = result?.projectId === input.buildProjectId ? result : null;
-  const fallback = resultForProject?.fallback ?? false;
   const recovering = recoveryPlan?.projectId === input.buildProjectId;
   const blocked = resultForProject?.preview?.state === "error";
-  const active = input.enabled && !fallback && !recovering && !blocked;
+  const active = input.enabled && !recovering && !blocked;
+  // Only a newer authoritative saved revision clears a stopped startup.
+  // Capacity and unrelated admission errors retain their existing behavior.
+  useEffect(() => {
+    if (!blocked || !input.savedSourceReady || resultForProject?.attempted == null ||
+        input.sourceVersion <= resultForProject.attempted) return;
+    recoveryCircuitRef.current?.resetForRetry(input.buildProjectId);
+    setResult(current => current === resultForProject ? null : current);
+  }, [blocked,input.savedSourceReady,input.sourceVersion,input.buildProjectId,resultForProject]);
 
   useLayoutEffect(() => {
     selectedRef.current = {projectId: input.buildProjectId,
@@ -106,7 +117,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     // controller generation. Do not start two competing recovery lanes.
     const handoff = createDevelopmentRecoveryHandoff(() =>
       recoveryCircuitRef.current!.fail(buildProjectId));
-    const recover = () => {
+    const recover = (reason = "lifecycle_failure") => {
       if (!alive || activeRef.current?.lifecycle !== lifecycle ||
           selectedRef.current.projectId !== buildProjectId || !selectedRef.current.active) return;
       const decision = handoff.request();
@@ -115,25 +126,29 @@ export function useReactDevelopmentPreview(input: Readonly<{
       // cancel the server lease or replay any application/workspace mutation.
       activeRef.current = null;
       lifecycle.dispose();
-      if(process.env.NODE_ENV==="development") console.info("[ZOE-HMR]",JSON.stringify({event:"recovery_handoff",lane:decision.kind}));
+      if(process.env.NODE_ENV==="development") console.info("[ZOE-HMR]",JSON.stringify({event:"recovery_handoff",lane:decision.kind,reason}));
       if (decision.kind === "development") {
         setRecoveryPlan({projectId:buildProjectId,delayMs:decision.delayMs});
         setResult(current=>({projectId:buildProjectId,previewId:null,
           preview:{src:null,state:"starting",message:"Reconnecting to the saved development preview…",
             revision:current?.projectId===buildProjectId ? current.preview?.revision??0 : 0},
-          confirmed:null,attempted:null,fallback:false}));
+          confirmed:null,attempted:null}));
       } else {
-        // Terminal fallback is exclusive. Do not automatically start native
-        // admission while the immutable hook owns the project's preview.
+        // A stopped native preview is an explicit, retryable terminal state.
+        // Never hand source or media to a second execution engine.
         setRecoveryPlan(null);
-        setResult({projectId:buildProjectId,preview:null,previewId:null,
-          confirmed:null,attempted:null,fallback:true});
+        setResult({projectId:buildProjectId,previewId:null,confirmed:null,
+          attempted:selectedRef.current.sourceVersion,
+          preview:{src:null,state:"error",revision:0,
+            message:`Development preview recovery stopped (${reason}). Your saved project is unchanged. Retry preview.`}});
       }
     };
     const lifecycle: Active = createDevelopmentPreviewEditorLifecycle({
       controller,
+      renewalPaused: () => admissionCallbacksRef.current.renewalPaused?.() === true,
       onDocument: ({ sourceVersion, documentUrl, previewId }) => {
         if (!alive || activeRef.current?.lifecycle !== lifecycle) return;
+        admissionCallbacksRef.current.onPreviewDocumentReady?.(sourceVersion);
         // The controller has now confirmed the grant for this saved revision.
         // Wake the existing bridge (if still bound to that exact document).
         bridgeWakeRef.current?.();
@@ -157,7 +172,6 @@ export function useReactDevelopmentPreview(input: Readonly<{
           },
           confirmed: sourceVersion,
           attempted: sourceVersion,
-          fallback: false,
         }));
       },
       onWaiting: () => {
@@ -175,7 +189,6 @@ export function useReactDevelopmentPreview(input: Readonly<{
             },
           confirmed: null,
           attempted: null,
-          fallback: false,
         }));
       },
       recoverAdmission: async (version,error) => {
@@ -204,25 +217,37 @@ export function useReactDevelopmentPreview(input: Readonly<{
       },
       onFailure: (error) => {
         if (!alive || activeRef.current?.lifecycle !== lifecycle) return;
+        if (error?.code === "START_UNAVAILABLE") {
+          activeRef.current=null;
+          handoff.close();
+          setRecoveryPlan(null);
+          const version=error.sourceVersion ?? lifecycle.snapshot().selectedVersion;
+          const requestId=developmentFailureRequestId(error.requestId);
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:version,
+            preview:{src:null,state:"error",revision:0,
+              message:`Saved development preview could not start. Check the saved revision, save a correction, or retry manually.${requestId ? ` (request ${requestId})` : ""}`}});
+          if (version !== null && selectedRef.current.sourceVersion===version && selectedRef.current.savedSourceReady)
+            admissionCallbacksRef.current.onDevelopmentError?.(version,"startup");
+          return;
+        }
         const capacity = developmentCapacityFailure(error?.code);
-        if (error?.code === "START_CONFLICT" || error?.code === "DEPENDENCY_PREPARATION_REQUIRED") {
+        if (error?.code === "START_CONFLICT" || error?.code === "RENEW_SOURCE_CONFLICT" || error?.code === "DEPENDENCY_PREPARATION_REQUIRED") {
           activeRef.current=null;
           handoff.close();
           setRecoveryPlan(null);
           const requestId=developmentFailureRequestId(error.requestId);
-          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,fallback:false,
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
             preview:{src:null,state:"error",revision:0,
-              message:`${error.code === "START_CONFLICT" ? "The saved preview could not be reconciled. Save or reload your project before retrying." : "The saved dependencies could not be prepared safely. Retry preview after checking your saved source."}${requestId ? ` (request ${requestId})` : ""}`}});
+              message:`${error.code !== "DEPENDENCY_PREPARATION_REQUIRED" ? "The saved preview could not be reconciled. Save or reload your project before retrying." : "The saved dependencies could not be prepared safely. Retry preview after checking your saved source."}${requestId ? ` (request ${requestId})` : ""}`}});
           return;
         }
         if (capacity) {
-          // Persistent server capacity failure: neither automatic cold restarts
-          // nor immutable fallback can restore disk capacity. Keep manual retry.
+          // Persistent capacity failures need operator action and manual retry.
           activeRef.current = null;
           handoff.close();
           setRecoveryPlan(null);
           const requestId = developmentFailureRequestId(error?.requestId);
-          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,fallback:false,
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
             preview:{src:null,state:"error",revision:0,
               message:`${capacity.message} (${capacity.code}${requestId ? `; request ${requestId}` : ""})`}});
           return;
@@ -236,7 +261,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       projectId: buildProjectId,
       previewId: null,
       preview: {src: null, state: "starting", message: "Preparing the saved development preview…", revision: 0},
-      confirmed: null, attempted: null, fallback: false,
+      confirmed: null, attempted: null,
     }));
     const renewTimer = window.setInterval(() => {void lifecycle.renewIfDue();}, RENEW_CHECK_MS);
     return () => {
@@ -246,20 +271,19 @@ export function useReactDevelopmentPreview(input: Readonly<{
       if (activeRef.current?.lifecycle === lifecycle) activeRef.current = null;
       lifecycle.dispose();
     };
-  }, [input.buildProjectId, input.enabled, active]);
+  }, [input.buildProjectId, input.enabled, active, retryGeneration]);
 
-  // Backoff belongs solely to the development lane. While waiting, keep
-  // fallback=false and a starting descriptor so the immutable hook stays off.
+  // Backoff retains the same native admission lane.
   useEffect(()=>{
     if (!recoveryPlan) return;
-    if (!input.enabled || recoveryPlan.projectId !== input.buildProjectId || fallback) {
+    if (!input.enabled || recoveryPlan.projectId !== input.buildProjectId) {
       setRecoveryPlan(current=>current===recoveryPlan ? null : current);
       return;
     }
     const timer=window.setTimeout(()=>setRecoveryPlan(current=>
       current===recoveryPlan ? null : current), recoveryPlan.delayMs);
     return ()=>window.clearTimeout(timer);
-  },[recoveryPlan,input.buildProjectId,input.enabled,fallback]);
+  },[recoveryPlan,input.buildProjectId,input.enabled]);
 
   useEffect(() => {
     if (!active) return;
@@ -271,7 +295,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       bound.lifecycle.savedRevision(input.sourceVersion, input.savedSourceReady);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [active, input.buildProjectId, input.sourceVersion, input.savedSourceReady]);
+  }, [active, input.buildProjectId, input.sourceVersion, input.savedSourceReady, retryGeneration]);
 
   // Separate browser-only effect: no WebSocket is opened unless the entire
   // native-HMR path is explicitly enabled. The ticket remains in the editor;
@@ -289,7 +313,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     let bound=false;
     let viteConnectedAttempt:number|null=null;
     let meaningfulReported=false;
-    let fallbackIssued=false;
+    let recoveryIssued=false;
     const started=performance.now();
     let firstFrame=false;
     const diagnostic=(event:string)=>{
@@ -298,10 +322,10 @@ export function useReactDevelopmentPreview(input: Readonly<{
     setHmrStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state:"connecting"});
     diagnostic("bridge_start");
     const requestDevelopmentRecovery=(reason:string)=>{
-      if (disposed || fallbackIssued || activeRef.current!==recoveryOwner) return;
-      fallbackIssued=true;
+      if (disposed || recoveryIssued || activeRef.current!==recoveryOwner) return;
+      recoveryIssued=true;
       diagnostic(reason);
-      recoveryOwner.recover();
+      recoveryOwner.recover(reason);
     };
     type BrowserSocket=ReturnType<typeof createDevelopmentHmrBrowserSocket>;
     const rotation=createDevelopmentHmrRotationCoordinator<BrowserSocket>({
@@ -310,7 +334,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     let activeAttempt:number|null=null;
     let activeSocket:BrowserSocket|null=null;
     const markMeaningfulRecovery=()=>{
-      if(disposed || fallbackIssued || activeRef.current!==recoveryOwner || meaningfulReported || !bound ||
+      if(disposed || recoveryIssued || activeRef.current!==recoveryOwner || meaningfulReported || !bound ||
           activeAttempt===null || !activeSocket ||
           viteConnectedAttempt!==activeAttempt ||
           !rotation.meaningfulRecovery(activeAttempt,activeSocket))return;
@@ -321,7 +345,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     const readyVersion=():number|null=>{
       const wanted=selectedRef.current;
       const bound=activeRef.current;
-      if(disposed || fallbackIssued || !wanted.active || !wanted.savedSourceReady ||
+      if(disposed || recoveryIssued || !wanted.active || !wanted.savedSourceReady ||
           wanted.projectId!==input.buildProjectId || bound?.projectId!==wanted.projectId)
         return null;
       const ready=bound.lifecycle.readyDocument();
@@ -389,6 +413,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
         openWebSocket:(url,protocol)=>new WebSocket(url,protocol) as unknown as ReturnType<Parameters<typeof createDevelopmentHmrBrowserSocket>[0]["openWebSocket"]>,
         onSignal:signal=>{
           diagnostic(`vite_signal_${signal.replace("-","_")}`);
+          // Advisory only: Vite frames are not revision-signed build receipts.
+          // Do not act on a candidate/retired socket or unconfirmed selection.
+          if (signal === "error" && bound && activeAttempt === attempt && activeSocket === next) {
+            const observedVersion = readyVersion();
+            if (observedVersion !== null) admissionCallbacksRef.current.onDevelopmentError?.(observedVersion);
+          }
           if(signal==="connected"){
             viteConnectedAttempt=attempt;
             markMeaningfulRecovery();
@@ -465,7 +495,10 @@ export function useReactDevelopmentPreview(input: Readonly<{
     const abort=new AbortController();
     let timer:number|undefined;
     let running=false;
-    let dueAt=Date.now()+THUMBNAIL_INITIAL_DELAY_MS;
+    let lastActivityAt=Date.now();
+    let dueAt=lastActivityAt+THUMBNAIL_INITIAL_DELAY_MS;
+    const quietDelay=()=>thumbnailCaptureDelay({refresh:attempt.refresh,
+      paused:admissionCallbacksRef.current.thumbnailPaused===true,idleMs:Date.now()-lastActivityAt});
     const isCurrent=()=>!abort.signal.aborted && thumbnailAttempt.current===attempt &&
       selectedRef.current.projectId===input.buildProjectId && selectedRef.current.sourceVersion===input.sourceVersion &&
       selectedRef.current.savedSourceReady && selectedRef.current.active;
@@ -477,6 +510,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
     };
     async function capture(){
       if(!isCurrent()||running||attempt.finished||document.visibilityState!=="visible")return;
+      const delayForActivity=quietDelay();
+      if(delayForActivity>0){schedule(delayForActivity);return;}
       running=true;
       attempt.attempts++;
       report("capturing");
@@ -492,21 +527,36 @@ export function useReactDevelopmentPreview(input: Readonly<{
       if(status===200){attempt.finished=true;report("saved");return;}
       const delay=thumbnailRetryDelay(attempt.attempts,status);
       if(delay===null){attempt.finished=true;report("failed");return;}
-      report("retrying");schedule(delay);
+      report("retrying");
+      lastActivityAt=Date.now();
+      schedule(Math.max(delay,quietDelay()));
     }
-    const onVisible=()=>{if(document.visibilityState==="visible"&&!running&&timer===undefined&&!attempt.finished)schedule(Math.max(0,dueAt-Date.now()));};
+    const onActivity=()=>{lastActivityAt=Date.now();};
+    const onVisible=()=>{
+      if(document.visibilityState!=="visible")return;
+      onActivity();
+      if(!running&&timer===undefined&&!attempt.finished)
+        schedule(Math.max(0,dueAt-Date.now(),quietDelay()));
+    };
     report(attempt.attempts===0?"waiting":"retrying");
-    schedule(THUMBNAIL_INITIAL_DELAY_MS);
+    schedule(Math.max(THUMBNAIL_INITIAL_DELAY_MS,quietDelay()));
     document.addEventListener("visibilitychange",onVisible);
-    return ()=>{abort.abort();if(timer!==undefined)window.clearTimeout(timer);document.removeEventListener("visibilitychange",onVisible);};
+    document.addEventListener("pointerdown",onActivity,true);
+    document.addEventListener("keydown",onActivity,true);
+    document.addEventListener("input",onActivity,true);
+    return ()=>{
+      abort.abort();if(timer!==undefined)window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange",onVisible);
+      document.removeEventListener("pointerdown",onActivity,true);
+      document.removeEventListener("keydown",onActivity,true);
+      document.removeEventListener("input",onActivity,true);
+    };
   }, [thumbnailReady,currentPreviewId,input.buildProjectId,input.sourceVersion,thumbnailKey]);
 
   const preview = resultForProject?.preview;
-  if (!input.enabled || fallback || !preview || !resultForProject) return {preview:null,fallback};
+  if (!input.enabled || !preview || !resultForProject) return null;
   const ready = resultForProject.confirmed === input.sourceVersion && input.savedSourceReady;
   return {
-    fallback:false,
-    preview: {
       ...preview,
       runtimeMode:"native",
       thumbnailStatus:thumbnailReady && thumbnailState?.key===thumbnailKey ? thumbnailState.status : undefined,
@@ -515,13 +565,19 @@ export function useReactDevelopmentPreview(input: Readonly<{
       attemptedSourceVersion: resultForProject.attempted,
       routes: registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes)),
       onRetry: () => {
-        if (blocked) {
-          setResult(current => current?.projectId === input.buildProjectId &&
-            current.preview?.state === "error" ? null : current);
-          return;
-        }
-        activeRef.current?.lifecycle.savedRevision(input.sourceVersion, input.savedSourceReady);
+        // Manual retry explicitly starts a fresh controller generation. Fence
+        // late callbacks immediately; the saved-source admission remains unchanged.
+        if (!selectedRef.current.active && !blocked && !recovering) return;
+        if (!input.enabled || selectedRef.current.projectId !== input.buildProjectId ||
+            selectedRef.current.sourceVersion !== input.sourceVersion || !selectedRef.current.savedSourceReady) return;
+        const prior = activeRef.current;
+        if (prior?.lifecycle.snapshot().running) return;
+        activeRef.current = null;
+        prior?.lifecycle.dispose();
+        recoveryCircuitRef.current?.resetForRetry(input.buildProjectId);
+        setRecoveryPlan(null);
+        setResult(null);
+        setRetryGeneration(value => value + 1);
       },
-    },
   };
 }

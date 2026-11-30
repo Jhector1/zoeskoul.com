@@ -1,0 +1,120 @@
+/* Standalone application launcher: independent of the center sidebar grid. */
+.admin-app-launcher {
+  min-height: 100vh;
+  padding: clamp(24px, 5vw, 64px);
+  box-sizing: border-box;
+}
+
+.admin-launcher-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.admin-launcher-brand .brand-mark {
+  background: #172033;
+  color: #fff;
+}
+
+.admin-launcher-content {
+  max-width: 1100px;
+  margin: clamp(48px, 9vh, 112px) auto 0;
+}
+
+.admin-launcher-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 28px;
+}
+
+.admin-launcher-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 26px;
+  min-height: 218px;
+  background: #fff;
+  border: 1px solid #e0e4e8;
+  border-radius: 16px;
+  color: #172033;
+  text-decoration: none;
+  box-sizing: border-box;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.admin-launcher-tile:hover,
+.admin-launcher-tile:focus-visible {
+  border-color: #10756e;
+  box-shadow: 0 6px 20px rgba(16, 117, 110, .10);
+}
+
+.admin-launcher-tile:focus-visible {
+  outline: 2px solid #10756e;
+  outline-offset: 3px;
+}
+
+.admin-launcher-tile-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #e4f3ef;
+  color: #106d65;
+  font-weight: 700;
+}
+
+.admin-launcher-tile-title { font-size: 1.25rem; font-weight: 650; }
+.admin-launcher-tile-description { color: #596579; line-height: 1.55; font-size: .94rem; }
+.admin-launcher-tile-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: auto;
+  padding-top: 12px;
+  font-size: .9rem;
+  font-weight: 650;
+  color: #106d65;
+}
+
+.admin-center-back {
+  display: block;
+  margin: 16px 0;
+  padding: 10px 12px;
+  color: inherit;
+  text-decoration: none;
+  font-size: .85rem;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+}
+.admin-center-back:hover { text-decoration: underline; }
+
+@media (max-width: 760px) {
+  .admin-launcher-grid { grid-template-columns: 1fr; }
+  .admin-launcher-content { margin-top: 40px; }
+  .admin-launcher-tile { min-height: 180px; }
+}
+
+/* Keep semantic status colors more specific than generic list-row text styles. */
+.list-row .row-end > .admin-health-status { font-weight: 650; white-space: nowrap; }
+.list-row .row-end > .admin-health-status.admin-health-pass { color: #15803d; }
+.list-row .row-end > .admin-health-status.admin-health-partial,
+.list-row .row-end > .admin-health-status.admin-health-warning { color: #946200; }
+.list-row .row-end > .admin-health-status.admin-health-fail { color: #b42318; }
+.list-row .row-end > .admin-health-status.admin-health-not-checked,
+.list-row .row-end > .admin-health-status.admin-health-unavailable { color: #596579; }
+
+/* Read-only flag inventory. Keep narrow screens scrollable without shrinking names. */
+.admin-flag-controls { display:flex; flex-wrap:wrap; gap:16px; align-items:end; margin-bottom:12px; }
+.admin-flag-controls label { display:grid; gap:6px; font-size:.9rem; }
+.admin-flag-controls input, .admin-flag-controls select { padding:8px 12px; border:1px solid #d0d5dd; border-radius:8px; color:inherit; background:transparent; }
+.admin-flag-table { overflow-x:auto; }
+.admin-flag-table table { width:100%; border-collapse:collapse; text-align:left; }
+.admin-flag-table td, .admin-flag-table th { padding:12px 10px; border-bottom:1px solid #dce1e5; vertical-align:top; font-size:.85rem; }
+.admin-flag-table th[scope="row"] { min-width:260px; max-width:480px; font-weight:600; overflow-wrap:anywhere; }
+.admin-flag-table th small { display:block; margin-top:5px; font-weight:400; color:inherit; opacity:.8; }
+.admin-flag-state { font-weight:600; white-space:nowrap; }
+.admin-flag-enabled { color:#087f5b; } .admin-flag-blocked { color:#b42318; } .admin-flag-scoped { color:#9a6700; }

@@ -46,6 +46,13 @@ describe("explicit private PNG copy into public app source",()=>{
     expect(()=>copyPrivatePngIntoApplication({source:initial,asset,base64:"wrong",checksum:sha,
       timestamp:1,newFolderId:()=>"p"})).toThrow("Only verified PNG");
   });
+  it("accepts a large size-matched payload without recursive regex and rejects mismatched padding",()=>{
+    const size=5*1024*1024;
+    const data=Buffer.alloc(size,1).toString("base64");
+    const request={source:initial,asset:{...asset,byteLength:size},base64:data,checksum:sha,timestamp:1,newFolderId:()=>`folder_${++index}`};
+    expect(copyPrivatePngIntoApplication(request).nodes.at(-1)).toMatchObject({binary:{sizeBytes:size}});
+    expect(()=>copyPrivatePngIntoApplication({...request,base64:data.slice(0,-1)+"A"})).toThrow("Only verified PNG");
+  });
   it("refuses conflict with an existing public/ file",()=>{
     const conflicting={...initial,nodes:[...initial.nodes,{id:"taken",kind:"file" as const,
       parentId:null,name:"public",content:"bad",createdAt:1,updatedAt:1}]};

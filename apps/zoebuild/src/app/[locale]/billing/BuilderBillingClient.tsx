@@ -35,8 +35,8 @@ function readCheckoutAttempt(priceId:string):CheckoutAttempt{
   return fresh;
 }
 
-const summaryCard="ui-page-surface rounded-2xl border border-current/10 p-5 sm:p-6";
-const actionButton="inline-flex min-h-11 items-center justify-center rounded-xl px-5 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50";
+const summaryCard="border-t border-current/15 pt-3";
+const actionButton="inline-flex min-h-9 items-center justify-center rounded-md px-3 py-1.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50";
 
 export default function BuilderBillingClient({locale}:{locale:string}){
   const [plans,setPlans]=useState<Plans|null>(null);
@@ -156,46 +156,39 @@ export default function BuilderBillingClient({locale}:{locale:string}){
   const subscribed=!verificationUnavailable&&verification?.subscriptionActive===true;
   const isLoading=!verification&&!verificationUnavailable;
 
-  return <div className="mt-5 space-y-5 pb-8">
-    <header className="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-[0.16em] opacity-60">ZoeBuild billing</p>
-        <h2 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">AI credits & subscription</h2>
-        <p className="mt-1 text-sm opacity-70">Buy AI credits once, review your balance, or manage your subscription.</p>
-      </div>
-      <span className="rounded-full border border-current/15 px-3 py-1.5 text-xs font-medium opacity-75">Purchases are separate from subscriptions</span>
-    </header>
+  return <div className="mt-2 space-y-2.5 pb-4">
+    <p className="text-xs opacity-70">Purchases are separate from subscriptions.</p>
 
-    {error&&<div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm">{error}</div>}
+    {error&&<div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm">{error}</div>}
 
-    {returnState==="success"&&<div role="status" className={`rounded-xl border px-5 py-4 text-sm ${passed?"border-emerald-500/40 bg-emerald-500/10":"border-amber-500/40 bg-amber-500/10"}`}>
+    {returnState==="success"&&<div role="status" className={`rounded-md border px-3 py-2 text-sm ${passed?"border-emerald-500/40 bg-emerald-500/10":"border-amber-500/40 bg-amber-500/10"}`}>
       <strong>{passed?"Stripe confirmed this subscription and its access.":"Returned from Stripe — verifying on the server."}</strong>
       <p className="mt-1 opacity-80">{passed?"The payment session, webhook, owned subscription, and subscription-backed AI grants all agree.":
         verification?.checkoutReturn==="paid_unreconciled"?"Stripe confirms this payment. The webhook or subscription record has not finished reconciling. Do not pay again; recheck or inspect webhook delivery.":"A success redirect alone is not payment confirmation. We are checking the signed webhook and entitlement records."}</p>
     </div>}
-    {returnState==="cancelled"&&<div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-5 py-4 text-sm">
+    {returnState==="cancelled"&&<div role="status" className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
       Checkout was cancelled. This page has not verified a new payment. You can safely check your status before retrying.
     </div>}
 
     <AiCreditPacksPanel locale={locale}/>
 
-    <div className="grid items-start gap-5 xl:grid-cols-2">
+    <div className="grid items-start gap-4 md:grid-cols-2">
       <AiCreditsPanel locale={locale}/>
-      <section aria-labelledby="builder-plan-heading" className={`${summaryCard} space-y-5 min-w-0`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <section aria-labelledby="builder-plan-heading" className={`${summaryCard} space-y-3 min-w-0`}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-widest opacity-60">Your subscription</div>
-            <h3 id="builder-plan-heading" className="mt-1 text-xl font-bold">Builder AI access</h3>
+            <div className="text-xs font-semibold uppercase tracking-wide opacity-60">Your subscription</div>
+            <h2 id="builder-plan-heading" className="mt-1 text-base font-bold">Builder AI access</h2>
           </div>
           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${subscribed?"bg-emerald-500/15 text-emerald-600 dark:text-emerald-300":"bg-slate-500/10"}`}>
             {verificationUnavailable?"Verification unavailable":isLoading?"Checking":subscribed?"Subscription active":"Not subscribed"}
           </span>
         </div>
-        {verificationUnavailable?<div role="status" className="rounded-xl border border-amber-500/30 p-5 text-sm">
+        {verificationUnavailable?<div role="status" className="rounded-md border border-amber-500/30 p-3 text-sm">
           Current subscription status cannot be verified while the session authority is unavailable. No payment or cancellation is implied. Do not subscribe again; use Refresh or reconnect after the server recovers.
-        </div>:isLoading?<div role="status" className="animate-pulse rounded-xl bg-slate-500/10 p-8 text-sm opacity-70">Loading verified billing information…</div>:
-          subscribed?<div className="space-y-4">
-            <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-5">
+        </div>:isLoading?<div role="status" className="animate-pulse rounded-md bg-slate-500/10 p-3 text-sm opacity-70">Loading verified billing information…</div>:
+          subscribed?<div className="space-y-2.5">
+            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3">
               <div className="font-semibold">Your Builder subscription is active</div>
               <p className="mt-2 text-sm opacity-75">Stripe status: {verification.subscriptionStatus??"active"}</p>
               {verification.currentPeriodEnd&&<p className="mt-1 text-sm opacity-75">Current Stripe period ends: {new Date(verification.currentPeriodEnd).toLocaleDateString(locale)}</p>}
@@ -206,31 +199,31 @@ export default function BuilderBillingClient({locale}:{locale:string}){
             <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} w-full bg-slate-950 text-white dark:bg-white dark:text-slate-950`}>
               Manage subscription <span aria-hidden="true" className="ml-2">↗</span>
             </button>
-          </div>:<div className="space-y-4">
-            {plansError&&<div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+          </div>:<div className="space-y-2.5">
+            {plansError&&<div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">
               Stripe plans could not be loaded. Check the server's Stripe key and approved Builder price IDs; no purchase was started.
             </div>}
-            {verification?.mode==="missing"&&<div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+            {verification?.mode==="missing"&&<div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">
               The platform Stripe key is missing or invalid on this server. Checkout is unavailable until it is configured.
             </div>}
-            {verification?.mode==="live"&&<div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm font-medium">
+            {verification?.mode==="live"&&<div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm font-medium">
               Live Stripe mode: subscribing here would initiate a real payment, not a sandbox test.
             </div>}
-            {(!plans?.plans.length)?<p className="rounded-xl border border-dashed border-current/20 p-5 text-sm opacity-70">No verified Builder subscription plans are available.</p>:
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">{plans.plans.map(plan=><article key={plan.priceId} className="rounded-2xl border border-current/15 p-5">
+            {(!plans?.plans.length)?<p className="rounded-md border border-dashed border-current/20 p-3 text-sm opacity-70">No verified Builder subscription plans are available.</p>:
+              <div className="grid gap-2">{plans.plans.map(plan=><article key={plan.priceId} className="rounded-lg border border-current/15 p-3">
                 <div className="text-sm font-semibold">{plan.label}</div>
-                <div className="mt-3 text-2xl font-bold">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}</div>
+                <div className="mt-2 text-lg font-bold">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}</div>
                 <p className="mt-1 text-xs opacity-65">Every {plan.intervalCount>1?`${plan.intervalCount} `:""}{plan.interval}{plan.intervalCount>1?"s":""}</p>
                 <button type="button" disabled={busy||!verification||verificationUnavailable||verification.mode==="missing"} onClick={()=>startCheckout(plan.priceId)}
-                  className={`${actionButton} mt-5 w-full bg-slate-950 text-white dark:bg-white dark:text-slate-950`}>
+                  className={`${actionButton} mt-3 w-full bg-slate-950 text-white dark:bg-white dark:text-slate-950`}>
                   {busy?"Opening Stripe…":verification?.mode==="live"?"Subscribe · Live payment":"Continue to Stripe test Checkout"}
                   {!busy&&<span aria-hidden="true" className="ml-2">↗</span>}
                 </button>
               </article>)}</div>}
           </div>}
-        <details className="rounded-xl border border-current/10 p-4 text-xs leading-5 opacity-75" aria-label="Builder plan benefits and limitations">
+        <details className="rounded-md border border-current/10 p-2.5 text-xs leading-relaxed opacity-75" aria-label="Builder plan benefits and limitations">
           <summary className="cursor-pointer text-sm font-semibold opacity-100">What's included in the subscription?</summary>
-          <div className="mt-3 space-y-2">
+          <div className="mt-2 space-y-2">
             <p>Your verified Builder AI subscription controls generation and source-editing access. Each entitlement can be revoked independently.</p>
             <p>AI usage credits are separate. This plan does not promise included credits, unlimited generation, custom domains, databases, or advanced publishing features.</p>
             <p>Pro capabilities appear only after they are implemented and authorized. Platform billing is separate from payments accepted by sites you build.</p>

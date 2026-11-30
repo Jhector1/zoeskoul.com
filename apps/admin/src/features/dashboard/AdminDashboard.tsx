@@ -73,14 +73,14 @@ export function AdminDashboard(props: {
     event.preventDefault();
     const params = formSearchParams(event.currentTarget);
     const query = params.toString();
-    navigateAdmin(query ? `/?${query}` : "/");
+    navigateAdmin(query ? `/zoelearning?${query}` : "/zoelearning");
   }
 
   return (
     <div className="page-stack">
       <PageHeader
-        eyebrow="Overview"
-        title="Platform health"
+        eyebrow="ZoeLearning"
+        title="Learning overview"
         description="A compact view of learner activity, progress, and signals that need attention."
         actions={
           <span className="header-meta">

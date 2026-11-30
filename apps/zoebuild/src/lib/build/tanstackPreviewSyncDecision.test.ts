@@ -25,16 +25,12 @@ describe("TanStack immutable preview decision", () => {
     expect(decide({hasUnsavedChanges: true, selectedEntries: [file("unsaved")]})).toBe("hold");
     expect(decide({hasUnsavedChanges: true, selectedSourceVersion: 13})).toBe("hold");
   });
-  it("uses restart/cancel/start instead of sending source to the retired sync endpoint", () => {
-    const hook = readFileSync(fileURLToPath(new URL("../../components/builder/useReactVitePreview.ts", import.meta.url)),"utf8");
-    const start = hook.indexOf("const syncCurrent = useCallback");
-    const end = hook.indexOf("const start = useCallback", start);
-    const sync = hook.slice(start, end);
-    expect(sync).toContain("decideTanstackPreviewSync");
-    expect(sync).toContain('throw new Error("PREVIEW_RESTART_REQUIRED")');
-    expect(sync).not.toContain("/sync");
-    expect(hook).toContain("await cancelCurrent();");
-    expect(hook).toContain("await start();");
+  it("does not serialize workspace data for native start or update",()=>{
+    const browser=readFileSync(new URL("./reactPreviewDevelopmentBrowserSession.ts",import.meta.url),"utf8");
+    expect(browser).toContain("body: JSON.stringify({ sourceVersion, ...extra })");
+    expect(browser).toContain("/development/start");
+    expect(browser).toContain("/development/update");
+    expect(browser).not.toContain("startingWorkspace");
   });
   it("enables the TanStack browser preview and keeps legacy history gated off", () => {
     const shell = readFileSync(fileURLToPath(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx", import.meta.url)),"utf8");

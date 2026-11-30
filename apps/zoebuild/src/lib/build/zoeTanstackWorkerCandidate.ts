@@ -1,9 +1,9 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { createRegisteredProductionBuildJob, BuildPreparationError } from "@zoeskoul/build-preparation";
+import { createRegisteredProductionBuildJob, createRegisteredWorkerVerificationJob, BuildPreparationError } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { requiresDetachedWorkerTransport, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { RunnerHttpError, type RunnerBuildDiagnostic } from "@zoeskoul/platform-server/server/runnerClient";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -45,7 +45,8 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
   specification: Specification;
   sourceVersion: number;
   sourceKind?: "candidate" | "saved";
-}>, prepare: Prepare = createRegisteredProductionBuildJob): Readonly<{
+  requiredPublicAsset?: {path:string;checksum:string};
+}>, prepare: Prepare = createRegisteredWorkerVerificationJob): Readonly<{
   request: ProductionBuildJobRequestV1;
   snapshotSha256: string;
 }> {
@@ -64,7 +65,8 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
   // The source fingerprint is recomputed from server-owned, sorted executor files.
   // Preserve reviewed candidate fingerprint compatibility; saved verification
   // additionally binds the exact canonical binary handoff.
-  const fingerprint = input.sourceKind === "saved"
+  const fingerprint = input.sourceKind === "saved" || input.requiredPublicAsset ||
+    (process.env.ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED === "true" && requiresDetachedWorkerTransport(request))
     ? {files: request.files, binaryFiles: request.binaryFiles ?? []}
     : request.files;
   const snapshotSha256 = createHash("sha256").update(JSON.stringify(fingerprint), "utf8").digest("hex");
@@ -85,6 +87,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
   sourceVersion: number;
   sourceKind?: "candidate" | "saved";
   verificationId?: string;
+  requiredPublicAsset?: {path:string;checksum:string};
   requireRuntimeReceipt?: boolean;
   /** Server-only dependency injection for executable tests, never HTTP input. */
   dependencies?: Readonly<{
@@ -107,7 +110,7 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     limit: rateLimit,
     actorKey: requireRunnerActorKey,
     build: executeTrustedProductionBuildAtRunner,
-    prepare: createRegisteredProductionBuildJob,
+    prepare: createRegisteredWorkerVerificationJob,
   };
   let candidate: ReturnType<typeof prepareTanstackWorkerEditCandidate>;
   try {
@@ -127,7 +130,9 @@ export async function verifyTanstackWorkerEditCandidate(input: Readonly<{
     const actorKey = await deps.actorKey(input.userId);
     const execution: unknown = await deps.build({actorKey,request});
     const receipt = verifyTanstackWorkerBuildReceipt({request, execution,
-      inspectBinaryAssets: input.sourceKind === "saved", requireRuntimeReceipt: input.requireRuntimeReceipt === true});
+      inspectBinaryAssets: input.sourceKind === "saved" || !!input.requiredPublicAsset, requireRuntimeReceipt: input.requireRuntimeReceipt === true,
+      requiredPublicAsset:input.requiredPublicAsset,
+      requireDetachedSnapshot:process.env.ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED === "true" && requiresDetachedWorkerTransport(request)});
     const verified = response("passed", "runner-passed", snapshotSha256, receipt.artifactSha256);
     return input.sourceKind === "saved" ? {...verified,
       ...(receipt.runtimeSmoke ? {runtimeSmoke:receipt.runtimeSmoke} : {}), savedArtifactEvidence: {

@@ -2,13 +2,13 @@ import type { Request, RequestHandler } from "express";
 import { assertZoebuildPreviewAdmissionOpen, ZoebuildPreviewMaintenanceError } from "../services/build/zoebuildPreviewAdmission.js";
 import { TanstackPreviewHmrSourceCompatibilityError } from "../services/build/tanstackPreviewRuntimePolicy.js";
 import {
-  parseTrustedBuildJobRequest,
-  type ProductionBuildJobRequestV1,
+  parseTrustedBuildJobRequest, parseDetachedTanstackBuildRequest,
+  type ProductionBuildJobRequestV1, type DetachedTanstackBuildRequest,
 } from "@zoeskoul/build-executor-contracts";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
 import { authorizeTanstackPreviewSource, assertTanstackPreviewStartupEnabled } from
   "../services/build/tanstackPreviewSourceAuthorization.js";
-import { assertCurrentTanstackSavedSourceAtZoeBuild } from
+import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild } from
   "../services/build/tanstackSavedSourceAuthorityClient.js";
 import { resolveTanstackPreviewIdentity } from
   "../services/build/tanstackPreviewIdentity.js";
@@ -46,7 +46,8 @@ type Dependencies = Readonly<{
   enabled: () => boolean;
   startupEnabled: () => void;
   actorKey: (req: Request) => string;
-  parse: (body: unknown) => ProductionBuildJobRequestV1;
+  parse: (body: unknown) => ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
+  resolveDetached?: (actorKey: string, request: DetachedTanstackBuildRequest) => Promise<ProductionBuildJobRequestV1>;
   verifySignedLock: (request: ProductionBuildJobRequestV1) => void;
   assertSavedSource: (actorKey: string, request: ProductionBuildJobRequestV1) => Promise<void>;
   resolveIdentity: (request: ProductionBuildJobRequestV1) =>
@@ -54,19 +55,27 @@ type Dependencies = Readonly<{
   start: (input: Parameters<typeof startAdmittedTanstackDevelopmentPreview>[0]) => Promise<Preview>;
 }>;
 
+export function parseTanstackDevelopmentStartSource(body: unknown): ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest {
+  if (body && typeof body === "object" && "transport" in body) {
+    if (process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED !== "true")
+      throw new Error("Detached preview startup disabled.");
+    return parseDetachedTanstackBuildRequest(body);
+  }
+  const candidate = parseTrustedBuildJobRequest(body);
+  // The trusted parser also accepts dependency-lock-bootstrap requests.
+  // Startup is restricted to authorized production-build source only.
+  if (candidate.operation !== "production-build") {
+    throw new Error("Development startup requires production-build source.");
+  }
+  return candidate;
+}
+
 const productionDeps: Dependencies = {
   enabled: () => process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED === "true",
   startupEnabled: assertTanstackPreviewStartupEnabled,
   actorKey: getRequiredActorKey,
-  parse: (body) => {
-    const candidate = parseTrustedBuildJobRequest(body);
-    // The trusted parser also accepts dependency-lock-bootstrap requests.
-    // Startup is restricted to authorized production-build source only.
-    if (candidate.operation !== "production-build") {
-      throw new Error("Development startup requires production-build source.");
-    }
-    return candidate;
-  },
+  parse: parseTanstackDevelopmentStartSource,
+  resolveDetached: resolveCurrentDetachedTanstackSavedSourceAtZoeBuild,
   verifySignedLock: authorizeTanstackPreviewSource,
   assertSavedSource: assertCurrentTanstackSavedSourceAtZoeBuild,
   resolveIdentity: resolveTanstackPreviewIdentity,
@@ -86,16 +95,17 @@ export function makeTanstackDevelopmentStartRoute(
     try { deps.startupEnabled(); }
     catch { return res.status(404).json({ok:false,code:"NOT_FOUND"}); }
     let actorKey: string;
-    let request: ProductionBuildJobRequestV1;
+    let submitted: ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
     const requestId = req.header("x-request-id")?.trim();
     try {
       actorKey = deps.actorKey(req);
       if (!ACTOR_KEY.test(actorKey)) throw new Error("Invalid actor identity.");
-      request = deps.parse(req.body);
-      if (request.operation !== "production-build" ||
-          request.stackId !== "tanstack-start-v1" ||
-          request.templateId !== "tanstack-start-v1" ||
-          !Number.isSafeInteger(request.sourceVersion) || request.sourceVersion < 1)
+      submitted = deps.parse(req.body);
+      if (submitted.operation !== "production-build" ||
+          submitted.stackId !== "tanstack-start-v1" ||
+          submitted.templateId !== "tanstack-start-v1" ||
+          !Number.isSafeInteger(submitted.sourceVersion) || submitted.sourceVersion < 1 ||
+          ("transport" in submitted && !deps.resolveDetached))
         throw new Error("Invalid development source.");
     } catch {
       return res.status(400).json({ok:false,code:"INVALID_REQUEST"});
@@ -108,9 +118,25 @@ export function makeTanstackDevelopmentStartRoute(
     try {
       // Never allocate a Docker sandbox without current DB authority.
       assertZoebuildPreviewAdmissionOpen();
+      let request: ProductionBuildJobRequestV1;
+      if ("transport" in submitted) {
+        // Source authority independently verifies the approved lock and
+        // exact DB source before returning any bytes. Then the Runner verifies
+        // the signed lock locally before any identity or Docker allocation.
+        stage = "saved_source_authority";
+        const manifest = submitted;
+        request = await previewObservability.measureStartupDetail("native_source_authority", () => deps.resolveDetached!(actorKey, manifest));
+        stage = "dependency_authorization";
+      } else request = submitted;
       deps.verifySignedLock(request);
-      stage = "saved_source_authority";
-      await previewObservability.measureStartupDetail("native_source_authority", () => deps.assertSavedSource(actorKey, request));
+      // The detached reader already performed current owner/revision, exact
+      // manifest and byte verification. Inline requests have no such proof.
+      // Keep the lifecycle's fresh authorization before allocation/reattachment
+      // and after readiness; never cache authorization or skip a lifecycle fence.
+      if (!("transport" in submitted)) {
+        stage = "saved_source_authority";
+        await previewObservability.measureStartupDetail("native_source_authority", () => deps.assertSavedSource(actorKey, request));
+      }
       stage = "runtime_identity";
       const identity = await previewObservability.measureStartupDetail("native_runtime_identity", () => deps.resolveIdentity(request));
       // The lifecycle rechecks the DB before launch AND after readiness.
@@ -150,6 +176,11 @@ export function makeTanstackDevelopmentStartRoute(
       return res.status(503).json({ok:false,code:"DEVELOPMENT_START_UNAVAILABLE"});
     } finally {
       telemetry.finish(outcome);
+      // One redacted timing record for the exact Web request. Do not include
+      // source, owner/project/preview IDs, capabilities, or runtime logs.
+      if (requestId) console.info("RUNNER development preview timing", {
+        requestCorrelation: requestId, outcome, stages: telemetry.snapshot().stages,
+      });
     }
   };
 }

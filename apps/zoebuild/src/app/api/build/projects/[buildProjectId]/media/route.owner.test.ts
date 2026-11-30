@@ -25,10 +25,10 @@ describe("AI4B4A media route authorization and isolation",()=>{
   });
   it("returns only scoped, integrity-verified bytes with private response headers",()=>{
     const route=source("./[assetId]/route.ts");
-    expect(route).toContain("readPrivateBuildMediaImage({");
+    expect(route).toContain("readPrivateBuildMedia({");
     expect(route).toContain("actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership");
-    expect(route).toContain("Cache-Control\":\"private, no-store");
-    expect(route).toContain("Content-Security-Policy");
+    expect(source("../../../../../../lib/build/privateMediaTransport.ts")).toContain("Cache-Control\":\"private, no-store");
+    expect(source("../../../../../../lib/build/privateMediaTransport.ts")).toContain("Content-Security-Policy");
     expect(route).not.toContain("getSignedUrl");
     expect(route).not.toContain("r2.dev");
   });

@@ -27,6 +27,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   onFailure: (failure?: DevelopmentBrowserSessionError) => void;
   recoverAdmission?: (version:number, failure:DevelopmentBrowserSessionError) =>
     Promise<"advanced" | "prepared" | "failed">;
+  renewalPaused?: () => boolean;
   maxRecoveryAttempts?: number;
   recoveryDelay?: (attempt:number) => Promise<void>;
 }>) {
@@ -40,6 +41,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   const admissionRecovered = new Set<number>();
   let recovering=false;
   let retryVersion:number|null=null;
+  let renewalConflict: {version:number;error:DevelopmentBrowserSessionError;reconciled:boolean}|null=null;
   let phase:DevelopmentEditorLifecyclePhase="idle";
   const maxRecoveryAttempts=input.maxRecoveryAttempts ?? 3;
   const recoveryDelay=input.recoveryDelay ??
@@ -117,6 +119,22 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         return;
       }
       const version=selectedVersion;
+      if (error instanceof DevelopmentBrowserSessionError && error.code === "START_UNAVAILABLE" &&
+          (attemptedAction === "start" || attemptedAction === "restart")) {
+        if (disposed || failed) return;
+        // The Runner completed an unsuccessful admission. Do not repeat the
+        // expensive operation or automatically switch to an immutable build.
+        // A newer saved head can still be admitted; do not poison that head.
+        if (selectedReady && version !== null && attemptedVersion !== null && version > attemptedVersion) {
+          pending=version; recovering=false; retryVersion=null; recoveryAttempts=0;
+          return;
+        }
+        if (!selectedReady && version !== null && attemptedVersion !== null && version > attemptedVersion) {
+          recovering=false; retryVersion=null; recoveryAttempts=0;
+          return;
+        }
+        fail(error); return;
+      }
       if (error instanceof DevelopmentBrowserSessionError &&
           (error.code === "START_CONFLICT" || error.code === "DEPENDENCY_PREPARATION_REQUIRED")) {
         // No blind restart/fallback on a deterministic admission rejection.
@@ -198,13 +216,40 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       if (!current || current.sourceVersion !== sourceVersion) input.onWaiting();
       return;
     }
+    if (renewalConflict) {
+      if (sourceVersion === renewalConflict.version) {
+        pending=null; phase="waiting-for-save";
+        return;
+      }
+      // A newer authoritative selection may consume the private update hint.
+      // A regressed selection is never eligible for that hint.
+      retryVersion=sourceVersion>renewalConflict.version ? renewalConflict.version+1 : null;
+      renewalConflict=null; recovering=false; recoveryAttempts=0;
+    }
     pending = sourceVersion;
     if(input.controller.snapshot()?.sourceVersion===sourceVersion) recoveryAttempts=0;
     void pump();
   }
   async function renewIfDue(): Promise<void> {
-    if (disposed || failed || running || pending !== null || !selectedReady ||
-        !input.controller.renewalDue()) return;
+    if (disposed || failed || running || pending !== null || !selectedReady || input.renewalPaused?.()) return;
+    if (renewalConflict) {
+      const conflict=renewalConflict;
+      if (conflict.reconciled || selectedVersion!==conflict.version) return;
+      // A source save can commit before React receives its new revision. Wait
+      // for the local apply fence to release; external changes use the existing
+      // authoritative refresh exactly once, not a stale start request.
+      conflict.reconciled=true;
+      running=true;
+      try {
+        const outcome=await input.recoverAdmission?.(conflict.version,conflict.error).catch(()=>"failed" as const);
+        if (!disposed && !failed && renewalConflict===conflict && outcome!=="advanced") fail(conflict.error);
+      } finally {
+        running=false;
+        if (!disposed && !failed && pending!==null) void pump();
+      }
+      return;
+    }
+    if (!input.controller.renewalDue()) return;
     const current = input.controller.snapshot();
     if (!current || selectedVersion !== current.sourceVersion) return;
     running = true;
@@ -216,6 +261,19 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       if (disposed || failed) return;
       if (error instanceof DevelopmentBrowserSessionError && developmentCapacityFailure(error.code)) {
         fail(error);
+        return;
+      }
+      if (error instanceof DevelopmentBrowserSessionError && error.code==="RENEW_SOURCE_CONFLICT") {
+        recovering=false; recoveryAttempts=0;
+        if (selectedReady && selectedVersion!==null && selectedVersion>current.sourceVersion) {
+          retryVersion=current.sourceVersion+1; pending=selectedVersion;
+        } else if (selectedReady && selectedVersion!==null && selectedVersion<current.sourceVersion) {
+          retryVersion=null; recovering=true; pending=selectedVersion;
+        } else {
+          renewalConflict={version:current.sourceVersion,error,reconciled:false};
+          retryVersion=null; pending=null; phase="waiting-for-save";
+        }
+        input.onWaiting();
         return;
       }
       if(error instanceof DevelopmentBrowserSessionError &&

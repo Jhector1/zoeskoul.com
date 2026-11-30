@@ -1,6 +1,6 @@
 import "server-only";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
-import { requireOwnedReactPreviewProject } from "@/lib/build/reactPreviewServer";
+import { requireOwnedReactPreviewHead } from "@/lib/build/reactPreviewServer";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
 import { checkDurablePreviewGrant } from "./reactPreviewDevelopmentDurableGrant";
 import { executeTrustedDevelopmentApplicationGetAtRunner, executeTrustedDevelopmentApplicationPostAtRunner } from "./reactPreviewRunnerClient";
@@ -109,7 +109,7 @@ export async function handleDevelopmentApplicationRpc(req:Request,identity:Reado
     let body;
     try{body=await readEnvelope(req);}catch{return reject(400);}
     // Resolve the saved revision independently of the iframe and caller body.
-    const project=await requireOwnedReactPreviewProject({access,buildProjectId:identity.buildProjectId});
+    const project=await requireOwnedReactPreviewHead({access,buildProjectId:identity.buildProjectId});
     if(project.sourceVersion!==body.sourceVersion)return revisionConflict("before_source");
     const grantIdentity={userId,...identity,sourceVersion:body.sourceVersion};
     await checkDurablePreviewGrant(body.grantToken,grantIdentity);
@@ -123,7 +123,7 @@ export async function handleDevelopmentApplicationRpc(req:Request,identity:Reado
     // A revoked session/grant or newer saved revision cannot release a response.
     const afterAccess=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
     if(afterAccess.userId!==userId||req.signal.aborted)return reject(403);
-    const after=await requireOwnedReactPreviewProject({access:afterAccess,buildProjectId:identity.buildProjectId});
+    const after=await requireOwnedReactPreviewHead({access:afterAccess,buildProjectId:identity.buildProjectId});
     if(after.sourceVersion!==body.sourceVersion)return revisionConflict("after_source");
     await checkDurablePreviewGrant(body.grantToken,grantIdentity);
     if(req.signal.aborted)return revisionConflict("after_grant_abort");

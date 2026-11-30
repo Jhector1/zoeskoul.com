@@ -8,6 +8,7 @@ import type {
   TrustedBuildJobValidationResponse,
 } from "@zoeskoul/build-executor-contracts";
 import { runnerPost } from "@zoeskoul/platform-server/server/runnerClient";
+import { detachedWorkerBody } from "./zoeTanstackWorkerTransport";
 
 export async function validateTrustedBuildJobAtRunner(args: Readonly<{
   actorKey: string;
@@ -57,11 +58,13 @@ export async function executeTrustedProductionBuildAtRunner(
     );
   }
 
+  const detachedBody = detachedWorkerBody(args.request);
   return runnerPost<
     ProductionBuildExecutionResponseV1
   >(
     "/build/jobs/production-build",
     actorKey,
     args.request,
+    detachedBody ? {detachedWorkerBody:detachedBody} : undefined,
   );
 }

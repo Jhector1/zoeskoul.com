@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response, NextFunction } from "express";
 import * as admission from "../services/build/zoebuildPreviewAdmission.js";
-import { makeTanstackDevelopmentStartRoute } from "./build.previews.developmentStart.js";
+import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
+import { makeTanstackDevelopmentStartRoute, parseTanstackDevelopmentStartSource } from "./build.previews.developmentStart.js";
 import type { startAdmittedTanstackDevelopmentPreview } from
   "../services/build/tanstackPreviewSharedLifecycle.js";
 
@@ -14,7 +15,8 @@ const actorKey = `u:${"a".repeat(64)}`;
 const request = {protocolVersion:1 as const,operation:"production-build" as const,
   buildProjectId:"build-proj",sourceVersion:8,
   stackId:"tanstack-start-v1" as const, templateId:"tanstack-start-v1" as const,
-  files: [{path:"package.json",content:"{}"}]};
+  files: [{path:"package.json",content:"{}"},
+    {path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'\nimporters:\n  .: {}\n"}]};
 const identity = {sourceFingerprint:"source",dependencyFingerprint:"deps",
   fingerprint:"fp",runtimeImageId:`sha256:${"a".repeat(64)}`};
 const preview = {previewId:"preview_12345678-1234-4123-8123-123456789abc",
@@ -86,6 +88,48 @@ describe("Phase 4D private development lease startup gate",()=>{
     expect(h.authority).not.toHaveBeenCalled();
     expect(h.start).not.toHaveBeenCalled();
   });
+  it("parses detached startup only under the separate opt-in",()=>{
+    const manifest=splitDetachedTanstackBuildRequest(request).request;
+    try {
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
+      expect(()=>parseTanstackDevelopmentStartSource(manifest)).toThrow("disabled");
+      expect(parseTanstackDevelopmentStartSource(request)).toEqual(request);
+      expect(()=>parseTanstackDevelopmentStartSource({...request,files:request.files.filter(file=>file.path!=="pnpm-lock.yaml")})).toThrow("non-empty pnpm-lock.yaml");
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
+      expect(parseTanstackDevelopmentStartSource(manifest)).toEqual(manifest);
+      expect(()=>parseTanstackDevelopmentStartSource({...manifest,extra:true})).toThrow();
+    } finally {vi.unstubAllEnvs();}
+  });
+  it("uses the authoritative detached read and keeps both fresh lifecycle checks",async()=>{
+    const manifest=splitDetachedTanstackBuildRequest(request).request;
+    const read=vi.fn(async()=>request);
+    const h=setup({parse:()=>manifest,resolveDetached:read});
+    expect((await h.call()).status).toBe(200);
+    expect(read).toHaveBeenCalledExactlyOnceWith(actorKey,manifest);
+    expect(h.check).toHaveBeenCalledTimes(3);
+    expect(h.authority).toHaveBeenCalledTimes(2);
+    expect(read.mock.invocationCallOrder[0]).toBeLessThan(h.resolve.mock.invocationCallOrder[0]);
+    expect(h.resolve.mock.invocationCallOrder[0]).toBeLessThan(h.authority.mock.invocationCallOrder[0]);
+    expect(h.resolve).toHaveBeenCalledExactlyOnceWith(request);
+    expect(h.start).toHaveBeenCalledOnce();
+    const failure=setup({parse:()=>manifest,resolveDetached:async()=>{throw Error("not authorized");}});
+    expect((await failure.call()).status).toBe(503);
+    expect(failure.resolve).not.toHaveBeenCalled();
+    expect(failure.start).not.toHaveBeenCalled();
+    const noResolver=setup({parse:()=>manifest});
+    expect((await noResolver.call()).status).toBe(400);
+    expect(noResolver.start).not.toHaveBeenCalled();
+  });
+  it.each([1,2])("rejects detached startup when lifecycle authority check %s fails",async(failAt)=>{
+    const manifest=splitDetachedTanstackBuildRequest(request).request;
+    let calls=0;
+    const assertSavedSource=vi.fn(async()=>{
+      if(++calls===failAt) throw Error("revision revoked");
+    });
+    const h=setup({parse:()=>manifest,resolveDetached:async()=>request,assertSavedSource});
+    expect(await h.call()).toEqual({status:503,payload:{ok:false,code:"DEVELOPMENT_START_UNAVAILABLE"}});
+    expect(assertSavedSource).toHaveBeenCalledTimes(failAt);
+  });
   it("checks saved DB source before Docker and after readiness",async()=>{
     const h=setup();
     expect(await h.call()).toEqual({status:200,payload:{ok:true,preview}});
@@ -112,6 +156,24 @@ describe("Phase 4D private development lease startup gate",()=>{
     expect(after.operations.started).toBe(before.operations.started);
     expect(after.durations["native_start.stage.workspace_create"].count-(before.durations["native_start.stage.workspace_create"]?.count??0)).toBe(1);
     expect(after.durations["native_start.stage.operation_total"].count-(before.durations["native_start.stage.operation_total"]?.count??0)).toBe(2);
+  });
+  it("logs only fixed stage timings for an exact request correlation",async()=>{
+    const info=vi.spyOn(console,"info").mockImplementation(()=>undefined);
+    const id="6a1e63d6-a7ce-44e7-bb69-4fcb3f7a681f";
+    try {
+      const h=setup();
+      expect((await h.call(id)).status).toBe(200);
+      expect(info).toHaveBeenCalledWith("RUNNER development preview timing",{
+        requestCorrelation:id,outcome:"ok",stages:expect.objectContaining({
+          operation_total:expect.objectContaining({outcome:"ok",durationMs:expect.any(Number)}),
+        }),
+      });
+      const log=JSON.stringify(info.mock.calls);
+      expect(log).not.toContain(actorKey);
+      expect(log).not.toContain(request.buildProjectId);
+      expect(log).not.toContain(preview.previewId);
+      expect(log).not.toContain(preview.basePath);
+    } finally {info.mockRestore();}
   });
   it("fails closed when saved source is wrong or the authority is down",async()=>{
     const h=setup({assertSavedSource:async()=>{throw Error("missing");}});

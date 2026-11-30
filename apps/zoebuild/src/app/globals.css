@@ -690,13 +690,44 @@ a {
     );
 }
 
+/* Keep diagnostic tools outside the scrolling conversation. */
+.zb-project-assistant-top {
+  min-width: 0;
+  min-height: 0;
+}
+
+.zb-project-history-verification {
+  display: grid;
+  gap: 4px;
+  padding: 5px 0 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--zb-border);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.zb-project-history-verification button {
+  justify-self: start;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--zb-border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.zb-project-history-verification button:disabled { opacity: .55; cursor: not-allowed; }
+.zb-project-history-verification button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.zb-project-history-verification p { margin: 0; line-height: 1.4; }
+.zb-project-history-verification p[id] { color: var(--zb-muted); }
+
 .zb-project-assistant-header {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
 
   padding:
-    15px 16px 14px;
+    8px 10px;
 
   border-bottom:
     1px solid
@@ -711,21 +742,16 @@ a {
   display: grid;
   place-items: center;
 
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
 
   flex: none;
 
   border-radius: 11px;
 
-  background:
-    currentColor;
+  background: #166534;
 
-  color:
-    var(
-      --background,
-      Canvas
-    );
+  color: #fff;
 
   font-size: 0.82rem;
   font-weight: 900;
@@ -734,8 +760,8 @@ a {
 .zb-project-assistant-header strong {
   display: block;
 
-  font-size: 0.92rem;
-  font-weight: 800;
+  font-size: 0.82rem;
+  font-weight: 650;
 }
 
 .zb-project-assistant-header p {
@@ -753,33 +779,22 @@ a {
   overscroll-behavior: contain;
 
   padding:
-    16px 14px 24px;
+    10px 10px 14px;
 }
 
 .zb-project-assistant-empty {
-  padding:
-    18px 14px;
-
-  border:
-    1px solid
-    color-mix(
-      in srgb,
-      currentColor 9%,
-      transparent
-    );
-
-  border-radius: 15px;
+  padding: 4px 0 8px;
 }
 
 .zb-project-assistant-empty strong {
   display: block;
 
-  font-size: 0.9rem;
+  font-size: 0.82rem;
 }
 
 .zb-project-assistant-empty p {
   margin:
-    7px 0 0;
+    4px 0 0;
 
   font-size: 0.78rem;
   line-height: 1.5;
@@ -789,10 +804,10 @@ a {
 
 .zb-project-assistant-message {
   margin:
-    0 0 10px;
+    0 0 8px;
 
   padding:
-    11px 12px;
+    8px 9px;
 
   border:
     1px solid
@@ -803,7 +818,7 @@ a {
     );
 
   border-radius:
-    14px 14px 14px 5px;
+    9px 9px 9px 4px;
 
   font-size: 0.82rem;
   line-height: 1.5;
@@ -813,32 +828,22 @@ a {
 
 .zb-project-assistant-plan {
   display: grid;
-  gap: 13px;
+  gap: 6px;
 
   margin:
-    14px 0 0;
+    8px 0 0;
 
-  padding:
-    14px;
-
-  border:
-    1px solid
-    color-mix(
-      in srgb,
-      currentColor 14%,
-      transparent
-    );
-
-  border-radius: 15px;
+  padding: 10px 0 4px;
+  border-top: 1px solid var(--zb-border);
 }
 
 .zb-project-assistant-plan-status {
   display: block;
 
-  margin-bottom: 5px;
+  margin-bottom: 0;
 
   font-size: 0.68rem;
-  font-weight: 850;
+  font-weight: 650;
 
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -854,7 +859,7 @@ a {
 
 .zb-project-assistant-plan p {
   margin:
-    6px 0 0;
+    2px 0 0;
 
   font-size: 0.75rem;
   line-height: 1.45;
@@ -868,13 +873,13 @@ a {
 }
 
 .zb-project-assistant-apply {
-  min-height: 38px;
+  min-height: 32px;
 
   border: 0;
   border-radius: 10px;
 
   padding:
-    0 14px;
+    0 10px;
 
   background:
     currentColor;
@@ -887,7 +892,7 @@ a {
 
   font: inherit;
   font-size: 0.78rem;
-  font-weight: 850;
+  font-weight: 650;
 
   cursor: pointer;
 }
@@ -898,8 +903,10 @@ a {
 }
 
 .zb-project-assistant-composer {
+  container: zoe-editor-composer / inline-size;
+  min-width: 0;
   padding:
-    11px 12px 13px;
+    8px 8px 10px;
 
   border-top:
     1px solid
@@ -1276,219 +1283,10 @@ a {
   flex: 0 0 auto;
 }
 
-/* ZOEBUILD_PREMIUM_COMPOSER_V301E6R5
- *
- * Real ownership:
- *   form.zb-prompt-composer
- *     textarea.zb-prompt-textarea
- *     div.zb-prompt-actions
- *
- * Keep this app-local; shared Zoéskoul UI and FullIDE remain canonical.
- */
-
-.zb-project-assistant-composer {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 10px;
-}
-
-.zb-project-assistant-composer .zb-prompt-composer {
-  display: flex;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  flex-direction: column;
-  gap: 10px;
-  padding: 15px;
-  overflow: hidden;
-  border: 1px solid rgb(var(--ui-border) / 0.78);
-  border-radius: 24px;
-  background: rgb(var(--ui-surface));
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.035),
-    0 12px 30px rgb(0 0 0 / 0.075);
-  transition:
-    border-color 160ms ease,
-    box-shadow 160ms ease;
-}
-
-.zb-project-assistant-composer .zb-prompt-composer:focus-within {
-  border-color: rgb(var(--ui-text) / 0.18);
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.035),
-    0 16px 38px rgb(0 0 0 / 0.105);
-}
-
-.zb-project-assistant-composer .zb-prompt-textarea {
-  display: block !important;
-  box-sizing: border-box;
-  width: 100% !important;
-  min-width: 0 !important;
-  min-height: 118px;
-  max-height: 260px;
-  flex: 0 0 auto !important;
-  align-self: stretch;
-  margin: 0;
-  padding: 4px 4px 10px;
-  resize: none;
-  border: 0 !important;
-  outline: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: rgb(var(--ui-text));
-  font: inherit;
-  font-size: 15px;
-  font-weight: 450;
-  line-height: 1.5;
-  letter-spacing: -0.012em;
-}
-
-.zb-project-assistant-composer .zb-prompt-textarea::placeholder {
-  color: rgb(var(--ui-text-muted) / 0.7);
-  opacity: 1;
-}
-
-.zb-project-assistant-composer .zb-prompt-actions {
-  display: flex !important;
-  box-sizing: border-box;
-  width: 100% !important;
-  min-width: 0;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-}
-
-.zb-project-assistant-composer .zb-media-button,
-.zb-project-assistant-composer .zb-import-button {
-  display: inline-flex;
-  min-width: 0;
-  min-height: 32px;
-  flex: 0 1 auto;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid rgb(var(--ui-border) / 0.72);
-  border-radius: 999px;
-  padding: 0 8px;
-  background: rgb(var(--ui-surface));
-  color: rgb(var(--ui-text) / 0.8);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 650;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.zb-project-assistant-composer .zb-media-button:hover:not(:disabled),
-.zb-project-assistant-composer .zb-import-button:hover:not(:disabled) {
-  border-color: rgb(var(--ui-text) / 0.16);
-  background: rgb(var(--ui-surface-muted));
-}
-
-.zb-project-assistant-composer .zb-build-button {
-  display: inline-flex;
-  min-width: 54px;
-  min-height: 34px;
-  flex: 0 0 auto;
-  margin-left: auto;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 999px;
-  padding: 0 11px;
-  background: rgb(var(--ui-text));
-  color: rgb(var(--ui-surface));
-  font: inherit;
-  font-size: 10.5px;
-  font-weight: 750;
-  line-height: 1;
-  box-shadow:
-    0 5px 14px
-    rgb(0 0 0 / 0.12);
-}
-
-.zb-project-assistant-composer .zb-build-button:disabled {
-  cursor: default;
-  opacity: 0.36;
-  box-shadow: none;
-}
-
-@media (max-width: 1180px) {
-  .zb-project-assistant-composer .zb-prompt-actions {
-    flex-wrap: wrap;
-  }
-
-  .zb-project-assistant-composer .zb-build-button {
-    margin-left: auto;
-  }
-}
-
-/* ZOEBUILD_ICON_COMPOSER_V301E6R6A */
-
-.zb-project-assistant-composer {
-  padding: 10px 10px 12px;
-}
-
-.zb-project-assistant-composer .zb-prompt-composer {
-  gap: 10px;
-  padding: 15px 15px 13px;
-  border-radius: 26px;
-}
-
-.zb-project-assistant-composer .zb-prompt-textarea {
-  width: 100% !important;
-  min-height: 140px;
-  max-height: 300px;
-  padding: 3px 3px 12px;
-  font-size: 15.5px;
-  line-height: 1.55;
-  letter-spacing: -0.014em;
-}
-
-.zb-project-assistant-composer .zb-prompt-textarea::placeholder {
-  color: rgb(var(--ui-text-muted) / 0.64);
-}
-
-.zb-project-assistant-composer .zb-prompt-actions {
-  gap: 7px;
-}
-
-.zb-project-assistant-composer .zb-media-button {
-  width: 38px;
-  min-width: 38px;
-  height: 38px;
-  min-height: 38px;
-  flex: 0 0 38px;
-  padding: 0;
-  border-radius: 999px;
-}
-
+/* Composer layout lives in ZoeBuildPromptComposer.module.css for both surfaces. */
 .zb-composer-action-icon {
   display: block;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
   pointer-events: none;
-}
-
-.zb-project-assistant-composer .zb-import-button {
-  min-height: 38px;
-  border-radius: 999px;
-  padding-inline: 12px;
-}
-
-.zb-project-assistant-composer .zb-build-button {
-  min-width: 60px;
-  min-height: 38px;
-  border-radius: 999px;
-  padding-inline: 14px;
-}
-
-@media (max-width: 1180px) {
-  .zb-project-assistant-composer .zb-prompt-textarea {
-    min-height: 126px;
-  }
 }
 
 /* ZOEBUILD_FULLSCREEN_PROJECT_EDITOR_V301E7 */

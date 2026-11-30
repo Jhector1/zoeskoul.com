@@ -15,13 +15,12 @@ describe("TanStack immutable preview source handoff", () => {
     expect(route).toContain("requireRunnerActorKey(userId)");
     expect(route).toContain("createOwnedReactPreviewBuildRequest");
   });
-  it("uses the authenticated cancel-and-start lifecycle after source changes", () => {
-    const hook = source("components/builder/useReactVitePreview.ts");
-    expect(hook).toContain('decideTanstackPreviewSync');
-    expect(hook).toContain('throw new Error("PREVIEW_RESTART_REQUIRED")');
-    expect(hook).toContain('sessionSourceVersion: session.sourceVersion');
-    expect(hook).toContain("sourceVersion: startingVersion");
-    expect(hook).toContain("await cancelCurrent()");
-    expect(hook).toContain("await start()");
+  it("uses native source-fenced restart after an approved update rejection",()=>{
+    const lifecycle=readFileSync(new URL("./reactPreviewDevelopmentEditorLifecycle.ts",import.meta.url),"utf8");
+    const browser=readFileSync(new URL("./reactPreviewDevelopmentBrowserSession.ts",import.meta.url),"utf8");
+    expect(lifecycle).toContain('error.code==="RESTART_REQUIRED"');
+    expect(lifecycle).toContain("session=await input.controller.restart(version)");
+    expect(browser).toContain("await admit(sourceVersion,stamp)");
+    expect(browser).not.toContain("startingWorkspace");
   });
 });

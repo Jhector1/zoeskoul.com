@@ -81,3 +81,11 @@ test("refuses missing, weak, or shared secrets before startup", () => {
 test("blocks absolute-form and network-path request targets", async () => {
   assert.equal((await request("//untrusted.test/path", { headers: trustedHeaders() })).status, 400);
 });
+
+test("keeps the admin monitor off public ingress and strips its credential from other requests", async () => {
+  const headers = {...trustedHeaders(), "x-zoebuild-admin-monitor-secret":"a".repeat(64)};
+  assert.equal((await request("/api/internal/admin/feature-flags?probe=1", {method:"GET",headers})).status, 404);
+  assert.equal((await request("/api/internal/admin/feature-flags/", {method:"GET",headers})).status, 404);
+  assert.equal((await request("/api/build/checkout", {headers})).status, 200);
+  assert.equal(last.headers["x-zoebuild-admin-monitor-secret"], undefined);
+});

@@ -1,7 +1,7 @@
 import type { Request, RequestHandler } from "express";
 import {
-  parseTrustedBuildJobRequest,
-  type ProductionBuildJobRequestV1,
+  parseTrustedBuildJobRequest, parseDetachedTanstackBuildRequest,
+  type ProductionBuildJobRequestV1, type DetachedTanstackBuildRequest,
 } from "@zoeskoul/build-executor-contracts";
 
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
@@ -11,7 +11,8 @@ import { trustedTanstackDevelopmentWorkspaces } from "../services/build/tanstack
 import { updateCanonicalTanstackDevelopmentPreview } from "../services/build/tanstackDevelopmentCanonicalUpdate.js";
 import { DevelopmentPreviewUpdateFailure } from "../services/build/tanstackDevelopmentPreviewUpdate.js";
 import { authorizeTanstackPreviewSource } from "../services/build/tanstackPreviewSourceAuthorization.js";
-import { assertCurrentTanstackSavedSourceAtZoeBuild } from "../services/build/tanstackSavedSourceAuthorityClient.js";
+import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild } from "../services/build/tanstackSavedSourceAuthorityClient.js";
+import { reuseDetachedTanstackLeaseMedia } from "../services/build/tanstackDetachedMedia.js";
 
 /**
  * Phase 4C: authenticated Runner-side development update entrypoint.
@@ -36,7 +37,8 @@ type UpdateResult = Readonly<{
 type Dependencies = Readonly<{
   enabled: () => boolean;
   actorKey: (req: Request) => string;
-  parse: (body: unknown) => ReturnType<typeof parseTrustedBuildJobRequest>;
+  parse: (body: unknown) => ReturnType<typeof parseTrustedBuildJobRequest> | DetachedTanstackBuildRequest;
+  resolveDetached?: (actorKey: string, previewId: string, manifest: DetachedTanstackBuildRequest) => Promise<ProductionBuildJobRequestV1>;
   readLease: (previewId: string) => Readonly<{
     mode?: "immutable" | "development";
     ownerKey: string;
@@ -54,10 +56,33 @@ type Dependencies = Readonly<{
   }>) => Promise<UpdateResult>;
 }>;
 
+export function parseTanstackDevelopmentUpdateSource(body: unknown) {
+  if (body && typeof body === "object" && "transport" in body) {
+    if (process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED !== "true" ||
+        process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED !== "true" ||
+        process.env.ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED !== "true")
+      throw new Error("Detached preview update disabled.");
+    return parseDetachedTanstackBuildRequest(body);
+  }
+  return parseTrustedBuildJobRequest(body);
+}
+
 const productionDeps: Dependencies = {
   enabled: () => process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED === "true",
   actorKey: getRequiredActorKey,
-  parse: parseTrustedBuildJobRequest,
+  parse: parseTanstackDevelopmentUpdateSource,
+  resolveDetached: async (actorKey, previewId, manifest) => {
+    const lease = sharedFullStackPreviews.get(previewId);
+    if (!lease || lease.mode !== "development" || lease.basePath.startsWith("/quarantined/") ||
+        lease.ownerKey !== actorKey || lease.buildProjectId !== manifest.buildProjectId ||
+        lease.sourceVersion >= manifest.sourceVersion) throw new Error("Preview source is stale.");
+    const previous = trustedTanstackDevelopmentSources.resolve(lease);
+    if (!previous) throw new Error("Canonical previous source unavailable.");
+    // Exact prior bytes are safe to reuse, but the new revision is NOT yet
+    // authorized. The serialized coordinator still re-attests it twice.
+    const reused = await reuseDetachedTanstackLeaseMedia(manifest,previous);
+    return reused ?? await resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(actorKey,manifest);
+  },
   readLease: id => sharedFullStackPreviews.get(id),
   verifySignedLock: authorizeTanstackPreviewSource,
   assertSavedSource: assertCurrentTanstackSavedSourceAtZoeBuild,
@@ -80,7 +105,7 @@ export function makeTanstackDevelopmentUpdateRoute(
     if (!deps.enabled()) return res.status(404).json({ ok: false, code: "NOT_FOUND" });
 
     let actorKey: string;
-    let next: ProductionBuildJobRequestV1;
+    let submitted: ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
     try {
       actorKey = deps.actorKey(req);
       if (!ACTOR_KEY.test(actorKey)) throw new Error("Invalid actor identity.");
@@ -89,7 +114,8 @@ export function makeTanstackDevelopmentUpdateRoute(
           parsed.stackId !== "tanstack-start-v1" ||
           parsed.templateId !== "tanstack-start-v1")
         throw new Error("Invalid TanStack development source.");
-      next = parsed;
+      if ("transport" in parsed && !deps.resolveDetached) throw new Error("Detached update unavailable.");
+      submitted = parsed;
     } catch {
       return res.status(400).json({ ok: false, code: "INVALID_REQUEST" });
     }
@@ -105,15 +131,17 @@ export function makeTanstackDevelopmentUpdateRoute(
     if (!lease || lease.mode !== "development" ||
         lease.basePath.startsWith("/quarantined/") ||
         lease.ownerKey !== actorKey ||
-        lease.buildProjectId !== next.buildProjectId)
+        lease.buildProjectId !== submitted.buildProjectId)
       return res.status(404).json({ ok: false, code: "NOT_FOUND" });
     // Full DB-authorized snapshots may skip saved revisions; the coordinator
     // still compares against the exact locked lease and canonical prior bytes.
-    if (!Number.isSafeInteger(next.sourceVersion) ||
-        next.sourceVersion <= lease.sourceVersion)
+    if (!Number.isSafeInteger(submitted.sourceVersion) ||
+        submitted.sourceVersion <= lease.sourceVersion)
       return res.status(409).json({ ok: false, code: "STALE_REVISION" });
 
     try {
+      const next = "transport" in submitted
+        ? await deps.resolveDetached!(actorKey,previewId,submitted) : submitted;
       // A cryptographically approved dependency set is mandatory even for a
       // source-only update. Revalidated again inside the coordinator.
       deps.verifySignedLock(next);

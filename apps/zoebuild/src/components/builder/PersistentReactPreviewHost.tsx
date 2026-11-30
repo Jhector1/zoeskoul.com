@@ -4,9 +4,7 @@ import {
   createContext, useCallback, useContext, useEffect, useLayoutEffect,
   useMemo, useRef, useState, type ReactNode,
 } from "react";
-import RemoteWebPreview from "@zoeskoul/learner-workspace/runner/components/RemoteWebPreview";
 import DevelopmentRemoteWebPreview from "./DevelopmentRemoteWebPreview";
-import {isDevelopmentPreviewCandidate} from "@/lib/build/reactDevelopmentPreviewDocumentRoot";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import { previewViewerIdentity } from "@/lib/build/reactPreviewSessionRecovery";
 
@@ -148,6 +146,10 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
   const previousPreview=enabled&&isPreparing&&
     lastReadyPreviewRef.current?.projectId===entry?.buildProjectId
       ? lastReadyPreviewRef.current.preview : null;
+  // Only the native saved-revision update gets the compact presentation.
+  // Recovery, dependency preparation and history selection remain blocking.
+  const warmUpdate=Boolean(previousPreview && entry?.preview?.state === "syncing" &&
+    entry.preview.runtimeMode === "native" && previousPreview.runtimeMode === "native");
   const renderedPreview=previousPreview??entry?.preview??null;
   const shown=Boolean(enabled&&entry?.preview&&activeTarget&&rect&&rect.width>0&&rect.height>0);
 
@@ -165,17 +167,21 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
         overflow:"hidden"}}
     >
        <div inert={Boolean(previousPreview)} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
-         {renderedPreview ? (isDevelopmentPreviewCandidate(renderedPreview.src) ? <DevelopmentRemoteWebPreview key={previewViewerIdentity(entry.buildProjectId, renderedPreview.src)} preview={renderedPreview}/> : <RemoteWebPreview
+         {renderedPreview ? <DevelopmentRemoteWebPreview
            key={previewViewerIdentity(entry.buildProjectId, renderedPreview.src)}
-           preview={renderedPreview}/>) : null}
+           preview={renderedPreview}/> : null}
        </div>
        {previousPreview ? <div data-preview-previous-version role="status" aria-live="polite"
-         style={{position:"absolute",inset:0,zIndex:30,display:"grid",placeItems:"center",
-           pointerEvents:"auto",background:"rgba(16,24,40,.2)",padding:16}}>
+         data-preview-warm-update={warmUpdate?"true":"false"}
+         style={warmUpdate
+           ? {position:"absolute",bottom:8,left:8,right:8,zIndex:30,display:"grid",placeItems:"center",pointerEvents:"none"}
+           : {position:"absolute",inset:0,zIndex:30,display:"grid",placeItems:"center",
+               pointerEvents:"auto",background:"rgba(16,24,40,.2)",padding:16}}>
          <span style={{maxWidth:420,background:"rgba(15,23,42,.94)",color:"white",
            borderRadius:12,padding:"12px 16px",textAlign:"center",fontSize:12,
            boxShadow:"0 8px 32px rgba(0,0,0,.2)"}}>
-           Preparing the selected version… Previous preview shown as a non-interactive reference.
+           {warmUpdate ? "Updating preview… Previous version shown until confirmed." :
+             "Preparing the selected version… Previous preview shown as a non-interactive reference."}
          </span>
        </div> : null}
     </div>:null}

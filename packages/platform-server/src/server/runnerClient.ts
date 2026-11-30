@@ -78,7 +78,7 @@ export async function runnerPost<T>(
   path: string,
   actorKey: string,
   body?: unknown,
-  options: Readonly<{ requestId?: string }> = {},
+  options: Readonly<{ requestId?: string; detachedWorkerBody?: ArrayBuffer }> = {},
 ): Promise<T> {
   const url = `${getRunnerBaseUrl()}${path}`;
   const requestId = options.requestId?.trim();
@@ -87,16 +87,24 @@ export async function runnerPost<T>(
     throw new Error("Invalid Runner request correlation.");
   }
 
+  const detached = options.detachedWorkerBody;
+  if (detached !== undefined && (path !== "/build/jobs/production-build" ||
+      !(detached instanceof ArrayBuffer) || detached.byteLength < 5 || detached.byteLength > 8 * 1024 * 1024))
+    throw new Error("Invalid detached Worker transport.");
+  const legacyHeaders = {
+    ...buildRunnerHeaders({ actorKey }),
+    ...(requestId ? { "x-request-id": requestId } : {}),
+  };
+  const headers = detached ? new Headers(legacyHeaders) : legacyHeaders;
+  if (headers instanceof Headers) headers.set("content-type","application/vnd.zoebuild.worker-source-v1");
   let res: Response;
 
   try {
     res = await fetch(url, {
       method: "POST",
-      headers: {
-        ...buildRunnerHeaders({ actorKey }),
-        ...(requestId ? { "x-request-id": requestId } : {}),
-      },
-      body: body == null ? undefined : JSON.stringify(body),
+      headers,
+      body: detached ?? (body == null ? undefined : JSON.stringify(body)),
+      ...(detached ? {redirect:"error" as const} : {}),
       cache: "no-store",
     });
   } catch (error: any) {
@@ -120,4 +128,34 @@ export async function runnerPost<T>(
   }
 
   return data as T;
+}
+
+
+/** Read only the authenticated ZoeBuild pool's flag observation. No user input,
+ * redirects or unbounded response; caller validates the closed flag schema. */
+export async function readRunnerFeatureFlagSnapshot(): Promise<unknown> {
+  const url = new URL(`${getRunnerBaseUrl()}/health`);
+  if (url.username || url.password || url.search || url.hash || !["http:", "https:"].includes(url.protocol)) return null;
+  const response = await fetch(url, {
+    method: "GET", headers: buildRunnerHeaders({ actorKey: "operator:zoebuild-admin-flags-v1" }),
+    redirect: "error", cache: "no-store", signal: AbortSignal.timeout(3000),
+  });
+  const data = record(await readBoundedAdminFlagResponse(response));
+  return data?.ok === true ? data.zoebuildFlags ?? null : null;
+}
+
+/** Read only a small JSON report from an already authenticated request. */
+export async function readBoundedAdminFlagResponse(response: Response): Promise<unknown> {
+  if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("application/json")) {
+    await response.body?.cancel(); return null;
+  }
+  const reader = response.body.getReader(); const parts: Uint8Array[] = []; let size = 0;
+  try {
+    for (;;) {
+      const {value,done} = await reader.read(); if (done) break;
+      size += value.byteLength; if (size > 65536) return null;
+      parts.push(value);
+    }
+    return JSON.parse(Buffer.concat(parts).toString("utf8"));
+  } finally { await reader.cancel().catch(() => undefined); }
 }

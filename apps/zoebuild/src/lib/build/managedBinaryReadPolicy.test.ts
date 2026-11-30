@@ -83,7 +83,7 @@ describe("AI4B4E2F opt-in canonical reads",()=>{
     expect(history).toContain("hasManagedBinaryRevisionMarker(revisionMetadata?.meta)");
     expect(history).toContain("if (managed) return \"protected\" as const;");
     expect(adapter).toContain("createPrismaManagedBinaryPort(input.client)");
-    expect(adapter).toContain("createZoeBuildPrivateR2ObjectStore().read(key)");
+    expect(adapter).toContain("readObject: input.readObject ?? readManagedBinaryR2Object");
     expect(adapter).toContain("ZOEBUILD_MANAGED_R2_READS");
   });
 });

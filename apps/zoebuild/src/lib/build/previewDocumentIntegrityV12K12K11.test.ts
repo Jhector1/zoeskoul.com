@@ -34,13 +34,13 @@ describe("K11 preview document integrity", () => {
     expect(sourceFence).toBeGreaterThan(status.indexOf('if (operation.state !== "ready" || !operation.preview)'));
     expect(sourceFence).toBeLessThan(readyReturn);
   });
-  it("hides cached preview until the document gateway is verified", () => {
-    const hook = read("src/components/builder/useReactVitePreview.ts");
-    expect(hook).toContain("previewDocumentGatewayUrl(cachedSession.basePath)");
-    // The new preview must load the document exactly once in the iframe;
-    // the server-authoritative Runner operation status checked it upstream.
-    expect(hook).not.toContain("previewDocumentGatewayUrl(basePath)");
-    expect(hook).toContain("src: null,\n        state: \"starting\"");
-    expect(hook).toContain("the sandboxed iframe owns");
+  it("native viewer verifies the exact document and maintains sandbox isolation",()=>{
+    const viewer=read("src/components/builder/DevelopmentRemoteWebPreview.tsx");
+    const verify=read("src/lib/build/reactDevelopmentPreviewDocumentVerification.ts");
+    expect(viewer).toContain("isTrustedDevelopmentPreviewRoot(preview.src)");
+    expect(viewer).toContain("verifyDevelopmentPreviewDocument({url:documentUrl,signal:controller.signal})");
+    expect(viewer).toContain('sandbox="allow-scripts"');
+    expect(verify).toContain('method: "HEAD", credentials: "omit", cache: "no-store"');
+    expect(verify).toContain("response.status === 200");
   });
 });

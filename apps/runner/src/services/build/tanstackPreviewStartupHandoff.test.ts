@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sealProjectDependencies } from "@zoeskoul/build-preparation";
 import { authorizeTanstackPreviewSource, assertTanstackPreviewStartupEnabled } from "./tanstackPreviewSourceAuthorization.js";
-import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import {createHash} from "node:crypto";
+import {resolveDetachedTanstackBuildSource} from "./tanstackDetachedMedia.js";
 
 const secret = "A".repeat(64);
 const projectId = "project_test_1";
@@ -36,6 +38,21 @@ function withFile(request: ProductionBuildJobRequestV1, path: string, content: s
 describe("TanStack authenticated startup source gate", () => {
   it("permits a sealed, pinned, frozen project identity", () => {
     expect(() => authorizeTanstackPreviewSource(validRequest(), secret)).not.toThrow();
+  });
+  it("admits only internally resolved detached media and still requires the signed lock",async()=>{
+    const bytes=Buffer.from("fixture");
+    const candidate={...validRequest(),binaryFiles:[{path:"public/videos/clip.mp4",encoding:"base64" as const,
+      mimeType:"video/mp4" as const,sizeBytes:bytes.length,data:bytes.toString("base64"),
+      checksum:`sha256:${createHash("sha256").update(bytes).digest("hex")}`}]};
+    const resolved=await resolveDetachedTanstackBuildSource(splitDetachedTanstackBuildRequest(candidate).request,async()=>bytes);
+    try {
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
+      expect(()=>authorizeTanstackPreviewSource(resolved,secret)).toThrow();
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
+      expect(()=>authorizeTanstackPreviewSource(resolved,secret)).not.toThrow();
+      expect(()=>authorizeTanstackPreviewSource({...resolved},secret)).toThrow();
+      expect(()=>authorizeTanstackPreviewSource(resolved,"B".repeat(64))).toThrow();
+    } finally {vi.unstubAllEnvs();}
   });
   it("rejects lockfile tampering, mismatched project identity, and changed manifests", () => {
     const request = validRequest();

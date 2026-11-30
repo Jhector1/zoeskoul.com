@@ -2,6 +2,7 @@ import type { buildZoeCapabilityEvidence } from "./zoeCapabilityEvidence";
 import { parseAiJsonText, type AiJsonRequest } from "@zoeskoul/ai-json";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { createZoeProjectFileTools, ZoeProjectFileToolError } from "./zoeProjectFileTools";
+import { posix } from "node:path";
 
 /**
  * Read-only model-directed source inspection. The caller supplies an owner-verified,
@@ -134,6 +135,12 @@ export async function runZoeProjectAgent(input: Readonly<{
     text: string; metadata?: {reasoningSummary?: string};
   }>;
   maxSteps?: number;
+  /** Local experiment only; the required-metering route preserves its exact
+   * existing request shape for retry-stable journal bindings. */
+  initialInspection?: Readonly<{
+    preferredPath: string | null;
+    requestedPage: Readonly<{path:string;url:string;exists:boolean}> | null;
+  }>;
   /** Pure, authoritative candidate validation; never writes or runs a build. */
   validateCandidate?: (candidate: Readonly<{summary:string; edits:readonly {path:string;content:string;create:boolean}[]; fullyReadPaths:readonly string[]}>) => string | null;
 }>): Promise<ZoeAgentResult> {
@@ -439,9 +446,37 @@ export async function runZoeProjectAgent(input: Readonly<{
     path: string; sha256: string; totalCharacters: number; content: string;
   }> = [];
   let remainingPrefetchCharacters = ZOE_PROJECT_AGENT_PREFETCH_CHARS;
-  const rankedEntries = [...initialInventory.entries].sort((a,b) => {
+  // Only the local targeted experiment changes selection. Read additional
+  // manifest pages on the server, not in the prompt, so an exact route or its
+  // imports are not lost merely because they sort after the first 80 paths.
+  const entries = [...initialInventory.entries];
+  const targeted = maxSteps === ZOE_PROJECT_AGENT_MAX_STEPS ? input.initialInspection : undefined;
+  const preferred = targeted ? targeted.preferredPath : null;
+  const directImports = new Set<string>();
+  if (targeted) {
+    let offset = initialInventory.nextOffset;
+    while (offset !== null) {
+      const page = tools.list({offset,limit:100});
+      entries.push(...page.entries);
+      offset = page.nextOffset;
+    }
+    const available = new Set(entries.map(file => file.path));
+    // Import paths are only ranking hints; a file still has to pass the
+    // existing snapshot tool and complete-read checks. No filesystem access.
+    const parents = entries.filter(file => file.path === preferred || file.path === input.project.activePath);
+    for (const file of parents) for (const specifier of file.imports) {
+      if (!specifier.startsWith("./") && !specifier.startsWith("../")) continue;
+      const base = posix.normalize(posix.join(posix.dirname(file.path),specifier));
+      const candidates = [base,...[".tsx",".ts",".jsx",".js",".css",".json"].map(ext=>base+ext),
+        ...[".tsx",".ts",".jsx",".js"].map(ext=>base+"/index"+ext)];
+      for (const path of candidates) if (available.has(path)) directImports.add(path);
+    }
+  }
+  const rankedEntries = entries.sort((a,b) => {
     const rank = (path: string) =>
-      path === input.project.activePath ? -1 :
+      path === preferred ? -3 :
+      path === input.project.activePath ? -2 :
+      directImports.has(path) ? -1 :
       /\.(tsx|jsx)$/.test(path) ? 0 :
       /\.(ts|js|mjs)$/.test(path) ? 1 : 2;
     return rank(a.path) - rank(b.path) || a.path.localeCompare(b.path);
@@ -451,14 +486,16 @@ export async function runZoeProjectAgent(input: Readonly<{
   if (maxSteps === ZOE_PROJECT_AGENT_MAX_STEPS) for (const file of rankedEntries) {
     // No partial file is ever marked inspected. Large files remain accessible
     // through read/read_many without any project-wide source-size ceiling.
-    if (file.characters < 1 || file.characters > 24_000 ||
+    if (file.characters < 1 || (!targeted && file.characters > 24_000) ||
         file.characters > remainingPrefetchCharacters) continue;
-    const result = tools.read(file.path,{offset:0,length:file.characters});
-    if (result.nextOffset !== null || result.content.length !== result.totalCharacters) continue;
-    initialPrefetchedSources.push({path:result.path,sha256:result.sha256,
-      totalCharacters:result.totalCharacters,content:result.content});
-    inspected.set(result.path,[{start:0,end:result.totalCharacters}]);
-    remainingPrefetchCharacters -= result.content.length;
+    // The experiment can assemble multiple existing 24k tool pages for a
+    // complete file without raising the 32k aggregate source budget.
+    const content = targeted ? originalSource(file.path) : tools.read(file.path,{offset:0,length:file.characters}).content;
+    if (content.length !== file.characters) continue;
+    initialPrefetchedSources.push({path:file.path,sha256:file.sha256,
+      totalCharacters:file.characters,content});
+    inspected.set(file.path,[{start:0,end:file.characters}]);
+    remainingPrefetchCharacters -= content.length;
     if (remainingPrefetchCharacters === 0) break;
   }
   for (let step = 0; step < maxSteps; step++) {
@@ -467,6 +504,7 @@ export async function runZoeProjectAgent(input: Readonly<{
       conversation: input.conversation,
       project: input.project,
       capabilityEvidence: input.capabilityEvidence,
+      ...(targeted ? {requestedPage:targeted.requestedPage} : {}),
       availableFileCount: tools.count,
       initialInventory: step === 0 ? {
         entries:initialInventory.entries.map(({path,characters,imports}) => ({path,characters,imports})),

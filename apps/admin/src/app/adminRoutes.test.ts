@@ -7,7 +7,7 @@ import {
 
 describe("Admin Vite route ownership", () => {
   it("owns the compact Admin routes", () => {
-    expect(resolveAdminRoute("/")).toEqual({ kind: "overview" });
+    expect(resolveAdminRoute("/")).toEqual({ kind: "applications" });
     expect(resolveAdminRoute("/questions")).toEqual({ kind: "questions" });
     expect(resolveAdminRoute("/curriculum")).toEqual({
       kind: "curriculum",

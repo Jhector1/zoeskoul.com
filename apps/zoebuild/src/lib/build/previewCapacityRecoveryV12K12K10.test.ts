@@ -18,16 +18,14 @@ describe("V12K12K10 preview capacity backpressure",()=>{
     expect(route).toContain("requireRunnerActorKey(userId)");
     expect(route).toContain("executeTrustedDependencyLockBootstrapAtRunner");
   });
-  it("waits within a bounded capacity budget while preserving source ownership",()=>{
-    const hook=read("components/builder/useReactVitePreview.ts");
-    expect(hook).toContain('bootstrapData?.code === "BUILD_RUNNER_CAPACITY_REACHED"');
-    expect(hook).toContain("capacityRetries < 4");
-    expect(hook).toContain("Date.now() - capacityStartedAt + waitMs > 240_000");
-    expect(hook).toContain("if (!mountedRef.current || !bootstrapAllowedRef.current ||");
-    expect(hook).toContain("sourceVersionRef.current !== startingVersion) return;");
-    expect(hook).toContain("bootstrap = await requestBootstrap()");
-    expect(hook).not.toContain("window.sessionStorage.setItem(capacityKey");
-    expect(hook).not.toContain("window.sessionStorage.getItem(capacityKey");
-    expect(hook).not.toContain("ZoeBuild build capacity reached. Try again later.");
+  it("reports persistent capacity failures without automatic restart",()=>{
+    const native=readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts",import.meta.url),"utf8");
+    const lifecycle=readFileSync(new URL("./reactPreviewDevelopmentEditorLifecycle.ts",import.meta.url),"utf8");
+    const shared=readFileSync(new URL("./sharedPreviewDependencyPreparation.ts",import.meta.url),"utf8");
+    expect(native).toContain("developmentCapacityFailure(error?.code)");
+    expect(native).toContain("capacity.message");
+    expect(lifecycle).toContain("developmentCapacityFailure(error.code)");
+    expect(shared).toContain('response.status === 429');
+    expect(shared).toContain("input.isCurrent()");
   });
 });

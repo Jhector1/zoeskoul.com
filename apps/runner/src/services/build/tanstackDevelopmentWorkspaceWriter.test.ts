@@ -1,3 +1,5 @@
+import {splitDetachedTanstackBuildRequest,type BuildExecutorBinaryFile,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
+import {resolveDetachedTanstackBuildSource} from "./tanstackDetachedMedia.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import { watch, type FSWatcher } from "node:fs";
@@ -531,5 +533,47 @@ describe("suspended public image HMR writer",()=>{
       next:{files:[],binaryFiles:[image("public/images/logo.png")]}})).rejects.toThrow("workspace update failed");
     expect(await fs.readFile(outside)).toEqual(png);
     expect(paused).toBe(false);
+  });
+});
+
+describe("detached video-bearing workspace inventory",()=>{
+  function binary(path:string,mimeType:BuildExecutorBinaryFile["mimeType"],bytes:Buffer):BuildExecutorBinaryFile {
+    return {path,mimeType,sizeBytes:bytes.length,encoding:"base64",data:bytes.toString("base64"),checksum:`sha256:${createHash("sha256").update(bytes).digest("hex")}`};
+  }
+  async function candidate() {
+    const raw=[Buffer.alloc(2_592_859,1),Buffer.alloc(1_377_301,2),Buffer.alloc(1_000_000,3),Buffer.alloc(1_000_000,4),Buffer.alloc(1_403_994,5)];
+    const binaries=[binary("public/videos/desktop.mp4","video/mp4",raw[0]!),binary("public/videos/mobile.mp4","video/mp4",raw[1]!),
+      binary("public/assets/a.png","image/png",raw[2]!),binary("public/assets/b.png","image/png",raw[3]!),binary("public/assets/c.png","image/png",raw[4]!)];
+    const source:ProductionBuildJobRequestV1={protocolVersion:1,operation:"production-build",buildProjectId:"project-test",sourceVersion:60,stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",files:[...next.files,{path:"package.json",content:"{}"},{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'"}],binaryFiles:binaries};
+    const resolved=await resolveDetachedTanstackBuildSource(splitDetachedTanstackBuildRequest(source).request,async (_source,desc)=>raw[binaries.findIndex(f=>f.path===desc.path)]!);
+    for (const name of ["ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED"]) vi.stubEnv(name,"true");
+    return {resolved,raw,binaries};
+  }
+  it("updates source without rewriting unchanged videos in a 7,374,154-byte inventory",async()=>{
+    const {resolved,raw,binaries}=await candidate();
+    const video=path.join(workspaceDir,binaries[0]!.path);
+    await fs.mkdir(path.dirname(video),{recursive:true});
+    await fs.writeFile(video,raw[0]!);
+    const before=await fs.stat(video);
+    await update({next:resolved});
+    expect(await fs.readFile(path.join(workspaceDir,changed[0]!),"utf8")).toBe("new content");
+    expect((await fs.readFile(video)).equals(raw[0]!)).toBe(true);
+    expect((await fs.stat(video)).mtimeMs).toBe(before.mtimeMs);
+  });
+  it("retains native image mutation with the same detached inventory",async()=>{
+    const {resolved,raw,binaries}=await candidate();
+    const target=path.join(workspaceDir,binaries[2]!.path);
+    const old=Buffer.from("prior image bytes");
+    await fs.mkdir(path.dirname(target),{recursive:true});
+    await fs.writeFile(target,old);
+    const previous={files:resolved.files,binaryFiles:binaries.map((f,i)=>i===2?binary(f.path,f.mimeType,old):f)};
+    await update({next:resolved,previous,changedPaths:[binaries[2]!.path]});
+    expect((await fs.readFile(target)).equals(raw[2]!)).toBe(true);
+  });
+  it("rejects unmarked inventory and video mutation before Docker",async()=>{
+    const {resolved,binaries}=await candidate();
+    await expect(update({next:{...resolved}})).rejects.toThrow("binary manifest");
+    await expect(update({next:resolved,changedPaths:[binaries[0]!.path]})).rejects.toThrow("Unsafe development preview source path");
+    expect(container.pause).not.toHaveBeenCalled();
   });
 });

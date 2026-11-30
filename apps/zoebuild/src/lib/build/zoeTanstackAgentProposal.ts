@@ -29,6 +29,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
   system: string;
   capabilityEvidence?: ReturnType<typeof buildZoeCapabilityEvidence>;
   generate: Parameters<typeof runZoeProjectAgent>[0]["generate"];
+  targetedInitialInspection?: boolean;
 }>): Promise<TanstackAgentProposalOutcome> {
   if (input.project.stackId !== "tanstack-start-v1") {
     throw new ZoeEditInputError("BUILD_EDIT_STACK_UNSUPPORTED", "Only registered TanStack Start projects can be edited.");
@@ -39,11 +40,15 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     throw new ZoeEditInputError("BUILD_EDIT_STACK_UNSUPPORTED", "The TanStack source entry files are missing.");
   }
   // Reject model-selected malformed, private, or dynamic routes before any paid call.
-  if (input.requestedPage !== null) resolveTanstackRequestedPage(input.workspace, input.requestedPage);
+  const requestedPage = input.requestedPage !== null ? resolveTanstackRequestedPage(input.workspace, input.requestedPage) : null;
   const output = await runZoeProjectAgent({
     workspace: input.workspace, project: input.project,
     userRequest: input.userRequest, conversation: input.conversation,
     system: input.system, generate: input.generate, capabilityEvidence: input.capabilityEvidence,
+    ...(input.targetedInitialInspection ? {initialInspection:{
+      preferredPath:requestedPage?.exists ? requestedPage.path : input.project.activePath,
+      requestedPage,
+    }} : {}),
     validateCandidate: candidate => {
       try {
         prepareTanstackReviewedEdit({workspace:input.workspace,baseVersion:input.project.sourceVersion,

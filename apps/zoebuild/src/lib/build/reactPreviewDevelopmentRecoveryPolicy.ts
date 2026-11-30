@@ -48,8 +48,15 @@ export function createDevelopmentRecoveryCircuit(input: Readonly<{
     circuitOpen = false;
     return true;
   }
+  // Explicit operator/user retry re-arms the circuit without claiming recovery.
+  function resetForRetry(nextProjectId: string) {
+    if (projectId !== nextProjectId) return false;
+    failures = 0;
+    circuitOpen = false;
+    return true;
+  }
   return {
-    bindProject, fail, meaningfulRecovery,
+    bindProject, fail, meaningfulRecovery, resetForRetry,
     snapshot: () => ({projectId, failures, circuitOpen}) as const,
   };
 }
@@ -134,17 +141,16 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
 
 /** One browser-controller generation owns exactly one recovery handoff.
  * The existing per-project circuit bounds fresh development admissions.
- * A retry never selects the immutable lane. Once terminal fallback is
- * selected there is no automatic native admission from this handoff. */
+ * Exhaustion stops admission; an explicit retry can re-arm the circuit. */
 export function createDevelopmentRecoveryHandoff(decide:()=>DevelopmentRecoveryDecision) {
   let closed=false;
   return {
-    request(): Readonly<{kind:"development";delayMs:number}|{kind:"immutable"}> | null {
+    request(): Readonly<{kind:"development";delayMs:number}|{kind:"stopped"}> | null {
       if(closed)return null;
       closed=true;
       const decision=decide();
       return decision.retry && decision.delayMs!==null
-        ? {kind:"development",delayMs:decision.delayMs} : {kind:"immutable"};
+        ? {kind:"development",delayMs:decision.delayMs} : {kind:"stopped"};
     },
     close(){closed=true;},
   };

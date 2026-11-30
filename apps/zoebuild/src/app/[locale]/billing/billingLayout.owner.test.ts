@@ -13,8 +13,18 @@ describe("V12J.28E billing page hierarchy",()=>{
  });
  it("prevents equal-height stretch of uneven columns",()=>{
   const page=read("BuilderBillingClient.tsx");
-  expect(page).toContain('grid items-start gap-5 xl:grid-cols-2');
+  expect(page).toContain('grid items-start gap-4 md:grid-cols-2');
   expect(page).not.toContain('xl:grid-cols-[minmax(0,1fr)_minmax(350px,0.95fr)]');
+ });
+ it("uses one compact page heading and flat credit surfaces",()=>{
+  const page=read("page.tsx");
+  const purchase=read("AiCreditPacksPanel.tsx");
+  const custom=read("CustomAiCreditTopUp.tsx");
+  expect(page).toContain("max-w-5xl px-4 py-4");
+  expect(read("BuilderBillingClient.tsx")).not.toContain("<header");
+  expect(purchase).not.toContain("ui-page-surface");
+  expect(custom).toContain('className="min-w-0 space-y-2.5"');
+  expect(custom).toContain("grid-cols-2 gap-2 sm:grid-cols-4");
  });
  it("keeps technical details collapsible and actual wallet data visible",()=>{
   const wallet=read("AiCreditsPanel.tsx");

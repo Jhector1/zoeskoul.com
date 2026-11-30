@@ -7,7 +7,9 @@ import path from "node:path";
 // A private POSITIVE cache: a completed trusted runner operation is the only
 // writer. No arbitrary project files, package tree, approval seals, or secrets
 // are stored here. The caller MUST use a key that includes the actual Docker
-// image ID, trusted argv, project identity and exact dependency input bytes.
+// image ID, trusted policy and exact dependency input bytes. Private inputs
+// also require project identity; the separate starter namespace contains only
+// registry-owned manifest bytes.
 const LOCK_CACHE_DIR = ".zoebuild-trusted-bootstrap-locks-v1";
 const MAX_LOCK_BYTES = 2 * 1024 * 1024;
 const MAX_RECORD_BYTES = MAX_LOCK_BYTES + 2048;

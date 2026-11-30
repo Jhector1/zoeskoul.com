@@ -1,4 +1,5 @@
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import {workspaceBase64DecodedByteLength} from "@zoeskoul/code-contracts";
 import type {PrivateProjectImage} from "./projectMediaClient";
 
 /**
@@ -42,8 +43,7 @@ export function copyPrivatePngIntoApplication(args: Readonly<{
       asset.byteLength > MAX_APPLICATION_IMAGE_BYTES ||
       !/^asset_[a-f0-9]{32}$/.test(asset.id) ||
       !/^sha256:[0-9a-f]{64}$/.test(checksum) ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64) ||
-      base64.length !== 4 * Math.ceil(asset.byteLength / 3)) {
+      /\s/.test(base64) || workspaceBase64DecodedByteLength(base64) !== asset.byteLength) {
     return reject("Only verified PNG images up to 5 MB can be added to application source.");
   }
   if (source.nodes.length > 495) return reject("Project file limit reached.");

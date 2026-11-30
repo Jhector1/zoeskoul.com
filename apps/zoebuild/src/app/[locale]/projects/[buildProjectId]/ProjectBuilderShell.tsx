@@ -8,6 +8,7 @@ import {
 } from "@/components/builder/ProjectTopbarIcons";
 
 import {
+  Fragment,
   useEffect,
   useRef,
   useState,
@@ -48,6 +49,7 @@ import SiteSettingsWorkspacePanel, { type Section as SiteSettingsSection } from 
 import { resolveZoeSelectedProvider } from "@/lib/build/zoeAssistantServiceIntent";
 import { extractShopifyCandidateHostname } from "@/lib/commerce/extractShopifyCandidateHostname";
 import type { ZoeSourceEditProposal } from "@/lib/build/zoeTargetedSourceEdit";
+import {readZoeMediaPlacementReceipt,verifyZoeMediaPlacement,type ZoeMediaPlacementReceipt} from "@/lib/build/zoeMediaPlacement";
 import StripeCheckoutReturnNotice from "./StripeCheckoutReturnNotice";
 import ZoeThinkingPanel, {type ZoeThinkingPhase} from "./ZoeThinkingPanel";
 import {readZoeEditEventStream} from "@/lib/build/zoeEditEventStream";
@@ -57,23 +59,39 @@ import { getOrCreateAiBrowserAttempt, completeAiBrowserAttempt } from "@/lib/bui
 import { ZOEBUILD_SESSION_EXPIRED_EVENT, ZOEBUILD_SESSION_RENEWED_EVENT } from "@/lib/auth/useBuilderSessionContinuity";
 import type { ZoeSemanticIntent } from "@/lib/build/zoeSemanticIntent";
 import { PublishProjectButton, ProjectPublishingProvider, type PublishedDeploymentView } from "@/components/builder/PublishProjectButton";
-import { useReactVitePreview } from "@/components/builder/useReactVitePreview";
+import { useProjectDevelopmentPreview } from "@/components/builder/useProjectDevelopmentPreview";
 import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReactPreviewHost";
 import { fetchAuthoritativeAppliedProject, fetchAuthoritativeCurrentBuildProject } from "@/lib/build/fetchAuthoritativeAppliedProject";
 import { verifyAppliedZoeSource } from "@/lib/build/verifyAppliedZoeSource";
 import actionStyles from "./ZoeAssistantActions.module.css";
+import activityStyles from "./ZoeActivityText.module.css";
 import ZoeAssistantMessage from "./ZoeAssistantMessage";
-import {ZOE_MEDIA_IMPORT,ZOE_MEDIA_OPEN} from "@/components/builder/useZoeProjectMediaExplorer";
+import ZoeChatGeneratedVideo from "./ZoeChatGeneratedVideo";
+import {readZoeVideoChatReceipt,requestZoeChatVideo,zoeVideoChatReceipt,ZoeVideoDispatchRejected,zoeVideoChatRejectionReceipt,videoChatRejectionAt,videoChatRejectionMessage,isZoeVideoChatReceiptRejected} from "@/lib/build/zoeChatVideoGeneration";
+import ZoeChatGeneratedImage from "./ZoeChatGeneratedImage";
+import {readZoeChatGeneratedImage} from "@/lib/build/zoeChatGeneratedImage";
+import { AI_EDIT_ACCESS_MESSAGE, AI_INTENT_BILLING_MESSAGE, AI_EDIT_BILLING_MESSAGE, AI_ANSWER_BILLING_MESSAGE } from "@/lib/build/zoeAiBillingAction";
+import {chatDraftForTurn, type ZoeChatDraft} from "@/lib/build/zoeChatMessageActions";
+import {requestZoeChatImage} from "@/lib/build/zoeChatImageGeneration";
+import {ZOE_MEDIA_IMPORT,ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
 import { makeZoeChatTurn, type ZoeChatTurn } from "@/lib/build/zoeChatTurns";
 import { serializeZoeConversationHistory } from "@/lib/build/zoeConversationContext";
-import { mergeZoeChatHistory, readZoeChatHistoryPayload } from "@/lib/build/zoeChatHistoryClient";
+import { mergeZoeChatHistory, readZoeChatHistoryPayload, readZoeChatTimelinePayload } from "@/lib/build/zoeChatHistoryClient";
 import {matchingZoeVersionScope,decodeZoeVersionChatScope,type ZoeVersionChatScope} from "@/lib/build/zoeVersionChatScope";
 import {keepReviewedProposal, recoverReviewedProposal, clearReviewedProposal} from "@/lib/build/zoeReviewedProposalSessionV12K11N";
 import { readZoeAnswerEventStream } from "@/lib/build/zoeAnswerEventStream";
 import { resolveZoeChatFollowState } from "@/lib/build/zoeChatAutoFollow";
 import { describeZoeActionReceipt } from "@/lib/build/zoeConversationV2";
+import { createZoeApplyProgress, ZOE_APPLY_STAGE_LABELS, type ZoeApplyStage } from "@/lib/build/zoeApplyProgress";
+import { mayAutoApplyStyleEdit, mayAutoApplyPresentationEdit, mayAutoApplyPresentationCreation } from "@/lib/build/zoeAutoApplyStyleEdit";
+import { ZOE_EDIT_MAX_FILES } from "@/lib/build/zoeSourceEditLimits";
+import { createZoeScopedRead } from "@/lib/build/zoeScopedRead";
+import { createZoeAssistantRequestControl, type ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
+import { measureZoeAssistantPhase, startZoeAssistantPreflight } from "@/lib/build/zoeAssistantPerformance";
+import { canPrepareZoeRepair, hasZoeScopedCompilerEvidence, isScopedZoeRepair, matchesZoeAppliedRevision, type ZoeAppliedRevision, type ZoeUndoScope } from "@/lib/build/zoeRevisionRecovery";
+import { createZoeRevisionDiagnosticFence, readZoeSavedRevisionDiagnostic, describeZoeSavedRevisionDiagnostic, describeZoeSavedRevisionHttpFailure, type ZoeSavedRevisionDiagnostic } from "@/lib/build/zoeSavedRevisionDiagnostic";
 
-const AI_EDIT_ACCESS_MESSAGE = "AI editing permission is not active for this account. Open ZoeBuild Billing → AI credit balance to check your feature grant. No project source was changed.";
+type ZoeMediaSourceEditProposal=ZoeSourceEditProposal & {placementAssetId?:string;placementUsage?:ZoeSemanticIntent["placementUsage"]};
 
 type BuildWorkspaceProps =
   Parameters<
@@ -148,8 +166,7 @@ export default function ProjectBuilderShell(props: {
     catch { /* Keep the UI usable when storage is unavailable. */ }
   };
 
-  // The chat's image picker opens the selected image in the *existing* Code
-  // FullIDE tab, never in a second browser-popup image viewer.
+  // Only an explicit application import opens Code; standalone media stays in chat.
   useEffect(() => {
     const open = (event:Event) => {
       if (!(event instanceof CustomEvent) ||
@@ -157,10 +174,8 @@ export default function ProjectBuilderShell(props: {
       setSettingsOpen(false);
       setMode("code");
     };
-    window.addEventListener(ZOE_MEDIA_OPEN,open);
     window.addEventListener(ZOE_MEDIA_IMPORT,open);
     return () => {
-      window.removeEventListener(ZOE_MEDIA_OPEN,open);
       window.removeEventListener(ZOE_MEDIA_IMPORT,open);
     };
   },[props.project.buildProjectId]);
@@ -243,13 +258,12 @@ export default function ProjectBuilderShell(props: {
           ? {...current, sourceVersion: latest.sourceVersion, restoreError: false} : current);
         setRestoredVersionPinned(current => current === attemptedSourceVersion
           ? latest.sourceVersion : current);
-        setSavedBuildResult(null);
-        setSavedBuildError(null);
+        invalidateSavedRevisionDiagnostics();
         codeDirtyRef.current = false;
         setCodeDirty(false);
         setEditorHydrationEpoch(current => current + 1);
         try {
-          if (await resolveChatScope(latest.sourceVersion)) await ensureChatHistoryLoaded();
+          if (await resolveChatScope(latest.sourceVersion, true)) await ensureChatHistoryLoaded();
         } catch {
           chatScopeRef.current = null;
           historyLoadRef.current = null;
@@ -273,12 +287,44 @@ export default function ProjectBuilderShell(props: {
   const reactPreviewEnabled =
     props.project.stackId === "tanstack-start-v1";
 
-  const reactPreview = useReactVitePreview({
+  const [assistantChecking, setAssistantChecking] = useState(false);
+  const [applyingFileEdit, setApplyingFileEdit] = useState(false);
+  const [verifyingSavedBuild, setVerifyingSavedBuild] = useState(false);
+  const [
+    applyingPlan,
+    setApplyingPlan,
+  ] =
+    useState(false);
+
+  const [observedViteError, setObservedViteError] = useState<{projectId:string;sourceVersion:number;kind:"vite"|"startup"}|null>(null);
+  const [lastAppliedRevision, setLastAppliedRevision] = useState<ZoeAppliedRevision|null>(null);
+  const [repairAttempted, setRepairAttempted] = useState<string|null>(null);
+  const repairAttemptsRef = useRef(new Set<string>());
+  const autoVerificationAttemptsRef = useRef(new Set<string>());
+  const [autoRepairEnabled,setAutoRepairEnabled] = useState(false);
+  const autoRepairEnabledRef = useRef(false);
+  const repairProposalRef = useRef<{proposal:ZoeSourceEditProposal;applied:ZoeAppliedRevision}|null>(null);
+  const reactPreview = useProjectDevelopmentPreview({
     enabled: reactPreviewEnabled,
     buildProjectId: props.project.buildProjectId,
     sourceVersion: previewSourceVersion,
     workspace: previewWorkspace,
     allowDependencyBootstrap: !codeDirty,
+    onDevelopmentError: (sourceVersion,kind="vite") => {
+      if (currentChatProjectRef.current !== props.project.buildProjectId || codeDirtyRef.current ||
+          previewSourceTokenRef.current !== sourceVersion) return;
+      setObservedViteError({projectId:props.project.buildProjectId,sourceVersion,kind});
+    },
+    onPreviewDocumentReady: (sourceVersion) => {
+      setObservedViteError(current =>
+        current?.kind === "startup" &&
+        current.projectId === props.project.buildProjectId &&
+        current.sourceVersion === sourceVersion ? null : current);
+    },
+    // Synchronous mutation fences, not a broad pause during model generation.
+    renewalPaused: () => sourceApplyInFlightRef.current || historyRestoreInFlightRef.current,
+    thumbnailPaused: codeDirty || assistantChecking || applyingFileEdit || applyingPlan ||
+      verifyingSavedBuild || Boolean(historySwitch),
     restoredDependencyPinned: restoredVersionPinned === previewSourceVersion,
     onSourceConflict: reconcileStalePreview,
     // Only invoked after a successful owner-authorized dependency bootstrap.
@@ -288,8 +334,13 @@ export default function ProjectBuilderShell(props: {
   });
 
   // Never render a stale runner frame for a different selected source.
+  const warmSavedUpdate = !historySwitch && restoredVersionPinned !== previewSourceVersion && !codeDirty &&
+    reactPreview?.runtimeMode === "native" && reactPreview.hmrConnection !== "reconnecting" &&
+    reactPreview.state === "ready" && Boolean(reactPreview.src) &&
+    reactPreview.confirmedSourceVersion !== previewSourceVersion;
   const visibleReactPreview = reactPreview && reactPreview.confirmedSourceVersion !== previewSourceVersion
-    ? {...reactPreview, src:null, state:reactPreview.state === "error" ? "error" as const : "starting" as const}
+    ? {...reactPreview, src:null, state:reactPreview.state === "error" ? "error" as const :
+        warmSavedUpdate ? "syncing" as const : "starting" as const}
     : reactPreview;
   // One full-stack preview surface in both Preview and Code. A missing session
   // is a loading/error state, never permission to run saved TanStack files in
@@ -330,6 +381,12 @@ export default function ProjectBuilderShell(props: {
 
   const [messages, setMessages] =
     useState<ZoeChatTurn[]>([]);
+  // Only a newly recorded reply can animate; loaded history has no live identity.
+  const [liveChatReply, setLiveChatReply] = useState<{projectId:string; turnId:string}|null>(null);
+  const [messageDraft, setMessageDraft] = useState<ZoeChatDraft>();
+  const [historyOpenRequest, setHistoryOpenRequest] = useState(0);
+  const [historyFocusVersion, setHistoryFocusVersion] = useState<number | null>(null);
+  const [historyUndoRequest,setHistoryUndoRequest] = useState<ZoeUndoScope|null>(null);
   // Follow new conversation turns and typed answer growth only while the reader
   // is at the bottom. This scrolls the thread, never the page or preview.
   const chatThreadRef = useRef<HTMLDivElement | null>(null);
@@ -387,61 +444,126 @@ export default function ProjectBuilderShell(props: {
     };
   }, [props.project.buildProjectId]);
 
-  // Version-scoped chat is separate from the runner preview session. Chat only
-  // changes when the server confirms a new active saved snapshot or source head.
+  // The displayed transcript and AI write scope follow the saved selection.
+  // The server supplies a bounded, ancestry-aware prefix and the selected tail.
   const chatHistoryRef = useRef<ZoeChatTurn[]>([]);
   const chatScopeRef = useRef<ZoeVersionChatScope|null>(null);
+  const chatScopeProjectRef = useRef<string|null>(null);
+  const currentChatProjectRef = useRef(props.project.buildProjectId);
+  currentChatProjectRef.current = props.project.buildProjectId;
   const [chatSavedVersion,setChatSavedVersion] = useState<number|null>(null);
   const historyLoadRef = useRef<Promise<void>|null>(null);
+  const chatScopeEpochRef = useRef(0);
+  const historyRestoreInFlightRef = useRef(false);
+  const chatScopeReadRef = useRef(createZoeScopedRead<ZoeVersionChatScope | null>());
+  const chatSnapshotReadRef = useRef(createZoeScopedRead<{
+    restored: NonNullable<ReturnType<typeof readZoeChatHistoryPayload>>;
+    timeline: NonNullable<ReturnType<typeof readZoeChatTimelinePayload>>;
+  }>());
+  const [chatScopeRefreshEpoch,setChatScopeRefreshEpoch] = useState(0);
   const historyWritesRef = useRef<Promise<void>>(Promise.resolve());
   const [chatHistoryError, setChatHistoryError] = useState<string|null>(null);
   const historyUrl = `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/history`;
   const sourceHistoryUrl = `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/source-history`;
 
   function activateChatScope(scope:ZoeVersionChatScope) {
-    if (matchingZoeVersionScope(chatScopeRef.current,scope)) return;
+    if (chatScopeProjectRef.current === props.project.buildProjectId && matchingZoeVersionScope(chatScopeRef.current,scope)) return;
+    const prior = chatScopeRef.current;
+    if (prior && (scope.savedVersion < prior.savedVersion ||
+        (scope.savedVersion !== prior.savedVersion && scope.savedVersion !== scope.sourceVersion))) {
+      setLiveChatReply(null);
+      setMessages([]);
+      chatFollowRef.current = true;
+      chatScrollIntentRef.current = null;
+    }
+    // The separate user-instruction cache cannot cross a selected scope.
+    previousAssistantInstructions.current = [];
+    chatScopeProjectRef.current = props.project.buildProjectId;
     chatScopeRef.current = scope;
+    setMessageDraft(undefined);
     setChatSavedVersion(scope.savedVersion);
     historyLoadRef.current = null;
     chatHistoryRef.current = [];
-    setMessages([]);
+    // Normal forward saves retain the mounted transcript until the scoped read completes.
     setChatHistoryError(null);
   }
 
-  async function resolveChatScope(expectedSourceVersion:number):Promise<boolean> {
-    const response = await fetch(sourceHistoryUrl,{credentials:"same-origin",cache:"no-store"});
-    const body:unknown = await response.json().catch(()=>null);
-    const payload = body && typeof body === "object" ? body as Record<string,unknown> : null;
-    if (!response.ok || payload?.ok !== true ||
-        payload.currentVersion !== expectedSourceVersion) return false;
-    const scope = decodeZoeVersionChatScope({
-      sourceVersion:payload.currentVersion,savedVersion:payload.activeVersion,
+  function readChatScope(expectedSourceVersion:number, confirmedSnapshot?: Promise<ZoeVersionChatScope|null>) {
+    const epoch = chatScopeEpochRef.current;
+    const key = JSON.stringify([props.project.buildProjectId,epoch,expectedSourceVersion]);
+    const promise = chatScopeReadRef.current.read(key, async () => {
+      // An exact transcript read independently verifies ownership and both
+      // version tokens. It can establish scope without a second HTTP lookup.
+      const confirmed = await confirmedSnapshot;
+      if (confirmed?.sourceVersion === expectedSourceVersion) return confirmed;
+      const response = await fetch(sourceHistoryUrl,{credentials:"same-origin",cache:"no-store"});
+      const body:unknown = await response.json().catch(()=>null);
+      const payload = body && typeof body === "object" ? body as Record<string,unknown> : null;
+      if (!response.ok || payload?.ok !== true || payload.currentVersion !== expectedSourceVersion) return null;
+      return decodeZoeVersionChatScope({sourceVersion:payload.currentVersion,savedVersion:payload.activeVersion});
     });
-    if (!scope || previewSourceTokenRef.current !== expectedSourceVersion) return false;
-    activateChatScope(scope);
-    return true;
+    return {key,epoch,promise};
   }
 
-  function ensureChatHistoryLoaded():Promise<void> {
-    if (historyLoadRef.current) return historyLoadRef.current;
-    const task = (async () => {
-      if (!chatScopeRef.current) {
-        const ready = await resolveChatScope(previewSourceTokenRef.current);
-        if (!ready) throw new Error("Chat version is changing.");
-      }
-      const scope = chatScopeRef.current;
-      if (!scope) throw new Error("Chat version unavailable.");
+  async function resolveChatScope(expectedSourceVersion:number, forceRead = false):Promise<boolean> {
+    if (currentChatProjectRef.current !== props.project.buildProjectId || previewSourceTokenRef.current !== expectedSourceVersion) return false;
+    // A restore invalidates scope even if the concurrency token is unchanged.
+    if (!forceRead && chatScopeProjectRef.current === props.project.buildProjectId &&
+        chatScopeRef.current?.sourceVersion === expectedSourceVersion) return true;
+    const {key,epoch,promise} = readChatScope(expectedSourceVersion);
+    try {
+      const scope = await promise;
+      if (!scope || currentChatProjectRef.current !== props.project.buildProjectId ||
+          chatScopeEpochRef.current !== epoch || previewSourceTokenRef.current !== expectedSourceVersion) return false;
+      activateChatScope(scope);
+      return true;
+    } finally {
+      chatScopeReadRef.current.release(key,promise);
+    }
+  }
+
+  // This read does not activate any scope or mutate visible chat state. It can
+  // overlap source hydration; only an exact current scope may consume it.
+  function readChatSnapshot(scope:ZoeVersionChatScope,epoch:number) {
+    const key = JSON.stringify([props.project.buildProjectId,epoch,scope.sourceVersion,scope.savedVersion]);
+    const promise = chatSnapshotReadRef.current.read(key,async () => {
       const url = `${historyUrl}?savedVersion=${scope.savedVersion}&sourceVersion=${scope.sourceVersion}`;
       const response = await fetch(url,{credentials:"same-origin",cache:"no-store"});
       const payload:unknown = await response.json().catch(()=>null);
       const restored = readZoeChatHistoryPayload(payload);
+      const timeline = readZoeChatTimelinePayload(payload,scope.savedVersion);
       const responseScope = decodeZoeVersionChatScope(payload);
-      if (!response.ok || !restored || !matchingZoeVersionScope(responseScope,scope))
+      if (!response.ok || !restored || !timeline || !matchingZoeVersionScope(responseScope,scope))
         throw new Error("Chat history could not be restored.");
+      return {restored,timeline};
+    });
+    return {key,promise};
+  }
+
+  async function ensureChatHistoryLoaded():Promise<void> {
+    const version = previewSourceTokenRef.current;
+    if (chatScopeProjectRef.current !== props.project.buildProjectId || chatScopeRef.current?.sourceVersion !== version) {
+      if (!await resolveChatScope(version)) throw new Error("Chat version is changing.");
+    }
+    const scope = chatScopeRef.current;
+    if (!scope || currentChatProjectRef.current !== props.project.buildProjectId ||
+        chatScopeProjectRef.current !== props.project.buildProjectId || scope.sourceVersion !== version || previewSourceTokenRef.current !== version)
+      throw new Error("Chat version unavailable.");
+    if (historyLoadRef.current) return historyLoadRef.current;
+    const task = (async () => {
+      const epoch = chatScopeEpochRef.current;
+      const {key,promise} = readChatSnapshot(scope,epoch);
+      let snapshot: Awaited<typeof promise>;
+      try { snapshot = await promise; }
+      finally { chatSnapshotReadRef.current.release(key,promise); }
+      const {restored,timeline} = snapshot;
       // A late response from V1 must never replace the visible V2 conversation.
-      if (!matchingZoeVersionScope(chatScopeRef.current,scope)) return;
-      chatHistoryRef.current = mergeZoeChatHistory(restored,chatHistoryRef.current);
-      setMessages(chatHistoryRef.current);
+      if (currentChatProjectRef.current !== props.project.buildProjectId ||
+          previewSourceTokenRef.current !== scope.sourceVersion ||
+          chatScopeEpochRef.current !== epoch || !matchingZoeVersionScope(chatScopeRef.current,scope)) return;
+      const local = chatHistoryRef.current;
+      chatHistoryRef.current = mergeZoeChatHistory(restored,local);
+      setMessages(mergeZoeChatHistory(timeline,local).slice(-120));
     })();
     const guarded = task.catch(error => {
       if (historyLoadRef.current === guarded) {
@@ -458,12 +580,13 @@ export default function ProjectBuilderShell(props: {
   // The source-history endpoint is authoritative for the selected saved version.
   // Dependency repairs may advance the CAS token without switching versions.
   useEffect(() => {
+    const epoch = chatScopeEpochRef.current;
     void (async () => {
       const ready = await resolveChatScope(previewSourceVersion);
       if (ready) await ensureChatHistoryLoaded();
     })().catch(() => {
       // Never show the previous saved version's chat on a failed scope read.
-      if (previewSourceTokenRef.current === previewSourceVersion) {
+      if (chatScopeEpochRef.current === epoch && previewSourceTokenRef.current === previewSourceVersion) {
         chatScopeRef.current = null;
         setChatSavedVersion(null);
         historyLoadRef.current = null;
@@ -472,7 +595,7 @@ export default function ProjectBuilderShell(props: {
         setChatHistoryError("Zoé's conversation is unavailable for this version. No AI request was sent.");
       }
     });
-  },[props.project.buildProjectId,previewSourceVersion]);
+  },[props.project.buildProjectId,previewSourceVersion,chatScopeRefreshEpoch]);
 
   function recordChatTurn(role:ZoeChatTurn["role"],text:string) {
     const scope = chatScopeRef.current;
@@ -481,12 +604,14 @@ export default function ProjectBuilderShell(props: {
       return;
     }
     if (role === "user") {chatFollowRef.current = true;chatScrollIntentRef.current = null;}
-    const turn:ZoeChatTurn = {...makeZoeChatTurn(role,text),clientTurnId:crypto.randomUUID()};
+    const turn:ZoeChatTurn = {...makeZoeChatTurn(role,text),clientTurnId:crypto.randomUUID(),savedVersion:scope.savedVersion};
+    setLiveChatReply(role === "assistant" && turn.clientTurnId
+      ? {projectId:props.project.buildProjectId,turnId:turn.clientTurnId} : null);
     chatHistoryRef.current = [...chatHistoryRef.current,turn];
-    setMessages(chatHistoryRef.current);
+    setMessages(current => [...current,turn].slice(-120));
     historyWritesRef.current = historyWritesRef.current.catch(()=>{}).then(async () => {
       const response = await fetch(historyUrl,{method:"POST",credentials:"same-origin",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({...scope,...turn})});
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({...scope,role:turn.role,text:turn.text,clientTurnId:turn.clientTurnId})});
       if (!response.ok) throw new Error("Chat turn could not be saved");
     });
     void historyWritesRef.current.catch(() => {
@@ -507,18 +632,31 @@ export default function ProjectBuilderShell(props: {
   const [hasDeferredAssistantSubmission, setHasDeferredAssistantSubmission] = useState(false);
   // Synchronous request lock prevents two near-simultaneous Build submissions.
   const assistantRequestInFlight = useRef(false);
+  const assistantControlRef = useRef<ReturnType<typeof createZoeAssistantRequestControl> | null>(null);
+  const [assistantRequestPhase, setAssistantRequestPhase] = useState<ZoeAssistantRequestPhase | null>(null);
+  const [assistantStopNotice, setAssistantStopNotice] = useState<string | null>(null);
+  function stopAssistantRequest() {
+    if (assistantControlRef.current?.cancel()) {
+      setAssistantRequestPhase("stopping");
+      setThinkingSummary("");
+    }
+  }
+  useEffect(() => {
+    // A departing editor must never auto-apply a late generation result.
+    return () => { assistantControlRef.current?.cancel(); };
+  }, [props.project.buildProjectId]);
   // Logical retries survive a same-tab refresh in short-lived sessionStorage.
   // No prompt, media contents, provider output or financial balance is stored.
   const pendingAiBillingAttempt = useRef<{id:string} | null>(null);
   // Preserve the existing, user-instruction-only journal for unresolved attempts.
   const previousAssistantInstructions = useRef<string[]>([]);
-  const [assistantChecking, setAssistantChecking] = useState(false);
   useEffect(() => {
     // Follow layout changes on submitted turns, completed replies, and status.
     scrollZoeChatToBottom();
   }, [messages.length, assistantChecking]);
   const [thinkingPhase, setThinkingPhase] = useState<ZoeThinkingPhase>("checking");
   const [thinkingSummary, setThinkingSummary] = useState("");
+  const [videoActivity,setVideoActivity]=useState<{projectId:string;jobId:string;submitting:boolean}|null>(null);
   const [assistantAuthNeeded, setAssistantAuthNeeded] = useState(false);
   const AUTHORITY_UNAVAILABLE_MESSAGE = "Zoéskoul session verification is temporarily unavailable. Your session has not been marked expired. Retry after the service recovers; no project source was changed.";
   useEffect(() => {
@@ -547,7 +685,7 @@ export default function ProjectBuilderShell(props: {
 
   // Bind every full-source replacement proposal to the version it was planned for.
   const pendingPlanBaseVersion = useRef<number | null>(null);
-  const [pendingFileEdit, setPendingFileEdit] = useState<ZoeSourceEditProposal | null>(null);
+  const [pendingFileEdit, setPendingFileEdit] = useState<ZoeMediaSourceEditProposal | null>(null);
   const [reviewRecoveryNotice, setReviewRecoveryNotice] = useState<string | null>(null);
   // Review proposals are browser drafts until an authenticated, verified PATCH
   // has committed. Restore them after a Next.js dev restart or same-tab reload.
@@ -566,13 +704,29 @@ export default function ProjectBuilderShell(props: {
   }, [props.project.buildProjectId, props.project.sourceVersion]);
 
   function discardReviewedProposal() {
+    repairProposalRef.current=null;
     const storage = proposalStorage();
     if (storage) clearReviewedProposal(storage, props.project.buildProjectId);
     setPendingFileEdit(null);
     setReviewRecoveryNotice(null);
   }
 
-  function acceptReviewedProposal(proposal: ZoeSourceEditProposal) {
+  function acceptReviewedProposal(proposal: ZoeMediaSourceEditProposal, repair?: ZoeAppliedRevision) {
+    if (proposal.placementAssetId) {
+      // The old recovery serializer is text-only; do not silently drop the asset.
+      discardReviewedProposal();
+      setPendingFileEdit(proposal);
+      setReviewRecoveryNotice("Media placement proposal is kept in this tab only and requires isolated build verification before saving.");
+      return;
+    }
+    if (repair) {
+      // Keep the stronger verification requirement attached to this proposal.
+      // Do not recover it later as an ordinary fast-save proposal.
+      repairProposalRef.current={proposal,applied:repair};
+      setPendingFileEdit(proposal);
+      setReviewRecoveryNotice("Repair proposal is kept in this tab only and requires isolated build verification before saving.");
+      return;
+    }
     const storage = proposalStorage();
     const kept = storage ? keepReviewedProposal(storage,
       props.project.buildProjectId, proposal) : false;
@@ -580,21 +734,29 @@ export default function ProjectBuilderShell(props: {
     setReviewRecoveryNotice(kept ? null :
       "This proposal is only in memory: browser storage is unavailable or the edit is too large. Keep this tab open; restarting may lose it.");
   }
-  const [applyingFileEdit, setApplyingFileEdit] = useState(false);
-  const [verifyingSavedBuild, setVerifyingSavedBuild] = useState(false);
-  const [savedBuildResult, setSavedBuildResult] = useState<{
-    version: number;
-    state: "passed" | "failed" | "not-run";
-    reason: string;
-    message: string;
-    runtimeState?: "passed" | "failed";
-  } | null>(null);
+  // Default on for local TanStack UI editing; users may opt out for this session.
+  // Production stylesheet approval remains opt-in. Never replay on mount.
+  const [autoApplyStyles, setAutoApplyStyles] = useState(
+    props.project.stackId === "tanstack-start-v1" && process.env.NODE_ENV === "development",
+  );
+  // Synchronous lock: React state does not fence two clicks in the same tick.
+  const sourceApplyInFlightRef = useRef(false);
+  const [targetedApplyStage, setTargetedApplyStage] = useState<ZoeApplyStage | null>(null);
+  const [savedBuildResult, setSavedBuildResult] = useState<ZoeSavedRevisionDiagnostic | null>(null);
   const [savedBuildError, setSavedBuildError] = useState<string | null>(null);
-  const [
-    applyingPlan,
-    setApplyingPlan,
-  ] =
-    useState(false);
+  const diagnosticFenceRef = useRef(createZoeRevisionDiagnosticFence());
+  function invalidateSavedRevisionDiagnostics() {
+    diagnosticFenceRef.current.invalidate();
+    setObservedViteError(null);
+    setHistoryUndoRequest(null);
+    setSavedBuildResult(null);
+    setSavedBuildError(null);
+  }
+  useEffect(() => {
+    const fence = diagnosticFenceRef.current;
+    return () => {fence.invalidate();autoRepairEnabledRef.current=false;};
+  }, [props.project.buildProjectId]);
+  useEffect(()=>{setAutoRepairEnabled(false);autoRepairEnabledRef.current=false;},[props.project.buildProjectId]);
 
   const [
     applyPlanError,
@@ -614,62 +776,93 @@ export default function ProjectBuilderShell(props: {
     setSettingsOpen(false);
   }
 
-  async function planChange(submission: ZoeBuildPromptSubmission, resumed = false) {
-    if (assistantRequestInFlight.current || applyingPlan || applyingFileEdit) return;
+  async function planChange(submission: ZoeBuildPromptSubmission, resumed = false, onAccepted?: () => void,
+    repair?: ZoeAppliedRevision, automaticRepair = false) {
+    if (historyRestoreInFlightRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current || applyingPlan || applyingFileEdit) return;
     assistantRequestInFlight.current = true;
-    // Never spend on a request whose prior chat cannot be restored safely.
-    try { await ensureChatHistoryLoaded(); }
-    catch { assistantRequestInFlight.current = false; return; }
-    // Freeze the REAL preceding conversation (both roles) before the new user
-    // message is rendered. Resuming a deferred edit reuses its original snapshot.
-    const precedingHistory = resumed
-      ? deferredHistoryRef.current ?? []
-      : serializeZoeConversationHistory(chatHistoryRef.current);
-    // A resumed prompt was already shown in the thread. Never duplicate its
-    // user turn, create an AI attempt or send it to a provider while code is dirty.
-    if (!resumed) {
-      recordChatTurn("user", `${submission.prompt.trim() || "(media attached)"}${submission.files.length ? ` · ${submission.files.length} attachment(s)` : ""}`);
-    }
-    // Persist the user's turn before any billable provider call or source save.
-    // A stale-version write must never be silently treated as a successful chat.
-    try {await historyWritesRef.current;} catch {
-      assistantRequestInFlight.current = false;
-      setChatHistoryError("This version's message wasn't saved. No AI request was sent.");
-      return;
-    }
-    if (codeDirty) {
-      deferredHistoryRef.current = precedingHistory;
-      deferredAssistantSubmission.current = submission;
-      setHasDeferredAssistantSubmission(true);
+    const control = createZoeAssistantRequestControl();
+    assistantControlRef.current = control;
+    setAssistantRequestPhase("generating");
+    setAssistantStopNotice(null);
+    setAssistantChecking(true);
+    setThinkingPhase("checking");
+    setThinkingSummary("");
+    setVideoActivity(null);
+    let mediaDispatched = false;
+    let mediaScopeStillCurrent: (() => boolean) | null = null;
+    try {
+      const autoApplyRequested = autoApplyStyles && !resumed;
+      const repairStillCurrent = () => !repair || (currentChatProjectRef.current===repair.projectId &&
+        previewSourceTokenRef.current===repair.sourceVersion && chatScopeRef.current?.savedVersion===repair.activeSavedVersion &&
+        !codeDirtyRef.current);
+      const checkRepair = () => { if (!repairStillCurrent()) throw new Error("Saved revision changed. Repair canceled; no source was changed."); };
+      const localEditMode = autoApplyStyles && process.env.NODE_ENV === "development";
+      // Never spend on a request whose prior chat cannot be restored safely.
+      try { await ensureChatHistoryLoaded(); }
+      catch { control.check(); return; }
+      control.check();
+      checkRepair();
+      if (chatScopeRef.current?.sourceVersion !== previewSourceTokenRef.current) {
+        setChatHistoryError("Zoé is synchronizing the saved source. No AI request was sent.");
+        return;
+      }
+      // Freeze the REAL preceding conversation (both roles) before the new user
+      // message is rendered. Resuming a deferred edit reuses its original snapshot.
+      const precedingHistory = resumed
+        ? deferredHistoryRef.current ?? []
+        : serializeZoeConversationHistory(chatHistoryRef.current);
+      // A resumed prompt was already shown in the thread. Never duplicate its
+      // user turn, create an AI attempt or send it to a provider while code is dirty.
+      if (!resumed) {
+        recordChatTurn("user", `${submission.prompt.trim() || "(media attached)"}${submission.files.length ? ` · ${submission.files.length} attachment(s)` : ""}`);
+      }
+      // The owner/entitlement context GET does not depend on the new chat row.
+      // Overlap only that read with persistence; never start a model before the
+      // durable turn, cancellation check, and exact source scope are confirmed.
+      const readContext = () => measureZoeAssistantPhase("context_read", () => fetch(
+        `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/${localEditMode ? "edit" : "context"}`,
+        { credentials: "same-origin", cache: "no-store", signal: control.signal },
+      ));
+      const preflight = !codeDirty && !codeDirtyRef.current
+        ? startZoeAssistantPreflight(readContext) : null;
+      // Persist the user's turn before any billable provider call or source save.
+      // A stale-version write must never be silently treated as a successful chat.
+      try {await historyWritesRef.current;} catch {
+        control.check();
+        setChatHistoryError("This version's message wasn't saved. No AI request was sent.");
+        return;
+      }
+      // Clear the submitted composer draft only after its user turn is durable.
+      // The ongoing request remains locked; newer drafts are never cleared.
+      if (!resumed) onAccepted?.();
+      control.check();
+      checkRepair();
+      if (codeDirty || codeDirtyRef.current) {
+        if (repair) throw new Error("Save your editor changes before requesting repair.");
+        deferredHistoryRef.current = precedingHistory;
+        deferredAssistantSubmission.current = submission;
+        setHasDeferredAssistantSubmission(true);
+        setPendingPlan(null);
+        pendingPlanBaseVersion.current = null;
+        discardReviewedProposal();
+        setApplyPlanError(null);
+        setAssistantChecking(false);
+        setThinkingSummary("");
+        setSettingsOpen(false);
+        return;
+      }
+      deferredAssistantSubmission.current = null;
+      deferredHistoryRef.current = null;
+      setHasDeferredAssistantSubmission(false);
+      // Resolve an authenticated project version BEFORE selecting the billable ID.
+      // Uncertain outcomes leave the stored attempt intact for an identical retry.
+      setAssistantAuthNeeded(false);
       setPendingPlan(null);
       pendingPlanBaseVersion.current = null;
       discardReviewedProposal();
       setApplyPlanError(null);
-      setAssistantChecking(false);
-      setThinkingSummary("");
-      setSettingsOpen(false);
-      assistantRequestInFlight.current = false;
-      return;
-    }
-    deferredAssistantSubmission.current = null;
-    deferredHistoryRef.current = null;
-    setHasDeferredAssistantSubmission(false);
-    // Resolve an authenticated project version BEFORE selecting the billable ID.
-    // Uncertain outcomes leave the stored attempt intact for an identical retry.
-    setAssistantChecking(true);
-    setThinkingPhase("checking");
-    setThinkingSummary("");
-    setAssistantAuthNeeded(false);
-    setPendingPlan(null);
-    pendingPlanBaseVersion.current = null;
-    discardReviewedProposal();
-    setApplyPlanError(null);
 
-    try {
-      const response = await fetch(
-        `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/context`,
-        { credentials: "same-origin", cache: "no-store" },
-      );
+      const response = await (preflight ? preflight() : readContext());
       const payload = await response.json().catch(() => null) as {
         ok?: boolean;
         message?: string;
@@ -679,6 +872,7 @@ export default function ProjectBuilderShell(props: {
           activePath: string | null; entryPath: string | null;
         };
       } | null;
+      control.check();
       if (response.status === 503 && payload?.code === "SESSION_AUTHORITY_UNAVAILABLE") {
         throw new Error(AUTHORITY_UNAVAILABLE_MESSAGE);
       }
@@ -686,13 +880,22 @@ export default function ProjectBuilderShell(props: {
         setAssistantAuthNeeded(true);
         throw new Error("Zoé could not verify your session. Reconnect to Zoéskoul to continue. No project source was changed.");
       }
+      if (payload?.code === "BUILD_AI_EDIT_NOT_ENTITLED") {
+        // No paid intent has started. Return to ordinary conversation mode.
+        setAutoApplyStyles(false);
+        throw new Error(AI_EDIT_ACCESS_MESSAGE);
+      }
       if (!response.ok || !payload?.ok || !payload.project) {
         throw new Error(payload?.message ?? "Project context could not be verified.");
       }
       const current = payload.project;
-      if (current.sourceVersion !== previewSourceVersion) {
-        throw new Error("Project changed since this tab loaded. Reload before retrying AI generation.");
+      if (current.sourceVersion !== previewSourceVersion ||
+          current.sourceVersion !== previewSourceTokenRef.current ||
+          chatScopeRef.current?.sourceVersion !== current.sourceVersion ||
+          currentChatProjectRef.current !== props.project.buildProjectId || codeDirtyRef.current) {
+        throw new Error("Project changed since this tab loaded. Save or reload before retrying AI generation.");
       }
+      checkRepair();
       const attempt = await getOrCreateAiBrowserAttempt({
         storage:window.sessionStorage, projectId:props.project.buildProjectId,
         sourceVersion:current.sourceVersion, prompt:submission.prompt,
@@ -702,6 +905,7 @@ export default function ProjectBuilderShell(props: {
         previousInstructions:previousAssistantInstructions.current.slice(-6),
         conversation:precedingHistory,
       });
+      control.check();
       const billingOperationId=attempt.id;
       if (attempt.recovered && attempt.conversation === null &&
           requestConversationRef.current?.operationId !== billingOperationId) {
@@ -712,7 +916,7 @@ export default function ProjectBuilderShell(props: {
         try {
           const auditResponse = await fetch(
             `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/attempt-status?operationId=${encodeURIComponent(billingOperationId)}`,
-            {credentials:"same-origin",cache:"no-store"});
+            {credentials:"same-origin",cache:"no-store",signal:control.signal});
           const audit = await auditResponse.json().catch(()=>null) as {ok?:boolean; state?:string}|null;
           if (auditResponse.ok && audit?.ok) {
             auditMessage = audit.state === "held" ? "A credit reservation is still held and requires reconciliation." :
@@ -720,6 +924,7 @@ export default function ProjectBuilderShell(props: {
               "No completed reservation is recorded; this does not establish that the model request never ran.";
           }
         } catch { /* Audit unavailable: always fail closed. */ }
+        control.check();
         throw new Error(`The interrupted AI attempt needs review. ${auditMessage} No new AI request was sent or billed by this retry.`);
       }
       // Resumed requests use ONLY the frozen original context; a refreshed
@@ -738,9 +943,10 @@ export default function ProjectBuilderShell(props: {
       };
       // A model interprets the *complete* request and conversation context.
       // Local keyword lists do not decide whether the user meant edit/rebuild/settings.
+      checkRepair();
       const intentResponse = await fetch(
         `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/intent`,
-        { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", [ZOE_AI_OPERATION_HEADER]: billingOperationId },
+        { method: "POST", credentials: "same-origin", signal: control.signal, headers: { "Content-Type": "application/json", [ZOE_AI_OPERATION_HEADER]: billingOperationId },
           body: JSON.stringify({ prompt: submission.prompt, baseVersion: current.sourceVersion,
             previousInstructions: attempt.previousInstructions,
             conversation: conversationForAttempt }) },
@@ -748,6 +954,7 @@ export default function ProjectBuilderShell(props: {
       const intentResult = await intentResponse.json().catch(() => null) as {
         ok?: boolean; code?: string; message?: string; intent?: ZoeSemanticIntent;
       } | null;
+      control.check();
       if (intentResponse.status === 503 && intentResult?.code === "SESSION_AUTHORITY_UNAVAILABLE") {
         throw new Error(AUTHORITY_UNAVAILABLE_MESSAGE);
       }
@@ -757,14 +964,97 @@ export default function ProjectBuilderShell(props: {
       }
       if(intentResult?.code === "BUILD_AI_EDIT_NOT_ENTITLED") throw new Error(AI_EDIT_ACCESS_MESSAGE);
       if(intentResult?.code === "BUILD_AI_BILLING_NOT_READY")
-        throw new Error("Metered Zoé interpretation is not yet approved; no intent AI request was executed. Check ZoeBuild Billing for readiness.");
+        throw new Error(AI_INTENT_BILLING_MESSAGE);
       if(isAiCreditShortageCode(intentResult?.code))throw new ZoeAiCreditShortageError();
       if (!intentResponse.ok || !intentResult?.ok || !intentResult.intent) {
         throw new Error(intentResult?.message ?? intentResult?.code ?? "Zoé could not interpret the request.");
       }
       const semantic = intentResult.intent;
+      let placementAssetId:string|undefined;
+      let placementUsage:ZoeSemanticIntent["placementUsage"];
+      checkRepair();
+      if (repair && semantic.action !== "edit") {
+        commitCompletedAttempt();
+        throw new Error("The repair did not resolve to a targeted edit. No source was changed.");
+      }
       if (submission.files.length && semantic.action !== "full_rebuild") {
         throw new Error("This request includes media, but this action does not support media. The attachment was not sent to the editor or silently ignored.");
+      }
+      // Media is another semantic action of this same composer, never a
+      // separate form or a source mutation. Reuse the durable browser attempt.
+      if (semantic.action === "generate_video") {
+        setVideoActivity({projectId:props.project.buildProjectId,jobId:billingOperationId,submitting:false});
+        if(!semantic.video){commitCompletedAttempt();setThinkingPhase("checking");setThinkingSummary("");addMessage("Video generation is not enabled. No video or image was generated, and no source was changed.");return;}
+        const scope=chatScopeRef.current;
+        const epoch=chatScopeEpochRef.current;
+        const stillCurrent=()=>scope!==null && currentChatProjectRef.current===props.project.buildProjectId &&
+          chatScopeEpochRef.current===epoch && matchingZoeVersionScope(chatScopeRef.current,scope) && previewSourceTokenRef.current===current.sourceVersion && !codeDirtyRef.current;
+        control.check();if(!stillCurrent())return;
+        // A previously confirmed rejection closes this logical attempt. Do not
+        // reuse its ID for a new paid dispatch even if a later quota window opens.
+        if(chatHistoryRef.current.some((_,index)=>videoChatRejectionAt(chatHistoryRef.current,index,props.project.buildProjectId)?.jobId===billingOperationId)){
+          await historyWritesRef.current;control.check();if(!stillCurrent())return;
+          commitCompletedAttempt();setThinkingSummary("");setThinkingPhase("checking");
+          addMessage("The previous video request was not started. Submit a new request when the pilot limit allows it.");return;
+        }
+        setVideoActivity({projectId:props.project.buildProjectId,jobId:billingOperationId,submitting:true});
+        const receipt=zoeVideoChatReceipt(billingOperationId);
+        // Persist the job reference before dispatch. Refresh can recover it even
+        // if the provider accepted the request but the browser lost the reply.
+        if(!chatHistoryRef.current.some(turn=>turn.role==="assistant"&&turn.text===receipt))addMessage(receipt);
+        await historyWritesRef.current;control.check();if(!stillCurrent())return;
+        mediaScopeStillCurrent=stillCurrent;mediaDispatched=true;
+        setThinkingPhase("model_requested");setThinkingSummary("Submitting video generation…");
+        try{
+          await requestZoeChatVideo({projectId:props.project.buildProjectId,requestId:billingOperationId,video:semantic.video,signal:control.signal});
+        }catch(error){
+          if(!(error instanceof ZoeVideoDispatchRejected))throw error;
+          control.check();if(!stillCurrent())return;
+          // Append the exact job-linked rejection through the existing scoped
+          // history API. Only release the attempt once its terminal turn is saved.
+          addMessage(zoeVideoChatRejectionReceipt(error.rejection));
+          await historyWritesRef.current;control.check();if(!stillCurrent())return;
+          commitCompletedAttempt();setThinkingSummary("");setThinkingPhase("checking");return;
+        }
+        control.check();if(!stillCurrent())return;
+        commitCompletedAttempt();setThinkingSummary("");setThinkingPhase("checking");
+        return;
+      }
+      if (semantic.action === "place_video") {
+        placementAssetId=semantic.placementAssetId;placementUsage=semantic.placementUsage;
+        if(!placementAssetId||!placementUsage)throw Error("No video was selected for placement.");
+      }
+      if (semantic.action === "place_image") {placementAssetId=semantic.placementAssetId;placementUsage=semantic.placementUsage;}
+      if (semantic.action === "place_image" && !placementAssetId) throw Error("No image was selected for placement.");
+      if (semantic.action === "generate_image" || semantic.action === "edit_image") {
+        const scope = chatScopeRef.current;
+        const epoch = chatScopeEpochRef.current;
+        const stillCurrent = () => scope !== null && currentChatProjectRef.current === props.project.buildProjectId &&
+          chatScopeEpochRef.current === epoch && matchingZoeVersionScope(chatScopeRef.current,scope) && previewSourceTokenRef.current === current.sourceVersion && !codeDirtyRef.current;
+        control.check();
+        if (!stillCurrent() || !semantic.image || (semantic.action==="edit_image" && !semantic.image.referenceAssetId)) throw new Error("The image request or saved project changed. No image request was sent.");
+        setThinkingPhase("model_requested");
+        setThinkingSummary(semantic.action === "edit_image" ? "Editing image (local paid provider pilot)…" : "Generating image (local paid provider pilot)…");
+        mediaScopeStillCurrent = stillCurrent;
+        mediaDispatched = true;
+        const assetId = await requestZoeChatImage({projectId:props.project.buildProjectId,
+          requestId:billingOperationId,image:semantic.image,signal:control.signal});
+        control.check();
+        if (!stillCurrent()) return;
+        window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:props.project.buildProjectId}}));
+        addMessage(`Generated image saved to project assets.\n\nAsset: ${assetId}\n\nApplication source is unchanged.`);
+        await historyWritesRef.current;
+        control.check();
+        if (!stillCurrent()) return;
+        if(semantic.imagePlacement!=="website") {
+          commitCompletedAttempt();
+          // A completed media-only request is not an unfinished source proposal.
+          setThinkingSummary("");
+          setThinkingPhase("checking");
+          return;
+        }
+        placementAssetId=assetId;
+        setThinkingSummary("Preparing the requested website placement…");
       }
       // History advances only after the whole logical request succeeds.
 
@@ -780,12 +1070,13 @@ export default function ProjectBuilderShell(props: {
         setThinkingPhase("model_requested");
         const answerResponse = await fetch(
           `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/answer`,
-          {method:"POST",credentials:"same-origin",
+          {method:"POST",credentials:"same-origin",signal:control.signal,
             headers:{"Content-Type":"application/json","Accept":"text/event-stream",
               [ZOE_AI_OPERATION_HEADER]:billingOperationId},
             body:JSON.stringify({prompt:submission.prompt,baseVersion:current.sourceVersion,
               conversation:conversationForAttempt})},
         );
+        control.check();
         if (answerResponse.status === 401) {
           setAssistantAuthNeeded(true);
           throw new Error("Zoé could not verify your session. Reconnect to continue.");
@@ -793,14 +1084,18 @@ export default function ProjectBuilderShell(props: {
         if (!answerResponse.ok) {
           const failure = await answerResponse.json().catch(()=>null) as
             {code?:string;message?:string} | null;
+          control.check();
           if (answerResponse.status === 503 && failure?.code === "SESSION_AUTHORITY_UNAVAILABLE")
             throw new Error(AUTHORITY_UNAVAILABLE_MESSAGE);
+          if (failure?.code === "BUILD_AI_EDIT_NOT_ENTITLED") throw new Error(AI_EDIT_ACCESS_MESSAGE);
+          if (failure?.code === "BUILD_AI_BILLING_NOT_READY") throw new Error(AI_ANSWER_BILLING_MESSAGE);
           if (isAiCreditShortageCode(failure?.code)) throw new ZoeAiCreditShortageError();
           throw new Error(failure?.message ?? failure?.code ?? "Zoé could not complete its answer.");
         }
         // Do not store a partial answer after a dropped connection. The server
         // has already settled generation before releasing visible content.
         const completeAnswer = await readZoeAnswerEventStream(answerResponse);
+        control.check();
         commitCompletedAttempt();
         addMessage(completeAnswer);
         return;
@@ -838,28 +1133,32 @@ export default function ProjectBuilderShell(props: {
         setSettingsOpen(true);
         return;
       }
-      if (semantic.action === "edit") {
+      if (semantic.action === "edit" || placementAssetId) {
+        if (placementAssetId && (codeDirtyRef.current || currentChatProjectRef.current!==props.project.buildProjectId || previewSourceTokenRef.current!==current.sourceVersion || chatScopeRef.current?.sourceVersion!==current.sourceVersion)) throw Error("The media placement scope changed. No website change was saved.");
         if (codeDirty) throw new Error("Save or discard unsaved editor changes before preparing an AI edit.");
         if (current.sourceVersion !== previewSourceVersion) throw new Error("Project changed since this tab loaded. Reload before editing.");
         if (submission.files.length) throw new Error("Targeted source edits do not yet accept media. Nothing was silently dropped.");
         setThinkingPhase("model_requested");
         const editResponse = await fetch(
           `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/edit`,
-          { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "Accept": "text/event-stream", [ZOE_AI_OPERATION_HEADER]: billingOperationId },
+          { method: "POST", credentials: "same-origin", signal: control.signal, headers: { "Content-Type": "application/json", "Accept": "text/event-stream", [ZOE_AI_OPERATION_HEADER]: billingOperationId },
             body: JSON.stringify({ prompt: submission.prompt, baseVersion: current.sourceVersion,
               pagePath: semantic.pagePath === "none" ? null : semantic.pagePath,
+              ...(placementAssetId?{placementAssetId,...(placementUsage?{placementUsage}:{})}:{}),
               conversation: conversationForAttempt }) },
         );
+        control.check();
         const streamed = editResponse.ok && editResponse.headers.get("content-type")?.includes("text/event-stream") === true
           ? await readZoeEditEventStream({response:editResponse,
-              onReasoning: delta => setThinkingSummary(text => (text + delta).slice(0, 12_000)),
-              onStatus: setThinkingPhase}) : null;
+              onReasoning: delta => { if (!control.signal.aborted) setThinkingSummary(text => (text + delta).slice(0, 12_000)); },
+              onStatus: phase => { if (!control.signal.aborted) setThinkingPhase(phase); }}) : null;
         const editResult = streamed ? {ok:true, proposal:streamed.proposal,
           clarification:streamed.clarification} :
           await editResponse.json().catch(() => null) as {
             ok?: boolean; message?: string; code?: string; proposal?: ZoeSourceEditProposal | null;
             clarification?: string | null;
           } | null;
+        control.check();
         if (streamed?.reasoningSummary) setThinkingSummary(streamed.reasoningSummary);
         if (editResponse.status === 503 && editResult?.code === "SESSION_AUTHORITY_UNAVAILABLE") {
           throw new Error(AUTHORITY_UNAVAILABLE_MESSAGE);
@@ -872,7 +1171,7 @@ export default function ProjectBuilderShell(props: {
           throw new Error(AI_EDIT_ACCESS_MESSAGE);
         }
         if(editResult?.code === "BUILD_AI_BILLING_NOT_READY")
-          throw new Error("Metered targeted editing is not yet approved. No targeted edit was executed. The earlier intent request may already have used credits; check wallet activity before retrying.");
+          throw new Error(AI_EDIT_BILLING_MESSAGE);
         if(isAiCreditShortageCode(editResult?.code))throw new ZoeAiCreditShortageError();
         if (editResponse.ok && editResult?.ok &&
             typeof editResult.clarification === "string" && editResult.clarification.trim()) {
@@ -887,8 +1186,50 @@ export default function ProjectBuilderShell(props: {
         if (!editResponse.ok || !editResult?.ok || !editResult.proposal) {
           throw new Error(editResult?.message ?? editResult?.code ?? "Zoé could not propose a targeted edit.");
         }
-        acceptReviewedProposal(editResult.proposal);
+        const reviewedProposal:ZoeMediaSourceEditProposal=placementAssetId?{...editResult.proposal,placementAssetId,...(placementUsage?{placementUsage}:{})}:editResult.proposal;
+        if(placementAssetId && (currentChatProjectRef.current!==props.project.buildProjectId || previewSourceTokenRef.current!==current.sourceVersion || codeDirtyRef.current || chatScopeRef.current?.sourceVersion!==current.sourceVersion))throw Error("The media placement scope changed. No website change was saved.");
+        if (repair && (!repairStillCurrent() || !isScopedZoeRepair(editResult.proposal,repair))) {
+          commitCompletedAttempt();
+          throw new Error("Repair exceeded the original edit scope or the source changed. No source was changed.");
+        }
+        if (repair) acceptReviewedProposal(editResult.proposal,repair);
+        else if (placementAssetId) acceptReviewedProposal(reviewedProposal);
+        else acceptReviewedProposal(editResult.proposal);
         commitCompletedAttempt();
+        if (repair && automaticRepair && autoRepairEnabledRef.current && !attempt.recovered && repairStillCurrent()) {
+          control.check();
+          control.beginSave();
+          setAssistantRequestPhase("saving");
+          setAssistantChecking(false);
+          addMessage("I've prepared a bounded repair. The isolated Worker must compile it before it can be saved.");
+          await applyPendingFileEdit(editResult.proposal,"fresh-auto");
+          return;
+        }
+        if (repair) {
+          addMessage(describeZoeActionReceipt({kind:"source-proposed",
+            summary:editResult.proposal.summary,fileCount:editResult.proposal.edits.length}));
+          return;
+        }
+        const autoApplyPolicy = localEditMode
+          ? (input: Parameters<typeof mayAutoApplyPresentationEdit>[0]) =>
+              mayAutoApplyPresentationEdit(input) || mayAutoApplyPresentationCreation(input)
+          : mayAutoApplyStyleEdit;
+        if (autoApplyPolicy({
+          enabled: autoApplyRequested, fresh: !attempt.recovered,
+          stackId: current.stackId, sourceVersion: previewSourceTokenRef.current,
+          chatSourceVersion: chatScopeRef.current?.sourceVersion,
+          dirty: codeDirtyRef.current, proposal: reviewedProposal,
+        })) {
+          // Keep the originating AI lock held through the same verified apply.
+          // The proposal argument avoids reading React state before its next render.
+          control.beginSave();
+          setAssistantRequestPhase("saving");
+          addMessage(`I've prepared ${editResult.proposal.edits.length} ${editResult.proposal.edits.length === 1 ? "file change" : "file changes"}. I'll validate the changes before saving.`);
+          setAssistantChecking(false);
+          if (placementAssetId) await applyPendingFileEdit(reviewedProposal, "fresh-auto");
+          else await applyPendingFileEdit(editResult.proposal, "fresh-auto");
+          return;
+        }
         addMessage(describeZoeActionReceipt({kind:"source-proposed",
           summary:editResult.proposal.summary,fileCount:editResult.proposal.edits.length}));
         return;
@@ -908,6 +1249,8 @@ export default function ProjectBuilderShell(props: {
           "User instruction:", submission.prompt,
         ].join("\n"),
       }, billingOperationId);
+      // The shared plan helper may finish after Stop; never consume its late result.
+      control.check();
       // A paid model may still propose a legacy/static runtime. Do not offer
       // an apply action that would destroy the existing React project.
       if (current.stackId && plan.specification.stackId !== current.stackId) {
@@ -923,11 +1266,26 @@ export default function ProjectBuilderShell(props: {
         "Full regeneration proposal: applying this will replace existing source, not patch selected files. This plan has not been applied to project source yet.",
       ));
     } catch (error) {
+      if (control.signal.aborted) {
+        if (currentChatProjectRef.current === props.project.buildProjectId) {
+          if (resumed) {
+            deferredAssistantSubmission.current = null;
+            deferredHistoryRef.current = null;
+            setHasDeferredAssistantSubmission(false);
+          }
+          setAssistantStopNotice(mediaDispatched ? "Media request stopped in this chat. The provider may still finish, save an asset, or incur charges." : "Request stopped before saving. AI work already sent may still finish and use credits.");
+        }
+        return;
+      }
+      if (mediaDispatched && !mediaScopeStillCurrent?.()) return;
       // Let the composer show the inline funding prompt. Preserve its draft and media.
       if(isAiCreditShortage(error))throw error;
       addMessage(error instanceof Error ? error.message : "Zoé could not check the current project.");
     } finally {
       assistantRequestInFlight.current = false;
+      assistantControlRef.current = null;
+      setAssistantRequestPhase(null);
+      setVideoActivity(value=>value?{...value,submitting:false}:null);
       setAssistantChecking(false);
     }
   }
@@ -935,56 +1293,115 @@ export default function ProjectBuilderShell(props: {
   async function refreshAfterSuccessfulApply(
     expectedVersion: number,
     approvedEdits?: ZoeSourceEditProposal["edits"],
-    options?: Readonly<{ deferChatForHistoryRestore?: boolean }>,
+    options?: Readonly<{ deferChatForHistoryRestore?: boolean; placement?:ZoeMediaPlacementReceipt }>,
   ): Promise<readonly string[]> {
-    const latest = await fetchAuthoritativeAppliedProject({
-      buildProjectId: props.project.buildProjectId,
-      expectedSourceVersion: expectedVersion,
-    });
-    // A version match is insufficient: check each file actually matches the
-    // approved proposal, before replacing any in-memory editor/preview state.
-    const verifiedPaths = approvedEdits ? verifyAppliedZoeSource(latest.workspace, approvedEdits) : [];
-    // Do not overwrite manual edits that appeared while a server apply was running.
-    if (codeDirtyRef.current) throw new Error("APPLIED_EDITOR_BECAME_DIRTY");
-    setEditorProject({...latest, workspace:preserveVersionWorkspaceView(latest.workspace,editorViewRef.current)});
-    setPreviewWorkspace(latest.workspace);
-    setPreviewSourceVersion(latest.sourceVersion);
-    previewSourceTokenRef.current = latest.sourceVersion;
-    setSavedBuildResult(null);
-    setSavedBuildError(null);
-    codeDirtyRef.current = false;
-    setCodeDirty(false);
-    setEditorHydrationEpoch(current => current + 1);
-    // History restores have already established a new authoritative source.
-    // Chat has its own sourceVersion-keyed effect below: do not await a second
-    // scope/history fetch in the History onRestored callback. Immediately
-    // invalidate the previous version's chat before that effect executes.
-    if (options?.deferChatForHistoryRestore) {
-      chatScopeRef.current = null;
-      setChatSavedVersion(null);
-      historyLoadRef.current = null;
-      chatHistoryRef.current = [];
-      setMessages([]);
-      setChatHistoryError(null);
-      return verifiedPaths;
-    }
-    // Non-history apply paths retain their existing verified chat sequence.
-    // A successful save starts a new saved-version conversation. History
-    // reconciliation is not allowed to undo the server-authoritative source.
+    const started = performance.now();
+    const initialVersion = previewSourceTokenRef.current;
+    const initialEpoch = chatScopeEpochRef.current;
+    // Ordinary forward saves usually select their new revision. Speculate only
+    // on a read: the history endpoint must confirm BOTH tokens before the
+    // candidate is accepted. Restored/repair heads use the existing fallback.
+    const forwardScope = approvedEdits && !options?.deferChatForHistoryRestore && expectedVersion > initialVersion
+      ? decodeZoeVersionChatScope({sourceVersion:expectedVersion,savedVersion:expectedVersion}) : null;
+    const forwardSnapshot = forwardScope ? readChatSnapshot(forwardScope,initialEpoch) : null;
+    const confirmedSnapshot = forwardSnapshot
+      ? forwardSnapshot.promise.then(() => forwardScope, () => null) : undefined;
+    // Coalesce the scope and snapshot with the normal source-version effect.
+    // Do not activate until the exact saved files and dirty-state fence pass.
+    const prefetch = approvedEdits && !options?.deferChatForHistoryRestore
+      ? readChatScope(expectedVersion,confirmedSnapshot) : null;
+    let sourceMs = 0, chatMs = 0;
+    let prefetchOpen = true;
+    const prefetchState: {snapshot: ReturnType<typeof readChatSnapshot> | null} = {snapshot:null};
+    // Start the exact revision's transcript as soon as its scope is known,
+    // even while the authoritative workspace is still arriving. This is a
+    // read only; activation remains fenced below by saved bytes and epoch.
+    if (prefetch) void prefetch.promise.then(scope => {
+      if (!scope || !prefetchOpen || currentChatProjectRef.current !== props.project.buildProjectId ||
+          chatScopeEpochRef.current !== initialEpoch) return;
+      prefetchState.snapshot = readChatSnapshot(scope,initialEpoch);
+      void prefetchState.snapshot.promise.catch(() => {});
+    }).catch(() => {});
     try {
-      if (await resolveChatScope(expectedVersion)) await ensureChatHistoryLoaded();
-      else throw new Error("Chat source mismatch");
-    } catch {
-      if (previewSourceTokenRef.current === expectedVersion) {
+      const latest = await fetchAuthoritativeAppliedProject({
+        buildProjectId: props.project.buildProjectId,
+        expectedSourceVersion: expectedVersion,
+      });
+      // A version match is insufficient: check each file actually matches the
+      // approved proposal, before replacing any in-memory editor/preview state.
+      const verifiedPaths = approvedEdits ? verifyAppliedZoeSource(latest.workspace, approvedEdits) : [];
+      if(options?.placement)await verifyZoeMediaPlacement(latest.workspace,options.placement);
+      // Do not overwrite manual edits that appeared while a server apply was running.
+      if (codeDirtyRef.current) throw new Error("APPLIED_EDITOR_BECAME_DIRTY");
+      if (currentChatProjectRef.current !== props.project.buildProjectId ||
+          previewSourceTokenRef.current !== initialVersion || chatScopeEpochRef.current !== initialEpoch)
+        throw new Error("APPLIED_EDITOR_CHANGED");
+      sourceMs = performance.now() - started;
+      setEditorProject({...latest, workspace:preserveVersionWorkspaceView(latest.workspace,editorViewRef.current)});
+      setPreviewWorkspace(latest.workspace);
+      setPreviewSourceVersion(latest.sourceVersion);
+      previewSourceTokenRef.current = latest.sourceVersion;
+      invalidateSavedRevisionDiagnostics();
+      codeDirtyRef.current = false;
+      setCodeDirty(false);
+      setEditorHydrationEpoch(current => current + 1);
+      // History restores have already established a new authoritative source.
+      // Chat has its own sourceVersion-keyed effect below: do not await a second
+      // scope/history fetch in the History onRestored callback. Immediately
+      // invalidate the previous version's chat before that effect executes.
+      if (options?.deferChatForHistoryRestore) {
+        chatScopeEpochRef.current += 1;
+        // Even an identical-source restore can change the active history selection.
+        setChatScopeRefreshEpoch(value => value + 1);
         chatScopeRef.current = null;
         setChatSavedVersion(null);
         historyLoadRef.current = null;
         chatHistoryRef.current = [];
+        // Do not show abandoned turns while the new selection is loading.
+        previousAssistantInstructions.current = [];
+        deferredHistoryRef.current = null;
+        deferredAssistantSubmission.current = null;
+        setHasDeferredAssistantSubmission(false);
+        setMessageDraft(undefined);
+        chatFollowRef.current = true;
+        chatScrollIntentRef.current = null;
         setMessages([]);
-        setChatHistoryError("The saved files are current, but their conversation couldn't load. AI is paused.");
+        setChatHistoryError(null);
+        return verifiedPaths;
       }
+      // Non-history apply paths retain their existing verified chat sequence.
+      // The concurrent scope read is shared with the source-version effect.
+      // A successful save loads the new bucket and its proven transcript prefix.
+      // History reconciliation must not undo the server-authoritative source.
+      const chatStarted = performance.now();
+      try {
+        if (await resolveChatScope(expectedVersion)) await ensureChatHistoryLoaded();
+        else throw new Error("Chat source mismatch");
+      } catch {
+        if (previewSourceTokenRef.current === expectedVersion) {
+          chatScopeRef.current = null;
+          setChatSavedVersion(null);
+          historyLoadRef.current = null;
+          chatHistoryRef.current = [];
+          setMessages([]);
+          setChatHistoryError("The saved files are current, but their conversation couldn't load. AI is paused.");
+        }
+      }
+      chatMs = performance.now() - chatStarted;
+      return verifiedPaths;
+    } finally {
+      prefetchOpen = false;
+      // Release speculative reads even if source verification failed. A late
+      // scope response cannot start another speculative request after exit.
+      const snapshot = prefetchState.snapshot;
+      if (snapshot) chatSnapshotReadRef.current.release(snapshot.key,snapshot.promise);
+      if (forwardSnapshot) chatSnapshotReadRef.current.release(forwardSnapshot.key,forwardSnapshot.promise);
+      if (prefetch) chatScopeReadRef.current.release(prefetch.key,prefetch.promise);
+      if (process.env.NODE_ENV === "development") console.info("[ZOE-AI-HYDRATE]",JSON.stringify({
+        sourceVersion:expectedVersion,sourceMs:Math.round(sourceMs),chatMs:Math.round(chatMs),
+        totalMs:Math.round(performance.now()-started),
+      }));
     }
-    return verifiedPaths;
   }
 
   // Trusted preview preparation is automatic. A blocked historical dependency
@@ -995,84 +1412,187 @@ export default function ProjectBuilderShell(props: {
   );
 
   async function verifySavedReactBuild() {
-    // A manual, non-AI action. Never replace working preview or send unsaved source.
-    if (verifyingSavedBuild) return;
-    if (codeDirtyRef.current || assistantRequestInFlight.current || applyingFileEdit || applyingPlan) {
+    // One explicit, non-AI saved-source check. Never trust an advisory Vite
+    // frame as a compiler result or trigger a second build automatically.
+    if (verifyingSavedBuild || diagnosticFenceRef.current.busy()) return;
+    if (codeDirtyRef.current || assistantRequestInFlight.current || applyingFileEdit || applyingPlan ||
+        sourceApplyInFlightRef.current || historySwitch || pendingFileEdit || pendingPlan) {
       setSavedBuildError("Save code and finish any active operation before verifying the saved build.");
       return;
     }
+    const sourceVersion = previewSourceTokenRef.current;
+    const fence = diagnosticFenceRef.current;
+    const scope = {projectId:props.project.buildProjectId,sourceVersion};
+    const ticket = fence.begin(scope);
+    if (!ticket) return;
+    const isCurrent = () => fence.isCurrent(ticket,{projectId:currentChatProjectRef.current,
+      sourceVersion:previewSourceTokenRef.current},codeDirtyRef.current);
     setVerifyingSavedBuild(true);
     setSavedBuildError(null);
     setSavedBuildResult(null);
-    const sourceVersion = previewSourceVersion;
     try {
       const response = await fetch(
-        `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/verify-build`,
+        `/api/build/projects/${encodeURIComponent(scope.projectId)}/assistant/verify-build`,
         {method:"POST", credentials:"same-origin", headers:{"Content-Type":"application/json"},
           body:JSON.stringify({sourceVersion})},
       );
-      const result = await response.json().catch(()=>null) as {
-        ok?:boolean; code?:string; message?:string;
-        verification?:{state:"passed"|"failed"|"not-run"; reason:string; message?:string; sourceVersion:number; runtimeSmoke?:{state:"passed"|"failed"}};
-      } | null;
-      if (!response.ok || !result?.ok || !result.verification) {
-        throw new Error(result?.message ?? result?.code ?? "Saved build verification unavailable.");
+      const result: unknown = await response.json().catch(()=>null);
+      if (!isCurrent()) return;
+      if (!response.ok) {
+        throw new Error(describeZoeSavedRevisionHttpFailure(response.status,result));
       }
-      if (result.verification.sourceVersion !== sourceVersion)
-        throw new Error("The returned verification does not match the requested source version.");
-      setSavedBuildResult({version:sourceVersion, state:result.verification.state,
-        reason:result.verification.reason, message:result.verification.message ?? "",
-        runtimeState:result.verification.runtimeSmoke?.state});
+      const verified = readZoeSavedRevisionDiagnostic(result,scope,props.project.stackId === "tanstack-start-v1");
+      if (!verified) throw new Error("The returned verification could not be bound to this saved source revision.");
+      setSavedBuildResult(verified);
     } catch (error) {
-      setSavedBuildError(error instanceof Error ? error.message : "Saved build verification unavailable.");
-    } finally {setVerifyingSavedBuild(false);}
+      if (isCurrent()) setSavedBuildError(error instanceof Error ? error.message : "Saved build verification unavailable.");
+    } finally {fence.finish(ticket);setVerifyingSavedBuild(false);}
   }
 
-  async function applyPendingFileEdit() {
-    if (!pendingFileEdit || applyingFileEdit) return;
-    if (codeDirty || previewSourceVersion !== pendingFileEdit.baseVersion) {
+  function prepareSavedRevisionRepair(automatic = false) {
+    const applied=lastAppliedRevision;
+    const key=JSON.stringify([props.project.buildProjectId,previewSourceTokenRef.current]);
+    if (!applied || currentChatProjectRef.current!==props.project.buildProjectId ||
+        (automatic && (!autoRepairEnabledRef.current || !hasZoeScopedCompilerEvidence(savedBuildResult,applied))) ||
+        !canPrepareZoeRepair({applied,diagnostic:savedBuildResult,
+      projectId:currentChatProjectRef.current,sourceVersion:previewSourceTokenRef.current,
+      activeSavedVersion:chatScopeRef.current?.savedVersion,
+      blocked:codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current ||
+        applyingFileEdit || applyingPlan || verifyingSavedBuild || diagnosticFenceRef.current.busy() ||
+        Boolean(historySwitch || pendingFileEdit || pendingPlan), attempted:repairAttemptsRef.current.has(key)})) return;
+    // Explicit repair click or the separate session opt-in authorizes one
+    // billable targeted request. No raw compiler/Vite output enters the prompt.
+    const locations=hasZoeScopedCompilerEvidence(savedBuildResult,applied)
+      ? savedBuildResult?.compilerLocations?.map(item=>`${item.code} at ${item.path}:${item.line}:${item.column}`).join("; ") : undefined;
+    repairAttemptsRef.current.add(key);
+    setRepairAttempted(key);
+    void planChange({files:[],prompt:`Prepare a minimal targeted repair of saved source v${applied.sourceVersion}. The isolated saved build was rejected. ${locations ? `Verified compiler locations: ${locations}.` : "The exact cause is not confirmed."} Inspect only the existing files from the last AI edit: ${applied.editedPaths.join(", ")}. Fix a clear source issue only if you can identify it. Preserve all intended features, layout, data and existing functionality. Do not create files, change dependencies, settings or infrastructure, or regenerate the project. If no clear fix is possible, ask for clarification.`},false,undefined,applied,automatic).catch(error=>{
+      if (currentChatProjectRef.current===applied.projectId) addMessage(isAiCreditShortage(error) ? "Repair needs additional AI credits. No repair was saved." : "Repair could not complete. Review the saved revision or use Undo.");
+    });
+  }
+
+  // Finish the base-version conversation before a source mutation. Never
+  // move a stale turn to another version or weaken the server's CAS fence.
+  async function prepareReviewedSourceApply(baseVersion: number) {
+    await historyWritesRef.current;
+    if (codeDirtyRef.current || previewSourceTokenRef.current !== baseVersion ||
+        chatScopeRef.current?.sourceVersion !== baseVersion) {
+      throw new Error("The source or conversation changed. Reload the saved version before applying the proposal.");
+    }
+  }
+
+  // A successful source mutation has already advanced the server's CAS token.
+  // Record the completion only in the newly verified conversation scope.
+  async function recordAppliedSourceReceipt(savedVersion: number, message: string) {
+    await ensureChatHistoryLoaded();
+    if (currentChatProjectRef.current !== props.project.buildProjectId ||
+        chatScopeProjectRef.current !== props.project.buildProjectId ||
+        previewSourceTokenRef.current !== savedVersion ||
+        chatScopeRef.current?.sourceVersion !== savedVersion) {
+      throw new Error("Saved source conversation is not current.");
+    }
+    addMessage(message);
+    await historyWritesRef.current;
+  }
+
+  async function applyPendingFileEdit(
+    proposal: ZoeMediaSourceEditProposal | null = pendingFileEdit,
+    origin: "manual" | "fresh-auto" = "manual",
+  ) {
+    const pendingFileEdit = proposal;
+    const repairRecord=repairProposalRef.current;
+    const repair=repairRecord && repairRecord.proposal===proposal ? repairRecord.applied : undefined;
+    if (!pendingFileEdit || applyingFileEdit || applyingPlan || sourceApplyInFlightRef.current ||
+        assistantRequestInFlight.current !== (origin === "fresh-auto") ||
+        pendingFileEdit.buildVerification?.state === "failed") return;
+    if (codeDirtyRef.current || previewSourceTokenRef.current !== pendingFileEdit.baseVersion) {
       setApplyPlanError("Unsaved or newer changes exist. Save/reload and request a new proposal.");
       return;
     }
+    // The current authoritative receipt verifier supports at most this many files.
+    // Fail before persistence rather than commit a batch the client cannot verify.
+    if (pendingFileEdit.edits.length > ZOE_EDIT_MAX_FILES) {
+      setApplyPlanError(`This editor can verify up to ${ZOE_EDIT_MAX_FILES} changed files in one revision. Request a smaller proposal; nothing was saved.`);
+      return;
+    }
+    sourceApplyInFlightRef.current = true;
     setApplyingFileEdit(true);
     setApplyPlanError(null);
+    const progress = createZoeApplyProgress({
+      now: () => performance.now(),
+      onStage: setTargetedApplyStage,
+      report: timing => {
+        if (process.env.NODE_ENV === "development") console.info("[ZOE-AI-APPLY]", JSON.stringify(timing));
+      },
+    });
+    let completed = false;
     try {
+      progress.begin("prepare");
+      await prepareReviewedSourceApply(pendingFileEdit.baseVersion);
+      if (repair && (!isScopedZoeRepair(pendingFileEdit,repair) ||
+          !matchesZoeAppliedRevision(repair,currentChatProjectRef.current,previewSourceTokenRef.current,chatScopeRef.current?.savedVersion)))
+        throw new Error("The repair scope changed. No source was saved.");
+      const previousSavedVersion = chatScopeRef.current?.savedVersion;
+      progress.begin("verify-save");
       const response = await fetch(
         `/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/edit`,
         { method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ baseVersion: pendingFileEdit.baseVersion,
+            ...(repair || pendingFileEdit.placementAssetId ? {requireWorkerVerification:true} : {}),
+            ...(pendingFileEdit.placementAssetId?{placementAssetId:pendingFileEdit.placementAssetId,...(pendingFileEdit.placementUsage?{placementUsage:pendingFileEdit.placementUsage}:{})}:{}),
             edits: pendingFileEdit.edits.map(({path, beforeSha256, content, create}) => ({ path, beforeSha256, content, create: create === true })) }) },
       );
-      const data = await response.json().catch(() => null) as { ok?: boolean; message?: string; code?: string; sourceVersion?: number } | null;
+      const data = await response.json().catch(() => null) as { ok?: boolean; message?: string; code?: string; sourceVersion?: number; productionBuild?: "passed" | "not-run";placement?:unknown } | null;
       if (!response.ok || !data?.ok) throw new Error(data?.message ?? data?.code ?? "Changes could not be applied.");
       const savedVersion = data.sourceVersion;
       if (typeof savedVersion !== "number" || !Number.isSafeInteger(savedVersion) || savedVersion < 1) {
         throw new Error("The edit was accepted but its saved source version could not be verified. Reload to inspect the server source before editing again.");
       }
+      progress.begin("hydrate");
       const approvedEdits = pendingFileEdit.edits;
       discardReviewedProposal();
-      addMessage(describeZoeActionReceipt({kind:"source-saved",sourceVersion:savedVersion}));
+      let verifiedPaths: readonly string[];
       try {
-        const verifiedPaths = await refreshAfterSuccessfulApply(savedVersion, approvedEdits);
-        addMessage(describeZoeActionReceipt({kind:"source-verified",
-          sourceVersion:savedVersion,verifiedPaths}));
-        setThinkingSummary("");
-        setThinkingPhase("checking");
+        const placement=pendingFileEdit.placementAssetId?readZoeMediaPlacementReceipt(data.placement,pendingFileEdit.placementAssetId):undefined;
+        if(placement?.usage!==pendingFileEdit.placementUsage)throw Error("Media placement receipt mismatch.");
+        verifiedPaths = await refreshAfterSuccessfulApply(savedVersion, approvedEdits, placement?{placement}:undefined);
       } catch {
-        // The PATCH already committed: never retry it or call the provider again.
-        // The browser is deliberately left untouched on an unverified refresh.
+        // The PATCH already committed: never retry it or write into the stale chat.
         setApplyPlanError("Edits were saved, but the source snapshot could not be verified or the editor became dirty. Do not reapply. Preserve unsaved work and refresh after resolving it.");
-        addMessage(describeZoeActionReceipt({kind:"source-sync-unverified"}));
+        return;
+      }
+      const activeSavedVersion = chatScopeRef.current?.savedVersion;
+      if (!pendingFileEdit.placementAssetId && typeof previousSavedVersion === "number" && typeof activeSavedVersion === "number" &&
+          previousSavedVersion !== activeSavedVersion && chatScopeRef.current?.sourceVersion === savedVersion &&
+          currentChatProjectRef.current === props.project.buildProjectId) {
+        setLastAppliedRevision({projectId:props.project.buildProjectId,sourceVersion:savedVersion,
+          previousSavedVersion:repair?.previousSavedVersion ?? previousSavedVersion,activeSavedVersion,
+          editedPaths:[...verifiedPaths],repairClosed:Boolean(repair)});
+      }
+      setThinkingSummary("");
+      setThinkingPhase("checking");
+      try {
+        progress.begin("receipt");
+        await recordAppliedSourceReceipt(savedVersion, describeZoeActionReceipt({kind:"source-verified",
+          sourceVersion:savedVersion,verifiedPaths,productionBuild:data.productionBuild}));
+        completed = true;
+      } catch {
+        setApplyPlanError("Your edits were saved and verified, but the completion message could not be saved. Do not reapply. Refresh to load the current conversation.");
       }
     } catch (error) {
       setApplyPlanError(error instanceof Error ? error.message : "Edits could not be applied.");
-    } finally { setApplyingFileEdit(false); }
+    } finally {
+      progress.finish(completed ? "completed" : "failed");
+      setTargetedApplyStage(null);
+      sourceApplyInFlightRef.current = false;
+      setApplyingFileEdit(false);
+    }
   }
 
   async function applyPendingPlan() {
     if (
       !pendingPlan ||
-      applyingPlan
+      applyingPlan || applyingFileEdit || sourceApplyInFlightRef.current || assistantRequestInFlight.current
     ) {
       return;
     }
@@ -1086,10 +1606,12 @@ export default function ProjectBuilderShell(props: {
       setApplyPlanError("Project source has changed since this plan was generated. Reload and request a new plan.");
       return;
     }
+    sourceApplyInFlightRef.current = true;
     setApplyingPlan(true);
     setApplyPlanError(null);
 
     try {
+      await prepareReviewedSourceApply(previewSourceVersion);
       const response =
         await fetch(
           `/api/build/projects/${encodeURIComponent(
@@ -1140,19 +1662,22 @@ export default function ProjectBuilderShell(props: {
         );
       }
 
-      addMessage(describeZoeActionReceipt({kind:"plan-applied",
-        sourceVersion:payload.apply.sourceVersion}));
-
       setPendingPlan(null);
       pendingPlanBaseVersion.current = null;
       try {
         await refreshAfterSuccessfulApply(payload.apply.sourceVersion);
-        // Successful application is reported in chat, not as a lingering proposal.
-        setThinkingSummary("");
-        setThinkingPhase("checking");
       } catch {
         // The apply command already succeeded; don't submit a second plan.
         setApplyPlanError("The plan was saved, but the updated workspace could not be loaded. Refresh this page before making another edit.");
+        return;
+      }
+      setThinkingSummary("");
+      setThinkingPhase("checking");
+      try {
+        await recordAppliedSourceReceipt(payload.apply.sourceVersion, describeZoeActionReceipt({kind:"plan-applied",
+          sourceVersion:payload.apply.sourceVersion}));
+      } catch {
+        setApplyPlanError("The plan was saved and loaded, but the completion message could not be saved. Do not reapply. Refresh to load the current conversation.");
       }
     } catch (error) {
       setApplyPlanError(
@@ -1161,9 +1686,35 @@ export default function ProjectBuilderShell(props: {
           : "Plan could not be applied.",
       );
     } finally {
+      sourceApplyInFlightRef.current = false;
       setApplyingPlan(false);
     }
   }
+
+  // Separate explicit session opt-in: normal successful edits do not spend
+  // on extra builds. One verification and at most one repair per original AI
+  // revision; no repair loop, no cross-project or dirty-source operation.
+  useEffect(() => {
+    const applied=lastAppliedRevision;
+    if (!autoRepairEnabled || !autoRepairEnabledRef.current || !applied || applied.repairClosed ||
+        props.project.stackId!=="tanstack-start-v1" || !observedViteError ||
+        observedViteError.projectId!==props.project.buildProjectId || observedViteError.sourceVersion!==previewSourceVersion ||
+        !matchesZoeAppliedRevision(applied,props.project.buildProjectId,previewSourceVersion,chatSavedVersion) ||
+        codeDirty || historySwitch || assistantChecking || applyingFileEdit || applyingPlan || verifyingSavedBuild || pendingFileEdit || pendingPlan ||
+        codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current || diagnosticFenceRef.current.busy() ||
+        currentChatProjectRef.current!==applied.projectId || previewSourceTokenRef.current!==applied.sourceVersion ||
+        chatScopeRef.current?.savedVersion!==applied.activeSavedVersion) return;
+    const key=JSON.stringify([applied.projectId,applied.sourceVersion]);
+    if (repairAttemptsRef.current.has(key)) return;
+    if (savedBuildResult?.projectId===applied.projectId && savedBuildResult.version===applied.sourceVersion) {
+      if (hasZoeScopedCompilerEvidence(savedBuildResult,applied)) prepareSavedRevisionRepair(true);
+      return;
+    }
+    if (autoVerificationAttemptsRef.current.has(key)) return;
+    autoVerificationAttemptsRef.current.add(key);
+    void verifySavedReactBuild();
+  },[autoRepairEnabled,lastAppliedRevision,observedViteError,previewSourceVersion,chatSavedVersion,codeDirty,historySwitch,
+    assistantChecking,applyingFileEdit,applyingPlan,verifyingSavedBuild,pendingFileEdit,pendingPlan,savedBuildResult,props.project.buildProjectId,props.project.stackId]);
 
   return (
     <ProjectPublishingProvider key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} initialDeployment={props.initialDeployment} privateHydrationAllowed={props.privateHydrationAllowed}>
@@ -1184,49 +1735,123 @@ export default function ProjectBuilderShell(props: {
         } : undefined}
         aria-label="Zoé project assistant"
       >
-        <header className="zb-project-assistant-header">
-        <Link
-          className="zb-project-rail-projects"
-          href={`/${encodeURIComponent(props.locale)}/projects`}
-          aria-label="Back to projects"
-          title="Projects"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-            focusable="false"
+        <div className="zb-project-assistant-top">
+          <header className="zb-project-assistant-header">
+          <Link
+            className="zb-project-rail-projects"
+            href={`/${encodeURIComponent(props.locale)}/projects`}
+            aria-label="Back to projects"
+            title="Projects"
           >
-            <path
-              d="M14.5 6.5 9 12l5.5 5.5"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path
+                d="M14.5 6.5 9 12l5.5 5.5"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </Link>
+
+            <div
+              className="zb-project-assistant-avatar"
+              aria-hidden="true"
+            >
+              Z
+            </div>
+
+
+            <div>
+              <strong>
+                Zoé
+              </strong>
+
+              <p>
+                {chatSavedVersion === null
+                  ? "Loading conversation…"
+                  : `Version ${chatSavedVersion}`}
+              </p>
+            </div>
+          </header>
+          {(props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") ? (
+            <ProjectRevisionHistory
+              buildProjectId={props.project.buildProjectId}
+              stackId={props.project.stackId}
+              currentVersion={previewSourceVersion}
+              openRequest={historyOpenRequest}
+              focusVersion={historyFocusVersion}
+              undoRequest={historyUndoRequest}
+              buildVerification={!pendingFileEdit ? (
+                <section className="zb-project-history-verification" aria-label="Verify saved build">
+                  <button type="button" className={`zb-project-assistant-apply ${actionStyles.primary}`}
+                    onClick={() => void verifySavedReactBuild()} aria-describedby="zoe-build-verification-help"
+                    disabled={verifyingSavedBuild || assistantChecking || applyingFileEdit || applyingPlan || codeDirty || Boolean(historySwitch) || Boolean(pendingPlan)}>
+                    {verifyingSavedBuild ? "Verifying saved build…" : "Verify saved build (no AI)"}
+                  </button>
+                  <p id="zoe-build-verification-help">Check saved source v{previewSourceVersion} without AI, publishing or restarting Preview.</p>
+                  {savedBuildError ? <p role="alert">{savedBuildError}</p> : null}
+                  {savedBuildResult?.projectId === props.project.buildProjectId &&
+                    savedBuildResult.version === previewSourceVersion && !codeDirty ? (
+                    <p role="status" data-testid="zoe-saved-build-verification">
+                      <strong>Saved build: {savedBuildResult.state === "passed" ? "Passed" :
+                        savedBuildResult.state === "failed" ? "Failed" : "Not verified"}.</strong>{" "}
+                      {savedBuildResult.message} ({savedBuildResult.reason})
+                      {props.project.stackId === "tanstack-start-v1" ? ` Runtime HTTP checks: ${savedBuildResult.runtimeState === "passed" ? "Passed" : savedBuildResult.runtimeState === "failed" ? "Failed" : "Not verified"}. Browser: not verified.` : ""}
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
+              disabled={hasDeferredAssistantSubmission || historySwitch?.sourceVersion === null || codeDirty || assistantChecking || applyingFileEdit || applyingPlan || verifyingSavedBuild || Boolean(pendingFileEdit) || Boolean(pendingPlan)}
+              onBeforeSwitch={async () => {
+                if (historyRestoreInFlightRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current || codeDirtyRef.current || diagnosticFenceRef.current.busy() || deferredAssistantSubmission.current) throw new Error("Finish or cancel Zoé's current request and save code before switching versions.");
+                const sourceAtConfirmation=previewSourceTokenRef.current;
+                await historyWritesRef.current;
+                if (historyRestoreInFlightRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current || codeDirtyRef.current || diagnosticFenceRef.current.busy() || deferredAssistantSubmission.current ||
+                    previewSourceTokenRef.current!==sourceAtConfirmation) throw new Error("The project changed before switching versions.");
+              }}
+              onSwitchStart={(version) => {
+                historyRestoreInFlightRef.current = true;
+                setLiveChatReply(null);
+                setLastAppliedRevision(null);
+                invalidateSavedRevisionDiagnostics();
+                setHistorySwitch({target:version,sourceVersion:null,restoreError:false});
+              }}
+              onSwitchFailure={(version, persisted) => {
+                // A committed-but-unhydrated switch needs reload, not an AI call.
+                if (!persisted) historyRestoreInFlightRef.current = false;
+                setHistorySwitch(current => current?.target === version
+                  ? (persisted ? {...current,restoreError:true} : null) : current);
+              }}
+              onStaleSource={reconcileStalePreview}
+              onRestored={async (savedVersion, fromVersion) => {
+                // The owner-scoped restore POST has already returned its saved
+                // source token. A later authoritative project/chat fetch must
+                // not leave the 45-second *unacknowledged restore* watchdog
+                // running while the selected version is already Current.
+                // Preview visibility still requires exact hydrated source and
+                // runner acknowledgement via historySwitchHasSettled.
+                setHistorySwitch(current => current?.target === fromVersion
+                  ? {...current,sourceVersion:savedVersion,restoreError:false}
+                  : current);
+                setRestoredVersionPinned(savedVersion);
+                await refreshAfterSuccessfulApply(savedVersion, undefined, {
+                  deferChatForHistoryRestore: true,
+                });
+                // Managed TanStack restores are source-only. The isolated browser
+                // pilot deliberately has no Runner, so a missing preview must
+                // never keep the Code editor behind a history transition.
+                if (props.project.stackId === "tanstack-start-v1") setHistorySwitch(null);
+                historyRestoreInFlightRef.current = false;
+              }}
             />
-          </svg>
-        </Link>
-
-          <div
-            className="zb-project-assistant-avatar"
-            aria-hidden="true"
-          >
-            Z
-          </div>
-
-
-          <div>
-            <strong>
-              Zoé
-            </strong>
-
-            <p>
-              {chatSavedVersion === null
-                ? "Loading this version's conversation…"
-                : `Version ${chatSavedVersion} conversation · design, build, and refine.`}
-            </p>
-          </div>
-        </header>
+          ) : null}
+        </div>
 
         <div className="zb-project-assistant-thread" ref={chatThreadRef}
           onScroll={onZoeChatThreadScroll}
@@ -1270,7 +1895,9 @@ export default function ProjectBuilderShell(props: {
           onPointerUp={() => { chatScrollbarDragYRef.current = null; }}
           onPointerCancel={() => { chatScrollbarDragYRef.current = null; }}
         >
-          {messages.length === 0 ? (
+           {chatSavedVersion === null ? (
+             <p role="status">{chatHistoryError ? "Conversation unavailable." : "Loading conversation…"}</p>
+           ) : messages.length === 0 ? (
             <div className="zb-project-assistant-empty">
               <strong>
                 What should we build next?
@@ -1285,19 +1912,99 @@ export default function ProjectBuilderShell(props: {
               (
                 message,
                 index,
-              ) => (
+              ) => {
+                const videoReceipt=readZoeVideoChatReceipt(message.role,message.text,props.project.buildProjectId);
+                const duplicateVideo=videoReceipt && messages.slice(0,index).some(turn=>turn.role==="assistant"&&turn.text===message.text);
+                const rejection=videoChatRejectionAt(messages,index,props.project.buildProjectId);
+                const rejectedVideo=videoReceipt&&isZoeVideoChatReceiptRejected(messages,index,props.project.buildProjectId);
+                if(duplicateVideo||rejectedVideo)return null;
+                const submittingVideo=videoReceipt&&videoActivity?.submitting&&videoActivity.projectId===props.project.buildProjectId&&videoActivity.jobId===videoReceipt.jobId;
+                const generatedImage = readZoeChatGeneratedImage(message.role,message.text,props.project.buildProjectId);
+                return <Fragment key={message.clientTurnId ?? `${index}:${message.role}:${message.text}`}>
                 <ZoeAssistantMessage
-                  key={`${index}:${message.role}:${message.text}`}
-                  message={message.text}
+                  message={rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? message.text}
+                  savedVersion={message.savedVersion}
                   role={message.role}
-                  animate={message.role === "assistant" && index === messages.length - 1}
+                  locale={props.locale}
+                  animate={message.role === "assistant" && index === messages.length - 1 &&
+                    liveChatReply?.projectId === props.project.buildProjectId &&
+                    liveChatReply.turnId === message.clientTurnId}
+                  onReusePrompt={!assistantChecking && !applyingFileEdit && !applyingPlan && !hasDeferredAssistantSubmission && chatDraftForTurn(messages, index) ? () => {
+                    if (assistantRequestInFlight.current || chatScopeRef.current?.sourceVersion !== previewSourceTokenRef.current) return;
+                    const draft = chatDraftForTurn(messages, index);
+                    if (draft) setMessageDraft(draft);
+                  } : undefined}
+                  onOpenHistory={props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1" ? () => {
+                    chatFollowRef.current = false;
+                    setHistoryFocusVersion(message.savedVersion ?? null);
+                    setHistoryOpenRequest(value => value + 1);
+                  } : undefined}
                 />
-              ),
+                {videoReceipt && !submittingVideo ? <ZoeChatGeneratedVideo key={`${props.project.buildProjectId}:${videoReceipt.jobId}`} projectId={props.project.buildProjectId} jobId={videoReceipt.jobId}/> : null}
+                {generatedImage ? <ZoeChatGeneratedImage key={generatedImage.previewPath} previewPath={generatedImage.previewPath}/> : null}
+                </Fragment>;
+              },
             )
           )}
 
             {chatHistoryError ? <p role="status" className="zb-project-assistant-plan-error">{chatHistoryError}</p> : null}
-          <ZoeThinkingPanel busy={assistantChecking} phase={thinkingPhase} summary={thinkingSummary}/>
+            {!pendingFileEdit && !pendingPlan && applyPlanError ? (
+              <p role="alert" className="zb-project-assistant-plan-error">{applyPlanError}</p>
+            ) : null}
+            {!pendingFileEdit && !pendingPlan && (applyingFileEdit || applyingPlan) && !applyPlanError ? (
+              <p role="status" className={activityStyles.shimmer}>{targetedApplyStage ? ZOE_APPLY_STAGE_LABELS[targetedApplyStage] : "Checking saved files and updating the conversation…"}</p>
+            ) : null}
+          {observedViteError?.projectId === props.project.buildProjectId &&
+            observedViteError.sourceVersion === previewSourceVersion && !codeDirty && !historySwitch ? (
+            <section className="zb-project-assistant-plan" aria-label="Development error observed">
+              <strong>{observedViteError.kind === "startup" ? "Preview startup failed" : "Development error observed"} · source v{observedViteError.sourceVersion}</strong>
+              <p role="alert">{observedViteError.kind === "startup" ? "Automatic startup retries are paused for this saved revision. Check the saved build or save a correction. The failure alone does not prove a source error." : "Vite reported an error while this saved revision was active. The signal alone does not identify its cause or prove a saved build failure."}</p>
+              {lastAppliedRevision?.projectId === props.project.buildProjectId &&
+                lastAppliedRevision.sourceVersion === previewSourceVersion &&
+                lastAppliedRevision.activeSavedVersion === chatSavedVersion ? (
+                  <p>This is the current AI-edited revision. Undo is available below. Automatic repair requires a separate opt-in and source-bound compiler evidence.</p>
+                ) : null}
+              {savedBuildResult?.projectId === props.project.buildProjectId && savedBuildResult.version === previewSourceVersion ? (
+                <p role="status">{describeZoeSavedRevisionDiagnostic(savedBuildResult)}</p>
+              ) : null}
+              {savedBuildError ? <p role="alert">{savedBuildError}</p> : null}
+              <button type="button" className={`zb-project-assistant-apply ${actionStyles.primary}`}
+                disabled={verifyingSavedBuild || assistantChecking || applyingFileEdit || applyingPlan || Boolean(pendingFileEdit) || Boolean(pendingPlan)}
+                onClick={() => void verifySavedReactBuild()}>
+                {verifyingSavedBuild ? "Checking saved revision…" : "Check saved revision (no AI)"}
+              </button>
+              {canPrepareZoeRepair({applied:lastAppliedRevision,diagnostic:savedBuildResult,
+                projectId:props.project.buildProjectId,sourceVersion:previewSourceVersion,activeSavedVersion:chatSavedVersion,
+                blocked:codeDirty || assistantChecking || applyingFileEdit || applyingPlan || verifyingSavedBuild || Boolean(historySwitch || pendingFileEdit || pendingPlan),
+                attempted:repairAttempted===JSON.stringify([props.project.buildProjectId,previewSourceVersion])}) ? (
+                <button type="button" className={`zb-project-assistant-apply ${actionStyles.primary}`}
+                  onClick={()=>prepareSavedRevisionRepair()}>Prepare one AI repair (uses credits)</button>
+              ) : null}
+              <button type="button" onClick={() => {setSettingsOpen(false);setMode("code");}}>Open Code</button>
+              <button type="button" onClick={() => setObservedViteError(null)}>Dismiss notice</button>
+            </section>
+          ) : null}
+          {lastAppliedRevision?.projectId === props.project.buildProjectId &&
+            lastAppliedRevision.sourceVersion === previewSourceVersion &&
+            lastAppliedRevision.activeSavedVersion === chatSavedVersion && !codeDirty && !historySwitch &&
+            !pendingFileEdit && !pendingPlan && !assistantChecking && !applyingFileEdit && !applyingPlan && !verifyingSavedBuild ? (
+            <section className="zb-project-assistant-plan" aria-label="Review the version before the last AI edit">
+              <button type="button" onClick={() => {
+                if (codeDirtyRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current ||
+                    previewSourceTokenRef.current !== lastAppliedRevision.sourceVersion ||
+                    chatScopeRef.current?.savedVersion !== lastAppliedRevision.activeSavedVersion) return;
+                chatFollowRef.current = false;
+                setHistoryFocusVersion(lastAppliedRevision.previousSavedVersion);
+                setHistoryOpenRequest(value => value + 1);
+                setHistoryUndoRequest({projectId:lastAppliedRevision.projectId,sourceVersion:lastAppliedRevision.sourceVersion,
+                  activeSavedVersion:lastAppliedRevision.activeSavedVersion,target:lastAppliedRevision.previousSavedVersion});
+              }}>Undo last AI edit…</button>
+              <p>Confirm restoring version {lastAppliedRevision.previousSavedVersion}. No AI request or source change occurs until you confirm.</p>
+            </section>
+          ) : null}
+          {videoActivity?.projectId===props.project.buildProjectId ? (
+            assistantChecking&&videoActivity.submitting?<p role="status" className={activityStyles.shimmer}>Submitting video generation…</p>:null
+          ) : <ZoeThinkingPanel busy={assistantChecking} phase={thinkingPhase} summary={thinkingSummary}/>}
           {hasDeferredAssistantSubmission ? (
             <section className="zb-project-assistant-plan" aria-label="Save source before asking Zoé">
               <strong>{codeDirty ? "Unsaved code changes" : "Ready to continue"}</strong>
@@ -1332,70 +2039,13 @@ export default function ProjectBuilderShell(props: {
             </a>
           ) : null}
 
-          {(props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") ? (
-            <ProjectRevisionHistory
-              buildProjectId={props.project.buildProjectId}
-              stackId={props.project.stackId}
-              currentVersion={previewSourceVersion}
-              disabled={historySwitch?.sourceVersion === null || codeDirty || assistantChecking || applyingFileEdit || applyingPlan || Boolean(pendingFileEdit) || Boolean(pendingPlan)}
-              onBeforeSwitch={async () => {
-                if (assistantRequestInFlight.current) throw new Error("Finish Zoé's current request before switching versions.");
-                await historyWritesRef.current;
-              }}
-              onSwitchStart={(version) => {
-                setHistorySwitch({target:version,sourceVersion:null,restoreError:false});
-              }}
-              onSwitchFailure={(version, persisted) => {
-                setHistorySwitch(current => current?.target === version
-                  ? (persisted ? {...current,restoreError:true} : null) : current);
-              }}
-              onStaleSource={reconcileStalePreview}
-              onRestored={async (savedVersion, fromVersion) => {
-                // The owner-scoped restore POST has already returned its saved
-                // source token. A later authoritative project/chat fetch must
-                // not leave the 45-second *unacknowledged restore* watchdog
-                // running while the selected version is already Current.
-                // Preview visibility still requires exact hydrated source and
-                // runner acknowledgement via historySwitchHasSettled.
-                setHistorySwitch(current => current?.target === fromVersion
-                  ? {...current,sourceVersion:savedVersion,restoreError:false}
-                  : current);
-                setRestoredVersionPinned(savedVersion);
-                await refreshAfterSuccessfulApply(savedVersion, undefined, {
-                  deferChatForHistoryRestore: true,
-                });
-                // Managed TanStack restores are source-only. The isolated browser
-                // pilot deliberately has no Runner, so a missing preview must
-                // never keep the Code editor behind a history transition.
-                if (props.project.stackId === "tanstack-start-v1") setHistorySwitch(null);
-              }}
-            />
-          ) : null}
-          {(props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") && !pendingFileEdit ? (
-            <section className="zb-project-assistant-plan" aria-label="Verify saved build">
-              <span className="zb-project-assistant-plan-status">Saved source · v{previewSourceVersion}</span>
-              <p>Check the currently saved source in the isolated runner without an AI request, source change, publish or Preview restart.</p>
-              <button type="button" onClick={() => void verifySavedReactBuild()}
-                disabled={verifyingSavedBuild || assistantChecking || applyingFileEdit || applyingPlan || codeDirty}>
-                {verifyingSavedBuild ? "Verifying saved build…" : "Verify saved build (no AI)"}
-              </button>
-              {savedBuildError ? <p role="alert">{savedBuildError}</p> : null}
-              {savedBuildResult?.version === previewSourceVersion && !codeDirty ? (
-                <p role="status" data-testid="zoe-saved-build-verification">
-                  <strong>Saved build: {savedBuildResult.state === "passed" ? "Passed" :
-                    savedBuildResult.state === "failed" ? "Failed" : "Not verified"}.</strong>{" "}
-                  {savedBuildResult.message} ({savedBuildResult.reason})
-                  {props.project.stackId === "tanstack-start-v1" ? ` Runtime HTTP checks: ${savedBuildResult.runtimeState === "passed" ? "Passed" : savedBuildResult.runtimeState === "failed" ? "Failed" : "Not verified"}. Browser: not verified.` : ""}
-                </p>
-              ) : null}
-            </section>
-          ) : null}
           {pendingFileEdit ? (
             <section className="zb-project-assistant-plan" aria-label="Pending targeted source edits">
-              <span className="zb-project-assistant-plan-status">Review targeted edits · source v{pendingFileEdit.baseVersion}</span>
-              <strong>{pendingFileEdit.summary}</strong>
-              {reviewRecoveryNotice ? <p role="status">{reviewRecoveryNotice}</p> : null}
-              <p>Review all proposed file changes, including new pages. Nothing is saved until you approve. React changes are verified again before saving, without another AI request.</p>
+              <span className={`zb-project-assistant-plan-status${applyingFileEdit && !applyPlanError ? ` ${activityStyles.shimmer}` : ""}`}>{applyingFileEdit ? "Applying targeted edits" : "Review targeted edits"} · source v{pendingFileEdit.baseVersion}</span>
+              <strong className={applyingFileEdit && !applyPlanError ? `${activityStyles.shimmer} ${activityStyles.proposalSummary}` : undefined}>{pendingFileEdit.summary}</strong>
+              {reviewRecoveryNotice ? <p role="status" className={applyingFileEdit && !applyPlanError && pendingFileEdit.placementAssetId ? activityStyles.shimmer : undefined}>{reviewRecoveryNotice}</p> : null}
+              {targetedApplyStage ? <p role="status" className={applyingFileEdit && !applyPlanError ? activityStyles.shimmer : undefined}>{ZOE_APPLY_STAGE_LABELS[targetedApplyStage]}</p> : null}
+              {!applyingFileEdit ? <p>Review all proposed file changes, including new pages. Nothing is saved until you approve. Source is checked before saving, without another AI request. Eligible local UI edits and simple file creation use the normal development save. Other edits require a Worker build. Preview errors are possible until the code is tested.</p> : null}
               {pendingFileEdit.buildVerification ? (
                 <p role="status" data-testid="zoe-isolated-build-verification">
                   <strong>Isolated build: {pendingFileEdit.buildVerification.state === "passed" ? "Passed" :
@@ -1405,7 +2055,7 @@ export default function ProjectBuilderShell(props: {
                     ` Candidate ${pendingFileEdit.buildVerification.snapshotSha256.slice(0, 12)}.` : ""}
                 </p>
               ) : null}
-              {pendingFileEdit.edits.map((edit) => (
+              {!applyingFileEdit && pendingFileEdit.edits.map((edit) => (
                 <details key={edit.path}>
                   <summary>{edit.create ? "New file: " : "Edit: "}{edit.path}</summary>
                   <p>{edit.create ? "New file (did not exist)" : "Before"}</p>
@@ -1418,12 +2068,17 @@ export default function ProjectBuilderShell(props: {
                 <p role="alert">This build failed. Discard the proposal and request a corrected edit; no source was changed.</p>
               ) : null}
               {applyPlanError ? <p role="alert" className="zb-project-assistant-plan-error">{applyPlanError}</p> : null}
+              {!applyingFileEdit ? <>
               <button type="button" className={`zb-project-assistant-apply ${actionStyles.primary}`}
-                disabled={applyingFileEdit || pendingFileEdit.buildVerification?.state === "failed"}
+                disabled={applyingFileEdit || applyingPlan || assistantChecking || pendingFileEdit.buildVerification?.state === "failed"}
                 onClick={() => void applyPendingFileEdit()}>
                 {applyingFileEdit ? "Applying..." : "Apply reviewed file edits"}
               </button>
-              <button type="button" onClick={() => { discardReviewedProposal(); setApplyPlanError(null); }}>Discard proposal</button>
+              <button type="button" disabled={applyingFileEdit || applyingPlan || assistantChecking} onClick={() => {
+                if (sourceApplyInFlightRef.current || assistantRequestInFlight.current) return;
+                discardReviewedProposal(); setApplyPlanError(null);
+              }}>Discard proposal</button>
+              </> : null}
             </section>
           ) : null}
 
@@ -1458,7 +2113,7 @@ export default function ProjectBuilderShell(props: {
               <button
                 type="button"
                 className={`zb-project-assistant-apply ${actionStyles.primary}`}
-                disabled={applyingPlan}
+                disabled={applyingPlan || applyingFileEdit || assistantChecking}
                 onClick={applyPendingPlan}
               >
                 {applyingPlan
@@ -1470,10 +2125,33 @@ export default function ProjectBuilderShell(props: {
         </div>
 
         <div className="zb-project-assistant-composer">
+          {assistantStopNotice ? <p role="status" className="zb-project-assistant-plan-error">{assistantStopNotice}</p> : null}
+          {props.project.stackId === "tanstack-start-v1" ? (
+            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"0 4px 5px"}}>
+              <input type="checkbox" checked={autoApplyStyles}
+                disabled={assistantChecking || applyingFileEdit || applyingPlan || Boolean(pendingFileEdit) || Boolean(pendingPlan)}
+                onChange={event => {
+                  if (!assistantRequestInFlight.current && !sourceApplyInFlightRef.current)
+                    setAutoApplyStyles(event.target.checked);
+                }}/>
+              {process.env.NODE_ENV === "development" ? "Auto-apply UI edits (this session)" : "Auto-apply styles (this session)"}
+            </label>
+          ) : null}
+          {props.project.stackId === "tanstack-start-v1" && process.env.NODE_ENV === "development" ? (
+            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"0 4px 5px"}} title="One automatic repair for a verified compiler error in the last AI edit. Uses AI credits; the repaired candidate must pass the Worker build before saving.">
+              <input type="checkbox" checked={autoRepairEnabled}
+                onChange={event=>{autoRepairEnabledRef.current=event.target.checked;setAutoRepairEnabled(event.target.checked);}}/>
+              Auto-repair verified AI errors (uses credits)
+            </label>
+          ) : null}
           <ZoeBuildPromptComposer
                     initialPromptProjectId={props.project.buildProjectId}
-                    onPrompt={planChange}
-                    placeholder=""
+                    acceptanceManaged
+                    requestPhase={assistantRequestPhase ?? (applyingFileEdit || applyingPlan ? "saving" : null)}
+                    onCancel={stopAssistantRequest}
+                    onPrompt={(submission, accept) => planChange(submission, false, accept)}
+                    messageDraft={messageDraft}
+                    placeholder="Ask Zoé…"
                   />
         </div>
       </aside>
@@ -1684,10 +2362,12 @@ export default function ProjectBuilderShell(props: {
               if (activeEditorEpochRef.current !== editorHydrationEpoch) return;
               // CodeProject concurrency revisions are monotonically increasing.
               // An old editor mount must never lower the preview's source token.
+              if (sourceVersion > previewSourceTokenRef.current) invalidateSavedRevisionDiagnostics();
               setPreviewSourceVersion(current => Math.max(current, sourceVersion));
             }}
             onDirtyChange={(dirty) => {
               if (activeEditorEpochRef.current !== editorHydrationEpoch) return;
+              if (dirty && !codeDirtyRef.current) invalidateSavedRevisionDiagnostics();
               codeDirtyRef.current = dirty;
               setCodeDirty(dirty);
             }}

@@ -33,9 +33,9 @@ export type DevelopmentBrowserSession = Readonly<{
 export class DevelopmentBrowserSessionError extends Error {
   constructor(readonly code: "INVALID_REVISION" | "RESTART_REQUIRED" |
     "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" |
-    "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" |
+    "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" | "START_UNAVAILABLE" | "RENEW_SOURCE_CONFLICT" |
     "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT", message: string,
-    readonly httpStatus?: number, readonly requestId?: string) {
+    readonly httpStatus?: number, readonly requestId?: string, readonly sourceVersion?: number) {
     super(message);
     this.name = "DevelopmentBrowserSessionError";
   }
@@ -60,7 +60,7 @@ function publicReadPath(project: string, preview: string, url: unknown): url is 
   return READ_TOKEN.test(url.slice(prefix.length, -1));
 }
 async function postRevision(fetchClient: FetchClient, path: string, sourceVersion: number,
-  extra: Readonly<Record<string,string>> = {}): Promise<ResponseObject> {
+  extra: Readonly<Record<string,string>> = {}, reuseGrant=false): Promise<ResponseObject> {
   const started = Date.now();
   const suffix = path.split("/").pop();
   const operation = suffix && ["start", "read-access", "update", "renew-access"].includes(suffix)
@@ -74,7 +74,8 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
   try {
     response = await fetchClient(path, {
     method: "POST", credentials: "same-origin", cache: "no-store",
-    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    headers: { "Content-Type": "application/json", "Accept": "application/json",
+      ...(reuseGrant?{"X-Zoe-Grant-Reuse":"1"}:{}) },
     body: JSON.stringify({ sourceVersion, ...extra }),
     });
   } catch (error) {
@@ -96,6 +97,19 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
     const failure = developmentCapacityFailure(body.code);
     if (failure) throw new DevelopmentBrowserSessionError(failure.code, failure.message,
       503, developmentFailureRequestId(body.requestId) ?? undefined);
+    if (operation === "start" && body.code === "BUILD_PREVIEW_START_UNAVAILABLE")
+      throw new DevelopmentBrowserSessionError("START_UNAVAILABLE",
+        "Saved development preview could not start.",503,
+        developmentFailureRequestId(body.requestId ?? response.headers.get("X-Request-Id")) ?? undefined,sourceVersion);
+  }
+  // Renewal is read authority, not a workspace mutation. A stale saved head
+  // must not discard an otherwise eligible warm update candidate.
+  if (operation === "renew-access" && response.status === 409 &&
+      exactKeys(body,["ok","code"]) && body.ok === false &&
+      body.code === "BUILD_PREVIEW_SOURCE_CONFLICT") {
+    throw new DevelopmentBrowserSessionError("RENEW_SOURCE_CONFLICT",
+      "Saved preview source advanced.",409,
+      developmentFailureRequestId(body.requestId) ?? undefined,sourceVersion);
   }
   // An admission conflict is not a running-container restart. Unknown/empty
   // 409 responses may reconcile source, but never authorize dependency work.
@@ -262,9 +276,11 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
       current = null;
       awaitingWrite = true;
       const grantToken=durableToken(lease);
+      const reuseRequested = Boolean(grantToken && now() >= lease.grantIssuedAt &&
+        now() - lease.grantIssuedAt < READ_TOKEN_REFRESH_MS);
       const data = await postRevision(input.fetchClient,
         `${root}/${encodeURIComponent(lease.previewId)}/development/update`, sourceVersion,
-        grantToken ? {grantToken} : {});
+        grantToken ? {grantToken} : {}, reuseRequested);
       awaitingWrite = false;
       assertActive(stamp);
       if (data.action !== "updated" || data.sourceVersion !== sourceVersion)
@@ -272,6 +288,15 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
       // Durable DB grants are renewed in place, so the iframe URL never
       // changes and cannot accidentally become an expired static token.
       if(grantToken) {
+        if(data.grantReused===true) {
+          // Reuse does not renew expiry. Keep the ORIGINAL issuance time so
+          // the existing renewal schedule cannot drift on repeated edits.
+          if(!reuseRequested || data.grantRenewed!==false || now()<lease.grantIssuedAt ||
+              now()-lease.grantIssuedAt>=MAX_REUSED_GRANT_AGE_MS)
+            throw new DevelopmentBrowserSessionError("UNAVAILABLE", "Updated preview grant could not be confirmed.");
+          current={...lease,sourceVersion};
+          return current;
+        }
         if(data.grantRenewed===true) {
           current={...lease,sourceVersion,grantIssuedAt:now()};
           return current;
@@ -329,7 +354,12 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
       return current;
     } catch (error) {
       current = null; // no expired grant can remain visible as valid
-      if (!closed && generation===stamp && lease && durableToken(lease) && uncertain(error))
+      if (!closed && generation===stamp && lease && durableToken(lease) &&
+          error instanceof DevelopmentBrowserSessionError && error.code === "RENEW_SOURCE_CONFLICT") {
+        // Never expose this grant as a current document. Only a strictly newer
+        // saved revision may attempt an independently authorized Runner update.
+        retry={lease,sourceVersion:lease.sourceVersion+1};
+      } else if (!closed && generation===stamp && lease && durableToken(lease) && uncertain(error))
         recovery={lease,sourceVersion:lease.sourceVersion};
       throw error;
     } finally { end(); }

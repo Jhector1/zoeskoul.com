@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
-import { createOwnedReactPreviewBuildRequestFromSavedSource } from "./reactPreviewServer";
-import { attestCurrentTanstackSavedPreviewSource } from "./reactPreviewSourceAttestationServer";
+import { createOwnedReactPreviewBuildRequestFromSavedSource, createOwnedDetachedReactPreviewSourceFromSavedSource } from "./reactPreviewServer";
+import { attestCurrentTanstackSavedPreviewSource, readCurrentDetachedTanstackSavedPreviewMedia } from "./reactPreviewSourceAttestationServer";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@zoeskoul/platform-server/prisma", () => ({
@@ -11,6 +13,7 @@ vi.mock("@zoeskoul/platform-server/prisma", () => ({
 vi.mock("@/lib/server/runnerActorKey", () => ({ requireRunnerActorKey: vi.fn() }));
 vi.mock("./reactPreviewServer", () => ({
   createOwnedReactPreviewBuildRequestFromSavedSource: vi.fn(),
+  createOwnedDetachedReactPreviewSourceFromSavedSource: vi.fn(),
 }));
 
 const actorKey = `u:${"a".repeat(64)}`;
@@ -65,5 +68,34 @@ describe("Phase 4B database-authoritative Runner attestation", () => {
     await expect(invoke({actorKey,request:{...request, sourceVersion:"8"}})).resolves.toBe(false);
     await expect(invoke({actorKey,request:{...request,buildProjectId:"../other"}})).resolves.toBe(false);
     expect(prisma.buildProject.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+const media = Buffer.from("test video fixture");
+const detached = splitDetachedTanstackBuildRequest({...request,binaryFiles:[{
+  path:"public/videos/example.mp4",mimeType:"video/mp4",encoding:"base64",
+  sizeBytes:media.length,checksum:`sha256:${createHash("sha256").update(media).digest("hex")}`,data:media.toString("base64"),
+}]});
+describe("Detached saved-source authority",()=>{
+  beforeEach(()=>{vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue(detached);});
+  it("returns exact bytes only for a current owner-scoped manifest",async()=>{
+    const result=await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request});
+    expect(result && Buffer.from(result).equals(media)).toBe(true);
+    expect(prisma.buildProject.findFirst).toHaveBeenLastCalledWith({where:{id:"project-1",status:{not:"archived"},codeProject:{archivedAt:null,ownerId:"owner-1",currentVersion:8}},select:{id:true}});
+  });
+  it("rejects foreign actor, altered text, omitted media and wrong checksums",async()=>{
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey:`u:${"b".repeat(64)}`,request:detached.request})).toBeNull();
+    expect(createOwnedDetachedReactPreviewSourceFromSavedSource).not.toHaveBeenCalled();
+    for (const variant of [{...detached.request,sourceVersion:7},{...detached.request,files:detached.request.files.map(f=>({...f,content:"changed"}))},
+      {...detached.request,binaryManifest:[]},{...detached.request,binaryManifest:detached.request.binaryManifest.map(f=>({...f,checksum:`sha256:${"0".repeat(64)}`}))}])
+      expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:variant})).toBeNull();
+  });
+  it("rejects stale head, approval failure and corrupt authoritative bytes",async()=>{
+    vi.mocked(prisma.buildProject.findFirst).mockResolvedValueOnce({codeProject:{ownerId:"owner-1"}} as never).mockResolvedValueOnce(null);
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request})).toBeNull();
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockRejectedValueOnce(new Error("approval revoked"));
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request})).toBeNull();
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce({...detached,binaryFiles:detached.binaryFiles.map(f=>({...f,data:Buffer.alloc(media.length).toString("base64")}))});
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request})).toBeNull();
   });
 });

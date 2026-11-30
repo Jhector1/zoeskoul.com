@@ -4,21 +4,26 @@
   display: block;
   width: fit-content;
   min-width: 0;
-  max-width: min(86%, 32rem);
-  margin: 9px 0 14px auto;
-  padding: 12px 14px;
+  max-width: min(84%, 32rem);
+  margin: 5px 0 3px auto;
+  padding: 8px 11px;
   text-align: left;
   color: inherit;
-  background: color-mix(in srgb, Canvas 94%, currentColor 6%);
-  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
-  border-radius: 19px 19px 6px 19px;
-  box-shadow: 0 3px 12px color-mix(in srgb, currentColor 7%, transparent);
+  background: #e0eee4;
+  border: 1px solid #c2d8c8;
+  border-radius: 14px;
+  box-shadow: none;
   overflow-wrap: anywhere;
+}
+/* Follow ZoeBuild’s explicit theme, not the operating system preference. */
+:global(.dark) .bubble.userBubble {
+  background: #233a2c;
+  border-color: #365640;
 }
 .userText {
   display: block;
   font-size: 0.94em;
-  line-height: 1.58;
+  line-height: 1.48;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -26,8 +31,8 @@
   display: block;
   width: 100%;
   max-width: 100%;
-  margin: 9px auto 14px 0;
-  padding: 5px 2px 7px;
+  margin: 5px auto 3px 0;
+  padding: 3px 2px 4px;
   background: transparent;
   border: 0;
   box-shadow: none;
@@ -41,7 +46,7 @@
 /* Chat-only presentation; Markdown parsing and link security live in packages.
  * No selectors here reach into the project preview or generated storefront. */
 .content { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.markdown { color: inherit; line-height: 1.65; min-width: 0; }
+.markdown { color: inherit; line-height: 1.55; min-width: 0; }
 .markdown :global(p) { margin: 0 0 0.65em; }
 .markdown :global(p:last-child) { margin-bottom: 0; }
 .markdown :global(ul), .markdown :global(ol) { margin: 0.45em 0 0.7em; padding-inline-start: 1.4em; }
@@ -205,3 +210,18 @@
 .markdown :global(.zoe-code-frame .hljs-link) { color: #a7e3b0; }
 .markdown :global(.zoe-code-frame .hljs-addition) { color: #a7e3b0; }
 .markdown :global(.zoe-code-frame .hljs-deletion) { color: #ffa6a6; }
+
+/* Compact per-turn controls sit outside the message bubble. Inline menu cannot
+ * escape or be clipped by the narrow, scrollable conversation rail. */
+.turn { min-width: 0; max-width: 100%; margin-bottom: 8px; }
+.turnActions { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; color: inherit; }
+.userActions { align-items: flex-end; }
+.actionRow { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; max-width: 100%; }
+.iconButton { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; color: inherit; opacity: .68; background: transparent; cursor: pointer; }
+.iconButton:hover, .iconButton:focus-visible, .iconButton[aria-expanded="true"] { opacity: 1; background: color-mix(in srgb, currentColor 8%, transparent); }
+.iconButton:focus-visible, .actionPanel button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.actionStatus { font-size: 11px; overflow-wrap: anywhere; }
+.actionPanel { display: grid; gap: 2px; width: max-content; max-width: 100%; padding: 4px; box-sizing: border-box; border: 1px solid color-mix(in srgb, currentColor 13%, transparent); border-radius: 8px; background: Canvas; color: CanvasText; }
+.actionPanel button { display: flex; gap: 7px; align-items: center; min-height: 30px; padding: 4px 7px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.actionPanel button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.actionPanel svg { flex: 0 0 auto; }

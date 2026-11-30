@@ -28,6 +28,7 @@ export class BuildMediaR2Error extends Error {
 
 const IMAGE_BYTES_LIMIT = 20 * 1024 * 1024; // Must not exceed BUILD_MEDIA_LIMITS.imageBytes.
 const KEY = /^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}$/;
+const VARIANT_KEY = /^project-media-variants\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}\/(?:image-(?:thumb|card|hero)|video-(?:desktop|mobile|background-mobile|poster))-v1\/[0-9a-f]{64}$/;
 const THUMBNAIL_KEY = /^project-thumbnails\/[0-9a-f]{64}\/[A-Za-z0-9_-]{4,128}\/[1-9][0-9]{0,15}\/homepage-v1$/;
 const PUBLISH_KEY = /^published-artifacts\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[1-9][0-9]{0,15}\/[0-9a-f]{64}\/[0-9a-f]{64}$/;
 export const PUBLISH_BUNDLE_BYTES_LIMIT = 56 * 1024 * 1024;
@@ -65,7 +66,12 @@ function safeKey(key: string, pattern: RegExp): string {
 type R2Options = Readonly<{fetchImpl?: typeof fetch; now?: () => Date; timeoutMs?: number}>;
 
 export function createCloudflareR2PrivateObjectStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
-  return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, IMAGE_MIME).store;
+  return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, new Set([...IMAGE_MIME, "video/mp4"])).store;
+}
+
+/** Separate immutable derivative namespace; original keys remain disallowed. */
+export function createCloudflareR2VariantStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
+  return createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, new Set(["image/jpeg","image/webp","video/mp4"])).store;
 }
 
 /** Separate trusted publisher credentials/bucket; never widens the media store. */

@@ -82,10 +82,12 @@ export default function BuildWorkspaceClient({
       if (!hasUnsavedZoeWorkspaceSource(previous, workspace)) return;
       onWorkspaceSnapshot?.(workspace);
       editRevisionRef.current += 1;
-      setDirty(hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, workspace));
+      const nextDirty = hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, workspace);
+      onDirtyChange?.(nextDirty);
+      setDirty(nextDirty);
       setSaveState({ kind: "idle", message: null });
     },
-    [onWorkspaceSnapshot, onWorkspaceViewChange],
+    [onWorkspaceSnapshot, onWorkspaceViewChange, onDirtyChange],
   );
 
   // FullIDE receives a read-only *projection* of R2 media. Every event sent

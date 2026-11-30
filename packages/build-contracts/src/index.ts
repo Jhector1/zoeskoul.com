@@ -1170,3 +1170,5 @@ export function parseBuildDesignSpecification(
 
 // AI4A: provider-neutral, owner-scoped generated media domain.
 export * from "./mediaGeneration";
+
+export * from "./mediaOptimization";

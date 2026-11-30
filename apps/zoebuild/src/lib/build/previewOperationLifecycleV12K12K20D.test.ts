@@ -16,13 +16,13 @@ describe("K20D preview operation handshake",()=>{
    expect(status).toContain("afterHealth.sourceVersion !== project.sourceVersion");
    expect(status).not.toContain("proxyFetchTrustedReactPreviewAtRunner");
  });
- it("polls a bounded durable operation instead of aborting an active installation",()=>{
-   const hook=read("components/builder/useReactVitePreview.ts");
-   expect(hook).not.toContain("PREVIEW_OPERATION_TIMEOUT_MS");
-   expect(hook).toContain("The runner owns the operation deadline");
-   expect(hook).toContain("PREVIEW_OPERATION_POLL_INTERVAL_MS = 2_000");
-   expect(hook).toContain('current.state === "ready"');
-   expect(hook).toContain("supersededDuringStart = true");
-   expect(hook).toContain("operation.sourceVersion !== startingVersion");
+ it("fences native admission and bounds recovery without polling legacy operations",()=>{
+   const lifecycle=readFileSync(new URL("./reactPreviewDevelopmentEditorLifecycle.ts",import.meta.url),"utf8");
+   const browser=readFileSync(new URL("./reactPreviewDevelopmentBrowserSession.ts",import.meta.url),"utf8");
+   expect(lifecycle).toContain("recoveryAttempts<maxRecoveryAttempts");
+   expect(lifecycle).toContain("selectedVersion !== session.sourceVersion");
+   expect(browser).toContain("assertActive(snapshot)");
+   expect(browser).toContain("data.sourceVersion !== sourceVersion");
+   expect(browser).not.toContain("preview/operations/");
  });
 });

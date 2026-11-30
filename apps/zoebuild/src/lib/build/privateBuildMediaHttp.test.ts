@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {readPrivateMediaUpload,publicMediaMetadata} from "./privateMediaTransport";
+import {readPrivateMediaUpload,publicMediaMetadata,privateMediaBytesResponse} from "./privateMediaTransport";
 
 describe("AI4B4A private media HTTP helpers",()=>{
   it("bounds request bodies without trusting content length",async()=>{
@@ -12,5 +12,20 @@ describe("AI4B4A private media HTTP helpers",()=>{
     const result=publicMediaMetadata({id:"asset_abcdefghijkl",kind:"image",origin:"uploaded",mimeType:"image/png",width:2,height:3,byteLength:91,altText:null},"build-project123");
     expect(result.previewPath).toContain("/media/asset_abcdefghijkl");
     expect(JSON.stringify(result)).not.toContain("objectKey");
+  });
+});
+
+describe("shared private media bytes",()=>{
+  const url="https://test.invalid/media",input={bytes:Uint8Array.of(1,2,3,4,5),mimeType:"video/mp4",filenameStem:"asset_test-video-mobile-v1",requestId:"test"};
+  it("serves full bytes and HEAD metadata without exposing a storage location",async()=>{
+    const get=privateMediaBytesResponse(new Request(url),input);expect(get.status).toBe(200);expect(new Uint8Array(await get.arrayBuffer())).toEqual(input.bytes);expect(get.headers.get("Cache-Control")).toContain("private, no-store");expect(get.headers.get("Accept-Ranges")).toBe("bytes");
+    const head=privateMediaBytesResponse(new Request(url,{method:"HEAD"}),input);expect(head.status).toBe(200);expect(head.headers.get("Content-Length")).toBe("5");expect((await head.arrayBuffer()).byteLength).toBe(0);
+  });
+  it("handles single and suffix ranges and rejects invalid or multi-range requests",async()=>{
+    for(const [range,expected,contentRange] of [["bytes=1-2",[2,3],"bytes 1-2/5"],["bytes=-2",[4,5],"bytes 3-4/5"]] as const){const r=privateMediaBytesResponse(new Request(url,{headers:{range}}),input);expect(r.status).toBe(206);expect([...new Uint8Array(await r.arrayBuffer())]).toEqual(expected);expect(r.headers.get("Content-Range")).toBe(contentRange);}
+    for(const range of ["bytes=5-6","bytes=0-1,3-4"]){const r=privateMediaBytesResponse(new Request(url,{headers:{range}}),input);expect(r.status).toBe(416);expect(r.headers.get("Content-Range")).toBe("bytes */5");}
+  });
+  it("serves images as full bytes and rejects unsafe response metadata",()=>{
+    const r=privateMediaBytesResponse(new Request(url,{headers:{range:"bytes=1-2"}}),{...input,mimeType:"image/jpeg"});expect(r.status).toBe(200);expect(r.headers.has("Accept-Ranges")).toBe(false);expect(()=>privateMediaBytesResponse(new Request(url),{...input,filenameStem:'bad"name'})).toThrow();expect(()=>privateMediaBytesResponse(new Request(url),{...input,mimeType:"text/html"})).toThrow();
   });
 });

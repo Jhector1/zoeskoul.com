@@ -4,6 +4,9 @@ import { useEffect, useState } from "react";
 import type { AdminAppAccess } from "@/app/AdminAccessGate";
 import { AdminLink } from "@/app/navigation";
 import { resolveAdminRoute } from "@/app/adminRoutes";
+import { adminRouteCenter, canOpenAdminRoute, getAdminNavigation } from "@/app/adminApplicationNavigation";
+import { AdminFeatureFlagsPage } from "@/features/platform/AdminFeatureFlagsPage";
+import { AdminApplicationsPage, ZoeBuildOverview, AdminHealthPage } from "@/features/platform/AdminApplicationsPage";
 import { CurriculumDraftsPage } from "@/features/curriculum/CurriculumDraftsPage";
 import { LearningVisibilityPage } from "@/features/curriculum/LearningVisibilityPage";
 import { AdminDashboard } from "@/features/dashboard/AdminDashboard";
@@ -17,16 +20,6 @@ type AuthenticatedSession = Extract<
   AppSessionResponse,
   { authenticated: true }
 >;
-
-const navItems = [
-  { href: "/", label: "Overview", route: "overview" },
-  { href: "/questions", label: "Questions", route: "questions" },
-  { href: "/curriculum", label: "Curriculum", route: "curriculum" },
-  { href: "/learning-visibility", label: "Course visibility", route: "learning-visibility" },
-  { href: "/public-challenges", label: "Public Challenges", route: "public-challenges" },
-  { href: "/promotions", label: "Promotions", route: "promotions" },
-  { href: "/campaigns", label: "Campaigns", route: "campaigns" },
-] as const;
 
 export function AdminShell(props: {
   apiOrigin: string;
@@ -52,14 +45,27 @@ export function AdminShell(props: {
   }, []);
 
   const route = resolveAdminRoute(location.pathname);
-  const visibleNavItems =
-    props.access.isAdmin
-      ? navItems
-      : navItems.filter(
-          (item) => item.route === "public-challenges",
-        );
-  const activeRoute =
-    route.kind === "learner" ? "overview" : route.kind;
+  const visibleNavItems = getAdminNavigation(route, props.access);
+  if (!canOpenAdminRoute(props.access, route, location.pathname)) {
+    return (
+      <main className="access-screen">
+        <section className="access-card">
+          <p className="eyebrow">Access required</p>
+          <h1>This account cannot open this Admin page</h1>
+          <a className="button button-secondary" href={props.websiteOrigin}>Return to ZoeSkoul</a>
+        </section>
+      </main>
+    );
+  }
+
+  if (route.kind === "applications") {
+    return <AdminApplicationsPage />;
+  }
+
+  const center = adminRouteCenter(route);
+  const centerName = !props.access.isAdmin ? "Public Challenges" :
+    center === "zoebuild" ? "ZoeBuild" :
+    center === "zoelearning" ? "ZoeLearning" : "Platform";
 
   return (
     <div className="admin-layout">
@@ -68,18 +74,22 @@ export function AdminShell(props: {
           <div className="brand">
             <div className="brand-mark" aria-hidden="true">Z</div>
             <div>
-              <strong>ZoeSkoul</strong>
-              <span>Admin</span>
+              <strong>{centerName}</strong>
+              <span>ZoeSkoul Admin</span>
             </div>
           </div>
 
-          <nav className="admin-nav" aria-label="Admin navigation">
+          {props.access.isAdmin ? (
+            <AdminLink className="admin-center-back" href="/">← All applications</AdminLink>
+          ) : null}
+          <nav className="admin-nav" aria-label={`${centerName} navigation`}>
             {visibleNavItems.map((item) => (
               <AdminLink
                 key={item.href}
                 href={item.href}
+                aria-current={item.active ? "page" : undefined}
                 className={
-                  activeRoute === item.route
+                  item.active
                     ? "admin-nav-link is-active"
                     : "admin-nav-link"
                 }
@@ -119,12 +129,16 @@ export function AdminShell(props: {
       </aside>
 
       <div className="admin-mobile-nav">
+        {props.access.isAdmin ? (
+          <AdminLink className="mobile-nav-link" href="/">← Applications</AdminLink>
+        ) : null}
         {visibleNavItems.map((item) => (
           <AdminLink
             key={item.href}
             href={item.href}
+            aria-current={item.active ? "page" : undefined}
             className={
-              activeRoute === item.route
+              item.active
                 ? "mobile-nav-link is-active"
                 : "mobile-nav-link"
             }
@@ -135,6 +149,9 @@ export function AdminShell(props: {
       </div>
 
       <main className="admin-main">
+        {route.kind === "zoebuild" ? <ZoeBuildOverview /> : null}
+        {route.kind === "zoebuild-flags" ? <AdminFeatureFlagsPage apiOrigin={props.apiOrigin} /> : null}
+        {route.kind === "health" ? <AdminHealthPage key={route.scope} scope={route.scope} apiOrigin={props.apiOrigin} /> : null}
         {route.kind === "overview" ? (
           <AdminDashboard
             apiOrigin={props.apiOrigin}
@@ -188,7 +205,7 @@ export function AdminShell(props: {
             <p className="eyebrow">Not found</p>
             <h1>This Admin page does not exist</h1>
             <AdminLink className="button button-primary" href="/">
-              Return to overview
+              Return to applications
             </AdminLink>
           </section>
         ) : null}

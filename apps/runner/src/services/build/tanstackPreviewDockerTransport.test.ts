@@ -1,4 +1,5 @@
 import { Duplex } from "node:stream";
+import { performance } from "node:perf_hooks";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../docker/dockerClient.js",()=>({docker:{
   getContainer:vi.fn(),modem:{demuxStream:vi.fn((stream:Duplex,stdout:Duplex)=>stream.pipe(stdout))},
@@ -122,6 +123,116 @@ describe("H10S2 isolated transport deadlines",()=>{
   function reply(stream:FakeDockerStream,index:number){
     stream.reply({id:JSON.parse(stream.writes[index]).id,status:200,headers:{"content-type":"text/css"},bodyBase64:"",upstreamDurationMs:1});
   }
+  it("bounds Docker exec creation and prevents a late exec from attaching",async()=>{
+    vi.useFakeTimers();
+    const container="stalled-exec-creation";
+    const lateStart=vi.fn();
+    let finishCreate:(()=>void)|undefined;
+    const exec=vi.fn((_options:{abortSignal:AbortSignal})=>new Promise(resolve=>{
+      finishCreate=()=>resolve({start:lateStart});
+    }));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    try {
+      const startup=probeTanstackListenerInsideSandbox(container,500).catch(error=>error);
+      expect(exec).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(await startup).toMatchObject({stage:"docker_exec_create"});
+      expect(exec.mock.calls[0][0].abortSignal.aborted).toBe(true);
+      finishCreate?.();
+      await flush();
+      expect(lateStart).not.toHaveBeenCalled();
+
+      const {stream}=fixture();
+      const retry=probeTanstackListenerInsideSandbox(container,500);
+      await flush();
+      stream.reply({id:1,listening:true});
+      await expect(retry).resolves.toBe(true);
+    } finally {await retireTanstackHttpWorker(container);vi.useRealTimers();}
+  });
+  it("bounds Docker exec attach even when the Docker client ignores abort",async()=>{
+    vi.useFakeTimers();
+    const container="stalled-exec-attach";
+    const stream=new FakeDockerStream();
+    let finishAttach:(()=>void)|undefined;
+    const start=vi.fn((_options:{abortSignal:AbortSignal})=>new Promise(resolve=>{
+      finishAttach=()=>resolve(stream);
+    }));
+    vi.mocked(docker.getContainer).mockReturnValue({exec:async()=>({start})} as never);
+    try {
+      const startup=probeTanstackListenerInsideSandbox(container,500).catch(error=>error);
+      await flush();
+      await vi.advanceTimersByTimeAsync(24_000);
+      expect(await startup).toMatchObject({stage:"docker_exec_attach"});
+      expect(start.mock.calls[0][0].abortSignal.aborted).toBe(true);
+      finishAttach?.();
+      await flush();
+      expect(stream.destroyed).toBe(true);
+      expect(stream.writes).toHaveLength(0);
+    } finally {await retireTanstackHttpWorker(container);vi.useRealTimers();}
+  });
+  it("retires a shared pending attach without waiting for the Docker RPC",async()=>{
+    vi.useFakeTimers();
+    const container="retired-exec-attach";
+    const stream=new FakeDockerStream();
+    let finishAttach:(()=>void)|undefined;
+    const start=vi.fn((_options:{abortSignal:AbortSignal})=>new Promise(resolve=>{
+      finishAttach=()=>resolve(stream);
+    }));
+    const exec=vi.fn(async()=>({start}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    try {
+      const first=probeTanstackListenerInsideSandbox(container,500).catch(error=>error);
+      const second=fetchTanstackHttpInsideSandbox(container,request).catch(error=>error);
+      await flush();
+      expect(exec).toHaveBeenCalledOnce();
+      await retireTanstackHttpWorker(container);
+      expect(await first).toMatchObject({stage:"docker_exec_attach"});
+      expect(await second).toMatchObject({stage:"docker_exec_attach"});
+      expect(start.mock.calls[0][0].abortSignal.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      finishAttach?.();
+      await flush();
+      expect(stream.destroyed).toBe(true);
+      expect(stream.writes).toHaveLength(0);
+    } finally {await retireTanstackHttpWorker(container);vi.useRealTimers();}
+  });
+  it("honors the readiness budget while waiting for a shared worker to attach",async()=>{
+    vi.useFakeTimers();
+    const container="listener-budget-attach";
+    const start=vi.fn(()=>new Promise(()=>{}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec:async()=>({start})} as never);
+    try {
+      const readiness=probeTanstackListenerInsideSandbox(container,250,250).catch(error=>error);
+      await flush();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(await readiness).toMatchObject({stage:"deadline"});
+      expect(start).toHaveBeenCalledOnce();
+    } finally {await retireTanstackHttpWorker(container);vi.useRealTimers();}
+  });
+  it("deducts the time spent attaching the worker from the SSR request budget",async()=>{
+    vi.useFakeTimers();
+    const container="ssr-budget-attach";
+    const stream=new FakeDockerStream();
+    let now=0;
+    const clock=vi.spyOn(performance,"now").mockImplementation(()=>now);
+    let finishAttach:(()=>void)|undefined;
+    const start=()=>new Promise(resolve=>{finishAttach=()=>resolve(stream);});
+    vi.mocked(docker.getContainer).mockReturnValue({exec:async()=>({start})} as never);
+    try {
+      const ssr=fetchTanstackHttpInsideSandbox(container,request,
+        {purpose:"readiness",readinessBudgetMs:250}).catch(error=>error);
+      await flush();
+      now=180;
+      await vi.advanceTimersByTimeAsync(180);
+      finishAttach?.();
+      await flush();
+      expect(stream.writes).toHaveLength(1);
+      now=250;
+      await vi.advanceTimersByTimeAsync(70);
+      expect(await ssr).toMatchObject({stage:"deadline"});
+      expect(stream.destroyed).toBe(false);
+    } finally {await retireTanstackHttpWorker(container);clock.mockRestore();vi.useRealTimers();}
+  });
   it("preserves healthy requests and consumes one correlated late reply",async()=>{
     vi.useFakeTimers();const container="isolated-deadline";const {stream,exec}=fixture();
     try{

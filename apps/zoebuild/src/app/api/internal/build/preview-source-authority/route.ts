@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
-import { attestCurrentTanstackSavedPreviewSource } from "@/lib/build/reactPreviewSourceAttestationServer";
+import { attestCurrentTanstackSavedPreviewSource, readCurrentDetachedTanstackSavedPreviewMedia, type DetachedAuthorityStage } from "@/lib/build/reactPreviewSourceAttestationServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,6 +62,37 @@ export async function POST(req: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body))
     return respond(false, 400);
   const input = body as Record<string, unknown>;
+  // A separately gated raw response; existing boolean attestation is unchanged.
+  if (Object.keys(input).length === 3 && "actorKey" in input && "request" in input &&
+      (input.detachedMedia === "read" || input.detachedMedia === "attest")) {
+    if (process.env.ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED !== "true") return respond(false, 503);
+    const started = performance.now();
+    const mode = input.detachedMedia;
+    let stage: DetachedAuthorityStage = "manifest_parse";
+    let status = 503;
+    let mediaBytes: number | null = null;
+    let cacheStats:{cacheHits:number;r2Reads:number;r2Bytes:number}|null=null;
+    try {
+      const bytes = await readCurrentDetachedTanstackSavedPreviewMedia({actorKey:input.actorKey, request:input.request, mode,
+        reportStage: (value) => { stage = value; },reportCache: value=>{cacheStats=value;}});
+      if (bytes === null) { status = 409; return respond(false, status); }
+      mediaBytes = bytes.byteLength;
+      status = 200;
+      // Repeat the full owner/revision/dependency/byte verification, but do
+      // not send the media again for pre-launch and post-readiness checks.
+      if (input.detachedMedia === "attest") return respond(true, 200);
+      return new Response(new Uint8Array(bytes), {status:200, headers:{
+        "Content-Type":"application/octet-stream", "Content-Length":String(bytes.byteLength),
+        "Cache-Control":"no-store, max-age=0", "X-Content-Type-Options":"nosniff",
+      }});
+    } catch { status = 503; return respond(false, status); }
+    finally {
+      if (process.env.NODE_ENV === "development") {
+        console.info("[ZOE-SOURCE-AUTHORITY]", JSON.stringify({mode, stage, status, mediaBytes, cacheStats,
+          elapsedMs: Math.round(performance.now() - started)}));
+      }
+    }
+  }
   if (Object.keys(input).length !== 2 || !("actorKey" in input) || !("request" in input))
     return respond(false, 400);
   try {

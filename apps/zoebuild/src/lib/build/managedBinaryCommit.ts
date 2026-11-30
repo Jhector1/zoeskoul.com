@@ -23,6 +23,7 @@ import {
 import {
   stageCanonicalFullIDEImages,
   type PrivateStagingUpload,
+  type VerifiedManagedVariantNode,
 } from "./managedBinaryStaging";
 import {
   stripVerifiedManagedBinaryWorkspace,
@@ -85,6 +86,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
   baseVersion: number;
   previous: ManagedBinaryRevision;
   workspace: W;
+  verifiedVariants?: readonly VerifiedManagedVariantNode[];
   upload: PrivateStagingUpload;
   /** Must be durable; current staging implementation needs pre-PUT journaling before activation. */
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
@@ -97,6 +99,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
     previous: input.previous,
     baseVersion: input.baseVersion,
     nodes: input.workspace.nodes,
+    verifiedVariants: input.verifiedVariants,
     upload: input.upload,
     journal: input.journal,
   });

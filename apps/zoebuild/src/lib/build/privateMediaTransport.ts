@@ -42,3 +42,39 @@ export async function readPrivateMediaUpload(req:Request):Promise<Uint8Array> {
   for(const part of chunks){result.set(part,offset);offset+=part.length;}
   return result;
 }
+
+/** Single video byte range, evaluated only after the complete private object
+ * has passed its stored SHA-256 check. Multi-range is deliberately unsupported. */
+export function privateVideoByteRange(value:string|null,size:number):{start:number;end:number}|null {
+  if(value===null)return null;
+  const match=/^bytes=(\d{0,16})-(\d{0,16})$/.exec(value);
+  if(!match||match[0]!==value||(!match[1]&&!match[2])||!Number.isSafeInteger(size)||size<1)throw new MediaHttpError(416,"BUILD_MEDIA_RANGE_INVALID");
+  const first=match[1]?Number(match[1]):null,last=match[2]?Number(match[2]):null;
+  if((first!==null&&!Number.isSafeInteger(first))||(last!==null&&!Number.isSafeInteger(last)))throw new MediaHttpError(416,"BUILD_MEDIA_RANGE_INVALID");
+  const start=first===null?Math.max(0,size-(last??0)):first;
+  const end=first===null||last===null?size-1:Math.min(last,size-1);
+  if(start>=size||end<start)throw new MediaHttpError(416,"BUILD_MEDIA_RANGE_INVALID");
+  return {start,end};
+}
+
+/** Shared private original/variant response. Call only after owner and byte integrity checks. */
+export function privateMediaBytesResponse(req:Request,input:{bytes:Uint8Array;mimeType:string;filenameStem:string;requestId:string}):Response {
+  const {bytes,mimeType,filenameStem,requestId}=input;
+  const extensions:Record<string,string>={"image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/avif":"avif","video/mp4":"mp4"};
+  if(!Object.hasOwn(extensions,mimeType)||! /^[A-Za-z0-9_-]{1,180}$/.test(filenameStem)||bytes.length===0)throw Error("BUILD_MEDIA_RESPONSE_INVALID");
+  const video=mimeType==="video/mp4",size=bytes.byteLength;
+  let range:ReturnType<typeof privateVideoByteRange>=null;
+  if(video&&req.method!=="HEAD")try{range=privateVideoByteRange(req.headers.get("range"),size);}
+  catch{return new Response(null,{status:416,headers:{"Content-Range":`bytes */${size}`,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Request-Id":requestId}});}
+  const start=range?.start??0,end=range?.end??size-1;
+  const data=new ArrayBuffer(req.method==="HEAD"?0:end-start+1);
+  if(req.method!=="HEAD")new Uint8Array(data).set(bytes.subarray(start,end+1));
+  return new Response(req.method==="HEAD"?null:data,{status:range?206:200,headers:{
+    "Content-Type":mimeType,"Content-Length":String(end-start+1),
+    ...(video?{"Accept-Ranges":"bytes"}:{}),
+    ...(range?{"Content-Range":`bytes ${start}-${end}/${size}`} : {}),
+    "Content-Disposition":`inline; filename="${filenameStem}.${extensions[mimeType]}"`,
+    "Cache-Control":"private, no-store, max-age=0","X-Content-Type-Options":"nosniff",
+    "Content-Security-Policy":"default-src 'none'; sandbox","X-Request-Id":requestId,
+  }});
+}

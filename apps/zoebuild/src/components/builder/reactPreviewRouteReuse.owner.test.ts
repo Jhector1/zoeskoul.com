@@ -3,22 +3,22 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 const read=(p:string)=>readFileSync(resolve(__dirname, "../../..",p),"utf8");
 describe("ZoeBuild React preview route reuse",()=>{
- const hook=read("src/components/builder/useReactVitePreview.ts");
+ const host=read("src/components/builder/PersistentReactPreviewHost.tsx");
  const shell=read("src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
  it("uses locale-aware client navigation",()=>{
   expect(shell).toContain('import Link from "next/link";');
   expect(shell).toContain('href={`/${encodeURIComponent(props.locale)}/projects`}');
  });
- it("caches descriptors and aligns route reuse grace with runner idle cleanup",()=>{
-  expect(hook).toContain("previewSessionCache");
-  expect(hook).toContain("PREVIEW_ROUTE_REUSE_GRACE_MS");
-  expect(hook).toContain("10 * 60_000");
-  expect(hook).toContain("schedulePreviewRelease(");
+ it("retains the single preview host during route reuse",()=>{
+   expect(host).toContain("HOST_RELEASE_GRACE_MS = 10 * 60_000");
+   expect(host).toContain("scheduleRelease(projectId)");
+   expect(host).toContain("hasTarget(current)");
+   expect(host).not.toContain("/cancel");
  });
- it("recovers only expired or incompatible sessions",()=>{
-  expect(hook).toContain('"PREVIEW_EXPIRED"');
-  expect(hook).toContain('"PREVIEW_RESTART_REQUIRED"');
-  expect(hook).toContain("await cancelCurrent();");
-  expect(hook).toContain("await start();");
+ it("uses native saved-source reconciliation on recovery",()=>{
+   const browser=read("src/lib/build/reactPreviewDevelopmentBrowserSession.ts");
+   expect(browser).toContain("async function restart(sourceVersion:number)");
+   expect(browser).toContain("renewDurable(candidate.lease,sourceVersion,stamp)");
+   expect(browser).toContain("await admit(sourceVersion,stamp)");
  });
 });

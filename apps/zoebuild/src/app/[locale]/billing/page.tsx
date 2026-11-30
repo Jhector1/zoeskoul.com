@@ -10,10 +10,9 @@ export default async function BuilderBillingPage({params}:{params:Promise<{local
  if(!supportedLocales.some(v=>v===locale))notFound();
  const access=await loadCurrentBuildAccessSnapshot();
  if(!access.userId)redirect(buildZoeBuildWebAuthenticateUrl({locale,callbackUrl:`/${locale}/billing`}));
- return <main className="ui-container py-8">
-  <div className="ui-section-kicker">Zoé Build</div>
-  <h1 className="ui-section-title">Billing & AI credits</h1>
-  <p className="ui-section-subtitle">Manage your Builder subscription, review AI usage, and open Stripe for payment methods and invoices. Storefront payments remain separate.</p>
+ return <main className="mx-auto w-full max-w-5xl px-4 py-4 sm:px-6">
+  <h1 className="text-xl font-semibold tracking-tight">Billing & AI credits</h1>
+  <p className="mt-1 text-sm opacity-75">Manage credits, subscription, payment methods and invoices. Storefront payments remain separate.</p>
   <BuilderBillingClient locale={locale}/>
  </main>;
 }

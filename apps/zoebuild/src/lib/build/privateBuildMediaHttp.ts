@@ -26,7 +26,7 @@ export async function requirePrivateMediaProject(req:Request,buildProjectId:stri
     const scope=await authorizeBuildMediaOwner({
       actorUserId:access.userId,buildProjectId,ownership:bound.ownership,
     });
-    return {scope,bound,userId:access.userId};
+    return {scope,bound,userId:access.userId,access};
   } catch(error) {
     if(error instanceof BuildMediaStorageError && error.code==="BUILD_MEDIA_ACCESS_DENIED")
       throw new MediaHttpError(404,"BUILD_MEDIA_NOT_FOUND");

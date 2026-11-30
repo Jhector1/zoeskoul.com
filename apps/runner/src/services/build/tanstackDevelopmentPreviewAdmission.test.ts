@@ -153,3 +153,14 @@ describe("U20H opt-in binary admission", () => {
       .toMatchObject({action:"restart",reason:"protected_files_changed"});
   });
 });
+
+describe("detached inventory transition policy",()=>{
+  it("keeps unchanged video eligible for source edits and changed video restart-only",()=>{
+    const video={path:"public/videos/clip.mp4",encoding:"base64" as const,mimeType:"video/mp4" as const,sizeBytes:1,checksum:`sha256:${"a".repeat(64)}`,data:"YQ=="};
+    const prior={...previous,binaryFiles:[video]};
+    const currentLease={...lease,identity:createTanstackPreviewIdentity(prior,runtimeImageId)};
+    vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED","true");
+    expect(assess({lease:currentLease,previous:prior,next:{...next,binaryFiles:[video]}}).action).toBe("live_candidate");
+    expect(assess({lease:currentLease,previous:prior,next:{...next,binaryFiles:[{...video,data:"Yg==",checksum:`sha256:${"b".repeat(64)}`}]}}).action).toBe("restart");
+  });
+});

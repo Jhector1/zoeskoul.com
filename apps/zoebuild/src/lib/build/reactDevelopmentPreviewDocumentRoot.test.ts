@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  isDevelopmentPreviewCandidate, isTrustedDevelopmentPreviewRoot,
+  isTrustedDevelopmentPreviewRoot,
   developmentPreviewDocumentUrl,
 } from "./reactDevelopmentPreviewDocumentRoot";
 const preview = "preview_11111111-1111-4111-8111-111111111111";
@@ -30,9 +30,9 @@ describe("ZoeBuild-only development document root", () => {
       expect(() => developmentPreviewDocumentUrl(durable, page)).toThrow();
     }
   });
-  it("routes development candidates away from immutable viewer fail-closed", () => {
-    expect(isDevelopmentPreviewCandidate(durable)).toBe(true);
-    expect(isDevelopmentPreviewCandidate(prefix + "invalid/")).toBe(true);
-    expect(isDevelopmentPreviewCandidate("/api/build/projects/p/preview/preview_a/content/immutable/")).toBe(false);
+  it("rejects invalid or non-development document roots rather than rendering them", () => {
+    expect(isTrustedDevelopmentPreviewRoot(durable)).toBe(true);
+    expect(isTrustedDevelopmentPreviewRoot(prefix + "invalid/")).toBe(false);
+    expect(isTrustedDevelopmentPreviewRoot("/api/build/projects/p/preview/preview_a/content/immutable/")).toBe(false);
   });
 });

@@ -56,6 +56,7 @@ function mapSummary(row: {
  */
 export function createPrismaBuildProjectReader(
   client: PrismaClient,
+  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>}>,
 ): BuildProjectReadPort {
   return {
     async listOwnedBuildProjects(ownerId) {
@@ -155,6 +156,7 @@ export function createPrismaBuildProjectReader(
           ? await (await import("./prismaManagedBinaryRead")).readCanonicalOwnedBuildWorkspace({
               client, ownerId: userId, buildProjectId: projectId,
               sourceVersion: summary.sourceVersion, legacyWorkspace: row.codeProject.workspace,
+              ...(options?.readObject ? {readObject:options.readObject} : {}),
             })
           : row.codeProject.workspace as unknown as WorkspaceStateV2,
         specification,

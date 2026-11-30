@@ -2,21 +2,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getBuildProjectCommand } from "@zoeskoul/build-application";
 import {
   createRegisteredProductionBuildJob,
+  createRegisteredDetachedProductionBuildJob,
   prepareRegisteredBuildArtifactPlan,
 } from "@zoeskoul/build-preparation";
 import { parseBuildWorkspaceMutation } from "./buildWorkspaceMutation";
 import {
   createOwnedReactPreviewBuildRequestFromSavedSource,
+  createOwnedDetachedReactPreviewSourceFromSavedSource,
 } from "./reactPreviewServer";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@zoeskoul/build-application", () => ({
   BuildAccessError: class BuildAccessError extends Error {},
   getBuildProjectCommand: vi.fn(),
+  assertAuthenticatedBuildUser:vi.fn(),
+  parseProjectSpecification:vi.fn(),
 }));
 vi.mock("@zoeskoul/build-preparation", () => ({
   BuildPreparationError: class BuildPreparationError extends Error {},
   createRegisteredProductionBuildJob: vi.fn(),
+  createRegisteredDetachedProductionBuildJob: vi.fn(),
   prepareRegisteredBuildArtifactPlan: vi.fn(),
 }));
 vi.mock("@zoeskoul/platform-server/prisma", () => ({ prisma: {} }));
@@ -109,5 +114,21 @@ describe("Phase 4A saved-source preview authority (not routed)", () => {
     } as never);
     await expect(call()).rejects.toMatchObject({status:409});
     expect(createRegisteredProductionBuildJob).not.toHaveBeenCalled();
+  });
+});
+
+describe("Detached saved-source preparation shares the inline approval boundary",()=>{
+  const detachedCall=()=>createOwnedDetachedReactPreviewSourceFromSavedSource({access,buildProjectId:"build-project-1",sourceVersion:8});
+  it("uses persisted workspace and the registered detached builder",async()=>{
+    const result={request:{transport:"detached-media-v1"},binaryFiles:[]};
+    vi.mocked(createRegisteredDetachedProductionBuildJob).mockReturnValue(result as never);
+    await expect(detachedCall()).resolves.toBe(result);
+    expect(createRegisteredDetachedProductionBuildJob).toHaveBeenCalledWith(expect.objectContaining({workspace,sourceVersion:8,buildProjectId:"build-project-1"}));
+    expect(createRegisteredProductionBuildJob).not.toHaveBeenCalled();
+  });
+  it("fails before detached construction when dependencies are not approved",async()=>{
+    vi.mocked(prepareRegisteredBuildArtifactPlan).mockReturnValue({dependencyLock:{state:"bootstrap-required"}} as never);
+    await expect(detachedCall()).rejects.toMatchObject({code:"BUILD_DEPENDENCY_LOCK_INVALID"});
+    expect(createRegisteredDetachedProductionBuildJob).not.toHaveBeenCalled();
   });
 });

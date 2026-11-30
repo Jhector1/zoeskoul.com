@@ -45,19 +45,26 @@ describe("saved public image live-preview transition",()=>{
     expect(classify(next([renamed])).action).toBe("live_candidate");
     expect(assess([renamed],false).action).toBe("restart");
     for (const candidate of [[{...renamed,path:"red2.jpg"}],
-      [{...renamed,path:".hidden.png"}],[{...renamed,path:"src/red2.png"}],
-      [{...renamed,path:original.path.toLowerCase()}]])
+      [{...renamed,path:".hidden.png"}],[{...renamed,path:"src/red2.png"}]])
       expect(assess(candidate).action).toBe("restart");
+    // A case-only alias is structurally rejected, not eligible for restart.
+    expect(assess([{...renamed,path:original.path.toLowerCase()}]))
+      .toMatchObject({action:"reject",reason:"invalid_files"});
     expect(classifyTanstackPreviewTransition({mode:"immutable",previous,
       next:{...previous,sourceVersion:2,binaryFiles:[renamed]},allowBinaryLive:true}).action).toBe("restart");
   });
-  it("admits batched public image moves/deletes but not text-to-image conversion",()=>{
+  it("admits batched public image moves/deletes but rejects cross-snapshot binary/text collisions",()=>{
     const second = file("public/images/second.png",digest1);
     const previous = {...old,binaryFiles:[...old.binaryFiles!,second]};
     const candidate = {...previous,sourceVersion:2,binaryFiles:[{...second,path:"public/assets/second.png"}]};
     expect(classifyTanstackPreviewTransition({mode:"development",previous,next:candidate,allowBinaryLive:true}).action).toBe("live_candidate");
+    const converted = {...candidate,files:[...candidate.files,{path:second.path,content:"text"}]};
+    // Both directions are rejected: a text path in one revision must not
+    // alias a binary path in the other revision.
     expect(classifyTanstackPreviewTransition({mode:"development",previous,
-      next:{...candidate,files:[...candidate.files,{path:second.path,content:"text"}]},allowBinaryLive:true}).action).toBe("restart");
+      next:converted,allowBinaryLive:true})).toMatchObject({action:"reject",reason:"invalid_files"});
+    expect(classifyTanstackPreviewTransition({mode:"development",previous:converted,
+      next:{...previous,sourceVersion:3},allowBinaryLive:true})).toMatchObject({action:"reject",reason:"invalid_files"});
   });
   it("requires restart for private/non-public binary, immutable lease and protected text",()=>{
     expect(classify(next([file("src/assets/logo.png",digest2)]))).toMatchObject({action:"restart"});
@@ -71,5 +78,16 @@ describe("saved public image live-preview transition",()=>{
       expect(isTanstackLiveBinaryPath(name)).toBe(false);
     expect(isTanstackLiveBinaryPath("public/images/logo.png")).toBe(true);
     expect(isTanstackLiveBinaryPath("public/logo.webp")).toBe(true);
+  });
+});
+
+describe("binary field-order stability across transports",()=>{
+  it("does not mark identical media as changed solely due to record property order",()=>{
+    const prior=old.binaryFiles![0]!;
+    const reordered={path:prior.path,mimeType:prior.mimeType,sizeBytes:prior.sizeBytes,checksum:prior.checksum,encoding:prior.encoding,data:prior.data};
+    const edited={...next([reordered]),files:[{path:"src/routes/index.tsx",content:"updated"}]};
+    expect(classify(edited)).toMatchObject({action:"live_candidate",changedPaths:["src/routes/index.tsx"]});
+    const changed={...edited,binaryFiles:[{...reordered,data:"different"}]};
+    expect(classify(changed).changedPaths).toContain(prior.path);
   });
 });

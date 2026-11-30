@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {createOwnedReactPreviewBuildRequestFromSavedSource} from "./reactPreviewServer";
+import {createOwnedReactPreviewBuildRequestFromSavedSource,createOwnedDetachedReactPreviewSourceFromSavedSource} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import {updateTrustedReactDevelopmentPreviewAtRunner} from "./reactPreviewRunnerClient";
 import {updateOwnedReactDevelopmentPreviewFromSavedSource} from "./reactPreviewDevelopmentUpdate";
@@ -14,6 +14,7 @@ vi.mock("./reactPreviewServer",()=>({
     return value;
   }),
   createOwnedReactPreviewBuildRequestFromSavedSource:vi.fn(),
+  createOwnedDetachedReactPreviewSourceFromSavedSource:vi.fn(),
 }));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 vi.mock("./reactPreviewRunnerClient",()=>({updateTrustedReactDevelopmentPreviewAtRunner:vi.fn()}));
@@ -25,6 +26,8 @@ const update=(overrides:Record<string,unknown>={})=>updateOwnedReactDevelopmentP
 } as never);
 beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED","true");
+  vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
+  vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","false");
   vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockResolvedValue(request as never);
   vi.mocked(requireRunnerActorKey).mockResolvedValue(`u:${"a".repeat(64)}`);
   vi.mocked(updateTrustedReactDevelopmentPreviewAtRunner).mockResolvedValue({action:"updated",sourceVersion:9});
@@ -56,5 +59,21 @@ describe("Phase 4E1 saved-source development update bridge",()=>{
     expect(updateTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();
     vi.mocked(updateTrustedReactDevelopmentPreviewAtRunner).mockResolvedValueOnce({action:"updated",sourceVersion:8});
     await expect(update()).rejects.toMatchObject({status:502});
+  });
+});
+
+describe("detached update bridge",()=>{
+  it("sends only the detached manifest and never falls back after an authority failure",async()=>{
+    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
+    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","true");
+    const manifest={...request,transport:"detached-media-v1",binaryManifest:[]};
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue({request:manifest,binaryFiles:[{data:"must-not-send"}]} as never);
+    await expect(update()).resolves.toEqual({action:"updated",sourceVersion:9});
+    expect(updateTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledWith({actorKey:`u:${"a".repeat(64)}`,previewId:id,request:manifest});
+    vi.mocked(updateTrustedReactDevelopmentPreviewAtRunner).mockClear();
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockRejectedValueOnce(new Error("stale"));
+    await expect(update()).rejects.toThrow("stale");
+    expect(updateTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();
+    expect(createOwnedReactPreviewBuildRequestFromSavedSource).not.toHaveBeenCalled();
   });
 });

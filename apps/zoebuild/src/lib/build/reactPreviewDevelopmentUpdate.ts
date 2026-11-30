@@ -4,6 +4,7 @@ import type { getBuildProjectCommand } from "@zoeskoul/build-application";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
 import {
   createOwnedReactPreviewBuildRequestFromSavedSource,
+  createOwnedDetachedReactPreviewSourceFromSavedSource,
   parseReactPreviewId,
   ReactPreviewRequestError,
 } from "@/lib/build/reactPreviewServer";
@@ -29,12 +30,16 @@ export async function updateOwnedReactDevelopmentPreviewFromSavedSource(input: R
   if (!userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED", "Unauthorized.", 401);
   const previewId = parseReactPreviewId(input.previewId);
-  const request = await createOwnedReactPreviewBuildRequestFromSavedSource({
-    access: input.access,
-    buildProjectId: input.buildProjectId,
-    sourceVersion: input.sourceVersion,
-  });
+  const started = performance.now();
+  const savedInput = {access: input.access, buildProjectId: input.buildProjectId,
+    sourceVersion: input.sourceVersion};
+  const request = process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true" &&
+    process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED === "true"
+    ? (await createOwnedDetachedReactPreviewSourceFromSavedSource(savedInput)).request
+    : await createOwnedReactPreviewBuildRequestFromSavedSource(savedInput);
+  const prepared = performance.now();
   const actorKey = await requireRunnerActorKey(userId);
+  const actorReady = performance.now();
   const response = await updateTrustedReactDevelopmentPreviewAtRunner({
     actorKey, previewId, request,
   });
@@ -43,5 +48,11 @@ export async function updateOwnedReactDevelopmentPreviewFromSavedSource(input: R
       response.sourceVersion !== request.sourceVersion)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_RUNNER_FAILED",
       "Development preview revision was not confirmed.", 502);
+  if (process.env.NODE_ENV === "development") {
+    const finished = performance.now();
+    console.info("[ZOE-HMR-UPDATE]", JSON.stringify({sourceVersion:request.sourceVersion,
+      preparationMs:Math.round(prepared-started),actorMs:Math.round(actorReady-prepared),
+      runnerMs:Math.round(finished-actorReady),totalMs:Math.round(finished-started)}));
+  }
   return {action:"updated", sourceVersion:request.sourceVersion};
 }

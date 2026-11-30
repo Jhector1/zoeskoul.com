@@ -3,34 +3,23 @@ import { readFileSync } from "node:fs";
 import { mayAutoRecoverReactPreviewDependencies } from "./reactPreviewDependencyRecovery";
 
 describe("P3B7E5A automatic TanStack dependency recovery", () => {
-  it("wires source-version-locked owner resolution into the preview without silently upgrading packages", () => {
-    const hook = readFileSync(
-      new URL("../../components/builder/useReactVitePreview.ts", import.meta.url),
-      "utf8",
-    );
-    expect(hook).toContain("mayAutoRecoverReactPreviewDependencies({");
-    const shared = readFileSync(
-      new URL("./sharedPreviewDependencyPreparation.ts", import.meta.url), "utf8",
-    );
-    const sharedHook = readFileSync(
-      new URL("../../components/builder/useSharedPreviewDependencyPreparation.ts", import.meta.url), "utf8",
-    );
-    expect(hook).toContain("useSharedPreviewDependencyPreparation(input)");
-    expect(hook).toContain("requestSavedPreviewDependencyPreparation({");
-    expect(sharedHook).toContain("prepareSharedPreviewDependencies({...selection,isCurrent,");
+  it("wires source-version-locked owner resolution into the native preview",()=>{
+    const wrapper=readFileSync(new URL("../../components/builder/useProjectDevelopmentPreview.ts",import.meta.url),"utf8");
+    const native=readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts",import.meta.url),"utf8");
+    const shared=readFileSync(new URL("./sharedPreviewDependencyPreparation.ts",import.meta.url),"utf8");
+    const preparation=readFileSync(new URL("../../components/builder/useSharedPreviewDependencyPreparation.ts",import.meta.url),"utf8");
+    const lifecycle=readFileSync(new URL("./reactPreviewDevelopmentEditorLifecycle.ts",import.meta.url),"utf8");
+    expect(wrapper).toContain("useSharedPreviewDependencyPreparation(input)");
+    expect(native).toContain("requestSavedPreviewDependencyPreparation({");
+    expect(preparation).toContain("prepareSharedPreviewDependencies({...selection,isCurrent,");
     expect(shared).toContain("reconcileExisting:true,baseVersion:input.sourceVersion");
     expect(shared).toContain('credentials: "same-origin"');
     expect(shared).toContain("autoRestoreDependencies:input.restoredDependencyPinned");
     expect(shared).toContain("autoPrepareProjectDependencies:!input.restoredDependencyPinned");
-    expect(hook).toContain("if (!bootstrapAllowedRef.current)");
-    expect(hook).toContain("workspaceRevisionRef.current !== startingWorkspaceRevision");
-    // K20D2A deliberately continues a verified dependency bootstrap in-page.
-    // Do not regress to a full reload that discards the selected history UI.
-    expect(hook).not.toContain("window.location.reload()");
-    expect(hook).toContain("await reconcilePreparedDependencies(startingVersion)");
-    expect(hook).toContain("setPreparedReplaySerial(serial => serial + 1)");
-    expect(hook).not.toContain('data.code.startsWith("BUILD_DEPENDENCY_LOCK")');
-    expect(hook).not.toContain("desiredDependencies:");
+    expect(native).toContain("selectedRef.current.savedSourceReady");
+    expect(lifecycle).toContain("admissionRecovered.has(attemptedVersion)");
+    expect(native).not.toContain("window.location.reload()");
+    expect(shared).not.toContain("desiredDependencies:");
   });
 
   it("automatically prepares an unsealed older project's pinned manifest", () => {
