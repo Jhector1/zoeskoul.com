@@ -1,8 +1,8 @@
 import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
 import {NextResponse} from "next/server";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
-import {ZOEBUILD_VERIFIED_AI_BILLING_PROFILES} from "@/lib/build/verifiedAiCreditReservationPolicy";
-import {ZOEBUILD_APPROVED_BILLING_OPERATIONS} from "@/lib/build/productionAiBillingReadiness";
+import {resolveProductionZoeBuildBillingProfile} from "@/lib/build/reviewedAiBillingRegistry";
+import {PROJECT_TEXT_CANDIDATE} from "@/lib/build/projectTextPolicyBounds";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {getAiCreditBalance} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {CREDIT_DOMAINS} from "@zoeskoul/platform-server/credits/core";
@@ -29,6 +29,9 @@ export async function GET(request:Request){
       prisma.aiCreditWallet.findUnique({where:{userId:access.userId},select:{riskFrozenAt:true}}),
       readLocalTextStatus(access),
     ]);
+    let productionReviewed=false;
+    try { resolveProductionZoeBuildBillingProfile(PROJECT_TEXT_CANDIDATE); productionReviewed=true; }
+    catch { /* No valid current approval. Keep the ledger view available. */ }
     return json({
       unit:"ledger_unit",creditDomain:CREDIT_DOMAINS.builder,subscriptionAvailableUnits:balance.subscriptionAvailableUnits,
       purchasedAvailableUnits:balance.purchasedAvailableUnits,reservedUnits:balance.reservedUnits,
@@ -36,8 +39,8 @@ export async function GET(request:Request){
       aiAccess:{canGenerateWithAi:decision.canGenerateWithAi,canEditWithAi:decision.canEditWithAi},
       ...(localTextAcceptance?{localTextAcceptance}:{}),
       billingReviews:{
-        modelProfilesRegistered:ZOEBUILD_VERIFIED_AI_BILLING_PROFILES.length>0,
-        operationalApprovalsRegistered:ZOEBUILD_APPROVED_BILLING_OPERATIONS.length>0,
+        modelProfilesRegistered:productionReviewed,
+        operationalApprovalsRegistered:productionReviewed,
       },
       meteringStatus:"required",
       creditTopUpsAvailable:false,

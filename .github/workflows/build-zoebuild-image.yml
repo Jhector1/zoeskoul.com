@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   images:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' && inputs.native_hmr == true)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

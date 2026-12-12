@@ -23,6 +23,12 @@ services:
       - database_private
       - zoebuild_private
       - zoebuild_outbound
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -69,6 +75,12 @@ services:
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -111,6 +123,11 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
     volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /var/lib/zoebuild/recovery
         target: /var/lib/zoebuild/recovery
@@ -175,6 +192,11 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
     volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /var/lib/zoebuild/recovery
         target: /var/lib/zoebuild/recovery

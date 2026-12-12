@@ -2,10 +2,14 @@ import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {createOpenAiJsonTransport,calculateAiTextTokenCeiling,parseAiJsonText,type AiPricingVersion} from "@zoeskoul/ai-json";
 import {fundBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
-import {providerNanoUsdToCreditUnits,ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from "@zoeskoul/platform-server/ai-credits/math";
+import {providerNanoUsdToCreditUnits,ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET,type AiCreditConversion} from "@zoeskoul/platform-server/ai-credits/math";
 import {executeMeteredAiJsonRequest} from "../build/meteredAiJsonExecution";
 import {createPrismaAiCreditResultJournal} from "../build/aiCreditResultJournal";
 import {ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS} from "../build/publishedModelPriceReviews";
+import {resolveProductionZoeBuildBillingProfile} from "../build/reviewedAiBillingRegistry";
+import {PROJECT_TEXT_CANDIDATE} from "../build/projectTextPolicyBounds";
+import {inspectZoeProductionSecrets} from "../build/zoeProductionBillingGate";
+import {isBuilderV1LocalTestDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import {V1_FREE_FAST_MODEL} from "./v1PlanCapabilityPolicy";
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -21,11 +25,21 @@ export async function executeV1FreeChat(input:{client:PrismaClient;userId:string
   const prompt=input.prompt.trim();
   if(!prompt||Buffer.byteLength(prompt,"utf8")>6000)throw Error("V1_FREE_CHAT_INPUT_INVALID");
   const now=new Date(), model=V1_FREE_FAST_MODEL.model;
-  const reviews=ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.filter(r=>r.provider==="openai"&&r.model===model);
-  const review=reviews[0];
-  if(reviews.length!==1||!review||review.processingTier!=="default"||review.region!=="global"||!Number.isFinite(Date.parse(review.observedAt))||now.getTime()<Date.parse(review.observedAt)||now.getTime()-Date.parse(review.observedAt)>7*86400000||review.longContextStartsAboveInputTokens<inputCap||review.maximumModelOutputTokens<outputCap)throw Error("V1_FREE_CHAT_PRICE_REVIEW_REQUIRED");
-  const pricing:AiPricingVersion={id:`v1-free-chat-${review.observedAt.slice(0,10).replace(/-/g,"")}`,provider:"openai",model,effectiveFrom:review.observedAt,currency:"USD",rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
-  const conversion=ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET.conversion;
+  const local=process.platform==="darwin"&&isBuilderV1LocalTestDatabase(process.env)&&(!process.env.LEARNOIR_STRIPE_SECRET_KEY||process.env.LEARNOIR_STRIPE_SECRET_KEY.startsWith("sk_test_"));
+  let pricing:AiPricingVersion;
+  let conversion:AiCreditConversion=ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET.conversion;
+  if(!local){
+    const policy=resolveProductionZoeBuildBillingProfile(PROJECT_TEXT_CANDIDATE,now);
+    if(policy.maxCombinedInputTokens<inputCap||policy.maxOutputTokens<outputCap||policy.pricingCatalog.length!==1)throw Error("V1_FREE_CHAT_PRICE_REVIEW_REQUIRED");
+    pricing=policy.pricingCatalog[0]!;
+    conversion=policy.conversion;
+    inspectZoeProductionSecrets({providerId:"openai",providerKey:process.env.OPENAI_API_KEY,keys:{v1:process.env.ZOEBUILD_AI_RESULT_KEY_V1,v2:process.env.ZOEBUILD_AI_RESULT_KEY_V2,v3:process.env.ZOEBUILD_AI_RESULT_KEY_V3,activeKeyId:process.env.ZOEBUILD_AI_RESULT_ACTIVE_KEY_ID}});
+  }else{
+    const reviews=ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.filter(r=>r.provider==="openai"&&r.model===model);
+    const review=reviews[0];
+    if(reviews.length!==1||!review||review.processingTier!=="default"||review.region!=="global"||!Number.isFinite(Date.parse(review.observedAt))||now.getTime()<Date.parse(review.observedAt)||now.getTime()-Date.parse(review.observedAt)>7*86400000||review.longContextStartsAboveInputTokens<inputCap||review.maximumModelOutputTokens<outputCap)throw Error("V1_FREE_CHAT_PRICE_REVIEW_REQUIRED");
+    pricing={id:`v1-free-chat-${review.observedAt.slice(0,10).replace(/-/g,"")}`,provider:"openai",model,effectiveFrom:review.observedAt,currency:"USD",rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
+  }
   const ceiling=calculateAiTextTokenCeiling({provider:"openai",model,catalog:[pricing],occurredAt:now.toISOString(),maxCombinedInputTokens:inputCap,maxBillableOutputTokens:outputCap});
   const maximumUnits=providerNanoUsdToCreditUnits(ceiling.costUsdNano,conversion);
   if(maximumUnits<=0n||maximumUnits>50000n||ceiling.pricingVersionId!==pricing.id)throw Error("V1_FREE_CHAT_BUDGET_INVALID");

@@ -148,14 +148,13 @@ async function main(){
         ensure((process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||'').length>=32);
         if(authorityMode)tlsOptions=serviceConfig.readAuthorityTls(process.env.ZOEBUILD_INTERNAL_AUTHORITY_HOST);
         else {
-          // Refuse an unreleased source snapshot with empty compiled registries.
+          // Refuse startup without a structurally valid operator approval registry.
           // Do not put time-limited price admission on supervisor restart: an
           // already funded reconciliation must be able to recover. Each new
           // provider dispatch still checks the exact current pricing and approval.
           phase='production-billing-configuration';
-          const {ZOEBUILD_VERIFIED_AI_BILLING_PROFILES}=load('src/lib/build/verifiedAiCreditReservationPolicy.ts');
-          const {ZOEBUILD_APPROVED_BILLING_OPERATIONS}=load('src/lib/build/productionAiBillingReadiness.ts');
-          ensure(ZOEBUILD_VERIFIED_AI_BILLING_PROFILES.length>0&&ZOEBUILD_APPROVED_BILLING_OPERATIONS.length>0);
+          const {readProductionAiBillingRegistry}=load('src/lib/build/productionAiBillingRegistry.ts');
+          readProductionAiBillingRegistry();
           mark('WORKER_PRODUCTION_BILLING_REGISTRIES_PRESENT');
         }
       }catch(error){await db.$disconnect();throw error;}
