@@ -9,6 +9,10 @@ services:
       - .env.zoebuild.app
     environment:
       NODE_ENV: production
+      # One canonical nonsecret origin source shared with Caddy/deploy config.
+      # An unavailable preview origin disables native framing but never the editor.
+      ZOEBUILD_EDITOR_ORIGIN: https://${ZOEBUILD_DOMAIN:?required}
+      ZOEBUILD_APPLICATION_PREVIEW_ORIGIN: https://${ZOEBUILD_APPLICATION_PREVIEW_DOMAIN:?required}
       ZOEBUILD_BUYER_IP_SIGNING_KEY: ${ZOEBUILD_BUYER_IP_SIGNING_KEY:?required}
       ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED: "false"
       ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE: ""
@@ -229,9 +233,13 @@ services:
     restart: unless-stopped
     environment:
       ZOEBUILD_EDGE_SHARED_SECRET: ${ZOEBUILD_EDGE_SHARED_SECRET:?required}
+      # Independent credential used only by the WireGuard native-preview edge.
+      ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET: ${ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET:-}
       ZOEBUILD_BUYER_IP_SIGNING_KEY: ${ZOEBUILD_BUYER_IP_SIGNING_KEY:?required}
     expose:
       - "8090"
+    ports:
+      - "${ZOEBUILD_PREVIEW_INGRESS_BIND_IP:-127.0.0.1}:${ZOEBUILD_PREVIEW_INGRESS_BIND_PORT:-33005}:8090"
     networks:
       - zoebuild_private
       - public

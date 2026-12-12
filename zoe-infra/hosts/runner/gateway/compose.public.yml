@@ -1,0 +1,35 @@
+# Canonical production customer ingress. Existing gateway data, network,
+# Runner/Judge0 routes and environment come from compose.yml unchanged.
+services:
+  caddy:
+    volumes:
+    - type: bind
+      source: ./routes/public
+      target: /etc/caddy/zoebuild-public
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ./${ZOEBUILD_NATIVE_PREVIEW_ROUTE_FILE:-routes/zoebuild-preview-disabled.caddy}
+      target: /etc/caddy/zoebuild-preview-route/route.caddy
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /opt/zoeskoul/secrets/zoebuild-public-origin-tls/origin.pem
+      target: /run/zoebuild-origin/origin.pem
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /opt/zoeskoul/secrets/zoebuild-public-origin-tls/origin.key
+      target: /run/zoebuild-origin/origin.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /var/lib/zoebuild-hosting-ingress
+      target: /run/zoebuild-hosting-ingress
+      read_only: true
+      bind:
+        create_host_path: false

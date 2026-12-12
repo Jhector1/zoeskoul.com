@@ -11,6 +11,7 @@ export type NativePreviewOriginConfig=Readonly<{
   previewOrigin:string;
   previewDomain:string;
 }>;
+export type NativePreviewEditorConfig=Readonly<{editorOrigin:string}>;
 
 function cleanHttpsOrigin(value:unknown,allowLocalSuffix=false):URL {
   if(typeof value!=="string"||value!==value.trim()||value.length>300||
@@ -32,8 +33,19 @@ function registrableBoundary(host:string):string {
   return labels.slice(-2).join(".");
 }
 
-export function resolveNativePreviewOriginConfig(env:Readonly<Record<string,string|undefined>>=process.env):NativePreviewOriginConfig {
+/** The editor is an independent control plane. A missing or not-yet-admitted
+ * application origin must disable native preview, not take the editor down. */
+export function resolveNativePreviewEditorConfig(env:Readonly<Record<string,string|undefined>>=process.env):NativePreviewEditorConfig {
   const editor=cleanHttpsOrigin(env.ZOEBUILD_EDITOR_ORIGIN);
+  if(editor.hostname.endsWith(".localhost")&&
+      ((env.NODE_ENV!=="development"&&env.NODE_ENV!=="test")||editor.origin!=="https://zoebuild-editor.localhost"))
+    throw new Error(CONFIG_ERROR);
+  return Object.freeze({editorOrigin:editor.origin});
+}
+
+export function resolveNativePreviewOriginConfig(env:Readonly<Record<string,string|undefined>>=process.env):NativePreviewOriginConfig {
+  const editorConfig=resolveNativePreviewEditorConfig(env);
+  const editor=new URL(editorConfig.editorOrigin);
   const local=env.ZOEBUILD_APPLICATION_PREVIEW_ORIGIN==="https://localhost";
   const preview=cleanHttpsOrigin(env.ZOEBUILD_APPLICATION_PREVIEW_ORIGIN,local);
   if(local){
@@ -45,6 +57,10 @@ export function resolveNativePreviewOriginConfig(env:Readonly<Record<string,stri
   if(editor.origin===preview.origin||(env.NODE_ENV!=="production"&&registrableBoundary(editor.hostname)===registrableBoundary(preview.hostname)))
     throw new Error(CONFIG_ERROR);
   return Object.freeze({editorOrigin:editor.origin,previewOrigin:preview.origin,previewDomain:preview.hostname});
+}
+
+export function tryResolveNativePreviewOriginConfig(env:Readonly<Record<string,string|undefined>>=process.env):NativePreviewOriginConfig|null {
+  try{return resolveNativePreviewOriginConfig(env);}catch{return null;}
 }
 
 function encodeBase32(bytes:Uint8Array):string {
@@ -98,13 +114,24 @@ export function nativePreviewProjectFromHost(host:string,config=resolveNativePre
   return nativePreviewProjectIdFromLabel(label);
 }
 
-export function assertNativePreviewIngressHeaders(input:Readonly<{
-  host:string|null;forwardedHost:string|null;forwardedProto:string|null;
-}>,config=resolveNativePreviewOriginConfig()):Readonly<{kind:"editor"}|{kind:"preview";buildProjectId:string}> {
+function canonicalIngressHost(input:Readonly<{host:string|null;forwardedHost:string|null;forwardedProto:string|null}>):string {
   const host=input.host;
   if(!host||host!==host.toLowerCase()||host.includes(":")||host.endsWith(".")||
       input.forwardedHost!==null&&input.forwardedHost!==host||
       input.forwardedProto!==null&&input.forwardedProto!=="https")throw new Error("INVALID_NATIVE_PREVIEW_INGRESS");
+  return host;
+}
+
+export function isNativePreviewEditorIngress(input:Readonly<{
+  host:string|null;forwardedHost:string|null;forwardedProto:string|null;
+}>,config:NativePreviewEditorConfig=resolveNativePreviewEditorConfig()):boolean {
+  return canonicalIngressHost(input)===new URL(config.editorOrigin).hostname;
+}
+
+export function assertNativePreviewIngressHeaders(input:Readonly<{
+  host:string|null;forwardedHost:string|null;forwardedProto:string|null;
+}>,config=resolveNativePreviewOriginConfig()):Readonly<{kind:"editor"}|{kind:"preview";buildProjectId:string}> {
+  const host=canonicalIngressHost(input);
   if(host===new URL(config.editorOrigin).hostname)return {kind:"editor"};
   const buildProjectId=nativePreviewProjectFromHost(host,config);
   if(!buildProjectId)throw new Error("INVALID_NATIVE_PREVIEW_INGRESS");
@@ -117,12 +144,12 @@ export function assertNativePreviewIngressHeaders(input:Readonly<{
  * In particular, a preview hostname can never become an authority host. */
 export function isNativePreviewPrivateAuthority(input:Readonly<{
   host:string|null;forwardedHost:string|null;forwardedProto:string|null;pathname:string;method:string;
-}>,config=resolveNativePreviewOriginConfig(),env:Readonly<Record<string,string|undefined>>=process.env):boolean {
+}>,config:NativePreviewEditorConfig&Partial<Pick<NativePreviewOriginConfig,"previewDomain">>=resolveNativePreviewOriginConfig(),env:Readonly<Record<string,string|undefined>>=process.env):boolean {
   const host=env.ZOEBUILD_INTERNAL_AUTHORITY_HOST;
   if(!host||!/^([a-z0-9][a-z0-9.-]*)(?::[1-9][0-9]{0,4})?$/.test(host))return false;
   let parsed:URL;try{parsed=new URL(`http://${host}`);}catch{return false;}
   if(parsed.host!==host||parsed.hostname===new URL(config.editorOrigin).hostname||
-    parsed.hostname===config.previewDomain||parsed.hostname.endsWith(`.${config.previewDomain}`))return false;
+    config.previewDomain!==undefined&&(parsed.hostname===config.previewDomain||parsed.hostname.endsWith(`.${config.previewDomain}`)))return false;
   return input.host===host&&(input.forwardedHost===null||input.forwardedHost===host)&&
     (input.forwardedProto===null||input.forwardedProto==="http")&&
     input.method==="POST"&&input.pathname==="/api/internal/build/preview-source-authority";

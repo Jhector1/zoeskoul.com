@@ -30,7 +30,7 @@ function soleHeader(req, name) {
   return values[0];
 }
 
-export function createSignerHandler({ edgeSecret, signingKey, upstreamHost, upstreamPort = 3004, now = Date.now }) {
+export function createSignerHandler({ edgeSecret, privateEdgeSecret, signingKey, upstreamHost, upstreamPort = 3004, now = Date.now }) {
   if (typeof edgeSecret !== "string" || Buffer.byteLength(edgeSecret, "utf8") < 32) {
     throw new Error("Ingress edge authentication secret missing or too short");
   }
@@ -40,6 +40,12 @@ export function createSignerHandler({ edgeSecret, signingKey, upstreamHost, upst
   if (equalSecret(edgeSecret, signingKey)) {
     throw new Error("Ingress edge and buyer IP signing secrets must differ");
   }
+  if (privateEdgeSecret !== undefined && privateEdgeSecret !== "" &&
+      (typeof privateEdgeSecret !== "string" || Buffer.byteLength(privateEdgeSecret, "utf8") < 32 ||
+       equalSecret(privateEdgeSecret, edgeSecret) || equalSecret(privateEdgeSecret, signingKey))) {
+    throw new Error("Private ingress edge authentication secret is invalid or reused");
+  }
+  const edgeSecrets = [edgeSecret, ...(privateEdgeSecret ? [privateEdgeSecret] : [])];
   if (typeof upstreamHost !== "string" || !/^[a-z0-9][a-z0-9.-]*$/i.test(upstreamHost)) {
     throw new Error("Invalid fixed upstream hostname");
   }
@@ -60,7 +66,7 @@ export function createSignerHandler({ edgeSecret, signingKey, upstreamHost, upst
     }
     const edgeAuth = soleHeader(req, "x-zoebuild-edge-auth");
     const edgeIp = soleHeader(req, "x-zoebuild-edge-ip");
-    if (!equalSecret(edgeAuth, edgeSecret) || !edgeIp || edgeIp !== edgeIp.trim() || !isIP(edgeIp)) {
+    if (!edgeSecrets.some(secret => equalSecret(edgeAuth, secret)) || !edgeIp || edgeIp !== edgeIp.trim() || !isIP(edgeIp)) {
       reject(403, "Forbidden");
       return;
     }

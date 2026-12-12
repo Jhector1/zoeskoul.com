@@ -1,0 +1,13 @@
+https://*.zoebuild.site {
+    tls /run/zoebuild-origin/origin.pem /run/zoebuild-origin/origin.key
+
+    # Selected explicitly by gateway-compose.sh. The disabled file is empty;
+    # the enabled file reserves only checksum-bearing native preview hosts.
+    import /etc/caddy/zoebuild-preview-route/*.caddy
+
+    handle {
+        reverse_proxy unix//run/zoebuild-hosting-ingress/gateway.sock {
+            header_up Host {http.request.host}
+        }
+    }
+}

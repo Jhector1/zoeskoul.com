@@ -1,6 +1,6 @@
 import {describe,expect,it} from "vitest";
 import {assertNativePreviewIngressHeaders,isNativePreviewPrivateAuthority,nativePreviewApplicationOrigin,nativePreviewProjectFromHost,
-  nativePreviewProjectLabel,resolveNativePreviewOriginConfig} from "./reactPreviewApplicationOrigin";
+  nativePreviewProjectLabel,resolveNativePreviewEditorConfig,resolveNativePreviewOriginConfig,tryResolveNativePreviewOriginConfig} from "./reactPreviewApplicationOrigin";
 
 const env={ZOEBUILD_EDITOR_ORIGIN:"https://build.example.com",ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://preview-example.net"};
 describe("native application origin policy",()=>{
@@ -56,4 +56,14 @@ it("refuses an ordinary shared cookie suffix in production",()=>{
  // github.io is an example PSL rule, NOT a proposed ZoeBuild hostname.
  expect(resolveNativePreviewOriginConfig({...prod,ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://github.io"}).previewDomain).toBe("github.io");
  expect(()=>resolveNativePreviewOriginConfig({...prod,ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://github.io",ZOEBUILD_EDITOR_ORIGIN:"https://editor.github.io"})).toThrow();
+});
+
+it("keeps the editor and private authority configurable while preview admission is absent",()=>{
+ const production={NODE_ENV:"production",ZOEBUILD_EDITOR_ORIGIN:"https://build.zoeskoul.com"};
+ const editor=resolveNativePreviewEditorConfig(production);
+ expect(editor.editorOrigin).toBe("https://build.zoeskoul.com");
+ expect(tryResolveNativePreviewOriginConfig(production)).toBeNull();
+ const request={host:"10.203.1.1:33004",forwardedHost:null,forwardedProto:null,
+  pathname:"/api/internal/build/preview-source-authority",method:"POST"};
+ expect(isNativePreviewPrivateAuthority(request,editor,{...production,ZOEBUILD_INTERNAL_AUTHORITY_HOST:request.host})).toBe(true);
 });

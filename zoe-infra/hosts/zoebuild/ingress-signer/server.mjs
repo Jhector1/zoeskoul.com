@@ -5,6 +5,7 @@ import { createSignerHandler } from "./signer-core.mjs";
 // server process environment and must not be included in logs or responses.
 const handler = createSignerHandler({
   edgeSecret: process.env.ZOEBUILD_EDGE_SHARED_SECRET,
+  privateEdgeSecret: process.env.ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET,
   signingKey: process.env.ZOEBUILD_BUYER_IP_SIGNING_KEY,
   upstreamHost: "zoebuild",
   upstreamPort: 3004,

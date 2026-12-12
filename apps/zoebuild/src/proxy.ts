@@ -1,27 +1,35 @@
 import {NextRequest,NextResponse} from "next/server";
 import {zoeDevBuildMutationBlocked} from "@/lib/build/zoeDevAdmission";
-import {assertNativePreviewIngressHeaders,isNativePreviewPrivateAuthority,resolveNativePreviewOriginConfig} from "@/lib/build/reactPreviewApplicationOrigin";
+import {assertNativePreviewIngressHeaders,isNativePreviewEditorIngress,isNativePreviewPrivateAuthority,
+  resolveNativePreviewEditorConfig,resolveNativePreviewOriginConfig,tryResolveNativePreviewOriginConfig} from "@/lib/build/reactPreviewApplicationOrigin";
 
 export function proxy(request:NextRequest){
-  let classification:ReturnType<typeof assertNativePreviewIngressHeaders>;
-  let config:ReturnType<typeof resolveNativePreviewOriginConfig>;
+  const ingress={host:request.headers.get("host"),forwardedHost:request.headers.get("x-forwarded-host"),
+    forwardedProto:request.headers.get("x-forwarded-proto")};
+  let editorConfig:ReturnType<typeof resolveNativePreviewEditorConfig>;
   try{
-    config=resolveNativePreviewOriginConfig();
-    if(isNativePreviewPrivateAuthority({host:request.headers.get("host"),forwardedHost:request.headers.get("x-forwarded-host"),
-      forwardedProto:request.headers.get("x-forwarded-proto"),pathname:request.nextUrl.pathname,method:request.method},config)){
+    editorConfig=resolveNativePreviewEditorConfig();
+    if(isNativePreviewPrivateAuthority({...ingress,pathname:request.nextUrl.pathname,method:request.method},editorConfig)){
       return NextResponse.next();
     }
-    classification=assertNativePreviewIngressHeaders({host:request.headers.get("host"),
-      forwardedHost:request.headers.get("x-forwarded-host"),forwardedProto:request.headers.get("x-forwarded-proto")},config);
   }catch{return new NextResponse("Misdirected request.",{status:421,headers:{"Cache-Control":"no-store"}});}
-  if(classification.kind==="editor"){
+  let editor=false;
+  try{editor=isNativePreviewEditorIngress(ingress,editorConfig);}
+  catch{return new NextResponse("Misdirected request.",{status:421,headers:{"Cache-Control":"no-store"}});}
+  if(editor){
     if(zoeDevBuildMutationBlocked(request.method,request.nextUrl.pathname))
       return NextResponse.json({ok:false,code:"BUILD_DEV_INFRA_NOT_READY",message:"Development infrastructure is being verified. Retry after readiness."},{status:503,headers:{"Cache-Control":"no-store","Retry-After":"10"}});
+    const config=tryResolveNativePreviewOriginConfig();
     const response=NextResponse.next();
     response.headers.set("Referrer-Policy","strict-origin-when-cross-origin");
-    response.headers.set("Content-Security-Policy",`frame-src 'self' https://*.${config.previewDomain}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`);
+    response.headers.set("Content-Security-Policy",`${config?`frame-src 'self' https://*.${config.previewDomain}`:"frame-src 'none'"}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`);
     return response;
   }
+  let config:ReturnType<typeof resolveNativePreviewOriginConfig>;
+  let classification:ReturnType<typeof assertNativePreviewIngressHeaders>;
+  try{config=resolveNativePreviewOriginConfig();classification=assertNativePreviewIngressHeaders(ingress,config);}
+  catch{return new NextResponse("Misdirected request.",{status:421,headers:{"Cache-Control":"no-store"}});}
+  if(classification.kind!=="preview")return new NextResponse("Misdirected request.",{status:421,headers:{"Cache-Control":"no-store"}});
   const headers=new Headers(request.headers);
   // Caddy supplies the original target. Next's rewrite can reserialize bare
   // query flags (for example Vite's ?url&import) as empty-valued parameters.
