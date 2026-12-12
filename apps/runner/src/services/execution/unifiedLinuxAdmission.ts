@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {privatePersistentProfile} from "./unifiedLinuxPrivatePersistentProfile.js";
 import {isLinuxPolicy, linuxCapabilities, linuxLimits, type LinuxPolicy} from "./unifiedLinuxPolicy.js";
 /** Future environment identity is derived from authenticated actor and authorized
  * workspace. A browser host, tab, terminal or privilege mode is not an identity. */
@@ -112,6 +113,23 @@ function samePersistentSpec(actual:PersistentEnvironmentSpec|undefined, expected
 export function planPersistentEnvironmentLifecycle(scope:EnvironmentScope, effective:LinuxPolicy,
   records:readonly PersistentEnvironmentRecord[], evidence:PersistentEnvironmentEvidence,
   intent:"open"|"stop"|"idle-stop"|"reconcile"):PersistentLifecyclePlan {
+  return planPersistentLifecycle(scope,effective,records,evidence,intent,false);
+}
+/** Operator-only lifecycle proof. Does not assert hard quotas or enable public admission. */
+export function planPrivatePersistentDockerLifecycle(scope:EnvironmentScope,effective:LinuxPolicy,
+  records:readonly PersistentEnvironmentRecord[],evidence:PersistentEnvironmentEvidence,
+  intent:"open"|"stop"|"idle-stop"|"reconcile"):PersistentLifecyclePlan {
+  try {
+    if(process.env.ZOESKOUL_LEARNING_PRIVATE_LIFECYCLE_ACK!=="OPERATOR_ONLY_NO_PUBLIC_ADMISSION" || evidence.backend!=="docker")
+      return persistentBlocked("PRIVATE_LIFECYCLE_DISABLED");
+    privatePersistentProfile(effective,process.env);
+    for(const record of records)privatePersistentProfile(record.policy,process.env);
+    return planPersistentLifecycle(scope,effective,records,evidence,intent,true);
+  }catch{return persistentBlocked("PRIVATE_LIFECYCLE_DISABLED");}
+}
+function planPersistentLifecycle(scope:EnvironmentScope,effective:LinuxPolicy,
+  records:readonly PersistentEnvironmentRecord[],evidence:PersistentEnvironmentEvidence,
+  intent:"open"|"stop"|"idle-stop"|"reconcile",privateProof:boolean):PersistentLifecyclePlan {
   try {
     const key=environmentScopeKey(scope);
     if(!isLinuxPolicy(effective))return persistentBlocked("INVALID_POLICY");
@@ -121,8 +139,8 @@ export function planPersistentEnvironmentLifecycle(scope:EnvironmentScope, effec
     if(!Array.isArray(records)||records.length>1)return persistentBlocked("PERSISTENT_REGISTRY_AMBIGUOUS");
     const admit=():string|undefined=>{
       if(!effective.capabilities.persistentStorage)return "PERSISTENCE_DENIED";
-      if(effective.capabilities.administrator || effective.capabilities.rootSafePersistence)return "ROOT_PERSISTENCE_NOT_IMPLEMENTED";
-      if(evidence.hardQuotaVerified!==true || evidence.nonRootIsolationVerified!==true || evidence.durableFilesystemVerified!==true)
+      if(!privateProof && (effective.capabilities.administrator || effective.capabilities.rootSafePersistence))return "ROOT_PERSISTENCE_NOT_IMPLEMENTED";
+      if(!privateProof && (evidence.hardQuotaVerified!==true || evidence.nonRootIsolationVerified!==true || evidence.durableFilesystemVerified!==true))
         return "PERSISTENCE_EVIDENCE_UNVERIFIED";
       return undefined;
     };
@@ -138,7 +156,7 @@ export function planPersistentEnvironmentLifecycle(scope:EnvironmentScope, effec
     if(record.providerId!==evidence.providerId||record.backend!==evidence.backend)return persistentBlocked("PERSISTENT_PROVIDER_CHANGED");
     if(record.state==="recovery_required")return persistentBlocked("PERSISTENT_RECOVERY_REQUIRED");
     if(intent==="open"&&!samePolicy(record.policy,effective))return persistentBlocked("POLICY_CHANGED");
-    if(record.policy.capabilities.administrator||record.policy.capabilities.rootSafePersistence)
+    if(!privateProof && (record.policy.capabilities.administrator||record.policy.capabilities.rootSafePersistence))
       return persistentBlocked("ROOT_PERSISTENCE_NOT_IMPLEMENTED");
     const exact=resourceId!==null && evidence.identityVerified===true && evidence.observedResourceId===resourceId &&
       samePersistentSpec(evidence.observedSpec,environment);

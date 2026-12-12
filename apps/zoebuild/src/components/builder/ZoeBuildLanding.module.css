@@ -8,19 +8,19 @@
   color: var(--zb-text);
 }
 .center {
-  width: min(100%, 720px);
+  width: min(100%, 600px);
   display: grid;
-  gap: 18px;
+  gap: 10px;
   align-content: center;
 }
 .intro {
   text-align: center;
   display: grid;
-  gap: 10px;
+  gap: 6px;
 }
 .heading {
   margin: 0;
-  font-size: clamp(20px, 2.5vw, 30px);
+  font-size: clamp(20px, 2.5vw, 24px);
   line-height: 1.22;
   letter-spacing: -0.035em;
   font-weight: 560;
@@ -47,16 +47,13 @@
 .wordWindow > span:nth-child(3) {
   animation: zb-heading-launch 7.2s ease-in-out infinite;
 }
-.intro p {
-  margin: 0;
-  color: var(--zb-muted);
-  font-size: 14px;
-}
 .status {
   margin: 0;
   text-align: center;
   font-size: 13px;
   color: var(--zb-muted);
+  display: grid;
+  gap: 6px;
 }
 .result {
   border-top: 1px solid var(--zb-border);
@@ -95,7 +92,6 @@
 }
 @media (max-width: 640px) {
   .home { padding: 32px 16px; }
-  .center { gap: 16px; }
+  .center { gap: 10px; }
   .heading { font-size: clamp(19px, 6vw, 24px); }
-  .intro p { font-size: 13px; }
 }

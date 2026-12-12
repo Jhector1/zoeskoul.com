@@ -40,8 +40,7 @@ export function allowedDevelopmentHmrOrigin(
   let url: URL;
   try { url = new URL(origin); } catch { return false; }
   if (url.origin !== origin || url.username || url.password || url.search || url.hash ||
-      url.pathname !== "/" || (url.protocol !== "https:" &&
-      !(url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1"))))
+      url.pathname !== "/" || url.protocol !== "https:")
     return false;
   return allowedOrigins.some(candidate => candidate === origin);
 }

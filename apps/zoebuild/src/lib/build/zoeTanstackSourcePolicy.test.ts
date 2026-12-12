@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
-import { isTanstackEditableSource, isTanstackSourceWorkspace, tanstackPageUrl } from "./zoeTanstackSourcePolicy";
+import { isTanstackEditableSource, isTanstackSourceWorkspace, tanstackPageUrl,
+  tanstackRoutePattern } from "./zoeTanstackSourcePolicy";
 import { applyZoeEditsToWorkspace, listZoeEditableFiles, sha256, validateZoeEdits } from "./zoeTargetedSourceEdit";
 
 function workspace(sources: Record<string,string>): WorkspaceStateV2 {
@@ -47,6 +48,8 @@ describe("P3B7E4A TanStack Start target edit boundary",()=>{
     expect(isTanstackSourceWorkspace(new Set(["src/App.tsx","src/main.tsx"]))).toBe(false);
     expect(tanstackPageUrl("src/routes/blog.index.tsx")).toBe("/blog");
     expect(tanstackPageUrl("src/routes/api.health.tsx")).toBe(null);
+    expect(tanstackPageUrl("src/routes/products.$productId.tsx")).toBe(null);
+    expect(tanstackRoutePattern("src/routes/products.$productId.tsx")).toBe("/products/$productId");
   });
   it("only exposes public page components, styles, and presentational data",()=>{
     const list=listZoeEditableFiles(base(),"src/routes/index.tsx").map(f=>f.path);
@@ -74,10 +77,23 @@ describe("P3B7E4A TanStack Start target edit boundary",()=>{
     expect(sourceMap(next).get("src/components/shared/ContactCard.tsx")).toContain("ContactCard");
     expect(next.nodes.length).toBeGreaterThan(ws.nodes.length);
   });
+  it("creates a safe client-only dynamic detail route and keeps it out of literal page resolution",()=>{
+    const ws=base();
+    const detail=page("/products/$productId","Product detail");
+    const next=applyZoeEditsToWorkspace(ws,[
+      edit("src/routes/products.$productId.tsx","",detail,true),
+    ]);
+    expect(sourceMap(next).get("src/routes/products.$productId.tsx")).toBe(detail);
+    expect(tanstackPageUrl("src/routes/products.$productId.tsx")).toBeNull();
+    expect(()=>validateZoeEdits(ws,[edit("src/routes/products.$productId.tsx","",
+      page("/products/$other","Wrong param"),true)])).toThrow();
+    expect(()=>validateZoeEdits(ws,[edit("src/routes/products.$productId.tsx","",
+      `export const Route=createFileRoute('/products/$productId')({server:{handlers:{GET(){}}},component:()=>null})`,true)])).toThrow();
+  });
   it("rejects privileged paths, route mismatches, and API masquerading",()=>{
     const ws=base();
     const forbidden=["src/routes/api.checkout.tsx","src/routes/private.server.tsx",
-      "src/routes/$user.tsx","src/routes/__root.tsx","src/router.tsx",
+      "src/routes/$.tsx","src/routes/__root.tsx","src/router.tsx",
       "src/functions/payments.functions.ts","src/server/payment.server.ts",
       "src/components/../../secrets.tsx","src/components/.env.tsx","src/components/config/auth.tsx"];
     for (const path of forbidden) expect(()=>validateZoeEdits(ws,[edit(path,"",page("/contact","Nope"),true)])).toThrow();
@@ -85,6 +101,37 @@ describe("P3B7E4A TanStack Start target edit boundary",()=>{
     expect(()=>validateZoeEdits(ws,[edit("src/routes/contact.tsx","",
       `export const Route=createFileRoute('/contact')({server:{handlers:{GET(){}}},component:()=>null})`,true)])).toThrow();
     expect(isTanstackEditableSource("src/data/db.server.ts","export const db=1")).toBe(false);
+  });
+  it("rejects root-relative anchors that escape the native preview base",()=>{
+    const ws=base();
+    expect(()=>validateZoeEdits(ws,[edit("src/routes/cart.tsx","",
+      page("/cart",'<a href="/checkout">Checkout</a>'),true)])).toThrow();
+    expect(()=>validateZoeEdits(ws,[edit("src/components/ProductLink.tsx","",
+      'export const ProductLink=({id}:{id:string})=><a href={`/products/${id}`}>View</a>',true)])).toThrow();
+    expect(()=>validateZoeEdits(ws,[edit("src/components/ProductLink.tsx","",
+      'import {Link} from "@tanstack/react-router"; export const ProductLink=()=> <Link to="/cart">Cart</Link>',true)])).not.toThrow();
+    expect(()=>validateZoeEdits(ws,[edit("src/components/ExternalLink.tsx","",
+      'export const ExternalLink=()=> <a href="https://example.com">External</a>',true)])).not.toThrow();
+  });
+  it("can inspect and repair previously saved broken navigation without allowing it in new candidates",()=>{
+    const before = page("/cart", '<a href="/checkout">Checkout</a>');
+    const after = page("/cart", '<Link to="/checkout">Checkout</Link>');
+    const sharedBefore = 'export const Header=()=> <a href="/">Home</a>';
+    const sharedAfter = 'export const Header=()=> <Link to="/">Home</Link>';
+    const ws=workspace({...Object.fromEntries(sourceMap(base())),
+      "src/routes/cart.tsx":before,"src/components/Header.tsx":sharedBefore,
+      "src/routes/products.$productId.tsx":page("/products/$productId", '<a href="/cart">Cart</a>'),
+      "src/routes/admin.tsx":`export const Route=createFileRoute('/admin')({server:{middleware:[],handlers:{}},component:()=>null})`,
+    });
+    const editable = listZoeEditableFiles(ws,null).map(f=>f.path);
+    expect(editable).toEqual(expect.arrayContaining(["src/routes/cart.tsx","src/components/Header.tsx","src/routes/products.$productId.tsx"]));
+    expect(editable).not.toContain("src/routes/admin.tsx");
+    expect(()=>validateZoeEdits(ws,[edit("src/routes/cart.tsx",before,page("/cart",'<a href="/other">Other</a>'))])).toThrow();
+    expect(()=>validateZoeEdits(ws,[edit("src/routes/admin.tsx",sourceMap(ws).get("src/routes/admin.tsx")!,page("/admin","No"))])).toThrow();
+    const next=applyZoeEditsToWorkspace(ws,[edit("src/routes/cart.tsx",before,after),edit("src/components/Header.tsx",sharedBefore,sharedAfter)]);
+    expect(sourceMap(next).get("src/routes/cart.tsx")).toBe(after);
+    expect(sourceMap(next).get("src/components/Header.tsx")).toBe(sharedAfter);
+    expect(sourceMap(ws).get("src/routes/cart.tsx")).toBe(before);
   });
   it("rejects duplicates, invalid structured data, and existing-path overwrite",()=>{
     const ws=base();const e=edit("src/data/new.json","",'{"ok":true}',true);

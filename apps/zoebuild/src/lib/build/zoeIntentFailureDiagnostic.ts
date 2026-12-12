@@ -2,17 +2,34 @@
 export type ZoeIntentFailurePhase =
   "project" | "transport_setup" | "model_request" | "response_validation";
 
+export const ZOE_INTENT_CONTRACT_FIELDS = [
+  "object", "action", "page_path", "provider", "reply", "runtime_support",
+  "conversation_mode", "action_page_scope", "action_provider_scope",
+  "video_fields", "video_resolution", "image_placement", "image_reference", "image_fields", "agent_image_requirement",
+] as const;
+type ZoeIntentContractField = (typeof ZOE_INTENT_CONTRACT_FIELDS)[number];
+
+/** Server-owned category only; never attach the rejected value. */
+export class ZoeIntentContractError extends Error {
+  constructor(readonly field: ZoeIntentContractField) {
+    super("BUILD_INTENT_INVALID");
+    this.name = "ZoeIntentContractError";
+  }
+}
+
 export function diagnoseZoeIntentFailure(
   error: unknown,
   phase: ZoeIntentFailurePhase,
-): Readonly<{phase: ZoeIntentFailurePhase; category: string}> {
+): Readonly<{phase: ZoeIntentFailurePhase; category: string; contractField?: ZoeIntentContractField}> {
   const data = error && typeof error === "object"
     ? error as {name?: unknown; message?: unknown; code?: unknown} : {};
   const name = typeof data.name === "string" ? data.name : "";
   const message = typeof data.message === "string" ? data.message : "";
   const code = typeof data.code === "string" ? data.code : "";
   if (phase === "response_validation" && message === "BUILD_INTENT_INVALID")
-    return {phase, category: "MODEL_REPLY_CONTRACT_INVALID"};
+    return {phase, category: "MODEL_REPLY_CONTRACT_INVALID",
+      ...(error instanceof ZoeIntentContractError && ZOE_INTENT_CONTRACT_FIELDS.includes(error.field)
+        ? {contractField: error.field} : {})};
   if (phase === "response_validation")
     return {phase, category: "MODEL_REPLY_JSON_INVALID"};
   if (name === "MeteredAiJsonError") {

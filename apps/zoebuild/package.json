@@ -4,18 +4,21 @@
   "version": "0.0.1",
   "scripts": {
     "dev": "node scripts/zoebuild-dev-verified.mjs",
-    "dev:server": "node ../../scripts/run-with-shared-env.mjs next dev --port 3004",
+    "dev:server": "node ../../scripts/run-with-shared-env.mjs next dev --hostname 127.0.0.1 --port 3004",
     "dev:check": "node scripts/zoebuild-dev-verified.mjs --check",
     "dev:prepare": "node scripts/zoebuild-dev-verified.mjs --prepare",
     "dev:watch": "node scripts/zoebuild-dev-verified.mjs --watch",
     "dev:test-startup": "node --test scripts/zoebuild-dev-verified.test.mjs scripts/zoebuild-dev-recovery.test.mjs scripts/zoebuild-dev-route-cache-recovery.test.mjs",
-    "build": "node ../../scripts/run-with-local-shared-build.mjs next build",
+    "build": "node ../../scripts/run-with-local-shared-build.mjs next build --webpack",
     "start": "next start --port 3004",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:boundary": "node scripts/check-app-boundary.mjs",
     "test": "vitest run --config vitest.config.ts --exclude 'apps/zoebuild/src/**/*.acceptance.test.ts'",
     "test:acceptance": "vitest run --config vitest.config.ts apps/zoebuild/src/lib/billing/billingCrossAppPostgres.acceptance.test.ts apps/zoebuild/src/lib/build/aiCreditResultJournal.postgres.acceptance.test.ts apps/zoebuild/src/lib/build/realOpenAiUsageEvidence.acceptance.test.ts apps/zoebuild/src/lib/build/realProviderLedger.postgres.acceptance.test.ts",
-    "test:build": "vitest run src/lib/build src/app/api/build"
+    "test:build": "vitest run src/lib/build src/app/api/build",
+    "generation:worker": "NODE_ENV=development node ../../scripts/run-with-shared-env.mjs node scripts/zoebuild-generation-worker.cjs --run",
+    "authority:serve": "NODE_ENV=development node ../../scripts/run-with-shared-env.mjs node scripts/zoebuild-generation-worker.cjs --authority",
+    "generation:worker:check": "NODE_ENV=development node ../../scripts/run-with-shared-env.mjs node scripts/zoebuild-generation-worker.cjs --check"
   },
   "dependencies": {
     "@zoeskoul/ai-json": "workspace:*",
@@ -44,7 +47,8 @@
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "sharp": "0.34.5",
-    "stripe": "^20.4.1"
+    "stripe": "^20.4.1",
+    "typescript": "^5"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -52,7 +56,6 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "tailwindcss": "^4",
-    "typescript": "^5",
     "vitest": "^4.1.5"
   }
 }

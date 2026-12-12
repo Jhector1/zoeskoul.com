@@ -2,7 +2,7 @@
  * We reuse its frozen previousInstructions string snapshot to preserve exact
  * retry identity. This is conversational context, not authority or storage.
  */
-export type ZoeConversationTurn = Readonly<{role: "user" | "assistant"; text: string}>;
+export type ZoeConversationTurn = Readonly<{role: "user" | "assistant"; text: string; activity?: unknown}>;
 const MAX_TURNS = 6;
 const MAX_TEXT = 820;
 
@@ -17,7 +17,7 @@ export function serializeZoeConversationHistory(
   turns: readonly ZoeConversationTurn[],
 ): string[] {
   return turns.filter(turn =>
-    (turn.role === "user" || turn.role === "assistant") &&
+    !turn.activity && (turn.role === "user" || turn.role === "assistant") &&
     typeof turn.text === "string" && turn.text.trim().length > 0,
   ).slice(-MAX_TURNS).map(turn => {
     let text = boundedText(turn.text);

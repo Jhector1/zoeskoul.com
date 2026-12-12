@@ -81,22 +81,10 @@ describe(
             "apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",
           );
 
-        expect(
-          shell,
-        ).toContain(
-          "setCommerceCandidate",
-        );
-
-        expect(shell).toContain("extractShopifyCandidateHostname(submission.prompt)");
-        expect(shell).toContain("candidateHostname={commerceCandidate}");
-        expect(shell).not.toContain("candidateHostname={null}");
-
-        expect(
-          shell,
-        ).toContain(
-          "This detected hostname does not create or verify a store connection.",
-        );
-
+        const intent=source("apps/zoebuild/src/lib/build/zoeAssistantIntentService.ts");
+        expect(intent).toContain('resolveZoeSelectedProvider(intent.provider)');
+        expect(intent).toContain('makeZoeChatInteraction({type:"connector"');
+        expect(shell).toContain("<ZoeChatInteractionCard");
         expect(
           shell,
         ).not.toContain(
@@ -111,17 +99,10 @@ describe(
         const shell = source(
           "apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",
         );
-        const start = shell.indexOf('if (semantic.action === "provider_settings")');
-        const end = shell.indexOf('if (semantic.action === "edit")', start + 1);
-        expect(start).toBeGreaterThanOrEqual(0);
-        expect(end).toBeGreaterThan(start);
-        const navigation = shell.slice(start, end);
-        expect(navigation).toContain("resolveZoeSelectedProvider(semantic.provider)");
-        expect(navigation).toContain("setAssistantSettingsSection(known.section)");
-        expect(navigation).toContain('kind:"settings-opened"');
-        expect(navigation).toContain("No connection was changed.");
-        expect(navigation).toContain("setSettingsOpen(true)");
-        expect(navigation).not.toMatch(/\bfetch\s*\(|method\s*:/);
+        const intent=source("apps/zoebuild/src/lib/build/zoeAssistantIntentService.ts");
+        expect(intent).toContain('intent.action==="provider_settings"');
+        expect(intent).toContain('connectorAuthorizationRegistry.get(known.providerId)');
+        expect(shell).toContain("<ZoeChatInteractionCard");
         expect(shell).not.toContain("Import complete");
 
         const commerce = source(

@@ -3,7 +3,7 @@ import {ingestPrivateBuildMediaImage} from "@zoeskoul/build-application";
 import {enforceSameOriginPost,exceedsContentLength} from "@zoeskoul/platform-server/http";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
-import {privatePngInspector} from "@/lib/build/privatePngInspector";
+import {uploadedImageInspector,uploadedImageId,reserveUploadedImage,settleUploadedImage} from "@/lib/build/zoeUploadedImage";
 import {handleMediaError,mediaJson,MediaHttpError,publicMediaMetadata,
   readPrivateMediaUpload,requirePrivateMediaProject,requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
 
@@ -43,19 +43,25 @@ export async function POST(req:Request,ctx:Params) {
     if(!enforceSameOriginPost(req))throw new MediaHttpError(403,"BUILD_FORBIDDEN");
     if(exceedsContentLength(req,MAX_UPLOAD_BYTES))
       throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");
-    if(req.headers.get("content-type")!=="image/png")
+    const mimeType=req.headers.get("content-type")??"";
+    if(!["image/png","image/jpeg","image/webp"].includes(mimeType))
       throw new MediaHttpError(415,"BUILD_MEDIA_UPLOAD_TYPE_UNSUPPORTED");
     const {buildProjectId}=await ctx.params;
     const {scope,bound,userId}=await requirePrivateMediaProject(req,buildProjectId);
     await limited(userId,scope.buildProjectId);
     const bytes=await readPrivateMediaUpload(req);
-    const id=`asset_${crypto.randomUUID().replaceAll("-","")}`;
+    const inspector=uploadedImageInspector(mimeType);
+    // Decode before reserving; malformed input never consumes storage capacity.
+    const decoded=await inspector.inspect(bytes);
+    const id=uploadedImageId(userId,scope.buildProjectId,bytes);
+    await reserveUploadedImage(userId,id,bytes.length);
     const asset=await ingestPrivateBuildMediaImage({
       actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,
       assetId:id,origin:"uploaded",providerId:null,modelId:null,
-      bytes,altText:null,inspector:privatePngInspector,
+      bytes,altText:null,inspector:{inspect:async()=>decoded},
       store:createZoeBuildPrivateR2ObjectStore(),catalog:bound.catalog,
     });
+    await settleUploadedImage(userId,scope.buildProjectId,id,asset.sha256,asset.byteLength);
     return mediaJson(requestId,{ok:true,asset:publicMediaMetadata(asset,scope.buildProjectId)},201);
   } catch(error){return handleMediaError(requestId,error);}
 }

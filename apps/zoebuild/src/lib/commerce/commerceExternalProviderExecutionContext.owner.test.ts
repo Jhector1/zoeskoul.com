@@ -136,11 +136,9 @@ describe(
     );
 
     it(
-      "keeps Shopify runtime behind a test-only acceptance gate",
+      "uses the canonical Shopify runtime registration",
       () => {
-        expect(registry).toContain("shopifyAcceptanceRuntimeAllowed({");
-        expect(registry).toContain("SHOPIFY_ACCEPTANCE_RUNTIME_REGISTRATION");
-        expect(registry).toContain("process.env.ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE");
+        expect(registry).toContain("registerCommerceProviderAdapter(SHOPIFY_RUNTIME_REGISTRATION)");
         expect(registry).not.toContain('manifest: { key: "shopify"');
       },
     );

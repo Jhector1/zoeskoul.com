@@ -11,8 +11,8 @@ describe("E17F quiet reasoning animation and builder control scope", () => {
   });
   it("keeps the text stable as provider summary deltas arrive", () => {
     const panel = read("ZoeThinkingPanel.tsx");
-    expect(panel).toContain("deriveZoeThinkingActivity({ busy, phase, summary })");
-    expect(panel).toContain('<MathMarkdown content={cleaned} />');
+    expect(panel).toContain("deriveZoeThinkingActivity({ busy, phase, summary, commentary })");
+    expect(panel).toContain('<MathMarkdown content={cleaned} allowImages={false} />');
     expect(panel).toContain('aria-live="off"');
     expect(read("ZoeThinkingPanel.module.css")).toContain("max-height: 5.2em");
   });

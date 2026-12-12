@@ -20,7 +20,10 @@ describe("AI4B4A media route authorization and isolation",()=>{
     expect(route).toContain("exceedsContentLength(req,MAX_UPLOAD_BYTES)");
     expect(route).toContain("await limited(userId,scope.buildProjectId)");
     expect(route).toContain("readPrivateMediaUpload(req)");
-    expect(route).toContain("inspector:privatePngInspector");
+    expect(route).toContain("uploadedImageInspector(mimeType)");
+    expect(route.indexOf("await inspector.inspect(bytes)")).toBeLessThan(route.indexOf("await reserveUploadedImage("));
+    expect(route.indexOf("await reserveUploadedImage(")).toBeLessThan(route.indexOf("await ingestPrivateBuildMediaImage("));
+    expect(route.indexOf("await settleUploadedImage(")).toBeGreaterThan(route.indexOf("await ingestPrivateBuildMediaImage("));
     expect(route).not.toContain("prisma.buildMediaAsset.create(");
   });
   it("returns only scoped, integrity-verified bytes with private response headers",()=>{

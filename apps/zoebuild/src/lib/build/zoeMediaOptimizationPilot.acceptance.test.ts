@@ -8,7 +8,7 @@ import {spawnSync} from "node:child_process";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {planBuildMediaOptimization,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,type BuildMediaOptimizationProvider,type BuildMediaVariantInspector} from "@zoeskoul/build-application";
 import {ensureZoePrivateMediaVariant} from "./zoeMediaOptimizationServer";
-import {requireLocalMediaOptimizationDatabase} from "./prismaBuildMediaOptimizationClaims";
+import {requireLocalMediaOptimizationDatabase} from "./mediaOptimizationAcceptanceGuard.test-support";
 const ownerId="cmt3w1ug9000eohdlocehhcs3",buildProjectId="cmwvhkw410005u0dl1vc91xye";
 const videoAsset="asset_f72113f4f990400db8549b64edf5470f",imageAsset="asset_b8249e98757d4b999cd6ae1112ab3d0b";
 const sha=(b:Uint8Array)=>createHash("sha256").update(b).digest("hex");

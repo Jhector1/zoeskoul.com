@@ -1,5 +1,5 @@
 /** Browser contract for the same-origin unified API. No legacy session operations. */
-export type UnifiedLinuxClientConfig = Readonly<{ apiPath: '/sessions/unified' | '/api/run/pty/sessions/unified'; wsPrefix: '/sessions' | '/api/run/pty/sessions'; wsOrigin?: 'http://127.0.0.1:4317'; workspaceRead?: boolean; workspaceWrite?: boolean }>;
+export type UnifiedLinuxClientConfig = Readonly<{ apiPath: '/sessions/unified' | '/api/run/pty/sessions/unified'; wsPrefix: '/sessions' | '/api/run/pty/sessions'; wsOrigin?: 'http://127.0.0.1:4317'; workspaceRead?: boolean; workspaceWrite?: boolean; persistentProfile?: "standard" | "administrator" }>;
 export type UnifiedOwner = {windowId:string;environmentId:string;windowGeneration:number};
 /** Capability supplied only by the trusted Unified FullIDE host. Neither the
  * original header nor this binding starts a legacy runner. */
@@ -42,8 +42,9 @@ export function parseUnifiedStatus(raw:unknown):UnifiedStatus{
 export class UnifiedApiError extends Error{constructor(readonly reason:string,readonly status:number){super(reason);}}
 export async function unifiedRequest(config:UnifiedLinuxClientConfig,body:UnifiedAction,signal:AbortSignal,request:typeof fetch=fetch):Promise<Record<string,unknown>>{
   if(!['/sessions/unified','/api/run/pty/sessions/unified'].includes(config.apiPath))throw Error('INVALID_API_PATH');
-  const r=await request(config.apiPath,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+  const r=await request(config.apiPath,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(config.persistentProfile?{...body,profile:config.persistentProfile}:body),signal});
   const x=obj(await r.json());if(!r.ok||x.ok!==true)throw new UnifiedApiError(typeof x.reason==='string'&&/^[A-Z0-9_]{1,100}$/.test(x.reason)?x.reason:'UNIFIED_REQUEST_UNAVAILABLE',r.status);
+  if(config.persistentProfile&&(x.protocol!=='persistent-terminal-v1'||x.profile!==config.persistentProfile))throw Error('UNIFIED_PERSISTENT_PROTOCOL_MISMATCH');
   return x;
 }
 /** Reset is an explicitly confirmed destructive transition, not an alias for

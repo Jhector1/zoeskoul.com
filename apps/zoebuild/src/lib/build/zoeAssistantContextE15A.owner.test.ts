@@ -16,8 +16,10 @@ describe("E15A authorized contextual assistant foundation", () => {
   });
   it("gets server-verified context and routes ordinary changes to guarded targeted editing", () => {
     const client = source(shell);
-    expect(client).toContain("/assistant/context");
-    expect(client).toContain("resolveZoeSelectedProvider");
+    expect(client).toContain("submitFreshZoeEditorCommand");
+    expect(client).not.toContain("/assistant/intent");
+    const intent=source(fileURLToPath(new URL("./zoeAssistantIntentService.ts",import.meta.url)));
+    expect(intent).toContain("resolveZoeSelectedProvider(intent.provider)");
     expect(client).not.toContain("isExplicitFullRebuildIntent");
     expect(client).toContain("/assistant/edit");
     expect(client).toContain("pendingFileEdit");

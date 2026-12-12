@@ -1,0 +1,23 @@
+import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+const m=vi.hoisted(()=>({access:vi.fn(),sameOrigin:vi.fn(),exceeds:vi.fn(),limit:vi.fn(),execute:vi.fn(),key:vi.fn(),policy:vi.fn(),configured:vi.fn()}));
+vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
+vi.mock("@zoeskoul/platform-server/http",()=>({enforceSameOriginPost:m.sameOrigin,exceedsContentLength:m.exceeds}));
+vi.mock("@zoeskoul/platform-server/security/ratelimit",()=>({rateLimit:m.limit}));
+vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
+vi.mock("@/lib/billing/v1FreeChat",()=>({executeV1FreeChat:m.execute,freeChatOperationKey:m.key}));
+vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({readBuilderCapabilityRevision:m.policy,resolveBuilderCapability:m.configured}));
+import {POST} from "./route";
+const request=(body:unknown={prompt:"Hello",operationId:"4d677989-2a11-4ec2-a7cc-3dbe85342a1e"})=>new Request("http://localhost:3004/api/build/free-chat",{method:"POST",body:JSON.stringify(body)});
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("NODE_ENV","development");m.access.mockResolvedValue({userId:"free",entitlements:[]});m.sameOrigin.mockReturnValue(true);m.exceeds.mockReturnValue(false);m.limit.mockResolvedValue({ok:true});m.policy.mockResolvedValue({configuration:{}});m.configured.mockReturnValue(true);m.execute.mockResolvedValue({text:"Hello",model:"gpt-6-luna"});});
+afterEach(()=>vi.unstubAllEnvs());
+describe("Free chat HTTP",()=>{
+ it("uses authoritative identity and does not accept client model selection",async()=>{expect((await POST(request())).status).toBe(200);expect(m.execute).toHaveBeenCalledWith(expect.objectContaining({userId:"free",prompt:"Hello"}));expect((await POST(request({prompt:"Hello",operationId:"x",model:"gpt-6.1-sol"}))).status).toBe(400);expect(m.execute).toHaveBeenCalledTimes(1);});
+ it("uses the same canonical lane in production",async()=>{vi.stubEnv("NODE_ENV","production");expect((await POST(request())).status).toBe(200);expect(m.execute).toHaveBeenCalledOnce();});
+ it("rejects cross origin",async()=>{m.sameOrigin.mockReturnValue(false);expect((await POST(request())).status).toBe(403);expect(m.execute).not.toHaveBeenCalled();});
+ it("rejects unauthenticated requests",async()=>{m.access.mockResolvedValue({userId:null,entitlements:[]});expect((await POST(request())).status).toBe(401);expect(m.execute).not.toHaveBeenCalled();});
+ it("rejects paid entitlements",async()=>{m.access.mockResolvedValue({userId:"free",entitlements:["build_ai_generate"]});expect((await POST(request())).status).toBe(403);expect(m.execute).not.toHaveBeenCalled();});
+ it("blocks a disabled chat feature before executing",async()=>{m.configured.mockReturnValue(false);expect((await POST(request())).status).toBe(403);expect(m.execute).not.toHaveBeenCalled();});
+ it("fails closed on policy read error",async()=>{m.policy.mockRejectedValue(Error());expect((await POST(request())).status).toBe(503);expect(m.execute).not.toHaveBeenCalled();});
+ it("limits calls",async()=>{m.limit.mockResolvedValue({ok:false});expect((await POST(request())).status).toBe(429);expect(m.execute).not.toHaveBeenCalled();});
+ it("fails closed when settlement is uncertain",async()=>{m.execute.mockRejectedValue(Error("uncertain"));expect((await POST(request())).status).toBe(503);});
+});

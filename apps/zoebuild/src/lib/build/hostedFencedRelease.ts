@@ -5,10 +5,10 @@ import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact
 import type { PendingHostedPublication } from "./hostedPublicationRecovery";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
 import { executeOwnedFencedPublication, recoverOwnedFencedPublication } from "./hostedFencedPublication";
-import { hostedPublishSelection, invokeHostedFencedCommand } from "./privatePublishControl";
+import { hostedPublishSelection, invokeHostedFencedCommand, type HostedDependencySource } from "./privatePublishControl";
 import { parseFencedStatus } from "./hostedFencedProtocol";
 import { isValidReservation } from "./hostedHostname";
-import { productionHostedSelection } from "./hostedProductionPolicy";
+import { productionHostedSelection, productionHostedScope } from "./hostedProductionPolicy";
 
 type Scope = Readonly<{ownerId:string;projectId:string;hostname:string}>;
 type Store = {read(key:string):Promise<Uint8Array|null|undefined>};
@@ -21,7 +21,7 @@ export function selectsFencedRelease(projectId:string,env:Readonly<Record<string
 }
 function scopeWhere(s:Scope){
   need(ID.test(s.ownerId)&&ID.test(s.projectId)&&isValidReservation(s.hostname),"FENCED_SCOPE_INVALID");
-  const selected=productionHostedSelection(s.projectId,process.env)??hostedPublishSelection("http://localhost:3004",s.projectId,process.env);
+  const selected=productionHostedScope(s.projectId,s.ownerId,process.env)??hostedPublishSelection("http://localhost:3004",s.projectId,process.env);
   need(selectsFencedRelease(s.projectId,process.env)&&selected?.ownerId===s.ownerId,"FENCED_RELEASE_DISABLED");
   return {id:s.projectId,status:{not:"archived" as const},stackId:"tanstack-start-v1",codeProject:{ownerId:s.ownerId,archivedAt:null},hostedHostname:{is:{hostname:s.hostname}}};
 }
@@ -31,7 +31,7 @@ export function fencedBundleKey(ownerId:string,projectId:string,target:{sourceVe
 }
 export function verifyFencedCandidate(s:Scope,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
   const target={sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,objectSha256:ref.objectSha256};
-  need(ref.kind==="worker-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=56*1024*1024&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
+  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=56*1024*1024&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
   return {deploymentId:`hosted-${hash(JSON.stringify([s.projectId,ref.sourceVersion,ref.artifactSha256,ref.objectSha256]))}`,...target};
 }
 type Journal = {id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null};
@@ -76,7 +76,15 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
 }
 /** A ready target is verified build material, not proof of active serving.
  * Never modify an existing artifact/deployment to force identity equality. */
-export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
+function assertStandaloneHostingActivationReady():void { throw new Error("BUILD_STANDALONE_HOSTING_NOT_READY"); }
+export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies?:HostedDependencySource,operationId=randomUUID() as string){
+  need(ID.test(operationId),"FENCED_OPERATION_ID_INVALID");
+  // An internal production preparation call may stage a verified target, but
+  // the public route still refuses activation. Only a trusted caller with
+  // the original verified dependency stream can dispatch the private provider.
+  const production=productionHostedSelection(s.projectId,process.env);
+  if(!production)assertStandaloneHostingActivationReady();
+  need(generation===0n,"FENCED_PRODUCTION_REPUBLICATION_NOT_READY");
   const filter=scopeWhere(s),target=verifyFencedCandidate(s,ref,bytes);
   await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:{...filter,codeProject:{...filter.codeProject,currentVersion:ref.sourceVersion}},select:{hostedActivation:{select:{generation:true}}}});
@@ -90,7 +98,23 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
     const saved=await tx.buildDeployment.findUnique({where:{id:d.id}})??await tx.buildDeployment.create({data:d});
     need(saved.buildProjectId===d.buildProjectId&&saved.buildArtifactId===d.buildArtifactId&&saved.sourceVersion===d.sourceVersion&&saved.environment===d.environment&&saved.kind===d.kind&&saved.provider===d.provider&&saved.providerRef===d.providerRef&&saved.status===d.status&&saved.hostname===d.hostname&&saved.artifactHash===d.artifactHash,"FENCED_DEPLOYMENT_RECORD_CONFLICT");
   },{isolationLevel:"Serializable"});
-  const input={...s,operationId:randomUUID(),expectedGeneration:generation,action:"publish" as const,target};
+  const input={...s,operationId,expectedGeneration:generation,action:"publish" as const,target};
+  // Production preparation is a stage of this same publication, not a second
+  // operation. Keep activation fenced until the hosted runtime consumer exists.
+  if(production){
+    const {prepareOwnedHostedProductionDatabase,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime,commitPreparedHostedProductionRuntime}=await import("./hostedProductionDatabasePreparation");
+    const publication=await prepareOwnedHostedProductionDatabase(client,input,ref);
+    // A real backend caller with the original attested dependency stream may
+    // continue through private runtime preparation and the provider fence.
+    // Browser activation and public serving remain separately gated.
+    if(!dependencies)return publication;
+    const row=await client.buildRun.findFirst({where:{id:`hosted-db:${input.operationId}`,buildProjectId:s.projectId,status:"succeeded",completedAt:{not:null}},select:{meta:true}});
+    const m=row?.meta;need(m&&typeof m==="object"&&!Array.isArray(m)&&typeof m.databaseRequired==="boolean","FENCED_DATABASE_PREPARATION_MISSING");
+    await admitPreparedHostedProductionRuntime(client,input,ref,bytes,s.hostname,m.databaseRequired);
+    if(m.databaseRequired)await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
+    else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
+    return commitPreparedHostedProductionRuntime(client,input,ref,bytes);
+  }
   // Existing executor persists the intent before invoking the provider.
-  return executeOwnedFencedPublication(client,input,bytes);
+  return dependencies ? executeOwnedFencedPublication(client,input,bytes,dependencies) : executeOwnedFencedPublication(client,input,bytes);
 }

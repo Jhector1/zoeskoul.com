@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { GET } from "./route";
 const {auth,monitor}=vi.hoisted(()=>({auth:vi.fn(),monitor:vi.fn()}));
 vi.mock("@/lib/admin/requireAdmin",()=>({requireAdmin:auth}));
-vi.mock("@/lib/admin/health/privateReleaseFlagObservation",()=>({readPrivateReleaseFlagObservation:monitor}));
+vi.mock("@/lib/admin/health/privateZoeBuildReadinessObservation",()=>({readPrivateZoeBuildReadinessObservation:monitor}));
 afterEach(()=>{vi.unstubAllEnvs();auth.mockReset();monitor.mockReset();});
 const request=(scope:string)=>new Request(`https://zoeskoul.com/api/admin/health?scope=${scope}`);
 describe("production health API",()=>{

@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from "vitest";
-import {needsSharedPreviewDependencyPreparation as needs, prepareSharedPreviewDependencies as prepare,
+import {needsCanonicalRuntimeCutover, needsSharedPreviewDependencyPreparation as needs, prepareSharedPreviewDependencies as prepare,
   requestSavedPreviewDependencyPreparation as request, savedDependencySelectionKey as key} from "./sharedPreviewDependencyPreparation";
 const root=(name:string,parentId:string|null=null)=>({kind:"file",parentId,name});
 const selection={buildProjectId:"project_test",sourceVersion:1,restoredDependencyPinned:false};
@@ -57,4 +57,19 @@ describe("U20G shared preview dependency admission",()=>{
   f.reconcileConflict.mockResolvedValue(false);f.reconcilePrepared.mockResolvedValue(false);
   expect((await prepare(f)).kind).toBe("error");expect(f.fetchClient).toHaveBeenCalledOnce();
  });
+});
+
+describe("explicit saved Node runtime upgrade",()=>{
+  it("detects retired controls even with existing signed lock and sends no automatic repair or source",async()=>{
+    expect(needsCanonicalRuntimeCutover([root("wrangler.jsonc"),root("pnpm-lock.yaml"),root("zoebuild-dependency-approval.json")])).toBe(true);
+    expect(needsCanonicalRuntimeCutover([{...root("package.json"),content:'{"devDependencies":{"@cloudflare/vite-plugin":"1.64.0"}}'}])).toBe(true);
+    expect(needsCanonicalRuntimeCutover([{...root("package.json"),content:'{"devDependencies":{"vite":"8.1.5"}}'}])).toBe(false);
+    const f=vi.fn(async(_path:RequestInfo|URL,_options?:RequestInit)=>response({ok:true}));
+    await request({...selection,restoredDependencyPinned:true,canonicalRuntimeCutover:true},f);
+    expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual({reconcileExisting:true,baseVersion:1,approveCanonicalRuntimeCutover:true});
+  });
+  it("requires a new revision and does not treat an unchanged success as an upgrade",async()=>{
+    const f=setup({ok:true,bootstrap:{source:{sourceVersion:1}}});
+    expect((await prepare({...f,canonicalRuntimeCutover:true})).kind).toBe("error");expect(f.reconcilePrepared).not.toHaveBeenCalled();
+  });
 });

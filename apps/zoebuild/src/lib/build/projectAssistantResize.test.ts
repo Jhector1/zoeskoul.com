@@ -26,6 +26,7 @@ describe("resizable canonical Zoé workspace",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
     const css=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShellResize.module.css",import.meta.url),"utf8");
     expect(shell).toContain('ref={chatFrameRef}');
+    expect(shell).toContain('className={`zb-project-frame ${resizeStyles.frame}`}');
     expect(shell).toContain('ResizeObserver(applyFrameSize)');
     expect(shell).toContain('measuredFrameWidth()');
     expect(shell).toContain('role="separator"');
@@ -37,6 +38,7 @@ describe("resizable canonical Zoé workspace",()=>{
     expect(shell).toContain('gridTemplateColumns:');
     expect(css).toContain('touch-action: none;');
     expect(css).toContain('@media (min-width: 600px)');
+    expect(css).toContain('.frame:global(.zb-project-frame)');
     expect(shell).toContain('<BuildWorkspaceClient');
     expect(shell).toContain('<ProjectRevisionHistory');
   });

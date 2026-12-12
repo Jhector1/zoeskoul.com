@@ -5,6 +5,9 @@ import type { UnifiedAdmissionContext } from './unifiedLinuxAdmissionService.js'
 import { isUnifiedTerminalId } from './unifiedLinuxTerminalTransport.js';
 
 const PATH='/sessions/unified';
+export type PersistentBrowserProfile='standard'|'administrator';
+export type PersistentBrowserResolver=(req:IncomingMessage,action:Action,profile:PersistentBrowserProfile)=>Promise<UnifiedBrowserApiAuthority|null>;
+
 const fields={status:['action','windowId'],open:['action','windowId'],terminal:['action','windowId','environmentId','windowGeneration'],run:['action','windowId','environmentId','windowGeneration','path','expectedRevision'],attach:['action','windowId','environmentId','windowGeneration','terminalId'],shellExit:['action','windowId','environmentId','windowGeneration','terminalId'],transfer:['action','windowId','environmentId','windowGeneration','previousWindowId','confirmed'],end:['action','windowId','environmentId','windowGeneration','confirmed','intent'],workspace:['action','windowId','environmentId','windowGeneration','operation','path']} as const;
 type Action=keyof typeof fields;
 type RequestData={action:Action;windowId:string;environmentId?:string;windowGeneration?:number;terminalId?:string;previousWindowId?:string;confirmed?:boolean;intent?:'end'|'reset';operation?:'list'|'read'|'create'|'mkdir'|'snapshot'|'update'|'move'|'delete'|'rmdir'|'readBinary'|'createBinary'|'moveDirectory'|'trashDirectory'|'restoreDirectory'|'listTrash';path?:string;text?:string;data?:string;sizeBytes?:number;destinationPath?:string;trashId?:string;expectedRevision?:string};
@@ -66,9 +69,20 @@ export async function dispatchUnifiedBrowserApi(browser:UnifiedLinuxBrowserAdmis
     }
   }catch{return fail('UNIFIED_REQUEST_UNAVAILABLE',503);}
 }
+/** Explicit persistent mode only. The old disposable parser rejects profile
+ * fields; persistent requests never fall through to it without a trusted scope
+ * resolution. The echoed profile is a protocol discriminator, not authority. */
+export async function dispatchPrivatePersistentBrowserApi(browser:UnifiedLinuxBrowserAdmission,raw:unknown,resolve:(action:Action,profile:PersistentBrowserProfile)=>Promise<UnifiedBrowserApiAuthority|null>){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return fail('UNIFIED_REQUEST_INVALID',400);
+  const {profile,...body}=raw as Record<string,unknown>;
+  if(profile!=='standard'&&profile!=='administrator')return fail('UNIFIED_PROFILE_INVALID',400);
+  if(!['status','open','terminal','attach','shellExit','transfer'].includes(String(body.action)))return fail('PRIVATE_BROWSER_OPERATION_UNAVAILABLE',403);
+  const result=await dispatchUnifiedBrowserApi(browser,body,action=>resolve(action,profile));
+  return {status:result.status,body:{...result.body,profile,protocol:'persistent-terminal-v1'}};
+}
 /** Explicitly mounted HTTP adapter, no global startup side effects. Intended
  * for same-origin routes. One browser/service per isolated runtime. */
-export function createUnifiedBrowserHttpHandler(browser:UnifiedLinuxBrowserAdmission,origin:string,resolve:UnifiedBrowserApiResolver,workspace?:WorkspaceReader){
+export function createUnifiedBrowserHttpHandler(browser:UnifiedLinuxBrowserAdmission,origin:string,resolve:UnifiedBrowserApiResolver,workspace?:WorkspaceReader,persistentResolver?:PersistentBrowserResolver){
   const url=new URL(origin);
   if(url.origin!==origin||!(url.protocol==='https:'||(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))))throw Error('UNIFIED_ORIGIN_INVALID');
   return async(req:IncomingMessage,res:ServerResponse)=>{
@@ -85,7 +99,7 @@ export function createUnifiedBrowserHttpHandler(browser:UnifiedLinuxBrowserAdmis
       if(size!==Number(length)){reply(fail('UNIFIED_REQUEST_INVALID',400));return;}
       let body:unknown;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{reply(fail(size>2048?'UNIFIED_BODY_LIMIT':'UNIFIED_REQUEST_INVALID',size>2048?413:400));return;}
       if(size>2048&&(!body||typeof body!=='object'||(body as RequestData).action!=='workspace'||!['create','update','createBinary'].includes((body as RequestData).operation??''))){reply(fail('UNIFIED_BODY_LIMIT',413));return;}
-      reply(await dispatchUnifiedBrowserApi(browser,body,action=>resolve(req,action),workspace));
+      reply(persistentResolver?await dispatchPrivatePersistentBrowserApi(browser,body,(action,profile)=>persistentResolver(req,action,profile)):await dispatchUnifiedBrowserApi(browser,body,action=>resolve(req,action),workspace));
     }catch{reply(fail('UNIFIED_REQUEST_UNAVAILABLE',503));}
   };
 }

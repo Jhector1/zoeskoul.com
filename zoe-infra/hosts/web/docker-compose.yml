@@ -6,6 +6,7 @@ services:
 
     env_file:
       - .env
+      - .env.build-handoff
 
     volumes:
       - /opt/zoeskoul/secrets/google-tts-service-account.json:/run/secrets/google-tts-service-account.json:ro
@@ -21,6 +22,7 @@ services:
       - webnet
       - public
       - database_private
+      - build_handoff_private
 
     logging: &default_logging
       driver: json-file
@@ -139,6 +141,10 @@ services:
       - no-new-privileges:true
 
 networks:
+  build_handoff_private:
+    external: true
+    name: zoeskoul-build-handoff-private
+
   database_private:
     external: true
     name: zoeskoul_db_private

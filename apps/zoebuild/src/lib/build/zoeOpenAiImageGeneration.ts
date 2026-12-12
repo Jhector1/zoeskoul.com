@@ -116,7 +116,13 @@ export function createZoeOpenAiImageProvider(config: Readonly<{
         throw new ZoeMediaProviderError(response.status >= 400 && response.status < 500
           ? "MEDIA_PROVIDER_REJECTED" : "MEDIA_PROVIDER_OUTCOME_UNKNOWN");
       }
-      return decodeImage(await readBoundedJson(response),size);
+      const result=decodeImage(await readBoundedJson(response),size);
+      // The original HTTPS request ID is the Images API response identity.
+      // Missing/malformed identity does not break the operator pilot, but a
+      // credit-funded settlement must refuse to invent a provider receipt.
+      const responseId=response.headers.get("x-request-id");
+      return result.state==="completed" && responseId && /^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,159}$/.test(responseId)
+        ? {...result,providerEvidence:{provider:"openai",model:config.model,responseId}} : result;
     } catch (error) {
       if (error instanceof ZoeMediaProviderError) throw error;
       // Never expose a raw provider response, URL, prompt, key or exception.

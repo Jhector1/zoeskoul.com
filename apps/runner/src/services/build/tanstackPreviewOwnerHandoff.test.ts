@@ -44,7 +44,7 @@ describe("admitted TanStack preview owner handoff",()=>{
     expect(fetchTanstackHttpInsideSandbox).not.toHaveBeenCalled();
     await expect(fetchOwnedTanstackPreview(base)).resolves.toEqual(response);
     expect(fetchTanstackHttpInsideSandbox).toHaveBeenCalledWith("container-test",{
-      path:basePath+"api/cart",method:"POST",headers:{accept:"*/*","content-type":"application/json"},bodyBase64:"e30=",
+      path:"/api/cart",method:"POST",headers:{accept:"*/*","content-type":"application/json"},bodyBase64:"e30=",
     });
   });
 
@@ -52,7 +52,7 @@ describe("admitted TanStack preview owner handoff",()=>{
     await fetchOwnedTanstackPreview({ownerKey:"owner1",previewId,buildProjectId:"store1",sourceVersion:17,
       path:basePath,method:"GET",headers:{accept:"text/html",cookie:"secret",authorization:"Bearer secret",host:"internal"}});
     expect(fetchTanstackHttpInsideSandbox).toHaveBeenCalledWith("container-test",{
-      path:basePath,method:"GET",headers:{accept:"text/html"},bodyBase64:"",
+      path:"/",method:"GET",headers:{accept:"text/html"},bodyBase64:"",
     });
   });
 
@@ -70,7 +70,7 @@ describe("admitted TanStack preview owner handoff",()=>{
       headers:{accept:"text/css",cookie:"secret",authorization:"Bearer secret"},
     })).resolves.toEqual({sourceVersion:17,response:css});
     expect(fetchTanstackHttpInsideSandbox).toHaveBeenLastCalledWith("container-test",{
-      path:basePath+"src/styles.css",method:"GET",headers:{accept:"text/css"},bodyBase64:"",
+      path:"/src/styles.css",method:"GET",headers:{accept:"text/css"},bodyBase64:"",
     });
 
     await expect(fetchAdmittedTanstackPreview({

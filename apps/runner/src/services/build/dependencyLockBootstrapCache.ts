@@ -12,12 +12,23 @@ export function bootstrapLockCacheKey(args: Readonly<{
   files: readonly Readonly<{ path: string; content: string }>[];
   command: readonly string[];
   image: string;
+  resolverPolicy?: string;
 }>): string {
   const files = [...args.files].sort((a, b) => a.path.localeCompare(b.path));
   return createHash("sha256")
-    .update(JSON.stringify(["zoebuild-lock-v1", args.projectId, args.image, args.command,
+    .update(JSON.stringify(["zoebuild-lock-v2", args.projectId, args.image, args.command, args.resolverPolicy ?? null,
       files.map(file => [file.path, file.content])]))
     .digest("hex");
+}
+
+/** Only the exact root manifest is a resolver input. Call AFTER the complete
+ * original source, project seal and registered stack have been authorized.
+ * Do not normalize package bytes: metadata and any supported resolver fields
+ * must affect the cache, even when dependency names/versions are unchanged. */
+export function privateBootstrapResolverFiles(files: readonly Readonly<{path:string;content:string}>[]) {
+  const manifests=files.filter(file=>file.path==="package.json");
+  if(manifests.length!==1 || !manifests[0]!.content.trim())throw Error("Missing exact dependency manifest.");
+  return [{path:"package.json",content:manifests[0]!.content}];
 }
 
 /** Separate namespace for the public canonical starter artifact. No owner

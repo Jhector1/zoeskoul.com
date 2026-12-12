@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import styles from "./ProjectHomepageThumbnail.module.css";
+import { ZoeBuildSkeleton } from "./ZoeBuildSkeleton";
 
 export function ProjectHomepageThumbnail({src,title,enabled,sourceVersion}:Readonly<{src:string;title:string;enabled:boolean;sourceVersion:number}>) {
   const frame=useRef<HTMLDivElement>(null);
@@ -47,8 +48,9 @@ export function ProjectHomepageThumbnail({src,title,enabled,sourceVersion}:Reado
   const prior=image && image.version!==sourceVersion;
   return <div ref={frame} className={styles.frame}>
     {(!enabled||!image)&&<div className={styles.placeholder}>
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M7 6h.01M10 6h.01"/></svg>
-      <span role="status">{!enabled?"Homepage preview not captured":capturing?"Capturing homepage…":loading?"Loading homepage…":"Open project to capture homepage"}</span>
+      {enabled && (loading || capturing) ? <ZoeBuildSkeleton variant="thumbnail" /> :
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M7 6h.01M10 6h.01"/></svg>}
+      <span role="status" className={enabled && (loading || capturing) ? undefined : styles.silentStatus}>{!enabled?"Homepage preview not captured":capturing?"Capturing homepage…":loading?"Loading homepage…":"Open project to capture homepage"}</span>
     </div>}
     {enabled&&image&&<img className={styles.image} src={image.url} alt={`${title} homepage, source v${image.version}`} loading="lazy" decoding="async" width={1280} height={720} onError={()=>setImage(current=>current?.url===image.url?null:current)}/>}
     {enabled&&image&&(prior||capturing)&&<span role="status" className={styles.badge}>{capturing?"Updating homepage…":`Previous homepage · v${image.version}`}</span>}

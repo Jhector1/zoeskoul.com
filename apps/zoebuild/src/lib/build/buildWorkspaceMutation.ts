@@ -1,3 +1,4 @@
+import {ZOE_BUILD_SOURCE_MAX_FILES,ZOE_BUILD_SOURCE_MAX_BYTES} from "./zoeSourceEditLimits";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { invalidZoeReactPageSource } from "./zoeReactPageGraphValidation";
 import {
@@ -20,9 +21,9 @@ export const BUILD_SOURCE_WORKSPACE_POLICY: IdeWorkspacePolicy = {
   canUploadBinaryFiles: true,
   maxImportFiles: 50,
   maxUploadFileBytes: 5 * 1024 * 1024,
-  maxWorkspaceBytes: 8 * 1024 * 1024,
+  maxWorkspaceBytes: ZOE_BUILD_SOURCE_MAX_BYTES,
   maxNodes: 500,
-  maxFiles: 300,
+  maxFiles: ZOE_BUILD_SOURCE_MAX_FILES,
   maxDepth: 12,
   maxFileContentBytes: 2 * 1024 * 1024,
   maxStdinBytes: 64 * 1024,

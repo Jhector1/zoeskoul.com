@@ -10,12 +10,15 @@ const readinessCatalog = {
   ],
   zoebuild: [
     ["Runner", "Expected image, execution pool and authenticated health"],
-    ["Preview authority", "Authenticated saved-source roundtrip"],
-    ["Preview startup", "Disposable project startup and document response"],
-    ["Live HMR", "WebSocket connection and revision update"],
-    ["Worker verification", "Environment profile and isolated build/runtime receipt"],
-    ["AI editing", "Provider, entitlement and billing readiness"],
-    ["Media and hosting", "Asset storage, thumbnail and publishing gateway"],
+    ["Native preview", "Authenticated saved-source roundtrip, startup and document response"],
+    ["HMR", "WebSocket connection and revision update"],
+    ["Application database", "Isolated database provisioning, migration and persistent data verification"],
+    ["Storage", "Private object storage capacity and authenticated read/write verification"],
+    ["AI generation", "Provider, capability policy, credit ledger and generation receipt"],
+    ["Browser verification", "Isolated functional browser plan and durable result"],
+    ["Media", "Metered generation, optimization, private storage and placement"],
+    ["Integrations", "Authorized connector handshake and server-side credential use"],
+    ["Publishing", "Verified build, deployment isolation, HTTPS and domain ownership"],
   ],
   zoelearning: [
     ["Learning Runner", "Expected execution pool and authenticated health"],
@@ -41,30 +44,8 @@ export function isHealthScope(value: unknown): value is HealthScope {
 function unknownChecks(scope: HealthScope): Check[] {
   return readinessCatalog[scope].map(([label, requirement]) => ({ label, status: "not-checked", detail: requirement + ". No current observation." }));
 }
-// Shared projection helper: policy specifies the expected boolean, observation
-// supplies the actual value. Missing or malformed values never become a pass.
-function expectedBoolean(label: string, observed: unknown, expected = true): Check {
-  if (typeof observed !== "boolean") return { label, status: "not-checked", detail: "Effective setting not observed." };
-  return { label, status: observed === expected ? "pass" : "fail",
-    detail: `Expected ${expected ? "enabled" : "disabled"}; observed ${observed ? "enabled" : "disabled"}. Configuration check only.` };
-}
-const buildFlagProfile = [
-  ["startup", "TanStack startup gate"],
-  ["developmentStart", "Development startup gate"],
-  ["developmentRead", "Development read gate"],
-  ["developmentUpdate", "Development update gate"],
-  ["previewHmr", "Preview HMR gate"],
-  ["hmrGateway", "HMR gateway gate"],
-  ["binaryHmr", "Binary HMR gate"],
-  ["workerVerification", "Worker verification gate"],
-  ["thumbnails", "Thumbnail gate"],
-  ["dependencyApproval", "Dependency approval secret configured"],
-  ["authoritySecret", "Authority secret configured"],
-] as const;
 function buildReadiness(raw: unknown) {
-  const r = record(raw), flags = record(r.flags), queue = record(r.queue);
-  const configuration = buildFlagProfile.map(([key, label]) => expectedBoolean(label, flags[key]));
-  configuration.push(expectedBoolean("Runner admission gate", r.admissionOpen));
+  const r = record(raw), queue = record(r.queue);
   const transport = r.authorityTransport === "reachable" || r.authorityTransport === "unreachable" || r.authorityTransport === "invalid-endpoint" ? r.authorityTransport : null;
   const runtimeChecks: Check[] = [{ label: "Authority transport from Runner", status: transport === "reachable" ? "partial" : transport === null ? "not-checked" : "fail",
     detail: transport === "reachable" ? "TCP connection to configured authority endpoint succeeded; authentication and saved-source validation not tested." : transport === "invalid-endpoint" ? "Configured authority URL is missing or invalid." : transport === "unreachable" ? "Runner could not connect to its configured authority endpoint." : "Transport not observed." }];
@@ -72,7 +53,7 @@ function buildReadiness(raw: unknown) {
   const known = admitted !== null && executing !== null && waiting !== null && limit !== null && limit > 0 && admitted <= limit && executing <= admitted && waiting === admitted - executing;
   runtimeChecks.push({ label: "Preview startup queue", status: known ? admitted === limit ? "warning" : "partial" : "not-checked",
     detail: known ? `${admitted}/${limit} admitted; ${executing} executing, ${waiting} waiting. Current queue observation only.` : "Queue state not observed." });
-  return { configuration, runtimeChecks, flags, transport, admissionOpen: r.admissionOpen };
+  return { runtimeChecks, transport, admissionOpen: r.admissionOpen };
 }
 // Fixed, bounded fields only. Never forward arbitrary metric names, paths or log text.
 function finite(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number | null {
@@ -249,7 +230,7 @@ export function projectLocalHealthSnapshot(scope: HealthScope, raw: unknown, now
   const valid = value.schema === "zoeskoul.health-checkpoint.v2" && value.environment === "local-development" && Number.isFinite(date) && date <= now + 5_000;
   const fresh = valid && now - date <= freshMs;
   const checks = unknownChecks(scope);
-  const base = { scope, environment: "local-development" as const, observedAt: valid ? new Date(date).toISOString() : null, checks, configuration: [] as Check[], runtimeChecks: [] as Check[], capacityChecks: [] as Check[], performanceChecks: [] as Check[], lifecycleChecks: [] as Check[], inventoryChecks: [] as Check[] };
+  const base = { scope, environment: "local-development" as const, observedAt: valid ? new Date(date).toISOString() : null, checks, runtimeChecks: [] as Check[], capacityChecks: [] as Check[], performanceChecks: [] as Check[], lifecycleChecks: [] as Check[], inventoryChecks: [] as Check[] };
   if (!fresh) return { ...base, collection: valid ? "stale" as const : "unavailable" as const, recentStartupFailure: null };
   const mac = record(value.mac);
   const vm = record(value.vm);
@@ -287,27 +268,17 @@ export function projectLocalHealthSnapshot(scope: HealthScope, raw: unknown, now
       set(label, "fail", "Running state, expected pool or authenticated health check did not pass.");
     else set(label, "partial", "Running; expected pool and both HTTP health checks passed. Image policy and end-to-end runtime not verified.");
     if (scope === "zoebuild") {
-      set("Preview authority", !vmKnown || !runner.probe ? "unavailable" : vm.authorityBridgeTcp33004 === true && probe.authorityConfigured === true && probe.authorityUrlConfigured === true ? "partial" : "fail",
-        vmKnown && vm.authorityBridgeTcp33004 === true && probe.authorityConfigured === true && probe.authorityUrlConfigured === true ? "Bridge TCP reachable; Runner endpoint and secret configured. Authenticated saved-source roundtrip pending." : "Authority bridge or Runner authority configuration not confirmed.");
-      set("Preview startup", !vmKnown || !runner.probe ? "unavailable" : probe.developmentStartEnabled === true && mac.zoebuildTcp3004 === true && mac.runnerIngressHttp === 200 ? "partial" : "fail",
-        probe.developmentStartEnabled === true && mac.zoebuildTcp3004 === true && mac.runnerIngressHttp === 200 ? "Runner start gate enabled; app port and ingress reachable. Synthetic preview not run." : "Runner start gate or app connectivity not confirmed.");
-      set("Worker verification", !vmKnown || !runner.probe ? "unavailable" : probe.workerVerificationEnabled === true ? "partial" : "fail",
-        probe.workerVerificationEnabled === true ? "Runner verification flag enabled. Application flag and isolated build not checked." : "Runner verification flag not enabled or not observed.");
+      set("Native preview", !vmKnown || !runner.probe ? "unavailable" : vm.authorityBridgeTcp33004 === true && probe.authorityConfigured === true && probe.authorityUrlConfigured === true && probe.pool === "zoebuild" && record(probe.authenticatedHealth).ok === true && mac.zoebuildTcp3004 === true && mac.runnerIngressHttp === 200 ? "partial" : "fail",
+        probe.pool === "zoebuild" && record(probe.authenticatedHealth).ok === true && mac.zoebuildTcp3004 === true && mac.runnerIngressHttp === 200 ? "Authenticated Runner health passed; app port and ingress reachable. Synthetic preview not run." : "Runner authentication or app connectivity not confirmed.");
     }
   }
   // Keep the profile scoped to ZoeBuild; the same health projection and UI can
   // consume a learning profile later. Do not treat feature gates as runtime proof.
   if (scope === "zoebuild" && vmKnown && runner.running === true && probe.pool === "zoebuild" && probe.previewReadiness && typeof probe.previewReadiness === "object") {
     const readiness = buildReadiness(probe.previewReadiness);
-    base.configuration = readiness.configuration;
     base.runtimeChecks = readiness.runtimeChecks;
-    if (readiness.transport === "unreachable" || readiness.transport === "invalid-endpoint" || readiness.flags.authoritySecret === false)
-      set("Preview authority", "fail", "Runner authority endpoint, transport or credential configuration did not pass.");
-    if (readiness.admissionOpen === false || readiness.flags.startup === false || readiness.flags.developmentStart === false || readiness.flags.dependencyApproval === false)
-      set("Preview startup", "fail", "Runner admission, startup gate or dependency approval configuration blocks readiness.");
-    const hmr = [readiness.flags.developmentRead, readiness.flags.developmentUpdate, readiness.flags.previewHmr, readiness.flags.hmrGateway];
-    if (hmr.some(value => value === false)) set("Live HMR", "fail", "One or more required Runner HMR gates are disabled.");
-    else if (hmr.every(value => value === true)) set("Live HMR", "partial", "Required Runner HMR gates enabled; application flags, WebSocket and live update not tested.");
+    if (readiness.transport === "unreachable" || readiness.transport === "invalid-endpoint" || readiness.admissionOpen === false)
+      set("Native preview", "fail", "Runner authority transport or measured admission state did not pass.");
   }
   if (scope === "zoebuild" && vmKnown) {
     const scopedProbe = runner.running === true && probe.pool === "zoebuild" ? probe : {};

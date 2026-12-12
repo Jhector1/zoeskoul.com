@@ -7,6 +7,11 @@ const extensions={
 } as const;
 export type ZoeMediaPreviewProfile=keyof typeof extensions;
 export type ZoeMediaPreviewReference=Readonly<{assetId:string;profileId:ZoeMediaPreviewProfile;sha256:string;path:string}>;
+/** Canonical public path for a verified immutable variant (no private object key). */
+export function nativePlacementRelativePath(ref:ZoeMediaPreviewReference):string {
+  const ext=ref.path.split(".").at(-1);
+  return `${ext==="mp4"?"videos":"images"}/${ref.assetId}-${ref.profileId}-${ref.sha256.slice(0,12)}.${ext}`;
+}
 export function isZoeMediaPreviewPath(path:string):boolean {
   return path===ZOE_MEDIA_PREVIEW_NAMESPACE||path.startsWith(ZOE_MEDIA_PREVIEW_NAMESPACE+"/");
 }
@@ -23,9 +28,14 @@ function sourceTexts(workspace:unknown):string[] {
     return n.kind==="file"&&!n.binary&&typeof n.content==="string"?[n.content]:[];
   });
 }
+/** A source literal may be root-relative (publicAssetUrl) or relative (BASE_URL).
+ * The catalog reference itself is always the same canonical relative identity. */
+export function hasExactZoeMediaSourceLiteral(content:string,path:string):boolean {
+  return ["\"","'","`"].some(q=>content.includes(q+path+q)||content.includes(q+"/"+path+q));
+}
 /** Explicit exact quoted reference in committed text source; a catalog ID alone grants nothing. */
 export function hasSavedZoeMediaPreviewReference(workspace:unknown,ref:ZoeMediaPreviewReference):boolean {
-  return sourceTexts(workspace).some(content=>["\"","'","`"].some(q=>content.includes(q+ref.path+q)));
+  return sourceTexts(workspace).some(content=>hasExactZoeMediaSourceLiteral(content,ref.path));
 }
 /** Preview references cannot be published until deployment asset mapping exists. */
 export function hasUnpublishedZoeMediaReferences(workspace:unknown):boolean {

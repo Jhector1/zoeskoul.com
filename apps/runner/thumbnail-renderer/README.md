@@ -28,3 +28,5 @@ The renderer does not automatically start old projects for bulk backfill or capt
 ## Manual CI candidates
 
 Dispatch `zoebuild-thumbnail-renderer.yml` on `main` with a reviewed official base digest. It builds linux/amd64, checks the packaged v3 contract without launching Chromium, and publishes only a unique commit/run/attempt tag in `zoeskoul-zoebuild-thumbnail-renderer`. Review the attached dependency inventory and use the registry digest, not the tag, for subsequent host acceptance. CI does not validate the target rootless engine or enable the feature. The exact sandbox, CSS pixel, cleanup and project acceptance gates remain mandatory.
+
+Protocol v9 removes the shared JSON data relay. Browser verification continues to use the bounded ordinary document and UI checks; independent database evidence requires a separate authorized application-runtime verification boundary.

@@ -214,7 +214,9 @@ describe("V12J.28D custom top-up presentation and retry safety",()=>{
   expect(ui).toContain('result.state==="completed"');
   expect(ui).toContain('window.location.assign(url)');
   expect(ui).toContain('!sameIdentity(identity,readAnyCheckoutRecoveryIdentity(sessionStorage))');
-  expect(ui.match(/<button\b/g)??[]).toHaveLength(4); // Presets, primary CTA, change and cancel.
+  expect(ui.match(/<button\b[^>]*onClick=\{primaryAction\}/g)??[]).toHaveLength(1);
+  expect(ui).toContain('aria-expanded={false} onClick={()=>setExpanded(true)}');
+  expect(ui).toContain('setExpanded(false)');
   expect(ui).toContain('onClick={()=>void abandonCheckout("change")}');
   expect(ui).toContain('onClick={()=>void abandonCheckout("cancel")}');
   expect(ui).toContain('const outcome=await recoveryRequest("cancel",identity);');

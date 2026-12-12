@@ -71,3 +71,10 @@ describe("bounded raw Stripe webhook request body", () => {
     expect(empty?.byteLength).toBe(0);
   });
 });
+
+describe("shared bounded response body",()=>{
+  it("accepts exact bytes and rejects oversized response streams",async()=>{
+    expect(await readBoundedRequestBody(new Response(new Uint8Array([1,2,3])),3)).toEqual(new Uint8Array([1,2,3]));
+    expect(await readBoundedRequestBody(new Response("abcd"),3)).toBeNull();
+  });
+});

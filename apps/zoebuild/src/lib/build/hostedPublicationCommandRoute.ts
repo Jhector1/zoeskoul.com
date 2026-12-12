@@ -1,0 +1,28 @@
+import "server-only";
+import {NextResponse} from "next/server";
+import {resolveBuildAccess} from "@zoeskoul/build-application";
+import {prisma} from "@zoeskoul/platform-server/prisma";
+import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
+import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
+import {loadCurrentBuildAccessSnapshot} from "./currentBuildAccess";
+import {productionHostedRequest,productionHostedScope} from "./hostedProductionPolicy";
+import {checkV1Feature} from "../billing/v1FeatureAccess";
+import {enqueueHostedPublication} from "./hostedPublicationCommand";
+const reply=(body:Record<string,unknown>,status:number)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
+export async function handleHostedPublicationCommand(req:Request,projectId:string){
+ const selection=productionHostedRequest(new URL(req.url).origin,projectId,process.env);
+ if(!selection)return reply({ok:false,code:"BUILD_PILOT_DISABLED"},404);
+ if(!enforceSameOriginPost(req)||req.body!==null||![null,"0"].includes(req.headers.get("content-length")))return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
+ try{
+  const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+  if(!access.userId)return reply({ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+  if(!productionHostedScope(projectId,access.userId,process.env)||!resolveBuildAccess(access).canPublish)return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
+  const owned=await prisma.buildProject.findFirst({where:{id:projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:access.userId,archivedAt:null}},select:{id:true}});
+  if(!owned)return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
+  const denial=await checkV1Feature(access.userId,"publish");if(denial)return reply({ok:false,code:denial.code},denial.status);
+  const limited=await rateLimit(`zoebuild-hosted-command:${access.userId}:${projectId}`,{bucket:"zoebuild-hosted-command",limit:12,window:"1 h"});
+  if(!limited.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
+  const command=await enqueueHostedPublication(prisma,{ownerId:access.userId,projectId});
+  return reply({ok:true,state:command.status,command,browserAccess:false},command.status==="queued"||command.status==="running"?202:200);
+ }catch{return reply({ok:false,code:"BUILD_HOSTED_PUBLICATION_COMMAND_UNAVAILABLE"},503);}
+}

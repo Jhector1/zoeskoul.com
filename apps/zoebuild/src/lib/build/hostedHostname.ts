@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@zoeskoul/db";
-import { productionHostedSelection } from "./hostedProductionPolicy";
+import { productionHostedScope } from "./hostedProductionPolicy";
 
 // PUB3A3 is a development-only reservation foundation. This namespace is
 // intentionally non-public; no DNS, published URL or routing is implied.
@@ -61,7 +61,7 @@ function retryable(error: unknown): boolean {
 export async function reserveHostedHostname(client: PrismaClient, input: Readonly<{
   ownerId: string; buildProjectId: string;
 }>): Promise<string> {
-  const production=productionHostedSelection(input.buildProjectId,process.env);
+  const production=productionHostedScope(input.buildProjectId,input.ownerId,process.env);
   if (!hostedHostnamePolicyEnabled() && production?.ownerId!==input.ownerId) {
     throw new HostedHostnameError("DISABLED");
   }

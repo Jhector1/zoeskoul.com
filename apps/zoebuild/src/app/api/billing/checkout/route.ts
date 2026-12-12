@@ -13,7 +13,9 @@ export async function POST(request:Request){
  if (!isTrustedBillingMutation(request, configuredOrigin))
   return json({error:"ZoeBuild billing request origin does not match the app URL. Check your browser URL and NEXT_PUBLIC_ZOEBUILD_ORIGIN.",
     code:"BILLING_ORIGIN_MISMATCH"},403);
- const access=await loadCurrentBuildAccessSnapshot(request);
+ let access:Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
+ try { access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true}); }
+ catch { return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
  if(!access.userId)return json({error:"Unauthorized"},401);
  let body:unknown;
  try{
@@ -35,6 +37,7 @@ export async function POST(request:Request){
   if(out.kind==="completed")return json({error:"Checkout completed; subscription confirming",code:"CHECKOUT_RECONCILING"},409);
   return json({error:"An earlier checkout must be resolved",code:out.kind==="stale"?"CHECKOUT_ATTEMPT_EXPIRED":"CHECKOUT_ALREADY_IN_PROGRESS"},409);
  }catch(error){
+  if(error instanceof Error&&error.message==="BUILDER_V1_DRAFT_CHECKOUT_DISABLED")return json({error:"Plan not yet available",code:"BUILDER_V1_DRAFT_CHECKOUT_DISABLED"},409);
   if(error instanceof Error&&error.message==="BILLING_PRODUCT_PRICE_NOT_ALLOWED")return json({error:"Plan not available"},400);
   return json({error:"Checkout unavailable; retry the same attempt",code:"CHECKOUT_UNAVAILABLE"},503);
  }

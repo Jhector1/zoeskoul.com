@@ -14,10 +14,10 @@ describe("ZoeBuild create-project command boundary", () => {
     expect(source).toContain("exceedsContentLength(req, MAX_CREATE_BUILD_BODY_BYTES)");
     expect(source).toContain("loadCurrentBuildAccessSnapshot()");
     expect(source).toContain("rateLimit(`zoebuild-create:${userId}`");
-    expect(source).toContain("parseProjectSpecification(body.specification)");
+    expect(source).not.toContain("parseProjectSpecification(body.specification)");
     expect(source).toContain("const userId = access.userId ?? \"\";");
-    expect(source).toContain("createBuildProjectCommand({");
-    expect(source).toContain("createPrismaBuildProjectPersistence(prisma)");
+    expect(source).toContain("createInitialBuildGeneration({access:fresh,request:initial,sessionHash}");
+    expect(source).toContain("BUILD_INITIAL_GENERATION_REQUIRED");
 
     expect(source).not.toContain("createPersistedBuildProject(");
     expect(source).not.toContain("prisma.buildProject.create");

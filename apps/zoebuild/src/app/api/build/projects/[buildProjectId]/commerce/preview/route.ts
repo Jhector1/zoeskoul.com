@@ -35,24 +35,18 @@ import {
 
 import {
   NativeCommerceCartError,
-  parseNativeCommerceCartCommand,
 } from "@/lib/commerce/nativeCommerceCart";
 
 import {
   NativeCommerceCheckoutError,
-  parseCommerceCheckoutRequest,
 } from "@/lib/commerce/nativeCommerceCheckout";
 import {
   CommerceProviderResolutionError,
 } from "@/lib/commerce/commerceProviderResolver";
-import {
-  beginCommerceCheckout,
-  executeCommerceCartCommand,
-  getCommerceProduct,
-  listCommerceProducts,
-} from "@/lib/commerce/commerceRuntime";
-import { trustedCommerceBuyerIpFromRequest, type VerifiedCommerceBuyerIp } from "@/lib/commerce/trustedCommerceBuyerIp";
-import { hasReactCommerceCapability } from "@/lib/build/reactCommerceCapability";
+import {executePreviewCommerce, type PreviewCommerceMethod} from "@/lib/commerce/commercePreviewOperations";
+import {trustedCommerceBuyerIpFromRequest} from "@/lib/commerce/trustedCommerceBuyerIp";
+import { hasReactCommerceCapability,canConnectShopify } from "@/lib/build/reactCommerceCapability";
+import {boundShopifyPreviewRouting} from "@/lib/commerce/shopifyBoundPreviewRouting";
 
 
 export const runtime =
@@ -64,14 +58,6 @@ export const dynamic =
 const MAX_BODY_BYTES =
   16_384;
 
-type PreviewCommerceMethod =
-  | "products.list"
-  | "products.get"
-  | "cart.get"
-  | "cart.add"
-  | "cart.update"
-  | "cart.remove"
-  | "checkout.begin";
 
 function json(
   requestId:
@@ -197,136 +183,6 @@ async function authorizeProject(
   };
 }
 
-function firstValue(
-  value:
-    unknown,
-) {
-  if (
-    value == null
-  ) {
-    return null;
-  }
-
-  if (
-    typeof value ===
-    "string"
-  ) {
-    return value;
-  }
-
-  if (
-    typeof value ===
-      "number" &&
-    Number.isSafeInteger(
-      value,
-    )
-  ) {
-    return String(
-      value,
-    );
-  }
-
-  return "__invalid__";
-}
-
-async function executePreviewCommerce(
-  buildProjectId:
-    string,
-  method:
-    PreviewCommerceMethod,
-  input:
-    Record<
-      string,
-      unknown
-    >,
-  verifiedBuyerIp: VerifiedCommerceBuyerIp | null,
-) {
-  if (
-    method ===
-    "products.list"
-  ) {
-
-    return listCommerceProducts(
-      prisma,
-      {
-        buildProjectId,
-        surface:
-          "preview",
-        first:
-          firstValue(
-            input.first,
-          ),
-      },
-    );
-  }
-
-  if (
-    method ===
-    "products.get"
-  ) {
-
-    return getCommerceProduct(
-      prisma,
-      {
-        buildProjectId,
-        surface:
-          "preview",
-        id:
-          typeof input.id ===
-          "string"
-            ? input.id
-            : null,
-        slug:
-          typeof input.slug ===
-          "string"
-            ? input.slug
-            : null,
-      },
-    );
-  }
-
-  if (
-    method ===
-    "checkout.begin"
-  ) {
-    return beginCommerceCheckout(
-      prisma,
-      {
-        buildProjectId,
-        surface:
-          "preview",
-        request:
-          parseCommerceCheckoutRequest(
-            input,
-          ),
-      },
-      verifiedBuyerIp,
-    );
-  }
-
-
-  const operation =
-    method.slice(
-      "cart.".length,
-    );
-
-  const command =
-    parseNativeCommerceCartCommand({
-      ...input,
-      operation,
-    });
-
-  return executeCommerceCartCommand(
-    prisma,
-    {
-      buildProjectId,
-      surface:
-        "preview",
-      command,
-    },
-    verifiedBuyerIp ?? undefined,
-  );
-}
 
 export async function POST(
   request:
@@ -463,7 +319,7 @@ export async function POST(
       );
     }
 
-    if (!hasReactCommerceCapability(authorization.project)) {
+    if (!hasReactCommerceCapability(authorization.project) && !(canConnectShopify(authorization.project)&&await boundShopifyPreviewRouting(prisma,buildProjectId))) {
       return json(
         requestId,
         {

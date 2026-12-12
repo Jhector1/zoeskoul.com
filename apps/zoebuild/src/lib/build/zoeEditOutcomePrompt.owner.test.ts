@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const source = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts", import.meta.url), "utf8");
+const source = readFileSync(new URL("./zoeAssistantEditService.ts", import.meta.url), "utf8");
 describe("E17F grounded edit quality and contrast", () => {
   it("keeps requested outcome and location distinct from edited source filenames", () => {
     expect(source).toContain("A footer link is not the same as a page section");

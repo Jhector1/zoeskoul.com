@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { createZoeAssistantRequestControl } from "./zoeAssistantRequestControl";
+import { createZoeAssistantRequestControl, requestZoeAgentStop, zoeComposerRequestPhase } from "./zoeAssistantRequestControl";
 
 describe("assistant cancellation before source mutation", () => {
   it("aborts once, including fetch consumers of its signal", () => {
@@ -47,14 +47,28 @@ describe("assistant cancellation before source mutation", () => {
   });
   it("keeps cancellation attached to the existing project generation and save lanes", () => {
     const shell = readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx", import.meta.url), "utf8");
-    const plan = shell.slice(shell.indexOf("async function planChange("), shell.indexOf("async function refreshAfterSuccessfulApply("));
-    expect(plan).toContain("signal: control.signal");
+    const plan=shell.slice(shell.indexOf("async function planChange("),shell.indexOf("async function launchRetainedInitial("));
+    const submit=readFileSync(new URL("./zoeFreshEditorSubmission.ts",import.meta.url),"utf8");
+    expect(plan).toContain("return submitFreshEditorCommand(submission,resumed,onAccepted,repair,automaticRepair)");
     expect(plan).toContain("signal:control.signal");
-    expect(plan.indexOf("control.check();", plan.indexOf("const editResult ="))).toBeLessThan(plan.indexOf("acceptReviewedProposal(editResult.proposal)"));
-    expect(plan.indexOf("control.beginSave();")).toBeLessThan(plan.indexOf('await applyPendingFileEdit(editResult.proposal, "fresh-auto")'));
-    expect(plan.indexOf("control.check();", plan.indexOf("const plan = await requestZoeBuildPlan"))).toBeLessThan(plan.indexOf("setPendingPlan(plan)"));
-    expect(plan).toContain("if (control.signal.aborted)");
-    expect(plan).toContain("finally {\n      assistantRequestInFlight.current = false;");
+    expect(plan).toContain("control.check();if(!stillCurrent())return;");
+    expect(plan.indexOf("const result=await submitFreshZoeEditorCommand")).toBeLessThan(plan.indexOf("onAccepted?.()"));
+    expect(plan).toContain("acknowledgeDurableCommand(projectId,result.executionId,\"generation\")");
+    expect(plan).not.toMatch(/control\.fetchEdit\(|applyPendingFileEdit\(|readAssistantEditReply\(|\/assistant\/intent/);
+    expect(submit).toContain("await control.fetchCommand(");
+    expect(submit).toContain("executionId,stopUrl");
+    expect(submit).toContain("receipt(await observed.json()");
+    const resume=shell.slice(shell.indexOf("async function resumeSavedGeneration("),shell.indexOf("async function planChange("));
+    expect(resume).toContain("signal:control.signal");
+    expect(resume).toContain("await control.fetchCommand");
+    expect(resume).toContain('command:"resume_saved"');
+    expect(resume).toContain("new URLSearchParams");
+    expect(resume).toContain("control.check();if(!stillCurrent())return");
+    expect(resume).toContain("acceptReviewedProposal(payload.proposal)");
+    expect(resume).not.toMatch(/applyPendingFileEdit\(|fetchEdit\(|readAssistantEditReply\(/);
+    expect(shell).toContain("await view.reconcileStalePreview(previewSourceTokenRef.current,false");
+    expect(plan).toContain("if(control.signal.aborted)");
+    expect(plan).toContain("assistantRequestInFlight.current=false;assistantControlRef.current=null");
     const apply = shell.slice(shell.indexOf("async function applyPendingFileEdit("), shell.indexOf("async function applyPendingPlan("));
     expect(apply).toContain('method: "PATCH"');
     expect(apply).not.toContain("signal: control.signal");
@@ -63,7 +77,9 @@ describe("assistant cancellation before source mutation", () => {
     const composer = readFileSync(new URL("../../components/builder/ZoeBuildPromptComposer.tsx", import.meta.url), "utf8");
     expect(composer).toContain('props.requestPhase === "generating" && Boolean(props.onCancel)');
     expect(composer).toContain('type={requestActive ? "button" : "submit"}');
-    expect(composer).toContain('disabled={requestActive ? !canCancel : !canSubmit}');
+    expect(composer).toContain('disabled={!canCancel && (props.promptLocked || requestActive || !canSubmit)}');
+    expect(composer).toContain('if (props.requestPhase || props.promptLocked) return;');
+    expect(composer).toContain('readOnly={props.promptLocked}');
     expect(composer).toContain('onClick={canCancel ? props.onCancel : undefined}');
     expect(composer).toContain('aria-label={actionLabel}');
     expect(composer).toContain('tip={actionLabel} side="top"');
@@ -88,5 +104,72 @@ describe("assistant cancellation before source mutation", () => {
     expect(css).toContain("flex: 0 0 36px !important;");
     expect(css).toContain("border-radius: 50% !important;");
     expect(css).toContain("place-items: center !important;");
+  });
+});
+
+it("sends Stop independently of the aborted generation and targets only its exact execution",async()=>{
+  const calls:Array<{url:string;init:RequestInit}>=[];
+  const prior=globalThis.fetch;
+  globalThis.fetch=async(url,init)=>{calls.push({url:String(url),init:init!});return new Response(JSON.stringify({ok:true,executionState:"stopping"}),{status:200});};
+  try{
+    const control=createZoeAssistantRequestControl();
+    await control.fetchEdit("/assistant/edit",{method:"POST"});
+    const execution=new Headers(calls[0]!.init.headers).get("x-zoe-agent-execution");
+    expect(execution).toMatch(/^[a-f0-9-]{36}$/i);
+    expect(control.cancel()).toBe(true);
+    expect(control.signal.aborted).toBe(true);
+    expect(await control.stopAcknowledged()).toBe(true);
+    expect(await control.stopNotice()).toContain("Stop acknowledged");
+    expect(new Headers(calls[1]!.init.headers).get("x-zoe-agent-stop")).toBe(execution);
+    expect(calls[1]!.init.signal?.aborted).toBe(false);
+    await expect(control.fetchEdit("/assistant/edit",{method:"POST"})).rejects.toThrow();
+    expect(calls).toHaveLength(2);
+  }finally{globalThis.fetch=prior;}
+});
+
+
+describe("recovered composer Stop",()=>{
+  const id="926fb6c0-4f92-4db2-8672-d0384dcd1f8b";
+  const recovered={local:null,applying:false,recoveredState:"running" as const,recoveredId:id,stopRequested:false};
+  it("keeps the same action available for a running recovered execution",()=>{
+    expect(zoeComposerRequestPhase(recovered)).toBe("generating");
+    expect(zoeComposerRequestPhase({...recovered,stopRequested:true})).toBe("stopping");
+    expect(zoeComposerRequestPhase({...recovered,recoveredState:"stopping"})).toBe("stopping");
+    expect(zoeComposerRequestPhase({...recovered,recoveredState:"idle"})).toBeNull();
+    expect(zoeComposerRequestPhase({...recovered,recoveredId:null})).toBeNull();
+    expect(zoeComposerRequestPhase({...recovered,local:"saving"})).toBe("saving");
+    expect(zoeComposerRequestPhase({...recovered,applying:true})).toBe("saving");
+  });
+  it("uses the owner-scoped Stop endpoint with the recovered id and validates acknowledgement",async()=>{
+    const prior=globalThis.fetch;
+    const calls:Array<{url:string;init:RequestInit}>=[];
+    let state="stopping",status=200;
+    globalThis.fetch=async(url,init)=>{calls.push({url:String(url),init:init!});return new Response(JSON.stringify({ok:true,executionState:state}),{status});};
+    try{
+      const url="/api/build/projects/owned/assistant/edit";
+      expect(await requestZoeAgentStop(url,id)).toBe("stopping");
+      expect(calls[0]!.url).toBe(url);
+      expect(new Headers(calls[0]!.init.headers).get("x-zoe-agent-stop")).toBe(id);
+      expect(calls[0]!.init.method).toBe("POST");
+      expect(calls[0]!.init.keepalive).toBe(true);
+      expect(calls[0]!.init.signal?.aborted).toBe(false);
+      state="finished";expect(await requestZoeAgentStop(url,id)).toBe("finished");
+      state="unknown";expect(await requestZoeAgentStop(url,id)).toBe("unavailable");
+      status=403;state="stopping";expect(await requestZoeAgentStop(url,id)).toBe("unavailable");
+      expect(await requestZoeAgentStop(url,"invalid")).toBe("unavailable");
+      expect(calls).toHaveLength(4);
+    }finally{globalThis.fetch=prior;}
+  });
+  it("connects recovered execution to the original composer and fences duplicate Stop",()=>{
+    const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
+    expect(shell).toContain("requestPhase={composerRequestPhase}");
+    expect(shell).toContain("onCancel={stopComposerRequest}");
+    expect(shell).toContain("promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||");
+    expect(shell).toContain('if(assistantRequestPhase==="generating")stopAssistantRequest();');
+    expect(shell).toContain("recoveredStopRef.current=request;setRecoveredStop(request);");
+    expect(shell).toContain("prior?.projectId===active.projectId&&prior.executionId===active.executionId");
+    expect(shell).toContain("if(recoveredStopRef.current!==request)return;");
+    expect(shell).toContain('requestZoeAgentStop(`/api/build/projects/${encodeURIComponent(active.projectId)}/assistant/edit`,active.executionId)');
+    expect(shell).not.toContain('onClick={()=>void stopBackgroundGeneration()}>Stop');
   });
 });

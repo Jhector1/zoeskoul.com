@@ -18,7 +18,7 @@ describe("ZoeBuild source-write persistence ownership", () => {
     // Ordinary manual source saves retain canonical history by default.
     // Only the narrowly scoped history switch/auto-recovery callers opt out.
     expect(source).toContain("options: ManagedSourceWriterOptions = {}");
-    const managedWriter = read("./managedBinaryPilotSourceWriter.ts");
+    const managedWriter = read("./managedBinarySourceWriter.ts");
     expect(managedWriter).toContain("export type ManagedSourceWriterOptions = Readonly<");
     expect(managedWriter).toContain("createRevision?:boolean");
     expect(managedWriter).toContain("verifiedManagedVariants?:readonly VerifiedManagedVariantNode[]");
@@ -36,4 +36,13 @@ describe("ZoeBuild source-write persistence ownership", () => {
     expect(source).toContain("error instanceof ProjectVersionConflictError");
     expect(source).toContain("new BuildSourceConflictError");
   });
+});
+
+it("checks standalone proof before either canonical writer may preserve a new signed lock",()=>{
+ const inline=read("./saveBuildProjectSource.ts"),managed=read("./managedBinarySourceWriter.ts"),port=read("./prismaManagedBinaryPort.ts");
+ expect(inline).toContain("assertStandalonePromotionWorkspace");expect(managed).toContain("assertStandalonePromotionWorkspace");
+ expect(inline.indexOf("assertStandalonePromotionWorkspace")).toBeLessThan(inline.indexOf("const workspace = !options.agentCommit?.standalonePromotion"));
+ expect(managed.indexOf("assertStandalonePromotionWorkspace")).toBeLessThan(managed.indexOf("const workspace = (trustedDependencyMode||options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion)"));
+ expect(port.indexOf("await lockAgentCommitExecution")).toBeLessThan(port.indexOf("await tx.codeProject.updateMany"));
+ expect(port.indexOf("await recordAgentCommitOutcome")).toBeGreaterThan(port.indexOf("await tx.codeProjectRevision.create"));
 });

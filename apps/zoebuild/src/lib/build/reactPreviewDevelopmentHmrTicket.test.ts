@@ -24,7 +24,6 @@ const runnerData = { ok: true as const, ticket, expiresInMs: 20_000,
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED", "true");
   vi.stubEnv("ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN", origin);
   vi.mocked(requireOwnedReactPreviewHead).mockResolvedValue({ sourceVersion: 7 } as never);
   vi.mocked(requireRunnerActorKey).mockResolvedValue(`u:${"a".repeat(64)}`);
@@ -33,10 +32,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Phase 4E3C3B authenticated HMR ticket bridge", () => {
-  it("fails before DB or Runner calls when disabled or anonymous", async () => {
-    vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED", "false");
-    await expect(issueOwnedDevelopmentPreviewHmrTicket(input)).rejects.toMatchObject({ status: 404 });
-    vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED", "true");
+  it("fails before DB or Runner calls when anonymous", async () => {
     await expect(issueOwnedDevelopmentPreviewHmrTicket({ ...input, access: { ...access, userId: "" } }))
       .rejects.toMatchObject({ status: 401 });
     expect(requireOwnedReactPreviewHead).not.toHaveBeenCalled();
@@ -47,7 +43,7 @@ describe("Phase 4E3C3B authenticated HMR ticket bridge", () => {
       await expect(issueOwnedDevelopmentPreviewHmrTicket({ ...input, requestOrigin: bad }))
         .rejects.toMatchObject({ status: 503 });
     }
-    for (const bad of ["http://evil.example", "https://user@zoebuild.example", "https://zoebuild.example/a"])
+    for (const bad of ["http://localhost:3004", "http://127.0.0.1:3004", "http://evil.example", "https://user@zoebuild.example", "https://zoebuild.example/a"])
       { vi.stubEnv("ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN", bad);
         expect(() => requireConfiguredDevelopmentHmrOrigin(bad)).toThrow(); }
     expect(requireOwnedReactPreviewHead).not.toHaveBeenCalled();

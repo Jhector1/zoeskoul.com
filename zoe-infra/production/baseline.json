@@ -1,0 +1,2480 @@
+{
+  "reconciled_source": {
+    "zoe-infra/hosts/runner/gateway/Caddyfile": "230fd5035af596eb65178c505afc0eb6752d23fed87911884f12e748f3b94b10",
+    "zoe-infra/hosts/web/docker-compose.yml": "7aab6efad9dbd4065327496291737b55b6598d5fc13bcdc46b9530e4eeae158c"
+  },
+  "release": "730c9254adbf787835b60dc2c13806a034ad2c79",
+  "roles": {
+    "runner": {
+      "execution_pools": {
+        "1000": {
+          "reachable": true
+        },
+        "1001": {
+          "reachable": true
+        }
+      },
+      "files": {
+        "/opt/zoeskoul/zoe-infra/hosts/runner/deploy.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/.env": {
+          "assignment_keys": [
+            "CADDY_EMAIL",
+            "CADDY_IMAGE",
+            "COMPOSE_PROJECT_NAME",
+            "GATEWAY_SCHEME",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_DOMAIN",
+            "RUNNER_DOMAIN",
+            "RUNNER_INGRESS_NETWORK",
+            "RUNNER_PUBLIC_SMOKE",
+            "ZOEBUILD_ROUTE_FILE"
+          ],
+          "exists": true,
+          "gid": 0,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 0
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/Caddyfile": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o664",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/compose.yml": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o664",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/deploy.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/routes/zoebuild-disabled.caddy": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o664",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/setup-zoebuild-executor.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/setup.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/shared/deploy-pool.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/shared/latest-zoebuild-images.py": {
+          "exists": true,
+          "gid": 0,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 0
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/shared/pool-common.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/shared/runner-service.yml": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o664",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/shared/smoke-pool.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/shared/verify-image-pins.py": {
+          "exists": true,
+          "gid": 0,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 0
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/verify-pool-isolation.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/zoebuild/.env": {
+          "assignment_keys": [
+            "ALLOWED_WEB_ORIGINS",
+            "COMPOSE_PROJECT_NAME",
+            "GHCR_OWNER",
+            "IMAGE_TAG",
+            "NODE_ENV",
+            "PORT",
+            "PTY_ATTACH_SECRET",
+            "RUNNER_ALLOWED_ORIGINS",
+            "RUNNER_ATTACH_TOKEN_SECRET",
+            "RUNNER_BUILD_MEMORY_LIMIT_MB",
+            "RUNNER_CHILD_NETWORK",
+            "RUNNER_CONTAINER_USER",
+            "RUNNER_CORS_ORIGIN",
+            "RUNNER_CPU_QUOTA",
+            "RUNNER_DEPLOY_MIN_FREE_BYTES",
+            "RUNNER_DEPLOY_MIN_FREE_PERCENT",
+            "RUNNER_DISABLE_NETWORK",
+            "RUNNER_DOCKER_SOCKET_HOST",
+            "RUNNER_DOCKER_SOCKET_IN_CONTAINER",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_EXECUTION_POOL",
+            "RUNNER_EXEC_GID",
+            "RUNNER_EXEC_UID",
+            "RUNNER_IMAGE_REF",
+            "RUNNER_INGRESS_NETWORK",
+            "RUNNER_JOURNAL_VACUUM_SIZE",
+            "RUNNER_MAX_CONCURRENT_GLOBAL",
+            "RUNNER_MAX_CONCURRENT_PER_ACTOR",
+            "RUNNER_MAX_ENTRIES",
+            "RUNNER_MAX_FILES",
+            "RUNNER_MAX_FILE_BYTES",
+            "RUNNER_MAX_RUNTIME_ENTRIES",
+            "RUNNER_MAX_TOTAL_BYTES",
+            "RUNNER_MAX_WORKSPACE_ROOT_BYTES",
+            "RUNNER_MEMORY_LIMIT_MB",
+            "RUNNER_MIN_FREE_BYTES",
+            "RUNNER_MIN_FREE_PERCENT",
+            "RUNNER_PIDS_LIMIT",
+            "RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB",
+            "RUNNER_SECRET",
+            "RUNNER_SERVICE_CPUS",
+            "RUNNER_SERVICE_IMAGE_REF",
+            "RUNNER_SERVICE_MEM_LIMIT",
+            "RUNNER_SESSION_TTL_MS",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_STARTS_PER_MINUTE_PER_ACTOR",
+            "RUNNER_WORKSPACE_FS_POLICY",
+            "RUNNER_WORKSPACE_HOST_ROOT",
+            "RUNNER_WORKSPACE_OWNERSHIP_REPAIR_ENABLED",
+            "RUNNER_WORKSPACE_PRESSURE_CHECK_MS",
+            "RUNNER_WORKSPACE_TTL_MS",
+            "RUN_IDLE_TIMEOUT_MS",
+            "RUN_WALL_TIMEOUT_MS",
+            "WEB_URL",
+            "ZOEBUILD_DEPENDENCY_APPROVAL_SECRET",
+            "ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_READ_ENABLED",
+            "ZOEBUILD_GENERAL_WORKER_VERIFICATION",
+            "ZOEBUILD_NATIVE_IFRAME_HMR_VERIFIED",
+            "ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET",
+            "ZOEBUILD_PREVIEW_AUTHORITY_URL",
+            "ZOEBUILD_TANSTACK_PREVIEW_START_ENABLED"
+          ],
+          "exists": true,
+          "gid": 0,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 0
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/zoebuild/compose.yml": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o664",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/zoebuild/deploy.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/zoeskoul-learning/.env": {
+          "assignment_keys": [
+            "ALLOWED_WEB_ORIGINS",
+            "CADDY_EMAIL",
+            "CADDY_IMAGE",
+            "COMPOSE_PROJECT_NAME",
+            "GHCR_OWNER",
+            "IMAGE_TAG",
+            "JUDGE0_ALLOW_ORIGIN",
+            "JUDGE0_API_CPUS",
+            "JUDGE0_API_MEM_LIMIT",
+            "JUDGE0_AUTHN_HEADER",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_AUTHZ_HEADER",
+            "JUDGE0_AUTHZ_TOKEN",
+            "JUDGE0_CPU_TIME_LIMIT",
+            "JUDGE0_DISABLE_MEMORY_LIMIT",
+            "JUDGE0_DOMAIN",
+            "JUDGE0_ENABLE_BATCHED_SUBMISSIONS",
+            "JUDGE0_ENABLE_CALLBACKS",
+            "JUDGE0_ENABLE_COMMAND_LINE_ARGUMENTS",
+            "JUDGE0_ENABLE_COMPILER_OPTIONS",
+            "JUDGE0_ENABLE_SUBMISSION_DELETE",
+            "JUDGE0_ENABLE_WAIT_RESULT",
+            "JUDGE0_IMAGE",
+            "JUDGE0_LANG_R",
+            "JUDGE0_MAX_CPU_TIME_LIMIT",
+            "JUDGE0_MAX_FILE_SIZE",
+            "JUDGE0_MAX_MEMORY_LIMIT",
+            "JUDGE0_MAX_PROCESSES_AND_OR_THREADS",
+            "JUDGE0_MAX_QUEUE_SIZE",
+            "JUDGE0_MAX_STACK_LIMIT",
+            "JUDGE0_MAX_WALL_TIME_LIMIT",
+            "JUDGE0_MEMORY_LIMIT",
+            "JUDGE0_POSTGRES_IMAGE",
+            "JUDGE0_POSTGRES_PASSWORD",
+            "JUDGE0_REDIS_IMAGE",
+            "JUDGE0_REDIS_PASSWORD",
+            "JUDGE0_STACK_LIMIT",
+            "JUDGE0_URL",
+            "JUDGE0_WALL_TIME_LIMIT",
+            "JUDGE0_WORKER_CPUS",
+            "JUDGE0_WORKER_MEM_LIMIT",
+            "MAX_SESSION_STARTS_PER_MINUTE",
+            "NODE_ENV",
+            "PORT",
+            "PTY_ATTACH_REPLAY_TTL_MS",
+            "PTY_ATTACH_SECRET",
+            "PTY_ATTACH_TOKEN_TTL_SECONDS",
+            "PTY_SESSION_STARTS_PER_MINUTE",
+            "RUNNER_ALLOWED_ORIGINS",
+            "RUNNER_ATTACH_TOKEN_SECRET",
+            "RUNNER_ATTACH_TOKEN_TTL_SECONDS",
+            "RUNNER_CHILD_NETWORK",
+            "RUNNER_CONTAINER_USER",
+            "RUNNER_CORS_ORIGIN",
+            "RUNNER_CPU_QUOTA",
+            "RUNNER_DEPLOY_MIN_FREE_BYTES",
+            "RUNNER_DEPLOY_MIN_FREE_PERCENT",
+            "RUNNER_DISABLE_NETWORK",
+            "RUNNER_DOCKER_SOCKET_HOST",
+            "RUNNER_DOCKER_SOCKET_IN_CONTAINER",
+            "RUNNER_DOMAIN",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_EXECUTION_POOL",
+            "RUNNER_IMAGE_REF",
+            "RUNNER_INGRESS_NETWORK",
+            "RUNNER_JOURNAL_VACUUM_SIZE",
+            "RUNNER_MAX_CONCURRENT_GLOBAL",
+            "RUNNER_MAX_CONCURRENT_PER_ACTOR",
+            "RUNNER_MAX_ENTRIES",
+            "RUNNER_MAX_FILES",
+            "RUNNER_MAX_FILE_BYTES",
+            "RUNNER_MAX_RUNTIME_ENTRIES",
+            "RUNNER_MAX_TOTAL_BYTES",
+            "RUNNER_MAX_WORKSPACE_ROOT_BYTES",
+            "RUNNER_MEMORY_LIMIT_MB",
+            "RUNNER_MIN_FREE_BYTES",
+            "RUNNER_MIN_FREE_PERCENT",
+            "RUNNER_PIDS_LIMIT",
+            "RUNNER_PRUNE_UNUSED_IMAGES",
+            "RUNNER_SECRET",
+            "RUNNER_SERVICE_CPUS",
+            "RUNNER_SERVICE_IMAGE_REF",
+            "RUNNER_SERVICE_MEM_LIMIT",
+            "RUNNER_SESSION_TTL_MS",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_STARTS_PER_MINUTE_PER_ACTOR",
+            "RUNNER_WORKSPACE_HOST_ROOT",
+            "RUNNER_WORKSPACE_PRESSURE_CHECK_MS",
+            "RUNNER_WORKSPACE_TTL_MS",
+            "RUN_IDLE_TIMEOUT_MS",
+            "RUN_WALL_TIMEOUT_MS",
+            "SESSION_STARTS_PER_MINUTE",
+            "WEB_URL"
+          ],
+          "exists": true,
+          "gid": 0,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 0
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/zoeskoul-learning/compose.yml": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o664",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        },
+        "/opt/zoeskoul/zoe-infra/hosts/runner/zoeskoul-learning/deploy.sh": {
+          "exists": true,
+          "gid": 1000,
+          "mode": "0o775",
+          "regular": true,
+          "symlink": false,
+          "uid": 1000
+        }
+      },
+      "network_metadata": {
+        "zoeskoul-learning_internal": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": false,
+          "known_members": [
+            "zoeskoul-learning-runner-1"
+          ],
+          "other_members_count": 4
+        },
+        "zoeskoul-runner-ingress": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": false,
+          "known_members": [
+            "zoebuild-runner-runner-1",
+            "zoeskoul-learning-runner-1",
+            "zoeskoul-runner-gateway-caddy-1"
+          ],
+          "other_members_count": 1
+        }
+      },
+      "services": {
+        "zoebuild-runner-runner-1": {
+          "compose": {
+            "project": "zoebuild-runner",
+            "project.config_files": "/opt/zoeskoul/zoe-infra/hosts/runner/zoebuild/compose.yml",
+            "project.working_dir": "/opt/zoeskoul/zoe-infra/hosts/runner/zoebuild",
+            "service": "runner"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": true,
+            "RUNNER_SHARED_SECRET": true,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "ALLOWED_WEB_ORIGINS",
+            "COMPOSE_PROJECT_NAME",
+            "COREPACK_HOME",
+            "DOCKER_HOST",
+            "DOCKER_SOCKET",
+            "GHCR_OWNER",
+            "HOME",
+            "IMAGE_TAG",
+            "JUDGE0_URL",
+            "NODE_ENV",
+            "NODE_VERSION",
+            "PATH",
+            "PNPM_HOME",
+            "PORT",
+            "PTY_ATTACH_SECRET",
+            "RUNNER_ALLOWED_ORIGINS",
+            "RUNNER_ATTACH_TOKEN_SECRET",
+            "RUNNER_BOOTSTRAP_MEMORY_LIMIT_MB",
+            "RUNNER_BUILD_MEMORY_LIMIT_MB",
+            "RUNNER_CHILD_NETWORK",
+            "RUNNER_CONTAINER_USER",
+            "RUNNER_CORS_ORIGIN",
+            "RUNNER_CPU_QUOTA",
+            "RUNNER_DEPLOY_MIN_FREE_BYTES",
+            "RUNNER_DEPLOY_MIN_FREE_PERCENT",
+            "RUNNER_DISABLE_NETWORK",
+            "RUNNER_DOCKER_SOCKET_HOST",
+            "RUNNER_DOCKER_SOCKET_IN_CONTAINER",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_EXECUTION_POOL",
+            "RUNNER_EXEC_GID",
+            "RUNNER_EXEC_UID",
+            "RUNNER_IMAGE",
+            "RUNNER_IMAGE_REF",
+            "RUNNER_INGRESS_NETWORK",
+            "RUNNER_JOURNAL_VACUUM_SIZE",
+            "RUNNER_MAX_CONCURRENT_GLOBAL",
+            "RUNNER_MAX_CONCURRENT_PER_ACTOR",
+            "RUNNER_MAX_ENTRIES",
+            "RUNNER_MAX_FILES",
+            "RUNNER_MAX_FILE_BYTES",
+            "RUNNER_MAX_RUNTIME_ENTRIES",
+            "RUNNER_MAX_TOTAL_BYTES",
+            "RUNNER_MAX_WORKSPACE_ROOT_BYTES",
+            "RUNNER_MEMORY_LIMIT_MB",
+            "RUNNER_MIN_FREE_BYTES",
+            "RUNNER_MIN_FREE_PERCENT",
+            "RUNNER_PIDS_LIMIT",
+            "RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB",
+            "RUNNER_PREVIEW_INSTALL_TIMEOUT_MS",
+            "RUNNER_SECRET",
+            "RUNNER_SERVICE_CPUS",
+            "RUNNER_SERVICE_IMAGE_REF",
+            "RUNNER_SERVICE_MEM_LIMIT",
+            "RUNNER_SESSION_TTL_MS",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_STARTS_PER_MINUTE_PER_ACTOR",
+            "RUNNER_WORKSPACE_FS_POLICY",
+            "RUNNER_WORKSPACE_HOST_ROOT",
+            "RUNNER_WORKSPACE_OWNERSHIP_REPAIR_ENABLED",
+            "RUNNER_WORKSPACE_PRESSURE_CHECK_MS",
+            "RUNNER_WORKSPACE_ROOT",
+            "RUNNER_WORKSPACE_TTL_MS",
+            "RUN_IDLE_TIMEOUT_MS",
+            "RUN_WALL_TIMEOUT_MS",
+            "WEB_URL",
+            "XDG_CACHE_HOME",
+            "YARN_VERSION",
+            "ZOEBUILD_DEPENDENCY_APPROVAL_SECRET",
+            "ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_READ_ENABLED",
+            "ZOEBUILD_GENERAL_WORKER_VERIFICATION",
+            "ZOEBUILD_NATIVE_IFRAME_HMR_VERIFIED",
+            "ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET",
+            "ZOEBUILD_PREVIEW_AUTHORITY_URL",
+            "ZOEBUILD_TANSTACK_PREVIEW_START_ENABLED"
+          ],
+          "flags": {
+            "RUNNER_DISABLE_NETWORK": {
+              "encoding": "bool",
+              "state": "other-redacted",
+              "target": "on"
+            },
+            "RUNNER_WORKSPACE_FILE_API_ENABLED": {
+              "encoding": "bool",
+              "state": "unset",
+              "target": "off"
+            },
+            "RUNNER_WORKSPACE_OWNERSHIP_REPAIR_ENABLED": {
+              "encoding": "bool",
+              "state": "other-redacted",
+              "target": "off"
+            },
+            "ZOEBUILD_DEPENDENCY_VERITY_PUBLISH_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_APPLICATION_POST_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_DEVELOPMENT_APPLICATION_RPC_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_READ_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_GENERAL_WORKER_VERIFICATION": {
+              "encoding": "one",
+              "state": "1",
+              "target": "on"
+            },
+            "ZOEBUILD_NATIVE_IFRAME_HMR_VERIFIED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_PREVIEW_MANAGED_ADMISSION_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_PROJECT_THUMBNAILS_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_TANSTACK_PREVIEW_START_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_U18_PRIVATE_RUNTIME": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_U18_REFERENCE_RUNTIME": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            }
+          },
+          "health": "healthy",
+          "image_id": "sha256:30218fad1352afc47db1f9543836cbb0ed191fbd39f5bf172dbfb483b429bd84",
+          "mounts": [
+            {
+              "destination": "/docker.sock",
+              "name": null,
+              "rw": true,
+              "source": "/run/user/1001/docker.sock",
+              "type": "bind"
+            },
+            {
+              "destination": "/var/lib/zoebuild-runner/workspaces",
+              "name": null,
+              "rw": true,
+              "source": "/var/lib/zoebuild-runner/workspaces",
+              "type": "bind"
+            }
+          ],
+          "networks": {
+            "zoeskoul-runner-ingress": {
+              "aliases": [
+                "zoebuild-runner-runner-1",
+                "runner",
+                "zoebuild-runner"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [
+              "ALL"
+            ],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 536870912,
+            "pids_limit": 256,
+            "privileged": false,
+            "readonly_rootfs": true,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "ghcr.io/jhector1/zoeskoul-runner@sha256:30218fad1352afc47db1f9543836cbb0ed191fbd39f5bf172dbfb483b429bd84"
+          ],
+          "state": "running",
+          "user": "1001:1001"
+        },
+        "zoeskoul-learning-runner-1": {
+          "compose": {
+            "project": "zoeskoul-learning",
+            "project.config_files": "/opt/zoeskoul/zoe-infra/hosts/runner/zoeskoul-learning/compose.yml",
+            "project.working_dir": "/opt/zoeskoul/zoe-infra/hosts/runner/zoeskoul-learning",
+            "service": "runner"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": true,
+            "RUNNER_SHARED_SECRET": true,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "ALLOWED_WEB_ORIGINS",
+            "CADDY_EMAIL",
+            "CADDY_IMAGE",
+            "COMPOSE_PROJECT_NAME",
+            "COREPACK_HOME",
+            "DOCKER_HOST",
+            "DOCKER_SOCKET",
+            "GHCR_OWNER",
+            "HOME",
+            "IMAGE_TAG",
+            "JUDGE0_ALLOW_ORIGIN",
+            "JUDGE0_API_CPUS",
+            "JUDGE0_API_MEM_LIMIT",
+            "JUDGE0_AUTHN_HEADER",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_AUTHZ_HEADER",
+            "JUDGE0_AUTHZ_TOKEN",
+            "JUDGE0_CPU_TIME_LIMIT",
+            "JUDGE0_DISABLE_MEMORY_LIMIT",
+            "JUDGE0_DOMAIN",
+            "JUDGE0_ENABLE_BATCHED_SUBMISSIONS",
+            "JUDGE0_ENABLE_CALLBACKS",
+            "JUDGE0_ENABLE_COMMAND_LINE_ARGUMENTS",
+            "JUDGE0_ENABLE_COMPILER_OPTIONS",
+            "JUDGE0_ENABLE_SUBMISSION_DELETE",
+            "JUDGE0_ENABLE_WAIT_RESULT",
+            "JUDGE0_IMAGE",
+            "JUDGE0_LANG_R",
+            "JUDGE0_MAX_CPU_TIME_LIMIT",
+            "JUDGE0_MAX_FILE_SIZE",
+            "JUDGE0_MAX_MEMORY_LIMIT",
+            "JUDGE0_MAX_PROCESSES_AND_OR_THREADS",
+            "JUDGE0_MAX_QUEUE_SIZE",
+            "JUDGE0_MAX_STACK_LIMIT",
+            "JUDGE0_MAX_WALL_TIME_LIMIT",
+            "JUDGE0_MEMORY_LIMIT",
+            "JUDGE0_POSTGRES_IMAGE",
+            "JUDGE0_POSTGRES_PASSWORD",
+            "JUDGE0_REDIS_IMAGE",
+            "JUDGE0_REDIS_PASSWORD",
+            "JUDGE0_STACK_LIMIT",
+            "JUDGE0_URL",
+            "JUDGE0_WALL_TIME_LIMIT",
+            "JUDGE0_WORKER_CPUS",
+            "JUDGE0_WORKER_MEM_LIMIT",
+            "MAX_SESSION_STARTS_PER_MINUTE",
+            "NODE_ENV",
+            "NODE_VERSION",
+            "PATH",
+            "PNPM_HOME",
+            "PORT",
+            "PTY_ATTACH_REPLAY_TTL_MS",
+            "PTY_ATTACH_SECRET",
+            "PTY_ATTACH_TOKEN_TTL_SECONDS",
+            "PTY_SESSION_STARTS_PER_MINUTE",
+            "RUNNER_ALLOWED_ORIGINS",
+            "RUNNER_ATTACH_TOKEN_SECRET",
+            "RUNNER_ATTACH_TOKEN_TTL_SECONDS",
+            "RUNNER_CHILD_NETWORK",
+            "RUNNER_CONTAINER_USER",
+            "RUNNER_CORS_ORIGIN",
+            "RUNNER_CPU_QUOTA",
+            "RUNNER_DEPLOY_MIN_FREE_BYTES",
+            "RUNNER_DEPLOY_MIN_FREE_PERCENT",
+            "RUNNER_DISABLE_NETWORK",
+            "RUNNER_DOCKER_SOCKET_HOST",
+            "RUNNER_DOCKER_SOCKET_IN_CONTAINER",
+            "RUNNER_DOMAIN",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_EXECUTION_POOL",
+            "RUNNER_IMAGE",
+            "RUNNER_IMAGE_REF",
+            "RUNNER_INGRESS_NETWORK",
+            "RUNNER_JOURNAL_VACUUM_SIZE",
+            "RUNNER_MAX_CONCURRENT_GLOBAL",
+            "RUNNER_MAX_CONCURRENT_PER_ACTOR",
+            "RUNNER_MAX_ENTRIES",
+            "RUNNER_MAX_FILES",
+            "RUNNER_MAX_FILE_BYTES",
+            "RUNNER_MAX_RUNTIME_ENTRIES",
+            "RUNNER_MAX_TOTAL_BYTES",
+            "RUNNER_MAX_WORKSPACE_ROOT_BYTES",
+            "RUNNER_MEMORY_LIMIT_MB",
+            "RUNNER_MIN_FREE_BYTES",
+            "RUNNER_MIN_FREE_PERCENT",
+            "RUNNER_PIDS_LIMIT",
+            "RUNNER_PRUNE_UNUSED_IMAGES",
+            "RUNNER_SECRET",
+            "RUNNER_SERVICE_CPUS",
+            "RUNNER_SERVICE_IMAGE_REF",
+            "RUNNER_SERVICE_MEM_LIMIT",
+            "RUNNER_SESSION_TTL_MS",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_STARTS_PER_MINUTE_PER_ACTOR",
+            "RUNNER_WORKSPACE_HOST_ROOT",
+            "RUNNER_WORKSPACE_PRESSURE_CHECK_MS",
+            "RUNNER_WORKSPACE_ROOT",
+            "RUNNER_WORKSPACE_TTL_MS",
+            "RUN_IDLE_TIMEOUT_MS",
+            "RUN_WALL_TIMEOUT_MS",
+            "SESSION_STARTS_PER_MINUTE",
+            "WEB_URL",
+            "XDG_CACHE_HOME",
+            "YARN_VERSION"
+          ],
+          "flags": {},
+          "health": "healthy",
+          "image_id": "sha256:9723fb8b15c2a9f645fe9b5a0953655d4e21f58e61188e619635b35795ee3825",
+          "mounts": [
+            {
+              "destination": "/docker.sock",
+              "name": null,
+              "rw": true,
+              "source": "/run/user/1000/docker.sock",
+              "type": "bind"
+            },
+            {
+              "destination": "/var/lib/zoeskoul-runner/workspaces",
+              "name": null,
+              "rw": true,
+              "source": "/var/lib/zoeskoul-runner/workspaces",
+              "type": "bind"
+            }
+          ],
+          "networks": {
+            "zoeskoul-learning_internal": {
+              "aliases": [
+                "zoeskoul-learning-runner-1",
+                "runner"
+              ]
+            },
+            "zoeskoul-runner-ingress": {
+              "aliases": [
+                "zoeskoul-learning-runner-1",
+                "runner",
+                "learning-runner"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [
+              "ALL"
+            ],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 536870912,
+            "pids_limit": 256,
+            "privileged": false,
+            "readonly_rootfs": true,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "ghcr.io/jhector1/zoeskoul-runner@sha256:9723fb8b15c2a9f645fe9b5a0953655d4e21f58e61188e619635b35795ee3825"
+          ],
+          "state": "running",
+          "user": "1000:1000"
+        },
+        "zoeskoul-runner-gateway-caddy-1": {
+          "compose": {
+            "project": "zoeskoul-runner-gateway",
+            "project.config_files": "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/compose.yml",
+            "project.working_dir": "/opt/zoeskoul/zoe-infra/hosts/runner/gateway",
+            "service": "caddy"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": false,
+            "RUNNER_SHARED_SECRET": false,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "CADDY_EMAIL",
+            "CADDY_VERSION",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_DOMAIN",
+            "JUDGE0_SITE_ADDRESS",
+            "PATH",
+            "RUNNER_DOMAIN",
+            "RUNNER_SITE_ADDRESS",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME"
+          ],
+          "flags": {},
+          "health": null,
+          "image_id": "sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5",
+          "mounts": [
+            {
+              "destination": "/config",
+              "name": "runner_caddy_config",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/runner_caddy_config/_data",
+              "type": "volume"
+            },
+            {
+              "destination": "/etc/caddy/Caddyfile",
+              "name": null,
+              "rw": false,
+              "source": "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/Caddyfile",
+              "type": "bind"
+            },
+            {
+              "destination": "/etc/caddy/zoebuild-route.caddy",
+              "name": null,
+              "rw": false,
+              "source": "/opt/zoeskoul/zoe-infra/hosts/runner/gateway/routes/zoebuild-disabled.caddy",
+              "type": "bind"
+            },
+            {
+              "destination": "/data",
+              "name": "runner_caddy_data",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/runner_caddy_data/_data",
+              "type": "volume"
+            }
+          ],
+          "networks": {
+            "zoeskoul-runner-ingress": {
+              "aliases": [
+                "zoeskoul-runner-gateway-caddy-1",
+                "caddy"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 0,
+            "pids_limit": null,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": []
+          },
+          "repo_digests": [
+            "caddy@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5"
+          ],
+          "state": "running",
+          "user": null
+        }
+      }
+    },
+    "web": {
+      "files": {
+        "/home/deploy/.zoeskoul/main-auth-handoff-v1/compose.json": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "services": {
+            "redis": {
+              "environment_keys": [],
+              "keys": [
+                "command",
+                "cpus",
+                "healthcheck",
+                "image",
+                "logging",
+                "mem_limit",
+                "networks",
+                "pids_limit",
+                "restart",
+                "security_opt",
+                "volumes"
+              ]
+            }
+          },
+          "symlink": false,
+          "uid": 1001
+        },
+        "/home/deploy/.zoeskoul/main-auth-handoff-v1/website-auth.compose.json": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "services": {
+            "web": {
+              "environment_keys": [
+                "ZOESKOUL_BUILD_HANDOFF_ORIGIN",
+                "ZOESKOUL_BUILD_HANDOFF_REDIS_URL",
+                "ZOESKOUL_BUILD_HANDOFF_SECRET"
+              ],
+              "keys": [
+                "environment",
+                "networks"
+              ]
+            }
+          },
+          "symlink": false,
+          "uid": 1001
+        },
+        "/home/deploy/.zoeskoul/secrets/zoebuild-media-r2.json": {
+          "exists": false
+        },
+        "/home/deploy/.zoeskoul/secrets/zoebuild-publish-r2.json": {
+          "exists": false
+        },
+        "/home/deploy/.zoeskoul/zoebuild-web-main-v1/compose.json": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "services": {
+            "zoebuild": {
+              "environment_keys": [
+                "AI_PROVIDER",
+                "APP_ORIGIN",
+                "APP_URL",
+                "AUTH_SECRET",
+                "AUTH_TRUST_HOST",
+                "AUTH_URL",
+                "DATABASE_URL",
+                "KEYCLOAK_CLIENT_ID",
+                "KEYCLOAK_CLIENT_SECRET",
+                "KEYCLOAK_ISSUER",
+                "NEXTAUTH_SECRET",
+                "NEXTAUTH_URL",
+                "NODE_ENV",
+                "OPENAI_MODEL",
+                "PTY_ATTACH_SECRET",
+                "REDIS_URL",
+                "RUNNER_BASE_URL",
+                "RUNNER_EDGE_SECRET",
+                "RUNNER_SHARED_SECRET",
+                "UPSTASH_REDIS_REST_TOKEN",
+                "UPSTASH_REDIS_REST_URL",
+                "ZOEBUILD_ADMIN_MONITOR_SECRET",
+                "ZOEBUILD_BUYER_IP_SIGNING_KEY",
+                "ZOEBUILD_DEPENDENCY_APPROVAL_SECRET",
+                "ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED",
+                "ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED",
+                "ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED",
+                "ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED",
+                "ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN",
+                "ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_ENABLED",
+                "ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_KEY",
+                "ZOEBUILD_DEVELOPMENT_PREVIEW_DURABLE_GRANT_ENABLED",
+                "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED",
+                "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED",
+                "ZOEBUILD_DEVELOPMENT_PREVIEW_STABLE_READ_ENABLED",
+                "ZOEBUILD_GENERAL_WORKER_VERIFICATION",
+                "ZOEBUILD_HOSTED_DATABASE_ROUTES_ENABLED",
+                "ZOEBUILD_HOSTED_FENCED_PRODUCTION",
+                "ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY",
+                "ZOEBUILD_NATIVE_IFRAME_HMR_ENABLED",
+                "ZOEBUILD_PREVIEW_AUTHORITY_ENABLED",
+                "ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET",
+                "ZOEBUILD_PUBLISH_ENABLED",
+                "ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE",
+                "ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED",
+                "ZOESKOUL_BUILD_HANDOFF_SECRET"
+              ],
+              "keys": [
+                "cap_drop",
+                "cpus",
+                "environment",
+                "expose",
+                "healthcheck",
+                "image",
+                "logging",
+                "mem_limit",
+                "networks",
+                "pids_limit",
+                "restart",
+                "security_opt"
+              ]
+            },
+            "zoebuild-ingress-signer": {
+              "environment_keys": [
+                "ZOEBUILD_BUYER_IP_SIGNING_KEY",
+                "ZOEBUILD_EDGE_SHARED_SECRET"
+              ],
+              "keys": [
+                "cap_drop",
+                "cpus",
+                "depends_on",
+                "environment",
+                "expose",
+                "healthcheck",
+                "image",
+                "logging",
+                "mem_limit",
+                "networks",
+                "pids_limit",
+                "read_only",
+                "restart",
+                "security_opt",
+                "tmpfs"
+              ]
+            }
+          },
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/edge-proxy/Caddyfile": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/.env": {
+          "assignment_keys": [
+            "ADMIN_EMAILS",
+            "AI_PROVIDER",
+            "APP_NAME",
+            "APP_ORIGIN",
+            "APP_URL",
+            "AUTH_SECRET",
+            "AUTH_TRUST_HOST",
+            "AUTH_URL",
+            "BREVO_API_KEY",
+            "BREVO_FROM_EMAIL",
+            "BREVO_FROM_NAME",
+            "BREVO_MARKETING_LIST_ID",
+            "BREVO_WELCOME_FROM_EMAIL",
+            "BREVO_WELCOME_FROM_NAME",
+            "CHALLENGE_LINK_SECRET",
+            "CHALLENGE_LINK_TTL_DAYS",
+            "CLOUDINARY_API_KEY",
+            "CLOUDINARY_API_SECRET",
+            "CLOUDINARY_CLOUD_NAME",
+            "DATABASE_URL",
+            "DOMAIN",
+            "EDGE_CADDY_CONTAINER",
+            "FACEBOOK_PAGE_ACCESS_TOKEN",
+            "FACEBOOK_PAGE_ID",
+            "GHCR_OWNER",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_CLOUD_PROJECT",
+            "GUEST_COOKIE_SECRET",
+            "INSTAGRAM_ACCESS_TOKEN",
+            "INSTAGRAM_BUSINESS_ACCOUNT_ID",
+            "JUDGE0_AUTHN_HEADER",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_URL",
+            "KEYCLOAK_CLIENT_ID",
+            "KEYCLOAK_CLIENT_SECRET",
+            "KEYCLOAK_ISSUER",
+            "LANGUAGE_AUDIO_TTS_CONCURRENCY",
+            "LANGUAGE_AUDIO_TTS_PROVIDER",
+            "LEARNOIR_STRIPE_SECRET_KEY",
+            "MARKETING_EMAIL_PROVIDER",
+            "MAX_ACTIVE_SESSIONS_PER_USER",
+            "META_GRAPH_API_VERSION",
+            "MIGRATE_COMMAND",
+            "NEXTAUTH_URL",
+            "NEXT_PUBLIC_APP_NAME",
+            "NEXT_PUBLIC_APP_URL",
+            "NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME",
+            "NEXT_PUBLIC_REVIEW_UNLOCK_ALL",
+            "NEXT_PUBLIC_RUNNER_WS_BASE_URL",
+            "NEXT_PUBLIC_STUDENT_APP_ORIGIN",
+            "NEXT_PUBLIC_TERMINAL_MODE",
+            "NEXT_PUBLIC_TOOLS_UI_MODE",
+            "NEXT_PUBLIC_ZOE_COMPACT_LEARNER_UI",
+            "NEXT_PUBLIC_ZOE_DEBUG_LEARNING_UI",
+            "NODE_ENV",
+            "OPENAI_API_KEY",
+            "OPENAI_MODEL",
+            "PRACTICE_DAILY_TARGET_COUNT",
+            "PRACTICE_KEY_SECRET",
+            "PRACTICE_SECRET",
+            "PTY_ATTACH_SECRET",
+            "PTY_REDIS_URL",
+            "PTY_SESSION_LEASE_TTL_MS",
+            "PTY_SESSION_LOCK_TTL_MS",
+            "REDIS_IMAGE",
+            "REDIS_PASSWORD",
+            "REDIS_URL",
+            "RUNNER_BASE_URL",
+            "RUNNER_DOMAIN",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_PRIVATE_URL",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_WS_BASE_URL",
+            "STRIPE_ADAPTIVE_PRICING",
+            "STRIPE_PRICE_MONTHLY_ID",
+            "STRIPE_PRICE_YEARLY_ID",
+            "STRIPE_WEBHOOK_SECRET",
+            "THREADS_ACCESS_TOKEN",
+            "UPSTASH_REDIS_REST_TOKEN",
+            "UPSTASH_REDIS_REST_URL",
+            "WEB_CPUS",
+            "WEB_MEM_LIMIT",
+            "X_ACCESS_TOKEN",
+            "X_ACCESS_TOKEN_SECRET",
+            "X_API_KEY",
+            "X_API_SECRET",
+            "ZOEBUILD_ADMIN_MONITOR_SECRET",
+            "ZOESKOUL_GOOGLE_CLIENT_ID",
+            "ZOESKOUL_GOOGLE_CLIENT_SECRET",
+            "ZOESKOUL_SOCIAL_SCHEDULER_SECRET"
+          ],
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/.env.build-handoff": {
+          "assignment_keys": [
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN",
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL",
+            "ZOESKOUL_BUILD_HANDOFF_SECRET"
+          ],
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/.env.zoebuild": {
+          "exists": false
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/.env.zoebuild.app": {
+          "exists": false
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/backup-postgres.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/db17-compose.yml": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o644",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/db17-guard.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/deploy-zoebuild.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o700",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/deploy.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.yml": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o644",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.zoebuild.yml": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o600",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/migrate.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/restore-postgres.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        },
+        "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/smoke-test.sh": {
+          "exists": true,
+          "gid": 1001,
+          "mode": "0o755",
+          "regular": true,
+          "symlink": false,
+          "uid": 1001
+        }
+      },
+      "network_metadata": {
+        "public": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": false,
+          "known_members": [
+            "edge-caddy",
+            "zoeskoul-web"
+          ],
+          "other_members_count": 10
+        },
+        "web_webnet": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": false,
+          "known_members": [
+            "web-redis-1",
+            "zoebuild-web-zoebuild-1",
+            "zoeskoul-social-challenge-scheduler",
+            "zoeskoul-web"
+          ],
+          "other_members_count": 0
+        },
+        "zoebuild-editor-ingress": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": true,
+          "known_members": [
+            "edge-caddy",
+            "zoebuild-web-zoebuild-ingress-signer-1"
+          ],
+          "other_members_count": 0
+        },
+        "zoebuild-web_zoebuild_outbound": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": false,
+          "known_members": [
+            "zoebuild-web-zoebuild-1"
+          ],
+          "other_members_count": 0
+        },
+        "zoebuild-web_zoebuild_private": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": true,
+          "known_members": [
+            "zoebuild-web-zoebuild-1",
+            "zoebuild-web-zoebuild-ingress-signer-1"
+          ],
+          "other_members_count": 0
+        },
+        "zoeskoul-build-handoff-private": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": true,
+          "known_members": [
+            "zoeskoul-build-handoff-redis-1",
+            "zoeskoul-web"
+          ],
+          "other_members_count": 0
+        },
+        "zoeskoul-db17_default": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": false,
+          "known_members": [
+            "zoeskoul-postgres17"
+          ],
+          "other_members_count": 0
+        },
+        "zoeskoul_db_private": {
+          "attachable": false,
+          "driver": "bridge",
+          "internal": true,
+          "known_members": [
+            "zoebuild-web-zoebuild-1",
+            "zoeskoul-postgres17",
+            "zoeskoul-social-challenge-scheduler",
+            "zoeskoul-web"
+          ],
+          "other_members_count": 0
+        }
+      },
+      "secret_file_in_container": {
+        "zoebuild-media-r2.json": {
+          "exists": false
+        },
+        "zoebuild-publish-r2.json": {
+          "exists": false
+        }
+      },
+      "services": {
+        "edge-caddy": {
+          "compose": {
+            "project": "edge-proxy",
+            "project.config_files": "/opt/edge-proxy/docker-compose.yml",
+            "project.working_dir": "/opt/edge-proxy",
+            "service": "caddy"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": false,
+            "RUNNER_SHARED_SECRET": false,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "CADDY_VERSION",
+            "PATH",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME"
+          ],
+          "flags": {},
+          "health": null,
+          "image_id": "sha256:844f60b64e4724a5aa8245e019dace0d3f199f7433ce6c57676cb30a920dbad9",
+          "mounts": [
+            {
+              "destination": "/config",
+              "name": "edge-proxy_caddy_config",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/edge-proxy_caddy_config/_data",
+              "type": "volume"
+            },
+            {
+              "destination": "/data",
+              "name": "edge-proxy_caddy_data",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/edge-proxy_caddy_data/_data",
+              "type": "volume"
+            },
+            {
+              "destination": "/etc/caddy/Caddyfile",
+              "name": null,
+              "rw": false,
+              "source": "/opt/edge-proxy/Caddyfile",
+              "type": "bind"
+            },
+            {
+              "destination": "/var/log/caddy",
+              "name": null,
+              "rw": true,
+              "source": "/opt/edge-proxy/logs",
+              "type": "bind"
+            }
+          ],
+          "networks": {
+            "public": {
+              "aliases": [
+                "edge-caddy",
+                "caddy"
+              ]
+            },
+            "zoebuild-editor-ingress": {
+              "aliases": []
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 0,
+            "pids_limit": null,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": []
+          },
+          "repo_digests": [
+            "caddy@sha256:844f60b64e4724a5aa8245e019dace0d3f199f7433ce6c57676cb30a920dbad9"
+          ],
+          "state": "running",
+          "user": null
+        },
+        "web-redis-1": {
+          "compose": {
+            "project": "web",
+            "project.config_files": "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.yml",
+            "project.working_dir": "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web",
+            "service": "redis"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": false,
+            "RUNNER_SHARED_SECRET": false,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "PATH",
+            "REDIS_PASSWORD",
+            "REDIS_VERSION"
+          ],
+          "flags": {},
+          "health": "healthy",
+          "image_id": "sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f",
+          "mounts": [
+            {
+              "destination": "/data",
+              "name": "web_redis_data",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/web_redis_data/_data",
+              "type": "volume"
+            }
+          ],
+          "networks": {
+            "web_webnet": {
+              "aliases": [
+                "web-redis-1",
+                "redis"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 0,
+            "pids_limit": null,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "redis@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f"
+          ],
+          "state": "running",
+          "user": null
+        },
+        "zoebuild-web-zoebuild-1": {
+          "compose": {
+            "project": "zoebuild-web",
+            "project.config_files": "/home/deploy/.zoeskoul/zoebuild-web-main-v1/compose.json",
+            "project.working_dir": "/home/deploy/.zoeskoul/zoebuild-web-main-v1",
+            "service": "zoebuild"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": true,
+            "DATABASE_URL": true,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": true,
+            "NEXTAUTH_SECRET": true,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": true,
+            "RUNNER_SHARED_SECRET": true,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": true,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": true,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": true
+          },
+          "env_keys": [
+            "AI_PROVIDER",
+            "APP_ORIGIN",
+            "APP_URL",
+            "AUTH_SECRET",
+            "AUTH_TRUST_HOST",
+            "AUTH_URL",
+            "DATABASE_URL",
+            "KEYCLOAK_CLIENT_ID",
+            "KEYCLOAK_CLIENT_SECRET",
+            "KEYCLOAK_ISSUER",
+            "NEXTAUTH_SECRET",
+            "NEXTAUTH_URL",
+            "NEXT_TELEMETRY_DISABLED",
+            "NODE_ENV",
+            "NODE_VERSION",
+            "OPENAI_MODEL",
+            "PATH",
+            "PNPM_HOME",
+            "PTY_ATTACH_SECRET",
+            "REDIS_URL",
+            "RUNNER_BASE_URL",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_SHARED_SECRET",
+            "UPSTASH_REDIS_REST_TOKEN",
+            "UPSTASH_REDIS_REST_URL",
+            "YARN_VERSION",
+            "ZOEBUILD_ADMIN_MONITOR_SECRET",
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY",
+            "ZOEBUILD_DEPENDENCY_APPROVAL_SECRET",
+            "ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED",
+            "ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_KEY",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_DURABLE_GRANT_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED",
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_STABLE_READ_ENABLED",
+            "ZOEBUILD_GENERAL_WORKER_VERIFICATION",
+            "ZOEBUILD_HOSTED_DATABASE_ROUTES_ENABLED",
+            "ZOEBUILD_HOSTED_FENCED_PRODUCTION",
+            "ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY",
+            "ZOEBUILD_NATIVE_IFRAME_HMR_ENABLED",
+            "ZOEBUILD_PREVIEW_AUTHORITY_ENABLED",
+            "ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET",
+            "ZOEBUILD_PUBLISH_ENABLED",
+            "ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE",
+            "ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED",
+            "ZOESKOUL_BUILD_HANDOFF_SECRET"
+          ],
+          "flags": {
+            "ZOEBUILD_AI_CREDITS_ENFORCEMENT": {
+              "encoding": "required",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_APPLICATION_POST_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_DEVELOPMENT_APPLICATION_RPC_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_DURABLE_GRANT_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_DEVELOPMENT_PREVIEW_STABLE_READ_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_GENERAL_WORKER_VERIFICATION": {
+              "encoding": "one",
+              "state": "1",
+              "target": "on"
+            },
+            "ZOEBUILD_HOSTED_DATABASE_ROUTES_ENABLED": {
+              "encoding": "one",
+              "state": "other-redacted",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_FENCED_DEV": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_FENCED_DEV_PROJECT": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_FENCED_PRODUCTION": {
+              "encoding": "one",
+              "state": "0",
+              "target": "review"
+            },
+            "ZOEBUILD_HOSTED_HOSTNAMES_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY": {
+              "encoding": "one",
+              "state": "0",
+              "target": "review"
+            },
+            "ZOEBUILD_HOSTED_PRODUCTION_OWNER": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_PRODUCTION_PROJECT": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_PUBLISH_DEV": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_PUBLISH_DEV_OWNER": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_HOSTED_PUBLISH_DEV_PROJECTS": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MANAGED_R2_CATALOG_OWNER_ID": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MANAGED_R2_CATALOG_PROJECT_ID": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MANAGED_R2_GENERAL_WRITES": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MANAGED_R2_READS": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "on"
+            },
+            "ZOEBUILD_MANAGED_R2_WRITES": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_MEDIA_IMAGE_REFERENCE_PLACEMENT_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MEDIA_OPTIMIZATION_PILOT": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MEDIA_PILOT_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MEDIA_PILOT_OWNER_ID": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MEDIA_PREVIEW_REFERENCES_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_MEDIA_VIDEO_PLACEMENT_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_NATIVE_IFRAME_HMR_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_PREVIEW_AUTHORITY_ENABLED": {
+              "encoding": "true",
+              "state": "true",
+              "target": "on"
+            },
+            "ZOEBUILD_PRIVATE_PUBLISH_AUTOMATION": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_PRIVATE_PUBLISH_AUTOMATION_PROJECT": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_PRIVATE_PUBLISH_PILOT": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_PRIVATE_PUBLISH_PILOT_OWNER": {
+              "encoding": "scope",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_PROJECT_THUMBNAILS_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "review"
+            },
+            "ZOEBUILD_PUBLISH_ENABLED": {
+              "encoding": "publish",
+              "state": "other-redacted",
+              "target": "off"
+            },
+            "ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE": {
+              "encoding": "scope",
+              "state": "empty",
+              "target": "off"
+            },
+            "ZOEBUILD_SHOPIFY_LIVE_CONNECT_ENABLED": {
+              "encoding": "true",
+              "state": "unset",
+              "target": "off"
+            },
+            "ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED": {
+              "encoding": "true",
+              "state": "false",
+              "target": "off"
+            },
+            "ZOEBUILD_VIDEO_PILOT_ENABLED": {
+              "encoding": "one",
+              "state": "unset",
+              "target": "off"
+            }
+          },
+          "health": "healthy",
+          "image_id": "sha256:b52328b32ba4aacb1f281c016a9bc485a25f54e5ba07e2aa6ba6578a29c34d8a",
+          "mounts": [],
+          "networks": {
+            "web_webnet": {
+              "aliases": [
+                "zoebuild-web-zoebuild-1",
+                "zoebuild"
+              ]
+            },
+            "zoebuild-web_zoebuild_outbound": {
+              "aliases": [
+                "zoebuild-web-zoebuild-1",
+                "zoebuild"
+              ]
+            },
+            "zoebuild-web_zoebuild_private": {
+              "aliases": [
+                "zoebuild-web-zoebuild-1",
+                "zoebuild"
+              ]
+            },
+            "zoeskoul_db_private": {
+              "aliases": [
+                "zoebuild-web-zoebuild-1",
+                "zoebuild"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [
+              "ALL"
+            ],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 805306368,
+            "pids_limit": 384,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "ghcr.io/jhector1/zoeskoul-zoebuild@sha256:b52328b32ba4aacb1f281c016a9bc485a25f54e5ba07e2aa6ba6578a29c34d8a"
+          ],
+          "state": "running",
+          "user": "node"
+        },
+        "zoebuild-web-zoebuild-ingress-signer-1": {
+          "compose": {
+            "project": "zoebuild-web",
+            "project.config_files": "/home/deploy/.zoeskoul/zoebuild-web-main-v1/compose.json",
+            "project.working_dir": "/home/deploy/.zoeskoul/zoebuild-web-main-v1",
+            "service": "zoebuild-ingress-signer"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": false,
+            "RUNNER_SHARED_SECRET": false,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": true,
+            "ZOEBUILD_EDGE_SHARED_SECRET": true,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "NODE_ENV",
+            "NODE_VERSION",
+            "PATH",
+            "YARN_VERSION",
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY",
+            "ZOEBUILD_EDGE_SHARED_SECRET"
+          ],
+          "flags": {},
+          "health": "healthy",
+          "image_id": "sha256:65c238228aa517578704936dc3f88ecd277aae4ecb9961f6c309554210026d4f",
+          "mounts": [],
+          "networks": {
+            "zoebuild-editor-ingress": {
+              "aliases": [
+                "zoebuild-web-zoebuild-ingress-signer-1",
+                "zoebuild-ingress-signer",
+                "zoebuild-editor-signer"
+              ]
+            },
+            "zoebuild-web_zoebuild_private": {
+              "aliases": [
+                "zoebuild-web-zoebuild-ingress-signer-1",
+                "zoebuild-ingress-signer"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [
+              "ALL"
+            ],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 134217728,
+            "pids_limit": 64,
+            "privileged": false,
+            "readonly_rootfs": true,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:65c238228aa517578704936dc3f88ecd277aae4ecb9961f6c309554210026d4f"
+          ],
+          "state": "running",
+          "user": "node"
+        },
+        "zoeskoul-build-handoff-redis-1": {
+          "compose": {
+            "project": "zoeskoul-build-handoff",
+            "project.config_files": "/home/deploy/.zoeskoul/main-auth-handoff-v1/compose.json",
+            "project.working_dir": "/home/deploy/.zoeskoul/main-auth-handoff-v1",
+            "service": "redis"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": false,
+            "RUNNER_SHARED_SECRET": false,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "PATH",
+            "REDIS_VERSION"
+          ],
+          "flags": {},
+          "health": "healthy",
+          "image_id": "sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f",
+          "mounts": [
+            {
+              "destination": "/run/secrets/handoff.conf",
+              "name": null,
+              "rw": false,
+              "source": "/home/deploy/.zoeskoul/main-auth-handoff-v1/redis.conf",
+              "type": "bind"
+            },
+            {
+              "destination": "/data",
+              "name": "zoeskoul-build-handoff_handoff_data",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/zoeskoul-build-handoff_handoff_data/_data",
+              "type": "volume"
+            }
+          ],
+          "networks": {
+            "zoeskoul-build-handoff-private": {
+              "aliases": [
+                "zoeskoul-build-handoff-redis-1",
+                "redis",
+                "zoebuild-handoff-redis"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 402653184,
+            "pids_limit": 64,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "redis@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f"
+          ],
+          "state": "running",
+          "user": null
+        },
+        "zoeskoul-postgres17": {
+          "compose": {
+            "project": "zoeskoul-db17",
+            "project.config_files": "/home/deploy/.local/share/zoeskoul-db17-hotfix/compose.yml",
+            "project.working_dir": "/home/deploy/.local/share/zoeskoul-db17-hotfix",
+            "service": "postgres"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": false,
+            "DATABASE_URL": false,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": false,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": false,
+            "RUNNER_EDGE_SECRET": false,
+            "RUNNER_SHARED_SECRET": false,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "GOSU_VERSION",
+            "LANG",
+            "PATH",
+            "PGDATA",
+            "PG_MAJOR",
+            "PG_VERSION",
+            "POSTGRES_DB",
+            "POSTGRES_INITDB_ARGS",
+            "POSTGRES_PASSWORD_FILE",
+            "POSTGRES_USER"
+          ],
+          "flags": {},
+          "health": "healthy",
+          "image_id": "sha256:837bed18782820fe967067cb5328b02b0d9992c1be9a37ee0c9c492cfc03af3b",
+          "mounts": [
+            {
+              "destination": "/var/lib/postgresql/data",
+              "name": "zoeskoul_pg17_data",
+              "rw": true,
+              "source": "/var/lib/docker/volumes/zoeskoul_pg17_data/_data",
+              "type": "volume"
+            },
+            {
+              "destination": "/run/secrets/admin_password",
+              "name": null,
+              "rw": false,
+              "source": "/home/deploy/.local/share/zoeskoul-db17-hotfix/admin-password",
+              "type": "bind"
+            }
+          ],
+          "networks": {
+            "zoeskoul-db17_default": {
+              "aliases": [
+                "zoeskoul-postgres17",
+                "postgres"
+              ]
+            },
+            "zoeskoul_db_private": {
+              "aliases": [
+                "zoeskoul-postgres17"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 0,
+            "pids_limit": null,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": []
+          },
+          "repo_digests": [
+            "postgres@sha256:837bed18782820fe967067cb5328b02b0d9992c1be9a37ee0c9c492cfc03af3b"
+          ],
+          "state": "running",
+          "user": null
+        },
+        "zoeskoul-social-challenge-scheduler": {
+          "compose": {
+            "project": "web",
+            "project.config_files": "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.yml",
+            "project.working_dir": "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web",
+            "service": "social-challenge-scheduler"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": true,
+            "DATABASE_URL": true,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": true,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": true,
+            "RUNNER_EDGE_SECRET": true,
+            "RUNNER_SHARED_SECRET": true,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": false,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": false,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": false,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": false
+          },
+          "env_keys": [
+            "ADMIN_EMAILS",
+            "AI_PROVIDER",
+            "APP_NAME",
+            "APP_ORIGIN",
+            "APP_URL",
+            "AUTH_SECRET",
+            "AUTH_TRUST_HOST",
+            "AUTH_URL",
+            "BREVO_API_KEY",
+            "BREVO_FROM_EMAIL",
+            "BREVO_FROM_NAME",
+            "BREVO_MARKETING_LIST_ID",
+            "BREVO_WELCOME_FROM_EMAIL",
+            "BREVO_WELCOME_FROM_NAME",
+            "CHALLENGE_LINK_SECRET",
+            "CHALLENGE_LINK_TTL_DAYS",
+            "CLOUDINARY_API_KEY",
+            "CLOUDINARY_API_SECRET",
+            "CLOUDINARY_CLOUD_NAME",
+            "DATABASE_URL",
+            "DOMAIN",
+            "EDGE_CADDY_CONTAINER",
+            "FACEBOOK_PAGE_ACCESS_TOKEN",
+            "FACEBOOK_PAGE_ID",
+            "GHCR_OWNER",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_CLOUD_PROJECT",
+            "GUEST_COOKIE_SECRET",
+            "INSTAGRAM_ACCESS_TOKEN",
+            "INSTAGRAM_BUSINESS_ACCOUNT_ID",
+            "JUDGE0_AUTHN_HEADER",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_URL",
+            "KEYCLOAK_CLIENT_ID",
+            "KEYCLOAK_CLIENT_SECRET",
+            "KEYCLOAK_ISSUER",
+            "LANGUAGE_AUDIO_TTS_CONCURRENCY",
+            "LANGUAGE_AUDIO_TTS_PROVIDER",
+            "LEARNOIR_STRIPE_SECRET_KEY",
+            "MARKETING_EMAIL_PROVIDER",
+            "MAX_ACTIVE_SESSIONS_PER_USER",
+            "META_GRAPH_API_VERSION",
+            "MIGRATE_COMMAND",
+            "NEXTAUTH_URL",
+            "NEXT_PUBLIC_APP_NAME",
+            "NEXT_PUBLIC_APP_URL",
+            "NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME",
+            "NEXT_PUBLIC_REVIEW_UNLOCK_ALL",
+            "NEXT_PUBLIC_RUNNER_WS_BASE_URL",
+            "NEXT_PUBLIC_STUDENT_APP_ORIGIN",
+            "NEXT_PUBLIC_TERMINAL_MODE",
+            "NEXT_PUBLIC_TOOLS_UI_MODE",
+            "NEXT_PUBLIC_ZOE_COMPACT_LEARNER_UI",
+            "NEXT_PUBLIC_ZOE_DEBUG_LEARNING_UI",
+            "NEXT_TELEMETRY_DISABLED",
+            "NODE_ENV",
+            "NODE_VERSION",
+            "OPENAI_API_KEY",
+            "OPENAI_MODEL",
+            "PATH",
+            "PNPM_HOME",
+            "PRACTICE_DAILY_TARGET_COUNT",
+            "PRACTICE_KEY_SECRET",
+            "PRACTICE_SECRET",
+            "PTY_ATTACH_SECRET",
+            "PTY_REDIS_URL",
+            "PTY_SESSION_LEASE_TTL_MS",
+            "PTY_SESSION_LOCK_TTL_MS",
+            "REDIS_IMAGE",
+            "REDIS_PASSWORD",
+            "REDIS_URL",
+            "RUNNER_BASE_URL",
+            "RUNNER_DOMAIN",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_PRIVATE_URL",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_WS_BASE_URL",
+            "STRIPE_ADAPTIVE_PRICING",
+            "STRIPE_PRICE_MONTHLY_ID",
+            "STRIPE_PRICE_YEARLY_ID",
+            "STRIPE_WEBHOOK_SECRET",
+            "THREADS_ACCESS_TOKEN",
+            "UPSTASH_REDIS_REST_TOKEN",
+            "UPSTASH_REDIS_REST_URL",
+            "WEB_CPUS",
+            "WEB_MEM_LIMIT",
+            "X_ACCESS_TOKEN",
+            "X_ACCESS_TOKEN_SECRET",
+            "X_API_KEY",
+            "X_API_SECRET",
+            "YARN_VERSION",
+            "ZOESKOUL_GOOGLE_CLIENT_ID",
+            "ZOESKOUL_GOOGLE_CLIENT_SECRET",
+            "ZOESKOUL_SOCIAL_SCHEDULER_SECRET"
+          ],
+          "flags": {},
+          "health": null,
+          "image_id": "sha256:71167bf46c862446c0fd9eda4eef08bb80361ae3dff0ff01b8d31e86e5cb8455",
+          "mounts": [],
+          "networks": {
+            "web_webnet": {
+              "aliases": [
+                "zoeskoul-social-challenge-scheduler",
+                "social-challenge-scheduler"
+              ]
+            },
+            "zoeskoul_db_private": {
+              "aliases": [
+                "zoeskoul-social-challenge-scheduler",
+                "social-challenge-scheduler"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 134217728,
+            "pids_limit": 64,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "ghcr.io/jhector1/zoeskoul-web@sha256:71167bf46c862446c0fd9eda4eef08bb80361ae3dff0ff01b8d31e86e5cb8455",
+            "local/zoeskoul-web@sha256:71167bf46c862446c0fd9eda4eef08bb80361ae3dff0ff01b8d31e86e5cb8455"
+          ],
+          "state": "running",
+          "user": null
+        },
+        "zoeskoul-web": {
+          "compose": {
+            "project": "web",
+            "project.config_files": "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.yml",
+            "project.working_dir": "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web",
+            "service": "web"
+          },
+          "credentials_present": {
+            "AUTH_SECRET": true,
+            "DATABASE_URL": true,
+            "GEMINI_API_KEY": false,
+            "KEYCLOAK_CLIENT_SECRET": true,
+            "NEXTAUTH_SECRET": false,
+            "OPENAI_API_KEY": true,
+            "RUNNER_EDGE_SECRET": true,
+            "RUNNER_SHARED_SECRET": true,
+            "ZOEBUILD_ADMIN_MONITOR_SECRET": true,
+            "ZOEBUILD_BUYER_IP_SIGNING_KEY": false,
+            "ZOEBUILD_EDGE_SHARED_SECRET": false,
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN": true,
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL": true,
+            "ZOESKOUL_BUILD_HANDOFF_SECRET": true
+          },
+          "env_keys": [
+            "ADMIN_EMAILS",
+            "AI_PROVIDER",
+            "APP_NAME",
+            "APP_ORIGIN",
+            "APP_URL",
+            "AUTH_SECRET",
+            "AUTH_TRUST_HOST",
+            "AUTH_URL",
+            "BREVO_API_KEY",
+            "BREVO_FROM_EMAIL",
+            "BREVO_FROM_NAME",
+            "BREVO_MARKETING_LIST_ID",
+            "BREVO_WELCOME_FROM_EMAIL",
+            "BREVO_WELCOME_FROM_NAME",
+            "CHALLENGE_LINK_SECRET",
+            "CHALLENGE_LINK_TTL_DAYS",
+            "CLOUDINARY_API_KEY",
+            "CLOUDINARY_API_SECRET",
+            "CLOUDINARY_CLOUD_NAME",
+            "DATABASE_URL",
+            "DOMAIN",
+            "EDGE_CADDY_CONTAINER",
+            "FACEBOOK_PAGE_ACCESS_TOKEN",
+            "FACEBOOK_PAGE_ID",
+            "GHCR_OWNER",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_CLOUD_PROJECT",
+            "GUEST_COOKIE_SECRET",
+            "INSTAGRAM_ACCESS_TOKEN",
+            "INSTAGRAM_BUSINESS_ACCOUNT_ID",
+            "JUDGE0_AUTHN_HEADER",
+            "JUDGE0_AUTHN_TOKEN",
+            "JUDGE0_URL",
+            "KEYCLOAK_CLIENT_ID",
+            "KEYCLOAK_CLIENT_SECRET",
+            "KEYCLOAK_ISSUER",
+            "LANGUAGE_AUDIO_TTS_CONCURRENCY",
+            "LANGUAGE_AUDIO_TTS_PROVIDER",
+            "LEARNOIR_STRIPE_SECRET_KEY",
+            "MARKETING_EMAIL_PROVIDER",
+            "MAX_ACTIVE_SESSIONS_PER_USER",
+            "META_GRAPH_API_VERSION",
+            "MIGRATE_COMMAND",
+            "NEXTAUTH_URL",
+            "NEXT_PUBLIC_APP_NAME",
+            "NEXT_PUBLIC_APP_URL",
+            "NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME",
+            "NEXT_PUBLIC_REVIEW_UNLOCK_ALL",
+            "NEXT_PUBLIC_RUNNER_WS_BASE_URL",
+            "NEXT_PUBLIC_STUDENT_APP_ORIGIN",
+            "NEXT_PUBLIC_TERMINAL_MODE",
+            "NEXT_PUBLIC_TOOLS_UI_MODE",
+            "NEXT_PUBLIC_ZOE_COMPACT_LEARNER_UI",
+            "NEXT_PUBLIC_ZOE_DEBUG_LEARNING_UI",
+            "NEXT_TELEMETRY_DISABLED",
+            "NODE_ENV",
+            "NODE_VERSION",
+            "OPENAI_API_KEY",
+            "OPENAI_MODEL",
+            "PATH",
+            "PNPM_HOME",
+            "PRACTICE_DAILY_TARGET_COUNT",
+            "PRACTICE_KEY_SECRET",
+            "PRACTICE_SECRET",
+            "PTY_ATTACH_SECRET",
+            "PTY_REDIS_URL",
+            "PTY_SESSION_LEASE_TTL_MS",
+            "PTY_SESSION_LOCK_TTL_MS",
+            "REDIS_IMAGE",
+            "REDIS_PASSWORD",
+            "REDIS_URL",
+            "RUNNER_BASE_URL",
+            "RUNNER_DOMAIN",
+            "RUNNER_EDGE_SECRET",
+            "RUNNER_PRIVATE_URL",
+            "RUNNER_SHARED_SECRET",
+            "RUNNER_WS_BASE_URL",
+            "STRIPE_ADAPTIVE_PRICING",
+            "STRIPE_PRICE_MONTHLY_ID",
+            "STRIPE_PRICE_YEARLY_ID",
+            "STRIPE_WEBHOOK_SECRET",
+            "THREADS_ACCESS_TOKEN",
+            "UPSTASH_REDIS_REST_TOKEN",
+            "UPSTASH_REDIS_REST_URL",
+            "WEB_CPUS",
+            "WEB_MEM_LIMIT",
+            "X_ACCESS_TOKEN",
+            "X_ACCESS_TOKEN_SECRET",
+            "X_API_KEY",
+            "X_API_SECRET",
+            "YARN_VERSION",
+            "ZOEBUILD_ADMIN_MONITOR_SECRET",
+            "ZOESKOUL_BUILD_HANDOFF_ORIGIN",
+            "ZOESKOUL_BUILD_HANDOFF_REDIS_URL",
+            "ZOESKOUL_BUILD_HANDOFF_SECRET",
+            "ZOESKOUL_GOOGLE_CLIENT_ID",
+            "ZOESKOUL_GOOGLE_CLIENT_SECRET",
+            "ZOESKOUL_SOCIAL_SCHEDULER_SECRET"
+          ],
+          "flags": {},
+          "health": "healthy",
+          "image_id": "sha256:1a2ca6d21753d4a3e18121a0d282b24e201edee84b240d3f86a03d4c9313b731",
+          "mounts": [
+            {
+              "destination": "/run/secrets/google-tts-service-account.json",
+              "name": null,
+              "rw": false,
+              "source": "/opt/zoeskoul/secrets/google-tts-service-account.json",
+              "type": "bind"
+            }
+          ],
+          "networks": {
+            "public": {
+              "aliases": [
+                "zoeskoul-web",
+                "web"
+              ]
+            },
+            "web_webnet": {
+              "aliases": [
+                "zoeskoul-web",
+                "web"
+              ]
+            },
+            "zoeskoul-build-handoff-private": {
+              "aliases": [
+                "zoeskoul-web",
+                "web"
+              ]
+            },
+            "zoeskoul_db_private": {
+              "aliases": [
+                "zoeskoul-web",
+                "web"
+              ]
+            }
+          },
+          "policy": {
+            "cap_drop": [],
+            "cpu_period": 0,
+            "cpu_quota": 0,
+            "memory_bytes": 1610612736,
+            "pids_limit": 768,
+            "privileged": false,
+            "readonly_rootfs": false,
+            "restart": "unless-stopped",
+            "security_opt": [
+              "no-new-privileges:true"
+            ]
+          },
+          "repo_digests": [
+            "ghcr.io/jhector1/zoeskoul-web@sha256:1a2ca6d21753d4a3e18121a0d282b24e201edee84b240d3f86a03d4c9313b731"
+          ],
+          "state": "running",
+          "user": null
+        }
+      },
+      "shared_configuration_matches": {
+        "AUTH_SECRET_OR_NEXTAUTH_SECRET": true,
+        "DATABASE_URL": true,
+        "ZOEBUILD_ADMIN_MONITOR_SECRET": true,
+        "ZOESKOUL_BUILD_HANDOFF_SECRET": true
+      }
+    }
+  },
+  "schema": 1,
+  "source_inventory_sha256": "69ea63986404197bc6ebf4b0396a62f5fade89fbe3f13bd55965ecf859076c67",
+  "status": "observed-baseline-not-deployable",
+  "tree": "08ec3725495e21470a86d4ef0ccdaed61a0ab810"
+}

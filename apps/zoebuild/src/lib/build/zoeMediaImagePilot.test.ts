@@ -1,16 +1,10 @@
 import {describe,it,expect,vi} from "vitest";
-import {mediaPilotEnabled,parseMediaPilotInput,mediaPilotFingerprint,runMediaImagePilot} from "./zoeMediaImagePilot";
+import {parseMediaPilotInput,mediaPilotFingerprint,runMediaImagePilot} from "./zoeMediaImagePilot";
 import type {ZoeMediaProviderResult} from "./zoeMediaGenerationProvider";
 const request={requestId:"a1234567-1234-4234-8234-123456789abc",kind:"image",prompt:"Blue sky",aspectRatio:"3:2",quality:"medium",background:"opaque"};
-const env={NODE_ENV:"development",ZOEBUILD_MEDIA_PILOT_ENABLED:"1",ZOEBUILD_MEDIA_PILOT_OWNER_ID:"owner",OPENAI_API_KEY:"fixture"};
 function fixture(){const job={id:request.requestId,assetId:"asset_example",state:"dispatching"};
   return {claim:vi.fn(async()=>({fresh:true,job})),generate:vi.fn(async():Promise<ZoeMediaProviderResult>=>({state:"completed",media:{mimeType:"image/png",bytes:new Uint8Array([1])},usage:null})),ingest:vi.fn(async(_id:string,_bytes:Uint8Array)=>{}),finish:vi.fn(async(_id:string,_state:"completed"|"uncertain")=>{})};}
 describe("local media pilot",()=>{
-  it("requires explicitly enabled development, configured owner, provider key and non-required customer metering",()=>{
-    expect(mediaPilotEnabled(env,"owner")).toBe(true);
-    for(const e of [{NODE_ENV:"production"},{ZOEBUILD_AI_CREDITS_ENFORCEMENT:"required"},{ZOEBUILD_MEDIA_PILOT_ENABLED:"0"},{OPENAI_API_KEY:""}])expect(mediaPilotEnabled({...env,...e},"owner")).toBe(false);
-    expect(mediaPilotEnabled(env,"another")).toBe(false);
-  });
   it("rejects provider overrides, video, invalid id and invalid reference",()=>{
     for(const extra of [{model:"other"},{kind:"video"},{requestId:"bad"},{referenceAssetId:"https://example.test"},{quality:"bad"}])expect(()=>parseMediaPilotInput({...request,...extra})).toThrow();
   });
@@ -30,4 +24,18 @@ describe("local media pilot",()=>{
   it("records an ambiguous provider outcome without retrying",async()=>{const p=fixture();p.generate.mockRejectedValueOnce(Error());expect((await runMediaImagePilot(p)).state).toBe("uncertain");expect(p.generate).toHaveBeenCalledTimes(1);expect(p.ingest).not.toHaveBeenCalled();expect(p.finish).toHaveBeenCalledWith(request.requestId,"uncertain");});
   it("does not claim completion when importer fails",async()=>{const p=fixture();p.ingest.mockRejectedValueOnce(Error());expect((await runMediaImagePilot(p)).state).toBe("uncertain");expect(p.generate).toHaveBeenCalledTimes(1);});
   it("does not redispatch if completion persistence fails",async()=>{const p=fixture();p.finish.mockRejectedValueOnce(Error());expect((await runMediaImagePilot(p)).state).toBe("uncertain");expect(p.generate).toHaveBeenCalledTimes(1);expect(p.ingest).toHaveBeenCalledTimes(1);});
+});
+
+describe("internal metered image lifecycle",()=>{
+  it("uses evidence completion after import and never ordinary completion",async()=>{
+    const p=fixture();const completeWithEvidence=vi.fn(async(job:{id:string;assetId:string;state:string})=>({...job,state:"completed"}));
+    expect((await runMediaImagePilot({...p,completeWithEvidence})).state).toBe("completed");
+    expect(p.ingest.mock.invocationCallOrder[0]).toBeLessThan(completeWithEvidence.mock.invocationCallOrder[0]!);
+    expect(p.finish).not.toHaveBeenCalled();
+  });
+  it("marks uncertain on settlement failure without dispatch retry",async()=>{
+    const p=fixture();const completeWithEvidence=vi.fn(async()=>{throw Error("settlement");});
+    expect((await runMediaImagePilot({...p,completeWithEvidence})).state).toBe("uncertain");
+    expect(p.finish).toHaveBeenCalledWith(request.requestId,"uncertain");expect(p.generate).toHaveBeenCalledTimes(1);
+  });
 });

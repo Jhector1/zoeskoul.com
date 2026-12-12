@@ -1,5 +1,6 @@
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { FullStackPreviewLease, SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
+import { standaloneDatabaseSourceRequiresBinding } from "./standaloneDatabasePreviewBinding.js";
 import { assessTanstackDevelopmentPreviewUpdate } from "./tanstackDevelopmentPreviewAdmission.js";
 import { createTanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 import { previewObservability, type PreviewObservability, type DevelopmentUpdateStage }
@@ -45,6 +46,8 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
   /** Called only after the lease CAS, while still in the exclusive slot.
    * Any failure quarantines/closes the lease; the source snapshot MUST NOT
    * be advanced before commit. */
+  databaseHandoverAvailable?: (lease:FullStackPreviewLease)=>boolean;
+  prepareDatabaseRevision?: (lease:FullStackPreviewLease,next:ProductionBuildJobRequestV1)=>Promise<(()=>Promise<void>)|null>;
   afterCommittedLease?: (lease: FullStackPreviewLease,
     next: ProductionBuildJobRequestV1) => void | Promise<void>;
   authorizeCurrentSavedSource: (actorKey: string,
@@ -107,6 +110,7 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
       advance("admission");
       const admission = assessTanstackDevelopmentPreviewUpdate({
         lease, actorKey: input.actorKey, previous, next: input.next,
+        databaseHandoverAvailable:!!input.prepareDatabaseRevision&&input.databaseHandoverAvailable?.(lease)===true,
       });
       if (admission.action === "restart") {
         finishStage("restart_required");
@@ -124,10 +128,18 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
       // A cancel/drain may begin during an awaited health check.
       input.registry.assertDevelopmentUpdateOpen(
         input.previewId, admission.expectedSourceVersion, lease.identity.fingerprint);
+      let completeDatabaseRevision:(()=>Promise<void>)|null=null;
+      if(standaloneDatabaseSourceRequiresBinding(previous)||standaloneDatabaseSourceRequiresBinding(input.next)){
+        // The update slot already fences HTTP/HMR. Suspend the exact mounted
+        // DB relay before Docker writes; a failed prepare must never write.
+        try{completeDatabaseRevision=await input.prepareDatabaseRevision?.(lease,input.next)??null;}catch{/* fail closed */}
+        if(!completeDatabaseRevision){finishStage("restart_required");return {action:"restart_required" as const,sourceVersion:lease.sourceVersion,reason:"database_revision_changed",changedPaths:admission.changedPaths};}
+      }
       try {
         // If this begins, ANY failure is potentially a partial workspace
         // mutation. Quarantine before releasing the exclusive update slot.
         advance("workspace_write");
+        input.registry.assertDevelopmentUpdateOpen(input.previewId,admission.expectedSourceVersion,lease.identity.fingerprint);
         await input.applyApprovedSource({
           lease, changedPaths: admission.changedPaths, previous, next: input.next,
         });
@@ -152,6 +164,11 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
         // partial filesystem write; no stale/half-committed preview escapes.
         advance("snapshot_publish");
         await input.afterCommittedLease?.(committed, input.next);
+        // Release the database only after source and lease publication, while
+        // the exclusive update slot still prevents external reads.
+        input.registry.assertDevelopmentUpdateOpen(input.previewId,committed.sourceVersion,committed.identity.fingerprint);
+        await completeDatabaseRevision?.();
+        input.registry.assertDevelopmentUpdateOpen(input.previewId,committed.sourceVersion,committed.identity.fingerprint);
       } catch {
         const failedStage = stage ?? "workspace_write";
         finishStage("error");

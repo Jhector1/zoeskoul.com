@@ -56,7 +56,7 @@ function mapSummary(row: {
  */
 export function createPrismaBuildProjectReader(
   client: PrismaClient,
-  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>}>,
+  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true}>,
 ): BuildProjectReadPort {
   return {
     async listOwnedBuildProjects(ownerId) {
@@ -135,30 +135,19 @@ export function createPrismaBuildProjectReader(
           ? null
           : parseProjectSpecification(row.specification);
 
-      // Never expose a stripped managed snapshot when an operator disables reads.
-      // This lookup uses the pre-existing history table, so legacy installs do
-      // not need the additive managed-binary migration merely to open projects.
-      if (process.env.ZOEBUILD_MANAGED_R2_READS !== "1") {
-        const history = await client.codeProjectRevision.findUnique({
-          where: {projectId_version: {projectId: row.codeProject.id, version: summary.sourceVersion}},
-          select: {meta: true},
-        });
-        if (history?.meta && typeof history.meta === "object" &&
-            Object.prototype.hasOwnProperty.call(history.meta, "managedBinaryRevisionDigest")) {
-          throw Error("MANAGED_READ_DISABLED_FOR_SAVED_REVISION");
-        }
-      }
+      const initial = summary.sourceVersion === 0;
+      if (initial && options?.allowUncommitted !== true) return null;
+      const initialWorkspace = initial ? await (await import("./prismaManagedBinaryRead")).readOwnedUncommittedBuildWorkspace({client,ownerId:userId,buildProjectId:projectId}) : null;
+      if (initial && !initialWorkspace) return null;
       const detail: BuildProjectDetailRecord = {
         ...summary,
         entryPath: row.codeProject.entryPath,
         activePath: row.codeProject.activePath,
-        workspace: process.env.ZOEBUILD_MANAGED_R2_READS === "1"
-          ? await (await import("./prismaManagedBinaryRead")).readCanonicalOwnedBuildWorkspace({
-              client, ownerId: userId, buildProjectId: projectId,
-              sourceVersion: summary.sourceVersion, legacyWorkspace: row.codeProject.workspace,
-              ...(options?.readObject ? {readObject:options.readObject} : {}),
-            })
-          : row.codeProject.workspace as unknown as WorkspaceStateV2,
+        workspace: initialWorkspace ?? await (await import("./prismaManagedBinaryRead")).readCanonicalOwnedBuildWorkspace({
+          client, ownerId: userId, buildProjectId: projectId,
+          sourceVersion: summary.sourceVersion, legacyWorkspace: row.codeProject.workspace,
+          ...(options?.readObject ? {readObject:options.readObject} : {}),
+        }),
         specification,
       };
 

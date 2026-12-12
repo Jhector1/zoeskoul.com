@@ -1,0 +1,71 @@
+import {randomUUID} from "node:crypto";
+import {expect,it} from "vitest";
+import {claimZoeAgentExecution,readZoeAgentExecution,readZoeAgentExecutionState} from "./zoeAgentExecution";
+import {decodeZoeChatActivityRow} from "./zoeChatActivity";
+
+it.runIf(process.env.ZOEBUILD_DURABLE_CHAT_ACCEPTANCE==="LOCAL_ONLY")("persists and reopens exact owner-bound activity on local PostgreSQL",async()=>{
+  const url=new URL(process.env.DATABASE_URL??"");
+  if(process.platform!=="darwin"||!["postgres:","postgresql:"].includes(url.protocol)||!["localhost","127.0.0.1","[::1]"].includes(url.hostname)||url.port!=="55432"||url.pathname!=="/learnoir_db"||(url.searchParams.get("schema")??"public")!=="public"||url.searchParams.has("options"))throw Error("LOCAL_DATABASE_REFUSED");
+  const {getPrismaClient}=await import("@zoeskoul/db");const db=getPrismaClient();
+  const userId="cmt4l07dg000cgqdlou8oshpk",buildProjectId="cmx5gxu68000l84dlzui4kr4a",executionId=randomUUID();
+  const ids=new Set<string>();let authorized=false;let execution:Awaited<ReturnType<typeof claimZoeAgentExecution>>|undefined;
+  try{
+    const identity=await db.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='learnoir_db' AND current_schema()='public' AND inet_server_port()=55432 AND host(inet_server_addr()) IN ('127.0.0.1','::1') AND NOT pg_is_in_recovery() AS ok`;
+    if(!identity[0]?.ok)throw Error("DATABASE_IDENTITY_REFUSED");
+    const owner=await db.buildProject.findFirst({where:{id:buildProjectId,status:{not:"archived"},codeProject:{ownerId:userId,archivedAt:null}},select:{codeProject:{select:{id:true,currentVersion:true}}}});
+    if(!owner)throw Error("PROJECT_IDENTITY_REFUSED");authorized=true;
+    const scope={client:db,userId,buildProjectId};const sourceVersion=owner.codeProject.currentVersion;
+    expect(await readZoeAgentExecutionState(scope)).toBe("idle");
+    execution=await claimZoeAgentExecution({...scope,executionId,sourceVersion,operationId:`zb:edit:${buildProjectId}:${executionId}`,continuationRequested:true,autoApplyRequested:true});
+    const active=await readZoeAgentExecution(scope);
+    expect(active).toMatchObject({state:"running",executionId,continuationRequested:true,autoApplyRequested:true});
+    expect(await readZoeAgentExecution({...scope,userId:"not-the-owner"})).toMatchObject({state:"idle",executionId:null,revision:null});
+    const started={kind:"step",stage:"model",executionId,state:"running",startedAt:Date.now()} as const;
+    const first=await execution.appendActivity("step",started);ids.add(first.clientTurnId);
+    const afterFirst=await readZoeAgentExecution(scope);expect(afterFirst.revision).not.toBe(active.revision);
+    const commentary=await execution.appendActivity("commentary",{kind:"commentary",text:"Synthetic durable activity acceptance"});ids.add(commentary.clientTurnId);
+    const afterCommentary=await readZoeAgentExecution(scope);expect(afterCommentary.revision).not.toBe(afterFirst.revision);
+    expect(await execution.appendActivity("commentary",{kind:"commentary",text:"Synthetic durable activity acceptance"})).toEqual(commentary);
+    expect((await readZoeAgentExecution(scope)).revision).toBe(afterCommentary.revision);
+    const terminal={...started,state:"completed",elapsedMs:5234,action:"inspect",publicUpdate:"I am checking the relevant form files."} as const;
+    expect((await execution.appendActivity("step",terminal)).clientTurnId).toBe(first.clientTurnId);
+    expect((await readZoeAgentExecution(scope)).revision).not.toBe(afterCommentary.revision);
+    await expect(execution.appendActivity("step",started)).rejects.toThrow("AGENT_ACTIVITY_CONFLICT");
+    const imageStart={...started,stage:"image"} as const;
+    const imageRow=await execution.appendActivity("image-step",imageStart);ids.add(imageRow.clientTurnId);
+    const imageEnd={...imageStart,state:"completed",elapsedMs:4321} as const;
+    expect((await execution.appendActivity("image-step",imageEnd)).clientTurnId).toBe(imageRow.clientTurnId);
+    const verificationStart={...started,stage:"verification"} as const;
+    const verificationRow=await execution.appendActivity("verification-step",verificationStart);ids.add(verificationRow.clientTurnId);
+    const observed={...verificationStart,workerProgress:{sequence:2,stage:"vite-build"}} as const;
+    const beforeObserved=(await readZoeAgentExecution(scope)).revision;
+    expect((await execution.appendActivity("verification-step",observed)).clientTurnId).toBe(verificationRow.clientTurnId);
+    expect((await readZoeAgentExecution(scope)).revision).not.toBe(beforeObserved);
+    await expect(execution.appendActivity("verification-step",verificationStart)).rejects.toThrow("AGENT_ACTIVITY_CONFLICT");
+    const browserObserved={...verificationStart,workerProgress:{sequence:5,stage:"browser"}} as const;
+    expect((await execution.appendActivity("verification-step",browserObserved)).clientTurnId).toBe(verificationRow.clientTurnId);
+    await expect(execution.appendActivity("verification-step",observed)).rejects.toThrow("AGENT_ACTIVITY_CONFLICT");
+    const verificationEnd={...verificationStart,state:"completed",elapsedMs:1234,checks:["build-passed","runtime-passed"]} as const;
+    expect((await execution.appendActivity("verification-step",verificationEnd)).clientTurnId).toBe(verificationRow.clientTurnId);
+    const reply=await execution.appendReply("Synthetic terminal assistant reply");ids.add(reply.clientTurnId);
+    expect(reply.role).toBe("assistant");
+    expect(await execution.appendReply(reply.text)).toEqual(reply);
+    await expect(execution.appendReply("Conflicting terminal reply")).rejects.toThrow("AGENT_REPLY_CONFLICT");
+    await execution.markSaving();expect((await readZoeAgentExecution(scope)).stage).toBe("saving");
+    await execution.finish(true);
+    const finished=await readZoeAgentExecution(scope);
+    expect(finished).toMatchObject({state:"idle",executionId:null,continuationRequested:false,autoApplyRequested:false});
+    expect(finished.revision).not.toBe(active.revision);
+    const clock=await db.$queryRaw<Array<{ok:boolean}>>`SELECT "completedAt">="startedAt" AND abs(extract(epoch from ((clock_timestamp() AT TIME ZONE 'UTC')-"completedAt")))<60 AS ok FROM "BuildRun" WHERE id=${executionId}`;
+    expect(clock[0]?.ok).toBe(true);
+    await expect(execution.appendReply("Late terminal reply")).rejects.toMatchObject({code:"AGENT_EXECUTION_SCOPE_CHANGED"});
+    await expect(execution.appendActivity("late",{kind:"commentary",text:"late"})).rejects.toMatchObject({code:"AGENT_EXECUTION_SCOPE_CHANGED"});
+    const restored=await db.zoeBuildChatMessage.findMany({where:{buildProjectId,clientTurnId:{in:[...ids]}},select:{clientTurnId:true,role:true,text:true,savedVersion:true}});
+    expect(restored).toHaveLength(5);expect(decodeZoeChatActivityRow(restored.find(row=>row.clientTurnId===verificationRow.clientTurnId))?.activity).toEqual(verificationEnd);expect(decodeZoeChatActivityRow(restored.find(row=>row.clientTurnId===imageRow.clientTurnId))?.activity).toEqual(imageEnd);expect(restored.find(row=>row.clientTurnId===reply.clientTurnId)).toEqual(reply);expect(decodeZoeChatActivityRow(restored.find(row=>row.clientTurnId===first.clientTurnId))?.activity).toEqual(terminal);
+    expect(decodeZoeChatActivityRow(restored.find(row=>row.clientTurnId===commentary.clientTurnId))?.activity).toEqual({kind:"commentary",text:"Synthetic durable activity acceptance"});
+    expect((await db.codeProject.findUnique({where:{id:owner.codeProject.id},select:{currentVersion:true}}))?.currentVersion).toBe(sourceVersion);
+    console.log("GEN7A_POSTGRES_DURABLE_ACTIVITY=PASS EXACT_STEP_CAS=PASS IDEMPOTENCY=PASS SOURCE_UNCHANGED=YES TERMINAL_REPLY=PASS IMAGE_TIMING=PASS VERIFICATION_FACTS=PASS EARLY_EXECUTION_STATUS=PASS PROGRESS_CHANGE_TOKEN=PASS SAVING_STAGE=PASS SEMANTIC_ACTION_REPLAY=PASS");
+  }finally{try{
+    if(authorized){await execution?.finish(false).catch(()=>{});if(ids.size)await db.zoeBuildChatMessage.deleteMany({where:{buildProjectId,role:{in:["activity","assistant"]},clientTurnId:{in:[...ids]}}});await db.buildRun.deleteMany({where:{id:executionId,buildProjectId,operation:"ai_edit",meta:{path:["kind"],equals:"zoe-agent-execution-v1"}}});}
+  }finally{await db.$disconnect();}}
+},30000);

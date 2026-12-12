@@ -86,7 +86,8 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
   let active: Readonly<{id: number; socket: T}> | null = null;
   let failures = 0;
   let closed = false;
-  const failed = new Set<number>();
+  let failedCandidate=0;
+  let rotationFailures=0;
 
   function beginAttempt() {
     if (closed) return null;
@@ -94,24 +95,26 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
     return latestCandidate;
   }
   function promote(id: number, socket: T) {
-    if (closed || id !== latestCandidate || failed.has(id))
+    if (closed || id !== latestCandidate || failedCandidate===id)
       return {accepted: false, retired: null} as const;
     const retired = active?.socket ?? null;
     active = {id, socket};
+    rotationFailures=0;
     return {accepted: true, retired} as const;
   }
   function recordFailure(id: number, socket: T): DevelopmentSocketFailure {
-    if (closed || failed.has(id))
+    if (closed || id===failedCandidate)
       return {handled:false,retry:false,attempt:failures,delayMs:null,retainedActive:Boolean(active)};
     if (active && (active.id !== id || active.socket !== socket)) {
-      // A rotation candidate failed while the previous socket is healthy, or
-      // a retired socket emitted a late close/error callback.
-      if (id === latestCandidate) failed.add(id);
-      return {handled:false,retry:false,attempt:failures,delayMs:null,retainedActive:true};
+      if(id!==latestCandidate || id===active.id)return {handled:false,retry:false,attempt:failures,delayMs:null,retainedActive:true};
+      failedCandidate=id;
+      rotationFailures++;
+      const retry=rotationFailures<=input.maxFailures;
+      return {handled:true,retry,attempt:rotationFailures,delayMs:retry?Math.min(input.maxDelayMs,input.baseDelayMs*2**Math.max(0,rotationFailures-1)):null,retainedActive:true};
     }
     if (!active && id !== latestCandidate)
       return {handled:false,retry:false,attempt:failures,delayMs:null,retainedActive:false};
-    failed.add(id);
+    if(id===latestCandidate)failedCandidate=id;
     if (active?.id === id && active.socket === socket) active = null;
     failures++;
     const retry = failures <= input.maxFailures;
@@ -145,8 +148,11 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
 export function createDevelopmentRecoveryHandoff(decide:()=>DevelopmentRecoveryDecision) {
   let closed=false;
   return {
-    request(): Readonly<{kind:"development";delayMs:number}|{kind:"stopped"}> | null {
+    request(maintenancePaused=false): Readonly<{kind:"development";delayMs:number}|{kind:"stopped"}|{kind:"deferred"}> | null {
       if(closed)return null;
+      // Do not retire the controller or consume recovery budget while an
+      // authenticated local/background generation or save owns the revision.
+      if(maintenancePaused)return {kind:"deferred"};
       closed=true;
       const decision=decide();
       return decision.retry && decision.delayMs!==null

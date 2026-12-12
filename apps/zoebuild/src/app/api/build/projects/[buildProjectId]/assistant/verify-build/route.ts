@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
+import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
 import { BuildAccessError, getBuildProjectCommand, resolveBuildAccess } from "@zoeskoul/build-application";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { prisma } from "@zoeskoul/platform-server/prisma";
@@ -15,52 +17,6 @@ function reply(requestId: string, data: Record<string, unknown>, status = 200) {
   response.headers.set("Cache-Control", "no-store");
   response.headers.set("X-Request-Id", requestId);
   return response;
-}
-
-// Temporary U17 private-pilot capability. No FeatureGrant changes and no
-// authorization for AI editing, publishing or arbitrary source submissions.
-async function allowPrivateSavedWorkerPilot(req: Request, ownerId: string, projectId: string, version: number): Promise<boolean> {
-  const env = process.env;
-  const origin = new URL(req.url).origin;
-  const nonce = env.AI4B4E2E_TEST_NONCE;
-  if (env.NODE_ENV !== "development" ||
-      (origin !== "http://localhost:3004" && origin !== "http://127.0.0.1:3004") ||
-      env.AI4B4E2P_BROWSER_CONFIRM !== "LOCAL_BROWSER_ONLY" ||
-      env.AI4B4E2E_CONFIRM !== "EPHEMERAL_ONLY" ||
-      env.AI4B4E2E_TEST_DATABASE_NAME !== "zoebuild_ai4b4e2e_test_13c8dff8ffe2" ||
-      env.ZOEBUILD_MANAGED_R2_READS !== "1" ||
-      env.ZOEBUILD_PUBLISH_ENABLED !== "0" ||
-      projectId !== "cmwqiqnly0002eldlcafn1xjx" ||
-      env.ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID !== projectId ||
-      version !== 7 || !nonce || !/^[a-f0-9]{32}$/.test(nonce)) return false;
-  try {
-    const db = new URL(env.DATABASE_URL || "");
-    if (!(["postgresql:", "postgres:"].includes(db.protocol)) ||
-        db.hostname !== "127.0.0.1" || db.port !== "55432" ||
-        db.pathname !== "/zoebuild_ai4b4e2e_test_13c8dff8ffe2") return false;
-    const rows = await prisma.$queryRaw<Array<{allowed: boolean}>>`
-      SELECT (current_database() = 'zoebuild_ai4b4e2e_test_13c8dff8ffe2'
-        AND inet_server_addr() = '127.0.0.1'::inet AND inet_server_port() = 55432
-        AND NOT pg_is_in_recovery()
-        AND (SELECT count(*) FROM public."__ai4b4e2e_guard") = 1
-        AND EXISTS (SELECT 1 FROM public."__ai4b4e2e_guard" WHERE nonce = ${nonce})
-        AND (SELECT count(*) FROM public."User") = 1
-        AND EXISTS (SELECT 1 FROM public."User" WHERE id = ${ownerId})
-        AND (SELECT count(*) FROM public."BuildProject") = 1
-        AND (SELECT count(*) FROM public."__ai4b4e2p_browser_guard") = 1
-        AND EXISTS (SELECT 1 FROM public."__ai4b4e2p_browser_guard"
-          WHERE "ownerId" = ${ownerId} AND "projectId" = ${projectId} AND nonce = ${nonce})
-        AND EXISTS (SELECT 1 FROM public."BuildProject" b
-          JOIN public."CodeProject" c ON c.id = b."codeProjectId"
-          WHERE b.id = ${projectId} AND b."stackId" = 'tanstack-start-v1'
-          AND c."ownerId" = ${ownerId} AND c.visibility::text = 'private'
-          AND c."shareToken" IS NULL AND c."archivedAt" IS NULL
-          AND c."currentVersion" = ${version}::int)
-      ) AS allowed`;
-    return rows.length === 1 && rows[0]?.allowed === true;
-  } catch {
-    return false;
-  }
 }
 
 /** Build-only check of the canonical *saved* source. Never accepts client edits,
@@ -87,18 +43,27 @@ export async function POST(req: Request, ctx: {params: Promise<{buildProjectId: 
   const requestedVersion=(body as {sourceVersion:number}).sourceVersion;
   const {buildProjectId}=await ctx.params;
   try {
-    const privateSavedWorkerPilot = await allowPrivateSavedWorkerPilot(req, access.userId, buildProjectId, requestedVersion);
-    if (!canEditWithAi && !privateSavedWorkerPilot)
-      return reply(requestId,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"},403);
+    // Use the same scoped, read-only policy as reviewed source application.
+    // A Free account has no legacy AI FeatureGrant. No AI price approval,
+    // credit reservation or provider call belongs in saved-source verification.
+    const freeFunding = access.entitlements.length===0;
+    if (freeFunding) {
+      const admission = await authorizeV1FreeTextOperation(access,"edit");
+      if (admission.kind === "denied") return reply(requestId,{ok:false,code:admission.code},admission.status);
+    } else {
+      const denial = await checkV1Feature(access.userId,"ai_edit");
+      if (denial) return reply(requestId,{ok:false,code:denial.code},denial.status);
+      if (!canEditWithAi) return reply(requestId,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"},403);
+    }
     const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma)});
     if (!project) return reply(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     if (project.status === "archived") return reply(requestId,{ok:false,code:"BUILD_PROJECT_ARCHIVED"},409);
     if (project.sourceVersion !== requestedVersion)
       return reply(requestId,{ok:false,code:"BUILD_VERIFY_STALE",message:"Source version changed. Reload before verifying."},409);
-    // Rollout is server-owned and retains the existing Build AI edit entitlement
-    // for ordinary manual verification. This never grants AI or publish access.
-    const general = process.env.ZOEBUILD_GENERAL_WORKER_VERIFICATION === "1" && canEditWithAi;
-    if (project.stackId === "tanstack-start-v1" && project.specification && (general || privateSavedWorkerPilot)) {
+    // Retain the server-owned Worker rollout and exact saved-source boundary.
+    // The scoped Free admission above authorizes only this TanStack build check.
+    const general = canEditWithAi || freeFunding;
+    if (project.stackId === "tanstack-start-v1" && project.specification && general) {
       const verification = await verifyTanstackWorkerEditCandidate({
         userId: access.userId, buildProjectId, workspace: project.workspace,
         edits: [], specification: project.specification, sourceVersion: project.sourceVersion,
@@ -113,15 +78,13 @@ export async function POST(req: Request, ctx: {params: Promise<{buildProjectId: 
       if (!current) return reply(requestId,{ok:false,code:"BUILD_VERIFY_STALE",message:"Source or project access changed. Reload before verifying."},409);
       return reply(requestId, {ok:true, verification});
     }
-    if (!canEditWithAi)
-      return reply(requestId,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"},403);
     // Expose only bounded capability codes, after the existing owner/version fence.
     if (project.stackId === "tanstack-start-v1") {
       if (!project.specification)
         return reply(requestId,{ok:false,code:"BUILD_VERIFY_SPECIFICATION_MISSING"},422);
       return reply(requestId,{ok:false,code:"BUILD_VERIFY_WORKER_DISABLED"},422);
     }
-    if (project.stackId !== "react-vite-v1" || !project.specification)
+    if (!canEditWithAi || freeFunding || project.stackId !== "react-vite-v1" || !project.specification)
       return reply(requestId,{ok:false,code:"BUILD_VERIFY_STACK_UNSUPPORTED"},422);
     const verification=await verifyZoeReactCandidateAtRunner({
       userId:access.userId,buildProjectId,workspace:project.workspace,edits:[],

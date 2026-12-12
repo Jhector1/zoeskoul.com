@@ -53,6 +53,9 @@ export function getConfiguredBrowserOrigins(): Set<string> {
     [
       process.env.STUDENT_APP_ORIGIN,
       process.env.NEXT_PUBLIC_STUDENT_APP_ORIGIN,
+      // Exact ZoeBuild editor origin, including the native HTTPS development
+      // origin. This is configuration-owned; no localhost wildcard is trusted.
+      process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN,
       process.env
         .NEXT_PUBLIC_ZOESKOUL_ADDITIONAL_TRUSTED_BROWSER_ORIGINS,
       // Server-owned allow-list for external auth return origins.

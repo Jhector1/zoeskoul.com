@@ -7,7 +7,7 @@ import { verifyTanstackWorkerBuildReceipt } from "./zoeTanstackWorkerReceipt";
 // A compiled release candidate, NOT an active deployment. Only a trusted
 // owner-scoped service may call this with a service-authenticated Runner response.
 export type TanstackPublishArtifactReference = Readonly<{
-  kind: "worker-bundle-v1";
+  kind: "node-server-bundle-v1";
   ownerId: string;
   buildProjectId: string;
   sourceVersion: number;
@@ -41,11 +41,15 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
   const snapshotSha256 = sha(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}));
   requireValid(execution?.result?.snapshotSha256 === snapshotSha256);
   const receipt = verifyTanstackWorkerBuildReceipt({request, execution});
-  requireValid(receipt.runtimeSmoke?.state !== "failed");
+  requireValid(receipt.runtimeSmoke?.state === "passed");
+  // A compiled dist alone is not a deployable Node release. Fail before R2
+  // writes if no exact runtime dependency tree was observed by the Runner.
+  requireValid(receipt.runtimeDependencies);
   const artifact = execution.result.artifact;
   requireValid(artifact.files.every(file => file.path.length <= 1024));
   // Explicit field projection: never persist unknown Runner properties or raw source.
-  const bundle = {kind:"worker-bundle-v1",buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,snapshotSha256,
+  const bundle = {kind:"node-server-bundle-v1",buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,snapshotSha256,
+    runtimeDependencies:receipt.runtimeDependencies,
     artifact:{type:artifact.type,serverOutputPath:artifact.serverOutputPath,assetsOutputPath:artifact.assetsOutputPath,
       entrypoint:artifact.entrypoint,sha256:artifact.sha256,totalBytes:artifact.totalBytes,
       files:artifact.files.map(file=>({path:file.path,encoding:file.encoding,data:file.data}))}};
@@ -58,6 +62,6 @@ export async function stageTanstackPublishArtifact(input: Readonly<{
   await store.putIfAbsent({key,bytes,mimeType:"application/json",sha256:objectSha256});
   const readback = await store.read(key);
   requireValid(readback && readback.byteLength === bytes.byteLength && sha(readback) === objectSha256);
-  return {kind:"worker-bundle-v1",...identity,snapshotSha256,objectKey:key,
+  return {kind:"node-server-bundle-v1",...identity,snapshotSha256,objectKey:key,
     artifactBytes:receipt.artifactBytes,artifactFiles:receipt.artifactFiles};
 }

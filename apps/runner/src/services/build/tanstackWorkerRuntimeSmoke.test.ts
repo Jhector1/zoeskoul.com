@@ -1,25 +1,29 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {STANDALONE_RENDER_SMOKE_CHECKS} from "@zoeskoul/build-executor-contracts";
+import {type StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TanstackWorkerArtifactV1 } from "@zoeskoul/build-executor-contracts";
-const m=vi.hoisted(()=>({relay:vi.fn(),pilotEnabled:vi.fn(),create:vi.fn(),start:vi.fn(),remove:vi.fn(),inspect:vi.fn(),fetch:vi.fn(),probe:vi.fn(),retire:vi.fn(),read:vi.fn()}));
+const m=vi.hoisted(()=>({browserRpc:vi.fn(),api:vi.fn(),attach:vi.fn(),relay:vi.fn(),pilotEnabled:vi.fn(),create:vi.fn(),start:vi.fn(),remove:vi.fn(),inspect:vi.fn(),fetch:vi.fn(),probe:vi.fn(),probeDatabase:vi.fn(),retire:vi.fn(),read:vi.fn()}));
 vi.mock("../docker/dockerClient.js",()=>({docker:{createContainer:m.create}}));
-vi.mock("./executeProductionBuild.js",()=>({buildProductionBuildContainerOptions:({command}: {command:readonly string[]})=>({
-  Image:"fixture", Cmd:[...command], Env:["RUNNER_EXEC_MODE=oneshot"], User:"1000:0", Labels:{},
-  HostConfig:{Binds:[],NetworkMode:"none",Privileged:false,ReadonlyRootfs:true,CapDrop:["ALL"],SecurityOpt:["no-new-privileges:true"],Memory:1024,MemorySwap:1024,CpuQuota:100000,CpuPeriod:100000,PidsLimit:64,Tmpfs:{"/tmp":"rw,noexec,nosuid,size=256m"}},
+vi.mock("./executeProductionBuild.js",()=>({buildProductionBuildContainerOptions:({command,immutableImageId,dependencyLease}: {command:readonly string[];immutableImageId?:string;dependencyLease?:{nodeModulesDir:string}})=>({
+  Image:immutableImageId??"fixture", Cmd:[...command], Env:["RUNNER_EXEC_MODE=oneshot"], User:"1000:0", Labels:{},
+  HostConfig:{Binds:["/workspaces/fixture:/workspace:rw",...(dependencyLease?[`${dependencyLease.nodeModulesDir}:/workspace/node_modules:ro`]:[])],NetworkMode:"none",Privileged:false,ReadonlyRootfs:true,CapDrop:["ALL"],SecurityOpt:["no-new-privileges:true"],Memory:1024,MemorySwap:1024,CpuQuota:100000,CpuPeriod:100000,PidsLimit:64,Tmpfs:{"/tmp":"rw,noexec,nosuid,size=256m"}},
 })}));
-vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchTanstackHttpInsideSandbox:m.fetch,probeTanstackListenerInsideSandbox:m.probe,retireTanstackHttpWorker:m.retire}));
+vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchStandaloneBrowserInsideSandbox:m.browserRpc,fetchTanstackHttpInsideSandbox:m.fetch,probeTanstackListenerInsideSandbox:m.probe,probeStandaloneDatabaseInsideSandbox:m.probeDatabase,retireTanstackHttpWorker:m.retire,verifyStandalonePrivateApiInsideSandbox:m.api}));
+vi.mock("./standaloneDatabaseSandbox.js",()=>({attachStandaloneDatabaseSandbox:m.attach}));
 vi.mock("./tanstackWorkerArtifact.js",()=>({readTanstackWorkerArtifact:m.read}));
 vi.mock("./tanstackWorkerBrowserPilot.js",()=>({serveWorkerBrowserPilot:m.relay,workerBrowserPilotEnabled:m.pilotEnabled,WORKER_BROWSER_PILOT_MAX_MS:45_000}));
 import { runTanstackWorkerRuntimeSmoke, workerSmokeContainerOptions } from "./tanstackWorkerRuntimeSmoke.js";
 const b64=(s:string)=>Buffer.from(s).toString("base64");
-const artifact:TanstackWorkerArtifactV1={type:"worker-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"index.js",sha256:"a".repeat(64),totalBytes:1,
- files:[{path:"server/wrangler.json",encoding:"base64",data:b64(JSON.stringify({main:"index.js",compatibility_date:"2026-10-01",compatibility_flags:["nodejs_compat"],assets:{directory:"../client"}}))},
+const artifact:TanstackWorkerArtifactV1={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:1,
+ files:[{path:"server/server.js",encoding:"base64",data:b64("export default {fetch(){}}")},
  {path:"client/assets/app.js",encoding:"base64",data:b64("js")},{path:"client/assets/app.css",encoding:"base64",data:b64("css")}]};
 const run=()=>{const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
  return {onContainerCreated,onContainerRemoved,promise:runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated,onContainerRemoved})};};
 const reply=(body:string,type:string,status=200)=>({status,headers:{"content-type":type},bodyBase64:b64(body)});
+afterEach(()=>vi.unstubAllEnvs());
 beforeEach(()=>{
- vi.resetAllMocks();m.create.mockResolvedValue({id:"container",start:m.start,remove:m.remove,inspect:m.inspect});
- m.start.mockResolvedValue(undefined);m.remove.mockResolvedValue(undefined);m.probe.mockResolvedValue(true);m.retire.mockResolvedValue(undefined);m.read.mockResolvedValue(artifact);
+ vi.resetAllMocks();vi.stubEnv("ZOEBUILD_APP_DB_VERIFICATION_API_PLAN_SHA256",undefined);m.create.mockResolvedValue({id:"container",start:m.start,remove:m.remove,inspect:m.inspect});
+ m.start.mockResolvedValue(undefined);m.remove.mockResolvedValue(undefined);m.probe.mockResolvedValue(true);m.probeDatabase.mockResolvedValue(true);m.retire.mockResolvedValue(undefined);m.read.mockResolvedValue(artifact);
  m.fetch.mockImplementation(async (_id:string,request:{path:string})=>{
   switch(request.path){case "/":return reply('<html><head><link href="/assets/app.css"></head><body><script src="/assets/app.js"></script></body></html>',"text/html");
   case "/api/health":return reply('{"ok":true,"service":"generated-application"}',"application/json");
@@ -80,4 +84,167 @@ it("never exposes the operator relay for general runtime verification",async()=>
   const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
   await expect(runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated,onContainerRemoved,general:true})).resolves.toMatchObject({state:"passed"});
   expect(m.relay).not.toHaveBeenCalled();expect(m.pilotEnabled).not.toHaveBeenCalled();
+});
+
+it("reports only a real general-lane HTTP 500 as bounded home-route evidence",async()=>{
+  m.fetch.mockResolvedValueOnce(reply("PRIVATE_RUNTIME_ERROR","text/html",500));
+  const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
+  const result=await runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated,onContainerRemoved,general:true});
+  expect(result).toEqual({state:"failed",stage:"ssr",artifactSha256:artifact.sha256,homeStatus:500});
+  expect(JSON.stringify(result)).not.toContain("PRIVATE_RUNTIME_ERROR");
+  expect(m.remove).toHaveBeenCalledWith({force:true});
+  expect(m.relay).not.toHaveBeenCalled();
+});
+it("does not misclassify a transport failure as an HTTP application response",async()=>{
+  m.fetch.mockRejectedValueOnce(Error("transport unavailable"));
+  const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
+  await expect(runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated,onContainerRemoved,general:true}))
+    .resolves.toEqual({state:"failed",stage:"ssr",artifactSha256:artifact.sha256,ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"unknown"}});
+});
+
+
+it("requires actual candidate browser evidence when the general lane requests it",async()=>{
+  const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
+  const verifyBrowser=vi.fn(async()=>({kind:"verified" as const}));
+  const result=await runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated,onContainerRemoved,general:true,verifyBrowser});
+  expect(result).toMatchObject({state:"passed",browserSmoke:"passed",artifactSha256:artifact.sha256});
+  expect(verifyBrowser).toHaveBeenCalledTimes(1);
+  expect(verifyBrowser).toHaveBeenCalledWith(expect.any(Function),85_000);
+  expect(verifyBrowser.mock.invocationCallOrder[0]).toBeLessThan(m.remove.mock.invocationCallOrder[0]!);
+});
+it("distinguishes a confirmed page exception from unavailable verification",async()=>{
+  const base={workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated:vi.fn(async()=>{}),onContainerRemoved:vi.fn(async()=>{}),general:true as const};
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>({kind:"verification-rejected",code:"BROWSER_PAGE_EXCEPTION"})})).resolves.toEqual({state:"failed",stage:"browser",artifactSha256:artifact.sha256,browserDiagnostic:"BROWSER_PAGE_EXCEPTION"});
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>({kind:"verification-rejected",code:"BROWSER_HYDRATION_MISMATCH"})})).resolves.toEqual({state:"failed",stage:"browser",artifactSha256:artifact.sha256,browserDiagnostic:"BROWSER_HYDRATION_MISMATCH"});
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>({kind:"verification-rejected",code:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"})})).resolves.toEqual({state:"failed",stage:"browser",artifactSha256:artifact.sha256,browserDiagnostic:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"});
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>{throw Error("unavailable")}})).resolves.toEqual({state:"failed",stage:"browser",artifactSha256:artifact.sha256,browserDiagnostic:"BROWSER_RENDERER_UNAVAILABLE"});
+});
+
+
+it("retains only bounded general-lane SSR response evidence",async()=>{
+  const base={workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated:vi.fn(async()=>{}),onContainerRemoved:vi.fn(async()=>{}),general:true as const};
+  for(const [response,expected] of [
+    [reply("PRIVATE_PAYLOAD","text/html",503),{code:"SSR_HTTP_STATUS",status:503}],
+    [reply("PRIVATE_PAYLOAD","application/json"),{code:"SSR_CONTENT_TYPE"}],
+    [reply("<html><body>PRIVATE_PAYLOAD</body></html>","text/html"),{code:"SSR_DOCUMENT_INCOMPLETE"}],
+  ] as const){
+    m.fetch.mockResolvedValueOnce(response);
+    const result=await runTanstackWorkerRuntimeSmoke(base);
+    expect(result).toEqual({state:"failed",stage:"ssr",artifactSha256:artifact.sha256,ssrDiagnostic:expected});
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_PAYLOAD");
+  }
+  const error=Object.assign(Error("PRIVATE_PAYLOAD"),{name:"TanstackPreviewTransportError",stage:"deadline"});
+  m.fetch.mockRejectedValueOnce(error);
+  await expect(runTanstackWorkerRuntimeSmoke(base)).resolves.toMatchObject({state:"failed",stage:"ssr",ssrDiagnostic:{code:"SSR_TRANSPORT_FAILURE",stage:"deadline"}});
+});
+
+it("binds functional success and failure to the exact plan and refuses a smoke-only result",async()=>{
+  const browserChecks=[{op:"assert-text",text:"Ready"}] as const;
+  const base={workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated:vi.fn(async()=>{}),onContainerRemoved:vi.fn(async()=>{}),general:true as const,browserChecks};
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>({kind:"verified",functionalSteps:1})})).resolves.toMatchObject({state:"passed",functionalVerification:{stepsPassed:1,planSha256:expect.stringMatching(/^[a-f0-9]{64}$/)}});
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>({kind:"verified"})})).resolves.toEqual({state:"failed",stage:"browser",artifactSha256:artifact.sha256,browserDiagnostic:"BROWSER_RENDERER_UNAVAILABLE"});
+  await expect(runTanstackWorkerRuntimeSmoke({...base,verifyBrowser:async()=>({kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:0})})).resolves.toMatchObject({state:"failed",stage:"browser",browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalVerification:{failedStep:0,planSha256:expect.stringMatching(/^[a-f0-9]{64}$/)}});
+});
+
+
+it("keeps the dependency mount readonly and image pinned through runtime smoke",async()=>{
+  const lease={nodeModulesDir:`/workspaces/.zoebuild-preview-dependency-layers-v1/${"a".repeat(64)}/node_modules`,release:vi.fn()};
+  const immutableImageId=`sha256:${"b".repeat(64)}`;
+  await expect(runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",
+    onContainerCreated:vi.fn(async()=>{}),onContainerRemoved:vi.fn(async()=>{}),
+    dependencies:{immutableImageId,dependencyLease:lease}})).resolves.toMatchObject({state:"passed"});
+  expect(m.create).toHaveBeenCalledWith(expect.objectContaining({Image:immutableImageId,
+    HostConfig:expect.objectContaining({Binds:["/workspaces/fixture:/workspace:ro",`${lease.nodeModulesDir}:/workspace/node_modules:ro`],NetworkMode:"none"})}));
+  expect(lease.release).not.toHaveBeenCalled(); // caller owns the lease through all stages
+});
+
+describe("Private database runtime smoke",()=>{
+ const scope={ownerKey:`u:${"a".repeat(64)}`,projectId:"pilot-project",sourceVersion:2,environment:"verification" as const,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"b".repeat(64)};
+ function databaseRun(){
+  const close=vi.fn(async()=>{}),isOpen=vi.fn(()=>true),binding={close,isOpen},open=vi.fn(async()=>binding);
+  m.attach.mockImplementation(async options=>({...options,Env:[...options.Env,"DATABASE_URL=fixture"],HostConfig:{...options.HostConfig,Mounts:[{Type:"bind",Target:"/run/zoe-app-db",ReadOnly:true}]}}));
+  m.browserRpc.mockResolvedValue({status:200,headers:{"content-type":"application/json"},bodyBase64:b64("{}"),setCookies:[]});
+  const input={workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated:vi.fn(async()=>{}),onContainerRemoved:vi.fn(async()=>{}),general:true as const,
+   dependencies:{immutableImageId:`sha256:${"a".repeat(64)}`},browserChecks:[{op:"click" as const,role:"button" as const,name:"Save"},{op:"assert-text" as const,text:"fixture"}],verifyBrowser:vi.fn(async(_get:unknown,_window:unknown,statefulGet?:Parameters<NonNullable<Parameters<typeof runTanstackWorkerRuntimeSmoke>[0]["verifyBrowser"]>>[2])=>{if(!statefulGet)throw Error("missing private relay");await statefulGet({kind:"browser-request",path:"_serverFn/"+"a".repeat(64),method:"POST",accept:"application/json",contentType:"application/json",cookie:"",bodyBase64:b64("{}")});return {kind:"verified" as const,functionalSteps:2};}),databaseRuntime:{scope,openRuntimeBinding:open}};
+  return {input,open,close,isOpen,binding};
+ }
+ it("requires browser verification before opening a relay",async()=>{
+  const f=databaseRun();await expect(runTanstackWorkerRuntimeSmoke({...f.input,verifyBrowser:undefined})).resolves.toMatchObject({state:"failed",stage:"configuration"});expect(f.open).not.toHaveBeenCalled();expect(m.create).not.toHaveBeenCalled();
+ });
+ it("binds runtime only, disables candidate logs, and closes before artifact attestation",async()=>{
+  const f=databaseRun();await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"passed",browserSmoke:"passed",functionalVerification:{stepsPassed:2}});
+  expect(m.attach).toHaveBeenCalledWith(expect.objectContaining({HostConfig:expect.objectContaining({NetworkMode:"none",LogConfig:{Type:"none",Config:{}}})}),f.binding,"runtime",scope);
+  expect(f.close).toHaveBeenCalledOnce();expect(f.close.mock.invocationCallOrder[0]).toBeLessThan(m.read.mock.invocationCallOrder[0]!);
+ });
+ it("revokes transport even on create failure or unconfirmed teardown",async()=>{
+  let f=databaseRun();m.create.mockRejectedValueOnce(Error("create failed"));await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed"});expect(f.close).toHaveBeenCalledOnce();
+  f=databaseRun();m.remove.mockRejectedValueOnce(Error("remove failed"));await expect(runTanstackWorkerRuntimeSmoke(f.input)).rejects.toThrow();expect(f.close).toHaveBeenCalledOnce();expect(f.input.onContainerRemoved).not.toHaveBeenCalled();
+ });
+ it("rejects obsolete API plans before opening a database relay even with stale environment pins",async()=>{
+  const f=databaseRun();const apiChecks:StandalonePrivateApiCheck[]=[{method:"POST",path:"/api/login",session:"a",status:200,expectJson:{keys:["ok"],value:true}}];
+  vi.stubEnv("ZOEBUILD_APP_DB_VERIFICATION_API_PLAN_SHA256","a".repeat(64));
+  await expect(runTanstackWorkerRuntimeSmoke({...f.input,databaseRuntime:{...f.input.databaseRuntime,apiChecks}})).resolves.toMatchObject({state:"failed",stage:"configuration"});
+  expect(f.open).not.toHaveBeenCalled();expect(m.api).not.toHaveBeenCalled();
+ });
+ it("requires a real successful scoped browser POST and real SSR readiness without a REST health route",async()=>{
+  const f=databaseRun();
+  vi.stubEnv("ZOEBUILD_APP_DB_VERIFICATION_STATEFUL_BROWSER_SCOPE","obsolete-unrelated-identity");
+  const browserChecks=[{op:"click" as const,role:"button" as const,name:"Save"},{op:"assert-text" as const,text:"fixture"}];
+  const input={...f.input,browserChecks};
+  await expect(runTanstackWorkerRuntimeSmoke({...input,verifyBrowser:async()=>({kind:"verified",functionalSteps:2})})).resolves.toMatchObject({state:"failed",stage:"browser"});
+  m.browserRpc.mockResolvedValue({status:200,headers:{"content-type":"application/json"},bodyBase64:b64("{}"),setCookies:[]});
+  await expect(runTanstackWorkerRuntimeSmoke({...input,verifyBrowser:async(_get,_window,statefulGet)=>{
+   if(!statefulGet)throw Error("missing scoped relay");
+   await statefulGet({kind:"browser-request",path:"_serverFn/"+"a".repeat(64),method:"POST",accept:"application/json",contentType:"application/json",cookie:"",bodyBase64:b64("{}")});
+   return {kind:"verified",functionalSteps:2};
+  }})).resolves.toMatchObject({state:"passed",functionalVerification:{stepsPassed:2}});
+  expect(m.fetch.mock.calls.map(c=>c[1].path)).not.toContain("/api/health");expect(m.api).not.toHaveBeenCalled();expect(m.browserRpc).toHaveBeenCalledOnce();
+ });
+ it("checks real rendering and database reachability without a functional mutation",async()=>{
+  const f=databaseRun(),input={...f.input,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS};
+  const result=await runTanstackWorkerRuntimeSmoke({...input,verifyBrowser:async()=>({kind:"verified",functionalSteps:2})});
+  expect(result).toMatchObject({state:"passed",browserSmoke:"passed",standaloneRenderSmoke:true});
+  expect(result).not.toHaveProperty("functionalVerification");expect(m.browserRpc).not.toHaveBeenCalled();
+  expect(m.probeDatabase).toHaveBeenCalledOnce();expect(f.close).toHaveBeenCalledOnce();
+  const blocked=databaseRun();
+  await expect(runTanstackWorkerRuntimeSmoke({...blocked.input,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS})).resolves.toMatchObject({state:"failed",stage:"browser"});
+  expect(m.browserRpc).not.toHaveBeenCalled();
+  const lost=databaseRun();m.probeDatabase.mockResolvedValueOnce(false);
+  await expect(runTanstackWorkerRuntimeSmoke({...lost.input,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS,verifyBrowser:async()=>({kind:"verified",functionalSteps:2})})).resolves.toMatchObject({state:"failed",stage:"health"});
+ });
+ it("cannot return passed evidence from a revoked runtime lease",async()=>{
+  const f=databaseRun();f.isOpen.mockReturnValue(false);await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed"});expect(f.close).toHaveBeenCalledOnce();
+ });
+ it("logs explicit browser rejection with the bounded failed step and never starts API",async()=>{
+  const f=databaseRun();const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  try{
+   const result=await runTanstackWorkerRuntimeSmoke({...f.input,verifyBrowser:async()=>({kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:0})});
+   expect(result).toMatchObject({state:"failed",stage:"browser",browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED"});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"browser",reason:"browser-rejected",browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED",failedStep:0});
+   expect(m.api).not.toHaveBeenCalled();
+  }finally{log.mockRestore();}
+ });
+ it("distinguishes a passed browser followed by a revoked runtime lease",async()=>{
+  const f=databaseRun();f.isOpen.mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  try{
+   await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed"});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"browser-passed",stage:"browser",browserSteps:2});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"browser",reason:"runtime-lease-revoked"});
+   expect(m.api).not.toHaveBeenCalled();
+  }finally{log.mockRestore();}
+ });
+ it("does not start browser verification when the exact private database is unreachable",async()=>{
+  const f=databaseRun();m.probeDatabase.mockResolvedValueOnce(false);
+  await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed",stage:"health"});
+  expect(f.input.verifyBrowser).not.toHaveBeenCalled();
+  expect(f.close).toHaveBeenCalledOnce();
+ });
+ it("does not log arbitrary browser exception text",async()=>{
+  const f=databaseRun();const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  try{
+   await expect(runTanstackWorkerRuntimeSmoke({...f.input,verifyBrowser:async()=>{throw Error("PRIVATE_PAYLOAD");}})).resolves.toMatchObject({state:"failed"});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"browser",reason:"browser-unavailable",browserDiagnostic:"BROWSER_RENDERER_UNAVAILABLE"});
+   expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_PAYLOAD");
+  }finally{log.mockRestore();}
+ });
 });

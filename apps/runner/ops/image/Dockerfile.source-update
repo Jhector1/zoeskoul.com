@@ -1,0 +1,31 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG RUNTIME_UID=1001
+ARG RUNTIME_GID=1001
+
+USER 0:0
+COPY --chown=0:0 runner-source-overlay.tar /tmp/runner-source-overlay.tar
+COPY --chown=0:0 extract-source-update.py /tmp/extract-source-update.py
+
+# The host-side builder pins the exact parent image ID and verifies the
+# lockfile digest before this stage runs. Validate the archive again inside the
+# build, extract only repository-owned runtime source, and normalize the
+# restrictive archive modes before returning to the canonical non-root user.
+RUN set -eux; \
+  umask 022; \
+  overlay=$(mktemp -d); \
+  python3 /tmp/extract-source-update.py /tmp/runner-source-overlay.tar "$overlay"; \
+  for path in $(python3 /tmp/extract-source-update.py roots); do \
+    rm -rf "/$path"; \
+    mv "$overlay/$path" "/$path"; \
+  done; \
+  mv "$overlay/app/.zoebuild-runner-source-overlay" /app/.zoebuild-runner-source-overlay; \
+  rm -rf "$overlay"; \
+  rm /tmp/runner-source-overlay.tar /tmp/extract-source-update.py; \
+  test -r /app/apps/runner/dist/server.js; \
+  test -x /app/apps/runner; \
+  test -r /app/.zoebuild-runner-source-overlay
+
+WORKDIR /app/apps/runner
+USER ${RUNTIME_UID}:${RUNTIME_GID}

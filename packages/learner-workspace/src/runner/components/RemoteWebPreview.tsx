@@ -462,6 +462,7 @@ export default function RemoteWebPreview(props: {
     const documentIsSlow = Boolean(iframeSrc && activeSrc !== iframeSrc &&
         frameSources.includes(iframeSrc) && slowDocumentSrc === iframeSrc);
     const statusLabel =
+        preview.initialApplication && !preview.src ? "Initial application" :
         preview.state === "error" ? "Preview unavailable" :
         renderProblem ? "Preview not rendered" :
         navigationWarning ? "Route not verified" :

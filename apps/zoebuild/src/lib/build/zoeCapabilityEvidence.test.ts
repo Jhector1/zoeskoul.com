@@ -27,6 +27,14 @@ describe("Zoé server-owned capability awareness", () => {
     expect(reality.operations.isolatedProductionBuild).toBe("implemented-but-not-run");
     expect(reality.operations.compiledSitePublish).toContain("unavailable");
   });
+  it("distinguishes independent allocation from schema and runtime readiness",()=>{
+    for(const state of ["unknown","allocated","not-provisioned","reconciliation-required"] as const){
+      const evidence=buildZoeCapabilityEvidence({...input,developmentDatabase:state});
+      expect(evidence.applicationDatabase.developmentAllocation).toBe(state);
+      expect(evidence.applicationDatabase.runtimeBinding).toBe("not-admitted-for-project-execution");
+      expect(evidence.operations.backendIntegration).toContain("separately-authorized");
+    }
+  });
   it("does not turn a directory listing into a connected or executable service", () => {
     const reality=buildZoeCapabilityEvidence(input);
     expect(reality.providerDirectory.some(category=>category.providers.some(p=>p.id==="square"))).toBe(true);
@@ -45,6 +53,23 @@ describe("Zoé server-owned capability awareness", () => {
     expect(reality.operations.domainRegistration).toContain("not-established");
     expect(reality.evidenceLimits.join(" ")).toContain("not a live Runner health check");
   });
+  it("distinguishes observed Shopify setup from runtime admission",()=>{
+    const provider={id:"shopify",executableCapabilities:[],connectionRequired:true};
+    const active={provider:"shopify",environment:"test",status:"active",storefrontConfigured:true};
+    const evidence=buildZoeCapabilityEvidence({...input,runtimeProviders:[provider],connections:[active]});
+    expect(evidence.commerce.shopifyTestSetup).toBe("storefront-configured");
+    expect(evidence.commerce.providers[0]?.executableCapabilities).toEqual([]);
+    expect(buildZoeCapabilityEvidence({...input,connections:[{...active,storefrontConfigured:false}]}).commerce.shopifyTestSetup).toBe("authorization-only");
+    expect(buildZoeCapabilityEvidence({...input,commerceLookup:"failed",connections:[active]}).commerce.shopifyTestSetup).toBe("unknown");
+    expect(buildZoeCapabilityEvidence({...input,connections:[{...active,environment:"live"}]}).commerce.shopifyTestSetup).toBe("not-connected");
+  });
+  it("observes complete test routing independently of execution success",()=>{
+    const routes=["catalog","inventory","cart","orders","checkout","payments"].map(capability=>({provider:"shopify",environment:"test",capability,connected:true}));
+    expect(buildZoeCapabilityEvidence({...input,routes}).commerce.shopifyPreviewRouting).toBe("complete-test-routing-observed");
+    expect(buildZoeCapabilityEvidence({...input,routes:routes.slice(1)}).commerce.shopifyPreviewRouting).toBe("not-complete");
+    expect(buildZoeCapabilityEvidence({...input,routes,commerceLookup:"failed"}).commerce.shopifyPreviewRouting).toBe("unknown");
+  });
+  it("separates editor content operations from AI writes",()=>{const e=buildZoeCapabilityEvidence(input);expect(e.commerce.shopifyContent.ownerWrites).toContain("explicit-merchant-confirmation");expect(e.commerce.shopifyContent.agentWrites).toBe("not-available");expect(e.commerce.shopifyContent.liveAcceptance).toBe("not-asserted");expect(ZOE_CAPABILITY_CONVERSATION_POLICY).not.toContain("Do not claim uploads, schema creation or content writes are available");});
   it("keeps database failures unknown instead of guessing no provider connection", () => {
     const reality=buildZoeCapabilityEvidence({...input,commerceLookup:"failed"});
     expect(reality.commerce.providers.find(p=>p.id==="stripe")?.connectionObservation).toBe("unknown");
@@ -73,10 +98,22 @@ describe("Zoé server-owned capability awareness", () => {
   it("integrates reality in answer, intent and edit routes", async () => {
     const {readFileSync} = await import("node:fs");
     for(const route of ["answer","intent","edit"]){
-      const s=readFileSync(new URL(`../../app/api/build/projects/[buildProjectId]/assistant/${route}/route.ts`,import.meta.url),"utf8");
+      const s=readFileSync(new URL(route==="intent"?"./zoeAssistantIntentService.ts":route==="edit"?"./zoeAssistantEditService.ts":"./zoeAssistantAnswerService.ts",import.meta.url),"utf8");
       expect(s).toContain("resolveZoeCapabilityReality(");
       expect(s).toContain("ZOE_CAPABILITY_CONVERSATION_POLICY");
       expect(s).toContain("capabilityEvidence");
     }
   });
+});
+
+
+it("exposes the normalized facade instead of raw GraphQL assumptions",()=>{
+ for(const fragment of ["slug,title,description,imageUrl","priceMinor,compareAtPriceMinor,availableForSale","subtotalMinor,items","Errors use {ok:false,code}","collections.products ({handle,first?,after?})","products.search ({query,first?,after?})","../lib, not ../../lib"]){expect(ZOE_CAPABILITY_CONVERSATION_POLICY).toContain(fragment);}
+});
+
+it("derives the advertised commerce operations from the runtime parser's actual method set",async()=>{
+ const {NATIVE_COMMERCE_METHODS,NATIVE_PREVIEW_COMMERCE_PATH}=await import("../commerce/nativePreviewCommerceContract");
+ const e=buildZoeCapabilityEvidence(input).commerce.shopifyRuntimeContract;
+ expect(e.operations).toEqual(NATIVE_COMMERCE_METHODS);expect(e.path).toBe(NATIVE_PREVIEW_COMMERCE_PATH);expect(e.verification).toContain("read-only-candidate");
+ expect(ZOE_CAPABILITY_CONVERSATION_POLICY).toContain("supersedes old generated source");
 });

@@ -1,3 +1,4 @@
+import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
 import {NextResponse} from "next/server";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {ZOEBUILD_VERIFIED_AI_BILLING_PROFILES} from "@/lib/build/verifiedAiCreditReservationPolicy";
@@ -20,24 +21,25 @@ export async function GET(request:Request){
   if(!access.userId)return json({error:"Unauthorized"},401);
   try{
     const decision=resolveBuildAccess(access);
-    const [balance,activity,wallet]=await Promise.all([
+    const [balance,activity,wallet,localTextAcceptance]=await Promise.all([
       getAiCreditBalance({client:prisma,userId:access.userId}),
       prisma.aiCreditLedgerEntry.findMany({where:{userId:access.userId},
         select:{kind:true,availableDelta:true,reservedDelta:true,createdAt:true},
         orderBy:{createdAt:"desc"},take:12}),
       prisma.aiCreditWallet.findUnique({where:{userId:access.userId},select:{riskFrozenAt:true}}),
+      readLocalTextStatus(access),
     ]);
     return json({
       unit:"ledger_unit",creditDomain:CREDIT_DOMAINS.builder,subscriptionAvailableUnits:balance.subscriptionAvailableUnits,
       purchasedAvailableUnits:balance.purchasedAvailableUnits,reservedUnits:balance.reservedUnits,
       walletFrozen:Boolean(wallet?.riskFrozenAt),
       aiAccess:{canGenerateWithAi:decision.canGenerateWithAi,canEditWithAi:decision.canEditWithAi},
+      ...(localTextAcceptance?{localTextAcceptance}:{}),
       billingReviews:{
         modelProfilesRegistered:ZOEBUILD_VERIFIED_AI_BILLING_PROFILES.length>0,
         operationalApprovalsRegistered:ZOEBUILD_APPROVED_BILLING_OPERATIONS.length>0,
       },
-      meteringStatus:process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT==="required"
-        ? "activation_incomplete" : "not_activated",
+      meteringStatus:"required",
       creditTopUpsAvailable:false,
       activity:activity.map(item=>({kind:item.kind,availableDeltaUnits:item.availableDelta.toString(),
         reservedDeltaUnits:item.reservedDelta.toString(),at:item.createdAt.toISOString()})),

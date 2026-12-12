@@ -19,7 +19,7 @@ export function canOpenAdminRoute(access: Access, route: AdminRoute, pathname: s
 
 export function adminRouteProduct(route: AdminRoute): AdminProduct | null {
   switch (route.kind) {
-    case "zoebuild": case "zoebuild-flags": return "zoebuild";
+    case "zoebuild": case "zoebuild-capabilities": case "zoebuild-billing": return "zoebuild";
     case "health": return route.scope === "platform" ? null : route.scope;
     case "overview": case "questions": case "curriculum": case "learning-visibility":
     case "campaigns": case "learner": case "promotions":
@@ -44,7 +44,8 @@ export function getAdminNavigation(route: AdminRoute, access: Access): NavItem[]
   if (center === "zoebuild") return [
     { href: "/zoebuild", label: "Overview", active: route.kind === "zoebuild" },
     { href: "/zoebuild/health", label: "Health Center", active: route.kind === "health" },
-    { href: "/zoebuild/feature-flags", label: "Feature Flags", active: route.kind === "zoebuild-flags" },
+    { href: "/zoebuild/capabilities", label: "Capabilities & Policies", active: route.kind === "zoebuild-capabilities" },
+    { href: "/zoebuild/billing", label: "Billing plans", active: route.kind === "zoebuild-billing" },
   ];
   if (center === "zoelearning") return [
     { href: "/zoelearning", label: "Overview", active: route.kind === "overview" || route.kind === "learner" },

@@ -79,7 +79,7 @@ export function inspectPrivateMp4(bytes:Uint8Array) {
     if(kind==="vide"){
       if(width||!(entry.type==="avc1"||entry.type==="avc3"))return invalid();
       width=u16(entry.start+24,entry.end);height=u16(entry.start+26,entry.end);
-      if(!((width===1280&&height===720)||(width===720&&height===1280)))return invalid();
+      if(!((width===1280&&height===720)||(width===720&&height===1280)||(width===640&&height===360)||(width===360&&height===640)))return invalid();
       one(boxes(entry.start+78,entry.end),"avcC");
     }else if(kind==="soun"){
       if(audio||entry.type!=="mp4a")return invalid();audio=true;

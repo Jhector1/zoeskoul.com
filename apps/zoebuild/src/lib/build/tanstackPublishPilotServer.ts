@@ -1,10 +1,11 @@
+import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
 import {hasUnpublishedZoeMediaReferences} from "./zoeMediaPreviewReference";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getBuildProjectCommand, resolveBuildAccess } from "@zoeskoul/build-application";
 import { createRegisteredProductionBuildJob } from "@zoeskoul/build-preparation";
 import type { TanstackWorkerBuildExecutionResponseV1 } from "@zoeskoul/build-executor-contracts";
-import { RunnerHttpError } from "@zoeskoul/platform-server/server/runnerClient";
+import { RunnerHttpError, openRunnerRuntimeDependencyStream } from "@zoeskoul/platform-server/server/runnerClient";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { prisma } from "@zoeskoul/platform-server/prisma";
@@ -56,6 +57,7 @@ export async function runPrivatePublish(req:Request, ctx:{params:Promise<{buildP
   const {buildProjectId} = await ctx.params;
   const origin = new URL(req.url).origin;
   const production=hosted&&activate?productionHostedRequest(origin,buildProjectId,process.env):null;
+  if(production)return reply("BUILD_STANDALONE_HOSTING_NOT_READY",503);
   if (!production && ((hosted && !activate) || process.env.NODE_ENV !== "development" || process.env.ZOEBUILD_PUBLISH_ENABLED !== "0" || (!activate && !process.env.ZOEBUILD_PRIVATE_PUBLISH_PILOT)))
     return reply("BUILD_PILOT_DISABLED",404);
   if (!enforceSameOriginPost(req)) return reply("BUILD_FORBIDDEN",403);
@@ -63,7 +65,7 @@ export async function runPrivatePublish(req:Request, ctx:{params:Promise<{buildP
   // Manual staging remains pinned to one exact revision. The separate local
   // automation opt-in selects a trusted owner/project and captures its latest
   // saved revision on the server. No browser-supplied source or settings.
-  const selection=production ?? (activate ? (hosted ? hostedPublishSelection : privatePublishSelection)(origin,buildProjectId,process.env) : null);
+  const selection=activate ? (hosted ? hostedPublishSelection : privatePublishSelection)(origin,buildProjectId,process.env) : null;
   if (activate && !selection) return reply("BUILD_PILOT_DISABLED",404);
   const fenced=hosted&&activate&&selectsFencedRelease(buildProjectId,process.env);
   const retryId=req.headers.get("x-zoebuild-fenced-retry");
@@ -77,6 +79,10 @@ export async function runPrivatePublish(req:Request, ctx:{params:Promise<{buildP
     if (!access.userId) return reply("BUILD_AUTH_REQUIRED",401);
     if (activate ? access.userId!==selection!.ownerId : !allowsTanstackPublishPilot({origin,projectId:buildProjectId,sourceVersion:Number(versionText),canPublish:resolveBuildAccess(access).canPublish,userId:access.userId,env:process.env}))
       return reply("BUILD_PILOT_NOT_ENTITLED_OR_NOT_SELECTED",403);
+    // GEN8E1: authenticated activation stays unavailable until the VM consumer is upgraded.
+    if (activate) return reply("BUILD_STANDALONE_HOSTING_NOT_READY",503);
+    const paidDenial=await checkV1Feature(access.userId,"publish");
+    if(paidDenial)return reply(paidDenial.code,paidDenial.status);
     // This exact development operator lane mirrors the legacy local pilot's
     // explicit admission. It grants no production or general billing capability.
     if (fenced && !resolveBuildAccess(access).canPublish && !allowsDedicatedFencedDevOperator({
@@ -171,7 +177,15 @@ export async function runPrivatePublish(req:Request, ctx:{params:Promise<{buildP
     if (fenced) {
       if (!fencedScope||fencedGeneration===null) throw new Error("Fenced scope missing");
       stage="fenced-activate";
-      const committed=await publishFencedRelease(prisma,fencedScope,fencedGeneration,reference,bytes);
+      // Source-only until the existing activation gate is explicitly retired.
+      const verified=execution as TanstackWorkerBuildExecutionResponseV1;
+      const receipt=verified.result.runtimeDependencies,ticket=verified.result.dependencyExportTicket;
+      if(!receipt||!ticket||process.env.NODE_ENV!=="development"||process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")throw new Error("Verified dependency handoff unavailable");
+      const committed=await publishFencedRelease(prisma,fencedScope,fencedGeneration,reference,bytes,
+        async signal=>{
+          if(!await recheckCurrent())throw new Error("Saved source changed before dependency export");
+          return openRunnerRuntimeDependencyStream(actorKey,{scope:{buildProjectId,sourceVersion,receipt},ticket},signal);
+        });
       if (committed.state!=="completed") return reply("BUILD_FENCED_OPERATION_PENDING",409);
       return fencedCommitted(committed,fencedScope.hostname,false);
     }

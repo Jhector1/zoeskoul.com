@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sealProjectDependencies } from "@zoeskoul/build-preparation";
-import { authorizeTanstackPreviewSource, assertTanstackPreviewStartupEnabled } from "./tanstackPreviewSourceAuthorization.js";
+import { authorizeTanstackPreviewSource, authorizeTanstackBuildDependencies } from "./tanstackPreviewSourceAuthorization.js";
 import { splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {resolveDetachedTanstackBuildSource} from "./tanstackDetachedMedia.js";
@@ -13,7 +13,7 @@ const packageJson = JSON.stringify({
   name: "test-tanstack-project", private: true, type: "module", packageManager: "pnpm@10.33.0",
   scripts: { build: "vite build && tsc --noEmit" },
   dependencies: { "@tanstack/react-start": "1.169.4", "@tanstack/react-router": "1.170.46" },
-  devDependencies: { vite: "8.1.5", wrangler: "4.156.1" },
+  devDependencies: { vite: "8.1.5" },
 });
 const lockfile = "lockfileVersion: '9.0'\nimporters: {}\n";
 function validRequest(): ProductionBuildJobRequestV1 {
@@ -24,7 +24,7 @@ function validRequest(): ProductionBuildJobRequestV1 {
       { path: "package.json", content: packageJson },
       { path: "pnpm-lock.yaml", content: lockfile },
       { path: "vite.config.ts", content: "export default {};" },
-      { path: "wrangler.jsonc", content: "{}" },
+      { path: "tsconfig.json", content: "{}" },
       { path: "src/router.tsx", content: "export {}" },
       { path: "src/routes/__root.tsx", content: "export {}" },
       { path: "zoebuild-dependency-approval.json", content: sealProjectDependencies({ projectId, packageJson, lockfile, secret }) },
@@ -36,6 +36,12 @@ function withFile(request: ProductionBuildJobRequestV1, path: string, content: s
 }
 
 describe("TanStack authenticated startup source gate", () => {
+  it("shares exact signed dependency admission with candidate functional verification only",()=>{
+    const request={...validRequest(),browserChecks:[{op:"assert-text" as const,text:"Ready"}]};
+    expect(()=>authorizeTanstackBuildDependencies(request,secret)).not.toThrow();
+    expect(()=>authorizeTanstackPreviewSource(request,secret)).toThrow(/candidate-only/);
+    expect(()=>authorizeTanstackBuildDependencies(withFile(request,"pnpm-lock.yaml",lockfile+"changed"),secret)).toThrow();
+  });
   it("permits a sealed, pinned, frozen project identity", () => {
     expect(() => authorizeTanstackPreviewSource(validRequest(), secret)).not.toThrow();
   });
@@ -46,9 +52,6 @@ describe("TanStack authenticated startup source gate", () => {
       checksum:`sha256:${createHash("sha256").update(bytes).digest("hex")}`}]};
     const resolved=await resolveDetachedTanstackBuildSource(splitDetachedTanstackBuildRequest(candidate).request,async()=>bytes);
     try {
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
-      expect(()=>authorizeTanstackPreviewSource(resolved,secret)).toThrow();
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
       expect(()=>authorizeTanstackPreviewSource(resolved,secret)).not.toThrow();
       expect(()=>authorizeTanstackPreviewSource({...resolved},secret)).toThrow();
       expect(()=>authorizeTanstackPreviewSource(resolved,"B".repeat(64))).toThrow();
@@ -69,7 +72,7 @@ describe("TanStack authenticated startup source gate", () => {
       files: request.files.filter(f => f.path !== "pnpm-lock.yaml")}, secret)).toThrow();
     expect(() => authorizeTanstackPreviewSource({...request,
       files: [...request.files, {path: ".npmrc", content: "ignore-scripts=false"}]}, secret)).toThrow();
-    const unpinned = packageJson.replace("4.156.1", "^4.0.0");
+    const unpinned = packageJson.replace("8.1.5", "^8.0.0");
     expect(() => authorizeTanstackPreviewSource(withFile(request, "package.json", unpinned), secret)).toThrow();
     expect(() => authorizeTanstackPreviewSource(request, "short")).toThrow();
   });
@@ -102,12 +105,6 @@ describe("TanStack authenticated startup source gate", () => {
     expect(operations.indexOf('request.stackId !== "tanstack-start-v1"', operations.indexOf('export const startBuildPreviewOperationRoute')))
       .toBeLessThan(operations.indexOf('operations.start(actorKey, {request,identity})'));
   });
-  it("keeps the runtime disabled unless explicitly enabled", () => {
-    expect(() => assertTanstackPreviewStartupEnabled("true")).not.toThrow();
-    for (const value of [undefined, "false", "1", "TRUE", "yes"]) {
-      expect(() => assertTanstackPreviewStartupEnabled(value)).toThrow("not activated");
-    }
-  });
   it("wires the sole preview start entry point through the source gate and operation authority", () => {
     function read(relative: string) {
       return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
@@ -115,7 +112,6 @@ describe("TanStack authenticated startup source gate", () => {
     const operations = read("../../routes/build.previews.operations.ts");
     const shared = read("./tanstackPreviewSharedLifecycle.ts");
     for (const file of [operations]) {
-      expect(file).toContain("assertTanstackPreviewStartupEnabled()");
       expect(file).toContain("authorizeTanstackPreviewSource(request)");
       expect(file).toContain("startAdmittedTanstackPreview");
       expect(file).not.toContain("startReactPreview");

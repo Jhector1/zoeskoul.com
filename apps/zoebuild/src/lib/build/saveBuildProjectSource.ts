@@ -1,6 +1,7 @@
 import "server-only";
 import {managedBinaryWriteLane} from "./managedBinaryPrismaPolicy";
-import type {ManagedSourceWriterOptions} from "./managedBinaryPilotSourceWriter";
+import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome} from "./zoeAgentCommitOutcome";
+import type {ManagedSourceWriterOptions} from "./managedBinarySourceWriter";
 
 import {
   BuildSourceConflictError,
@@ -30,17 +31,23 @@ function toPrismaJson(value: unknown): Prisma.InputJsonValue {
 export function createPrismaBuildProjectSourceWriter(
   client: PrismaClient,
   options: ManagedSourceWriterOptions = {},
-  trustedDependencyMode?: "automatic" | "explicit",
+  trustedDependencyMode?: "automatic" | "explicit" | "canonical-cutover",
 ): BuildProjectSourceWritePort {
   return {
     async saveOwnedBuildProjectSource(input) {
+      if(options.agentCommit){
+        assertAgentCommitScope(options.agentCommit,{ownerId:input.ownerId,buildProjectId:input.buildProjectId,baseVersion:input.baseVersion});
+        if(options.createRevision===false||trustedDependencyMode)throw new BuildSourceInputError("Agent commit requires a new source revision.");
+      }
       // One managed writer, selected only by trusted server configuration.
       // No fallback after a failed managed operation.
       if (managedBinaryWriteLane(input.buildProjectId)) {
-        const rehearsed = await (await import("./managedBinaryPilotSourceWriter"))
-          .savePilotManagedBinarySource(client, input, options, trustedDependencyMode);
+        const rehearsed = await (await import("./managedBinarySourceWriter"))
+          .saveManagedBinarySource(client, input, options, trustedDependencyMode);
         if (rehearsed !== undefined) return rehearsed;
       }
+      // An uncommitted workspace may only use the verified managed promotion.
+      if (input.baseVersion === 0) throw new BuildSourceInputError("Initial source requires verified managed promotion.");
       if (options.verifiedManagedVariants !== undefined) {
         throw new BuildSourceInputError("Managed catalog selection cannot fall back to inline source storage.");
       }
@@ -48,6 +55,7 @@ export function createPrismaBuildProjectSourceWriter(
         const userId = input.ownerId.trim();
         const buildProjectId = input.buildProjectId.trim();
         if (!userId || !buildProjectId) return null;
+        if(options.agentCommit)await lockAgentCommitExecution(tx,options.agentCommit);
 
         const buildProject = await tx.buildProject.findFirst({
           where: {
@@ -95,9 +103,10 @@ export function createPrismaBuildProjectSourceWriter(
         }
 
         const parsed = parseBuildWorkspaceMutation(input.workspace);
+        if(options.agentCommit?.standalonePromotion)(await import("./standaloneVerifiedSourcePromotion")).assertStandalonePromotionWorkspace(options.agentCommit,parsed);
         // User-authored package changes must not keep the OLD signed lock.
         // Automatic bootstrap writes and historical restore are independent.
-        const workspace = options.createRevision !== false &&
+        const workspace = !options.agentCommit?.standalonePromotion && options.createRevision !== false &&
           input.clientInstanceId !== "zoebuild-lock-bootstrap"
           ? invalidateManagedDependenciesOnManifestEdit(
               parseBuildWorkspaceMutation(buildProject.codeProject.workspace), parsed)
@@ -144,6 +153,7 @@ export function createPrismaBuildProjectSourceWriter(
             clientDraftUpdatedAt: input.clientDraftUpdatedAt ?? null,
           });
 
+          if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,saved.version);
           return {
             sourceVersion: saved.version,
             changed: saved.changed,

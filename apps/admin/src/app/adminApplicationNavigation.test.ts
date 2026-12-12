@@ -12,7 +12,8 @@ describe("Admin application entry points", () => {
     expect(resolveAdminRoute("/zoebuild")).toEqual({ kind: "zoebuild" });
     expect(resolveAdminRoute("/zoelearning")).toEqual({ kind: "overview" });
     expect(resolveAdminRoute("/zoebuild/health")).toEqual({ kind: "health", scope: "zoebuild" });
-    expect(resolveAdminRoute("/zoebuild/feature-flags")).toEqual({kind:"zoebuild-flags"});
+    expect(resolveAdminRoute("/zoebuild/capabilities")).toEqual({kind:"zoebuild-capabilities"});
+    expect(resolveAdminRoute("/zoebuild/feature-flags")).toEqual({kind:"not-found"});
     expect(resolveAdminRoute("/zoelearning/health")).toEqual({ kind: "health", scope: "zoelearning" });
     expect(resolveAdminRoute("/system")).toEqual({ kind: "health", scope: "platform" });
   });
@@ -47,7 +48,7 @@ describe("Admin application entry points", () => {
     }
   });
   it("uses exclusive navigation for each center including legacy aliases", () => {
-    const build = ["/zoebuild", "/zoebuild/health", "/zoebuild/feature-flags"];
+    const build = ["/zoebuild", "/zoebuild/health", "/zoebuild/capabilities", "/zoebuild/billing"];
     const learning = ["/zoelearning", "/zoelearning/health", "/zoelearning/questions", "/zoelearning/curriculum", "/zoelearning/learning-visibility", "/zoelearning/campaigns", "/promotions", "/public-challenges"];
     const platform = ["/system"];
     for (const [paths, scope, expected] of [
@@ -82,7 +83,7 @@ describe("Admin application entry points", () => {
     expect(build).not.toContain("/public-challenges");
   });
   it("keeps publisher access restricted during in-app navigation", () => {
-    for (const path of ["/", "/admin", "/zoebuild", "/zoebuild/health", "/zoebuild/feature-flags", "/zoelearning", "/zoelearning/health", "/system", "/promotions", "/curriculum"]) {
+    for (const path of ["/", "/admin", "/zoebuild", "/zoebuild/health", "/zoebuild/capabilities", "/zoelearning", "/zoelearning/health", "/system", "/promotions", "/curriculum"]) {
       expect(canOpenAdminRoute(publisher, resolveAdminRoute(path), path)).toBe(false);
       expect(canOpenAdminRoute(denied, resolveAdminRoute(path), path)).toBe(false);
     }
@@ -94,7 +95,7 @@ describe("Admin application entry points", () => {
     expect(getAdminNavigation(resolveAdminRoute("/"), denied)).toEqual([]);
   });
   it("every navigation link resolves and has exactly one active entry on concrete pages", () => {
-    const paths = [ "/zoebuild", "/zoelearning", "/zoebuild/health", "/zoebuild/feature-flags", "/zoelearning/health", "/system", "/questions", "/curriculum", "/campaigns", "/promotions", "/public-challenges", "/learners/user%3A1"];
+    const paths = [ "/zoebuild", "/zoelearning", "/zoebuild/health", "/zoebuild/capabilities", "/zoelearning/health", "/system", "/questions", "/curriculum", "/campaigns", "/promotions", "/public-challenges", "/learners/user%3A1"];
     for (const path of paths) {
       const route = resolveAdminRoute(path);
       const items = getAdminNavigation(route, admin);
@@ -103,4 +104,11 @@ describe("Admin application entry points", () => {
     }
     expect(adminApplications.map(app => app.id)).toEqual(["zoebuild", "zoelearning"]);
   });
+});
+
+it("restricts billing plan management to administrators",()=>{
+ const path="/zoebuild/billing",route=resolveAdminRoute(path);
+ expect(route).toEqual({kind:"zoebuild-billing"});
+ expect(canOpenAdminRoute(publisher,route,path)).toBe(false);
+ expect(getAdminNavigation(route,admin).find(item=>item.active)?.href).toBe(path);
 });

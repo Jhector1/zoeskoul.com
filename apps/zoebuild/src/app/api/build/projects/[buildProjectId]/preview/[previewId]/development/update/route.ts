@@ -1,8 +1,6 @@
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
-import { readDevelopmentPreviewUpdate } from "@/lib/build/reactPreviewDevelopmentGrantHttp";
-import { confirmReusableOwnedDevelopmentPreviewGrant, renewOwnedDevelopmentPreviewGrant } from "@/lib/build/reactPreviewDevelopmentDurableGrantServer";
-import { parseReactPreviewId } from "@/lib/build/reactPreviewServer";
+import { readDevelopmentPreviewRevision } from "@/lib/build/reactPreviewDevelopmentHttp";
 import { browserError, response } from "@/lib/build/reactPreviewDevelopmentBrowserBoundary";
 import { updateOwnedReactDevelopmentPreviewFromSavedSource } from
   "@/lib/build/reactPreviewDevelopmentUpdate";
@@ -10,31 +8,24 @@ import { updateOwnedReactDevelopmentPreviewFromSavedSource } from
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 
-/** DB-authoritative revision, optionally with a durable read grant to renew
- * after the update. No source bytes or mutation capability accepted. */
+/** DB-authoritative revision only. Application browser authority remains in
+ * the stable origin's host-only cookie and is rechecked by the gateway. */
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string;previewId:string}>}) {
   const requestId=crypto.randomUUID();
-  if(process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_WEB_ENABLED!=="true")
-    return response(requestId,{ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404);
   if(!enforceSameOriginPost(req))
     return response(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
   const started=performance.now();
   let stage="request";
-  let authorityMs=0, updateMs=0, renewalMs=0;
+  let authorityMs=0, updateMs=0;
   let success=false;
-  let grantOutcome:"not-requested"|"unconfirmed"|"reused"|"renewed"="not-requested";
   let failureStatus:number|null=null;
   let failureCode:string|null=null;
   let updateStarted:number|null=null;
   try {
-    const {sourceVersion,grantToken}=await readDevelopmentPreviewUpdate(req);
-    // A combined renewal must use the same authoritative session boundary
-    // as the standalone renewal route, not merely cached editor access.
+    const sourceVersion=await readDevelopmentPreviewRevision(req);
     stage="authority";
     const authorityStarted=performance.now();
-    const access=grantToken
-      ? await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true})
-      : await loadCurrentBuildAccessSnapshot();
+    const access=await loadCurrentBuildAccessSnapshot();
     authorityMs=performance.now()-authorityStarted;
     if(!access.userId) return response(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
     const {buildProjectId,previewId}=await ctx.params;
@@ -45,41 +36,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
     });
     updateMs=performance.now()-updateStarted;
     success=true;
-    if (!grantToken) return response(requestId,{ok:true,action:result.action,sourceVersion:result.sourceVersion});
-    // The mutation has already been acknowledged. A failed post-write grant
-    // renewal MUST NOT become a retryable update error. The browser fences
-    // its document and reconciles via the existing authenticated read lane.
-    grantOutcome="unconfirmed";
-    stage="grant-renewal";
-    const renewalStarted=performance.now();
-    let grantRenewed=false;
-    let grantReused=false;
-    if (result.action === "updated" && result.sourceVersion === sourceVersion) {
-      try {
-        const renewalAccess=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
-        if (renewalAccess.userId !== access.userId) throw new Error("Preview session changed.");
-        const grantInput={access:renewalAccess,buildProjectId,
-          previewId:parseReactPreviewId(previewId),sourceVersion,token:grantToken};
-        // Only the updated browser understands the distinct reuse receipt.
-        // Local development pilot; older clients and production keep renewal.
-        if (process.env.NODE_ENV === "development" && req.headers.get("X-Zoe-Grant-Reuse") === "1") {
-          try {
-            await confirmReusableOwnedDevelopmentPreviewGrant(grantInput);
-            grantReused=true;
-            grantOutcome="reused";
-            stage="grant-reuse";
-          } catch { /* Near expiry or unconfirmed: use the existing full renewal path. */ }
-        }
-        if (!grantReused) {
-          await renewOwnedDevelopmentPreviewGrant(grantInput);
-          grantRenewed=true;
-          grantOutcome="renewed";
-        }
-      } catch { /* No token, private error or false readiness escapes. */ }
-    }
-    renewalMs=performance.now()-renewalStarted;
-    return response(requestId,{ok:true,action:result.action,sourceVersion:result.sourceVersion,grantRenewed,
-      ...(grantReused?{grantReused:true}:{})});
+    return response(requestId,{ok:true,action:result.action,sourceVersion:result.sourceVersion});
   } catch(error) {
     if (stage === "update" && updateStarted !== null) updateMs=performance.now()-updateStarted;
     const failure=browserError(requestId,error);
@@ -97,7 +54,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
   }
   finally {
     if(process.env.NODE_ENV==="development") console.info("[ZOE-HMR-ROUTE]",JSON.stringify({
-      stage,success,grantOutcome,failureStatus,failureCode,authorityMs:Math.round(authorityMs),updateMs:Math.round(updateMs),
-      renewalMs:Math.round(renewalMs),totalMs:Math.round(performance.now()-started)}));
+      stage,success,failureStatus,failureCode,authorityMs:Math.round(authorityMs),updateMs:Math.round(updateMs),
+      totalMs:Math.round(performance.now()-started)}));
   }
 }

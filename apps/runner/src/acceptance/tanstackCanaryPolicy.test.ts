@@ -4,10 +4,10 @@ import { assertOperatorCanaryEnvironment, canaryBuildRequest, validateOperatorCa
 const pkg = JSON.stringify({packageManager:"pnpm@10.33.0",dependencies:{
   "@tanstack/react-router":"1.170.46","@tanstack/react-start":"1.169.4",react:"19.2.3","react-dom":"19.2.3",
 },devDependencies:{
-  "@cloudflare/vite-plugin":"1.64.0","@types/react":"19.2.14","@types/react-dom":"19.2.3",
-  "@vitejs/plugin-react":"6.0.4",typescript:"6.0.3",vite:"8.1.5",wrangler:"4.156.1",
+  "@types/node":"20.19.37","@types/react":"19.2.14","@types/react-dom":"19.2.3",
+  "@vitejs/plugin-react":"6.0.4",typescript:"6.0.3",vite:"8.1.5",
 }});
-const names=["vite.config.ts","wrangler.jsonc","tsconfig.json","src/router.tsx",
+const names=["vite.config.ts","tsconfig.json","src/router.tsx",
   "src/routes/__root.tsx","src/routes/index.tsx","src/routes/about.tsx", "src/routes/api.health.ts",
   "src/functions/siteInfo.functions.ts","src/server/siteInfo.server.ts"];
 const files=[{path:"package.json",content:pkg},...names.map(path=>({path,content:path.includes("api.health")?"GET: async () => null":path.includes("functions")?"createServerFn": "canonical"}))];

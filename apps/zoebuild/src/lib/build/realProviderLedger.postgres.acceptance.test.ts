@@ -1,5 +1,5 @@
 /** V12J.11B opt-in real provider + real DEVELOPMENT PostgreSQL settlement.
- * One actual paid Responses call maximum; isolated synthetic test credit funding.
+ * One actual paid Responses call maximum; synthetic funding by default, or an explicitly designated paid local V1 pilot wallet.
  * Never enable customer billing or modify approved production pricing registries.
  * In case of unknown provider outcome NEVER automatically re-run this acceptance.
  */
@@ -8,7 +8,7 @@ import {createHash,randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import type {AiJsonRequest,AiPricingVersion} from "@zoeskoul/ai-json";
 import {calculateAiTextTokenCeiling} from "@zoeskoul/ai-json";
-import {providerNanoUsdToCreditUnits} from "@zoeskoul/platform-server/ai-credits/math";
+import {providerNanoUsdToCreditUnits, ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from "@zoeskoul/platform-server/ai-credits/math";
 import {executeMeteredAiJsonRequest} from "./meteredAiJsonExecution";
 import {createPrismaAiCreditResultJournal} from "./aiCreditResultJournal";
 import {aiCreditResultKeyring} from "./aiCreditResultCrypto";
@@ -22,9 +22,10 @@ const enabled=process.env.ZOEBUILD_REAL_LEDGER_ACCEPTANCE_RUN===APPROVAL &&
  process.env.BILLING_ACCEPTANCE_RUN==="V12J5_VERIFIED_DEVELOPMENT_DATABASE" &&
  process.env.BILLING_ACCEPTANCE_CONFIRMED_DATABASE==="learnoir_db" &&
  process.env.BILLING_ACCEPTANCE_CONFIRMED_ROLE==="admin";
+const paidPilot=process.env.ZOEBUILD_V1_PAID_METER_ACCEPTANCE=== "ONE_BOUNDED_REAL_PROVIDER_CALL";
 const model="gpt-6.1-sol";
 const now=()=>new Date();
-const conversion={versionId:"v12j11b-synthetic-dev-credit-value",creditUnitsPerCredit:"1000000",
+const conversion=paidPilot ? ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET.conversion : {versionId:"v12j11b-synthetic-dev-credit-value",creditUnitsPerCredit:"1000000",
  creditValueUsdNano:"10000000",markupNumerator:"1",markupDenominator:"1"};
 const CAP_INPUT=512,CAP_OUTPUT=256;
 const request:AiJsonRequest={
@@ -39,7 +40,7 @@ const request:AiJsonRequest={
 
 describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger + encrypted result",()=>{
  let db:PrismaClient|undefined;
- const testUserId=`pg-ai-v12j11b-${randomUUID()}`;
+ const testUserId=paidPilot ? (process.env.ZOEBUILD_V1_TEST_USER_ID ?? "") : `pg-ai-v12j11b-${randomUUID()}`;
  let countCalls=0,paidCalls=0;
  let accepted=false;
  let pricing:AiPricingVersion;
@@ -49,6 +50,10 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
     process.env.ZOEBUILD_AI_PROVIDER!=="openai" || process.env.ZOEBUILD_AI_MODEL!==model ||
     process.env.ZOEBUILD_REAL_LEDGER_ACCEPTANCE_MODEL!==model ||
     !process.env.OPENAI_API_KEY?.trim())throw Error("V12J11B_PROVIDER_OR_ENV_NOT_VERIFIED");
+  if(paidPilot && (!testUserId || !process.env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") ||
+    process.env.ZOEBUILD_V1_TEST_CHECKOUT!=="1" || process.env.ZOEBUILD_V1_TEST_FULFILLMENT!=="1" ||
+    !/^[a-f0-9]{64}$/.test(process.env.ZOEBUILD_V1_TEST_REVISION_ID??"")))
+    throw Error("V1_PAID_METER_PILOT_CONFIGURATION_REQUIRED");
   // Use exactly the server-configured active result writer. The operator has
   // explicitly retired all historical disposable ciphertext before first-v1
   // setup. Never substitute an ephemeral test key or silently change key tags.
@@ -69,7 +74,7 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
     now().getTime()<Date.parse(review.observedAt) ||
     review.longContextStartsAboveInputTokens<CAP_INPUT || review.maximumModelOutputTokens<CAP_OUTPUT)
     throw Error("V12J11B_PUBLISHED_RATE_REVIEW_EXPIRED_OR_UNSUPPORTED");
-  const pricingVersionId="v12j11b-dev-price-observation-20261019";
+  const pricingVersionId=`${paidPilot?"v1-paid-meter":"v12j11b"}-dev-price-observation-${review.observedAt.slice(0,10).replace(/-/g,"")}`;
   pricing={id:pricingVersionId,provider:"openai",model,effectiveFrom:review.observedAt,
    currency:"USD",rates:Object.entries(review.rates).map(([category,usdPerMillionTokens])=>({
     category:category as AiPricingVersion["rates"][number]["category"],usdPerMillionTokens}))};
@@ -77,10 +82,23 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
   if((await verifiedJournalPreflight()).stage!=="applied")throw Error("V12J11B_JOURNAL_SCHEMA_NOT_VERIFIED");
   const {preflightBillingDevelopmentDatabase,selectedDevDatabaseUrl}=await import(
    "../../../../../packages/db/scripts/billing-postgres-dev-preflight.mjs");
-  const url=selectedDevDatabaseUrl();const identity=await preflightBillingDevelopmentDatabase(url);
+  const url=selectedDevDatabaseUrl();
+  if(paidPilot){
+    if(typeof url!=="string" || !url.trim())
+      throw Error("V1_PAID_METER_DATABASE_URL_REQUIRED");
+    const target=new URL(url);
+    if(!["postgres:","postgresql:"].includes(target.protocol)||
+      !["localhost","127.0.0.1","[::1]"].includes(target.hostname)||target.port!=="55432"||
+      target.pathname!=="/learnoir_db"||(target.searchParams.get("schema")??"public")!=="public")
+      throw Error("V1_PAID_METER_LOCAL_DATABASE_REQUIRED");
+  }
+  const identity=await preflightBillingDevelopmentDatabase(url);
   if(!identity.ok || identity.database!=="learnoir_db" || identity.role!=="admin")
     throw Error("V12J11B_DEV_DATABASE_NOT_VERIFIED");
-  process.env.ADMIN_DATABASE_URL=url;process.env.WEB_DATABASE_URL=url;process.env.DATABASE_URL=url;
+  if(!url || process.env.DATABASE_URL?.trim()!==url ||
+    process.env.ADMIN_DATABASE_URL!==undefined ||
+    process.env.WEB_DATABASE_URL!==undefined)
+    throw Error("V1_CANONICAL_DATABASE_CONFIGURATION_REQUIRED");
   const {getPrismaClient}=await import("@zoeskoul/db");db=getPrismaClient();
   const rows=await db.$queryRaw<Array<{database:string;role:string;server_address:string|null;
     server_port:number|null;server_started_at:string}>>`
@@ -96,30 +114,52 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
  afterAll(async()=>{
   if(db){console.log("V12J11B_DEV_AUDIT "+JSON.stringify({
    userIdDigest:createHash("sha256").update(testUserId).digest("hex").slice(0,16),
-   countCalls,paidCalls,retainedSyntheticFixture:true,customerCharges:false,
+   countCalls,paidCalls,retainedSyntheticFixture:!paidPilot,paidPilotWallet:paidPilot,customerCharges:false,
    productionPricingApproved:false,customerBillingActivated:false}));
    await db.$disconnect();}
  },30000);
  it("binds real response usage to one settled credit reservation and replays with zero extra generations",async()=>{
   if(!accepted||!db||!pricing||!acceptedWriterId)throw Error("V12J11B_PREFLIGHT_NOT_COMPLETED");
-  // Test-only source key and isolated user. This is NOT an actual Stripe payment.
-  await db.user.create({data:{id:testUserId}});
-  // Synthetic wallet seed ONLY. Avoid calling grantAiCreditLot with a false
-  // "verified-stripe-payment" assertion: there is no Stripe payment here.
-  // This fixture exercises the canonical reservation/settlement paths without
-  // fabricating a verified-funding event. It must never enter production routes.
-  const syntheticSourceKey=`v12j11b:synthetic-only:${randomUUID()}`;
-  await db.$transaction(async tx=>{
-   await tx.aiCreditWallet.create({data:{userId:testUserId}});
-   const lot=await tx.aiCreditLot.create({data:{
-    userId:testUserId,sourceKey:syntheticSourceKey,kind:"purchased",
-    grantedUnits:1000000n,availableUnits:1000000n,expiresAt:null,
-   }});
-   await tx.aiCreditLedgerEntry.create({data:{
-    userId:testUserId,lotId:lot.id,
-    eventKey:`grant:${syntheticSourceKey}`,kind:"grant",availableDelta:1000000n,
-   }});
-  });
+  let pilotLot: {id:string;availableUnits:bigint;reservedUnits:bigint;consumedUnits:bigint}|undefined;
+  const idempotencyKey=paidPilot ? `v1-paid-meter-basic:${testUserId}` : `v12j11b:${randomUUID()}`;
+  if(paidPilot){
+    const {readBuilderPaidAccess}=await import("@zoeskoul/platform-server/billing/platformBuilderPaidAccess");
+    const access=await readBuilderPaidAccess({client:db,userId:testUserId});
+    if(access?.packageKey!=="basic"||access.revisionId!==process.env.ZOEBUILD_V1_TEST_REVISION_ID)
+      throw Error("V1_PAID_METER_BASIC_ACCESS_REQUIRED");
+    const lots=await db.aiCreditLot.findMany({where:{userId:testUserId},include:{builderPeriodPayment:true}});
+    const lot=lots[0];
+    if(lots.length!==1||!lot||lot.kind!=="subscription"||lot.grantedUnits!==500000n||
+      lot.availableUnits!==500000n||lot.reservedUnits!==0n||lot.consumedUnits!==0n||
+      !lot.builderPeriodPayment||lot.builderPeriodPayment.amountMinor!==1500n)
+      throw Error("V1_PAID_METER_FRESH_BASIC_WALLET_REQUIRED");
+    const eventCount=await db.stripeEvent.count({where:{objectId:lot.builderPeriodPayment.invoiceId,
+      livemode:false,status:"processed",type:{in:["invoice.paid","invoice.payment_succeeded"]}}});
+    if(eventCount<1)throw Error("V1_PAID_METER_TEST_PAYMENT_REQUIRED");
+    if(await db.aiCreditReservation.count({where:{userId:testUserId}})!==0)
+      throw Error("V1_PAID_METER_ALREADY_ATTEMPTED_REVIEW_BEFORE_RETRY");
+    pilotLot=lot;
+    console.log("V1_PAID_TEST_WALLET_VERIFIED=PASS");
+  }else{
+    // Test-only source key and isolated user. This is NOT an actual Stripe payment.
+    await db.user.create({data:{id:testUserId}});
+    // Synthetic wallet seed ONLY. Avoid calling grantAiCreditLot with a false
+    // "verified-stripe-payment" assertion: there is no Stripe payment here.
+    // This fixture exercises the canonical reservation/settlement paths without
+    // fabricating a verified-funding event. It must never enter production routes.
+    const syntheticSourceKey=`v12j11b:synthetic-only:${randomUUID()}`;
+    await db.$transaction(async tx=>{
+     await tx.aiCreditWallet.create({data:{userId:testUserId}});
+     const lot=await tx.aiCreditLot.create({data:{
+      userId:testUserId,sourceKey:syntheticSourceKey,kind:"purchased",
+      grantedUnits:1000000n,availableUnits:1000000n,expiresAt:null,
+     }});
+     await tx.aiCreditLedgerEntry.create({data:{
+      userId:testUserId,lotId:lot.id,
+      eventKey:`grant:${syntheticSourceKey}`,kind:"grant",availableDelta:1000000n,
+     }});
+    });
+  }
   const ceiling=calculateAiTextTokenCeiling({provider:"openai",model,
    catalog:[pricing],occurredAt:now().toISOString(),
    maxCombinedInputTokens:CAP_INPUT,maxBillableOutputTokens:CAP_OUTPUT});
@@ -145,7 +185,6 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
      return fetch(url,{...options,signal:AbortSignal.timeout(45000),redirect:"error"});
    }});
   expect(transport.billingEndpointBaseUrl).toBe(REAL_PROVIDER_GLOBAL_ENDPOINT);
-  const idempotencyKey=`v12j11b:${randomUUID()}`;
   const journal=createPrismaAiCreditResultJournal({
     client:db,
     encryptionKey:process.env.ZOEBUILD_AI_RESULT_KEY_V1,
@@ -171,6 +210,20 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
   expect(paidCalls).toBe(1);expect(countCalls).toBe(1);
   const reservation=await db.aiCreditReservation.findUniqueOrThrow({where:{idempotencyKey},include:{providerRequest:true}});
   expect(reservation.status).toBe("settled");
+  if(pilotLot){
+    expect(reservation.settledUnits).toBeGreaterThan(0n);
+    expect(reservation.settledUnits).toBeLessThanOrEqual(maximumUnits);
+    expect(reservation.conversionVersionId).toBe(conversion.versionId);
+    expect(reservation.actualCostUsdNano).not.toBeNull();
+    expect(reservation.settledUnits).toBe(providerNanoUsdToCreditUnits(reservation.actualCostUsdNano!,conversion));
+    const after=await db.aiCreditLot.findUniqueOrThrow({where:{id:pilotLot.id}});
+    expect(after.availableUnits).toBe(pilotLot.availableUnits-reservation.settledUnits);
+    expect(after.consumedUnits).toBe(pilotLot.consumedUnits+reservation.settledUnits);
+    expect(after.reservedUnits).toBe(pilotLot.reservedUnits);
+    console.log("V1_PAID_METER_BALANCE "+JSON.stringify({beforeUnits:pilotLot.availableUnits.toString(),
+      afterUnits:after.availableUnits.toString(),deductedUnits:reservation.settledUnits.toString(),
+      providerCostUsdNano:reservation.actualCostUsdNano,conversionVersion:conversion.versionId}));
+  }
   expect(reservation.providerRequest?.receiptRecordedAt).not.toBeNull();
   expect(reservation.providerRequest?.providerResponseId).toBe(output.metadata.providerResponseId);
   expect(reservation.providerRequest?.receiptPricingVersionId).toBe(pricing.id);
@@ -187,12 +240,17 @@ describe.runIf(enabled)("V12J.11B real provider -> canonical development ledger 
   expect(resultAgain.usage?.outputTokens).toBe(output.usage?.outputTokens);
   expect(await db.aiCreditLedgerEntry.count({where:{userId:testUserId}})).toBe(balanceLedgerBefore);
   expect(paidCalls).toBe(1);expect(countCalls).toBe(2);
+  if(pilotLot){
+    const afterReplay=await db.aiCreditLot.findUniqueOrThrow({where:{id:pilotLot.id}});
+    expect(afterReplay.availableUnits).toBe(pilotLot.availableUnits-reservation.settledUnits);
+    console.log("V1_PAID_TEXT_METER_ACCEPTANCE=PASS");
+  }
   console.log("V12J11B_REAL_PROVIDER_LEDGER_PASS "+JSON.stringify({
    model,usageInputTokens:output.usage?.inputTokens,usageOutputTokens:output.usage?.outputTokens,
    cachedInputTokens:output.usage?.cachedInputTokens,reasoningOutputTokens:output.usage?.reasoningOutputTokens,
    providerResponseIdDigest:createHash("sha256").update(output.metadata.providerResponseId??"").digest("hex").slice(0,16),
    providerCalls:paidCalls,tokenCountCalls:countCalls,creditReservationStatus:reservation.status,
    replayedWithoutSecondProviderCall:true,ledgerEntriesStable:true,encryptedResultStored:true,
-   syntheticFundingOnly:true,productionBillingActivated:false}));
+   syntheticFundingOnly:!paidPilot,productionBillingActivated:false}));
  },90000);
 });

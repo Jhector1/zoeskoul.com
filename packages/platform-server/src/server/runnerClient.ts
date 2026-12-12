@@ -19,6 +19,9 @@ function getRunnerBaseUrl() {
 
 const BUILD_FAILURE_CATEGORIES = ["timeout", "out-of-memory", "container-terminated", "filesystem-permission", "disk-space", "registry-network", "package-resolution", "dependency-state", "package-integrity", "nonzero-exit", "container-error"] as const;
 const LOG_PROBES = ["available", "empty", "unavailable"] as const;
+const BUNDLER_ISSUE_CODES = ["UNRESOLVED_IMPORT", "MISSING_EXPORT", "SYNTAX_ERROR", "ASSET_RESOLUTION", "BUNDLER_ERROR"] as const;
+export type RunnerBundlerIssue = Readonly<{code:typeof BUNDLER_ISSUE_CODES[number];path:string|null;line:number|null;column:number|null;subject?:string}>;
+export type RunnerBuildFeedback = Readonly<{tool:"vite"|"tsc";issues:readonly RunnerBundlerIssue[]}>;
 export type RunnerBuildDiagnostic = Readonly<{
   stage: "install" | "build";
   category: typeof BUILD_FAILURE_CATEGORIES[number];
@@ -27,6 +30,21 @@ export type RunnerBuildDiagnostic = Readonly<{
   timedOut: boolean;
   logProbe: typeof LOG_PROBES[number];
   compilerDiagnostics: readonly Readonly<{code:string;path:string|null;line:number|null;column:number|null}>[];
+  buildFeedback?: RunnerBuildFeedback;
+}>;
+export type RunnerVerificationDiagnostic = Readonly<{
+  format:1;
+  requestId:string;
+  verificationId:string;
+  workerExecutionId:string|null;
+  candidateSha256:string;
+  stage:string;
+  code:string;
+  classification:"recoverable-infrastructure"|"temporary-capacity"|"recoverable-compiler"|"recoverable-runtime"|"permanent-policy";
+  retryable:boolean;
+  elapsedMs:number;
+  dependencyPreparation:"not-started"|"interrupted"|"completed"|"unknown";
+  cleanup:"not-required"|"interrupted"|"completed"|"unknown";
 }>;
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -47,6 +65,7 @@ export function parseRunnerBuildDiagnostic(value: unknown, body: unknown): Runne
       !(d.exitCode === null || (typeof d.exitCode === "number" && Number.isSafeInteger(d.exitCode) && d.exitCode >= -1 && d.exitCode <= 255)) ||
       !Array.isArray(d.compilerDiagnostics) || d.compilerDiagnostics.length > 16) return undefined;
   const paths = new Set(request.files.map(file => record(file)?.path));
+  const sources=new Map(request.files.map(file=>[record(file)?.path,record(file)?.content]));
   const compilerDiagnostics: RunnerBuildDiagnostic["compilerDiagnostics"][number][] = [];
   for (const value of d.compilerDiagnostics) {
     const item = record(value);
@@ -58,27 +77,94 @@ export function parseRunnerBuildDiagnostic(value: unknown, body: unknown): Runne
       compilerDiagnostics.push({code:item.code,path:item.path,line:item.line,column:item.column});
     }
   }
+  const rawFeedback=record(d.buildFeedback);
+  let buildFeedback:RunnerBuildFeedback|undefined;
+  if(d.stage==="build" && d.category==="nonzero-exit" && d.oomKilled===false && d.timedOut===false &&
+    d.logProbe==="available" && typeof d.exitCode==="number" && d.exitCode>0 && rawFeedback &&
+    (rawFeedback.tool==="vite" || rawFeedback.tool==="tsc") && Array.isArray(rawFeedback.issues) && rawFeedback.issues.length<=16 &&
+    (rawFeedback.tool==="vite" || rawFeedback.issues.length===0)){
+    const issues:RunnerBundlerIssue[]=[];
+    for(const raw of rawFeedback.issues){
+      const item=record(raw);
+      if(!item || !(BUNDLER_ISSUE_CODES as readonly unknown[]).includes(item.code))continue;
+      const code=item.code as RunnerBundlerIssue["code"];
+      if(item.path===null && item.line===null && item.column===null)issues.push({code,path:null,line:null,column:null});
+      else if(typeof item.path==="string" && item.path.length<=240 && paths.has(item.path) &&
+        /^[A-Za-z0-9_@.$()\[\]/-]+$/.test(item.path) && !item.path.split("/").some(p=>!p||p==="."||p===".."||p==="node_modules") &&
+        (item.line===null || positiveLocation(item.line)) && (item.column===null || (positiveLocation(item.column)&&positiveLocation(item.line))))
+      {
+        const source=sources.get(item.path),subject=item.subject;
+        const confirmed=typeof source==="string" && typeof subject==="string" && (
+          (code==="UNRESOLVED_IMPORT" && /^[A-Za-z0-9_@./#-]{1,160}$/.test(subject) && !subject.startsWith("/") &&
+            (source.includes(`"${subject}"`) || source.includes(`'${subject}'`))) ||
+          (code==="MISSING_EXPORT" && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(subject) &&
+            new RegExp(`(?:^|[^A-Za-z0-9_$])${subject.replace(/[$]/g,"\\$")}(?:$|[^A-Za-z0-9_$])`).test(source)));
+        issues.push({code,path:item.path,line:item.line as number|null,column:item.column as number|null,
+          ...(confirmed?{subject}:{})});
+      }
+    }
+    buildFeedback={tool:rawFeedback.tool,issues};
+  }
   return {stage:d.stage,category:d.category as RunnerBuildDiagnostic["category"],exitCode:d.exitCode as number|null,
     oomKilled:d.oomKilled,timedOut:d.timedOut,logProbe:d.logProbe as RunnerBuildDiagnostic["logProbe"],
-    compilerDiagnostics:d.stage === "build" ? compilerDiagnostics : []};
+    compilerDiagnostics:d.stage === "build" ? compilerDiagnostics : [],...(buildFeedback?{buildFeedback}:{})};
+}
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SHA256=/^[a-f0-9]{64}$/;
+const SAFE_DIAGNOSTIC_STAGE=/^[a-z][a-z0-9-]{1,63}$/;
+const SAFE_DIAGNOSTIC_CODE=/^[A-Z][A-Z0-9_]{2,96}$/;
+export function parseRunnerVerificationDiagnostic(value:unknown,expectedRequestId?:string):RunnerVerificationDiagnostic|undefined {
+  const d=record(value);
+  const classifications=["recoverable-infrastructure","temporary-capacity","recoverable-compiler","recoverable-runtime","permanent-policy"];
+  const dependency=["not-started","interrupted","completed","unknown"];
+  const cleanup=["not-required","interrupted","completed","unknown"];
+  if(!d||d.format!==1||typeof d.requestId!=="string"||!UUID.test(d.requestId)||d.verificationId!==d.requestId||
+    (expectedRequestId!==undefined&&d.requestId!==expectedRequestId)||
+    !(d.workerExecutionId===null||(typeof d.workerExecutionId==="string"&&UUID.test(d.workerExecutionId)))||
+    typeof d.candidateSha256!=="string"||!SHA256.test(d.candidateSha256)||
+    typeof d.stage!=="string"||!SAFE_DIAGNOSTIC_STAGE.test(d.stage)||
+    typeof d.code!=="string"||!SAFE_DIAGNOSTIC_CODE.test(d.code)||
+    typeof d.classification!=="string"||!classifications.includes(d.classification)||typeof d.retryable!=="boolean"||
+    typeof d.elapsedMs!=="number"||!Number.isSafeInteger(d.elapsedMs)||d.elapsedMs<0||d.elapsedMs>86_400_000||
+    typeof d.dependencyPreparation!=="string"||!dependency.includes(d.dependencyPreparation)||typeof d.cleanup!=="string"||!cleanup.includes(d.cleanup))return undefined;
+  // Do not spread an untrusted response envelope: unknown fields may contain
+  // generated source, URLs or credentials. Pick only the validated vocabulary.
+  return {format:1,requestId:d.requestId as string,verificationId:d.verificationId as string,
+    workerExecutionId:d.workerExecutionId as string|null,candidateSha256:d.candidateSha256,
+    stage:d.stage,code:d.code,classification:d.classification as RunnerVerificationDiagnostic["classification"],
+    retryable:d.classification!=="permanent-policy"&&d.retryable,elapsedMs:d.elapsedMs,
+    dependencyPreparation:d.dependencyPreparation as RunnerVerificationDiagnostic["dependencyPreparation"],
+    cleanup:d.cleanup as RunnerVerificationDiagnostic["cleanup"]};
 }
 
+function boundedBuildRetryAfter(raw:string|null):number|undefined{
+  if(!raw||!/^\d{1,6}$/.test(raw))return undefined;
+  return Math.min(120_000,Number(raw)*1000);
+}
 export class RunnerHttpError extends Error {
   status: number;
   code?: string;
 
-  constructor(status: number, message: string, code?: string, readonly buildDiagnostic?: RunnerBuildDiagnostic) {
+  constructor(status: number, message: string, code?: string, readonly buildDiagnostic?: RunnerBuildDiagnostic, readonly verificationDiagnostic?:RunnerVerificationDiagnostic, readonly retryAfterMs?:number) {
     super(message);
     this.status = status;
     if (code && /^[A-Z][A-Z0-9_]{2,96}$/.test(code)) this.code = code;
   }
 }
 
+// Fixed diagnostic vocabulary; never log raw exceptions, URLs, headers or body.
+function buildTransportErrorCode(error:unknown):string {
+  const e=error as {name?:unknown;code?:unknown;cause?:{code?:unknown}}|null;
+  const codes=["UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT","UND_ERR_CONNECT_TIMEOUT","UND_ERR_SOCKET","UND_ERR_ABORTED","ECONNRESET","ECONNREFUSED","ETIMEDOUT","EPIPE","ENOTFOUND","EAI_AGAIN","ENETUNREACH","EHOSTUNREACH","AbortError","TimeoutError","SyntaxError"];
+  for(const value of [e?.cause?.code,e?.code,e?.name])if(typeof value==="string"&&codes.includes(value))return value;
+  return "UNCLASSIFIED";
+}
+
 export async function runnerPost<T>(
   path: string,
   actorKey: string,
   body?: unknown,
-  options: Readonly<{ requestId?: string; detachedWorkerBody?: ArrayBuffer }> = {},
+  options: Readonly<{ requestId?: string; detachedWorkerBody?: ArrayBuffer; signal?: AbortSignal; browserDebug?:true }> = {},
 ): Promise<T> {
   const url = `${getRunnerBaseUrl()}${path}`;
   const requestId = options.requestId?.trim();
@@ -88,42 +174,68 @@ export async function runnerPost<T>(
   }
 
   const detached = options.detachedWorkerBody;
-  if (detached !== undefined && (path !== "/build/jobs/production-build" ||
+  if (detached !== undefined && ((path !== "/build/jobs/production-build" && path !== "/build/jobs/verification-migration" && path !== "/build/jobs/verification-runtime" && path !== "/build/jobs/verification-compile" && path !== "/build/jobs/development-migration") ||
       !(detached instanceof ArrayBuffer) || detached.byteLength < 5 || detached.byteLength > 8 * 1024 * 1024))
     throw new Error("Invalid detached Worker transport.");
+  if(options.browserDebug&&path!=="/build/jobs/verification-runtime")throw Error("Invalid browser debug transport.");
   const legacyHeaders = {
     ...buildRunnerHeaders({ actorKey }),
     ...(requestId ? { "x-request-id": requestId } : {}),
+    ...(options.browserDebug?{"x-zoebuild-browser-debug":"1"}:{}),
   };
   const headers = detached ? new Headers(legacyHeaders) : legacyHeaders;
   if (headers instanceof Headers) headers.set("content-type","application/vnd.zoebuild.worker-source-v1");
   let res: Response;
-
+  const buildStarted=path==="/build/jobs/production-build"?performance.now():null;
+  const reportBuildTransport=(stage:string,extra:Record<string,unknown>={})=>{
+    if(buildStarted!==null)console.info("[ZOE-RUNNER-BUILD-TRANSPORT]",{requestId:requestId??null,stage,elapsedMs:Math.round(performance.now()-buildStarted),...extra});
+  };
+  reportBuildTransport("dispatch");
   try {
     res = await fetch(url, {
       method: "POST",
       headers,
       body: detached ?? (body == null ? undefined : JSON.stringify(body)),
-      ...(detached ? {redirect:"error" as const} : {}),
+      ...(detached || (path === "/build/jobs/verification-migration" || path === "/build/jobs/verification-runtime" || path === "/build/jobs/verification-compile" || path === "/build/jobs/development-migration") ? {redirect:"error" as const} : {}),
       cache: "no-store",
+      ...(options.signal?{signal:options.signal}:{}),
     });
   } catch (error: any) {
+    reportBuildTransport("fetch-failed",{code:buildTransportErrorCode(error)});
+    // Preserve the original error contract for all other Runner operations.
+    if(buildStarted!==null)throw new Error("Runner fetch failed for /build/jobs/production-build");
+    if(path==="/build/jobs/verification-compile")throw new Error("APP_DATABASE_COMPILER_UNCONFIRMED");
+    if(path==="/build/jobs/verification-runtime")throw new Error("APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");
+    if(path==="/build/jobs/development-migration")throw new Error("APP_DATABASE_DEVELOPMENT_MIGRATION_RECONCILIATION_REQUIRED");
+    if(path==="/build/jobs/verification-migration")throw new Error("APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
     const cause = error?.cause?.message ? `: ${error.cause.message}` : "";
     throw new Error(`Runner fetch failed for ${path}${cause}`);
   }
 
-  const data = await res.json().catch(() => ({}));
+  reportBuildTransport("headers",{status:res.status});
+  let bodyFailed=false;
+  const data = await res.json().catch((error:unknown) => {
+    bodyFailed=true;
+    reportBuildTransport("body-failed",{status:res.status,code:buildTransportErrorCode(error)});
+    return {};
+  });
+  if(!bodyFailed)reportBuildTransport("body-complete",{status:res.status});
+  // A successful status with a lost/truncated body is an uncertain receipt,
+  // not an invalid candidate. Retry through the same durable request identity.
+  if(bodyFailed&&res.ok&&buildStarted!==null)throw new Error("Runner fetch failed for /build/jobs/production-build");
 
   if (!res.ok) {
     throw new RunnerHttpError(
       res.status,
       (data as any)?.error ?? `Runner error: ${res.status}`,
       typeof (data as any)?.code === "string" ? (data as any).code : undefined,
-      path === "/build/jobs/production-build" &&
+      (path === "/build/jobs/production-build" || path === "/build/jobs/verification-compile" || path === "/build/jobs/verification-runtime") &&
         ((res.status === 422 && data?.code === "BUILD_COMPILATION_REJECTED") ||
          (res.status === 502 && data?.code === "BUILD_DEPENDENCY_INSTALL_FAILED") ||
          (res.status === 504 && data?.code === "BUILD_RUNNER_STEP_TIMEOUT"))
         ? parseRunnerBuildDiagnostic(data?.buildDiagnostic, body) : undefined,
+      path==="/build/jobs/production-build"?parseRunnerVerificationDiagnostic(data?.verificationDiagnostic,requestId):undefined,
+      path==="/build/jobs/production-build"?boundedBuildRetryAfter(res.headers.get("retry-after")):undefined,
     );
   }
 
@@ -131,21 +243,24 @@ export async function runnerPost<T>(
 }
 
 
-/** Read only the authenticated ZoeBuild pool's flag observation. No user input,
- * redirects or unbounded response; caller validates the closed flag schema. */
-export async function readRunnerFeatureFlagSnapshot(): Promise<unknown> {
+/** Read only the authenticated ZoeBuild pool's measured deployment snapshot.
+ * No user input, redirects or unbounded response. */
+export async function readRunnerReadinessSnapshot(): Promise<unknown> {
   const url = new URL(`${getRunnerBaseUrl()}/health`);
   if (url.username || url.password || url.search || url.hash || !["http:", "https:"].includes(url.protocol)) return null;
   const response = await fetch(url, {
-    method: "GET", headers: buildRunnerHeaders({ actorKey: "operator:zoebuild-admin-flags-v1" }),
+    method: "GET", headers: buildRunnerHeaders({ actorKey: "operator:zoebuild-admin-readiness-v1" }),
     redirect: "error", cache: "no-store", signal: AbortSignal.timeout(3000),
   });
-  const data = record(await readBoundedAdminFlagResponse(response));
-  return data?.ok === true ? data.zoebuildFlags ?? null : null;
+  const data = record(await readBoundedAdminResponse(response));
+  const observedAt=data?.observedAt;
+  return data?.ok === true && typeof observedAt === "number" && Number.isSafeInteger(observedAt) && observedAt > 0 &&
+    record(data.zoebuildDeployment)
+    ? {observedAt,deployment:data.zoebuildDeployment} : null;
 }
 
 /** Read only a small JSON report from an already authenticated request. */
-export async function readBoundedAdminFlagResponse(response: Response): Promise<unknown> {
+export async function readBoundedAdminResponse(response: Response): Promise<unknown> {
   if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("application/json")) {
     await response.body?.cancel(); return null;
   }
@@ -157,5 +272,16 @@ export async function readBoundedAdminFlagResponse(response: Response): Promise<
       parts.push(value);
     }
     return JSON.parse(Buffer.concat(parts).toString("utf8"));
-  } finally { await reader.cancel().catch(() => undefined); }
+  } catch { return null; }
+  finally { await reader.cancel().catch(() => undefined); }
+}
+
+/** Private server-to-server stream. Never parse as JSON or expose to a browser. */
+export async function openRunnerRuntimeDependencyStream(actorKey:string, body:unknown, signal:AbortSignal):Promise<Response> {
+  if(!/^u:[a-f0-9]{64}$/.test(actorKey))throw new Error("Invalid dependency export actor.");
+  const response=await fetch(`${getRunnerBaseUrl()}/build/jobs/production-build/dependencies`,{method:"POST",headers:buildRunnerHeaders({actorKey}),body:JSON.stringify(body),redirect:"error",cache:"no-store",signal});
+  if(!response.ok||!response.body||response.headers.get("content-type")!=="application/vnd.zoebuild.dependency-tree-v1"){
+    await response.body?.cancel().catch(()=>{});throw new Error("Verified runtime dependency export unavailable.");
+  }
+  return response;
 }

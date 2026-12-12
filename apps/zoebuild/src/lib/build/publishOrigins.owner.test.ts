@@ -24,7 +24,7 @@ describe(
   "ZoeBuild published-site origin isolation",
   () => {
     it(
-      "requires an explicit production publishing gate",
+      "requires an explicit isolated production publishing origin",
       () => {
         const source =
           readFileSync(
@@ -35,7 +35,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "ZOEBUILD_PUBLISH_ENABLED",
+          "ZOEBUILD_PUBLISHED_SITE_ORIGIN is required for production publishing",
         );
 
         expect(

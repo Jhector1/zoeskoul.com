@@ -1,3 +1,4 @@
+import type {TanstackSourceScope} from "./zoeTanstackSourcePolicy";
 import { createHash } from "node:crypto";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 
@@ -56,11 +57,20 @@ const MAX_READ_CHUNK = 24_000;
 const MAX_SEARCH_PAGE = 40;
 const MAX_QUERY = 120;
 
-function safePath(path: string): boolean {
+/** Derive evidence from authorized source bytes, never from a compiler frame. */
+export function zoeSourceLineExcerpt(content: string, line: number, column: number | null) {
+  if (SECRET_MATERIAL.test(content)) return undefined;
+  const text = content.split(/\r\n|\r|\n|\u2028|\u2029/)[line - 1];
+  if (!text) return undefined;
+  const start = Math.max(0, Math.min(text.length - 1, (column ?? 1) - 1) - 80);
+  return { startColumn: start + 1, text: text.slice(start, start + 180).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "") };
+}
+
+function safePath(path: string, scope?:TanstackSourceScope): boolean {
   return path.length > 0 && path.length <= 1024 && !path.startsWith("/") &&
     !path.includes("\\") && !path.includes("//") && !path.includes("\0") &&
     path.split("/").every(p => p.length > 0 && p !== "." && p !== ".." && !p.startsWith(".") &&
-      !PROTECTED_SEGMENT.test(p)) && TEXT_SOURCE.test(path) && !PROTECTED_BASENAME.test(path);
+      !PROTECTED_SEGMENT.test(p)) && (TEXT_SOURCE.test(path) || (scope==="standalone-draft" && /^prisma\/.*\.(?:prisma|sql|toml)$/.test(path))) && !PROTECTED_BASENAME.test(path);
 }
 function normalizedOffset(value: number): number {
   if (!Number.isSafeInteger(value) || value < 0) throw new ZoeProjectFileToolError("INVALID_OFFSET");
@@ -75,7 +85,7 @@ function boundedPage(value: number, maximum: number): number {
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
-function sourceImports(source: string): string[] {
+export function sourceImports(source: string): string[] {
   const out: string[] = [];
   const pattern = new RegExp(IMPORT_SPECIFIER.source, "g");
   let found: RegExpExecArray | null;
@@ -92,7 +102,7 @@ export class ZoeProjectFileToolError extends Error {
   }
 }
 
-export function createZoeProjectFileTools(workspace: WorkspaceStateV2) {
+export function createZoeProjectFileTools(workspace: WorkspaceStateV2, scope?:TanstackSourceScope) {
   // Build parent references once. Calling pathOf() for every file repeatedly
   // traverses the full node list and becomes quadratic in large projects.
   const byId = new Map(workspace.nodes.map(node => [node.id, node] as const));
@@ -111,10 +121,13 @@ export function createZoeProjectFileTools(workspace: WorkspaceStateV2) {
     return path;
   }
   const contents = new Map<string, string>();
+  const occupiedFiles = new Set<string>();
   for (const node of workspace.nodes) {
-    if (node.kind !== "file" || node.binary || typeof node.content !== "string") continue;
+    if (node.kind !== "file") continue;
     const path = resolveNodePath(node.id);
-    if (!path || !safePath(path) || SECRET_MATERIAL.test(node.content)) continue;
+    if (path) occupiedFiles.add(path);
+    if (node.binary || typeof node.content !== "string") continue;
+    if (!path || !safePath(path,scope) || SECRET_MATERIAL.test(node.content)) continue;
     if (contents.has(path)) throw new ZoeProjectFileToolError("INVALID_PATH");
     contents.set(path, node.content);
   }
@@ -124,6 +137,8 @@ export function createZoeProjectFileTools(workspace: WorkspaceStateV2) {
 
   return {
     count: entries.length,
+    // Internal draft classification only; never expose a protected inventory.
+    hasFile(path: string): boolean { return occupiedFiles.has(path); },
     // Path listing is paginated, not truncated. Call again with nextOffset.
     list(options: {offset?: number; limit?: number; prefix?: string} = {}): ZoeFilePage {
       const offset = normalizedOffset(options.offset ?? 0);
@@ -139,7 +154,7 @@ export function createZoeProjectFileTools(workspace: WorkspaceStateV2) {
     },
     // Long files can be read completely over consecutive calls. Never silently truncate.
     read(path: string, options: {offset?: number; length?: number} = {}): ZoeFileRead {
-      if (typeof path !== "string" || !safePath(path) || !contents.has(path)) {
+      if (typeof path !== "string" || !safePath(path,scope) || !contents.has(path)) {
         throw new ZoeProjectFileToolError("INVALID_PATH");
       }
       const offset = normalizedOffset(options.offset ?? 0);

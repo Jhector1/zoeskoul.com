@@ -4,7 +4,7 @@ import {createDurableBuildMediaCatalog, type DurableMediaCatalogPort,
   type MediaCatalogRecord} from "@zoeskoul/build-application";
 
 /** Server-only Prisma persistence for AI4B1 media orchestration. No user-controlled access. */
-export function createPrismaBuildMediaCatalog() {
+export function createPrismaBuildMediaCatalog(listKind:"image"|"video"="image") {
   const port:DurableMediaCatalogPort={
     async lookupProjectOwner(id) {
       const p=await prisma.buildProject.findUnique({
@@ -34,7 +34,7 @@ export function createPrismaBuildMediaCatalog() {
     async listScoped(scope,cursor,take) {
       return prisma.buildMediaAsset.findMany({
         where:{buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,
-          visibility:"private",state:"ready",kind:"image"},
+          visibility:"private",state:"ready",kind:listKind},
         orderBy:[{createdAt:"desc"},{id:"desc"}],take,
         ...(cursor ? {cursor:{id:cursor},skip:1} : {}),
       });

@@ -1,9 +1,8 @@
 import type { PrismaClient } from "@zoeskoul/db";
-import type { AiJsonTextResult } from "@zoeskoul/ai-json";
 import { settleAiCreditsFromRecordedProviderReceipt } from "@zoeskoul/platform-server/ai-credits/ledger";
 import { AI_RESULT_TTL_MS, AiCreditResultError, aiCreditResultKeyring,
   openAiCreditResult, sealAiCreditResult, type AiCreditSealedResult,
-  type AiCreditResultIdentity } from "./aiCreditResultCrypto";
+  type AiCreditResultIdentity, type AiCreditJournalResult } from "./aiCreditResultCrypto";
 
 /** The non-financial result store must never dispatch a provider call or
  * rewrite credit lot quantities. On replay, settlement reads ONLY the original
@@ -11,12 +10,12 @@ import { AI_RESULT_TTL_MS, AiCreditResultError, aiCreditResultKeyring,
  */
 export type AiCreditResultWrite = AiCreditResultIdentity & Readonly<{
   reservationId: string; clientRequestId: string; pricingVersionId: string;
-  result: AiJsonTextResult;
+  result: AiCreditJournalResult;
 }>;
 export type AiCreditResultRead = Omit<AiCreditResultIdentity,"providerResponseId">;
 export interface AiCreditResultJournal {
   preserve(value: AiCreditResultWrite): Promise<void>;
-  restore(value: AiCreditResultRead): Promise<AiJsonTextResult | null>;
+  restore(value: AiCreditResultRead): Promise<AiCreditJournalResult | null>;
 }
 
 type StoredRow = AiCreditSealedResult & Readonly<{

@@ -1,0 +1,111 @@
+{
+    admin off
+    auto_https disable_redirects
+    skip_install_trust
+    storage file_system {
+        root "{$ZOEBUILD_LOCAL_CADDY_STORAGE}"
+    }
+    on_demand_tls {
+        ask http://127.0.0.1:19123/allow
+    }
+    servers {
+        strict_sni_host on
+    }
+}
+# Local development ONLY: no public listener, no ACME, no wildcard certificate.
+https://:18443 {
+    bind 127.0.0.1
+    tls {
+        issuer internal
+        on_demand
+    }
+    @hmr {
+        host zoebuild-editor.localhost
+        path_regexp ^/build/previews/preview_[0-9a-f-]{36}/development-hmr/ws$
+        header Upgrade websocket
+    }
+    handle @hmr {
+        reverse_proxy 127.0.0.1:80 {
+            header_up Host runner.localhost
+            header_up X-Forwarded-Host runner.localhost
+            header_up X-Forwarded-Proto http
+            header_up -Cookie
+            header_up -Authorization
+            header_up -X-Runner-Secret
+            header_up -X-Actor-Key
+            header_up -X-ZoeBuild-Original-Target
+            header_up -X-ZoeBuild-Native-Preview-Path
+            header_up -X-ZoeBuild-Native-Preview-Project
+            header_up -X-ZoeBuild-Buyer-IP
+            header_up -X-ZoeBuild-Buyer-IP-Timestamp
+            header_up -X-ZoeBuild-Buyer-IP-Signature
+            header_up -X-ZoeBuild-Edge-Auth
+            header_up -X-ZoeBuild-Edge-IP
+        }
+    }
+    @editor host zoebuild-editor.localhost
+    handle @editor {
+        reverse_proxy 127.0.0.1:33004 {
+            header_up Host {host}
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Proto https
+            header_up -X-ZoeBuild-Original-Target
+            header_up -X-ZoeBuild-Native-Preview-Path
+            header_up -X-ZoeBuild-Native-Preview-Project
+            header_up -X-Runner-Secret
+            header_up -X-Actor-Key
+            header_up -X-ZoeBuild-Buyer-IP
+            header_up -X-ZoeBuild-Buyer-IP-Timestamp
+            header_up -X-ZoeBuild-Buyer-IP-Signature
+            header_up -X-ZoeBuild-Edge-Auth
+            header_up -X-ZoeBuild-Edge-IP
+        }
+    }
+    @nativeCommerce {
+        host *.localhost
+        not host zoebuild-editor.localhost
+        path /.well-known/zoebuild/commerce
+    }
+    handle @nativeCommerce {
+        request_body {
+            max_size 16KB
+        }
+        reverse_proxy 127.0.0.1:18090 {
+            header_up Host {host}
+            header_up -Authorization
+            header_up -X-Runner-Secret
+            header_up -X-Actor-Key
+            header_up -X-ZoeBuild-Native-Preview-Path
+            header_up -X-ZoeBuild-Native-Preview-Project
+            header_up -X-ZoeBuild-Original-Target
+            header_up -X-ZoeBuild-Buyer-IP
+            header_up -X-ZoeBuild-Buyer-IP-Timestamp
+            header_up -X-ZoeBuild-Buyer-IP-Signature
+            header_up X-ZoeBuild-Edge-Auth {$ZOEBUILD_EDGE_SHARED_SECRET}
+            header_up X-ZoeBuild-Edge-IP {http.request.remote.host}
+        }
+    }
+    @preview host *.localhost
+    handle @preview {
+        request_body {
+            max_size 256KB
+        }
+        reverse_proxy 127.0.0.1:33004 {
+            header_up Host {host}
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Proto https
+            header_up X-ZoeBuild-Original-Target {http.request.orig_uri}
+            header_up -X-ZoeBuild-Native-Preview-Path
+            header_up -X-ZoeBuild-Native-Preview-Project
+            header_up -X-Runner-Secret
+            header_up -X-Actor-Key
+            header_up -Authorization
+            header_up -X-ZoeBuild-Buyer-IP
+            header_up -X-ZoeBuild-Buyer-IP-Timestamp
+            header_up -X-ZoeBuild-Buyer-IP-Signature
+            header_up -X-ZoeBuild-Edge-Auth
+            header_up -X-ZoeBuild-Edge-IP
+        }
+    }
+    respond 421
+}

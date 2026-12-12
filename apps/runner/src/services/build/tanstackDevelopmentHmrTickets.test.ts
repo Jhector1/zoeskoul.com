@@ -47,7 +47,8 @@ describe("Phase 4E3C3 private WebSocket ticket admission", () => {
   it("allows only canonical exact configured HTTPS origins or explicit local development", () => {
     const allowed=[origin,"http://127.0.0.1:3000"];
     expect(allowedDevelopmentHmrOrigin(origin,allowed)).toBe(true);
-    expect(allowedDevelopmentHmrOrigin("http://127.0.0.1:3000",allowed)).toBe(true);
+    expect(allowedDevelopmentHmrOrigin("http://127.0.0.1:3000",allowed)).toBe(false);
+    expect(allowedDevelopmentHmrOrigin("https://zoebuild-editor.localhost",["https://zoebuild-editor.localhost"])).toBe(true);
     for(const value of ["null", "https://zoeskoul.example/extra", "https://attacker.example", "http://zoeskoul.example", "https://zoeskoul.example@attacker.example", "HTTPS://zoeskoul.example"])
       expect(allowedDevelopmentHmrOrigin(value,allowed)).toBe(false);
   });

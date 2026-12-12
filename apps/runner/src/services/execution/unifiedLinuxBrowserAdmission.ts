@@ -4,6 +4,7 @@ import { environmentScopeKey, type EnvironmentScope } from './unifiedLinuxAdmiss
 import type { UnifiedAdmissionContext, UnifiedLinuxAdmissionService } from './unifiedLinuxAdmissionService.js';
 import { isUnifiedTerminalId } from './unifiedLinuxTerminalTransport.js';
 
+export type UnifiedBrowserService = Pick<UnifiedLinuxAdmissionService,'open'|'currentEnvironmentId'|'browserStatus'|'end'|'openTerminal'|'authorizeEnvironment'|'requestShellExit'|'authorizeAttach'|'authorizeTerminalSession'|'transport'>;
 type WindowBinding = {scope:EnvironmentScope; id:string; windowId:string; generation:number; retired:Set<string>};
 type Ticket = {binding:WindowBinding; generation:number; terminalId:string; expiresAt:number};
 export type UnifiedAttachAuthority = Readonly<{actor:string; mayAttach:()=>boolean; stillAllowed:()=>boolean}>;
@@ -19,7 +20,7 @@ export class UnifiedLinuxBrowserAdmission implements UnifiedAttachGate {
   private readonly bindings=new Map<string,WindowBinding>();
   private readonly tickets=new Map<string,Ticket>();
   private tail:Promise<unknown>=Promise.resolve();
-  constructor(private readonly service:UnifiedLinuxAdmissionService, private readonly origin:string,
+  constructor(private readonly service:UnifiedBrowserService, private readonly origin:string,
     private readonly now:()=>number=Date.now){
     const u=new URL(origin);
     if(u.origin!==origin||!(u.protocol==='https:'||(u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname))))throw Error('UNIFIED_ORIGIN_INVALID');

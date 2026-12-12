@@ -31,7 +31,9 @@ def main():
             need(not any(root.iterdir()),'NONEMPTY_DEDICATED_ROOT')
             result=hosted_control.dispatch(cfg,'fenced-init')
     else:
-        raw=sys.stdin.buffer.read(pilot.MAX_OBJECT+16386) if args.operation=='fenced-apply' else b''
-        result=hosted_control.dispatch(cfg,args.operation,raw)
+        if args.operation=='fenced-apply':
+            import hosted_fenced_provider as fenced
+            result=fenced.apply_input(cfg,sys.stdin.buffer)
+        else:result=hosted_control.dispatch(cfg,args.operation)
     print(json.dumps(result,separators=(',',':')),flush=True)
 if __name__=='__main__':main()

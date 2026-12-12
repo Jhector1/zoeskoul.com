@@ -138,6 +138,17 @@ describe("E16C4C metered planner attempt ownership", () => {
       .rejects.toThrow("BUILD_AI_METERING_TRANSPORT_MISMATCH");
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
+  it("uses an owner-bound Free reservation per fallback attempt", async () => {
+    const free = {...metering, fundingScope:"free_generation" as const};
+    await create(0, free).generateProjectSpecification({prompt:"example"});
+    await create(1, free).generateProjectSpecification({prompt:"example"});
+    await create(0, free).generateProjectSpecification({prompt:"example"});
+    const calls = mocks.dispatch.mock.calls.map(([call]) => call);
+    expect(calls.every(call=>call.fundingScope==="free_generation")).toBe(true);
+    expect(calls[0].idempotencyKey).toMatch(/^zb:free-generation:[a-f0-9]{64}$/);
+    expect(calls[0].idempotencyKey).not.toBe(calls[1].idempotencyKey);
+    expect(calls[0].idempotencyKey).toBe(calls[2].idempotencyKey);
+  });
   it("generates a separate reservation key for fallback attempts", async () => {
     await create(0).generateProjectSpecification({prompt: "example"});
     await create(1).generateProjectSpecification({prompt: "example"});

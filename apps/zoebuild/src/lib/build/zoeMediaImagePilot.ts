@@ -3,18 +3,12 @@ import { createHash } from "node:crypto";
 import type { ZoeImageGenerationRequest, ZoeMediaProviderResult } from "./zoeMediaGenerationProvider";
 
 // Retain the existing exported default for compatibility.
-export {MEDIA_PILOT_DEFAULT_LIMIT as MEDIA_PILOT_DAILY_LIMIT} from "./zoeMediaPilotQuota";
 export class MediaPilotError extends Error {
   constructor(readonly code: string, readonly status: number, readonly retryAt?: string) { super(code); }
 }
 export type MediaPilotInput = Omit<ZoeImageGenerationRequest,"reference"> & {
   requestId:string; referenceAssetId?:string;
 };
-export function mediaPilotEnabled(env: Readonly<Record<string,string|undefined>>, ownerId: string): boolean {
-  return env.NODE_ENV === "development" && env.ZOEBUILD_MEDIA_PILOT_ENABLED === "1" &&
-    env.ZOEBUILD_AI_CREDITS_ENFORCEMENT !== "required" &&
-    !!ownerId && env.ZOEBUILD_MEDIA_PILOT_OWNER_ID === ownerId && !!env.OPENAI_API_KEY?.trim();
-}
 export function parseMediaPilotInput(value:unknown):MediaPilotInput {
   const bad=()=>{throw new MediaPilotError("MEDIA_PILOT_INPUT_INVALID",400);};
   if (!value || typeof value!=="object" || Array.isArray(value)) return bad();
@@ -44,6 +38,8 @@ export async function runMediaImagePilot(port:{
   generate:()=>Promise<ZoeMediaProviderResult>;
   ingest:(assetId:string,bytes:Uint8Array)=>Promise<void>;
   finish:(id:string,state:"completed"|"uncertain")=>Promise<void>;
+  /** Internal credit-funded completion: settle before marking completed. */
+  completeWithEvidence?:(job:PilotJob,result:Extract<ZoeMediaProviderResult,{state:"completed"}>)=>Promise<PilotJob>;
 }):Promise<PilotJob> {
   const {fresh,job}=await port.claim();
   if(!fresh)return job;
@@ -51,6 +47,7 @@ export async function runMediaImagePilot(port:{
     const output=await port.generate();
     if(output.state!=="completed" || output.media.mimeType!=="image/png")throw Error("MEDIA_OUTPUT_NOT_IMAGE");
     await port.ingest(job.assetId,output.media.bytes);
+    if(port.completeWithEvidence)return await port.completeWithEvidence(job,output);
     await port.finish(job.id,"completed");
     return {...job,state:"completed"};
   } catch {

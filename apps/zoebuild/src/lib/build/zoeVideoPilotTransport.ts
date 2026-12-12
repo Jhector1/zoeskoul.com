@@ -15,9 +15,10 @@ export function parseVideoPollCommand(value:unknown):string|null {
   const v=value as Record<string,unknown>;
   return Object.keys(v).sort().join(",")==="jobId,kind"&&v.kind==="poll"&&typeof v.jobId==="string"&&VIDEO_JOB_ID.test(v.jobId)?v.jobId:null;
 }
-export function assertVideoMatchesRequest(job:{videoAspectRatio:string|null;videoDurationSeconds:number|null},metadata:{width:number;height:number;durationMs:number}){
+export function assertVideoMatchesRequest(job:{videoAspectRatio:string|null;videoDurationSeconds:number|null;videoResolution:string|null},metadata:{width:number;height:number;durationMs:number}){
   const {width,height,durationMs}=metadata;
-  if(!((job.videoAspectRatio==="16:9"&&width===1280&&height===720)||(job.videoAspectRatio==="9:16"&&width===720&&height===1280))||
+  const dimensions=job.videoResolution==="720p"?[1280,720]:job.videoResolution==="360p"?[640,360]:null;
+  if(!dimensions||!((job.videoAspectRatio==="16:9"&&width===dimensions[0]&&height===dimensions[1])||(job.videoAspectRatio==="9:16"&&width===dimensions[1]&&height===dimensions[0]))||
     (job.videoDurationSeconds!==5&&job.videoDurationSeconds!==10)||!Number.isSafeInteger(durationMs)||Math.abs(durationMs-job.videoDurationSeconds*1000)>1000)
     throw Error("MEDIA_VIDEO_REQUEST_OUTPUT_MISMATCH");
 }

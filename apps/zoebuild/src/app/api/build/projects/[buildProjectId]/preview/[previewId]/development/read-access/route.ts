@@ -9,8 +9,6 @@ export const dynamic="force-dynamic";
 /** The editor session is needed ONLY to mint a short-lived read-only grant. */
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string;previewId:string}>}) {
  const requestId=crypto.randomUUID();
- if(process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_ENABLED!=="true")
-   return response(requestId,{ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404);
  if(!enforceSameOriginPost(req))return response(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
  try {
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
@@ -18,7 +16,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
   const sourceVersion=await readDevelopmentPreviewRevision(req);
   const {buildProjectId,previewId:untrusted}=await ctx.params;
   const previewId=parseReactPreviewId(untrusted);
-  const {documentUrl,basePath}=await issueOwnedDevelopmentPreviewBrowserRead({access,buildProjectId,previewId,sourceVersion});
-  return response(requestId,{ok:true,documentUrl,basePath,sourceVersion});
+  const issued=await issueOwnedDevelopmentPreviewBrowserRead({access,buildProjectId,previewId,sourceVersion});
+  return response(requestId,{ok:true,...issued,sourceVersion});
  } catch(error) {return browserError(requestId,error);}
 }

@@ -1,0 +1,40 @@
+"use client";
+import {useState} from "react";
+import {NativeStorageInventoryDetails} from "./NativeStorageInventoryDetails";
+import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
+import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
+import {formatNativeStorageBytes as format,nativeStoragePercent,nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
+export default function NativeStoragePanel(){
+ const {snapshot,loading,error,reload}=useNativeStorageCapacity();
+ const warning=nativeStorageWarning(snapshot);
+ const [recovering,setRecovering]=useState(false);
+ const [recoveryMessage,setRecoveryMessage]=useState("");
+ async function recover(){
+  if(recovering)return;setRecovering(true);setRecoveryMessage("");
+  try{
+   const response=await fetch("/api/billing/native-storage/reclaim",{method:"POST",credentials:"same-origin",cache:"no-store"});
+   if(!response.ok)throw Error("unavailable");
+   const result=await response.json();
+   if(typeof result.reclaimedBytes!=="string"||!/^\d+$/.test(result.reclaimedBytes)||!Number.isSafeInteger(result.failedObjects)||result.failedObjects<0)throw Error("invalid");
+   setRecoveryMessage(`${format(result.reclaimedBytes)} recovered from superseded uploads.${result.failedObjects?" Some uploads remain charged until recovery can be verified.":""} You can check again for another batch.`);
+  }catch{setRecoveryMessage("Storage recovery could not be confirmed. Refresh usage or try again.");}
+  finally{await reload();setRecovering(false);}
+ }
+ return <section id="native-storage" aria-labelledby="native-storage-heading" className="space-y-1 border-t border-current/15 scroll-mt-4">
+  <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 id="native-storage-heading" className="text-xs font-normal">Storage</h2></div><button type="button" onClick={()=>void reload()} disabled={loading} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal disabled:opacity-50">{loading?"Refreshing…":"Refresh"}</button></div>
+  {loading&&!snapshot&&<div role="status" aria-label="Loading storage"><ZoeBuildSkeleton/></div>}
+  {error&&<p role="alert" className="text-sm">{error}</p>}
+  {snapshot&&<><div className="flex flex-wrap items-baseline justify-between gap-2 text-sm"><span className="text-sm font-normal tabular-nums">{format(snapshot.committed)} / {format(snapshot.limit)}</span><span className="text-xs opacity-70">{format(snapshot.remaining)} free</span></div>
+   <progress className="h-1 w-full" aria-label="Native storage used and reserved" max={100} value={nativeStoragePercent(snapshot)}/>
+
+   {warning&&<div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm"><strong>{warning}</strong><p className="mt-1">Additional storage purchases and retained-history cleanup are not available yet. Open Manage storage to recover unused uploads, or contact support.</p></div>}
+   <details className="border-t border-current/10 pt-1 text-xs"><summary className="cursor-pointer font-normal">Manage storage</summary>
+   <dl className="grid gap-2 text-sm sm:grid-cols-4">{([['Included',snapshot.included],['Extra capacity',snapshot.purchased],['Used',snapshot.used],['Reserved',snapshot.reserved]] as const).map(([label,value])=><div key={label}><dt className="opacity-70">{label}</dt><dd className="font-normal tabular-nums">{format(value)}</dd></div>)}</dl>
+   <div className="mt-2 space-y-1"><button type="button" disabled={recovering} onClick={()=>void recover()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal disabled:opacity-50">{recovering?"Checking storage…":"Recover unused uploads"}</button><p className="text-xs opacity-70">Checks up to three superseded uploads at a time. Saved revisions and uncertain uploads are not removed.</p></div>
+   <p className="mt-2 text-xs opacity-70">The current enforced allowance covers managed binary storage and provisioned native application data. A unified allowance for all retained data is not yet enforced.</p>
+   {process.env.NODE_ENV==="development"&&<NativeStorageInventoryDetails/>}
+   </details>
+   {recoveryMessage&&<p role="status" className="text-xs">{recoveryMessage}</p>}
+  </>}
+ </section>;
+}

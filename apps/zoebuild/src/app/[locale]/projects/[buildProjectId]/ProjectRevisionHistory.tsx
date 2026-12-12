@@ -95,14 +95,14 @@ export default function ProjectRevisionHistory(props: Readonly<{
       .then(async response => {
         const data: unknown = await response.json().catch(() => null);
         if (!response.ok || !data || typeof data !== "object") throw new Error("Version history is unavailable.");
-        const payload = data as {ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number;currentVersion?:number};
+        const payload = data as {ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number|null;currentVersion?:number};
         if (!payload.ok || !Array.isArray(payload.revisions) || payload.currentVersion !== props.currentVersion ||
-            !Number.isSafeInteger(payload.activeVersion)) throw new Error("Version history is unavailable or stale.");
+            !(payload.activeVersion===null||Number.isSafeInteger(payload.activeVersion))) throw new Error("Version history is unavailable or stale.");
         if (active) {
-          setRevisions(payload.revisions);
+          setRevisions(payload.revisions.filter(revision=>Number.isSafeInteger(revision.version)&&revision.version>0));
           setLoadedPageKey(pageKey);
           setHasMore(Boolean(payload.hasMore));
-          setActiveVersion(Number.isSafeInteger(payload.activeVersion) ? payload.activeVersion! : null);
+          setActiveVersion(Number.isSafeInteger(payload.activeVersion)&&payload.activeVersion!>0 ? payload.activeVersion! : null);
         }
       })
       .catch(() => {if (active) setHistoryError("Couldn't load saved versions. Close and reopen History to retry.");})

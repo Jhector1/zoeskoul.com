@@ -29,6 +29,9 @@ describe("K20D3K1 history chat fast path source contract", () => {
     expect(shell).toContain("const ready = await resolveChatScope(previewSourceVersion);");
     expect(shell).toContain("if (ready) await ensureChatHistoryLoaded();");
     expect(shell).toContain("if (await resolveChatScope(expectedVersion)) await ensureChatHistoryLoaded();");
-    expect(shell).toContain("await refreshAfterSuccessfulApply(savedVersion, approvedEdits)");
+    expect(shell).toContain("await refreshAfterSuccessfulApply(savedVersion, approvedEdits, {...(placement?{placement}:{})");
+    expect(shell).toContain("verifyAppliedZoeNativeMediaEdits(latest.workspace,approvedEdits):approvedEdits");
+    expect(shell).toContain("verifyAppliedZoeSource(latest.workspace, expectedEdits)");
+    expect(shell).toContain("if(options?.placement)await verifyZoeMediaPlacement(latest.workspace,options.placement)");
   });
 });

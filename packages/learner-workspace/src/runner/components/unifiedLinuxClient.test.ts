@@ -25,3 +25,12 @@ test('pilot websocket is fixed loopback and only from exact local Web origin',()
   for(const origin of ['https://localhost:3000','http://localhost:3001','http://127.0.0.1:3000','https://example.com'])assert.throws(()=>unifiedSocketUrl(pilot,origin,id,response));
   for(const patch of [{wsOrigin:'http://127.0.0.1:4318'},{wsOrigin:'http://attacker.example'},{apiPath:'/sessions/unified'},{wsPrefix:'/api/run/pty/sessions'}])assert.throws(()=>unifiedSocketUrl({...pilot,...patch} as any,'http://localhost:3000',id,response));
 });
+
+test('persistent browser request requires exact protocol and requested profile',async()=>{
+ const selected={...config,persistentProfile:'administrator' as const};const signal=new AbortController().signal;
+ const body={action:'status' as const,windowId:'window-12345678'};
+ const fake=(result:unknown)=>async(_url:RequestInfo|URL,init?:RequestInit)=>{assert.deepEqual(JSON.parse(String(init?.body)),{...body,profile:'administrator'});return new Response(JSON.stringify(result),{status:200});};
+ await assert.rejects(unifiedRequest(selected,body,signal,fake({ok:true,status:'absent'})),/UNIFIED_PERSISTENT_PROTOCOL_MISMATCH/);
+ await assert.rejects(unifiedRequest(selected,body,signal,fake({ok:true,status:'absent',protocol:'persistent-terminal-v1',profile:'standard'})),/UNIFIED_PERSISTENT_PROTOCOL_MISMATCH/);
+ assert.equal((await unifiedRequest(selected,body,signal,fake({ok:true,status:'absent',protocol:'persistent-terminal-v1',profile:'administrator'}))).profile,'administrator');
+});

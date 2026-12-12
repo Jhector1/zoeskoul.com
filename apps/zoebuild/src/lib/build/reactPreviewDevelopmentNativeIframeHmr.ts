@@ -1,9 +1,11 @@
+import {CHECKOUT_INTENT_HEADER,CHECKOUT_TICKET,NAVIGATION_TTL_MS} from "./reactPreviewExternalNavigationProtocol";
+import {NATIVE_PREVIEW_COMMERCE_PATH} from "../commerce/nativePreviewCommerceContract";
 /**
- * Phase 4E3C4B3: Vite HMR's native client is housed in a sandboxed opaque-origin
- * iframe. The ticketed browser WebSocket stays in the trusted editor. This
- * bootstrap implements Vite WebSocket delivery and an optional scoped JSON GET
- * relay over a transferred MessagePort; it never receives the ticket, Runner URL
- * or private capability.
+ * Vite HMR's native client runs in a sandboxed, dedicated application origin.
+ * The ticketed browser WebSocket stays in the trusted editor. This
+ * bootstrap implements only Vite WebSocket delivery and navigation-state
+ * reporting over a transferred MessagePort. Application HTTP is ordinary
+ * browser traffic to this document's native origin.
  *
  * Must be inserted before Vite's /@vite/client module script (head first).
  */
@@ -21,13 +23,84 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
   let channelOpen = false;
   let channelGeneration = 0;
   const MAX = 65536;
-  const rpcBase = null;
+  const editorOrigin = null;
   // Server-stamped revision of this HTML response, not an authorization claim.
   const documentSourceVersion = null;
   let documentLoaded = false;
+  let applicationHydrated = false;
+  let applicationInteractive = false;
+  let hydrationChecks = 0;
+  let hydrationTimer = null;
+  function reportApplicationState(kind) {
+    if(channel && !retired)channel.postMessage({kind});
+  }
+  function hasReactMarker(node) {
+    if(!node || (typeof node!=="object"&&typeof node!=="function"))return false;
+    try{
+      const keys=Object.getOwnPropertyNames(node);
+      // hydrateRoot marks the container before it hydrates the host tree.
+      return keys.some(name=>name.startsWith("__reactFiber$")&&
+        keys.includes("__reactProps$"+name.slice("__reactFiber$".length)));
+    }
+    catch{return false;}
+  }
+  function findReactMarker() {
+    const doc=window.document;
+    if(!doc)return false;
+    const queue=[doc.documentElement,doc.body].filter(Boolean);
+    for(let i=0;i<queue.length;i++){
+      const node=queue[i];
+      if(hasReactMarker(node))return true;
+      try{
+        for(const child of node.children??[]){
+          if(queue.length===256)break;
+          queue.push(child);
+        }
+      }catch{/* detached node */}
+    }
+    return false;
+  }
+  function checkApplicationHydration() {
+    if(applicationHydrated||retired)return;
+    if(findReactMarker()){
+      applicationHydrated=true;
+      if(hydrationTimer!==null){clearInterval(hydrationTimer);hydrationTimer=null;}
+      reportApplicationState("application-hydrated");
+    }else if(++hydrationChecks>=300&&hydrationTimer!==null){
+      clearInterval(hydrationTimer);hydrationTimer=null;
+    }
+  }
+  const reactEventProps={click:["onClick"],submit:["onSubmit"],input:["onInput","onChange"],
+    change:["onChange"],keydown:["onKeyDown"],pointerdown:["onPointerDown"]};
+  function hasReactEventHandler(event) {
+    const names=reactEventProps[event.type];
+    if(!names)return false;
+    let path=[];
+    try{path=typeof event.composedPath==="function"?event.composedPath():[event.target];}catch{return false;}
+    for(const node of path.slice(0,24)){
+      if(!node||typeof node!=="object")continue;
+      let keys=[];try{keys=Object.getOwnPropertyNames(node);}catch{continue;}
+      for(const key of keys){
+        if(!key.startsWith("__reactProps$"))continue;
+        let props;try{props=node[key];}catch{continue;}
+        if(props&&names.some(name=>typeof props[name]==="function"))return true;
+      }
+    }
+    return false;
+  }
+  function observeApplicationInteraction(event) {
+    if(!applicationHydrated||applicationInteractive||event.isTrusted!==true||!hasReactEventHandler(event))return;
+    applicationInteractive=true;
+    reportApplicationState("application-interactive");
+  }
+  if(documentSourceVersion!==null){
+    hydrationTimer=setInterval(checkApplicationHydration,100);
+    for(const kind of Object.keys(reactEventProps))window.addEventListener(kind,observeApplicationInteraction);
+  }
   function reportDocumentLoaded() {
     documentLoaded=true;
     if(channel && !retired)channel.postMessage({kind:"document-loaded"});
+    checkApplicationHydration();
   }
   if(documentSourceVersion!==null)
     window.addEventListener("load",reportDocumentLoaded,{once:true});
@@ -36,14 +109,13 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
   // The editor registers the slash-terminated root, but Next can canonicalize
   // its document URL to the same grant without the final slash (HTTP 308).
   // Match the exact grant boundary in either form, never a token prefix.
-  const navRoot = typeof window.location?.pathname === "string" ?
-    /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/preview\/preview_[a-f0-9-]{36}\/development\/content\/dpg1\.[A-Za-z0-9_-]{43}(?=\/|$)/i.exec(window.location.pathname)?.[0] : null;
-  const navBase = navRoot === null || navRoot === undefined ? null : navRoot+"/";
+  const navRoot = "";
+  const navBase = "/";
   const validRoute = route => typeof route==="string" && route.length<=512 && /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(route);
   const navHistory = window.history;
   function currentRoute() {
     if(!navBase)return null;
-    if(window.location.pathname===navRoot)return "/";
+    if(window.location.pathname==="/")return "/";
     if(!window.location.pathname.startsWith(navBase))return null;
     const route="/"+window.location.pathname.slice(navBase.length);
     return validRoute(route)?route:null;
@@ -101,69 +173,6 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
       }else if(value.action==="back"&&navIndex>0){navPending="back";navHistory.back();}
       else if(value.action==="forward"&&navIndex<navRoutes.length-1){navPending="forward";navHistory.forward();}
     }catch{navPending=null;reportNavigation(true,true);}
-  }
-  const rpcPending = new Map();
-  let rpcSequence = 0;
-  const rpcLimit = 4;
-  const rpcBodyLimit = 1048576;
-  function settleRpc(id, error, response) {
-    const entry=rpcPending.get(id);
-    if(!entry)return;
-    rpcPending.delete(id);
-    clearTimeout(entry.timer);
-    entry.signal?.removeEventListener("abort",entry.abort);
-    if(error)entry.reject(error);else entry.resolve(response);
-  }
-  function sendRpc(id, entry) {
-    if(!channel || entry.sent || !rpcPending.has(id))return;
-    entry.sent=true;
-    try{channel.postMessage({kind:"application-rpc",id,base:rpcBase,path:entry.path,...(entry.method==="POST"?{method:"POST",body:entry.body}:{})});}
-    catch{settleRpc(id,new TypeError("Preview application request unavailable."));}
-  }
-  if(rpcBase!==null && typeof window.fetch==="function") {
-    const originalFetch=window.fetch.bind(window);
-    window.fetch=function(input, init) {
-      let url;
-      try{url=new URL(typeof input==="string"||input instanceof URL?String(input):input.url,window.location.href);}
-      catch{return originalFetch(input,init);}
-      const ownOrigin=new URL(window.location.href).origin;
-      if(url.origin!==ownOrigin||!url.pathname.startsWith(rpcBase+"_serverFn/"))return originalFetch(input,init);
-      // Only bounded native TanStack JSON GET and POST wire protocols are supported.
-      const error=()=>new TypeError("Unsupported preview application request.");
-      if(typeof input!=="string"&&!(input instanceof URL))return Promise.reject(error());
-      let headers;
-      try{headers=new Headers(init?.headers);}catch{return Promise.reject(error());}
-      // Native fetch defaults an omitted method to GET. TanStack's server
-      // function client relies on that standard default in some call paths.
-      const method=init?.method===undefined?"GET":init.method;
-      const mutation=method==="POST";
-      if((method!=="GET"&&!mutation)||init?.credentials==="include"||url.username||url.password||url.hash||
-          headers.get("x-tsr-serverfn")!=="true"||headers.get("accept")!=="application/x-tss-framed, application/x-ndjson, application/json"||
-          Array.from(headers.keys()).some(k=>k!=="accept"&&k!=="x-tsr-serverfn"&&!(mutation&&k==="content-type")))return Promise.reject(error());
-      if(mutation){
-        // Never queue a mutation before the editor port has bound.
-        if(!channel||url.search||headers.get("content-type")!=="application/json"||typeof init.body!=="string"||
-            !init.body.length||init.body.length>65536)return Promise.reject(error());
-        const bytes=new TextEncoder().encode(init.body);
-        if(bytes.length>65536||new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes)!==init.body)return Promise.reject(error());
-        try{const value=JSON.parse(init.body);if(!value||typeof value!=="object"||Array.isArray(value))return Promise.reject(error());}catch{return Promise.reject(error());}
-      }else if(init?.body!=null)return Promise.reject(error());
-      const path=url.pathname.slice(rpcBase.length)+url.search;
-      if(path.length>4096||/[\\#\u0000-\u0020\u007f]/.test(path)||!/^_serverFn\/[A-Za-z0-9_-]{1,2048}(?:\?payload=[^&?]*)?$/.test(path)||
-          rpcPending.size>=rpcLimit)return Promise.reject(error());
-      if(retired)return Promise.reject(new TypeError("Preview application document retired."));
-      const signal=init?.signal;
-      if(signal?.aborted)return Promise.reject(new DOMException("Aborted","AbortError"));
-      return new Promise((resolve,reject)=>{
-        const id=++rpcSequence;
-        const abort=()=>settleRpc(id,new DOMException("Aborted","AbortError"));
-        const timer=setTimeout(()=>settleRpc(id,new TypeError("Preview application request timed out.")),30000);
-        const entry={path,method,body:mutation?init.body:undefined,signal,abort,timer,resolve,reject,sent:false};
-        rpcPending.set(id,entry);
-        signal?.addEventListener("abort",abort,{once:true});
-        if(signal?.aborted)abort();else sendRpc(id,entry);
-      });
-    };
   }
   class VirtualViteSocket extends EventTarget {
     constructor(url) {
@@ -233,10 +242,110 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
       return Reflect.construct(target,args);
     }
   });
+  // One shared user-activated navigation lifecycle. Checkout uses the existing provider-bound receipt;
+  // ordinary external URLs and auth starts are browser destinations, never server-side URL fetches.
+  let navigationPending=null,authenticationIntent=null;
+  function newNavigationIntent(){const bytes=crypto.getRandomValues(new Uint8Array(16));return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
+  function finishExternal(p,ok) {
+    if(navigationPending!==p)return;
+    navigationPending=null;clearTimeout(p.timer);p.controller.abort();
+    if(ok){if(p.purpose==="authentication")authenticationIntent=p.intent;p.resolve();}
+    else p.reject(new Error(p.purpose==="checkout"?"COMMERCE_CHECKOUT_NAVIGATION_UNAVAILABLE":"PREVIEW_EXTERNAL_NAVIGATION_UNAVAILABLE"));
+  }
+  function sendExternal(kind,p,extra={}){
+    window.parent.postMessage({kind:"zoebuild-navigation-"+kind,intent:p.intent,...extra},editorOrigin);
+  }
+  function candidateUrl(value){
+    if(typeof value!=="string"||!value||value.length>4096||value!==value.trim()||/[\x00-\x20\x7f\\]/.test(value))throw Error();
+    const u=new URL(value,window.location.href);
+    if(u.protocol!=="https:"||u.username||u.password||u.port||u.origin===window.location.origin||u.origin===editorOrigin)throw Error();
+    return u.href;
+  }
+  window.addEventListener("message",function(event){
+    const d=event.data;
+    if(event.source!==window.parent||event.origin!==editorOrigin||!d)return;
+    if(d.kind==="zoebuild-navigation-authentication-return"&&authenticationIntent!==null&&d.intent===authenticationIntent){
+      window.dispatchEvent(new Event("zoebuild-authentication-return"));return;
+    }
+    const p=navigationPending;
+    if(!p||d.intent!==p.intent)return;
+    if(d.kind==="zoebuild-navigation-failed"){finishExternal(p,false);return;}
+    if(d.kind==="zoebuild-navigation-opened"&&p.phase==="completing"){finishExternal(p,true);return;}
+    if(d.kind!=="zoebuild-navigation-reserved"||p.phase!=="reserving")return;
+    p.phase="executing";
+    (async()=>{
+      try{
+        if(p.purpose==="checkout"){
+          const r=await window.fetch(${JSON.stringify(NATIVE_PREVIEW_COMMERCE_PATH)},{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",signal:p.controller.signal,
+            headers:{"Content-Type":"application/json",${JSON.stringify(CHECKOUT_INTENT_HEADER)}:p.intent},body:JSON.stringify({method:"checkout.begin",input:{cartId:p.cartId}})});
+          if(!r.ok)throw Error();const data=await r.json();
+          if(navigationPending!==p||data?.ok!==true||typeof data.navigationTicket!=="string"||!/${CHECKOUT_TICKET.source}/.test(data.navigationTicket))throw Error();
+          p.phase="completing";sendExternal("checkout",p,{ticket:data.navigationTicket});
+        }else{
+          const url=candidateUrl(await p.resolveDestination(p.controller.signal));
+          if(navigationPending!==p)return;
+          p.phase="completing";sendExternal("destination",p,{url});
+        }
+      }catch{if(navigationPending===p){sendExternal("abort",p);finishExternal(p,false);}}
+    })();
+  });
+  function startNavigation(purpose,data,directUrl){
+    return new Promise((resolve,reject)=>{
+      if(navigationPending||retired||!window.navigator?.userActivation?.isActive||typeof editorOrigin!=="string"||window.parent===window){reject(new Error("PREVIEW_EXTERNAL_NAVIGATION_UNAVAILABLE"));return;}
+      const p={intent:newNavigationIntent(),purpose,...data,resolve,reject,phase:directUrl?"completing":"reserving",controller:new AbortController(),timer:null};
+      p.timer=setTimeout(()=>{if(navigationPending===p){sendExternal("abort",p);finishExternal(p,false);}},${NAVIGATION_TTL_MS});
+      navigationPending=p;try{if(directUrl)sendExternal("open",p,{url:directUrl});else sendExternal("reserve",p,{purpose});}catch{finishExternal(p,false);}
+    });
+  }
+  const navigationApi=Object.freeze({
+    openExternal(value){try{return startNavigation("external",{},candidateUrl(value));}catch{return Promise.reject(new Error("PREVIEW_EXTERNAL_NAVIGATION_UNAVAILABLE"));}},
+    beginExternal(resolveDestination){return typeof resolveDestination==="function"?startNavigation("external",{resolveDestination}):Promise.reject(new Error("PREVIEW_EXTERNAL_NAVIGATION_UNAVAILABLE"));},
+    beginAuthentication(resolveDestination){return typeof resolveDestination==="function"?startNavigation("authentication",{resolveDestination}):Promise.reject(new Error("PREVIEW_EXTERNAL_NAVIGATION_UNAVAILABLE"));},
+    beginCheckout(cartId){
+      if(typeof cartId!=="string"||!cartId||cartId.length>512||cartId!==cartId.trim()||/[\x00-\x1f\x7f]/.test(cartId))return Promise.reject(new Error("COMMERCE_CHECKOUT_NAVIGATION_UNAVAILABLE"));
+      return startNavigation("checkout",{cartId});
+    }
+  });
+  Object.defineProperty(window,"__ZOEBUILD_NAVIGATION__",{configurable:false,writable:false,value:navigationApi});
+  function reportExternalFailure(){window.dispatchEvent(new Event("zoebuild-external-navigation-failed"));}
+  // Ordinary links: preserve application routers and same-origin hrefs, detach external HTTPS on the actual click.
+  window.addEventListener("click",function(event){
+    if(event.isTrusted!==true||event.defaultPrevented||event.button!==0)return;
+    const anchor=event.composedPath().find(node=>node?.tagName?.toUpperCase()==="A"&&node.hasAttribute?.("href"));
+    if(!anchor||anchor.hasAttribute("download"))return;
+    let u;try{u=new URL(anchor.href,window.location.href);}catch{return;}
+    if(u.origin===window.location.origin){
+      const target=anchor.target.toLowerCase();
+      if(target&&target!=="_self"){event.preventDefault();window.location.assign(u.href);}
+      return;
+    }
+    event.preventDefault();navigationApi.openExternal(u.href).catch(reportExternalFailure);
+  });
+  // GET forms such as search are safe browser navigation; external POST/password/file submissions
+  // require an explicit application integration rather than replaying sensitive form bodies through the editor.
+  window.addEventListener("submit",function(event){
+    if(event.isTrusted!==true||event.defaultPrevented)return;
+    const form=event.target,submitter=event.submitter;
+    if(form?.tagName?.toUpperCase()!=="FORM")return;
+    let u;try{u=new URL(submitter?.hasAttribute("formaction")?submitter.formAction:form.action,window.location.href);}catch{return;}
+    if(u.origin===window.location.origin)return;
+    event.preventDefault();
+    const method=(submitter?.hasAttribute("formmethod")?submitter.formMethod:form.method||"get").toLowerCase();
+    if(method!=="get"||form.querySelector('input[type="password"],input[type="file"]')){reportExternalFailure();return;}
+    try{const entries=new FormData(form,submitter),params=new URLSearchParams();for(const [k,v] of entries){if(typeof v!=="string")throw Error();params.append(k,v);}u.search=params.toString();navigationApi.openExternal(u.href).catch(reportExternalFailure);}catch{reportExternalFailure();}
+  });
+  // Document delivery is separate from HMR. The editor probes the actual
+  // loaded window, not an unrelated cross-origin HTTP request.
+  window.addEventListener("message",function deliveryProbe(event) {
+    if(event.source!==window.parent||event.origin!==editorOrigin||
+       event.data?.kind!=="zoebuild-preview-delivery-probe"||
+       typeof event.data.nonce!=="string"||!/^[a-f0-9]{32}$/.test(event.data.nonce))return;
+    window.parent.postMessage({kind:"zoebuild-preview-delivery-ack",nonce:event.data.nonce},editorOrigin);
+  });
   window.addEventListener("message",function accept(event) {
     if (event.source !== window.parent || !event.data || event.data.kind !== "zoebuild-hmr-port" ||
         event.data.nonce !== nonce || event.ports.length !== 1 || channel ||
-        (rpcBase!==null && event.origin!==new URL(window.location.href).origin)) return;
+        typeof editorOrigin!=="string" || event.origin!==editorOrigin) return;
     channel = event.ports[0];
     channel.onmessage = function(message) {
       const value=message.data;
@@ -249,19 +358,9 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
         for (const socket of sockets) socket.receive(value.text);
       } else if (value.kind==="navigation-command") {
         navigateDocument(value);
-      } else if (rpcBase!==null && value.kind==="application-rpc-result" && Number.isSafeInteger(value.id)) {
-        if(!rpcPending.has(value.id))return;
-        if(value.error===true || !Number.isInteger(value.status) ||
-            !((value.status>=200&&value.status<300&&value.status!==204&&value.status!==205)||(value.status>=400&&value.status<=599)) ||
-            typeof value.body!=="string"||value.body.length>rpcBodyLimit||new TextEncoder().encode(value.body).length>rpcBodyLimit) {
-          settleRpc(value.id,new TypeError("Preview application request unavailable."));return;
-        }
-        try{settleRpc(value.id,null,new Response(value.body,{status:value.status,headers:{"content-type":"application/json","x-tss-serialized":"true"}}));}
-        catch{settleRpc(value.id,new TypeError("Preview application request unavailable."));}
       } else if (value.kind==="retired") {
         retired=true;
         channelOpen=false;channelGeneration=0;
-        for(const id of [...rpcPending.keys()])settleRpc(id,new TypeError("Preview application document retired."));
         channel.close();
       } else if (value.kind==="disconnect") {
         channelOpen=false;
@@ -277,29 +376,30 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
     channel.start();
     channel.postMessage({kind:"bound",...(documentSourceVersion===null?{}:{sourceVersion:documentSourceVersion})});
     if(documentLoaded)channel.postMessage({kind:"document-loaded"});
+    if(applicationHydrated)channel.postMessage({kind:"application-hydrated"});
+    if(applicationInteractive)channel.postMessage({kind:"application-interactive"});
     reportNavigation(false,true);
-    if(rpcBase!==null)for(const [id,entry] of rpcPending)sendRpc(id,entry);
   });
   let attempts=0;
   const announce=setInterval(function () {
     if (channel || ++attempts > 20) {clearInterval(announce);return;}
-    window.parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce},"*");
+    window.parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce},editorOrigin);
   },250);
-  window.parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce},"*");
+  window.parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce},editorOrigin);
 })();`;
 
 /** Fail closed rather than inserting after Vite's client has already loaded. */
-export function injectNativeIframeHmrBootstrap(html: string, applicationBase?: string, sourceVersion?: number): string {
+export function injectNativeIframeHmrBootstrap(html: string, editorOrigin="https://build.invalid", sourceVersion?: number): string {
   if (typeof html !== "string" || html.length > 6*1024*1024 || html.includes("__zoebuildHmrInstalled"))
     throw new Error("Unsafe HMR document.");
   const head=/<head(?:\s[^<>]*)?>/i.exec(html);
   if (!head || head.index === undefined) throw new Error("No safe HMR insertion point.");
   const offset=head.index+head[0].length;
-  if(applicationBase!==undefined && !/^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/preview\/preview_[a-f0-9-]{36}\/development\/content\/dpg1\.[A-Za-z0-9_-]{43}\/$/i.test(applicationBase))
-    throw new Error("Unsafe application RPC base.");
+  let editor:URL;try{editor=new URL(editorOrigin);}catch{throw new Error("Unsafe editor origin.");}
+  if(editor.origin!==editorOrigin||editor.protocol!=="https:"||editor.pathname!=="/"||editor.search||editor.hash||editor.username||editor.password)
+    throw new Error("Unsafe editor origin.");
   if(sourceVersion!==undefined && (!Number.isSafeInteger(sourceVersion)||sourceVersion<1))throw new Error("Invalid preview document revision.");
-  const script=applicationBase===undefined?ZOEBUILD_IFRAME_HMR_SCRIPT:
-    ZOEBUILD_IFRAME_HMR_SCRIPT.replace("const rpcBase = null;","const rpcBase = "+JSON.stringify(applicationBase)+";");
+  const script=ZOEBUILD_IFRAME_HMR_SCRIPT.replace("const editorOrigin = null;","const editorOrigin = "+JSON.stringify(editorOrigin)+";");
   const stamped=sourceVersion===undefined?script:script.replace("const documentSourceVersion = null;","const documentSourceVersion = "+sourceVersion+";");
   return html.slice(0,offset)+"<script>"+stamped+"</script>"+html.slice(offset);
 }

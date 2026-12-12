@@ -14,7 +14,7 @@ describe("ZoeBuild project-detail HTTP boundary", () => {
 
     expect(source).toContain("loadCurrentBuildAccessSnapshot()");
     expect(source).toContain("getBuildProjectCommand({");
-    expect(source).toContain("createPrismaBuildProjectReader(prisma)");
+    expect(source).toContain("createPrismaBuildProjectReader(prisma,{allowUncommitted:true})");
     expect(source).toContain('"BUILD_PROJECT_NOT_FOUND"');
     expect(source).not.toContain("prisma.buildProject.findFirst");
     expect(source).not.toContain("prisma.codeProject.find");

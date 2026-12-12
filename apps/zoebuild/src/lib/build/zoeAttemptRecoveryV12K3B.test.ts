@@ -10,12 +10,12 @@ describe("V12K3B frozen retry and safe old-attempt audit",()=>{
   expect(code).toContain("AI_ATTEMPT_CONVERSATION_INVALID");
  });
  it("the browser reuses the frozen context and does not clear older uncertain identities",()=>{
-  const code=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-  expect(code).toContain("conversation:precedingHistory");
-  expect(code).toContain("attempt.conversation === null");
-  expect(code).toContain("No new AI request was sent or billed by this retry");
-  expect(code).toContain("history:attempt.conversation ?? requestConversationRef.current?.history ?? precedingHistory");
-  expect(code).toContain("completeAiBrowserAttempt({storage:window.sessionStorage");
+  const code=read("./zoeFreshEditorSubmission.ts");
+  expect(code).toContain("conversation:attempt.conversation");
+  expect(code).toContain("attempt.conversation===null");
+  expect(code).toContain("GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED");
+  expect(code).toContain("attempt.durableRepairScopeSha256!==scopeSha256");
+  expect(code).toContain("completeAiBrowserAttempt({storage,projectId,id:executionId}");
  });
  it("read-only status queries only owner-scoped canonical ledger identities",()=>{
   const code=read("../../app/api/build/projects/[buildProjectId]/assistant/attempt-status/route.ts");
@@ -27,5 +27,11 @@ describe("V12K3B frozen retry and safe old-attempt audit",()=>{
   expect(code).not.toContain("settleAiCredits");
   expect(code).not.toContain("completeAiBrowserAttempt");
   expect(code).toContain('"unrecorded"');
+  expect(code).toContain('generationReservationKey(access.userId,base');
+  expect(code).toContain('Array.from({length:12}');
+  expect(code).toContain('"free_generation"');
+  expect(code).toContain('take:keys.length');
+  expect(code).toContain('recoverableResult:{select:{expiresAt:true}}');
+  expect(code).not.toContain('ciphertext:');
  });
 });

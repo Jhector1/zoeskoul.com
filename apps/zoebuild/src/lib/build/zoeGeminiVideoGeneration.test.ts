@@ -21,6 +21,10 @@ describe("Omni video provider boundary (mocked transport)",()=>{
     expect(JSON.parse(String(init?.body))).toEqual({model:ZOE_GEMINI_VIDEO_MODEL,input:request.prompt,background:true,store:true,response_format:{type:"video",aspect_ratio:"16:9",duration:"5s",resolution:"720p",delivery:"uri"}});
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+  it("preserves a 360p request in the provider payload",async()=>{
+    const {provider,fetchImpl}=setup();await provider.start({...request,resolution:"360p"});
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body))).toMatchObject({response_format:{resolution:"360p",duration:"5s"}});
+  });
   it("passes verified reference bytes and exact orientation/duration",async()=>{
     const {provider,fetchImpl}=setup();const bytes=Buffer.alloc(33);Buffer.from([137,80,78,71,13,10,26,10]).copy(bytes);bytes.writeUInt32BE(13,8);bytes.write("IHDR",12);
     await provider.start({...request,aspectRatio:"9:16",durationSeconds:10,reference:{mimeType:"image/png",bytes}});
@@ -30,8 +34,19 @@ describe("Omni video provider boundary (mocked transport)",()=>{
     const {provider}=setup(reply("completed",output()));expect(await provider.start(request)).toEqual({state:"pending",providerJobId:id});
   });
   it("polls without another POST and decodes model output only",async()=>{
-    const {provider,fetchImpl}=setup(reply("completed",output()));expect(await provider.poll!(id)).toMatchObject({state:"completed",media:{mimeType:"video/mp4",bytes:mp4}});
+    const {provider,fetchImpl}=setup(reply("completed",output()));expect(await provider.poll!(id)).toMatchObject({state:"completed",media:{mimeType:"video/mp4",bytes:mp4},providerEvidence:{provider:"gemini",model:ZOE_GEMINI_VIDEO_MODEL,responseId:id}});
     expect(fetchImpl.mock.calls[0]![0]).toBe(`https://generativelanguage.googleapis.com/v1beta/interactions/${id}`);expect(fetchImpl.mock.calls[0]![1]?.method).toBe("GET");
+  });
+  it("reads completed usage with one GET and no video download",async()=>{
+    const usage={total_input_tokens:42,total_output_tokens:28960};
+    const {provider,fetchImpl}=setup(reply("completed",{...output(),usage}));
+    expect(await provider.inspectCompletedUsage(id)).toEqual(usage);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0]![1]?.method).toBe("GET");
+    fetchImpl.mockResolvedValueOnce(Response.json(reply("in_progress",{usage})));
+    await expect(provider.inspectCompletedUsage(id)).rejects.toThrow("MEDIA_INVALID_OUTPUT");
+    fetchImpl.mockResolvedValueOnce(Response.json({...reply("completed",{usage}),id:"v1_other"}));
+    await expect(provider.inspectCompletedUsage(id)).rejects.toThrow("MEDIA_INVALID_OUTPUT");
   });
   const fileUrl="https://generativelanguage.googleapis.com/v1beta/files/abc-123:download?alt=media";
   const uriOutput=(uri:string)=>({steps:[{type:"model_output",content:[{type:"video",mime_type:"video/mp4",uri}]}]});
@@ -48,7 +63,7 @@ describe("Omni video provider boundary (mocked transport)",()=>{
     const {provider,fetchImpl}=setup(reply("completed",uriOutput(uri)));
     fetchImpl.mockResolvedValueOnce(Response.json(reply("completed",uriOutput(uri))));
     fetchImpl.mockResolvedValueOnce(new Response(new Uint8Array(mp4),{headers:{"content-type":"video/mp4"}}));
-    expect(await provider.poll!(id)).toMatchObject({state:"completed",media:{mimeType:"video/mp4",bytes:mp4}});
+    expect(await provider.poll!(id)).toMatchObject({state:"completed",media:{mimeType:"video/mp4",bytes:mp4},providerEvidence:{provider:"gemini",model:ZOE_GEMINI_VIDEO_MODEL,responseId:id}});
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls[1]).toMatchObject([fileUrl,{method:"GET",redirect:"error",headers:{"x-goog-api-key":"test-key"}}]);
   });

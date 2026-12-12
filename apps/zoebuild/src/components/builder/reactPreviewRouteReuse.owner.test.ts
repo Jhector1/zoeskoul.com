@@ -18,7 +18,10 @@ describe("ZoeBuild React preview route reuse",()=>{
  it("uses native saved-source reconciliation on recovery",()=>{
    const browser=read("src/lib/build/reactPreviewDevelopmentBrowserSession.ts");
    expect(browser).toContain("async function restart(sourceVersion:number)");
-   expect(browser).toContain("renewDurable(candidate.lease,sourceVersion,stamp)");
-   expect(browser).toContain("await admit(sourceVersion,stamp)");
+   const restart=browser.slice(browser.indexOf("async function restart(sourceVersion:number)"),browser.indexOf("async function update(sourceVersion: number)"));
+   expect(restart).toContain("current=null;");expect(restart).toContain("retry=null;");
+   expect(restart).toContain("return await admit(sourceVersion,stamp)");
+   expect(browser).toContain("const granted = await readGrant(data.previewId, sourceVersion, snapshot)");
+   expect(browser).not.toContain("renewDurable(");
  });
 });

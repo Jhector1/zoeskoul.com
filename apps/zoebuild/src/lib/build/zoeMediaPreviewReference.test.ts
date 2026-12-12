@@ -26,3 +26,19 @@ describe("stable preview media references",()=>{
     expect(hasUnpublishedZoeMediaReferences(workspace("normal source"))).toBe(false);
   });
 });
+
+import {rewriteZoeNativeMediaLiterals} from "./zoeNativeMediaLiterals";
+import {nativePlacementRelativePath} from "./zoeMediaPreviewReference";
+it("preserves root-relative and relative image, video and poster literals through native placement",()=>{
+ const invalid=():never=>{throw Error("INVALID_REFERENCE");};
+ for(const suffix of ["image-hero-v1/"+digest+".webp","video-mobile-v1/"+digest+".mp4","video-poster-v1/"+digest+".jpg"]){
+  const path=prefix+suffix,ref=parseZoeMediaPreviewReference(path)!;
+  for(const q of ['"',"'","`"]){for(const slash of ["","/"]){
+   const source=q+slash+path+q;
+   expect(rewriteZoeNativeMediaLiterals(source,nativePlacementRelativePath,invalid)).toBe(q+slash+nativePlacementRelativePath(ref)+q);
+   expect(hasSavedZoeMediaPreviewReference(workspace(source),ref)).toBe(true);
+  }}
+  expect(parseZoeMediaPreviewReference("/"+path)).toBeNull();
+  for(const bad of ['"//'+path+'"','"https://invalid.example/'+path+'"','"/'+path+'?a=1"','// '+path])expect(()=>rewriteZoeNativeMediaLiterals(bad,nativePlacementRelativePath,invalid)).toThrow("INVALID_REFERENCE");
+ }
+});

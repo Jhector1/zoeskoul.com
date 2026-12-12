@@ -29,14 +29,14 @@ function tanstackSpecification() {
 }
 
 describe("build application service", () => {
-  it("materializes first, then persists one canonical initial source revision", async () => {
+  it("materializes first, then persists one private uncommitted workspace", async () => {
     const received: InitialBuildProjectPersistenceInput[] = [];
     const persist = vi.fn(async (input: InitialBuildProjectPersistenceInput) => {
       received.push(input);
       return {
         codeProjectId: "code_1",
         buildProjectId: "build_1",
-        sourceVersion: 1,
+        sourceVersion: 0,
       };
     });
 
@@ -75,7 +75,7 @@ describe("build application service", () => {
     expect(result).toEqual({
       codeProjectId: "code_1",
       buildProjectId: "build_1",
-      sourceVersion: 1,
+      sourceVersion: 0,
       stackId: "tanstack-start-v1",
       templateId: "tanstack-start-v1",
       dependencyLock: { manager: "pnpm", policy: "generate-once", lockfilePath: "pnpm-lock.yaml" },
@@ -87,7 +87,7 @@ describe("build application service", () => {
       createInitialBuildProject: vi.fn(async () => ({
         codeProjectId: "never",
         buildProjectId: "never",
-        sourceVersion: 1,
+        sourceVersion: 0,
       })),
     };
 
@@ -102,12 +102,12 @@ describe("build application service", () => {
     expect(persistence.createInitialBuildProject).not.toHaveBeenCalled();
   });
 
-  it("fails closed if persistence does not create version 1", async () => {
+  it.each([1, 2, -1])("fails closed if initial persistence returns nonzero source version %i", async (sourceVersion) => {
     const persistence: BuildProjectPersistence = {
       createInitialBuildProject: vi.fn(async () => ({
         codeProjectId: "code_2",
         buildProjectId: "build_2",
-        sourceVersion: 2,
+        sourceVersion,
       })),
     };
 
@@ -118,6 +118,6 @@ describe("build application service", () => {
         createdAt: 123,
         persistence,
       }),
-    ).rejects.toThrow("initial source revision must be version 1");
+    ).rejects.toThrow("initial workspace must be uncommitted (version zero)");
   });
 });

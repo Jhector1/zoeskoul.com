@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { sha256 } from "./zoeTargetedSourceEdit";
 import { commitVerifiedTanstackReviewedEdit } from "./zoeTanstackReviewedCommit";
+
+// The ordinary save fixtures deliberately exercise the non-browser lane.
+// The browser-specific test below opts in independently; do not depend on shell env.
+beforeEach(()=>vi.stubEnv("ZOEBUILD_AGENT_BROWSER_VERIFICATION","0"));
+afterEach(()=>vi.unstubAllEnvs());
 
 type ParametersOfCommit = Parameters<typeof commitVerifiedTanstackReviewedEdit>;
 type Dependencies = ParametersOfCommit[1];
@@ -119,14 +124,20 @@ describe("P3B7E4B2D trusted reviewed TanStack source commit",()=>{
   });
   it("source route keeps generation gated, authorizes apply and uses the existing CAS writer",async()=>{
     const fs=await import("node:fs");
-    const source=fs.readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
-    const post=source.slice(source.indexOf("export async function POST("),source.indexOf("export async function PATCH("));
-    const patch=source.slice(source.indexOf("export async function PATCH("));
+    const source=fs.readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
+    const post=source.slice(source.indexOf("export async function executeZoeEdit("),source.indexOf("export async function applyZoeEdit("));
+    const patch=source.slice(source.indexOf("export async function applyZoeEdit("));
     expect(post).toContain("zoeTanstackEditRuntimeGate(project.stackId)");
     expect(post).not.toContain("commitVerifiedTanstackReviewedEdit(");
     expect(patch).toContain('if (project.stackId === "tanstack-start-v1")');
     expect(patch).toContain("commitVerifiedTanstackReviewedEdit(");
-    expect(patch).toContain("verify:verifyTanstackWorkerEditCandidate");
+    expect(patch).toContain("verify:async request=>{");
+    expect(patch).toContain("const verification=await verifyTanstackWorkerEditCandidate({...request,");
+    expect(patch).toContain("retainedVerification:task.draft.state.verifiedCandidate");
+    const retain = patch.indexOf("await store.preserve({...d.state,verifiedCandidate:verification},d.state)");
+    const persist = patch.indexOf("persist:async ({workspace,baseVersion,verifiedVariants})");
+    expect(retain).toBeGreaterThan(patch.indexOf("const verification=await verifyTanstackWorkerEditCandidate("));
+    expect(persist).toBeGreaterThan(retain);
     expect(patch).toContain("saveBuildProjectSourceCommand({");
     expect(patch).toContain("createPrismaBuildProjectSourceWriter(prisma)");
     expect(patch).toContain('code:"BUILD_EDIT_BUILD_NOT_VERIFIED"');
@@ -193,10 +204,10 @@ describe("AI5D2C shared development source save",()=>{
   it("keeps rollout server-owned and both edit origins on the same persistence and preview path",async()=>{
     const fs=await import("node:fs");
     const read=(path:string)=>fs.readFileSync(new URL(path,import.meta.url),"utf8");
-    const ai=read("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts");
+    const ai=read("./zoeAssistantEditService.ts");
     const manual=read("../../app/api/build/projects/[buildProjectId]/source/route.ts");
     const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-    expect(ai).toContain('allowDevelopmentStylesheetSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
+    expect(ai).toContain('allowDevelopmentStylesheetSave:!task?.draft.savedRepair && !placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
     expect(ai).not.toContain("body.allowDevelopmentStylesheetSave");
     for(const route of [ai,manual]) {
       expect(route).toContain("saveBuildProjectSourceCommand({");
@@ -333,8 +344,8 @@ describe("AI5G local creation development lane",()=>{
   });
   it("keeps the rollout server-owned",async()=>{
     const fs=await import("node:fs");
-    const source=fs.readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
-    expect(source).toContain('allowDevelopmentCreationSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
+    const source=fs.readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
+    expect(source).toContain('allowDevelopmentCreationSave:!task?.draft.savedRepair && !placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
     expect(source).not.toContain("body.allowDevelopmentCreationSave");
   });
 });
@@ -386,5 +397,76 @@ describe("AI5G3 canonical protected health route",()=>{
       const d=deps();await expect(commitVerifiedTanstackReviewedEdit({...request(),edits:[page,edit]},d.dependencies)).rejects.toThrow();
       expect(d.verify).not.toHaveBeenCalled();expect(d.persist).not.toHaveBeenCalled();
     }
+  });
+});
+
+it("requires HTTP smoke before a runtime-gated reviewed save, even for local presentation edits",async()=>{
+  const input={...stylesheetInput(),requireRuntimeReceipt:true};
+  const missing=deps();
+  await expect(commitVerifiedTanstackReviewedEdit(input,missing.dependencies)).resolves.toMatchObject({kind:"not-verified"});
+  expect(missing.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true}));
+  expect(missing.persist).not.toHaveBeenCalled();
+  const receipt=validReceipt();
+  const failed=deps({...receipt,runtimeSmoke:{state:"failed",stage:"ssr",artifactSha256:receipt.artifactSha256,homeStatus:500}});
+  await expect(commitVerifiedTanstackReviewedEdit(input,failed.dependencies)).resolves.toMatchObject({kind:"not-verified"});
+  expect(failed.persist).not.toHaveBeenCalled();
+  const pass=deps({...receipt,browser:"smoke-passed",runtimeSmoke:{state:"passed",artifactSha256:receipt.artifactSha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}});
+  await expect(commitVerifiedTanstackReviewedEdit(input,pass.dependencies)).resolves.toMatchObject({kind:"saved"});
+  expect(pass.persist).toHaveBeenCalledTimes(1);
+});
+
+
+it("requires matching home-page browser evidence before saving when enabled",async()=>{
+  vi.stubEnv("ZOEBUILD_AGENT_BROWSER_VERIFICATION","1");
+  try {
+    const input={...stylesheetInput(),requireRuntimeReceipt:true};
+    const receipt=validReceipt();
+    const smoke={state:"passed" as const,artifactSha256:receipt.artifactSha256,homeStatus:200 as const,healthStatus:200 as const,verifiedClientAssets:2 as const};
+    for(const invalid of [{...receipt,runtimeSmoke:smoke}, {...receipt,browser:"smoke-passed" as const,runtimeSmoke:smoke}, {...receipt,browser:"smoke-passed" as const,runtimeSmoke:{...smoke,browserSmoke:"passed" as const,artifactSha256:"c".repeat(64)}}]){
+      const d=deps(invalid);
+      await expect(commitVerifiedTanstackReviewedEdit(input,d.dependencies)).resolves.toMatchObject({kind:"not-verified"});
+      expect(d.persist).not.toHaveBeenCalled();
+    }
+    const pass=deps({...receipt,browser:"smoke-passed",runtimeSmoke:{...smoke,browserSmoke:"passed"}});
+    await expect(commitVerifiedTanstackReviewedEdit(input,pass.dependencies)).resolves.toMatchObject({kind:"saved"});
+    expect(pass.persist).toHaveBeenCalledTimes(1);
+  }finally{vi.unstubAllEnvs();}
+});
+
+describe("native media reviewed-save boundary",()=>{
+  it("uses one prepared candidate for the browser gate and atomic persistence with server-only pins",async()=>{
+    const receipt=validReceipt();
+    const d=deps({...receipt,browser:"smoke-passed",runtimeSmoke:{state:"passed",artifactSha256:receipt.artifactSha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}});
+    const nativeWorkspace=workspace({"src/routes/index.tsx":changed});
+    const pins=[{nodeId:"native_test",asset:{ownerId:"owner-1",buildProjectId:"project-1",assetId:"variant_test",objectKey:"private-key",sha256:"a".repeat(64),mimeType:"image/webp",byteLength:32}}];
+    const prepareNative=vi.fn(async()=>({workspace:nativeWorkspace,verifiedVariants:pins}));
+    expect(await commitVerifiedTanstackReviewedEdit({...build(),allowDevelopmentPresentationSave:true},{...d.dependencies,prepareNative})).toMatchObject({kind:"saved"});
+    expect(prepareNative).toHaveBeenCalledOnce();
+    expect(d.verify).toHaveBeenCalledWith(expect.objectContaining({requireRuntimeReceipt:true,nativeCandidateWorkspace:nativeWorkspace}));
+    expect(d.persist).toHaveBeenCalledWith({workspace:nativeWorkspace,baseVersion:12,verifiedVariants:pins});
+  });
+  it("never commits native media on compiler-only evidence",async()=>{
+    const d=deps();const pins=[{nodeId:"native_test",asset:{ownerId:"owner-1",buildProjectId:"project-1",assetId:"variant_test",objectKey:"private-key",sha256:"a".repeat(64),mimeType:"image/webp",byteLength:32}}];
+    const result=await commitVerifiedTanstackReviewedEdit(build(),{...d.dependencies,prepareNative:async w=>({workspace:w,verifiedVariants:pins})});
+    expect(result.kind).toBe("not-verified");expect(d.persist).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("GEN13B4 verified first-save command routing",()=>{
+  it("routes ordinary and standalone zero-base verified promotion to the initial command only after proof construction",async()=>{
+    const fs=await import("node:fs");
+    const route=fs.readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
+    const persist=route.slice(route.indexOf("persist:async ({workspace,baseVersion,verifiedVariants})"));
+    expect(persist).toContain("if(!automatic||!agentCommit||!initialVerification||!project.specification)");
+    const first=persist.indexOf("if(baseVersion===0)return promoteInitialBuildProjectSourceCommand({");
+    expect(first).toBeGreaterThan(persist.indexOf("initialWorkerPromotion:issueInitialWorkerPromotionProof({"));
+    expect(persist.indexOf("return saveBuildProjectSourceCommand({")).toBeGreaterThan(first);
+    const standalone=fs.readFileSync(new URL("./zoeStandaloneDraftMigration.ts",import.meta.url),"utf8");
+    const promotion=standalone.slice(standalone.indexOf("async function saveScopedSourcePromotion("));
+    expect(promotion).toContain("const result=proof.baseVersion===0\n    ? await promoteInitialBuildProjectSourceCommand({");
+    expect(promotion.indexOf("assertStandalonePromotionWorkspace(commit,workspace)")).toBeLessThan(promotion.indexOf("? await promoteInitialBuildProjectSourceCommand({"));
+    expect(promotion).toContain(": await saveBuildProjectSourceCommand({");
+    expect(promotion).toContain("agentCommit:commit");
   });
 });

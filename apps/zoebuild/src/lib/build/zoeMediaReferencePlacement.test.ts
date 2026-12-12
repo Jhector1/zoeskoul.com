@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import {nativePlacementRelativePath} from "./zoeMediaPreviewReference";
 import {describe,expect,it} from "vitest";
 import {makeZoeReferencePlacementReferences,readZoeReferencePlacementReferences,readZoeVideoPlacementReferences} from "./zoeVideoReferencePlacement";
 import {readZoeMediaPlacementReceipt,verifyZoeMediaPlacement} from "./zoeMediaPlacement";
@@ -38,4 +40,19 @@ describe("MEDIA4E2D existing optimized image references",()=>{
     expect(parse({...intent,imageReferenceAssetId:other}).action).toBe("clarify");
     expect(parse({...intent,conversationMode:"discuss"}).action).toBe("answer");
   });
+});
+
+
+it("validates the converted native receipt against reloaded source and exact public bytes",async()=>{
+  const bytes=Buffer.from("verified-image"),sha256=createHash("sha256").update(bytes).digest("hex");
+  const nativeRef=makeZoeReferencePlacementReferences(id,"image-card",[{...row,sha256}])[0]!;
+  const nativeReceipt={assetId:id,path:nativeRef.path,checksum:`sha256:${sha256}`,usage:"image-card" as const,references:[nativeRef.path]};
+  const relative=nativePlacementRelativePath(nativeRef),name=relative.split("/")[1]!;
+  const nodes=[{id:"entry",kind:"file",name:"index.tsx",parentId:null,content:`const image = import.meta.env.BASE_URL + '${relative}'`},
+    {id:"public",kind:"folder",name:"public",parentId:null},{id:"images",kind:"folder",name:"images",parentId:"public"},
+    {id:"asset",kind:"file",name,parentId:"images",content:"",binary:{encoding:"base64",mimeType:"image/webp",sizeBytes:bytes.length,data:bytes.toString("base64"),checksum:nativeReceipt.checksum}}];
+  const native={nodes} as unknown as WorkspaceStateV2;
+  await verifyZoeMediaPlacement(native,nativeReceipt);
+  await expect(verifyZoeMediaPlacement({...native,nodes:native.nodes.map(n=>n.id==="asset"&&n.kind==="file"&&n.binary?{...n,binary:{...n.binary,data:Buffer.alloc(bytes.length).toString("base64")}}:n)},nativeReceipt)).rejects.toThrow();
+  await expect(verifyZoeMediaPlacement({...native,nodes:native.nodes.filter(n=>n.id!=="asset")},nativeReceipt)).rejects.toThrow();
 });

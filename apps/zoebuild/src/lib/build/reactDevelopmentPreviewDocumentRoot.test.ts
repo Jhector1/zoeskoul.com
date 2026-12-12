@@ -3,24 +3,19 @@ import {
   isTrustedDevelopmentPreviewRoot,
   developmentPreviewDocumentUrl,
 } from "./reactDevelopmentPreviewDocumentRoot";
-const preview = "preview_11111111-1111-4111-8111-111111111111";
-const prefix = `/api/build/projects/project_1/preview/${preview}/development/content/`;
-const durable = prefix + "dpg1." + "A".repeat(43) + "/";
-const ephemeral = prefix + "dpv1." + "b".repeat(100) + "/";
+const durable = "https://p-me-ca978112ca.preview.test/";
 
 describe("ZoeBuild-only development document root", () => {
   it("accepts only exact saved-preview read grants, never untrusted origins", () => {
-    for (const path of [durable, ephemeral]) {
+    for (const path of [durable]) {
       expect(isTrustedDevelopmentPreviewRoot(path)).toBe(true);
       expect(developmentPreviewDocumentUrl(path, "/")).toBe(path);
       expect(developmentPreviewDocumentUrl(path, "/about")).toBe(path + "about");
     }
     for (const value of [
-      "https://evil.example" + durable, "//evil.example/", "/untrusted/",
+      "https://evil.example/", "//evil.example/", "/untrusted/",
       durable + "?x=1", durable + "#hash", durable.slice(0, -1),
-      prefix + "dpg1." + "x".repeat(42) + "/",
-      prefix + "dpg1." + "x".repeat(44) + "/",
-      prefix + "../../", prefix + "dpg1." + "A".repeat(43) + "/%2e/",
+      "https://p-me-ca978112ca.preview.test:443/","https://P-me-ca978112ca.preview.test/",
     ]) {
       expect(isTrustedDevelopmentPreviewRoot(value)).toBe(false);
     }
@@ -32,7 +27,7 @@ describe("ZoeBuild-only development document root", () => {
   });
   it("rejects invalid or non-development document roots rather than rendering them", () => {
     expect(isTrustedDevelopmentPreviewRoot(durable)).toBe(true);
-    expect(isTrustedDevelopmentPreviewRoot(prefix + "invalid/")).toBe(false);
+    expect(isTrustedDevelopmentPreviewRoot("https://invalid.preview.test/")).toBe(false);
     expect(isTrustedDevelopmentPreviewRoot("/api/build/projects/p/preview/preview_a/content/immutable/")).toBe(false);
   });
 });

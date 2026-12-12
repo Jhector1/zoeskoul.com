@@ -26,7 +26,7 @@ describe("ZoeBuild E13D one reusable provider card across categories", () => {
     expect(directory).toContain('status === "unavailable" || status === "checking"');
   });
   it("retains identical dimensions, hover affordances, and accessible disabled state", () => {
-    expect(css).toContain("min-height: 180px");
+    expect(css).toContain("min-height: 136px");
     expect(css).toContain("border-radius: 12px");
     expect(css).toContain(".card:hover:not(:disabled)");
     expect(directory).toContain("disabled={disabled}");

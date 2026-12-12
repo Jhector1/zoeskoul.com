@@ -205,7 +205,8 @@ export async function ingestPrivateBuildMediaVideo(input: Readonly<{
   const bytes = Uint8Array.from(input.bytes);
   const decoded = await input.inspector.inspect(bytes);
   if (decoded.mimeType !== "video/mp4" || !((decoded.width === 1280 && decoded.height === 720) ||
-      (decoded.width === 720 && decoded.height === 1280)) || !Number.isSafeInteger(decoded.durationMs) ||
+      (decoded.width === 720 && decoded.height === 1280) || (decoded.width === 640 && decoded.height === 360) ||
+      (decoded.width === 360 && decoded.height === 640)) || !Number.isSafeInteger(decoded.durationMs) ||
       decoded.durationMs < 1000 || decoded.durationMs > 11000 ||
       String.fromCharCode(...bytes.subarray(4,8)) !== "ftyp")
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");

@@ -1,4 +1,25 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+// Exercise the actual admission predicate without touching the host's operator marker.
+const admission = vi.hoisted(() => ({ marker: "", directory: "" }));
+vi.mock("./zoebuildPreviewAdmission.js", async (original) => {
+  const actual = await original<typeof import("./zoebuildPreviewAdmission.js")>();
+  return { ...actual, assertZoebuildPreviewAdmissionOpen: () => {
+    if (!admission.marker) throw new actual.ZoebuildPreviewMaintenanceError();
+    actual.assertZoebuildPreviewAdmissionOpen(admission.marker);
+  } };
+});
+beforeEach(() => {
+  admission.directory = mkdtempSync(join(tmpdir(), "zoebuild-test-admission-"));
+  admission.marker = join(admission.directory, "open");
+  writeFileSync(admission.marker, "", { mode: 0o600, flag: "wx" });
+});
+afterEach(() => {
+  if (admission.directory) rmSync(admission.directory, { recursive: true, force: true });
+  admission.marker = admission.directory = "";
+});
 import { randomUUID } from "node:crypto";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { PROJECT_DEPENDENCY_APPROVAL_PATH } from "@zoeskoul/build-preparation";

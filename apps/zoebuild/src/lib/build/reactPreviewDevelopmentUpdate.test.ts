@@ -20,33 +20,30 @@ vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 vi.mock("./reactPreviewRunnerClient",()=>({updateTrustedReactDevelopmentPreviewAtRunner:vi.fn()}));
 const id="preview_11111111-1111-4111-8111-111111111111";
 const access={userId:"owner-1"} as never;
-const request={operation:"production-build",buildProjectId:"project-1",sourceVersion:9};
+const request={transport:"detached-media-v1",binaryManifest:[],operation:"production-build",buildProjectId:"project-1",sourceVersion:9};
 const update=(overrides:Record<string,unknown>={})=>updateOwnedReactDevelopmentPreviewFromSavedSource({
   access,buildProjectId:"project-1",previewId:id,sourceVersion:9,...overrides,
 } as never);
 beforeEach(()=>{
-  vi.resetAllMocks();vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED","true");
-  vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
-  vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","false");
-  vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockResolvedValue(request as never);
+  vi.resetAllMocks();
+  vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue({request:request} as never);
   vi.mocked(requireRunnerActorKey).mockResolvedValue(`u:${"a".repeat(64)}`);
   vi.mocked(updateTrustedReactDevelopmentPreviewAtRunner).mockResolvedValue({action:"updated",sourceVersion:9});
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("Phase 4E1 saved-source development update bridge",()=>{
-  it("refuses disabled updates before accessing DB",async()=>{
-    vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED","false");
-    await expect(update()).rejects.toMatchObject({status:503});
-    expect(createOwnedReactPreviewBuildRequestFromSavedSource).not.toHaveBeenCalled();
+  it("updates normally without a rollout flag",async()=>{
+    await expect(update()).resolves.toEqual({action:"updated",sourceVersion:9});
+    expect(updateTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledTimes(1);
   });
   it("rejects anonymous and invalid IDs without Runner submission",async()=>{
     await expect(update({access:{userId:""}})).rejects.toMatchObject({status:401});
     await expect(update({previewId:"wrong"})).rejects.toThrow();
     expect(updateTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();
   });
-  it("sends only saved DB bytes and server-derived actor identity",async()=>{
+  it("sends only the saved descriptor and server-derived actor identity",async()=>{
     await expect(update()).resolves.toEqual({action:"updated",sourceVersion:9});
-    expect(createOwnedReactPreviewBuildRequestFromSavedSource).toHaveBeenCalledWith({
+    expect(createOwnedDetachedReactPreviewSourceFromSavedSource).toHaveBeenCalledWith({
       access,buildProjectId:"project-1",sourceVersion:9,
     });
     expect(updateTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledWith({
@@ -54,7 +51,7 @@ describe("Phase 4E1 saved-source development update bridge",()=>{
     });
   });
   it("fails closed on stale DB saved source and mismatched Runner acknowledgement",async()=>{
-    vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockRejectedValueOnce(new Error("stale"));
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockRejectedValueOnce(new Error("stale"));
     await expect(update()).rejects.toThrow("stale");
     expect(updateTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();
     vi.mocked(updateTrustedReactDevelopmentPreviewAtRunner).mockResolvedValueOnce({action:"updated",sourceVersion:8});
@@ -64,8 +61,6 @@ describe("Phase 4E1 saved-source development update bridge",()=>{
 
 describe("detached update bridge",()=>{
   it("sends only the detached manifest and never falls back after an authority failure",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","true");
     const manifest={...request,transport:"detached-media-v1",binaryManifest:[]};
     vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue({request:manifest,binaryFiles:[{data:"must-not-send"}]} as never);
     await expect(update()).resolves.toEqual({action:"updated",sourceVersion:9});

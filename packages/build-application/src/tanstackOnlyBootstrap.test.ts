@@ -12,7 +12,7 @@ const base = {
 
 const persistence = () => ({
   createInitialBuildProject: vi.fn(async (_input: InitialBuildProjectPersistenceInput) => ({
-    codeProjectId: "code_test", buildProjectId: "build_test", sourceVersion: 1 as const,
+    codeProjectId: "code_test", buildProjectId: "build_test", sourceVersion: 0 as const,
   })),
 });
 
@@ -23,6 +23,7 @@ describe("TanStack-only project bootstrap", () => {
       ownerId: "owner", specification: parseProjectSpecification(base),
       createdAt: 123, persistence: storage,
     });
+    expect(result.sourceVersion).toBe(0);
     expect(result.stackId).toBe("tanstack-start-v1");
     expect(storage.createInitialBuildProject).toHaveBeenCalledTimes(1);
     const saved = storage.createInitialBuildProject.mock.calls[0]?.[0];

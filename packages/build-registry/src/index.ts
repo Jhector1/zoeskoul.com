@@ -4,7 +4,7 @@ import type { BuildStackDefinition } from "@zoeskoul/build-contracts";
  * Canonical ZoeBuild V1 stack. All generated websites, applications, and
  * storefronts use TanStack Start. No static-HTML or standalone SPA fallback.
  *
- * The Worker bundle is executable server code: never publish it as static
+ * The Node server bundle is executable server code: never publish it as static
  * assets. A trusted deployment adapter is required before live publishing.
  */
 export const TANSTACK_START_STACK_V1 = {
@@ -20,14 +20,14 @@ export const TANSTACK_START_STACK_V1 = {
   },
   preview: { type: "server", port: 5173 },
   artifact: {
-    type: "worker-bundle",
+    type: "node-server-bundle",
     outputPath: "dist/server",
     assetsPath: "dist/client",
-    entrypoint: "index.js",
+    entrypoint: "server.js",
   },
   supportedCapabilities: ["backend", "payments", "commerce"],
   commerceRuntime: "tanstack-start",
-  deploymentAdapterId: "cloudflare-workers-v1",
+  deploymentAdapterId: "zoebuild-node-server-v1",
 } as const satisfies BuildStackDefinition;
 
 export const BUILD_STACKS_V1 = [

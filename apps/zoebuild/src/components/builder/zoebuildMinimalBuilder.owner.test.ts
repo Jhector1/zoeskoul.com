@@ -146,7 +146,7 @@ describe(
 
         expect(
           header.match(
-            /<ZoeBuildLocaleSwitcher compact \/>/g,
+            /<ZoeBuildLocaleSwitcher\b[^>]*\/\s*>/g,
           )?.length,
         ).toBe(1);
         expect(header).not.toContain(

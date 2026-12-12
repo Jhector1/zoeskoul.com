@@ -41,10 +41,12 @@ export async function fetchAuthoritativeAppliedProject(input: Readonly<{
 export async function fetchAuthoritativeCurrentBuildProject(input: Readonly<{
   buildProjectId: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }>): Promise<BuildWorkspaceShellProject> {
   const response = await (input.fetchImpl ?? fetch)(
     `/api/build/projects/${encodeURIComponent(input.buildProjectId)}`,
-    {credentials:"same-origin",cache:"no-store"},
+    {credentials:"same-origin",cache:"no-store",signal:input.signal
+      ? AbortSignal.any([input.signal,AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000)},
   );
   const data = await response.json().catch(() => null) as {
     ok?: boolean;project?: Partial<BuildWorkspaceShellProject>;

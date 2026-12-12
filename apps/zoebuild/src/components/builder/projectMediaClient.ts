@@ -11,6 +11,8 @@ export type PrivateProjectImage = Readonly<{
   previewPath:string;
 }>;
 
+export type PrivateProjectVideo=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType">&{kind:"video";origin:"generated";mimeType:"video/mp4"}>;
+export type PrivateProjectMedia=PrivateProjectImage|PrivateProjectVideo;
 export type PrivateProjectImagePage = Readonly<{
   items:readonly PrivateProjectImage[];
   nextCursor:string|null;
@@ -28,7 +30,7 @@ export function privateMediaPath(buildProjectId:string,assetId?:string):string {
   return `${base}/${encodeURIComponent(assetId)}`;
 }
 
-export function readPrivateMediaPage(value:unknown,buildProjectId:string):PrivateProjectImagePage {
+export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string):{items:readonly PrivateProjectMedia[];nextCursor:string|null} {
   if(!value || typeof value!=="object" || Array.isArray(value))throw Error("INVALID_MEDIA_RESPONSE");
   const data=value as Record<string,unknown>;
   if(data.ok!==true || !Array.isArray(data.items) || data.items.length>40)throw Error("INVALID_MEDIA_RESPONSE");
@@ -36,12 +38,11 @@ export function readPrivateMediaPage(value:unknown,buildProjectId:string):Privat
      (typeof data.nextCursor!=="string" || !ASSET_ID.test(data.nextCursor)))
     throw Error("INVALID_MEDIA_CURSOR");
   const seen=new Set<string>();
-  const items:PrivateProjectImage[]=data.items.map((item:unknown)=>{
+  const items:PrivateProjectMedia[]=data.items.map((item:unknown)=>{
     if(!item || typeof item!=="object" || Array.isArray(item))throw Error("INVALID_MEDIA_ITEM");
     const row=item as Record<string,unknown>;
     if(typeof row.id!=="string" || !ASSET_ID.test(row.id) || seen.has(row.id) ||
-       row.kind!=="image" || !["generated","uploaded"].includes(String(row.origin)) ||
-       !VALID_MIMES.has(String(row.mimeType)) ||
+       !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.origin==="generated"&&row.mimeType==="video/mp4")) ||
        !Number.isSafeInteger(row.byteLength) || (row.byteLength as number)<1 ||
        (row.byteLength as number)>MAX_IMAGE_BYTES ||
        (row.width!==null && (!Number.isSafeInteger(row.width) || (row.width as number)<1)) ||
@@ -50,11 +51,16 @@ export function readPrivateMediaPage(value:unknown,buildProjectId:string):Privat
        row.previewPath!==privateMediaPath(buildProjectId,row.id))
       throw Error("INVALID_MEDIA_ITEM");
     seen.add(row.id);
-    return {id:row.id,kind:"image",origin:row.origin as "uploaded"|"generated",
-      mimeType:row.mimeType as PrivateProjectImage["mimeType"],
+    const shared={id:row.id,
       width:row.width as number|null,height:row.height as number|null,
       byteLength:row.byteLength as number,altText:row.altText as string|null,
       previewPath:row.previewPath as string};
+    return row.kind==="video"?{...shared,kind:"video",origin:"generated",mimeType:"video/mp4"}:{...shared,kind:"image",origin:row.origin as PrivateProjectImage["origin"],mimeType:row.mimeType as PrivateProjectImage["mimeType"]};
   });
   return {items,nextCursor:data.nextCursor as string|null};
+}
+
+export function readPrivateMediaPage(value:unknown,buildProjectId:string):PrivateProjectImagePage {
+ const page=readPrivateProjectMediaPage(value,buildProjectId);
+ return {...page,items:page.items.filter((item):item is PrivateProjectImage=>item.kind==="image")};
 }

@@ -8,20 +8,25 @@ const composer = read("./ZoeBuildPromptComposer.tsx");
 const landing = read("./ZoeBuildLanding.tsx");
 
 describe("ZoeBuild home and project dashboard UI", () => {
-  it("keeps one shared composer and the explicit user-submitted plan request", () => {
+  it("keeps one shared composer and the explicit user-submitted initial creation request", () => {
     expect(landing.match(/<ZoeBuildPromptComposer\b/g)).toHaveLength(1);
     expect(landing).toContain('variant="home"');
     expect(landing).not.toContain("<ZoeBuildModeTabs");
-    expect(landing).toContain("requestZoeBuildPlan(submission)");
+    expect(landing).toContain('fetch("/api/build/projects"');
+    expect(landing).not.toContain("requestZoeBuildPlan");
     expect(composer).toContain('props.variant === "home" ? 40 : 36');
     expect(composer).toContain("submitInFlightRef.current");
   });
   it("uses a single shared row with attachment, text, and trailing actions in order", () => {
     const css = read("./ZoeBuildPromptComposer.module.css");
-    expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{recordVoice}[^]*?{buildButton}/);
+    expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{!props.textOnly&&recordVoice}[^]*?{buildButton}/);
+    expect(composer).toContain('{!props.textOnly&&mediaInput}');
+    expect(composer).toContain('{!props.textOnly&&<div className={composerStyles.leadingAction}>{addMedia}</div>}');
+    expect(composer).toContain('{!props.textOnly&&recordVoice}');
+    expect(composer).toContain('if(props.textOnly && files.length) return;');
     expect(composer).toContain('props.variant === "home" ? 200 : 144');
     expect(composer).toContain("new ResizeObserver");
-    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 60px;[^}]*border-radius: 30px;/);
+    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 52px;[^}]*border-radius: 16px;/);
     expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
     expect(composer).toContain("composerStyles.creditStatus");
   });

@@ -9,8 +9,8 @@ const request: ProductionBuildJobRequestV1 = {
 };
 const outputs = [
   {path:"client/assets/site.js",data:"console.log('site')"},
-  {path:"server/index.js",data:"export default { fetch() {} }"},
-  {path:"server/wrangler.json",data:'{"name":"worker"}'},
+  {path:"server/server.js",data:"export default { fetch() {} }"},
+  {path:"server/z-chunk.js",data:'{"name":"worker"}'},
 ];
 function response(source = outputs) {
   const sorted = [...source].sort((a,b)=>a.path.localeCompare(b.path,"en"));
@@ -23,8 +23,8 @@ function response(source = outputs) {
   });
   return {ok:true,result:{protocolVersion:1,operation:"production-build",
     buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,artifact:{
-      type:"worker-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",
-      entrypoint:"index.js",totalBytes,sha256:digest.digest("hex"),files,
+      type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",
+      entrypoint:"server.js",totalBytes,sha256:digest.digest("hex"),files,
     }}};
 }
 const validate = (execution:unknown, req=request) => verifyTanstackWorkerBuildReceipt({request:req,execution});
@@ -62,17 +62,17 @@ describe("TanStack Worker trusted receipt verification (stage only)",()=>{
     }
     expect(()=>validate({...original,result:{...original.result,artifact:{...original.result.artifact,totalBytes:1}}})).toThrow();
   });
-  it("rejects secret paths, traversal, missing entry, missing Wrangler, and missing client assets",()=>{
+  it("rejects secret paths, traversal, missing entry, legacy Worker metadata, and missing client assets",()=>{
     for (const name of ["server/.env", "client/../secrets.txt", "server/secret\\name"]) {
       expect(()=>validate(response([...outputs,{path:name,data:"secret"}]))).toThrow();
     }
-    for (const path of ["server/index.js","server/wrangler.json","client/assets/site.js"]) {
+    for (const path of ["server/server.js","client/assets/site.js"]) {
       expect(()=>validate(response(outputs.filter(f=>f.path!==path)))).toThrow();
     }
-    expect(()=>validate(response([...outputs,{path:"server/wrangler.json",data:"{}"}]))).toThrow();
+    expect(()=>validate(response([...outputs,{path:"server/z-chunk.js",data:"{}"}]))).toThrow();
   });
-  it("rejects invalid Wrangler metadata and unsigned shape changes",()=>{
-    expect(()=>validate(response(outputs.map(f=>f.path==="server/wrangler.json"?{...f,data:"not-json"}:f)))).toThrow();
+  it("rejects legacy Worker metadata and unsigned shape changes",()=>{
+    expect(()=>validate(response([...outputs,{path:"server/wrangler.json",data:"{}"}]))).toThrow();
     const original=response();
     expect(()=>validate({...original,ok:false})).toThrow();
   });
@@ -212,4 +212,87 @@ describe("detached Worker exact public output receipt",()=>{
     expect(()=>verify({...response([...outputs,{path:"client/videos/clip.mp4",data:"corrupt"}]).result,snapshotSha256})).toThrow();
     expect(verify({...correct,snapshotSha256}).binaryAssets?.[0]?.clientFileMatch).toBe(true);
   });
+});
+
+it("accepts only exact artifact-bound SSR HTTP 500 evidence without arbitrary error text",()=>{
+  const original=response();
+  const snapshotSha256=createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:[]})).digest("hex");
+  const smoke={state:"failed",artifactSha256:original.result.artifact.sha256,stage:"ssr",homeStatus:500};
+  const verify=(runtimeSmoke:unknown)=>verifyTanstackWorkerBuildReceipt({request,execution:{ok:true,result:{...original.result,snapshotSha256,runtimeSmoke}},requireRuntimeReceipt:true});
+  expect(verify(smoke).runtimeSmoke).toEqual(smoke);
+  for(const invalid of [{...smoke,stage:"startup"},{...smoke,homeStatus:503},{...smoke,message:"private exception"},{...smoke,artifactSha256:"0".repeat(64)}])expect(()=>verify(invalid)).toThrow();
+});
+
+
+it("requires the closed browser receipt shape when browser verification is enabled",()=>{
+  const original=response();
+  const snapshotSha256=createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:[]})).digest("hex");
+  const artifactSha256=original.result.artifact.sha256;
+  const smoke={state:"passed",artifactSha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2};
+  const verify=(runtimeSmoke:unknown)=>verifyTanstackWorkerBuildReceipt({request,execution:{ok:true,result:{...original.result,snapshotSha256,runtimeSmoke}},requireRuntimeReceipt:true,requireBrowserReceipt:true});
+  expect(()=>verify(smoke)).toThrow();
+  expect(verify({...smoke,browserSmoke:"passed"}).runtimeSmoke).toEqual({...smoke,browserSmoke:"passed"});
+  const failure={state:"failed",stage:"browser",artifactSha256,browserDiagnostic:"BROWSER_PAGE_EXCEPTION"};
+  for(const code of ["BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE","BROWSER_RENDERER_BUSY","BROWSER_RENDERER_UNAVAILABLE","BROWSER_VERIFICATION_DEADLINE"]){
+    const evidence={...failure,browserDiagnostic:code};
+    expect(verify(evidence).runtimeSmoke).toEqual(evidence);
+    expect(()=>verify({...evidence,url:"https://private.invalid/secret"})).toThrow();
+  }
+  expect(verify(failure).runtimeSmoke).toEqual(failure);
+  const hydration={...failure,browserDiagnostic:"BROWSER_HYDRATION_MISMATCH"};
+  expect(verify(hydration).runtimeSmoke).toEqual(hydration);
+  expect(()=>verify({...hydration,message:"PRIVATE"})).toThrow();
+  expect(verify({state:"failed",stage:"browser",artifactSha256}).runtimeSmoke).toEqual({state:"failed",stage:"browser",artifactSha256});
+  for(const bad of [{...failure,stage:"ssr"},{...failure,message:"private"},{...failure,browserDiagnostic:"OTHER"},{...failure,artifactSha256:"0".repeat(64)}])expect(()=>verify(bad)).toThrow();
+});
+
+
+it("preserves only closed artifact-bound SSR diagnostics, never arbitrary text",()=>{
+  const original=response();
+  const snapshotSha256=createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:[]})).digest("hex");
+  const base={state:"failed",artifactSha256:original.result.artifact.sha256,stage:"ssr"};
+  const verify=(runtimeSmoke:unknown)=>verifyTanstackWorkerBuildReceipt({request,execution:{ok:true,result:{...original.result,snapshotSha256,runtimeSmoke}},requireRuntimeReceipt:true});
+  for(const ssrDiagnostic of [{code:"SSR_HTTP_STATUS",status:503},{code:"SSR_CONTENT_TYPE"},{code:"SSR_DOCUMENT_INCOMPLETE"},{code:"SSR_DOCUMENT_TOO_LARGE"},{code:"SSR_TRANSPORT_FAILURE",stage:"deadline"}]){
+    const smoke={...base,ssrDiagnostic};
+    expect(verify(smoke).runtimeSmoke).toEqual(smoke);
+  }
+  for(const ssrDiagnostic of [{code:"SSR_HTTP_STATUS",status:500},{code:"SSR_HTTP_STATUS",status:200},{code:"SSR_HTTP_STATUS",status:302},{code:"SSR_HTTP_STATUS",status:600},{code:"SSR_CONTENT_TYPE",message:"private"},{code:"SSR_TRANSPORT_FAILURE",stage:"private"},{code:"OTHER"}]){
+    expect(()=>verify({...base,ssrDiagnostic})).toThrow();
+  }
+  expect(()=>verify({...base,homeStatus:500,ssrDiagnostic:{code:"SSR_CONTENT_TYPE"}})).toThrow();
+  expect(()=>verify({...base,stage:"browser",ssrDiagnostic:{code:"SSR_CONTENT_TYPE"}})).toThrow();
+  expect(()=>verify({...base,artifactSha256:"0".repeat(64),ssrDiagnostic:{code:"SSR_CONTENT_TYPE"}})).toThrow();
+});
+
+
+describe("native catalog output evidence",()=>{
+  it("requires the exact emitted public asset, even without detached transport",()=>{
+    const data="native-bytes",bytes=Buffer.from(data),checksum=`sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const asset={path:"public/images/native.webp",encoding:"base64" as const,data:bytes.toString("base64"),mimeType:"image/webp" as const,sizeBytes:bytes.length,checksum};
+    const req={...request,binaryFiles:[asset]};
+    const snapshotSha256=createHash("sha256").update(JSON.stringify({files:req.files,binaryFiles:req.binaryFiles})).digest("hex");
+    const check=(source:typeof outputs)=>{const execution=response(source);return verifyTanstackWorkerBuildReceipt({request:req,execution:{...execution,result:{...execution.result,snapshotSha256}},requirePublicBinaryAssets:true});};
+    expect(check([...outputs,{path:"client/images/native.webp",data}]).state).toBe("passed");
+    expect(()=>check([...outputs,{path:"client/images/wrong.webp",data}])).toThrow();
+    expect(()=>check([...outputs,{path:"client/images/native.webp",data:"wrong"}])).toThrow();
+  });
+});
+
+it("requires an artifact-bound result for every explicitly planned functional step",()=>{
+  const browserChecks=[{op:"assert-text",text:"Ready"}] as const;
+  const req={...request,browserChecks};
+  const original=response();
+  const artifactSha256=original.result.artifact.sha256;
+  const snapshotSha256=createHash("sha256").update(JSON.stringify({files:req.files,binaryFiles:[]})).digest("hex");
+  const planSha256=createHash("sha256").update(JSON.stringify(browserChecks)).digest("hex");
+  const smoke={state:"passed",artifactSha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"};
+  const receipt=(runtimeSmoke:unknown)=>({...original,result:{...original.result,snapshotSha256,runtimeSmoke}});
+  const success={...smoke,functionalVerification:{planSha256,stepsPassed:1}};
+  expect(validate(receipt(success),req).runtimeSmoke).toEqual(success);
+  for(const v of [smoke,{...success,functionalVerification:{planSha256,stepsPassed:0}},{...success,functionalVerification:{planSha256:"b".repeat(64),stepsPassed:1}}])expect(()=>validate(receipt(v),req)).toThrow();
+  expect(()=>validate(receipt(success),request)).toThrow();
+  const failure={state:"failed",stage:"browser",artifactSha256,browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalVerification:{planSha256,failedStep:0}};
+  expect(validate(receipt(failure),req).runtimeSmoke).toEqual(failure);
+  expect(()=>validate(receipt({...failure,functionalVerification:{planSha256,failedStep:1}}),req)).toThrow();
+  expect(()=>validate(receipt({...failure,functionalVerification:undefined}),req)).toThrow();
 });

@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import CommerceWorkspacePanel from "./CommerceWorkspacePanel";
+import {ShopifySettingsConnection} from "./ShopifySettingsConnection";
 import ProviderDirectory, { type ProviderDirectoryEntry } from "@/components/builder/ProviderDirectory";
 import { PROVIDER_PRESENTATIONS, type ProviderDirectoryCategory } from "@/lib/integrations/providerDirectoryCatalog";
 import { PrivateDeploymentHistory, useProjectPublishing } from "@/components/builder/PublishProjectButton";
@@ -37,11 +38,12 @@ const CATEGORY_TITLES: Readonly<Record<ProviderDirectoryCategory, string>> = {
 export default function SiteSettingsWorkspacePanel(props: {
   project: Readonly<{ buildProjectId: string; title: string; stackId: string | null }>;
   commerceEnabled: boolean;
+  shopifyConnectable:boolean;
   candidateHostname?: string | null;
   initialSection?: Section;
 }) {
   const [section, setSection] = useState<Section>(
-    props.initialSection ?? ((props.candidateHostname && props.commerceEnabled) ? "commerce" : "general"),
+    props.initialSection ?? (props.candidateHostname ? "commerce" : "general"),
   );
   const selected = SECTIONS.find((entry) => entry.id === section)!;
   const contentRef = useRef<HTMLDivElement>(null);
@@ -94,6 +96,12 @@ export default function SiteSettingsWorkspacePanel(props: {
               section={section}
               onNavigate={resetContentScroll}
             />
+          ) : section==="commerce"&&props.shopifyConnectable ? (
+            <section className={styles.page}>
+              <h2>Connect a commerce backend</h2>
+              <p>Authorize Shopify before generating your storefront. This does not enable Zoé Store, publish your website, or allocate an application database.</p>
+              <ShopifySettingsConnection key={props.project.buildProjectId} projectId={props.project.buildProjectId}/>
+            </section>
           ) : (
             <section className={styles.page}>
               <div className="zb-commerce-candidate" role="status">

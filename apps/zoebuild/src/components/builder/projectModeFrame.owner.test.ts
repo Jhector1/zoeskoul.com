@@ -37,7 +37,8 @@ describe(
       expect(landing).not.toContain("zb-stage-quiet");
       expect(landing).toContain('variant="home"');
       expect(landing).toContain("onPrompt={prompt}");
-      expect(landing).toContain("requestZoeBuildPlan(submission)");
+      expect(landing).toContain('fetch("/api/build/projects"');
+    expect(landing).not.toContain("requestZoeBuildPlan");
       expect(landing).toContain('aria-label="What will you build today?"');
       expect(landing).toContain('const HOME_ACTION_WORDS = ["build", "design", "launch"]');
     }),

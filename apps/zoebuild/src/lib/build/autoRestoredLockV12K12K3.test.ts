@@ -21,7 +21,7 @@ describe("V12K12K3 automatic saved-history dependency restoration",()=>{
     expect(adopt).toContain('Prisma.TransactionIsolationLevel.Serializable');
   });
   it("recovers automatically without dirty drafts and preserves no-silent-reseal boundary",()=>{
-    expect(shell).toContain('allowDependencyBootstrap: !codeDirty,');
+    expect(shell).toContain('allowDependencyBootstrap: !codeDirty && !initialStarterPending,');
     const preparationHook=read("../../components/builder/useSharedPreviewDependencyPreparation.ts");
     const request=read("./sharedPreviewDependencyPreparation.ts");
     expect(preview).toContain("useSharedPreviewDependencyPreparation(input)");

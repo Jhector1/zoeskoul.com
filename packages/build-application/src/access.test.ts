@@ -35,7 +35,7 @@ function persistence(): BuildProjectPersistence {
     createInitialBuildProject: vi.fn(async () => ({
       codeProjectId: "code_1",
       buildProjectId: "build_1",
-      sourceVersion: 1,
+      sourceVersion: 0,
     })),
   };
 }
@@ -88,7 +88,7 @@ describe("ZoeBuild access and create command", () => {
         createdAt: 1,
         persistence: store,
       }),
-    ).resolves.toMatchObject({ sourceVersion: 1 });
+    ).resolves.toMatchObject({ sourceVersion: 0 });
   });
 
   it("classifies unsupported stack/template combinations before persistence", async () => {

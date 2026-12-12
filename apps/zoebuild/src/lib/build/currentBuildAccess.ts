@@ -2,14 +2,27 @@ import "server-only";
 
 import { cookies } from "next/headers";
 import type { BuildAccessSnapshot } from "@zoeskoul/build-application";
+import { durableGenerationBinding } from "./zoeDurableGenerationGrant";
 import { EMPTY_SESSION, readBuilderSession, readBuilderSessionStatus, SESSION_COOKIE } from "@/lib/auth/buildHandoff";
 import { loadBuildAccessSnapshot } from "@/lib/build/buildAccessSnapshot";
+import {readGenerationAuthority} from "@zoeskoul/db/zoe-generation-authority";
+import {prisma} from "@zoeskoul/platform-server/prisma";
 
 /** ZoeBuild consumes a Web-validated, revocable identity; it never reads Web Auth.js cookies. */
 export async function loadCurrentBuildAccessSnapshot(
   request?: Request,
   options?: Readonly<{ requireAuthority?: boolean }>,
 ): Promise<BuildAccessSnapshot> {
+  const bound=request&&durableGenerationBinding(request);
+  if(bound){
+    await bound.ownership.check();
+    if(bound.grant.expiresAt<=Date.now())return loadBuildAccessSnapshot("");
+    const authority=await readGenerationAuthority(prisma,{userId:bound.scope.userId,sessionHash:bound.grant.sessionHash});
+    if(authority!=="active")return loadBuildAccessSnapshot("");
+    const access=await loadBuildAccessSnapshot(bound.scope.userId);
+    if((access.entitlements.length===0)!==(bound.grant.funding==="free_generation"))return loadBuildAccessSnapshot("");
+    return access;
+  }
   const cookieHeader = request?.headers.get("cookie");
   let token: string | undefined;
   if (request) {

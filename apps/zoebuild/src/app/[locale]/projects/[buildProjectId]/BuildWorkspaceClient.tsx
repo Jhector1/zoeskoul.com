@@ -9,6 +9,8 @@ import FullIDE from "@zoeskoul/learner-workspace/fullide/FullIDE";
 import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReactPreviewHost";
 import { hasUnsavedZoeWorkspaceSource } from "@/lib/build/zoeWorkspaceSourceDirty";
 import {useZoeProjectMediaExplorer} from "@/components/builder/useZoeProjectMediaExplorer";
+import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
+import {nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 import actionStyles from "./ZoeAssistantActions.module.css";
 
 export type BuildWorkspaceShellProject = Readonly<{
@@ -27,10 +29,11 @@ type SaveState =
   | { kind: "idle"; message: string | null }
   | { kind: "saving"; message: string | null }
   | { kind: "saved"; message: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; capacityRequired?: boolean };
 
 export default function BuildWorkspaceClient({
   project,
+  locale,
   onWorkspaceSnapshot,
   onWorkspaceViewChange,
   onSourceVersionChange,
@@ -39,6 +42,7 @@ export default function BuildWorkspaceClient({
   remotePreviewActive,
 }: {
   project: BuildWorkspaceShellProject;
+  locale: string;
   onWorkspaceSnapshot?: (workspace: WorkspaceStateV2) => void;
   onWorkspaceViewChange?: (workspace: WorkspaceStateV2) => void;
   onSourceVersionChange?: (sourceVersion: number) => void;
@@ -57,6 +61,10 @@ export default function BuildWorkspaceClient({
     kind: "idle",
     message: null,
   });
+
+  const capacityBlocked = saveState.kind === "error" && saveState.capacityRequired === true;
+  const {snapshot:storageCapacity}=useNativeStorageCapacity(`${sourceVersion}:${capacityBlocked}`);
+  const storageWarning=nativeStorageWarning(storageCapacity);
 
   useEffect(() => {
     onSourceVersionChange?.(sourceVersion);
@@ -129,6 +137,7 @@ export default function BuildWorkspaceClient({
             ok?: boolean;
             code?: string;
             message?: string;
+            shortfall?: string;
             source?: {
               sourceVersion?: number;
             };
@@ -137,6 +146,14 @@ export default function BuildWorkspaceClient({
             };
           }
         | null;
+
+      if (payload?.code === "RESOURCE_CAPACITY_REQUIRED") {
+        const missing = typeof payload.shortfall === "string" && /^[1-9][0-9]*$/.test(payload.shortfall)
+          ? ` At least ${BigInt(payload.shortfall).toLocaleString("en-US")} more bytes are required.` : "";
+        setSaveState({kind:"error",capacityRequired:true,
+          message:`Native file storage capacity reached.${missing} Your unsaved edits remain in the editor. Open usage in a new tab before retrying.`});
+        return;
+      }
 
       if (response.status === 409) {
         const serverVersion = payload?.conflict?.serverVersion;
@@ -192,7 +209,7 @@ export default function BuildWorkspaceClient({
     <div className="zb-code-workspace">
       <div className="zb-code-savebar">
         <span className="zb-code-savebar-status">
-          {dirty
+          {sourceVersion===0?"Initial workspace — no saved revision":dirty
             ? `Unsaved changes · source v${sourceVersion}`
             : `Source v${sourceVersion}`}
         </span>
@@ -217,12 +234,21 @@ export default function BuildWorkspaceClient({
         <div role="status" className="zb-code-save-message">{mediaExplorer.status}</div>
       ) : null}
 
+      {storageWarning && !capacityBlocked ? (
+        <div role="status" className="zb-code-save-message">
+          {storageWarning}{" "}<a href={`/${encodeURIComponent(locale)}/billing#native-storage`} target="_blank" rel="noopener noreferrer">View storage usage</a>
+        </div>
+      ) : null}
+
       {saveState.message ? (
         <div
           role={saveState.kind === "error" ? "alert" : "status"}
           className="zb-code-save-message"
         >
           {saveState.message}
+          {saveState.kind === "error" && saveState.capacityRequired && <>
+            {" "}<a href={`/${encodeURIComponent(locale)}/billing#native-storage`} target="_blank" rel="noopener noreferrer">View storage usage</a>
+          </>}
         </div>
       ) : null}
 

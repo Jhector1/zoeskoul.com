@@ -15,7 +15,7 @@ describe("Canonical ZoeBuild preview cutover",()=>{
     expect(host.match(/<DevelopmentRemoteWebPreview/g)).toHaveLength(1);
     expect(host).not.toContain("<RemoteWebPreview");
     expect(host).not.toContain("isDevelopmentPreviewCandidate");
-    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('sandbox="allow-scripts"');
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('sandbox={DEVELOPMENT_PREVIEW_SANDBOX}');
   });
   it("stops on exhausted recovery and rearms only the native controller on retry",()=>{
     const hook=read("./useReactDevelopmentPreview.ts");

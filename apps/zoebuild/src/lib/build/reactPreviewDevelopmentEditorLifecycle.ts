@@ -17,6 +17,8 @@ export type DevelopmentEditorLifecyclePhase="idle"|"waiting-for-save"|"starting"
 export type DevelopmentEditorDocument = Readonly<{
   sourceVersion: number;
   documentUrl: string;
+  admissionUrl?:string;
+  admissionChallenge?:string;
   previewId: string;
 }>;
 
@@ -28,8 +30,11 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   recoverAdmission?: (version:number, failure:DevelopmentBrowserSessionError) =>
     Promise<"advanced" | "prepared" | "failed">;
   renewalPaused?: () => boolean;
+  /** Defer failed current-head recovery while an authenticated generation/save is active. */
+  maintenancePaused?: () => boolean;
   maxRecoveryAttempts?: number;
   recoveryDelay?: (attempt:number) => Promise<void>;
+  maintenanceDelay?: () => Promise<void>;
 }>) {
   let disposed = false;
   let failed = false;
@@ -38,10 +43,13 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   let selectedVersion: number | null = null;
   let selectedReady = false;
   let recoveryAttempts=0;
+  let maintenanceWaits=0;
+  let deferredMaintenanceVersion:number|null=null;
+  let lastPublishedVersion:number|null=null;
+  const maintenanceDelay=input.maintenanceDelay??(()=>new Promise<void>(resolve=>setTimeout(resolve,5000)));
   const admissionRecovered = new Set<number>();
   let recovering=false;
   let retryVersion:number|null=null;
-  let renewalConflict: {version:number;error:DevelopmentBrowserSessionError;reconciled:boolean}|null=null;
   let phase:DevelopmentEditorLifecyclePhase="idle";
   const maxRecoveryAttempts=input.maxRecoveryAttempts ?? 3;
   const recoveryDelay=input.recoveryDelay ??
@@ -66,10 +74,13 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       return;
     }
     phase="ready";
+    lastPublishedVersion=session.sourceVersion;
     input.onDocument({
       previewId: session.previewId,
       sourceVersion: session.sourceVersion,
       documentUrl: session.documentUrl,
+      admissionUrl:session.admissionUrl,
+      admissionChallenge:session.admissionChallenge,
     });
   }
   async function pump(): Promise<void> {
@@ -84,6 +95,11 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         attemptedVersion=version;
         attemptedAction="none";
         const current = input.controller.snapshot();
+        // Only failed recovery of a previously published head is deferred.
+        // Initial admission, healthy updates and newer saved heads are not blocked.
+        if((recovering||retryVersion!==null)&&version===lastPublishedVersion&&input.maintenancePaused?.()){
+          deferredMaintenanceVersion=version;phase="reconciling";input.onWaiting();return;
+        }
         let session: DevelopmentBrowserSession;
         if(retryVersion!==null) {
           const eligibleRetry=version>=retryVersion;
@@ -108,6 +124,8 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         } else {phase="reconciling";attemptedAction="restart";session = await input.controller.restart(version);}
         recovering=false;
         recoveryAttempts=0;
+        maintenanceWaits=0;
+        deferredMaintenanceVersion=null;
         if (disposed || failed) break;
         // A newer saved revision can arrive while a request is in flight.
         // Never publish the previous iframe URL as if it were current.
@@ -119,6 +137,21 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         return;
       }
       const version=selectedVersion;
+      // Only the explicit pre-allocation barrier denial is safe to retry.
+      // Every attempt still reauthorizes the current saved head at both services.
+      // Never retry an unknown 503, capacity failure or destructive migration.
+      if(error instanceof DevelopmentBrowserSessionError && error.code==="PROJECT_DRAINING" &&
+          (attemptedAction==="start"||attemptedAction==="restart")){
+        if(disposed||failed)return;
+        if(maintenanceWaits>=180){fail(error);return;}
+        maintenanceWaits++;phase="reconciling";input.onWaiting();
+        if(input.maintenancePaused?.() && attemptedVersion!==null && selectedVersion===attemptedVersion){
+          deferredMaintenanceVersion=attemptedVersion;pending=null;return;
+        }
+        try{await maintenanceDelay();}catch{fail(error);return;}
+        if(!disposed&&!failed&&selectedReady&&selectedVersion!==null)pending=selectedVersion;
+        return;
+      }
       if (error instanceof DevelopmentBrowserSessionError && error.code === "START_UNAVAILABLE" &&
           (attemptedAction === "start" || attemptedAction === "restart")) {
         if (disposed || failed) return;
@@ -216,40 +249,23 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       if (!current || current.sourceVersion !== sourceVersion) input.onWaiting();
       return;
     }
-    if (renewalConflict) {
-      if (sourceVersion === renewalConflict.version) {
-        pending=null; phase="waiting-for-save";
-        return;
-      }
-      // A newer authoritative selection may consume the private update hint.
-      // A regressed selection is never eligible for that hint.
-      retryVersion=sourceVersion>renewalConflict.version ? renewalConflict.version+1 : null;
-      renewalConflict=null; recovering=false; recoveryAttempts=0;
+    if(deferredMaintenanceVersion===sourceVersion && input.maintenancePaused?.()){
+      pending=null;phase="reconciling";return;
     }
+    deferredMaintenanceVersion=null;
     pending = sourceVersion;
     if(input.controller.snapshot()?.sourceVersion===sourceVersion) recoveryAttempts=0;
     void pump();
   }
   async function renewIfDue(): Promise<void> {
-    if (disposed || failed || running || pending !== null || !selectedReady || input.renewalPaused?.()) return;
-    if (renewalConflict) {
-      const conflict=renewalConflict;
-      if (conflict.reconciled || selectedVersion!==conflict.version) return;
-      // A source save can commit before React receives its new revision. Wait
-      // for the local apply fence to release; external changes use the existing
-      // authoritative refresh exactly once, not a stale start request.
-      conflict.reconciled=true;
-      running=true;
-      try {
-        const outcome=await input.recoverAdmission?.(conflict.version,conflict.error).catch(()=>"failed" as const);
-        if (!disposed && !failed && renewalConflict===conflict && outcome!=="advanced") fail(conflict.error);
-      } finally {
-        running=false;
-        if (!disposed && !failed && pending!==null) void pump();
-      }
+    if (disposed || failed || running || pending !== null || !selectedReady) return;
+    if(deferredMaintenanceVersion!==null){
+      if(input.maintenancePaused?.())return;
+      deferredMaintenanceVersion=null;
+      if(selectedVersion!==null){pending=selectedVersion;await pump();}
       return;
     }
-    if (!input.controller.renewalDue()) return;
+    if (input.renewalPaused?.() || !input.controller.renewalDue()) return;
     const current = input.controller.snapshot();
     if (!current || selectedVersion !== current.sourceVersion) return;
     running = true;
@@ -261,19 +277,6 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       if (disposed || failed) return;
       if (error instanceof DevelopmentBrowserSessionError && developmentCapacityFailure(error.code)) {
         fail(error);
-        return;
-      }
-      if (error instanceof DevelopmentBrowserSessionError && error.code==="RENEW_SOURCE_CONFLICT") {
-        recovering=false; recoveryAttempts=0;
-        if (selectedReady && selectedVersion!==null && selectedVersion>current.sourceVersion) {
-          retryVersion=current.sourceVersion+1; pending=selectedVersion;
-        } else if (selectedReady && selectedVersion!==null && selectedVersion<current.sourceVersion) {
-          retryVersion=null; recovering=true; pending=selectedVersion;
-        } else {
-          renewalConflict={version:current.sourceVersion,error,reconciled:false};
-          retryVersion=null; pending=null; phase="waiting-for-save";
-        }
-        input.onWaiting();
         return;
       }
       if(error instanceof DevelopmentBrowserSessionError &&
@@ -310,7 +313,8 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
     const session = input.controller.snapshot();
     if (!session || session.sourceVersion !== selectedVersion) return null;
     return {previewId:session.previewId,sourceVersion:session.sourceVersion,
-      documentUrl:session.documentUrl};
+      documentUrl:session.documentUrl,admissionUrl:session.admissionUrl,
+      admissionChallenge:session.admissionChallenge};
   }
   return {savedRevision,renewIfDue,dispose,readyDocument,snapshot:()=>({phase,recoveryAttempts,
     selectedVersion,selectedReady,pending,running}) as const};

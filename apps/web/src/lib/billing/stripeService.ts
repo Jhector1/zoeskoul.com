@@ -5,7 +5,7 @@ import { getStripe } from "@/lib/stripe";
 import { resolvePlatformBillingCatalog, requirePlatformPriceForProduct } from "@zoeskoul/platform-server/billing/productCatalog";
 import { isVerifiedPlatformSubscriptionOwner } from "@zoeskoul/platform-server/billing/customerOwnership";
 import { synchronizePlatformCustomerSubscriptions, collectPlatformSubscriptionPages } from "@zoeskoul/platform-server/billing/platformSubscriptionLifecycle";
-import { createPlatformBillingPortalSession } from "@zoeskoul/platform-server/billing/platformPortalLifecycle";
+import { createPlatformBillingPortalSession,createRestrictedPlatformPortalSession } from "@zoeskoul/platform-server/billing/platformPortalLifecycle";
 import {
     classifyPlatformCheckoutIntent,
     createOrRecoverPlatformSubscriptionCheckout,
@@ -396,8 +396,11 @@ export async function createBillingPortalSession(userId: string) {
         userId,
         returnUrl: `${appUrl}/billing`,
         customerDeps: platformStripeCustomerDeps,
-        createSession: (customerId, returnUrl) => getStripe().billingPortal.sessions.create({
-            customer: customerId, return_url: returnUrl,
+        createSession: (customerId, returnUrl) => createRestrictedPlatformPortalSession({
+            customerId,returnUrl,secretKey:process.env.LEARNOIR_STRIPE_SECRET_KEY,
+            configurationId:process.env.ZOESKOUL_STRIPE_LIVE_PORTAL_CONFIGURATION_ID,
+            retrieveConfiguration:id=>getStripe().billingPortal.configurations.retrieve(id),
+            createSession:params=>getStripe().billingPortal.sessions.create(params),
         }),
     });
 }

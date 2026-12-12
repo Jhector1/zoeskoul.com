@@ -9,8 +9,11 @@ describe("canonical TanStack Start generated app blueprint", () => {
     expect(TANSTACK_START_TEMPLATE_V1.id).toBe("tanstack-start-v1");
     expect(new Set(files.keys()).size).toBe(TANSTACK_START_TEMPLATE_V1.files.length);
     expect(files.get("src/router.tsx")).toContain("createRouter");
-    expect(files.get("src/router.tsx")).toContain("import.meta.env.BASE_URL");
-    expect(files.get("vite.config.ts")).toContain("ZOEBUILD_PREVIEW_BASE_PATH");
+    expect(files.get("src/router.tsx")).toContain("createRouter({ routeTree, scrollRestoration: true })");
+    expect(files.get("src/router.tsx")).not.toContain("import.meta.env.BASE_URL");
+    expect(files.get("src/router.tsx")).not.toMatch(/\bbasepath\s*:/);
+    expect(files.get("vite.config.ts")).not.toMatch(/\bbase\s*:/);
+    expect([...files.values()].join("\n")).not.toContain("ZOEBUILD_PREVIEW_BASE_PATH");
     expect(files.get("vite.config.ts")).toContain(
       'hmr: process.env.ZOEBUILD_PREVIEW_HMR_ENABLED === "true"',
     );
@@ -60,7 +63,8 @@ describe("canonical TanStack Start generated app blueprint", () => {
   it("pins every generated package to an exact version for the existing approval gate", () => {
     const packageJson = JSON.parse(files.get("package.json") ?? "{}");
     expect(packageJson.packageManager).toBe("pnpm@10.33.0");
-    expect(packageJson.devDependencies.wrangler).toBe("4.156.1");
+    expect(packageJson.devDependencies.wrangler).toBeUndefined();
+    expect(packageJson.devDependencies["@types/node"]).toBe("20.19.37");
     const exact = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
     for (const group of [packageJson.dependencies, packageJson.devDependencies]) {
       for (const version of Object.values(group)) {
@@ -70,22 +74,25 @@ describe("canonical TanStack Start generated app blueprint", () => {
     }
   });
 
-  it("uses Cloudflare Workers without exposing ZoeBuild platform credentials", () => {
+  it("uses portable Node.js without exposing ZoeBuild platform credentials", () => {
     const packageJson = JSON.parse(files.get("package.json") ?? "{}");
     expect(packageJson.dependencies["@tanstack/react-start"]).toBeTruthy();
     expect(packageJson.dependencies["@tanstack/react-router"]).toBeTruthy();
     expect(packageJson.dependencies["react-router"]).toBeUndefined();
     expect(packageJson.scripts.deploy).toBeUndefined();
-    expect(files.get("vite.config.ts")).toContain("@cloudflare/vite-plugin");
-    expect(files.get("wrangler.jsonc")).toContain('"nodejs_compat"');
+    expect(files.get("vite.config.ts")).not.toContain("@cloudflare/vite-plugin");
+    expect(files.has("wrangler.jsonc")).toBe(false);
     const all = [...files.values()].join("\n");
     expect(all).not.toMatch(/ZOEBUILD_DEPENDENCY_APPROVAL_SECRET|WEB_DATABASE_URL|ADMIN_DATABASE_URL/);
   });
 
-  it("provides a base-aware public asset helper and a real favicon in new projects", () => {
+  it("provides a native root-relative public asset helper and a real favicon in new projects", () => {
     const helper = files.get("src/lib/publicAssetUrl.ts") ?? "";
     const root = files.get("src/routes/__root.tsx") ?? "";
-    expect(helper).toContain("import.meta.env.BASE_URL");
+    expect(helper).not.toContain("import.meta.env.BASE_URL");
+    expect(helper).toContain('return "/" + parts.map(encodeURIComponent).join("/");');
+    expect(helper).toContain('!path.startsWith("/")');
+    expect(helper).toContain('!part || part === "." || part === ".."');
     expect(helper).toContain("encodeURIComponent");
     expect(helper).toContain('part === ".."');
     expect(root).toContain('publicAssetUrl("/favicon.svg")');
@@ -100,11 +107,11 @@ describe("canonical TanStack Start generated app blueprint", () => {
     const manifest = JSON.parse(files.get("package.json") ?? "{}");
     const tsconfig = JSON.parse(files.get("tsconfig.json") ?? "{}");
     expect(config).toContain("declare const process:");
-    expect(config).toContain("ZOEBUILD_PREVIEW_BASE_PATH?: string");
+    expect(config).not.toContain("ZOEBUILD_PREVIEW_BASE_PATH");
     expect(config).toContain("ZOEBUILD_PREVIEW_HMR_ENABLED?: string");
-    expect(config).toContain("process.env.ZOEBUILD_PREVIEW_BASE_PATH");
+    expect(config).not.toContain("import.meta.env.BASE_URL");
     expect(config).toContain("process.env.ZOEBUILD_PREVIEW_HMR_ENABLED");
-    expect(manifest.devDependencies["@types/node"]).toBeUndefined();
-    expect(tsconfig.compilerOptions.types).toEqual(["vite/client"]);
+    expect(manifest.devDependencies["@types/node"]).toBe("20.19.37");
+    expect(tsconfig.compilerOptions.types).toEqual(["vite/client", "node"]);
   });
 });

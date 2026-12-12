@@ -38,9 +38,9 @@ describe("TanStack Start staged full-stack preparation", () => {
     const result = prepareBuildArtifactPlan({ specification, stack: TANSTACK_START_STACK_V1,
       template: TANSTACK_START_TEMPLATE_V1, workspace: fresh().workspace,
       buildProjectId: "trial_1", sourceVersion: 1 });
-    expect(result.artifact).toEqual({ type: "worker-bundle", outputPath: "dist/server",
-      assetsPath: "dist/client", entrypoint: "index.js" });
-    expect(result.deploymentAdapterId).toBe("cloudflare-workers-v1");
+    expect(result.artifact).toEqual({ type: "node-server-bundle", outputPath: "dist/server",
+      assetsPath: "dist/client", entrypoint: "server.js" });
+    expect(result.deploymentAdapterId).toBe("zoebuild-node-server-v1");
     expect(result.dependencyLock.state).toBe("bootstrap-required");
     expect(result.buildReady).toBe(false);
   });

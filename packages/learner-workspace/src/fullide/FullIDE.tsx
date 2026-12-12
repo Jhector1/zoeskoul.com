@@ -76,6 +76,7 @@ type WorkspaceHookResult = ReturnType<typeof useIdeWorkspace>;
 
 type FullIDEInnerProps = {
     unifiedTerminalOutput?: React.ReactNode;
+    unifiedLinuxControl?: React.ReactNode;
     unifiedEditing?: UnifiedEditing;
     unifiedRun?:UnifiedRunControls;
     actorKey: string;
@@ -204,6 +205,7 @@ function hrefToString(
 
 function FullIDEInner({
                           unifiedTerminalOutput,
+                          unifiedLinuxControl,
                           unifiedEditing,
                           unifiedRun,
                           actorKey,
@@ -304,6 +306,7 @@ function FullIDEInner({
         canCreateFiles: state.policy.canCreateFiles,
         maxFiles: state.policy.maxFiles,
     });
+    const [linuxControlHost, setLinuxControlHost] = useState<HTMLDivElement | null>(null);
     const [explorerCollapsed, setExplorerCollapsed] = useState(false);
     const [cloudConflictDialogOpen, setCloudConflictDialogOpen] = useState(false);
     const [editorSplit, setEditorSplit] = useState<{
@@ -1106,6 +1109,7 @@ function FullIDEInner({
         <IdeEditorPane
             panelRef={editorHostRef}
             unifiedTerminalOutput={unifiedTerminalOutput}
+            linuxControlHost={services.chrome.showHeader ? linuxControlHost : undefined}
             unifiedRun={unifiedRun}
             nodes={nodes}
             tabFiles={visibleTabFiles}
@@ -1243,6 +1247,8 @@ function FullIDEInner({
 
             {services.chrome.showHeader ? (
                 <IdeHeader
+                    linuxControlHostRef={unifiedTerminalOutput ? undefined : setLinuxControlHost}
+                    unifiedLinuxControl={unifiedLinuxControl}
                     isDesktop={viewport.isDesktop}
                     showTopLanguageButtons={services.chrome.showTopLanguageButtons}
                     showBackButton={services.chrome.showBackButton}
@@ -1434,7 +1440,7 @@ function workspaceNotifyKey(workspace: WorkspaceStateV2 | null | undefined) {
         }),
     });
 }
-function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.ReactNode; unifiedEditing?: UnifiedEditing; unifiedRun?:UnifiedRunControls }) {
+function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.ReactNode; unifiedLinuxControl?: React.ReactNode; unifiedEditing?: UnifiedEditing; unifiedRun?:UnifiedRunControls }) {
     const {
         title = "IDE",
         height = 720,
@@ -1915,6 +1921,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
             <FullIDEInner
                 key={sessionRemountKey}
                 unifiedTerminalOutput={props.unifiedTerminalOutput}
+                unifiedLinuxControl={props.unifiedLinuxControl}
                 unifiedEditing={props.unifiedEditing}
                 unifiedRun={props.unifiedRun}
                 actorKey={actorKey}
@@ -2453,10 +2460,38 @@ function UnifiedLinuxFullIDE({config, title, className, showSettingsMenu, langua
     </div>;
 }
 
+/** Private terminal-only pilot. Do not project an administrator-controlled
+ * filesystem through the old guest helpers or enable editor/Run prematurely. */
+function PersistentLinuxFullIDE({config,title,className,showSettingsMenu,language}:{config:UnifiedLinuxClientConfig;title?:string;className?:string;showSettingsMenu?:boolean;language:"python"|"bash"}) {
+    const [profile,setProfile]=useState<"standard"|"administrator">(config.persistentProfile??"standard");
+    const selected=useMemo(()=>({...config,persistentProfile:profile,workspaceRead:false,workspaceWrite:false}),[config,profile]);
+    const initial=useMemo(()=>({...emptyUnifiedWorkspace(),language}),[language]);
+    const control=<button type="button" data-testid="persistent-linux-profile-toggle" aria-pressed={profile==="administrator"}
+        className="shrink-0 rounded-lg border border-neutral-300 px-2 py-1.5 text-xs font-semibold dark:border-white/15"
+        title="Switch persistent Linux environments; both containers are retained"
+        onClick={()=>setProfile(p=>p==="standard"?"administrator":"standard")}>Full privileges: {profile==="administrator"?"ON":"OFF"}</button>;
+    const surface=<UnifiedLinuxTerminalPanel key={profile} config={selected} embedded/>;
+    return <div className={cn("flex h-full min-h-0 flex-col",className)} data-testid="persistent-linux-fullide">
+        <div role="status" className="shrink-0 px-2 py-1 text-xs">Private {profile==="administrator"?"Full Privileges":"Standard"} Linux terminal pilot. Explorer and editor Run are not connected to this persistent filesystem yet.</div>
+        <div className="min-h-0 flex-1">
+        <FullIDEContent key={profile} title={title??"Unified Linux"} language={language} fullHeight forceDesktopLayout
+            exerciseStateKey={`unified-persistent-terminal-${profile}-${language}`} storageKey={`zoelearning.unified-linux.persistent-terminal.${profile}.${language}`}
+            showSettingsMenu={showSettingsMenu} access={{hasUser:true,canUseMultiFile:true,canSaveCloud:false,canCreateProjects:false}}
+            servicePreset="workspace" showTopLanguageButtons={false} draftStorageMode="off" readOnly
+            initialWorkspace={initial} unifiedTerminalOutput={surface} unifiedLinuxControl={control}
+            services={{chrome:{showBackButton:false,showLessonLink:false,showStatus:false,showTopLanguageButtons:false},
+                explorer:{showActions:false,showHistoryControls:false,showFooter:false,showStdin:false,fileActions:{enabled:false,createFile:false,createFolder:false,rename:false,delete:false,dragDrop:false}},
+                runner:{allowRun:false,enableWorkspaceTerminal:false,showOpenTerminalButton:false,showRestartTerminalButton:false,showTerminalDockToggle:true},
+                projects:{showProjectSwitcher:false,showCloudProjects:false,showSaveControls:false,showSaveAs:false}}}/>
+        </div>
+    </div>;
+}
+
 export default function FullIDE(props: FullIDEProps) {
     if (props.unifiedLinux) {
         if(getLearnerWorkspaceStaticConfig().nodeEnv!=="development"||!props.access.hasUser) return null;
         if (props.language !== undefined && props.language !== "bash" && props.language !== "python") return null;
+        if(props.unifiedLinux.persistentProfile) return <PersistentLinuxFullIDE language={props.language === "python" ? "python" : "bash"} config={props.unifiedLinux} title={props.title} className={props.className} showSettingsMenu={props.showSettingsMenu}/>;
         return <UnifiedLinuxFullIDE language={props.language === "python" ? "python" : "bash"} config={props.unifiedLinux} title={props.title} className={props.className} showSettingsMenu={props.showSettingsMenu}/>;
     }
     return <FullIDEContent {...props}/>;

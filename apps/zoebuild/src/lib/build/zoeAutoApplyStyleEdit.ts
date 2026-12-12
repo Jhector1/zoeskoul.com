@@ -1,11 +1,12 @@
-import { ZOE_EDIT_MAX_FILES } from "./zoeSourceEditLimits";
+import { ZOE_EDIT_MAX_FILES, ZOE_PRESENTATION_AUTO_APPLY_MAX_FILES } from "./zoeSourceEditLimits";
 import { isTanstackEditableSource } from "./zoeTanstackSourcePolicy";
 
 /** Client opt-in is not an authorization boundary. Server validates exact owner source. */
 type Candidate = Readonly<{
   baseVersion: number;
   edits: readonly Readonly<{path: string; create?: true; beforeSha256: string; content: string}>[];
-  buildVerification?: Readonly<{state: "passed" | "failed" | "not-run"; sourceVersion: number}>;
+  buildVerification?: Readonly<{state: "passed" | "failed" | "not-run"; sourceVersion: number;
+    snapshotSha256?:string|null; artifactSha256?:string|null; browser?:"not-run"|"smoke-passed"|"smoke-failed"}>;
 }>;
 type AutoApplyInput = Readonly<{
   enabled: boolean; fresh: boolean; stackId: string | null;
@@ -25,7 +26,7 @@ export function isSingleExistingZoeStylesheetEdit(edits: Candidate["edits"]): bo
  * This is a structural scope check, not proof of compilation or runtime safety.
  */
 export function isExistingZoePresentationEdit(edits: Candidate["edits"]): boolean {
-  if (!Array.isArray(edits) || edits.length < 1 || edits.length > ZOE_EDIT_MAX_FILES) return false;
+  if (!Array.isArray(edits) || edits.length < 1 || edits.length > ZOE_PRESENTATION_AUTO_APPLY_MAX_FILES) return false;
   const paths = new Set<string>();
   for (const edit of edits) {
     if (!existingEdit(edit) || typeof edit.path !== "string" || paths.has(edit.path) ||
@@ -39,10 +40,10 @@ export function isExistingZoePresentationEdit(edits: Candidate["edits"]): boolea
   }
   return true;
 }
-function canAutoApply(input: AutoApplyInput): boolean {
+function canAutoApply(input: AutoApplyInput, verifiedInitial=false): boolean {
   const p = input.proposal;
   return Boolean(input.enabled && input.fresh && !input.dirty && input.stackId === "tanstack-start-v1" &&
-      Number.isSafeInteger(input.sourceVersion) && input.sourceVersion >= 1 &&
+      Number.isSafeInteger(input.sourceVersion) && input.sourceVersion >= (verifiedInitial ? 0 : 1) &&
       p.baseVersion === input.sourceVersion && input.chatSourceVersion === input.sourceVersion &&
       (!p.buildVerification || (p.buildVerification.state !== "failed" &&
         p.buildVerification.sourceVersion === input.sourceVersion)));
@@ -59,7 +60,7 @@ const EMPTY_SOURCE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca49
  * rollout and route-graph checks independently choose the development or
  * trusted Worker lane before the canonical CAS save. */
 export function isZoePresentationCreation(edits: Candidate["edits"]): boolean {
-  if (!Array.isArray(edits) || edits.length < 1 || edits.length > ZOE_EDIT_MAX_FILES) return false;
+  if (!Array.isArray(edits) || edits.length < 1 || edits.length > ZOE_PRESENTATION_AUTO_APPLY_MAX_FILES) return false;
   const paths = new Set<string>();
   let creates = 0;
   for (const edit of edits) {
@@ -79,4 +80,23 @@ export function isZoePresentationCreation(edits: Candidate["edits"]): boolean {
 }
 export function mayAutoApplyPresentationCreation(input: AutoApplyInput): boolean {
   return canAutoApply(input) && isZoePresentationCreation(input.proposal.edits);
+}
+
+/** Explicit session approval of a complete Worker-verified TanStack candidate.
+ * The server still revalidates paths, source hashes, ownership, compilation and
+ * the version CAS on PATCH. This is never a client attestation or funding grant. */
+export function mayAutoApplyVerifiedTanstackEdit(input:AutoApplyInput):boolean {
+  if(!canAutoApply(input,true))return false;
+  const {edits,buildVerification:receipt}=input.proposal;
+  if(receipt?.state!=="passed" || receipt.browser!=="smoke-passed" ||
+    !/^[a-f0-9]{64}$/.test(receipt.snapshotSha256??"") || !/^[a-f0-9]{64}$/.test(receipt.artifactSha256??"") ||
+    !Array.isArray(edits) || !edits.length || edits.length>ZOE_EDIT_MAX_FILES)return false;
+  const paths=new Set<string>();
+  for(const edit of edits){
+    if(!edit || typeof edit.path!=="string" || paths.has(edit.path) || typeof edit.content!=="string" ||
+       !edit.content.trim() || !isTanstackEditableSource(edit.path,edit.content) ||
+       (edit.create===true?edit.beforeSha256!==EMPTY_SOURCE_SHA256:!existingEdit(edit)))return false;
+    paths.add(edit.path);
+  }
+  return true;
 }

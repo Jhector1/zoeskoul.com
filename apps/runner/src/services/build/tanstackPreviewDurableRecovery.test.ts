@@ -33,6 +33,20 @@ describe("durable TanStack recovery journal", () => {
     expect(await fs.readdir(dir)).toEqual([]);
   });
 
+  it("keeps the runtime and browser identities independently until both are gone", async () => {
+    const journal = createTanstackRecoveryJournal(root);
+    await journal.write({workspaceDir:workspace,containerId:"a".repeat(64)});
+    await expect(journal.write({browserContainerId:"a".repeat(64)})).rejects.toThrow("journal record");
+    await expect(journal.write({browserContainerId:"../unsafe"})).rejects.toThrow("journal record");
+    await journal.write({browserContainerId:"b".repeat(64)});
+    const data=JSON.parse(await fs.readFile(path.join(root,".zoebuild-tanstack-recovery-v1",`${journal.runId}.json`),"utf8"));
+    expect(data).toMatchObject({containerId:"a".repeat(64),browserContainerId:"b".repeat(64)});
+    await journal.write({containerId:null,workspaceDir:null});
+    await expect(journal.clear()).rejects.toThrow("live");
+    await journal.write({browserContainerId:null});
+    await journal.clear();
+  });
+
   it("clears stale journal on simulated restart after separate resource reaping", async () => {
     const journal = createTanstackRecoveryJournal(root);
     await journal.write({workspaceDir:workspace,containerId:"b".repeat(64)});

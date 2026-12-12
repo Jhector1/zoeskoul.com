@@ -29,9 +29,16 @@ describe("video pilot public contract",()=>{
     expect(parseVideoPollCommand({kind:"poll",jobId:id})).toBe(id);
     for(const value of [null,[],{kind:"video",jobId:id},{kind:"poll",jobId:id,providerJobId:"v1_secret"},{kind:"poll",jobId:"../secret"},{kind:"poll",jobId:id,prompt:"extra"}])expect(parseVideoPollCommand(value)).toBeNull();
   });
+  it("binds 360p to exact geometry and refuses another resolution",()=>{
+    const job={videoAspectRatio:"16:9",videoDurationSeconds:5,videoResolution:"360p"};
+    expect(()=>assertVideoMatchesRequest(job,{width:640,height:360,durationMs:5000})).not.toThrow();
+    expect(()=>assertVideoMatchesRequest({...job,videoAspectRatio:"9:16"},{width:360,height:640,durationMs:5000})).not.toThrow();
+    expect(()=>assertVideoMatchesRequest(job,{width:1280,height:720,durationMs:5000})).toThrow();
+    expect(()=>assertVideoMatchesRequest({...job,videoResolution:null},{width:640,height:360,durationMs:5000})).toThrow();
+  });
   it("binds exact dimensions and bounded duration tolerance to the job",()=>{
-    expect(()=>assertVideoMatchesRequest({videoAspectRatio:"16:9",videoDurationSeconds:5},{width:1280,height:720,durationMs:5000})).not.toThrow();
-    expect(()=>assertVideoMatchesRequest({videoAspectRatio:"9:16",videoDurationSeconds:10},{width:720,height:1280,durationMs:10000})).not.toThrow();
-    for(const change of [{width:720,height:1280},{durationMs:10000},{durationMs:NaN},{durationMs:3999}])expect(()=>assertVideoMatchesRequest({videoAspectRatio:"16:9",videoDurationSeconds:5},{width:1280,height:720,durationMs:5000,...change})).toThrow();
+    expect(()=>assertVideoMatchesRequest({videoAspectRatio:"16:9",videoDurationSeconds:5,videoResolution:"720p"},{width:1280,height:720,durationMs:5000})).not.toThrow();
+    expect(()=>assertVideoMatchesRequest({videoAspectRatio:"9:16",videoDurationSeconds:10,videoResolution:"720p"},{width:720,height:1280,durationMs:10000})).not.toThrow();
+    for(const change of [{width:720,height:1280},{durationMs:10000},{durationMs:NaN},{durationMs:3999}])expect(()=>assertVideoMatchesRequest({videoAspectRatio:"16:9",videoDurationSeconds:5,videoResolution:"720p"},{width:1280,height:720,durationMs:5000,...change})).toThrow();
   });
 });

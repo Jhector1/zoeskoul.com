@@ -3,6 +3,7 @@ import { classifyTanstackPreviewTransition } from "@zoeskoul/build-executor-cont
 import type { FullStackPreviewLease } from "./sharedPreviewRegistry.js";
 import { createTanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 import { authorizeTanstackPreviewSource } from "./tanstackPreviewSourceAuthorization.js";
+import { standaloneDatabaseSourceRequiresBinding } from "./standaloneDatabasePreviewBinding.js";
 import { isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
 
 /**
@@ -18,6 +19,8 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
   lease: Pick<FullStackPreviewLease,
     "mode" | "ownerKey" | "buildProjectId" | "sourceVersion" | "identity" | "basePath"> | null;
   actorKey: string;
+  /** Private coordinator capability, never accepted from browser input. */
+  databaseHandoverAvailable?:boolean;
   /** Last verified source request bound to the live lease; never browser supplied. */
   previous: ProductionBuildJobRequestV1;
   /** DB-authoritative next saved-source request passed through service auth. */
@@ -80,9 +83,14 @@ export function assessTanstackDevelopmentPreviewUpdate(input: Readonly<{
       nextIdentity.dependencyFingerprint !== lease.identity.dependencyFingerprint)
     throw new Error("Dependency identity changed during live-source admission.");
 
+  const previousDatabase=standaloneDatabaseSourceRequiresBinding(previous),nextDatabase=standaloneDatabaseSourceRequiresBinding(next);
+  // Only unchanged database-bearing source with a trusted live handover
+  // capability can proceed. Protected schema/dependency files already restart.
+  const protectedDatabaseChange=transition.changedPaths.some(path=>/^prisma(?:\/|\.config\.)/i.test(path)||/\.prisma$/i.test(path));
+  const databaseRevisionRestart=transition.action==="live_candidate"&&(previousDatabase||nextDatabase)&&!(previousDatabase&&nextDatabase&&!protectedDatabaseChange&&input.databaseHandoverAvailable===true);
   return {
-    action: transition.action,
-    reason: transition.reason,
+    action: databaseRevisionRestart?"restart":transition.action,
+    reason: databaseRevisionRestart?"database_revision_changed":transition.reason,
     changedPaths: transition.changedPaths,
     expectedSourceVersion: lease.sourceVersion,
     nextSourceVersion: next.sourceVersion,

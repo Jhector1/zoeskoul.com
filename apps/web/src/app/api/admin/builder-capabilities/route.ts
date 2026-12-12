@@ -1,0 +1,70 @@
+import { requireAdmin } from "@/lib/admin/requireAdmin";
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { appCorsJson, appCorsPreflight, applyAppCorsHeaders, isAppOriginAllowed } from "@/lib/http/appCors";
+import { BUILDER_CAPABILITY_KEYS, BUILDER_CAPABILITY_PLANS, listBuilderCapabilityHistory, parseBuilderCapabilityConfiguration, publishBuilderCapabilityRevision, readBuilderCapabilityRevision } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+function response(req:Request,body:Record<string,unknown>,status=200) {
+  const result=appCorsJson(req,body,{status});
+  result.headers.set("Cache-Control","private, no-store");
+  return result;
+}
+async function deny(req:Request) {
+  if(!isAppOriginAllowed(req))return response(req,{error:"Forbidden."},403);
+  const denied=await requireAdmin(req);
+  if(!denied)return null;
+  const result=applyAppCorsHeaders(req,denied);
+  result.headers.set("Cache-Control","private, no-store");
+  return result;
+}
+function localPublicationConfigured():boolean {
+  if(process.env.NODE_ENV!=="development")return false;
+  try {
+    const url=new URL(process.env.DATABASE_URL??"");
+    return ["postgres:","postgresql:"].includes(url.protocol)&&["localhost","127.0.0.1","[::1]"].includes(url.hostname)&&url.port==="55432"&&url.pathname==="/learnoir_db"&&(url.searchParams.get("schema")??"public")==="public"&&!url.searchParams.has("options");
+  }catch{return false;}
+}
+async function localPublicationVerified():Promise<boolean> {
+  if(!localPublicationConfigured())return false;
+  const rows=await prisma.$queryRaw<Array<{db:string;schema:string;addr:string;port:number;replica:boolean}>>`SELECT current_database() AS db,current_schema() AS schema,host(inet_server_addr()) AS addr,inet_server_port() AS port,pg_is_in_recovery() AS replica`;
+  const row=rows[0];
+  return rows.length===1&&row?.db==="learnoir_db"&&row.schema==="public"&&["127.0.0.1","::1"].includes(row.addr)&&row.port===55432&&row.replica===false;
+}
+export function OPTIONS(req:Request){return appCorsPreflight(req);}
+export async function GET(req:Request) {
+  const denied=await deny(req);if(denied)return denied;
+  try {
+    const active=await readBuilderCapabilityRevision(prisma);
+    const history=await listBuilderCapabilityHistory(prisma);
+    return response(req,{active,history,features:BUILDER_CAPABILITY_KEYS,plans:BUILDER_CAPABILITY_PLANS,publicationAllowed:await localPublicationVerified()});
+  }catch{return response(req,{error:"Capability configuration unavailable."},503);}
+}
+export async function POST(req:Request) {
+  // Mutations require an explicit allowed browser origin and JSON, in addition to Admin auth.
+  if(!req.headers.get("Origin"))return response(req,{error:"Forbidden."},403);
+  const denied=await deny(req);if(denied)return denied;
+  if(req.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase()!=="application/json")return response(req,{error:"JSON required."},415);
+  if(!localPublicationConfigured())return response(req,{error:"Publication is restricted to local development."},403);
+  const session=await auth();
+  const actorId=(session?.user as {id?:unknown}|undefined)?.id;
+  if(typeof actorId!=="string"||!actorId.trim()||actorId.length>160)return response(req,{error:"Authenticated operator required."},403);
+  let configuration:ReturnType<typeof parseBuilderCapabilityConfiguration>;
+  let expectedRevisionId:string;
+  try {
+    const body:unknown=await req.json();
+    if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).length!==2||!("configuration" in body)||!("expectedRevisionId" in body))throw Error("Invalid body");
+    if(typeof body.expectedRevisionId!=="string"||!body.expectedRevisionId.trim()||body.expectedRevisionId.length>64)throw Error("Invalid revision");
+    expectedRevisionId=body.expectedRevisionId;
+    configuration=parseBuilderCapabilityConfiguration(body.configuration);
+  }catch{return response(req,{error:"Invalid capability configuration."},400);}
+  try {
+    if(!await localPublicationVerified())return response(req,{error:"Local database identity could not be verified."},403);
+    const active=await publishBuilderCapabilityRevision({client:prisma,actorId,expectedRevisionId,configuration});
+    return response(req,{active});
+  }catch(error){
+    if(error instanceof Error&&error.message==="BUILDER_CAPABILITY_REVISION_CONFLICT")return response(req,{error:"Configuration changed. Reload before publishing.",code:"REVISION_CONFLICT"},409);
+    return response(req,{error:"Capability publication unavailable."},503);
+  }
+}

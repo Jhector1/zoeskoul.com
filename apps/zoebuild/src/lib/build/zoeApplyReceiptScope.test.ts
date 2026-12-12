@@ -29,9 +29,13 @@ describe("Reviewed apply receipt scope", () => {
   });
   it("only records completion after authoritative source and chat verification", () => {
     const receipt = region("async function recordAppliedSourceReceipt", "async function applyPendingFileEdit");
-    ordered(receipt, "await ensureChatHistoryLoaded()", "previewSourceTokenRef.current !== savedVersion", "chatScopeRef.current?.sourceVersion !== savedVersion", "throw new Error", "addMessage(message)", "await historyWritesRef.current");
+    ordered(receipt, "await ensureChatHistoryLoaded()", "previewSourceTokenRef.current !== savedVersion", "chatScopeRef.current?.sourceVersion !== savedVersion", "throw new Error", "if(serverOwned)", "historyLoadRef.current=null", "await ensureChatHistoryLoaded()", "return;", "addMessage(message)", "await historyWritesRef.current");
     const edit = region("async function applyPendingFileEdit", "async function applyPendingPlan");
-    ordered(edit, "discardReviewedProposal()", "await refreshAfterSuccessfulApply(savedVersion, approvedEdits)", "return;", "await recordAppliedSourceReceipt(savedVersion", 'kind:"source-verified"');
+    ordered(edit, "discardReviewedProposal()",
+      "readZoeMediaPlacementReceipt(data.placement,pendingFileEdit.placementAssetId)",
+      'if(placement?.usage!==pendingFileEdit.placementUsage)throw Error("Media placement receipt mismatch.")',
+      "await refreshAfterSuccessfulApply(savedVersion, approvedEdits, {...(placement?{placement}:{})",
+      "} catch {", "return;", "await recordAppliedSourceReceipt(savedVersion", 'kind:"source-verified"');
     expect(edit).not.toContain('kind:"source-saved"');
     expect(edit).not.toContain("addMessage(");
     const plan = region("async function applyPendingPlan", "<ProjectPublishingProvider");

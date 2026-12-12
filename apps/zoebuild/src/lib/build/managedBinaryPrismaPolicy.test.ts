@@ -42,16 +42,16 @@ describe("AI4B4E2C private R2 intent admission",()=>{
  });
 });
 
-import {managedBinaryWriteLane,generalManagedProjectEligible,assertManagedBinaryStorageBudget,MANAGED_BINARY_STORAGE_BUDGET} from "./managedBinaryPrismaPolicy";
+import {managedBinaryWriteLane,generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
 describe("U20 general managed image admission",()=>{
  const flags={ZOEBUILD_MANAGED_R2_READS:"1",ZOEBUILD_MANAGED_R2_WRITES:"1",ZOEBUILD_MANAGED_R2_GENERAL_WRITES:"1"};
- it("needs all exact flags and arbitrary project identities",()=>{
+ it("uses canonical structural admission for arbitrary project identities",()=>{
    expect(managedBinaryWriteLane("project_alpha",flags)).toBe("general");
    expect(managedBinaryWriteLane("project_beta",flags)).toBe("general");
-   for(const key of Object.keys(flags)) for(const value of [undefined,"0","true"]) expect(managedBinaryWriteLane("project_alpha",{...flags,[key]:value})).toBeNull();
+   for(const key of Object.keys(flags)) for(const value of [undefined,"0","true"]) expect(managedBinaryWriteLane("project_alpha",{...flags,[key]:value})).toBe("general");
  });
- it("never bypasses a selected pilot guard",()=>{
-   expect(managedBinaryWriteLane("pilot",{...flags,ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID:"pilot"})).toBe("pilot");
+ it("ignores retired project selectors",()=>{
+   expect(managedBinaryWriteLane("pilot",{...flags,ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID:"pilot"})).toBe("general");
  });
  it("only generalizes private canonical projects without a share token",()=>{
    const p={stackId:"tanstack-start-v1",codeProject:{visibility:"private",shareToken:null}};
@@ -60,45 +60,40 @@ describe("U20 general managed image admission",()=>{
    expect(generalManagedProjectEligible({...p,codeProject:{visibility:"public",shareToken:null}})).toBe(false);
    expect(generalManagedProjectEligible({...p,codeProject:{visibility:"private",shareToken:"token"}})).toBe(false);
  });
- it.each(["project","owner"] as const)("bounds %s bytes and object count",key=>{
-   const empty={bytes:0,objects:0}; const limit=MANAGED_BINARY_STORAGE_BUDGET[key];
-   const input={project:empty,owner:empty,additionalBytes:1};
-   expect(()=>assertManagedBinaryStorageBudget({...input,[key]:{bytes:limit.bytes-1,objects:limit.objects-1}})).not.toThrow();
-   expect(()=>assertManagedBinaryStorageBudget({...input,[key]:{bytes:limit.bytes,objects:0}})).toThrow("MANAGED_UPLOAD_STORAGE_LIMIT");
-   expect(()=>assertManagedBinaryStorageBudget({...input,[key]:{bytes:0,objects:limit.objects}})).toThrow("MANAGED_UPLOAD_STORAGE_LIMIT");
- });
- it("refuses malformed accounting",()=>{
-   expect(()=>assertManagedBinaryStorageBudget({project:{bytes:NaN,objects:0},owner:{bytes:0,objects:0},additionalBytes:1})).toThrow("MANAGED_UPLOAD_BUDGET_INVALID");
- });
+
 });
 
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/db",()=>({Prisma:{TransactionIsolationLevel:{Serializable:"Serializable"}}}));
+vi.mock("@zoeskoul/db",()=>({Prisma:{TransactionIsolationLevel:{ReadCommitted:"ReadCommitted"}}}));
 vi.mock("@zoeskoul/build-application",()=>({assertBuildMediaImageSignature:vi.fn()}));
+const resource=vi.hoisted(()=>({reserve:vi.fn(),settle:vi.fn()}));
+vi.mock("./managedBinaryResource",()=>({reserveManagedBinaryUpload:resource.reserve,settleManagedBinaryUpload:resource.settle}));
 import {createDurableManagedBinaryUploader} from "./managedBinaryUploadJournal";
 describe("U20 durable reservation before private PUT",()=>{
  const bytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==","base64");
  function fixture(opts:{wrongOwner?:boolean;shared?:boolean;overBudget?:boolean;rejectCommit?:boolean; raster?:boolean; rejectDecode?:boolean}={}) {
    let committed=false;
    const create=vi.fn(async()=>({}));
-   const aggregate=vi.fn(async()=>({_sum:{byteLength:opts.overBudget?MANAGED_BINARY_STORAGE_BUDGET.owner.bytes:0},_count:0}));
+   resource.reserve.mockReset().mockImplementation(async()=>{if(opts.overBudget)throw Error("RESOURCE_CAPACITY_REQUIRED");});
+   resource.settle.mockReset().mockResolvedValue(undefined);
    const putIfAbsent=vi.fn(async()=>{expect(committed).toBe(true);return "created" as const;});
    const where=vi.fn(async()=>opts.wrongOwner?null:{stackId:"tanstack-start-v1",codeProject:{currentVersion:7,visibility:opts.shared?"public":"private",shareToken:null}});
-   const tx={buildProject:{findFirst:where},buildManagedBinaryUploadIntent:{aggregate,create}};
+   const tx={buildProject:{findFirst:where},buildManagedBinaryUploadIntent:{create,updateMany:vi.fn(async()=>({count:1}))}};
    const client={ $transaction:async(fn:(transaction:typeof tx)=>Promise<void>,options:{isolationLevel:string})=>{
-     expect(options.isolationLevel).toBe("Serializable");await fn(tx);if(opts.rejectCommit)throw Error("serialization conflict");committed=true;
+     expect(options.isolationLevel).toBe("ReadCommitted");await fn(tx);if(opts.rejectCommit)throw Error("serialization conflict");committed=true;
    },buildManagedBinaryUploadIntent:{updateMany:vi.fn(async()=>({count:1}))}};
    const uploader=createDurableManagedBinaryUploader({scope,baseVersion:7,general:true,client:client as unknown as Parameters<typeof createDurableManagedBinaryUploader>[0]["client"],
      store:{putIfAbsent,read:async()=>null},inspectPng:async()=>({mimeType:"image/png"}),
      inspectRaster:opts.raster ? async()=>{if(opts.rejectDecode)throw Error("decode-failed");return {mimeType:"image/jpeg"};}:undefined});
-   return {create,aggregate,putIfAbsent,where,upload:()=>uploader.upload({path:"public/image.png",bytes,mimeType:"image/png"}),
+   return {create,putIfAbsent,where,upload:()=>uploader.upload({path:"public/image.png",bytes,mimeType:"image/png"}),
      uploadJpeg:()=>uploader.upload({path:"public/image.jpeg",bytes:Uint8Array.of(255,216,255,217),mimeType:"image/jpeg"})};
  }
  it("commits the scoped budget reservation before PUT",async()=>{
    const f=fixture();const asset=await f.upload();expect(asset.byteLength).toBe(bytes.length);
    expect(f.where).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({id:scope.buildProjectId,codeProject:{ownerId:scope.ownerId,archivedAt:null}})}));
-   expect(f.aggregate).toHaveBeenNthCalledWith(1,{where:{ownerId:scope.ownerId},_sum:{byteLength:true},_count:true});
-   expect(f.aggregate).toHaveBeenNthCalledWith(2,{where:{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId},_sum:{byteLength:true},_count:true});
+   expect(resource.reserve).toHaveBeenCalledWith(expect.anything(),{ownerId:scope.ownerId,assetId:asset.assetId,byteLength:bytes.length});
+   expect(resource.reserve.mock.invocationCallOrder[0]).toBeLessThan(f.create.mock.invocationCallOrder[0]);
+   expect(f.putIfAbsent.mock.invocationCallOrder[0]).toBeLessThan(resource.settle.mock.invocationCallOrder[0]);
    expect(f.create).toHaveBeenCalledTimes(1);expect(f.putIfAbsent).toHaveBeenCalledTimes(1);
  });
  it("requires a trusted raster decoder before reservation or PUT",async()=>{
@@ -111,15 +106,16 @@ describe("U20 durable reservation before private PUT",()=>{
 });
 
 import {managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
-describe("Scoped native catalog rollout",()=>{
+describe("Canonical native catalog admission",()=>{
  const env={NODE_ENV:"test",ZOEBUILD_MANAGED_R2_READS:"1",ZOEBUILD_MANAGED_R2_WRITES:"1",ZOEBUILD_MANAGED_R2_CATALOG_PROJECT_ID:scope.buildProjectId,ZOEBUILD_MANAGED_R2_CATALOG_OWNER_ID:scope.ownerId};
- it("enables only the exact local project and owner, without general writes",()=>{
+ it("admits structurally valid owners and projects without environment selectors",()=>{
    expect(managedBinaryWriteLane(scope.buildProjectId,env)).toBe("general");
    expect(managedBinaryCatalogWritesEnabled(scope,env)).toBe(true);
-   expect(managedBinaryCatalogWritesEnabled({...scope,ownerId:"wrong_owner"},env)).toBe(false);
-   expect(managedBinaryWriteLane("other_project",env)).toBeNull();
-   expect(managedBinaryWriteLane(scope.buildProjectId,{...env,NODE_ENV:"production"})).toBeNull();
-   for(const key of Object.keys(env)) expect(managedBinaryWriteLane(scope.buildProjectId,{...env,[key]:undefined})).toBeNull();
-   expect(managedBinaryWriteLane(scope.buildProjectId,{...env,ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID:scope.buildProjectId})).toBe("pilot");
+   expect(managedBinaryCatalogWritesEnabled({...scope,ownerId:"wrong_owner"},env)).toBe(true);
+   expect(managedBinaryCatalogWritesEnabled({...scope,ownerId:"!"},env)).toBe(false);
+   expect(managedBinaryWriteLane("other_project",env)).toBe("general");
+   expect(managedBinaryWriteLane(scope.buildProjectId,{...env,NODE_ENV:"production"})).toBe("general");
+   for(const key of Object.keys(env)) expect(managedBinaryWriteLane(scope.buildProjectId,{...env,[key]:undefined})).toBe("general");
+   expect(managedBinaryWriteLane(scope.buildProjectId,{...env,ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID:scope.buildProjectId})).toBe("general");
  });
 });

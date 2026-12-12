@@ -6,7 +6,7 @@ describe("TanStack-only build registry", () => {
     expect(BUILD_STACKS_V1.map((stack) => stack.id)).toEqual(["tanstack-start-v1"]);
     expect(getBuildStack("tanstack-start-v1")).toMatchObject({
       templateId: "tanstack-start-v1", runtimeProfileId: "build-worker-v1",
-      artifact: { type: "worker-bundle", outputPath: "dist/server" },
+      artifact: { type: "node-server-bundle", outputPath: "dist/server" },
     });
   });
   it("rejects former runtime IDs", () => {

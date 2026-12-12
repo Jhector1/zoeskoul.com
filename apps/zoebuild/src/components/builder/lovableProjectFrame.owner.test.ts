@@ -43,7 +43,7 @@ describe(
         expect(
           source,
         ).toContain(
-          'className="zb-project-frame"',
+          'className={`zb-project-frame ${resizeStyles.frame}`}',
         );
 
         expect(
@@ -67,7 +67,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "onPrompt={planChange}",
+          "onPrompt={(submission, accept) => planChange(submission, false, accept)}",
         );
 
         expect(

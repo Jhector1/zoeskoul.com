@@ -50,7 +50,7 @@ export async function GET(
     const project = await getBuildProjectCommand({
       access,
       buildProjectId,
-      reader: createPrismaBuildProjectReader(prisma),
+      reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
     });
 
     if (!project) {
@@ -136,7 +136,7 @@ export async function DELETE(
   try {
     // Verify project ownership AND confirmation before touching runner resources.
     const owned = await getBuildProjectCommand({
-      access, buildProjectId, reader: createPrismaBuildProjectReader(prisma),
+      access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
     });
     if (!owned) return json(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
     if (owned.title !== (payload as { confirmTitle: string }).confirmTitle)

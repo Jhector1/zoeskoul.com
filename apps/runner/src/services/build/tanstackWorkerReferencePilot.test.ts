@@ -4,10 +4,10 @@ import { access } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { once } from "node:events";
 import { parseTrustedBuildJobRequest, type TanstackWorkerArtifactV1 } from "@zoeskoul/build-executor-contracts";
-import { referenceOperatorAllowed, shouldRunReferenceWorkerSmoke, WORKER_REFERENCE_ACTOR, WORKER_REFERENCE_FLAG, workerSmokeConfig } from "./tanstackWorkerRuntimePolicy.js";
+import { referenceOperatorAllowed, shouldRunReferenceWorkerSmoke, WORKER_REFERENCE_ACTOR, WORKER_REFERENCE_FLAG, workerSmokeCommand } from "./tanstackWorkerRuntimePolicy.js";
 import { REFERENCE_BROWSER_RPC_PATH, serveWorkerBrowserPilot } from "./tanstackWorkerBrowserPilot.js";
 const b64=(s:string)=>Buffer.from(s).toString("base64");
-const artifact:TanstackWorkerArtifactV1={type:"worker-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"index.js",sha256:"a".repeat(64),totalBytes:2,files:[{path:"client/assets/app.js",encoding:"base64",data:b64("js")}]};
+const artifact:TanstackWorkerArtifactV1={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:2,files:[{path:"client/assets/app.js",encoding:"base64",data:b64("js")}]};
 const reply={status:200,headers:{"content-type":"application/json","x-tss-serialized":"true","cache-control":"no-store"},bodyBase64:b64('{"value":"public"}')};
 function open(referenceRpc?:()=>Promise<typeof reply>){
   let ready!:(p:string)=>void;const path=new Promise<string>(r=>{ready=r});
@@ -54,12 +54,8 @@ describe("U18G8E exact reference pilot",()=>{
     expect(rpc).toHaveBeenCalledTimes(1);expect(p.get).not.toHaveBeenCalled();await expect(access(await p.path)).rejects.toThrow();
   });
   it("rejects nonserialized RPC replies",async()=>closedRequest(REFERENCE_BROWSER_RPC_PATH,async()=>({...reply,headers:{...reply.headers,"x-tss-serialized":"false"}})));
-  it("rejects unexpected nonempty generated bindings in reference config",()=>{
-    const config={main:"index.js",compatibility_date:"2026-10-01",compatibility_flags:["nodejs_compat"],assets:{directory:"../client"},jsx_factory:"React.createElement",durable_objects:{bindings:[]}};
-    const withConfig=(value:object):TanstackWorkerArtifactV1=>({...artifact,files:[...artifact.files,{path:"server/wrangler.json",encoding:"base64",data:b64(JSON.stringify(value))}]});
-    expect(()=>workerSmokeConfig(withConfig(config))).toThrow();
-    expect(workerSmokeConfig(withConfig(config),true)).not.toHaveProperty("durable_objects");
-    expect(()=>workerSmokeConfig(withConfig({...config,durable_objects:{bindings:[{name:"x"}]}}),true)).toThrow();
-    expect(()=>workerSmokeConfig(withConfig({...config,kv_namespaces:[{binding:"x"}]}),true)).toThrow();
+  it("rejects retired Worker metadata in every execution lane",()=>{
+    const legacy:TanstackWorkerArtifactV1={...artifact,files:[...artifact.files,{path:"server/wrangler.json",encoding:"base64",data:b64("{}")} ]};
+    for (const [reference,general] of [[false,false],[true,false],[false,true]]) expect(()=>workerSmokeCommand(legacy,reference,general)).toThrow();
   });
 });

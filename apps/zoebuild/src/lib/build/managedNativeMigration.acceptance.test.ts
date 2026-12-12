@@ -7,7 +7,7 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 import {readPrivateBuildMediaVariant} from "@zoeskoul/build-application";
 import {createRegisteredWorkerVerificationJob} from "@zoeskoul/build-preparation";
 import {BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,requiresDetachedWorkerTransport} from "@zoeskoul/build-executor-contracts";
-import {requireLocalMediaOptimizationDatabase} from "./prismaBuildMediaOptimizationClaims";
+import {requireLocalMediaOptimizationDatabase} from "./mediaOptimizationAcceptanceGuard.test-support";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
 import {loadHydratedManagedBinaryRevision} from "./managedBinaryCommit";
 import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
@@ -19,7 +19,6 @@ import {parseBuildWorkspaceMutation} from "./buildWorkspaceMutation";
 import {requireOwnedReactPreviewProject} from "./reactPreviewServer";
 import {createPrismaBuildProjectSourceWriter} from "./saveBuildProjectSource";
 import {inspectPrivatePng} from "./privatePngInspector";
-import {assertManagedBinaryStorageBudget} from "./managedBinaryPrismaPolicy";
 import {detachedWorkerBody} from "./zoeTanstackWorkerTransport";
 vi.mock("server-only",()=>({}));
 const scope={ownerId:"cmt3w1ug9000eohdlocehhcs3",buildProjectId:"cmwvhkw410005u0dl1vc91xye"};
@@ -62,12 +61,8 @@ describe.skipIf(!mode)("MEDIA4E2R4C3 actual local native migration",()=>{
       const workspace=parseBuildWorkspaceMutation(base.workspace);
       const legacy=workspace.nodes.flatMap(n=>n.kind==="file"&&n.binary?[n.binary]:[]);
       expect(legacy.length).toBe(3);expect(legacy.reduce((s,b)=>s+b.sizeBytes,0)).toBe(3093816);
-      const ownerUsage=await prisma.buildManagedBinaryUploadIntent.aggregate({where:{ownerId:scope.ownerId},_sum:{byteLength:true},_count:true});
-      const projectUsage=await prisma.buildManagedBinaryUploadIntent.aggregate({where:scope,_sum:{byteLength:true},_count:true});
-      let bytes=0,objects=0;
-      for(const b of legacy){const raw=Buffer.from(b.data,"base64");expect(b.mimeType).toBe("image/png");expect(raw.length).toBe(b.sizeBytes);expect(`sha256:${sha(raw)}`).toBe(b.checksum);expect((await inspectPrivatePng(raw)).mimeType).toBe("image/png");
-        assertManagedBinaryStorageBudget({owner:{bytes:(ownerUsage._sum.byteLength??0)+bytes,objects:ownerUsage._count+objects},project:{bytes:(projectUsage._sum.byteLength??0)+bytes,objects:projectUsage._count+objects},additionalBytes:raw.length});bytes+=raw.length;objects++;
-      }
+      // Read-only source validation; commit uses the canonical resource ledger.
+      for(const b of legacy){const raw=Buffer.from(b.data,"base64");expect(b.mimeType).toBe("image/png");expect(raw.length).toBe(b.sizeBytes);expect(`sha256:${sha(raw)}`).toBe(b.checksum);expect((await inspectPrivatePng(raw)).mimeType).toBe("image/png");}
       const refs=readNativePlacementReferences(workspace);expect(refs.length).toBe(4);expect(new Set(refs.map(r=>r.profileId)).size).toBe(4);
       const bound=createPrismaBuildMediaCatalog();const variants=[];
       for(const reference of refs){const pin=expected.get(reference.profileId);if(!pin||reference.sha256!==pin[1])throw Error("MIGRATION_VARIANT_PIN_MISMATCH");

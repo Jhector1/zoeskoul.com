@@ -32,9 +32,10 @@ describe("ZoeBuild persistent React preview host",()=>{
 
   it("registers the native iframe from the trusted renderer, not the shared immutable renderer",()=>{
    const native=read("src/components/builder/DevelopmentRemoteWebPreview.tsx");
-   expect(native).toContain("registerDevelopmentHmrDocument(root,documentUrl,frame)");
+   expect(native).toContain('registerDevelopmentHmrDocument(root,documentUrl,frame,admissionNavigation?"admission-post":"src")');
+   expect(native).toContain('src={admissionNavigation?undefined:documentUrl}');
    expect(native).toContain("ref={bindFrame}");
-   expect(native).toContain('sandbox="allow-scripts"');
+   expect(native).toContain('sandbox={DEVELOPMENT_PREVIEW_SANDBOX}');
   });
  it("does not weaken the iframe sandbox",()=>{
   expect(host).not.toContain("allow-same-origin");

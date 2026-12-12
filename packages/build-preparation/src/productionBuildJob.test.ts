@@ -74,10 +74,14 @@ describe("detached preparation uses the same signed dependency gate",()=>{
     expect(prepared.binaryFiles[0]?.data).toBe("YWJj");
     expect(()=>createRegisteredProductionBuildJob(input)).toThrow(BuildPreparationError);
     expect(()=>createRegisteredDetachedProductionBuildJob({...input,buildProjectId:"other-project"})).toThrow(BuildPreparationError);
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED","false");
-    expect(()=>createRegisteredWorkerVerificationJob(input)).toThrow(BuildPreparationError);
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED","true");
-    expect(createRegisteredWorkerVerificationJob(input).binaryFiles?.[0]).toEqual(prepared.binaryFiles[0]);
+    // Detached media is canonical in V1. A retired environment flag must not
+    // change the authorized Worker transport or its exact binary payload.
+    for (const retiredFlag of [undefined, "false", "true"]) {
+      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED", retiredFlag);
+      const worker = createRegisteredWorkerVerificationJob(input);
+      expect(worker.binaryFiles).toEqual(prepared.binaryFiles);
+      expect(worker.files.some(file => file.path === "public/native-video.mp4")).toBe(false);
+    }
     expect(()=>createRegisteredWorkerVerificationJob({...input,buildProjectId:"other-project"})).toThrow(BuildPreparationError);
     expect(()=>createRegisteredWorkerVerificationJob({...input,workspace:withLock()})).toThrow(BuildPreparationError);
   });

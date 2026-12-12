@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild } from "./tanstackSavedSourceAuthorityClient.js";
+import { describe, expect, it, vi } from "vitest";
+import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
 
 const endpoint = "https://zoebuild.example.test/api/internal/build/preview-source-authority";
 const secret = "s".repeat(40);
@@ -49,10 +49,8 @@ const source={...request,binaryFiles:[{path:"public/videos/video.mp4",mimeType:"
 const detached=splitDetachedTanstackBuildRequest(source).request;
 const raw=(body:Uint8Array,length=bytes.length)=>new Response(new Uint8Array(body),{headers:{"content-type":"application/octet-stream","content-length":String(length)}});
 const read=(fetchImpl:typeof fetch,input:unknown=detached)=>resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(actor,input,{endpoint,secret,fetchImpl});
-afterEach(()=>vi.unstubAllEnvs());
 describe("Detached saved-source network client",()=>{
   it("sends only the manifest and reconstructs exact bytes",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
     const mock=vi.fn(async()=>raw(bytes));
     const result=await read(mock as typeof fetch);
     expect(result.binaryFiles?.[0]?.data===source.binaryFiles[0]?.data).toBe(true);
@@ -63,8 +61,6 @@ describe("Detached saved-source network client",()=>{
     expect(String(init.body).length).toBeLessThan(2000);
   });
   it("re-attests resolved immutable media without sending raw bytes or inline base64",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
     const resolved=await read(vi.fn(async()=>raw(bytes)) as typeof fetch);
     const mock=vi.fn(async()=>Response.json({ok:true}));
     await assertCurrentTanstackSavedSourceAtZoeBuild(actor,resolved,{endpoint,secret,fetchImpl:mock as typeof fetch});
@@ -73,22 +69,66 @@ describe("Detached saved-source network client",()=>{
     expect(String(init.body).length).toBeLessThan(2000);
     await expect(assertCurrentTanstackSavedSourceAtZoeBuild(actor,resolved,{endpoint,secret,
       fetchImpl:vi.fn(async()=>Response.json({ok:false},{status:409})) as typeof fetch})).rejects.toThrow("rejected");
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
     mock.mockClear();
-    await expect(assertCurrentTanstackSavedSourceAtZoeBuild(actor,resolved,{endpoint,secret,fetchImpl:mock as typeof fetch})).rejects.toThrow("disabled");
+    await expect(assertCurrentTanstackSavedSourceAtZoeBuild(actor,resolved,{endpoint,secret:"short",fetchImpl:mock as typeof fetch})).rejects.toThrow("not configured");
+    await expect(assertCurrentTanstackSavedSourceAtZoeBuild("service:invalid",resolved,{endpoint,secret,fetchImpl:mock as typeof fetch})).rejects.toThrow("not configured");
     expect(mock).not.toHaveBeenCalled();
   });
-  it("rejects disabled operation or malformed manifest before network",async()=>{
+  it("rejects invalid authority credentials, actor or malformed manifest before network",async()=>{
     const mock=vi.fn();
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","false");
-    await expect(read(mock as typeof fetch)).rejects.toThrow("disabled");
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
+    await expect(resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(actor,detached,{endpoint,secret:"short",fetchImpl:mock as typeof fetch})).rejects.toThrow("not configured");
+    await expect(resolveCurrentDetachedTanstackSavedSourceAtZoeBuild("service:invalid",detached,{endpoint,secret,fetchImpl:mock as typeof fetch})).rejects.toThrow("not configured");
     await expect(read(mock as typeof fetch,{...detached,extra:"bad"})).rejects.toThrow();
     expect(mock).not.toHaveBeenCalled();
   });
   it("rejects errors, incorrect headers, short/long streams and checksum mismatch",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
     for (const response of [new Response("denied",{status:409}),raw(bytes,1),raw(bytes.subarray(0,5)),raw(Buffer.alloc(bytes.length+1)),raw(Buffer.alloc(bytes.length,18))])
       await expect(read(vi.fn(async()=>response) as typeof fetch)).rejects.toThrow();
   });
+});
+
+
+describe("Development migration authority transport",()=>{
+ const input={action:"resolve" as const,projectId:"build-1",sourceVersion:8,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"a".repeat(64),ticket:"opaque."+"b".repeat(64)};
+ it("uses the same service secret, bounded JSON and no redirect or caching",async()=>{
+  const network=vi.fn(async()=>Response.json({ok:true}));
+  await expect(requestStandaloneDevelopmentMigrationAuthority(actor,input,{endpoint,secret,fetchImpl:network as typeof fetch})).resolves.toEqual({ok:true});
+  const [url,init]=network.mock.calls[0] as unknown as [string,RequestInit];expect(url).toBe(endpoint);expect(init).toMatchObject({cache:"no-store",redirect:"error",method:"POST"});expect(JSON.parse(String(init.body))).toEqual({databaseDevelopmentMigration:{...input,actorKey:actor}});expect((init.headers as Record<string,string>)["x-zoebuild-preview-authority"]).toBe(secret);
+ });
+ it("does not retry a rejected or ambiguous callback",async()=>{const network=vi.fn(async()=>{throw Error("lost response");});await expect(requestStandaloneDevelopmentMigrationAuthority(actor,input,{endpoint,secret,fetchImpl:network as typeof fetch})).rejects.toThrow("APP_DATABASE_DEVELOPMENT_MIGRATION_AUTHORITY_DENIED");expect(network).toHaveBeenCalledOnce();});
+});
+
+
+describe("Database runtime authority revocation versus unavailability",()=>{
+  const input={action:"authorize" as const,projectId:"build-1",sourceVersion:8,bindingFingerprint:"a".repeat(64)};
+  const call=(response:Response)=>requestStandaloneDatabaseRuntimeAuthority(actor,input,{endpoint,secret,fetchImpl:async()=>response});
+  it("accepts only the explicit authenticated denial envelope as revocation",async()=>{
+    await expect(call(Response.json({ok:false,code:"APP_DATABASE_RUNTIME_AUTHORITY_DENIED"},{status:409}))).rejects.toBeInstanceOf(DatabaseRuntimeAuthorizationDenied);
+    for(const status of [401,403,409,429,500,503])
+      await expect(call(Response.json({ok:false},{status}))).rejects.toThrow("APP_DATABASE_RUNTIME_AUTHORITY_UNAVAILABLE");
+    await expect(call(Response.json({ok:false,code:"APP_DATABASE_RUNTIME_AUTHORITY_DENIED",extra:true},{status:409}))).rejects.toThrow("APP_DATABASE_RUNTIME_AUTHORITY_UNAVAILABLE");
+    await expect(call(new Response("not json",{status:409}))).rejects.toThrow("APP_DATABASE_RUNTIME_AUTHORITY_UNAVAILABLE");
+    await expect(call(Response.json({ok:true}))).resolves.toEqual({ok:true});
+  });
+});
+
+describe("Candidate commerce uses the shared private authority transport",()=>{
+ const scope={actorKey:actor,projectId:"build-1",sourceVersion:8,verificationId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"a".repeat(64)};
+ const frame={kind:"commerce-read" as const,bodyBase64:Buffer.from('{"method":"products.list","input":{}}').toString("base64")};
+ const reply={status:200,contentType:"application/json",bodyBase64:Buffer.from('{"ok":true,"result":[]}').toString("base64")};
+ it("uses the same endpoint, credentials and no redirects",async()=>{
+  const fetchImpl=vi.fn(async()=>Response.json(reply));
+  await expect(requestCandidateCommerceAuthority(scope,frame,{endpoint,secret,fetchImpl})).resolves.toEqual(reply);
+  const [url,init]=fetchImpl.mock.calls[0] as unknown as [string,RequestInit];
+  expect(url).toBe(endpoint);expect(init).toMatchObject({method:"POST",cache:"no-store",redirect:"error"});
+  expect(JSON.parse(String(init.body))).toEqual({candidateCommerce:{scope,frame}});
+  expect((init.headers as Record<string,string>)["x-zoebuild-preview-authority"]).toBe(secret);
+ });
+ it("denies errors, incorrect MIME and oversized responses without retry",async()=>{
+  for(const response of [Response.json(reply,{status:409}),new Response(JSON.stringify(reply)),new Response("x".repeat(4*1024*1024+1025),{headers:{"content-type":"application/json"}})]){
+   const fetchImpl=vi.fn(async()=>response);
+   await expect(requestCandidateCommerceAuthority(scope,frame,{endpoint,secret,fetchImpl})).rejects.toThrow("unavailable");
+   expect(fetchImpl).toHaveBeenCalledOnce();
+  }
+ });
 });

@@ -6,8 +6,7 @@ import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
 import { resolveBuildAccess } from "@zoeskoul/build-application";
-import { productionHostedRequest } from "./hostedProductionPolicy";
-import { createHostedPublicDomain } from "./hostedPublicDomain";
+import { productionHostedRequest, productionHostedScope } from "./hostedProductionPolicy";
 import { hostedPublishSelection } from "./privatePublishControl";
 import { allowsDedicatedFencedDevOperator } from "./hostedFencedDevAdmission";
 import { pendingIntent, fencedBundleKey } from "./hostedFencedRelease";
@@ -54,10 +53,11 @@ async function snapshot(s:Scope){
    const a=p.hostedActivation;
    need(latest&&latest.requestedByOwnerId===s.ownerId&&latest.targetDeploymentId===a.deploymentId&&latest.activationToken===a.activationToken&&a.activationToken&&hostname);
    const d=releases.find(r=>r.recordDeploymentId===a.deploymentId);need(d&&latest.targetObjectSha256===d.deploymentId&&latest.targetArtifactHash===d.artifactHash&&latest.targetSourceVersion===d.sourceVersion);
-   active={deploymentId:d.deploymentId,sourceVersion:d.sourceVersion,artifactHash:d.artifactHash,deployedAt:a.activationToken,publicUrl:s.publicOrigin&&s.controlOrigin?`https://${createHostedPublicDomain(s.publicOrigin,s.controlOrigin).publicHostname(hostname)}/`:dedicatedPrivateSiteUrl(hostname),...(s.publicOrigin?{}:{privatePilot:true as const}),fenced:true as const,hostname:s.publicOrigin&&s.controlOrigin?createHostedPublicDomain(s.publicOrigin,s.controlOrigin).publicHostname(hostname):hostname};
+   active={deploymentId:d.deploymentId,sourceVersion:d.sourceVersion,artifactHash:d.artifactHash,deployedAt:a.activationToken,publicUrl:s.publicOrigin?"":dedicatedPrivateSiteUrl(hostname),...(s.publicOrigin?{}:{privatePilot:true as const}),fenced:true as const,hostname};
   } else {need(!p.hostedActivation?.activationToken&&(!latest||latest.action==="unpublish"));}
   if(pending){need(hostname&&pending.expectedGeneration===generation);pendingIntent({...s,hostname},pending);}
-  return {hostname,generation,pending,history:{active,releases,generation:generation.toString(),hostname:hostname&&s.publicOrigin&&s.controlOrigin?createHostedPublicDomain(s.publicOrigin,s.controlOrigin).publicHostname(hostname):hostname,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:!!s.publicOrigin,retentionLimit:s.publicOrigin?3:5,browserAccess:!!s.publicOrigin}};
+  const command=s.publicOrigin?await (await import("./hostedPublicationCommand")).readHostedPublicationCommand(tx,s):null;
+  return {hostname,generation,pending,history:{active,releases,generation:generation.toString(),hostname,command,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:false,retentionLimit:s.publicOrigin?3:5,browserAccess:false}};
  },{isolationLevel:"RepeatableRead"});
 }
 export function parseFencedManagement(headers:Headers){
@@ -82,11 +82,12 @@ export async function manageDedicatedFenced(req:Request,ctx:{params:Promise<{bui
  try{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
   if(!access.userId)return fail("BUILD_AUTH_REQUIRED",401);
-  if(production ? access.userId!==production.ownerId : !allowsDedicatedFencedDevOperator({origin,projectId,userId:access.userId,selectedOwnerId:selection.ownerId,env:process.env}))return fail("BUILD_FORBIDDEN",403);
+  if(production ? !productionHostedScope(projectId,access.userId,process.env) : !allowsDedicatedFencedDevOperator({origin,projectId,userId:access.userId,selectedOwnerId:hostedPublishSelection(origin,projectId,process.env)?.ownerId??"",env:process.env}))return fail("BUILD_FORBIDDEN",403);
   const s:Scope={ownerId:access.userId,projectId,...(production?{publicOrigin:production.publicOrigin,controlOrigin:production.controlOrigin}:{})};
   const current=await snapshot(s);
   if(req.method==="GET")return reply({ok:true,history:current.history});
   const m=parseFencedManagement(req.headers);if(!m)return fail("BUILD_PILOT_INPUT_INVALID",400);
+  if(production&&m.action!=="recover")return fail("BUILD_STANDALONE_HOSTING_NOT_READY",503);
    if(production && (m.action==="restore" || (m.action==="retry"&&current.pending?.action!=="unpublish")) && !resolveBuildAccess(access).canPublish)return fail("BUILD_FORBIDDEN",403);
   const limited=await rateLimit(`zoebuild-fenced-management:${s.ownerId}:${projectId}`,{bucket:"zoebuild-fenced-management",limit:30,window:"1 h"});if(!limited.ok)return fail("BUILD_RATE_LIMITED",429);
   if(m.generation!==current.generation)return fail("BUILD_FENCED_STALE_GENERATION",409);

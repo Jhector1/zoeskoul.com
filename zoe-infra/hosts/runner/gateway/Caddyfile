@@ -20,6 +20,17 @@
     # Intentionally no access log on this site.
     # PTY websocket URLs can contain short-lived ?token=... attach tokens.
 
+    # Select only the existing authenticated ZoeBuild Admin flag monitor.
+    # The backend still requires the runner secret; the actor is not a credential.
+    @zoebuild_admin_flags {
+        method GET
+        path /health
+        header X-Actor-Key operator:zoebuild-admin-flags-v1
+    }
+    handle @zoebuild_admin_flags {
+        import zoebuild-route.caddy
+    }
+
     @zoebuild path /build /build/*
     handle @zoebuild {
         import zoebuild-route.caddy

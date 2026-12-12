@@ -66,10 +66,20 @@ describe("V12J.9C required metering composition and production-review gates", ()
     expect(() => createRequiredZoeBuildPlanningMetering({userId:"",operationId:"op-5"}))
       .toThrow("AI_METERING_ROUTE_IDENTITY_INVALID");
   });
-  it("planning policies come exclusively from the production-approved registry", async () => {
+  it("does not bypass pricing approval for general Free funding", async () => {
+    const {transport,calls} = fakeTransport();
+    const metered = createRequiredZoeBuildAssistantTransport({transport,userId:"test-user",operationId:"free-operation",purpose:"edit",fundingScope:"free_generation"});
+    await expect(metered.generateJsonText(request)).rejects.toThrow("AI_BILLING_MODEL_NOT_REVIEWED");
+    const context = createRequiredZoeBuildPlanningMetering({userId:"test-user",operationId:"free-operation",fundingScope:"free_generation"});
+    expect(context.fundingScope).toBe("free_generation");
+    expect(context.pinnedCandidate).toMatchObject({provider:"openai",model:"gpt-6-luna"});
+    expect(calls).toEqual({generation:0,counting:0});
+  });
+  it("nonpilot planning policies come exclusively from the production-approved registry", async () => {
     const context = createRequiredZoeBuildPlanningMetering({
       userId:"test-user", operationId:"server-operation",
     });
+    expect(context.pinnedCandidate).toMatchObject({provider:"openai",model:"gpt-6-luna"});
     await expect(context.resolveAttemptPolicy(
       {provider:"openai",model:"unreviewed-v12j9c-test-model",tier:"economy",reason:"test"},
       0,request,

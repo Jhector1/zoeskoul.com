@@ -57,6 +57,8 @@ export type AiJsonRequest = Readonly<{
   requestReasoningSummary?: boolean;
   /** Invoked with actual OpenAI summary deltas, when supported. Not JSON-serializable. */
   onReasoningSummaryDelta?: (delta: string) => void;
+  /** Presentation-only completed, explicitly phased assistant commentary items. */
+  onCommentaryMessage?: (message:Readonly<{outputIndex:number;text:string}>)=>void|Promise<void>;
 }>;
 
 export type AiJsonTransportCapabilities =
@@ -81,6 +83,8 @@ export type AiJsonTransportMetadata =
     providerHttpRequestId?: string;
     /** Provider-produced explanation (not raw reasoning), when present. */
     reasoningSummary?: string;
+    /** Latest explicitly phased, completed assistant commentary. Display only; never an action. */
+    commentary?: string;
   }>;
 
 export type { AiJsonUsage } from "./usage";
@@ -201,6 +205,10 @@ export {
 
 export {
   createOpenAiJsonTransport,
+  AiJsonIncompleteResponseError,
+  AiJsonResponseRejectedError,
+  AiJsonOpenAiStreamError,
+  type OpenAiStreamFailureCode,
   type OpenAiAiJsonTransportOptions,
 } from "./openai";
 

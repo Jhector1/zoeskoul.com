@@ -1,20 +1,20 @@
-.actions { position: absolute; top: 12px; right: 12px; z-index: 1; }
+.actions { position: absolute; top: 10px; right: 10px; left: 10px; z-index: 1; pointer-events: none; }
 .actions[open] { z-index: 3; }
 .trigger {
-  display: grid; place-items: center; list-style: none; cursor: pointer;
-  width: 34px; height: 34px; border-radius: 8px;
+  display: grid; place-items: center; list-style: none; cursor: pointer; margin-left: auto; pointer-events: auto;
+  width: 30px; height: 30px; border-radius: 8px;
   border: 1px solid var(--zb-border); background: rgb(var(--ui-surface)); color: var(--zb-text);
 }
 .trigger::-webkit-details-marker { display: none; }
 .trigger:hover { background: var(--zb-bg); }
 .panel {
-  position: absolute; right: 0; top: 42px; width: min(208px, calc(100vw - 48px));
-  padding: 5px; border: 1px solid var(--zb-border); border-radius: 10px;
-  background: rgb(var(--ui-surface)); box-shadow: 0 8px 24px rgb(0 0 0 / .10);
+  position: absolute; right: 0; top: calc(100% + 4px); width: min(184px, 100%); pointer-events: auto; overflow-wrap: anywhere;
+  padding: 4px; border: 1px solid var(--zb-border); border-radius: 10px;
+  background: rgb(var(--ui-surface)); box-shadow: var(--zb-shadow-dialog);
 }
 .item, .panel :global(.zb-project-delete-menu-button) {
   display: block; width: 100%; border: 0; background: transparent; color: inherit;
-  font: inherit; font-size: 13px; text-align: left; padding: 9px 10px; border-radius: 6px;
+  font: inherit; font-size: 12px; text-align: left; padding: 5px 7px; border-radius: 6px;
   text-decoration: none; cursor: pointer;
 }
 .item:hover, .panel :global(.zb-project-delete-menu-button:hover) { background: var(--zb-bg); }
@@ -24,3 +24,8 @@
 .status { margin: 4px 10px; font-size: 12px; color: var(--zb-muted); }
 .divider { height: 1px; margin: 4px 3px; background: var(--zb-border); }
 .trigger:focus-visible, .item:focus-visible, .panel :global(button:focus-visible) { outline: 2px solid #16a34a; outline-offset: 2px; }
+
+@media (pointer: coarse) {
+  .trigger { width: 44px; height: 44px; }
+  .item, .panel :global(.zb-project-delete-menu-button) { min-height: 44px; display: flex; align-items: center; }
+}

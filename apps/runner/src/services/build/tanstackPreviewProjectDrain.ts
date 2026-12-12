@@ -1,3 +1,4 @@
+import type { DevelopmentMigrationIdentity } from "./previewProjectDrainPolicy.js";
 import { sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
 
@@ -30,4 +31,15 @@ export function releaseTanstackProjectPreviewDrain(input: Readonly<{
   drainId: string;
 }>): boolean {
   return sharedPreviewProjectDrains.releaseDrain(input.ownerKey, input.buildProjectId, input.drainId);
+}
+
+/** Private migration-only barrier. Failure intentionally retains the drain.
+ * The platform must also retain its durable migration journal and independently
+ * prove absence of application DB sessions before granting DDL credentials. */
+export async function drainTanstackDevelopmentMigrationPreviews(identity:DevelopmentMigrationIdentity){
+  const scope=sharedPreviewProjectDrains.beginMigrationDrain(identity);
+  await sharedFullStackPreviews.drain(scope.ownerKey,scope.projectId);
+  if(sharedFullStackPreviews.stateForProject(scope.ownerKey,scope.projectId)!=="idle"||sharedFullStackPreviews.list().some(l=>l.ownerKey===scope.ownerKey&&l.buildProjectId===scope.projectId))throw Error("APP_DATABASE_MIGRATION_DRAIN_UNCONFIRMED");
+  sharedPreviewProjectDrains.markMigrationDrainReady(scope);
+  return scope;
 }

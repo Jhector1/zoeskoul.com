@@ -8,7 +8,7 @@ vi.mock("@zoeskoul/platform-server/prisma", () => ({
     Prisma: {JsonNull: {__jsonNull: true}},
 }));
 
-import { ProjectVersionConflictError, saveCodeProjectInTransaction } from "./saveCodeProject";
+import { createZoeBuildUncommittedCodeProjectInTransaction, ProjectVersionConflictError, saveCodeProjectInTransaction } from "./saveCodeProject";
 
 const date = new Date("2026-11-09T00:00:00.000Z");
 function row(version = 4) {
@@ -146,5 +146,48 @@ describe("generic learning namespace boundary", () => {
         await saveCodeProjectInTransaction(tx as any,input(4));
         expect(findFirst.mock.calls[0][0].where).not.toHaveProperty("buildProject");
         expect(updateMany.mock.calls[0][0].where).not.toHaveProperty("buildProject");
+    });
+});
+
+
+describe("ZoeBuild uncommitted initial workspace", () => {
+    const initial = () => ({ownerId:"u1",createdById:"u1",title:"New project",language:"typescript",
+        workspace:{files:["starter"]},creationRequestKey:"zb:initial:v1:6defd617-f283-439c-9960-aa392828baf4",
+        visibility:"private" as const,scope:{kind:"personal" as const},createRevision:false,
+        settings:{zoeBuild:{stackId:"tanstack-start-v1"}},meta:{product:"zoebuild",stackId:"tanstack-start-v1"}});
+    const fixture = (prior:unknown=null) => ({codeProject:{findFirst:vi.fn().mockResolvedValue(prior),
+        create:vi.fn().mockImplementation(async ({data}:any)=>({...row(0),...data,id:"new"})),updateMany:vi.fn()},
+        codeProjectRevision:{create:vi.fn()}});
+    it("creates an owned private head at zero without a saved revision",async()=>{
+        const tx=fixture();const saved=await createZoeBuildUncommittedCodeProjectInTransaction(tx as any,initial());
+        expect(saved.version).toBe(0);expect(saved.project.currentVersion).toBe(0);
+        expect(tx.codeProject.create).toHaveBeenCalledTimes(1);expect(tx.codeProjectRevision.create).not.toHaveBeenCalled();
+        expect(tx.codeProject.create.mock.calls[0][0].data.creationRequestHash).toMatch(/^[0-9a-f]{64}$/);
+    });
+    it("replays the exact retained initial head without another write",async()=>{
+        const saved=await createZoeBuildUncommittedCodeProjectInTransaction(fixture() as any,initial());
+        const tx=fixture(saved.project);const replay=await createZoeBuildUncommittedCodeProjectInTransaction(tx as any,initial());
+        expect(replay.changed).toBe(false);expect(replay.version).toBe(0);expect(tx.codeProject.create).not.toHaveBeenCalled();
+    });
+    it("rejects changed content under the same creation key",async()=>{
+        const saved=await createZoeBuildUncommittedCodeProjectInTransaction(fixture() as any,initial());
+        const tx=fixture(saved.project);
+        await expect(createZoeBuildUncommittedCodeProjectInTransaction(tx as any,{...initial(),title:"Other"})).rejects.toMatchObject({code:"CREATE_REQUEST_REUSED"});
+        expect(tx.codeProject.create).not.toHaveBeenCalled();
+    });
+    it("rejects generic scope, public visibility, and existing project mutation",async()=>{
+        for(const change of [{creationRequestKey:"wrong"},{visibility:"public"},{projectId:"p1"},{createdById:"other"},{createRevision:true},{scope:{kind:"personal",subjectId:"subject"}}]){
+            const tx=fixture();await expect(createZoeBuildUncommittedCodeProjectInTransaction(tx as any,{...initial(),...change} as any)).rejects.toThrow("ZOEBUILD_INITIAL_WORKSPACE_SCOPE_INVALID");
+            expect(tx.codeProject.create).not.toHaveBeenCalled();
+        }
+    });
+    it("ordinary shared saves cannot advance a zero head",async()=>{
+        const tx=fixture(row(0));await expect(saveCodeProjectInTransaction(tx as any,input(0))).rejects.toMatchObject({code:"PROJECT_CONFLICT",serverVersion:0});
+        expect(tx.codeProject.updateMany).not.toHaveBeenCalled();expect(tx.codeProjectRevision.create).not.toHaveBeenCalled();
+    });
+    it("generic creation continues to create version one",async()=>{
+        const tx=fixture();const {creationRequestKey,...generic}=initial();
+        const result=await saveCodeProjectInTransaction(tx as any,generic);expect(result.version).toBe(1);
+        expect(tx.codeProjectRevision.create).toHaveBeenCalledTimes(1);
     });
 });

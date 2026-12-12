@@ -77,7 +77,8 @@ function validStorefrontVault(value: unknown, scope: Scope): VaultRecord {
   return value as unknown as VaultRecord;
 }
 
-async function activeConnection(client: PrismaClient, scope: Scope): Promise<Connection> {
+/** Shared private connection-reference authority; never returns vault contents. */
+export async function readActiveShopifyConnection(client: PrismaClient, scope: Pick<Scope,"storeId"|"environment">): Promise<Connection> {
   const connection = await client.commerceProviderConnection.findUnique({
     where: {
       storeId_provider_environment: {
@@ -122,7 +123,7 @@ export async function configureShopifyStorefrontPrivateCredential(
       fetchImpl: input.fetchImpl,
     });
   } catch { return reject(); }
-  const connection = await activeConnection(client, scope);
+  const connection = await readActiveShopifyConnection(client, scope);
   const admin = await validatedAdminIdentity(connection, scope);
   if (input.privateToken === admin.accessToken || input.privateToken === admin.refreshToken) reject();
 
@@ -214,7 +215,7 @@ export async function resolveShopifyStorefrontGraphqlConnection(
   input: Scope & Readonly<{ fetchImpl?: typeof fetch }>,
 ): Promise<ReturnType<typeof createShopifyStorefrontGraphql>> {
   const scope = validScope(input);
-  const connection = await activeConnection(client, scope);
+  const connection = await readActiveShopifyConnection(client, scope);
   await validatedAdminIdentity(connection, scope);
   if (!connection.storefrontSecretRef) reject();
   const raw = await scope.secretStore.read({

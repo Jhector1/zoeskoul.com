@@ -34,7 +34,7 @@ describe("V12K12K1 restored preview and compact scrollable history",()=>{
     expect(shell).toContain('data-testid="zoebuild-dependency-recovery-help"');
     expect(shell).toContain('setMode("code")');
     expect(shell).not.toContain("Approve and prepare dependencies");
-    expect(shell).toContain("allowDependencyBootstrap: !codeDirty,");
+    expect(shell).toContain("allowDependencyBootstrap: !codeDirty && !initialStarterPending,");
   });
   it("gives history one internal vertical scroller and compact buttons",()=>{
     expect(css).toContain("max-height:min(30dvh,320px)");

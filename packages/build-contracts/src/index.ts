@@ -391,10 +391,10 @@ export type ProjectSpecification = ProjectSpecificationV1;
 export type BuildArtifactDefinition =
   | Readonly<{ type: "static-directory"; outputPath: string }>
   | Readonly<{
-      type: "worker-bundle";
+      type: "node-server-bundle";
       outputPath: "dist/server";
       assetsPath: "dist/client";
-      entrypoint: "index.js";
+      entrypoint: "server.js";
     }>;
 
 export type BuildStackDefinition = Readonly<{

@@ -36,10 +36,11 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Phase 4E3C3B editor-only HMR ticket route", () => {
-  it("returns 404 before session lookup when disabled", async () => {
+  it("does not restore a retired rollout gate", async () => {
     vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED", "false");
-    expect((await POST(req(), context)).status).toBe(404);
-    expect(loadCurrentBuildAccessSnapshot).not.toHaveBeenCalled();
+    expect((await POST(req(), context)).status).toBe(200);
+    expect(loadCurrentBuildAccessSnapshot).toHaveBeenCalledOnce();
+    expect(issueOwnedDevelopmentPreviewHmrTicket).toHaveBeenCalledOnce();
   });
   it("rejects cross-origin and unauthenticated callers before ticket minting", async () => {
     vi.mocked(enforceSameOriginPost).mockReturnValueOnce(false);

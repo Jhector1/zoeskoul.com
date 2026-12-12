@@ -1,4 +1,4 @@
-// Production pilot policy. No development entitlement exception or browser-controlled transport.
+// Global production infrastructure policy. Ownership is always established by the caller's database read; this module never grants ownership.
 export type HostedEnv=Readonly<Record<string,string|undefined>>;
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const LABEL=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -11,26 +11,33 @@ function originHost(origin:string|undefined):string|null {
 }
 export function productionHostedConfig(env:HostedEnv) {
   if(env.NODE_ENV!=="production" || env.ZOEBUILD_HOSTED_FENCED_PRODUCTION!=="1" || !["0","false"].includes(env.ZOEBUILD_PUBLISH_ENABLED??"") || env.ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY!=="1") return null;
+  // Do not silently broaden a previously selected operator configuration.
+  if(env.ZOEBUILD_HOSTED_PRODUCTION_OWNER||env.ZOEBUILD_HOSTED_PRODUCTION_PROJECT)return null;
   if(env.ZOEBUILD_HOSTED_PUBLISH_DEV==="1"||env.ZOEBUILD_HOSTED_FENCED_DEV==="1"||env.ZOEBUILD_PRIVATE_PUBLISH_AUTOMATION==="1") return null;
-  const projectId=env.ZOEBUILD_HOSTED_PRODUCTION_PROJECT??"", ownerId=env.ZOEBUILD_HOSTED_PRODUCTION_OWNER??"";
   const publicOrigin=env.ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN??"", controlOrigin=env.ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN??"";
   const domain=originHost(publicOrigin), control=originHost(controlOrigin);
-  if(!ID.test(projectId)||!ID.test(ownerId)||!domain||!control||domain.split(".").length!==2||domain===control.split(".").slice(-2).join(".")) return null;
-  return {projectId,ownerId,publicOrigin,controlOrigin,domain};
+  if(!domain||!control||domain.split(".").length!==2||domain===control.split(".").slice(-2).join(".")) return null;
+  return {publicOrigin,controlOrigin,domain};
 }
 export function productionHostedSelection(projectId:string,env:HostedEnv){
   const cfg=productionHostedConfig(env);
-  return cfg?.projectId===projectId?cfg:null;
+  return cfg&&ID.test(projectId)&&!projectId.startsWith("-")?{...cfg,projectId}:null;
+}
+/** Shape and policy only, never authorization. The owner must come from an
+ * authenticated session or a database relation, not an HTTP payload. */
+export function productionHostedScope(projectId:string,ownerId:string|null|undefined,env:HostedEnv){
+  const cfg=productionHostedSelection(projectId,env);
+  return cfg&&typeof ownerId==="string"&&ID.test(ownerId)&&!ownerId.startsWith("-")?{...cfg,ownerId}:null;
 }
 export function productionHostedUiAllowed(projectId:string,userId:string|null|undefined,stackId:string|null|undefined,env:HostedEnv){
-  const p=productionHostedSelection(projectId,env);
-  return !!p && p.ownerId===userId && stackId==="tanstack-start-v1";
+  const p=productionHostedScope(projectId,userId,env);
+  return !!p && stackId==="tanstack-start-v1";
 }
 export function productionHostedRequest(origin:string,projectId:string,env:HostedEnv){
   const p=productionHostedSelection(projectId,env);
   return p?.controlOrigin===origin?p:null;
 }
-export function productionControlArgs(projectId:string,operation:"fenced-ack"|"fenced-apply"){
-  if(!ID.test(projectId)||!["fenced-ack","fenced-apply"].includes(operation))throw new Error("PRODUCTION_CONTROL_INPUT_INVALID");
+export function productionControlArgs(projectId:string,operation:"admit-runtime"|"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"){
+  if(!ID.test(projectId)||projectId.startsWith("-")||!["admit-runtime","fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime"].includes(operation))throw new Error("PRODUCTION_CONTROL_INPUT_INVALID");
   return ["-T","-F","/dev/null","-i","/run/secrets/zoebuild_hosting_control_key","-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile=/run/secrets/zoebuild_hosting_known_hosts","-o","GlobalKnownHostsFile=/dev/null","-o","ClearAllForwardings=yes","-o","ConnectTimeout=10","-o","ServerAliveInterval=15","-o","ServerAliveCountMax=2","zoebuild-publish@85.239.233.177",`${operation} ${projectId}`];
 }

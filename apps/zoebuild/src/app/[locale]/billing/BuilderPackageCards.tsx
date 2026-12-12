@@ -1,0 +1,187 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
+import type {PlanChangeReview,PlanChangeTarget,ScheduleStatus} from "@/lib/billing/v1PlanChangeReview";
+import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
+import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
+import {formatNativeStorageBytes} from "@/lib/billing/nativeStorageDisplay";
+import type {BuilderCurrentPackageKey} from "@/lib/billing/platformBillingFlowEvidence";
+import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import {packageCapabilityDisplay} from "./packageCapabilityDisplay";
+import type {BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
+
+const packages=[{key:"basic",label:"Basic"},{key:"intermediate",label:"Intermediate"},{key:"advanced",label:"Advanced"}] as const;
+const displayPackages=[{key:"free",label:"Free"},...packages] as const;
+// Labels only: the active capability policy owns the displayed configuration.
+const featureRows=[
+ {key:"chat",label:"AI chat"},
+ {key:"ai_edit",label:"AI editing"},
+ {key:"live_preview",label:"Live preview"},
+ {key:"website",label:"AI websites"},
+ {key:"image",label:"AI images"},
+ {key:"publish",label:"Website publishing"},
+ {key:"custom_domain",label:"Connect own domain"},
+ {key:"video",label:"AI videos"},
+ {key:"full_stack",label:"Full-stack apps"},
+ {key:"database",label:"Databases"},
+ {key:"team",label:"Team collaboration"},
+ {key:"advanced_deploy",label:"Advanced deployment"},
+] as const;
+export type PackagePreview={key:typeof packages[number]["key"];state:"draft"|"published";currency:string;unitAmountMinor:number;monthlyCredits:string;nativeStorageBytes:string;features:readonly string[]};
+export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>}){
+ const [schedule,setSchedule]=useState<ScheduleStatus|null>(null);
+ const [scheduleUnavailable,setScheduleUnavailable]=useState(false);
+ useEffect(()=>{
+  let active=true;setSchedule(null);setScheduleUnavailable(false);
+  if(reviewEnabled&&currentPackageKey){
+   void (async()=>{try{
+    const response=await fetch("/api/billing/plan-change/schedule",{credentials:"same-origin",cache:"no-store"});
+    if(!response.ok)throw Error("SCHEDULE_UNAVAILABLE");
+    const data=await response.json() as ScheduleStatus;
+    if(data.kind!=="none"&&(data.kind!=="scheduled"||data.current!==currentPackageKey||!packages.some(p=>p.key===data.target)||data.currency!=="usd"||!Number.isSafeInteger(data.nextAmountMinor)||data.nextAmountMinor<=0||!Number.isFinite(Date.parse(data.effectiveAt))))throw Error("SCHEDULE_UNVERIFIED");
+    if(active)setSchedule(data);
+   }catch{if(active)setScheduleUnavailable(true);}})();
+  }
+  return ()=>{active=false;};
+ },[reviewEnabled,currentPackageKey]);
+ const [review,setReview]=useState<PlanChangeReview|null>(null);
+ const [pending,setPending]=useState<PlanChangeTarget|null>(null);
+ const [reviewError,setReviewError]=useState("");
+ const [confirming,setConfirming]=useState(false);
+ const [confirmationStatus,setConfirmationStatus]=useState("");
+ const confirmationLock=useRef(false);
+ const reviewDialogRef=useRef<HTMLDialogElement>(null);
+ const reviewTriggerRef=useRef<HTMLButtonElement|null>(null);
+ const openReview=async(target:PlanChangeTarget,trigger:HTMLButtonElement)=>{
+  if(pending||confirmationLock.current||!reviewEnabled||!currentPackageKey||schedule?.kind!=="none")return;
+  reviewTriggerRef.current=trigger;
+  setPending(target);setReview(null);setReviewError("");
+  try{
+   const response=await fetch(`/api/billing/plan-change/review?target=${encodeURIComponent(target)}`,{credentials:"same-origin",cache:"no-store"});
+   if(!response.ok)throw Error("Plan change review is unavailable. No subscription was changed.");
+   const data=await response.json() as PlanChangeReview;
+   if(data.current!==currentPackageKey||data.target!==target||typeof data.confirmationEnabled!=="boolean"||(data.confirmationEnabled&&!(data.direction==="upgrade"?Boolean(data.upgradeProration)&&data.blocker==="UPGRADE_CONFIRMATION_READY":data.direction==="downgrade"&&data.target!=="free"&&data.blocker==="DOWNGRADE_CONFIRMATION_READY")))throw Error("Plan change review could not be verified.");
+   setReview(data);
+  }catch(error){setReviewError(error instanceof Error?error.message:"Plan change review unavailable.");}
+  finally{setPending(null);}
+ };
+ const confirmChange=async()=>{
+  if(confirmationLock.current||!reviewEnabled||schedule?.kind!=="none"||!review?.confirmationEnabled||review.current!==currentPackageKey)return;
+  if(review.direction==="upgrade"&&!review.upgradeProration)return;
+  if(review.direction==="downgrade"&&(review.target==="free"||review.blocker!=="DOWNGRADE_CONFIRMATION_READY"))return;
+  confirmationLock.current=true;setConfirming(true);setReviewError("");
+  try{
+   if(review.direction==="downgrade"){
+    const response=await fetch("/api/billing/plan-change/schedule",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({current:review.current,target:review.target,periodEnd:review.currentPeriodEnd,monthlyAmountMinor:review.targetMonthlyAmountMinor})});
+    const data=await response.json();
+    if(response.status!==202||data.kind!=="scheduled"||data.current!==review.current||data.target!==review.target||data.effectiveAt!==review.currentPeriodEnd||data.nextAmountMinor!==review.targetMonthlyAmountMinor||data.currency!==review.currency)throw Error("UNKNOWN_OUTCOME");
+    setSchedule(data);setConfirmationStatus("Downgrade scheduled. Your current plan stays active until renewal.");return;
+   }
+   const response=await fetch("/api/billing/plan-change/confirm",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({current:review.current,target:review.target,...review.upgradeProration})});
+   const data=await response.json();
+   if(response.status===409&&data.code==="BUILDER_UPGRADE_QUOTE_STALE"){
+    confirmationLock.current=false;setReview(null);setReviewError("Quote expired or changed. Review the new amount before confirming.");return;
+   }
+   if(response.status!==202||data.target!==review.target||!["awaiting_webhook","pending_payment"].includes(data.kind))throw Error("UNKNOWN_OUTCOME");
+   setConfirmationStatus(data.kind==="pending_payment"?"Payment is pending. Check billing status; do not pay again.":"Upgrade submitted. Waiting for verified payment and credits. Do not pay again.");
+  }catch{setConfirmationStatus(review.direction==="downgrade"?"Downgrade outcome not confirmed. Refresh billing; do not submit another schedule.":"Upgrade outcome not confirmed. Check billing status; do not submit another payment.");}
+  finally{setConfirming(false);setReview(null);}
+ };
+ const reviewed=!unavailable&&preview?.length===3&&new Set(preview.map(p=>p.key)).size===3&&packages.every(({key})=>preview.some(p=>p.key===key&&p.state===(checkoutMode==="live"?"published":"draft")&&Array.isArray(p.features)))?preview:null;
+ const showReview=Boolean(reviewEnabled&&review&&review.current===currentPackageKey&&reviewed&&!loading);
+ useEffect(()=>{
+  if(!showReview)return;
+  const dialog=reviewDialogRef.current;
+  if(!dialog)return;
+  const trigger=reviewTriggerRef.current;
+  dialog.showModal();
+  return ()=>{
+   if(dialog.open)dialog.close();
+   if(trigger?.isConnected&&!trigger.disabled)trigger.focus();
+  };
+ },[showReview]);
+ return <section aria-labelledby="builder-package-heading" className="space-y-2">
+  <div className="flex flex-wrap items-center justify-between gap-1"><h2 id="builder-package-heading" className="text-sm font-normal">Subscription plans</h2><span className="text-xs opacity-70">{reviewed?(checkoutMode==="live"?(freeCheckoutOffers.length?"Live checkout · real payment":"Published plans"):freeCheckoutOffers.length?"Test checkout · no real charge":"Draft · not for sale"):unavailable?"Pricing unavailable":"Not yet available"}</span></div>
+  <p className="text-xs opacity-70">✓ Configured · — Disabled · Planned = not available yet. Configured features still require eligibility, credits and operational readiness.</p>
+  {!capabilityPolicy&&<p role="status" className="text-xs opacity-70">Capability policy unavailable. Feature status cannot be confirmed.</p>}
+  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+   {displayPackages.map(({key,label})=>{
+    const isFree=key==="free";
+    const plan=isFree?undefined:reviewed?.find(p=>p.key===key&&p.state===(checkoutMode==="live"?"published":"draft"));
+    const isCurrent=isFree?freeStatus?.kind==="active"&&!currentPackageKey:currentPackageKey===key;
+    const isScheduled=schedule?.kind==="scheduled"&&schedule.target===key;
+    const checkoutOffer=!isFree&&plan&&!currentPackageKey&&!loading&&!unavailable?freeCheckoutOffers.find(o=>o.key===key):undefined;
+    const canReview=reviewEnabled&&Boolean(currentPackageKey)&&!isCurrent&&!loading&&Boolean(reviewed)&&schedule?.kind==="none";
+    const upgrade=!isFree&&packages.findIndex(p=>p.key===key)>packages.findIndex(p=>p.key===currentPackageKey);
+    return <article key={key} data-current-plan={isCurrent} className={`flex min-w-0 flex-col gap-2 rounded-xl border p-2.5 ${isCurrent?"border-emerald-500/50 bg-emerald-500/10 dark:bg-emerald-500/15":"border-current/15 bg-[rgb(var(--ui-surface))]"}`}>
+     <h3 className="text-sm font-medium">{label}</h3>
+     {isFree?<>
+      <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,"usd",0)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
+      <div className="space-y-1 text-xs font-normal"><p>50 AI credits / month{freeStatus?"":" (proposed)"}</p><p>1 GiB storage{freeStatus?"":" (proposed)"}</p><p>No payment required</p></div>
+      <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":"Free chat is not available yet."}</p>
+     </>:loading?<div aria-label="Loading pricing" role="status"><ZoeBuildSkeleton/></div>:plan?<>
+      <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
+      <div className="space-y-1 text-xs font-normal"><p>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} native storage</p></div>
+     </>:<p className="text-xs opacity-70">Pricing pending</p>}
+     <ul aria-label={`${label} configured features`} className="space-y-1 border-t border-current/10 pt-2 text-xs font-normal">
+      {featureRows.map(({key:feature,label:featureLabel})=>{
+       const state=packageCapabilityDisplay(capabilityPolicy,key,feature);
+       const displayLabel=isFree&&feature==="chat"?"AI chat · Fast model only":featureLabel;
+       return <li key={feature} className={`flex items-start gap-1.5 ${state==="configured"?"":"opacity-70"}`}>
+        <span aria-hidden="true" className="w-3 shrink-0 text-center">{state==="configured"?"✓":state==="disabled"?"—":"·"}</span>
+        <span className="min-w-0 flex-1">{displayLabel}<span className="sr-only">{state==="configured"?": configured, subject to readiness":state==="disabled"?": disabled":state==="planned"?": planned, not available yet":": status unknown"}</span></span>
+        {state==="planned"&&<span aria-hidden="true" className="shrink-0">Planned</span>}{state==="unknown"&&<span className="shrink-0">Unknown</span>}
+       </li>;
+      })}
+     </ul>
+     {checkoutOffer&&onChoosePackage?<button type="button" disabled={checkoutBusy||Boolean(checkoutAttemptPrice&&checkoutAttemptPrice!==checkoutOffer.priceId)} onClick={()=>void onChoosePackage(checkoutOffer)} className="mt-auto min-h-9 rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">{checkoutBusy&&checkoutAttemptPrice===checkoutOffer.priceId?"Opening…":checkoutOffer.action==="resume"?"Resume checkout":checkoutOffer.action==="replace"?"Retry checkout":"Choose plan"}</button>:
+     canReview?<button type="button" disabled={pending!==null||confirming||Boolean(confirmationStatus)} aria-haspopup="dialog" onClick={event=>void openReview(key,event.currentTarget)} className="mt-auto min-h-9 rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">{pending===key?"Checking…":isFree?"Review Free":upgrade?"Review upgrade":"Review downgrade"}</button>:
+     <button type="button" disabled className={`mt-auto min-h-9 rounded-lg border px-2 text-xs ${isCurrent?"border-emerald-700 bg-emerald-700 text-white":"border-current/15 opacity-60"}`}>{isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(freeStatus?"Start in chat":"Coming soon"):"Choose plan"}</button>}
+    </article>;
+   })}
+  </div>
+  {reviewEnabled&&reviewed&&!loading&&<p className="text-xs opacity-70">{checkoutMode==="live"?"Live mode · eligible upgrades only":"Test mode · eligible plan changes only"}.</p>}
+  {reviewEnabled&&schedule?.kind==="scheduled"&&<div role="status" className="space-y-1 rounded-lg border border-current/15 p-2 text-xs"><p className="font-medium">Scheduled change to {displayPackages.find(p=>p.key===schedule.target)?.label}</p><p>Effective {new Date(schedule.effectiveAt).toLocaleDateString(locale)} · {formatBuilderBillingAmount(locale,schedule.currency,schedule.nextAmountMinor)} /mo</p><p className="opacity-70">Current benefits remain until period end. Existing files are not deleted.</p></div>}
+  {reviewEnabled&&scheduleUnavailable&&<p role="alert" className="text-xs">Plan change status unavailable. Refresh billing before making changes.</p>}
+  {reviewEnabled&&!schedule&&!scheduleUnavailable&&<p role="status" className="text-xs opacity-70">Checking scheduled changes…</p>}
+  {reviewEnabled&&reviewError&&<p role="alert" className="text-xs">{reviewError}</p>}
+  {confirmationStatus&&<div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-current/15 p-2 text-xs"><span>{confirmationStatus}</span><button type="button" onClick={()=>window.location.reload()} className="rounded-md border border-current/15 px-2 py-1">Refresh billing</button></div>}
+  {showReview&&review&&<dialog ref={reviewDialogRef} aria-labelledby="builder-plan-change-title" aria-describedby="builder-plan-change-timing" onCancel={event=>{event.preventDefault();if(!confirmationLock.current)setReview(null);}} className="fixed inset-0 m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-sm overflow-y-auto rounded-xl border border-current/15 bg-[rgb(var(--ui-surface))] p-4 text-inherit backdrop:bg-black/45">
+   <div className="space-y-3 text-xs leading-relaxed">
+    <div className="flex items-center justify-between gap-2">
+     <h3 id="builder-plan-change-title" className="text-sm font-medium">{review.direction==="upgrade"?"Upgrade":"Downgrade"} to {displayPackages.find(p=>p.key===review.target)?.label}</h3>
+     <button type="button" aria-label="Close plan review" disabled={confirming} className="min-h-8 rounded-md px-2 text-xs opacity-70 hover:opacity-100" onClick={()=>setReview(null)}>Close</button>
+    </div>
+    <div className="flex items-center gap-3 rounded-lg border border-current/10 p-2.5" aria-label="Monthly price comparison">
+     <div className="min-w-0 flex-1">
+      <p className="opacity-70">Current · {displayPackages.find(p=>p.key===review.current)?.label}</p>
+      <p className="text-sm font-medium tabular-nums">{formatBuilderBillingAmount(locale,review.currency,review.currentMonthlyAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
+     </div>
+     <span aria-hidden="true" className="opacity-50">→</span>
+     <div className="min-w-0 flex-1">
+      <p className="opacity-70">New · {displayPackages.find(p=>p.key===review.target)?.label}</p>
+      <p className="text-sm font-medium tabular-nums">{formatBuilderBillingAmount(locale,review.currency,review.targetMonthlyAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
+     </div>
+    </div>
+    <dl className="space-y-1.5">
+     {review.direction==="upgrade"&&<div className="flex flex-wrap justify-between gap-x-3"><dt className="opacity-70">Estimated upgrade adjustment</dt><dd className="font-medium tabular-nums">{review.upgradeProration?formatBuilderBillingAmount(locale,review.currency,review.upgradeProration.amountMinor):"Unavailable"}</dd></div>}
+     <div className="flex flex-wrap justify-between gap-x-3"><dt className="opacity-70">Effective</dt><dd id="builder-plan-change-timing" className="text-right">{review.timing==="period_end"?new Date(review.currentPeriodEnd).toLocaleDateString(locale):"After verified payment"}</dd></div>
+     {review.targetMonthlyCredits!==null&&review.targetStorageBytes!==null&&<>
+      <div className="flex justify-between gap-2"><dt className="opacity-70">Monthly AI credits</dt><dd className="tabular-nums">{BigInt(review.targetMonthlyCredits).toLocaleString(locale)}</dd></div>
+      <div className="flex justify-between gap-2"><dt className="opacity-70">Native storage</dt><dd className="tabular-nums">{formatNativeStorageBytes(review.targetStorageBytes)}</dd></div>
+     </>}
+    </dl>
+    <div className="space-y-1 rounded-lg border border-current/10 p-2.5">
+     <p className="font-medium">{review.confirmationEnabled?(review.direction==="upgrade"?(checkoutMode==="live"?"Real payment · confirm upgrade":"Test payment · confirm upgrade"):"Schedule downgrade · no immediate charge"):review.blocker==="UPGRADE_EXECUTABLE_QUOTE_UNAVAILABLE"?"Upgrade not available for this billing period":review.blocker==="FREE_ENTITLEMENT_NOT_ACTIVE"?"Free access not active yet":review.blocker==="UPGRADE_PRORATION_SETTLEMENT_REQUIRED"?"Upgrade confirmation not enabled yet":"Scheduled changes not enabled yet"}</p>
+     {review.direction==="upgrade"&&review.upgradeProration&&<p className="opacity-70">Stripe estimate, not a final charge.</p>}
+     <p className="opacity-70">{confirming?"Submitting the authorized change…":"No payment, plan, credits or files have been changed."}</p>
+    </div>
+    <div className="flex flex-wrap justify-end gap-2 border-t border-current/10 pt-3">
+     <button type="button" disabled={confirming} onClick={()=>setReview(null)} className="min-h-9 rounded-lg border border-current/15 px-3 text-xs">Cancel</button>
+     <button type="button" disabled={!review.confirmationEnabled||(review.direction==="upgrade"&&!review.upgradeProration)||confirming} onClick={()=>void confirmChange()} className="min-h-9 rounded-lg border border-current/15 px-3 text-xs disabled:opacity-60">{confirming?"Submitting…":"Confirm change"}</button>
+    </div>
+   </div>
+  </dialog>}
+  {reviewed&&!loading&&<p className="text-xs opacity-70">Domain registration and renewal are not included. Draft features are not active entitlements.</p>}
+ </section>;
+}

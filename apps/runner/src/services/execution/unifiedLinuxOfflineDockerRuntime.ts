@@ -30,12 +30,12 @@ export function createUnifiedLinuxOfflineDockerRuntime(deps: {
 
 
 import { persistentEnvironmentSpec, type PersistentEnvironmentRecord } from './unifiedLinuxAdmission.js';
-import { linuxCapabilities } from './unifiedLinuxPolicy.js';
+import { privatePersistentProfile } from './unifiedLinuxPrivatePersistentProfile.js';
 import { executeAuthorizedWorkspace, type WorkspaceReadRequest, type WorkspaceReadResult } from './unifiedLinuxWorkspaceRead.js';
 import type { UnifiedLinuxTerminal, UnifiedPythonProgram } from './unifiedLinuxEnvironmentManager.js';
 
 /** Provider operations for the persistent controller. This implementation is
- * deliberately restricted to a private, offline, non-root developer pilot.
+ * deliberately restricted to a private, offline operator pilot. Administrator mode requires a separate explicit acknowledgement.
  * No quota claim, no production registration and no automatic destruction.
  * The caller owns the durable registry, lease, authorization and serialization. */
 export interface PersistentLinuxProvider {
@@ -50,7 +50,6 @@ const persistentLabel='com.zoeskoul.learning.persistent-guest';
 const scopeLabel='com.zoeskoul.learning.persistent-scope';
 const generationLabel='com.zoeskoul.learning.persistent-generation';
 const providerLabel='com.zoeskoul.learning.persistent-provider';
-const pinnedPersistentImage='sha256:fda07294363c1d9b4cfeaf5bf974c7041311c6d157a631d1a81d1c012086f54f';
 const noValues=(value:unknown)=>value==null||(typeof value==='object'&&Object.keys(value).length===0);
 const normalizedCaps=(value:readonly string[]|undefined|null)=>(value??[]).map(v=>v.replace(/^CAP_/, '')).sort().join(',');
 export function createPrivatePersistentDockerProvider(deps:{
@@ -60,18 +59,23 @@ export function createPrivatePersistentDockerProvider(deps:{
   openTerminal?:typeof openUnifiedDockerTerminal;
 }):PersistentLinuxProvider {
   const client=deps.client??docker;
+  const profile=(record:PersistentEnvironmentRecord)=>privatePersistentProfile(record.policy,process.env);
   const permit=(record:PersistentEnvironmentRecord)=>{
-    if(process.env.NODE_ENV!=='development'||process.env.ZOESKOUL_LEARNING_PERSISTENT_PRIVATE_PROOF!=='true'||
-       process.env.RUNNER_EXECUTION_POOL!=='zoeskoul-learning'||record.backend!=='docker'||record.providerId!==deps.providerId||
-       !record.policy.capabilities.persistentStorage||linuxCapabilities.some(k=>k!=='persistentStorage'&&record.policy.capabilities[k])||
-       record.policy.limits.memoryMiB>512||record.policy.limits.cpuMillicores>500||record.policy.limits.pids>64||
-       record.policy.limits.maxTerminals>2||record.policy.limits.lifetimeMinutes>60)throw Error('PERSISTENT_PRIVATE_POLICY_DENIED');
-    persistentEnvironmentSpec(record);deps.assertAuthority(record);
+    if(record.backend!=='docker'||record.providerId!==deps.providerId)throw Error('PERSISTENT_PRIVATE_POLICY_DENIED');
+    profile(record);persistentEnvironmentSpec(record);deps.assertAuthority(record);
   };
   const labels=(record:PersistentEnvironmentRecord)=>{const s=persistentEnvironmentSpec(record);return {
-    [persistentLabel]:'private-proof-v1',[scopeLabel]:s.scopeDigest,[generationLabel]:s.generation,[providerLabel]:s.providerId,
+    [persistentLabel]:profile(record).mode==='administrator'?'private-admin-proof-v18c2':'private-proof-v1',[scopeLabel]:s.scopeDigest,[generationLabel]:s.generation,[providerLabel]:s.providerId,
   };};
-  const host=async(record:PersistentEnvironmentRecord)=>{permit(record);await verifyAdminSandboxImage(client,pinnedPersistentImage);permit(record);};
+  const host=async(record:PersistentEnvironmentRecord)=>{
+    permit(record);
+    if(profile(record).mode==='administrator'){
+      const info=await client.info();
+      if(info.DockerRootDir!=='/home/jean/.local/share/docker'||String(info.CgroupVersion)!=='2'||info.CgroupDriver!=='systemd'||!(info.SecurityOptions??[]).includes('name=rootless'))throw Error('PERSISTENT_ADMIN_EXECUTOR_UNVERIFIED');
+      permit(record);
+    }
+    await verifyAdminSandboxImage(client,profile(record).image);permit(record);
+  };
   const lookup=async(record:PersistentEnvironmentRecord)=>{
     permit(record);const spec=persistentEnvironmentSpec(record);
     try{return await client.getContainer(record.resourceId??spec.resourceName).inspect();}
@@ -88,16 +92,16 @@ export function createPrivatePersistentDockerProvider(deps:{
   const exact=async(record:PersistentEnvironmentRecord)=>{
     const i=await lookup(record);permit(record);if(!i)return null;
     const s=persistentEnvironmentSpec(record),h=i.HostConfig,c=i.Config,l=record.policy.limits;
-    const extra=h as unknown as Record<string,unknown>;
-    if(i.Id!==record.resourceId||i.Name!=='/'+s.resourceName||i.Image!==pinnedPersistentImage||
-       !Object.entries(labels(record)).every(([k,v])=>c.Labels?.[k]===v)||c.User!=='1000:1000'||
-       c.WorkingDir!=='/workspace'||!Array.isArray(c.Entrypoint)||c.Entrypoint.length!==1||c.Entrypoint[0]!=='/bin/sleep'||!Array.isArray(c.Cmd)||c.Cmd.length!==1||c.Cmd[0]!=='infinity'||c.Tty!==false||c.OpenStdin!==false||
+    const extra=h as unknown as Record<string,unknown>,p=profile(record);
+    if(i.Id!==record.resourceId||i.Name!=='/'+s.resourceName||i.Image!==p.image||
+       !Object.entries(labels(record)).every(([k,v])=>c.Labels?.[k]===v)||c.User!==p.user||
+       c.WorkingDir!==p.workdir||!Array.isArray(c.Entrypoint)||c.Entrypoint.length!==1||c.Entrypoint[0]!=='/bin/sleep'||!Array.isArray(c.Cmd)||c.Cmd.length!==1||c.Cmd[0]!=='infinity'||c.Tty!==false||c.OpenStdin!==false||
        !noValues(c.Volumes)||i.Mounts.length!==0||!noValues(h.Binds)||!noValues(extra.Mounts)||!noValues(extra.Tmpfs)||!noValues(extra.VolumesFrom)||
        h.NetworkMode!=='none'||h.Privileged!==false||h.AutoRemove!==false||h.ReadonlyRootfs!==false||
        !noValues(h.Devices)||!noValues(h.DeviceRequests)||!noValues(h.PortBindings)||h.PublishAllPorts||
        [extra.PidMode,extra.IpcMode,extra.UTSMode,extra.UsernsMode,extra.CgroupnsMode].includes('host')||h.RestartPolicy?.Name!=='no'||
-       normalizedCaps(h.CapDrop)!=='ALL'||normalizedCaps(h.CapAdd)!=='CHOWN'||
-       !Array.isArray(h.SecurityOpt)||h.SecurityOpt.length!==1||typeof h.SecurityOpt[0]!=='string'||!['no-new-privileges','no-new-privileges:true','no-new-privileges=true'].includes(h.SecurityOpt[0])||
+       normalizedCaps(h.CapDrop)!=='ALL'||normalizedCaps(h.CapAdd)!==normalizedCaps(p.capAdd)||
+       (p.mode==='standard'?(!Array.isArray(h.SecurityOpt)||h.SecurityOpt.length!==1||typeof h.SecurityOpt[0]!=='string'||!['no-new-privileges','no-new-privileges:true','no-new-privileges=true'].includes(h.SecurityOpt[0])):(!noValues(h.SecurityOpt)||extra.CgroupnsMode!=='private'||extra.IpcMode!=='private'||!noValues(extra.GroupAdd)||!noValues(extra.Sysctls)||!noValues(extra.DeviceCgroupRules)))||
        h.LogConfig?.Type!=='json-file'||h.LogConfig.Config?.['max-size']!=='1m'||h.LogConfig.Config?.['max-file']!=='2'||
        h.Memory!==l.memoryMiB*1048576||h.MemorySwap!==h.Memory||h.CpuPeriod!==100000||h.CpuQuota!==l.cpuMillicores*100||h.PidsLimit!==l.pids)
       throw Error('PERSISTENT_DOCKER_IDENTITY_UNVERIFIED');
@@ -122,11 +126,11 @@ export function createPrivatePersistentDockerProvider(deps:{
       // A second generation for this scope must not allocate alongside an existing resource.
       const s=persistentEnvironmentSpec(record), matches=await client.listContainers({all:true,filters:{label:[scopeLabel+'='+s.scopeDigest]}});
       if(matches.length)throw Error('PERSISTENT_DOCKER_SCOPE_OCCUPIED');permit(record);
-      const l=record.policy.limits;
-      const container=await client.createContainer({name:s.resourceName,Image:pinnedPersistentImage,Labels:labels(record),
-        User:'1000:1000',WorkingDir:'/workspace',Entrypoint:['/bin/sleep'],Cmd:['infinity'],Tty:false,OpenStdin:false,StdinOnce:false,
+      const l=record.policy.limits,p=profile(record);
+      const container=await client.createContainer({name:s.resourceName,Image:p.image,Labels:labels(record),
+        User:p.user,WorkingDir:p.workdir,Entrypoint:['/bin/sleep'],Cmd:['infinity'],Tty:false,OpenStdin:false,StdinOnce:false,
         AttachStdin:false,AttachStdout:false,AttachStderr:false,HostConfig:{NetworkMode:'none',Privileged:false,ReadonlyRootfs:false,
-          CapDrop:['ALL'],CapAdd:['CHOWN'],SecurityOpt:['no-new-privileges'],AutoRemove:false,RestartPolicy:{Name:'no'},
+          CapDrop:['ALL'],CapAdd:[...p.capAdd],SecurityOpt:[...p.securityOpt],...(p.mode==='administrator'?{CgroupnsMode:'private',IpcMode:'private'}:{}),AutoRemove:false,RestartPolicy:{Name:'no'},
           Memory:l.memoryMiB*1048576,MemorySwap:l.memoryMiB*1048576,CpuPeriod:100000,CpuQuota:l.cpuMillicores*100,PidsLimit:l.pids,
           LogConfig:{Type:'json-file',Config:{'max-size':'1m','max-file':'2'}}}});
       const allocated={...record,resourceId:container.id};
@@ -139,6 +143,8 @@ export function createPrivatePersistentDockerProvider(deps:{
       const firstBoot=before.State.Status==='created';
       permit(record);await client.getContainer(record.resourceId).start();
       await running(record);
+      // A root-owned filesystem is not a trusted source of readiness evidence.
+      if(!profile(record).guestHelpers)return;
       // Only the initial, never-started, pinned image may receive this fixed root
       // initialization. No recursive chown, sudo bootstrap or credential files.
       if(firstBoot)await fixedExec(record,`import os,pwd,stat
@@ -166,7 +172,7 @@ assert open('/proc/self/status').read().split('NoNewPrivs:')[1].splitlines()[0].
     },
     async workspace(record,request,authorized){
       const deny={ok:false as const,reason:'UNIFIED_WORKSPACE_UNAVAILABLE'};
-      try{if(record.state!=='running'||!authorized())return deny;const i=await running(record);
+      try{if(!profile(record).guestHelpers||record.state!=='running'||!authorized())return deny;const i=await running(record);
         const result=await executeAuthorizedWorkspace(client.getContainer(i.Id),i.Id,request,()=>{try{permit(record);return authorized();}catch{return false;}});
         if(!authorized()||await inspect(record)!=='running')return deny;return result;
       }catch{return deny;}
@@ -175,7 +181,13 @@ assert open('/proc/self/status').read().split('NoNewPrivs:')[1].splitlines()[0].
       // A controller must own the slot and serialize stop/revocation. No direct browser caller.
       if(record.state!=='running'||(!deps.openTerminal&&client!==docker))throw Error('PERSISTENT_TERMINAL_UNAVAILABLE');
       const authorize=async()=>{if(!authorized())throw Error('PERSISTENT_TERMINAL_DENIED');await running(record);if(!authorized())throw Error('PERSISTENT_TERMINAL_DENIED');};
-      await authorize();return (deps.openTerminal??openUnifiedDockerTerminal)(record.resourceId!,authorize,program);
+      await authorize();
+      const p=profile(record);
+      if(!p.guestHelpers){
+        if(program!==undefined)throw Error('PERSISTENT_ADMIN_PROGRAM_UNAVAILABLE');
+        return (deps.openTerminal??openUnifiedDockerTerminal)(record.resourceId!,authorize,undefined,'administrator');
+      }
+      return (deps.openTerminal??openUnifiedDockerTerminal)(record.resourceId!,authorize,program);
     },
   };
 }

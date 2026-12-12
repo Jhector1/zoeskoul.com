@@ -4,16 +4,18 @@ import { createHash } from "node:crypto";
 import type { PrismaClient } from "@zoeskoul/db";
 import {
   getShopifyCommerceAccessScopes,
+  SHOPIFY_CONTENT_READ_SCOPES,
+  SHOPIFY_METAOBJECT_WRITE_SCOPES, SHOPIFY_PRODUCT_METADATA_SCOPES, SHOPIFY_FILE_PUBLISH_SCOPES,
   parseShopifyStoreIdentity,
 } from "@zoeskoul/build-imports";
-import type { BuildSecretStore } from "@zoeskoul/platform-server/security/buildSecretStore";
 import {
   beginShopifyOAuthState,
   oneTimeShopifyCallbackValidator,
   verifyAndConsumeShopifyOAuthCallback,
   type ShopifyOAuthScope,
 } from "./shopifyOAuthCallbackBoundary";
-import { activateShopifyOfflineConnection } from "./shopifyOAuthCredentialVault";
+import {authorizeSharedShopifyInstallation,createShopifySharedRemote} from "./shopifySharedInstallation";
+import {shopifySharedProjectProjection} from "./shopifySharedCommerceBinding";
 import { createShopifyOAuthTransport } from "./shopifyOAuthTransport";
 
 const CANONICAL_SHOP = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/;
@@ -48,6 +50,19 @@ export function trustedShopifyOAuthOrigin(value: string): string {
   return url.origin;
 }
 
+/** Next can reconstruct request.url with its private listener address. Use only
+ * the fixed configured editor origin, with exact ingress Host and HTTPS proof
+ * (same boundary as Web authentication handoff). Preserve the raw query. */
+export function canonicalShopifyOAuthRequestUrl(request:Request,configuredOrigin:string):URL {
+  const origin=trustedShopifyOAuthOrigin(configuredOrigin);
+  const host=new URL(origin).host;
+  const forwarded=request.headers.get("x-forwarded-host");
+  if(request.headers.get("host")!==host||request.headers.get("x-forwarded-proto")!=="https"||(forwarded!==null&&forwarded!==host))reject();
+  const incoming=new URL(request.url);
+  if(incoming.username||incoming.password||incoming.hash||!incoming.pathname.startsWith("/")||incoming.pathname.startsWith("//"))reject();
+  return new URL(origin+incoming.pathname+incoming.search);
+}
+
 /** One fixed HTTPS callback for every merchant, project and environment. */
 export function shopifyOAuthCallbackUri(input: Readonly<{
   zoebuildOrigin: string;
@@ -59,62 +74,25 @@ export function shopifyOAuthCallbackUri(input: Readonly<{
   ).toString();
 }
 
-export function shopifyOAuthRoutesConfigured(config: Readonly<{
-  enabled: string | undefined;
-  clientId: string | undefined;
-  clientSecret: string | undefined;
-}>): boolean {
-  return config.enabled === "true" && Boolean(config.clientId?.trim()) &&
-    Boolean(config.clientSecret?.trim());
+export function requestedShopifyOAuthScopes(input:Readonly<{contentAccess?:boolean;metaobjectWriteAccess?:boolean;productMetadataAccess?:boolean;filePublishAccess?:boolean}>){
+ return [...new Set([...getShopifyCommerceAccessScopes(), ...(input.contentAccess || input.metaobjectWriteAccess ? SHOPIFY_CONTENT_READ_SCOPES : []), ...(input.metaobjectWriteAccess ? SHOPIFY_METAOBJECT_WRITE_SCOPES : []), ...(input.productMetadataAccess ? SHOPIFY_PRODUCT_METADATA_SCOPES : []), ...(input.filePublishAccess ? SHOPIFY_FILE_PUBLISH_SCOPES : [])])];
 }
-
-/**
- * Existing active connections for the opposite environment must not reuse
- * the same Shopify shop. Missing/unreadable encrypted records fail closed.
- * This is not a substitute for verifying test-store eligibility with Shopify.
- */
-export async function assertDistinctShopifyEnvironment(
-  client: PrismaClient,
-  secretStore: BuildSecretStore,
-  scope: Pick<ShopifyOAuthScope, "buildProjectId" | "storeId" | "environment" | "shopHostname">,
-): Promise<void> {
-  exactShop(scope.shopHostname);
-  const opposite = scope.environment === "test" ? "live" : "test";
-  const connection = await client.commerceProviderConnection.findUnique({
-    where: { storeId_provider_environment: {
-      storeId: scope.storeId, provider: "shopify", environment: opposite,
-    } },
-    select: { status: true, credentialsSecretRef: true },
-  });
-  if (!connection || connection.status !== "active") return;
-  if (!connection.credentialsSecretRef) reject();
-  let data: unknown;
-  try {
-    data = await secretStore.read({
-      buildProjectId: scope.buildProjectId,
-      secretRef: connection.credentialsSecretRef,
-    });
-  } catch { return reject(); }
-  if (!data || typeof data !== "object" || Array.isArray(data)) reject();
-  const record = data as Record<string, unknown>;
-  if (record.kind !== "shopify-offline-oauth" || record.version !== 1 ||
-      record.buildProjectId !== scope.buildProjectId || record.storeId !== scope.storeId ||
-      record.environment !== opposite || typeof record.shopHostname !== "string") reject();
-  if (record.shopHostname === scope.shopHostname) reject();
-}
-
 export async function startShopifyOAuthFlow(input: Readonly<{
   client: PrismaClient;
-  secretStore: BuildSecretStore;
-  scope: ShopifyOAuthScope;
+  scope: Omit<ShopifyOAuthScope,"applicationId"|"requestedScopes">;
   clientId: string;
   clientSecret: string;
   now?: Date;
+  contentAccess?: boolean;
+  metaobjectWriteAccess?: boolean;
+  productMetadataAccess?: boolean;
+  filePublishAccess?: boolean;
 }>): Promise<Readonly<{ authorizationUrl: string; browserBinding: string }>> {
   const shop = exactShop(input.scope.shopHostname);
-  await assertDistinctShopifyEnvironment(input.client, input.secretStore, input.scope);
+  const requestedScopes=requestedShopifyOAuthScopes(input);
+  const scope:ShopifyOAuthScope={...input.scope,applicationId:input.clientId,requestedScopes};
   const { state, browserBinding } = await beginShopifyOAuthState(
-    input.client, input.scope, input.now,
+    input.client, scope, input.now,
   );
   try {
     const oauth = createShopifyOAuthTransport({
@@ -128,7 +106,7 @@ export async function startShopifyOAuthFlow(input: Readonly<{
       store: parseShopifyStoreIdentity(shop),
       state,
       redirectUri: input.scope.redirectUri,
-      scopes: getShopifyCommerceAccessScopes(),
+      scopes: requestedScopes,
     });
     return { authorizationUrl: redirect.url, browserBinding };
   } catch {
@@ -140,20 +118,24 @@ export async function startShopifyOAuthFlow(input: Readonly<{
   }
 }
 
+export type ShopifyOAuthCompletionStage = "flow-input" | "flow-state" | "environment-before-exchange" | "signature-and-binding" | "token-exchange" | "environment-after-exchange" | "credential-storage";
+
 /** The Shopify callback state is a database lookup key, not an authority. */
 export async function completeShopifyOAuthFlow(input: Readonly<{
   client: PrismaClient;
-  secretStore: BuildSecretStore;
   buildProjectId: string;
+  ownerId:string;
   storeId: string;
   environment: "test" | "live";
   redirectUri: string;
   callbackUrl: string;
+  onStage?: (stage: ShopifyOAuthCompletionStage) => void;
   browserBinding: string | null;
   clientId: string;
   clientSecret: string;
   now?: Date;
 }>): Promise<Readonly<{ provider: "shopify"; environment: "test" | "live"; status: "active" }>> {
+  input.onStage?.("flow-input");
   const now = input.now ?? new Date();
   if (!Number.isFinite(now.getTime()) || !input.browserBinding ||
       input.callbackUrl.length > 8192) reject();
@@ -163,28 +145,30 @@ export async function completeShopifyOAuthFlow(input: Readonly<{
   const stateValues = callback.searchParams.getAll("state");
   if (stateValues.length !== 1 || !NONCE.test(stateValues[0])) reject();
 
+  input.onStage?.("flow-state");
   const pending = await input.client.commerceProviderOAuthState.findUnique({
     where: { stateHash: sha(stateValues[0]) },
     select: {
       buildProjectId: true, storeId: true, provider: true,
       environment: true, shopHostname: true, redirectUri: true,
-      expiresAt: true, consumedAt: true,
+      expiresAt: true, consumedAt: true, ownerId:true, applicationId:true, requestedScopes:true,
     },
   });
   if (!pending || pending.buildProjectId !== input.buildProjectId ||
       pending.storeId !== input.storeId || pending.provider !== "shopify" ||
       pending.environment !== input.environment || pending.redirectUri !== input.redirectUri ||
-      pending.consumedAt !== null || pending.expiresAt <= now) reject();
+      pending.consumedAt !== null || pending.expiresAt <= now || pending.ownerId!==input.ownerId || pending.applicationId!==input.clientId || !pending.requestedScopes.length) reject();
 
   const scope: ShopifyOAuthScope = {
     buildProjectId: input.buildProjectId,
     storeId: input.storeId,
     environment: input.environment,
     shopHostname: exactShop(pending.shopHostname),
-    redirectUri: input.redirectUri,
+    redirectUri: input.redirectUri, ownerId:input.ownerId,applicationId:input.clientId,requestedScopes:pending.requestedScopes,
   };
-  // Deny a reused test/live Shopify shop before consuming the state or code.
-  await assertDistinctShopifyEnvironment(input.client, input.secretStore, scope);
+  input.onStage?.("environment-before-exchange");
+  // The shared installation reservation below enforces owner/application/environment before exchange.
+  input.onStage?.("signature-and-binding");
   const verified = await verifyAndConsumeShopifyOAuthCallback(input.client, {
     callbackUrl: input.callbackUrl,
     clientSecret: input.clientSecret,
@@ -198,15 +182,13 @@ export async function completeShopifyOAuthFlow(input: Readonly<{
     requiredScopes: getShopifyCommerceAccessScopes(),
     validateCallback: oneTimeShopifyCallbackValidator(verified),
   });
-  // The code is only exchanged after HMAC + browser binding + atomic consume.
-  const credential = await oauth.exchangeAuthorizationCode(verified);
-  // Recheck opposite environment; it might have changed during exchange.
-  await assertDistinctShopifyEnvironment(input.client, input.secretStore, scope);
-  await activateShopifyOfflineConnection(input.client, {
-    ...scope,
-    credential,
-    secretStore: input.secretStore,
-  });
+  // Preproduction cutover must retire the old credential authority explicitly.
+  // Do not risk a new offline exchange invalidating a still-bound old token.
+  const outstanding=await input.client.commerceProviderConnection.count({where:{provider:"shopify",OR:[{credentialsSecretRef:{not:null}},{storefrontSecretRef:{not:null}}]}});
+  if(outstanding!==0)reject();
+  const shared={buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,applicationId:scope.applicationId,environment:scope.environment};
+  await authorizeSharedShopifyInstallation(input.client,{...shared,verifiedShopHostname:scope.shopHostname,required:scope.requestedScopes,remote:createShopifySharedRemote(),project:shopifySharedProjectProjection(shared,scope.storeId),exchange:async()=>{input.onStage?.("token-exchange");return oauth.exchangeAuthorizationCode(verified);}});
+  input.onStage?.("credential-storage");
   // Never expose tokens, refresh tokens, or Shopify's raw responses.
   return { provider: "shopify", environment: input.environment, status: "active" };
 }

@@ -3,6 +3,23 @@ import { isAppSessionResponse } from "@zoeskoul/api-contracts";
 
 const mocks = vi.hoisted(() => {
   const keys = new Map<string, string>();
+  const authorityEpochs=new Map<string,string>();
+  let epochCounter=0;
+  const nextEpoch=()=>`12345678-1234-4234-8234-${String(++epochCounter).padStart(12,"0")}`;
+  const authorities=new Map<string,{userId:string;epoch:string;revoked:boolean}>();
+  const authority={
+    async ensureGenerationAuthorityEpoch(_client:unknown,userId:string){if(!authorityEpochs.has(userId))authorityEpochs.set(userId,nextEpoch());return authorityEpochs.get(userId)!;},
+    async registerGenerationAuthority(_client:unknown,input:{userId:string;sessionHash:string;epoch:string}){
+      if(input.epoch!==authorityEpochs.get(input.userId)||authorities.has(input.sessionHash))return false;
+      authorities.set(input.sessionHash,{userId:input.userId,epoch:input.epoch,revoked:false});return true;
+    },
+    async readGenerationAuthority(_client:unknown,input:{userId:string;sessionHash:string}){
+      const a=authorities.get(input.sessionHash);if(!a)return "missing";
+      return a.userId===input.userId&&!a.revoked&&a.epoch===authorityEpochs.get(a.userId)?"active":"revoked";
+    },
+    async revokeGenerationSessionAuthority(_client:unknown,hash:string){const a=authorities.get(hash);if(a)a.revoked=true;},
+    async revokeUserGenerationAuthority(_client:unknown,id:string){authorityEpochs.set(id,nextEpoch());},
+  };
   const userSets = new Map<string, Set<string>>();
   const expiries = new Map<string, number>();
   const redis = {
@@ -31,9 +48,10 @@ const mocks = vi.hoisted(() => {
     async srem(key: string, value: string) { userSets.get(key)?.delete(value); return 1; },
     async smembers(key: string) { return [...(userSets.get(key) ?? [])]; },
   };
-  return { keys, userSets, expiries, redis, findUnique: vi.fn() };
+  return { keys, userSets, expiries, redis, findUnique: vi.fn(),authority,authorityEpochs,authorities };
 });
 vi.mock("server-only", () => ({}));
+vi.mock("@zoeskoul/db/zoe-generation-authority",()=>mocks.authority);
 vi.mock("./buildHandoffRedis", () => ({ getBuildHandoffRedisReady: async () => mocks.redis }));
 vi.mock("@/lib/prisma", () => ({ prisma: { user: { findUnique: mocks.findUnique } } }));
 vi.mock("@/lib/access/roleCapabilities", () => ({
@@ -48,6 +66,7 @@ import { BUILD_SESSION_SECONDS, randomOpaque, sha256 } from "./buildHandoffProto
 describe("one-use website handoff and revocable builder session", () => {
   beforeEach(() => {
     mocks.keys.clear(); mocks.userSets.clear(); mocks.expiries.clear(); mocks.findUnique.mockReset();
+    mocks.authorities.clear();mocks.authorityEpochs.clear();
     mocks.findUnique.mockImplementation(async (args: { select: { roles?: boolean } }) =>
       args.select.roles ? { id: "user-1", email: null, name: "User", image: null, roles: ["student"], onboardingProfile: null } : { id: "user-1" });
   });
@@ -112,6 +131,31 @@ describe("one-use website handoff and revocable builder session", () => {
     expect(await exchangeBuildHandoff({ ticket: ticket2, state, sessionHash: sessionHash2 })).toBe(true);
     await revokeUserBuildSessions("user-1");
     expect((await readBuildHandoffSession(sessionHash2)).authenticated).toBe(false);
+  });
+  it("browser session expiry does not revoke generation authority; explicit revocation still does",async()=>{
+    const state=sha256(randomOpaque()),hash=sha256(randomOpaque());
+    const ticket=await issueBuildHandoff({userId:"user-1",state});
+    expect(await exchangeBuildHandoff({ticket,state,sessionHash:hash})).toBe(true);
+    mocks.keys.delete("zoeskoul:build-handoff:v1:session:"+hash);
+    expect((await readBuildHandoffSession(hash)).authenticated).toBe(false);
+    expect(await mocks.authority.readGenerationAuthority(null,{userId:"user-1",sessionHash:hash})).toBe("active");
+    await revokeBuildHandoffSession(hash);
+    expect(await mocks.authority.readGenerationAuthority(null,{userId:"user-1",sessionHash:hash})).toBe("revoked");
+  });
+  it("a Redis epoch reset cannot resurrect account authority or old handoff tickets",async()=>{
+    const state=sha256(randomOpaque()),hash=sha256(randomOpaque());
+    expect(await exchangeBuildHandoff({ticket:await issueBuildHandoff({userId:"user-1",state}),state,sessionHash:hash})).toBe(true);
+    const pending=await issueBuildHandoff({userId:"user-1",state});
+    await revokeUserBuildSessions("user-1");
+    mocks.keys.delete("zoeskoul:build-handoff:v1:epoch:user-1");
+    expect(await exchangeBuildHandoff({ticket:pending,state,sessionHash:sha256(randomOpaque())})).toBe(false);
+    expect(await mocks.authority.readGenerationAuthority(null,{userId:"user-1",sessionHash:hash})).toBe("revoked");
+  });
+  it("does not silently enroll an existing session without durable provenance",async()=>{
+    const hash=sha256(randomOpaque());
+    mocks.keys.set("zoeskoul:build-handoff:v1:session:"+hash,JSON.stringify({userId:"user-1",epoch:"0"}));
+    expect((await readBuildHandoffSession(hash)).authenticated).toBe(false);
+    expect(mocks.authorities.size).toBe(0);
   });
   it("fails closed when account is deleted", async () => {
     const state = sha256(randomOpaque()); const ticket = await issueBuildHandoff({ userId: "user-1", state });

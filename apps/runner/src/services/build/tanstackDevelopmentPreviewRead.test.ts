@@ -42,7 +42,7 @@ describe("Phase 4E2 private development-read fence",()=>{
   expect(f.transport.mock.calls[0][0]).toBe("test-container");
   const parsed=f.transport.mock.calls[0][1] as {method:string;path:string};
   expect(parsed.method).toBe("GET");
-  expect(parsed.path).toBe(basePath+f.args.path);
+  expect(parsed.path).toBe("/"+f.args.path);
  });
  it("refuses immutable leases, foreign owners and projects, stale versions and invalid paths",async()=>{
   const imm=fixture("immutable");
@@ -58,13 +58,13 @@ describe("Phase 4E2 private development-read fence",()=>{
    transport:f.transport as unknown as typeof fetchTanstackHttpInsideSandbox})).rejects.toThrow();
   expect(f.transport).not.toHaveBeenCalled();
  });
- it("allows a root document path and binds it to the private lease base",async()=>{
+ it("allows a root document path through the private lease fence",async()=>{
   const f=fixture();
   const answer=await readOwnedTanstackDevelopmentPreview({...f.args,path:""},{
     registry:f.registry,transport:f.transport as unknown as typeof fetchTanstackHttpInsideSandbox,
   });
   expect(answer.sourceVersion).toBe(7);
-  expect((f.transport.mock.calls[0][1] as {path:string}).path).toBe(basePath);
+  expect((f.transport.mock.calls[0][1] as {path:string}).path).toBe("/");
  });
  it("preserves Vite virtual module ids and CSS URL queries without allowing general colon paths",async()=>{
   const f=fixture();
@@ -72,11 +72,11 @@ describe("Phase 4E2 private development-read fence",()=>{
     path:"@id/virtual:tanstack-start-dev-client-entry"},{registry:f.registry,
     transport:f.transport as unknown as typeof fetchTanstackHttpInsideSandbox});
   expect((f.transport.mock.calls[0][1] as {path:string}).path)
-    .toBe(basePath+"@id/virtual:tanstack-start-dev-client-entry");
+    .toBe("/@id/virtual:tanstack-start-dev-client-entry");
   await readOwnedTanstackDevelopmentPreview({...f.args,path:"src/styles.css?url"},{
     registry:f.registry,transport:f.transport as unknown as typeof fetchTanstackHttpInsideSandbox});
   expect((f.transport.mock.calls[1][1] as {path:string}).path)
-    .toBe(basePath+"src/styles.css?url");
+    .toBe("/src/styles.css?url");
   await expect(readOwnedTanstackDevelopmentPreview({...f.args,path:"src/http:evil"},{
     registry:f.registry,transport:f.transport as unknown as typeof fetchTanstackHttpInsideSandbox}))
     .rejects.toThrow("Invalid development preview relative path.");
@@ -178,10 +178,10 @@ describe("explicit application JSON GET RPC read fence",()=>{
   const f=fixture();
   const response={status:200,headers:{"content-type":"application/json","x-tss-serialized":"true"},bodyBase64:Buffer.from('{"result":1}').toString("base64")};
   const transport=vi.fn(async(_id:string,_req:unknown)=>response);
-  const args={...f.args,path:"_serverFn/"+id,applicationRpc:"tanstack-json-get-v1" as const};
+  const args={...f.args,path:"_serverFn/"+id,applicationRpc:"tanstack-json-get-v1" as const,applicationSessionScope:"a".repeat(64)};
   const deps={registry:f.registry,transport:transport as unknown as typeof fetchTanstackHttpInsideSandbox};
   expect(await readOwnedTanstackDevelopmentPreview(args,deps)).toEqual({sourceVersion:7,response});
-  expect(transport).toHaveBeenCalledExactlyOnceWith("test-container",expect.objectContaining({applicationRpc:"tanstack-json-get-v1",method:"GET",path:basePath+args.path}));
+  expect(transport).toHaveBeenCalledExactlyOnceWith("test-container",expect.objectContaining({applicationRpc:"tanstack-json-get-v1",method:"GET",path:"/"+args.path}));
   transport.mockClear();
   await expect(readOwnedTanstackDevelopmentPreview({...args,ownerKey:other},deps)).rejects.toThrow();
   expect(transport).not.toHaveBeenCalled();

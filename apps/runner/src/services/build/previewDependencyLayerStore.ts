@@ -4,10 +4,13 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import { Worker } from "node:worker_threads";
+import { ATTESTATION_WORKER } from "./runtimeDependencyTreeWorker.js";
+import type { RuntimeDependencyTreeV1 } from "@zoeskoul/build-executor-contracts";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { env } from "../../lib/env.js";
 import { attestVerityTree, type VerityResult } from "./previewDependencyVerity.js";
+import { trustedDependencyLayerBind } from "./trustedDependencyLayerMount.js";
 import { reserveWorkspaceRootCapacity } from "../workspace/workspacePolicy.js";
 import {
   previewObservability,
@@ -20,15 +23,15 @@ import {
  * frozen-lockfile/ignore-scripts installs may publish. A sandbox gets one
  * read-only mount, never this directory's writable parent or the runner root.
  */
-const MAX_ENTRIES = 24;
+const MAX_ENTRIES = env.previewDependencyCache.maxEntries;
 // TanStack Start + Cloudflare installs can exceed 256 MiB. Keep publication
 // bounded, still subject to workspace headroom, symlink safety, and full
 // content attestation on every cache acquire. A 2 GiB total retains several
 // ~478 MiB project layers without exhausting the shared 10 GiB workspace cap.
 const MAX_ITEM_BYTES = 640 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_TOTAL_BYTES = env.previewDependencyCache.maxTotalBytes;
 const MAX_FILES = 60_000;
-const TTL_MS = 24 * 60 * 60_000; // exceeds the preview hard lifetime
+const TTL_MS = env.previewDependencyCache.ttlMs; // exceeds the preview hard lifetime
 const MIN_EVICTION_AGE_MS = 75 * 60_000; // survives active previews after service restart
 const SCHEMA = "zoebuild-preview-dependency-layer-v1";
 const VERITY_SCHEMA = "zoebuild-preview-dependency-layer-verity-v2";
@@ -52,7 +55,7 @@ type TreeAttestation =
       | "external-hardlink"
       | "unsupported-entry"
       | "read-failure" }>;
-export type DependencyLayerLease = { nodeModulesDir: string; release(): void };
+export type DependencyLayerLease = { nodeModulesDir: string; readonly verifiedLayerIdentity?: string; release(): void; attestRuntimeTree?(): Promise<RuntimeDependencyTreeV1 | null> };
 export type DependencyLayerLookup = Readonly<{
   outcome: DependencyLayerLookupOutcome;
   verificationMs: number | null;
@@ -73,91 +76,6 @@ export function previewDependencyLayerKey(input: Readonly<{
       input.installPolicyFingerprint]))
     .digest("hex");
 }
-
-/** Static trusted worker code. Paths and limits are data, never interpolated
- * into executable source. Keep the v1 byte digest and locale order identical.
- * Synchronous syscalls run off the Runner event loop, avoiding per-file libuv
- * dispatch and duplicate prefetch stats. Never use mtime as a cache hit proof. */
-const ATTESTATION_WORKER = String.raw`
-const fs = require('node:fs');
-const path = require('node:path');
-const { createHash } = require('node:crypto');
-const { parentPort, workerData } = require('node:worker_threads');
-const { root, options, maxFiles, maxBytes } = workerData;
-const failed = reason => ({ ok: false, reason });
-function same(a, b) {
-  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode &&
-    a.nlink === b.nlink && a.size === b.size &&
-    a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
-}
-function scan() {
-  let st, canonical;
-  try {
-    st = fs.lstatSync(root, { bigint: true });
-    if (!st.isDirectory() || st.isSymbolicLink()) return failed('root-unavailable');
-    canonical = fs.realpathSync.native(root);
-  } catch { return failed('root-unavailable'); }
-  const digest = createHash('sha256');
-  const buffer = Buffer.alloc(256 * 1024);
-  let bytes = 0, files = 0;
-  function walk(dir, prefix, before) {
-    const children = fs.readdirSync(dir, { withFileTypes: true })
-      .sort((a,b) => a.name.localeCompare(b.name));
-    for (const child of children) {
-      if (++files > maxFiles) return 'file-limit';
-      const filename = path.join(dir, child.name);
-      const relative = prefix ? prefix + '/' + child.name : child.name;
-      const info = fs.lstatSync(filename, { bigint: true });
-      if (info.isSymbolicLink()) {
-        const target = fs.readlinkSync(filename);
-        if (path.isAbsolute(target)) return 'unsafe-link';
-        let resolved;
-        try { resolved = fs.realpathSync.native(filename); } catch { return 'unsafe-link'; }
-        if (resolved !== canonical && !resolved.startsWith(canonical + path.sep)) return 'unsafe-link';
-        if (!same(info, fs.lstatSync(filename, { bigint: true }))) return 'read-failure';
-        digest.update('L\0' + relative + '\0' + target + '\0');
-      } else if (info.isDirectory()) {
-        digest.update('D\0' + relative + '\0');
-        const error = walk(filename, relative, info);
-        if (error) return error;
-      } else if (info.isFile()) {
-        if (!options.allowExternalHardlinks && info.nlink > 1n) return 'external-hardlink';
-        if (info.size < 0n || info.size > BigInt(maxBytes - bytes)) return 'byte-limit';
-        const size = Number(info.size);
-        bytes += size;
-        digest.update('F\0' + relative + '\0' + (Number(info.mode) & 0o111) + '\0' + size + '\0');
-        if (!options.metadataOnly) {
-          // Never follow a substituted final-component link or block on a FIFO.
-          // Pin the inode, validate identity, and hash exactly the declared bytes.
-          const fd = fs.openSync(filename, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-          try {
-            const opened = fs.fstatSync(fd, { bigint: true });
-            if (!opened.isFile() || !same(info, opened)) return 'read-failure';
-            let read = 0;
-            while (read < size) {
-              const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - read), null);
-              if (n <= 0) return 'read-failure';
-              digest.update(buffer.subarray(0,n)); read += n;
-            }
-            if (fs.readSync(fd, buffer, 0, 1, null) !== 0 ||
-                !same(opened, fs.fstatSync(fd, { bigint: true }))) return 'read-failure';
-          } finally { fs.closeSync(fd); }
-        }
-      } else return 'unsupported-entry';
-    }
-    // Detect directory-entry replacements during traversal. These are extra
-    // stability checks, not a substitute for reading any regular file's bytes.
-    if (!same(before, fs.lstatSync(dir, { bigint: true }))) return 'read-failure';
-    return null;
-  }
-  try {
-    const error = walk(root, '', st);
-    if (error) return failed(error);
-    return { ok: true, tree: { digest: digest.digest('hex'), bytes, files } };
-  } catch { return failed('read-failure'); }
-}
-parentPort.postMessage(scan());
-`;
 
 // Global (not per tree or per store) bound on off-thread filesystem work.
 // Release a slot only after its worker exits; queue wait is included in verification.
@@ -190,6 +108,7 @@ function validateAttestation(value: unknown): TreeAttestation {
 async function attestTree(root: string, options: Readonly<{
   allowExternalHardlinks?: boolean;
   metadataOnly?: boolean;
+  portableOrder?: boolean;
 }> = {}): Promise<TreeAttestation> {
   const release = await reserveAttestationWorker();
   try {
@@ -267,6 +186,7 @@ export class PreviewDependencyLayerStore {
   private readonly verificationFlights=new Map<string,Promise<Awaited<ReturnType<PreviewDependencyLayerStore["verified"]>>>>();
   private readonly activeStaging = new Set<string>();
   private publicationTail: Promise<void> = Promise.resolve();
+  private publicationsPending = 0;
   private lookups = 0;
   private hits = 0;
   private misses = 0;
@@ -425,10 +345,15 @@ export class PreviewDependencyLayerStore {
       if (this.now() - m.createdAt > TTL_MS) {
         if (name !== excludeKey && this.now() - m.createdAt > MIN_EVICTION_AGE_MS) {
           try {
-            if (await this.remove(name)) previewObservability.recordDependencyLayerCleanup("evicted");
+            if (await this.remove(name)) {
+              previewObservability.recordDependencyLayerCleanup("evicted");
+              continue;
+            }
           } catch { previewObservability.recordDependencyLayerCleanup("failed"); }
         }
-        continue;
+        // A surviving expired layer still occupies capacity (for example,
+        // while leased). Only the expired replacement target is projected out.
+        if (name === excludeKey) continue;
       }
       entries.push({ key: name, createdAt: m.createdAt, bytes: m.bytes });
     }
@@ -449,12 +374,28 @@ export class PreviewDependencyLayerStore {
     }
   }
 
-  private lease(key: string): DependencyLayerLease {
+  private lease(key: string, issued: Manifest): DependencyLayerLease {
     this.leases.set(key, (this.leases.get(key) ?? 0) + 1);
     previewObservability.recordDependencyLayerLease("acquire");
     let released = false;
     return {
       nodeModulesDir: path.join(this.entry(key), "node_modules"),
+      verifiedLayerIdentity: createHash("sha256").update(JSON.stringify([issued.schema,key,issued.digest,issued.bytes,issued.files])).digest("hex"),
+      // Lease pins the layer until smoke and this full-byte attestation finish.
+      // A verity manifest is not itself a portable digest: use the same byte
+      // algorithm on both sealed and non-sealed layers for the release identity.
+      attestRuntimeTree: async () => {
+        if (released) return null;
+        const checked = await this.verified(key);
+        const current = checked.manifest;
+        if (released || checked.outcome !== "hit" || !current ||
+            current.schema !== issued.schema || current.digest !== issued.digest ||
+            current.bytes !== issued.bytes || current.files !== issued.files) return null;
+        const tree = await attestTree(path.join(this.entry(key), "node_modules"), {portableOrder:true});
+        if (released || !tree.ok || tree.tree.bytes <= 0 || tree.tree.files <= 0) return null;
+        return {format:"zoebuild-dependency-tree-v1",treeSha256:tree.tree.digest,
+          treeBytes:tree.tree.bytes,treeEntries:tree.tree.files};
+      },
       release: () => {
         if (released) return;
         released = true;
@@ -507,10 +448,11 @@ export class PreviewDependencyLayerStore {
         );
         return { outcome: "miss", verificationMs: verified.verificationMs, lease: null };
       }
+      if (!verified.manifest) throw new Error("Verified dependency manifest missing.");
       this.hits += 1;
       const durationMs = performance.now() - startedAt;
       previewObservability.recordDependencyLayerLookup("hit", durationMs, verified.verificationMs);
-      return { outcome: "hit", verificationMs: verified.verificationMs, lease: this.lease(key) };
+      return { outcome: "hit", verificationMs: verified.verificationMs, lease: this.lease(key, verified.manifest) };
     } finally {
       const count = (this.verifying.get(key) ?? 1) - 1;
       if (count) this.verifying.set(key, count); else this.verifying.delete(key);
@@ -532,13 +474,50 @@ export class PreviewDependencyLayerStore {
    * up with that workspace. Failed publication must never break that preview.
    */
   async publish(key: string, workspaceDir: string): Promise<DependencyLayerLease | null> {
+    return this.enqueuePublication(key, workspaceDir);
+  }
+
+  /** Native previews may proceed only after the installed source is no longer
+   * read by the publisher. The detached staging tree remains private until
+   * complete attestation and atomic rename. Never queue optional source copies
+   * behind another publication: keep using the authorized private install.
+   * Completion is non-rejecting and owns the eventual cache lease. */
+  async stageForPublication(key: string, workspaceDir: string): Promise<{
+    completion: Promise<"published" | "skipped">;
+  }> {
+    if (this.publicationsPending > 0) {
+      this.publishAttempts += 1;
+      this.publishSkipped += 1;
+      previewObservability.recordDependencyLayerPublication("skipped", 0);
+      console.info("RUNNER React preview dependency layer publication", {result:"skipped",reason:"publisher-busy"});
+      return {completion:Promise.resolve("skipped")};
+    }
+    let sourceReleased!: () => void;
+    const sourceBarrier = new Promise<void>(resolve => { sourceReleased = resolve; });
+    const completion = this.enqueuePublication(key, workspaceDir, sourceReleased)
+      .then(lease => {
+        if (!lease) return "skipped" as const;
+        lease.release();
+        return "published" as const;
+      }, () => {
+        console.info("RUNNER React preview dependency layer publication", {result:"skipped",reason:"publication-error"});
+        return "skipped" as const;
+      }).finally(sourceReleased);
+    await sourceBarrier;
+    return {completion};
+  }
+
+  private async enqueuePublication(key: string, workspaceDir: string,
+    sourceDetached?: () => void): Promise<DependencyLayerLease | null> {
+    this.publicationsPending += 1;
     const prior = this.publicationTail;
     let release!: () => void;
     this.publicationTail = new Promise<void>(resolve => { release = resolve; });
-    await previewObservability.measureStartupDetail("publication_queue", () => prior);
     try {
-      return await this.publishExclusive(key, workspaceDir);
+      await previewObservability.measureStartupDetail("publication_queue", () => prior);
+      return await this.publishExclusive(key, workspaceDir, sourceDetached);
     } finally {
+      this.publicationsPending -= 1;
       release();
     }
   }
@@ -548,6 +527,7 @@ export class PreviewDependencyLayerStore {
   private async publishExclusive(
     key: string,
     workspaceDir: string,
+    sourceDetached?: () => void,
   ): Promise<DependencyLayerLease | null> {
     const startedAt = performance.now();
     this.publishAttempts += 1;
@@ -582,11 +562,26 @@ export class PreviewDependencyLayerStore {
       );
       return existing;
     }
+    const replacement = await this.manifest(key);
+    if (replacement && this.now() - replacement.createdAt > TTL_MS &&
+        (this.leases.get(key) || this.verifying.get(key) || this.removing.has(key))) {
+      return skip("layer-in-use");
+    }
     await previewObservability.measureStartupDetail("publication_sweep", () => this.sweep(key, inspected.tree.bytes)).catch(() => undefined);
     const published = (await Promise.all((await fs.readdir(this.root))
       .filter(name => KEY.test(name)).map(name => this.manifest(name)))).filter((m): m is Manifest => m !== null);
-    if (published.length >= MAX_ENTRIES ||
-        published.reduce((sum, m) => sum + m.bytes, 0) + inspected.tree.bytes > MAX_TOTAL_BYTES) {
+    // Capacity is the projected published inventory, not old target + new
+    // target. Keep the old directory until detached attestation succeeds.
+    // The unchanged workspace reservation still covers the full extra copy
+    // while both exist; final removal still requires no lease/verification.
+    const projected = published.filter(m => m.key !== key ||
+      this.now() - m.createdAt <= TTL_MS);
+    if (published.length !== projected.length &&
+        (this.leases.get(key) || this.verifying.get(key) || this.removing.has(key))) {
+      return skip("layer-in-use");
+    }
+    if (projected.length >= MAX_ENTRIES ||
+        projected.reduce((sum, m) => sum + m.bytes, 0) + inspected.tree.bytes > MAX_TOTAL_BYTES) {
       return skip("cache-capacity");
     }
     let releaseCapacity:()=>void=()=>{};
@@ -623,6 +618,10 @@ export class PreviewDependencyLayerStore {
       for (const name of [".vite", ".vite-temp"]) {
         await fs.mkdir(path.join(cloned, name), { recursive: true, mode: 0o755 });
       }
+      // Source is no longer accessed below this boundary. The preview may
+      // now write or delete its own workspace; the reserved private staging
+      // tree is independent and cannot be acquired before verification.
+      sourceDetached?.();
       // This scan rejects any hardlink that survived the copy and symlinks
       // that now escape the copied tree. A digest covers *actual* bytes.
       const sealed = this.publishVerity
@@ -660,7 +659,7 @@ export class PreviewDependencyLayerStore {
       previewObservability.recordDependencyLayerPublication(
         "published", performance.now() - startedAt,
       );
-      return this.lease(key);
+      return this.lease(key, manifest);
     } catch (error: unknown) {
       const code = typeof error === "object" && error !== null && "code" in error &&
         typeof error.code === "string" ? error.code : "unclassified";
@@ -717,16 +716,7 @@ export class PreviewDependencyLayerStore {
 
   /** Reject unavailable mounts without exposing the private store root. */
   static bind(lease: DependencyLayerLease): string {
-    const normalized = path.resolve(lease.nodeModulesDir);
-    const layer = path.dirname(normalized);
-    const store = path.dirname(layer);
-    if (!path.isAbsolute(lease.nodeModulesDir) || normalized !== lease.nodeModulesDir ||
-        path.basename(normalized) !== "node_modules" || !KEY.test(path.basename(layer)) ||
-        path.basename(store) !== ".zoebuild-preview-dependency-layers-v1" ||
-        /[\r\n:]/.test(lease.nodeModulesDir)) {
-      throw new Error("Invalid trusted dependency layer mount.");
-    }
-    return `${lease.nodeModulesDir}:/workspace/node_modules:ro`;
+    return trustedDependencyLayerBind(lease);
   }
 }
 

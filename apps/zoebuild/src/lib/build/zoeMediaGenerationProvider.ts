@@ -19,7 +19,7 @@ export type ZoeVideoGenerationRequest = Readonly<{
   prompt: string;
   aspectRatio: "16:9" | "9:16";
   durationSeconds: 5 | 10;
-  resolution: "720p";
+  resolution: "360p" | "720p";
   reference?: ZoeMediaReference;
 }>;
 export type ZoeGeneratedMedia = Readonly<{
@@ -29,7 +29,7 @@ export type ZoeGeneratedMedia = Readonly<{
 import type {VideoFailureCode} from "./zoeVideoFailure";
 
 export type ZoeMediaProviderResult =
-  | Readonly<{state: "completed"; media: ZoeGeneratedMedia; usage: unknown}>
+  | Readonly<{state: "completed"; media: ZoeGeneratedMedia; usage: unknown; providerEvidence?: Readonly<{provider:"openai"|"gemini"; model:string; responseId:string}>}>
   | Readonly<{state: "pending"; providerJobId: string}>
   | Readonly<{state: "failed"; reason: VideoFailureCode; providerJobId?: string}>;
 export interface ZoeMediaGenerationProvider<Request extends ZoeImageGenerationRequest | ZoeVideoGenerationRequest> {

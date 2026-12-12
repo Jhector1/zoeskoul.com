@@ -62,7 +62,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
         data-chat-role="assistant" aria-label={typing ? message : undefined}>
         <div className={`${styles.content} ${typing ? styles.typing : ""}`}
           aria-hidden={typing ? true : undefined}>
-          <MathMarkdown content={message.slice(0, length)} className={styles.markdown} />
+          <MathMarkdown content={typing ? message.slice(0, length) : message} className={styles.markdown} />
           {typing ? <span className={styles.cursor} aria-hidden="true" /> : null}
         </div>
       </article>

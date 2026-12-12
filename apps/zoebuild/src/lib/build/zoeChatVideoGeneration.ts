@@ -14,32 +14,36 @@ export function readZoeVideoChatReceipt(role:string,text:string,projectId:string
   if(!match||match[0]!==text||!VIDEO_JOB_ID.test(match[1]!))return null;
   try{return {jobId:match[1]!,endpoint:privateMediaPath(projectId)+"/video",displayText:"Video generation requested.\n\nApplication source is unchanged."};}catch{return null;}
 }
-const REJECTION_CODES=["MEDIA_VIDEO_DAILY_LIMIT","MEDIA_PILOT_DAILY_LIMIT","MEDIA_VIDEO_ACTIVE_JOB"] as const;
+const REJECTION_CODES=["MEDIA_VIDEO_DAILY_LIMIT","MEDIA_PILOT_DAILY_LIMIT","MEDIA_VIDEO_ACTIVE_JOB","INSUFFICIENT_CREDITS","MEDIA_BILLING_PRICE_NOT_REVIEWED"] as const;
 export type VideoRejectionCode=typeof REJECTION_CODES[number];
 const LEGACY_DAILY_MESSAGE="The daily video pilot limit has been reached. No new generation was started. Try a new request after the next UTC day begins.";
 const isRejectionCode=(value:unknown):value is VideoRejectionCode=>typeof value==="string"&&(REJECTION_CODES as readonly string[]).includes(value);
+const quotaRejection=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_DAILY_LIMIT"||code==="MEDIA_PILOT_DAILY_LIMIT";
+const rejectionStatus=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_ACTIVE_JOB"?409:code==="INSUFFICIENT_CREDITS"?402:code==="MEDIA_BILLING_PRICE_NOT_REVIEWED"?503:429;
 const validRetryAt=(value:unknown):value is string=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 export type VideoChatRejection=Readonly<{jobId:string;code:VideoRejectionCode;retryAt?:string}>;
 export function videoChatRejectionMessage(rejection:VideoChatRejection):string {
+  if(rejection.code==="INSUFFICIENT_CREDITS")return "Not enough AI credits for this video. No new video generation was started. Review your credits in Billing.";
+  if(rejection.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED")return "Video generation is awaiting reviewed pricing. No new video generation was started.";
   if(rejection.code==="MEDIA_VIDEO_ACTIVE_JOB")return "Another video generation is still active. No new video generation was started. Check the existing generation before submitting a new request. Your website is unchanged.";
   const limit=rejection.code==="MEDIA_VIDEO_DAILY_LIMIT"?"The daily video pilot limit has been reached.":"The shared daily media pilot limit has been reached.";
   const next=rejection.retryAt?`Submit a new request after ${new Date(rejection.retryAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})} (local time), subject to the current limits.`:"Submit a new request after the next UTC day begins, subject to the current limits.";
   return `${limit} No new generation was started. ${next} Your website is unchanged.`;
 }
-/** Only the claim-level quota and active-job gates prove this ID did not acquire a job. */
+/** Only exact claim-level rejections prove this attempt did not acquire a new job. */
 export class ZoeVideoDispatchRejected extends Error {
   constructor(readonly rejection:VideoChatRejection){super(videoChatRejectionMessage(rejection));this.name="ZoeVideoDispatchRejected";}
 }
 export function zoeVideoChatRejectionReceipt(rejection:VideoChatRejection):string {
   if(!VIDEO_JOB_ID.test(rejection.jobId)||!isRejectionCode(rejection.code)||
-    (rejection.retryAt!==undefined&&(!validRetryAt(rejection.retryAt)||rejection.code==="MEDIA_VIDEO_ACTIVE_JOB")))throw Error("Invalid video rejection.");
+    (rejection.retryAt!==undefined&&(!validRetryAt(rejection.retryAt)||!quotaRejection(rejection.code))))throw Error("Invalid video rejection.");
   return `Video generation not started.\n\nJob: ${rejection.jobId}\n\nReason: ${rejection.code}${rejection.retryAt?`\n\nRetry after: ${rejection.retryAt}`:""}\n\nApplication source is unchanged.`;
 }
 export function readZoeVideoChatRejection(role:string,text:string):VideoChatRejection|null {
   if(role!=="assistant")return null;
   const match=/^Video generation not started\.\n\nJob: ([a-f0-9-]{36})\n\nReason: ([A-Z_]+)(?:\n\nRetry after: ([^\n]+))?\n\nApplication source is unchanged\.$/.exec(text);
   if(!match||match[0]!==text||!VIDEO_JOB_ID.test(match[1]!)||!isRejectionCode(match[2])||
-    (match[3]!==undefined&&(!validRetryAt(match[3])||match[2]==="MEDIA_VIDEO_ACTIVE_JOB")))return null;
+    (match[3]!==undefined&&(!validRetryAt(match[3])||!quotaRejection(match[2]))))return null;
   return {jobId:match[1]!,code:match[2],...(match[3]?{retryAt:match[3]}:{})};
 }
 type VideoChatTurn=Readonly<{role:string;text:string;savedVersion?:number|null}>;
@@ -73,19 +77,20 @@ export async function requestZoeChatVideo(input:{projectId:string;requestId:stri
   const {projectId,requestId,video,signal}=input;
   if(!VIDEO_JOB_ID.test(requestId)||!video||typeof video.prompt!=="string"||!video.prompt.trim()||video.prompt.length>4000||
     (video.aspectRatio!=="16:9"&&video.aspectRatio!=="9:16")||(video.durationSeconds!==5&&video.durationSeconds!==10)||
+    (video.resolution!==undefined&&video.resolution!=="360p"&&video.resolution!=="720p")||
     (video.referenceAssetId!==undefined&&!/^asset_[a-f0-9]{32}$/.test(video.referenceAssetId)))throw Error("Invalid video request. No video was sent.");
   signal.throwIfAborted();
   let response:Response;
   try { response=await transport(privateMediaPath(projectId)+"/video",{method:"POST",credentials:"same-origin",signal,
-    headers:{"Content-Type":"application/json"},body:JSON.stringify({requestId,kind:"video",prompt:video.prompt,aspectRatio:video.aspectRatio,durationSeconds:video.durationSeconds,resolution:"720p",...(video.referenceAssetId?{referenceAssetId:video.referenceAssetId}:{})})}); } catch {
+    headers:{"Content-Type":"application/json"},body:JSON.stringify({requestId,kind:"video",prompt:video.prompt,aspectRatio:video.aspectRatio,durationSeconds:video.durationSeconds,resolution:video.resolution??"720p",...(video.referenceAssetId?{referenceAssetId:video.referenceAssetId}:{})})}); } catch {
     signal.throwIfAborted();throw Error("Video dispatch was not confirmed. Check the generation card; do not start another paid request automatically.");
   }
   const body=await response.json().catch(()=>null);
   signal.throwIfAborted();
   if(!response.ok){
     if(body?.ok===false&&isRejectionCode(body.code)&&
-      (body.code==="MEDIA_VIDEO_ACTIVE_JOB"?response.status===409:response.status===429)){
-      const retryAt=body.code!=="MEDIA_VIDEO_ACTIVE_JOB"&&validRetryAt(body.retryAt)?body.retryAt:undefined;
+      response.status===rejectionStatus(body.code)){
+      const retryAt=quotaRejection(body.code)&&validRetryAt(body.retryAt)?body.retryAt:undefined;
       throw new ZoeVideoDispatchRejected({jobId:requestId,code:body.code,...(retryAt?{retryAt}:{})});
     }
     if(response.status===429)throw Error("Video request limited. Check the generation card before retrying.");

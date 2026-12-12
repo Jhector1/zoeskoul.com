@@ -30,3 +30,44 @@
   }
   .grip:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 }
+
+/* Initial SSR and hydrated layout share explicit tracks: the visible separator
+   must never displace the workspace to an implicit second row. */
+@media (min-width: 600px) {
+  .frame:global(.zb-project-frame)[data-zoe-layout="pending"] {
+    display: grid; grid-template-columns: clamp(72px, 400px, calc(100% - 80px)) 8px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr); height: 100dvh; min-height: 0; overflow: hidden;
+  }
+  .frame:global(.zb-project-frame)[data-zoe-layout="pending"] > :global(.zb-project-assistant-rail),
+  .frame:global(.zb-project-frame)[data-zoe-layout="desktop"] > :global(.zb-project-assistant-rail) {
+    grid-column: 1; grid-row: 1; height: 100%; min-height: 0; max-height: none; overflow: hidden;
+  }
+  .frame:global(.zb-project-frame)[data-zoe-layout="pending"] > .grip,
+  .frame:global(.zb-project-frame)[data-zoe-layout="desktop"] > .grip { grid-column: 2; grid-row: 1; }
+  .frame:global(.zb-project-frame)[data-zoe-layout="pending"] > :global(.zb-project-stage),
+  .frame:global(.zb-project-frame)[data-zoe-layout="desktop"] > :global(.zb-project-stage) {
+    grid-column: 3; grid-row: 1; height: 100%; min-height: 0; overflow: hidden;
+  }
+  .frame:global(.zb-project-frame)[data-zoe-layout="desktop"] { height: 100dvh; min-height: 0; overflow: hidden; }
+}
+/* Docked DevTools can make the actual frame narrower than the viewport. */
+.frame:global(.zb-project-frame)[data-zoe-layout="compact"] { display: block; height: auto; min-height: 100dvh; overflow: visible; }
+.frame:global(.zb-project-frame)[data-zoe-layout="compact"] > .grip { display: none; }
+.frame:global(.zb-project-frame)[data-zoe-layout="compact"] > :global(.zb-project-assistant-rail) { height: 52dvh; min-height: 0; max-height: none; }
+.frame:global(.zb-project-frame)[data-zoe-layout="compact"] > :global(.zb-project-stage) { height: 60dvh; min-height: 0; }
+@media (max-width: 599px) {
+  .frame:global(.zb-project-frame)[data-zoe-layout="pending"] > :global(.zb-project-assistant-rail) { height: 52dvh; min-height: 0; max-height: none; }
+  .frame:global(.zb-project-frame)[data-zoe-layout="pending"] > :global(.zb-project-stage) { height: 60dvh; min-height: 0; }
+}
+/* Conversation occupies the available thread, not the entire document. */
+.frame:global(.zb-project-frame)[data-zoe-layout] :global(.zb-project-assistant-thread) { min-height: 0; overflow-y: auto; }
+.frame:global(.zb-project-frame)[data-zoe-layout] :global(.zb-project-chat-loading) {
+  box-sizing: border-box; min-height: 100%; margin: 0; padding: 10px 4px;
+  display: grid; grid-template-rows: repeat(6,minmax(32px,1fr)); gap: 10px;
+  border: 0; border-radius: 0; box-shadow: none; background: transparent;
+}
+.frame:global(.zb-project-frame)[data-zoe-layout] :global(.zb-project-chat-loading) > .skeletonTurn {
+  width: 76%; align-self: start; min-width: 0; padding: 7px 2px;
+}
+.frame:global(.zb-project-frame)[data-zoe-layout] :global(.zb-project-chat-loading) > .skeletonTurn:nth-child(even) { justify-self: end; width: 65%; }
+.skeletonTurn > div { width: 100%; margin-inline: 0; }

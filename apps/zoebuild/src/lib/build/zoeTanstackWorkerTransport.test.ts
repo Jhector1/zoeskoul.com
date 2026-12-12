@@ -8,8 +8,9 @@ const source:ProductionBuildJobRequestV1={protocolVersion:1,operation:"productio
   binaryFiles:[{path:"public/clip.mp4",mimeType:"video/mp4",sizeBytes:bytes.length,encoding:"base64",data:bytes.toString("base64"),checksum:`sha256:${createHash("sha256").update(bytes).digest("hex")}`}]};
 afterEach(()=>vi.unstubAllEnvs());
 describe("server-only detached candidate encoder",()=>{
-  it("requires explicit opt-in and preserves legacy source transport",()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED","false");expect(()=>detachedWorkerBody(source)).toThrow(/disabled/);
+  it("uses detached transport whenever binary source requires it, without a rollout gate",()=>{
+    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED","false");
+    expect(decodeDetachedWorkerFrame(new Uint8Array(detachedWorkerBody(source)!)).request.sourceVersion).toBe(60);
     expect(detachedWorkerBody({...source,binaryFiles:[]})).toBeUndefined();
   });
   it("sends exact raw bytes and rejects a changed checksum before network",()=>{

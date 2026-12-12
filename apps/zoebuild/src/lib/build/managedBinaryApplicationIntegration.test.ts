@@ -246,7 +246,7 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const f=await fixture("restore_png");
     await prisma.buildProject.update({where:{id:f.buildProjectId},data:{stackId:"tanstack-start-v1"}});
     await save(f.buildProjectId,1,workspace(red));await save(f.buildProjectId,2,workspace(blue,"next.png"));
-    const {restorePilotManagedBinaryHistory:restore}=await import("./managedBinaryPilotSourceWriter");
+    const {restoreManagedBinaryHistory:restore}=await import("./managedBinarySourceWriter");
     const {MANAGED_INTERNAL_HISTORY_NOTES,MANAGED_HISTORY_RESTORE_NOTE}=await import("./prismaManagedBinaryPort");
     const {activeSavedHistoryVersion}=await import("./activeSavedHistoryVersion");
     const args={ownerId:owner,buildProjectId:f.buildProjectId,expectedVersion:3,restoreVersion:2};
@@ -270,7 +270,7 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
   it("fails closed on missing restore objects and unsupported legacy targets",async()=>{
     const f=await fixture("restore_bad");await prisma.buildProject.update({where:{id:f.buildProjectId},data:{stackId:"tanstack-start-v1"}});
     await save(f.buildProjectId,1,workspace(red));await save(f.buildProjectId,2,workspace(blue));
-    const {restorePilotManagedBinaryHistory:restore}=await import("./managedBinaryPilotSourceWriter");
+    const {restoreManagedBinaryHistory:restore}=await import("./managedBinarySourceWriter");
     const args={ownerId:owner,buildProjectId:f.buildProjectId,expectedVersion:3,restoreVersion:2};
     await expect(restore(prisma,{...args,restoreVersion:1})).rejects.toThrow("MANAGED_HISTORY_RESTORE_MANAGED_ONLY");
     mock.read.mockImplementation(async()=>null);

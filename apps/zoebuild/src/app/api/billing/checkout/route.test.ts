@@ -27,11 +27,13 @@ describe("ZoeBuild platform subscription checkout",()=>{
     expect(m.auth).not.toHaveBeenCalled();expect(m.start).not.toHaveBeenCalled();
   } finally {vi.unstubAllEnvs();}
  });
+ it("fails closed when session authority is unavailable",async()=>{m.auth.mockRejectedValueOnce(Error("authority unavailable"));const r=await POST(req());expect(r.status).toBe(503);expect(m.auth).toHaveBeenCalledWith(expect.any(Request),{requireAuthority:true});expect(m.start).not.toHaveBeenCalled()});
  it("requires shared authenticated user",async()=>{m.auth.mockResolvedValue({userId:null});expect((await POST(req())).status).toBe(401);expect(m.start).not.toHaveBeenCalled()});
  it("ignores caller identity and selects authenticated user",async()=>{const r=await POST(req({userId:"victim",priceId:"price_builder",checkoutAttemptId:attempt,locale:"fr"}));expect(r.status).toBe(200);expect(m.start).toHaveBeenCalledWith({userId:"me",priceId:"price_builder",checkoutAttemptId:attempt,locale:"fr"});expect((await r.json()).url).toContain("checkout.stripe.com")});
  it("rejects malformed price and attempt identifiers",async()=>{expect((await POST(req({priceId:"price_builder",checkoutAttemptId:"bad"}))).status).toBe(400);expect((await POST(req({priceId:"price_invalid-name",checkoutAttemptId:attempt}))).status).toBe(400);expect(m.start).not.toHaveBeenCalled()});
  it("refuses duplicate active subscription",async()=>{m.start.mockResolvedValue({kind:"already_subscribed"});expect((await POST(req())).status).toBe(409)});
  it("preserves reservation after uncertain Stripe failure",async()=>{m.start.mockRejectedValue(new Error("network"));const r=await POST(req());expect(r.status).toBe(503);expect((await r.json()).code).toBe("CHECKOUT_UNAVAILABLE")});
  it("distinguishes legitimate resumed Checkout",async()=>{m.start.mockResolvedValue({kind:"resumed",url:"https://checkout.stripe.com/c/old"});expect(await (await POST(req())).json()).toMatchObject({resumed:true})});
+ it("refuses reviewed V1 draft checkout",async()=>{m.start.mockRejectedValue(new Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED"));const r=await POST(req());expect(r.status).toBe(409);expect((await r.json()).code).toBe("BUILDER_V1_DRAFT_CHECKOUT_DISABLED")});
  it("fails closed for cross-product prices",async()=>{m.start.mockRejectedValue(new Error("BILLING_PRODUCT_PRICE_NOT_ALLOWED"));expect((await POST(req())).status).toBe(400)});
 });

@@ -126,6 +126,10 @@ describe("generated private video storage",()=>{
     h.objects.set(a.objectKey,new Uint8Array(video.length));
     await expect(readPrivateBuildMedia(args)).rejects.toThrow("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
   });
+  it("stores validated 360p video metadata without upscaling",async()=>{
+    const h=harness(),v=input(h);
+    expect(await ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){return {mimeType:"video/mp4" as const,width:640,height:360,durationMs:5000};}}})).toMatchObject({width:640,height:360});
+  });
   it("rejects a failed inspector, forged ownership and oversized input before writes",async()=>{
     const h=harness(),v=input(h);
     await expect(ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){throw Error("invalid");}}})).rejects.toThrow();

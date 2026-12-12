@@ -37,6 +37,7 @@ describe(
         "apps/zoebuild/src/app/api/build/projects/[buildProjectId]/commerce/preview/route.ts",
       );
 
+    const operations = source("apps/zoebuild/src/lib/commerce/commercePreviewOperations.ts");
     const shell =
       source(
         "apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",
@@ -119,50 +120,50 @@ describe(
           );
 
           expect(
-            route,
+            operations,
           ).toContain(
             `"${method}"`,
           );
         }
 
         expect(
-          route,
+          operations,
         ).toContain(
           "listCommerceProducts",
         );
 
         expect(
-          route,
+          operations,
         ).toContain(
           "getCommerceProduct",
         );
 
         expect(
-          route,
+          operations,
         ).toContain(
           "parseNativeCommerceCartCommand",
         );
 
         expect(
-          route,
+          operations,
         ).toContain(
           "executeCommerceCartCommand",
         );
 
         expect(
-          route,
+          operations,
         ).toContain(
           "parseCommerceCheckoutRequest",
         );
 
         expect(
-          route,
+          operations,
         ).toContain(
           "beginCommerceCheckout",
         );
 
         expect(
-          route.match(
+          operations.match(
             /surface:\s*"preview"/g,
           )?.length,
         ).toBeGreaterThanOrEqual(
@@ -170,7 +171,7 @@ describe(
         );
 
         expect(
-          route,
+          operations,
         ).not.toContain(
           'surface:\n          "published"',
         );

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
+import {ensureGenerationAuthorityEpoch,registerGenerationAuthority,readGenerationAuthority,revokeGenerationSessionAuthority,revokeUserGenerationAuthority} from "@zoeskoul/db/zoe-generation-authority";
 import { resolveRoleCapabilities } from "@/lib/access/roleCapabilities";
 import { appOnboardingProfileSelect, projectAppOnboarding } from "@/lib/access/appOnboardingProjection";
 import { getBuildHandoffRedisReady } from "./buildHandoffRedis";
@@ -28,10 +29,12 @@ export async function issueBuildHandoff(args: {
   const count = await redis.incr(USER_PREFIX + args.userId + ":issue-rate");
   await redis.expire(USER_PREFIX + args.userId + ":issue-rate", 60);
   if (count > 30) throw new Error("Too many handoff attempts");
+  const generationEpoch=await ensureGenerationAuthorityEpoch(prisma,args.userId);
+  if(generationEpoch===null)throw Error("Handoff account unavailable");
   const ticket = randomOpaque();
   const saved = await redis.set(
     TICKET_PREFIX + sha256(ticket),
-    JSON.stringify({ userId: args.userId, state: args.state,
+    JSON.stringify({ userId: args.userId, state: args.state, generationEpoch,
       epoch: (await redis.get(EPOCH_PREFIX + args.userId)) ?? "0" }),
     "EX", HANDOFF_TICKET_SECONDS, "NX",
   );
@@ -47,23 +50,29 @@ export async function exchangeBuildHandoff(args: {
   // GETDEL atomically consumes the ticket, including for invalid exchange attempts.
   const raw = await redis.getdel(TICKET_PREFIX + sha256(args.ticket));
   if (!raw) return false;
-  let record: { userId: string; state: string; epoch: string };
-  try { record = JSON.parse(raw) as { userId: string; state: string; epoch: string }; }
+  let record: { userId: string; state: string; epoch: string; generationEpoch:string };
+  try { record = JSON.parse(raw) as { userId: string; state: string; epoch: string; generationEpoch:string }; }
   catch { return false; }
   if (!record.userId || !constantTimeEqual(record.state, args.state) ||
       record.epoch !== ((await redis.get(EPOCH_PREFIX + record.userId)) ?? "0")) return false;
   const account = await prisma.user.findUnique({ where: { id: record.userId }, select: { id: true } });
   if (!account) return false;
+  // Create durable authority before making a browser session visible. A
+  // failed or racing exchange never makes a previously revoked hash live.
+  if(!await registerGenerationAuthority(prisma,{userId:account.id,sessionHash:args.sessionHash,epoch:record.generationEpoch}))return false;
   const sessionKey = SESSION_PREFIX + args.sessionHash;
-  const result = await redis.set(sessionKey, JSON.stringify({ userId: account.id, epoch: record.epoch }),
-    "EX", BUILD_SESSION_SECONDS, "NX");
-  if (result !== "OK") return false;
-  // User index supports immediate logout revocation without a schema change.
+  let sessionCreated=false;
   try {
+    const result = await redis.set(sessionKey, JSON.stringify({ userId: account.id, epoch: record.epoch }),
+      "EX", BUILD_SESSION_SECONDS, "NX");
+    if(result!=="OK"){await revokeGenerationSessionAuthority(prisma,args.sessionHash);return false;}
+    sessionCreated=true;
+    // Redis remains the short-lived browser session and index.
     await redis.sadd(USER_PREFIX + account.id, args.sessionHash);
     await redis.expire(USER_PREFIX + account.id, BUILD_SESSION_SECONDS + 60);
   } catch (error) {
-    await redis.del(sessionKey);
+    await revokeGenerationSessionAuthority(prisma,args.sessionHash);
+    if(sessionCreated)await redis.del(sessionKey);
     throw error;
   }
   return true;
@@ -81,6 +90,9 @@ export async function readBuildHandoffSession(sessionHash: string): Promise<AppS
     await redis.del(SESSION_PREFIX + sessionHash);
     return EMPTY_BUILD_SESSION;
   }
+  // Old pre-cutover sessions require a new handoff; no automatic enrollment
+  // from a Redis record that has no durable revocation provenance.
+  if(await readGenerationAuthority(prisma,{userId:record.userId,sessionHash})!=="active")return EMPTY_BUILD_SESSION;
   const user = await prisma.user.findUnique({
     where: { id: record.userId },
     select: { id: true, email: true, name: true, image: true, roles: true,
@@ -103,6 +115,7 @@ export async function readBuildHandoffSession(sessionHash: string): Promise<AppS
 
 export async function revokeBuildHandoffSession(sessionHash: string): Promise<void> {
   if (!isSha256(sessionHash)) return;
+  await revokeGenerationSessionAuthority(prisma,sessionHash);
   const redis = await getBuildHandoffRedisReady();
   const raw = await redis.get(SESSION_PREFIX + sessionHash);
   await redis.del(SESSION_PREFIX + sessionHash);
@@ -116,6 +129,7 @@ export async function revokeBuildHandoffSession(sessionHash: string): Promise<vo
 
 export async function revokeUserBuildSessions(userId: string): Promise<void> {
   if (!userId) return;
+  await revokeUserGenerationAuthority(prisma,userId);
   const redis = await getBuildHandoffRedisReady();
   // Epoch increment revokes even sessions racing with logout/index maintenance.
   await redis.incr(EPOCH_PREFIX + userId);

@@ -1,5 +1,7 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import {
     FullIDELink,
     FullIDESettingsMenu,
@@ -91,6 +93,8 @@ function StatusChip({
 }
 
 export default function IdeHeader({
+                                      linuxControlHostRef,
+                                      unifiedLinuxControl,
                                       isDesktop,
                                       showTopLanguageButtons,
                                       showBackButton,
@@ -126,6 +130,8 @@ export default function IdeHeader({
                                       onSave,
                                       onSaveAs,
                                   }: {
+    unifiedLinuxControl?: ReactNode;
+    linuxControlHostRef?: (element: HTMLDivElement | null) => void;
     isDesktop: boolean;
     showTopLanguageButtons: boolean;
     showBackButton: boolean;
@@ -281,6 +287,9 @@ export default function IdeHeader({
                             lastSavedAt={lastSavedAt}
                         />
                     ) : null}
+
+                    {unifiedLinuxControl}
+                    {linuxControlHostRef ? <div ref={linuxControlHostRef} className="flex shrink-0 items-center" data-testid="fullide-linux-control-host"/> : null}
 
                     {showSaveAs && !conflict ? (
                         <button

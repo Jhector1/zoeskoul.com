@@ -1,3 +1,4 @@
+import { V1_FREE_FAST_MODEL } from "../billing/v1PlanCapabilityPolicy";
 import {
   BuildAiPlanningError,
   planBuildProjectFromPrompt,
@@ -19,7 +20,6 @@ import type { ZoeBuildMeteredPlanningContext } from "./meteredZoeBuildPlanning";
 import {
   ZoeBuildAiConfigurationError,
   createZoeBuildAiPlannerFromConfig,
-  resolveZoeBuildAiConfig,
   type ZoeBuildAiProviderId,
 } from "./createZoeBuildAiPlanner";
 
@@ -56,20 +56,6 @@ export type CostAwareBuildPlanResult =
     routing:
       ZoeBuildAiRoutingMetadata;
   }>;
-
-function normalizedRoutingMode():
-  | "auto"
-  | "manual" {
-  return (
-    process.env
-      .ZOEBUILD_AI_ROUTING_MODE
-      ?.trim()
-      .toLowerCase() ===
-    "manual"
-  )
-    ? "manual"
-    : "auto";
-}
 
 function hasCredential(
   provider:
@@ -208,24 +194,6 @@ function shouldEscalate(
   );
 }
 
-function manualCandidate():
-  BuildModelCandidate {
-  const config =
-    resolveZoeBuildAiConfig(
-      process.env,
-    );
-
-  return {
-    provider:
-      config.provider,
-    model:
-      config.model,
-    tier: "strong",
-    reason:
-      "Explicit manual ZoeBuild provider/model override.",
-  };
-}
-
 function createCandidatePlanner(
   candidate: BuildModelCandidate,
   index: number,
@@ -256,19 +224,21 @@ export async function planCostAwareZoeBuildProject(
     metering?: ZoeBuildMeteredPlanningContext;
   }>,
 ): Promise<CostAwareBuildPlanResult> {
-  // Required-mode gate prevents unmetered provider calls during rollout.
-  // The API route must inject verified pricing before switching this on.
-  if (process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT === "required" && !input.metering) {
+  // Every provider call requires verified pricing and a durable reservation.
+  if (!input.metering) {
     throw new Error("BUILD_AI_CREDITS_METERING_REQUIRED");
   }
-  const mode =
-    normalizedRoutingMode();
+  const freeGeneration = input.metering?.fundingScope === "free_generation";
+  // Free planning uses the same executor, with one bounded server-owned model.
+  // No manual override or more expensive fallback can select a different model.
+  const pinned = input.metering?.pinnedCandidate;
+  const mode = "auto" as const;
 
-  const candidates =
-    mode === "manual"
-      ? [
-          manualCandidate(),
-        ]
+  const candidates: readonly BuildModelCandidate[] =
+    pinned
+      ? (hasCredential(pinned.provider) ? [pinned] : [])
+      : freeGeneration
+      ? (hasCredential(V1_FREE_FAST_MODEL.provider) ? [{...V1_FREE_FAST_MODEL,tier:"economy",reason:"V1 metered Free text planning"}] : [])
       : resolveBuildModelRoute(
           mediaKinds(input.media),
           { billingEnforced: Boolean(input.metering) },

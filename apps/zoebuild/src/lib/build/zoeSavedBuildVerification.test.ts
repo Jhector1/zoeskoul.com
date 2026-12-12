@@ -28,7 +28,7 @@ describe("V12K5C3 saved-source build verification boundary",()=>{
     expect(shell.indexOf("<ProjectRevisionHistory")).toBeGreaterThan(0);
     expect(shell.indexOf("<ProjectRevisionHistory")).toBeLessThan(threadStart);
     expect(shell.indexOf('Verify saved build (no AI)')).toBeLessThan(threadStart);
-    expect(shell).toContain("buildVerification={!pendingFileEdit ? (");
+    expect(shell).toContain("buildVerification={previewSourceVersion>0&&!pendingFileEdit ? (");
     expect(history).toContain("{expanded ? <div className={styles.body}>");
     expect(history).toContain("{props.buildVerification}");
     expect(history.indexOf("{props.buildVerification}")).toBeGreaterThan(history.indexOf("{expanded ? <div className={styles.body}>"));
@@ -36,13 +36,15 @@ describe("V12K5C3 saved-source build verification boundary",()=>{
 });
 
 
-const m=vi.hoisted(()=>({access:vi.fn(),project:vi.fn(),current:vi.fn(),verify:vi.fn(),origin:vi.fn(),legacy:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),project:vi.fn(),current:vi.fn(),verify:vi.fn(),origin:vi.fn(),legacy:vi.fn(),freeAuthorize:vi.fn(),paidDenial:vi.fn()}));
 vi.mock("@zoeskoul/build-application",()=>({BuildAccessError:class extends Error{},
   resolveBuildAccess:(access:{entitlements:string[]})=>({canEditWithAi:access.entitlements.includes("build_ai_edit")}),
   getBuildProjectCommand:m.project}));
 vi.mock("@zoeskoul/platform-server/http",()=>({enforceSameOriginPost:m.origin}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildProject:{findFirst:m.current},$queryRaw:()=>{throw Error("unexpected pilot database")}}}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
+vi.mock("@/lib/billing/v1FreeWebsitePlanningAdmission",()=>({authorizeV1FreeTextOperation:m.freeAuthorize}));
+vi.mock("@/lib/billing/v1FeatureAccess",()=>({checkV1Feature:m.paidDenial}));
 vi.mock("@/lib/build/readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({})}));
 vi.mock("@/lib/build/zoeReactIsolatedBuild",()=>({verifyZoeReactCandidateAtRunner:m.legacy}));
 vi.mock("@/lib/build/zoeTanstackWorkerCandidate",()=>({verifyTanstackWorkerEditCandidate:m.verify}));
@@ -51,7 +53,8 @@ const saved={stackId:"tanstack-start-v1",specification:{},workspace:{},sourceVer
 const send=(body:unknown={sourceVersion:3})=>POST(new Request("http://localhost:3004/api/build/projects/project-a/assistant/verify-build",{method:"POST",body:JSON.stringify(body)}),{params:Promise.resolve({buildProjectId:"project-a"})});
 describe("U20 ordinary saved route (mocked ports, no DB or Runner)",()=>{
   beforeEach(()=>{
-    vi.resetAllMocks();vi.stubEnv("ZOEBUILD_GENERAL_WORKER_VERIFICATION","1");
+    vi.resetAllMocks();vi.stubEnv("ZOEBUILD_GENERAL_WORKER_VERIFICATION","1");vi.stubEnv("NODE_ENV","development");
+    m.freeAuthorize.mockResolvedValue({kind:"authorized"});m.paidDenial.mockResolvedValue(null);
     m.origin.mockReturnValue(true);m.access.mockResolvedValue({userId:"owner-a",entitlements:["build_ai_edit"]});
     m.project.mockResolvedValue(saved);m.current.mockResolvedValue({id:"project-a"});
     m.verify.mockResolvedValue({state:"passed",sourceVersion:3,runtimeSmoke:{state:"failed"}});
@@ -67,7 +70,7 @@ describe("U20 ordinary saved route (mocked ports, no DB or Runner)",()=>{
   });
   it("rejects cross-origin, no entitlement, missing project, stale input and client source fields before building",async()=>{
     m.origin.mockReturnValue(false);expect((await send()).status).toBe(403);m.origin.mockReturnValue(true);
-    m.access.mockResolvedValue({userId:"owner-a",entitlements:[]});expect((await send()).status).toBe(403);
+    m.access.mockResolvedValue({userId:"owner-a",entitlements:[]});m.freeAuthorize.mockResolvedValueOnce({kind:"denied",code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403});expect((await send()).status).toBe(403);
     m.access.mockResolvedValue({userId:"owner-a",entitlements:["build_ai_edit"]});m.project.mockResolvedValue(null);expect((await send()).status).toBe(404);
     m.project.mockResolvedValue(saved);expect((await send({sourceVersion:2})).status).toBe(409);
     expect((await send({sourceVersion:3,files:[]})).status).toBe(400);expect(m.verify).not.toHaveBeenCalled();
@@ -78,10 +81,36 @@ describe("U20 ordinary saved route (mocked ports, no DB or Runner)",()=>{
     expect(await response.json()).toMatchObject({ok:false,code:"BUILD_VERIFY_SPECIFICATION_MISSING"});
     expect(m.verify).not.toHaveBeenCalled();expect(m.legacy).not.toHaveBeenCalled();
   });
-  it("does not enable the ordinary lane when the operator flag is absent",async()=>{
+  it("allows the scoped Free owner to verify saved TanStack source using read-only policy",async()=>{
+    m.access.mockResolvedValue({userId:"owner-a",entitlements:[]});
+    expect((await send()).status).toBe(200);
+    expect(m.freeAuthorize).toHaveBeenCalledWith({userId:"owner-a",entitlements:[]},"edit");
+    expect(m.paidDenial).not.toHaveBeenCalled();
+    expect(m.verify).toHaveBeenCalledWith(expect.objectContaining({userId:"owner-a",edits:[],sourceKind:"saved",requireRuntimeReceipt:true}));
+    expect(m.legacy).not.toHaveBeenCalled();
+  });
+  it("does not bypass denied Free or paid policy, including availability failures",async()=>{
+    m.access.mockResolvedValue({userId:"owner-a",entitlements:[]});
+    m.freeAuthorize.mockResolvedValue({kind:"denied",code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403});
+    expect((await send()).status).toBe(403);
+    m.freeAuthorize.mockResolvedValue({kind:"denied",code:"BUILDER_V1_ACCESS_UNAVAILABLE",status:503});
+    expect((await send()).status).toBe(503);
+    m.access.mockResolvedValue({userId:"owner-a",entitlements:["build_ai_edit"]});
+    m.paidDenial.mockResolvedValue({code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403});
+    expect((await send()).status).toBe(403);expect(m.verify).not.toHaveBeenCalled();
+  });
+  it("keeps Free verification bound to the saved project, current version and TanStack stack",async()=>{
+    m.access.mockResolvedValue({userId:"owner-a",entitlements:[]});
+    m.project.mockResolvedValue(null);expect((await send()).status).toBe(404);
+    m.project.mockResolvedValue(saved);expect((await send({sourceVersion:2})).status).toBe(409);
+    vi.stubEnv("ZOEBUILD_GENERAL_WORKER_VERIFICATION","");expect((await send()).status).toBe(200);
+    expect(m.verify).toHaveBeenCalledOnce();m.verify.mockClear();
+    m.project.mockResolvedValue({...saved,stackId:"react-vite-v1"});expect((await send()).status).toBe(422);
+    expect(m.verify).not.toHaveBeenCalled();expect(m.legacy).not.toHaveBeenCalled();
+  });
+  it("does not require an operator rollout flag for the ordinary lane",async()=>{
     vi.stubEnv("ZOEBUILD_GENERAL_WORKER_VERIFICATION","");
-    const response=await send();expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({ok:false,code:"BUILD_VERIFY_WORKER_DISABLED"});
-    expect(m.verify).not.toHaveBeenCalled();
+    const response=await send();expect(response.status).toBe(200);
+    expect(m.verify).toHaveBeenCalledOnce();
   });
 });

@@ -182,24 +182,122 @@ describe("createCheckoutSession", () => {
     expect(mocks.releaseBillingCheckoutReservation).not.toHaveBeenCalled();
   });
   it("does not consume a Zoéskoul learning trial for a Builder AI subscription", async () => {
-    const previous = process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;
+    const previousPrices = process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;
+    const previousProducts = process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;
+
     try {
       process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS = "price_builder";
-      mocks.userFindUnique.mockResolvedValue({ id: "user_1", trialUsedAt: null, stripeCustomerId: "cus_1" });
+      process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS = "prod_builder";
+
+      mocks.userFindUnique.mockResolvedValue({
+        id: "user_1",
+        trialUsedAt: null,
+        stripeCustomerId: "cus_1",
+      });
+
       const remote = {
-        id: "sub_builder_trial", status: "trialing", customer: "cus_1",
-        cancel_at_period_end: false, trial_end: 1800000000,
-        metadata: { userId: "user_1" },
-        items: { data: [{ price: { id: "price_builder" }, current_period_end: 1800000000 }] },
+        id: "sub_builder_trial",
+        status: "trialing",
+        customer: "cus_1",
+        cancel_at_period_end: false,
+        trial_end: 1800000000,
+        metadata: {
+          userId: "user_1",
+          billingProduct: "builder_ai",
+        },
+        items: {
+          data: [{
+            price: {
+              id: "price_builder",
+              product: "prod_builder",
+            },
+            current_period_end: 1800000000,
+          }],
+        },
       } as unknown as Stripe.Subscription;
+
       await upsertFromStripeSubscription(remote, "user_1");
-      expect(mocks.subscriptionUpsert).toHaveBeenCalledWith(expect.objectContaining({
-        create: expect.objectContaining({billingProduct: "builder_ai"}),
-      }));
+
+      expect(mocks.subscriptionUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            billingProduct: "builder_ai",
+          }),
+          update: expect.objectContaining({
+            billingProduct: "builder_ai",
+          }),
+        }),
+      );
+
       expect(mocks.userUpdate).not.toHaveBeenCalled();
+
     } finally {
-      if (previous === undefined) delete process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;
-      else process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS = previous;
+      if (previousPrices === undefined)
+        delete process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;
+      else
+        process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS = previousPrices;
+
+      if (previousProducts === undefined)
+        delete process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;
+      else
+        process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS = previousProducts;
+    }
+  });
+
+  it("does not classify an unverified Builder price as a Builder subscription", async () => {
+    const previousPrices = process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;
+    const previousProducts = process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;
+
+    try {
+      process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS = "price_builder";
+      process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS = "prod_builder";
+
+      mocks.userFindUnique.mockResolvedValue({
+        id: "user_1",
+        trialUsedAt: null,
+        stripeCustomerId: "cus_1",
+      });
+
+      const remote = {
+        id: "sub_unverified_builder",
+        status: "trialing",
+        customer: "cus_1",
+        cancel_at_period_end: false,
+        trial_end: 1800000000,
+        metadata: { userId: "user_1" },
+        items: {
+          data: [{
+            price: { id: "price_builder" },
+            current_period_end: 1800000000,
+          }],
+        },
+      } as unknown as Stripe.Subscription;
+
+      await upsertFromStripeSubscription(remote, "user_1");
+
+      expect(mocks.subscriptionUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            billingProduct: null,
+          }),
+          update: expect.objectContaining({
+            billingProduct: null,
+          }),
+        }),
+      );
+
+      expect(mocks.userUpdate).not.toHaveBeenCalled();
+
+    } finally {
+      if (previousPrices === undefined)
+        delete process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS;
+      else
+        process.env.ZOEBUILD_AI_STRIPE_PRICE_IDS = previousPrices;
+
+      if (previousProducts === undefined)
+        delete process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS;
+      else
+        process.env.ZOEBUILD_AI_STRIPE_PRODUCT_IDS = previousProducts;
     }
   });
 

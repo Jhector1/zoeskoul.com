@@ -93,7 +93,7 @@ export default function UnifiedLinuxTerminalPanel({config,disabled=false,embedde
   const applyStatus=React.useCallback((s:UnifiedStatus|null)=>{statusRef.current=s;setStatus(s);setStatusStale(false);
     if(s?.status==='current')setActive(x=>s.terminals.some(t=>t.terminalId===x)||(s.recentRuns??[]).some(t=>t.terminalId===x&&!dismissed.has(t.terminalId))?x:s.terminals[0]?.terminalId??(s.recentRuns??[]).find(t=>!dismissed.has(t.terminalId))?.terminalId??'');
     else setActive('');},[dismissed]);
-  const perform=React.useCallback(async(action?:UnifiedAction)=>{
+  const perform=React.useCallback(async(action?:UnifiedAction,openIfAbsent=false)=>{
     if(!windowId||!mounted.current||inflight.current)return;
     const controller=new AbortController();inflight.current=controller;setChecking(true);if(action){setBusy(true);setPendingTerminal(action.action==='terminal');}const timeout=setTimeout(()=>controller.abort(),action?.action==='end'&&action.intent==='reset'?90_000:30000);
     let resetAcknowledged=false;
@@ -112,7 +112,12 @@ export default function UnifiedLinuxTerminalPanel({config,disabled=false,embedde
         applyStatus(fresh);setError('');return;
       }
       if(action){const response=await unifiedRequest(config,action,controller.signal);if(action.action==='terminal'&&typeof response.terminalId==='string')selected=response.terminalId;if(action.action==='shellExit'&&response.pending===true)shellExitTarget.current=action.terminalId;}
-      const s=parseUnifiedStatus(await unifiedRequest(config,{action:'status',windowId},controller.signal));
+      let s=parseUnifiedStatus(await unifiedRequest(config,{action:'status',windowId},controller.signal));
+      if(openIfAbsent&&config.persistentProfile&&s.status==='absent'&&mounted.current&&inflight.current===controller&&!controller.signal.aborted){
+        await unifiedRequest(config,{action:'open',windowId},controller.signal);
+        s=parseUnifiedStatus(await unifiedRequest(config,{action:'status',windowId},controller.signal));
+        if(s.status!=='current')throw Error('PRIVATE_BROWSER_OPEN_UNVERIFIED');
+      }
       if(!mounted.current||inflight.current!==controller)return;applyStatus(s);if(selected&&s.status==='current'&&s.terminals.some(t=>t.terminalId===selected))setActive(selected);
       if(shellExitTarget.current&&s.status==='current'){
         if(s.terminals.some(t=>t.terminalId===shellExitTarget.current))setShellExitMessage('Shell EOF requested. Awaiting verified exit; if a program is active, return to the shell and type exit.');
@@ -130,12 +135,12 @@ export default function UnifiedLinuxTerminalPanel({config,disabled=false,embedde
         setError('Previous environment was removed, but a fresh environment was not verified ('+safeMessage(e)+'). Check status, then use Open Linux environment. If this disposable pilot expired, start a new pilot. No automatic retry was attempted.');
       }else{setStatusStale(true);setError(safeMessage(e)+' — Last verified state retained. Actions paused until status recovers; no action was retried.');}}}
     finally{clearTimeout(timeout);if(inflight.current===controller){inflight.current=null;if(mounted.current){setBusy(false);setChecking(false);setPendingTerminal(false);}}}
-  },[config.apiPath,config.wsPrefix,config.wsOrigin,windowId,applyStatus]);
+  },[config.apiPath,config.wsPrefix,config.wsOrigin,config.persistentProfile,windowId,applyStatus]);
   React.useEffect(()=>{mounted.current=true;setWindowId(unifiedDocumentWindowId());return()=>{mounted.current=false;inflight.current?.abort();inflight.current=null;};},[]);
-  React.useEffect(()=>{if(!windowId)return;void perform();const refresh=()=>{if(document.visibilityState==='visible')void perform();};
+  React.useEffect(()=>{if(!windowId)return;void perform(undefined,!!config.persistentProfile);const refresh=()=>{if(document.visibilityState==='visible')void perform();};
     const t=setInterval(()=>{if(document.visibilityState==='visible'&&statusRef.current)void perform();},5000);
     document.addEventListener('visibilitychange',refresh);
-    return()=>{clearInterval(t);document.removeEventListener('visibilitychange',refresh);};},[windowId,perform]);
+    return()=>{clearInterval(t);document.removeEventListener('visibilitychange',refresh);};},[windowId,perform,config.persistentProfile]);
   const consumedSelection=React.useRef('');
   React.useEffect(()=>{if(!preferredTerminalId||consumedSelection.current===preferredTerminalId)return;if(status?.status==='current'&&(status.terminals.some(t=>t.terminalId===preferredTerminalId)||(status.recentRuns??[]).some(t=>t.terminalId===preferredTerminalId&&!dismissed.has(t.terminalId)))){consumedSelection.current=preferredTerminalId;setSplitWith('');setActive(preferredTerminalId);}},[status,preferredTerminalId,dismissed]);
   React.useEffect(()=>{if(preferredTerminalId)void perform();},[preferredTerminalId,perform]);
@@ -202,9 +207,9 @@ export default function UnifiedLinuxTerminalPanel({config,disabled=false,embedde
           <div className="absolute right-0 top-full z-30 mt-1 flex min-w-[220px] flex-col gap-2 rounded border border-neutral-200 bg-white p-2 shadow-lg dark:border-white/20 dark:bg-neutral-900" role="group" aria-label="Linux environment controls">
             <button type="button" className={button} onClick={()=>void perform()} disabled={checking||!windowId}>Check status</button>
             {owner&&<>
-              <span className="text-xs text-neutral-500 dark:text-white/55">Disposable Linux · full privileges pilot</span>
-              <button type="button" className={button} disabled={disabled||statusStale||checking} onClick={()=>end('end')}>End environment</button>
-              {status?.status==='current'&&status.resetAllowed&&<button type="button" className={button} disabled={disabled||statusStale||checking} onClick={()=>end('reset')}>Reset environment</button>}
+              <span className="text-xs text-neutral-500 dark:text-white/55">{config.persistentProfile?"Persistent Linux · private terminal pilot":"Disposable Linux · full privileges pilot"}</span>
+              {!config.persistentProfile&&<button type="button" className={button} disabled={disabled||statusStale||checking} onClick={()=>end('end')}>End environment</button>}
+              {!config.persistentProfile&&status?.status==='current'&&status.resetAllowed&&<button type="button" className={button} disabled={disabled||statusStale||checking} onClick={()=>end('reset')}>Reset environment</button>}
             </>}
           </div>
         </details>

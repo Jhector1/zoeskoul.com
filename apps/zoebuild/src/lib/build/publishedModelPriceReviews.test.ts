@@ -7,12 +7,13 @@ import {
 } from "./publishedModelPriceReviews";
 import {resolveProductionZoeBuildBillingProfile} from "./reviewedAiBillingRegistry";
 
-const at = new Date("2026-10-24T18:00:00Z");
+const observation = Date.parse(ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS[0]!.observedAt);
+const at = new Date(observation + 60 * 60 * 1000);
 const luna: BuildModelCandidate = {provider:"openai", model:"gpt-6-luna", tier:"economy", reason:"test"};
 const sol: BuildModelCandidate = {...luna, model:"gpt-6.1-sol"};
 const make = (candidate: BuildModelCandidate): ZoeBuildVerifiedAttemptPolicy => {
   const review = ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS.find(r=>r.model === candidate.model)!;
-  const version = `observed:${review.model}:2026-10-24`;
+  const version = `observed:${review.model}:${review.observedAt}`;
   return {
     pricingVersionId: version,
     pricingCatalog: [{
@@ -29,7 +30,7 @@ const make = (candidate: BuildModelCandidate): ZoeBuildVerifiedAttemptPolicy => 
     conversion: {versionId:"fixture-conversion", creditUnitsPerCredit:"1000",
       creditValueUsdNano:"1000000000", markupNumerator:"1", markupDenominator:"1"},
     evidence: {provider:"openai", model:candidate.model, pricingVersionId:version,
-      sourceUrl:review.sourceUrl, verifiedAt:"2026-10-24T17:00:00Z", verifierId:"test-reviewer",
+      sourceUrl:review.sourceUrl, verifiedAt:review.observedAt, verifierId:"test-reviewer",
       inputLimitCoversAllBilledInput:true, outputLimitCoversReasoningTokens:true,
       noOtherBillableFeatures:true},
   };
@@ -38,7 +39,7 @@ const check = (candidate = luna, policy = make(candidate), occurredAt = at) =>
   assertPublishedZoeBuildStandardPrice({candidate,policy,occurredAt});
 
 describe("E16C4D6 published Standard price review (not activation)",()=>{
-  it("records the 2026-10-24 official Luna and Sol rates distinctly",()=>{
+  it("records the independently reviewed official Luna and Sol rates distinctly",()=>{
     expect(ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS).toHaveLength(2);
     expect(ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS[0]?.rates).toEqual({
       input:"0.10", cached_input:"0.01", cache_write:"0.125", output:"0.50"});
@@ -102,9 +103,9 @@ describe("E16C4D6 published Standard price review (not activation)",()=>{
       reviews:[review,review]})).toThrow("AI_BILLING_REVIEW_AMBIGUOUS");
   });
   it("expires after seven days and refuses a future review",()=>{
-    expect(()=>check(luna,make(luna),new Date("2026-10-31T00:00:01Z")))
+    expect(()=>check(luna,make(luna),new Date(observation + 7 * 86400000 + 1)))
       .toThrow("AI_BILLING_REVIEW_EXPIRED");
-    expect(()=>check(luna,make(luna),new Date("2026-10-23T00:00:00Z")))
+    expect(()=>check(luna,make(luna),new Date(observation - 1)))
       .toThrow("AI_BILLING_REVIEW_EXPIRED");
   });
   it("never applies short-context prices to a long-context or oversized output request",()=>{
@@ -120,7 +121,7 @@ describe("E16C4D6 published Standard price review (not activation)",()=>{
     expect(()=>check(luna,{...policy,pricingCatalog:[{...price,
       effectiveFrom:"2026-09-01T00:00:00Z"}]})).toThrow("AI_BILLING_REVIEW_PRICE_DATE_INVALID");
     expect(()=>check(luna,{...policy,pricingCatalog:[{...price,
-      effectiveFrom:"2026-10-25T00:00:00Z"}]})).toThrow("AI_BILLING_REVIEW_PRICE_VERSION_MISMATCH");
+      effectiveFrom:new Date(at.getTime()+1).toISOString()}]})).toThrow("AI_BILLING_REVIEW_PRICE_VERSION_MISMATCH");
     expect(()=>check(luna,{...policy,pricingVersionId:"wrong"}))
       .toThrow("AI_BILLING_REVIEW_PRICE_VERSION_MISMATCH");
   });

@@ -1,3 +1,4 @@
+import {canPrepareStandaloneDatabasePreviewRevision,prepareStandaloneDatabasePreviewRevision} from "./standaloneDatabasePreviewBinding.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import type { SharedFullStackPreviewRegistry } from "./sharedPreviewRegistry.js";
 import { coordinateTanstackDevelopmentWorkspaceUpdate } from "./tanstackDevelopmentWorkspaceBinding.js";
@@ -45,6 +46,8 @@ export function updateCanonicalTanstackDevelopmentPreview(input: Readonly<{
     // live registry lease. They are called within the exclusive update slot.
     resolvePrevious: lease => input.sources.resolve(lease),
     resolveTrustedWorkspace: async lease => input.workspaces.resolve(lease),
+    databaseHandoverAvailable:canPrepareStandaloneDatabasePreviewRevision,
+    prepareDatabaseRevision:prepareStandaloneDatabasePreviewRevision,
     afterCommittedLease: (committed, next) =>
       input.sources.advanceAfterCommittedLease(committed, next),
   });

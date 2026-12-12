@@ -16,7 +16,8 @@ describe("E17J real chat roles and readable right-side user bubbles", () => {
     // E17K records each turn through a central helper, which then creates the
     // structured role. Assert the actual role-carrying callsites, not an
     // obsolete direct factory call that no longer appears in this component.
-    expect(source).toContain('recordChatTurn("user",');
+    expect(source).not.toContain('recordChatTurn("user",');
+    expect(readFileSync(new URL("./zoeGenerationSubmission.ts",import.meta.url),"utf8")).toContain('role:"user" as const,text:p.prompt');
     expect(source).toContain('recordChatTurn("assistant",');
     expect(source).toMatch(/makeZoeChatTurn\(\s*role\s*,\s*text\s*\)/);
     expect(source).toMatch(/clientTurnId\s*:\s*crypto\.randomUUID\(\)/);
@@ -39,7 +40,7 @@ describe("E17J real chat roles and readable right-side user bubbles", () => {
     expect(source).toContain('data-chat-role="user"');
     expect(source).toContain('data-chat-role="assistant"');
     expect(source).toContain('<span className={styles.userText}>{message}</span>');
-    expect(source).toContain('<MathMarkdown content={message.slice(0, length)}');
+    expect(source).toContain('<MathMarkdown content={typing ? message.slice(0, length) : message}');
     expect(source).toContain('role === "assistant"');
     expect(source).toContain('aria-label={typing ? message : undefined}');
   });

@@ -1,16 +1,19 @@
 import "server-only";
+import {observeOwnedDevelopmentDatabase} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {COMMERCE_PROVIDER_DEFINITIONS} from "@/lib/commerce/commerceProviderCatalog";
 import {supportsCommerceProviderExecutionForEnvironments} from "@/lib/commerce/commerceRuntimeRegistry";
 import {COMMERCE_PROVIDER_CAPABILITIES} from "@/lib/commerce/nativeCommerceProvider";
-import {isZoeBuildPublishEnabled} from "./publishOrigins";
+import {resolveZoeBuildPublishedSiteOrigin} from "./publishOrigins";
 import {buildZoeCapabilityEvidence} from "./zoeCapabilityEvidence";
 
 /** Owner authorization MUST occur in the calling route before this function.
- * Reads only connection *status*, never private tokens or secret references.
+ * Projects only connection status and a Storefront-credential presence boolean.
+ * Vault references are never included in model evidence or read from the vault.
  * A failed read is reported as unknown, not a disconnected account.
  */
 export async function resolveZoeCapabilityReality(input: Readonly<{
+  ownerId: string;
   buildProjectId: string;
   project: Readonly<{stackId: string|null; status: string; sourceVersion: number}>;
   aiEditAllowed: boolean;
@@ -31,16 +34,22 @@ export async function resolveZoeCapabilityReality(input: Readonly<{
       supportsCommerceProviderExecutionForEnvironments(
         provider.id, capability, provider.environments)),
   }));
+  // Origin validation is configuration evidence only, not deployment readiness.
+  let publishConfigured = false;
+  try { resolveZoeBuildPublishedSiteOrigin(); publishConfigured = true; } catch { /* invalid or absent configuration */ }
   return buildZoeCapabilityEvidence({
     project: input.project, aiEditAllowed: input.aiEditAllowed,
-    publishEnabled: isZoeBuildPublishEnabled(),
+    publishEnabled: publishConfigured,
     commerceLookup, commerceStorePresent: Boolean(store),
-    connections: store?.providerConnections ?? [],
+    connections: (store?.providerConnections ?? []).map(({provider,environment,status,storefrontSecretRef})=>({
+      provider,environment,status,storefrontConfigured:provider==="shopify"&&status==="active"&&Boolean(storefrontSecretRef),
+    })),
     routes: (store?.providerRoutes ?? []).map(route => ({
       provider: route.provider, environment: route.environment,
       capability: route.capability, connected: route.connection?.status === "active",
     })),
     runtimeProviders,
+    developmentDatabase: await observeOwnedDevelopmentDatabase(prisma,{ownerId:input.ownerId,projectId:input.buildProjectId,sourceVersion:input.project.sourceVersion}),
   });
 }
 
@@ -48,7 +57,7 @@ function readCommerceStatus(buildProjectId: string) {
   return prisma.commerceStore.findUnique({
     where: {buildProjectId},
     select: {
-      providerConnections: {select: {provider: true, environment: true, status: true}},
+      providerConnections: {select: {provider: true, environment: true, status: true, storefrontSecretRef:true}},
       providerRoutes: {select: {provider: true, environment: true, capability: true,
         connection: {select: {status: true}}}},
     },

@@ -1,0 +1,223 @@
+import copy
+import hashlib
+import io
+import json
+import os
+import http.server
+import subprocess
+import threading
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import control
+import pilot
+import hosted_fenced_provider as fenced
+import production_runtime as runtime
+import dependency_transfer as transfer
+
+class ProductionRuntime(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.home=Path(self.tmp.name).resolve();self.project='production-fixture'
+        self.base,self.parent,self.root=runtime.roots(self.home,self.project,True)
+        runtime.private_dir(self.root,True)
+        self.rootpatch=patch.object(pilot,'ROOT',self.root);self.rootpatch.start();self.addCleanup(self.rootpatch.stop)
+        self.addCleanup(self.cleanup)
+        raw,_=pilot.fixture();b=json.loads(raw);b['buildProjectId']=self.project
+        payload=b'export default 42;';self.src=self.home/'deps';self.src.mkdir();(self.src/'index.js').write_bytes(payload);(self.src/'index.js').chmod(0o644)
+        b['runtimeDependencies'].update(treeBytes=len(payload),treeEntries=1,treeSha256=hashlib.sha256(b'F\0index.js\x000\x00'+str(len(payload)).encode()+b'\0'+payload).hexdigest())
+        self.raw=json.dumps(b,separators=(',',':')).encode();self.digest=pilot.sha(self.raw);self.identity,self.files=pilot.validate_bundle(self.raw,self.digest)
+        self.op={'operationId':'operation-production','projectId':self.project,'expectedGeneration':'0','action':'publish','target':{'deploymentId':'hosted-fixture','sourceVersion':1,'artifactHash':self.identity['artifactSha256'],'objectSha256':self.digest}}
+        self.cfg={'hostname':'fixture-host','image':'ghcr.io/jhector1/zoeskoul-publish-pilot@sha256:'+'a'*64,'revision':'b'*40,'publicDomain':'example.com','maxCandidates':2,'projects':{self.project:{'host':'fixture.sites.zoebuild.test','operation':self.op,'snapshotSha256':self.identity['snapshotSha256'],'databaseRequired':False}}}
+        self.pcfg={k:self.cfg[k] for k in ('image','revision')};self.pcfg['projectId']=self.project
+        fenced.initialize(self.pcfg)
+        self.d=['docker-fixture'];self.name=pilot.deployment_name(self.digest);self.image_id='sha256:'+'c'*64
+        self.container=None;self.commands=[]
+    def cleanup(self):
+        for p in self.root.iterdir():
+            if p.is_dir() and not p.is_symlink():pilot.cleanup_dist(p)
+    def stream(self,op=None,raw=None,tail=b''):
+        raw=self.raw if raw is None else raw
+        result=io.BytesIO();result.write(fenced.STREAM_MAGIC+str(len(raw)).encode()+b'\n'+json.dumps(self.op if op is None else op).encode()+b'\n'+raw)
+        transfer.emit_tree(self.src,self.identity['runtimeDependencies'],result);result.write(tail);result.seek(0);return result
+    def command(self,args,**kwargs):
+        self.commands.append(args)
+        if args[1:3]==['container','ls']:
+            return SimpleNamespace(stdout=(self.name+'\n').encode() if self.container is not None else b'',returncode=0)
+        if args[1:3]==['container','inspect']:
+            return SimpleNamespace(stdout=json.dumps([self.container]).encode(),returncode=0)
+        if args[1]=='run':
+            self.assertIn('--pull',args);self.assertIn('never',args);self.assertIn('none',args);self.assertNotIn('--publish',args);self.assertNotIn('DATABASE_URL',str(args))
+            self.container={'Name':'/'+self.name,'State':{'Running':True},'Image':self.image_id,'Config':{'User':'1000:1000','Labels':{pilot.LABEL:'true',pilot.LABEL+'.object':self.digest},'Env':['ZOEBUILD_HOSTED_APPLICATION_ORIGIN=https://fixture.example.com']},'HostConfig':{'NetworkMode':'none','ReadonlyRootfs':True,'Privileged':False,'CapDrop':['ALL'],'SecurityOpt':['no-new-privileges=true'],'Memory':512*1024**2,'MemorySwap':512*1024**2,'NanoCpus':750000000,'PidsLimit':96,'Init':True,'RestartPolicy':{'Name':'unless-stopped'},'Tmpfs':{'/tmp':'rw,noexec,nosuid,nodev,size=128m,mode=1777'}},'Mounts':[{'Type':'bind','Source':str(self.root/self.digest/'dist'),'Destination':'/workspace/dist','RW':False},{'Type':'bind','Source':str(self.root/self.digest/'node_modules'),'Destination':'/workspace/node_modules','RW':False}]}
+            return SimpleNamespace(stdout=b'',returncode=0)
+        if args[1:3]==['rm','-f']:
+            self.assertEqual(args[3],self.name);self.container=None;return SimpleNamespace(stdout=b'',returncode=0)
+        raise AssertionError(args)
+    def run_prepare(self,stream=None,smoke_error=None):
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke',side_effect=smoke_error) as smoke:
+            result=runtime.prepare(self.cfg,self.project,self.base,self.parent,self.root,self.d,stream or self.stream())
+            smoke.assert_called_once_with(self.d,self.name,self.files,hosted_origin='https://fixture.example.com')
+            return result
+    def no_activation(self):self.assertEqual(fenced.status(self.pcfg),{'fence':'0','acknowledgement':None})
+    def test_real_materialization_and_private_candidate(self):
+        runtime.parse_config(self.cfg);result=self.run_prepare();self.assertEqual(result,{'state':'private-runtime-ready','projectId':self.project,'operationId':self.op['operationId'],'objectSha256':self.digest,'publicRouting':False,'databaseAdmitted':False})
+        receipt=control.read_private(self.root/self.digest/'receipt.json');pilot.verify_retained_release(self.root/self.digest,self.identity,self.files,receipt);self.assertEqual(receipt['hostedOrigin'],'https://fixture.example.com');self.no_activation()
+        with self.assertRaisesRegex(Exception,'Candidate already exists'):self.run_prepare()
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),1);self.no_activation()
+    def test_commit_retained_candidate_exactly_once(self):
+        self.run_prepare()
+        def frame(raw=None):return io.BytesIO(json.dumps(self.op).encode()+b'\n'+(self.raw if raw is None else raw))
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke') as smoke:
+            with self.assertRaises(Exception):runtime.commit(self.cfg,self.project,self.base,self.root,self.d,frame(b'bad'))
+            self.no_activation()
+            ack=runtime.commit(self.cfg,self.project,self.base,self.root,self.d,frame())
+            self.assertEqual(fenced.status(self.pcfg)['fence'],'1')
+            self.assertEqual(runtime.commit(self.cfg,self.project,self.base,self.root,self.d,frame()),ack)
+            self.assertEqual(smoke.call_count,1)
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),1)
+    def test_database_grants_exact_binding_and_expiry(self):
+        import production_runtime_grants as g
+        import time
+        entry=self.cfg['projects'][self.project];entry['databaseRequired']=True
+        start=time.time_ns()//1000000
+        grant={**self.op['target'],'projectId':self.project,'ownerId':'owner-fixture','hostname':entry['host'],'operationId':self.op['operationId'],'snapshotSha256':entry['snapshotSha256'],'resourceId':'resource-fixture','allocationId':'a'*32,'clusterSystemId':'12345','phase':'pending','activationToken':None,'issuedAtMs':start,'expiresAtMs':start+10000}
+        grant['database']=g.derive_database(self.project,grant['allocationId'])
+        self.assertEqual(g.install(self.root,entry,grant)['state'],'runtime-grant-installed')
+        self.assertEqual(g.read(self.root,entry),grant)
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_REPLAY'):g.install(self.root,entry,grant)
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_DATABASE'):g.install(self.root,entry,{**grant,'database':'other'})
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_EXPIRED'):g.validate(grant,entry,{'fence':'0'},start+10000)
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_BINDING_CHANGED'):g.install(self.root,entry,{**grant,'issuedAtMs':start+1,'expiresAtMs':start+10001,'resourceId':'other-resource'})
+    def test_database_handoff_rejects_migration_role(self):
+        import production_database_runtime as db
+        import production_runtime_grants as g
+        entry=self.cfg['projects'][self.project];entry['databaseRequired']=True
+        database=g.derive_database(self.project,'a'*32)
+        x={'resourceId':'resource-fixture','allocationId':'a'*32,'clusterSystemId':'12345','database':database,'username':database+'_r','password':'b'*64,'host':'127.0.0.1','port':55434,'caPem':'-----BEGIN CERTIFICATE-----\nfixture'}
+        def read(value):return db.read_handoff(io.BytesIO(json.dumps(value).encode()+b'\n'),entry)
+        self.assertEqual(read(x),x)
+        with self.assertRaisesRegex(Exception,'HOSTING_DB_HANDOFF_ROLE'):read({**x,'username':database+'_m'})
+        with self.assertRaisesRegex(Exception,'HOSTING_DB_HANDOFF_TRANSPORT'):read({**x,'host':'8.8.8.8'})
+        obj=db.DatabaseRuntime(self.root,entry,x,self.d,self.cfg['image'],self.image_id)
+        self.assertNotIn(x['password'],json.dumps(obj.metadata()))
+        obj.relay.mkdir(parents=True)
+        self.assertNotIn(x['password'],str(obj.app_options()))
+        self.assertIn(x['password'],obj.app_env()['DATABASE_URL'])
+    def test_bad_operation_before_docker(self):
+        op={**self.op,'operationId':'not-admitted'}
+        with self.assertRaisesRegex(Exception,'HOSTING_OPERATION_NOT_ADMITTED'):self.run_prepare(self.stream(op=op))
+        self.assertEqual(self.commands,[]);self.no_activation()
+    def test_bad_snapshot_before_docker(self):
+        self.cfg['projects'][self.project]['snapshotSha256']='0'*64
+        with self.assertRaisesRegex(Exception,'HOSTING_ARTIFACT_NOT_ADMITTED'):self.run_prepare()
+        self.assertEqual(self.commands,[])
+    def test_bad_dependency_no_container(self):
+        with self.assertRaisesRegex(Exception,'DEPENDENCY_TRAILING_BYTES'):self.run_prepare(self.stream(tail=b'x'))
+        self.assertFalse((self.root/self.digest).exists());self.assertIsNone(self.container);self.no_activation()
+    def test_smoke_failure_removes_exact_candidate(self):
+        with self.assertRaisesRegex(Exception,'fixture failure'):self.run_prepare(smoke_error=RuntimeError('fixture failure'))
+        self.assertFalse((self.root/self.digest).exists());self.assertIsNone(self.container);self.no_activation()
+    def test_daemon_failure_is_not_absence(self):
+        with patch.object(pilot,'command',side_effect=RuntimeError('daemon unavailable')):
+            with self.assertRaisesRegex(RuntimeError,'daemon unavailable'):runtime.inspect_exact(self.d,self.name)
+    def test_capacity_and_orphan_fail_closed(self):
+        with patch.object(pilot,'command',return_value=SimpleNamespace(stdout=(self.name+'\n').encode())):
+            with self.assertRaisesRegex(Exception,'HOSTING_UNRECONCILED_CONTAINERS'):runtime.check_capacity(self.cfg,self.parent,self.d)
+        self.run_prepare();self.cfg['maxCandidates']=1
+        with patch.object(pilot,'command',side_effect=self.command):
+            with self.assertRaisesRegex(Exception,'HOSTING_CAPACITY_EXHAUSTED'):runtime.check_capacity(self.cfg,self.parent,self.d)
+    def test_dynamic_admission_persists_and_never_replaces(self):
+        # A clean host has a global policy, no operator-supplied project map.
+        home=self.home/'dynamic';home.mkdir(mode=0o700)
+        policy={k:v for k,v in self.cfg.items() if k!='projects'}
+        cfg=runtime.load_admissions(policy,home)
+        self.assertEqual(cfg['projects'],{})
+        entry=self.cfg['projects'][self.project]
+        def current():return runtime.load_admissions(policy,home)
+        def frame(value):return io.BytesIO(json.dumps(value).encode())
+        with patch.object(runtime,'read_config',side_effect=current),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'ROOT',self.root):
+            result=runtime.admit(cfg,home,self.project,self.d,frame(entry))
+            self.assertEqual(result['state'],'runtime-admitted')
+            self.assertEqual(current()['projects'],{self.project:entry})
+            self.assertEqual(runtime.admit(current(),home,self.project,self.d,frame(entry)),result)
+            with self.assertRaisesRegex(Exception,'HOSTING_ADMISSION_CONFLICT'):runtime.admit(current(),home,self.project,self.d,frame({**entry,'snapshotSha256':'f'*64}))
+            other='production-second';second=copy.deepcopy(entry);second['operation']['projectId']=other
+            with self.assertRaisesRegex(Exception,'HOSTING_HOST_COLLISION'):runtime.admit(current(),home,other,self.d,frame(second))
+            second['host']='second.sites.zoebuild.test'
+            self.assertEqual(runtime.admit(current(),home,other,self.d,frame(second))['projectId'],other)
+            self.assertEqual(set(current()['projects']),{self.project,other})
+            third='production-third';third_entry=copy.deepcopy(entry);third_entry['host']='third.sites.zoebuild.test';third_entry['operation']['projectId']=third
+            with self.assertRaisesRegex(Exception,'HOSTING_PROJECTS_INVALID'):runtime.admit(current(),home,third,self.d,frame(third_entry))
+            # An incomplete initialization is not a new project.
+            parent=home/'.zoeskoul'/'production-publish-v1'/'projects'
+            self.assertFalse((parent/third).exists())
+            (parent/third).mkdir(mode=0o700)
+            with self.assertRaises(FileNotFoundError):current()
+
+    def test_config_multi_project_and_collision(self):
+        other='production-second';entry=copy.deepcopy(self.cfg['projects'][self.project]);entry['host']='second.sites.zoebuild.test';entry['operation']['projectId']=other;self.cfg['projects'][other]=entry;runtime.parse_config(self.cfg)
+        entry['host']='fixture.sites.zoebuild.test'
+        with self.assertRaisesRegex(Exception,'HOSTING_HOST_COLLISION'):runtime.parse_config(self.cfg)
+    def test_database_and_unpinned_image_denied(self):
+        for field,value in [('databaseRequired','false'),('snapshotSha256','bad')]:
+            cfg=copy.deepcopy(self.cfg);cfg['projects'][self.project][field]=value
+            with self.assertRaises(Exception):runtime.parse_config(cfg)
+        with self.assertRaisesRegex(Exception,'HOSTING_IMAGE_INVALID'):runtime.parse_config({**self.cfg,'image':'latest'})
+    def test_database_requires_separate_secret_handoff_before_docker(self):
+        self.cfg['projects'][self.project]['databaseRequired']=True
+        runtime.parse_config(self.cfg)
+        with self.assertRaisesRegex(Exception,'HOSTING_DB_HANDOFF_REQUIRED'):self.run_prepare()
+        self.assertEqual(self.commands,[])
+    def test_engine_rootless_and_limits(self):
+        info={'SecurityOptions':['name=rootless','name=seccomp,profile=builtin'],'CgroupVersion':'2','CgroupDriver':'systemd',**{k:True for k in ('MemoryLimit','SwapLimit','CpuCfsQuota','PidsLimit')}};runtime.verify_engine(info)
+        for field,value in [('SecurityOptions',[]),('CgroupVersion','1'),('CgroupDriver','cgroupfs'),('MemoryLimit',False),('PidsLimit',False)]:
+            with self.assertRaises(Exception):runtime.verify_engine({**info,field:value})
+    def test_origin_and_credential_inspection(self):
+        self.run_prepare();args=(self.root/self.digest/'dist',self.digest,self.image_id,True,self.root/self.digest/'node_modules','https://fixture.example.com')
+        bad=copy.deepcopy(self.container);bad['Config']['Env']=['ZOEBUILD_HOSTED_APPLICATION_ORIGIN=https://other.example.com']
+        with self.assertRaisesRegex(Exception,'Hosted origin mismatch'):pilot.verify_container(bad,*args)
+        bad=copy.deepcopy(self.container);bad['Config']['Env'].append('DATABASE_URL=fixture')
+        with self.assertRaisesRegex(Exception,'Unadmitted database'):pilot.verify_container(bad,*args)
+    def test_pinned_image_and_launcher(self):
+        image=self.cfg['image'];revision=self.cfg['revision'];info={'Os':'linux','Architecture':'amd64','Id':self.image_id,'RepoDigests':[image],'Config':{'Labels':{'org.opencontainers.image.revision':revision},'Entrypoint':['node','--experimental-strip-types','/opt/zoebuild/launch.mjs'],'User':'1000:1000','WorkingDir':'/workspace','Env':['NODE_ENV=production']}}
+        with patch.object(pilot,'command',return_value=SimpleNamespace(stdout=json.dumps([info]).encode())):
+            self.assertEqual(pilot.verify_image(self.d,image,revision,production=True),self.image_id)
+        for mutation in ('digest','launcher','credential'):
+            bad=copy.deepcopy(info)
+            if mutation=='digest':bad['RepoDigests']=[]
+            elif mutation=='launcher':bad['Config']['Entrypoint']=['sh']
+            else:bad['Config']['Env'].append('DATABASE_URL=fixture')
+            with patch.object(pilot,'command',return_value=SimpleNamespace(stdout=json.dumps([bad]).encode())):
+                with self.assertRaises(ValueError):pilot.verify_image(self.d,image,revision,production=True)
+    def test_actual_node_smoke_origin(self):
+        origin='https://fixture.example.com'
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                if self.headers.get('x-zoebuild-application-origin')!=origin:self.send_error(400);return
+                self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(b'origin-verified')
+        with http.server.HTTPServer(('127.0.0.1',0),Handler) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            try:
+                program=pilot.HTTP_PROGRAM.replace('port:5173','port:'+str(server.server_port))
+                result=json.loads(subprocess.check_output(['node','-e',program,'GET','/','text/html',origin],timeout=5))
+                self.assertEqual(result['status'],200);self.assertEqual(result['body'],'b3JpZ2luLXZlcmlmaWVk')
+            finally:server.shutdown();thread.join()
+    def test_public_commands_denied_before_config(self):
+        import production_hosted_control as cli
+        for op in ('fenced-apply','serve','worker','install-grants'):
+            with patch('sys.argv',['fixture',op,self.project]),patch.object(runtime,'guard',side_effect=AssertionError('no guard')):
+                with self.assertRaisesRegex(Exception,'PRODUCTION_PUBLIC_ACTIVATION_NOT_ADMITTED'):cli.main()
+
+    def test_remote_key_accepts_only_exact_private_commands(self):
+        from production_hosted_control import ssh_arguments
+        self.assertEqual(ssh_arguments('admit-runtime '+self.project),['admit-runtime',self.project])
+        self.assertEqual(ssh_arguments('prepare-runtime '+self.project),['prepare-runtime',self.project])
+        self.assertEqual(ssh_arguments('fenced-ack '+self.project),['fenced-ack',self.project])
+        for command in (None,'','fenced-init '+self.project,'fenced-apply '+self.project,'serve '+self.project,'prepare-runtime '+self.project+';id','prepare-runtime  '+self.project,'prepare-runtime '+self.project+'\n','prepare-runtime --help'):
+            with self.assertRaisesRegex(Exception,'PRODUCTION_SSH_COMMAND_DENIED'):ssh_arguments(command)
+
+if __name__=='__main__':unittest.main()

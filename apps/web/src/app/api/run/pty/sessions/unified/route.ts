@@ -80,8 +80,15 @@ export async function POST(request: NextRequest) {
         body = JSON.parse(raw.toString("utf8"));
         if (!body || typeof body !== "object" || Array.isArray(body) ||
             !["status", "open", "terminal", "run", "attach", "shellExit", "transfer", "end", "workspace"].includes(String(body.action)) ||
-            Object.keys(body).some(k => !["action", "windowId", "environmentId", "windowGeneration", "terminalId", "previousWindowId", "confirmed", "intent", ...(body.action === "run" ? ["path", "expectedRevision"] : []), ...(body.action === "workspace" ? ["operation", "path", ...(body.operation === "update" ? ["text", "expectedRevision"] : ["move", "moveDirectory"].includes(String(body.operation)) ? ["destinationPath", "expectedRevision"] : body.operation === "trashDirectory" ? ["expectedRevision"] : body.operation === "restoreDirectory" ? ["trashId"] : body.operation === "delete" ? ["expectedRevision"] : body.operation === "create" ? ["text"] : body.operation === "createBinary" ? ["data", "sizeBytes"] : [])] : [])].includes(k))) return reject("UNIFIED_REQUEST_INVALID", 400);
+            Object.keys(body).some(k => !["action", "windowId", "profile", "environmentId", "windowGeneration", "terminalId", "previousWindowId", "confirmed", "intent", ...(body.action === "run" ? ["path", "expectedRevision"] : []), ...(body.action === "workspace" ? ["operation", "path", ...(body.operation === "update" ? ["text", "expectedRevision"] : ["move", "moveDirectory"].includes(String(body.operation)) ? ["destinationPath", "expectedRevision"] : body.operation === "trashDirectory" ? ["expectedRevision"] : body.operation === "restoreDirectory" ? ["trashId"] : body.operation === "delete" ? ["expectedRevision"] : body.operation === "create" ? ["text"] : body.operation === "createBinary" ? ["data", "sizeBytes"] : [])] : [])].includes(k))) return reject("UNIFIED_REQUEST_INVALID", 400);
     } catch { return reject(raw.length > 2048 ? "UNIFIED_BODY_LIMIT" : "UNIFIED_REQUEST_INVALID", raw.length > 2048 ? 413 : 400); }
+    // Local persistent-terminal pilot is an explicit server-side mode. A profile
+    // never becomes an entitlement; the authenticated Runner resolver derives it.
+    const persistent = process.env.ZOESKOUL_LEARNING_PRIVATE_BROWSER_PERSISTENT_ACK === "OPERATOR_ONLY_TERMINAL_NO_PUBLIC_ADMISSION";
+    if (persistent) {
+        if (body.profile !== "standard" && body.profile !== "administrator") return reject("UNIFIED_PROFILE_INVALID", 400);
+        if (!["status", "open", "terminal", "attach", "shellExit", "transfer"].includes(String(body.action))) return reject("PRIVATE_BROWSER_OPERATION_UNAVAILABLE", 403);
+    } else if (Object.prototype.hasOwnProperty.call(body,"profile")) return reject("UNIFIED_PERSISTENT_PILOT_DISABLED",403);
     if (raw.length > 2048 && (body.action !== "workspace" || !["create", "createBinary", "update"].includes(String(body.operation)))) return reject("UNIFIED_BODY_LIMIT", 413);
     if (body.action === "workspace" && (body.operation === "create" || body.operation === "update") && (typeof body.text !== "string" || body.text.includes("\0") || Buffer.byteLength(body.text) > 32_768 || Buffer.from(body.text).toString("utf8") !== body.text)) return reject("UNIFIED_REQUEST_INVALID", 400);
     if (body.action === "workspace" && body.operation === "createBinary" &&
@@ -110,6 +117,7 @@ export async function POST(request: NextRequest) {
         // Bound the upstream response, and never return raw error text.
         const result = JSON.parse(response.text);
         if (!result || typeof result !== "object" || typeof result.ok !== "boolean") return reject("UNIFIED_REQUEST_UNAVAILABLE", 503);
+        if (persistent && result.ok === true && (result.protocol !== "persistent-terminal-v1" || result.profile !== body.profile)) return reject("UNIFIED_PERSISTENT_PROTOCOL_MISMATCH",503);
         return reply(result, response.status);
     } catch { return reject("UNIFIED_REQUEST_UNAVAILABLE", 503); }
 }

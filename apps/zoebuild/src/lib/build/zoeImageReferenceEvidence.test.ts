@@ -27,7 +27,9 @@ describe("persistent image reference evidence",()=>{
   it("filters unsupported media and bounds context",()=>{
     const evidence=buildZoeImageReferenceEvidence({...base,catalog:[{...asset(90),origin:"uploaded"},{...asset(91),mimeType:"image/jpeg"},{...asset(92),id:"bad"},...Array.from({length:30},(_,i)=>asset(i+1)),asset(1)]});
     expect(evidence.length).toBe(24);
-    expect(evidence[0]?.assetId).toBe(id(1));
-    expect(evidence[23]?.assetId).toBe(id(24));
+    expect(evidence[0]?.assetId).toBe(id(90));
+    expect(evidence[1]?.assetId).toBe(id(91));
+    expect(evidence[23]?.assetId).toBe(id(22));
+    expect(evidence[0]?.origin).toBe("uploaded");
   });
 });

@@ -43,117 +43,35 @@ describe("Phase 4E3C4A browser WebSocket admission (no iframe wiring)", () => {
       .toBe(`wss://runner.example.org/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`);
     expect(() => developmentHmrBrowserWebSocketUrl({publicIngressOrigin:ingress,previewId,ticket:"bad"})).toThrow();
   });
-  it("permits ONLY exact loopback HTTP ingress with explicit development opt-in", () => {
-    const local = "http://runner.localhost";
-    expect(() => requirePublicDevelopmentHmrIngress(local)).toThrow();
-    vi.stubEnv("NODE_ENV", "development");
-    try {
-      expect(requirePublicDevelopmentHmrIngress(local, true)).toBe(local);
-      expect(developmentHmrBrowserWebSocketUrl({
-        publicIngressOrigin: local, previewId, ticket, allowLocalHttp: true,
-      })).toBe(`ws://runner.localhost/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`);
-      for (const rejected of [
-        "http://localhost", "http://127.0.0.1", "http://runner.localhost:80",
-        "http://runner.localhost/", "http://runner.localhost.evil.test",
-        "http://evil.test", "http://user@runner.localhost", "http://runner.localhost/a",
-        "http://runner.localhost?ticket=abc", "http://runner.localhost:8081",
-      ]) expect(() => requirePublicDevelopmentHmrIngress(rejected, true)).toThrow();
-      expect(() => developmentHmrBrowserWebSocketUrl({
-        publicIngressOrigin: local, previewId, ticket,
-      })).toThrow();
-    } finally { vi.unstubAllEnvs(); }
-    vi.stubEnv("NODE_ENV", "production");
-    try { expect(() => requirePublicDevelopmentHmrIngress(local, true)).toThrow(); }
-    finally { vi.unstubAllEnvs(); }
+  it("allows only the exact local HTTPS editor WSS route in development",()=>{
+    vi.stubEnv("NODE_ENV","development");
+    try{
+      const local="https://zoebuild-editor.localhost";
+      expect(developmentHmrBrowserWebSocketUrl({publicIngressOrigin:local,previewId,ticket})).toBe(`wss://zoebuild-editor.localhost/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`);
+      expect(()=>requirePublicDevelopmentHmrIngress("https://other.localhost")).toThrow();
+      expect(()=>requirePublicDevelopmentHmrIngress(local+":8443")).toThrow();
+    }finally{vi.unstubAllEnvs();}
+    vi.stubEnv("NODE_ENV","production");
+    try{expect(()=>requirePublicDevelopmentHmrIngress("https://zoebuild-editor.localhost")).toThrow();}finally{vi.unstubAllEnvs();}
   });
-  it("allows port 8080 only with explicit local development opt-in", async () => {
-    const local = "http://runner.localhost:8080";
-
-    vi.stubEnv("NODE_ENV", "development");
-
-    try {
-      expect(() =>
-        requirePublicDevelopmentHmrIngress(local)
-      ).toThrow();
-
-      expect(
-        requirePublicDevelopmentHmrIngress(local, true)
-      ).toBe(local);
-
-      expect(
-        developmentHmrBrowserWebSocketUrl({
-          publicIngressOrigin: local,
-          previewId,
-          ticket,
-          allowLocalHttp: true,
-        })
-      ).toBe(
-        `ws://runner.localhost:8080/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`
-      );
-
-      for (const rejected of [
-        "http://runner.localhost:8081",
-        "http://runner.localhost:3004",
-        "http://runner.localhost:8080/",
-        "http://runner.localhost:8080/path",
-        "http://runner.localhost:8080?x=1",
-        "http://runner.localhost.evil.test:8080",
-        "http://user@runner.localhost:8080",
-      ]) {
-        expect(() =>
-          requirePublicDevelopmentHmrIngress(rejected, true)
-        ).toThrow();
+  it("rejects the retired browser HTTP and WS ingress in development",()=>{
+    vi.stubEnv("NODE_ENV","development");
+    try{
+      for(const origin of ["http://runner.localhost","http://runner.localhost:8080","http://localhost:3004","http://127.0.0.1:3004","http://zoebuild-editor.localhost"]){
+        expect(()=>requirePublicDevelopmentHmrIngress(origin)).toThrow();
+        expect(()=>developmentHmrBrowserWebSocketUrl({publicIngressOrigin:origin,previewId,ticket})).toThrow();
       }
-
-      const f = make({
-        publicIngressOrigin: local,
-        allowLocalHttp: true,
-      });
-
-      const pending = f.client.connect();
-
-      await vi.waitFor(() =>
-        expect(f.openWebSocket).toHaveBeenCalledTimes(1)
-      );
-
-      expect(f.openWebSocket).toHaveBeenCalledWith(
-        `ws://runner.localhost:8080/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`,
-        "vite-hmr",
-      );
-
-      f.socket.onopen?.();
-      await pending;
-      f.client.close();
-
-    } finally {
-      vi.unstubAllEnvs();
-    }
-
-    vi.stubEnv("NODE_ENV", "production");
-
-    try {
-      expect(() =>
-        requirePublicDevelopmentHmrIngress(local, true)
-      ).toThrow();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    }finally{vi.unstubAllEnvs();}
   });
-
-  it("opens dev-only ws:// with the same one-use ticket and Vite subprotocol", async () => {
-    vi.stubEnv("NODE_ENV", "development");
-    try {
-      const f = make({publicIngressOrigin:"http://runner.localhost",allowLocalHttp:true});
-      const pending = f.client.connect();
-      await vi.waitFor(() => expect(f.openWebSocket).toHaveBeenCalledTimes(1));
-      expect(f.openWebSocket).toHaveBeenCalledWith(
-        `ws://runner.localhost/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`,
-        "vite-hmr",
-      );
-      f.socket.onopen?.();
-      await pending;
-      f.client.close();
-    } finally { vi.unstubAllEnvs(); }
+  it("opens local WSS with the same one-use ticket and Vite subprotocol",async()=>{
+    vi.stubEnv("NODE_ENV","development");
+    try{
+      const f=make({publicIngressOrigin:"https://zoebuild-editor.localhost"});
+      const pending=f.client.connect();
+      await vi.waitFor(()=>expect(f.openWebSocket).toHaveBeenCalledTimes(1));
+      expect(f.openWebSocket).toHaveBeenCalledWith(`wss://zoebuild-editor.localhost/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`,"vite-hmr");
+      f.socket.onopen?.();await pending;f.client.close();
+    }finally{vi.unstubAllEnvs();}
   });
   it("mints exactly one server-authorized revision-bound ticket then uses Vite subprotocol", async () => {
     const f = make();
@@ -163,7 +81,7 @@ describe("Phase 4E3C4A browser WebSocket admission (no iframe wiring)", () => {
       `/api/build/projects/${project}/preview/${previewId}/development/hmr-ticket`,
       {method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"content-type":"application/json",accept:"application/json"},
-        body:JSON.stringify({sourceVersion:7})},
+        body:JSON.stringify({sourceVersion:7}), signal:expect.any(AbortSignal)},
     );
     expect(f.openWebSocket).toHaveBeenCalledWith(
       `wss://runner.example.org/build/previews/${previewId}/development-hmr/ws?ticket=${ticket}`, "vite-hmr",
@@ -177,6 +95,24 @@ describe("Phase 4E3C4A browser WebSocket admission (no iframe wiring)", () => {
     await expect(f.client.connect()).rejects.toThrow("unavailable");
     f.client.close();
     expect(f.socket.close).toHaveBeenCalledWith(1000);
+  });
+  it("waits for the Vite handshake and handles Runner renewal privately", async () => {
+    const renew = vi.fn();
+    const f = make({waitForVite:true, onRenew:renew});
+    const pending = f.client.connect();
+    await vi.waitFor(() => expect(f.openWebSocket).toHaveBeenCalledTimes(1));
+    f.socket.onopen?.();
+    const renewal = '{"type":"zoebuild-hmr-renew"}';
+    f.socket.onmessage?.({data:renewal});
+    expect(renew).not.toHaveBeenCalled();
+    expect(f.statuses).not.toHaveBeenCalledWith("connected");
+    const connected = '{"type":"connected"}';
+    f.socket.onmessage?.({data:connected});
+    await pending;
+    f.socket.onmessage?.({data:renewal});
+    expect(renew).toHaveBeenCalledOnce();
+    expect(f.frames.mock.calls).toEqual([[connected]]);
+    f.client.close();
   });
   it("never forwards source, private paths, or malformed Vite payloads to the editor", () => {
     expect(parseDevelopmentHmrSignal(JSON.stringify({type:"full-reload",path:"/private"}))).toBe("full-reload");

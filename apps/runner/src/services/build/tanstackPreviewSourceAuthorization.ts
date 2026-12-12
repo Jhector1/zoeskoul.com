@@ -13,6 +13,16 @@ export function authorizeTanstackPreviewSource(
   request: ProductionBuildJobRequestV1,
   secret: string | undefined = process.env.ZOEBUILD_DEPENDENCY_APPROVAL_SECRET,
 ): void {
+  if(request.browserChecks!==undefined)throw new Error("Functional checks are candidate-only.");
+  authorizeTanstackBuildDependencies(request, secret);
+}
+
+/** Shared signed dependency gate. Worker functional evidence remains subject
+ * to its own route admission; native preview never accepts those checks. */
+export function authorizeTanstackBuildDependencies(
+  request: ProductionBuildJobRequestV1,
+  secret: string | undefined = process.env.ZOEBUILD_DEPENDENCY_APPROVAL_SECRET,
+): void {
   assertTanstackWorkerBuildRequest(request);
   const files = new Map<string, string>();
   for (const file of request.files) {
@@ -33,12 +43,4 @@ export function authorizeTanstackPreviewSource(
     approval,
     secret,
   });
-}
-
-/** This is not a customer rollout switch. The operator must explicitly enable
- * the isolated test runtime after Ubuntu security acceptance; disabled by default. */
-export function assertTanstackPreviewStartupEnabled(
-  value: string | undefined = process.env.ZOEBUILD_TANSTACK_PREVIEW_START_ENABLED,
-): void {
-  if (value !== "true") throw new Error("TanStack preview startup is not activated on this Runner.");
 }

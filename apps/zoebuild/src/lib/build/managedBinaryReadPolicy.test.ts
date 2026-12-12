@@ -73,8 +73,9 @@ describe("AI4B4E2F opt-in canonical reads",()=>{
     const history=readFileSync(join(dir,"app/api/build/projects/[buildProjectId]/source-history/route.ts"),"utf8");
     const adapter=readFileSync(join(import.meta.dirname,"prismaManagedBinaryRead.ts"),"utf8");
     const loader=readFileSync(join(import.meta.dirname,"readBuildProjects.ts"),"utf8");
-    expect(loader).toContain('process.env.ZOEBUILD_MANAGED_R2_READS === "1"');
     expect(loader).toContain("readCanonicalOwnedBuildWorkspace({");
+    expect(adapter).toContain("isManagedBinaryReadCutoverEnabled(): boolean");
+    expect(adapter).toContain("return true;");
     expect(preview).not.toContain("readCanonicalOwnedBuildWorkspace(");
     expect(preview.match(/parseBuildWorkspaceMutation\(project.workspace\)/g)).toHaveLength(2);
     expect(history.match(/readCanonicalOwnedBuildWorkspace\(/g)).toHaveLength(2);
@@ -84,6 +85,6 @@ describe("AI4B4E2F opt-in canonical reads",()=>{
     expect(history).toContain("if (managed) return \"protected\" as const;");
     expect(adapter).toContain("createPrismaManagedBinaryPort(input.client)");
     expect(adapter).toContain("readObject: input.readObject ?? readManagedBinaryR2Object");
-    expect(adapter).toContain("ZOEBUILD_MANAGED_R2_READS");
+    expect(adapter).not.toContain("ZOEBUILD_MANAGED_R2_READS");
   });
 });

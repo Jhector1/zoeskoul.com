@@ -94,3 +94,9 @@ describe("real Builder billing verification semantics",()=>{
     expect(builderSandboxMode("whsec_test")).toBe("missing");
   });
 });
+
+it("recognizes verified live payment only in the explicit live presentation mode",()=>{
+ const live={...base,mode:"live" as const};expect(builderFlowPassed(live,"live")).toBe(true);
+ expect(builderFlowPassed(base,"live")).toBe(false);expect(builderFlowPassed({...live,webhookProcessed:false},"live")).toBe(false);
+ expect(builderFlowPassed({...live,generateGrant:false},"live")).toBe(false);
+});

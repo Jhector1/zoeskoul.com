@@ -6,8 +6,6 @@ import {revokeOwnedDevelopmentPreviewGrants} from "@/lib/build/reactPreviewDevel
 export const runtime="nodejs";export const dynamic="force-dynamic";
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string;previewId:string}>}) {
  const id=crypto.randomUUID();
- if(process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_DURABLE_GRANT_ENABLED!=="true")
-  return response(id,{ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404);
  if(!enforceSameOriginPost(req))return response(id,{ok:false,code:"BUILD_FORBIDDEN"},403);
  // Revocation does not accept source files, actor credentials or other input.
  if(req.body || (req.headers.get("content-length") && req.headers.get("content-length")!=="0"))

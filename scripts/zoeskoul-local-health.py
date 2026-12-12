@@ -218,7 +218,7 @@ out['runnerIngressHttp']=int(s) if rc==0 and re.fullmatch(r'\d{3}',s) else None
 NODE=r"""
 (async()=>{
  const p=process.env, pool=p.RUNNER_EXECUTION_POOL;
- const r={pool:['zoebuild','zoeskoul-learning'].includes(pool)?pool:'other',workerVerificationEnabled:p.ZOEBUILD_GENERAL_WORKER_VERIFICATION==='1',authorityConfigured:!!p.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET,authorityUrlConfigured:!!p.ZOEBUILD_PREVIEW_AUTHORITY_URL,developmentStartEnabled:p.ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED==='true',runnerSecretConfigured:!!p.RUNNER_SHARED_SECRET};
+ const r={pool:['zoebuild','zoeskoul-learning'].includes(pool)?pool:'other',workerVerificationEnabled:p.ZOEBUILD_GENERAL_WORKER_VERIFICATION==='1',authorityConfigured:!!p.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET,authorityUrlConfigured:!!p.ZOEBUILD_PREVIEW_AUTHORITY_URL,runnerSecretConfigured:!!p.RUNNER_SHARED_SECRET};
  // Read the already-authenticated deployment snapshot; never export the response body.
  async function check(path,headers={}){
    try {
@@ -238,9 +238,7 @@ NODE=r"""
    // All values come from the effective container environment, not Compose files.
    const flags={
      startup:p.ZOEBUILD_TANSTACK_PREVIEW_START_ENABLED==='true',
-     developmentStart:p.ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED==='true',
      developmentRead:p.ZOEBUILD_DEVELOPMENT_PREVIEW_READ_ENABLED==='true',
-     developmentUpdate:p.ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED==='true',
      previewHmr:p.ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED==='true',
      hmrGateway:p.ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED==='true',
      binaryHmr:p.ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED==='true',

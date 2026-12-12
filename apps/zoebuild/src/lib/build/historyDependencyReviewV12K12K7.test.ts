@@ -20,7 +20,8 @@ describe("V12K12K7 version selection, dependency review, and delete policy",()=>
   expect(view).toContain('onClick={()=>requestAction("delete",revision.version)}');
   expect(view).toContain('else void deleteVersion(version)');
   const restore=read("./restoreSavedReactVersion.ts");
-  expect(restore).toContain("createRevision: false");
+  expect(restore).toContain("revisionNote: tanstack ? ORDINARY_HISTORY_RESTORE_NOTE : undefined");
+  expect(read("../../app/api/build/projects/[buildProjectId]/source-history/route.ts")).toContain("...MANAGED_INTERNAL_HISTORY_NOTES,ORDINARY_HISTORY_RESTORE_NOTE");
  });
  it("server deletes only owner-scoped unreferenced non-current snapshots",()=>{
   const route=read("../../app/api/build/projects/[buildProjectId]/source-history/route.ts");

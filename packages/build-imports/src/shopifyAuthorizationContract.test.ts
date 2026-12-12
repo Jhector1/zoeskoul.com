@@ -7,6 +7,7 @@ import {
 import {
   getShopifyCommerceAccessScopes,
   SHOPIFY_COMMERCE_ACCESS_SCOPES,
+  SHOPIFY_CONTENT_READ_SCOPES, SHOPIFY_FILE_PUBLISH_SCOPES,
   type ShopifyAuthorizationCredential,
   type ShopifyAuthorizationPort,
   type ShopifyAuthorizationRefreshRequest,
@@ -34,6 +35,8 @@ describe(
       },
     );
 
+    it("requests separate file read and write scopes for explicitly approved publishing",()=>{expect(SHOPIFY_FILE_PUBLISH_SCOPES).toEqual(["read_files","write_files"]);});
+    it("keeps content read permissions optional and grants no write scope",()=>{expect(SHOPIFY_CONTENT_READ_SCOPES).toEqual(["read_files","read_metaobjects","read_metaobject_definitions","unauthenticated_read_metaobjects","unauthenticated_read_content"]);expect(SHOPIFY_CONTENT_READ_SCOPES.every(s=>!s.includes("write"))).toBe(true);});
     it(
       "requires renewable offline authorization metadata when tokens expire",
       () => {

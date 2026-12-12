@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
-const intentRoute = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/intent/route.ts", import.meta.url), "utf8");
-const editRoute = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts", import.meta.url), "utf8");
+const intentRoute = readFileSync(new URL("./zoeAssistantIntentService.ts", import.meta.url), "utf8");
+const editRoute = readFileSync(new URL("./zoeAssistantEditService.ts", import.meta.url), "utf8");
 
 // These contracts protect the model handoff, not the actual model's future choices.
 describe("V12K9B semantic architecture handoff", () => {

@@ -4,6 +4,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   createCloudflareR2PrivateObjectStore,
+  createCloudflareR2MediaInventoryReader,
+  createCloudflareR2ThumbnailInventoryReader,
+  createCloudflareR2PublishInventoryReader,
+  createCloudflareR2NativeReclamationStore,
   createCloudflareR2VariantStore,
   createCloudflareR2ThumbnailStore,
   createCloudflareR2PublishBundleStore,
@@ -17,6 +21,24 @@ const FILE_NAME = "zoebuild-media-r2.json";
 /** Trusted media service only: never invoked by generated code or an unauthenticated route. */
 export function createZoeBuildPrivateR2ObjectStore(): BuildMediaPrivateObjectStore {
   return createCloudflareR2PrivateObjectStore(readPrivateR2Configuration(FILE_NAME));
+}
+
+/** Read-only private media metadata; only trusted owner-scoped catalog callers. */
+export function createZoeBuildMediaInventoryReader() {
+  return createCloudflareR2MediaInventoryReader(readPrivateR2Configuration(FILE_NAME));
+}
+
+/** Separate owner-scoped reconciliation ports; no download or mutation. */
+export function createZoeBuildThumbnailInventoryReader() {
+  return createCloudflareR2ThumbnailInventoryReader(readPrivateR2Configuration(FILE_NAME));
+}
+export function createZoeBuildPublishInventoryReader() {
+  return createCloudflareR2PublishInventoryReader(readPrivateR2Configuration("zoebuild-publish-r2.json"));
+}
+
+/** Server-owned, journal-authorized native reclamation only. */
+export function createZoeBuildNativeReclamationStore() {
+  return createCloudflareR2NativeReclamationStore(readPrivateR2Configuration(FILE_NAME));
 }
 
 /** Separate trusted derivative namespace in the same private media bucket. */

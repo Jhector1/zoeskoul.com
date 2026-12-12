@@ -12,11 +12,11 @@ export function buildZoeImageReferenceEvidence(input: {
   const sourcePaths=new Set(input.sourcePaths);
   const seen=new Set<string>();
   const items=input.catalog.flatMap(asset=>{
-    if(asset.kind!=="image" || asset.origin!=="generated" || asset.mimeType!=="image/png" ||
+    if(asset.kind!=="image" || !["generated","uploaded"].includes(asset.origin) || !["image/png","image/jpeg","image/webp"].includes(asset.mimeType) ||
        !/^asset_[a-f0-9]{32}$/.test(asset.id) || seen.has(asset.id))return [];
     seen.add(asset.id);
     const path=`public/images/${asset.id}.png`;
-    return [{assetId:asset.id,width:asset.width,height:asset.height,
+    return [{assetId:asset.id,origin:asset.origin,mimeType:asset.mimeType,width:asset.width,height:asset.height,
       altText:asset.altText?.slice(0,300)??null,
       recentConversation:recent.includes(asset.id),
       applicationPath:sourcePaths.has(path)?path:null}];

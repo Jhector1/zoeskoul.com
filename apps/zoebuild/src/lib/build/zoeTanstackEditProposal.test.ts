@@ -1,3 +1,4 @@
+import { REGISTERED_FULLSTACK_MANIFEST } from "@zoeskoul/build-preparation";
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { prepareTanstackReviewedEdit, resolveTanstackRequestedPage, zoeTanstackEditRuntimeGate } from "./zoeTanstackEditProposal";
@@ -76,4 +77,41 @@ describe("P3B7E4B1 trusted TanStack edit review assembly",()=>{
     expect(zoeTanstackEditRuntimeGate("react-vite-v1")).toMatchObject({status:422,code:"BUILD_EDIT_STACK_UNSUPPORTED"});
     expect(zoeTanstackEditRuntimeGate(null)).toMatchObject({status:422,code:"BUILD_EDIT_STACK_UNSUPPORTED"});
   });
+});
+
+
+describe("authoritative draft operation classification",()=>{
+  it("repairs misleading model flags using the owned base, without editing the base",()=>{
+    const workspace=ws();
+    const original=structuredClone(workspace);
+    const drafts=[
+      {path:"src/routes/index.tsx",content:page("/","Store"),create:true},
+      {path:"src/components/Cart.tsx",content:"export const Cart=()=> <aside>Cart</aside>",create:false},
+    ];
+    const proposal=prepareTanstackReviewedEdit({workspace,baseVersion:2,summary:"Store",drafts,
+      fullyInspectedPaths:["src/routes/index.tsx"],requestedPage:"/"});
+    expect(proposal.edits[0]).toMatchObject({path:drafts[0]!.path,beforePreview:page("/","Home"),content:drafts[0]!.content});
+    expect(proposal.edits[0]?.create).toBeUndefined();
+    expect(proposal.edits[1]?.create).toBe(true);
+    expect(workspace).toEqual(original);
+    expect(drafts[0]?.create).toBe(true);
+  });
+  it("does not let a create flag bypass inspection or replace protected source",()=>{
+    const base={workspace:ws(),baseVersion:2,summary:"Store",fullyInspectedPaths:["src/routes/blog/index.tsx"]};
+    expect(()=>prepareTanstackReviewedEdit({...base,drafts:[{path:"src/routes/index.tsx",content:page("/","Store"),create:true}]})).toThrow(expect.objectContaining({code:"BUILD_EDIT_INSPECTION_REQUIRED"}));
+    for(const path of ["src/server/checkout.server.ts","src/routes/api.orders.ts","src/routes/__root.tsx"]){
+      expect(()=>prepareTanstackReviewedEdit({...base,fullyInspectedPaths:[...base.fullyInspectedPaths,path],drafts:[{path,content:"export const bad=1",create:true}]})).toThrow(expect.objectContaining({code:"BUILD_TANSTACK_SOURCE_UNSAFE"}));
+    }
+  });
+});
+
+it("canonicalizes only equivalent full-stack dependency drafts before exact candidate hashing",()=>{
+  const pkg=JSON.parse(REGISTERED_FULLSTACK_MANIFEST);const starter=structuredClone(pkg);
+  delete starter.dependencies["@prisma/adapter-pg"];delete starter.dependencies["@prisma/client"];delete starter.dependencies.pg;delete starter.devDependencies.prisma;delete starter.devDependencies["@types/pg"];
+  const base=fixture({...files(),"package.json":JSON.stringify(starter)});
+  const changed=JSON.stringify(Object.fromEntries(Object.entries(pkg).reverse()));
+  const input={workspace:base,baseVersion:1,summary:"Build inventory",fullyInspectedPaths:["package.json"],sourceScope:"standalone-draft" as const};
+  expect(prepareTanstackReviewedEdit({...input,drafts:[editable("package.json",changed)]}).edits[0]?.content).toBe(REGISTERED_FULLSTACK_MANIFEST);
+  pkg.dependencies.lodash="4.17.21";const custom=JSON.stringify(pkg);
+  expect(prepareTanstackReviewedEdit({...input,drafts:[editable("package.json",custom)]}).edits[0]?.content).toBe(custom);
 });

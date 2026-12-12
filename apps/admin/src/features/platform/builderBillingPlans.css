@@ -1,0 +1,22 @@
+.builder-plan-admin { font-size: 13px; max-width: 980px; }
+.builder-plan-admin h1 { font-size: 18px; margin: 0 0 6px; }
+.builder-plan-admin h2 { font-size: 14px; margin: 16px 0 6px; }
+.builder-plan-admin p { margin: 6px 0; }
+.builder-plan-table { overflow-x: auto; margin: 10px 0; }
+.builder-plan-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.builder-plan-table th, .builder-plan-table td { padding: 6px; border-bottom: 1px solid currentColor; border-bottom-color: color-mix(in srgb, currentColor 14%, transparent); }
+.builder-plan-table tbody th { text-transform: capitalize; }
+.builder-plan-table input, .builder-plan-table select { font-size: 12px; padding: 5px; width: 100%; min-width: 100px; }
+.builder-plan-revision { padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+.builder-plan-revision small { display: block; opacity: .8; font-size: 11px; }
+
+.builder-capability-admin { margin-top: 20px; padding-top: 12px; border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.builder-capability-heading, .builder-capability-actions, .builder-capability-history { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.builder-capability-heading h2 { margin: 0; }
+.builder-capability-table thead th:not(:first-child), .builder-capability-table td { text-align: center; }
+.builder-capability-table thead th { text-transform: capitalize; }
+.builder-capability-table input[type="checkbox"] { width: 15px; min-width: 0; height: 15px; margin: 0; vertical-align: middle; }
+.builder-capability-off { display: block; font-size: 10px; opacity: .7; }
+.builder-capability-actions { justify-content: flex-end; }
+.builder-capability-actions label { display: flex; align-items: center; gap: 5px; }
+.builder-capability-history strong, .builder-capability-admin code { overflow-wrap: anywhere; }

@@ -80,13 +80,14 @@ function conflict(e:unknown):never {
 
 /** Persist an exact immutable intent. Replay reads the same historical journal,
  * never creates a new operation or authorizes provider dispatch. */
-export async function beginHostedPublication(client:PrismaClient,input:Begin):Promise<HostedPublicationRecord> {
+export async function beginHostedPublication(client:PrismaClient,input:Begin,options:Readonly<{existingOnly?:boolean}>={}):Promise<HostedPublicationRecord> {
   const filter=where(input);validate(input);
   try{return await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:filter,select:projectFields});
     if(!p||p.id!==input.projectId||p.status==="archived"||p.stackId!=="tanstack-start-v1"||p.codeProject.archivedAt!==null) fail("PROJECT_INELIGIBLE");
     const existing=await tx.buildHostedPublicationOperation.findFirst({where:{id:input.operationId,buildProjectId:p.id,requestedByOwnerId:input.ownerId}});
     if(existing){if(!sameIntent(existing,input)) fail("OPERATION_ID_REUSED");return record(existing);}
+    if(options.existingOnly) fail("NOT_FOUND");
     if((p.hostedActivation?.generation??0n)!==input.expectedGeneration) fail("STALE_GENERATION");
     const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:p.id,completedAt:null},select:{id:true}});
     if(pending) fail("OPERATION_PENDING");

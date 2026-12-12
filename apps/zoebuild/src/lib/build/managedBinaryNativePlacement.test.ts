@@ -1,6 +1,8 @@
 import {createHash} from "node:crypto";
 import {describe,it,expect,vi} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import {hasUnpublishedZoeMediaReferences} from "./zoeMediaPreviewReference";
+import {verifyAppliedZoeNativeMediaEdits} from "./zoeMediaPlacement";
 import {prepareManagedNativePlacement,readNativePlacementReferences} from "./managedBinaryNativePlacement";
 import {stageCanonicalFullIDEImages} from "./managedBinaryStaging";
 import {prepareAndCommitManagedBinaryRevision,loadHydratedManagedBinaryRevision,type ManagedBinaryAtomicCommit,type ManagedBinaryAtomicSourcePort} from "./managedBinaryCommit";
@@ -81,4 +83,56 @@ describe("native optimized media placement on existing FullIDE and source writer
     const f=fixture("video-mobile-v1",5*1024*1024);const workspace={...f.workspace,nodes:[...f.workspace.nodes,{id:"node_other",kind:"file" as const,name:"large.png",parentId:null,content:"",createdAt:1,updatedAt:1,binary:{encoding:"base64" as const,data:"",sizeBytes:4*1024*1024,mimeType:"image/png"}}]};
     expect(()=>prepareManagedNativePlacement({scope,workspace,variants:[f.selected],timestamp:2})).toThrow("MANAGED_NATIVE_WORKSPACE_LIMIT");
   });
+});
+
+describe("recurring canonical catalog placement",()=>{
+  it("reuses an exact native node without duplicating its binary or uploading again",async()=>{
+    const f=fixture("image-card-v1"),first=f.make(),upload=noUpload(),journal=noUpload();
+    const v5=await stageCanonicalFullIDEImages({scope,previous:prior,baseVersion:4,nodes:first.workspace.nodes,verifiedVariants:first.verifiedVariants,upload,journal});
+    const workspace={...first.workspace,nodes:first.workspace.nodes.map(n=>n.id==="node_entry"&&n.kind==="file"?{...n,content:f.workspace.nodes[0]!.kind==="file"?f.workspace.nodes[0]!.content:""}:n)};
+    const second=prepareManagedNativePlacement({scope,workspace,variants:[f.selected],timestamp:3});
+    expect(second.workspace.nodes.filter(n=>n.kind==="file"&&n.binary)).toHaveLength(1);
+    expect(second.verifiedVariants).toEqual(first.verifiedVariants);
+    const v6=await stageCanonicalFullIDEImages({scope,previous:v5.revision,baseVersion:5,nodes:second.workspace.nodes,verifiedVariants:second.verifiedVariants,upload,journal});
+    expect(v6.revision.bindings).toEqual(v5.revision.bindings);expect(upload).not.toHaveBeenCalled();expect(journal).not.toHaveBeenCalled();
+  });
+  it("adds a second profile to an already managed head with both immutable pins",async()=>{
+    const f=fixture("image-card-v1"),first=f.make(),g=fixture("image-hero-v1"),upload=noUpload(),journal=noUpload();
+    const v5=await stageCanonicalFullIDEImages({scope,previous:prior,baseVersion:4,nodes:first.workspace.nodes,verifiedVariants:first.verifiedVariants,upload,journal});
+    const workspace={...first.workspace,nodes:first.workspace.nodes.map(n=>n.id==="node_entry"&&n.kind==="file"?{...n,content:n.content+`\nconst hero=import.meta.env.BASE_URL+'${g.selected.reference.path}';`}:n)};
+    const next=prepareManagedNativePlacement({scope,workspace,variants:[g.selected],timestamp:3});
+    const v6=await stageCanonicalFullIDEImages({scope,previous:v5.revision,baseVersion:5,nodes:next.workspace.nodes,verifiedVariants:next.verifiedVariants,upload,journal});
+    expect(v6.revision.bindings).toHaveLength(2);expect(v5.revision.bindings).toHaveLength(1);
+    expect(readNativePlacementReferences(next.workspace)).toEqual([]);expect(hasUnpublishedZoeMediaReferences(next.workspace)).toBe(false);expect(upload).not.toHaveBeenCalled();
+  });
+  it("refuses a colliding modified native node even when its claimed checksum is unchanged",()=>{
+    const f=fixture("image-card-v1"),first=f.make(),id=first.verifiedVariants[0]!.nodeId;
+    const workspace={...first.workspace,nodes:first.workspace.nodes.map(n=>n.id==="node_entry"&&n.kind==="file"?{...n,content:`const src='${f.selected.reference.path}';`}:n.id===id&&n.kind==="file"&&n.binary?{...n,binary:{...n.binary,data:Buffer.alloc(n.binary.sizeBytes).toString("base64")}}:n)};
+    expect(()=>prepareManagedNativePlacement({scope,workspace,variants:[f.selected],timestamp:3})).toThrow("MANAGED_NATIVE_PATH_CONFLICT");
+  });
+});
+
+
+it("hydrates exactly the approved edits after the canonical native conversion and rejects altered bytes",async()=>{
+  const f=fixture("image-card-v1"),candidate=f.make();
+  const old=f.workspace.nodes.find(n=>n.kind==="file");const saved=candidate.workspace.nodes.find(n=>n.id==="node_entry");
+  if(old?.kind!=="file"||saved?.kind!=="file")throw Error("fixture");
+  const edits=[{path:"index.tsx",content:old.content}];
+  expect(await verifyAppliedZoeNativeMediaEdits(candidate.workspace,edits)).toEqual([{path:"index.tsx",content:saved.content}]);
+  expect(edits[0]?.content).toBe(old.content);
+  const nodes=candidate.workspace.nodes.map(n=>n.kind==="file"&&n.binary?{...n,binary:{...n.binary,data:Buffer.alloc(n.binary.sizeBytes).toString("base64")}}:n);
+  await expect(verifyAppliedZoeNativeMediaEdits({...candidate.workspace,nodes},edits)).rejects.toThrow("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
+});
+
+it("converts root-relative native image and video references and verifies saved bytes",async()=>{
+ for(const profile of ["image-card-v1","video-mobile-v1"]){
+  const f=fixture(profile);const text=`const media=publicAssetUrl("/${f.selected.reference.path}");`;
+  const workspace={...f.workspace,nodes:f.workspace.nodes.map(n=>n.id==="node_entry"&&n.kind==="file"?{...n,content:text}:n)};
+  const result=prepareManagedNativePlacement({scope,workspace,variants:[f.selected],timestamp:2});
+  const edits=await verifyAppliedZoeNativeMediaEdits(result.workspace,[{content:text}]);
+  const saved=result.workspace.nodes.find(n=>n.id==="node_entry");
+  if(saved?.kind!=="file")throw Error("Expected saved entry");
+  expect(edits[0]!.content).toBe(saved.content);
+  expect(edits[0]!.content).toContain('publicAssetUrl("/');
+ }
 });

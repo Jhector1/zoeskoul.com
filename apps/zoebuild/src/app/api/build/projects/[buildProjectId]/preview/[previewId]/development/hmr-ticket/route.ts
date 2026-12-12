@@ -14,8 +14,6 @@ export async function POST(request: Request, context: {
   params: Promise<{ buildProjectId: string; previewId: string }>;
 }) {
   const requestId = crypto.randomUUID();
-  if (process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED !== "true")
-    return response(requestId, { ok: false, code: "BUILD_PREVIEW_NOT_FOUND" }, 404);
   if (!enforceSameOriginPost(request))
     return response(requestId, { ok: false, code: "BUILD_FORBIDDEN" }, 403);
   try {

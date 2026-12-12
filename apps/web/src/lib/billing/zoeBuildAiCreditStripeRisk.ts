@@ -15,6 +15,11 @@ export type ZoeBuildStripeRiskDeps = Readonly<{
     paid: boolean; captured: boolean; currency: string;
     amount: number; amountRefunded: number; disputed: boolean;
   }>>;
+  // Production adapter must durably record risk before any funded-lot lookup.
+  recordPaymentRisk(input: Readonly<{
+    paymentIntentId: string; chargeId: string; stripeEventId: string;
+    kind: "refund" | "dispute";
+  }>): Promise<unknown>;
   findFundingLot(sourceKey: string): Promise<{userId: string} | null>;
   freezeRisk(input: Readonly<{
     sourceKey: string; stripeEventId: string; kind: "refund" | "dispute";
@@ -107,6 +112,13 @@ async function applyCurrentRisk(args: {
       !Number.isSafeInteger(charge.amountRefunded) || charge.amountRefunded < 0 ||
       charge.amountRefunded > charge.amount) refuse("AI_CREDIT_CHARGE_LOOKUP_MISMATCH");
   const sourceKey = `stripe:zoebuild:pi:${charge.paymentIntentId!}`;
+  // Observe risk before searching for funding. If fulfillment wins the shared
+  // lock, its committed lot is visible to the subsequent lookup. If risk wins,
+  // future subscription fulfillment refuses this payment identity.
+  if (kind === "dispute" || args.refundActive || charge.amountRefunded > 0) {
+    await deps.recordPaymentRisk({paymentIntentId: charge.paymentIntentId!, chargeId,
+      stripeEventId: event.id, kind});
+  }
   const lot = await deps.findFundingLot(sourceKey);
   if (!lot) return {kind: "not_zoebuild" as const};
   // Test and live Stripe risk events follow the SAME validated accounting path.

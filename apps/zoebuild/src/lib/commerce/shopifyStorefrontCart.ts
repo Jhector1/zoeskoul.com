@@ -3,7 +3,7 @@ import "server-only";
 import type { CommerceCartItem } from "./commerceRuntimeContracts";
 import { createShopifyStorefrontGraphql } from "./shopifyStorefrontGraphql";
 import {
-  array, failDomain, moneyMinor, nonNegativeInt, object,
+  array, failDomain, moneyMinor, nonNegativeInt, object, optionalString,
   positiveInt, rejectUserErrors, remoteCartId, shopifyGid, string,
 } from "./shopifyStorefrontDomain";
 
@@ -58,8 +58,12 @@ function cart(value: unknown, expectedId?: string): ShopifyRemoteCartSnapshot {
     const line = object(node);
     const merchandise = object(line.merchandise);
     const merchandiseId = shopifyGid(merchandise.id, "ProductVariant");
-    const lineId = string(line.id, 512);
-    if (!/^gid:\/\/shopify\/(?:CartLine|BaseCartLine)\/[A-Za-z0-9_-]+$/.test(lineId)) failDomain();
+    // Shopify Storefront IDs may be parameterized by the owning cart token.
+    // Preserve the complete provider-issued ID for subsequent mutations.
+    const lineId = string(line.id, 4096);
+    const match = /^gid:\/\/shopify\/(?:CartLine|BaseCartLine)\/[A-Za-z0-9_-]+(?:\?cart=([A-Za-z0-9_-]+))?$/.exec(lineId);
+    const owningCartToken = id.slice("gid://shopify/Cart/".length).split("?", 1)[0];
+    if (!match || (match[1] !== undefined && match[1] !== owningCartToken)) failDomain();
     const quantity = positiveInt(line.quantity, 1000);
     const cost = object(line.cost);
     const unit = moneyMinor(cost.amountPerQuantity, subtotal.currency);
@@ -71,7 +75,7 @@ function cart(value: unknown, expectedId?: string): ShopifyRemoteCartSnapshot {
       quantity,
       title: string(product.title, 512),
       variantTitle: string(merchandise.title, 512),
-      sku: merchandise.sku == null ? null : string(merchandise.sku, 256),
+      sku: optionalString(merchandise.sku, 256),
       unitPriceMinor: unit.minor,
       lineTotalMinor: total.minor,
     };

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const route = readFileSync(fileURLToPath(new URL(
-  "../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",
+  "./zoeAssistantEditService.ts",
   import.meta.url
 )), "utf8");
 

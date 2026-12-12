@@ -19,6 +19,7 @@ export type ZoeActionReceipt =
   | Readonly<{kind:"settings-opened";providerName:string;setupAvailable:boolean}>
   | Readonly<{kind:"source-proposed";summary:string;fileCount:number}>
   | Readonly<{kind:"source-saved";sourceVersion:number}>
+  | Readonly<{kind:"agent-commit-verified";sourceVersion:number}>
   | Readonly<{kind:"source-verified";sourceVersion:number;verifiedPaths:readonly string[];productionBuild?:"passed"|"not-run"}>
   | Readonly<{kind:"source-sync-unverified"}>
   | Readonly<{kind:"plan-applied";sourceVersion:number}>;
@@ -34,6 +35,8 @@ export function describeZoeActionReceipt(receipt: ZoeActionReceipt):string {
       return `I've prepared changes for ${receipt.fileCount} ${receipt.fileCount===1?"file":"files"}: ${receipt.summary}. Review the proposal before applying it; your saved source hasn't changed.`;
     case "source-saved":
       return `Saved your approved changes as source version ${receipt.sourceVersion}. I'm checking the saved files now.`;
+    case "agent-commit-verified":
+      return `Verified changes saved as version ${receipt.sourceVersion}. Live preview updates separately. This does not publish the site.`;
     case "source-verified":
       if (receipt.productionBuild === "not-run")
         return `Verified ${receipt.verifiedPaths.length} saved ${receipt.verifiedPaths.length===1?"file":"files"} in version ${receipt.sourceVersion}. Live preview updates separately. Production build not run.`;

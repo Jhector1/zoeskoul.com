@@ -1,6 +1,6 @@
 import {webcrypto} from "node:crypto";
 import {describe, expect, it} from "vitest";
-import {getOrCreateAiBrowserAttempt, completeAiBrowserAttempt,
+import {getOrCreateAiBrowserAttempt, completeAiBrowserAttempt, hasUnrecoverableAiHold,
   type AiBrowserStorage} from "./aiBrowserAttemptRecovery";
 
 const base = {
@@ -19,6 +19,17 @@ function storage():AiBrowserStorage {
 if (!globalThis.crypto?.subtle) Object.defineProperty(globalThis,"crypto",{value:webcrypto,configurable:true});
 
 describe("V12K3B actual AI browser-attempt recovery",()=>{
+  it("blocks known held missing or expired results but not recoverable or unsettled in-flight work",()=>{
+    const row={status:"reserved",reconciliationCase:true,result:"missing"};
+    const audit=(operation:unknown)=>({ok:true,state:"held",operations:[operation]});
+    expect(hasUnrecoverableAiHold(audit(row))).toBe(true);
+    expect(hasUnrecoverableAiHold(audit({...row,result:"expired"}))).toBe(true);
+    expect(hasUnrecoverableAiHold(audit({...row,result:"present"}))).toBe(false);
+    expect(hasUnrecoverableAiHold(audit({...row,reconciliationCase:false}))).toBe(false);
+    expect(hasUnrecoverableAiHold(audit({...row,status:"settled"}))).toBe(false);
+    expect(hasUnrecoverableAiHold(null)).toBe(false);
+    expect(hasUnrecoverableAiHold({ok:false,state:"held",operations:[row]})).toBe(false);
+  });
   it("replays the exact original conversation, ignoring newer chat after refresh",async()=>{
     const mem=storage();
     const first=await getOrCreateAiBrowserAttempt({...base,storage:mem,now:1000000});
@@ -40,4 +51,13 @@ describe("V12K3B actual AI browser-attempt recovery",()=>{
     await expect(getOrCreateAiBrowserAttempt({...base,storage:mem,
       conversation:["x".repeat(1001)]})).rejects.toThrow("AI_ATTEMPT_CONVERSATION_INVALID");
   });
+});
+
+it("binds an initial attempt to the retained exact operation, rejecting conflicting identities",async()=>{
+  const mem=storage(),exact="ce78ae1f-df50-49f6-9a20-a8789d2f7a0c";
+  const first=await getOrCreateAiBrowserAttempt({...base,storage:mem,exactOperationId:exact,now:1000000});
+  expect(first).toMatchObject({id:exact,recovered:false});
+  expect(await getOrCreateAiBrowserAttempt({...base,storage:mem,exactOperationId:exact,now:1000001})).toMatchObject({id:exact,recovered:true});
+  await expect(getOrCreateAiBrowserAttempt({...base,storage:mem,exactOperationId:base.uuid(),now:1000002})).rejects.toThrow("AI_ATTEMPT_IDENTITY_CONFLICT");
+  await expect(getOrCreateAiBrowserAttempt({...base,storage:mem,prompt:"different",exactOperationId:exact,now:1000002})).rejects.toThrow("AI_ATTEMPT_IDENTITY_CONFLICT");
 });

@@ -1,7 +1,9 @@
 "use client";
 
 import {useCallback,useEffect,useRef,useState} from "react";
-import {privateMediaPath,readPrivateMediaPage,type PrivateProjectImage} from "./projectMediaClient";
+import {privateMediaPath,readPrivateProjectMediaPage,type PrivateProjectMedia} from "./projectMediaClient";
+import ShopifyMediaLibrary from "./ShopifyMediaLibrary";
+import {SHOPIFY_PUBLISH_SHOP} from "@/lib/commerce/shopifyFilePublishContract";
 import styles from "./ProjectMediaLibrary.module.css";
 import {ZOE_MEDIA_IMPORT,ZOE_MEDIA_UPDATED} from "./useZoeProjectMediaExplorer";
 
@@ -9,11 +11,16 @@ const MAX_UPLOAD_BYTES=20*1024*1024;
 const SMALL_PREVIEW_BYTES=256*1024;
 
 /** Project-owned images, shared by Code and ZoeAI chat. Never injects an R2/public URL. */
-export default function ProjectMediaLibrary({buildProjectId,context}:{
-  buildProjectId:string;context:"code"|"chat";
-}) {
+type Props={buildProjectId:string;context:"code"|"chat"};
+export default function ProjectMediaLibrary(props:Props){return <ProjectMediaLibraryBody key={props.buildProjectId} {...props}/>;}
+function ProjectMediaLibraryBody({buildProjectId,context}:Props) {
   const [open,setOpen]=useState(false);
-  const [items,setItems]=useState<readonly PrivateProjectImage[]>([]);
+  const [items,setItems]=useState<readonly PrivateProjectMedia[]>([]);
+  const [tab,setTab]=useState<"project"|"shopify">("project");
+  const [publishAsset,setPublishAsset]=useState<string|null>(null);
+  const [publishShop,setPublishShop]=useState("");
+  const [publishConfirmed,setPublishConfirmed]=useState(false);
+  const [publishing,setPublishing]=useState(false);
   const [nextCursor,setNextCursor]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [uploading,setUploading]=useState(false);
@@ -31,7 +38,7 @@ export default function ProjectMediaLibrary({buildProjectId,context}:{
       const endpoint=privateMediaPath(buildProjectId)+(cursor?`?cursor=${encodeURIComponent(cursor)}`:"");
       const response=await fetch(endpoint,{method:"GET",credentials:"same-origin",cache:"no-store"});
       if(!response.ok)throw new Error(response.status===401?"Sign in again to view project images.":"Project images are temporarily unavailable.");
-      const page=readPrivateMediaPage(await response.json(),buildProjectId);
+      const page=readPrivateProjectMediaPage(await response.json(),buildProjectId);
       if(requestEpoch.current!==epoch)return;
       setItems(previous=>replace?page.items:[...previous,...page.items.filter(i=>!previous.some(old=>old.id===i.id))]);
       setNextCursor(page.nextCursor);
@@ -79,6 +86,12 @@ export default function ProjectMediaLibrary({buildProjectId,context}:{
     finally {setUploading(false);if(fileRef.current)fileRef.current.value="";}
   };
 
+  const publish=async()=>{
+    if(!publishAsset||publishing||!publishConfirmed||!SHOPIFY_PUBLISH_SHOP.test(publishShop))return;
+    setPublishing(true);setPublishConfirmed(false);setError(null);setStatus(null);
+    try{const response=await fetch(`/api/build/projects/${encodeURIComponent(buildProjectId)}/commerce/providers/shopify/connection`,{method:"PATCH",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({method:"files.publish",shop:publishShop,confirmed:true,input:{assetId:publishAsset}})});const payload=await response.json();if(!response.ok||payload?.ok!==true){setError(payload?.code==="SHOPIFY_CONTENT_SCOPE_REQUIRED"?"Reconnect Shopify with Files publishing access.":`Upload not confirmed. Inspect Shopify Files before trying again; an earlier request may have completed.${typeof payload?.filename==="string"?` Search: ${payload.filename}`:""}${typeof payload?.operationId==="string"?` Receipt: ${payload.operationId}`:""}`);return;}setStatus(`Shopify file: ${payload.result.id} (${payload.result.status}). Search: ${payload.result.filename}. ${payload.replayed===true?"Previous receipt; check current status in Files.":"Check Files for readiness."} Receipt: ${payload.operationId}. Original retained privately.`);setPublishAsset(null);}
+    catch{setError("Upload outcome unknown. Inspect Shopify Files before trying again.");}finally{setPublishing(false);}
+  };
   return <div className={styles.root} data-zoebuild-project-media={context}>
     <button type="button" ref={triggerRef} className={styles.trigger} aria-haspopup="dialog"
       aria-label={context==="code"?"Open project image assets":"Open project images from ZoeAI chat"}
@@ -86,14 +99,15 @@ export default function ProjectMediaLibrary({buildProjectId,context}:{
       <span aria-hidden="true">▧</span> {context==="code"?"Assets":"Images"}
     </button>
     <dialog ref={dialogRef} className={styles.dialog} aria-label="Private project media library"
-      onClose={()=>{setOpen(false);triggerRef.current?.focus();}}>
+      onCancel={e=>{if(publishing)e.preventDefault();}} onClose={()=>{setOpen(false);setPublishAsset(null);setPublishConfirmed(false);triggerRef.current?.focus();}}>
       <div className={styles.dialogTop}>
         <strong>Project images</strong>
         <div className={styles.toolbar}>
-          <button type="button" className={styles.button} onClick={()=>{dialogRef.current?.close();}} aria-label="Close project images">Close</button>
+          <button type="button" className={styles.button} disabled={publishing} onClick={()=>{dialogRef.current?.close();}} aria-label="Close project images">Close</button>
         </div>
       </div>
-      <section className={styles.panel} aria-label="Images saved to this project">
+      <div className={styles.toolbar} aria-label="Media source"><button type="button" className={styles.button} aria-pressed={tab==="project"} disabled={publishing} onClick={()=>setTab("project")}>Project media</button><button type="button" className={styles.button} aria-pressed={tab==="shopify"} disabled={publishing} onClick={()=>setTab("shopify")}>Shopify Files</button></div>
+      {tab==="shopify"?<ShopifyMediaLibrary key={buildProjectId} buildProjectId={buildProjectId}/>:<section className={styles.panel} aria-label="Images saved to this project">
         <p className={styles.note}>View private images, or explicitly copy a PNG into the application. Use in app requires Save before preview updates; originals remain private in R2.</p>
         <div className={styles.toolbar}>
           <input type="file" accept="image/png" ref={fileRef} className={styles.input}
@@ -110,28 +124,31 @@ export default function ProjectMediaLibrary({buildProjectId,context}:{
         {items.length>0?<div className={styles.grid}>
           {items.map(asset=><div key={asset.id} className={styles.card}>
             <a className={styles.button} href={asset.previewPath} target="_blank" rel="noopener noreferrer"
-              aria-label={`Open private image ${asset.id.slice(-8)}`}>
-              {asset.byteLength<=SMALL_PREVIEW_BYTES
+              aria-label={`Open private ${asset.kind} ${asset.id.slice(-8)}`}>
+              {asset.kind==="image"&&asset.byteLength<=SMALL_PREVIEW_BYTES
                 ?<img className={styles.thumbnail} src={asset.previewPath} alt={asset.altText??"Project image"} loading="lazy" />
                 :<span className={styles.placeholder} aria-hidden="true">▧</span>}
               <span className={styles.cardLabel} title={asset.id}>{asset.altText||asset.id.slice(-12)}</span>
               <span className={styles.cardMeta}>{asset.origin} · {Math.ceil(asset.byteLength/1024)} KB</span>
             </a>
-            {asset.mimeType==="image/png" && asset.byteLength<=5*1024*1024 ? <div className={styles.toolbar}>
-              <button type="button" className={styles.button} onClick={()=>{
+            {asset.kind==="video"?<span className={styles.cardMeta}>Generated video</span>:null}
+            {asset.mimeType!=="image/avif"?<button type="button" className={styles.button} disabled={publishing} onClick={()=>{setPublishAsset(asset.id);setPublishConfirmed(false);setPublishShop("");setStatus(null);setError(null);}}>Publish to Shopify</button>:null}
+            {asset.kind==="image"&&asset.mimeType==="image/png" && asset.byteLength<=5*1024*1024 ? <div className={styles.toolbar}>
+              <button type="button" className={styles.button} disabled={publishing} onClick={()=>{
                 window.dispatchEvent(new CustomEvent(ZOE_MEDIA_IMPORT,{detail:{buildProjectId,assetId:asset.id,replaceSelected:false}}));
                 dialogRef.current?.close();
               }}>Use in app</button>
-              <button type="button" className={styles.button} onClick={()=>{
+              <button type="button" className={styles.button} disabled={publishing} onClick={()=>{
                 window.dispatchEvent(new CustomEvent(ZOE_MEDIA_IMPORT,{detail:{buildProjectId,assetId:asset.id,replaceSelected:true}}));
                 dialogRef.current?.close();
               }}>Replace selected app PNG</button>
             </div>:null}
           </div>)}
         </div>:null}
+        {publishAsset?<div className={styles.card}><strong>Publish selected asset to Shopify Files</strong><code>{publishAsset}</code><label>Confirm actual store hostname <input value={publishShop} disabled={publishing} placeholder="your-store.myshopify.com" onChange={e=>{setPublishShop(e.target.value.trim().toLowerCase());setPublishConfirmed(false);}}/></label><label><input type="checkbox" checked={publishConfirmed} disabled={publishing} onChange={e=>setPublishConfirmed(e.target.checked)}/> I authorize copying this private media into this real Shopify store. It may become publicly accessible.</label><div className={styles.toolbar}><button type="button" className={styles.button} disabled={publishing||!publishConfirmed||!SHOPIFY_PUBLISH_SHOP.test(publishShop)} onClick={()=>void publish()}>{publishing?"Publishing…":"Publish selected asset"}</button><button type="button" className={styles.button} disabled={publishing} onClick={()=>{setPublishAsset(null);setPublishConfirmed(false);}}>Cancel</button></div></div>:null}
         {nextCursor?<button type="button" className={styles.button} disabled={busy}
           onClick={()=>void load(nextCursor,false)}>{busy?"Loading…":"Load more"}</button>:null}
-      </section>
+      </section>}
     </dialog>
   </div>;
 

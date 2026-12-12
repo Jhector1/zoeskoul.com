@@ -41,6 +41,7 @@ const STARTUP_DETAIL_STAGES = [
   "dependency_copy", "detached_attestation", "staging_cleanup",
   "transport_retire", "container_remove", "workspace_reclaim", "cleanup_journal",
   "native_source_authority", "native_runtime_identity", "native_source_recheck", "native_prior_lease_retire",
+  "native_prisma_client_prepare", "native_database_readiness",
 ] as const;
 type StartupDetailStage = typeof STARTUP_DETAIL_STAGES[number];
 

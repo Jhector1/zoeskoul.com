@@ -12,6 +12,10 @@ export function isZoeVideoPlacementUsage(value:unknown):value is ZoeVideoPlaceme
   return value==="video-inline"||value==="video-background";
 }
 const profiles={"image-card":["image-card-v1"],"image-hero":["image-hero-v1"],"video-inline":["video-desktop-v1","video-mobile-v1","video-poster-v1"],"video-background":["video-background-mobile-v1","video-poster-v1"]} as const;
+export function zoeVideoPlacementProfiles(usage:ZoeVideoPlacementUsage){
+  if(!isZoeVideoPlacementUsage(usage))throw Error("MEDIA_PLACEMENT_REFERENCE_INVALID");
+  return profiles[usage];
+}
 const fail=():never=>{throw Error("MEDIA_PLACEMENT_REFERENCE_INVALID");};
 export function readZoeReferencePlacementReferences(assetId:string,usage:unknown,paths:unknown):ZoeMediaPreviewReference[] {
   if(!isZoeReferencePlacementUsage(usage)||!Array.isArray(paths)||paths.length!==profiles[usage].length)return fail();

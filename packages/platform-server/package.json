@@ -9,6 +9,10 @@
     "./prisma": "./src/prisma.ts",
     "./billing/productCatalog": "./src/billing/productCatalog.ts",
     "./billing/subscriptionEligibility": "./src/billing/subscriptionEligibility.ts",
+    "./billing/platformBuilderPaidPeriod": "./src/billing/platformBuilderPaidPeriod.ts",
+    "./billing/platformCapabilityPolicy": "./src/billing/platformCapabilityPolicy.ts",
+    "./billing/platformBuilderPaidAccess": "./src/billing/platformBuilderPaidAccess.ts",
+    "./billing/platformBuilderPaymentRiskBarrier": "./src/billing/platformBuilderPaymentRiskBarrier.ts",
     "./billing/customerOwnership": "./src/billing/customerOwnership.ts",
     "./billing/platformStripeCustomer": "./src/billing/platformStripeCustomer.ts",
     "./billing/platformCheckoutLifecycle": "./src/billing/platformCheckoutLifecycle.ts",
@@ -16,6 +20,7 @@
     "./billing/subscriptionProjection": "./src/billing/subscriptionProjection.ts",
     "./projects/saveCodeProject": "./src/projects/saveCodeProject.ts",
     "./security/buildSecretStore": "./src/security/buildSecretStore.ts",
+    "./projects/standaloneDatabaseCoordinator": "./src/projects/standaloneDatabaseCoordinator.ts",
     "./security/inMemoryRateLimit": "./src/security/inMemoryRateLimit.ts",
     "./security/ratelimit": "./src/security/ratelimit.ts",
     "./server/runnerClient": "./src/server/runnerClient.ts",
@@ -31,6 +36,7 @@
     "./billing/platformCheckoutReservation": "./src/billing/platformCheckoutReservation.ts",
     "./billing/platformBillingRequest": "./src/billing/platformBillingRequest.ts",
     "./billing/platformBuilderPlans": "./src/billing/platformBuilderPlans.ts",
+    "./billing/platformBuilderFreePolicy": "./src/billing/platformBuilderFreePolicy.ts",
     "./billing/platformReservedCheckoutGate": "./src/billing/platformReservedCheckoutGate.ts",
     "./billing/platformSubscriptionOwnership": "./src/billing/platformSubscriptionOwnership.ts",
     "./billing/platformStripeEventEnvironment": "./src/billing/platformStripeEventEnvironment.ts",
@@ -38,7 +44,12 @@
     "./billing/platformStripeProductIdentity": "./src/billing/platformStripeProductIdentity.ts",
     "./billing/platformStripeSubscriptionState": "./src/billing/platformStripeSubscriptionState.ts",
     "./credits/core": "./src/credits/creditLedgerCore.ts",
-    "./credits/transactions": "./src/credits/creditTransactionCore.ts"
+    "./credits/transactions": "./src/credits/creditTransactionCore.ts",
+    "./billing/platformResourceLedger": "./src/billing/platformResourceLedger.ts",
+    "./billing/nativeStorageReconciliation": "./src/billing/nativeStorageReconciliation.ts",
+    "./billing/platformBuilderInvoiceEvidence": "./src/billing/platformBuilderInvoiceEvidence.ts",
+    "./billing/platformBuilderUpgradeSettlement": "./src/billing/platformBuilderUpgradeSettlement.ts",
+    "./billing/platformBuilderUpgradeCommand": "./src/billing/platformBuilderUpgradeCommand.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"

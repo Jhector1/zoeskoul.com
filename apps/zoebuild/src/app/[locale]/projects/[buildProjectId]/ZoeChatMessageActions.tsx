@@ -29,6 +29,7 @@ export default function ZoeChatMessageActions({message, role, savedVersion, onRe
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const reuseLabel = role === "user" ? "Edit as new prompt" : "Ask again as draft";
+  const visibleSavedVersion=Number.isSafeInteger(savedVersion)&&savedVersion!==undefined&&savedVersion>0?savedVersion:undefined;
   useEffect(() => {
     if (!open) return;
     function outside(event: PointerEvent) {
@@ -65,13 +66,13 @@ export default function ZoeChatMessageActions({message, role, savedVersion, onRe
         <button ref={triggerRef} type="button" className={styles.iconButton} aria-label="More message actions"
           aria-expanded={open} onClick={() => setOpen(value => !value)}><ActionIcon name="more"/></button>
       </Tooltip>
-      {savedVersion !== undefined ? <span className={styles.actionStatus} aria-label={`Conversation version ${savedVersion}`}>V{savedVersion}</span> : null}
+      {visibleSavedVersion !== undefined ? <span className={styles.actionStatus} aria-label={`Conversation version ${visibleSavedVersion}`}>V{visibleSavedVersion}</span> : null}
       {status ? <span className={styles.actionStatus} role="status">{status}</span> : null}
     </div>
     {open ? <div className={styles.actionPanel} aria-label="More message actions">
       <button type="button" onClick={() => void copy()}><ActionIcon name="copy"/> Copy message</button>
       {onReusePrompt ? <button type="button" onClick={reuse}><ActionIcon name={role === "user" ? "edit" : "retry"}/> {reuseLabel}</button> : null}
-      {onOpenHistory ? <button type="button" onClick={() => {setOpen(false); onOpenHistory();}}><ActionIcon name="revert"/> {savedVersion === undefined ? "Choose version to revert…" : `Find saved version V${savedVersion}…`}</button> : null}
+      {onOpenHistory ? <button type="button" onClick={() => {setOpen(false); onOpenHistory();}}><ActionIcon name="revert"/> {visibleSavedVersion === undefined ? "Choose version to revert…" : `Find saved version V${visibleSavedVersion}…`}</button> : null}
     </div> : null}
   </div>;
 }

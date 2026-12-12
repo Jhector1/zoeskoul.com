@@ -48,8 +48,8 @@ export function ZoeBuildOverview() {
           <p>Open the Health Center for the current observations and readiness checks.</p>
         </div>
       </Panel>
-      <Panel title="Feature Flags" description="Read-only running configuration and build-time gates, separately from health checks.">
-        <AdminLink className="button button-primary" href="/zoebuild/feature-flags">Open Feature Flags</AdminLink>
+      <Panel title="Capabilities & Policies" description="Database-backed plan capabilities and administrative policy revisions.">
+        <AdminLink className="button button-primary" href="/zoebuild/capabilities">Open Capabilities & Policies</AdminLink>
       </Panel>
       <AdminLink className="inline-link" href="/">All applications</AdminLink>
     </div>
@@ -63,7 +63,6 @@ type HealthReport = {
   observedAt: string | null;
   collection: "fresh" | "stale" | "unavailable";
   checks: HealthCheck[];
-  configuration?: HealthCheck[];
   runtimeChecks?: HealthCheck[];
   capacityChecks?: HealthCheck[];
   lifecycleChecks?: HealthCheck[];
@@ -148,9 +147,6 @@ export function AdminHealthPage({ scope, apiOrigin }: { scope: AdminHealthScope;
       <Panel title="Readiness checks" description="Partial means only the listed infrastructure checks have passed.">
         <HealthCheckRows checks={visibleChecks} />
       </Panel>
-      {current?.collection === "fresh" && current.configuration?.length ? <Panel title="Release configuration" description={current.environment === "production" ? "Effective settings compared with the frozen release targets. Passing flags do not prove runtime readiness." : "Effective settings compared with the local development profile. Passing flags do not prove runtime readiness."}>
-        <HealthCheckRows checks={current.configuration} />
-      </Panel> : null}
       {current?.collection === "fresh" && current.runtimeChecks?.length ? <Panel title="Runtime observations" description="Read-only transport and admission observations from the running service.">
         <HealthCheckRows checks={current.runtimeChecks} />
       </Panel> : null}

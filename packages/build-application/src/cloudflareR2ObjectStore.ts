@@ -3,7 +3,8 @@
  *
  * AWS Signature V4 over native fetch, with no SDK / workspace dependency added.
  * All inputs remain server-owned. This intentionally exposes NO public URLs,
- * upload presigning, deletion, listing or arbitrary S3 commands.
+ * upload presigning, listing or arbitrary S3 commands. A separate trusted
+ * reclamation port supports only native original-object deletion.
  * Media and publish artifacts use separate fixed private key policies.
  */
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
@@ -69,6 +70,33 @@ export function createCloudflareR2PrivateObjectStore(rawConfig: BuildMediaR2Conf
   return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, new Set([...IMAGE_MIME, "video/mp4"])).store;
 }
 
+/** Read-only retained-media reconciliation. No listing, PUT or DELETE is
+ * exposed. HEAD checks object presence and length, not content integrity. */
+export function createCloudflareR2MediaInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
+  const original = createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, IMAGE_MIME);
+  const variant = createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, IMAGE_MIME);
+  return { stat: (key: string) => (key.startsWith("project-media-variants/") ? variant : original).stat(key) };
+}
+
+/** HEAD-only metadata for the other private retained-object namespaces.
+ * Keep the existing key grammars and bucket credentials separate. */
+export function createCloudflareR2ThumbnailInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
+  const {stat} = createPrivateStore(rawConfig, options, THUMBNAIL_KEY, 512 * 1024, new Set(["image/jpeg"]), false);
+  return {stat};
+}
+export function createCloudflareR2PublishInventoryReader(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
+  const {stat} = createPrivateStore(rawConfig, options, PUBLISH_KEY, PUBLISH_BUNDLE_BYTES_LIMIT, new Set(["application/json"]));
+  return {stat};
+}
+
+/** Destructive capability deliberately separate from the ordinary read/put store.
+ * Call only after the server has established a stale, uncommitted upload intent.
+ * The key grammar excludes derivatives, thumbnails and published bundles. */
+export function createCloudflareR2NativeReclamationStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
+  const {removeNative} = createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, IMAGE_MIME);
+  return {removeNative};
+}
+
 /** Separate immutable derivative namespace; original keys remain disallowed. */
 export function createCloudflareR2VariantStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
   return createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, new Set(["image/jpeg","image/webp","video/mp4"])).store;
@@ -100,7 +128,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
   const host = `${config.accountId}.r2.cloudflarestorage.com`;
 
   async function signedRequest(input: Readonly<{
-    method: "GET" | "PUT";
+    method: "GET" | "HEAD" | "PUT" | "DELETE";
     key: string;
     bytes?: Uint8Array;
     mimeType?: string;
@@ -211,5 +239,25 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       return result;
     },
   };
-  return {store, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
+  async function stat(key: string): Promise<bigint | null> {
+    const response = await signedRequest({method: "HEAD", key});
+    try {
+      if (response.status === 404) return null;
+      if (response.status !== 200) throw new BuildMediaR2Error("BUILD_MEDIA_R2_HEAD_FAILED", response.status);
+      const length = response.headers.get("content-length");
+      if (length === null || !/^(0|[1-9][0-9]{0,18})$/.test(length)) refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
+      const bytes = BigInt(length);
+      if (bytes > 9223372036854775807n) refuse("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
+      return bytes;
+    } finally { await response.body?.cancel().catch(() => {}); }
+  }
+  async function removeNative(key: string): Promise<void> {
+    if (keyPattern !== KEY || !/^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/asset_[0-9a-f]{32}\/[0-9a-f]{64}$/.test(key))
+      refuse("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");
+    const response = await signedRequest({method: "DELETE", key});
+    try {
+      if (response.status !== 204) throw new BuildMediaR2Error("BUILD_MEDIA_R2_DELETE_FAILED", response.status);
+    } finally { await response.body?.cancel().catch(() => {}); }
+  }
+  return {store, stat, removeNative, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
 }

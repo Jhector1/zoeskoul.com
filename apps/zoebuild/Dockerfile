@@ -8,23 +8,23 @@ ENV PNPM_HOME=/pnpm \
 WORKDIR /app
 RUN corepack enable \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client \
+    && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client ffmpeg curl gpg \
+    && install -d -m 0755 /usr/share/keyrings \
+    && curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/zoebuild-pgdg.asc \
+    && test "$(gpg --batch --show-keys --with-colons /usr/share/keyrings/zoebuild-pgdg.asc | awk -F: '$1=="fpr" {print $10; exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 \
+    && printf '%s\n' 'Types: deb' 'URIs: https://apt.postgresql.org/pub/repos/apt' 'Suites: bookworm-pgdg' 'Components: main' 'Signed-By: /usr/share/keyrings/zoebuild-pgdg.asc B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8' > /etc/apt/sources.list.d/zoebuild-pgdg.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-18 \
+    && /usr/lib/postgresql/18/bin/pg_dump --version \
+    && /usr/lib/postgresql/18/bin/pg_restore --version \
     && rm -rf /var/lib/apt/lists/*
 COPY . .
-ARG ZOEBUILD_BUILD_NATIVE_HMR=false
-RUN case "$ZOEBUILD_BUILD_NATIVE_HMR" in true|false) ;; *) exit 1 ;; esac \
-    && export NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_PREVIEW_EDITOR_ENABLED="$ZOEBUILD_BUILD_NATIVE_HMR" \
-              NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_PREVIEW_STABLE_URL_ENABLED="$ZOEBUILD_BUILD_NATIVE_HMR" \
-              NEXT_PUBLIC_ZOEBUILD_NATIVE_IFRAME_HMR_ENABLED="$ZOEBUILD_BUILD_NATIVE_HMR" \
-              NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN="https://runner.zoeskoul.com" \
-              NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_HMR_LOCAL_HTTP_ENABLED=false \
-              NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_APPLICATION_RPC_ENABLED=false \
+RUN export NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_HMR_PUBLIC_ORIGIN="https://runner.zoeskoul.com" \
     && export DATABASE_URL="postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder?schema=public" \
     && NODE_ENV=development pnpm install --frozen-lockfile --prod=false \
     && pnpm --filter @zoeskoul/db exec prisma generate \
     && NODE_ENV=development pnpm --filter '@zoeskoul/zoebuild^...' --filter '@zoeskoul/db...' --filter '@zoeskoul/curriculum-registry...' --filter '@zoeskoul/curriculum-runtime...' --fail-if-no-match run --if-present build \
     && NODE_ENV=production pnpm --filter @zoeskoul/zoebuild build \
-    && node apps/zoebuild/scripts/write-release-flag-build-receipt.mjs \
     && mkdir -p /app/apps/zoebuild/.next/cache \
     && chown -R node:node /app/apps/zoebuild/.next
 

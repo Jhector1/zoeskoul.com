@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { provisionShopifyStorefrontAfterOAuth } from "./shopifyStorefrontProvisioning";
 
-function scenario(options: { deny?: boolean; cas?: boolean } = {}) {
+function scenario(options: { deny?: boolean; cas?: boolean; scopes?: string[] } = {}) {
   const secrets = new Map<string, unknown>([["admin-ref", {
     version: 1, kind: "shopify-offline-oauth", buildProjectId: "p", storeId: "s",
     shopHostname: "example.myshopify.com", environment: "test",
@@ -30,11 +30,11 @@ function scenario(options: { deny?: boolean; cas?: boolean } = {}) {
       expect(headers.get("X-Shopify-Access-Token")).toBe("shpat_test_only");
       return Response.json({ data: { storefrontAccessTokenCreate: {
         userErrors: [], storefrontAccessToken: {
-          accessToken: "auto-public-token", accessScopes: [
-            { handle: "unauthenticated_read_product_listings" },
-            { handle: "unauthenticated_read_checkouts" },
-            { handle: "unauthenticated_write_checkouts" },
-          ],
+          accessToken: "auto-public-token", accessScopes: (options.scopes ?? [
+            "unauthenticated_read_product_listings",
+            "unauthenticated_read_checkouts",
+            "unauthenticated_write_checkouts",
+          ]).map(handle => ({ handle })),
         }, shop: { id: "gid://shopify/Shop/123" },
       } } });
     }
@@ -60,6 +60,16 @@ describe("automatic Shopify Storefront setup", () => {
       kind: "shopify-storefront-public", publicToken: "auto-public-token",
       buildProjectId: "p", environment: "test",
     });
+  });
+  it("accepts the compact Storefront checkout write grant", async () => {
+    const s = scenario({ scopes: ["unauthenticated_read_product_listings", "unauthenticated_write_checkouts"] });
+    await expect(provisionShopifyStorefrontAfterOAuth(s.db, s.input)).resolves.toEqual({ status: "configured" });
+    expect(s.vault.put).toHaveBeenCalledOnce();
+  });
+  it("does not provision a token missing checkout write access", async () => {
+    const s = scenario({ scopes: ["unauthenticated_read_product_listings", "unauthenticated_read_checkouts"] });
+    await expect(provisionShopifyStorefrontAfterOAuth(s.db, s.input)).rejects.toThrow();
+    expect(s.vault.put).not.toHaveBeenCalled();
   });
   it("does not save an unverified or denied credential", async () => {
     const s = scenario({ deny: true });

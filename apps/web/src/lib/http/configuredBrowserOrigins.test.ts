@@ -73,4 +73,15 @@ describe("configured browser origins", () => {
       "https://student-preview.example",
     );
   });
+
+  it("trusts the exact configured ZoeBuild editor origin", () => {
+    vi.stubEnv(
+      "NEXT_PUBLIC_ZOEBUILD_ORIGIN",
+      "https://zoebuild-editor.localhost/",
+    );
+
+    expect(Array.from(getConfiguredBrowserOrigins())).toContain(
+      "https://zoebuild-editor.localhost",
+    );
+  });
 });

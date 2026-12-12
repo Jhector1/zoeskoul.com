@@ -39,18 +39,16 @@ export class DevelopmentHmrBrowserSocketError extends Error {
 }
 
 /** Deployment-owned destination, never a value from the ticket response.
- * Public/prod ingress always requires HTTPS. A separate, explicitly opted-in
- * local development path accepts ONLY the canonical loopback-resolving Caddy
- * name runner.localhost on port 80 or 8080 only, with no arbitrary ports, paths, or credentials.
+ * Browser ingress always requires HTTPS. Local development uses the exact
+ * loopback HTTPS editor host and its ticket-authenticated WSS route.
  * The browser Origin and one-use ticket are still checked by the Runner.
  */
 export function requirePublicDevelopmentHmrIngress(
-  origin: string, allowLocalHttp = false,
+  origin: string,
 ): string {
-  if (typeof origin !== "string" || origin.length > 256 || typeof allowLocalHttp !== "boolean")
+  if (typeof origin !== "string" || origin.length > 256)
     throw new DevelopmentHmrBrowserSocketError();
-  if (allowLocalHttp && process.env.NODE_ENV === "development" &&
-      (origin === "http://runner.localhost" || origin === "http://runner.localhost:8080")) return origin;
+  if(process.env.NODE_ENV === "development" && origin === "https://zoebuild-editor.localhost") return origin;
   let value: URL;
   try { value = new URL(origin); } catch { throw new DevelopmentHmrBrowserSocketError(); }
   const hostname = value.hostname.toLowerCase();
@@ -68,13 +66,12 @@ export function developmentHmrBrowserWebSocketUrl(input: Readonly<{
   publicIngressOrigin: string;
   previewId: string;
   ticket: string;
-  allowLocalHttp?: boolean;
 }>): string {
-  const origin = requirePublicDevelopmentHmrIngress(input.publicIngressOrigin, input.allowLocalHttp);
+  const origin = requirePublicDevelopmentHmrIngress(input.publicIngressOrigin);
   if (!PREVIEW.test(input.previewId) || !TICKET.test(input.ticket))
     throw new DevelopmentHmrBrowserSocketError();
   const url = new URL(origin);
-  url.protocol = (origin === "http://runner.localhost" || origin === "http://runner.localhost:8080") ? "ws:" : "wss:";
+  url.protocol = "wss:";
   url.pathname = `/build/previews/${input.previewId}/development-hmr/ws`;
   url.searchParams.set("ticket", input.ticket);
   return url.toString();
@@ -116,20 +113,21 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
   previewId: string;
   sourceVersion: number;
   publicIngressOrigin: string;
-  allowLocalHttp?: boolean;
   fetchClient: (path: string, init: RequestInit) => Promise<Response>;
   openWebSocket: (url: string, protocol: "vite-hmr") => DevelopmentHmrWebSocket;
   onStatus?: (status: DevelopmentHmrConnectionStatus) => void;
   onSignal?: (signal: DevelopmentHmrSignal) => void;
+  onRenew?: () => void;
   /** Raw Vite frames must ONLY go to the opaque iframe bridge, never editor UI. */
   onViteFrame?: (frame: string) => void;
   connectTimeoutMs?: number;
+  waitForVite?: boolean;
 }>) {
   if (!PROJECT.test(input.buildProjectId) || !PREVIEW.test(input.previewId) ||
       !Number.isSafeInteger(input.sourceVersion) || input.sourceVersion < 1 ||
       typeof input.fetchClient !== "function" || typeof input.openWebSocket !== "function")
     throw new DevelopmentHmrBrowserSocketError();
-  requirePublicDevelopmentHmrIngress(input.publicIngressOrigin, input.allowLocalHttp);
+  requirePublicDevelopmentHmrIngress(input.publicIngressOrigin);
   const timeoutMs = input.connectTimeoutMs ?? SOCKET_CONNECT_MS;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > SOCKET_CONNECT_MS)
     throw new DevelopmentHmrBrowserSocketError();
@@ -138,6 +136,7 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
   let generation = 0;
   let ws: DevelopmentHmrWebSocket | null = null;
   let rejectOpening: ((error: DevelopmentHmrBrowserSocketError) => void) | null = null;
+  const ticketRequest=new AbortController();
 
   async function connect(): Promise<void> {
     if (closed || attempted) throw new DevelopmentHmrBrowserSocketError();
@@ -151,6 +150,7 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
           method: "POST", credentials: "same-origin", cache: "no-store",
           headers: { "content-type": "application/json", accept: "application/json" },
           body: JSON.stringify({ sourceVersion: input.sourceVersion }),
+          signal:AbortSignal.any([ticketRequest.signal,AbortSignal.timeout(SOCKET_CONNECT_MS)]),
         },
       );
       if (closed || stamp !== generation || !response.ok ||
@@ -162,7 +162,6 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
       const url = developmentHmrBrowserWebSocketUrl({
         publicIngressOrigin: input.publicIngressOrigin,
         previewId: input.previewId, ticket,
-        allowLocalHttp: input.allowLocalHttp,
       });
       if (closed || stamp !== generation) throw new DevelopmentHmrBrowserSocketError();
       const socket = input.openWebSocket(url, "vite-hmr");
@@ -184,6 +183,14 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
           clearTimeout(timer);
           reject(error);
         };
+        const ready = () => {
+          if(settled)return;
+          settled=true;
+          rejectOpening=null;
+          clearTimeout(timer);
+          input.onStatus?.("connected");
+          resolve();
+        };
         rejectOpening = openingFailure;
         socket.onopen = () => {
           if (closed || stamp !== generation) {
@@ -192,27 +199,28 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
             return;
           }
           if (settled) return;
-          settled = true;
           opened = true;
-          rejectOpening = null;
-          clearTimeout(timer);
-          input.onStatus?.("connected");
-          resolve();
+          if(!input.waitForVite)ready();
         };
         socket.onmessage = event => {
           if (!opened || closed || stamp !== generation) return;
+          if(event.data==='{"type":"zoebuild-hmr-renew"}'){
+            if(settled)input.onRenew?.();
+            return;
+          }
           const type = parseDevelopmentHmrSignal(event.data);
           if (type !== null) {
+            if(input.waitForVite&&!settled){if(type!=="connected")return;ready();}
             input.onSignal?.(type);
             if (typeof event.data === "string") input.onViteFrame?.(event.data);
           }
         };
         socket.onclose = () => {
-          if (!opened) { openingFailure(new DevelopmentHmrBrowserSocketError()); return; }
+          if (!settled) { openingFailure(new DevelopmentHmrBrowserSocketError()); return; }
           if (!closed && stamp === generation) input.onStatus?.("disconnected");
         };
         socket.onerror = () => {
-          if (!opened) openingFailure(new DevelopmentHmrBrowserSocketError());
+          if (!settled) openingFailure(new DevelopmentHmrBrowserSocketError());
           else if (!closed && stamp === generation) input.onStatus?.("disconnected");
         };
       });
@@ -225,6 +233,7 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
   function close(): void {
     if (closed) return;
     closed = true;
+    ticketRequest.abort();
     generation++;
     rejectOpening?.(new DevelopmentHmrBrowserSocketError());
     rejectOpening = null;

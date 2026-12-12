@@ -1,4 +1,6 @@
 import "server-only";
+import {hasReactCommerceCapability} from "./reactCommerceCapability";
+import {boundShopifyPreviewRouting} from "@/lib/commerce/shopifyBoundPreviewRouting";
 
 import {
   BuildAccessError,
@@ -99,7 +101,7 @@ export async function requireOwnedReactPreviewProject(args: Readonly<{
 /** Current owner/stack/revision fence for control and data-plane reads.
  * Never select workspace, history snapshots or managed binary bytes. No cached
  * authorization: callers re-run this check after upstream reads as needed. */
-export async function requireOwnedReactPreviewHead(args: Parameters<typeof requireOwnedReactPreviewProject>[0]): Promise<{sourceVersion:number}> {
+export async function requireOwnedReactPreviewHead(args: Parameters<typeof requireOwnedReactPreviewProject>[0]&Readonly<{shopifyPreview?:true}>): Promise<{sourceVersion:number;commerceEnabled:boolean}> {
   let ownerId: string;
   try { ownerId = assertAuthenticatedBuildUser(args.access); }
   catch (error) {
@@ -119,7 +121,7 @@ export async function requireOwnedReactPreviewHead(args: Parameters<typeof requi
   const sourceVersion=row.codeProject.currentVersion;
   if (!Number.isSafeInteger(sourceVersion) || sourceVersion<1)
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
-  return {sourceVersion};
+  return {sourceVersion,commerceEnabled:hasReactCommerceCapability({stackId:row.stackId,specification}) || (args.shopifyPreview===true && await boundShopifyPreviewRouting(prisma,projectId))};
 }
 
 export async function createOwnedReactPreviewBuildRequest(args: Readonly<{

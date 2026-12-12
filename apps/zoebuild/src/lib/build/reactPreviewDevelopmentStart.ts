@@ -4,7 +4,7 @@ import { RunnerHttpError } from "@zoeskoul/platform-server/server/runnerClient";
 
 import type { getBuildProjectCommand } from "@zoeskoul/build-application";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
-import { createOwnedReactPreviewBuildRequestFromSavedSource, createOwnedDetachedReactPreviewSourceFromSavedSource,
+import { createOwnedDetachedReactPreviewSourceFromSavedSource,
   ReactPreviewRequestError } from "@/lib/build/reactPreviewServer";
 import { startTrustedReactDevelopmentPreviewAtRunner } from
   "@/lib/build/reactPreviewRunnerClient";
@@ -30,22 +30,17 @@ export async function startOwnedReactDevelopmentPreviewFromSavedSource(input: Re
     "BUILD_PREVIEW_UNAVAILABLE", "BUILD_AUTH_REQUIRED", "BUILD_PREVIEW_NOT_FOUND",
     "BUILD_PREVIEW_SOURCE_CONFLICT", "BUILD_PREVIEW_INVALID", "BUILD_FORBIDDEN",
     "BUILD_PROJECT_NOT_FOUND", "BUILD_PREVIEW_UNSUPPORTED", "BUILD_DEPENDENCY_LOCK_INVALID",
-    "DEVELOPMENT_START_UNAVAILABLE",
+    "DEVELOPMENT_START_UNAVAILABLE", "PREVIEW_PROJECT_DRAINING",
     "PREVIEW_MAINTENANCE", "RUNNER_DISK_LOW", "RUNNER_WORKSPACE_STORAGE_LIMIT",
     "INVALID_REQUEST", "NOT_FOUND", "UNAUTHORIZED", "FORBIDDEN",
   ]);
   try {
-    if (process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED !== "true")
-      throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE",
-        "Development preview startup is disabled.", 503);
     const userId = input.access.userId;
     if (!userId) throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED", "Unauthorized.", 401);
     stage="owner_source";
-    // Explicit startup pilot only. Do not fall back to inline on a detached
-    // failure, or send hydrated binary bytes from the browser to Runner.
-    const request = process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true"
-      ? (await createOwnedDetachedReactPreviewSourceFromSavedSource(input)).request
-      : await createOwnedReactPreviewBuildRequestFromSavedSource(input);
+    // Canonical detached transport; never fall back to sending hydrated binary
+    // bytes from the browser to Runner.
+    const request=(await createOwnedDetachedReactPreviewSourceFromSavedSource(input)).request;
     prepared=performance.now();
     stage="actor";
     const actorKey = await requireRunnerActorKey(userId);

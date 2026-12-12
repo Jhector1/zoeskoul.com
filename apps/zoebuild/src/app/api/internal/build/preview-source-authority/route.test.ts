@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestCurrentTanstackSavedPreviewSource, readCurrentDetachedTanstackSavedPreviewMedia } from "@/lib/build/reactPreviewSourceAttestationServer";
-import { POST } from "./route";
+import { handlePrivateRunnerAuthority as POST } from "@/lib/build/privateRunnerAuthority";
+import {POST as frontendPOST} from "./route";
+import { resolveStandaloneDatabaseRuntimeAuthority, StandaloneDatabaseRuntimeAuthorityUnavailable } from "@/lib/build/standaloneDatabaseRuntimeAuthority";
+vi.mock("@/lib/build/standaloneDatabaseRuntimeAuthority",()=>({resolveStandaloneDatabaseRuntimeAuthority:vi.fn(),StandaloneDatabaseRuntimeAuthorityUnavailable:class extends Error{}}));
 
 vi.mock("@/lib/build/reactPreviewSourceAttestationServer", () => ({
   attestCurrentTanstackSavedPreviewSource: vi.fn(),
   readCurrentDetachedTanstackSavedPreviewMedia: vi.fn(),
 }));
+
+import { resolveStandaloneVerificationDatabaseAuthority } from "@/lib/build/standaloneVerificationDatabaseAuthority";
+vi.mock("@/lib/build/standaloneVerificationDatabaseAuthority",()=>({resolveStandaloneVerificationDatabaseAuthority:vi.fn()}));
+
+import { resolveStandaloneDevelopmentMigrationAuthority } from "@/lib/build/standaloneDevelopmentMigrationAuthority";
+vi.mock("@/lib/build/standaloneDevelopmentMigrationAuthority",()=>({resolveStandaloneDevelopmentMigrationAuthority:vi.fn()}));
 
 const secret = "t".repeat(40);
 const makeRequest = (options: {key?:string; body?:string; size?:string}={}) =>
@@ -18,17 +27,16 @@ const makeRequest = (options: {key?:string; body?:string; size?:string}={}) =>
   });
 
 beforeEach(() => {
-  vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_ENABLED", "true");
   vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET", secret);
   vi.mocked(attestCurrentTanstackSavedPreviewSource).mockResolvedValue(true);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 describe("Phase 4B private authority endpoint is fail-closed", () => {
-  it("stays unavailable when the feature flag is absent", async () => {
-    vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_ENABLED", "false");
+  it("stays unavailable without configured service credentials", async () => {
+    vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET", "");
     const res = await POST(makeRequest());
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(403);
     expect(attestCurrentTanstackSavedPreviewSource).not.toHaveBeenCalled();
   });
   it("rejects an invalid secret without querying saved source", async () => {
@@ -57,15 +65,11 @@ describe("Phase 4B private authority endpoint is fail-closed", () => {
 
 describe("Private detached media read operation",()=>{
   const body=JSON.stringify({actorKey:"u:"+"a".repeat(64),request:{sourceVersion:8},detachedMedia:"read"});
-  it("requires both feature flags and the existing service secret",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","false");
-    expect((await POST(makeRequest({body}))).status).toBe(503);
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
+  it("requires the existing service secret",async()=>{
     expect((await POST(makeRequest({body,key:"wrong"}))).status).toBe(403);
     expect(readCurrentDetachedTanstackSavedPreviewMedia).not.toHaveBeenCalled();
   });
   it("re-attests through the same verifier without returning binary bytes",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
     const attestBody=body.replace('"read"','"attest"');
     vi.mocked(readCurrentDetachedTanstackSavedPreviewMedia).mockResolvedValueOnce(Uint8Array.of(1,2,3));
     const response=await POST(makeRequest({body:attestBody}));
@@ -74,11 +78,10 @@ describe("Private detached media read operation",()=>{
     expect(readCurrentDetachedTanstackSavedPreviewMedia).toHaveBeenCalledOnce();
     vi.mocked(readCurrentDetachedTanstackSavedPreviewMedia).mockResolvedValueOnce(null);
     expect((await POST(makeRequest({body:attestBody}))).status).toBe(409);
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","false");
-    expect((await POST(makeRequest({body:attestBody}))).status).toBe(503);
+    vi.mocked(readCurrentDetachedTanstackSavedPreviewMedia).mockResolvedValueOnce(Uint8Array.of(1,2,3));
+    expect((await POST(makeRequest({body:attestBody}))).status).toBe(200);
   });
   it("returns bounded raw bytes or a fail-closed conflict",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
     vi.mocked(readCurrentDetachedTanstackSavedPreviewMedia).mockResolvedValueOnce(Uint8Array.of(1,2,3));
     const response=await POST(makeRequest({body}));
     expect(response.status).toBe(200);
@@ -95,7 +98,6 @@ describe("Private detached media read operation",()=>{
 describe("Detached authority development diagnostics", () => {
   it("reports fixed failure stages without logging caller data", async () => {
     vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED", "true");
     const log = vi.spyOn(console, "info").mockImplementation(() => {});
     try {
       vi.mocked(readCurrentDetachedTanstackSavedPreviewMedia).mockImplementationOnce(async input => {
@@ -115,3 +117,71 @@ describe("Detached authority development diagnostics", () => {
     } finally { log.mockRestore(); }
   });
 });
+
+describe("Private database runtime operation",()=>{
+  const body=JSON.stringify({databaseRuntime:{action:"resolve",actorKey:"u:"+"a".repeat(64),projectId:"project-1",sourceVersion:8}});
+  it("denies missing service identity before reading any credentials",async()=>{
+    expect((await POST(makeRequest({body,key:"wrong"}))).status).toBe(403);
+    expect(resolveStandaloneDatabaseRuntimeAuthority).not.toHaveBeenCalled();
+    vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET", "short");
+    expect((await POST(makeRequest({body}))).status).toBe(403);
+    expect(resolveStandaloneDatabaseRuntimeAuthority).not.toHaveBeenCalled();
+  });
+  it("returns only the scoped service result, uncached, and preserves denial",async()=>{
+    vi.mocked(resolveStandaloneDatabaseRuntimeAuthority).mockResolvedValueOnce({ok:true});
+    const response=await POST(makeRequest({body}));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ok:true});
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    vi.mocked(resolveStandaloneDatabaseRuntimeAuthority).mockResolvedValueOnce(null);
+    const denied=await POST(makeRequest({body}));
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toEqual({ok:false,code:"APP_DATABASE_RUNTIME_AUTHORITY_DENIED"});
+  });
+  it("distinguishes a failed authority observation from binding revocation",async()=>{
+    vi.mocked(resolveStandaloneDatabaseRuntimeAuthority).mockRejectedValueOnce(new StandaloneDatabaseRuntimeAuthorityUnavailable());
+    const response=await POST(makeRequest({body:JSON.stringify({databaseRuntime:{action:"authorize",actorKey:"u:"+"a".repeat(64),projectId:"project-1",sourceVersion:8,bindingFingerprint:"a".repeat(64)}})}));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ok:false});
+  });
+});
+
+describe("Private verification database authority dispatch",()=>{
+  const input={action:"resolve",projectId:"pilot-project",sourceVersion:2,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"a".repeat(64),actorKey:"u:"+"b".repeat(64)};
+  const body=JSON.stringify({databaseVerification:input});
+  it("requires the existing service secret before dispatch",async()=>{
+    expect((await POST(makeRequest({body,key:"wrong"}))).status).toBe(403);
+    expect(resolveStandaloneVerificationDatabaseAuthority).not.toHaveBeenCalled();
+  });
+  it("dispatches only the exact envelope and does not cache grants",async()=>{
+    vi.mocked(resolveStandaloneVerificationDatabaseAuthority).mockResolvedValueOnce({ok:true});
+    const response=await POST(makeRequest({body}));
+    expect(response.status).toBe(200);expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.json()).toEqual({ok:true});
+    expect(resolveStandaloneVerificationDatabaseAuthority).toHaveBeenCalledWith(input);
+    expect((await POST(makeRequest({body:JSON.stringify({databaseVerification:input,extra:true})}))).status).toBe(400);
+    expect(resolveStandaloneVerificationDatabaseAuthority).toHaveBeenCalledTimes(1);
+  });
+  it("fails closed on denied scope",async()=>{
+    vi.mocked(resolveStandaloneVerificationDatabaseAuthority).mockResolvedValueOnce(null);
+    expect((await POST(makeRequest({body}))).status).toBe(409);
+  });
+});
+
+
+describe("Initial development migration private service authority",()=>{
+ const body=JSON.stringify({databaseDevelopmentMigration:{ticket:"opaque"}});
+ it("does not invoke authority without the service secret",async()=>{
+  expect((await POST(makeRequest({body,key:"wrong"}))).status).toBe(403);
+  expect(resolveStandaloneDevelopmentMigrationAuthority).not.toHaveBeenCalled();
+ });
+ it("rejects missing tickets, preserves no-store and keeps reply private",async()=>{
+  vi.mocked(resolveStandaloneDevelopmentMigrationAuthority).mockResolvedValueOnce(null).mockResolvedValueOnce({ok:true});
+  expect((await POST(makeRequest({body}))).status).toBe(409);
+  const response=await POST(makeRequest({body}));
+  expect(response.status).toBe(200);expect(await response.json()).toEqual({ok:true});expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(resolveStandaloneDevelopmentMigrationAuthority).toHaveBeenCalledWith({ticket:"opaque"});
+ });
+});
+
+it("never accepts private authority at the frontend boundary",async()=>{expect((await frontendPOST()).status).toBe(403);expect(attestCurrentTanstackSavedPreviewSource).not.toHaveBeenCalled();});

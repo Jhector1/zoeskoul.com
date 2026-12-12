@@ -19,10 +19,11 @@ describe("chat-only image generation",()=>{
     expect(parseZoeSemanticIntent({...input,conversationMode:"discuss"},true).action).toBe("answer");
     expect(parseZoeSemanticIntent({...input,runtimeSupport:"unsupported"},true).action).toBe("answer");
   });
-  it("rejects malformed visual parameters and preserves video intent",()=>{
+  it("rejects malformed visual parameters and unavailable video intent",()=>{
     expect(()=>parseZoeSemanticIntent({...input,imageAspectRatio:"bad"},true)).toThrow();
     expect(()=>parseZoeSemanticIntent({...input,imagePrompt:""},true)).toThrow();
-    expect(parseZoeSemanticIntent({...input,action:"generate_video"},true).action).toBe("generate_video");
+    expect(()=>parseZoeSemanticIntent({...input,action:"generate_video"},true)).toThrow("BUILD_INTENT_INVALID");
+    expect(zoeSemanticIntentSchema(true).properties.action.enum).not.toContain("generate_video");
   });
   it("uses the same attempt identity and fixed low quality in one POST",async()=>{
     const fetcher=vi.fn<typeof fetch>().mockResolvedValue(completed());
@@ -30,6 +31,13 @@ describe("chat-only image generation",()=>{
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0][0]).toBe("/api/build/projects/project_123/media/generate");
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({requestId,kind:"image",...request().image,quality:"low"});
+  });
+  it("distinguishes credit shortage and unreviewed prices from ambiguous dispatch",async()=>{
+    const shortage=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"INSUFFICIENT_CREDITS"},{status:402}));
+    await expect(requestZoeChatImage(request(),shortage)).rejects.toMatchObject({code:"INSUFFICIENT_CREDITS"});
+    const price=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_BILLING_PRICE_NOT_REVIEWED"},{status:503}));
+    await expect(requestZoeChatImage(request(),price)).rejects.toThrow("No new image generation was started");
+    expect(shortage).toHaveBeenCalledTimes(1);expect(price).toHaveBeenCalledTimes(1);
   });
   it("rejects an incorrect receipt, without retry",async()=>{
     const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:true,job:{id:requestId,state:"completed",assetId:"asset_other"}}));

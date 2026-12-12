@@ -11,12 +11,12 @@ import {
 
 import Tooltip from "@zoeskoul/learner-workspace/ui/Tooltip";
 import composerStyles from "./ZoeBuildPromptComposer.module.css";
+import ZoeChatGeneratedImage from "../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage";
 import actionButtonStyles from "./ZoeBuildPromptActionButton.module.css";
 import {usePathname} from "next/navigation";
 import {isAiCreditShortage} from "@/lib/billing/creditShortage";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
-import {takeInitialBuildPrompt} from "@/lib/build/starterProjectSpecifications";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
 import type { ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 
@@ -41,6 +41,41 @@ function voiceExtension(mimeType: string) {
   return "webm";
 }
 
+/** Local-only preview; the existing submission still receives the original File. */
+function ComposerImagePreview({file, onRemove}: {file: File; onRemove: () => void}) {
+  const [preview, setPreview] = useState<{file: File; url: string | null} | null>(null);
+  useEffect(() => {
+    let url: string;
+    try {
+      url = URL.createObjectURL(file);
+    } catch {
+      setPreview({file, url: null});
+      return;
+    }
+    setPreview({file, url});
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  const current = preview?.file === file ? preview : null;
+  return (
+    <div className={composerStyles.imageAttachment} role="group" aria-label={`Attached image: ${file.name}`}>
+      <div className={composerStyles.imagePreview}>
+        {current?.url ? (
+          <ZoeChatGeneratedImage key={current.url} origin="uploaded" previewPath={current.url} />
+        ) : (
+          <span className={composerStyles.previewPlaceholder} role="status">
+            {current ? "Preview unavailable" : "Loading image"}
+          </span>
+        )}
+      </div>
+      <button type="button" className={composerStyles.removeImage}
+        aria-label={`Remove ${file.name}`} title={`Remove ${file.name}`} onClick={onRemove}>
+        ×
+      </button>
+    </div>
+  );
+}
+
 export function ZoeBuildPromptComposer(props: {
   onPrompt: (
     submission: ZoeBuildPromptSubmission,
@@ -51,8 +86,10 @@ export function ZoeBuildPromptComposer(props: {
   requestPhase?: ZoeAssistantRequestPhase | null;
   onCancel?: () => void;
   placeholder?: string;
-  initialPromptProjectId?: string;
   variant?: "home";
+  /** Standalone Free chat has no tools, attachments or paid balance. */
+  textOnly?: boolean;
+  promptLocked?: boolean;
   messageDraft?: Readonly<{ text: string; reattachMedia: boolean }>;
 }) {
   const [value, setValue] = useState("");
@@ -65,45 +102,38 @@ export function ZoeBuildPromptComposer(props: {
   const submitInFlightRef = useRef(false);
   // Do not erase a newer draft if the user edits while the prior request resolves.
   const draftRevisionRef = useRef(0);
-  useEffect(() => {
-    if (!props.initialPromptProjectId || draftRevisionRef.current !== 0) return;
-    try {
-      const draft = takeInitialBuildPrompt(window.sessionStorage, props.initialPromptProjectId);
-      if (draft !== null) {
-        draftRevisionRef.current += 1;
-        setValue(draft);
-      }
-    } catch { /* A blocked browser store never triggers an AI request. */ }
-  }, [props.initialPromptProjectId]);
   const [outOfCredits,setOutOfCredits]=useState(false);
   const pathname=usePathname();
   const segment=pathname?.split("/")[1];
   const billingLocale=segment==="fr"||segment==="ht"?segment:"en";
   const [creditStatus,setCreditStatus]=useState<{label:string; accessInactive:boolean}|null>(null);
   useEffect(()=>{
+    if(props.textOnly){setCreditStatus(null);return;}
     let active=true;
     const reload=async()=>{
       try{
         const response=await fetch("/api/billing/credits",{credentials:"same-origin",cache:"no-store"});
         if(!response.ok){if(active)setCreditStatus(null);return;}
-        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean};
+        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
         if(!active)return;
         if(data.unit!=="ledger_unit"){setCreditStatus(null);return;}
         const units=(BigInt(data.subscriptionAvailableUnits)+BigInt(data.purchasedAvailableUnits)).toString();
-        const credits=formatCustomerCredits(units,billingLocale);
-        const accessInactive = props.variant === "home" ? data.aiAccess?.canGenerateWithAi === false : data.aiAccess?.canEditWithAi === false;
-        const meteringLabel = data.meteringStatus === "not_activated"
+        const localText = data.localTextAcceptance;
+        const credits=localText?.funding === "free" && BigInt(units)===0n ? (localText.freeAvailableUnits===null?"Unavailable":formatCustomerCredits(localText.freeAvailableUnits,billingLocale)) : formatCustomerCredits(units,billingLocale);
+        const localAvailable = localText?.state === "ready" && (props.variant === "home" ? localText.website : localText.chat || localText.edit || localText.website);
+        const accessInactive = localText ? !localAvailable : props.variant === "home" ? data.aiAccess?.canGenerateWithAi === false : data.aiAccess?.canEditWithAi === false;
+        const meteringLabel = localAvailable ? "local text setup ready" : data.meteringStatus === "not_activated"
           ? "metering not active"
           : data.meteringStatus === "activation_incomplete"
             ? "AI spending setup incomplete"
             : "metering status unverified";
-        setCreditStatus({label:`${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? "AI access inactive" : meteringLabel}`,accessInactive});
+        setCreditStatus({label:`${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "AI access inactive" : meteringLabel}`,accessInactive});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
     window.addEventListener("focus",onFocus);
     return ()=>{active=false;window.removeEventListener("focus",onFocus);};
-  },[billingLocale, props.variant]);
+  },[billingLocale, props.variant, props.textOnly, requestActive]);
   const [recording, setRecording] = useState(false);
   const [promptError, setPromptError] =
     useState<string | null>(null);
@@ -282,7 +312,8 @@ export function ZoeBuildPromptComposer(props: {
     event.preventDefault();
 
     if (submitInFlightRef.current) return;
-    if (props.requestPhase) return;
+    if (props.requestPhase || props.promptLocked) return;
+    if(props.textOnly && files.length) return;
     const prompt = value.trim();
     if (!prompt && files.length === 0) return;
     const submittedRevision = draftRevisionRef.current;
@@ -364,18 +395,18 @@ export function ZoeBuildPromptComposer(props: {
       }}
       placeholder={props.placeholder ?? ""}
       rows={1}
-      aria-label="Tell Zoé what you want to build"
+      aria-label={props.textOnly?"Ask Zoé a question":"Tell Zoé what you want to build"}
+      readOnly={props.promptLocked}
     />
   );
   const attachedMedia = files.length > 0 ? (
-    <div className="zb-composer-media" aria-label="Attached media">
-      {files.map((file, index) => (
+    <div className={composerStyles.attachmentGrid} aria-label="Attached media">
+      {files.map((file, index) => file.type.startsWith("image/") ? (
+        <ComposerImagePreview key={`${file.name}-${file.size}-${index}`} file={file} onRemove={() => removeFile(index)} />
+      ) : (
         <span className="zb-media-chip" key={`${file.name}-${file.size}-${index}`}>
           <span className="zb-media-chip-name" title={file.name}>
-            {file.type.startsWith("image/")
-              ? "Image"
-              : file.type.startsWith("video/") ? "Video" : "Audio"}
-            : {file.name}
+            {file.type.startsWith("video/") ? "Video" : "Audio"}: {file.name}
           </span>
           <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)}>
             ×
@@ -450,7 +481,7 @@ export function ZoeBuildPromptComposer(props: {
         type={requestActive ? "button" : "submit"}
         className={`zb-build-button ${actionButtonStyles.circle}`}
         aria-label={actionLabel}
-        disabled={requestActive ? !canCancel : !canSubmit}
+        disabled={!canCancel && (props.promptLocked || requestActive || !canSubmit)}
         onClick={canCancel ? props.onCancel : undefined}
       >
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
@@ -469,15 +500,15 @@ export function ZoeBuildPromptComposer(props: {
         {attachedMedia}
         {feedback}
         <div className={composerStyles.composerRow}>
-          {mediaInput}
-          <div className={composerStyles.leadingAction}>{addMedia}</div>
+          {!props.textOnly&&mediaInput}
+          {!props.textOnly&&<div className={composerStyles.leadingAction}>{addMedia}</div>}
           {promptInput}
           <div className={`zb-composer-actions zb-prompt-actions ${composerStyles.trailingActions}`}>
-            {recordVoice}
+            {!props.textOnly&&recordVoice}
             {buildButton}
           </div>
         </div>
-        {creditStatus ? <p className={composerStyles.creditStatus} aria-live="polite">{creditStatus.label}{" · "}<a className="underline" href={zoeBillingUrl(billingLocale,creditStatus.accessInactive ? "access" : "wallet")} target="_blank" rel="noopener noreferrer">{creditStatus.accessInactive ? "Manage access" : "Billing"} ↗</a></p> : null}
+        {!props.textOnly&&creditStatus ? <p className={composerStyles.creditStatus} aria-live="polite">{creditStatus.label}{" · "}<a className="underline" href={zoeBillingUrl(billingLocale,creditStatus.accessInactive ? "access" : "wallet")} target="_blank" rel="noopener noreferrer">{creditStatus.accessInactive ? "Manage access" : "Billing"} ↗</a></p> : null}
       </form>
     </div>
   );

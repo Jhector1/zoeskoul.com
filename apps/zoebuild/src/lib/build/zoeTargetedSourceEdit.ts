@@ -4,7 +4,7 @@ import { parseBuildWorkspaceMutation } from "./buildWorkspaceMutation";
 import { isZoeStaticPagePath, linkZoeStaticPageInHome } from "./zoeStaticPageLinks";
 import {isZoeReactPageSourcePath,ZOE_REACT_ROUTER_MARKER} from "./zoeReactRouteEdits";
 import { invalidZoeReactPageSource } from "./zoeReactPageGraphValidation";
-import { isTanstackSourceWorkspace, isTanstackEditableSource, isTanstackCreatableSource } from "./zoeTanstackSourcePolicy";
+import { isTanstackSourceWorkspace, isTanstackInspectableSource, isTanstackEditableSource, isTanstackCreatableSource, isStandaloneMigrationPath, validStandaloneDependencyDraft, type TanstackSourceScope } from "./zoeTanstackSourcePolicy";
 
 /** E15B is intentionally scoped to editable UI/content files, not application controls. */
 const EDITABLE_SOURCE = /(?:^|\/)(?!.*(?:\.env|\.secret|\.lock))(?:[a-zA-Z0-9_.-]+\.)?(?:tsx|jsx|css|html|md)$/i;
@@ -62,6 +62,8 @@ export type ZoeSourceEdit = Readonly<{
 }>;
 export type ZoeSourceEditProposal = Readonly<{
   baseVersion: number;
+  /** Opaque task locator, not verification proof or a permission grant. */
+  savedTaskId?: string;
   summary: string;
   edits: readonly (ZoeSourceEdit & { beforePreview: string; afterPreview: string })[];
   buildVerification?: Readonly<{
@@ -71,7 +73,7 @@ export type ZoeSourceEditProposal = Readonly<{
     artifactSha256: string | null;
     reason: string;
     message: string;
-    browser: "not-run";
+    browser: "not-run" | "smoke-passed" | "smoke-failed";
   }>;
 }>;
 
@@ -79,7 +81,7 @@ export function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-export function listZoeEditableFiles(workspace: WorkspaceStateV2, activePath: string | null) {
+export function listZoeEditableFiles(workspace: WorkspaceStateV2, activePath: string | null, scope?:TanstackSourceScope) {
   const paths = sourcePaths(workspace);
   const files = workspace.nodes.flatMap((node) =>
     node.kind === "file" && !node.binary
@@ -88,7 +90,7 @@ export function listZoeEditableFiles(workspace: WorkspaceStateV2, activePath: st
   );
   const tanstackWorkspace = isTanstackSourceWorkspace(new Set(paths.values()));
   const available = files.filter((file) =>
-    (tanstackWorkspace ? isTanstackEditableSource(file.path, file.content) :
+    (tanstackWorkspace ? isTanstackInspectableSource(file.path, file.content, scope) :
       (EDITABLE_SOURCE.test(file.path) || (isReactWorkspace(workspace, paths) && reactArchitectureFile(file.path)))) &&
     !file.path.split("/").some((part) => part.startsWith(".") || /^(node_modules|dist|build|\.next|generated|secrets?|config)$/i.test(part)) &&
     !file.path.split("/").some(part => part === "__generated__"),
@@ -125,17 +127,20 @@ export function assertStaticPageProposal(
 export function validateZoeEdits(
   workspace: WorkspaceStateV2,
   edits: unknown,
+  scope?:TanstackSourceScope,
 ): readonly ZoeSourceEdit[] {
   const paths = sourcePaths(workspace);
   const reactWorkspace = isReactWorkspace(workspace, paths);
   const tanstackWorkspace = isTanstackSourceWorkspace(new Set(paths.values()));
+  if(scope!==undefined && (scope!=="standalone-draft" || !tanstackWorkspace))throw new ZoeEditInputError("BUILD_EDIT_STACK_UNSUPPORTED", "Standalone drafts require canonical TanStack source.");
   // No AI-specific edit-count limit. The authoritative workspace policy
   // validates final node/file counts and aggregate bytes after in-memory apply.
   if (!Array.isArray(edits) || edits.length < 1) {
     throw new ZoeEditInputError("BUILD_EDIT_INVALID", "Expected at least one approved file change.");
   }
-  const permitted = new Map(listZoeEditableFiles(workspace, null).map((file) => [file.path, file.content]));
+  const permitted = new Map(listZoeEditableFiles(workspace, null, scope).map((file) => [file.path, file.content]));
   const originalPaths = new Set(paths.values());
+  const savedMigrationTail=scope==="standalone-draft" ? [...originalPaths].filter(p=>isStandaloneMigrationPath(p)&&p.endsWith("/migration.sql")).map(p=>p.split("/")[2]!).sort().at(-1) : undefined;
   const seen = new Set<string>();
   const homeNode = workspace.nodes.find(node => node.kind === "file" && paths.get(node.id) === "index.html");
   const originalHome = homeNode?.kind === "file" && !homeNode.binary ? homeNode.content : null;
@@ -160,7 +165,7 @@ export function validateZoeEdits(
     const allowedCreation = create && typeof path === "string" &&
       ((isZoeStaticPagePath(path) && topLevelHtml && !reactWorkspace && !tanstackWorkspace) ||
         (reactWorkspace && safeNewReactFile(path)) ||
-        (tanstackWorkspace && typeof content === "string" && isTanstackCreatableSource(path, content))) &&
+        (tanstackWorkspace && typeof content === "string" && isTanstackCreatableSource(path, content, scope))) &&
       !permitted.has(path) &&
       !originalPaths.has(path);
     // Deterministic homepage linking is still independently verified against source hashes.
@@ -175,7 +180,7 @@ export function validateZoeEdits(
       throw new ZoeEditInputError("BUILD_EDIT_INVALID", "Edit target or content is invalid.");
     }
     if (tanstackWorkspace && typeof path === "string" && typeof content === "string" &&
-        !isTanstackEditableSource(path, content)) {
+        !isTanstackEditableSource(path, content, scope)) {
       throw new ZoeEditInputError("BUILD_TANSTACK_SOURCE_UNSAFE", "TanStack edits must target validated UI routes or presentation modules.");
     }
     if (!tanstackWorkspace && create && isZoeReactPageSourcePath(path) &&
@@ -192,6 +197,11 @@ export function validateZoeEdits(
       const issue = invalidZoeReactPageSource(path,content);
       if (issue) throw new ZoeEditInputError("BUILD_REACT_PAGE_IMPORT_CYCLE",issue);
     }
+    if(scope==="standalone-draft" && tanstackWorkspace){
+      if(!create && isStandaloneMigrationPath(path))throw new ZoeEditInputError("BUILD_MIGRATION_IMMUTABLE", "Existing migrations cannot be rewritten; append a new migration.");
+      if(create && savedMigrationTail && isStandaloneMigrationPath(path) && path.endsWith("/migration.sql") && path.split("/")[2]!<=savedMigrationTail)throw new ZoeEditInputError("BUILD_MIGRATION_IMMUTABLE", "New migration names must sort after every saved migration; append a new migration.");
+      if(path==="package.json" && !validStandaloneDependencyDraft(permitted.get(path)??"",content))throw new ZoeEditInputError("BUILD_DEPENDENCY_DRAFT_INVALID", "Dependency draft must preserve existing build controls and package identities and use exact additions.");
+    }
     seen.add(path);
     const old = create ? "" : deterministicHome ? originalHome! : permitted.get(path)!;
     if (sha256(old) !== beforeSha256) {
@@ -207,8 +217,9 @@ export function validateZoeEdits(
 export function applyZoeEditsToWorkspace(
   workspace: WorkspaceStateV2,
   edits: unknown,
+  scope?:TanstackSourceScope,
 ): WorkspaceStateV2 {
-  const validated = validateZoeEdits(workspace, edits);
+  const validated = validateZoeEdits(workspace, edits, scope);
   const paths = sourcePaths(workspace);
   const replacements = new Map(validated.map((edit) => [edit.path, edit.content]));
   const created = validated.filter(edit => edit.create);
@@ -225,7 +236,7 @@ export function applyZoeEditsToWorkspace(
   const srcFolder = workspace.nodes.find(node => node.kind === "folder" && paths.get(node.id) === "src");
   const tanstackWorkspace = isTanstackSourceWorkspace(new Set(paths.values()));
   const reactCreates = created.filter(edit => tanstackWorkspace
-    ? isTanstackCreatableSource(edit.path, edit.content) : safeNewReactFile(edit.path));
+    ? isTanstackCreatableSource(edit.path, edit.content, scope) : safeNewReactFile(edit.path));
   if (reactCreates.length && (!srcFolder || srcFolder.kind !== "folder")) {
     throw new ZoeEditInputError("BUILD_REACT_ENTRY_UNSUPPORTED", "React source requires the existing src folder.");
   }
@@ -241,19 +252,19 @@ export function applyZoeEditsToWorkspace(
     for (let depth = 1; depth <= parts.length; depth++) {
       const folderPath = parts.slice(0, depth).join("/");
       if (folderByPath.has(folderPath)) continue;
-      if (occupiedPaths.has(folderPath) || depth === 1) {
+      if (occupiedPaths.has(folderPath) || (depth === 1 && !(scope==="standalone-draft" && folderPath==="prisma"))) {
         throw new ZoeEditInputError("BUILD_EDIT_PAGE_UNSUPPORTED", "Component folder conflicts with existing source.");
       }
-      const parent = folderByPath.get(parts.slice(0, depth - 1).join("/"));
-      if (!parent) throw new ZoeEditInputError("BUILD_EDIT_PAGE_UNSUPPORTED", "Missing parent folder.");
+      const parent = depth===1 ? null : folderByPath.get(parts.slice(0, depth - 1).join("/"));
+      if (depth!==1 && !parent) throw new ZoeEditInputError("BUILD_EDIT_PAGE_UNSUPPORTED", "Missing parent folder.");
       const id = randomUUID();
       folderByPath.set(folderPath, id);
-      folderNodes.push({id, kind:"folder", name:parts[depth-1]!, parentId:parent,
+      folderNodes.push({id, kind:"folder", name:parts[depth-1]!, parentId:parent??null,
         createdAt:now, updatedAt:now});
     }
   }
   const newNodes = created.map(edit => {
-    const reactSource = tanstackWorkspace ? isTanstackCreatableSource(edit.path, edit.content)
+    const reactSource = tanstackWorkspace ? isTanstackCreatableSource(edit.path, edit.content, scope)
       : safeNewReactFile(edit.path);
     const parentPath = edit.path.split("/").slice(0,-1).join("/");
     const parentId = reactSource ? folderByPath.get(parentPath) ?? null : null;
@@ -261,7 +272,7 @@ export function applyZoeEditsToWorkspace(
       ? workspace.nodes.find(node => node.kind === "file" && paths.get(node.id) ===
           (tanstackWorkspace ? "src/router.tsx" : "src/App.tsx"))
       : home;
-    if (!templateNode || templateNode.kind !== "file" || (reactSource && !parentId)) {
+    if (!templateNode || templateNode.kind !== "file" || (reactSource && parentPath!=="" && !parentId)) {
       throw new ZoeEditInputError("BUILD_EDIT_PAGE_UNSUPPORTED", "Missing safe source template.");
     }
     const { binary: _binary, ...template } = templateNode;

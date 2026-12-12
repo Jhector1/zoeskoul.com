@@ -20,14 +20,16 @@ beforeEach(()=>{
  vi.resetAllMocks();vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_ENABLED","true");
  vi.mocked(enforceSameOriginPost).mockReturnValue(true);
  vi.mocked(loadCurrentBuildAccessSnapshot).mockResolvedValue(access as never);
- vi.mocked(issueOwnedDevelopmentPreviewBrowserRead).mockResolvedValue({basePath:"/safe/",documentUrl:"/safe/"});
+ vi.mocked(issueOwnedDevelopmentPreviewBrowserRead).mockResolvedValue({basePath:"https://p-a-aaaaaaaaaa.preview.test/",documentUrl:"https://p-a-aaaaaaaaaa.preview.test/",
+  admissionUrl:"https://p-a-aaaaaaaaaa.preview.test/.well-known/zoebuild/admit",challengeToken:`dpa1.${"a".repeat(43)}`,challengeExpiresInMs:30000});
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("Phase 4E2B2 browser-read token issue HTTP",()=>{
- it("is completely disabled until flag is enabled",async()=>{
+ it("does not restore a retired rollout gate",async()=>{
   vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_BROWSER_READ_ENABLED","false");
-  expect((await POST(req(),ctx)).status).toBe(404);
-  expect(loadCurrentBuildAccessSnapshot).not.toHaveBeenCalled();
+  expect((await POST(req(),ctx)).status).toBe(200);
+  expect(loadCurrentBuildAccessSnapshot).toHaveBeenCalledOnce();
+  expect(issueOwnedDevelopmentPreviewBrowserRead).toHaveBeenCalledOnce();
  });
  it("rejects cross-origin and anonymous use",async()=>{
   vi.mocked(enforceSameOriginPost).mockReturnValueOnce(false);
@@ -39,7 +41,7 @@ describe("Phase 4E2B2 browser-read token issue HTTP",()=>{
  it("authenticates authoritatively and issues only read URL",async()=>{
   const answer=await POST(req(),ctx);
   expect(answer.status).toBe(200);
-  expect(await answer.json()).toMatchObject({ok:true,basePath:"/safe/",sourceVersion:9});
+  expect(await answer.json()).toMatchObject({ok:true,basePath:"https://p-a-aaaaaaaaaa.preview.test/",documentUrl:"https://p-a-aaaaaaaaaa.preview.test/",admissionUrl:"https://p-a-aaaaaaaaaa.preview.test/.well-known/zoebuild/admit",challengeToken:`dpa1.${"a".repeat(43)}`,challengeExpiresInMs:30000,sourceVersion:9});
   expect(loadCurrentBuildAccessSnapshot).toHaveBeenCalledWith(expect.any(Request),{requireAuthority:true});
   expect(issueOwnedDevelopmentPreviewBrowserRead).toHaveBeenCalledWith({
     access,buildProjectId:"project_1",previewId:"preview_11111111-1111-4111-8111-111111111111",sourceVersion:9,

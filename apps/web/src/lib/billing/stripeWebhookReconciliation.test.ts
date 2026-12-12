@@ -245,6 +245,31 @@ describe("Stripe current-state reconciliation", () => {
     expect(upsertSubscription).toHaveBeenCalledExactlyOnceWith(renewed, "user_1");
   });
 
+  it("routes paid invoices after local ownership persistence and retries failed fulfillment", async () => {
+    const current = subscription("active");
+    const upsertSubscription = vi.fn(async () => ({subscriptionId:current.id}));
+    const reconcileV1PaidInvoice = vi.fn(async () => true);
+    const services = deps({retrieveSubscription:vi.fn(async()=>current),upsertSubscription,reconcileV1PaidInvoice});
+    const paid = event("invoice.paid", {id:"in_1", subscription:"sub_1"});
+    await expect(reconcileStripeBillingEvent(paid,services)).resolves.toEqual({kind:"processed",action:"zoebuild_builder_period_funded"});
+    expect(reconcileV1PaidInvoice).toHaveBeenCalledExactlyOnceWith({invoiceId:"in_1",livemode:false,subscription:current,ownerSaved:true});
+    expect(upsertSubscription.mock.invocationCallOrder[0]).toBeLessThan(reconcileV1PaidInvoice.mock.invocationCallOrder[0]);
+    reconcileV1PaidInvoice.mockRejectedValueOnce(Error("payment proof unavailable"));
+    await expect(reconcileStripeBillingEvent(paid,services)).rejects.toThrow("payment proof unavailable");
+    await reconcileStripeBillingEvent(event("invoice.payment_failed",{id:"in_2",subscription:"sub_1"}),services);
+    expect(reconcileV1PaidInvoice).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconciles the applied pending upgrade using its exact invoice after saving ownership",async()=>{
+    const current=subscription("active");
+    const reconcileV1PaidInvoice=vi.fn(async()=>true);
+    const services=deps({retrieveSubscription:vi.fn(async()=>current),reconcileV1PaidInvoice});
+    await expect(reconcileStripeBillingEvent(event("customer.subscription.pending_update_applied",{id:"sub_1",latest_invoice:"in_upgrade"}),services)).resolves.toEqual({kind:"processed",action:"zoebuild_builder_period_funded"});
+    expect(reconcileV1PaidInvoice).toHaveBeenCalledExactlyOnceWith({invoiceId:"in_upgrade",livemode:false,upgradeOnly:true,subscription:current,ownerSaved:true});
+    await reconcileStripeBillingEvent(event("customer.subscription.pending_update_expired",{id:"sub_1",latest_invoice:"in_upgrade"}),services);
+    expect(reconcileV1PaidInvoice).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed on a transient Stripe subscription lookup instead of using event status", async () => {
     const upsertSubscription = vi.fn(async () => null);
     await expect(reconcileStripeBillingEvent(

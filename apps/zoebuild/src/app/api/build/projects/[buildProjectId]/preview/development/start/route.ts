@@ -13,8 +13,6 @@ export const dynamic="force-dynamic";
  * connect the browser iframe to the mutable lease. No UI calls this yet. */
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string}>}) {
   const requestId=crypto.randomUUID();
-  if(process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_WEB_ENABLED!=="true")
-    return response(requestId,{ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404);
   if(!enforceSameOriginPost(req))
     return response(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
   let stage:"session"|"revision"|"startup"|"response_identity"="session";

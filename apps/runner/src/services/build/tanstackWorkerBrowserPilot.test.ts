@@ -7,7 +7,7 @@ import { serveWorkerBrowserPilot,workerBrowserPilotEnabled } from "./tanstackWor
 const sha="28bd98025eccd22a4126029fbcce7862e2885629a4a9e71b3efd8723ca40eeba";
 const flag="cmwqiqnly0002eldlcafn1xjx:7:b40575ab3dccf60706a129b2088a6cc57c8facb8d4fe962fb3df817c8be0a9ca";
 const b64=(s:string)=>Buffer.from(s).toString("base64");
-const artifact:TanstackWorkerArtifactV1={type:"worker-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"index.js",sha256:sha,totalBytes:2,files:[{path:"client/assets/app.js",encoding:"base64",data:b64("js")}]};
+const artifact:TanstackWorkerArtifactV1={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:sha,totalBytes:2,files:[{path:"client/assets/app.js",encoding:"base64",data:b64("js")}]};
 function open(get:(path:string,accept:string)=>Promise<{status:number;headers:Record<string,string>;bodyBase64:string}>,windowMs=1200){
  let ready!:(path:string)=>void;const path=new Promise<string>(r=>{ready=r;});
  const done=serveWorkerBrowserPilot({artifact,windowMs,get,onReady:ready});return{path,done};

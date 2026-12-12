@@ -57,18 +57,15 @@ type Dependencies = Readonly<{
 }>;
 
 export function parseTanstackDevelopmentUpdateSource(body: unknown) {
+  if(body && typeof body==="object" && "browserChecks" in body)throw new Error("Functional checks are candidate-only.");
   if (body && typeof body === "object" && "transport" in body) {
-    if (process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED !== "true" ||
-        process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED !== "true" ||
-        process.env.ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED !== "true")
-      throw new Error("Detached preview update disabled.");
     return parseDetachedTanstackBuildRequest(body);
   }
   return parseTrustedBuildJobRequest(body);
 }
 
 const productionDeps: Dependencies = {
-  enabled: () => process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED === "true",
+  enabled: () => process.env.RUNNER_EXECUTION_POOL === "zoebuild",
   actorKey: getRequiredActorKey,
   parse: parseTanstackDevelopmentUpdateSource,
   resolveDetached: async (actorKey, previewId, manifest) => {
@@ -158,7 +155,7 @@ export function makeTanstackDevelopmentUpdateRoute(
       if (result.action === "restart_required") {
         // A bounded reason only: never expose changed paths or source bytes.
         const restartReason = ["dependencies_changed", "protected_files_changed",
-          "immutable_lease"].includes(result.reason) ? result.reason : "other";
+          "immutable_lease", "database_revision_changed"].includes(result.reason) ? result.reason : "other";
         return res.status(409).json({ ok: false, code: "RESTART_REQUIRED",
           sourceVersion: result.sourceVersion, restartReason });
       }

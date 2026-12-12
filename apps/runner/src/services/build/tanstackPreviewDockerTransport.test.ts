@@ -7,8 +7,10 @@ vi.mock("../docker/dockerClient.js",()=>({docker:{
 import { docker } from "../docker/dockerClient.js";
 import {
   fetchTanstackHttpInsideSandbox,
+  fetchNativeApplicationHttpInsideSandbox,
   fetchTanstackWorkerReferenceRpcInsideSandbox,
   probeTanstackListenerInsideSandbox,
+  probeStandaloneDatabaseInsideSandbox,
   retireTanstackHttpWorker,
   TanstackPreviewTransportError,
   validateTanstackPreviewWorkerReply,
@@ -79,6 +81,60 @@ describe("TanStack Docker HTTP worker protocol diagnostics", () => {
     expect(start).toHaveBeenCalledTimes(1);
     await retireTanstackHttpWorker("container-multiplex");
     expect(stream.destroyed).toBe(true);
+  });
+
+  it("admits a cold module burst through a bounded six-request worker window",async()=>{
+    const container="container-bounded-burst";
+    const stream=new FakeDockerStream();
+    const exec=vi.fn(async()=>({start:async()=>stream}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    const request={method:"GET" as const,path:"/asset.js",headers:{accept:"*/*"},bodyBase64:""};
+    try {
+      const requests=Array.from({length:18},(_,index)=>
+        fetchTanstackHttpInsideSandbox(container,{...request,path:`/asset-${index}.js`}));
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(6));
+      for(let index=0;index<18;index++){
+        const sent=JSON.parse(stream.writes[index]) as {id:number};
+        stream.reply({id:sent.id,status:200,headers:{"content-type":"application/javascript"},
+          bodyBase64:"",upstreamDurationMs:1});
+        if(index<12)await vi.waitFor(()=>expect(stream.writes).toHaveLength(index+7));
+      }
+      await expect(Promise.all(requests)).resolves.toHaveLength(18);
+      expect(exec).toHaveBeenCalledOnce();
+    } finally {await retireTanstackHttpWorker(container);}
+  });
+
+  it("keeps the admission queue finite and reports capacity separately from protocol",async()=>{
+    const container="container-bounded-capacity";
+    const stream=new FakeDockerStream();
+    vi.mocked(docker.getContainer).mockReturnValue({exec:async()=>({start:async()=>stream})} as never);
+    const request={method:"GET" as const,path:"/asset.js",headers:{accept:"*/*"},bodyBase64:""};
+    const requests=Array.from({length:103},()=>
+      fetchTanstackHttpInsideSandbox(container,request).catch(error=>error));
+    try {
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(6));
+      await expect(requests[102]).resolves.toMatchObject({stage:"queue_capacity"});
+      expect(stream.destroyed).toBe(false);
+    } finally {
+      await retireTanstackHttpWorker(container);
+      await Promise.all(requests);
+    }
+  });
+});
+
+describe("native readiness transport",()=>{
+  it("preserves redirects as HTTP responses on the existing worker",async()=>{
+    const container="native-readiness-redirect";const stream=new FakeDockerStream();
+    const exec=vi.fn(async()=>({start:async()=>stream}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    try {
+      const p=fetchNativeApplicationHttpInsideSandbox(container,{operation:"native-application-http",method:"GET",path:"/",host:"p-test.localhost",origin:"https://p-test.localhost",accept:"text/html",contentType:"",cookie:"",range:"",serverFn:false,bodyBase64:""},{purpose:"readiness",readinessBudgetMs:2000});
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(1));
+      expect(JSON.parse(stream.writes[0])).toMatchObject({id:1,operation:"native-application-http",path:"/"});
+      stream.reply({id:1,status:302,headers:{location:"/login"},bodyBase64:"",setCookies:[]});
+      await expect(p).resolves.toMatchObject({status:302,headers:{location:"/login"}});
+      expect(exec).toHaveBeenCalledOnce();
+    }finally{await retireTanstackHttpWorker(container);}
   });
 });
 
@@ -253,12 +309,10 @@ describe("H10S2 isolated transport deadlines",()=>{
     vi.useFakeTimers();const container="bounded-deadlines";const {stream}=fixture();
     try{
       const operations=Array.from({length:32},()=>fetchTanstackHttpInsideSandbox(container,request).catch(error=>error));
-      await flush();expect(stream.writes).toHaveLength(32);
+      await flush();expect(stream.writes).toHaveLength(6);
       await vi.advanceTimersByTimeAsync(24_000);
       for(const result of await Promise.all(operations))expect(result).toMatchObject({stage:"deadline"});
       expect(stream.destroyed).toBe(false);
-      await expect(fetchTanstackHttpInsideSandbox(container,request)).rejects.toMatchObject({stage:"worker_protocol"});
-      expect(stream.writes).toHaveLength(32);
       await vi.advanceTimersByTimeAsync(24_000);expect(stream.destroyed).toBe(true);
     }finally{await retireTanstackHttpWorker(container);vi.useRealTimers();}
   });
@@ -328,5 +382,34 @@ describe("U18G8C internal reference RPC transport",()=>{
     vi.mocked(docker.getContainer).mockClear();
     await expect(fetchTanstackWorkerReferenceRpcInsideSandbox("container-alias")).rejects.toMatchObject({stage:"worker_protocol"});
     expect(docker.getContainer).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("Private database connectivity probe protocol",()=>{
+  it("correlates only boolean readiness evidence and uses the existing worker",async()=>{
+    const container="database-probe";
+    const stream=new FakeDockerStream();
+    const exec=vi.fn(async()=>({start:async()=>stream}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    try{
+      const first=probeStandaloneDatabaseInsideSandbox(container,2000);
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(1));
+      const request=JSON.parse(stream.writes[0]!);
+      expect(Object.keys(request).sort()).toEqual(["deadlineMs","id","operation"]);
+      expect(request).toMatchObject({id:1,operation:"probe-application-database"});
+      expect(request.deadlineMs).toBeGreaterThan(Date.now());
+      stream.reply({id:1,databaseReady:false});
+      await expect(first).resolves.toBe(false);
+      const second=probeStandaloneDatabaseInsideSandbox(container,2000);
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(2));
+      stream.reply({id:2,databaseReady:true});
+      await expect(second).resolves.toBe(true);
+      const invalid=probeStandaloneDatabaseInsideSandbox(container,2000).catch(error=>error);
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(3));
+      stream.reply({id:3,databaseReady:true,secret:"unexpected"});
+      expect(await invalid).toMatchObject({stage:"worker_protocol"});
+      expect(exec).toHaveBeenCalledOnce();
+    }finally{await retireTanstackHttpWorker(container);}
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
+import { ZOE_EDIT_MAX_FILES } from "./zoeSourceEditLimits";
 import { verifyAppliedZoeSource } from "./verifyAppliedZoeSource";
 import type { ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
 
@@ -39,7 +40,13 @@ describe("E17F saved project content verification", () => {
     const stale = {...files,"src/ZoePages.tsx":"old-router"};
     expect(()=>verifyAppliedZoeSource(snapshot(stale),edits)).toThrow("APPLIED_EDIT_SNAPSHOT_MISMATCH");
     expect(()=>verifyAppliedZoeSource(snapshot(files),[...edits,...proposed("extra.tsx","extra"),...proposed("sixth.tsx","sixth")]))
-      .toThrow("APPLIED_EDIT_EVIDENCE_INVALID");
+      .toThrow("APPLIED_EDIT_SNAPSHOT_MISMATCH");
+  });
+  it("verifies complete application revisions beyond the obsolete five-file limit",()=>{
+    const files=Object.fromEntries(Array.from({length:8},(_,i)=>[`file${i}.tsx`,`source-${i}`]));
+    const edits=Object.entries(files).flatMap(([path,content])=>proposed(path,content));
+    expect(verifyAppliedZoeSource(snapshot(files),edits)).toEqual(Object.keys(files));
+    expect(()=>verifyAppliedZoeSource(snapshot(files),Array.from({length:ZOE_EDIT_MAX_FILES+1},(_,i)=>proposed(`file${i}.tsx`,"x")[0]!))).toThrow("APPLIED_EDIT_EVIDENCE_INVALID");
   });
   it("refuses duplicate paths and empty proposals", () => {
     const edit = proposed("index.html","new");

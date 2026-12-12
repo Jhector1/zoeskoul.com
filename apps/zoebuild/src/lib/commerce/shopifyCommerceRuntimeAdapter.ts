@@ -16,13 +16,13 @@ import type { CommerceProviderExecutionContext } from "./commerceRuntimeRegistry
 import { createShopifyOpaqueCartBridge, type ShopifyOpaqueCartSnapshot } from "./shopifyOpaqueCartBridge";
 import { createShopifyStorefrontCart } from "./shopifyStorefrontCart";
 import { createShopifyStorefrontCatalog } from "./shopifyStorefrontCatalog";
-import { resolveShopifyStorefrontGraphqlConnection } from "./shopifyStorefrontCredentialVault";
+import { createSharedShopifyStorefrontPort } from "./shopifySharedInstallation";
+import {requireSharedShopifyCommerceBinding,shopifySharedRemotePorts} from "./shopifySharedCommerceBinding";
 import { positiveInt, shopifyGid } from "./shopifyStorefrontDomain";
 import { resolveCommerceProvider } from "./commerceProviderResolver";
 import { resolveExternalCommerceCartHandle } from "./externalCommerceCartHandle";
 import { shopifyHostedCheckoutResult } from "./shopifyHostedCheckout";
 
-const SHOP_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$/;
 
 /** Generic failure: neither tokens nor a shop's secret-bearing cart ID can escape. */
 export class ShopifyCommerceRuntimeAdapterError extends Error {
@@ -37,10 +37,6 @@ function reject(): never {
   throw new ShopifyCommerceRuntimeAdapterError();
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
 type Execution = CommerceProviderExecutionContext;
 
 /**
@@ -53,7 +49,7 @@ async function ports(client: PrismaClient, context: Execution, surface: "preview
   if (!context || context.provider !== "shopify" ||
       (context.environment !== "test" && context.environment !== "live") ||
       !context.buildProjectId?.trim() || !context.secretStore ||
-      !context.connection?.id || !context.connection.credentialsSecretRef) reject();
+      !context.connection?.id || !context.connection.externalAccountRef) reject();
 
   const store = await client.commerceStore.findUnique({
     where: { buildProjectId: context.buildProjectId }, select: { id: true, status: true },
@@ -61,45 +57,16 @@ async function ports(client: PrismaClient, context: Execution, surface: "preview
   if (!store || (surface === "published" ? store.status !== "active" :
       (store.status !== "active" && store.status !== "draft"))) reject();
 
-  const connection = await client.commerceProviderConnection.findUnique({
-    where: {
-      storeId_provider_environment: {
-        storeId: store.id, provider: "shopify", environment: context.environment,
-      },
-    },
-    select: {
-      id: true, status: true, credentialsSecretRef: true, storefrontSecretRef: true,
-    },
-  });
-  if (!connection || connection.status !== "active" ||
-      connection.id !== context.connection.id ||
-      connection.credentialsSecretRef !== context.connection.credentialsSecretRef ||
-      !connection.storefrontSecretRef) reject();
-
-  const admin: unknown = await context.secretStore.read({
-    buildProjectId: context.buildProjectId,
-    secretRef: connection.credentialsSecretRef!,
-  });
-  if (!isRecord(admin) || admin.version !== 1 || admin.kind !== "shopify-offline-oauth" ||
-      admin.buildProjectId !== context.buildProjectId || admin.storeId !== store.id ||
-      admin.environment !== context.environment ||
-      typeof admin.shopHostname !== "string" || !SHOP_HOST.test(admin.shopHostname) ||
-      typeof admin.refreshTokenExpiresAt !== "string" ||
-      !(Date.parse(admin.refreshTokenExpiresAt) > Date.now())) reject();
-
-  const graphql = await resolveShopifyStorefrontGraphqlConnection(client, {
-    buildProjectId: context.buildProjectId,
-    storeId: store.id,
-    environment: context.environment,
-    shopHostname: admin.shopHostname,
-    secretStore: context.secretStore,
-  });
+  const bound=await requireSharedShopifyCommerceBinding(client,{buildProjectId:context.buildProjectId,storeId:store.id,environment:context.environment,connectionId:context.connection.id,required:[]});
+  if(bound.bindingId!==context.connection.externalAccountRef)reject();
+  const graphql=createSharedShopifyStorefrontPort(client,{...bound.scope,required:[],...shopifySharedRemotePorts(),expectedBindingId:bound.bindingId,expectedInstallationId:bound.installationId});
   const cartPort = createShopifyStorefrontCart(graphql);
   return {
+    binding:{storeId:store.id,connectionId:bound.connectionId,bindingId:bound.bindingId,installationId:bound.installationId},
     catalog: createShopifyStorefrontCatalog(graphql),
     graphql,
     cartPort,
-    shopHostname: admin.shopHostname,
+    shopHostname: bound.hostname,
     bridge: createShopifyOpaqueCartBridge(client, {
       buildProjectId: context.buildProjectId,
       environment: context.environment,
@@ -272,4 +239,16 @@ export async function beginShopifyCommerceHostedCheckout(
     shopHostname: connection.shopHostname,
     primaryDomain: shop.shop.primaryDomain,
   });
+}
+
+export async function readShopifyPreviewContent(client:PrismaClient,context:Execution,method:import("./shopifyContentContract").ContentMethod,input:Record<string,unknown>){
+ if(context.environment!=="test")reject();
+ const {readShopifyStorefrontContent}=await import("./shopifyContentReads");
+ const port=await ports(client,context,"preview");
+ const result=await readShopifyStorefrontContent(port.graphql,method,input);
+ const owner=await resolveCommerceProvider(client,{buildProjectId:context.buildProjectId,surface:"preview",capability:"catalog"});
+ if(owner.provider!=="shopify"||owner.environment!=="test"||owner.storeId!==port.binding.storeId||owner.connection.id!==context.connection.id||owner.connection.externalAccountRef!==context.connection.externalAccountRef)reject();
+ const current=await requireSharedShopifyCommerceBinding(client,{buildProjectId:context.buildProjectId,storeId:port.binding.storeId,environment:"test",connectionId:port.binding.connectionId,required:[]});
+ if(current.bindingId!==port.binding.bindingId||current.installationId!==port.binding.installationId)reject();
+ return result;
 }

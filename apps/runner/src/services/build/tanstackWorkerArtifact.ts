@@ -72,19 +72,12 @@ export async function readTanstackWorkerArtifact(
       }
     }
   }
-  const serverEntry = collected.find((item) => item.path === "server/index.js");
+  const serverEntry = collected.find((item) => item.path === "server/server.js");
   if (!serverEntry || !serverEntry.data.length) {
     throw new Error("TanStack Worker artifact is missing its executable server entrypoint.");
   }
-  const wrangler = collected.find((item) => item.path === "server/wrangler.json");
-  if (!wrangler) {
-    throw new Error("TanStack Worker artifact is missing generated Wrangler metadata.");
-  }
-  try {
-    const parsed = JSON.parse(wrangler.data.toString("utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not object");
-  } catch {
-    throw new Error("TanStack Worker artifact has invalid Wrangler metadata.");
+  if (collected.some(item => item.path === "server/wrangler.json" || item.path === "server/index.js")) {
+    throw new Error("Legacy Worker artifact is not a Node server bundle.");
   }
   if (!collected.some((item) => item.path.startsWith("client/") && item.data.length)) {
     throw new Error("TanStack Worker artifact has no client assets.");
@@ -98,8 +91,8 @@ export async function readTanstackWorkerArtifact(
     hash.update("\0");
   }
   return {
-    type: "worker-bundle", serverOutputPath: "dist/server",
-    assetsOutputPath: "dist/client", entrypoint: "index.js",
+    type: "node-server-bundle", serverOutputPath: "dist/server",
+    assetsOutputPath: "dist/client", entrypoint: "server.js",
     sha256: hash.digest("hex"), totalBytes,
     files: collected.map((item) => ({
       path: item.path, encoding: "base64" as const, data: item.data.toString("base64"),

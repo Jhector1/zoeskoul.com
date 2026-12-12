@@ -5,7 +5,7 @@
  * Content-Length is only an early rejection hint: the stream is always bounded.
  */
 export async function readBoundedRequestBody(
-  request: Request,
+  request: Pick<Request, "headers" | "body">,
   maxBytes: number,
 ): Promise<Uint8Array | null> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
@@ -40,6 +40,9 @@ export async function readBoundedRequestBody(
       }
       chunks.push(value);
     }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
   } finally {
     reader.releaseLock();
   }

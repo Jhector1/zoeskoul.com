@@ -6,11 +6,9 @@ export function assertTanstackWorkerBuildRequest(
 ): void {
   // Legacy HTTP input cannot opt into this lane. Only the in-process resolver
   // can mark frozen, checksum-verified bytes, after an authorized read.
-  const parsed = isResolvedDetachedTanstackSource(request) &&
-    (process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true" ||
-      process.env.ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED === "true")
-    ? splitDetachedTanstackBuildRequest(request).request
-    : parseTrustedBuildJobRequest(request);
+  const parsed = isResolvedDetachedTanstackSource(request)
+    ? splitDetachedTanstackBuildRequest(request, true).request
+    : parseTrustedBuildJobRequest(request, true);
   if (parsed.operation !== "production-build" ||
     parsed.stackId !== "tanstack-start-v1" ||
     parsed.templateId !== "tanstack-start-v1") {
@@ -18,7 +16,7 @@ export function assertTanstackWorkerBuildRequest(
   }
   const files = new Map(request.files.map((file) => [file.path, file.content]));
   for (const required of ["package.json", "pnpm-lock.yaml", "vite.config.ts",
-    "wrangler.jsonc", "src/router.tsx", "src/routes/__root.tsx"]) {
+    "tsconfig.json", "src/router.tsx", "src/routes/__root.tsx"]) {
     if (!files.get(required)?.trim()) {
       throw new BuildExecutorContractError(`TanStack Worker build is missing required source: ${required}.`);
     }
@@ -31,6 +29,12 @@ export function assertTanstackWorkerBuildRequest(
     }
     manifest = value as Record<string, unknown>;
   } catch { throw new BuildExecutorContractError("TanStack Worker package manifest is invalid."); }
+  const devDependencies = manifest.devDependencies as Record<string, unknown> | undefined;
+  const dependencies = manifest.dependencies as Record<string, unknown> | undefined;
+  if (files.has("wrangler.jsonc") || files.has("wrangler.toml") || files.has("worker-configuration.d.ts") ||
+      [devDependencies, dependencies].some(group => group && (typeof group !== "object" || Array.isArray(group) || "wrangler" in group || "@cloudflare/vite-plugin" in group))) {
+    throw new BuildExecutorContractError("Legacy Worker source requires a canonical Node source revision.");
+  }
   const scripts = manifest.scripts as Record<string, unknown> | undefined;
   if (scripts?.build !== "vite build && tsc --noEmit" ||
     manifest.packageManager !== "pnpm@10.33.0") {

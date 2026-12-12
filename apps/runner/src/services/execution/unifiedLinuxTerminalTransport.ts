@@ -30,7 +30,7 @@ export class UnifiedLinuxTerminalTransport {
   private readonly entries=new Map<string,Entry>();
   private readonly completed:CompletedRun[]=[];
   private pending=0;
-  constructor(private readonly manager:UnifiedLinuxEnvironmentManager, private readonly maxEntries=128){
+  constructor(private readonly manager:Pick<UnifiedLinuxEnvironmentManager,'ownsTerminal'|'attachTerminal'|'reapTerminal'|'get'>, private readonly maxEntries=128){
     if(!Number.isSafeInteger(maxEntries)||maxEntries<1||maxEntries>1024)throw Error('TERMINAL_TRANSPORT_LIMIT_INVALID');
   }
   private owned(e:Entry){return this.manager.ownsTerminal(e.scope,e.environmentId,e.terminalId,e.terminal);}

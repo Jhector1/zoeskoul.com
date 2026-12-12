@@ -7,6 +7,7 @@ import {
 import DevelopmentRemoteWebPreview from "./DevelopmentRemoteWebPreview";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import { previewViewerIdentity } from "@/lib/build/reactPreviewSessionRecovery";
+import revealStyles from "./DevelopmentRemoteWebPreview.module.css";
 
 const HOST_RELEASE_GRACE_MS = 10 * 60_000;
 
@@ -166,7 +167,7 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
         visibility:shown?"visible":"hidden",pointerEvents:shown?"auto":"none",
         overflow:"hidden"}}
     >
-       <div inert={Boolean(previousPreview)} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
+       <div inert={Boolean(previousPreview)} className={revealStyles.backdrop} data-preview-backdrop={previousPreview&&!warmUpdate?"true":"false"} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
          {renderedPreview ? <DevelopmentRemoteWebPreview
            key={previewViewerIdentity(entry.buildProjectId, renderedPreview.src)}
            preview={renderedPreview}/> : null}
@@ -178,10 +179,10 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
            : {position:"absolute",inset:0,zIndex:30,display:"grid",placeItems:"center",
                pointerEvents:"auto",background:"rgba(16,24,40,.2)",padding:16}}>
          <span style={{maxWidth:420,background:"rgba(15,23,42,.94)",color:"white",
-           borderRadius:12,padding:"12px 16px",textAlign:"center",fontSize:12,
-           boxShadow:"0 8px 32px rgba(0,0,0,.2)"}}>
+           borderRadius:"var(--zb-radius)",padding:"6px 10px",textAlign:"center",fontSize:12,
+           boxShadow:"var(--zb-shadow-raised)"}}>
            {warmUpdate ? "Updating preview… Previous version shown until confirmed." :
-             "Preparing the selected version… Previous preview shown as a non-interactive reference."}
+             "Opening version… Previous preview is read-only."}
          </span>
        </div> : null}
     </div>:null}

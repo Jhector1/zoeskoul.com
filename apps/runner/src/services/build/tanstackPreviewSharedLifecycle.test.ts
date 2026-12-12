@@ -1,4 +1,7 @@
-import {afterEach,describe,expect,it,vi} from "vitest";
+import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
+import {mkdtempSync,writeFileSync,unlinkSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import * as admission from "./zoebuildPreviewAdmission.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
 import { reuseAdmittedTanstackPreview, startAdmittedTanstackPreview, stopAdmittedTanstackPreview } from "./tanstackPreviewSharedLifecycle.js";
@@ -7,6 +10,19 @@ import { fetchTanstackHttpInsideSandbox } from "./tanstackPreviewDockerTransport
 vi.mock("./tanstackPreviewDockerTransport.js",()=>({
   fetchTanstackHttpInsideSandbox:vi.fn(),retireTanstackHttpWorker:vi.fn(async()=>undefined),
 }));
+
+// Run the real admission predicate against a per-test private marker.
+// Do not depend on, create, or modify the live operator marker.
+const realAdmit=admission.assertZoebuildPreviewAdmissionOpen;
+let directory="",marker="";
+beforeEach(()=>{
+  directory=mkdtempSync(join(tmpdir(),"zoebuild-shared-admission-"));
+  marker=join(directory,"open");
+  writeFileSync(marker,"",{mode:0o600,flag:"wx"});
+  vi.clearAllMocks();
+  vi.spyOn(admission,"assertZoebuildPreviewAdmissionOpen")
+    .mockImplementation(()=>realAdmit(marker));
+});
 
 const request={operation:"production-build" as const,protocolVersion:1 as const,
   buildProjectId:"project123",sourceVersion:4,stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",
@@ -22,26 +38,31 @@ const driver={prepare:async()=>{steps.push("prepare");return "/tmp/workspace";},
   destroy:async()=>{steps.push("destroy")},cleanup:async()=>{steps.push("cleanup")},
   now:()=>1,sleep:async()=>{},};
 afterEach(async()=>{
-  for(const lease of sharedFullStackPreviews.list()) await sharedFullStackPreviews.close(lease.id);
-  sharedFullStackPreviews.resetForTests(); steps.length=0;
+  try {
+    for(const lease of sharedFullStackPreviews.list()) await sharedFullStackPreviews.close(lease.id);
+  } finally {
+    sharedFullStackPreviews.resetForTests(); steps.length=0;
+    vi.restoreAllMocks();
+    if(directory) rmSync(directory,{recursive:true,force:true});
+    directory=marker="";
+  }
 });
 describe("TanStack preview uses the shared Runner admission",()=>{
   it("refuses new and queued starts and reuse while preserving cancellation",async()=>{
     const input={ownerKey:"owner",request,identity,authorize:async()=>{},driverFactory:()=>driver};
     const first=await startAdmittedTanstackPreview(input);
-    const gate=vi.spyOn(admission,"assertZoebuildPreviewAdmissionOpen");
-    const closed=()=>{throw new admission.ZoebuildPreviewMaintenanceError();};
-    try {
-      gate.mockImplementation(closed);
-      await expect(startAdmittedTanstackPreview(input)).rejects.toThrow(admission.ZoebuildPreviewMaintenanceError);
-      await expect(reuseAdmittedTanstackPreview(input)).rejects.toThrow(admission.ZoebuildPreviewMaintenanceError);
-      gate.mockImplementationOnce(()=>{});
-      await expect(startAdmittedTanstackPreview(input)).rejects.toThrow(admission.ZoebuildPreviewMaintenanceError);
-      expect(sharedFullStackPreviews.get(first.previewId)).not.toBeNull();
-      expect(steps.filter(step=>step==="launch")).toHaveLength(1);
-      await stopAdmittedTanstackPreview("owner",first.previewId);
-      expect(sharedFullStackPreviews.count()).toBe(0);
-    } finally { gate.mockRestore(); }
+    const gate=vi.mocked(admission.assertZoebuildPreviewAdmissionOpen);
+    unlinkSync(marker);
+    await expect(startAdmittedTanstackPreview(input)).rejects.toThrow(admission.ZoebuildPreviewMaintenanceError);
+    await expect(reuseAdmittedTanstackPreview(input)).rejects.toThrow(admission.ZoebuildPreviewMaintenanceError);
+    // First check sees a valid marker; queued check sees its removal.
+    writeFileSync(marker,"",{mode:0o600,flag:"wx"});
+    gate.mockImplementationOnce(()=>{realAdmit(marker);unlinkSync(marker);});
+    await expect(startAdmittedTanstackPreview(input)).rejects.toThrow(admission.ZoebuildPreviewMaintenanceError);
+    expect(sharedFullStackPreviews.get(first.previewId)).not.toBeNull();
+    expect(steps.filter(step=>step==="launch")).toHaveLength(1);
+    await stopAdmittedTanstackPreview("owner",first.previewId);
+    expect(sharedFullStackPreviews.count()).toBe(0);
   });
   it("refuses execution before server-verified source authorization",async()=>{
     await expect(startAdmittedTanstackPreview({ownerKey:"owner",request,identity,

@@ -491,9 +491,9 @@ export default function CommerceWorkspacePanel(
       {!paymentsOnly && openedProvider === "shopify" && currentConfiguration ? (
         <ShopifyConnectionPanel
           buildProjectId={props.project.buildProjectId}
-          candidateHostname={props.candidateHostname}
           available={currentConfiguration?.shopifyOAuthConfigured === true}
           connections={currentConfiguration?.store.connections ?? []}
+          routes={currentConfiguration.store.routes}
           onChanged={() => setConfigurationRevision((current) => current + 1)}
         />
       ) : null}

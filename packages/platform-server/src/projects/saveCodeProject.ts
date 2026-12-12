@@ -158,6 +158,7 @@ async function saveCodeProjectWithClient(
     tx: Prisma.TransactionClient,
     input: SaveCodeProjectInput,
     options: SaveCodeProjectOptions,
+    initialUncommitted = false,
 ) {
     const namespace = options.genericOnly ? genericCodeProjectWhere : {};
     const normalizedScope = normalizeScope(input.scope);
@@ -193,7 +194,7 @@ async function saveCodeProjectWithClient(
             });
             if (prior) {
                 if (prior.creationRequestHash !== incomingHeadHash ||
-                    prior.archivedAt != null || prior.currentVersion !== 1 ||
+                    prior.archivedAt != null || prior.currentVersion !== (initialUncommitted ? 0 : 1) ||
                     prior.workspaceHash !== workspaceHash) {
                     throw new ProjectCreationIntentConflictError();
                 }
@@ -235,6 +236,12 @@ async function saveCodeProjectWithClient(
 
         if (input.projectId && !existing) {
             throw new Error("Project not found or not owned by user.");
+        }
+
+        // The ordinary shared writer is not a verified initial-promotion boundary.
+        if (existing?.currentVersion === 0) {
+            throw new ProjectVersionConflictError({projectId: existing.id, serverVersion: 0,
+                serverUpdatedAt: existing.updatedAt, title: existing.title});
         }
 
         const existingHeadHash = existing
@@ -281,7 +288,7 @@ async function saveCodeProjectWithClient(
             ? hasHeadChanged
                 ? existing.currentVersion + 1
                 : existing.currentVersion
-            : 1;
+            : initialUncommitted ? 0 : 1;
 
         const visibility = input.visibility ?? CodeProjectVisibility.private;
         const shareToken =
@@ -368,8 +375,8 @@ async function saveCodeProjectWithClient(
         }
 
         const shouldCreateRevision =
-            !existing ||
-            (Boolean(input.createRevision) && hasWorkspaceChanged);
+            !initialUncommitted && (!existing ||
+            (Boolean(input.createRevision) && hasWorkspaceChanged));
 
         if (shouldCreateRevision) {
             const revisionMeta: Prisma.InputJsonValue = {
@@ -399,6 +406,29 @@ async function saveCodeProjectWithClient(
             workspaceChanged: hasWorkspaceChanged,
             version: nextVersion,
         };
+}
+
+/** Trusted ZoeBuild creation primitive. The caller MUST create the owned
+ * BuildProject and initial execution receipt in this same transaction. This
+ * never creates CodeProjectRevision, and is not an HTTP input option.
+ * The generic learning project writer continues to start at version one. */
+export async function createZoeBuildUncommittedCodeProjectInTransaction(
+    tx: Prisma.TransactionClient,
+    input: SaveCodeProjectInput,
+) {
+    const meta = asJsonRecord(input.meta);
+    const settings = asJsonRecord(input.settings);
+    const build = asJsonRecord(settings.zoeBuild as Prisma.InputJsonValue | undefined);
+    if (input.projectId !== undefined || input.baseVersion != null || input.createRevision !== false ||
+        input.visibility !== CodeProjectVisibility.private || input.shareToken != null ||
+        input.scope?.kind !== CodeProjectScopeKind.personal || input.scope.subjectId != null ||
+        input.scope.moduleId != null || input.scope.assignmentId != null || input.scope.scopeKey != null ||
+        !input.ownerId || input.createdById !== input.ownerId ||
+        !/^zb:initial:v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(input.creationRequestKey ?? "") ||
+        meta.product !== "zoebuild" || meta.stackId !== "tanstack-start-v1" || build.stackId !== "tanstack-start-v1") {
+        throw new Error("ZOEBUILD_INITIAL_WORKSPACE_SCOPE_INVALID");
+    }
+    return saveCodeProjectWithClient(tx, input, {}, true);
 }
 
 export async function saveCodeProjectInTransaction(

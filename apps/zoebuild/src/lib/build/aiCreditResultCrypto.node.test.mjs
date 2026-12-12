@@ -78,3 +78,12 @@ test("rotation requires distinct retained v1/v2 keys and valid active selection"
   assert.throws(()=>aiCreditResultKeyring({v1:secret,activeKeyId:"v3"}),/AI_RESULT_ACTIVE_KEY_MISSING/);
   assert.equal(aiCreditResultKeyring({v1:secret}).activeKeyId,"v1");
 });
+
+test("terminal outcome is authenticated and contains no partial source",()=>{
+ const terminalFailure={kind:"incomplete",reason:"max_output_tokens"};
+ const sealed=sealAiCreditResult({identity,key,result:{...result,text:"",terminalFailure}});
+ const opened=openAiCreditResult({identity,key,sealed});
+ assert.equal(opened.text,"");assert.deepEqual(opened.terminalFailure,terminalFailure);
+ assert.throws(()=>sealAiCreditResult({identity,key,result:{...result,terminalFailure}}),/AI_RESULT_PAYLOAD_INVALID/);
+ assert.throws(()=>sealAiCreditResult({identity,key,result:{...result,text:"",terminalFailure:{kind:"incomplete",reason:"invented"}}}),/AI_RESULT_PAYLOAD_INVALID/);
+});

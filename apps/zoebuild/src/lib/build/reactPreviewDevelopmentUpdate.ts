@@ -3,7 +3,6 @@ import "server-only";
 import type { getBuildProjectCommand } from "@zoeskoul/build-application";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
 import {
-  createOwnedReactPreviewBuildRequestFromSavedSource,
   createOwnedDetachedReactPreviewSourceFromSavedSource,
   parseReactPreviewId,
   ReactPreviewRequestError,
@@ -23,9 +22,6 @@ export async function updateOwnedReactDevelopmentPreviewFromSavedSource(input: R
   previewId: unknown;
   sourceVersion: unknown;
 }>): Promise<Readonly<{ action: "updated"; sourceVersion: number }>> {
-  if (process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_UPDATE_ENABLED !== "true")
-    throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE",
-      "Development preview updates are disabled.", 503);
   const userId = input.access.userId;
   if (!userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED", "Unauthorized.", 401);
@@ -33,10 +29,7 @@ export async function updateOwnedReactDevelopmentPreviewFromSavedSource(input: R
   const started = performance.now();
   const savedInput = {access: input.access, buildProjectId: input.buildProjectId,
     sourceVersion: input.sourceVersion};
-  const request = process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true" &&
-    process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED === "true"
-    ? (await createOwnedDetachedReactPreviewSourceFromSavedSource(savedInput)).request
-    : await createOwnedReactPreviewBuildRequestFromSavedSource(savedInput);
+  const request=(await createOwnedDetachedReactPreviewSourceFromSavedSource(savedInput)).request;
   const prepared = performance.now();
   const actorKey = await requireRunnerActorKey(userId);
   const actorReady = performance.now();

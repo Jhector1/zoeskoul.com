@@ -64,6 +64,8 @@ model CodeProject {
   creationRequestKey  String?             @db.VarChar(96)
   creationRequestHash String?             @db.VarChar(64)
   workspace      Json
+  /// Internal SQL-maintained byte meter; deliberately excluded from Prisma client results.
+  retainedPayloadBytes BigInt @default(0) @ignore
   settings       Json?
   meta           Json?
   archivedAt     DateTime?
@@ -94,6 +96,8 @@ model CodeProjectRevision {
   version       Int
   workspaceHash String?     @db.VarChar(64)
   snapshot      Json
+  /// Internal SQL-maintained byte meter; deliberately excluded from Prisma client results.
+  retainedPayloadBytes BigInt @default(0) @ignore
   settings      Json?
   note          String?
   meta          Json?
@@ -149,13 +153,46 @@ model BuildProject {
   artifacts     BuildArtifact[]
   commerceStore CommerceStore?
   chatMessages  ZoeBuildChatMessage[]
+  chatLineage   ZoeBuildChatLineage[]
+  agentCheckpoints ZoeBuildAgentCheckpoint[]
   browserReadGrants BuildDevelopmentPreviewReadGrant[]
+  previewAdmissionChallenges BuildDevelopmentPreviewAdmissionChallenge[]
   mediaAssets BuildMediaAsset[]
   managedBinaryRevisions BuildManagedBinaryRevision[]
   managedBinaryUploadIntents BuildManagedBinaryUploadIntent[]
+  shopifyMutationReceipts BuildShopifyMutationReceipt[]
+  connectorBindings ConnectorProjectBinding[]
+  candidateCommerceGrants ZoeBuildCandidateCommerceGrant[]
 
   @@index([status, updatedAt])
   @@index([stackId])
+}
+
+/** Private unverified agent drafts, independent of saved revisions and short-lived billing results. */
+model ZoeBuildAgentCheckpoint {
+  buildProjectId String
+  userId String @db.VarChar(128)
+  operationId String @db.VarChar(100)
+  sourceVersion Int
+  requestSha256 String @db.VarChar(64)
+  nextStep Int
+  phase String @db.VarChar(24)
+  stagedFileCount Int
+  keyId String @db.VarChar(32)
+  nonce String @db.VarChar(24)
+  tag String @db.VarChar(32)
+  ciphertext String @db.Text
+  /// Internal SQL-maintained byte meter; deliberately excluded from Prisma client results.
+  retainedPayloadBytes BigInt @default(0) @ignore
+  contentSha256 String @db.VarChar(64)
+  /// Server-owned successful source-transaction outcome; never client-authored.
+  commitOutcome Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  buildProject BuildProject @relation(fields:[buildProjectId], references:[id], onDelete:Cascade)
+
+  @@id([buildProjectId,userId,operationId])
+  @@index([buildProjectId,userId,updatedAt], map:"zoebuild_agent_checkpoint_owner_idx")
 }
 
 /** ZoeBuild-only renewable, revocable browser grants for development previews.
@@ -178,6 +215,27 @@ model BuildDevelopmentPreviewReadGrant {
   @@index([buildProjectId, previewId, userId, revokedAt], map: "zoebuild_grants_lookup_idx")
   @@index([expiresAt], map: "zoebuild_grants_expires_idx")
   @@index([absoluteExpiresAt], map: "zoebuild_grants_absolute_idx")
+}
+
+/** Single-use, host-bound browser admission. Only a digest is stored. The
+ * consumed challenge establishes a separate HttpOnly preview session. */
+model BuildDevelopmentPreviewAdmissionChallenge {
+  id             String       @id @db.VarChar(64)
+  userId         String       @db.VarChar(128)
+  buildProjectId String
+  previewId      String       @db.VarChar(128)
+  sourceVersion  Int
+  applicationHost String      @db.VarChar(253)
+  editorOrigin   String       @db.VarChar(300)
+  requestedPath  String       @db.VarChar(4096)
+  expiresAt      DateTime     @db.Timestamptz(3)
+  consumedAt     DateTime?    @db.Timestamptz(3)
+  revokedAt      DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  project        BuildProject @relation(fields:[buildProjectId], references:[id], onDelete:Cascade)
+
+  @@index([buildProjectId, previewId, userId, revokedAt], map:"zoebuild_preview_admission_scope_idx")
+  @@index([expiresAt], map:"zoebuild_preview_admission_expiry_idx")
 }
 
 
@@ -268,11 +326,14 @@ model BuildMediaGenerationJob {
   assetId         String   @unique @db.VarChar(128)
   state           String   @db.VarChar(24)
   funding         String   @db.VarChar(32)
+  creditReservationId String?
+  creditReservation AiCreditReservation? @relation(fields: [creditReservationId, ownerId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "BuildMediaGenerationJob_credit_reservation_fkey")
   utcDay          String   @db.VarChar(10)
   dailySlot       Int
   providerJobId   String?  @db.VarChar(200)
   videoAspectRatio String? @db.VarChar(4)
   videoDurationSeconds Int?
+  videoResolution String? @db.VarChar(4)
   failureCode     String?  @db.VarChar(32)
   videoImportStage String? @db.VarChar(24)
   videoImportAttempts Int @default(0)
@@ -283,6 +344,7 @@ model BuildMediaGenerationJob {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  @@unique([creditReservationId, ownerId], map: "BuildMediaGenerationJob_credit_reservation_owner_key")
   @@unique([ownerId, utcDay, dailySlot], map: "BuildMediaGenerationJob_daily_slot_key")
   @@index([ownerId, buildProjectId, createdAt], map: "BuildMediaGenerationJob_scope_idx")
   @@index([kind, state, nextPollAt], map: "BuildMediaGenerationJob_poll_idx")
@@ -294,6 +356,8 @@ model BuildManagedBinaryRevision {
   sourceVersion Int
   ownerId String @db.VarChar(128)
   manifest Json
+  /// Internal SQL-maintained byte meter; deliberately excluded from Prisma client results.
+  retainedPayloadBytes BigInt @default(0) @ignore
   createdAt DateTime @default(now())
   buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
 
@@ -332,7 +396,7 @@ model BuildManagedBinaryUploadIntent {
   state String @default("pending") @db.VarChar(16)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
+  buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Restrict)
 
   @@index([ownerId, buildProjectId, state, createdAt], map: "BuildManagedBinaryUploadIntent_ownerId_buildProjectId_state_cre")
   @@index([buildProjectId, plannedBaseVersion], map: "BuildManagedBinaryUploadIntent_buildProjectId_plannedBaseVersio")
@@ -605,6 +669,7 @@ model BuildResource {
   updatedAt      DateTime            @updatedAt
   buildProject   BuildProject        @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
 
+
   @@index([buildProjectId, type])
   @@index([provider, providerRef])
   @@index([status, updatedAt])
@@ -689,6 +754,8 @@ model BuildArtifactFile {
   artifactId String
   path       String        @db.VarChar(1024)
   content    Bytes
+  /// Internal SQL-maintained byte meter; deliberately excluded from Prisma client results.
+  retainedPayloadBytes BigInt @default(0) @ignore
   sizeBytes  Int
   createdAt  DateTime      @default(now())
   artifact   BuildArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
@@ -1046,6 +1113,29 @@ model User {
   learningAnnouncementReceipts        LearningAnnouncementReceipt[] @relation("LearningAnnouncementRecipient")
   marketingPreference                 UserMarketingPreference?
   preferences                         UserPreferences?
+  platformResourceAccounts            PlatformResourceAccount[]
+  connectorInstallations              ConnectorInstallation[]
+  zoeGenerationAccountAuthority       ZoeBuildGenerationAccountAuthority?
+}
+
+/// A persistent revocation epoch, separate from browser authentication.
+model ZoeBuildGenerationAccountAuthority {
+  userId      String   @id
+  epoch       String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions    ZoeBuildGenerationSessionAuthority[]
+}
+
+/// A durable originating identity for sealed generation grants, not a login token.
+model ZoeBuildGenerationSessionAuthority {
+  sessionHash String   @id
+  userId      String
+  epoch       String   @db.Uuid
+  createdAt   DateTime @default(now())
+  revokedAt   DateTime?
+  account     ZoeBuildGenerationAccountAuthority @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model UserPreferences {
@@ -2483,6 +2573,9 @@ enum XpSourceType {
 model CommerceProviderOAuthState {
   stateHash          String                      @id @db.VarChar(64)
   browserBindingHash String                      @db.VarChar(64)
+  ownerId            String?
+  applicationId      String?
+  requestedScopes    String[]                    @default([])
   buildProjectId     String
   storeId            String
   provider           String
@@ -2560,6 +2653,8 @@ model AiCreditLot {
   entries        AiCreditLedgerEntry[]
   paymentRiskEvents AiCreditPaymentRiskEvent[]
   paymentReversalSnapshots AiCreditPaymentReversalSnapshot[]
+  builderPeriodPayment PlatformBuilderPeriodPayment?
+  builderUpgradePayment PlatformBuilderUpgradePayment?
 
   @@index([userId, kind, expiresAt, createdAt])
 }
@@ -2586,6 +2681,9 @@ model AiCreditReservation {
   reconciliationCase   AiCreditReconciliationCase?
   providerRequest      AiCreditProviderRequest?
   recoverableResult    AiCreditResultJournal?
+  mediaGenerationJob  BuildMediaGenerationJob?
+
+  @@unique([id, userId], map: "AiCreditReservation_id_userId_key")
 
   @@index([userId, status, createdAt])
 }
@@ -2760,6 +2858,7 @@ model AiCreditProviderRequest {
 enum AiCreditLotKind {
   subscription
   purchased
+  free_monthly
 }
 
 enum AiCreditReservationStatus {
@@ -2779,6 +2878,18 @@ enum AiCreditLedgerKind {
 
 // Canonical ZoeBuild control-plane transcript, not customer storefront data.
 // Message bodies are never used to store private model reasoning or billing attempts.
+/// Compact server-owned conversation lineage; independent of retained source snapshots.
+model ZoeBuildChatLineage {
+  buildProjectId String
+  version        Int
+  createdAt      DateTime
+  meta           Json
+  note           String?
+  buildProject   BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
+
+  @@id([buildProjectId, version])
+}
+
 model ZoeBuildChatMessage {
   id            String       @id @default(cuid())
   buildProjectId String
@@ -2843,4 +2954,264 @@ model PublicChallengeSocialCredential {
   updatedAt              DateTime
 
   @@ignore
+}
+
+// Shared, owner-scoped capacity accounting. Resource keys define a single unit.
+// The included allowance is a trusted projection of the effective plan.
+enum PlatformResourceKey {
+  build_project_bytes
+  build_managed_binary_bytes
+  build_media_bytes
+  build_workspace_bytes
+  learn_workspace_bytes
+}
+
+enum PlatformResourceReservationState {
+  reserved
+  settled
+  released
+}
+
+model PlatformResourceAccount {
+  userId        String
+  resource      PlatformResourceKey
+  includedUnits BigInt   @default(0)
+  usedUnits     BigInt   @default(0)
+  meteredAt     DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  grants        PlatformResourceGrant[]
+  reservations  PlatformResourceReservation[]
+
+  @@id([userId, resource])
+}
+
+// Issued only by trusted billing/admin services, never by a client request.
+// Revocation or expiry affects future growth, not existing project ownership.
+model PlatformResourceGrant {
+  id           String @id @default(cuid())
+  userId       String
+  resource     PlatformResourceKey
+  sourceKey    String @unique @db.VarChar(160)
+  units        BigInt
+  startsAt     DateTime
+  endsAt       DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+  account      PlatformResourceAccount @relation(fields: [userId, resource], references: [userId, resource], onDelete: Restrict)
+
+  @@index([userId, resource, revokedAt, startsAt, endsAt], map: "PlatformResourceGrant_active_idx")
+}
+
+// A pending reservation is retained until the writer proves settlement or
+// confirms that no durable growth occurred. Age alone does not release it.
+model PlatformResourceReservation {
+  userId        String
+  resource      PlatformResourceKey
+  operationKey  String @db.VarChar(160)
+  maximumUnits  BigInt
+  settledUnits  BigInt @default(0)
+  state         PlatformResourceReservationState @default(reserved)
+  createdAt     DateTime @default(now())
+  finishedAt    DateTime?
+  account       PlatformResourceAccount @relation(fields: [userId, resource], references: [userId, resource], onDelete: Restrict)
+
+  @@id([userId, resource, operationKey])
+  @@index([userId, resource, state])
+}
+
+// Operational capability switches are independent of immutable commercial evidence.
+model PlatformCapabilityPolicyRevision {
+  id String @id @db.VarChar(64)
+  product String @db.VarChar(32)
+  configuration Json
+  publishedBy String @db.VarChar(160)
+  createdAt DateTime @default(now())
+  heads PlatformCapabilityPolicyHead[]
+  @@unique([product, id])
+}
+
+model PlatformCapabilityPolicyHead {
+  product String @id @db.VarChar(32)
+  revisionId String @db.VarChar(64)
+  revision PlatformCapabilityPolicyRevision @relation(fields: [product, revisionId], references: [product, id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+// Immutable, reviewed commercial configuration. Drafts are not checkout authority.
+model PlatformBuilderCatalogRevision {
+  id        String   @id @db.VarChar(64)
+  plans     Json
+  createdAt DateTime @default(now())
+  priceBindings PlatformBuilderCatalogPriceBinding[]
+
+  @@index([createdAt])
+}
+
+// Immutable association between a verified Stripe price and the commercial terms
+// used for fulfillment. A changed package requires a new Stripe price identity.
+model PlatformBuilderCatalogPriceBinding {
+  priceId    String @id @db.VarChar(160)
+  revisionId String @db.VarChar(64)
+  packageKey String @db.VarChar(24)
+  createdAt  DateTime @default(now())
+  revision   PlatformBuilderCatalogRevision @relation(fields: [revisionId], references: [id], onDelete: Restrict)
+
+  @@unique([revisionId, packageKey])
+}
+
+// First observed provider-verified payment risk, even before a funded lot exists.
+// No ownership or credit allocation is implied by this marker.
+model PlatformBuilderPaymentRiskBarrier {
+  paymentIntentId String   @id @db.VarChar(160)
+  chargeId        String   @db.VarChar(160)
+  stripeEventId   String   @db.VarChar(160)
+  kind            String   @db.VarChar(16)
+  observedAt      DateTime @default(now())
+}
+
+// Immutable original payment identity for a monthly credit grant. This is not
+// a second wallet or an independently spendable resource.
+model PlatformBuilderPeriodPayment {
+  lotId String @id
+  invoiceId String @unique @db.VarChar(160)
+  invoicePaymentId String @unique @db.VarChar(160)
+  paymentIntentId String @unique @db.VarChar(160)
+  chargeId String @unique @db.VarChar(160)
+  subscriptionId String @db.VarChar(160)
+  customerId String @db.VarChar(160)
+  priceId String @db.VarChar(160)
+  periodStart DateTime
+  periodEnd DateTime
+  amountMinor BigInt
+  createdAt DateTime @default(now())
+  lot AiCreditLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
+
+  upgrade PlatformBuilderUpgradePayment?
+  upgradeCommand PlatformBuilderUpgradeCommand?
+  downgradeCommand PlatformBuilderDowngradeCommand?
+
+  @@unique([subscriptionId, periodStart])
+}
+
+// One verified differential upgrade per original paid period in the V1 pilot.
+model PlatformBuilderUpgradePayment {
+  lotId String @id
+  originalInvoiceId String @unique @db.VarChar(160)
+  invoiceId String @unique @db.VarChar(160)
+  invoicePaymentId String @unique @db.VarChar(160)
+  paymentIntentId String @unique @db.VarChar(160)
+  chargeId String @unique @db.VarChar(160)
+  itemId String @db.VarChar(160)
+  targetPriceId String @db.VarChar(160)
+  prorationDate DateTime
+  amountMinor BigInt
+  createdAt DateTime @default(now())
+  lot AiCreditLot @relation(fields: [lotId], references: [id], onDelete: Restrict)
+  original PlatformBuilderPeriodPayment @relation(fields: [originalInvoiceId], references: [invoiceId], onDelete: Restrict)
+}
+
+// Immutable authorization recorded before the one allowed pilot dispatch.
+model PlatformBuilderUpgradeCommand {
+  originalInvoiceId String @id @db.VarChar(160)
+  itemId String @db.VarChar(160)
+  productId String @db.VarChar(160)
+  targetPriceId String @db.VarChar(160)
+  prorationDate DateTime
+  amountMinor BigInt
+  createdAt DateTime @default(now())
+  original PlatformBuilderPeriodPayment @relation(fields: [originalInvoiceId], references: [invoiceId], onDelete: Restrict)
+}
+
+// Immutable authorization for one scheduled paid downgrade per original period.
+model PlatformBuilderDowngradeCommand {
+  originalInvoiceId String @id @db.VarChar(160)
+  latestInvoiceId String @db.VarChar(160)
+  itemId String @db.VarChar(160)
+  currentPriceId String @db.VarChar(160)
+  targetPriceId String @db.VarChar(160)
+  revisionId String @db.VarChar(64)
+  targetAmountMinor BigInt
+  createdAt DateTime @default(now())
+  original PlatformBuilderPeriodPayment @relation(fields: [originalInvoiceId], references: [invoiceId], onDelete: Restrict)
+}
+
+// Platform operation metadata, never Shopify business records or credentials.
+model BuildShopifyMutationReceipt {
+  id String @id @db.VarChar(64)
+  buildProjectId String
+  storeId String
+  actorUserId String @db.VarChar(128)
+  binding String @db.VarChar(64)
+  requestSha256 String @db.VarChar(64)
+  method String @db.VarChar(32)
+  state String @db.VarChar(16)
+  result Json?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+  buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
+
+  @@index([buildProjectId, createdAt], map: "zoebuild_shopify_receipt_project_idx")
+}
+
+// Account-owned external authority. One installation per provider application
+// and canonical external resource, regardless of ZoeBuild project count.
+model ConnectorInstallation {
+  id                   String   @id @default(cuid())
+  ownerId              String
+  connectorId          String   @db.VarChar(64)
+  applicationId        String   @db.VarChar(253)
+  externalResourceId   String   @db.VarChar(253)
+  environment          CommerceProviderEnvironment
+  accountLabel         String   @db.VarChar(253)
+  status               String   @db.VarChar(32)
+  capabilities         String[] @default([])
+  credentialRevision   Int      @default(0)
+  credentialEnvelope   Json?
+  operationId          String?  @db.VarChar(64)
+  operationExpiresAt   DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  owner                User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  bindings             ConnectorProjectBinding[]
+
+  @@unique([connectorId, applicationId, externalResourceId], map: "ConnectorInstallation_external_identity_key")
+  @@unique([id, ownerId, connectorId, environment], map: "ConnectorInstallation_binding_scope_key")
+  @@index([ownerId, connectorId, environment, status], map: "ConnectorInstallation_owner_lookup_idx")
+}
+
+model ConnectorProjectBinding {
+  id               String   @id @default(cuid())
+  buildProjectId   String
+  installationId   String
+  ownerId          String
+  connectorId      String   @db.VarChar(64)
+  environment      CommerceProviderEnvironment
+  capabilities     String[] @default([])
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  project          BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
+  installation     ConnectorInstallation @relation(fields: [installationId, ownerId, connectorId, environment], references: [id, ownerId, connectorId, environment], onDelete: Cascade, onUpdate: Restrict, map: "ConnectorProjectBinding_installation_scope_fkey")
+
+  @@unique([buildProjectId, connectorId, environment], map: "ConnectorProjectBinding_project_slot_key")
+  @@index([installationId], map: "ConnectorProjectBinding_installation_idx")
+}
+
+/// Short-lived, exact candidate-scoped Shopify verification authority.
+model ZoeBuildCandidateCommerceGrant {
+  id String @id @db.VarChar(64)
+  nonce String @db.VarChar(36)
+  projectId String
+  ownerId String
+  binding String @db.VarChar(64)
+  productRequired Boolean
+  expiresAt DateTime @db.Timestamptz(3)
+  requests Int @default(0)
+  reads Int @default(0)
+  successfulReads Int @default(0)
+  observedMethods Json @default("{}")
+  images Json @default("[]")
+  busyToken String? @db.VarChar(36)
+  project BuildProject @relation(fields:[projectId], references:[id], onDelete:Cascade)
+  @@index([expiresAt])
 }

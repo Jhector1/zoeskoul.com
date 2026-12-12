@@ -29,7 +29,7 @@ function req(body:unknown={sourceVersion:9}){
 }
 beforeEach(()=>{
   vi.resetAllMocks();
-  vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_WEB_ENABLED","true");
+
   vi.mocked(enforceSameOriginPost).mockReturnValue(true);
   vi.mocked(loadCurrentBuildAccessSnapshot).mockResolvedValue(access as never);
   vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockResolvedValue({
@@ -38,10 +38,9 @@ beforeEach(()=>{
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("Phase 4E1 owner-authenticated development-start HTTP",()=>{
-  it("is not available without its independent web flag",async()=>{
-    vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_WEB_ENABLED","false");
-    expect((await POST(req(),ctx)).status).toBe(404);
-    expect(loadCurrentBuildAccessSnapshot).not.toHaveBeenCalled();
+  it("admits normal authenticated start without a rollout flag",async()=>{
+    expect((await POST(req(),ctx)).status).toBe(200);
+    expect(loadCurrentBuildAccessSnapshot).toHaveBeenCalled();
   });
   it("rejects cross-origin and anonymous requests before starting",async()=>{
     vi.mocked(enforceSameOriginPost).mockReturnValueOnce(false);
@@ -61,9 +60,9 @@ describe("Phase 4E1 owner-authenticated development-start HTTP",()=>{
     const payload=await result.json();
     expect(payload).toMatchObject({ok:true,previewId:id,sourceVersion:9});
     expect(JSON.stringify(payload)).not.toContain("secret-not-for-client");
-    expect(startOwnedReactDevelopmentPreviewFromSavedSource).toHaveBeenCalledWith({
-      access,buildProjectId:"project-1",sourceVersion:9,
-    });
+    expect(startOwnedReactDevelopmentPreviewFromSavedSource).toHaveBeenCalledWith(expect.objectContaining({
+      access,buildProjectId:"project-1",sourceVersion:9,requestId:expect.any(String),
+    }));
   });
   it("returns only safe typed capacity details to an authenticated owner",async()=>{
     vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockRejectedValueOnce(new RunnerHttpError(503,"private path /secrets","RUNNER_DISK_LOW"));

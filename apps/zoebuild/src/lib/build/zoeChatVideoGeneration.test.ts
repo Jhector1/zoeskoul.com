@@ -11,7 +11,12 @@ const pending=()=>Response.json({ok:true,job:{id,state:"pending"}},{status:202})
 describe("unified chat video generation",()=>{
   it("preserves disabled and image-only schemas",()=>{
     expect(zoeSemanticIntentSchema().required).not.toContain("videoPrompt");expect(zoeSemanticIntentSchema(true).required).not.toContain("videoPrompt");
-    expect(parseZoeSemanticIntent(base,true).video).toBeUndefined();expect(()=>parseZoeSemanticIntent(base)).toThrow();
+    expect(()=>parseZoeSemanticIntent(base,true)).toThrow("BUILD_INTENT_INVALID");expect(()=>parseZoeSemanticIntent(base)).toThrow();
+  });
+  it("excludes image actions in video-only mode",()=>{
+    const actions=zoeSemanticIntentSchema(true,true,false,false,false).properties.action.enum;
+    expect(actions).toContain("generate_video");expect(actions).not.toContain("generate_image");
+    expect(()=>parseZoeSemanticIntent({...base,action:"generate_image"},true,[],true,false,[],false,false)).toThrow("BUILD_INTENT_INVALID");
   });
   it("requires all enabled video fields and returns a bounded request",()=>{
     expect(zoeSemanticIntentSchema(true,true).required).toContain("videoPlacement");expect(parseZoeSemanticIntent(base,true,[],true).video).toEqual(input().video);
@@ -56,6 +61,16 @@ describe("unified chat video generation",()=>{
       const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
       expect(error).toBeInstanceOf(ZoeVideoDispatchRejected);
       expect(error.rejection).toEqual({jobId:id,code,...(status===429?{retryAt}:{})});
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }
+  });
+  it("closes exact pre-dispatch credit and pricing denials without a pending card",async()=>{
+    for(const [code,status] of [["INSUFFICIENT_CREDITS",402],["MEDIA_BILLING_PRICE_NOT_REVIEWED",503]] as const){
+      const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code},{status}));
+      const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
+      expect(error).toBeInstanceOf(ZoeVideoDispatchRejected);
+      expect(readZoeVideoChatRejection("assistant",zoeVideoChatRejectionReceipt(error.rejection))).toEqual({jobId:id,code});
+      expect(videoChatRejectionMessage(error.rejection)).toContain("No new video generation was started");
       expect(fetcher).toHaveBeenCalledTimes(1);
     }
   });
@@ -128,5 +143,30 @@ describe("unified chat video generation",()=>{
   it("does not send a canceled start or status request",async()=>{
     const c=new AbortController();c.abort();const fetcher=vi.fn<typeof fetch>();await expect(requestZoeChatVideo({...input(),signal:c.signal},fetcher)).rejects.toThrow();
     await expect(readOrAdvanceZoeVideo({projectId,jobId:id,advance:true,signal:c.signal},fetcher)).rejects.toThrow();expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("credit-funded composer shape",()=>{
+  const parse=(value:unknown)=>parseZoeSemanticIntent(value,true,[],true,false,[],false,true,true);
+  it.each(["360p","720p"] as const)("preserves %s in the classified and dispatched request",async resolution=>{
+    expect(zoeSemanticIntentSchema(true,true,false,false,true,true).required).toContain("videoResolution");
+    const video=parse({...base,videoResolution:resolution}).video!;
+    expect(video.resolution).toBe(resolution);
+    const fetcher=vi.fn<typeof fetch>().mockResolvedValue(pending());
+    await requestZoeChatVideo({...input(),video},fetcher);
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).resolution).toBe(resolution);
+  });
+  it("refuses missing and unknown metered resolution without a fallback",()=>{
+    expect(()=>parse(base)).toThrow("BUILD_INTENT_INVALID");
+    expect(()=>parse({...base,videoResolution:"1080p"})).toThrow("BUILD_INTENT_INVALID");
+  });
+  it("does not authorize partial execution of combined media placement",()=>{
+    const image={action:"generate_image",pagePath:"none",provider:"",reply:"",conversationMode:"act",runtimeSupport:"not-applicable",imagePrompt:"House",imageAspectRatio:"3:2",imageBackground:"opaque",imageReferenceAssetId:"",imagePlacement:"website"};
+    expect(parse(image)).toMatchObject({action:"clarify"});
+    expect(parse({...base,videoResolution:"360p",videoPlacement:"website"})).toMatchObject({action:"clarify"});
+    expect(zoeSemanticIntentSchema(true,true,false,false,true,true).properties.action.enum).not.toContain("place_image");
+    expect(()=>parse({...image,action:"place_image"})).toThrow("BUILD_INTENT_INVALID");
+    expect(parse({...image,imagePlacement:"none"})).toMatchObject({action:"generate_image"});
   });
 });

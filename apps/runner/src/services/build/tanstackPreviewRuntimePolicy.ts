@@ -1,5 +1,6 @@
+import {createHash} from "node:crypto";
 import type { TanstackPreviewTransportRequest } from "./tanstackPreviewHttpBoundary.js";
-import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import type { ProductionBuildJobRequestV1, TanstackWorkerSsrDiagnosticV1 } from "@zoeskoul/build-executor-contracts";
 
 /** Canonical runtime argv. No user-supplied commands, ports or environment. */
 export const TANSTACK_PREVIEW_DEV_COMMAND = [
@@ -52,13 +53,32 @@ export function assertTanstackPreviewHmrSourceCompatible(
   if (!viteConfig?.includes('hmr: process.env.ZOEBUILD_PREVIEW_HMR_ENABLED === "true"'))
     throw new TanstackPreviewHmrSourceCompatibilityError();
 }
-/** Only Runner-minted browser capability URLs may become Vite's public base.
- * Never accept a base from application source or an HTTP request parameter. */
-export function tanstackPreviewDevCommand(basePath: string): readonly string[] {
-  if (!/^\/api\/build\/projects\/[A-Za-z0-9_-]+\/preview\/preview_[a-f0-9-]+\/content\/[A-Za-z0-9_-]{32}\/$/.test(basePath)) {
-    throw new Error("Invalid TanStack Vite public base.");
+/** Generated applications always run at their native root. The private lease
+ * capability remains Runner metadata and never becomes an application URL. */
+export function tanstackPreviewDevCommand(): readonly string[] {
+  return [...TANSTACK_PREVIEW_DEV_COMMAND,"--base","/"];
+}
+
+
+/** Vite accepts only the exact public hostname of this isolated project.
+ * The Runner's deployment configuration, not browser input, owns the suffix. */
+export function tanstackNativePreviewAllowedHost(projectId:string,domain:string|undefined):string {
+  if(!/^[A-Za-z0-9_-]{1,31}$/.test(projectId)||!domain||domain.length>189||
+     domain!==domain.toLowerCase()||(domain!=="localhost"&&domain.split(".").length<2)||
+     domain.split(".").some(label=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)||label.startsWith("xn--")))
+    throw new Error("INVALID_NATIVE_PREVIEW_RUNNER_DOMAIN");
+  const alphabet="abcdefghijklmnopqrstuvwxyz234567";
+  let bits=0,value=0,encoded="";
+  for(const byte of Buffer.from(projectId,"utf8")){
+    value=(value<<8)|byte;bits+=8;
+    while(bits>=5){encoded+=alphabet[(value>>>(bits-5))&31];bits-=5;}
+    value&=bits===0?0:(1<<bits)-1;
   }
-  return [...TANSTACK_PREVIEW_DEV_COMMAND, "--base", basePath];
+  if(bits)encoded+=alphabet[(value<<(5-bits))&31];
+  const checksum=createHash("sha256").update(projectId,"utf8").digest("hex").slice(0,10);
+  const host=`p-${encoded}-${checksum}.${domain}`;
+  if(host.length>253)throw new Error("INVALID_NATIVE_PREVIEW_RUNNER_DOMAIN");
+  return host;
 }
 
 export const TANSTACK_PREVIEW_READY_TIMEOUT_MS = 60_000;
@@ -70,23 +90,29 @@ export function tanstackInternalPreviewPath(basePath: string, request: TanstackP
     throw new Error("Invalid preview base path.");
   }
   if (!request.path.startsWith(basePath)) throw new Error("Preview capability mismatch.");
-  // Vite is launched under this exact public base and strips it internally.
-  // Do not strip here: /@id, /src and generated TanStack modules must all
-  // have one consistent URL from browser through gateway to Vite.
   const relative = request.path.slice(basePath.length);
   if (relative.startsWith("/") || relative.includes("#") || /[\\\u0000-\u001f\u007f]/.test(relative)) {
     throw new Error("Unsafe internal preview path.");
   }
-  return request.path;
+  return "/"+relative;
 }
 
-export function isTanstackSsrReady(response: Readonly<{
+type TanstackSsrResponse = Readonly<{
   status: number; headers: Readonly<Record<string, string>>; bodyBase64: string;
-}>): boolean {
-  if (response.status !== 200 || !/^text\/html(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) return false;
-  if (response.bodyBase64.length > 6 * 1024 * 1024 * 4 / 3 + 16) return false;
+}>;
+
+/** Same readiness predicate used by native preview and Worker verification. */
+export function diagnoseTanstackSsrResponse(response: TanstackSsrResponse): TanstackWorkerSsrDiagnosticV1 | null {
+  if (response.status !== 200) return {code:"SSR_HTTP_STATUS",status:response.status};
+  if (!/^text\/html(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) return {code:"SSR_CONTENT_TYPE"};
+  if (response.bodyBase64.length > 6 * 1024 * 1024 * 4 / 3 + 16) return {code:"SSR_DOCUMENT_TOO_LARGE"};
   const body = Buffer.from(response.bodyBase64, "base64").toString("utf8");
-  return /<html(?:\s|>)/i.test(body) && /<head(?:\s|>)/i.test(body) && /<body(?:\s|>)/i.test(body);
+  return /<html(?:\s|>)/i.test(body) && /<head(?:\s|>)/i.test(body) && /<body(?:\s|>)/i.test(body)
+    ? null : {code:"SSR_DOCUMENT_INCOMPLETE"};
+}
+
+export function isTanstackSsrReady(response: TanstackSsrResponse): boolean {
+  return diagnoseTanstackSsrResponse(response) === null;
 }
 
 /** A full-stack preview may execute arbitrary user code. Fail closed on container escapes. */
@@ -120,15 +146,13 @@ export function assertTanstackSandboxOptions(options: Readonly<{
     config?.Tmpfs?.["/workspace/node_modules/.vite-temp"] ===
       `rw,noexec,nosuid,nodev,size=16m,uid=${sandboxUid},gid=${sandboxGid},mode=0700`;
   const hmrEnv = options.Env?.filter(value => value.startsWith("ZOEBUILD_PREVIEW_HMR_ENABLED=")) ?? [];
-  const basePath = options.Cmd?.[TANSTACK_PREVIEW_DEV_COMMAND.length + 1] ?? "";
-  const baseIsValid = (() => {
-    try { return JSON.stringify(options.Cmd) === JSON.stringify(tanstackPreviewDevCommand(basePath)); }
-    catch { return false; }
-  })();
-  if (!config || !baseIsValid ||
+  const baseIsValid=JSON.stringify(options.Cmd)===JSON.stringify(tanstackPreviewDevCommand());
+  const nativeHosts=options.Env?.filter(value=>value.startsWith("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="))??[];
+  const nativeHostValid=nativeHosts.length<=1&&nativeHosts.every(value=>
+    /^__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=p-[a-z2-7]{2,50}-[a-f0-9]{10}\.[a-z0-9.-]+$/.test(value));
+  if (!config || !baseIsValid || !nativeHostValid ||
       !options.Env ||
-      options.Env.filter(value => value.startsWith("ZOEBUILD_PREVIEW_BASE_PATH=")).length !== 1 ||
-      !options.Env.includes(`ZOEBUILD_PREVIEW_BASE_PATH=${basePath}`) ||
+      options.Env.some(value => value.startsWith("ZOEBUILD_PREVIEW_BASE_PATH=")) ||
       options.Env.filter(value => value.startsWith("CLOUDFLARE_CF_FETCH_ENABLED=")).length !== 1 ||
       !options.Env.includes(TANSTACK_PREVIEW_OFFLINE_ENV) ||
       hmrEnv.length !== (hmrEnabled ? 1 : 0) ||

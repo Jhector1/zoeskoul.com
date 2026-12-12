@@ -12,6 +12,7 @@ const PATH = /^\/build\/previews\/(preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]
 const MAX_CLIENT_BYTES = 4096;
 const MAX_CONNECTIONS = 32;
 const MAX_PER_PREVIEW = 2;
+const HEARTBEAT_MS = 20_000;
 
 function deny(socket: Duplex, status: number) {
   try { socket.end(`HTTP/1.1 ${status} Denied\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n`); }
@@ -31,8 +32,7 @@ export function attachTanstackDevelopmentHmrWsServer() {
     catch { return false; }
     const match = PATH.exec(url.pathname);
     if (!match) return false;
-    if (process.env.RUNNER_EXECUTION_POOL !== "zoebuild" ||
-        process.env.ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED !== "true") {
+    if (process.env.RUNNER_EXECUTION_POOL !== "zoebuild") {
       deny(socket, 404); return true;
     }
     const origin = req.headers.origin;
@@ -69,15 +69,29 @@ export function attachTanstackDevelopmentHmrWsServer() {
         let relay: Awaited<ReturnType<typeof openOwnedTanstackDevelopmentHmrRelay>> | null = null;
         let closed = false;
         let ready = false;
+        let pong = true;
+        const heartbeat = setInterval(() => {
+          if (!pong || ws.readyState!==WebSocket.OPEN) {
+            console.info("RUNNER_HMR_TRANSPORT_CLOSED",{reason:"heartbeat"});
+            close();
+            ws.terminate();
+            return;
+          }
+          pong=false;
+          try {ws.ping();} catch {close();}
+        },HEARTBEAT_MS);
+        heartbeat.unref?.();
         const close = () => {
           if (closed) return;
           closed = true;
+          clearInterval(heartbeat);
           release();
           try { relay?.close(); } catch { /* no details exposed */ }
           try { ws.close(1000); } catch { ws.terminate(); }
         };
         ws.on("close", close);
         ws.on("error", close);
+        ws.on("pong",()=>{pong=true;});
         // Require connecting clients to wait until the private relay is open.
         ws.on("message", (raw, isBinary) => {
           if (!ready || isBinary || !validDevelopmentHmrClientMessage(raw.toString("utf8"))) {
@@ -94,12 +108,15 @@ export function attachTanstackDevelopmentHmrWsServer() {
               try { ws.send(text, { binary: false, compress: false }); }
               catch { close(); }
             },
+            onRenew:()=>{
+              if(ws.readyState===WebSocket.OPEN)ws.send('{"type":"zoebuild-hmr-renew"}',{compress:false});
+            },
             onClose: close,
           });
           if (closed) { opened.close(); return; }
           relay = opened;
           ready = true;
-        } catch { close(); }
+        } catch { console.info("RUNNER_HMR_TRANSPORT_CLOSED",{reason:"private_relay_unavailable"});close(); }
       });
     } catch { release(); deny(socket, 403); }
     return true;

@@ -15,6 +15,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
   allowDependencyBootstrap: boolean;
   thumbnailPaused?: boolean;
   renewalPaused?: () => boolean;
+  maintenancePaused?: () => boolean;
   onDevelopmentError?: (sourceVersion:number, kind?: "vite" | "startup")=>void;
   onPreviewDocumentReady?: (sourceVersion: number) => void;
   restoredDependencyPinned?: boolean;
@@ -30,6 +31,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
     savedSourceReady: input.allowDependencyBootstrap,
     thumbnailPaused: input.thumbnailPaused,
     renewalPaused: input.renewalPaused,
+    maintenancePaused: input.maintenancePaused,
     onDevelopmentError: input.onDevelopmentError,
     onPreviewDocumentReady: input.onPreviewDocumentReady,
     workspace: input.workspace,
@@ -40,6 +42,6 @@ export function useProjectDevelopmentPreview(input: Readonly<{
   if (preparation.blocked) return {src:null,state:preparation.state,message:preparation.message,
     revision:0,confirmedSourceVersion:null,attemptedSourceVersion:input.sourceVersion,
     runtimeMode:"native",routes:registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes)),
-    onRetry:preparation.retry};
+    onRetry:preparation.retry,retryLabel:preparation.retryLabel};
   return development;
 }

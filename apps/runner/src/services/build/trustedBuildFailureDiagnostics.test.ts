@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { classifyTrustedBuildFailure, reportTrustedBuildFailure, extractCompilerLocations } from "./trustedBuildFailureDiagnostics.js";
+import { classifyTrustedBuildFailure, reportTrustedBuildFailure, extractCompilerLocations, extractBundlerIssues, scopeBundlerIssues, trustedBuildFeedbackTool } from "./trustedBuildFailureDiagnostics.js";
 
 const input = {timedOut:false,oomKilled:false,exitCode:1,output:""} as const;
 describe("P3B3 shared isolated build failure telemetry", () => {
@@ -127,5 +127,69 @@ describe("bounded compiler locations", () => {
       expect(JSON.stringify(spy.mock.calls)).not.toContain("src/private.ts");
       expect(JSON.stringify(result)).not.toContain("TOP_SECRET");
     } finally {spy.mockRestore();}
+  });
+});
+
+
+describe("V1 source-scoped bundler feedback",()=>{
+  const path="src/routes/index.tsx";
+  function frame(text:string){const payload=Buffer.from(text),head=Buffer.alloc(8);head[0]=2;head.writeUInt32BE(payload.length,4);return Buffer.concat([head,payload]);}
+  it("extracts fixed categories and candidate locations from Vite/Rolldown-shaped logs",()=>{
+    const raw=frame(`\x1b[31m[UNRESOLVED_IMPORT] Error: Could not resolve "./missing" in ${path}\x1b[0m\n   ╭─[ ${path}:4:9 ]\n   │ PRIVATE_SOURCE\n`);
+    const issue={code:"UNRESOLVED_IMPORT",path,line:4,column:9,subject:"./missing"};
+    expect(extractBundlerIssues(raw)).toEqual([issue]);
+    expect(scopeBundlerIssues(extractBundlerIssues(raw),new Map([[path,`import x from './missing';`]]))).toEqual([issue]);
+    expect(scopeBundlerIssues(extractBundlerIssues(raw),new Map([[path,`export const x=1;`]]))).toEqual([{code:issue.code,path,line:4,column:9}]);
+    expect(scopeBundlerIssues(extractBundlerIssues(raw),new Map())).toEqual([]);
+    expect(JSON.stringify(extractBundlerIssues(raw))).not.toContain("PRIVATE_SOURCE");
+    expect(extractBundlerIssues(raw.subarray(0,raw.length-1))).toEqual([]);
+  });
+  it("recognizes exports, parser failures, asset errors and missing coordinates without invented locations",()=>{
+    expect(extractBundlerIssues(frame(`${path} (5:7): "Cart" is not exported by "src/cart.ts", imported by "${path}".`))).toEqual([{code:"MISSING_EXPORT",path,line:5,column:8,subject:"Cart"}]);
+    expect(extractBundlerIssues(frame(`[PARSE_ERROR] Error: Unexpected token\n   ╭─[ /workspace/${path}:2:3 ]`))).toEqual([{code:"SYNTAX_ERROR",path,line:2,column:3}]);
+    expect(extractBundlerIssues(frame(`[vite:asset] Failed to load asset\nfile: /workspace/${path}`))).toEqual([{code:"ASSET_RESOLUTION",path,line:null,column:null}]);
+    expect(extractBundlerIssues(frame(`Error: arbitrary failure with PRIVATE_SECRET`))).toEqual([]);
+    expect(extractBundlerIssues(frame(`[UNRESOLVED_IMPORT] Error: Could not resolve "https://secret.example/token"`))).toEqual([{code:"UNRESOLVED_IMPORT",path:null,line:null,column:null}]);
+    expect(extractBundlerIssues(frame(`[PARSE_ERROR] Error\nfile: /etc/private.ts:1:2`))).toEqual([{code:"SYNTAX_ERROR",path:null,line:null,column:null}]);
+  });
+  it("keeps a useful compiler tail when an independent stdout frame is oversized",()=>{
+    const large = frame("x".repeat(600_000));
+    large[0] = 1;
+    const first = frame("✘ [ERROR] Expected \">\" but found \"PRIVATE_TOKEN\"\n\n");
+    const second = frame(`    ${path}:7:12:\n      7 │ PRIVATE_SOURCE\n`);
+    expect(extractBundlerIssues(Buffer.concat([first, large, second]))).toEqual([
+      {code:"SYNTAX_ERROR",path,line:7,column:12},
+    ]);
+  });
+  it("records an observed Vite failure envelope without inventing a location or leaking plugin prose",()=>{
+    expect(extractBundlerIssues(frame("error during build:\n[external-plugin] PRIVATE_PROSE\n"))).toEqual([
+      {code:"BUNDLER_ERROR",path:null,line:null,column:null},
+    ]);
+  });
+  it("supports pretty TypeScript coordinates as well as plain compiler output",()=>{
+    expect(extractCompilerLocations(frame(`\x1b[96m${path}\x1b[0m:4:9 - error TS2307: private message`))).toEqual([{code:"TS2307",path,line:4,column:9}]);
+  });
+  it("reports trusted tool identity only for exact internal commands",()=>{
+    expect(trustedBuildFeedbackTool(["pnpm","exec","vite","build"])).toBe("vite");
+    expect(trustedBuildFeedbackTool(["pnpm","exec","tsc","--noEmit"])).toBe("tsc");
+    expect(trustedBuildFeedbackTool(["pnpm","exec","vite","build","--extra"])).toBeUndefined();
+  });
+  it("reports unknown source cause without raw output, and no tool feedback for infrastructure failures",async()=>{
+    const spy=vi.spyOn(console,"error").mockImplementation(()=>{});
+    const inspect=async()=>({State:{Running:false,ExitCode:1,OOMKilled:false}});
+    try{
+      const args={stage:"build" as const,buildTool:"vite" as const,timedOut:false,elapsedMs:1};
+      const unknown=await reportTrustedBuildFailure({...args,container:{inspect,logs:async()=>frame("Error: PRIVATE_MESSAGE")} as never});
+      expect(unknown.buildFeedback).toEqual({tool:"vite",issues:[]});
+      const infra=await reportTrustedBuildFailure({...args,container:{inspect,logs:async()=>frame("ENOSPC: PRIVATE_MESSAGE")} as never});
+      expect(infra.category).toBe("disk-space");expect(infra.buildFeedback).toBeUndefined();
+      const empty=await reportTrustedBuildFailure({...args,container:{inspect,logs:async()=>Buffer.alloc(0)} as never});
+      expect(empty.buildFeedback).toBeUndefined();
+      const badFrame=frame("[UNRESOLVED_IMPORT]");
+      const malformed=await reportTrustedBuildFailure({...args,container:{inspect,logs:async()=>badFrame.subarray(0,badFrame.length-1)} as never});
+      expect(malformed.buildFeedback).toBeUndefined();
+      expect(JSON.stringify([unknown,infra,empty,malformed,spy.mock.calls])).not.toContain("PRIVATE_MESSAGE");
+      expect(JSON.stringify(spy.mock.calls)).not.toContain("buildFeedback");
+    }finally{spy.mockRestore();}
   });
 });

@@ -25,6 +25,14 @@ describe("ZoeBuild media image transport (no live provider requests)",()=>{
     expect(init).toMatchObject({method:"POST",redirect:"error"});
     expect(JSON.parse(String(init?.body))).toMatchObject({model:ZOE_OPENAI_IMAGE_MODEL,n:1,size:"1024x1024",moderation:"auto",output_format:"png"});
   });
+  it("keeps only validated original HTTPS response identity for later billing review",async()=>{
+    const {provider,fetchImpl}=setup();
+    const body={data:[{b64_json:png().toString("base64")}],usage:{output_tokens:42}};
+    fetchImpl.mockResolvedValueOnce(Response.json(body,{headers:{"x-request-id":"req_original"}}));
+    expect(await provider.start(request)).toMatchObject({providerEvidence:{provider:"openai",model:ZOE_OPENAI_IMAGE_MODEL,responseId:"req_original"}});
+    fetchImpl.mockResolvedValueOnce(Response.json(body,{headers:{"x-request-id":"bad id"}}));
+    expect(await provider.start(request)).not.toHaveProperty("providerEvidence");
+  });
   it("edits owned bytes without accepting a remote reference URL",async()=>{
     const {provider,fetchImpl}=setup();await provider.start({...request,background:"transparent",reference:{mimeType:"image/png",bytes:png()}});
     const [url,init]=fetchImpl.mock.calls[0]!;expect(url).toBe("https://api.openai.com/v1/images/edits");

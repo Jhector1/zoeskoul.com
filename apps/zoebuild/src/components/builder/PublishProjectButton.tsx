@@ -27,14 +27,18 @@ export type PublishedDeploymentView =
     hostname?: string;
   }>;
 
-type HistoryView=Omit<PrivateReleaseHistory,"active"> & {active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;hostname?:string|null;pending?:{operationId:string;action:string}|null};
+type HostedCommandView={id:string;sourceVersion:number;status:"queued"|"running"|"succeeded"|"failed"|"canceled";errorCode:string|null};
+type HistoryView=Omit<PrivateReleaseHistory,"active"> & {active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;pending?:{operationId:string;action:string}|null};
 function historyMessage(state:HistoryView) {
+  if(state.command?.status==="queued"||state.command?.status==="running")return "Publication is running on the backend. Refresh Deployments for its status.";
+  if(state.command?.status==="failed")return state.pending?"Publication needs reconciliation. No automatic redispatch was performed.":"Publication failed. You may retry if no publication operation was created.";
   if(state.pending) return "Publication pending. Recover the exact operation before starting another.";
   if(state.fenced) return state.active ? `Committed ${state.publicHosting?"public":"private"} deployment v${state.active.sourceVersion}` : state.publicHosting?"Site unpublished":"Private site unpublished";
   return state.active ? `Private deployment v${state.active.sourceVersion}` : "Private site unpublished";
 }
 type PublishPayload =
   | {ok:true;state:"committed";deployment:unknown}
+  | {ok:true;state:"queued"|"running"|"succeeded"|"failed"|"canceled";command:HostedCommandView}
   | {
       ok: true;
 
@@ -186,6 +190,25 @@ function usePublishingController(
     return ()=>{controller.abort();if(retry!==undefined) clearTimeout(retry);};
   },[props.buildProjectId,props.privateHydrationAllowed]);
 
+  // Poll only the durable read model; closing the editor never stops a job.
+  useEffect(()=>{
+    if(!canReadPrivate() || !history?.command || !["queued","running"].includes(history.command.status))return;
+    const controller=new AbortController();
+    const attempt=publishAttempt.current;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const poll=async()=>{
+      if(controller.signal.aborted||attempt!==publishAttempt.current)return;
+      if(!operation.current){
+        const state=await fetchHistory(controller.signal).catch(()=>null);
+        if(controller.signal.aborted||attempt!==publishAttempt.current)return;
+        if(state){applyHistory(state);setMessage(historyMessage(state));if(!state.command||!["queued","running"].includes(state.command.status))return;}
+      }
+      timer=setTimeout(()=>void poll(),2000);
+    };
+    timer=setTimeout(()=>void poll(),2000);
+    return ()=>{controller.abort();if(timer!==undefined)clearTimeout(timer);};
+  },[props.buildProjectId,props.privateHydrationAllowed,history?.command?.status]);
+
   async function refreshHistory() {
     if (!canReadPrivate() || operation.current) return;
     operation.current=true;
@@ -236,7 +259,7 @@ function usePublishingController(
   }
 
   async function publish() {
-    if (operation.current || (fencedProject && (!history || history.pending))) {
+    if (operation.current || (fencedProject && (!history || history.pending || (history.command && history.command.status!=="failed")))) {
       return;
     }
 
@@ -288,7 +311,7 @@ function usePublishingController(
       }
 
       if ("state" in payload) {
-        setMessage("Publication committed. Refreshing deployment status…");
+        setMessage(payload.state==="committed"||payload.state==="succeeded"?"Private deployment committed. Public HTTPS is not active.":"Publication command recorded. Refresh Deployments for status.");
         return;
       }
       setDeployment(
@@ -318,7 +341,7 @@ function usePublishingController(
 
   return { publishing, deployment, message, publishError, history, managing, managementMessage, checking,
     privateManagementAvailable: props.privateHydrationAllowed===true && (fencedProject || privateManagementAvailable || deployment?.privatePilot === true || history !== null),
-    publishBlocked: fencedProject && (checking || !history || !!history.pending),
+    publishBlocked: fencedProject && (checking || !history || !!history.pending || (!!history.command && history.command.status!=="failed")),
     refreshHistory, manage, publish };
 }
 
@@ -350,24 +373,25 @@ export function PrivateDeploymentHistory() {
     </button>
     {history ? <>
       {history.fenced ? <p style={{fontSize:12,margin:"8px 0"}}>Committed generation {history.generation} · {history.publicHosting?"Public hosting":"Private hosting"}{history.hostname ? ` · ${history.hostname}` : ""}{history.publicHosting?"":". Public HTTPS is not configured."}</p>:null}
-      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>Publication pending. Serving authorization may be unavailable.<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
+      {history.command ? <p role="status" style={{fontSize:12}}>Publication command: {history.command.status} · revision {history.command.sourceVersion}</p>:null}
+      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>Publication pending. Serving authorization may be unavailable.<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy || !!history.command} onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
       <p style={{fontSize:12,margin:"8px 0"}}>{history.active?`Active revision v${history.active.sourceVersion}`:"Site unpublished"} · {history.releases.length}/{history.retentionLimit??5} retained releases</p>
       {history.releases.length===0 ? <p>No retained deployments yet.</p> : null}
       {history.releases.map(release=>{
         const active=history.active?.deploymentId===release.deploymentId;
         return <div key={release.deploymentId} style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12,borderTop:"1px solid var(--zb-border, GrayText)",padding:"10px 0",fontSize:13}}>
           <div><strong>Version {release.sourceVersion}</strong><div style={{fontSize:11,opacity:.8}}>{new Date(release.createdAt).toLocaleString()} · {release.deploymentId.slice(0,8)}</div></div>
-          {active?<span>{history.pending?"Last committed":"Active"}</span>:<button type="button" className="zb-project-published-link" disabled={busy || !!history.pending} onClick={()=>void manage("restore",release.deploymentId)}>{history.active?"Rollback":"Republish"}</button>}
+          {active?<span>{history.pending?"Last committed":"Active"}</span>:<button type="button" className="zb-project-published-link" disabled={busy || !!history.pending || !!history.command} onClick={()=>void manage("restore",release.deploymentId)}>{history.active?"Rollback":"Republish"}</button>}
         </div>;
       })}
-      {history.active ? <button type="button" className="zb-project-published-link" style={{marginTop:12}} disabled={busy || !!history.pending} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
+      {history.active ? <button type="button" className="zb-project-published-link" style={{marginTop:12}} disabled={busy || !!history.pending || !!history.command} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
     </> : null}
     {managing?<p role="status">{history?"Updating deployment…":"Loading deployments…"}</p>:null}
     {managementMessage?<p role="status" style={{fontSize:12}}>{managementMessage}</p>:null}
   </>;
 }
 
-export function PublishProjectButton() {
+export function PublishProjectButton({initialRevisionPending=false}:Readonly<{initialRevisionPending?:boolean}>={}) {
   const {publishError, deployment, publishing, managing, publishBlocked, publish} = useProjectPublishing();
   const siteLabel = deployment?.privatePilot ? "View private site" : "View site";
   return (
@@ -401,8 +425,9 @@ export function PublishProjectButton() {
       <button
         type="button"
         className="zb-project-publish-button"
-        disabled={publishing || managing || publishBlocked}
-        onClick={publish}
+        disabled={initialRevisionPending || publishing || managing || publishBlocked}
+        title={initialRevisionPending?"Publish is available after the first verified version is saved.":undefined}
+        onClick={()=>{if(!initialRevisionPending)void publish();}}
       >
           <ProjectPublishIcon className="zb-project-publish-icon" />
         {publishing

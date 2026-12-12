@@ -13,6 +13,7 @@ const HOP_FIELDS = new Set([
   "transfer-encoding", "proxy-authenticate", "proxy-authorization", "host",
   ...SIGNED_FIELDS, ...EDGE_FIELDS,
   "x-forwarded-for", "x-real-ip", "cf-connecting-ip",
+  "x-forwarded-host", "x-forwarded-proto", "x-zoebuild-original-target",
   "x-zoebuild-admin-monitor-secret",
 ]);
 
@@ -106,6 +107,8 @@ export function createSignerHandler({ edgeSecret, signingKey, upstreamHost, upst
       return;
     }
     forwarded.host = host;
+    forwarded["x-forwarded-host"] = host;
+    forwarded["x-zoebuild-original-target"] = path;
 
     const upstream = http.request({
       hostname: upstreamHost,

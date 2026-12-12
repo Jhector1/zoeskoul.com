@@ -4,7 +4,8 @@ export type AdminHealthScope = AdminProduct | "platform";
 export type AdminRoute =
   | { kind: "applications" }
   | { kind: "zoebuild" }
-  | { kind: "zoebuild-flags" }
+  | { kind: "zoebuild-capabilities" }
+  | { kind: "zoebuild-billing" }
   | { kind: "health"; scope: AdminHealthScope }
   | { kind: "overview" }
   | { kind: "questions" }
@@ -27,7 +28,8 @@ export function resolveAdminRoute(pathname: string): AdminRoute {
 
   if (path === "/") return { kind: "applications" };
   if (path === "/zoebuild") return { kind: "zoebuild" };
-  if (path === "/zoebuild/feature-flags") return { kind: "zoebuild-flags" };
+  if (path === "/zoebuild/billing") return { kind: "zoebuild-billing" };
+  if (path === "/zoebuild/capabilities") return { kind: "zoebuild-capabilities" };
   if (path === "/zoebuild/health") return { kind: "health", scope: "zoebuild" };
   if (path === "/zoelearning/health") return { kind: "health", scope: "zoelearning" };
   if (path === "/system") return { kind: "health", scope: "platform" };

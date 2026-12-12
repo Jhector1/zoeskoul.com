@@ -95,7 +95,7 @@ export function ZoeBuildHeader(props: {
   const brandGroup = (
     <Link
       href="/"
-      className="group flex min-w-0 items-center gap-2.5"
+      className="zb-header-brand group flex min-w-0 items-center"
       aria-label="ZoeBuild"
     >
       <ZoeSkoulLogoMark />
@@ -159,7 +159,7 @@ export function ZoeBuildHeader(props: {
         );
 
   const topRowActions = (
-    <div className="ml-auto flex shrink-0 items-center gap-2">
+    <div className="zb-header-actions ml-auto flex shrink-0 items-center">
       <Link
         href={projectsHref}
         className="ui-btn-ide-ghost h-8"
@@ -169,7 +169,7 @@ export function ZoeBuildHeader(props: {
 
       {user && <Link href={billingHref} className="ui-btn-ide-ghost h-8">{t.billing}</Link>}
 
-      <ZoeBuildLocaleSwitcher compact />
+      <ZoeBuildLocaleSwitcher compact className="zb-header-locale" />
 
       <ThemeToggle compact />
 
