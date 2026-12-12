@@ -4,8 +4,10 @@
 set -Eeuo pipefail
 umask 077
 MODE=${1:?mode required}; shift
-STAGE=''
-if [[ "$MODE" != --configure ]]; then STAGE=${1:?stage required}; shift; fi
+STAGE=''; RESUME_WEB=''; RESUME_INFRA=''
+if [[ "$MODE" == --resume ]]; then
+  RESUME_WEB=${1:?Web staging directory required}; RESUME_INFRA=${2:?infrastructure staging directory required}; shift 2
+elif [[ "$MODE" != --configure ]]; then STAGE=${1:?stage required}; shift; fi
 [[ $# == 6 ]] || { echo 'Usage: configure-private-transport.sh --configure WEB_IP WEB_HOST INFRA_IP INFRA_HOST PLATFORM_SYSTEM_ID APP_SYSTEM_ID' >&2; exit 2; }
 WEB=$1; WEB_HOST=$2; INFRA=$3; INFRA_HOST=$4; PLATFORM_ID=$5; APP_ID=$6
 python3 - "$WEB" "$WEB_HOST" "$INFRA" "$INFRA_HOST" "$PLATFORM_ID" "$APP_ID" <<'PYCONF'
@@ -230,7 +232,7 @@ EOF
     cat "$work/psql.err" >&2; fail 'authenticated private application database probe failed; inspect tunnel service'
   fi
   echo APP_DATABASE_AUTHENTICATED_TLS_IDENTITY=PASS
-  ss -H -ltn | awk '$4 ~ /:55434$/ {print $4}' | sort | python3 -c 'import sys; assert set(sys.stdin.read().splitlines())=={"127.0.0.1:55434","10.203.0.2:55434"}'
+  ss -H -ltn | awk '$4 ~ /:55434$/ {print $4}' | sort | python3 -c 'import sys; assert set(sys.stdin.read().splitlines()) in ({"127.0.0.1:55434","10.203.0.2:55434"},{"127.0.0.1:55434","10.203.0.2%br-zb-appdb:55434"})'
   echo DATABASE_LISTENERS_PRIVATE_ONLY=PASS
   # A different Docker bridge must not be able to use the bridge-bound listener.
   negative=$("${D[@]}" run --rm --pull never --network bridge --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --memory 64m --pids-limit 16 --entrypoint bash "$image" -c 'command -v timeout >/dev/null || exit 2; if timeout 3 bash -c "exec 3<>/dev/tcp/10.203.0.2/55434" 2>/dev/null; then echo REACHED; else echo DENIED; fi')
@@ -249,7 +251,7 @@ EOF
   echo "APP_DB_DOCKER_NETWORK=$NET"
   echo PRODUCTION_INTER_SERVER_DATABASE_TRANSPORT=PASS
   ;;
---configure)
+--configure|--resume)
   # Mac orchestrator: only encrypted credentials, public keys/certificates cross staging directories.
   [[ $(uname -s) == Darwin ]] || fail 'run --configure on operator Mac'
   self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -261,6 +263,21 @@ EOF
   [[ -s $localwork/infra.known_hosts ]] || fail 'no pinned infrastructure host key; do not use ssh-keyscan as trust'
   opts=(-o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$kh" -o GlobalKnownHostsFile=/dev/null)
   sha=$(shasum -a 256 "$self" | awk '{print $1}')
+  # Check the actual inter-server TCP route before sending credentials or allocating staging.
+  ssh -T "${opts[@]}" "deploy@$WEB" "test \"\$(hostname)\" = '$WEB_HOST' && timeout 6 bash -c 'exec 3<>/dev/tcp/$INFRA/22'" </dev/null || fail 'Web cannot reach infrastructure TCP/22; review source-restricted host/provider firewall and outbound routing'
+  echo INTER_SERVER_SSH_TCP_PREFLIGHT=PASS
+  if [[ $MODE == --resume ]]; then
+    w=$RESUME_WEB; i=$RESUME_INFRA
+    for p in "$w" "$i"; do [[ $p =~ ^/home/deploy/zb-appdb-transport\.[A-Za-z0-9]+$ ]] || fail 'invalid resume staging directory'; done
+    ssh -T "${opts[@]}" "deploy@$WEB" "test -d '$w' && test ! -L '$w' && test -s '$w/admin.der' && test -s '$w/infra.known_hosts'" </dev/null
+    ssh -T "${opts[@]}" "deploy@$INFRA" "test \"\$(hostname)\" = '$INFRA_HOST' && test -d '$i' && test ! -L '$i' && test -s '$i/admin.der'" </dev/null
+    scp "${opts[@]}" "$self" "deploy@$WEB:$w/resume.sh" </dev/null
+    ssh -tt "${opts[@]}" "deploy@$WEB" "set -eu; printf '%s  %s\n' '$sha' '$w/resume.sh' | sha256sum -c -; sudo bash '$w/resume.sh' --web-finish '$w' $TOPOLOGY" </dev/tty
+    ssh -T "${opts[@]}" "deploy@$WEB" "rm -f '$w/resume.sh' '$w/install.sh' '$w/client.pub' '$w/transfer.crt' '$w/admin.der' '$w/infra.known_hosts'; rmdir '$w'" </dev/null
+    ssh -T "${opts[@]}" "deploy@$INFRA" "rm -f '$i/install.sh' '$i/client.pub' '$i/transfer.crt' '$i/admin.der'; rmdir '$i'" </dev/null
+    echo PRODUCTION_APPDB_TRANSPORT_INSTALL=PASS
+    exit 0
+  fi
   w=$(ssh -T "${opts[@]}" "deploy@$WEB" "test \"\$(hostname)\" = '$WEB_HOST' && umask 077 && mktemp -d \"\$HOME/zb-appdb-transport.XXXXXXXX\"" </dev/null)
   i=$(ssh -T "${opts[@]}" "deploy@$INFRA" "test \"\$(hostname)\" = '$INFRA_HOST' && umask 077 && mktemp -d \"\$HOME/zb-appdb-transport.XXXXXXXX\"" </dev/null)
   for p in "$w" "$i"; do [[ $p =~ ^/home/deploy/zb-appdb-transport\.[A-Za-z0-9]+$ ]] || fail 'unexpected remote staging directory'; done

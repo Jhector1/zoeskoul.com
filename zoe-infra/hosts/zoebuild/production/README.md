@@ -79,13 +79,37 @@ in-progress private transport installer before starting another attempt.
 
    Record the emitted `APP_POSTGRES_SYSTEM_ID`. It must differ from the
    platform ID. The installer will refuse existing storage and partial installs.
-4. Run on the operator Mac, substituting the actual IPs, hostnames and IDs:
+4. Permit TCP/22 from the Web host's actual source IPv4 address to the
+   infrastructure host in the existing host/provider firewall. Do not open
+   PostgreSQL or broaden SSH to all sources. For an active UFW policy, after
+   reviewing the existing rules, an explicit source-specific exception is:
+
+   ```sh
+   sudo ufw insert 1 allow in proto tcp from WEB_IP/32 to INFRA_IP port 22 comment 'ZoeBuild private SSH transport'
+   ```
+
+   Do not enable UFW merely for this recipe or disable an existing firewall.
+   If the TCP preflight still fails, check outbound routing, host/provider
+   filtering and any source-address translation. The installer cannot modify
+   the provider firewall. Run on the operator Mac, substituting the actual IPs,
+   hostnames and IDs:
 
    ```sh
    bash zoe-infra/hosts/zoebuild/production/configure-private-transport.sh \
      --configure WEB_IP WEB_HOST INFRA_IP INFRA_HOST PLATFORM_SYSTEM_ID APP_SYSTEM_ID
    ```
 
+   If encrypted handoff already succeeded and the Web final probe failed, reuse
+   the original emitted `WEB_STAGING` and `INFRA_STAGING` paths while those
+   directories and the transfer key remain intact:
+
+   ```sh
+   bash zoe-infra/hosts/zoebuild/production/configure-private-transport.sh \
+     --resume WEB_STAGING INFRA_STAGING WEB_IP WEB_HOST INFRA_IP INFRA_HOST PLATFORM_SYSTEM_ID APP_SYSTEM_ID
+   ```
+
+   Resume only re-executes the Web finishing stage and cleans those staging
+   directories after success; it does not regenerate identities or reauthorize SSH.
    Confirm authenticated TLS identity, denial from an unrelated Docker bridge,
    preservation of existing containers, and the final PASS marker. The root-only
    Web application environment is staged at
