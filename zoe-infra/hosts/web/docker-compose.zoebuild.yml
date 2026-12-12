@@ -243,6 +243,10 @@ services:
     networks:
       - zoebuild_private
       - public
+      # Docker does not install published-port NAT for a service attached only
+      # to internal bridges. Reuse the existing egress bridge so the explicit
+      # WireGuard-address bind above is effective; no public address is bound.
+      - zoebuild_outbound
     depends_on:
       zoebuild:
         condition: service_healthy

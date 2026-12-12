@@ -168,6 +168,15 @@ shared service secret. Never set `NODE_TLS_REJECT_UNAUTHORIZED=0`. No new
 Runner protocol or source is required for HTTPS. The final deployer must verify
 network and TLS identity from the actual Runner container before enabling work.
 
+Native application preview reuses the same WireGuard peer boundary on TCP
+33005 and terminates at the ingress signer, not at the private authority.
+Permit only the verified infrastructure peer, account for the signer's 8090
+container target after DNAT, and use a third distinct edge credential. Keep the
+public `p-*` Caddy route disabled until the exact preview domain is present in
+the published PRIVATE Public Suffix List and in the supported production
+browsers. Missing PSL admission must disable preview framing without making the
+editor unavailable.
+
 The worker heartbeat checks event-loop liveness, not provider or job success.
 The authority health probe checks trusted TLS and unauthenticated denial, not
 successful application DB or R2 access. Both require live acceptance beyond
