@@ -113,8 +113,8 @@ def encode_fixture(files):
     return json.dumps({"kind":"node-server-bundle-v1","buildProjectId":"pilot-fixture","sourceVersion":1,"snapshotSha256":"a"*64,"runtimeDependencies":{"format":"zoebuild-dependency-tree-v1","layerKey":"b"*64,"runtimeImageId":"sha256:"+"c"*64,"packageSha256":"d"*64,"lockSha256":"e"*64,"snapshotSha256":"a"*64,"artifactSha256":digest.hexdigest(),"treeSha256":"f"*64,"treeBytes":1,"treeEntries":1},"artifact":{"type":"node-server-bundle","serverOutputPath":"dist/server","assetsOutputPath":"dist/client","entrypoint":"server.js","sha256":digest.hexdigest(),"totalBytes":sum(map(len,files.values())),"files":items}},separators=(",",":")).encode()
 
 
-def command(args, timeout=30, check=True):
-    p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout)
+def command(args, timeout=30, check=True, env=None):
+    p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,env=env)
     if check and p.returncode:
         # Do not expose generated code, environment values or registry credentials.
         raise RuntimeError(f"Docker operation failed (exit {p.returncode})")
@@ -147,7 +147,7 @@ def verify_image(d,image,revision,production=False):
     return info["Id"]
 
 
-def container_options(name, image, dist, digest, restart=False, dependencies=None, hosted_origin=None):
+def container_options(name, image, dist, digest, restart=False, dependencies=None, hosted_origin=None, database_runtime=None):
     require(dist.is_absolute() and not re.search(r"[,\r\n]",str(dist)),"Unsafe bind path")
     args=["run","-d","--name",name,"--label",f"{LABEL}=true","--label",f"{LABEL}.object={digest}",
           "--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges=true",
@@ -161,10 +161,13 @@ def container_options(name, image, dist, digest, restart=False, dependencies=Non
     if hosted_origin is not None:
         require(isinstance(hosted_origin,str) and re.fullmatch(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|site|app|dev)",hosted_origin),"Invalid hosted origin")
         args.extend(["--pull","never","--env","ZOEBUILD_HOSTED_APPLICATION_ORIGIN="+hosted_origin])
+    if database_runtime is not None:
+        require(hosted_origin is not None,"Database runtime requires production origin")
+        args.extend(database_runtime.app_options())
     return args+[image]
 
 
-def verify_container(info, dist, digest, image_id, restart, dependencies=None, hosted_origin=None):
+def verify_container(info, dist, digest, image_id, restart, dependencies=None, hosted_origin=None, database_runtime=None):
     require(info is not None and info["State"]["Running"], "Pilot container is not running")
     c,h=info["Config"],info["HostConfig"]
     require(c.get("Labels",{}).get(LABEL)=="true" and c["Labels"].get(LABEL+".object")==digest and info["Image"]==image_id, "Container identity mismatch")
@@ -176,11 +179,17 @@ def verify_container(info, dist, digest, image_id, restart, dependencies=None, h
     mounts=[m for m in info["Mounts"] if not (m["Type"]=="tmpfs" and m["Destination"]=="/tmp")]
     expected={"/workspace/dist":dist}
     if dependencies is not None:expected["/workspace/node_modules"]=dependencies
+    if database_runtime is not None:expected["/run/zoe-app-db"]=database_runtime.relay
     require(len(mounts)==len(expected) and len({m["Destination"] for m in mounts})==len(expected) and all(m["Type"]=="bind" and m["Destination"] in expected and Path(m["Source"]).resolve()==expected[m["Destination"]].resolve() and not m["RW"] for m in mounts), "Unexpected container mounts")
     if hosted_origin is not None:
         env=c.get("Env",[])
         require([v for v in env if v.startswith("ZOEBUILD_HOSTED_APPLICATION_ORIGIN=")]==["ZOEBUILD_HOSTED_APPLICATION_ORIGIN="+hosted_origin],"Hosted origin mismatch")
-        require(not any(v.split("=",1)[0] in ("DATABASE_URL","DIRECT_URL","PGPASSWORD","ZOEBUILD_PREVIEW_AUTHORITY_SECRET") for v in env),"Unadmitted database or authority credential")
+        require(not any(v.split("=",1)[0] in ("DIRECT_URL","PGPASSWORD","ZOEBUILD_PREVIEW_AUTHORITY_SECRET") for v in env),"Unadmitted database or authority credential")
+        db_env=[v for v in env if v.split("=",1)[0]=="DATABASE_URL"]
+        if database_runtime is None:require(not db_env and not h.get("GroupAdd"),"Unadmitted database or authority credential")
+        else:
+            require(db_env==["DATABASE_URL="+database_runtime.url] and h.get("GroupAdd")==["0"],"Database runtime environment mismatch")
+            database_runtime.verify()
     return info
 
 
@@ -344,7 +353,7 @@ def deploy(args):
     print("OBJECT_SHA256="+receipt["objectSha256"]+"\nARTIFACT_SHA256="+receipt["artifactSha256"]+"\nCONTAINER="+receipt["container"])
 
 
-def _prepare_verified_release(d,image,revision,identity,files,dependency_stream,hosted_origin=None,inspect_container=None):
+def _prepare_verified_release(d,image,revision,identity,files,dependency_stream,hosted_origin=None,inspect_container=None,database_runtime=None):
     """Shared trusted materialization. Callers must enforce their own admission.
     No publication pointer is changed here. Production uses a preloaded image.
     """
@@ -360,13 +369,20 @@ def _prepare_verified_release(d,image,revision,identity,files,dependency_stream,
         dependencies=materialize_verified_release(directory,identity,files,dependency_stream)
         receipt={**identity,"runtimeKind":"node-server-bundle-v1","image":image,"imageId":image_id,"revision":revision,"container":name}
         if hosted_origin is not None:receipt["hostedOrigin"]=hosted_origin
+        if database_runtime is not None:
+            database_runtime.start()
+            receipt["databaseRuntime"]=database_runtime.metadata()
         fd=os.open(directory/"receipt.json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,"w") as f:
             json.dump(receipt,f,indent=2);f.write("\n");f.flush();os.fsync(f.fileno())
         sync_directory(directory);sync_directory(ROOT)
-        args=container_options(name,image,dist,digest,True,dependencies,hosted_origin)
-        command(d+args,timeout=60);created=True
-        verify_container(inspect_container(d,name),dist,digest,image_id,True,dependencies,hosted_origin)
+        if database_runtime is None:args=container_options(name,image,dist,digest,True,dependencies,hosted_origin)
+        else:args=container_options(name,image,dist,digest,True,dependencies,hosted_origin,database_runtime)
+        if database_runtime is None:command(d+args,timeout=60)
+        else:command(d+args,timeout=60,env=database_runtime.app_env())
+        created=True
+        if database_runtime is None:verify_container(inspect_container(d,name),dist,digest,image_id,True,dependencies,hosted_origin)
+        else:verify_container(inspect_container(d,name),dist,digest,image_id,True,dependencies,hosted_origin,database_runtime)
         if hosted_origin is None:smoke(d,name,files)
         else:smoke(d,name,files,hosted_origin=hosted_origin)
         return receipt
@@ -377,6 +393,7 @@ def _prepare_verified_release(d,image,revision,identity,files,dependency_stream,
             command(d+["rm","-f",name]);created=False
         elif created or info:
             raise RuntimeError("Candidate cleanup identity mismatch; retained for operator review")
+        if database_runtime is not None:database_runtime.cleanup()
         cleanup_dist(directory)
         raise
 

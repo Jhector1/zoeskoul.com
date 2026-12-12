@@ -95,9 +95,13 @@ def main():
     cfg, root = select_project(args.project, legacy, control.read_private(ALLOWLIST), pilot.ROOT)
     pilot.ROOT = root
     limit = pilot.MAX_OBJECT + 1 if args.operation == "activate" else 4097 if args.operation == "manage" else 0
-    if args.operation == "fenced-apply": limit = pilot.MAX_OBJECT + 16386
-    raw = sys.stdin.buffer.read(limit) if limit else b""
-    print(json.dumps(dispatch(cfg, args.operation, raw), separators=(",", ":")), flush=True)
+    if args.operation == "fenced-apply":
+        import hosted_fenced_provider as fenced
+        result=fenced.apply_input(cfg,sys.stdin.buffer)
+    else:
+        raw = sys.stdin.buffer.read(limit) if limit else b""
+        result=dispatch(cfg,args.operation,raw)
+    print(json.dumps(result, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PUB3A4A: loopback-only development hostname router, GET/HEAD only.
+"""Loopback-only development hostname router. Fenced application HTTP is explicit.
 
 The private operator route map is a fixture, NOT a database ownership proof.
 Never expose this listener publicly. Each request runs in a separate process
@@ -24,6 +24,7 @@ import control
 import hosted_control as hosted
 import hosted_committed_authority as authority
 import pilot
+import hosted_application_http as app_http
 
 PORT = 33108
 DOMAIN = 'sites.zoebuild.test'
@@ -119,8 +120,9 @@ def install_snapshot(raw):
         os.close(fd)
 
 
-def worker(host, project, method, path, database_routes=False):
-    pilot.require(valid_hostname(host) and pilot.ID.fullmatch(project) and method in ('GET', 'HEAD') and pilot.safe_path(path), 'Invalid worker request')
+def worker(host, project, method, path, database_routes=False, application_fetch=None):
+    methods = app_http.METHODS if application_fetch is not None and database_routes else ('GET', 'HEAD')
+    pilot.require(valid_hostname(host) and pilot.ID.fullmatch(project) and method in methods and pilot.safe_path(path), 'Invalid worker request')
     cfg, routes = configured(True) if database_routes else configured()
     pilot.require(routes.get(host) == project, 'Route authorization changed')
     parent = private_existing(pilot.ROOT.parent / 'hosted-publish-dev')
@@ -140,7 +142,7 @@ def worker(host, project, method, path, database_routes=False):
         active = {**a, 'artifactSha256': a['artifactHash']}
         del active['artifactHash']
         d, name, _ = control.resolve(cfg, active)
-        result = pilot.fetch(d, name, path, method)
+        result = application_fetch(d, name, path, method) if application_fetch is not None else pilot.fetch(d, name, path, method)
         # Revalidate exact grant identity and runtime after a slow fetch.
         if authority.selected(host, project, cfg) != grant or authority.read_runtime(pilot.ROOT, project) != state:
             return None
@@ -148,6 +150,8 @@ def worker(host, project, method, path, database_routes=False):
         if authority.selected(host, project, cfg) != grant:
             return None
         return result
+    if application_fetch is not None:
+        return None  # application HTTP is committed/fenced only
     active = control.pointer(cfg)
     if active is None:
         return None
@@ -207,7 +211,13 @@ class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, routes, fetch=fetch_worker, lookup=None, guard=None):
+    def __init__(self, address, routes, fetch=fetch_worker, lookup=None, guard=None, application_http=False, public_domain=None):
+        pilot.require(not application_http or (lookup is not None and guard is not None), 'Application HTTP requires current committed authority')
+        if public_domain is not None:
+            pilot.require(application_http and address[0]=='127.0.0.1', 'HTTPS projection requires a private committed gateway')
+            app_http.validate_public_domain(public_domain)
+        self.public_domain=public_domain
+        self.application_http = application_http
         self.routes = dict(routes)
         self.fetch = fetch
         self.lookup = lookup if lookup is not None else self.routes.get
@@ -251,16 +261,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.forward('HEAD')
 
     def do_POST(self):
-        self.send_error(405)
+        self.application_method('POST')
 
-    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_CONNECT = do_TRACE = do_POST
+    def do_PUT(self): self.application_method('PUT')
+    def do_PATCH(self): self.application_method('PATCH')
+    def do_DELETE(self): self.application_method('DELETE')
+    def do_OPTIONS(self): self.application_method('OPTIONS')
+    def do_CONNECT(self): self.send_error(405)
+    def do_TRACE(self): self.send_error(405)
+
+    def application_method(self, method):
+        if not self.server.application_http: self.send_error(405)
+        else: self.forward(method)
 
     def forward(self, method):
         try:
-            host = host_name(self.headers.get_all('Host', []), self.server.server_port)
+            values=self.headers.get_all('Host', [])
+            domain=self.server.public_domain
+            if domain is None:host=host_name(values,self.server.server_port)
+            else:
+                pilot.require(len(values)==1,'Exactly one Host required')
+                host=app_http.canonical_host(values[0],domain)
             pilot.require(pilot.safe_path(self.path) and self.requestline.split()[1] == self.path, 'Invalid request target')
-            pilot.require(not self.headers.get_all('Transfer-Encoding') and self.headers.get_all('Content-Length', []) in ([], ['0']), 'Request body unsupported')
-        except (ValueError, IndexError):
+            if self.server.application_http:
+                frame = app_http.from_http(method, self.path, host, self.headers, self.rfile, domain)
+            else:
+                pilot.require(not self.headers.get_all('Transfer-Encoding') and self.headers.get_all('Content-Length', []) in ([], ['0']), 'Request body unsupported')
+        except (ValueError, IndexError, OSError):
             self.send_error(400)
             return
         try:
@@ -276,7 +303,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if before is None:
                 self.send_error(404)
                 return
-            result = self.server.fetch(host, project, method, self.path)
+            if self.server.application_http:
+                if not isinstance(before, tuple) or before[0] != 'fenced':
+                    self.send_error(404)
+                    return
+                result = self.server.fetch(host, project, method, self.path, frame)
+                if result is not None: result = app_http.decode_response(app_http.encode_response(result,self.server.public_domain),self.server.public_domain)
+            else:
+                result = self.server.fetch(host, project, method, self.path)
         except Exception:
             self.send_error(502)
             return
@@ -290,7 +324,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not still_authorized or result is None:
             self.send_error(404)
             return
-        status, mime, location, body = result
+        if self.server.application_http:
+            status, mime, location, body, response_headers = result
+        else:
+            status, mime, location, body = result
+            response_headers = []
         self.send_response(status)
         self.send_header('Content-Type', mime)
         self.send_header('Cache-Control', 'no-store')
@@ -298,10 +336,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         if location:
             self.send_header('Location', location)
-        if method == 'GET':
+        for key, value in response_headers:
+            self.send_header(key, value)
+        if method != 'HEAD' and status not in (204, 304, 205):
             self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        if method == 'GET':
+        if method != 'HEAD' and status not in (204, 304, 205):
             self.wfile.write(body)
 
 
