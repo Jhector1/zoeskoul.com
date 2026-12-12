@@ -19,6 +19,18 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
   const config=resolveNativePreviewOriginConfig();
   const documentUrl=nativePreviewApplicationOrigin(input.buildProjectId,config)+"/";
+  if(config.provider==="fly"){
+    try {
+      const {assertOwnedFlyPreviewOriginReady}=await import("./reactPreviewFlyOriginAuthority");
+      const {requestOwnedFlyOrigin}=await import("./reactPreviewFlyProvision");
+      if(await requestOwnedFlyOrigin(input.buildProjectId,input.access.userId)==="pending")
+        throw new ReactPreviewRequestError("BUILD_PREVIEW_ORIGIN_PROVISIONING","Preparing isolated preview origin.",202);
+      await assertOwnedFlyPreviewOriginReady(input.buildProjectId, new URL(documentUrl).hostname);
+    } catch(error) {
+      if(error instanceof ReactPreviewRequestError&&error.code==="BUILD_PREVIEW_ORIGIN_PROVISIONING")throw error;
+      throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
+    }
+  }
   const challengeToken=await createNativePreviewAdmissionChallenge({
     userId:input.access.userId,
     buildProjectId:input.buildProjectId,

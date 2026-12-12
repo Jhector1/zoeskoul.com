@@ -2369,6 +2369,7 @@ enum BuildRunStatus {
 }
 
 enum BuildResourceType {
+  preview_origin
   database
   backend_runtime
   object_storage

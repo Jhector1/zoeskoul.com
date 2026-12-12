@@ -26,7 +26,7 @@ function validServiceSecret(value: string | null): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-async function readBoundedJson(req: Request): Promise<unknown> {
+async function readBoundedJson(req: Request, limit=LIMIT): Promise<unknown> {
   if (!req.body) throw new Error("invalid_body");
   const reader = req.body.getReader();
   const chunks: Buffer[] = [];
@@ -36,7 +36,7 @@ async function readBoundedJson(req: Request): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > LIMIT) throw new Error("too_large");
+      if (length > limit) throw new Error("too_large");
       chunks.push(Buffer.from(value));
     }
   } catch (error) {
@@ -53,6 +53,21 @@ async function readBoundedJson(req: Request): Promise<unknown> {
  * identity. This endpoint never changes a preview. Private data responses have separate gates.
  */
 export async function handlePrivateRunnerAuthority(req: Request) {
+  const flyCredential=req.headers.get("x-zoebuild-fly-receiver-authority");
+  if(flyCredential!==null){
+    const expected=process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET;
+    const runnerSecret=process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;
+    if(req.headers.has("x-zoebuild-preview-authority")||!expected||!runnerSecret||expected===runnerSecret||!/^[a-f0-9]{64}$/.test(expected)||!/^[a-f0-9]{64}$/.test(flyCredential)||!timingSafeEqual(Buffer.from(expected,"hex"),Buffer.from(flyCredential,"hex")))return respond(false,403);
+    let input:unknown;
+    try{input=await readBoundedJson(req,1024);}catch{return respond(false,400);}
+    if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).join(",")!=="flyReceiverTransport")return respond(false,400);
+    try{
+      const {authorizeFlyReceiverTransport}=await import("./reactPreviewFlyOriginAuthority");
+      const result=await authorizeFlyReceiverTransport((input as Record<string,unknown>).flyReceiverTransport);
+      if(result===null)return respond(false,403);
+      return Response.json({ok:true,proof:result===true?null:result},{headers:{"Cache-Control":"no-store, max-age=0","X-Content-Type-Options":"nosniff"}});
+    }catch{return respond(false,503);}
+  }
   if (!validServiceSecret(req.headers.get("x-zoebuild-preview-authority")))
     return respond(false, 403);
   const stated = req.headers.get("content-length");

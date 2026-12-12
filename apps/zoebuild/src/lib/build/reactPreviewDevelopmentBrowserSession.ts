@@ -30,7 +30,7 @@ export class DevelopmentBrowserSessionError extends Error {
   constructor(readonly code: "INVALID_REVISION" | "RESTART_REQUIRED" |
     "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" |
     "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" | "START_UNAVAILABLE" | "PROJECT_DRAINING" |
-    "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT", message: string,
+    "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "ORIGIN_PROVISIONING", message: string,
     readonly httpStatus?: number, readonly requestId?: string, readonly sourceVersion?: number) {
     super(message);
     this.name = "DevelopmentBrowserSessionError";
@@ -86,6 +86,8 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
     console.info("[ZOE-HMR]", JSON.stringify({event:"update_conflict_classified",
       operation, sourceVersion, code:body.code}));
   }
+  if(operation==="read-access"&&response.status===202&&exactKeys(body,["ok","code"])&&body.ok===false&&body.code==="BUILD_PREVIEW_ORIGIN_PROVISIONING")
+    throw new DevelopmentBrowserSessionError("ORIGIN_PROVISIONING","Preparing isolated preview origin.",202);
   if (response.status === 503 && exactKeys(body,["ok","code"]) && body.ok === false) {
     const failure = developmentCapacityFailure(body.code);
     if (failure) throw new DevelopmentBrowserSessionError(failure.code, failure.message,
@@ -165,8 +167,19 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
       throw new DevelopmentBrowserSessionError("INVALID_REVISION", "Invalid saved revision.");
   }
   async function readGrant(previewId: string, sourceVersion: number, snapshot: number): Promise<DevelopmentBrowserSession> {
-    const data = await postRevision(input.fetchClient,
-      `${root}/${encodeURIComponent(previewId)}/development/read-access`, sourceVersion);
+    const path=`${root}/${encodeURIComponent(previewId)}/development/read-access`;
+    const data=await (async()=>{
+      const deadline=Date.now()+120_000;
+      for(;;){
+        assertActive(snapshot);
+        try{return await postRevision(input.fetchClient,path,sourceVersion);}
+        catch(error){
+          assertActive(snapshot);
+          if(!(error instanceof DevelopmentBrowserSessionError)||error.code!=="ORIGIN_PROVISIONING"||Date.now()>=deadline)throw error;
+          await new Promise<void>(resolve=>setTimeout(resolve,1500));
+        }
+      }
+    })();
     assertActive(snapshot);
     if (data.sourceVersion !== sourceVersion ||
         !publicReadPath(input.buildProjectId, previewId, data.documentUrl) ||

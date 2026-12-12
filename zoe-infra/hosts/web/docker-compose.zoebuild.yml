@@ -181,6 +181,7 @@ services:
       ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_DIR: /var/lib/zoebuild/recovery
       TMPDIR: /var/lib/zoebuild/scratch
       ZOEBUILD_INTERNAL_AUTHORITY_HOST: ${ZOEBUILD_AUTHORITY_BIND_IP:-127.0.0.1}:33004
+      ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET: ${ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET:-}
     working_dir: /app/apps/zoebuild
     entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
     command: [--authority]
@@ -192,6 +193,7 @@ services:
       - database_private
       - zoebuild_appdb_private
       - zoebuild_outbound
+      - zoebuild_receiver_authority
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=128m
@@ -267,7 +269,52 @@ services:
       timeout: 5s
       retries: 3
 
+  # Fly receiver: explicit deployment profile, no host ports or database network.
+  zoebuild-fly-receiver:
+    profiles: [fly-preview]
+    image: ${ZOEBUILD_FLY_RECEIVER_IMAGE:-zoebuild-fly-receiver-not-configured:invalid}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    user: node
+    environment:
+      NODE_ENV: production
+      ZOEBUILD_INTERNAL_AUTHORITY_HOST: ${ZOEBUILD_AUTHORITY_BIND_IP:-127.0.0.1}:33004
+      ZOEBUILD_FLY_AUTHORITY_CA_FILE: /run/zoebuild-fly-ca.pem
+      ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET: ${ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET:-}
+      ZOEBUILD_EDGE_SHARED_SECRET: ${ZOEBUILD_EDGE_SHARED_SECRET:?required}
+      ZOEBUILD_SIGNER_HOST: zoebuild-ingress-signer
+      ZOEBUILD_SIGNER_PORT: "8090"
+      ZOEBUILD_FLY_RECEIVER_HOST: preview-transport.zoeskoul.com
+      ZOEBUILD_FLY_RECEIVER_BIND: "0.0.0.0"
+    expose: ["8081"]
+    networks:
+      - public
+      - zoebuild_receiver_authority
+    read_only: true
+    tmpfs: [/tmp:rw,noexec,nosuid,size=16m]
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-authority-tls/ca.pem
+        target: /run/zoebuild-fly-ca.pem
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *zoebuild_logging
+    # Liveness only; the authenticated TLS binding is independently checked.
+    healthcheck:
+      test: [CMD, node, -e, "const r=require('http').get({hostname:'127.0.0.1',port:8081,path:'/',headers:{host:'preview-transport.zoeskoul.com'}},s=>{s.resume();process.exit(s.statusCode===403?0:1)});r.on('error',()=>process.exit(1));r.setTimeout(4000,()=>r.destroy());"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
 networks:
+  zoebuild_receiver_authority:
+    internal: true
   zoebuild_private:
     internal: true
   zoebuild_outbound:

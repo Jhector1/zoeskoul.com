@@ -10,6 +10,7 @@ export type NativePreviewOriginConfig=Readonly<{
   editorOrigin:string;
   previewOrigin:string;
   previewDomain:string;
+  provider:"managed-domain"|"fly";
 }>;
 export type NativePreviewEditorConfig=Readonly<{editorOrigin:string}>;
 
@@ -48,15 +49,18 @@ export function resolveNativePreviewOriginConfig(env:Readonly<Record<string,stri
   const editor=new URL(editorConfig.editorOrigin);
   const local=env.ZOEBUILD_APPLICATION_PREVIEW_ORIGIN==="https://localhost";
   const preview=cleanHttpsOrigin(env.ZOEBUILD_APPLICATION_PREVIEW_ORIGIN,local);
+  const provider=env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER??"managed-domain";
+  if(provider!=="managed-domain"&&provider!=="fly")throw new Error(CONFIG_ERROR);
+  if((provider==="fly")!==(preview.hostname==="fly.dev"))throw new Error(CONFIG_ERROR);
   if(local){
     if(env.NODE_ENV!=="development"&&env.NODE_ENV!=="test"||editor.origin!=="https://zoebuild-editor.localhost")throw new Error(CONFIG_ERROR);
-    return Object.freeze({editorOrigin:editor.origin,previewOrigin:preview.origin,previewDomain:preview.hostname});
+    return Object.freeze({editorOrigin:editor.origin,previewOrigin:preview.origin,previewDomain:preview.hostname,provider});
   }
   if(editor.hostname.endsWith(".localhost")||preview.hostname.endsWith(".localhost"))throw new Error(CONFIG_ERROR);
   if(env.NODE_ENV==="production"&&!publicPreviewIsolationAllowed(editor.hostname,preview.hostname))throw new Error("NATIVE_PREVIEW_PUBLIC_SUFFIX_BOUNDARY_REQUIRED");
   if(editor.origin===preview.origin||(env.NODE_ENV!=="production"&&registrableBoundary(editor.hostname)===registrableBoundary(preview.hostname)))
     throw new Error(CONFIG_ERROR);
-  return Object.freeze({editorOrigin:editor.origin,previewOrigin:preview.origin,previewDomain:preview.hostname});
+  return Object.freeze({editorOrigin:editor.origin,previewOrigin:preview.origin,previewDomain:preview.hostname,provider});
 }
 
 export function tryResolveNativePreviewOriginConfig(env:Readonly<Record<string,string|undefined>>=process.env):NativePreviewOriginConfig|null {

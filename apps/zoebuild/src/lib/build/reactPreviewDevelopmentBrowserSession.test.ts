@@ -37,6 +37,15 @@ describe("native-origin development browser session",()=>{
     await expect(session.update(6)).rejects.toBeInstanceOf(DevelopmentBrowserSessionError);
     const restarted=await session.restart(7);expect(restarted.documentUrl).toBe(documentUrl);
   });
+  it("polls only explicit pending origin admission, without restarting the Runner",async()=>{
+    vi.useFakeTimers();try{
+      const {fetchClient,session}=fixture();
+      const normal=fetchClient.getMockImplementation()!;let reads=0;
+      fetchClient.mockImplementation(async(path,init)=>path.endsWith("/read-access")&&++reads===1?json({ok:false,code:"BUILD_PREVIEW_ORIGIN_PROVISIONING"},202):normal(path,init));
+      const start=session.start(7);await vi.advanceTimersByTimeAsync(1600);expect((await start).documentUrl).toBe(documentUrl);
+      expect(fetchClient.mock.calls.filter(call=>call[0].endsWith("/start"))).toHaveLength(1);expect(reads).toBe(2);
+    }finally{vi.useRealTimers();}
+  });
   it("preserves typed infrastructure failures without remote text",async()=>{
     const fetchClient=vi.fn(async()=>json({ok:false,code:"RUNNER_DISK_LOW",message:"secret"},503));
     const error=await createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient}).start(7).catch(value=>value);
