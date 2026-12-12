@@ -31,7 +31,7 @@ jobs:
           load: true
           tags: ghcr.io/jhector1/zoeskoul-publish-pilot:${{ github.sha }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
-      - name: Test artifact policy and real isolated Worker execution
+      - name: Test artifact policy and real isolated Node execution
         shell: bash
         run: |
           set -Eeuo pipefail
