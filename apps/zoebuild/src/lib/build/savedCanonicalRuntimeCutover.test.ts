@@ -82,6 +82,19 @@ describe("saved canonical runtime cutover",()=>{
     verifyProjectDependencies({projectId:"build_1",packageJson:root(saved.workspace,"package.json").content,lockfile:root(saved.workspace,"pnpm-lock.yaml").content,approval:root(saved.workspace,"zoebuild-dependency-approval.json").content,secret});
     expect(root(ws,"wrangler.jsonc").content).toBe(old["wrangler.jsonc"]);
   });
+  it("refuses runtime cutover for a project not owned by the authenticated account",async()=>{
+    const s=setup();
+    const reader:BuildProjectReadPort={
+      ...s.input.reader,
+      getOwnedBuildProject:async()=>null,
+    };
+    await expect(
+      bootstrapOwnedBuildProjectDependencyLock({...s.input,reader})
+    ).resolves.toBeNull();
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(s.verify).not.toHaveBeenCalled();
+    expect(s.write).not.toHaveBeenCalled();
+  });
   it("does not persist a failed runtime verification",async()=>{
     const ws=fixture();ws.nodes=ws.nodes.filter(n=>n.id!=="photo.png");const s=setup(ws);s.verify.mockResolvedValue(false);
     await expect(bootstrapOwnedBuildProjectDependencyLock(s.input)).rejects.toThrow("did not pass trusted runtime verification");
@@ -102,7 +115,13 @@ describe("runtime cutover wiring",()=>{
   it("uses the existing authenticated CAS endpoint, trusted receipt, and independently checked managed writer",()=>{
     const route=readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/dependency-lock/bootstrap/route.ts",import.meta.url),"utf8");
     expect(route.indexOf("enforceSameOriginPost(req)")).toBeLessThan(route.indexOf("if (options.approveCanonicalRuntimeCutover !== undefined)"));
-    expect(route).toContain('process.env.NODE_ENV !== "development"');
+    expect(route).not.toContain('process.env.NODE_ENV !== "development"');
+    expect(route).toContain("loadCurrentBuildAccessSnapshot()");
+    expect(route).toContain("requireRunnerActorKey(userId)");
+    expect(route).toContain("createPrismaBuildProjectReader(prisma)");
+    expect(route).toContain("options.approveCanonicalRuntimeCutover !== true");
+    expect(route).toContain("expectedSourceVersion:options.baseVersion as number");
+    expect(route).toContain("requireBrowserReceipt:true");
     expect(route).toContain('createPrismaBuildProjectSourceWriter(prisma, {}, "canonical-cutover")');
     expect(route).toContain('createRegisteredWorkerVerificationJob({workspace:candidate.workspace');
     expect(route).toContain('requireRuntimeReceipt:true');

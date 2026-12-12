@@ -1,5 +1,5 @@
 import type {BuilderCurrentPackageKey} from "./platformBillingFlowEvidence";
-export type BuilderFreeCheckoutOffer=Readonly<{key:BuilderCurrentPackageKey;priceId:string;action:"choose"|"resume"|"replace"}>;
+export type BuilderFreeCheckoutOffer=Readonly<{key:BuilderCurrentPackageKey;priceId:string;action:"choose"|"resume"|"replace"|"switch";pendingAttemptId?:string}>;
 
 type SessionEvidence=Readonly<{livemode:boolean;mode:string|null;status:string|null;payment_status:string;subscription:unknown;customer:string|{id:string}|null;client_reference_id:string|null;metadata:Readonly<Record<string,string>>|null;line_items?:Readonly<{has_more:boolean;data:readonly Readonly<{price?:Readonly<{id:string}>|null;quantity?:number|null}>[]}>|null}>;
 /** Presentation only: no age-based release, no customer reset, no inference from missing sessions. */
@@ -15,5 +15,6 @@ export function freeCheckoutOfferFor(input:Readonly<{offers:readonly BuilderFree
  if(!input.offerMode||input.verifiedMode!==input.offerMode||input.subscriptionActive||input.returnPending||input.loading||input.unavailable)return null;
  const matches=input.offers?.filter(o=>o.key===input.key)??[];
  const offer=matches[0];
- return matches.length===1&&offer&&/^price_[A-Za-z0-9_]+$/.test(offer.priceId)&&["choose","resume","replace"].includes(offer.action)?offer:null;
+ return matches.length===1&&offer&&/^price_[A-Za-z0-9_]+$/.test(offer.priceId)&&["choose","resume","replace","switch"].includes(offer.action)&&
+   (offer.action!=="switch"||Boolean(offer.pendingAttemptId))?offer:null;
 }

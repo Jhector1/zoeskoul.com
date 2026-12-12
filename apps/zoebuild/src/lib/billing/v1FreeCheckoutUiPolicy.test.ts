@@ -18,6 +18,8 @@ describe("Free checkout UI admission",()=>{
   expect(freeCheckoutOfferFor(input)).toEqual(offer);
   expect(freeCheckoutOfferFor({...input,offers:[{...offer,action:"resume"}]})).toMatchObject({action:"resume"});
   expect(freeCheckoutOfferFor({...input,offers:[{...offer,action:"replace"}]})).toMatchObject({action:"replace"});
+  expect(freeCheckoutOfferFor({...input,offers:[{...offer,action:"switch",pendingAttemptId:"old"}]})).toMatchObject({action:"switch"});
+  expect(freeCheckoutOfferFor({...input,offers:[{...offer,action:"switch"}]})).toBeNull();
  });
  it.each([{offers:undefined},{offers:[]},{offers:[offer,offer]},{key:"intermediate" as const},{verifiedMode:"missing" as const},{verifiedMode:"live" as const},{offerMode:undefined},{subscriptionActive:true},{returnPending:true},{loading:true},{unavailable:true},{offers:[{...offer,priceId:"bad"}]}])("blocks unverified checkout option %j",patch=>{
   expect(freeCheckoutOfferFor({...input,...patch})).toBeNull();

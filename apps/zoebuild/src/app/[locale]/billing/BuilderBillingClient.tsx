@@ -132,15 +132,19 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
   const choosePackage=async(offer:BuilderFreeCheckoutOffer)=>{
     const authorized=offerFor(offer.key);
     if(!authorized||authorized.priceId!==offer.priceId||authorized.action!==offer.action||checkoutLock.current||refreshLock.current||busy)return;
-    if(checkoutAttempt.current&&checkoutAttempt.current.priceId!==offer.priceId)return;
+    if(checkoutAttempt.current&&checkoutAttempt.current.priceId!==offer.priceId&&!offer.pendingAttemptId)return;
+    if(authorized.pendingAttemptId!==offer.pendingAttemptId)return;
     checkoutLock.current=true;setBusy(true);setCheckoutMessage("");
     try{
       // One stable identity per attempted selection in this mounted page. The
       // shared server reservation gate owns cross-tab and reload recovery.
+      if(checkoutAttempt.current&&(checkoutAttempt.current.priceId!==offer.priceId||
+        (offer.action==="replace"&&checkoutAttempt.current.id===offer.pendingAttemptId)))checkoutAttempt.current=null;
       checkoutAttempt.current??={priceId:offer.priceId,id:crypto.randomUUID()};
       setAttemptPrice(offer.priceId);
       const response=await fetch("/api/billing/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
-        headers:{"Content-Type":"application/json"},body:JSON.stringify({priceId:offer.priceId,checkoutAttemptId:checkoutAttempt.current.id,locale})});
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({priceId:offer.priceId,checkoutAttemptId:checkoutAttempt.current.id,locale,
+          ...(offer.action==="switch"?{replacePendingAttemptId:offer.pendingAttemptId}:{})})});
       const data=await response.json() as {url?:unknown;code?:string};
       if(!response.ok){
         if(response.status===409){setCheckoutMessage("Checkout needs verification. Refresh billing before retrying; do not pay again if payment was completed.");return;}
@@ -154,6 +158,22 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
     finally{checkoutLock.current=false;setBusy(false);}
   };
 
+  const pendingAttemptId=freeCheckoutOffers.find(o=>o.pendingAttemptId)?.pendingAttemptId;
+  const cancelCheckout=async()=>{
+    if(!pendingAttemptId||checkoutLock.current||refreshLock.current||busy)return;
+    checkoutLock.current=true;setBusy(true);setCheckoutMessage("");
+    try{
+      const response=await fetch("/api/billing/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"cancel",checkoutAttemptId:pendingAttemptId})});
+      const data=await response.json() as {cancelled?:boolean};
+      if(!response.ok||data.cancelled!==true)throw Error("CHECKOUT_CANCEL_UNCONFIRMED");
+      checkoutAttempt.current=null;setAttemptPrice(null);
+      // Re-enter the billing page so the canonical Free activation can run.
+      window.location.replace(window.location.pathname);
+    }catch{setCheckoutMessage("Cancellation could not be confirmed. Refresh billing; do not pay again if payment was completed.");}
+    finally{checkoutLock.current=false;setBusy(false);}
+  };
+
   return <div className="mt-3 space-y-2 pb-4">
 
     {error&&<div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-sm">{error}</div>}
@@ -164,9 +184,13 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
         verification?.checkoutReturn==="paid_unreconciled"?"Stripe confirms this payment. The webhook or subscription record has not finished reconciling. Do not pay again; recheck or inspect webhook delivery.":"A success redirect alone is not payment confirmation. We are checking the signed webhook and entitlement records."}</p>
     </div>}
     {returnState==="cancelled"&&<div role="status" className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-sm">
-      Checkout was not completed here. Resume the verified open session, or refresh billing to check its status.
+      Checkout was not completed here. Resume it, switch plans, or cancel the pending checkout when available.
     </div>}
 
+    {pendingAttemptId&&<div role="status" className="rounded-md border border-current/15 p-2 text-xs flex flex-wrap gap-2 items-center">
+      <span className="flex-1">An unpaid checkout is pending. You can resume, switch plans, or cancel it without a charge.</span>
+      <button type="button" disabled={busy||refreshing} onClick={()=>void cancelCheckout()} className={`${actionButton} border border-current/20`}>Cancel checkout</button>
+    </div>}
     {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
     <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} locale={locale} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 

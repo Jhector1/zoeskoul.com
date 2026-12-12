@@ -1,14 +1,31 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({auth:vi.fn(),start:vi.fn()}));
+const m=vi.hoisted(()=>({auth:vi.fn(),start:vi.fn(),cancel:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
-vi.mock("@/lib/billing/platformStripeProvider",()=>({startBuilderPlatformCheckout:m.start}));
+vi.mock("@/lib/billing/platformStripeProvider",()=>({startBuilderPlatformCheckout:m.start,cancelBuilderPendingCheckout:m.cancel}));
 import {POST} from "./route";
 const attempt="11111111-1111-4111-8111-111111111111";
 function req(body:unknown={priceId:"price_builder",checkoutAttemptId:attempt,locale:"en"},origin="https://zoebuild.test"){
  return new Request("https://zoebuild.test/api/billing/checkout",{method:"POST",headers:{origin},body:JSON.stringify(body)});
 }
-beforeEach(()=>{vi.clearAllMocks();m.auth.mockResolvedValue({userId:"me"});m.start.mockResolvedValue({kind:"created",url:"https://checkout.stripe.com/c/pay"})});
+beforeEach(()=>{vi.clearAllMocks();m.auth.mockResolvedValue({userId:"me"});m.start.mockResolvedValue({kind:"created",url:"https://checkout.stripe.com/c/pay"});m.cancel.mockResolvedValue(true)});
 describe("ZoeBuild platform subscription checkout",()=>{
+ it("cancels only the authenticated owner's exact attempt",async()=>{
+  const r=await POST(req({action:"cancel",checkoutAttemptId:attempt}));
+  expect(r.status).toBe(200);expect(await r.json()).toEqual({cancelled:true});
+  expect(m.cancel).toHaveBeenCalledWith({userId:"me",checkoutAttemptId:attempt});expect(m.start).not.toHaveBeenCalled();
+ });
+ it("refuses a cancellation without provider confirmation",async()=>{
+  m.cancel.mockResolvedValue(false);expect((await POST(req({action:"cancel",checkoutAttemptId:attempt}))).status).toBe(409);expect(m.start).not.toHaveBeenCalled();
+ });
+ it("rejects cross-origin cancellation and caller identity fields",async()=>{
+  expect((await POST(req({action:"cancel",checkoutAttemptId:attempt},"https://evil.test"))).status).toBe(403);
+  expect((await POST(req({action:"cancel",checkoutAttemptId:attempt,userId:"victim"}))).status).toBe(400);expect(m.cancel).not.toHaveBeenCalled();
+ });
+ it("passes the explicit previous attempt fence for switching",async()=>{
+  const old="22222222-2222-4222-8222-222222222222";
+  expect((await POST(req({priceId:"price_builder",checkoutAttemptId:attempt,replacePendingAttemptId:old}))).status).toBe(200);
+  expect(m.start).toHaveBeenCalledWith({userId:"me",priceId:"price_builder",checkoutAttemptId:attempt,locale:"en",replacePendingAttemptId:old});
+ });
  it("rejects cross-origin POST before authentication or Stripe",async()=>{expect((await POST(req({},"https://evil.test"))).status).toBe(403);expect(m.auth).not.toHaveBeenCalled();expect(m.start).not.toHaveBeenCalled()});
  it("accepts configured Builder origin when Next request URL uses a reverse-proxy internal address",async()=>{
   vi.stubEnv("NEXT_PUBLIC_ZOEBUILD_ORIGIN","https://zoebuild.test");

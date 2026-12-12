@@ -9,6 +9,7 @@ import {projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1Downgrad
 import { authorizeBuilderV1TestCheckout,builderV1FreeCheckoutAcceptanceAllowed } from "./builderV1DraftCheckout";
 import {readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {matchesFreeCheckoutReservation,type BuilderFreeCheckoutOffer} from "./v1FreeCheckoutUiPolicy";
+import {projectLiveCheckoutOffers,retireVerifiedBuilderCheckout} from "./builderPendingCheckout";
 import { readReviewedBuilderCatalog } from "@zoeskoul/platform-server/billing/platformBuilderPaidPeriod";
 import Stripe from "stripe";
 import { prisma } from "@zoeskoul/platform-server/prisma";
@@ -21,7 +22,7 @@ import { resolveZoeBuildOrigins } from "@/lib/appOrigins";
 import { requirePlatformPriceForProduct } from "@zoeskoul/platform-server/billing/productCatalog";
 import { reservePlatformBillingCheckout, releasePlatformBillingCheckoutReservation, BILLING_CHECKOUT_SESSION_LIFETIME_MS } from "@zoeskoul/platform-server/billing/platformCheckoutReservation";
 import { prepareReservedPlatformCheckout } from "@zoeskoul/platform-server/billing/platformReservedCheckoutGate";
-import { createOrRecoverPlatformSubscriptionCheckout, findPlatformCheckoutAttemptSession } from "@zoeskoul/platform-server/billing/platformCheckoutLifecycle";
+import { createOrRecoverPlatformSubscriptionCheckout, findPlatformCheckoutAttemptSession, expirePlatformCheckoutSession } from "@zoeskoul/platform-server/billing/platformCheckoutLifecycle";
 import { withValidPlatformStripeCustomer } from "@zoeskoul/platform-server/billing/platformStripeCustomer";
 import { collectPlatformSubscriptionPages } from "@zoeskoul/platform-server/billing/platformSubscriptionLifecycle";
 import { hasCurrentSubscriptionAccess } from "@zoeskoul/platform-server/billing/subscriptionEligibility";
@@ -427,7 +428,8 @@ async function readBuilderCheckoutOfferState(userId:string,livemode:boolean){
   const owner=await prisma.user.findUnique({where:{id:userId},select:{email:true,stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
   if(!owner?.email?.trim()||Boolean(owner.billingCheckoutAttemptId)!==Boolean(owner.billingCheckoutReservedAt))return null;
   let selectedPrice:string|null=null;
-  let action:BuilderFreeCheckoutOffer["action"]="choose";
+  let action:"choose"|"resume"|"replace"="choose";
+  let pending:{attemptId:string;customerId:string;sessionId:string}|null=null;
   if(owner.billingCheckoutAttemptId){
     if(!owner.stripeCustomerId)return null;
     // Do not advertise a new subscription over paid or unclassified history.
@@ -441,11 +443,12 @@ async function readBuilderCheckoutOfferState(userId:string,livemode:boolean){
     selectedPrice=session.metadata?.priceId??null;
     if(!selectedPrice)return null;
     action=session.status==="open"?"resume":"replace";
+    pending={attemptId:owner.billingCheckoutAttemptId,customerId,sessionId:session.id};
   }else{
     // Canonical Free eligibility, including existing funding and storage checks.
     await readBuilderFreeMonth({client:prisma,userId});
   }
-  return {action,selectedPrice};
+  return {action,selectedPrice,pending};
 }
 
 /** Read-only test-mode options. A pending reservation is not Free eligibility:
@@ -476,12 +479,26 @@ export async function readBuilderV1FreeCheckoutOffers(userId:string,revisionId:s
 export async function readBuilderLiveBillingPlans(userId:string,canChoose:boolean){
   const live=await readLiveBuilderCheckoutCatalog();
   const state=canChoose?await readBuilderCheckoutOfferState(userId,true).catch(()=>null):null;
-  const freeCheckoutOffers:BuilderFreeCheckoutOffer[]=state?live.plans
-    .filter(p=>!state.selectedPrice||p.priceId===state.selectedPrice)
-    .map(p=>({key:p.key,priceId:p.priceId,action:state.action})):[];
+  const freeCheckoutOffers:BuilderFreeCheckoutOffer[]=state?projectLiveCheckoutOffers(live.plans,state):[];
   return {configured:true,plans:live.plans.map(({priceId,label,currency,unitAmountMinor,interval,intervalCount})=>({priceId,label,currency,unitAmountMinor,interval,intervalCount})),
     capabilityPolicy:live.capabilityPolicy,checkoutMode:"live" as const,freeCheckoutOffers,packagePreviewStatus:"READY",
     packagePreview:live.plans.map(({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features})=>({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features:[...features],state:"published" as const}))};
+}
+
+/** Only the authenticated owner's exact unpaid Builder reservation can be cancelled. */
+export async function cancelBuilderPendingCheckout(input:Readonly<{userId:string;checkoutAttemptId:string}>):Promise<boolean>{
+  if(process.env.NODE_ENV!=="production"||!process.env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_live_"))return false;
+  const state=await readBuilderCheckoutOfferState(input.userId,true);
+  if(!state?.pending||!state.selectedPrice||state.pending.attemptId!==input.checkoutAttemptId)return false;
+  const stripe=platformStripe();
+  const retrieve=(id:string)=>stripe.checkout.sessions.retrieve(id,{expand:["line_items"]});
+  const reservationClient=prisma as unknown as import("@zoeskoul/platform-server/billing/platformCheckoutReservation").PlatformBillingCheckoutReservationClient;
+  return retireVerifiedBuilderCheckout({
+    owner:{userId:input.userId,customerId:state.pending.customerId,attemptId:state.pending.attemptId},
+    sessionId:state.pending.sessionId,priceId:state.selectedPrice,retrieve,
+    expire:id=>expirePlatformCheckoutSession({sessionId:id,expire:s=>stripe.checkout.sessions.expire(s),retrieve}),
+    release:(u,a)=>releasePlatformBillingCheckoutReservation(u,a,{client:reservationClient}),
+  });
 }
 
 export type BuilderCheckoutResult = Readonly<{
@@ -492,11 +509,17 @@ export type BuilderCheckoutResult = Readonly<{
 /** App-specific catalog/URL/Stripe adapter. Canonical attempt, customer, and
  * provider-state lifecycles live in platform-server. No merchant Stripe here. */
 export async function startBuilderPlatformCheckout(input: Readonly<{
-  userId:string; priceId:string; checkoutAttemptId:string; locale:string;
+  userId:string; priceId:string; checkoutAttemptId:string; locale:string; replacePendingAttemptId?:string;
 }>): Promise<BuilderCheckoutResult> {
   const {userId,priceId,checkoutAttemptId,locale}=input;
   const {catalog,stripe}=await verifyBuilderCheckoutPrice(userId,priceId);
   const live=process.env.NODE_ENV==="production";
+  if(input.replacePendingAttemptId){
+    if(!live||input.replacePendingAttemptId===checkoutAttemptId)return {kind:"conflict"};
+    // The replacement price was verified above. Expire and retire only the
+    // exact old session before entering the existing atomic checkout gate.
+    if(!await cancelBuilderPendingCheckout({userId,checkoutAttemptId:input.replacePendingAttemptId}))return {kind:"conflict"};
+  }
   if(live){
     const owner=await prisma.user.findUnique({where:{id:userId},select:{email:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
     if(!owner?.email?.trim()||Boolean(owner.billingCheckoutAttemptId)!==Boolean(owner.billingCheckoutReservedAt))throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");

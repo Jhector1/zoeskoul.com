@@ -160,14 +160,14 @@ export async function POST(
     }
     const options = body as Record<string, unknown>;
     if (options.approveCanonicalRuntimeCutover !== undefined) {
-      // Development-only, explicit operation; cannot combine with automatic repair,
+      // Owner-authorized, explicit operation; cannot combine with automatic repair,
       // browser-supplied dependencies or arbitrary source/command options.
       if (options.approveCanonicalRuntimeCutover !== true || options.reconcileExisting !== true ||
           !Number.isSafeInteger(options.baseVersion) || (options.baseVersion as number) < 1 ||
           Object.keys(options).some(k => !["approveCanonicalRuntimeCutover","reconcileExisting","baseVersion"].includes(k))) {
         return json(requestId,{ok:false,code:"BUILD_PREPARATION_INVALID"},400);
       }
-      if (process.env.NODE_ENV !== "development") return json(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+
       cutoverPhase = "bootstrap";
       const cutoverEvidence = (event: string, evidence: Record<string,unknown> = {}) => {
         console.info("[ZOE-CANONICAL-CUTOVER]", JSON.stringify({requestId,event,phase:cutoverPhase,baseVersion:options.baseVersion,...evidence}));
