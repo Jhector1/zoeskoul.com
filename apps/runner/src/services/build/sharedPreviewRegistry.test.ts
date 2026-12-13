@@ -98,6 +98,17 @@ describe("shared ZoeBuild preview leases",()=>{
     await registry.sweep(200,50,100);
     expect(registry.count()).toBe(0);
   });
+  it("keeps an active development lease across the immutable hard boundary but enforces its own hard cap",async()=>{
+    const registry=new SharedFullStackPreviewRegistry(),stopped:string[]=[];
+    registry.register({...lease("immutable","owner","one",async()=>{stopped.push("immutable")},0),mode:"immutable",lastActivityAt:190});
+    registry.register({...lease("development","owner","two",async()=>{stopped.push("development")},0),mode:"development",lastActivityAt:190});
+    await registry.sweep(200,50,100,300);
+    expect(stopped).toEqual(["immutable"]);
+    expect(registry.get("development")).not.toBeNull();
+    registry.touch("development",390);
+    await registry.sweep(400,50,100,300);
+    expect(stopped).toEqual(["immutable","development"]);
+  });
   it("lets cleanup win a concurrent health check and never crosses identity",async()=>{
     const registry=new SharedFullStackPreviewRegistry();
     let finishHealth!:()=>void;

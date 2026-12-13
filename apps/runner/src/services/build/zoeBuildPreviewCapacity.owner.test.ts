@@ -30,7 +30,7 @@ describe("TanStack-only preview capacity ownership", () => {
     const capacity = read("src/services/build/tanstackPreviewCapacity.ts");
     const lifecycle = read("src/services/build/tanstackPreviewSharedLifecycle.ts");
     expect(capacity).toContain("assertZoeBuildPreviewCapacity(sharedFullStackPreviews.count(), pendingGlobal)");
-    expect(capacity).toContain("sharedFullStackPreviews.sweep(now, IDLE_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS)");
+    expect(capacity).toContain("TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS");
     expect(capacity).toContain("countActiveSessionsForActor(ownerKey)");
     expect(capacity).toContain("countActiveSessionsGlobal()");
     expect(lifecycle).toContain("if (prior.sourceVersion > request.sourceVersion)");

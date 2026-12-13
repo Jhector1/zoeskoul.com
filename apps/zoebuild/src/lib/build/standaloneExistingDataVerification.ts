@@ -108,14 +108,19 @@ export async function prepareExistingDataVerificationCopy(input:Readonly<{client
  const changed=await client.buildRun.updateMany({where:{...rowWhere(scope,"running"),meta:{equals:json(pending)}},data:{status:"succeeded",completedAt:new Date(),meta:json({...identity,evidence:baseline,recoveryArchive}),summary:"Existing-data verification copy matched source"}});
  need(changed.count===1&&await authorize());
 }
-/** Must complete before the ordinary migration journal is marked succeeded. */
-export async function assertCopiedMigrationPreserved(input:Readonly<{client:Pick<PrismaClient,"buildRun">;scope:VerificationDatabaseScope;resourceId:string;allocationId:string;admin:StandaloneDatabaseAdminConfiguration;plan:ExistingDataCopyPlan;env:Env;authorize:()=>Promise<boolean>}>){
+type CopiedDataPreservationInput=Readonly<{client:Pick<PrismaClient,"buildRun">;scope:VerificationDatabaseScope;resourceId:string;allocationId:string;admin:StandaloneDatabaseAdminConfiguration;plan:ExistingDataCopyPlan;env:Env;authorize:()=>Promise<boolean>}>;
+async function assertCopiedDataPreserved(input:CopiedDataPreservationInput,stage:"baseline"|"target"){
  const {client,scope,resourceId,allocationId,admin,plan,env,authorize}=input;
  const copy=await readExistingDataCopy(client,scope,resourceId,allocationId,plan,env);need(copy&&copy.evidence.clusterSystemId===admin.fence.applicationSystemId&&await authorize());
  await verifyRecoveryArchive(copy.recovery,copy.recoveryArchive,authorize);
- await observeExistingDevelopmentData(observation(scope,admin,"verification",allocationId,plan.target,copy.key,authorize),copy.evidence);
+ await observeExistingDevelopmentData(observation(scope,admin,"verification",allocationId,plan[stage],copy.key,authorize),copy.evidence);
  need(await authorize());
 }
+/** An authenticated completed copy may precede the FIRST migration admission.
+ * Re-observe the isolated baseline; never reinterpret a partial copy as ready. */
+export function assertCopiedBaselinePreserved(input:CopiedDataPreservationInput){return assertCopiedDataPreserved(input,"baseline");}
+/** Must complete before the ordinary migration journal is marked succeeded. */
+export function assertCopiedMigrationPreserved(input:CopiedDataPreservationInput){return assertCopiedDataPreserved(input,"target");}
 
 /** Internal recovery into a distinct, already provisioned verification database.
  * This does NOT authorize live development DDL, replace the active allocation,

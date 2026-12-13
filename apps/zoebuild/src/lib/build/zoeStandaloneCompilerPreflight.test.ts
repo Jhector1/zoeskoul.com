@@ -1,7 +1,7 @@
 import {reopenStandaloneBrowserRepair} from "./zoeStandaloneBrowserRepair";
 import {parseStandaloneDraftVerificationPlan,readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import {expect,it} from "vitest";
-import {reopenStandaloneCompilerPreflight,finalizeStandaloneCompilerRepair,finalizeStandaloneRepair} from "./zoeStandaloneCompilerPreflight";
+import {reopenStandaloneCompilerPreflight,finalizeStandaloneCompilerRepair,finalizeStandaloneRepair,standaloneCompilerFailureEvidence,standaloneFullCompilerLocations} from "./zoeStandaloneCompilerPreflight";
 import {candidateCommitRequestDigest} from "./zoeVerifiedCandidateEvidence";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 const hash="a".repeat(64);
@@ -85,4 +85,34 @@ it("prepares exact browser repair without changing source, ordinal or original p
 it("denies unchanged, unbound, malformed, already rejected or non-source browser repair",()=>{
  const {corrected,rejected}=browserRepairFixture();const [submitted,fail,patch]=corrected.observations;
  for(const state of [{...corrected,stagedEdits:rejected.stagedEdits},{...corrected,observations:[fail!,patch!]},{...corrected,observations:[submitted!,{...fail!,arguments:{...fail!.arguments,planSha256:hash}},patch!]},{...corrected,observations:[submitted!,{...fail!,response:{...(fail!.response as object),failedStep:0}},patch!]},{...corrected,observations:[submitted!,fail!]},{...corrected,observations:[submitted!,fail!,{...patch!,response:{paths:["package.json"],stagedFileCount:1}}]},{...corrected,observations:[submitted!,fail!,patch!,{action:"stage",arguments:{},response:{}}]},{...corrected,stagedEdits:[{...corrected.stagedEdits[0]!,content:'const Page=()=> <div id="a" id="b"/>;'}]},{...corrected,observations:[{...fail!,arguments:{...fail!.arguments,draftSha256:candidateCommitRequestDigest(corrected.stagedEdits)}},...corrected.observations]}])expect(finalizeStandaloneRepair(state)).toBeNull();
+});
+
+it("retains Vite import evidence in the same prepared-draft recovery transition without invented coordinates",()=>{
+ const state=fixture('import {Missing} from "./missing"; const Page=()=> <Missing/>;');
+ const path=state.stagedEdits[0]!.path,issue={code:"UNRESOLVED_IMPORT",path,line:null,column:null,subject:"./missing"};
+ const locations=standaloneFullCompilerLocations(state,[issue]);
+ expect(locations).toEqual([{code:"UNRESOLVED_IMPORT",path,subject:"./missing"}]);
+ const rejected=reopenStandaloneCompilerPreflight(state,hash,locations)!;
+ expect(rejected.nextStep).toBe(state.nextStep);expect(rejected.stagedEdits).toEqual(state.stagedEdits);
+ expect(rejected.observations.at(-1)).toMatchObject({action:"standalone-compiler-preflight-rejected",arguments:{snapshotSha256:hash},response:{diagnostics:locations}});
+ expect(rejected.verifiedCandidate).toBeUndefined();expect(rejected.standaloneDependencyPreparation).toBeUndefined();
+ const repaired={...rejected,nextStep:state.nextStep+1,stagedEdits:[{path,content:'const Page=()=> <div/>;',create:false}],observations:[...rejected.observations,{action:"patch",arguments:{},response:{paths:[path],stagedFileCount:1}}]};
+ expect(finalizeStandaloneCompilerRepair(repaired)).toMatchObject({stagedEdits:repaired.stagedEdits,nextStep:repaired.nextStep});
+});
+it("does not authorize repair for unscoped, generic or fabricated Vite evidence",()=>{
+ const state=fixture('import {Missing} from "./missing"; const Page=()=> <Missing/>;');
+ const path=state.stagedEdits[0]!.path,issue={code:"UNRESOLVED_IMPORT",path,line:null,column:null,subject:"./missing"};
+ expect(standaloneFullCompilerLocations(state,[{...issue,path:"src/other.ts"},{...issue,subject:"./not-present"},{...issue,subject:"/secret"},{...issue,line:-1},{...issue,column:1},{...issue,code:"BUNDLER_ERROR"},{...issue,code:"unknown"}])).toEqual([]);
+ expect(standaloneFullCompilerLocations(state,[{...issue,code:"SYNTAX_ERROR",line:1,column:2,subject:"untrusted log"}])).toEqual([{code:"SYNTAX_ERROR",path,line:1,column:2}]);
+ expect(standaloneFullCompilerLocations(state,Array(17).fill(issue))).toEqual([]);
+ expect(reopenStandaloneCompilerPreflight(state,hash,[{code:"BUNDLER_ERROR",path}])).toBeNull();
+});
+
+it("uses the same trusted failure admission for tsc and Vite without treating infrastructure as source failure",()=>{
+ const issue={code:"UNRESOLVED_IMPORT",path:"src/routes/index.tsx",line:null,column:null,subject:"./missing"} as const;
+ const diagnostic={stage:"build",category:"nonzero-exit",exitCode:1,oomKilled:false,timedOut:false,logProbe:"available",compilerDiagnostics:[],buildFeedback:{tool:"vite",issues:[issue]}} as const;
+ expect(standaloneCompilerFailureEvidence(diagnostic)).toEqual([issue]);
+ const tsc={code:"TS2307",path:issue.path,line:1,column:2};
+ expect(standaloneCompilerFailureEvidence({...diagnostic,compilerDiagnostics:[tsc],buildFeedback:{tool:"tsc",issues:[]}})).toEqual([tsc]);
+ for(const changed of [{...diagnostic,oomKilled:true},{...diagnostic,timedOut:true},{...diagnostic,exitCode:0},{...diagnostic,exitCode:null},{...diagnostic,stage:"install" as const},{...diagnostic,logProbe:"empty" as const},{...diagnostic,category:"registry-network" as const},{...diagnostic,buildFeedback:undefined}])expect(standaloneCompilerFailureEvidence(changed)).toBeNull();
 });

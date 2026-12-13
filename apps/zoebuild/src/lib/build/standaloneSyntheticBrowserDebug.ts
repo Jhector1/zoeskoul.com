@@ -122,7 +122,7 @@ type RunnerRecoveryScope=Readonly<{ownerId:string;projectId:string;sourceVersion
 export class StandaloneRuntimeRecoveryPending extends Error {
  constructor(readonly reason:"RUNNER_RECOVERY_UNCONFIRMED"|"DATABASE_RECOVERY_FENCE_UNCONFIRMED") {super(reason);this.name="StandaloneRuntimeRecoveryPending";}
 }
-async function confirmRunnerQuiescent(input:RunnerRecoveryScope):Promise<boolean>{
+export async function confirmRunnerQuiescent(input:RunnerRecoveryScope):Promise<boolean>{
  try{
   const [{runnerPost},{requireRunnerActorKey}]=await Promise.all([import("@zoeskoul/platform-server/server/runnerClient"),import("@/lib/server/runnerActorKey")]);
   const scope={requestId:input.attemptId,buildProjectId:input.projectId,sourceVersion:input.sourceVersion},nonce=randomBytes(16).toString("hex");

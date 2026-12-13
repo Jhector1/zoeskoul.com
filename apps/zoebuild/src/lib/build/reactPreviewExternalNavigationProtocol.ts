@@ -37,3 +37,6 @@ export function parseNavigationFrameMessage(data:unknown):NavigationFrameMessage
  if((v.kind==="zoebuild-navigation-destination"||v.kind==="zoebuild-navigation-open")&&keys==="intent,kind,url"&&typeof v.url==="string"&&v.url.length<=4096)return {kind:v.kind,intent:v.intent,url:v.url};
  return null;
 }
+
+/** Fixed native gateway control path; not an application API. */
+export const NATIVE_PREVIEW_HEALTH_PATH="/.well-known/zoebuild/health";

@@ -1,4 +1,4 @@
-import {CHECKOUT_INTENT_HEADER,CHECKOUT_TICKET,NAVIGATION_TTL_MS} from "./reactPreviewExternalNavigationProtocol";
+import {NATIVE_PREVIEW_HEALTH_PATH,CHECKOUT_INTENT_HEADER,CHECKOUT_TICKET,NAVIGATION_TTL_MS} from "./reactPreviewExternalNavigationProtocol";
 import {NATIVE_PREVIEW_COMMERCE_PATH} from "../commerce/nativePreviewCommerceContract";
 /**
  * Vite HMR's native client runs in a sandboxed, dedicated application origin.
@@ -88,7 +88,9 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
     }
     return false;
   }
+  let lastActivityReport=0;
   function observeApplicationInteraction(event) {
+    if(event.isTrusted===true&&channel&&!retired&&Date.now()-lastActivityReport>=15000){lastActivityReport=Date.now();channel.postMessage({kind:"application-activity"});}
     if(!applicationHydrated||applicationInteractive||event.isTrusted!==true||!hasReactEventHandler(event))return;
     applicationInteractive=true;
     reportApplicationState("application-interactive");
@@ -356,6 +358,10 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
         for (const socket of sockets) socket.scheduleOpen();
       } else if (value.kind==="frame" && channelOpen && typeof value.text==="string" && value.text.length <= MAX) {
         for (const socket of sockets) socket.receive(value.text);
+      } else if(value.kind==="health-probe"&&Number.isSafeInteger(value.id)&&value.id>0&&Number.isSafeInteger(value.sourceVersion)&&value.sourceVersion>0){
+        const ownedChannel=channel,id=value.id,sourceVersion=value.sourceVersion;
+        // A separate fixed HEAD probe; never replace fetch/XHR or replay app requests.
+        void window.fetch(${JSON.stringify(NATIVE_PREVIEW_HEALTH_PATH)},{method:"HEAD",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)}).then(response=>response.status===204&&response.headers.get("X-ZoeBuild-Preview-Version")===String(sourceVersion)).catch(()=>false).then(ok=>{if(!retired&&channel===ownedChannel)ownedChannel.postMessage({kind:"health-result",id,sourceVersion,ok});});
       } else if (value.kind==="navigation-command") {
         navigateDocument(value);
       } else if (value.kind==="retired") {

@@ -13,7 +13,7 @@ import { isTanstackSsrReady, tanstackInternalPreviewPath, tanstackNativePreviewA
 import { probeNativeApplicationReadiness } from "./tanstackNativeApplicationReadiness.js";
 import { sharedFullStackPreviews, type FullStackPreviewLease } from "./sharedPreviewRegistry.js";
 import { sharedPreviewStartCoordinator, sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
-import { reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
+import { reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
 import { fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox } from "./tanstackPreviewDockerTransport.js";
 import { previewObservability, type PreviewOperationTelemetry } from "./previewObservability.js";
 import type { TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
@@ -44,7 +44,7 @@ function exactDevelopmentLease(input:AdmittedPreviewStartInput,lease:FullStackPr
     lease.identity.sourceFingerprint===input.identity.sourceFingerprint &&
     lease.identity.dependencyFingerprint===input.identity.dependencyFingerprint &&
     lease.identity.runtimeImageId===input.identity.runtimeImageId &&
-    Date.now()>=lease.createdAt && Date.now()-lease.createdAt<TANSTACK_PREVIEW_HARD_LIFETIME_MS &&
+    Date.now()>=lease.createdAt && Date.now()-lease.createdAt<TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS &&
     !lease.basePath.startsWith("/quarantined/");
 }
 
@@ -59,7 +59,7 @@ async function reattachExactDevelopmentLease(input:AdmittedPreviewStartInput,pri
   const endHealth=input.telemetry?.begin("reuse_health_check");
   const reusable=await sharedFullStackPreviews.claimDevelopmentReusable({
     ownerKey,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
-    identity:input.identity,maxLifetimeMs:TANSTACK_PREVIEW_HARD_LIFETIME_MS,healthCheck:checkLeaseHealth,
+    identity:input.identity,maxLifetimeMs:TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS,healthCheck:checkLeaseHealth,
   });
   endHealth?.(reusable?"ok":"error");
   if(!reusable&&recoveringBinding())throw new StandaloneDatabasePreviewUnavailable();
@@ -367,7 +367,8 @@ function ensureZoebuildDevelopmentLeaseSweeper() {
         void sharedFullStackPreviews.close(lease.id).catch(()=>undefined);
     }
     void sharedFullStackPreviews.sweep(Date.now(),
-      DEVELOPMENT_PREVIEW_IDLE_MS,TANSTACK_PREVIEW_HARD_LIFETIME_MS).catch(() => undefined);
+      DEVELOPMENT_PREVIEW_IDLE_MS,TANSTACK_PREVIEW_HARD_LIFETIME_MS,
+      TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS).catch(() => undefined);
   },60_000);
   developmentSweepTimer.unref?.();
 }

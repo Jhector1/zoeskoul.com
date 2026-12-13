@@ -63,6 +63,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const admissionCallbacksRef=useRef(input);
   admissionCallbacksRef.current=input;
   const bridgeWakeRef = useRef<(() => void) | null>(null);
+  const healthBoundRef=useRef(false);
   const recoveryCircuitRef = useRef<ReturnType<typeof createDevelopmentRecoveryCircuit> | null>(null);
   // Never persist a grant in browser storage. Only the same mounted editor
   // may carry a confirmed session across one automatic recovery handoff.
@@ -153,10 +154,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
       if(process.env.NODE_ENV==="development") console.info("[ZOE-HMR]",JSON.stringify({event:"recovery_handoff",lane:decision.kind,reason}));
       if (decision.kind === "development") {
         setRecoveryPlan({projectId:buildProjectId,delayMs:decision.delayMs});
-        setResult(current=>({projectId:buildProjectId,previewId:null,
-          preview:{src:null,state:"starting",message:"Reconnecting to the saved development preview…",
-            revision:current?.projectId===buildProjectId ? current.preview?.revision??0 : 0},
-          confirmed:null,attempted:null}));
+        setResult(current=>current?.projectId===buildProjectId&&current.preview?.state==="ready"&&current.preview.src
+          ? {...current,confirmed:null,attempted:null,preview:{...current.preview,state:"starting",message:"Reconnecting to the saved development preview…"}}
+          : {projectId:buildProjectId,previewId:null,
+            preview:{src:null,state:"starting",message:"Reconnecting to the saved development preview…",
+              revision:current?.projectId===buildProjectId ? current.preview?.revision??0 : 0},
+            confirmed:null,attempted:null});
       } else {
         // A stopped native preview is an explicit, retryable terminal state.
         // Never hand source or media to a second execution engine.
@@ -169,7 +172,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     };
     const lifecycle: Active = createDevelopmentPreviewEditorLifecycle({
       controller,
-      renewalPaused: () => admissionCallbacksRef.current.renewalPaused?.() === true,
+      renewalPaused: () => healthBoundRef.current || admissionCallbacksRef.current.renewalPaused?.() === true,
       maintenancePaused: () => admissionCallbacksRef.current.maintenancePaused?.() === true,
       onDocument: ({ sourceVersion, documentUrl,admissionUrl,admissionChallenge, previewId }) => {
         if (!alive || activeRef.current?.lifecycle !== lifecycle) return;
@@ -287,12 +290,14 @@ export function useReactDevelopmentPreview(input: Readonly<{
       },
     });
     activeRef.current = { projectId: buildProjectId, lifecycle, recover };
-    setResult(current => ({
-      projectId: buildProjectId,
-      previewId: null,
-      preview: {src: null, state: "starting", message: "Preparing the saved development preview…", revision: 0},
-      confirmed: null, attempted: null,
-    }));
+    setResult(current => current?.projectId===buildProjectId&&current.preview?.state==="ready"&&current.preview.src
+      ? current
+      : {
+        projectId: buildProjectId,
+        previewId: null,
+        preview: {src: null, state: "starting", message: "Preparing the saved development preview…", revision: 0},
+        confirmed: null, attempted: null,
+      });
     const renewTimer = window.setInterval(() => {
       if(deferredRecovery){
         if(admissionCallbacksRef.current.maintenancePaused?.()!==true)recover(deferredRecovery.reason);
@@ -351,6 +356,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     let meaningfulReported=false;
     let applicationHydrated=false;
     let recoveryIssued=false;
+    let lastActivity=Date.now(),lastProbe=0,healthFailures=0,healthRunning=false;
     const started=performance.now();
     let firstFrame=false;
     const diagnostic=(event:string)=>{
@@ -396,7 +402,8 @@ export function useReactDevelopmentPreview(input: Readonly<{
       onConnectionState:state=>{if(!disposed&&activeRef.current===recoveryOwner)setHmrStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state});},
       canDeliverFrames:()=>readyVersion()!==null,
       getReadySourceVersion:readyVersion,
-      onBound:()=>{bound=true;applicationHydrated=false;
+      onActivity:()=>{lastActivity=Date.now();void healthTick();},
+      onBound:()=>{bound=true;healthBoundRef.current=true;lastActivity=Date.now();applicationHydrated=false;
         setApplicationStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state:"loading"});
         diagnostic("bridge_bound");markMeaningfulRecovery();},
       onClientReady:()=>diagnostic("iframe_vite_client_ready"),
@@ -407,11 +414,30 @@ export function useReactDevelopmentPreview(input: Readonly<{
         diagnostic(`iframe_application_${state}`);
         markMeaningfulRecovery();
       },
-      onResync:reason=>{bound=false;applicationHydrated=false;meaningfulReported=false;
+      onResync:reason=>{bound=false;healthBoundRef.current=false;applicationHydrated=false;meaningfulReported=false;
         setApplicationStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state:"loading"});
         diagnostic(reason==="document_boot_revision"?"iframe_document_boot_revision_resync":"iframe_transport_gap_resync");},
       onDeliveryFailure:reason=>requestDevelopmentRecovery(`iframe_hmr_${reason}`),
     });
+    // Only recent real editor/iframe activity keeps the runtime warm. Hidden or
+    // unattended documents do not defeat Runner idle cleanup. HMR state alone
+    // cannot prove that the native HTTP route and partitioned grant still work.
+    const healthTick=async()=>{
+      if(disposed||recoveryIssued||healthRunning||!bound||document.visibilityState!=="visible"||Date.now()-lastActivity>5*60_000||admissionCallbacksRef.current.renewalPaused?.()===true)return;
+      const version=readyVersion();if(version===null||Date.now()-lastProbe<30_000)return;
+      const pending=bridge.probeHealth(version);if(!pending)return;
+      lastProbe=Date.now();healthRunning=true;
+      const ok=await pending;healthRunning=false;
+      if(ok===null||disposed||recoveryIssued||!bound||readyVersion()!==version)return;
+      if(ok){healthFailures=0;return;}
+      if(++healthFailures>=2)requestDevelopmentRecovery("native_http_health_unavailable");
+    };
+    const onHealthActivity=(event:Event)=>{if(event.isTrusted){lastActivity=Date.now();void healthTick();}};
+    const onHealthVisible=()=>{if(document.visibilityState==="visible"){lastActivity=Date.now();void healthTick();}};
+    document.addEventListener("pointerdown",onHealthActivity,true);
+    document.addEventListener("keydown",onHealthActivity,true);
+    document.addEventListener("visibilitychange",onHealthVisible);
+    const healthTimer=window.setInterval(()=>void healthTick(),30_000);
     const bindTimeout=window.setTimeout(()=>{
       if (!disposed && !bound) requestDevelopmentRecovery("bridge_bind_timeout");
     },15_000);
@@ -528,6 +554,11 @@ export function useReactDevelopmentPreview(input: Readonly<{
     return () => {
       disposed=true;
       if(bridgeWakeRef.current===wake)bridgeWakeRef.current=null;
+      healthBoundRef.current=false;
+      window.clearInterval(healthTimer);
+      document.removeEventListener("pointerdown",onHealthActivity,true);
+      document.removeEventListener("keydown",onHealthActivity,true);
+      document.removeEventListener("visibilitychange",onHealthVisible);
       window.clearTimeout(bindTimeout);
       if(retryTimer!==null)window.clearTimeout(retryTimer);
       rotation.close()?.close();

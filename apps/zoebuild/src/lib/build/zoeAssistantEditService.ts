@@ -1,4 +1,4 @@
-import {verificationRetryCheckpointCurrent} from "./zoeVerificationRetryPolicy";
+import {canRetryVerificationOnly,verificationRetryCheckpointCurrent} from "./zoeVerificationRetryPolicy";
 import "server-only";
 import {readZoeSavedRepairScope,savedRepairAllowsEdits} from "./zoeSavedRepairScope";
 import {readZoeRepairProvenance,matchesSavedRepairProvenance} from "./zoeSavedRepairScope";
@@ -7,7 +7,7 @@ import {scopeForCodeProject} from "./zoeVersionChatScope";
 import {RunnerHttpError} from "@zoeskoul/platform-server/server/runnerClient";
 import {continueStandaloneRepair,previouslyRejectedStandaloneSnapshot,type StandaloneRepairHandoff} from "@/lib/build/standaloneRepairContinuation";
 import {shouldAutomaticallyApplyInitialDevelopment} from "@/lib/build/standaloneInitialDevelopmentApplyOrder";
-import {standaloneFullCompilerLocations} from "@/lib/build/zoeStandaloneCompilerPreflight";
+import {standaloneCompilerFailureEvidence,standaloneFullCompilerLocations} from "@/lib/build/zoeStandaloneCompilerPreflight";
 import {finalizeStandaloneCompilerRepair} from "@/lib/build/zoeStandaloneCompilerPreflight";
 import {takeZoeIntentEditHandoff} from "@/lib/build/zoeAgentIntentHandoff";
 import {isDeepStrictEqual} from "node:util";
@@ -16,7 +16,7 @@ import {zoeProviderHoldMessage} from "@/lib/build/zoePublicActivityText";
 import {isZoeAgentContextPreflightRejection} from "@/lib/build/zoeAgentContextWindow";
 import {agentCommitEditsDigest,readOwnedAgentCommitOutcome,type ZoeAgentCommitScope} from "@/lib/build/zoeAgentCommitOutcome";
 import {acquireGenerationAdmission} from "@/lib/build/zoeGenerationAdmission";
-import {durableGenerationBinding} from "@/lib/build/zoeDurableGenerationGrant";
+import {durableGenerationBinding,GENERATION_RECOVERY_LIMIT} from "@/lib/build/zoeDurableGenerationGrant";
 import { claimZoeAgentExecution, stopZoeAgentExecution, ZoeAgentExecutionError } from "@/lib/build/zoeAgentExecution";
 import { ZOE_AGENT_EXECUTION_HEADER, ZOE_AGENT_STOP_HEADER, isZoeOperationUuid } from "@/lib/build/aiBillingOperationIdentity";
 import {ZOE_EDIT_REQUEST_MAX_BYTES} from "@/lib/build/zoeSourceEditLimits";
@@ -42,7 +42,7 @@ import {zoeTanstackEditRuntimeGate} from "@/lib/build/zoeTanstackEditProposal";
 import {generateTanstackAgentProposal,generateStandaloneApplicationDraft} from "@/lib/build/zoeTanstackAgentProposal";
 import {bindStandaloneDraftVerificationPlan} from "@/lib/build/standaloneDraftVerificationPlan";
 import {reconcileExpiredSyntheticBrowserDebug,StandaloneRuntimeRecoveryPending} from "@/lib/build/standaloneSyntheticBrowserDebug";
-import {standaloneDraftEnabled,readStandaloneDraftProject,selectStandaloneDraftLane,approvedStandaloneDevelopmentApplyAttempt,approvedStandaloneMigrationAttempt,approvedStandaloneRuntimePlan,approvedStandaloneBrowserRepair,resolveStandaloneRecoveryGeneration} from "@/lib/build/zoeStandaloneDraftAuthority";
+import {standaloneDraftEnabled,readStandaloneApplicationIdentity,readStandaloneDraftProject,selectStandaloneDraftLane,approvedStandaloneDevelopmentApplyAttempt,approvedStandaloneMigrationAttempt,approvedStandaloneRuntimePlan,approvedStandaloneBrowserRepair,resolveStandaloneRecoveryGeneration} from "@/lib/build/zoeStandaloneDraftAuthority";
 import {prepareOwnedStandaloneDraftMigration} from "@/lib/build/zoeStandaloneDraftMigration";
 import {executeTrustedDependencyLockBootstrapAtRunner} from "@/lib/build/buildExecutorValidation";
 import {resolveTanstackRequestedPage} from "@/lib/build/zoeTanstackEditProposal";
@@ -54,7 +54,7 @@ import {issueInitialWorkerPromotionProof} from "@/lib/build/initialWorkerPromoti
 import {commitVerifiedTanstackReviewedEdit} from "@/lib/build/zoeTanstackReviewedCommit";
 import {functionalVerificationEnabled,exactFunctionalPass} from "@/lib/build/zoeAgentFunctionalVerification";
 import {zoeGenerationStepPolicy} from "@/lib/build/zoeGenerationStepPolicy";
-import {verifyTanstackWorkerEditCandidate} from "@/lib/build/zoeTanstackWorkerCandidate";
+import {verifyTanstackWorkerEditCandidate,recoverableVerificationFailure} from "@/lib/build/zoeTanstackWorkerCandidate";
 import { BuildAccessError, getBuildProjectCommand, resolveBuildAccess, saveBuildProjectSourceCommand, promoteInitialBuildProjectSourceCommand, BuildSourceConflictError } from "@zoeskoul/build-application";
 import { parseAiJsonText } from "@zoeskoul/ai-json";
 import { makeZoeEditClarification } from "@/lib/build/zoeEditClarification";
@@ -294,11 +294,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   let streamOwnsExecution=false, executionSucceeded=false, disconnected=false;
   let executionStopped=false;
   let backgroundAuthorized=false;
-  let terminalPersistenceEnabled=false;
+  let terminalPersistenceEnabled=false,verificationRecoveryPending=false;
   // The response may be disconnected; write to the existing owner-scoped chat
   // before attempting delivery. A storage failure never retries a provider call.
   const withStoredReply=async <T extends Record<string,unknown>>(outcome:T,text:string|undefined)=>{
-    if(!terminalPersistenceEnabled||!execution||!text?.trim())return outcome;
+    if(verificationRecoveryPending||!terminalPersistenceEnabled||!execution||!text?.trim())return outcome;
     try{return {...outcome,storedReply:await execution.appendReply(text)};}
     catch{console.error("[ZoeBuild agent] terminal chat unavailable",{requestId});return outcome;}
   };
@@ -312,7 +312,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   },{requestId});
   let authorityUnavailable=false;
   const finishExecution=async()=>{
-    if(execution)await execution.finish(executionSucceeded,executionStopped||(!backgroundAuthorized&&(req.signal.aborted||disconnected)),authorityUnavailable).catch(()=>{
+    if(execution)await execution.finish(executionSucceeded&&!verificationRecoveryPending,executionStopped||(!backgroundAuthorized&&(req.signal.aborted||disconnected)),authorityUnavailable,verificationRecoveryPending).catch(()=>{
       // Fail closed on a lost database acknowledgement; do not advertise the
       // project as idle or release any billing reservation here.
       console.error("[ZoeBuild agent] execution finish unavailable",{requestId});
@@ -386,7 +386,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         ...await acquireGenerationAdmission(req,{rowId:executionId,userId:access.userId,projectId:buildProjectId,operationId:meteringOperationId,sourceVersion:project.sourceVersion,route:"edit",body:body!,funding:freeFunding?"free_generation":"paid"})});
       await executionCheck();
       const funding=freeFunding?"free_generation":"paid";
-      const owned=requiredMetering && (!placement||durablePlacement) ? await readOwnedZoeAgentCheckpoint({client:prisma,userId:access.userId,buildProjectId,operationId:meteringOperationId}) : null;
+      let owned=requiredMetering && (!placement||durablePlacement) ? await readOwnedZoeAgentCheckpoint({client:prisma,userId:access.userId,buildProjectId,operationId:meteringOperationId}) : null;
       if(verificationOnly&&(!owned||!verificationRetryCheckpointCurrent(owned.draft.state,body?.verificationDraftSha256)))return result(requestId,{ok:false,code:"BUILD_EDIT_STALE"},409);
       if(resumeRequested && !owned)return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_NOT_FOUND",message:"The saved generation task was not found."},404);
       if(owned && owned.sourceVersion!==project.sourceVersion)return result(requestId,{ok:false,code:"BUILD_EDIT_STALE",message:"The original source revision changed. The private draft is preserved; download it before continuing."},409);
@@ -410,8 +410,21 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_FUNDING_CHANGED",message:"Resume the saved generation explicitly to authorize new funding. Completed steps will not be redispatched."},409);
       const standaloneScope={ownerId:access.userId,projectId:buildProjectId,sourceVersion:project.sourceVersion};
       // Exact authenticated ownership and revision, not a display title or
-      // operator-selected project list, select the private draft.
-      const standaloneSelected=standaloneRequested||owned?.draft.state.sourceScope==="standalone-draft";
+      // operator-selected project list, select the private draft. A durable
+      // managed database is application identity: styling-only and frontend
+      // edits must retain the same database-aware verification lifecycle.
+      const existingStandaloneApplication=await readStandaloneApplicationIdentity(prisma,standaloneScope);
+      if(existingStandaloneApplication&&verificationOnly&&owned&&owned.draft.state.sourceScope===undefined&&owned.draft.state.phase==="verification-pending"&&owned.draft.funding===funding&&!owned.draft.savedRepair&&!placement&&!placementReceipt&&!upgradeRequested){
+        await executionCheck();
+        const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+        if(fresh.userId!==access.userId||(fresh.entitlements.length===0)!==freeFunding||await reviewedEditDenial(fresh,freeFunding))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+        const recoveryStore=createPrismaZoeAgentCheckpointStore({client:prisma,userId:access.userId!,buildProjectId,operationId:meteringOperationId,sourceVersion:project.sourceVersion,userRequest:prompt,conversation,requestedPage,funding,executionId});
+        await recoveryStore.recoverStandaloneVerification(owned.draft.state);
+        await executionCheck();
+        owned=await readOwnedZoeAgentCheckpoint({client:prisma,userId:access.userId!,buildProjectId,operationId:meteringOperationId});
+        if(!owned||owned.sourceVersion!==project.sourceVersion||owned.draft.state.sourceScope!=="standalone-draft"||!verificationRetryCheckpointCurrent(owned.draft.state,body?.verificationDraftSha256))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+      }
+      const standaloneSelected=standaloneRequested||owned?.draft.state.sourceScope==="standalone-draft"||existingStandaloneApplication;
       const verificationRequested=standaloneMigrationRequested||standaloneRuntimeRequested||standaloneRepairRequested;
       const readAuthorizedDraft=()=>readStandaloneDraftProject(prisma,standaloneScope);
       const currentRepairApproval=async()=>{
@@ -426,8 +439,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       const eligibleStandalone=standaloneSelected&&project.status==="draft"&&(!standaloneRepairRequested||!!repairApproval)&&await readAuthorizedDraft();
       const lane=selectStandaloneDraftLane({...standaloneScope,requested:standaloneRequested,resume:resumeRequested,
         storedScope:owned?(owned.draft.state.sourceScope==="standalone-draft"?"standalone-draft":"ordinary"):"none",
-        metered:requiredMetering,fixture:eligibleStandalone,
-        incompatible:!!placement||upgradeRequested||body?.agentImageGenerationRequired===true||requestedPage!==null});
+        metered:requiredMetering,fixture:eligibleStandalone,existingApplication:existingStandaloneApplication,
+        incompatible:!!placement||upgradeRequested||body?.agentImageGenerationRequired===true||!!savedRepair||(requestedPage!==null&&!existingStandaloneApplication)});
       const standaloneDraft=lane==="standalone";
       if(lane==="denied"||((standaloneMigrationRequested||standaloneRepairRequested||providerRecovery)&&!standaloneDraft)||(providerRecovery&&freeFunding))
         return result(requestId,{ok:false,code:"BUILD_STANDALONE_DRAFT_DENIED",message:"Standalone draft authoring or the requested execution scope is not authorized. Saved source and private draft are unchanged."},403);
@@ -476,6 +489,23 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       if(restored?.funding && restored.funding!==funding && !resumeRequested)
         return result(requestId,{ok:false,code:"AGENT_CHECKPOINT_FUNDING_CHANGED",message:"The saved task's funding type changed. No new model call was sent."},409);
       checkpointFiles=restored?.state.stagedEdits.length??0;
+      // No second scheduler. Leave the same sealed continuation grant with the
+      // existing independent worker; its epoch limit, expiry and ownership
+      // checks apply to model-free verification recovery as well.
+      const deferPreparedVerification=async(state:NonNullable<typeof restored>["state"]):Promise<boolean>=>{
+        const binding=durableGenerationBinding(req);
+        if(!standaloneDraft||!backgroundAuthorized||!execution||!checkpointStore||!binding||
+          binding.grant.expiresAt<=Date.now()||binding.grant.recoveries+(binding.priorRunning?1:0)>=GENERATION_RECOVERY_LIMIT||
+          state.sourceScope!=="standalone-draft"||!canRetryVerificationOnly(state))return false;
+        await recheckFundingAuthority();
+        const current=await checkpointStore.read();
+        if(!current||!isDeepStrictEqual(current.state,state)||current.funding!==funding)return false;
+        await execution.markVerificationRecovery();
+        verificationRecoveryPending=true;
+        return true;
+      };
+      const recoveryMessage="Temporary verification interruption. The saved candidate is preserved and the worker will retry automatically within the current authorization. No new AI request is needed for this retry.";
+
       // A normal owner resume can reconcile expired synthetic debugging before
       // any new model/verification dispatch, then reuse the original rejection.
       if(resumeRequested&&standaloneDraft&&owned&&restored&&checkpointStore&&execution&&!verificationRequested&&!providerRecovery&&!standaloneCompilerPreflightRequested&&!standaloneCompilerRepairFinalizeRequested&&restored.state.observations.at(-1)?.action==="standalone-draft-prepared"){
@@ -490,8 +520,9 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             const reason=error instanceof StandaloneRuntimeRecoveryPending?error.reason:"RECOVERY_BINDING_UNCONFIRMED";
             console.warn("[ZOE-RUNTIME-RECOVERY]",{requestId,reason,checkpointFiles});
             const message=reason==="RUNNER_RECOVERY_UNCONFIRMED"?"The previous verification environment has not been confirmed stopped. Your draft is preserved. Resume verification when the environment is available.":reason==="DATABASE_RECOVERY_FENCE_UNCONFIRMED"?"The previous verification database access could not yet be confirmed closed. Your draft is preserved; no new AI work was dispatched.":"Verification recovery could not confirm the retained runtime binding or database safety. Your draft is preserved; no new AI work was dispatched.";
+            const deferred=error instanceof StandaloneRuntimeRecoveryPending&&await deferPreparedVerification(restored.state);
             executionSucceeded=true;
-            return result(requestId,await storeGenerationReply({ok:true,paused:{nextStep:restored.state.nextStep,stagedFiles:checkpointFiles,madeProgress:false,message}}));
+            return result(requestId,await storeGenerationReply({ok:true,paused:{nextStep:restored.state.nextStep,stagedFiles:checkpointFiles,madeProgress:false,message:deferred?recoveryMessage:message}}));
           }
           if(evidence){
             await recheckFundingAuthority();
@@ -818,7 +849,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       };
       // Only the already-authorized normal funded task can continue into repair.
       // Explicit recovery/inspection requests never implicitly dispatch model work.
-      const automaticRepairAllowed=standaloneDraft&&requiredMetering&&!!execution&&!!checkpointStore&&!verificationRequested&&!providerRecovery&&!standaloneCompilerPreflightRequested&&!standaloneCompilerRepairFinalizeRequested;
+      const automaticRepairAllowed=!verificationOnly&&standaloneDraft&&requiredMetering&&!!execution&&!!checkpointStore&&!verificationRequested&&!providerRecovery&&!standaloneCompilerPreflightRequested&&!standaloneCompilerRepairFinalizeRequested;
       let pendingRepair:StandaloneRepairHandoff|null=null;
       const runSliceOnce=async(continueSlice:boolean):Promise<ZoeGenerationReply>=>{
         try {
@@ -845,8 +876,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             if(standaloneCompilerRepairFinalizeRequested&&(!repairBefore||!repairedCandidate))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
             const draft=await measureZoeAssistantPhase("draft_authoring",()=>generateStandaloneApplicationDraft({workspace:project.workspace,
               project:{title:project.title,stackId:project.stackId,sourceVersion:project.sourceVersion,activePath:project.activePath},
-              userRequest:prompt,conversation,capabilityEvidence,generate:standaloneMigrationRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:standaloneCompilerPreflightRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:standaloneCompilerRepairFinalizeRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:generate,contextPayloadBytes:MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES,
-              recoverModelStep:recoverableMeteredAgentStep,restoreCheckpoint:repairedCandidate??restored?.state,resumeCheckpoint:continueSlice,requireStandaloneVerificationPlan:automaticRepairAllowed,
+              userRequest:prompt,conversation,requestedPage,capabilityEvidence,generate:standaloneMigrationRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:standaloneCompilerPreflightRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:standaloneCompilerRepairFinalizeRequested?async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}:generate,contextPayloadBytes:MAX_METERED_AGENT_CONTEXT_PAYLOAD_UTF8_BYTES,
+              recoverModelStep:recoverableMeteredAgentStep,restoreCheckpoint:repairedCandidate??restored?.state,resumeCheckpoint:continueSlice,requireStandaloneVerificationPlan:automaticRepairAllowed||verificationOnly,
               ...(!restored&&!zoeGenerationStepPolicy.standaloneFunctionalTesting?{standaloneFunctionalTesting:false as const}:{}),
               ...(publicProgress?{publicProgress:true as const}:{}),
               checkpoint:async(state,previous)=>{await measureZoeAssistantPhase("checkpoint_write",()=>checkpointStore.preserve(state,previous),{requestId,stepIndex:state.nextStep});checkpointFiles=state.stagedEdits.length;durableNextStep=state.nextStep;durableWorking=state.phase==="working";}}),{requestId});
@@ -866,6 +897,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             if(!checkpoint||checkpoint.sourceVersion!==project.sourceVersion||checkpoint.draft.state.sourceScope!=="standalone-draft"||checkpoint.draft.state.observations.at(-1)?.action!=="standalone-draft-prepared")
               throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
             const pause=(message:string):ZoeGenerationReply=>({ok:true,paused:{nextStep:checkpoint.draft.state.nextStep,stagedFiles:checkpoint.draft.state.stagedEdits.length,madeProgress:false,message}});
+            const deferCurrent=async()=>{
+              const current=await checkpointStore.read();
+              return !!current&&sameCheckpointCandidateEdits(current.state.stagedEdits,checkpoint.draft.state.stagedEdits)&&current.state.nextStep===checkpoint.draft.state.nextStep&&await deferPreparedVerification(current.state);
+            };
+
             // No model output or browser request can supply a lock, receipt or credential.
             // Re-read the owned checkpoint; the existing preparation/dispatch service
             // independently enforces exact source, active execution and migration scope.
@@ -880,6 +916,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             }catch(error){
               if(error instanceof ZoeAgentExecutionError)throw error;
               await recheckFundingAuthority();
+              if(recoverableVerificationFailure(error)&&await deferCurrent())return pause(recoveryMessage);
               return pause("Your application source is preserved privately. Dependency or migration candidate preparation could not finish. Resume the same task to recover retained signed dependencies or complete preparation without regenerating completed source. No source was saved.");
             }
             await recheckFundingAuthority();
@@ -888,23 +925,25 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             // same-ordinal checkpoint transition, not a paid model dispatch.
             const retainCompilerRejection=async(error:unknown)=>{
               if(!(error instanceof RunnerHttpError)||error.status!==422||error.code!=="BUILD_COMPILATION_REJECTED")return null;
-              const d=error.buildDiagnostic;
-              if(!d||d.stage!=="build"||d.category!=="nonzero-exit"||d.oomKilled||d.timedOut||d.logProbe!=="available"||d.buildFeedback?.tool!=="tsc")return null;
+              const evidence=standaloneCompilerFailureEvidence(error.buildDiagnostic);
+              if(!evidence)return null;
               const current=await readOwnedZoeAgentCheckpoint({client:prisma,userId:standaloneScope.ownerId,buildProjectId,operationId:meteringOperationId});
               if(!current||current.contentSha256!==candidate.checkpointSha256||current.sourceVersion!==project.sourceVersion||current.draft.funding!==checkpoint.draft.funding)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
-              const locations=standaloneFullCompilerLocations(current.draft.state,d.compilerDiagnostics);
-              if(!locations.length)return pause("Full isolated TypeScript validation failed without actionable staged-file locations. The exact private draft is preserved; no source was saved.");
+              const locations=standaloneFullCompilerLocations(current.draft.state,evidence);
+              if(!locations.length)return pause("Full isolated compilation failed without actionable staged-file diagnostics. The exact private draft is preserved; no source was saved.");
               await recheckFundingAuthority();await assertStandaloneScope();
               const reopened=await checkpointStore.reopenStandaloneCompilerPreflight(current.draft.state,candidate.snapshotSha256,locations);
               if(!reopened)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
               restored={...current.draft,state:reopened};
               if(automaticRepairAllowed)pendingRepair={snapshotSha256:candidate.snapshotSha256,nextStep:reopened.nextStep,action:"standalone-compiler-preflight-rejected"};
-              return pause(`Full isolated TypeScript validation failed (${locations.slice(0,4).map(x=>`${x.code} ${x.path}:${x.line}:${x.column}`).join("; ")}). ${locations.length} compiler locations were preserved in the private draft. Select Resume generation to explicitly authorize AI repair. No source was saved.`);
+              return pause(`Full isolated compilation failed (${locations.slice(0,4).map(x=>`${x.code} ${x.path}${x.line===undefined?"":`:${x.line}${x.column===undefined?"":`:${x.column}`}`}`).join("; ")}). ${locations.length} scoped diagnostics were preserved in the private draft. ${automaticRepairAllowed?"Continuing authorized source repair.":"Select Resume generation to explicitly authorize AI repair."} No source was saved.`);
             };
             const fullCompile=async(attemptId:string)=>{
               try{await measureZoeAssistantPhase("compiler_preflight",()=>candidate.executeScopedCompilerPreflight(attemptId),{requestId});return null;}
               catch(error){if(error instanceof ZoeAgentExecutionError)throw error;
-                return await retainCompilerRejection(error)??pause("Full isolated compilation could not be confirmed. The private draft is retained; no database was allocated by this compiler operation. No source was saved.");}
+                const rejected=await retainCompilerRejection(error);if(rejected)return rejected;
+                if(recoverableVerificationFailure(error)&&await deferCurrent())return pause(recoveryMessage);
+                return pause("Full isolated compilation could not be confirmed. The private draft is retained; no database was allocated by this compiler operation. No source was saved.");}
             };
             // The current metered owner request authorizes isolated verification
             // of the exact AI-authored plan. Explicit compiler-only requests remain
@@ -921,6 +960,18 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             if(!attemptId)return pause("Standalone source and signed dependencies retained. Verification admission is unavailable. No source was saved.");
             const runtimeApproval=()=>approvedStandaloneRuntimePlan({...standaloneScope,recoveryGeneration,snapshotSha256:candidate.snapshotSha256,attemptId,requested:runRuntime,resume:resumeRequested||automaticVerification},candidate.verificationPlan);
             const browserChecks=runRuntime?runtimeApproval():null;
+            const deferJournalObservation=async(kind:"migration"|"runtime")=>{
+              const row=await prisma.buildRun.findUnique({where:{id:kind==="runtime"?`runtime:${attemptId}`:attemptId}});
+              if(!row&&kind==="migration"&&await candidate.canResumeCopiedMigration(attemptId))return deferCurrent();
+              const m=row?.meta;
+              if(!row||row.buildProjectId!==buildProjectId||row.sourceVersion!==project.sourceVersion||row.operation!==(kind==="runtime"?"test":"migrate")||row.provider!==(kind==="runtime"?"zoebuild-verification-runtime-v1":"zoebuild-verification-migration-v1")||row.errorCode!==null||!m||typeof m!=="object"||Array.isArray(m)||m.ownerId!==access.userId||m.snapshotSha256!==candidate.snapshotSha256)return false;
+              // Current existing-data copy reconciliation intentionally fails closed.
+              // Its running attempts cannot be redispatched by this recovery path.
+              if(row.status!=="succeeded"&&!(row.status==="running"&&candidate.initialDevelopmentEligible))return false;
+              if(kind==="runtime"&&(m.operationId!==meteringOperationId||m.checkpointSha256!==candidate.checkpointSha256))return false;
+              return deferCurrent();
+            };
+
             if(runRuntime&&!browserChecks)return pause("The current signed candidate has no valid functional verification plan. No migration or runtime was dispatched. Your application source is preserved privately.");
             // A funded task may apply initial or trusted additive/unchanged development history.
             const automaticDevelopmentApply=shouldAutomaticallyApplyInitialDevelopment({automaticVerification,autoApplyRequested:body?.autoApplyVerified===true,initialDevelopmentEligible:candidate.initialDevelopmentEligible||candidate.existingDevelopmentEligible});
@@ -942,6 +993,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             }catch(error){
               if(error instanceof ZoeAgentExecutionError)throw error;
               await recheckFundingAuthority();
+              if(await deferJournalObservation("migration"))return pause(recoveryMessage);
               return pause("Migration verification could not be confirmed. The private draft and any allocated attempt are retained. Do not redispatch this attempt; reconciliation is required. No source was saved.");
             }
             await recheckFundingAuthority();
@@ -967,7 +1019,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
                       }else await persistActivity(runtimeActivityKey,{kind:"step",stage:"verification",executionId,state:"running",startedAt:runtimeStartedAt,workerProgress});
                     }),{requestId});
                     await persistActivity(runtimeActivityKey,{kind:"step",stage:"verification",executionId,state:"completed",startedAt:runtimeStartedAt,elapsedMs:Math.round(performance.now()-runtimeClock),checks:result.state==="database-runtime-smoke-verified-unpromoted"?["build-passed","runtime-passed","browser-passed"]:["build-passed","runtime-passed","browser-passed","functional-passed","database-passed"]});
-                    if(result.state==="database-runtime-smoke-verified-unpromoted")await persistActivity(`${runtimeActivityKey}:policy`,{kind:"commentary",text:"Database migrations, isolated connectivity, runtime and basic browser rendering passed. Autonomous functional testing, interactive debugging, functional repair and business-data assertions were skipped by policy."});
+                    if(result.state==="database-runtime-smoke-verified-unpromoted")await persistActivity(`${runtimeActivityKey}:policy`,{kind:"commentary",text:"Database migrations, isolated connectivity, runtime and basic browser rendering passed. Business workflows were not functionally tested."});
                     return result;
                   }catch(error){
                     await persistActivity(runtimeActivityKey,{kind:"step",stage:"verification",executionId,state:"failed",startedAt:runtimeStartedAt,elapsedMs:Math.round(performance.now()-runtimeClock),checks:["verification-unconfirmed"]});
@@ -981,6 +1033,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
                     return {ok:true,committed:{baseVersion:project.sourceVersion,sourceVersion:committed.sourceVersion,productionBuild:"passed",chatReceiptStored:true}};
                   }catch(error){
                     if(error instanceof ZoeAgentExecutionError)throw error;
+                    const journal=await prisma.buildRun.findUnique({where:{id:`development:${developmentAttempt}`}});
+                    if(journal?.status==="succeeded"&&journal.errorCode===null&&journal.buildProjectId===buildProjectId&&journal.sourceVersion===project.sourceVersion&&journal.operation==="migrate"&&await deferCurrent())return pause(recoveryMessage);
                     return {ok:false,code:"BUILD_STANDALONE_DEVELOPMENT_APPLY_UNCONFIRMED",message:"The development database or source commit could not be confirmed. Refresh saved source and reconcile the retained exact migration journal before another request. Do not redispatch DDL or regenerate the application."};
                   }
                 }
@@ -1037,6 +1091,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
                     return pause("The isolated browser rejected an exact functional check. The source and failure evidence are preserved for AI repair.");
                   }
                 }
+                if(await deferJournalObservation("runtime")||(recoverableVerificationFailure(error)&&await deferCurrent()))return pause(recoveryMessage);
                 return pause("Application runtime verification could not be confirmed. The private source, migration evidence and any runtime attempt are retained. Reconciliation is required before further dispatch. No source was saved.");
               }
             }

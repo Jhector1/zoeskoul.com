@@ -93,6 +93,7 @@ function uniqueDocument(root:string):RegisteredDocument|null {
 export function createDevelopmentHmrIframeBridge(input: Readonly<{
   documentUrl:string;
   onBound?:()=>void;
+  onActivity?:()=>void;
   onClientReady?:()=>void;
   onApplicationState?:(state:"loading"|"hydrated"|"interactive")=>void;
   onConnectionState?:(state:"connecting"|"live"|"reconnecting")=>void;
@@ -106,6 +107,19 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   let connected=false;
   let connectionGeneration=0;
   let port: MessagePort | null=null;
+  let probeSequence=0;
+  let probe: {id:number;version:number;finish:(ok:boolean|null)=>void}|null=null;
+  function finishProbe(ok:boolean|null){const pending=probe;probe=null;pending?.finish(ok);}
+  // Same registered document and owner controller, even when Vite is disconnected.
+  function probeHealth(version:number):Promise<boolean|null>|null{
+    if(closed||probe||!port||!boundDocument||uniqueDocument(input.documentUrl)!==boundDocument||boundDocument.frame.closest?.("[inert]")||input.getReadySourceVersion?.()!==version)return null;
+    const current=port,id=++probeSequence;
+    return new Promise<boolean|null>(resolve=>{
+      const timer=setTimeout(()=>{if(probe?.id===id)finishProbe(false);},10000);
+      probe={id,version,finish:ok=>{clearTimeout(timer);resolve(ok);}};
+      try{current.postMessage({kind:"health-probe",id,sourceVersion:version});}catch{finishProbe(false);}
+    });
+  }
   const buffered: string[]=[];
   let clientReady=false;
   let connectedFrame:string|null=null;
@@ -158,6 +172,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   const observers=documentObservers.get(input.documentUrl)??new Set<()=>void>();
   observers.add(reportConnectionState);documentObservers.set(input.documentUrl,observers);
   function discard() {
+    finishProbe(null);
     // Settle old iframe promises explicitly; never replay a sent operation.
     try {port?.postMessage({kind:"retired"});port?.close();} catch { /* iframe may have navigated */ }
     port=null;boundDocument=null;boundNonce=null;navigationState=null;
@@ -277,6 +292,10 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
           applicationState="interactive";
           input.onApplicationState?.("interactive");
         }
+      } else if(message.data?.kind==="application-activity"){
+        input.onActivity?.();
+      } else if(message.data?.kind==="health-result"){
+        if(probe&&message.data.id===probe.id&&message.data.sourceVersion===probe.version&&typeof message.data.ok==="boolean")finishProbe(message.data.ok);
       } else if(message.data?.kind==="navigation-state") {
         const value=message.data;
         if(!validNavigationRoute(value.route)||typeof value.canGoBack!=="boolean"||typeof value.canGoForward!=="boolean"||typeof value.failed!=="boolean")return;
@@ -345,5 +364,5 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     port?.postMessage({kind:"disconnect"});
     discard();
   }
-  return {setConnected,push,close,flushReady:flush};
+  return {setConnected,push,close,flushReady:flush,probeHealth};
 }

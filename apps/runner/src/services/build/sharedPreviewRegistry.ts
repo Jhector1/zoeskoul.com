@@ -353,9 +353,10 @@ export class SharedFullStackPreviewRegistry {
     }
     return removed;
   }
-  async sweep(now: number, idleMs: number, hardMs: number) {
+  async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs) {
     for (const lease of this.list()) {
-      if (now - lease.lastActivityAt >= idleMs || now - lease.createdAt >= hardMs)
+      const lifetime=lease.mode==="development"?developmentHardMs:hardMs;
+      if (now - lease.lastActivityAt >= idleMs || now - lease.createdAt >= lifetime)
         await this.close(lease.id);
     }
   }

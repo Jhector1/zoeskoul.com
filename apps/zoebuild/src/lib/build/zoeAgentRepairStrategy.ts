@@ -17,6 +17,40 @@ const verificationInstructions:Readonly<Record<string,string>>={
   "candidate-functional-rejected":"Trace the failed frozen browser step through its UI, server action and persistence. Preserve the original test expectations and only use authorized plan corrections.",
   "standalone-browser-rejected":"Trace the failed browser step through UI, session, server action and persistence. Preserve every original action, assertion and independent database readback; only use authorized readiness corrections.",
 };
+/** Similar compiler diagnostics across changed candidates are evidence to
+ * reconsider the repair method, not proof of an identical root cause. Ignore
+ * coordinates for this advisory comparison: inserting lines can move an error.
+ * Never convert unknown/unscoped failures into source repair. */
+function compilerDiagnosticSignature(o:Observation,drafts:ReadonlyMap<string,Draft>):string|null{
+  if(o.action!=="standalone-compiler-preflight-rejected"&&o.action!=="candidate-build-rejected")return null;
+  const diagnostics=record(o.response)?.diagnostics;
+  if(!Array.isArray(diagnostics)||!diagnostics.length||diagnostics.length>16)return null;
+  const keys:string[]=[];
+  for(const value of diagnostics){
+    const d=record(value);
+    if(!d||typeof d.path!=="string"||!drafts.has(d.path)||typeof d.code!=="string"||!(/^(?:TS\d{4,5}|UNRESOLVED_IMPORT|MISSING_EXPORT|SYNTAX_ERROR|ASSET_RESOLUTION)$/.test(d.code)))return null;
+    if(d.subject!==undefined&&d.subject!==null&&(typeof d.subject!=="string"||! /^[A-Za-z0-9_@./#$-]{1,160}$/.test(d.subject)))return null;
+    if(!(typeof d.line==="number"&&Number.isSafeInteger(d.line)&&d.line>=1)&&typeof d.subject!=="string")return null;
+    keys.push(JSON.stringify([d.path,d.code,d.subject??null]));
+  }
+  return JSON.stringify(keys.sort());
+}
+function repeatedCompilerRejection(current:Observation|undefined,observations:readonly Observation[],drafts:ReadonlyMap<string,Draft>):boolean{
+  if(!current||typeof current.arguments.draftSha256!=="string"||! /^[a-f0-9]{64}$/.test(current.arguments.draftSha256))return false;
+  const signature=compilerDiagnosticSignature(current,drafts);
+  if(!signature)return false;
+  // A successful or different verification outcome ends the comparison. A
+  // prepared candidate or ordinary inspection is not a verification outcome.
+  for(let i=observations.lastIndexOf(current)-1;i>=0;i--){
+    const prior=observations[i]!;
+    if(prior.action===current.action){
+      const digest=prior.arguments.draftSha256;
+      return typeof digest==="string"&&/^[a-f0-9]{64}$/.test(digest)&&digest!==current.arguments.draftSha256&&compilerDiagnosticSignature(prior,drafts)===signature;
+    }
+    if(/^(?:candidate-|standalone-).*?(?:passed|rejected|investigation)$/.test(prior.action))return false;
+  }
+  return false;
+}
 const patchErrors=new Set(["PATCH_ANCHOR_MISSING","PATCH_ANCHOR_AMBIGUOUS","PATCH_SOURCE_STALE","PATCH_RANGE_MISMATCH","PATCH_RANGE_OVERLAP","PATCH_SELECTOR_MIXED","PATCH_SELECTOR_INVALID"]);
 
 /** Repair guidance is derived from current owner-scoped draft bytes and durable
@@ -49,7 +83,8 @@ export function currentZoeAgentRepairStrategy(input:Readonly<{
   }
   // This is a strategy switch within the original budget, not an extension of
   // the existing no-progress guard. A genuinely missing range remains readable.
-  const alternate=consecutiveNonCorrections>=2;
+  const repeatedCompiler=kind===verification?.action&&repeatedCompilerRejection(verification,observations,drafts);
+  const alternate=consecutiveNonCorrections>=2||repeatedCompiler;
   let patchRecovery:PatchRecovery|undefined;
   if(patch){
     const path=patch.path;
@@ -73,7 +108,8 @@ export function currentZoeAgentRepairStrategy(input:Readonly<{
     }
     patchRecovery={error:patch.error,path,sha256:patch.sha256,matchingOffsets:offsets,moreMatches:patch.moreMatches===true,...(sourcePage?{sourcePage}:{}),instruction:"The rejected batch was not applied. Never retry its selector unchanged. Use the current exact bytes and SHA-256; choose an intended matching offset only after inspecting it. If the anchor is absent, choose a new exact anchor or stage a complete current file when permitted. A full replacement must preserve unrelated content and obey all saved-source inspection and path guards. Never infer an intended occurrence from an offset alone."};
   }
-  return {kind,instruction,mode:alternate?"change-repair-method":"diagnose-and-repair",...(patchRecovery?{patchRecovery}:{}),nextAction:alternate?
+  return {kind,instruction,mode:alternate?"change-repair-method":"diagnose-and-repair",...(patchRecovery?{patchRecovery}:{}),nextAction:repeatedCompiler?
+    "A changed candidate was rejected with the same compiler codes, staged paths and reported subjects. The previous correction did not remove that diagnostic pattern. Reassess the actual current expression, importer/exporter or dependency API contract and compare the preceding repair observations. Choose a different evidence-supported correction; do not repeat the previous edit or make unrelated changes. A matching pattern is not proof of the same underlying error. Inspect only missing prerequisites, stay inside existing repair scope and verify the corrected source again.":alternate?
     "The last actions inspected source or rejected a patch without a source correction. Change repair method now: if the current evidence establishes the cause, use one concrete exact patch, or stage a complete corrected visible file when permitted. If the current diagnosis truly lacks necessary evidence, request only the specific missing range or contract. Do not repeat already returned pages, the rejected selector, or an unchanged proposal. Do not make speculative edits merely to avoid a pause.":
     "Use one evidence-supported repair action. Inspect only a missing prerequisite. Verify changed source using the existing gates, then continue unfinished implementation; no diagnostic or strategy is proof of a completed application."};
 }

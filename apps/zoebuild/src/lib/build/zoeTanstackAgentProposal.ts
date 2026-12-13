@@ -165,14 +165,15 @@ export async function generateTanstackAgentProposal(input: Readonly<{
  * A later database-aware verifier must own execution and promotion. */
 type StandaloneDraftInput = Pick<Parameters<typeof runZoeProjectAgent>[0],
   "workspace"|"project"|"userRequest"|"conversation"|"generate"|"capabilityEvidence"|"contextPayloadBytes"|"recoverModelStep"|"restoreCheckpoint"|"resumeCheckpoint"|"maxSteps"|"publicProgress"|"requireStandaloneVerificationPlan"|"standaloneFunctionalTesting"> &
-  Readonly<{checkpoint:NonNullable<Parameters<typeof runZoeProjectAgent>[0]["checkpoint"]>}>;
+  Readonly<{checkpoint:NonNullable<Parameters<typeof runZoeProjectAgent>[0]["checkpoint"]>;requestedPage?:string|null}>;
 export async function generateStandaloneApplicationDraft(input:StandaloneDraftInput) {
   const {workspace,project}=input;
   if(project.stackId!=="tanstack-start-v1" || !isTanstackSourceWorkspace(new Set(workspace.nodes.filter(n=>n.kind==="file").map(n=>pathOf(workspace.nodes,n.id)))))
     throw new ZoeEditInputError("BUILD_EDIT_STACK_UNSUPPORTED","Standalone drafts require canonical TanStack source.");
   const sourceScope="standalone-draft" as const;
+  const requestedPage=input.requestedPage==null?null:resolveTanstackRequestedPage(workspace,input.requestedPage);
   const assemble=(candidate:Readonly<{summary:string;edits:readonly {path:string;content:string;create:boolean}[];fullyReadPaths:readonly string[]}>)=>
-    prepareTanstackReviewedEdit({workspace,baseVersion:project.sourceVersion,summary:candidate.summary,drafts:candidate.edits,fullyInspectedPaths:candidate.fullyReadPaths,sourceScope});
+    prepareTanstackReviewedEdit({workspace,baseVersion:project.sourceVersion,summary:candidate.summary,drafts:candidate.edits,fullyInspectedPaths:candidate.fullyReadPaths,requestedPage:input.requestedPage,sourceScope});
   const nativeIssue=(edits:Parameters<typeof assemble>[0]["edits"])=>{
     const saved=new Map(workspace.nodes.flatMap(n=>n.kind==="file"&&!n.binary?[[pathOf(workspace.nodes,n.id),n.content] as const]:[]));
     for(const edit of edits)saved.set(edit.path,edit.content);
@@ -203,6 +204,7 @@ export async function generateStandaloneApplicationDraft(input:StandaloneDraftIn
   const output=await runZoeProjectAgent({
     workspace,project,userRequest:input.userRequest,conversation:input.conversation,generate:input.generate,capabilityEvidence:input.capabilityEvidence,
     system:"Prepare only the requested application source in the private standalone draft. No execution, save, dependency approval, resource allocation or deployment is authorized. Use the existing TanStack Start runtime and standard PostgreSQL/Prisma application data boundary. Implement application-owned authentication only when requested or necessary. Do not use real credentials or the ZoeBuild platform database. Preserve existing behavior and migration history. Use the same agent inspection, staging and exact patch tools. Report the result as unverified source, not a working deployment.",
+    ...(requestedPage?{initialInspection:{preferredPath:requestedPage.exists?requestedPage.path:project.activePath,requestedPage}}:{}),
     sourceScope,checkpoint:input.checkpoint,restoreCheckpoint:restored,resumeCheckpoint:input.resumeCheckpoint,requireStandaloneVerificationPlan:input.requireStandaloneVerificationPlan,standaloneFunctionalTesting:input.standaloneFunctionalTesting,
     ...(input.publicProgress?{publicProgress:true as const}:{}),
     maxSteps:input.maxSteps,contextPayloadBytes:input.contextPayloadBytes,recoverModelStep:input.recoverModelStep,

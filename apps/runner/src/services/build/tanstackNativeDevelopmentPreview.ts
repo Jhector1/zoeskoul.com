@@ -15,7 +15,7 @@ export async function fetchOwnedNativeDevelopmentApplication(input:Readonly<{
   const request=parseNativeApplicationHttpRequest(input.request);
   if(request.host!==tanstackNativePreviewAllowedHost(input.buildProjectId,process.env.ZOEBUILD_APPLICATION_PREVIEW_DOMAIN))throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
   const databaseState=standaloneDatabasePreviewAvailability(before.containerId);
-  if(databaseState==="retired"||databaseState==="suspended"&&(request.serverFn||request.path.startsWith("/_serverFn/")))
+  if(databaseState==="retired"||databaseState==="suspended"&&(request.serverFn||request.path.startsWith("/_serverFn/")||(request.method==="HEAD"&&request.path==="/"&&request.cookie==="")))
     throw new StandaloneDatabasePreviewUnavailable();
   const response=await deps.transport(before.containerId,request);
   const after=deps.registry.assertDevelopmentReadOpen(identity);

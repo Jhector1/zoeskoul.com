@@ -194,7 +194,7 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
       try{await scope.ownership?.check();}catch{throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");}
       await checkZoeAgentExecution({client,userId,buildProjectId,executionId,operationId,sourceVersion});
     },
-    async finish(succeeded:boolean, stopped=false, authorityUnavailable=false) {
+    async finish(succeeded:boolean, stopped=false, authorityUnavailable=false, verificationRecoveryPending=false) {
       // Single atomic transition: concurrent Stop cannot be overwritten by a
       // successful finish. No provider receipt or checkpoint is ever released here.
       try{
@@ -202,7 +202,7 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
         // reconciliation. Do not turn an uncertain interruption into a normal
         // terminal failure or revoke the retained continuation grant.
         await scope.ownership?.check();
-        if(authorityUnavailable&&!stopped&&!succeeded&&scope.continuationGrant){
+        if((authorityUnavailable||verificationRecoveryPending)&&!stopped&&!succeeded&&scope.continuationGrant){
           const retained=await client.$executeRaw`UPDATE "BuildRun" SET meta=jsonb_set(meta,'{recoveryNextAt}',to_jsonb(${String(Date.now()+15000)}::bigint)),"updatedAt"=clock_timestamp() AT TIME ZONE 'UTC'
             WHERE id=${executionId} AND "buildProjectId"=${buildProjectId} AND status='running' AND "errorCode" IS NULL AND meta->>'kind'=${KIND} AND meta ? 'continuationGrant'`;
           if(retained===1)return;

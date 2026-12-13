@@ -45,6 +45,7 @@ describe("Phase 4E2B2 browser-read token issue HTTP",()=>{
   expect(loadCurrentBuildAccessSnapshot).toHaveBeenCalledWith(expect.any(Request),{requireAuthority:true});
   expect(issueOwnedDevelopmentPreviewBrowserRead).toHaveBeenCalledWith({
     access,buildProjectId:"project_1",previewId:"preview_11111111-1111-4111-8111-111111111111",sourceVersion:9,
+    requestId:expect.stringMatching(/^[0-9a-f-]{36}$/),
   });
  });
 });

@@ -16,6 +16,10 @@ import { mayAutoRecoverReactPreviewDependencies } from "./reactPreviewDependency
 
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const PREVIEW_ID = /^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Renew before the durable grant's thirty-minute idle fence. The server and
+// database remain the authority; this browser interval only requests a fresh
+// owner-authorized one-time admission challenge.
+export const DEVELOPMENT_BROWSER_GRANT_RENEW_MS = 20 * 60_000;
 
 export type DevelopmentBrowserSession = Readonly<{
   previewId: string;
@@ -288,7 +292,8 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
   return {
     start, restart, update, renew,
     snapshot: (): DevelopmentBrowserSession | null => current ? { ...current } : null,
-    renewalDue: (): boolean => false,
+    renewalDue: (): boolean => !!current && now() >= current.grantIssuedAt &&
+      now() - current.grantIssuedAt >= DEVELOPMENT_BROWSER_GRANT_RENEW_MS,
     close: () => { closed = true; generation++; current = null; retry=null; },
   };
 }

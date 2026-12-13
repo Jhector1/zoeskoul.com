@@ -172,12 +172,12 @@ export async function updateTrustedReactDevelopmentPreviewAtRunner(args: Readonl
 }
 
 export async function proxyNativeDevelopmentApplicationAtRunner(args:Readonly<{
-  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;request:unknown;signal?:AbortSignal;
+  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;request:unknown;signal?:AbortSignal;requestId?:string;
 }>):Promise<Readonly<{sourceVersion:number;response:NativeApplicationFetchResult}>> {
   return runnerPost<{ok:true;sourceVersion:number;response:NativeApplicationFetchResult}>(
     `/build/previews/${encodeURIComponent(args.previewId)}/development-native-fetch`,args.actorKey,
     {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,request:args.request},
-    {signal:args.signal});
+    {signal:args.signal,...(args.requestId===undefined?{}:{requestId:args.requestId})});
 }
 
 /** Phase 4E3C3B: server-to-server HMR ticket request.

@@ -7,6 +7,8 @@ vi.mock("./zoeAgentCheckpointStore",()=>({readOwnedZoeAgentCheckpoint:vi.fn()}))
 vi.mock("./buildAccessSnapshot",()=>({loadBuildAccessSnapshot:vi.fn()}));
 import {recoverDurableGeneration,recoveryProbeDelay,type GenerationSupervisorPort} from "./zoeGenerationSupervisor";
 import type {GenerationGrant} from "./zoeDurableGenerationGrant";
+import {prepareStandaloneVerificationRecovery,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
+import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 type Row=Parameters<typeof recoverDurableGeneration>[0];
 const uuid="12345678-1234-4234-8234-123456789abc",next="12345678-1234-4234-8234-123456789abd";
 const row:Row={id:"queue",projectId:"project_1",userId:"owner",operationId:`zb:edit:project_1:${uuid}`,sourceVersion:0,currentVersion:0,archived:false,status:"queued",errorCode:null,meta:{continuationGrant:{fixture:true}}};
@@ -30,6 +32,19 @@ describe("durable generation reconstruction",()=>{
  it("uses the exact new initial queue epoch and rejects malformed epochs",async()=>{const retry={...row,meta:{continuationGrant:{fixture:true},queueExecutionId:next}};const f=fixture(retry);expect(await recoverDurableGeneration(retry,f.port)).toBe("recovered");expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({executionId:next,body:grant.body}));const invalid={...retry,meta:{...retry.meta,queueExecutionId:"bad"}};const g=fixture(invalid);expect(await recoverDurableGeneration(invalid,g.port)).toBe("paused");expect(g.dispatch).not.toHaveBeenCalled();});
  it("does not steal a live owner",async()=>{const f=fixture(row,{ownership:async()=>null});expect(await recoverDurableGeneration(row,f.port)).toBe("busy");expect(f.dispatch).not.toHaveBeenCalled();});
  it("resumes the exact checkpoint rather than repeating intent",async()=>{const running={...row,id:uuid,status:"running" as const};type Checkpoint=Awaited<ReturnType<GenerationSupervisorPort["checkpoint"]>>;const f=fixture(running,{checkpoint:async()=>({sourceVersion:0,draft:{funding:"paid"}} as Checkpoint)});expect(await recoverDurableGeneration(running,f.port)).toBe("recovered");expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({priorRunning:true,executionId:next,route:"edit",body:{resumeCheckpoint:true,baseVersion:0,autoContinue:true,autoApplyVerified:true}}));});
+ it("reconstructs an exact prepared standalone verification-only task without redispatching intent",async()=>{
+  const state:ZoeAgentCheckpointState={phase:"verification-pending",nextStep:14,stagedEdits:[{path:"src/styles.css",content:".row { display: grid }",create:false}],fullyReadPaths:[],inspected:[],observations:[],responseCorrections:0,proposalSummary:"Style"};
+  const prepared=prepareStandaloneVerificationRecovery(state)!;
+  const running={...row,id:uuid,status:"running" as const,sourceVersion:1,currentVersion:1,meta:{continuationGrant:{fixture:true},progressStage:"recovering-verification",recoveryNextAt:900}};
+  const body={resumeCheckpoint:true,baseVersion:1,autoContinue:true,autoApplyVerified:true,verificationOnly:true,verificationDraftSha256:verificationRetryDraftDigest(state)};
+  const g={...grant,route:"edit" as const,body};
+  type Checkpoint=Awaited<ReturnType<GenerationSupervisorPort["checkpoint"]>>;
+  const checkpoint=async()=>({sourceVersion:1,draft:{funding:"paid",state:prepared}} as Checkpoint);
+  const f=fixture(running,{open:()=>g,checkpoint});expect(await recoverDurableGeneration(running,f.port)).toBe("recovered");
+  expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({route:"edit",priorRunning:true,body}));
+  const stale=fixture(running,{open:()=>({...g,body:{...body,verificationDraftSha256:"b".repeat(64)}}),checkpoint});
+  expect(await recoverDurableGeneration(running,stale.port)).toBe("paused");expect(stale.dispatch).not.toHaveBeenCalled();
+ });
  it("denies Stop, stale source, archive, expiry, revoked authority and exhausted reconstruction",async()=>{for(const [r,p] of [[{...row,errorCode:"AGENT_EXECUTION_STOP_REQUESTED"},{}],[{...row,currentVersion:1},{}],[{...row,archived:true},{}],[row,{open:()=>({...grant,expiresAt:999})}],[row,{authority:async()=>"revoked"}],[{...row,status:"running",id:uuid},{open:()=>({...grant,recoveries:5})}]] as Array<[Row,Partial<GenerationSupervisorPort>]>){const f=fixture(r,p);expect(await recoverDurableGeneration(r,f.port)).toBe("paused");expect(f.dispatch).not.toHaveBeenCalled();expect(f.disposition).toHaveBeenCalledOnce();}});
  it("backs off temporary authority outages or pre-admission transport errors",async()=>{for(const o of [{authority:async()=>"unavailable" as const},{dispatch:async()=>503},{dispatch:async()=>{throw Error("lost");}}]){const f=fixture(row,o);expect(await recoverDurableGeneration(row,f.port)).toBe("deferred");expect(f.disposition).toHaveBeenCalledWith(row,f.owner,"retry");}expect(recoveryProbeDelay(1)).toBe(15000);expect(recoveryProbeDelay(100)).toBe(900000);});
  it("does not retire a successor when response is lost after admission",async()=>{const f=fixture();const p={...f.port,dispatch:async()=>{f.setCurrent(null);throw Error("lost response");}};expect(await recoverDurableGeneration(row,p)).toBe("recovered");expect(f.disposition).not.toHaveBeenCalled();});

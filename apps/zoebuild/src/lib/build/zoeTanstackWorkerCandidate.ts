@@ -57,7 +57,7 @@ export type ZoeVerificationRecoveryState=Readonly<{
 }>;
 export const ZOE_VERIFICATION_RECOVERY_MAX_ATTEMPTS=3;
 export const ZOE_VERIFICATION_RECOVERY_DEADLINE_MS=5*60_000;
-function recoverableVerificationFailure(error:unknown):ZoeVerificationRecoveryState["classification"]|null{
+export function recoverableVerificationFailure(error:unknown):ZoeVerificationRecoveryState["classification"]|null{
   if(error instanceof RunnerHttpError){
     const diagnostic=error.verificationDiagnostic;
     if(diagnostic?.retryable&&(diagnostic.classification==="recoverable-infrastructure"||diagnostic.classification==="temporary-capacity"))return diagnostic.classification;

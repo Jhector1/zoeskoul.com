@@ -1,3 +1,4 @@
+import {prepareStandaloneVerificationRecovery} from "./zoeVerificationRetryPolicy";
 import {finalizeStandaloneRepair} from "./zoeStandaloneCompilerPreflight";
 import {reopenStandaloneBrowserRepair} from "./zoeStandaloneBrowserRepair";
 import {parseStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
@@ -32,6 +33,17 @@ describe("durable private agent checkpoint",()=>{
     const row=record();const rotated=aiCreditResultKeyring({v1:keyring.keys.v1!.toString("base64"),v2:randomBytes(32).toString("base64"),activeKeyId:"v2"});
     expect(openZoeAgentCheckpoint(scope,row,rotated)).toEqual(draft);
   });
+});
+
+it("seals a model-free standalone recovery without changing the task, source or paid ordinal",()=>{
+ const previous:ZoeAgentCheckpointState={...draft.state,phase:"verification-pending",proposalSummary:"Candidate",nextStep:14,mediaReuse:true};
+ const state=prepareStandaloneVerificationRecovery(previous)!;
+ const recovered:ZoeAgentCheckpointDraft={...draft,funding:"paid",state};
+ const row={...scope,...sealZoeAgentCheckpoint(scope,recovered,keyring),nextStep:14,phase:"working",stagedFileCount:1};
+ expect(openZoeAgentCheckpoint(scope,row,keyring)).toEqual(recovered);
+ expect(state.stagedEdits).toEqual(previous.stagedEdits);expect(state.nextStep).toBe(previous.nextStep);
+ expect(()=>openZoeAgentCheckpoint(scope,{...row,userId:"other"},keyring)).toThrow("AGENT_CHECKPOINT_");
+ expect(()=>sealZoeAgentCheckpoint(scope,{...recovered,state:{...state,stagedEdits:[{...state.stagedEdits[0]!,content:"different"}]}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
 });
 
 it("retains a cumulative ordinal past the original execution slice",()=>{

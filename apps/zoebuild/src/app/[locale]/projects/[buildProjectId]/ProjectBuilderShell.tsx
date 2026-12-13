@@ -1077,9 +1077,9 @@ export default function ProjectBuilderShell(props: {
         if(receipt.status!==202||accepted?.ok!==true||accepted.receipt?.state!=="accepted"||!isZoeOperationUuid(accepted.receipt?.executionId)||accepted.receipt.nextStep!==providerRecovery.nextStep+1)throw Error("Provider recovery was not confirmed. Refresh Saved generation work before retrying. The existing reservation and draft remain protected.");
         acknowledgeDurableCommand(projectId,accepted.receipt.executionId,"generation");return;
       }
-      if(task.phase==="verification-pending"&&!upgradeExistingMedia&&metadata&&typeof metadata==="object"&&"resume" in metadata){
+      if(!upgradeExistingMedia&&metadata&&typeof metadata==="object"&&"resume" in metadata){
         const m=metadata.resume;
-        if(m&&typeof m==="object"&&"sourceScope" in m&&m.sourceScope==="ordinary"){
+        if(m&&typeof m==="object"&&"sourceScope" in m&&((m.sourceScope==="ordinary"&&task.phase==="verification-pending")||(m.sourceScope==="standalone-draft"&&"verificationCheckpointSha256" in m))){
           if(!("verificationCheckpointSha256" in m)||typeof m.verificationCheckpointSha256!=="string"||!/^[a-f0-9]{64}$/.test(m.verificationCheckpointSha256))throw Error("This candidate is not eligible for verification-only retry. Refresh Saved generation work.");
           const receipt=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/assistant/submissions`,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:control.signal,body:JSON.stringify({command:"retry_verification",confirmed:true,operationId:task.id,sourceVersion:version,checkpointSha256:m.verificationCheckpointSha256,autoApplyVerified:resumeOptions.autoApplyVerified===true})}).catch(()=>null);
           const accepted=await receipt?.json().catch(()=>null);

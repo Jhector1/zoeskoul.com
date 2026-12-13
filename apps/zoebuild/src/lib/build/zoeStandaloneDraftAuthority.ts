@@ -47,14 +47,29 @@ export async function readStandaloneDraftProject(client:Pick<PrismaClient,"build
  const row=await client.buildProject.findFirst({where:{id:scope.projectId,stackId:"tanstack-start-v1",status:"draft",codeProject:{ownerId:scope.ownerId,visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:scope.sourceVersion}},select:{id:true}});
  return row?.id===scope.projectId&&standaloneDraftEnabled(scope,env);
 }
+
+/** A managed development database is durable application architecture, not a
+ * prompt classification. Any subsequent edit must remain on the standalone
+ * verification lifecycle so its database identity, migration history and data
+ * preservation checks cannot be bypassed by a styling-only request. */
+export async function readStandaloneApplicationIdentity(
+ client:Pick<PrismaClient,"buildProject">,scope:Scope,env:Env=process.env,
+):Promise<boolean>{
+ if(!standaloneDraftEnabled(scope,env)||scope.sourceVersion<1)return false;
+ const row=await client.buildProject.findFirst({
+  where:{id:scope.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:scope.ownerId,visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:scope.sourceVersion}},
+  select:{id:true,resources:{where:{type:"database",provider:"zoebuild-independent-postgres-v1",status:{not:"deleted"},config:{path:["environment"],equals:"development"}},select:{id:true},take:2}},
+ });
+ return row?.id===scope.projectId && row.resources.length>0;
+}
 export function selectStandaloneDraftLane(input:Scope & Readonly<{
  requested:boolean;resume:boolean;storedScope:"none"|"ordinary"|"standalone-draft";
- metered:boolean;fixture:boolean;incompatible:boolean;
+ metered:boolean;fixture:boolean;incompatible:boolean;existingApplication?:boolean;
 }>,env:Env=process.env):"ordinary"|"standalone"|"denied" {
- const selected=input.requested||input.storedScope==="standalone-draft";
+ const selected=input.requested||input.storedScope==="standalone-draft"||input.existingApplication===true;
  if(!selected)return "ordinary";
  if(input.storedScope==="ordinary" || (input.resume&&input.storedScope!=="standalone-draft") ||
-    (!input.requested&&!input.resume) || !input.metered || !input.fixture || input.incompatible ||
+    (!input.requested&&!input.resume&&input.existingApplication!==true) || !input.metered || !input.fixture || input.incompatible ||
     !standaloneDraftEnabled(input,env))return "denied";
  return "standalone";
 }

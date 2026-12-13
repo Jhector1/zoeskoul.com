@@ -169,4 +169,12 @@ describe("ZoeBuild preview observability", () => {
         failureStages:{loopback_connection:1}},
     });
   });
+  it("counts fixed development route failure categories without identity labels",()=>{
+    const metrics=new PreviewObservability();
+    metrics.recordDevelopmentRouteFailure("stale");
+    metrics.recordDevelopmentRouteFailure("stale");
+    metrics.recordDevelopmentRouteFailure("database");
+    metrics.recordDevelopmentRouteFailure("transport");
+    expect(metrics.snapshot().developmentRouteFailures).toEqual({stale:2,database:1,transport:1});
+  });
 });

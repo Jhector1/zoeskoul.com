@@ -14,6 +14,10 @@ const pendingByActor = new Map<string, number>();
 let pendingGlobal = 0;
 const IDLE_MS = 10 * 60_000;
 export const TANSTACK_PREVIEW_HARD_LIFETIME_MS = 60 * 60_000;
+// Development browser grants have a separately enforced twelve-hour absolute
+// lifetime. Keep an actively used mutable runtime available across its
+// authorized grant renewals, while preserving a finite server-side hard cap.
+export const TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS = 12 * 60 * 60_000;
 const CROSS_ACTOR_IDLE_MS = 45_000;
 
 function activeForActor(ownerKey: string): number {
@@ -34,7 +38,8 @@ function needsSlot(ownerKey: string): boolean {
 export async function reclaimTanstackPreviewCapacity(ownerKey: string, buildProjectId: string): Promise<void> {
   if (!ownerKey || !buildProjectId) throw new Error("Preview identity required.");
   const now = Date.now();
-  await sharedFullStackPreviews.sweep(now, IDLE_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS);
+  await sharedFullStackPreviews.sweep(now, IDLE_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS,
+    TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS);
   if (!needsSlot(ownerKey)) return;
   const candidates = choosePreviewsToReclaim(
     sharedFullStackPreviews.list(), ownerKey, buildProjectId, now, CROSS_ACTOR_IDLE_MS,

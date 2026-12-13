@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from "vitest";
-import {createDevelopmentPreviewBrowserSession,DevelopmentBrowserSessionError} from "./reactPreviewDevelopmentBrowserSession";
+import {createDevelopmentPreviewBrowserSession,DEVELOPMENT_BROWSER_GRANT_RENEW_MS,DevelopmentBrowserSessionError} from "./reactPreviewDevelopmentBrowserSession";
 
 const project="project_test",previewId="preview_11111111-1111-4111-8111-111111111111";
 const root=`/api/build/projects/${project}/preview`;
@@ -31,6 +31,18 @@ describe("native-origin development browser session",()=>{
   it("keeps the same origin and admission session across a saved update",async()=>{
     const {session}=fixture();const first=await session.start(7);const second=await session.update(8);
     expect(second).toEqual({...first,sourceVersion:8});expect(session.renewalDue()).toBe(false);
+  });
+  it("renews the owner-authorized browser grant before its idle expiry without restarting the runtime",async()=>{
+    let now=1_000;const {fetchClient}=fixture();
+    const session=createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient,now:()=>now});
+    const first=await session.start(7);
+    now+=DEVELOPMENT_BROWSER_GRANT_RENEW_MS-1;expect(session.renewalDue()).toBe(false);
+    now+=1;expect(session.renewalDue()).toBe(true);
+    const renewed=await session.renew();expect(renewed).toMatchObject({previewId,sourceVersion:7,grantIssuedAt:now});
+    expect(session.renewalDue()).toBe(false);
+    expect(fetchClient.mock.calls.filter(call=>call[0].endsWith("/development/start"))).toHaveLength(1);
+    expect(fetchClient.mock.calls.filter(call=>call[0].endsWith("/development/read-access"))).toHaveLength(2);
+    expect(first.documentUrl).toBe(renewed.documentUrl);
   });
   it("restarts through a new owner-authorized admission and rejects regressions",async()=>{
     const {session}=fixture();await session.start(7);

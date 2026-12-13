@@ -41,6 +41,31 @@ describe("native application gateway ownership and revision fences",()=>{
    expect(deadline.headers.has("retry-after")).toBe(false);
    expect(fetch).toHaveBeenCalledTimes(2);
  });
+ it("signals stale ingress recovery without replaying the failed request",async()=>{
+   const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
+   fetch.mockRejectedValueOnce(new RunnerHttpError(410,"private detail","PREVIEW_ROUTE_STALE"));
+   const result=await read("/_serverFn/save",{method:"POST",headers:{origin},body:"x"});
+   expect(result.status).toBe(503);
+   expect(result.headers.get("x-zoebuild-preview-recovery")).toBe("stale-route");
+   expect(result.headers.has("retry-after")).toBe(false);
+   expect(fetch).toHaveBeenCalledTimes(1);
+ });
+ it("checks native HTTP and touches the grant without navigating or forwarding an application mutation",async()=>{
+   const path="/.well-known/zoebuild/health",init={method:"HEAD",headers:{"sec-fetch-site":"same-origin"}};
+   const result=await read(path,init);
+   expect(result.status).toBe(204);expect(result.headers.get("x-zoebuild-preview-version")).toBe("8");
+   expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledTimes(1);
+   expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({request:expect.objectContaining({method:"HEAD",path:"/",cookie:"",serverFn:false,bodyBase64:""})}));
+   expect(touchDurablePreviewGrant).toHaveBeenCalledWith(token,identity);
+ });
+ it("denies foreign or stale health probes and never uses them to replay requests",async()=>{
+   const path="/.well-known/zoebuild/health",init={method:"HEAD",headers:{"sec-fetch-site":"same-origin"}};
+   expect((await read(path,{method:"HEAD",headers:{"sec-fetch-site":"cross-site"}})).status).toBe(403);
+   expect((await read(path,{method:"POST",headers:{origin,"sec-fetch-site":"same-origin"},body:"x"})).status).toBe(403);
+   expect((await read(path,init,null)).status).toBe(401);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();
+   vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockRejectedValueOnce(new RunnerHttpError(410,"private detail","PREVIEW_ROUTE_STALE"));
+   expect((await read(path,init)).status).toBe(503);expect(touchDurablePreviewGrant).not.toHaveBeenCalled();expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledTimes(1);
+ });
  it("rejects a foreign mutation origin before grant lookup",async()=>{expect((await read("/api/order",{method:"POST",headers:{origin:"https://other.example.net"},body:"x"})).status).toBe(403);expect(lookupDurablePreviewGrant).not.toHaveBeenCalled();});
  it("forwards verified browser metadata unchanged for TanStack's CSRF middleware",async()=>{
    const path="/_serverFn/loader";

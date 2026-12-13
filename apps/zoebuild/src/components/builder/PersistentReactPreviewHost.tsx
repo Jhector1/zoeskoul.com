@@ -139,7 +139,12 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
         lastReadyPreviewRef.current?.projectId!==entry.buildProjectId) {
       lastReadyPreviewRef.current=null;
     }
-    if (enabled && entry?.preview?.state === "ready" && entry.preview.src) {
+    // A control-plane grant or HMR socket is not an interactive application.
+    // Cache a fallback only after the exact delivered document reports React
+    // hydration (or when native HMR is explicitly disabled).
+    if (enabled && entry?.preview?.state === "ready" && entry.preview.src &&
+        (entry.preview.hmrConnection==="disabled" || entry.preview.applicationRuntime==="hydrated" ||
+          entry.preview.applicationRuntime==="interactive")) {
       lastReadyPreviewRef.current = {projectId:entry.buildProjectId,preview:entry.preview};
     }
   },[enabled,entry?.buildProjectId,entry?.preview]);

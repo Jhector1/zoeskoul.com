@@ -16,7 +16,7 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
   const sourceVersion=await readDevelopmentPreviewRevision(req);
   const {buildProjectId,previewId:untrusted}=await ctx.params;
   const previewId=parseReactPreviewId(untrusted);
-  const issued=await issueOwnedDevelopmentPreviewBrowserRead({access,buildProjectId,previewId,sourceVersion});
+  const issued=await issueOwnedDevelopmentPreviewBrowserRead({access,buildProjectId,previewId,sourceVersion,requestId});
   return response(requestId,{ok:true,...issued,sourceVersion});
  } catch(error) {return browserError(requestId,error);}
 }

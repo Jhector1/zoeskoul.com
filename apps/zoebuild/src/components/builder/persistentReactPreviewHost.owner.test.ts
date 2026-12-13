@@ -47,6 +47,8 @@ it("clears retained backdrop on disable, project change or terminal preview erro
  expect(host).toContain('entry.preview?.state === "error"');
  expect(host).toContain('lastReadyPreviewRef.current=null;');
  expect(host).toContain('inert={!shown}');
+ expect(host).toContain('entry.preview.applicationRuntime==="hydrated"');
+ expect(host).toContain('entry.preview.applicationRuntime==="interactive"');
 });
 
  it("uses one shared route input and a connection-derived native status",()=>{

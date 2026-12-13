@@ -63,7 +63,7 @@ export async function prepareOwnedStandaloneDraftDependencies(input:Readonly<{
     last.arguments.draftSha256!==candidateCommitRequestDigest([...state.stagedEdits].sort((a,b)=>a.path.localeCompare(b.path))) ||
     completion?.state!=="unverified-draft" || typeof completion.summary!=="string" || completion.stagedFileCount!==state.stagedEdits.length)throw fail();
   const prepared=prepareTanstackReviewedEdit({workspace:project.workspace,baseVersion:project.sourceVersion,summary:completion.summary,
-    drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,sourceScope:"standalone-draft"});
+    drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,requestedPage:stored.draft.requestedPage,sourceScope:"standalone-draft"});
   const editsSha256=agentCommitEditsDigest(prepared.edits);if(!editsSha256)throw fail();
   const candidate=applyZoeEditsToWorkspace(project.workspace,prepared.edits,"standalone-draft");
   const textFiles=(w:WorkspaceStateV2)=>new Map(w.nodes.flatMap(n=>n.kind==="file"&&!n.binary?[[pathOf(w.nodes,n.id),n.content] as const]:[]));

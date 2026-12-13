@@ -84,38 +84,73 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   finally{await assertAuthorized();}
  }
  const resourceWhere=(attemptId:string)=>({buildProjectId:prepared.projectId,type:"database" as const,provider:PROVIDER,config:{path:["environment"],equals:"verification"},AND:[{config:{path:["attemptId"],equals:attemptId}}]});
+ const readResources=(attemptId:string)=>client.buildResource.findMany({where:resourceWhere(attemptId),select:{id:true,status:true,config:true,providerRef:true}});
+ type ScopedResource=Awaited<ReturnType<typeof readResources>>[number];
+ function boundResource(scope:VerificationDatabaseScope,resource:ScopedResource|undefined){
+  const c=resource?.config;
+  if(!resource||resource.status!=="ready"||typeof resource.providerRef!=="string"||!/^[a-f0-9]{32}$/.test(resource.providerRef)||!c||typeof c!=="object"||Array.isArray(c)||c.schemaVersion!==1||c.environment!=="verification"||c.ownerId!==scope.ownerId||c.allocationId!==resource.providerRef||c.attemptId!==scope.attemptId||c.snapshotSha256!==scope.snapshotSha256||c.sourceVersion!==scope.sourceVersion||"syntheticBrowserDebug" in c||typeof c.expiresAtMs!=="number"||!Number.isSafeInteger(c.expiresAtMs)||c.expiresAtMs<=Date.now())return null;
+  return {resource,config:c,allocationId:resource.providerRef,expiresAtMs:c.expiresAtMs};
+ }
  const resultFor=(scope:VerificationDatabaseScope,resourceId:string)=>Object.freeze({state:"migration-history-verified-unpromoted" as const,ownerId:scope.ownerId,projectId:scope.projectId,sourceVersion:scope.sourceVersion,attemptId:scope.attemptId,snapshotSha256,resourceId,checkpointSha256:prepared.checkpointSha256,workspaceSha256:prepared.workspaceSha256});
  async function readSucceeded(scope:VerificationDatabaseScope,resourceId:string){
   const row=await client.buildRun.findFirst({where:{id:scope.attemptId,buildProjectId:scope.projectId,sourceVersion:scope.sourceVersion,operation:"migrate",provider:MIGRATION_PROVIDER,status:"succeeded"},select:{meta:true}});
   const meta=row?.meta;
   return !!(meta&&typeof meta==="object"&&!Array.isArray(meta)&&meta.kind===MIGRATION_PROVIDER&&meta.ownerId===scope.ownerId&&meta.resourceId===resourceId&&meta.snapshotSha256===snapshotSha256&&typeof meta.bindingFingerprint==="string"&&/^[a-f0-9]{64}$/.test(meta.bindingFingerprint)&&JSON.stringify(parseExpectedMigrationHistory(meta.history))===JSON.stringify(history));
  }
+ /** Recognize only a completed, authenticated copy whose first migration has
+  * never been admitted. Allocation alone, partial copy and unknown DDL are not
+  * recoverable here. This is observation, not a dispatch/credential grant. */
+ async function readCopyAwaitingMigration(attemptId:string){
+  if(!copyPlan)return null;
+  const {scope,authorize}=scopedAttempt(attemptId);
+  const read=()=>readResources(attemptId);
+  const noClaims=async()=>!await client.buildRun.findFirst({where:{id:attemptId},select:{id:true}})&&!await client.buildRun.findFirst({where:{id:`runtime:${attemptId}`},select:{id:true}});
+  if(!await authorize(scope)||!await noClaims())return null;
+  const resources=await read(),bound=boundResource(scope,resources[0]);
+  if(resources.length!==1||!bound)return null;
+  const {resource,config:c,allocationId,expiresAtMs}=bound;
+  const {parseExistingDataCopyPlan,readExistingDataCopy}=await import("./standaloneExistingDataVerification");
+  if(!isDeepStrictEqual(parseExistingDataCopyPlan(c.existingDataVerification),copyPlan))return null;
+  const admin=configuredStandaloneDatabaseAdmin(process.env);
+  if(c.clusterSystemId!==admin.fence.applicationSystemId)return null;
+  // Observation only. The execution path independently runs cluster admission
+  // before rechecking the copied database and issuing its first migration.
+  const {readActiveStandaloneRuntimePlan}=await import("./standaloneActiveRuntimePlan");
+  const active=await readActiveStandaloneRuntimePlan(client,scope);
+  if(!active||active.executionId!==input.executionId||active.checkpointSha256!==prepared.checkpointSha256||active.operationId!==prepared.operationId)return null;
+  const copy=await readExistingDataCopy(client,scope,resource.id,allocationId,copyPlan,process.env);
+  if(!copy||copy.evidence.clusterSystemId!==admin.fence.applicationSystemId||!await noClaims()||!isDeepStrictEqual(resources,await read())||!isDeepStrictEqual(active,await readActiveStandaloneRuntimePlan(client,scope))||expiresAtMs<=Date.now()||!await authorize(scope))return null;
+  return {resourceId:resource.id,allocationId,resource,active,evidenceSeal:copy.evidence.seal,recoverySeal:copy.recoveryArchive.seal};
+ }
+ async function canResumeCopiedMigration(attemptId:string){
+  try{return !!await readCopyAwaitingMigration(attemptId);}catch{return false;}
+ }
  /** A lost reply is not permission to repeat DDL. Recover the exact succeeded
   * journal only, never claim current database behavior or grant runtime access. */
  async function observeScopedMigration(attemptId:string){
   const {scope,authorize}=scopedAttempt(attemptId);
   need(await authorize(scope));
-  const readResources=()=>client.buildResource.findMany({where:resourceWhere(attemptId),select:{id:true,status:true,config:true,providerRef:true}});
-  const [resources,existing]=await Promise.all([readResources(),client.buildRun.findFirst({where:{id:attemptId},select:{id:true}})]);
+  const [resources,existing]=await Promise.all([readResources(attemptId),client.buildRun.findFirst({where:{id:attemptId},select:{id:true}})]);
   need(resources.length<=1,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
   const resource=resources[0];
   await prepared.assertCurrent();
   if(!resource&&!existing){need(await authorize(scope));return null;}
-  const c=resource?.config;
-  need(resource&&existing&&resource.status==="ready"&&typeof resource.providerRef==="string"&&/^[a-f0-9]{32}$/.test(resource.providerRef)&&c&&typeof c==="object"&&!Array.isArray(c)&&
-    !("syntheticBrowserDebug" in c)&&c.schemaVersion===1&&c.environment==="verification"&&c.ownerId===scope.ownerId&&c.allocationId===resource.providerRef&&c.attemptId===attemptId&&c.sourceVersion===scope.sourceVersion&&c.snapshotSha256===snapshotSha256&&typeof c.expiresAtMs==="number"&&Number.isSafeInteger(c.expiresAtMs)&&c.expiresAtMs>Date.now(),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+  if(resource&&!existing&&await readCopyAwaitingMigration(attemptId))return null;
+  const bound=boundResource(scope,resource);
+  need(bound&&existing,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+  const {resource:retained,config:c,allocationId,expiresAtMs}=bound;
   const admin=configuredStandaloneDatabaseAdmin(process.env);
   need(c.clusterSystemId===admin.fence.applicationSystemId,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
   await verifyStandaloneDatabaseAdmission(client,admin);
   if(copyPlan){
    const {parseExistingDataCopyPlan,readExistingDataCopy}=await import("./standaloneExistingDataVerification");
    const {isDeepStrictEqual}=await import("node:util");
-   need(isDeepStrictEqual(parseExistingDataCopyPlan(c.existingDataVerification),copyPlan)&&await readExistingDataCopy(client,scope,resource.id,resource.providerRef,copyPlan,process.env),"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
+   need(isDeepStrictEqual(parseExistingDataCopyPlan(c.existingDataVerification),copyPlan)&&await readExistingDataCopy(client,scope,retained.id,allocationId,copyPlan,process.env),"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
   }
-  need(await readSucceeded(scope,resource.id)&&await authorize(scope),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
-  const current=await readResources();
-  need(current.length===1&&candidateCommitRequestDigest(current[0])===candidateCommitRequestDigest(resource)&&c.expiresAtMs>Date.now()&&await authorize(scope),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
-  return resultFor(scope,resource.id);
+  need(await readSucceeded(scope,retained.id)&&await authorize(scope),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+  const current=await readResources(attemptId);
+  need(current.length===1&&candidateCommitRequestDigest(current[0])===candidateCommitRequestDigest(retained)&&expiresAtMs>Date.now()&&await authorize(scope),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+  return resultFor(scope,retained.id);
  }
  async function executeScopedMigration(attemptId:string) {
   need(!started);
@@ -129,13 +164,15 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
     client.buildResource.findFirst({where:resourceWhere(attemptId),select:{id:true}}),
     client.buildRun.findFirst({where:{id:attemptId},select:{id:true}}),
   ]);
-  need(!prior&&!run,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+  need(!run,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+  const retained=prior?await readCopyAwaitingMigration(attemptId):null;
+  need(!prior||retained,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
   const admin=await (async()=>{
    try{const a=configuredStandaloneDatabaseAdmin(process.env);await verifyStandaloneDatabaseAdmission(client,a);return a;}
    catch{throw Error("APP_DATABASE_VERIFICATION_DISPATCH_DENIED");}
   })();
   need(await authorize(scope));
-  if(copyPlan){
+  if(copyPlan&&!retained){
    const {existingDataVerificationConfigured}=await import("./standaloneExistingDataVerification");
    const {configuredRecoveryArchive,preflightRecoveryArchive}=await import("./standaloneExistingDataRecoveryArchive");
    const {readActiveStandaloneRuntimePlan}=await import("./standaloneActiveRuntimePlan");
@@ -145,31 +182,47 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
    need(await authorize(scope),"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
   }
   try {
-   const journal=copyPlan?createStandaloneDatabaseJournal(client,undefined,{scope,...copyPlan}):createStandaloneDatabaseJournal(client);
-   const allocation=await ensureVerificationDatabase({scope,authorize,journal,connect:admin.connect,fence:admin.fence});
-   need(allocation.state==="ready"&&allocation.resourceId&&await authorize(scope));
-   if(copyPlan){
-    const {prepareExistingDataVerificationCopy}=await import("./standaloneExistingDataVerification");
-    const {readActiveStandaloneRuntimePlan}=await import("./standaloneActiveRuntimePlan");
-    const active=await readActiveStandaloneRuntimePlan(client,scope);
-    need(active&&active.executionId===input.executionId&&active.checkpointSha256===prepared.checkpointSha256&&active.operationId===prepared.operationId,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
-    const {isDeepStrictEqual}=await import("node:util");
-    // Snapshot copy is read-only on the original. Close preview sessions while taking
-    // the consistent copy; release this temporary barrier before candidate execution.
-    // Persistent DDL uses the separate non-expiring migration drain below.
-    const {requireRunnerActorKey}=await import("../server/runnerActorKey");
-    const {drainTrustedReactProjectPreviewsAtRunner,releaseTrustedReactProjectPreviewDrainAtRunner}=await import("./reactPreviewRunnerClient");
-    const actorKey=await requireRunnerActorKey(scope.ownerId);
-    const drain=await drainTrustedReactProjectPreviewsAtRunner({actorKey,buildProjectId:scope.projectId});
-    need(drain.ok===true&&typeof drain.drainId==="string"&&drain.drainId.length>0,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
-    try{await prepareExistingDataVerificationCopy({client,scope,resourceId:allocation.resourceId,admin,plan:copyPlan,authorize:async()=>await authorize(scope)&&isDeepStrictEqual(active,await readActiveStandaloneRuntimePlan(client,scope)),env:process.env});}
-    finally{const released=await releaseTrustedReactProjectPreviewDrainAtRunner({actorKey,buildProjectId:scope.projectId,drainId:drain.drainId});need(released.ok===true,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");}
+   let resourceId:string;
+   if(retained){
+    need(copyPlan);
+    const {confirmRunnerQuiescent}=await import("./standaloneSyntheticBrowserDebug");
+    need(await confirmRunnerQuiescent(scope),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+    const stillReady=async()=>await authorize(scope)&&isDeepStrictEqual(retained,await readCopyAwaitingMigration(attemptId));
+    const {assertCopiedBaselinePreserved}=await import("./standaloneExistingDataVerification");
+    // The source copy is never repeated. Recheck the exact archive, the
+    // isolated baseline, and absence of a migration/runtime claim before the
+    // existing authority performs its unique first migration admission.
+    await assertCopiedBaselinePreserved({client,scope,resourceId:retained.resourceId,allocationId:retained.allocationId,admin,plan:copyPlan,env:process.env,authorize:stillReady});
+    need(await stillReady(),"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
+    resourceId=retained.resourceId;
+   }else{
+    const journal=copyPlan?createStandaloneDatabaseJournal(client,undefined,{scope,...copyPlan}):createStandaloneDatabaseJournal(client);
+    const allocation=await ensureVerificationDatabase({scope,authorize,journal,connect:admin.connect,fence:admin.fence});
+    need(allocation.state==="ready"&&allocation.resourceId&&await authorize(scope));
+    resourceId=allocation.resourceId;
+    if(copyPlan){
+     const {prepareExistingDataVerificationCopy}=await import("./standaloneExistingDataVerification");
+     const {readActiveStandaloneRuntimePlan}=await import("./standaloneActiveRuntimePlan");
+     const active=await readActiveStandaloneRuntimePlan(client,scope);
+     need(active&&active.executionId===input.executionId&&active.checkpointSha256===prepared.checkpointSha256&&active.operationId===prepared.operationId,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
+     const {isDeepStrictEqual}=await import("node:util");
+     // Snapshot copy is read-only on the original. Close preview sessions while taking
+     // the consistent copy; release this temporary barrier before candidate execution.
+     // Persistent DDL uses the separate non-expiring migration drain below.
+     const {requireRunnerActorKey}=await import("../server/runnerActorKey");
+     const {drainTrustedReactProjectPreviewsAtRunner,releaseTrustedReactProjectPreviewDrainAtRunner}=await import("./reactPreviewRunnerClient");
+     const actorKey=await requireRunnerActorKey(scope.ownerId);
+     const drain=await drainTrustedReactProjectPreviewsAtRunner({actorKey,buildProjectId:scope.projectId});
+     need(drain.ok===true&&typeof drain.drainId==="string"&&drain.drainId.length>0,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");
+     try{await prepareExistingDataVerificationCopy({client,scope,resourceId:allocation.resourceId,admin,plan:copyPlan,authorize:async()=>await authorize(scope)&&isDeepStrictEqual(active,await readActiveStandaloneRuntimePlan(client,scope)),env:process.env});}
+     finally{const released=await releaseTrustedReactProjectPreviewDrainAtRunner({actorKey,buildProjectId:scope.projectId,drainId:drain.drainId});need(released.ok===true,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");}
+    }
    }
    const receipt=await executeScopedVerificationMigrationAtRunner({ownerId:scope.ownerId,attemptId,request});
    need(receipt.state==="migration-history-verified"&&receipt.projectId===scope.projectId&&receipt.sourceVersion===scope.sourceVersion&&receipt.attemptId===attemptId&&receipt.snapshotSha256===snapshotSha256);
-   need(await readSucceeded(scope,allocation.resourceId));
+   need(await readSucceeded(scope,resourceId));
    need(await authorize(scope));
-   return resultFor(scope,allocation.resourceId);
+   return resultFor(scope,resourceId);
   }catch{throw Error("APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");}
  }
  async function observeScopedRuntime(attemptId:string,browserChecks:unknown){
@@ -361,5 +414,5 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
    confirm:async(resourceId)=>{const binding=await client.$transaction(tx=>lockDevelopmentMigrationReadiness(tx,{...scope,snapshotSha256,history,applicationSystemId:admin.fence.applicationSystemId}));need(binding.id===`development:${developmentAttemptId}`&&binding.expected.resourceId===resourceId,"APP_DATABASE_DEVELOPMENT_MIGRATION_RECONCILIATION_REQUIRED");},
    beforePromotion:async()=>{await beforePromotion();await current();},promote:()=>saveScopedSourcePromotion(verificationAttemptId,browserChecks)});
  }
- return Object.freeze({state:"migration-candidate-unverified" as const,ownerId:prepared.ownerId,projectId:prepared.projectId,sourceVersion:prepared.baseVersion,checkpointSha256:prepared.checkpointSha256,workspaceSha256:prepared.workspaceSha256,snapshotSha256,migrationCount:history.length,initialDevelopmentEligible:!prepared.savedHasMigrationSql&&copyPlan===null,existingDevelopmentEligible,verificationPlan:prepared.verificationPlan,executeScopedCompilerPreflight,observeScopedMigration,executeScopedMigration,observeScopedRuntime,observeScopedBrowserRejection,executeScopedRuntime,executeScopedBrowserDebug,issueScopedDevelopmentMigration,saveScopedSourcePromotion,assertScopedInitialDevelopmentAdmission,applyScopedInitialDevelopment});
+ return Object.freeze({state:"migration-candidate-unverified" as const,ownerId:prepared.ownerId,projectId:prepared.projectId,sourceVersion:prepared.baseVersion,checkpointSha256:prepared.checkpointSha256,workspaceSha256:prepared.workspaceSha256,snapshotSha256,migrationCount:history.length,initialDevelopmentEligible:!prepared.savedHasMigrationSql&&copyPlan===null,existingDevelopmentEligible,verificationPlan:prepared.verificationPlan,executeScopedCompilerPreflight,observeScopedMigration,canResumeCopiedMigration,executeScopedMigration,observeScopedRuntime,observeScopedBrowserRejection,executeScopedRuntime,executeScopedBrowserDebug,issueScopedDevelopmentMigration,saveScopedSourcePromotion,assertScopedInitialDevelopmentAdmission,applyScopedInitialDevelopment});
 }

@@ -14,7 +14,7 @@ function setup(failure?:unknown){
   });
   const handler=makeNativeDevelopmentFetchRoute({enabled:()=>true,actorKey:()=>actorKey,fetch:fetch as never});
   return async()=>{
-    const req={params:{previewId},body} as unknown as Request;
+    const req={params:{previewId},body,header:vi.fn(()=>"11111111-1111-4111-8111-111111111111")} as unknown as Request;
     let status=200,payload:unknown;
     const headers=new Map<string,string>();
     const res={status:(value:number)=>{status=value;return res;},
@@ -36,9 +36,9 @@ describe("native development application transport boundary",()=>{
     expect(result.headers.get("Retry-After")).toBe(stage==="queue_capacity"?"1":undefined);
   });
 
-  it("keeps authorization and identity failures indistinguishable",async()=>{
+  it("keeps authorization and identity failures indistinguishable while classifying stale routing",async()=>{
     expect(await setup(Error("private authority detail"))()).toMatchObject({
-      status:404,payload:{ok:false,code:"NOT_FOUND"},
+      status:410,payload:{ok:false,code:"PREVIEW_ROUTE_STALE"},
     });
   });
 });

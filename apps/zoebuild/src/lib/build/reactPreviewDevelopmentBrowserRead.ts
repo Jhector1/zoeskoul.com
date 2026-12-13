@@ -1,8 +1,10 @@
 import "server-only";
 
 import { requireOwnedReactPreviewHead, ReactPreviewRequestError } from "@/lib/build/reactPreviewServer";
+import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import { createNativePreviewAdmissionChallenge, NATIVE_PREVIEW_ADMISSION_PATH } from "./reactPreviewApplicationAdmission";
 import { nativePreviewApplicationOrigin, resolveNativePreviewOriginConfig } from "./reactPreviewApplicationOrigin";
+import {proxyNativeDevelopmentApplicationAtRunner} from "./reactPreviewRunnerClient";
 
 /** Mint the one-time POST admission challenge for the project's stable native
  * application origin. No renderable URL contains a credential. */
@@ -11,6 +13,7 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
   buildProjectId:string;
   previewId:string;
   sourceVersion:number;
+  requestId?:string;
 }>) {
   if(!input.access.userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED","Unauthorized.",401);
@@ -30,6 +33,22 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
       if(error instanceof ReactPreviewRequestError&&error.code==="BUILD_PREVIEW_ORIGIN_PROVISIONING")throw error;
       throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
     }
+  }
+  // A grant is renderable only after the exact lease answers an idempotent
+  // HTTP probe under current runtime/database authority. This also converts a
+  // stale ingress identity into the canonical bounded lifecycle recovery path
+  // before the editor declares the document ready. Never probe by replaying an
+  // application mutation.
+  try{
+    const host=new URL(documentUrl).hostname;
+    const actorKey=await requireRunnerActorKey(input.access.userId);
+    const probe=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:input.previewId,
+      buildProjectId:input.buildProjectId,sourceVersion:input.sourceVersion,requestId:input.requestId,
+      request:{operation:"native-application-http",path:"/",method:"HEAD",accept:"text/html",contentType:"",cookie:"",range:"",host,origin:new URL(documentUrl).origin,serverFn:false,bodyBase64:""}});
+    if(probe.sourceVersion!==input.sourceVersion||probe.response.status<200||probe.response.status>=400)
+      throw new Error("Preview unavailable.");
+  }catch{
+    throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
   }
   const challengeToken=await createNativePreviewAdmissionChallenge({
     userId:input.access.userId,

@@ -12,7 +12,7 @@ import {verificationRetryDraftDigest,canRetryVerificationOnly} from "./zoeVerifi
 
 type Input=Readonly<{userId:string;projectId:string;operationUuid:string;sourceVersion:number;sessionHash:string;funding:GenerationGrant["funding"];checkpointSha256:string;autoApplyVerified:boolean}>;
 const conflict=()=>new ZoeGenerationSubmissionError("GENERATION_SUBMISSION_CONFLICT");
-/** Only the exact ordinary final verification candidate can enter this command.
+/** Only an exact final verification candidate can enter this command.
  * No model invocation or checkpoint modification is performed on admission. */
 export async function retrySavedVerification(client:PrismaClient,input:Input){
  if(!/^[a-f0-9]{64}$/.test(input.checkpointSha256)||!/^[a-f0-9]{64}$/.test(input.sessionHash)||!Number.isSafeInteger(input.sourceVersion)||input.sourceVersion<0)throw conflict();
@@ -30,7 +30,7 @@ export async function retrySavedVerification(client:PrismaClient,input:Input){
       const prior=await tx.$queryRaw<Array<{status:string;errorCode:string|null}>>`SELECT status::text AS status,"errorCode" FROM "BuildRun" WHERE "buildProjectId"=${scope.projectId} AND id<>${scope.rowId} AND operation='ai_edit' AND meta->>'kind'='zoe-agent-execution-v1' AND meta->>'userId'=${scope.userId} AND meta->>'operationId'=${scope.operationId} AND meta->>'sourceVersion'=${String(scope.sourceVersion)} ORDER BY "createdAt" DESC,id DESC LIMIT 1`;
       if(prior.length!==1||!["failed","succeeded"].includes(prior[0]!.status)||prior[0]!.errorCode!==null)throw conflict();
       if(await readGenerationAuthority(tx,{userId:scope.userId,sessionHash:input.sessionHash})!=="active")throw conflict();
-      const exact=await tx.$queryRaw<Array<{contentSha256:string}>>`SELECT "contentSha256" FROM "ZoeBuildAgentCheckpoint" WHERE "buildProjectId"=${scope.projectId} AND "userId"=${scope.userId} AND "operationId"=${scope.operationId} AND "sourceVersion"=${scope.sourceVersion} AND phase='verification-pending' AND "commitOutcome" IS NULL FOR UPDATE`;
+      const exact=await tx.$queryRaw<Array<{contentSha256:string}>>`SELECT "contentSha256" FROM "ZoeBuildAgentCheckpoint" WHERE "buildProjectId"=${scope.projectId} AND "userId"=${scope.userId} AND "operationId"=${scope.operationId} AND "sourceVersion"=${scope.sourceVersion} AND phase=${checkpoint.draft.state.phase} AND "commitOutcome" IS NULL FOR UPDATE`;
       if(exact.length!==1||exact[0]!.contentSha256!==input.checkpointSha256)throw conflict();
     }});
   return {executionId:scope.rowId,state:"accepted" as const,verificationOnly:true as const};

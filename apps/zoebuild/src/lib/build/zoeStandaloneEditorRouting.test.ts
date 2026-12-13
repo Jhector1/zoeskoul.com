@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
 import {parseZoeSemanticIntent,zoeSemanticIntentSchema} from "./zoeSemanticIntent";
-import {readStandaloneDraftProject,selectStandaloneDraftLane} from "./zoeStandaloneDraftAuthority";
+import {readStandaloneApplicationIdentity,readStandaloneDraftProject,selectStandaloneDraftLane} from "./zoeStandaloneDraftAuthority";
 import {readFileSync} from "node:fs";
 const scope={ownerId:"owner",projectId:"inventory",sourceVersion:2};
 const env={};
@@ -42,6 +42,19 @@ describe("scoped standalone editor routing",()=>{
   expect(selectStandaloneDraftLane(input,env)).toBe("standalone");
   for(const change of [{metered:false},{fixture:false},{incompatible:true},{storedScope:"ordinary" as const}])expect(selectStandaloneDraftLane({...input,...change},env)).toBe("denied");
  });
+ it("routes a normal styling edit through standalone verification when the owned app has a managed development database",async()=>{
+  const find=vi.fn().mockResolvedValue({id:scope.projectId,resources:[{id:"database_1"}]});
+  expect(await readStandaloneApplicationIdentity(db(find),scope,env)).toBe(true);
+  expect(find).toHaveBeenCalledWith({where:{id:scope.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:scope.ownerId,visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:2}},select:{id:true,resources:{where:{type:"database",provider:"zoebuild-independent-postgres-v1",status:{not:"deleted"},config:{path:["environment"],equals:"development"}},select:{id:true},take:2}}});
+  const edit={...scope,requested:false,resume:false,storedScope:"none" as const,metered:true,fixture:true,incompatible:false,existingApplication:true};
+  expect(selectStandaloneDraftLane(edit,env)).toBe("standalone");
+  expect(selectStandaloneDraftLane({...edit,incompatible:true},env)).toBe("denied");
+ });
+ it("does not infer standalone identity from an unowned, stale or database-free project",async()=>{
+  const find=vi.fn().mockResolvedValue({id:scope.projectId,resources:[]});
+  expect(await readStandaloneApplicationIdentity(db(find),scope,env)).toBe(false);
+  expect(await readStandaloneApplicationIdentity(db(find),{...scope,sourceVersion:0},env)).toBe(false);
+ });
  it("wires the original browser edit dispatcher while requiring exact funded repair admission without a fixture title",()=>{
   const read=(path:string)=>readFileSync(new URL(path,import.meta.url),"utf8");
   const intent=read("./zoeAssistantIntentService.ts");
@@ -65,7 +78,8 @@ describe("scoped standalone editor routing",()=>{
   expect(intent).toContain("await readStandaloneDraftProject(prisma,standaloneScope)");
   expect(shell).toContain("submitFreshZoeEditorCommand");
   expect(shell).not.toContain("control.fetchEdit(");
-  expect(edit).toContain("incompatible:!!placement||upgradeRequested||body?.agentImageGenerationRequired===true||requestedPage!==null});");
+  expect(edit).toContain("existingApplication:existingStandaloneApplication");
+  expect(edit).toContain("incompatible:!!placement||upgradeRequested||body?.agentImageGenerationRequired===true||!!savedRepair||(requestedPage!==null&&!existingStandaloneApplication)});");
   expect(edit).toContain("autoApplyRequested:body?.autoApplyVerified===true");
   expect(edit).toContain("if(body?.autoApplyVerified===true&&!autoContinueRequested&&!standaloneDraft&&!(project.sourceVersion===0&&resumeRequested))");
   expect(edit).toContain("!standaloneMigrationRequested||!resumeRequested||autoContinueRequested||body?.autoApplyVerified===true");

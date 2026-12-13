@@ -12,6 +12,8 @@ import {injectNativeIframeHmrBootstrap} from "./reactPreviewDevelopmentNativeIfr
 
 import {nativeMutationOriginAllowed,nativeApplicationSetCookie,nativePreviewRedirect,nativeResponseHasBody,readBoundedNativeBody} from "./reactPreviewNativeHttpPolicy";
 
+import {NATIVE_PREVIEW_HEALTH_PATH} from "./reactPreviewExternalNavigationProtocol";
+
 const MAX_BODY=256*1024;
 const METHODS=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]);
 const BROWSER_FETCH_SITES=new Set(["same-origin","same-site","cross-site","none"]);
@@ -39,6 +41,7 @@ async function exactProject(input:Readonly<{userId:string;buildProjectId:string;
 }
 
 export async function admitNativePreviewApplication(request:Request,buildProjectId:string,host:string):Promise<Response> {
+  const requestId=crypto.randomUUID();
   const config=resolveNativePreviewOriginConfig();
   if(request.method!=="POST"||request.headers.get("origin")!==config.editorOrigin||
       request.headers.get("content-type")?.split(";",1)[0].trim().toLowerCase()!=="application/x-www-form-urlencoded")
@@ -55,7 +58,7 @@ export async function admitNativePreviewApplication(request:Request,buildProject
     await exactProject(consumed.identity);
     const actorKey=await requireRunnerActorKey(consumed.identity.userId);
     const probe=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:consumed.identity.previewId,
-      buildProjectId,sourceVersion:consumed.identity.sourceVersion,request:{operation:"native-application-http",path:"/",method:"HEAD",
+      buildProjectId,sourceVersion:consumed.identity.sourceVersion,requestId,request:{operation:"native-application-http",path:"/",method:"HEAD",
         accept:"text/html",contentType:"",cookie:"",range:"",host,origin:nativePreviewApplicationOrigin(buildProjectId,config),serverFn:false,bodyBase64:""}});
     if(probe.sourceVersion!==consumed.identity.sourceVersion||probe.response.status<200||probe.response.status>=400)throw new Error("Preview unavailable.");
     const headers=new Headers({"Cache-Control":"no-store","Location":consumed.identity.requestedPath,
@@ -69,6 +72,7 @@ export async function admitNativePreviewApplication(request:Request,buildProject
 }
 
 export async function serveNativePreviewApplication(request:Request,buildProjectId:string,host:string,pathname:string,search:string):Promise<Response> {
+  const requestId=crypto.randomUUID();
   if(!METHODS.has(request.method))return new Response(null,{status:405,headers:{Allow:[...METHODS].join(", ")}});
   const config=resolveNativePreviewOriginConfig(),applicationOrigin=nativePreviewApplicationOrigin(buildProjectId,config);
   const fetchSite=request.headers.get("sec-fetch-site");
@@ -83,6 +87,8 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   if(!project||project.sourceVersion<grant.sourceVersionFloor)return new Response("Preview unavailable.",{status:404,headers:{"Cache-Control":"no-store"}});
   const identity={userId:grant.userId,buildProjectId,previewId:grant.previewId,sourceVersion:project.sourceVersion};
   try{await checkDurablePreviewGrant(token,identity);}catch{return new Response("Preview access denied.",{status:403,headers:{"Cache-Control":"no-store"}});}
+  const healthProbe=pathname===NATIVE_PREVIEW_HEALTH_PATH;
+  if(healthProbe&&(request.method!=="HEAD"||search!==""||fetchSite!=="same-origin"))return new Response(null,{status:403,headers:{"Cache-Control":"no-store"}});
   let path:string,bodyBase64="";
   let failureStage="request-target";
   let runnerStatus:number|null=null;
@@ -102,12 +108,12 @@ export async function serveNativePreviewApplication(request:Request,buildProject
         verify:async()=>{
           const actorKey=await requireRunnerActorKey(grant.userId);
           const probe=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:grant.previewId,buildProjectId,
-            sourceVersion:identity.sourceVersion,signal:request.signal,request:{operation:"native-application-http",path:"/",method:"HEAD",accept:"text/html",contentType:"",cookie:"",range:"",host,origin:applicationOrigin,serverFn:false,bodyBase64:""}});
+            sourceVersion:identity.sourceVersion,signal:request.signal,requestId,request:{operation:"native-application-http",path:"/",method:"HEAD",accept:"text/html",contentType:"",cookie:"",range:"",host,origin:applicationOrigin,serverFn:false,bodyBase64:""}});
           if(probe.sourceVersion!==identity.sourceVersion||probe.response.status<200||probe.response.status>=400)throw new Error("stale");
           await recheck();
         },complete:async()=>{await recheck();await touchDurablePreviewGrant(token,identity);}});
     }
-    path=normalizeNativePreviewRequestTarget(pathname,search);
+    path=healthProbe?"/":normalizeNativePreviewRequestTarget(pathname,search);
     failureStage="request-body";
     if(!["GET","HEAD","OPTIONS"].includes(request.method)){
       const body=Buffer.from(await readBoundedNativeBody(request,MAX_BODY));
@@ -117,18 +123,20 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     const actorKey=await requireRunnerActorKey(grant.userId);
     failureStage="runner-fetch";
     const result=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:grant.previewId,buildProjectId,
-      sourceVersion:project.sourceVersion,signal:request.signal,request:{operation:"native-application-http",path,method:request.method,
+      sourceVersion:project.sourceVersion,signal:request.signal,requestId,request:{operation:"native-application-http",path,method:request.method,
         accept:(request.headers.get("accept")??"*/*").slice(0,256),contentType:(request.headers.get("content-type")??"").slice(0,180),
-        cookie:applicationCookieHeader(request.headers.get("cookie")),range:(request.headers.get("range")??"").slice(0,180),
-        host,origin:applicationOrigin,serverFn:request.headers.get("x-tsr-serverfn")==="true",bodyBase64,
+        cookie:healthProbe?"":applicationCookieHeader(request.headers.get("cookie")),range:(request.headers.get("range")??"").slice(0,180),
+        host,origin:applicationOrigin,serverFn:!healthProbe&&request.headers.get("x-tsr-serverfn")==="true",bodyBase64,
         ...(fetchSite===null?{}:{fetchSite})}});
     failureStage="runner-revision";
     if(result.sourceVersion!==project.sourceVersion)throw new Error("stale");
     failureStage="saved-head";
     const after=await requireOwnedReactPreviewHead({access:{userId:grant.userId,entitlements:[]},buildProjectId});
     if(after.sourceVersion!==project.sourceVersion)throw new Error("stale");
+    if(healthProbe&&(result.response.status<200||result.response.status>=400))return new Response(null,{status:503,headers:{"Cache-Control":"no-store","X-Request-Id":requestId}});
     failureStage="grant-touch";
     await touchDurablePreviewGrant(token,identity);
+    if(healthProbe)return new Response(null,{status:204,headers:{"Cache-Control":"no-store","X-ZoeBuild-Preview-Version":String(identity.sourceVersion),"X-Request-Id":requestId}});
     failureStage="response-headers";
     const headers=new Headers({"Cache-Control":"private, no-store","Referrer-Policy":"same-origin",
       "X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin"});
@@ -152,15 +160,17 @@ export async function serveNativePreviewApplication(request:Request,buildProject
       if(typeof status==="number"&&Number.isInteger(status)&&status>=400&&status<=599)runnerStatus=status;
     }
     const resource=pathname.startsWith("/node_modules/")?"dependency":pathname.startsWith("/@vite/")||pathname.startsWith("/@id/")||pathname.startsWith("/@fs/")?"vite":pathname==="/"?"root":"application";
-    console.warn("[ZOE-NATIVE-GATEWAY-FAILURE]",{stage:failureStage,resource,runnerStatus,elapsedMs:Math.round(performance.now()-started)});
+    console.warn("[ZOE-NATIVE-GATEWAY-FAILURE]",{requestId,sourceVersion:identity.sourceVersion,stage:failureStage,resource,runnerStatus,elapsedMs:Math.round(performance.now()-started)});
     // Preserve only the native transport's fixed temporary status. Never
     // return Runner authorization errors or retry a possibly applied POST.
     const runnerError=failureStage === "runner-fetch" && error instanceof RunnerHttpError ? error : null;
     const databaseUnavailable=runnerError?.code==="PREVIEW_DATABASE_UNAVAILABLE"&&runnerStatus===503;
+    const staleRoute=runnerError?.code==="PREVIEW_ROUTE_STALE"&&runnerStatus===410;
     const temporaryTransport = runnerError?.code === "PREVIEW_TRANSPORT_UNAVAILABLE" || databaseUnavailable;
-    const status = temporaryTransport && (runnerStatus === 503 || runnerStatus === 504) ? runnerStatus : 502;
-    const headers = new Headers({"Cache-Control":"no-store"});
+    const status = staleRoute ? 503 : temporaryTransport && (runnerStatus === 503 || runnerStatus === 504) ? runnerStatus : 502;
+    const headers = new Headers({"Cache-Control":"no-store","X-Request-Id":requestId});
     if (status === 503 && (request.method === "GET" || request.method === "HEAD")) headers.set("Retry-After","1");
+    if(staleRoute)headers.set("X-ZoeBuild-Preview-Recovery","stale-route");
     return new Response(databaseUnavailable?"The application database is temporarily unavailable. Try again shortly.":"Preview unavailable.",{status,headers});
   }
 }

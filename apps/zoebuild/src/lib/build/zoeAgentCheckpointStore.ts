@@ -1,3 +1,4 @@
+import {prepareStandaloneVerificationRecovery,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import {assertSavedRepairCheckpoint} from "./zoeSavedRepairScope";
 import {assertDurablePlacementDraft,placementCheckpointRequestParts} from "./zoeDurableMediaPlacement";
 import {pendingShopifyContentApproval,SHOPIFY_APPROVAL_ACTION} from "./zoeShopifyApproval";
@@ -188,8 +189,10 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
   const draftFor=(state:ZoeAgentCheckpointState):ZoeAgentCheckpointDraft=>({format:1,userRequest:input.userRequest,
     conversation:input.conversation,requestedPage:input.requestedPage,
     ...(input.funding ? {funding:input.funding} : {}),...(input.placementReceipt?{placementReceipt:input.placementReceipt}:{}),...(input.savedRepair?{savedRepair:input.savedRepair}:{}),state});
-  async function preserve(state:ZoeAgentCheckpointState, previousVerification?:ZoeAgentCheckpointState, existingMediaUpgrade=false, retainStandalonePreparation=false,repairEvidence?:StandaloneBrowserRepairEvidence|Readonly<{kind:"compiler-preflight";snapshotSha256:string;full?:readonly StandaloneFullCompilerLocation[]}>|Readonly<{kind:"compiler-repair-finalization"}>|Readonly<{kind:"standalone-repair-finalization"}>):Promise<void> {
-      if(repairEvidence){
+  async function preserve(state:ZoeAgentCheckpointState, previousVerification?:ZoeAgentCheckpointState, existingMediaUpgrade=false, retainStandalonePreparation=false,repairEvidence?:StandaloneBrowserRepairEvidence|Readonly<{kind:"compiler-preflight";snapshotSha256:string;full?:readonly StandaloneFullCompilerLocation[]}>|Readonly<{kind:"compiler-repair-finalization"}>|Readonly<{kind:"standalone-repair-finalization"}>,standaloneRecovery=false):Promise<void> {
+      if(standaloneRecovery){
+        if(!previousVerification||existingMediaUpgrade||retainStandalonePreparation||repairEvidence||!input.funding||input.savedRepair||input.placementReceipt||scope.sourceVersion<1||!isZoeOperationUuid(input.executionId)||JSON.stringify(state)!==JSON.stringify(prepareStandaloneVerificationRecovery(previousVerification)))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+      }else if(repairEvidence){
         if(!previousVerification||existingMediaUpgrade||retainStandalonePreparation||!input.funding||JSON.stringify(state)!==JSON.stringify("kind" in repairEvidence?(repairEvidence.kind==="compiler-repair-finalization"?finalizeStandaloneCompilerRepair(previousVerification):repairEvidence.kind==="standalone-repair-finalization"?finalizeStandaloneRepair(previousVerification):reopenStandaloneCompilerPreflight(previousVerification,repairEvidence.snapshotSha256,repairEvidence.full)):reopenStandaloneBrowserRepair(previousVerification,repairEvidence)))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
       }else if(retainStandalonePreparation){
         if(!previousVerification||existingMediaUpgrade||!input.funding||previousVerification.standaloneDependencyPreparation!==undefined||!state.standaloneDependencyPreparation||
@@ -230,7 +233,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
         }
         const exactUpgrade=existingMediaUpgrade && canUpgradeZoeAgentExistingMedia(previousVerification) &&
           JSON.stringify(state)===JSON.stringify(upgradeZoeAgentExistingMediaState(previousVerification));
-        if(existingMediaUpgrade ? !exactUpgrade : ((!beginIntermediate && !beginVerificationRetry && !finishVerification && !refreshPause && !finishImage && !refreshReceipt && !retainStandalonePreparation && !repairEvidence) ||
+        if(!standaloneRecovery && (existingMediaUpgrade ? !exactUpgrade : ((!beginIntermediate && !beginVerificationRetry && !finishVerification && !refreshPause && !finishImage && !refreshReceipt && !retainStandalonePreparation && !repairEvidence) ||
           (previousVerification.pendingImage!==undefined && !finishImage) ||
           previousVerification.mediaGeneration!==state.mediaGeneration ||
           previousVerification.nextStep!==state.nextStep || previousVerification.mediaReuse!==state.mediaReuse ||
@@ -244,7 +247,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
           previousVerification.standaloneFunctionalTesting!==state.standaloneFunctionalTesting ||
           JSON.stringify(previousVerification.browserChecks)!==JSON.stringify(state.browserChecks) ||
           JSON.stringify(previousVerification.browserPlanCorrections)!==JSON.stringify(state.browserPlanCorrections) ||
-          JSON.stringify(previousVerification.stagedEdits)!==JSON.stringify(state.stagedEdits)))
+          JSON.stringify(previousVerification.stagedEdits)!==JSON.stringify(state.stagedEdits))))
           throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
         previousDigest=sha256(JSON.stringify(draftFor(previousVerification)));
       }
@@ -293,12 +296,23 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
           // request may already have a reservation/result at nextStep in either
           // funding lane, even if its checkpoint write was interrupted. Never
           // change that request's schema or skip/re-dispatch its paid ordinal.
-          if(existingMediaUpgrade||repairEvidence){
+          if(standaloneRecovery){
+            // The owner/project/execution and encrypted checkpoint are locked above.
+            // Require an actual prior terminal epoch and an exact managed development resource.
+            const prior=await tx.$queryRaw<Array<{id:string;status:string;completedAt:Date|null}>>`SELECT id,status::text AS status,"completedAt" FROM "BuildRun" WHERE "buildProjectId"=${scope.buildProjectId} AND id<>${input.executionId} AND operation='ai_edit' AND meta->>'kind'='zoe-agent-execution-v1' AND meta->>'userId'=${scope.userId} AND meta->>'operationId'=${scope.operationId} AND meta->>'sourceVersion'=${String(scope.sourceVersion)} ORDER BY "createdAt" DESC,id DESC LIMIT 1`;
+            if(prior.length!==1||!prior[0]!.completedAt||!["failed","succeeded","canceled"].includes(prior[0]!.status)||!await (await import("./zoeStandaloneDraftAuthority")).readStandaloneApplicationIdentity(tx,{ownerId:scope.userId,projectId:scope.buildProjectId,sourceVersion:scope.sourceVersion}))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+            // Check unresolved reservations across the original text operation,
+            // including hashed Free ordinals. Bound this narrow recovery transition.
+            if(state.nextStep>4096)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+            const freeKeys=[`${scope.operationId}:edit`,`${scope.operationId}:intent`,`${scope.operationId}:answer`,...Array.from({length:state.nextStep+1},(_,i)=>`${scope.operationId}:edit:step:${i}`)].map(key=>generationReservationKey(scope.userId,key,"free_generation"));
+            if(await tx.aiCreditReservation.count({where:{userId:scope.userId,status:"reserved",OR:[{idempotencyKey:{startsWith:`${scope.operationId}:`}},{idempotencyKey:{in:freeKeys}}]}}))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          }
+          if(existingMediaUpgrade||repairEvidence||standaloneRecovery){
             const operationKey=`${scope.operationId}:edit:step:${state.nextStep}`;
             const keys=[generationReservationKey(scope.userId,operationKey,undefined),
               generationReservationKey(scope.userId,operationKey,"free_generation")];
             if(await tx.aiCreditReservation.findFirst({where:{idempotencyKey:{in:keys}},select:{id:true}}))
-              throw new ZoeAgentCheckpointError(repairEvidence?"AGENT_CHECKPOINT_CONFLICT":"AGENT_CHECKPOINT_MEDIA_UPGRADE_RESERVED");
+              throw new ZoeAgentCheckpointError(repairEvidence||standaloneRecovery?"AGENT_CHECKPOINT_CONFLICT":"AGENT_CHECKPOINT_MEDIA_UPGRADE_RESERVED");
           }
           await tx.$executeRaw`INSERT INTO "ZoeBuildAgentCheckpoint" ("buildProjectId","userId","operationId","sourceVersion","requestSha256",
             "nextStep","phase","stagedFileCount","keyId","nonce","tag","ciphertext","contentSha256","updatedAt")
@@ -339,6 +353,17 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
         return preserve(state,previousVerification,false,false,{kind:"standalone-repair-finalization"});
       }
       return preserve(state,previousVerification);
+    },
+    /** Recover only a final ordinary candidate under the existing funded,
+     * exclusive execution. The global Runner build-slot probe is a quiescence
+     * check, not candidate success evidence. No old receipt is promoted. */
+    async recoverStandaloneVerification(previous:ZoeAgentCheckpointState):Promise<ZoeAgentCheckpointState>{
+      const state=prepareStandaloneVerificationRecovery(previous);
+      if(!state||!isZoeOperationUuid(input.executionId)||input.placementReceipt||input.savedRepair||!input.funding||scope.sourceVersion<1)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+      const {confirmRunnerQuiescent}=await import("./standaloneSyntheticBrowserDebug");
+      if(!await confirmRunnerQuiescent({ownerId:scope.userId,projectId:scope.buildProjectId,sourceVersion:scope.sourceVersion,attemptId:previous.verificationInterruption?.verificationId??input.executionId,snapshotSha256:verificationRetryDraftDigest(previous)}))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+      await preserve(state,previous,false,false,undefined,true);
+      return state;
     },
     /** Explicitly retire one provider-bound, unresolved ordinal without resolving
      * its hold. A supplied transaction belongs to the canonical admission so

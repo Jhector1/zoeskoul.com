@@ -51,3 +51,36 @@ describe("current evidence repair strategy",()=>{
    expect(accepted).toBeGreaterThan(0);expect(refused).toBeGreaterThan(0);
  });
 });
+
+
+describe("repeated compiler patterns across candidate revisions",()=>{
+ const oldDigest="b".repeat(64);
+ const diagnostic={path,code:"TS2307",line:4,column:2};
+ const failure=(digest:string,diagnostics:unknown[],action="standalone-compiler-preflight-rejected")=>({...reject(action,digest),response:{diagnostics}});
+ const prior=failure(oldDigest,[diagnostic]);
+ const current=failure(draftSha256,[{...diagnostic,line:12}]);
+ const prepared=reject("standalone-draft-prepared");
+ it("changes method immediately on recurring compiler patterns even after source changes and line shifts",()=>{
+  const observations=[prior,{action:"patch",arguments:{},response:{paths:[path]}},prepared,current];
+  const strategy=currentZoeAgentRepairStrategy({...base,observations});
+  expect(strategy).toMatchObject({kind:"standalone-compiler-preflight-rejected",mode:"change-repair-method"});
+  expect(strategy?.nextAction).toContain("different evidence-supported correction");
+ });
+ it("handles the same Vite subject without inventing coordinates and keeps different subjects distinct",()=>{
+  const issue={path,code:"UNRESOLVED_IMPORT",subject:"./inventory"};
+  const older=failure(oldDigest,[issue]);
+  expect(currentZoeAgentRepairStrategy({...base,observations:[older,prepared,failure(draftSha256,[issue])]})).toMatchObject({mode:"change-repair-method"});
+  expect(currentZoeAgentRepairStrategy({...base,observations:[older,prepared,failure(draftSha256,[{...issue,subject:"./other"}])]})).toMatchObject({mode:"diagnose-and-repair"});
+ });
+ it("does not reinterpret stale, generic, different or intervening successful evidence as recurrence",()=>{
+  for(const observations of [[prior,prepared,failure(draftSha256,[{...diagnostic,code:"TS2322"}])],[current,prepared,current],[prior,reject("candidate-intermediate-passed",oldDigest),current],[failure(oldDigest,[{code:"BUNDLER_ERROR",path,line:1}]),failure(draftSha256,[{code:"BUNDLER_ERROR",path,line:1}])],[failure(oldDigest,[{...diagnostic,path:"src/foreign.ts"}]),failure(draftSha256,[{...diagnostic,path:"src/foreign.ts"}])]]){
+   expect(currentZoeAgentRepairStrategy({...base,observations})).toMatchObject({mode:"diagnose-and-repair"});
+  }
+  expect(currentZoeAgentRepairStrategy({...base,observations:[prior,current],draftSha256:"c".repeat(64)})).toBeUndefined();
+ });
+ it("retains ordinary compiler routing and prioritizes a newer structural problem",()=>{
+  const observations=[failure(oldDigest,[diagnostic],"candidate-build-rejected"),failure(draftSha256,[diagnostic],"candidate-build-rejected")];
+  expect(currentZoeAgentRepairStrategy({...base,observations})).toMatchObject({kind:"candidate-build-rejected",mode:"change-repair-method"});
+  expect(currentZoeAgentRepairStrategy({...base,observations,syntaxDiagnostics:[diagnostic]})).toMatchObject({kind:"syntax",mode:"diagnose-and-repair"});
+ });
+});

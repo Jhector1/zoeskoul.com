@@ -4,13 +4,42 @@ import {candidateCommitRequestDigest} from "./zoeVerifiedCandidateEvidence";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
 import {ZOE_AGENT_MAX_NEXT_STEP} from "./zoeAgentStepBudget";
 import {previouslyRejectedStandaloneCandidate} from "./standaloneRepairContinuation";
+import type {RunnerBuildDiagnostic} from "@zoeskoul/platform-server/server/runnerClient";
 
-export type StandaloneFullCompilerLocation=Readonly<{code:string;path:string;line:number;column:number}>;
-/** Only bounded locations from authenticated Runner failures, intersected with exact staged source. */
+export type StandaloneFullCompilerLocation=Readonly<{code:string;path:string;line?:number;column?:number;subject?:string}>;
+/** Only a completed, authenticated build-tool rejection can hand off source
+ * repair. Capacity, timeout, OOM and incomplete probes are recovery problems,
+ * not source diagnoses. RunnerHttpError identity is checked by the caller. */
+export function standaloneCompilerFailureEvidence(d:RunnerBuildDiagnostic|undefined){
+ if(!d||d.stage!=="build"||d.category!=="nonzero-exit"||d.oomKilled||d.timedOut||d.logProbe!=="available"||d.exitCode===null||!Number.isSafeInteger(d.exitCode)||d.exitCode<1||d.exitCode>255||!d.buildFeedback)return null;
+ return d.buildFeedback.tool==="tsc"?d.compilerDiagnostics:d.buildFeedback.tool==="vite"?d.buildFeedback.issues:null;
+}
+const positiveLocation=(value:unknown):value is number=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=1&&value<=1000000;
+/** Intersect the existing authenticated Runner diagnostic envelope with the
+ * exact staged source. Vite may report an importer and a module/export subject
+ * without coordinates. Retain that evidence without inventing line numbers.
+ * This is also the canonical normalization for the checkpoint CAS transition. */
 export function standaloneFullCompilerLocations(previous:ZoeAgentCheckpointState,value:unknown):StandaloneFullCompilerLocation[]{
  if(!Array.isArray(value)||value.length>16)return [];
- const paths=new Set(previous.stagedEdits.map(x=>x.path));
- return value.flatMap(item=>item&&typeof item.code==="string"&&/^TS\d{4,5}$/.test(item.code)&&typeof item.path==="string"&&paths.has(item.path)&&Number.isSafeInteger(item.line)&&item.line>=1&&item.line<=1000000&&Number.isSafeInteger(item.column)&&item.column>=1&&item.column<=1000000?[{code:item.code,path:item.path,line:item.line,column:item.column}]:[]);
+ const sources=new Map(previous.stagedEdits.map(x=>[x.path,x.content]));
+ const result:StandaloneFullCompilerLocation[]=[];
+ for(const item of value){
+  if(!item||typeof item.code!=="string"||typeof item.path!=="string"||!sources.has(item.path))continue;
+  const {code,path}=item,source=sources.get(path)!;
+  if(/^TS\d{4,5}$/.test(code)){
+   if(positiveLocation(item.line)&&positiveLocation(item.column))result.push({code,path,line:item.line,column:item.column});
+   continue;
+  }
+  // No raw log prose or generic, unlocated build failure may open AI repair.
+  if(!["UNRESOLVED_IMPORT","MISSING_EXPORT","SYNTAX_ERROR","ASSET_RESOLUTION"].includes(code)||
+    (item.line!=null&&!positiveLocation(item.line))||(item.column!=null&&(!positiveLocation(item.column)||!positiveLocation(item.line))))continue;
+  const subject=typeof item.subject==="string"&&(
+    code==="UNRESOLVED_IMPORT"&&/^[A-Za-z0-9_@./#-]{1,160}$/.test(item.subject)&&!item.subject.startsWith("/")&&(source.includes(`"${item.subject}"`)||source.includes(`'${item.subject}'`))||
+    code==="MISSING_EXPORT"&&/^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(item.subject)&&new RegExp(`(?:^|[^A-Za-z0-9_$])${item.subject.replace(/[$]/g,"\\$")}(?:$|[^A-Za-z0-9_$])`).test(source))?item.subject:undefined;
+  if(!positiveLocation(item.line)&&!subject)continue;
+  result.push({code,path,...(positiveLocation(item.line)?{line:item.line}:{}),...(positiveLocation(item.column)?{column:item.column}:{}),...(subject?{subject}:{})});
+ }
+ return result;
 }
 
 /** Same-ordinal transition, only on an independently authenticated signed
@@ -28,7 +57,7 @@ export function reopenStandaloneCompilerPreflight(previous:ZoeAgentCheckpointSta
  if(!diagnostics.length)return null;
  const verificationPlan=readStandaloneDraftVerificationPlan(previous);
  const {standaloneDependencyPreparation:_,...retained}=previous;
- return {...retained,observations:[...previous.observations,{action:"standalone-compiler-preflight-rejected",arguments:{draftSha256:digest,snapshotSha256},response:{diagnostics,...(verificationPlan?{verificationPlan}:{}),instruction:full===undefined?"The exact private draft failed an isolated per-file TypeScript compiler preflight. Inspect the staged files at the reported locations and correct the actual source. Preserve working code and the original requirements. These are limited local diagnostics, not a full project build or runtime result. Propose the corrected draft for fresh signed preparation and full verification.":"The exact private draft failed full isolated TypeScript validation. Inspect the staged files at the reported compiler codes and locations; correct actual source, preserve completed code and original requirements, then propose the corrected draft for fresh signed full verification. No runtime or source save was granted."}}]};
+ return {...retained,observations:[...previous.observations,{action:"standalone-compiler-preflight-rejected",arguments:{draftSha256:digest,snapshotSha256},response:{diagnostics,...(verificationPlan?{verificationPlan}:{}),instruction:full===undefined?"The exact private draft failed an isolated per-file TypeScript compiler preflight. Inspect the staged files at the reported locations and correct the actual source. Preserve working code and the original requirements. These are limited local diagnostics, not a full project build or runtime result. Propose the corrected draft for fresh signed preparation and full verification.":"The exact private draft failed full isolated compilation. Inspect the staged files at the reported compiler codes, locations or source-confirmed import/export subjects. Correct actual source, preserve completed code and original requirements, then propose the corrected draft for fresh signed full verification. Do not treat an unlocated diagnostic as a precise source position. No runtime or source save was granted."}}]};
 }
 
 /** Reassemble an already submitted standalone candidate after exact source repair.
