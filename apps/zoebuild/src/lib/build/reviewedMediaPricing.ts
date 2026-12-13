@@ -3,8 +3,8 @@ import {
   ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET,
   LOCAL_IMAGE_RISK_BUDGET, isLocalImageRiskBudgetPrice,
 } from "@zoeskoul/platform-server/ai-credits/math";
-import type { MediaPilotInput } from "./zoeMediaImagePilot";
-import type { VideoPilotInput } from "./zoeMediaVideoPilot";
+import type { MediaGenerationInput } from "./zoeMediaGeneration";
+import type { VideoGenerationInput } from "./zoeVideoGenerationInput";
 import {IMAGE_BUDGET_MODEL,IMAGE_BUDGET_PREFIX,imageGenerationBudget,VIDEO_BUDGET_MODEL,VIDEO_BUDGET_PREFIX,videoGenerationBudget} from "./mediaGenerationBudget";
 
 /** A price review covers ONE exact generation configuration. Its ceiling must
@@ -12,12 +12,12 @@ import {IMAGE_BUDGET_MODEL,IMAGE_BUDGET_PREFIX,imageGenerationBudget,VIDEO_BUDGE
  * advertised output price. A ceiling is never a final settlement amount. */
 export type MediaPricingShape = Readonly<{
   provider: "openai"; model: string; kind: "image";
-  aspectRatio: MediaPilotInput["aspectRatio"]; quality: MediaPilotInput["quality"];
-  background: MediaPilotInput["background"]; hasReference: boolean;
+  aspectRatio: MediaGenerationInput["aspectRatio"]; quality: MediaGenerationInput["quality"];
+  background: MediaGenerationInput["background"]; hasReference: boolean;
 }> | Readonly<{
   provider: "gemini"; model: string; kind: "video";
-  aspectRatio: VideoPilotInput["aspectRatio"]; durationSeconds: VideoPilotInput["durationSeconds"];
-  resolution: VideoPilotInput["resolution"]; hasReference: boolean;
+  aspectRatio: VideoGenerationInput["aspectRatio"]; durationSeconds: VideoGenerationInput["durationSeconds"];
+  resolution: VideoGenerationInput["resolution"]; hasReference: boolean;
 }>;
 export type ReviewedMediaPrice = Readonly<{
   shape: MediaPricingShape;
@@ -40,9 +40,9 @@ export class ReviewedMediaPricingError extends Error {
 }
 const deny = (code: string): never => { throw new ReviewedMediaPricingError(code); };
 
-export function mediaPricingShape(input: MediaPilotInput, model: string): MediaPricingShape;
-export function mediaPricingShape(input: VideoPilotInput, model: string): MediaPricingShape;
-export function mediaPricingShape(input: MediaPilotInput | VideoPilotInput, model: string): MediaPricingShape {
+export function mediaPricingShape(input: MediaGenerationInput, model: string): MediaPricingShape;
+export function mediaPricingShape(input: VideoGenerationInput, model: string): MediaPricingShape;
+export function mediaPricingShape(input: MediaGenerationInput | VideoGenerationInput, model: string): MediaPricingShape {
   return input.kind === "image" ? {
     provider: "openai", model, kind: "image", aspectRatio: input.aspectRatio,
     quality: input.quality, background: input.background, hasReference: input.referenceAssetId !== undefined,

@@ -33,7 +33,7 @@ import {readTanstackWorkerResult,tanstackWorkerResultIdentity,writeTanstackWorke
 import {docker} from "../services/docker/dockerClient.js";
 import { executeTanstackWorkerBuild, executeTanstackWorkerVerificationCompiler } from "../services/build/tanstackWorkerBuild.js";
 import { assertTanstackWorkerBuildRequest } from "../services/build/tanstackWorkerBuildPolicy.js";
-import { referenceOperatorAllowed, shouldRunReferenceWorkerSmoke, WORKER_REFERENCE_PROJECT, generalWorkerVerificationEnabled } from "../services/build/tanstackWorkerRuntimePolicy.js";
+import { generalWorkerVerificationEnabled } from "../services/build/tanstackWorkerRuntimePolicy.js";
 
 import { scopeBundlerIssues } from "../services/build/trustedBuildFailureDiagnostics.js";
 import { classifyProductionBuildStepFailure, TrustedProductionBuildStepFailure } from "../services/build/productionBuildStepFailure.js";
@@ -131,13 +131,7 @@ export const executeBuildProductionRoute:
         const requestId=req.header("x-request-id")??"";
         const progressScope=parseWorkerProgressScope({requestId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion});
         if(progressScope)verificationContext={requestId:progressScope.requestId,verificationId:progressScope.requestId,candidateSha256:workerVerificationSnapshot(request)};
-        const reference = request.buildProjectId === WORKER_REFERENCE_PROJECT;
-        if (reference && (!referenceOperatorAllowed(req.header("x-actor-key"), req.socket.remoteAddress,
-          Object.keys(req.headers).some(key => key === "forwarded" || key.startsWith("x-forwarded-") || key === "x-real-ip")) ||
-          !shouldRunReferenceWorkerSmoke(request))) {
-          return res.status(403).json({ok:false,error:"Forbidden."});
-        }
-        const general = !reference && generalWorkerVerificationEnabled();
+        const general = generalWorkerVerificationEnabled();
         if(request.browserChecks && !general)
           return res.status(403).json({ok:false,error:"Functional verification admission refused."});
         if (general && !/^u:[a-f0-9]{64}$/.test(req.header("x-actor-key") ?? "")) {
@@ -174,14 +168,14 @@ export const executeBuildProductionRoute:
             const identify=(runId:string)=>{workerExecutionId=runId;};
             if(general&&hasCandidateCommerceTransport(request.files)){
               if(!scope||!actorKey)throw new BuildExecutorContractError("Candidate commerce correlation required.");
-              return workerProgressRegistry.observe(scope,actorKey,report=>executeTanstackWorkerBuild(request,false,true,actorKey,observe(report),scope.requestId,identify));
+              return workerProgressRegistry.observe(scope,actorKey,report=>executeTanstackWorkerBuild(request,true,actorKey,observe(report),scope.requestId,identify));
             }
             if(general&&scope&&actorKey){
-              const result=await workerProgressRegistry.observe(scope,actorKey,report=>executeTanstackWorkerBuild(request,false,true,actorKey,observe(report),undefined,identify));
+              const result=await workerProgressRegistry.observe(scope,actorKey,report=>executeTanstackWorkerBuild(request,true,actorKey,observe(report),undefined,identify));
               if(resultIdentity){failureStage="result-journal";await writeTanstackWorkerResult(env.workspaceRoot,resultIdentity,result);}
               return result;
             }
-            return reference ? executeTanstackWorkerBuild(request, true) : general ? executeTanstackWorkerBuild(request, false, true, actorKey) : executeTanstackWorkerBuild(request);
+            return general ? executeTanstackWorkerBuild(request, true, actorKey) : executeTanstackWorkerBuild(request);
           },
         );
 

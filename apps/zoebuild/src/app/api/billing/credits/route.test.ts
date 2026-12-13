@@ -1,8 +1,9 @@
 import {beforeEach,describe,it,expect,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn(),localText:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn(),localText:vi.fn(),free:vi.fn(),admit:vi.fn()}));
+vi.mock("@/lib/billing/v1FreeWebsitePlanningAdmission",()=>({admitV1FreeTextOperation:m.admit}));
 vi.mock("@/lib/billing/v1LocalTextStatus",()=>({readLocalTextStatus:m.localText}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
-vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({getAiCreditBalance:m.balance}));
+vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({getAiCreditBalance:m.balance,readBuilderFreeMonth:m.free}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{
   aiCreditLedgerEntry:{findMany:m.activity},aiCreditWallet:{findUnique:m.wallet},
 }}));
@@ -15,6 +16,8 @@ beforeEach(()=>{
   m.activity.mockResolvedValue([{kind:"consume",availableDelta:-30n,reservedDelta:-30n,createdAt:new Date("2026-10-22T12:00:00Z")}]);
   m.wallet.mockResolvedValue({riskFrozenAt:null});
   m.localText.mockResolvedValue(null);
+  m.free.mockRejectedValue(Object.assign(new Error("ineligible"),{code:"V1_FREE_ELIGIBILITY_REQUIRED"}));
+  m.admit.mockResolvedValue({kind:"denied"});
 });
 describe("user credit ledger read only",()=>{
   it("rejects unauthenticated access before any wallet query",async()=>{
@@ -68,6 +71,32 @@ describe("user credit ledger read only",()=>{
     expect(body.billingReviews.operationalApprovalsRegistered).toBe(false);
     expect(body.meteringStatus).toBe("required");
     expect(m.localText).toHaveBeenCalledWith({userId:"self",entitlements:[]});
+  });
+  it("reports the real Free allowance independently of paid grants and without funding or dispatch",async()=>{
+    m.free.mockResolvedValue({kind:"active",availableUnits:"49995",monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00Z"});
+    m.balance.mockResolvedValue({subscriptionAvailableUnits:"0",purchasedAvailableUnits:"0",reservedUnits:"0"});
+    m.admit.mockImplementation(async(_access,operation)=>({kind:operation==="plan"?"metered":"denied"}));
+    const body=await (await GET(request())).json();
+    expect(body.freeAccount.availableUnits).toBe("49995");
+    expect(body.freeTextAccess).toEqual({chat:false,website:true,edit:false});
+    expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});
+    expect(m.free).toHaveBeenCalledWith(expect.objectContaining({userId:"self"}));
+  });
+  it("does not infer Free eligibility from a paid account or report provider access on a pending grant",async()=>{
+    m.access.mockResolvedValue({userId:"self",entitlements:["build_ai_edit"]});
+    expect((await (await GET(request())).json()).freeAccount).toBeUndefined();
+    expect(m.free).not.toHaveBeenCalled();
+    m.access.mockResolvedValue({userId:"self",entitlements:[]});
+    m.free.mockResolvedValue({kind:"eligible",availableUnits:null});
+    expect((await (await GET(request())).json()).freeTextAccess).toEqual({chat:false,website:false,edit:false});
+    expect(m.admit).not.toHaveBeenCalled();
+  });
+  it("reports chat-only Free access without inventing editing or planning permissions",async()=>{
+    m.free.mockResolvedValue({kind:"active",availableUnits:"49995"});
+    m.admit.mockImplementation(async(_access,operation)=>({kind:operation==="answer"?"metered":"denied"}));
+    const body=await (await GET(request())).json();
+    expect(body.freeTextAccess).toEqual({chat:true,website:false,edit:false});
+    expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});
   });
   it("reports wallet freeze but does not expose personal identifiers",async()=>{
     m.wallet.mockResolvedValue({riskFrozenAt:new Date()});

@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from "react";
 import {readOrAdvanceZoeVideo,ZoeVideoStatusPaused} from "@/lib/build/zoeChatVideoGeneration";
 import {videoImportMessage} from "@/lib/build/zoeVideoImportStage";
 import {videoFailureMessage} from "@/lib/build/zoeVideoFailure";
-import type {VideoReceipt} from "@/lib/build/zoeVideoPilotTransport";
+import type {VideoReceipt} from "@/lib/build/zoeVideoTransport";
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
 import styles from "./ZoeChatGeneratedImage.module.css";
 
@@ -67,7 +67,7 @@ export default function ZoeChatGeneratedVideo({projectId,jobId}:{projectId:strin
   const path=job?.state==="completed"&&job.assetId?privateMediaPath(projectId,job.assetId):null;
   if(!path)return <div className={styles.container}>
     <p role="status">{notice??(job?.state==="failed"?`${videoFailureMessage(job.failureCode)} No website change was made. No automatic paid retry was sent.`:job?.videoImportStage&&(job.state==="pending"||job.state==="uncertain")?videoImportMessage(job.videoImportStage,job.state):job?.state==="uncertain"?"Video outcome is uncertain. No automatic paid retry was sent.":job?.state==="dispatching"?"Waiting for provider acceptance…":job?.state==="pending"?"Generating video…":"Checking video request…")}</p>
-    {job?.state==="failed"&&!notice?<p>To try again, submit a new video request in chat when the pilot limit allows it.</p>:null}
+    {job?.state==="failed"&&!notice?<p>To try again, submit a new video request in chat when you have sufficient credits and video generation is available.</p>:null}
     {notice?<button type="button" onClick={()=>setRetry(n=>n+1)}>Check again</button>:null}
   </div>;
   return <div className={styles.container}>

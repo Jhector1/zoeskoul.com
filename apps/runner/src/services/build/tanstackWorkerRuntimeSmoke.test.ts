@@ -2,7 +2,7 @@ import {STANDALONE_RENDER_SMOKE_CHECKS} from "@zoeskoul/build-executor-contracts
 import {type StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TanstackWorkerArtifactV1 } from "@zoeskoul/build-executor-contracts";
-const m=vi.hoisted(()=>({browserRpc:vi.fn(),api:vi.fn(),attach:vi.fn(),relay:vi.fn(),pilotEnabled:vi.fn(),create:vi.fn(),start:vi.fn(),remove:vi.fn(),inspect:vi.fn(),fetch:vi.fn(),probe:vi.fn(),probeDatabase:vi.fn(),retire:vi.fn(),read:vi.fn()}));
+const m=vi.hoisted(()=>({browserRpc:vi.fn(),api:vi.fn(),attach:vi.fn(),create:vi.fn(),start:vi.fn(),remove:vi.fn(),inspect:vi.fn(),fetch:vi.fn(),probe:vi.fn(),probeDatabase:vi.fn(),retire:vi.fn(),read:vi.fn()}));
 vi.mock("../docker/dockerClient.js",()=>({docker:{createContainer:m.create}}));
 vi.mock("./executeProductionBuild.js",()=>({buildProductionBuildContainerOptions:({command,immutableImageId,dependencyLease}: {command:readonly string[];immutableImageId?:string;dependencyLease?:{nodeModulesDir:string}})=>({
   Image:immutableImageId??"fixture", Cmd:[...command], Env:["RUNNER_EXEC_MODE=oneshot"], User:"1000:0", Labels:{},
@@ -11,7 +11,6 @@ vi.mock("./executeProductionBuild.js",()=>({buildProductionBuildContainerOptions
 vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchStandaloneBrowserInsideSandbox:m.browserRpc,fetchTanstackHttpInsideSandbox:m.fetch,probeTanstackListenerInsideSandbox:m.probe,probeStandaloneDatabaseInsideSandbox:m.probeDatabase,retireTanstackHttpWorker:m.retire,verifyStandalonePrivateApiInsideSandbox:m.api}));
 vi.mock("./standaloneDatabaseSandbox.js",()=>({attachStandaloneDatabaseSandbox:m.attach}));
 vi.mock("./tanstackWorkerArtifact.js",()=>({readTanstackWorkerArtifact:m.read}));
-vi.mock("./tanstackWorkerBrowserPilot.js",()=>({serveWorkerBrowserPilot:m.relay,workerBrowserPilotEnabled:m.pilotEnabled,WORKER_BROWSER_PILOT_MAX_MS:45_000}));
 import { runTanstackWorkerRuntimeSmoke, workerSmokeContainerOptions } from "./tanstackWorkerRuntimeSmoke.js";
 const b64=(s:string)=>Buffer.from(s).toString("base64");
 const artifact:TanstackWorkerArtifactV1={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:1,
@@ -79,13 +78,6 @@ describe("U18 runtime smoke orchestration",()=>{
 });
 
 
-it("never exposes the operator relay for general runtime verification",async()=>{
-  m.pilotEnabled.mockReturnValue(true);
-  const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
-  await expect(runTanstackWorkerRuntimeSmoke({workspaceDir:"/workspaces/fixture",artifact,runId:"run",onContainerCreated,onContainerRemoved,general:true})).resolves.toMatchObject({state:"passed"});
-  expect(m.relay).not.toHaveBeenCalled();expect(m.pilotEnabled).not.toHaveBeenCalled();
-});
-
 it("reports only a real general-lane HTTP 500 as bounded home-route evidence",async()=>{
   m.fetch.mockResolvedValueOnce(reply("PRIVATE_RUNTIME_ERROR","text/html",500));
   const onContainerCreated=vi.fn(async()=>{}),onContainerRemoved=vi.fn(async()=>{});
@@ -93,7 +85,6 @@ it("reports only a real general-lane HTTP 500 as bounded home-route evidence",as
   expect(result).toEqual({state:"failed",stage:"ssr",artifactSha256:artifact.sha256,homeStatus:500});
   expect(JSON.stringify(result)).not.toContain("PRIVATE_RUNTIME_ERROR");
   expect(m.remove).toHaveBeenCalledWith({force:true});
-  expect(m.relay).not.toHaveBeenCalled();
 });
 it("does not misclassify a transport failure as an HTTP application response",async()=>{
   m.fetch.mockRejectedValueOnce(Error("transport unavailable"));

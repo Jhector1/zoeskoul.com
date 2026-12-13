@@ -1,10 +1,11 @@
+import {admitV1FreeTextOperation} from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
 import {NextResponse} from "next/server";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {resolveProductionZoeBuildBillingProfile} from "@/lib/build/reviewedAiBillingRegistry";
 import {PROJECT_TEXT_CANDIDATE} from "@/lib/build/projectTextPolicyBounds";
 import {prisma} from "@zoeskoul/platform-server/prisma";
-import {getAiCreditBalance} from "@zoeskoul/platform-server/ai-credits/ledger";
+import {getAiCreditBalance,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {CREDIT_DOMAINS} from "@zoeskoul/platform-server/credits/core";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 
@@ -29,6 +30,21 @@ export async function GET(request:Request){
       prisma.aiCreditWallet.findUnique({where:{userId:access.userId},select:{riskFrozenAt:true}}),
       readLocalTextStatus(access),
     ]);
+    let freeAccount:Awaited<ReturnType<typeof readBuilderFreeMonth>>|null=null;
+    let freeTextAccess:{chat:boolean;website:boolean;edit:boolean}|null=null;
+    if(access.entitlements.length===0){
+      try{freeAccount=await readBuilderFreeMonth({client:prisma,userId:access.userId});}
+      catch(error){
+        const code=error instanceof Error&&"code" in error?error.code:null;
+        if(code!=="V1_FREE_ELIGIBILITY_REQUIRED"&&code!=="V1_FREE_FUNDING_CONFLICT"&&code!=="V1_FREE_STORAGE_CONFLICT")throw error;
+      }
+      if(freeAccount){
+        const [chat,website,edit]=freeAccount.kind==="active"?await Promise.all([
+          admitV1FreeTextOperation(access,"answer"),admitV1FreeTextOperation(access,"plan"),admitV1FreeTextOperation(access,"edit")
+        ]):[{kind:"denied"},{kind:"denied"},{kind:"denied"}];
+        freeTextAccess={chat:chat.kind==="metered",website:website.kind==="metered",edit:edit.kind==="metered"};
+      }
+    }
     let productionReviewed=false;
     try { resolveProductionZoeBuildBillingProfile(PROJECT_TEXT_CANDIDATE); productionReviewed=true; }
     catch { /* No valid current approval. Keep the ledger view available. */ }
@@ -37,6 +53,7 @@ export async function GET(request:Request){
       purchasedAvailableUnits:balance.purchasedAvailableUnits,reservedUnits:balance.reservedUnits,
       walletFrozen:Boolean(wallet?.riskFrozenAt),
       aiAccess:{canGenerateWithAi:decision.canGenerateWithAi,canEditWithAi:decision.canEditWithAi},
+      ...(freeAccount?{freeAccount,freeTextAccess}:{}),
       ...(localTextAcceptance?{localTextAcceptance}:{}),
       billingReviews:{
         modelProfilesRegistered:productionReviewed,

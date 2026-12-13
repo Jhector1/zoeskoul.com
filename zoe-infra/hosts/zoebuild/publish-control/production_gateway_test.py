@@ -1,3 +1,4 @@
+import copy
 import http.client
 import io
 import json
@@ -10,14 +11,14 @@ import unittest
 from unittest.mock import patch
 
 import hosted_application_http as app
-import hosted_gateway as gateway
-import hosted_committed_authority as committed
+import publication_http as gateway
+import publication_state as committed
 import production_runtime as runtime
 import production_route_grants as grants
 import production_gateway as prod
 from fenced_state import FencedState
-import control
-import pilot
+import publication_state as control
+import publication_runtime as pilot
 
 class ProductionGateway(unittest.TestCase):
     def setUp(self):
@@ -29,7 +30,7 @@ class ProductionGateway(unittest.TestCase):
         self.cfg={'publicDomain':self.domain,'image':'image','revision':'revision','projects':{self.project:self.entry}}
         self.state=FencedState(self.root,self.project)
         with patch.object(pilot,'ROOT',self.root):
-            import hosted_fenced_provider as fenced
+            import publication_state as fenced
             fenced.initialize({'projectId':self.project})
         self.routes=prod.Routes(self.domain,self.home,os.getuid())
         p=patch.object(runtime,'read_config',return_value=self.cfg);p.start();self.addCleanup(p.stop)
@@ -50,6 +51,19 @@ class ProductionGateway(unittest.TestCase):
         grants.install(self.root,self.entry,renewed);self.assertEqual(first,self.routes.guard(self.host,self.project))
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_REPLAY'):grants.install(self.root,self.entry,self.grant)
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_BINDING_CHANGED'):grants.install(self.root,self.entry,{**renewed,'issuedAtMs':self.now+2,'expiresAtMs':self.now+10002,'ownerId':'owner-other'})
+    def test_committed_route_rotates_without_waiting_for_prior_expiry(self):
+        self.commit();grants.install(self.root,self.entry,self.grant)
+        new=copy.deepcopy(self.entry);op=new['operation'];op.update(operationId='operation-next',expectedGeneration='1')
+        op['target'].update(deploymentId='deployment-next',sourceVersion=2,objectSha256='d'*64)
+        next_grant={**self.grant,**op['target'],'operationId':op['operationId'],'fence':'2','issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+        with self.assertRaisesRegex(Exception,'HOSTING_ROUTE_FENCE'):grants.install(self.root,new,next_grant)
+        self.assertEqual(grants.read(self.root,self.entry),self.grant)
+        self.state.apply(op,lambda expected:expected)
+        next_grant['activatedAt']=committed.read_runtime(self.root,self.project)['activation']['activatedAt']
+        grants.install(self.root,new,next_grant)
+        self.assertEqual(grants.read(self.root,new),next_grant)
+        with self.assertRaisesRegex(Exception,'HOSTING_ROUTE_FENCE'):grants.read(self.root,self.entry)
+
     def test_mismatch_expiry_and_wrong_host(self):
         self.commit();state=committed.read_runtime(self.root,self.project)
         for change in ({'hostname':'beta.sites.zoebuild.test'},{'projectId':'other-project'},{'objectSha256':'d'*64},{'databaseRequired':True},{'sourceVersion':True},{'fence':'2'},{'activatedAt':'2026-12-01T00:00:00.000000+00:00'}):

@@ -48,7 +48,7 @@ export async function authorizeV1FreeTextOperation(access: BuildAccessSnapshot, 
     const month = await readBuilderFreeMonth({client:prisma,userId});
     if (month.kind !== "active") return denied("V1_FREE_ACTIVATION_REQUIRED", 403);
     const {configuration}=await readBuilderCapabilityRevision(prisma);
-    const features = operation === "intent" ? ["chat", "website", "ai_edit", ...(process.env.ZOEBUILD_V1_TEST_MEDIA_CREDITS==="1" ? ["image", "video"] as const : [])] as const :
+    const features = operation === "intent" ? ["chat", "website", "ai_edit", "image", "video"] as const :
       operation === "plan" ? ["website"] as const : operation === "answer" ? ["chat"] as const :
       operation === "edit" ? ["ai_edit"] as const : [];
     // Intent is a routing hint, never permission to execute the selected action.

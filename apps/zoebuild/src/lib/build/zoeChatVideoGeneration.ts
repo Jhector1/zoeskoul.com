@@ -1,5 +1,5 @@
 import {privateMediaPath} from "../../components/builder/projectMediaClient";
-import {VIDEO_JOB_ID,visibleVideoJob,type VideoReceipt} from "./zoeVideoPilotTransport";
+import {VIDEO_JOB_ID,visibleVideoJob,type VideoReceipt} from "./zoeVideoTransport";
 import {isVideoImportStage} from "./zoeVideoImportStage";
 import {isVideoFailureCode} from "./zoeVideoFailure";
 import type {ZoeVideoIntent} from "./zoeSemanticIntent";
@@ -14,11 +14,11 @@ export function readZoeVideoChatReceipt(role:string,text:string,projectId:string
   if(!match||match[0]!==text||!VIDEO_JOB_ID.test(match[1]!))return null;
   try{return {jobId:match[1]!,endpoint:privateMediaPath(projectId)+"/video",displayText:"Video generation requested.\n\nApplication source is unchanged."};}catch{return null;}
 }
-const REJECTION_CODES=["MEDIA_VIDEO_DAILY_LIMIT","MEDIA_PILOT_DAILY_LIMIT","MEDIA_VIDEO_ACTIVE_JOB","INSUFFICIENT_CREDITS","MEDIA_BILLING_PRICE_NOT_REVIEWED"] as const;
+const REJECTION_CODES=["MEDIA_VIDEO_DAILY_LIMIT","MEDIA_VIDEO_ACTIVE_JOB","INSUFFICIENT_CREDITS","MEDIA_BILLING_PRICE_NOT_REVIEWED"] as const;
 export type VideoRejectionCode=typeof REJECTION_CODES[number];
-const LEGACY_DAILY_MESSAGE="The daily video pilot limit has been reached. No new generation was started. Try a new request after the next UTC day begins.";
+const LEGACY_DAILY_MESSAGE="The daily video generation limit has been reached. No new generation was started. Try a new request after the next UTC day begins.";
 const isRejectionCode=(value:unknown):value is VideoRejectionCode=>typeof value==="string"&&(REJECTION_CODES as readonly string[]).includes(value);
-const quotaRejection=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_DAILY_LIMIT"||code==="MEDIA_PILOT_DAILY_LIMIT";
+const quotaRejection=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_DAILY_LIMIT";
 const rejectionStatus=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_ACTIVE_JOB"?409:code==="INSUFFICIENT_CREDITS"?402:code==="MEDIA_BILLING_PRICE_NOT_REVIEWED"?503:429;
 const validRetryAt=(value:unknown):value is string=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 export type VideoChatRejection=Readonly<{jobId:string;code:VideoRejectionCode;retryAt?:string}>;
@@ -26,7 +26,7 @@ export function videoChatRejectionMessage(rejection:VideoChatRejection):string {
   if(rejection.code==="INSUFFICIENT_CREDITS")return "Not enough AI credits for this video. No new video generation was started. Review your credits in Billing.";
   if(rejection.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED")return "Video generation is awaiting reviewed pricing. No new video generation was started.";
   if(rejection.code==="MEDIA_VIDEO_ACTIVE_JOB")return "Another video generation is still active. No new video generation was started. Check the existing generation before submitting a new request. Your website is unchanged.";
-  const limit=rejection.code==="MEDIA_VIDEO_DAILY_LIMIT"?"The daily video pilot limit has been reached.":"The shared daily media pilot limit has been reached.";
+  const limit=rejection.code==="MEDIA_VIDEO_DAILY_LIMIT"?"The daily video generation limit has been reached.":"The shared daily media generation limit has been reached.";
   const next=rejection.retryAt?`Submit a new request after ${new Date(rejection.retryAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})} (local time), subject to the current limits.`:"Submit a new request after the next UTC day begins, subject to the current limits.";
   return `${limit} No new generation was started. ${next} Your website is unchanged.`;
 }
@@ -94,7 +94,7 @@ export async function requestZoeChatVideo(input:{projectId:string;requestId:stri
       throw new ZoeVideoDispatchRejected({jobId:requestId,code:body.code,...(retryAt?{retryAt}:{})});
     }
     if(response.status===429)throw Error("Video request limited. Check the generation card before retrying.");
-    if(response.status===404&&body?.code==="MEDIA_PILOT_DISABLED")throw Error("Video generation is not enabled for this account.");
+    if(response.status===404&&body?.code==="MEDIA_GENERATION_DISABLED")throw Error("Video generation is not enabled for this account.");
     throw Error("Video dispatch was not confirmed. Check the generation card; do not start another paid request automatically.");
   }
   return readZoeVideoResponse(body,requestId);
@@ -120,7 +120,7 @@ export async function readOrAdvanceZoeVideo(input:{projectId:string;jobId:string
     if(response.status===401||response.status===403||response.status===404){
       const body=response.status===404?await response.json().catch(()=>null):null;
       input.signal.throwIfAborted();
-      throw new ZoeVideoStatusPaused(response.status,response.status===404&&body?.ok===false&&body.code==="MEDIA_PILOT_DISABLED");
+      throw new ZoeVideoStatusPaused(response.status,response.status===404&&body?.ok===false&&body.code==="MEDIA_GENERATION_DISABLED");
     }
     throw Error("Video status unavailable. Check again to recover the same request.");
   }

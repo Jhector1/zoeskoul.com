@@ -23,7 +23,7 @@ import fcntl
 import control
 import hosted_control as hosted
 import hosted_committed_authority as authority
-import pilot
+import publication_runtime as pilot
 import hosted_application_http as app_http
 
 PORT = 33108
@@ -207,188 +207,13 @@ def fetch_worker(host, project, method, path, database_routes=False):
     return decode(result.stdout)
 
 
-class Gateway(http.server.ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-    def __init__(self, address, routes, fetch=fetch_worker, lookup=None, guard=None, application_http=False, public_domain=None):
-        pilot.require(not application_http or (lookup is not None and guard is not None), 'Application HTTP requires current committed authority')
-        if public_domain is not None:
-            pilot.require(application_http and address[0]=='127.0.0.1', 'HTTPS projection requires a private committed gateway')
-            app_http.validate_public_domain(public_domain)
-        self.public_domain=public_domain
-        self.application_http = application_http
-        self.routes = dict(routes)
-        self.fetch = fetch
-        self.lookup = lookup if lookup is not None else self.routes.get
-        self.guard = guard
-        self.slots = threading.BoundedSemaphore(MAX_WORKERS)
-        super().__init__(address, Handler)
-
-    def process_request(self, request, client_address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self.slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self.slots.release()
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.0'
-    server_version = 'ZoeBuildDevGateway'
-    sys_version = ''
-
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(10)
-
-    def log_message(self, *_):
-        pass
-
-    def do_GET(self):
-        self.forward('GET')
-
-    def do_HEAD(self):
-        self.forward('HEAD')
-
-    def do_POST(self):
-        self.application_method('POST')
-
-    def do_PUT(self): self.application_method('PUT')
-    def do_PATCH(self): self.application_method('PATCH')
-    def do_DELETE(self): self.application_method('DELETE')
-    def do_OPTIONS(self): self.application_method('OPTIONS')
-    def do_CONNECT(self): self.send_error(405)
-    def do_TRACE(self): self.send_error(405)
-
-    def application_method(self, method):
-        if not self.server.application_http: self.send_error(405)
-        else: self.forward(method)
-
-    def forward(self, method):
-        try:
-            values=self.headers.get_all('Host', [])
-            domain=self.server.public_domain
-            if domain is None:host=host_name(values,self.server.server_port)
-            else:
-                pilot.require(len(values)==1,'Exactly one Host required')
-                host=app_http.canonical_host(values[0],domain)
-            pilot.require(pilot.safe_path(self.path) and self.requestline.split()[1] == self.path, 'Invalid request target')
-            if self.server.application_http:
-                frame = app_http.from_http(method, self.path, host, self.headers, self.rfile, domain)
-            else:
-                pilot.require(not self.headers.get_all('Transfer-Encoding') and self.headers.get_all('Content-Length', []) in ([], ['0']), 'Request body unsupported')
-        except (ValueError, IndexError, OSError):
-            self.send_error(400)
-            return
-        try:
-            project = self.server.lookup(host)
-        except Exception:
-            self.send_error(503)
-            return
-        if project is None:
-            self.send_error(404)
-            return
-        try:
-            before = self.server.guard(host, project) if self.server.guard else (project,)
-            if before is None:
-                self.send_error(404)
-                return
-            if self.server.application_http:
-                if not isinstance(before, tuple) or before[0] != 'fenced':
-                    self.send_error(404)
-                    return
-                result = self.server.fetch(host, project, method, self.path, frame)
-                if result is not None: result = app_http.decode_response(app_http.encode_response(result,self.server.public_domain),self.server.public_domain)
-            else:
-                result = self.server.fetch(host, project, method, self.path)
-        except Exception:
-            self.send_error(502)
-            return
-        # Recheck after a potentially slow runtime fetch. A removed route or
-        # expired lease must not deliver an old response from an in-flight worker.
-        try:
-            still_authorized = self.server.lookup(host) == project and (not self.server.guard or self.server.guard(host, project) == before)
-        except Exception:
-            self.send_error(503)
-            return
-        if not still_authorized or result is None:
-            self.send_error(404)
-            return
-        if self.server.application_http:
-            status, mime, location, body, response_headers = result
-        else:
-            status, mime, location, body = result
-            response_headers = []
-        self.send_response(status)
-        self.send_header('Content-Type', mime)
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        if location:
-            self.send_header('Location', location)
-        for key, value in response_headers:
-            self.send_header(key, value)
-        if method != 'HEAD' and status not in (204, 304, 205):
-            self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        if method != 'HEAD' and status not in (204, 304, 205):
-            self.wfile.write(body)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--serve', action='store_true')
-    mode.add_argument('--worker', nargs=4, metavar=('HOST', 'PROJECT', 'METHOD', 'PATH'))
-    mode.add_argument('--install-database-routes', action='store_true')
-    mode.add_argument('--install-committed-grants', action='store_true')
-    parser.add_argument('--database-routes', action='store_true')
-    args = parser.parse_args()
-    if args.install_committed_grants:
-        pilot.require(not args.database_routes, 'Unexpected route mode')
-        raw = sys.stdin.buffer.read(65537)
-        pilot.require(0 < len(raw) <= 65536, 'Grant snapshot too large')
-        authority.install(pilot.unique_json(raw))
-        print('COMMITTED_GRANTS_INSTALLED=YES')
-        return
-    if args.install_database_routes:
-        pilot.require(not args.database_routes, 'Unexpected route mode')
-        raw = sys.stdin.buffer.read(65537)
-        pilot.require(len(raw) <= 65536, 'Route snapshot too large')
-        install_snapshot(pilot.unique_json(raw))
-        print('DATABASE_ROUTE_SNAPSHOT_INSTALLED=YES')
-        return
-    if args.worker:
-        sys.stdout.buffer.write(encode(worker(*args.worker, database_routes=args.database_routes)))
-        return
-    if args.database_routes:
-        # No static-map fallback. A missing/expired snapshot is 503, an
-        # unreserved hostname in a fresh snapshot is 404. Read on every request.
-        control.configuration()
-        gateway = Gateway(('127.0.0.1', PORT), {},
-                          fetch=lambda *request: fetch_worker(*request, database_routes=True),
-                          lookup=lambda host: configured(True)[1].get(host), guard=serving_guard)
-    else:
-        _, routes = configured()
-        gateway = Gateway(('127.0.0.1', PORT), routes)
-    with gateway as server:
-        print(f'HOSTED_DEV_GATEWAY_READY=127.0.0.1:{PORT}', flush=True)
-        server.serve_forever()
+from publication_http import Gateway as SharedGateway, Handler
 
-
-if __name__ == '__main__':
-    try:
-        main()
-    except (ValueError, RuntimeError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        print('HOSTED_GATEWAY_FAILED=' + type(exc).__name__, file=sys.stderr)
-        raise SystemExit(1)
+class Gateway(SharedGateway):
+    """Local development fixture adapter; not included in production bundle."""
+    def __init__(self,address,routes,fetch=fetch_worker,lookup=None,guard=None,application_http=False,public_domain=None):
+        super().__init__(address,routes,fetch,lookup,guard,application_http,public_domain,host_parser=host_name)

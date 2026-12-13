@@ -28,9 +28,9 @@ function need(ok:unknown,code="APP_DATABASE_VERIFICATION_DISPATCH_DENIED"):asser
 /** Private server-only bridge, not an HTTP action or save grant. Preparation
  * reads the owned, approved checkpoint through GEN9F-B. The request stays in
  * this closure: the operator cannot replace files between planning and DDL.
- * General provisioning, runtime credentials and application promotion remain
- * closed. The exact existing local operator pilot must independently admit the
- * attempt on both services. A failed/ambiguous attempt is never replayed. */
+ * Provisioning, runtime credentials and promotion require current owned
+ * resource, operation and journal authority on both services.
+ * A failed/ambiguous attempt is never replayed. */
 export async function prepareOwnedStandaloneDraftMigration(input:Parameters<typeof prepareOwnedStandaloneDraftDependencies>[0]) {
  input=Object.freeze({...input,access:Object.freeze({...input.access,entitlements:Object.freeze([...input.access.entitlements])})});
  const client=input.client;

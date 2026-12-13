@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import hosted_gateway as g
 import control
-import pilot
+import publication_runtime as pilot
 
 A = 'alpha.sites.zoebuild.test'
 B = 'beta.sites.zoebuild.test'

@@ -1,15 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ProductionBuildJobRequestV1, TanstackWorkerArtifactV1 } from "@zoeskoul/build-executor-contracts";
 
-/** Temporary operator-only lane. No new request fields or customer activation. */
-export function shouldRunWorkerSmoke(request: ProductionBuildJobRequestV1, flag = process.env.ZOEBUILD_U18_PRIVATE_RUNTIME): boolean {
-  if (!flag) return false;
-  const snapshot = createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}), "utf8").digest("hex");
-  return flag === `cmwqiqnly0002eldlcafn1xjx:7:${snapshot}` &&
-    request.buildProjectId === "cmwqiqnly0002eldlcafn1xjx" && request.sourceVersion === 7 &&
-    request.stackId === "tanstack-start-v1" && request.templateId === "tanstack-start-v1";
-}
-
 /** Service-owned opt-in; never inferred from request fields or browser input. */
 export function generalWorkerVerificationEnabled(pool = process.env.RUNNER_EXECUTION_POOL): boolean {
   return pool === "zoebuild";
@@ -17,27 +8,6 @@ export function generalWorkerVerificationEnabled(pool = process.env.RUNNER_EXECU
 
 export function workerVerificationSnapshot(request: ProductionBuildJobRequestV1): string {
   return createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}), "utf8").digest("hex");
-}
-
-export const WORKER_REFERENCE_PROJECT = "zoebuild-u18-reference-fixture";
-export const WORKER_REFERENCE_ACTOR = "operator:zoebuild-u18-reference-v1";
-const REFERENCE_SNAPSHOT = "c75b365c27563a8e69b3d1991a6b3314a6ffd98b45ec4bf306514f54d696f978";
-export const WORKER_REFERENCE_FLAG = `${WORKER_REFERENCE_PROJECT}:1:${REFERENCE_SNAPSHOT}`;
-/** Separate opt-in; the managed-asset pilot gate above is unchanged. */
-export function shouldRunReferenceWorkerSmoke(request: ProductionBuildJobRequestV1,
-  flag = process.env.ZOEBUILD_U18_REFERENCE_RUNTIME): boolean {
-  if (flag !== WORKER_REFERENCE_FLAG || request.buildProjectId !== WORKER_REFERENCE_PROJECT ||
-      request.protocolVersion !== 1 || request.operation !== "production-build" || request.sourceVersion !== 1 ||
-      request.stackId !== "tanstack-start-v1" || request.templateId !== "tanstack-start-v1" ||
-      request.files.length !== 17 || (request.binaryFiles ?? []).length !== 0) return false;
-  return createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:[]}), "utf8").digest("hex") === REFERENCE_SNAPSHOT;
-}
-/** The globally authenticated service route additionally requires a direct
- * loopback operator connection, not Express's proxy-derived req.ip. */
-export function referenceOperatorAllowed(actor: unknown, peer: unknown, forwarded: boolean,
-  pool = process.env.RUNNER_EXECUTION_POOL): boolean {
-  return pool === "zoebuild" && actor === WORKER_REFERENCE_ACTOR && !forwarded &&
-    (peer === "127.0.0.1" || peer === "::ffff:127.0.0.1" || peer === "::1");
 }
 
 /** Fixed trusted loopback server, never project scripts or generated runtime settings. */

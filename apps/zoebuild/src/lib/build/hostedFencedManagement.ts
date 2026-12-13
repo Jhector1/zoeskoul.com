@@ -1,36 +1,28 @@
 import "server-only";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
-import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
 import { resolveBuildAccess } from "@zoeskoul/build-application";
-import { productionHostedRequest, productionHostedScope } from "./hostedProductionPolicy";
-import { hostedPublishSelection } from "./privatePublishControl";
-import { allowsDedicatedFencedDevOperator } from "./hostedFencedDevAdmission";
-import { pendingIntent, fencedBundleKey } from "./hostedFencedRelease";
-import { executeOwnedFencedPublication, recoverOwnedFencedPublication } from "./hostedFencedPublication";
+import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
+import { productionHostedSelection, productionHostedRequest, productionHostedScope } from "./hostedProductionPolicy";
+import { pendingIntent } from "./hostedFencedRelease";
+import { executeOwnedFencedPublication, recoverOwnedFencedPublication,retryOwnedFencedRollback } from "./hostedFencedPublication";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
+import {readRetainedHostedEvidence,readLatestHostedEvidence,compatibleRetainedHostedEvidence,HostedManagementAdmissionError} from "./hostedRetainedReleaseAdmission";
 import { isValidReservation } from "./hostedHostname";
-import { createZoeBuildPrivateR2PublishBundleStore } from "./cloudflareR2MediaServer";
-const PROJECT="cmwvhcusk0002u0dlwhxh9uh2";
 const HEX=/^[a-f0-9]{64}$/;
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const fail=(code:string,status:number)=>reply({ok:false,code},status);
-export function dedicatedFencedUiSelected(projectId:string,env:Readonly<Record<string,string|undefined>>=process.env){
-  return projectId===PROJECT && env.NODE_ENV==="development" && env.VERCEL_ENV!=="production" && env.ZOEBUILD_PUBLISH_ENABLED==="0" && env.ZOEBUILD_HOSTED_PUBLISH_DEV==="1" && env.ZOEBUILD_HOSTED_FENCED_DEV==="1" && env.ZOEBUILD_HOSTED_FENCED_DEV_PROJECT===projectId;
+function publicUrl(hostname:string,publicOrigin:string){
+ const suffix=".sites.zoebuild.test";need(hostname.endsWith(suffix));
+ return `https://${hostname.slice(0,-suffix.length)}.${new URL(publicOrigin).hostname}/`;
 }
-type Scope={ownerId:string;projectId:string;publicOrigin?:string;controlOrigin?:string};
+type Scope={ownerId:string;projectId:string;publicOrigin:string;controlOrigin:string};
 const where=(s:Scope)=>({id:s.projectId,status:{not:"archived" as const},stackId:"tanstack-start-v1",codeProject:{ownerId:s.ownerId,archivedAt:null}});
 function need(v:unknown):asserts v {if(!v)throw new Error("FENCED_HISTORY_INVALID");}
-// The existing UI uses publicUrl for both public and private deployments.
-// This URL is only usable through the explicitly configured local development tunnel.
-export function dedicatedPrivateSiteUrl(hostname:string):string {
- if(!isValidReservation(hostname))throw new Error("FENCED_PRIVATE_HOSTNAME_INVALID");
- return `http://${hostname}:33109/`;
-}
 // The read model is committed database history, never proof of public reachability.
 async function snapshot(s:Scope){
  return prisma.$transaction(async tx=>{
@@ -40,24 +32,30 @@ async function snapshot(s:Scope){
   const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null}});
   const latest=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:{not:null}},orderBy:{expectedGeneration:"desc"}});
   need(generation===0n?!latest:latest?.expectedGeneration===generation-1n && latest.requestedByOwnerId===s.ownerId);
-  const rows=await tx.buildHostedPublicationOperation.findMany({where:{buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,completedAt:{not:null},targetDeploymentId:{not:null},action:{in:["publish","rollback"]}},distinct:["targetDeploymentId"],orderBy:{expectedGeneration:"desc"},take:s.publicOrigin?3:5});
+  const rows=await tx.buildHostedPublicationOperation.findMany({where:{buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,completedAt:{not:null},targetDeploymentId:{not:null},action:{in:["publish","rollback"]}},distinct:["targetDeploymentId"],orderBy:{expectedGeneration:"desc"},take:3});
   const releases=[];
   for(const row of rows){
    need(hostname);const intent=pendingIntent({...s,hostname},row);need(intent.target&&row.completedAt);
    const t=intent.target;
    const d=await tx.buildDeployment.findFirst({where:{id:t.deploymentId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,providerRef:t.objectSha256,provider:HOSTED_RUNTIME_PROVIDER,kind:HOSTED_RUNTIME_KIND,environment:"production",status:"ready",hostname}});
-   need(d);releases.push({deploymentId:t.objectSha256,recordDeploymentId:t.deploymentId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,createdAt:d.createdAt.toISOString()});
+   need(d);const evidence=await readRetainedHostedEvidence(tx,s,t);
+   const runtimeKind=evidence?.kind??"unverified";
+   releases.push({deploymentId:t.objectSha256,recordDeploymentId:t.deploymentId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,createdAt:d.createdAt.toISOString(),runtimeKind,evidence});
   }
-  let active: {deploymentId:string;sourceVersion:number;artifactHash:string;deployedAt:string;publicUrl:string;privatePilot?:true;fenced:true;hostname:string}|null=null;
+  let active: {deploymentId:string;sourceVersion:number;artifactHash:string;deployedAt:string;publicUrl:string;fenced:true;hostname:string}|null=null;
   if(p.hostedActivation?.deploymentId){
    const a=p.hostedActivation;
    need(latest&&latest.requestedByOwnerId===s.ownerId&&latest.targetDeploymentId===a.deploymentId&&latest.activationToken===a.activationToken&&a.activationToken&&hostname);
    const d=releases.find(r=>r.recordDeploymentId===a.deploymentId);need(d&&latest.targetObjectSha256===d.deploymentId&&latest.targetArtifactHash===d.artifactHash&&latest.targetSourceVersion===d.sourceVersion);
-   active={deploymentId:d.deploymentId,sourceVersion:d.sourceVersion,artifactHash:d.artifactHash,deployedAt:a.activationToken,publicUrl:s.publicOrigin?"":dedicatedPrivateSiteUrl(hostname),...(s.publicOrigin?{}:{privatePilot:true as const}),fenced:true as const,hostname};
+   active={deploymentId:d.deploymentId,sourceVersion:d.sourceVersion,artifactHash:d.artifactHash,deployedAt:a.activationToken,publicUrl:publicUrl(hostname,s.publicOrigin),fenced:true as const,hostname};
   } else {need(!p.hostedActivation?.activationToken&&(!latest||latest.action==="unpublish"));}
   if(pending){need(hostname&&pending.expectedGeneration===generation);pendingIntent({...s,hostname},pending);}
-  const command=s.publicOrigin?await (await import("./hostedPublicationCommand")).readHostedPublicationCommand(tx,s):null;
-  return {hostname,generation,pending,history:{active,releases,generation:generation.toString(),hostname,command,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:false,retentionLimit:s.publicOrigin?3:5,browserAccess:false}};
+  const command=await (await import("./hostedPublicationCommand")).readHostedPublicationCommand(tx,s);
+  const managementAvailable=!pending&&command?.status!=="queued"&&command?.status!=="running";
+  const last=releases[0]?.evidence??null;
+  const latestEvidence=last?.kind==="database"?await readLatestHostedEvidence(tx,s,true):last;
+  const retained=releases.map(({evidence,...release})=>({...release,restoreAvailable:managementAvailable&&compatibleRetainedHostedEvidence(last,latestEvidence)&&compatibleRetainedHostedEvidence(evidence,latestEvidence)&&active?.deploymentId!==release.deploymentId}));
+  return {hostname,generation,pending,history:{active,releases:retained,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,command,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
  },{isolationLevel:"RepeatableRead"});
 }
 export function parseFencedManagement(headers:Headers){
@@ -71,52 +69,47 @@ export function parseFencedManagement(headers:Headers){
  if((action==="recover"||action==="retry")&&target===null&&operationId&&ID.test(operationId))return {action,generation:BigInt(generation),target,operationId};
  return null;
 }
-export async function manageDedicatedFenced(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
+/** Only the canonical production hosting lane is exposed to the browser.
+ * Missing hosting readiness is not a missing project or permission to use a local operator path. */
+export async function manageHostedPublication(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
  const {buildProjectId:projectId}=await ctx.params;
- const origin=new URL(req.url).origin;
- const production=productionHostedRequest(origin,projectId,process.env);
- const selection=production??hostedPublishSelection(origin,projectId,process.env);
- if((!production&&!dedicatedFencedUiSelected(projectId))||!selection)return fail("BUILD_PILOT_DISABLED",404);
- if(req.method!=="GET"&&req.method!=="POST")return fail("BUILD_PILOT_INPUT_INVALID",400);
+ if(req.method!=="GET"&&req.method!=="POST")return fail("BUILD_PUBLISH_INPUT_INVALID",400);
  if(req.method==="POST"&&(!enforceSameOriginPost(req)||req.body!==null||![null,"0"].includes(req.headers.get("content-length"))))return fail("BUILD_FORBIDDEN",403);
  try{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
   if(!access.userId)return fail("BUILD_AUTH_REQUIRED",401);
-  if(production ? !productionHostedScope(projectId,access.userId,process.env) : !allowsDedicatedFencedDevOperator({origin,projectId,userId:access.userId,selectedOwnerId:hostedPublishSelection(origin,projectId,process.env)?.ownerId??"",env:process.env}))return fail("BUILD_FORBIDDEN",403);
-  const s:Scope={ownerId:access.userId,projectId,...(production?{publicOrigin:production.publicOrigin,controlOrigin:production.controlOrigin}:{})};
+  const owned=await prisma.buildProject.findFirst({where:{id:projectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:access.userId,archivedAt:null}},select:{id:true}});
+  if(!owned)return fail("BUILD_PROJECT_NOT_FOUND",404);
+  const selected=productionHostedSelection(projectId,process.env);
+  if(!selected)return fail("BUILD_HOSTING_UNAVAILABLE",503);
+  const origin=new URL(req.url).origin;
+  const production=productionHostedRequest(origin,projectId,process.env);
+  if(!production||!productionHostedScope(projectId,access.userId,process.env))return fail("BUILD_FORBIDDEN",403);
+  const s:Scope={ownerId:access.userId,projectId,publicOrigin:production.publicOrigin,controlOrigin:production.controlOrigin};
   const current=await snapshot(s);
   if(req.method==="GET")return reply({ok:true,history:current.history});
-  const m=parseFencedManagement(req.headers);if(!m)return fail("BUILD_PILOT_INPUT_INVALID",400);
-  if(production&&m.action!=="recover")return fail("BUILD_STANDALONE_HOSTING_NOT_READY",503);
-   if(production && (m.action==="restore" || (m.action==="retry"&&current.pending?.action!=="unpublish")) && !resolveBuildAccess(access).canPublish)return fail("BUILD_FORBIDDEN",403);
+  const m=parseFencedManagement(req.headers);if(!m)return fail("BUILD_PUBLISH_INPUT_INVALID",400);
+  if((m.action==="restore"||m.action==="retry")&&!resolveBuildAccess(access).canPublish)return fail("BUILD_FORBIDDEN",403);
   const limited=await rateLimit(`zoebuild-fenced-management:${s.ownerId}:${projectId}`,{bucket:"zoebuild-fenced-management",limit:30,window:"1 h"});if(!limited.ok)return fail("BUILD_RATE_LIMITED",429);
   if(m.generation!==current.generation)return fail("BUILD_FENCED_STALE_GENERATION",409);
   if(!current.hostname)return fail("BUILD_HOSTED_RESERVATION_REQUIRED",409);
   const scope={...s,hostname:current.hostname};
   if(m.action==="recover"||m.action==="retry"){
    if(!current.pending||current.pending.id!==m.operationId)return fail("BUILD_FENCED_PENDING_MISMATCH",409);
-   const input=pendingIntent(scope,current.pending);
-   const recovered=await recoverOwnedFencedPublication(prisma,input);
-   if(recovered.state!=="completed"&&m.action==="retry"){
-    let bytes:Uint8Array|undefined;
-    if(input.action==="publish"){
-     const value=await createZoeBuildPrivateR2PublishBundleStore().read(fencedBundleKey(s.ownerId,s.projectId,input.target));
-     need(value&&createHash("sha256").update(value).digest("hex")===input.target.objectSha256);bytes=value;
-    }
-    await executeOwnedFencedPublication(prisma,input,bytes);
-   }
-  } else {
-   if(current.pending)return fail("BUILD_FENCED_OPERATION_PENDING",409);
-   const base={...s,operationId:randomUUID(),expectedGeneration:m.generation};
+   const intent=pendingIntent(scope,current.pending);
+   if(m.action==="retry")await retryOwnedFencedRollback(prisma,intent);
+   else await recoverOwnedFencedPublication(prisma,intent);
+  }else{
+   if(current.pending||current.history.command?.status==="queued"||current.history.command?.status==="running")return fail("BUILD_FENCED_OPERATION_PENDING",409);
    if(m.action==="unpublish"){
     if(!current.history.active)return fail("BUILD_FENCED_NOT_ACTIVE",409);
-    await executeOwnedFencedPublication(prisma,{...base,action:"unpublish",target:null});
-   } else {
-    const t=current.history.releases.find(r=>r.deploymentId===m.target);
-    if(!t||current.history.active?.deploymentId===t.deploymentId)return fail("BUILD_FENCED_TARGET_INVALID",409);
-    await executeOwnedFencedPublication(prisma,{...base,action:"rollback",target:{deploymentId:t.recordDeploymentId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,objectSha256:t.deploymentId}});
+    await executeOwnedFencedPublication(prisma,{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"unpublish",target:null});
+   }else{
+    const target=current.history.releases.find(release=>release.deploymentId===m.target);
+    if(!target||current.history.active?.deploymentId===target.deploymentId)return fail("BUILD_FENCED_TARGET_INVALID",409);
+    await executeOwnedFencedPublication(prisma,{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"rollback",target:{deploymentId:target.recordDeploymentId,sourceVersion:target.sourceVersion,artifactHash:target.artifactHash,objectSha256:target.deploymentId}});
    }
   }
   const after=await snapshot(s);return reply({ok:!after.pending,history:after.history,...(after.pending?{code:"BUILD_FENCED_OPERATION_PENDING"}:{})},after.pending?409:200);
- }catch{return fail("BUILD_FENCED_MANAGEMENT_UNCONFIRMED",503);}
+ }catch(error){if(error instanceof HostedManagementAdmissionError)return fail(error.code,409);return fail("BUILD_FENCED_MANAGEMENT_UNCONFIRMED",503);}
 }

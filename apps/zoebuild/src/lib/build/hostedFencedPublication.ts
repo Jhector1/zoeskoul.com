@@ -1,16 +1,18 @@
 import "server-only";
 import type { PrismaClient } from "@zoeskoul/db";
-import { productionHostedSelection, productionHostedScope } from "./hostedProductionPolicy";
+import { productionHostedScope } from "./hostedProductionPolicy";
 import { beginHostedPublication, completeHostedPublication } from "./hostedPublicationExecutor";
 import type { PendingHostedPublication } from "./hostedPublicationRecovery";
-import { hostedPublishSelection, invokeHostedFencedCommand, invokeHostedFencedDependencyStream, type HostedDependencySource } from "./privatePublishControl";
+import { invokeHostedFencedCommand,invokeHostedRuntimeAdmission } from "./privatePublishControl";
 import { encodeFencedOperation, parseFencedStatus, parseFencedAcknowledgement, type FencedStatus } from "./hostedFencedProtocol";
+
+import {HostedManagementAdmissionError} from "./hostedRetainedReleaseAdmission";
+import {prepareHostedRollbackProof} from "./hostedDatabaseRollbackProof";
 
 type Input=PendingHostedPublication & Readonly<{ownerId:string}>;
 function gate(input:Input){
-  const production=productionHostedSelection(input.projectId,process.env);
-  const selected=productionHostedScope(input.projectId,input.ownerId,process.env)??hostedPublishSelection("http://localhost:3004",input.projectId,process.env);
-  if(!selected||selected.ownerId!==input.ownerId||(!production&&process.env.ZOEBUILD_HOSTED_FENCED_DEV!=="1"))throw new Error("FENCED_PUBLISH_DISABLED");
+  const selected=productionHostedScope(input.projectId,input.ownerId,process.env);
+  if(!selected||selected.ownerId!==input.ownerId)throw new Error("FENCED_PUBLISH_DISABLED");
 }
 async function authorize(client:PrismaClient,input:Input){
   gate(input);
@@ -26,24 +28,23 @@ function finish(client:PrismaClient,input:Input,observed:FencedStatus){
 /** Explicit server-owned dispatch; not a browser route. Requires a separately
  * initialized runtime and a ready target deployment. Unknown transport outcomes
  * propagate with journal intact; no automatic redispatch. */
-export async function executeOwnedFencedPublication(client:PrismaClient,input:Input,bytes?:Uint8Array,dependencies?:HostedDependencySource){
+export async function executeOwnedFencedPublication(client:PrismaClient,input:Input){
   await authorize(client,input);
-  const frame=encodeFencedOperation(input,bytes);
-  if(dependencies && (input.action!=="publish"||!bytes||productionHostedSelection(input.projectId,process.env)))throw new Error("FENCED_DEPENDENCY_TRANSPORT_DENIED");
+  if(input.action==="publish")throw new Error("FENCED_PUBLISH_REQUIRES_VERIFIED_ARTIFACT_PIPELINE");
+  // Verify compatibility before creating any provider intent.
+  const proof=input.action==="rollback"?await prepareHostedRollbackProof(client,input):null;
+  if(await client.buildRun.findFirst({where:{buildProjectId:input.projectId,provider:"zoebuild-hosted-publication-command-v1",operation:"deploy",status:{in:["queued","running"]}},select:{id:true}}))throw new HostedManagementAdmissionError("BUILD_FENCED_OPERATION_PENDING");
+  const frame=encodeFencedOperation(input);
   const observed=await status(input); // do not create intent against missing runtime state
   if(observed.fence!==input.expectedGeneration && (observed.fence!==input.expectedGeneration+1n || observed.acknowledgement?.operationId!==input.operationId))throw new Error("FENCED_RUNTIME_GENERATION_MISMATCH");
-  // A publish without a new stream is only an explicit retry of an existing
-  // journal. The provider must independently verify the retained release.
-  // Never create a new intent, or invoke production, through this path.
-  const retainedRetry=input.action==="publish"&&!dependencies;
-  if(retainedRetry&&(process.env.NODE_ENV!=="development"||productionHostedSelection(input.projectId,process.env)))throw new Error("FENCED_DEPENDENCY_TRANSPORT_DENIED");
-  const saved=retainedRetry?await beginHostedPublication(client,input,{existingOnly:true}):await beginHostedPublication(client,input);
+  const saved=await (proof?beginHostedPublication(client,input,{databaseRollbackProof:proof}):beginHostedPublication(client,input));
   if(saved.state==="completed")return saved;
   if(observed.fence===input.expectedGeneration+1n)return finish(client,input,observed);
   if(observed.fence!==input.expectedGeneration)throw new Error("FENCED_RUNTIME_GENERATION_MISMATCH");
   // Persisted intent precedes dispatch. The provider independently enforces its
   // lock and fence even if another server races this call.
-  const raw=dependencies&&bytes ? await invokeHostedFencedDependencyStream(input.ownerId,input.projectId,frame,bytes.byteLength,dependencies) : await invokeHostedFencedCommand(input.ownerId,input.projectId,"fenced-apply",retainedRetry?Buffer.concat([Buffer.from("ZBRETRY1\n"),frame]):frame);
+  if(proof)await invokeHostedRuntimeAdmission(input.ownerId,input,undefined,proof.hostname,proof.snapshotSha256,true);
+  const raw=await invokeHostedFencedCommand(input.ownerId,input.projectId,"fenced-apply",frame);
   const acknowledgement=parseFencedAcknowledgement(JSON.parse(raw),input.projectId);
   return completeHostedPublication(client,{ownerId:input.ownerId,projectId:input.projectId,operationId:input.operationId,acknowledgement});
 }
@@ -54,4 +55,16 @@ export async function recoverOwnedFencedPublication(client:PrismaClient,input:In
   if(!row||row.expectedGeneration!==input.expectedGeneration||row.action!==input.action||row.targetDeploymentId!==(input.target?.deploymentId??null)||row.targetSourceVersion!==(input.target?.sourceVersion??null)||row.targetArtifactHash!==(input.target?.artifactHash??null)||row.targetObjectSha256!==(input.target?.objectSha256??null))throw new Error("FENCED_INTENT_NOT_FOUND");
   if(row.completedAt!==null)return completeHostedPublication(client,{ownerId:input.ownerId,projectId:input.projectId,operationId:input.operationId,acknowledgement:null});
   return finish(client,input,await status(input));
+}
+
+/** Explicit owner retry of a retained release. Never retry publish or DDL, and
+ * always resolve an already-applied provider fence before any redispatch. */
+export async function retryOwnedFencedRollback(client:PrismaClient,input:Input){
+ if(input.action!=="rollback")throw new HostedManagementAdmissionError("BUILD_HOSTED_ROLLBACK_UNVERIFIED");
+ const result=await recoverOwnedFencedPublication(client,input);
+ if(result.state!=="await-provider")return result;
+ const proof=await prepareHostedRollbackProof(client,input,true);
+ if(proof)await invokeHostedRuntimeAdmission(input.ownerId,input,undefined,proof.hostname,proof.snapshotSha256,true);
+ const acknowledgement=parseFencedAcknowledgement(JSON.parse(await invokeHostedFencedCommand(input.ownerId,input.projectId,"fenced-apply",encodeFencedOperation(input))),input.projectId);
+ return completeHostedPublication(client,{ownerId:input.ownerId,projectId:input.projectId,operationId:input.operationId,acknowledgement});
 }

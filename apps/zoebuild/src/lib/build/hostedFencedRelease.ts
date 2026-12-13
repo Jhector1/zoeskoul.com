@@ -5,7 +5,7 @@ import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact
 import type { PendingHostedPublication } from "./hostedPublicationRecovery";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
 import { executeOwnedFencedPublication, recoverOwnedFencedPublication } from "./hostedFencedPublication";
-import { hostedPublishSelection, invokeHostedFencedCommand, type HostedDependencySource } from "./privatePublishControl";
+import { invokeHostedFencedCommand, type HostedDependencySource } from "./privatePublishControl";
 import { parseFencedStatus } from "./hostedFencedProtocol";
 import { isValidReservation } from "./hostedHostname";
 import { productionHostedSelection, productionHostedScope } from "./hostedProductionPolicy";
@@ -17,11 +17,11 @@ const HEX=/^[a-f0-9]{64}$/;
 const hash=(b:string|Uint8Array)=>createHash("sha256").update(b).digest("hex");
 function need(v:unknown,code:string):asserts v {if(!v)throw new Error(code);}
 export function selectsFencedRelease(projectId:string,env:Readonly<Record<string,string|undefined>>):boolean {
-  return !!productionHostedSelection(projectId,env) || (env.ZOEBUILD_HOSTED_FENCED_DEV==="1" && env.ZOEBUILD_HOSTED_FENCED_DEV_PROJECT===projectId);
+  return !!productionHostedSelection(projectId,env);
 }
 function scopeWhere(s:Scope){
   need(ID.test(s.ownerId)&&ID.test(s.projectId)&&isValidReservation(s.hostname),"FENCED_SCOPE_INVALID");
-  const selected=productionHostedScope(s.projectId,s.ownerId,process.env)??hostedPublishSelection("http://localhost:3004",s.projectId,process.env);
+  const selected=productionHostedScope(s.projectId,s.ownerId,process.env);
   need(selectsFencedRelease(s.projectId,process.env)&&selected?.ownerId===s.ownerId,"FENCED_RELEASE_DISABLED");
   return {id:s.projectId,status:{not:"archived" as const},stackId:"tanstack-start-v1",codeProject:{ownerId:s.ownerId,archivedAt:null},hostedHostname:{is:{hostname:s.hostname}}};
 }
@@ -63,11 +63,9 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
     const recovered=await recoverOwnedFencedPublication(client,input);
     if(recovered.state==="completed")return {state:"completed" as const,record:recovered};
     if(retryId===null)return {state:"pending" as const,operationId:input.operationId};
-    need(input.action==="publish","FENCED_RETRY_REQUIRES_MANAGEMENT");
-    const bytes=await store().read(fencedBundleKey(s.ownerId,s.projectId,input.target));
-    need(bytes&&hash(bytes)===input.target.objectSha256,"FENCED_RETRY_BUNDLE_INVALID");
-    const result=await executeOwnedFencedPublication(client,input,bytes);
-    return result.state==="completed"?{state:"completed" as const,record:result}:{state:"pending" as const,operationId:input.operationId};
+    // An uncertain remote mutation is reconciled by status only. It is never
+    // redispatched from a browser retry, even when the retained bundle exists.
+    return {state:"pending" as const,operationId:input.operationId};
   }
   need(retryId===null,"FENCED_RETRY_NOT_FOUND");
   const runtime=parseFencedStatus(await invokeHostedFencedCommand(s.ownerId,s.projectId,"fenced-ack"),s.projectId);
@@ -79,12 +77,9 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
 function assertStandaloneHostingActivationReady():void { throw new Error("BUILD_STANDALONE_HOSTING_NOT_READY"); }
 export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies?:HostedDependencySource,operationId=randomUUID() as string){
   need(ID.test(operationId),"FENCED_OPERATION_ID_INVALID");
-  // An internal production preparation call may stage a verified target, but
-  // the public route still refuses activation. Only a trusted caller with
-  // the original verified dependency stream can dispatch the private provider.
   const production=productionHostedSelection(s.projectId,process.env);
   if(!production)assertStandaloneHostingActivationReady();
-  need(generation===0n,"FENCED_PRODUCTION_REPUBLICATION_NOT_READY");
+  need(generation>=0n,"FENCED_PRODUCTION_GENERATION_INVALID");
   const filter=scopeWhere(s),target=verifyFencedCandidate(s,ref,bytes);
   await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:{...filter,codeProject:{...filter.codeProject,currentVersion:ref.sourceVersion}},select:{hostedActivation:{select:{generation:true}}}});
@@ -116,5 +111,5 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
     return commitPreparedHostedProductionRuntime(client,input,ref,bytes);
   }
   // Existing executor persists the intent before invoking the provider.
-  return dependencies ? executeOwnedFencedPublication(client,input,bytes,dependencies) : executeOwnedFencedPublication(client,input,bytes);
+  return executeOwnedFencedPublication(client,input);
 }

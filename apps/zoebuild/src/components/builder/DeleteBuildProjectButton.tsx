@@ -24,15 +24,14 @@ export function DeleteBuildProjectButton(props: {
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(`/api/build/projects/${encodeURIComponent(props.buildProjectId)}`, {
-        method: "DELETE", credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmTitle: answer }),
+      const response=await fetch(`/api/build/projects/${encodeURIComponent(props.buildProjectId)}`,{
+        method: "DELETE", credentials:"same-origin",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({confirmTitle:answer}),
       });
-      const result = await response.json() as { ok?: boolean; message?: string };
-      if (!response.ok || !result.ok) {
-        throw new Error(result.message ?? "This project could not be deleted safely.");
-      }
+      const result=await response.json() as {ok?:boolean;state?:string;message?:string};
+      if(!response.ok||!result.ok||result.state!=="retiring")throw new Error(result.message??"This project could not be queued for deletion.");
+      // The command is durable. No browser polling or second DELETE owns cleanup.
       router.refresh();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Project deletion failed.");
@@ -45,7 +44,7 @@ export function DeleteBuildProjectButton(props: {
     <div className={props.variant === "menu" ? "zb-project-delete-menu" : "mt-3 flex items-center justify-between gap-2"}>
       <button type="button" disabled={busy} onClick={() => void remove()}
         className={props.variant === "menu" ? "zb-project-delete-menu-button" : "rounded-md border border-red-400/50 px-3 py-1.5 text-xs text-red-700 hover:bg-red-50 disabled:opacity-50"}>
-        {busy ? "Deleting…" : "Delete project"}
+        {busy ? "Requesting deletion…" : "Delete project"}
       </button>
       {error ? <span role="alert" className="block px-2 py-1 text-xs text-red-700 dark:text-red-300">{error}</span> : null}
     </div>

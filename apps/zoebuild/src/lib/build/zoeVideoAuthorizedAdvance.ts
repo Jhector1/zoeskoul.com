@@ -1,9 +1,9 @@
 import "server-only";
 import {ingestPrivateBuildMediaVideo,readPrivateBuildMedia} from "@zoeskoul/build-application";
-import {createCreditMeteredVideoPollPort} from "./zoeMediaPilotJobStore";
+import {createCreditMeteredVideoPollPort} from "./zoeMediaJobStore";
 import {advanceDurableVideoJob,VideoImportValidationError} from "./zoeVideoJobLifecycle";
 import {inspectPrivateMp4} from "./privateMp4Inspector";
-import {assertVideoMatchesRequest} from "./zoeVideoPilotTransport";
+import {assertVideoMatchesRequest} from "./zoeVideoTransport";
 import type {ZoeMediaGenerationProvider,ZoeVideoGenerationRequest} from "./zoeMediaGenerationProvider";
 
 /** Trusted callers authorize the current owner and project. This function

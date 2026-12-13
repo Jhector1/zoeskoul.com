@@ -7,11 +7,22 @@ import io
 import pathlib
 import re
 import tarfile
+import subprocess
+import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 CONTROL = HERE.parent / 'publish-control'
-PILOT = HERE.parent / 'publish-pilot'
+# Exact installed import closure. No development controller, fixture, smoke CLI
+# or source fallback can enter the production release archive.
+CONTROLLER_FILES = frozenset((
+    'dependency_transfer.py', 'fenced_state.py', 'hosted_application_http.py',
+    'hosted_database_relay.mjs', 'publication_runtime.py', 'publication_state.py',
+    'publication_http.py', 'production_database_runtime.py', 'production_gateway.py',
+    'production_hosted_control.py', 'production_route_grants.py', 'production_runtime.py',
+    'production_runtime_grants.py', 'standalonePostgresRelay.ts',
+))
 
 
 def contents():
@@ -26,9 +37,9 @@ def contents():
         relative = 'controller/' + name
         if relative in result:
             raise ValueError('Duplicate controller manifest entry')
-        if name in ('pilot.py', 'dependency_transfer.py'):
-            source = PILOT / name
-        elif name == 'standalonePostgresRelay.ts':
+        if name not in CONTROLLER_FILES:
+            raise ValueError('Unexpected controller file: ' + name)
+        if name == 'standalonePostgresRelay.ts':
             source = REPO / 'apps/runner/src/services/build' / name
         else:
             source = CONTROL / name
@@ -38,8 +49,8 @@ def contents():
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError('Unreviewed controller change: ' + str(source))
         result[relative] = data
-    if len(result) != 20:
-        raise ValueError('Expected 18 controller files and two installation files')
+    if set(result) != {'CONTROLLER.sha256', 'install-hosting.sh'} | {'controller/' + n for n in CONTROLLER_FILES}:
+        raise ValueError('Incomplete production controller inventory')
     return result
 
 
@@ -56,13 +67,55 @@ def archive(files):
     return out.getvalue()
 
 
+
+def self_test(files, data):
+    if archive(files) != data:
+        raise ValueError('Non-deterministic production archive')
+    with tempfile.TemporaryDirectory(prefix='zoebuild-hosting-package-') as tmp:
+        root = pathlib.Path(tmp)
+        # Only exact, internally produced names from the validated inventory.
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+            if set(tar.getnames()) != set(files):
+                raise ValueError('Unexpected archive inventory')
+            for item in tar.getmembers():
+                if not item.isfile() or tar.extractfile(item).read() != files[item.name]:
+                    raise ValueError('Archive content mismatch')
+        for name, content in files.items():
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        code = r"""
+import ast, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root))
+for path in root.glob('*.py'):
+    ast.parse(path.read_text(), filename=str(path))
+import production_runtime, production_gateway, production_hosted_control, publication_runtime
+from fenced_state import FenceError
+assert publication_runtime.ROOT is None, 'Unexpected default runtime root'
+for name in ('pilot', 'control', 'hosted_control', 'hosted_gateway', 'hosted_fast_gateway', 'hosted_fenced_provider', 'hosted_committed_authority', 'publication_development', 'publication_image_smoke'):
+    assert name not in sys.modules, 'Development dependency loaded: ' + name
+for command in ('serve project-test', 'fenced-init project-test', 'install-grants project-test', 'worker project-test'):
+    try: production_hosted_control.ssh_arguments(command)
+    except FenceError: pass
+    else: raise AssertionError('Forbidden SSH command admitted: ' + command)
+assert production_gateway.PORT == 33109
+print('ISOLATED_PRODUCTION_IMPORT_CLOSURE=PASS')
+print('DEVELOPMENT_ENTRYPOINTS_EXCLUDED=PASS')
+"""
+        subprocess.run([sys.executable, '-I', '-B', '-c', code, str(root/'controller')], cwd=tmp, check=True)
+    print('DETERMINISTIC_HOSTING_ARCHIVE=PASS')
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=pathlib.Path)
+    parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
     files = contents()
     data = archive(files)
-    print('HOSTING_CONTROLLER_SOURCE=18/18_PASS')
+    if args.self_test:
+        self_test(files, data)
+    print(f'HOSTING_CONTROLLER_SOURCE={len(CONTROLLER_FILES)}/{len(CONTROLLER_FILES)}_PASS')
     print('HOSTING_BUNDLE_SHA256=' + hashlib.sha256(data).hexdigest())
     if args.output is not None:
         with args.output.open('xb') as f:

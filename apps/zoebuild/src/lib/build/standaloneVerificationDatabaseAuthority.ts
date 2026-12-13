@@ -17,8 +17,8 @@ const PROVIDER="zoebuild-independent-postgres-v1";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const ATTEMPT=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SHA=/^[a-f0-9]{64}$/;
-type PilotScope=Readonly<{projectId:string;sourceVersion:number;attemptId:string;snapshotSha256:string}>;
-type Request=PilotScope & Readonly<{actorKey:string} & ({action:"resolve"}|{action:"runtime-resolve"|"runtime-debug-resolve";browserSha256:string}|{action:"authorize";bindingFingerprint:string}|{action:"runtime-authorize"|"runtime-debug-authorize";bindingFingerprint:string}|{action:"runtime-debug-close"}|{action:"admit";history:NonNullable<ReturnType<typeof parseExpectedMigrationHistory>>}|{action:"complete"}|{action:"runtime-complete";evidence:RuntimeEvidence}|{action:"runtime-relay-failure";failure:RuntimeRelayFailure}|{action:"runtime-reject";rejection:RuntimeBrowserRejection})>;
+type VerificationScope=Readonly<{projectId:string;sourceVersion:number;attemptId:string;snapshotSha256:string}>;
+type Request=VerificationScope & Readonly<{actorKey:string} & ({action:"resolve"}|{action:"runtime-resolve"|"runtime-debug-resolve";browserSha256:string}|{action:"authorize";bindingFingerprint:string}|{action:"runtime-authorize"|"runtime-debug-authorize";bindingFingerprint:string}|{action:"runtime-debug-close"}|{action:"admit";history:NonNullable<ReturnType<typeof parseExpectedMigrationHistory>>}|{action:"complete"}|{action:"runtime-complete";evidence:RuntimeEvidence}|{action:"runtime-relay-failure";failure:RuntimeRelayFailure}|{action:"runtime-reject";rejection:RuntimeBrowserRejection})>;
 const equal=(a:string,b:string)=>{const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length&&timingSafeEqual(x,y);};
 export function parseStandaloneVerificationDatabaseRequest(value:unknown):Request|null {
  if(!value||typeof value!=="object"||Array.isArray(value))return null;
@@ -38,7 +38,7 @@ export function parseStandaloneVerificationDatabaseRequest(value:unknown):Reques
 }
 /** No general provisioning or migration access. The exact owned resource
  * and durable journal must be ready; no operator-selected scope is required. */
-export function standaloneVerificationDatabaseAllowed(scope:PilotScope,env:Readonly<Record<string,string|undefined>>=process.env) {
+export function standaloneVerificationDatabaseAllowed(scope:VerificationScope,env:Readonly<Record<string,string|undefined>>=process.env) {
  return ID.test(scope.projectId)&&Number.isSafeInteger(scope.sourceVersion)&&scope.sourceVersion>=0&&ATTEMPT.test(scope.attemptId)&&SHA.test(scope.snapshotSha256)&&typeof env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET==="string"&&env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET.length>=32;
 }
 export async function resolveStandaloneVerificationDatabaseAuthority(value:unknown,env:Readonly<Record<string,string|undefined>>=process.env){

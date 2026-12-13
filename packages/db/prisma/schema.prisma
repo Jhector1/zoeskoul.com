@@ -232,7 +232,7 @@ model BuildDevelopmentPreviewAdmissionChallenge {
   consumedAt     DateTime?    @db.Timestamptz(3)
   revokedAt      DateTime?    @db.Timestamptz(3)
   createdAt      DateTime     @default(now()) @db.Timestamptz(3)
-  project        BuildProject @relation(fields:[buildProjectId], references:[id], onDelete:Cascade)
+  project        BuildProject @relation(fields:[buildProjectId], references:[id], onDelete:Cascade, onUpdate:NoAction)
 
   @@index([buildProjectId, previewId, userId, revokedAt], map:"zoebuild_preview_admission_scope_idx")
   @@index([expiresAt], map:"zoebuild_preview_admission_expiry_idx")

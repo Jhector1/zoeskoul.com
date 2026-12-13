@@ -586,16 +586,6 @@
               "encoding": "true",
               "state": "true",
               "target": "on"
-            },
-            "ZOEBUILD_U18_PRIVATE_RUNTIME": {
-              "encoding": "scope",
-              "state": "unset",
-              "target": "off"
-            },
-            "ZOEBUILD_U18_REFERENCE_RUNTIME": {
-              "encoding": "scope",
-              "state": "unset",
-              "target": "off"
             }
           },
           "health": "healthy",

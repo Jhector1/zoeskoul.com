@@ -37,8 +37,9 @@ describe("ZoeBuild project-detail HTTP boundary", () => {
     expect(source).toContain("confirmTitle");
     // The final owner-scoped delete now consumes the same validated input
     // that passed read-only preflight; it is not an inline object literal.
-    expect(source).toContain("await preflightOwnedBuildProjectDeletion(prisma, deletionInput)");
-    expect(source).toContain("await deleteOwnedBuildProject(prisma, deletionInput)");
+    expect(source).toContain("await requestOwnedProjectDeletion(prisma,{ownerId:access.userId,buildProjectId");
+    expect(source).toContain("await readOwnedProjectDeletion(prisma,access.userId,buildProjectId)");
+    expect(source).not.toContain("drainTrustedReactProjectPreviewsAtRunner");
     expect(source).toContain("BuildProjectDeleteBlockedError");
     expect(source).not.toContain("prisma.buildProject.delete({");
   });

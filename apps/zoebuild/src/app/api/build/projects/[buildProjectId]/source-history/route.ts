@@ -125,13 +125,12 @@ export async function GET(req: Request, ctx: Context) {
       orderBy:{version:"desc"}, take:51,
       select:{version:true, note:true, createdAt:true, workspaceHash:true, meta:true, settings:true},
     });
-    // Both storage lanes share one metadata lookup. GET is advisory; the
-    // selected writer independently checks the exact persisted source in its transaction.
+    // GET is advisory; the canonical writer independently checks
+    // the exact persisted source in its transaction.
     const lane = managedBinaryWriteLane(project.buildProjectId);
     const ordinaryRestore = new Set<number>();
     const managedRestore = project.stackId === "tanstack-start-v1" && isManagedBinaryReadCutoverEnabled() &&
-      (lane === "general" || (lane === "pilot" && (process.env.NODE_ENV === "test" ||
-        (process.env.NODE_ENV === "development" && process.env.AI4B4E2P_BROWSER_CONFIRM === "LOCAL_BROWSER_ONLY"))));
+      lane === "general";
     let eligible = new Set<number>();
     if (project.stackId === "tanstack-start-v1") {
       const [headRevision, manifests] = await Promise.all([

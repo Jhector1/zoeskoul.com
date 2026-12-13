@@ -26,12 +26,12 @@ const bytes=Buffer.from("artifact");
 const ref={objectKey:"fixture",snapshotSha256,objectSha256:sha(bytes)};
 const receipt={fixture:true},ticket={expiresAtMs:Date.now()+60_000,signature:"fixture"};
 const execution={ok:true,result:{artifact:{type:"node-server-bundle"},runtimeDependencies:receipt,dependencyExportTicket:ticket}};
-let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:boolean,owned:boolean,version:number;
-const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"not" in v?row![k]!==v.not:row![k]===v);
+let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint;
+const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"not" in v?row![k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(row![k]):row![k]===v);
 const client={
  $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(client),
- buildProject:{findFirst:async({where}:any)=>owned&&where.codeProject.ownerId===s.ownerId&&(where.codeProject.currentVersion===undefined||where.codeProject.currentVersion===version)&&where.id===s.projectId?{id:s.projectId,hostedActivation:null}:null},
- buildHostedPublicationOperation:{findFirst:async({where}:any)=>where.id?(committed?.id===where.id?committed:null):prior?{id:"prior"}:null},
+ buildProject:{findFirst:async({where}:any)=>owned&&where.codeProject.ownerId===s.ownerId&&(where.codeProject.currentVersion===undefined||where.codeProject.currentVersion===version)&&where.id===s.projectId?{id:s.projectId,hostedActivation:generation===0n?null:{generation}}:null},
+ buildHostedPublicationOperation:{findFirst:async({where}:any)=>where.id?(committed?.id===where.id?committed:null):prior},
  buildRun:{findFirst:async({where,include}:any)=>{
  if(!include)return matches(where)?{...row}:null;
  if(!row||!owned)return null;
@@ -40,11 +40,11 @@ const client={
  },create:async({data}:any)=>{if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data};return {count:1};}}
 } as unknown as PrismaClient;
 beforeEach(()=>{
- Object.assign(process.env,env);row=null;committed=null;prior=false;owned=true;version=1;
+ Object.assign(process.env,env);row=null;committed=null;prior=null;owned=true;version=1;generation=0n;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
  h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});
- h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{prior=true;await dependencies(new AbortController().signal);committed={id:operationId};return {state:"completed",operation:{operationId},generation:1n};});
+ h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{await dependencies(new AbortController().signal);committed={id:operationId};prior=null;return {state:"completed",operation:{operationId},generation:_generation+1n};});
 });
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
 test("durable HTTP admission queues one exact source without compiling or provisioning",async()=>{
@@ -77,7 +77,22 @@ test("explicit retry is allowed for a completed compile failure with no publicat
  await enqueueHostedPublication(client,s);const previous=row?.meta.operationId;h.compile.mockRejectedValue(Error("compile failure"));await advanceHostedPublication(client);assert.equal(row?.status,"failed");await advanceHostedPublication(client);assert.equal(h.compile.mock.calls.length,1);version=2;const retry=await enqueueHostedPublication(client,s);assert.equal(retry.sourceVersion,2);assert.equal(retry.status,"queued");assert.notEqual(row?.meta.operationId,previous);
 });
 test("ambiguous provider failure is retained and never recompiled or redispatched",async()=>{
- await enqueueHostedPublication(client,s);h.publish.mockImplementation(async()=>{prior=true;throw Error("unknown outcome");});await advanceHostedPublication(client);const previous=row?.meta.operationId;assert.equal(row?.status,"failed");assert.equal((await enqueueHostedPublication(client,s)).status,"failed");await advanceHostedPublication(client);assert.equal(row?.meta.operationId,previous);assert.equal(h.compile.mock.calls.length,1);assert.equal(h.publish.mock.calls.length,1);
+ await enqueueHostedPublication(client,s);h.publish.mockImplementation(async()=>{prior={id:row!.meta.operationId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:BigInt(row!.meta.expectedGeneration),targetSourceVersion:row!.sourceVersion};throw Error("unknown outcome");});await advanceHostedPublication(client);const previous=row?.meta.operationId;assert.equal(row?.status,"failed");assert.equal((await enqueueHostedPublication(client,s)).status,"failed");await advanceHostedPublication(client);assert.equal(row?.meta.operationId,previous);assert.equal(h.compile.mock.calls.length,1);assert.equal(h.publish.mock.calls.length,1);
+});
+test("a different or foreign pending operation cannot reset a completed command",async()=>{
+ await enqueueHostedPublication(client,s);h.compile.mockRejectedValue(Error("compile failure"));await advanceHostedPublication(client);
+ const previous=row!.meta.operationId;
+ const exact={id:previous,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,targetSourceVersion:1};
+ for(const bad of [{...exact,id:"another-operation"},{...exact,requestedByOwnerId:"foreign-owner"},{...exact,expectedGeneration:1n},{...exact,targetSourceVersion:2},{...exact,action:"rollback"}]){
+  prior=bad;await assert.rejects(enqueueHostedPublication(client,s),/HOSTED_PUBLICATION_COMMAND_DENIED/);assert.equal(row!.meta.operationId,previous);assert.equal(row!.status,"failed");
+ }
+ assert.equal(h.publish.mock.calls.length,0);
+});
+test("an explicit new publication uses the committed nonzero generation",async()=>{
+ await enqueueHostedPublication(client,s);await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");
+ const previous=row!.meta.operationId;generation=1n;version=2;
+ const next=await enqueueHostedPublication(client,s);assert.equal(next.status,"queued");assert.equal(next.sourceVersion,2);assert.equal(row!.meta.expectedGeneration,"1");assert.notEqual(row!.meta.operationId,previous);
+ await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(h.publish.mock.calls.length,2);assert.equal(h.publish.mock.calls[1]?.[2],1n);
 });
 test("worker interruption after journal commit reconciles without another provider request",async()=>{
  await enqueueHostedPublication(client,s);row={...row,status:"running"};committed={id:row.meta.operationId};await advanceHostedPublication(client);assert.equal(row?.status,"succeeded");assert.equal(h.publish.mock.calls.length,0);assert.equal(h.compile.mock.calls.length,0);
@@ -97,7 +112,7 @@ test("a stalled publication does not block a second customer's queued work",asyn
  const second={projectId:"project-second",ownerId:"owner-second"};
  const scopes=[s,second],rows:Record<string,any>[]=[];
  const owns=(w:any)=>scopes.some(scope=>w.id===scope.projectId&&w.codeProject.ownerId===scope.ownerId&&(w.codeProject.currentVersion===undefined||w.codeProject.currentVersion===1));
- const match=(r:Record<string,any>,w:Record<string,any>)=>Object.entries(w).every(([k,v])=>k==="meta"?isDeepStrictEqual(r.meta,v.equals):v&&typeof v==="object"&&"not" in v?r[k]!==v.not:r[k]===v);
+ const match=(r:Record<string,any>,w:Record<string,any>)=>Object.entries(w).every(([k,v])=>k==="meta"?isDeepStrictEqual(r.meta,v.equals):v&&typeof v==="object"&&"not" in v?r[k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(r[k]):r[k]===v);
  const multi={
   $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(multi),
   buildProject:{findFirst:async({where}:any)=>owns(where)?{id:where.id,hostedActivation:null}:null},

@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {isPlanChangeTarget,projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,v1DowngradeConfirmationAllowed,v1PlanChangePilotAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,builderDowngradeConfirmationAllowed} from "./v1PlanChangeReview";
+import {isPlanChangeTarget,projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,v1DowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,builderDowngradeConfirmationAllowed} from "./v1PlanChangeReview";
 import type {ReviewedBuilderPackage} from "@zoeskoul/platform-server/billing/platformBuilderPlans";
 const plans:ReviewedBuilderPackage[]=[
   {key:"basic",label:"Basic",priceId:"price_basic",unitAmountMinor:1500,monthlyCredits:"500",monthlyCreditUnits:"500000",nativeStorageBytes:"10737418240",features:[],state:"draft",currency:"usd",interval:"month",intervalCount:1},
@@ -48,16 +48,16 @@ describe("V1 plan change review",()=>{
   expect(isPlanChangeTarget("price_fake")).toBe(false);
  });
  it("allows authenticated local accounts, not an identity allowlist",()=>{
-  expect(v1PlanChangePilotAllowed("tester",env)).toBe(true);
-  expect(v1PlanChangePilotAllowed("other",env)).toBe(true);expect(v1PlanChangePilotAllowed("",env)).toBe(false);
-  for(const override of [{NODE_ENV:"production"},{ZOEBUILD_V1_TEST_CHECKOUT:"0"},{ZOEBUILD_V1_TEST_FULFILLMENT:"0"},{LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture"},{DATABASE_URL:"postgresql://remote:55432/learnoir_db"},{DATABASE_URL:"postgresql://localhost:55432/other"},{DATABASE_URL:"postgresql://localhost:55432/learnoir_db?schema=other"},{ZOEBUILD_V1_TEST_REVISION_ID:"bad"}])expect(v1PlanChangePilotAllowed("tester",{...env,...override})).toBe(false);
+  expect(localPlanChangeAcceptanceAllowed("tester",env)).toBe(true);
+  expect(localPlanChangeAcceptanceAllowed("other",env)).toBe(true);expect(localPlanChangeAcceptanceAllowed("",env)).toBe(false);
+  for(const override of [{NODE_ENV:"production"},{ZOEBUILD_V1_TEST_CHECKOUT:"0"},{ZOEBUILD_V1_TEST_FULFILLMENT:"0"},{LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture"},{DATABASE_URL:"postgresql://remote:55432/learnoir_db"},{DATABASE_URL:"postgresql://localhost:55432/other"},{DATABASE_URL:"postgresql://localhost:55432/learnoir_db?schema=other"},{ZOEBUILD_V1_TEST_REVISION_ID:"bad"}])expect(localPlanChangeAcceptanceAllowed("tester",{...env,...override})).toBe(false);
  });
 });
 
 it("uses the selected live catalog for paid plan changes without enabling the test lane",()=>{
  const revision="b".repeat(64),live={NODE_ENV:"production",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:revision};
  expect(builderPlanChangeRevision("tester",live)).toBe(revision);expect(builderUpgradeConfirmationAllowed("tester",live)).toBe(true);
- expect(v1PlanChangePilotAllowed("tester",live)).toBe(false);
+ expect(localPlanChangeAcceptanceAllowed("tester",live)).toBe(false);
  expect(builderDowngradeConfirmationAllowed("tester",live)).toBe(true);expect(builderDowngradeConfirmationAllowed("tester",{...live,ZOEBUILD_V1_LIVE_REVISION_ID:undefined})).toBe(false);
  expect(builderPlanChangeRevision("",live)).toBeNull();expect(builderUpgradeConfirmationAllowed("tester",{...live,ZOEBUILD_V1_LIVE_REVISION_ID:undefined})).toBe(false);
 });

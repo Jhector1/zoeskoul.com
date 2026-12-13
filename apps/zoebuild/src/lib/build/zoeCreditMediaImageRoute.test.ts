@@ -1,14 +1,14 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {MediaPilotError} from "./zoeMediaImagePilot";
+import {MediaGenerationError} from "./zoeMediaGeneration";
 const f=vi.hoisted(()=>({mode:vi.fn(),auth:vi.fn(),creditAuth:vi.fn(),startAuth:vi.fn(),sameOrigin:vi.fn(),claim:vi.fn(),creditClaim:vi.fn(),creditFinish:vi.fn(),complete:vi.fn(),generate:vi.fn(),ingest:vi.fn(),update:vi.fn(),paid:vi.fn(),creditPort:vi.fn(),read:vi.fn(),recover:vi.fn(),list:vi.fn(),count:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/billing/v1FeatureAccess",()=>({checkV1Feature:f.paid}));
-vi.mock("@/lib/build/zoeMediaPilotHttp",()=>({authorizeMediaPilot:f.auth,authorizeLocalMediaRecovery:f.recover,readMediaPilotBody:(req:Request)=>req.json()}));
+vi.mock("@/lib/build/zoeMediaHttp",()=>({authorizeLocalMediaRecovery:f.recover,readMediaRequestBody:(req:Request)=>req.json()}));
 vi.mock("@/lib/build/v1LocalCreditMediaAdmission",()=>({localCreditMediaMode:f.mode,authorizeLocalCreditMedia:f.creditAuth,authorizeLocalCreditMediaStart:f.startAuth,creditMediaRouteError:()=>null}));
 vi.mock("@zoeskoul/platform-server/http",()=>({enforceSameOriginPost:f.sameOrigin}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildMediaGenerationJob:{updateMany:f.update,findMany:f.list,count:f.count}}}));
 vi.mock("@zoeskoul/build-application",()=>({ingestPrivateBuildMediaImage:f.ingest,readPrivateBuildMediaImage:f.read}));
-vi.mock("@/lib/build/zoeMediaPilotJobStore",()=>({claimMediaPilotJob:f.claim,createCreditMeteredImageJobPort:f.creditPort}));
+vi.mock("@/lib/build/zoeMediaJobStore",()=>({createCreditMeteredImageJobPort:f.creditPort}));
 vi.mock("@/lib/build/cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:()=>({})}));
 vi.mock("@/lib/build/privatePngInspector",()=>({privatePngInspector:{}}));
 vi.mock("@/lib/build/privateBuildMediaHttp",()=>({requirePrivateMediaReadBudget:vi.fn(),mediaJson:(_id:string,b:unknown,status=200)=>Response.json(b,{status}),handleMediaError:()=>Response.json({ok:false},{status:503})}));
@@ -31,18 +31,18 @@ describe("local credit image route",()=>{
     expect(f.auth).not.toHaveBeenCalled();expect(f.creditAuth).not.toHaveBeenCalled();expect(f.generate).not.toHaveBeenCalled();
   });
   it("denies cross origin before authorization",async()=>{f.sameOrigin.mockReturnValue(false);expect((await post()).status).toBe(403);expect(f.creditAuth).not.toHaveBeenCalled();expect(f.generate).not.toHaveBeenCalled();});
-  it("does not dispatch an unreviewed quote or fall back to operator funds",async()=>{f.creditClaim.mockRejectedValue(new MediaPilotError("MEDIA_BILLING_PRICE_NOT_REVIEWED",503));expect((await post()).status).toBe(503);expect(f.creditPort).toHaveBeenCalledWith(expect.objectContaining({fundingScope:"free_generation",request:input}));expect(f.claim).not.toHaveBeenCalled();expect(f.generate).not.toHaveBeenCalled();});
+  it("does not dispatch an unreviewed quote or fall back to operator funds",async()=>{f.creditClaim.mockRejectedValue(new MediaGenerationError("MEDIA_BILLING_PRICE_NOT_REVIEWED",503));expect((await post()).status).toBe(503);expect(f.creditPort).toHaveBeenCalledWith(expect.objectContaining({fundingScope:"free_generation",request:input}));expect(f.claim).not.toHaveBeenCalled();expect(f.generate).not.toHaveBeenCalled();});
   it("reuses an existing completed credit job without another provider call",async()=>{
     f.creditClaim.mockResolvedValue({fresh:false,job:{...job,state:"completed"}});
     expect((await post()).status).toBe(200);expect(f.generate).not.toHaveBeenCalled();expect(f.ingest).not.toHaveBeenCalled();expect(f.complete).not.toHaveBeenCalled();
   });
   it("preserves paid capability denial in the shared service",async()=>{
-    f.startAuth.mockRejectedValueOnce(new MediaPilotError("BUILDER_V1_FEATURE_NOT_INCLUDED",403));
+    f.startAuth.mockRejectedValueOnce(new MediaGenerationError("BUILDER_V1_FEATURE_NOT_INCLUDED",403));
     expect((await post()).status).toBe(403);expect(f.claim).not.toHaveBeenCalled();expect(f.generate).not.toHaveBeenCalled();
   });
   it("settles using the original provider response after private import",async()=>{expect((await post()).status).toBe(200);expect(f.creditClaim.mock.invocationCallOrder[0]).toBeLessThan(f.generate.mock.invocationCallOrder[0]!);expect(f.ingest.mock.invocationCallOrder[0]).toBeLessThan(f.complete.mock.invocationCallOrder[0]!);expect(f.claim).not.toHaveBeenCalled();expect(f.update).not.toHaveBeenCalled();});
   it("cannot fall back to operator funds even when a retired mode mock is false",async()=>{
-    f.mode.mockReturnValue(false);f.startAuth.mockRejectedValue(new MediaPilotError("MEDIA_BILLING_PRICE_NOT_REVIEWED",503));
+    f.mode.mockReturnValue(false);f.startAuth.mockRejectedValue(new MediaGenerationError("MEDIA_BILLING_PRICE_NOT_REVIEWED",503));
     expect((await post()).status).toBe(503);expect(f.auth).not.toHaveBeenCalled();expect(f.claim).not.toHaveBeenCalled();expect(f.generate).not.toHaveBeenCalled();
   });
 });

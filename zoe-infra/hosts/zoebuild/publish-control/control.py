@@ -13,31 +13,19 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
-# In the repo pilot.py is adjacent in publish-pilot; on the VM both files
-# are installed into the same private operator tools directory.
 TOOLS=Path(__file__).resolve().parent
-if not (TOOLS/"pilot.py").is_file():
-    sys.path.insert(0,str(TOOLS.parent/"publish-pilot"))
-import pilot
+import publication_runtime as pilot
+import publication_development as development
+from publication_state import read_private, fenced_mode, FENCED_MARKER, FENCED_STATE
 
 CONFIG=TOOLS/"control-config.json"
 MAX_RELEASES=5
-FENCED_MARKER="fenced-mode-v1"
-FENCED_STATE="fenced-active-v1.json"
 
 
-def read_private(path,limit=65536):
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
-    with os.fdopen(fd,"rb") as f:
-        st=os.fstat(f.fileno())
-        pilot.require(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o600,"Unsafe private state")
-        raw=f.read(limit+1)
-    pilot.require(len(raw)<=limit,"Private state too large")
-    return pilot.unique_json(raw)
 
 
 def configuration():
-    pilot.dev_host()
+    development.dev_host()
     cfg=read_private(CONFIG)
     pilot.require(isinstance(cfg,dict) and set(cfg)=={"projectId","image","revision"},"Control configuration shape")
     pilot.require(isinstance(cfg["projectId"],str) and pilot.ID.fullmatch(cfg["projectId"]) and isinstance(cfg["image"],str) and pilot.IMAGE.fullmatch(cfg["image"]) and isinstance(cfg["revision"],str) and re.fullmatch(r"[a-f0-9]{40}",cfg["revision"]),"Control configuration identity")
@@ -48,12 +36,6 @@ def active_path():
     return pilot.ROOT/"active-private.json"
 
 
-def fenced_mode():
-    # Do not follow symlinks or fall back on inaccessible/corrupted state.
-    for name in (FENCED_MARKER,FENCED_STATE):
-        try: (pilot.ROOT/name).lstat(); return True
-        except FileNotFoundError: pass
-    return False
 
 
 def pointer(cfg):
@@ -69,7 +51,7 @@ def pointer(cfg):
 
 def resolve(cfg,a):
     pilot.require(a is not None,"No active private deployment")
-    d,name,receipt=pilot.load_deployment(a["objectSha256"])
+    d,name,receipt=development.load_deployment(a["objectSha256"])
     pilot.require(all(receipt[k]==a[k] for k in ("projectId","sourceVersion","artifactSha256","objectSha256")),"Deployment receipt mismatch")
     # Only the exact operator-approved runtime is admissible. Runtime rotation
     # needs an explicit operator migration, never a browser-provided image.
@@ -130,7 +112,7 @@ def activate(cfg,raw):
                 # Reuse existing isolation, immutable materialization and SSR checks.
                 # Keep the SSH machine response JSON-only.
                 with contextlib.redirect_stdout(sys.stderr):
-                    pilot.deploy(SimpleNamespace(bundle=tmp,sha=digest,image=cfg["image"],revision=cfg["revision"]))
+                    development.deploy(SimpleNamespace(bundle=tmp,sha=digest,image=cfg["image"],revision=cfg["revision"]))
             finally:
                 if os.path.exists(tmp):os.unlink(tmp)
         d,name,_=resolve(cfg,value)
@@ -212,32 +194,3 @@ def manage(cfg,request):
             smoke_retained(cfg,value)
             if a is None or a["objectSha256"]!=target:write_pointer(value)
         return history(cfg)
-
-
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation",choices=("activate","status","serve","history","manage"))
-    args=parser.parse_args();cfg=configuration()
-    if args.operation=="serve":
-        def selected():
-            a=pointer(cfg)
-            return None if a is None else resolve(cfg,a)
-        pilot.serve_gateway(selected,allow_unpublished=True)
-    elif args.operation=="activate":
-        raw=sys.stdin.buffer.read(pilot.MAX_OBJECT+1)
-        print(json.dumps(activate(cfg,raw),separators=(",",":")),flush=True)
-    elif args.operation=="history":
-        with activation_lock():value=history(cfg)
-        print(json.dumps(value,separators=(",",":")),flush=True)
-    elif args.operation=="manage":
-        raw=sys.stdin.buffer.read(4097)
-        pilot.require(0<len(raw)<=4096,"Management input limit")
-        print(json.dumps(manage(cfg,pilot.unique_json(raw)),separators=(",",":")),flush=True)
-    else:print(json.dumps(status(cfg),separators=(",",":")),flush=True)
-
-if __name__=="__main__":
-    try:main()
-    except (ValueError,RuntimeError,OSError,KeyError,TypeError) as e:
-        # No bundle contents, registry credentials, raw logs or arbitrary exception text.
-        print("PRIVATE_CONTROL_FAILED="+type(e).__name__,file=sys.stderr,flush=True)
-        raise SystemExit(1)

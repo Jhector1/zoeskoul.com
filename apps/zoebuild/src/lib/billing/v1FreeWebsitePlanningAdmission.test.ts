@@ -65,12 +65,14 @@ describe("shared Free project text admission",()=>{
 });
 
 
-it("allows media-only intent classification in the scoped credit lane but never grants source edits",async()=>{
+it("uses the catalog for media-only intent classification independently of retired test flags",async()=>{
   vi.stubEnv("ZOEBUILD_V1_TEST_MEDIA_CREDITS","1");
   m.configured.mockImplementation((input:{feature:string})=>input.feature==="video");
   expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
   expect(await authorizeV1FreeTextOperation(access,"edit")).toMatchObject({kind:"denied"});
   expect(await authorizeV1FreeTextOperation(access,"answer")).toMatchObject({kind:"denied"});
   vi.stubEnv("ZOEBUILD_V1_TEST_MEDIA_CREDITS","0");
+  expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
+  m.configured.mockReturnValue(false);
   expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"denied"});
 });

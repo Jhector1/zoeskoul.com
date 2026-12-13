@@ -1,5 +1,6 @@
 import "server-only";
 import {createHash} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
 import {initialProductionRuntimeFenceBinding,type PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob,REGISTERED_FULLSTACK_MANIFEST} from "@zoeskoul/build-preparation";
 import {configuredStandaloneDatabaseAdmin,createStandaloneDatabaseCredentialResolver,createStandaloneDatabaseJournal,ensureProductionDatabase,readOwnedProductionDatabaseBinding,verifyStandaloneDatabaseAdmission,type ProductionDatabaseScope,type DevelopmentDatabaseCredential} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
@@ -12,9 +13,9 @@ import type {PendingHostedPublication,HostedPublicationTarget} from "./hostedPub
 import type {TanstackPublishArtifactReference} from "./tanstackPublishArtifact";
 import {configuredStandaloneDatabaseTransport,type StandaloneDatabaseTransport} from "./standaloneDatabaseTransport";
 import {expectedStandaloneDevelopmentHistory} from "./standaloneDevelopmentSchemaAdmission";
-import {compileInitialAdditiveMigrations} from "./standaloneAdditiveMigrationPolicy";
-import {applyProductionInitialMigration} from "./standaloneProductionInitialMigration";
-import {reconcileProductionMigrationHistory,reopenProductionMigrationRuntime} from "./standaloneVerificationMigrationJournal";
+import {compileInitialAdditiveMigrations,compileOnlineProductionMigrations} from "./standaloneAdditiveMigrationPolicy";
+import {applyProductionInitialMigration,applyProductionOnlineMigration} from "./standaloneProductionInitialMigration";
+import {parseExpectedMigrationHistory,reconcileProductionMigrationHistory,reopenProductionMigrationRuntime,verifyOpenProductionMigrationRuntime} from "./standaloneVerificationMigrationJournal";
 import {invokeHostedPrivateRuntime,type HostedDependencySource} from "./privatePublishControl";
 import {encodeFencedOperation} from "./hostedFencedProtocol";
 
@@ -28,7 +29,7 @@ function need(value:unknown):asserts value{if(!value)throw Error("HOSTED_PRODUCT
 function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Record<string,string|undefined>>){
  const {ownerId,projectId,operationId,expectedGeneration,action,target}=input;
  const identity=resolveAuthorityPlatformIdentity(env),systemId=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
- need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration===0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId));
+ need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration>=0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId));
  const where={id:projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId,currentVersion:target.sourceVersion,archivedAt:null}};
  const operationWhere={id:operationId,buildProjectId:projectId,requestedByOwnerId:ownerId,expectedGeneration,action,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null,activationToken:null};
  const checkScope=async(databaseRequired:boolean)=>{
@@ -36,12 +37,12 @@ function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Rec
   const [actual]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
   if(actual?.ok!==true||await checkV1Feature(ownerId,"publish")||databaseRequired&&await checkV1Feature(ownerId,"database"))return false;
   const p=await client.buildProject.findFirst({where,select:{id:true,hostedActivation:{select:{generation:true,deploymentId:true}}}});
-  return !!p&&(p.hostedActivation?.generation??0n)===0n&&(p.hostedActivation?.deploymentId??null)===null;
+  return !!p&&(p.hostedActivation?.generation??0n)===expectedGeneration;
  };
  return {checkScope,pending:async(databaseRequired:boolean)=>await checkScope(databaseRequired)&&!!await client.buildHostedPublicationOperation.findFirst({where:operationWhere,select:{id:true}})};
 }
 
-/** First publication only. The verified artifact and exact owner/revision must
+/** The verified artifact and exact owner/revision must
  * agree with the canonical saved workspace. Persist the existing publication
  * operation and a unique migration claim before any external database change.
  * Neither a successful claim nor an initialized schema authorizes public serving.
@@ -61,11 +62,23 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  // when the saved specification or registered full-stack profile requires it.
  const databaseRequired=saved.specification.requirements.database||request.files.some(f=>f.path==="prisma.config.ts"||f.path.startsWith("prisma/")||f.path==="package.json"&&f.content===REGISTERED_FULLSTACK_MANIFEST);
  const history=databaseRequired?expectedStandaloneDevelopmentHistory(request.files):[];
- if(databaseRequired)compileInitialAdditiveMigrations(request.files,history);
+ if(databaseRequired&&input.expectedGeneration===0n)compileInitialAdditiveMigrations(request.files,history);
  if(databaseRequired)need(configuredStandaloneDatabaseTransport(env));
  const admin=databaseRequired?configuredStandaloneDatabaseAdmin(env):null;
  if(admin)await verifyStandaloneDatabaseAdmission(client,admin);
  need(await checkScope(databaseRequired));
+ // Reject incompatible history before consuming the publication operation.
+ // The subsequent durable claim and exact SQL history check fence execution.
+ const previous=input.expectedGeneration>0n?await client.buildRun.findFirst({where:{buildProjectId:projectId,operation:"migrate",provider:PROVIDER,status:"succeeded",completedAt:{not:null},errorCode:null,id:{not:`hosted-db:${operationId}`}},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{meta:true}}):null;
+ const prior=previous?.meta;
+ const baseline=prior&&typeof prior==="object"&&!Array.isArray(prior)?parseExpectedMigrationHistory(prior.history):null;
+ if(input.expectedGeneration>0n){
+  need(prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.kind===PROVIDER&&prior.ownerId===ownerId&&prior.runtime==="not-admitted"&&prior.databaseRequired===databaseRequired);
+  if(databaseRequired){
+   need(baseline&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string");
+   if(!isDeepStrictEqual(baseline,history))compileOnlineProductionMigrations(request.files,baseline,history);
+  }else need(prior.binding===null&&Array.isArray(prior.history)&&prior.history.length===0);
+ }
  const publication=await beginHostedPublication(client,intent);
  need(publication.state==="pending");
  const meta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired,history:history.map(m=>({name:m.name,checksum:m.checksum}))};
@@ -74,11 +87,11 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  need(await pending());
  // Unique ID is the cross-process dispatch claim. No upsert or retry after a
  // lost response, and no claim for any different operation or saved revision.
- await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:"Prepare first hosted publication database"},select:{id:true}});
+ await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:input.expectedGeneration===0n?"Prepare first hosted publication database":"Verify retained hosted publication database"},select:{id:true}});
  const authorize=async()=>await pending()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}});
  need(await authorize());
  let binding:Awaited<ReturnType<typeof readOwnedProductionDatabaseBinding>>|null=null;
- if(admin){
+ if(admin&&input.expectedGeneration===0n){
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
   const ready=await ensureProductionDatabase({scope,journal:createStandaloneDatabaseJournal(client),connect:admin.connect,fence:admin.fence,authorize:async candidate=>candidate.ownerId===ownerId&&candidate.projectId===projectId&&candidate.sourceVersion===scope.sourceVersion&&await authorize()});
   binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,ready.resourceId);
@@ -87,6 +100,14 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
   await applyProductionInitialMigration({...migration,baseline:[],target:history,files:request.files});
   need(await authorize());
   await reconcileProductionMigrationHistory({...migration,history});
+ }else if(admin){
+  need(baseline&&prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string");
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,prior.binding.resourceId);
+  need(isDeepStrictEqual(binding,prior.binding)&&await authorize());
+  const migration={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),authorize};
+  if(!isDeepStrictEqual(baseline,history))await applyProductionOnlineMigration({...migration,baseline,target:history,files:request.files});
+  await verifyOpenProductionMigrationRuntime({...migration,history});
  }
  need(await authorize());
  const completed=await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),summary:"Hosted database preparation verified; runtime not admitted",meta:{...meta,binding,runtime:"not-admitted"}}});
@@ -206,7 +227,9 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  const resolver=createStandaloneDatabaseCredentialResolver(client);
  await resolver.withProductionRuntimeCredential({scope,fence:admin.fence,resourceId:binding.resourceId,allocationId:binding.allocationId,authorize:async(candidate,purpose)=>purpose==="runtime"&&candidate.ownerId===scope.ownerId&&candidate.projectId===scope.projectId&&candidate.sourceVersion===scope.sourceVersion&&"environment" in candidate&&candidate.environment==="production"&&await authorize()},async credential=>{
   need(credential.purpose==="runtime"&&credential.resourceId===binding.resourceId&&credential.allocationId===binding.allocationId&&credential.clusterSystemId===binding.clusterSystemId&&credential.database===binding.database&&credential.username===binding.database+"_r"&&/^[a-f0-9]{64}$/.test(credential.password)&&await authorize());
-  await reopenProductionMigrationRuntime({scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),history,authorize});
+  const runtimeProof={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),history,authorize};
+  if(input.expectedGeneration===0n)await reopenProductionMigrationRuntime(runtimeProof);
+  else await verifyOpenProductionMigrationRuntime(runtimeProof);
   need(await authorize());
   const actual=await dispatch({credential,transport:Object.freeze({...transport}),bytes:payload,authorize});
   need(actual&&Object.keys(actual).length===Object.keys(receipt).length&&Object.entries(receipt).every(([key,value])=>actual[key as keyof HostedDatabaseRuntimeReceipt]===value));
@@ -232,7 +255,7 @@ export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaCli
  const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");
  const {invokeHostedDatabasePrivateRuntime}=await import("./privatePublishControl");
  return dispatchPreparedHostedDatabaseRuntime(client,input,ref,bytes,async dispatch=>{
-  const grant=await projectHostedProductionRuntimeGrant(client,{projectId:input.projectId,ownerId:input.ownerId});
+  const grant=await projectHostedProductionRuntimeGrant(client,{projectId:input.projectId,ownerId:input.ownerId,operationId:input.operationId});
   need(grant&&grant.phase==="pending"&&grant.projectId===input.projectId&&grant.operationId===input.operationId&&grant.objectSha256===input.target.objectSha256&&grant.resourceId===dispatch.credential.resourceId&&grant.allocationId===dispatch.credential.allocationId&&grant.database===dispatch.credential.database&&await dispatch.authorize());
   return invokeHostedDatabasePrivateRuntime(input.ownerId,input,dispatch,dependencies);
  });
@@ -259,7 +282,7 @@ export async function commitPreparedHostedProductionRuntime(client:PrismaClient,
  // canonical claim. DB-specific binding has independently been validated in
  // the grant projection and host before launch; require a fresh grant here.
  need(await authorize());
- if(db){const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");const grant=await projectHostedProductionRuntimeGrant(client,{projectId,ownerId});need(grant?.phase==="pending"&&grant.operationId===operationId&&grant.objectSha256===target.objectSha256);}
+ if(db){const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");const grant=await projectHostedProductionRuntimeGrant(client,{projectId,ownerId,operationId});need(grant?.phase==="pending"&&grant.operationId===operationId&&grant.objectSha256===target.objectSha256);}
  const {invokeHostedRuntimeCommit}=await import("./privatePublishControl");
  const {parseFencedAcknowledgement}=await import("./hostedFencedProtocol");
  const acknowledgement=parseFencedAcknowledgement(JSON.parse(await invokeHostedRuntimeCommit(ownerId,input,bytes)),projectId);

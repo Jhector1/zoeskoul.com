@@ -2,6 +2,7 @@
 import argparse, base64, contextlib, json, os, pathlib, re, selectors, subprocess, sys, threading, time
 
 import hosted_application_http as app_http
+from publication_http import LineProcess
 
 MAX_REQUEST = app_http.MAX_FRAME
 MAX_SESSIONS = 4
@@ -9,49 +10,6 @@ PER_PROJECT = 2
 IDLE_SECONDS = 30
 RELAY_PROGRAM = app_http.RELAY_PROGRAM
 
-class LineProcess:
-    """One request at a time, bounded IPC in both directions; no implicit retry."""
-    def __init__(self, argv, limit, timeout):
-        self.limit, self.timeout = limit, timeout
-        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, bufsize=0)
-        os.set_blocking(self.p.stdin.fileno(), False)
-        os.set_blocking(self.p.stdout.fileno(), False)
-    def exchange(self, value):
-        raw = json.dumps(value, separators=(',', ':'), allow_nan=False).encode()+b'\n'
-        if len(raw)>MAX_REQUEST or self.p.poll() is not None: raise RuntimeError('IPC_REQUEST_DENIED')
-        deadline=time.monotonic()+self.timeout
-        def wait(fd, events):
-            with selectors.DefaultSelector() as sel:
-                sel.register(fd,events)
-                left=deadline-time.monotonic()
-                if left<=0 or not sel.select(left): raise TimeoutError('IPC_DEADLINE')
-        fd=self.p.stdin.fileno(); view=memoryview(raw)
-        while view:
-            wait(fd,selectors.EVENT_WRITE)
-            try: count=os.write(fd,view)
-            except BlockingIOError: continue
-            if count<=0: raise RuntimeError('IPC_WRITE_FAILED')
-            view=view[count:]
-        chunks=bytearray(); fd=self.p.stdout.fileno()
-        while True:
-            wait(fd,selectors.EVENT_READ)
-            try: part=os.read(fd,65536)
-            except BlockingIOError: continue
-            if not part: raise RuntimeError('IPC_EOF')
-            chunks.extend(part)
-            if len(chunks)>self.limit: raise RuntimeError('IPC_LIMIT')
-            if b'\n' in part:
-                if chunks.find(b'\n')!=len(chunks)-1: raise RuntimeError('IPC_EXTRA_DATA')
-                return bytes(chunks[:-1])
-    def close(self):
-        self.p.stdin.close()
-        try: self.p.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            self.p.terminate()
-            try: self.p.wait(timeout=1)
-            except subprocess.TimeoutExpired: self.p.kill();self.p.wait(timeout=2)
-        finally: self.p.stdout.close()
 
 
 class RuntimeRelay:
@@ -176,22 +134,3 @@ class WorkerPool:
             for item in list(self.sessions):
                 if not item['busy']:
                     self.sessions.remove(item);item['channel'].close()
-
-
-def main():
-    import control,hosted_gateway as gateway,pilot
-    parser=argparse.ArgumentParser();mode=parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--worker-project');mode.add_argument('--serve-candidate',action='store_true');args=parser.parse_args()
-    control.configuration() # preserve development-only host guard
-    if args.worker_project:
-        worker_loop(args.worker_project,pilot,gateway);return
-    path=str(pathlib.Path(__file__).resolve())
-    pool=WorkerPool(lambda project:LineProcess([sys.executable,'-B',path,'--worker-project',project],app_http.MAX_REPLY,60),app_http.decode_response)
-    try:
-        with gateway.Gateway(('127.0.0.1',33109),{},fetch=pool.fetch,
-                             lookup=lambda host:gateway.configured(True)[1].get(host),
-                             guard=lambda h,p:committed_guard(gateway,h,p),application_http=True) as server:
-            server.serve_forever()
-    finally:pool.close()
-
-if __name__=='__main__':main()

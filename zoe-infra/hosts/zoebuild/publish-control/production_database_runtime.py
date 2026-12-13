@@ -2,14 +2,14 @@
 Secret arrives on the restricted SSH stdin and is never written to a journal,
 argument list, receipt or diagnostic. Docker retains the runtime-only app env.
 """
-import hashlib,json,os,re,stat,tempfile,time
+import hashlib, json, os, re, stat, tempfile, time
 from pathlib import Path
 from urllib.parse import urlencode
-import pilot,control,production_runtime_grants as grants
+import publication_runtime as runtime_core, publication_state as state_io, production_runtime_grants as grants
 from fenced_state import require
 
 SOURCE=Path(__file__).resolve().parent
-SIDE_LABEL=pilot.LABEL+'.db-relay'
+SIDE_LABEL=runtime_core.LABEL+'.db-relay'
 DB_MOUNT='/run/zoe-app-db'
 FRAME_MAGIC=b'ZBDB1\n'
 
@@ -17,18 +17,18 @@ def name(digest):return 'zoebuild-db-relay-'+digest[:24]
 
 def read_handoff(stream,entry):
     raw=stream.readline(200001);require(len(raw)<=200000 and raw.endswith(b'\n'),'HOSTING_DB_HANDOFF_SIZE')
-    x=pilot.unique_json(raw);require(isinstance(x,dict) and set(x)=={'resourceId','allocationId','clusterSystemId','database','username','password','host','port','caPem'},'HOSTING_DB_HANDOFF_SHAPE')
+    x=runtime_core.unique_json(raw);require(isinstance(x,dict) and set(x)=={'resourceId','allocationId','clusterSystemId','database','username','password','host','port','caPem'},'HOSTING_DB_HANDOFF_SHAPE')
     require(all(isinstance(x[k],str) and grants.ID.fullmatch(x[k]) for k in ('resourceId',)) and isinstance(x['allocationId'],str) and re.fullmatch(r'[a-f0-9]{32}',x['allocationId']) and isinstance(x['clusterSystemId'],str) and re.fullmatch(r'\d{1,20}',x['clusterSystemId']),'HOSTING_DB_HANDOFF_IDENTITY')
-    require(x['database']==grants.derive_database(entry['operation']['projectId'],x['allocationId']) and x['username']==x['database']+'_r' and isinstance(x['password'],str) and pilot.HEX.fullmatch(x['password']),'HOSTING_DB_HANDOFF_ROLE')
+    require(x['database']==grants.derive_database(entry['operation']['projectId'],x['allocationId']) and x['username']==x['database']+'_r' and isinstance(x['password'],str) and runtime_core.HEX.fullmatch(x['password']),'HOSTING_DB_HANDOFF_ROLE')
     import ipaddress
     host=ipaddress.IPv4Address(x['host']);require(str(host)==x['host'] and (str(host)=='127.0.0.1' or any(host in ipaddress.IPv4Network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))) and type(x['port']) is int and 0<x['port']<=65535 and isinstance(x['caPem'],str) and '-----BEGIN CERTIFICATE-----' in x['caPem'] and len(x['caPem'].encode())<=128*1024,'HOSTING_DB_HANDOFF_TRANSPORT')
     return x
 
 def inspect(d,n):
     require(re.fullmatch(r'zoebuild-db-relay-[a-f0-9]{24}',n),'HOSTING_RELAY_NAME')
-    names=pilot.command(d+['container','ls','-a','--filter','name=^/'+n+'$','--format','{{.Names}}']).stdout.decode().splitlines();require(names in ([],[n]),'HOSTING_RELAY_LIST')
+    names=runtime_core.command(d+['container','ls','-a','--filter','name=^/'+n+'$','--format','{{.Names}}']).stdout.decode().splitlines();require(names in ([],[n]),'HOSTING_RELAY_LIST')
     if not names:return None
-    records=pilot.unique_json(pilot.command(d+['container','inspect',n]).stdout);require(isinstance(records,list) and len(records)==1 and records[0].get('Name')=='/'+n,'HOSTING_RELAY_INSPECT');return records[0]
+    records=runtime_core.unique_json(runtime_core.command(d+['container','inspect',n]).stdout);require(isinstance(records,list) and len(records)==1 and records[0].get('Name')=='/'+n,'HOSTING_RELAY_INSPECT');return records[0]
 
 def private_write(p,value):
     fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
@@ -48,7 +48,7 @@ class DatabaseRuntime:
     def binding(self):
         g=grants.read(self.root,self.entry)
         require(all(g[k]==self.handoff[k] for k in ('resourceId','allocationId','clusterSystemId','database')),'HOSTING_DB_GRANT_BINDING')
-        return {k:g[k] for k in grants.FIELDS-{'issuedAtMs','expiresAtMs','phase','activationToken'}}
+        return grants.source_binding(g)
     def metadata(self):
         return {'database':self.handoff['database'],'resourceId':self.handoff['resourceId'],'allocationId':self.handoff['allocationId'],'clusterSystemId':self.handoff['clusterSystemId'],'relay':self.name,'urlSha256':hashlib.sha256(self.url.encode()).hexdigest()}
     def wait_binding(self):
@@ -71,8 +71,8 @@ class DatabaseRuntime:
         for p in (SOURCE,SOURCE/'hosted_database_relay.mjs',SOURCE/'standalonePostgresRelay.ts'):
             st=p.lstat();require(p.resolve()==p and st.st_uid==0 and not(st.st_mode&0o022),'HOSTING_RELAY_CODE')
         args=['run','-d','--pull','never','--name',self.name,'--label',SIDE_LABEL+'='+self.digest,'--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges=true','--user','0:0','--memory','128m','--memory-swap','128m','--cpus','0.5','--pids-limit','48','--init','--restart','unless-stopped','--log-driver','local','--log-opt','max-size=1m','--log-opt','max-file=2','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777','--entrypoint','node']
-        args+=mount(self.bridge,'/bridge',False)+mount(upstream,'/bridge/.zb-db-upstream')+mount(grants.directory(self.root),'/grant')+mount(SOURCE,'/code')+[self.image,'--experimental-transform-types','/code/hosted_database_relay.mjs']
-        pilot.command(self.d+args,timeout=60)
+        args+=mount(self.bridge,'/bridge',False)+mount(upstream,'/bridge/.zb-db-upstream')+mount(grants.runtime_directory(self.root,self.entry),'/grant')+mount(SOURCE,'/code')+[self.image,'--experimental-transform-types','/code/hosted_database_relay.mjs']
+        runtime_core.command(self.d+args,timeout=60)
         deadline=time.monotonic()+20
         while time.monotonic()<deadline:
             self.binding()
@@ -82,6 +82,14 @@ class DatabaseRuntime:
                 self.verify();return
             time.sleep(.2)
         raise RuntimeError('HOSTING_RELAY_STARTUP_TIMEOUT')
+    def wait_retained(self):
+        # The retained relay may be restarting after its previous lease expired.
+        # Never recreate it, change its mount, or resend the database secret.
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            try:return self.verify()
+            except (FileNotFoundError,ValueError,RuntimeError):time.sleep(.25)
+        raise RuntimeError('HOSTING_RETAINED_RELAY_UNAVAILABLE')
     def app_options(self):
         return ['--group-add','0','--env','DATABASE_URL',*mount(self.relay,DB_MOUNT)]
     def app_env(self):
@@ -89,7 +97,7 @@ class DatabaseRuntime:
     def verify(self):
         self.binding();info=inspect(self.d,self.name);require(info and info['State']['Running'] and info['Image']==self.image_id and info['Config']['Labels'].get(SIDE_LABEL)==self.digest and info['Config']['User']=='0:0','HOSTING_RELAY_IDENTITY')
         h=info['HostConfig'];require(h['NetworkMode']=='none' and h['ReadonlyRootfs'] and not h['Privileged'] and 'ALL' in h['CapDrop'] and any(v in ('no-new-privileges:true','no-new-privileges=true','no-new-privileges') for v in h['SecurityOpt']) and h['Memory']==128*1024**2 and h['MemorySwap']==h['Memory'] and h['NanoCpus']==500000000 and h['PidsLimit']==48 and h['RestartPolicy']['Name']=='unless-stopped' and not h.get('PortBindings') and not h.get('Devices'),'HOSTING_RELAY_ISOLATION')
-        expected={'/bridge':(self.bridge,True),'/bridge/.zb-db-upstream':(Path.home()/'.zb-db-upstream',False),'/grant':(grants.directory(self.root),False),'/code':(SOURCE,False)}
+        expected={'/bridge':(self.bridge,True),'/bridge/.zb-db-upstream':(Path.home()/'.zb-db-upstream',False),'/grant':(grants.runtime_directory(self.root,self.entry),False),'/code':(SOURCE,False)}
         mounts=[m for m in info['Mounts'] if m['Type']!='tmpfs'];require(len(mounts)==len(expected) and set(m['Destination'] for m in mounts)==set(expected) and all(m['Type']=='bind' and Path(m['Source']).resolve()==expected[m['Destination']][0] and m['RW']==expected[m['Destination']][1] for m in mounts),'HOSTING_RELAY_MOUNTS')
         link=self.relay/'current'
         require(link.is_symlink() and re.fullmatch(r'db-[A-Za-z0-9]{6}',os.readlink(link)) and (link/'.s.PGSQL.5432').is_socket(),'HOSTING_RELAY_SOCKET')
@@ -99,4 +107,4 @@ class DatabaseRuntime:
         info=inspect(self.d,self.name)
         if info:
             require(info['Image']==self.image_id and info['Config']['Labels'].get(SIDE_LABEL)==self.digest,'HOSTING_RELAY_CLEANUP_IDENTITY')
-            pilot.command(self.d+['rm','-f',info['Id']]);require(inspect(self.d,self.name) is None,'HOSTING_RELAY_CLEANUP_FAILED')
+            runtime_core.command(self.d+['rm','-f',info['Id']]);require(inspect(self.d,self.name) is None,'HOSTING_RELAY_CLEANUP_FAILED')

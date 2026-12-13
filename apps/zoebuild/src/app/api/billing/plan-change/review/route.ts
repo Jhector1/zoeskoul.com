@@ -10,7 +10,7 @@ export async function GET(request:Request) {
   try { access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true}); }
   catch { return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
   if(!access.userId)return json({code:"BUILD_AUTH_REQUIRED"},401);
-  if(!builderPlanChangeRevision(access.userId,process.env))return json({code:"BUILDER_PLAN_CHANGE_PILOT_REQUIRED"},403);
+  if(!builderPlanChangeRevision(access.userId,process.env))return json({code:"BUILDER_PLAN_CHANGE_UNAVAILABLE"},503);
   const query=new URL(request.url).searchParams;
   const targets=query.getAll("target");
   if(targets.length!==1 || !isPlanChangeTarget(targets[0]) || [...query.keys()].some(k=>k!=="target"))

@@ -64,6 +64,8 @@ async function main(){
     ensure(typeof edit.executeZoeEdit==='function');mark('WORKER_EDIT_IMPORT');
     const sup=load('src/lib/build/zoeGenerationSupervisor.ts');
     ensure(typeof sup.startZoeGenerationSupervisor==='function'&&typeof sup.recoverDurableGeneration==='function');mark('WORKER_SUPERVISOR_IMPORT');
+    const deletion=load('src/lib/build/projectDeletionCommand.ts');
+    ensure(typeof deletion.startProjectDeletionSupervisor==='function');mark('WORKER_PROJECT_DELETION_IMPORT');
     const media=load('src/lib/build/zoeVideoAuthorizedAdvance.ts');
     ensure(typeof media.advanceDueCreditMeteredZoeVideos==='function');mark('WORKER_VIDEO_IMPORT');
     const mediaIntent=load('src/lib/build/zoeDurableMediaIntent.ts');
@@ -172,27 +174,29 @@ async function main(){
     phase='worker';
     // Set only in the validated standalone entrypoint, never in shared env files.
     process.env.ZOEBUILD_GENERATION_WORKER_PROCESS="1";
-    let worker,stopHeartbeat,hostedGrants,hostedPublications,flyOrigins;
+    let worker,stopHeartbeat,hostedGrants,hostedPublications,flyOrigins,projectDeletions;
     try{
       stopHeartbeat=serviceConfig?.startHeartbeat();
       if(process.env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER==='fly'){
         flyOrigins=load('src/lib/build/reactPreviewFlyProvision.ts').startFlyPreviewOriginSupervisor(db);
         ensure(typeof flyOrigins?.stop==='function');
       }
+      projectDeletions=deletion.startProjectDeletionSupervisor(db);
+      ensure(typeof projectDeletions?.stop==='function');
       worker=sup.startZoeGenerationSupervisor();
       ensure(typeof worker?.stop==='function');
       if(production&&load('src/lib/build/hostedProductionPolicy.ts').productionHostedConfig(process.env)){
         hostedGrants=load('src/lib/build/hostedRuntimeGrantSupervisor.ts').startHostedRuntimeGrantSupervisor(db);
         hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
       }
-    }catch(error){stopHeartbeat?.();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}
+    }catch(error){stopHeartbeat?.();await projectDeletions?.stop();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}
     let closing=false;
     const shutdown=async()=>{
       if(closing)return;
       closing=true;
       stopHeartbeat?.();
       console.log('ZOEBUILD_GENERATION_WORKER=DRAINING');
-      try{await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect();console.log('ZOEBUILD_GENERATION_WORKER=STOPPED');process.exit(0);}
+      try{await projectDeletions?.stop();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect();console.log('ZOEBUILD_GENERATION_WORKER=STOPPED');process.exit(0);}
       catch{console.error('ZOEBUILD_GENERATION_WORKER=STOP_FAILED');process.exit(1);}
     };
     process.on('SIGTERM',()=>void shutdown());

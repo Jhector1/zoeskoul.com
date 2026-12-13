@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-import control, hosted_gateway, hosted_committed_authority as a, hosted_fenced_provider as f, pilot
+import control, hosted_gateway, hosted_committed_authority as a, hosted_fenced_provider as f, publication_runtime as pilot
 from fenced_state_test import PROJECT, op
 from fenced_state import FenceError
 
@@ -53,7 +53,7 @@ class Tests(unittest.TestCase):
         with FencedState(self.project,PROJECT).locked():
             self.assertEqual(a.read_runtime(self.project,PROJECT),self.state)
     def test_parent_guard_drops_changed_response(self):
-        import threading,http.client
+        import threading, http.client
         with hosted_gateway.Gateway(('127.0.0.1',0),{HOST:PROJECT},fetch=lambda *args:(200,'text/html','',b'old'),guard=lambda *args:next(guards)) as server:
             guards=iter([('fenced',self.grant),('fenced',{**self.grant,'fence':'2'})])
             t=threading.Thread(target=server.serve_forever,daemon=True);t.start()

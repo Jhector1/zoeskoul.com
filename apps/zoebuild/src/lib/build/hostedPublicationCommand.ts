@@ -20,7 +20,7 @@ const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const hash=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");
 type Scope=Readonly<{ownerId:string;projectId:string}>;
-type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string};
+type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string;expectedGeneration:string};
 type Row={id:string;buildProjectId:string;provider:string|null;operation:string;sourceVersion:number|null;status:"queued"|"running"|"succeeded"|"failed"|"canceled";meta:unknown;errorCode:string|null};
 type CommandReader=Pick<PrismaClient,"buildRun">;
 function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_PUBLICATION_COMMAND_DENIED");}
@@ -28,8 +28,8 @@ const commandId=(s:Scope)=>`hosted-command:${hash(s.projectId)}`;
 const commandWhere=(s:Scope)=>({id:commandId(s),buildProjectId:s.projectId,provider:PROVIDER,operation:"deploy" as const});
 function decode(s:Scope,row:Row):Meta{
  const m=row.meta as Partial<Meta>|null;
- need(row.id===commandId(s)&&row.buildProjectId===s.projectId&&row.provider===PROVIDER&&row.operation==="deploy"&&m&&m.kind===PROVIDER&&m.ownerId===s.ownerId&&m.projectId===s.projectId&&typeof m.sourceVersion==="number"&&Number.isSafeInteger(m.sourceVersion)&&m.sourceVersion>0&&row.sourceVersion===m.sourceVersion&&typeof m.snapshotSha256==="string"&&SHA.test(m.snapshotSha256)&&typeof m.operationId==="string"&&ID.test(m.operationId));
- return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId};
+ need(row.id===commandId(s)&&row.buildProjectId===s.projectId&&row.provider===PROVIDER&&row.operation==="deploy"&&m&&m.kind===PROVIDER&&m.ownerId===s.ownerId&&m.projectId===s.projectId&&typeof m.sourceVersion==="number"&&Number.isSafeInteger(m.sourceVersion)&&m.sourceVersion>0&&row.sourceVersion===m.sourceVersion&&typeof m.snapshotSha256==="string"&&SHA.test(m.snapshotSha256)&&typeof m.operationId==="string"&&ID.test(m.operationId)&&typeof m.expectedGeneration==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(m.expectedGeneration)&&BigInt(m.expectedGeneration)<9223372036854775807n);
+ return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId,expectedGeneration:m.expectedGeneration};
 }
 function view(s:Scope,row:Row){const m=decode(s,row);return {id:row.id,sourceVersion:m.sourceVersion,status:row.status,errorCode:row.errorCode};}
 export async function readHostedPublicationCommand(client:CommandReader,s:Scope){
@@ -45,30 +45,35 @@ async function savedRequest(client:PrismaClient,s:Scope){
  return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}))};
 }
 const ownedWhere=(s:Scope,version:number)=>({id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId:s.ownerId,currentVersion:version,archivedAt:null}});
-/** Only one first-publication command per project. The serializable transaction
+/** Only one publication command per project. The serializable transaction
  * and unique command ID arbitrate concurrent HTTP requests. No provider work
  * is done here, no browser-supplied source and no automatic replay of failures. */
 export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
  need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
  need(await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{id:true}}));
- const old=await readHostedPublicationCommand(client,s);if(old&&old.status!=="failed")return old;
+ const old=await readHostedPublicationCommand(client,s);if(old&&["queued","running"].includes(old.status))return old;
  const {sourceVersion,snapshotSha256}=await savedRequest(client,s);
- const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID()};
  for(let attempt=0;attempt<3;attempt++){
   try{return await client.$transaction(async tx=>{
    const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{hostedActivation:{select:{generation:true}}}});
-   need(p&&(p.hostedActivation?.generation??0n)===0n);
-   const existing=await readHostedPublicationCommand(tx,s);if(existing&&existing.status!=="failed")return existing;
-   const prior=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId},select:{id:true}});
-   if(prior&&existing)return existing;
-   need(!prior);
-   // An explicit new click may retry a known completed failure only if no
-   // publication journal was ever created. Never replay an ambiguous deploy.
+   need(p);const generation=p.hostedActivation?.generation??0n;
+   const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID(),expectedGeneration:generation.toString()};
+   const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status))return existing;
+   const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null},select:{id:true,requestedByOwnerId:true,action:true,expectedGeneration:true,targetSourceVersion:true}});
+   if(pending){
+    // Keep the original command visible after an uncertain provider outcome.
+    // Never reset a command or dispatch a new operation while an intent is open.
+    const retained=existing&&await tx.buildRun.findFirst({where:commandWhere(s)});
+    need(existing&&retained);
+    const bound=decode(s,retained);
+    need(pending.id===bound.operationId&&pending.requestedByOwnerId===s.ownerId&&pending.action==="publish"&&pending.expectedGeneration===BigInt(bound.expectedGeneration)&&pending.targetSourceVersion===bound.sourceVersion);
+    return view(s,retained);
+   }
    if(existing){
-    const reset=await tx.buildRun.updateMany({where:{...commandWhere(s),status:"failed",completedAt:{not:null}},data:{sourceVersion,meta,status:"queued",startedAt:null,completedAt:null,errorCode:null,summary:"Explicit first publication retry queued"}});
+    const reset=await tx.buildRun.updateMany({where:{...commandWhere(s),status:{in:["succeeded","failed","canceled"]},completedAt:{not:null}},data:{sourceVersion,meta,status:"queued",startedAt:null,completedAt:null,errorCode:null,summary:"Hosted publication queued"}});
     need(reset.count===1);const row=await tx.buildRun.findFirst({where:commandWhere(s)});need(row);return view(s,row);
    }
-   const row=await tx.buildRun.create({data:{...commandWhere(s),sourceVersion,meta,status:"queued",summary:"First hosted publication queued"}});
+   const row=await tx.buildRun.create({data:{...commandWhere(s),sourceVersion,meta,status:"queued",summary:"Hosted publication queued"}});
    return view(s,row);
   },{isolationLevel:"Serializable"});}catch(e){if(!(e&&typeof e==="object"&&"code" in e&&["P2002","P2034"].includes(String(e.code))))throw e;}
  }
@@ -84,26 +89,26 @@ export async function advanceHostedPublication(client:PrismaClient){
  const where={provider:PROVIDER,operation:"deploy" as const,buildProject:project};
  // A stalled first publication must not block the next customer's queued work.
  const row=await client.buildRun.findFirst({where:{...where,status:"queued",completedAt:null},include,orderBy:[{createdAt:"asc"},{id:"asc"}]})
-  ??await client.buildRun.findFirst({where:{...where,status:{in:["running","failed"]},buildProject:{...project,hostedActivation:{is:{generation:1n}}}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
+  ??await client.buildRun.findFirst({where:{...where,status:{in:["running","failed"]}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
  if(!row)return;
  const s={projectId:row.buildProjectId,ownerId:row.buildProject.codeProject.ownerId};
  need(selected(s));
  const meta=decode(s,row);
- const {sourceVersion,operationId}=meta;
+ const {sourceVersion,operationId}=meta,expectedGeneration=BigInt(meta.expectedGeneration);
  const running={...commandWhere(s),sourceVersion,status:"running" as const,completedAt:null,meta:{equals:meta}};
  // A worker crash after journal commit can be recovered without provider IO.
  if(row.status==="running"||row.status==="failed"){
-  const committed=await client.buildHostedPublicationOperation.findFirst({where:{id:operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,targetSourceVersion:sourceVersion,completedAt:{not:null},activationToken:{not:null}},select:{id:true}});
-  if(committed)await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:row.status,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),errorCode:null,summary:"Private deployment committed; public HTTPS not admitted"}});
+  const committed=await client.buildHostedPublicationOperation.findFirst({where:{id:operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration,targetSourceVersion:sourceVersion,completedAt:{not:null},activationToken:{not:null}},select:{id:true}});
+  if(committed)await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:row.status,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),errorCode:null,summary:"Hosted deployment committed"}});
   return;
  }
  if(row.status!=="queued")return;
- const claim=await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:"queued",completedAt:null,meta:{equals:meta}},data:{status:"running",startedAt:new Date(),summary:"Independent worker claimed first publication"}});
+ const claim=await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:"queued",completedAt:null,meta:{equals:meta}},data:{status:"running",startedAt:new Date(),summary:"Independent worker claimed publication"}});
  if(claim.count!==1)return;
  const authorize=async()=>{
   need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
   const current=await client.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
-  need(current&&(current.hostedActivation?.generation??0n)===0n&&await client.buildRun.findFirst({where:running,select:{id:true}}));
+  need(current&&(current.hostedActivation?.generation??0n)===expectedGeneration&&await client.buildRun.findFirst({where:running,select:{id:true}}));
  };
  try{
   await authorize();
@@ -130,11 +135,11 @@ export async function advanceHostedPublication(client:PrismaClient){
   need(ref.snapshotSha256===meta.snapshotSha256);
   const bytes=await store.read(ref.objectKey);need(bytes&&hash(bytes)===ref.objectSha256);
   await authorize();
-  const record=await publishFencedRelease(client,{...s,hostname},0n,ref,bytes,async signal=>{
+  const record=await publishFencedRelease(client,{...s,hostname},expectedGeneration,ref,bytes,async signal=>{
    await authorize();return openRunnerRuntimeDependencyStream(actorKey,{scope:{buildProjectId:s.projectId,sourceVersion,receipt},ticket},signal);
   },operationId);
-  need(record.state==="completed"&&record.operation.operationId===operationId&&record.generation===1n);
-  const done=await client.buildRun.updateMany({where:running,data:{status:"succeeded",completedAt:new Date(),summary:"Private deployment committed; public HTTPS not admitted"}});need(done.count===1);
+  need(record.state==="completed"&&record.operation.operationId===operationId&&record.generation===expectedGeneration+1n);
+  const done=await client.buildRun.updateMany({where:running,data:{status:"succeeded",completedAt:new Date(),summary:"Hosted deployment committed"}});need(done.count===1);
  }catch{
   // The exact journal survives any ambiguous outcome. No synthetic success,
   // credential redispatch or repeat DDL. An operator may recover an existing ack.

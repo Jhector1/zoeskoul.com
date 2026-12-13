@@ -21,8 +21,8 @@ async function main(){
  // every authorization poll and new startup packet. Only this sidecar writes
  // the stable socket parent; the app's mount is read-only.
  async function authorize(){
-  const g=await readPrivate('/grant/grant.json');const now=Date.now();
-  return Object.entries(binding).every(([k,v])=>g[k]===v)&&Number.isSafeInteger(g.issuedAtMs)&&Number.isSafeInteger(g.expiresAtMs)&&g.expiresAtMs-g.issuedAtMs===10000&&g.issuedAtMs<=now+2000&&now<g.expiresAtMs&&(g.phase==='pending'&&g.activationToken===null||g.phase==='committed'&&typeof g.activationToken==='string');
+  const g=await readPrivate('/grant/activation-grant.json');const now=Date.now();
+  return Object.entries(binding).every(([k,v])=>(k==='operationId'?g.sourceOperationId:g[k])===v)&&typeof g.operationId==='string'&&/^[A-Za-z0-9_-]{4,128}$/.test(g.operationId)&&typeof g.fence==='string'&&/^[1-9][0-9]{0,18}$/.test(g.fence)&&Number.isSafeInteger(g.issuedAtMs)&&Number.isSafeInteger(g.expiresAtMs)&&g.expiresAtMs-g.issuedAtMs===10000&&g.issuedAtMs<=now+2000&&now<g.expiresAtMs&&(g.phase==='pending'&&g.activationToken===null||g.phase==='committed'&&typeof g.activationToken==='string');
  }
  const st=await fs.lstat(ROOT);if(!st.isDirectory()||st.uid!==0||st.gid!==0||(st.mode&0o777)!==0o750)throw Error('RELAY_ROOT');
  // A container restart guarantees the prior sidecar process has exited.

@@ -1,6 +1,6 @@
 import "server-only";
 import {createHmac} from "node:crypto";
-import { deriveAppDatabaseNames, reconcileIndependentRuntimePrivileges, observeProductionRuntimeFence, reopenProductionRuntime, type PrismaClient, type AdminSession } from "@zoeskoul/db";
+import { deriveAppDatabaseNames, reconcileIndependentRuntimePrivileges, observeProductionRuntimeFence, reopenProductionRuntime, verifyOpenProductionRuntime, type PrismaClient, type AdminSession } from "@zoeskoul/db";
 import type { StandaloneDatabaseAdminConfiguration, VerificationDatabaseScope } from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 
 const PROVIDER="zoebuild-verification-migration-v1";
@@ -133,4 +133,10 @@ export async function reconcileProductionMigrationHistory(input:ProductionHistor
 export async function reopenProductionMigrationRuntime(input:ProductionHistoryInput){
  const {history,binding,admin,fenceBinding,authorize}=productionHistoryContext(input);
  await reopenProductionRuntime(admin.connect,admin.fence,binding,fenceBinding,authorize,session=>verifyMigrationHistory(session,history));
+}
+
+/** Verify history and ACLs for a database which must remain open. */
+export async function verifyOpenProductionMigrationRuntime(input:ProductionHistoryInput){
+ const {history,binding,admin,authorize}=productionHistoryContext(input);
+ await verifyOpenProductionRuntime(admin.connect,admin.fence,binding,authorize,session=>verifyMigrationHistory(session,history));
 }

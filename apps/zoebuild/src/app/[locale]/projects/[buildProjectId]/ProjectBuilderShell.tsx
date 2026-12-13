@@ -1816,9 +1816,8 @@ export default function ProjectBuilderShell(props: {
                 await refreshAfterSuccessfulApply(savedVersion, undefined, {
                   deferChatForHistoryRestore: true,
                 });
-                // Managed TanStack restores are source-only. The isolated browser
-                // pilot deliberately has no Runner, so a missing preview must
-                // never keep the Code editor behind a history transition.
+                // Managed TanStack restores are source-only. Preview readiness must
+                // never keep the Code editor behind a completed history transition.
                 if (props.project.stackId === "tanstack-start-v1") setHistorySwitch(null);
                 historyRestoreInFlightRef.current = false;
               }}

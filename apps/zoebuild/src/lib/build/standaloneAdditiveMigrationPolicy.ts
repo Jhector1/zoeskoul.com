@@ -84,3 +84,24 @@ function compileExactAdditiveMigrations(files:readonly Readonly<{path:string;con
   return {name:m.name,checksum:m.checksum,statements:compileAdditiveMigrationSql(matches[0]!.content)};
  });
 }
+
+/** Online production evolution is narrower than isolated/initial migration.
+ * Only newly created tables and their own indexes/constraints may be touched.
+ * The canonical compiler already rejects arbitrary expressions and DML.
+ * Existing application tables must remain compatible with the live release. */
+export function compileOnlineProductionMigrations(files:readonly Readonly<{path:string;content:string}>[],baseline:readonly ExpectedMigration[],history:readonly ExpectedMigration[]):TrustedAdditiveMigration[]{
+ const plan=compilePendingAdditiveMigrations(files,baseline,history);
+ const created=new Set<string>();
+ for(const migration of plan)for(const statement of migration.statements){
+  const table=/^CREATE TABLE "public"\.("[A-Za-z_][A-Za-z_0-9]*") \(/.exec(statement)?.[1];
+  if(table){if(created.has(table)||/^"(?:_prisma_|__drizzle)/i.test(table))throw denied();created.add(table);}
+  else{
+   const target=/^CREATE (?:UNIQUE )?INDEX "[A-Za-z_][A-Za-z_0-9]*" ON "public"\.("[A-Za-z_][A-Za-z_0-9]*") \(/.exec(statement)?.[1]??/^ALTER TABLE ONLY "public"\.("[A-Za-z_][A-Za-z_0-9]*") ADD /.exec(statement)?.[1];
+   if(!target||!created.has(target))throw denied();
+  }
+  // PostgreSQL may install triggers on referenced tables. Do not add a
+  // reference to a pre-existing table, even if the FK is on a new table.
+  for(const match of statement.matchAll(/\bREFERENCES "public"\.("[A-Za-z_][A-Za-z_0-9]*") /g))if(!created.has(match[1]!))throw denied();
+ }
+ return plan;
+}

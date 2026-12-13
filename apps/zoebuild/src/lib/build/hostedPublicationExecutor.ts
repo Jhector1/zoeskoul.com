@@ -1,4 +1,5 @@
 import "server-only";
+import type { HostedDatabaseRollbackProof } from "./hostedDatabaseRollbackProof";
 import type { PrismaClient } from "@zoeskoul/db";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER, type HostedDeploymentRecord } from "./hostedActivationEvidence";
 import { planHostedPublicationRecovery, type PendingHostedPublication, type HostedOperationAcknowledgement,
@@ -80,7 +81,7 @@ function conflict(e:unknown):never {
 
 /** Persist an exact immutable intent. Replay reads the same historical journal,
  * never creates a new operation or authorizes provider dispatch. */
-export async function beginHostedPublication(client:PrismaClient,input:Begin,options:Readonly<{existingOnly?:boolean}>={}):Promise<HostedPublicationRecord> {
+export async function beginHostedPublication(client:PrismaClient,input:Begin,options:Readonly<{existingOnly?:boolean;databaseRollbackProof?:HostedDatabaseRollbackProof}>={}):Promise<HostedPublicationRecord> {
   const filter=where(input);validate(input);
   try{return await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:filter,select:projectFields});
@@ -91,9 +92,15 @@ export async function beginHostedPublication(client:PrismaClient,input:Begin,opt
     if((p.hostedActivation?.generation??0n)!==input.expectedGeneration) fail("STALE_GENERATION");
     const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:p.id,completedAt:null},select:{id:true}});
     if(pending) fail("OPERATION_PENDING");
+    if(input.action!=="publish"&&await tx.buildRun.findFirst({where:{buildProjectId:p.id,provider:"zoebuild-hosted-publication-command-v1",operation:"deploy",status:{in:["queued","running"]}},select:{id:true}}))fail("OPERATION_PENDING");
     const d=input.target?await tx.buildDeployment.findFirst({where:{id:input.target.deploymentId,buildProjectId:p.id},select:fields}):null;
     if(!targetMatches(input,d)) fail("TARGET_MISMATCH");
     const row=await tx.buildHostedPublicationOperation.create({data:{...columns(input),requestedByOwnerId:input.ownerId}});
+    const proof=options.databaseRollbackProof;
+    if(proof){
+      if(input.action!=="rollback"||proof.meta.kind!=="zoebuild-hosted-rollback-proof-v1"||proof.hostname!==proof.meta.hostname||proof.snapshotSha256!==proof.meta.snapshotSha256||proof.meta.operationId!==input.operationId||proof.meta.ownerId!==input.ownerId||proof.meta.expectedGeneration!==input.expectedGeneration.toString()||proof.meta.deploymentId!==input.target.deploymentId||proof.meta.sourceVersion!==input.target.sourceVersion||proof.meta.artifactHash!==input.target.artifactHash||proof.meta.objectSha256!==input.target.objectSha256)fail("INVALID_INPUT");
+      await tx.buildRun.create({data:{id:`hosted-rollback:${input.operationId}`,buildProjectId:input.projectId,provider:proof.meta.kind,operation:"deploy",sourceVersion:input.target.sourceVersion,status:"succeeded",errorCode:null,startedAt:new Date(),completedAt:new Date(),summary:"Retained database compatibility verified without mutation",meta:proof.meta}});
+    }
     return record(row);
   },{isolationLevel:"Serializable"});}catch(e){return conflict(e);}
 }

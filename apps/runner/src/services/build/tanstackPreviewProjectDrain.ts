@@ -14,8 +14,9 @@ import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
 export async function drainTanstackProjectPreviews(input: Readonly<{
   ownerKey: string;
   buildProjectId: string;
+  deletionOperationId?: string;
 }>) {
-  const drainId = sharedPreviewProjectDrains.beginDrain(input.ownerKey, input.buildProjectId);
+  const drainId = sharedPreviewProjectDrains.beginDrain(input.ownerKey, input.buildProjectId, input.deletionOperationId);
   const stoppedCount = await sharedFullStackPreviews.drain(input.ownerKey, input.buildProjectId);
   if (sharedFullStackPreviews.list().some(lease =>
       lease.ownerKey === input.ownerKey && lease.buildProjectId === input.buildProjectId)) {

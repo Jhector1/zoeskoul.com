@@ -52,11 +52,11 @@ describe("unified chat video generation",()=>{
   });
   it("explains daily video quota without resubmission",async()=>{
     const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_VIDEO_DAILY_LIMIT"},{status:429}));
-    await expect(requestZoeChatVideo(input(),fetcher)).rejects.toThrow("daily video pilot limit");expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(requestZoeChatVideo(input(),fetcher)).rejects.toThrow("daily video generation limit");expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it("closes only exact claim-level rejection responses and preserves the server window",async()=>{
     const retryAt="2026-11-29T00:00:00.000Z";
-    for(const [code,status] of [["MEDIA_VIDEO_DAILY_LIMIT",429],["MEDIA_PILOT_DAILY_LIMIT",429],["MEDIA_VIDEO_ACTIVE_JOB",409]] as const){
+    for(const [code,status] of [["MEDIA_VIDEO_DAILY_LIMIT",429],["MEDIA_VIDEO_ACTIVE_JOB",409]] as const){
       const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code,retryAt},{status}));
       const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
       expect(error).toBeInstanceOf(ZoeVideoDispatchRejected);
@@ -75,7 +75,7 @@ describe("unified chat video generation",()=>{
     }
   });
   it("does not close ambiguous or mismatched responses",async()=>{
-    for(const [status,body] of [[429,{ok:false,code:"OTHER"}],[503,{ok:false,code:"MEDIA_VIDEO_DAILY_LIMIT"}],[429,{code:"MEDIA_VIDEO_DAILY_LIMIT"}],[404,{ok:false,code:"MEDIA_PILOT_DISABLED"}]] as const){
+    for(const [status,body] of [[429,{ok:false,code:"OTHER"}],[429,{ok:false,code:"MEDIA_PILOT_DAILY_LIMIT"}],[503,{ok:false,code:"MEDIA_VIDEO_DAILY_LIMIT"}],[429,{code:"MEDIA_VIDEO_DAILY_LIMIT"}],[404,{ok:false,code:"MEDIA_GENERATION_DISABLED"}]] as const){
       const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json(body,{status}));
       const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
       expect(error).toBeInstanceOf(Error);expect(error).not.toBeInstanceOf(ZoeVideoDispatchRejected);expect(fetcher).toHaveBeenCalledTimes(1);
@@ -93,7 +93,7 @@ describe("unified chat video generation",()=>{
   });
   it("recognizes only adjacent legacy daily rejections in the same version",()=>{
     const receipt={role:"assistant",text:zoeVideoChatReceipt(id),savedVersion:55};
-    const rejection={role:"assistant",text:"The daily video pilot limit has been reached. No new generation was started. Try a new request after the next UTC day begins.",savedVersion:55};
+    const rejection={role:"assistant",text:"The daily video generation limit has been reached. No new generation was started. Try a new request after the next UTC day begins.",savedVersion:55};
     expect(videoChatRejectionAt([receipt,rejection],1,projectId)).toEqual({jobId:id,code:"MEDIA_VIDEO_DAILY_LIMIT"});
     expect(videoChatRejectionAt([receipt,{...rejection,savedVersion:56}],1,projectId)).toBeNull();
     expect(videoChatRejectionAt([receipt,{role:"user",text:"hello"},rejection],2,projectId)).toBeNull();
@@ -134,7 +134,7 @@ describe("unified chat video generation",()=>{
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(fetcher.mock.calls[0]?.[1]?.method).toBe("GET");
     }
-    const disabled=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_PILOT_DISABLED"},{status:404}));
+    const disabled=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_GENERATION_DISABLED"},{status:404}));
     await expect(readOrAdvanceZoeVideo(args,disabled)).rejects.toMatchObject({pilotDisabled:true,status:404});
     const transient=vi.fn<typeof fetch>().mockResolvedValue(new Response("unavailable",{status:503}));
     const error=await readOrAdvanceZoeVideo(args,transient).catch(e=>e);

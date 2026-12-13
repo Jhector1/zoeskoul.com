@@ -160,7 +160,7 @@ export default function SiteSettingsWorkspacePanel(props: {
 }
 
 function DomainsPublishingSettings() {
-  const {deployment, message, history, privateManagementAvailable, checking, publishing, managing, publish} = useProjectPublishing();
+  const {deployment, message, privateManagementAvailable, checking, publishing, managing, publish} = useProjectPublishing();
   const busy = publishing || managing;
   return <section className={styles.page} aria-label="Domains and publishing">
     <span className="zb-commerce-kicker">Domains &amp; publishing</span>
@@ -169,10 +169,10 @@ function DomainsPublishingSettings() {
     <div className={styles.publishCards}>
       <section className={styles.publishCard} aria-label="Website status">
         <h3>Website status</h3>
-        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${deployment.privatePilot && !history ? "Last confirmed deployment" : "Published"} · Version ${deployment.sourceVersion}${deployment.privatePilot ? " · Private pilot" : ""}` : privateManagementAvailable ? "Private site unpublished" : "No confirmed deployment"}</p>
+        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${deployment.publicUrl ? "Published" : "Committed deployment"} · Version ${deployment.sourceVersion}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
         {message ? <p role="status">{message}</p> : null}
         <div className={styles.publishActions}>
-          {deployment ? <a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noreferrer">{deployment.privatePilot ? "View private site" : "View site"}</a> : null}
+          {deployment?.publicUrl ? <a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noreferrer">View site</a> : null}
           {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking} onClick={()=>void publish()}>{publishing ? "Publishing…" : "Publish"}</button> : null}
         </div>
       </section>
@@ -183,9 +183,9 @@ function DomainsPublishingSettings() {
       <section className={styles.publishCard} aria-label="Deployment history">
         <h3>Deployment history</h3>
         {privateManagementAvailable ? <>
-          <p>Restore or republish a retained release without recompiling. Unpublishing keeps retained releases and project files.</p>
+          <p>Review retained releases. Restore, republish and unpublish require verified production hosting support.</p>
           <PrivateDeploymentHistory />
-        </> : <p>{checking ? "Checking release management availability…" : "Private release management is not confirmed for this project. If you expect private publishing access, refresh the editor and try again."}</p>}
+        </> : <p>{checking ? "Checking release management availability…" : "Publishing management is unavailable for this project."}</p>}
       </section>
     </div>
   </section>;

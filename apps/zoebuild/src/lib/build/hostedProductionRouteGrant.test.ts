@@ -13,10 +13,10 @@ test("committed grant contains exact projected identity, no secret or extra fiel
  assert.throws(()=>validateHostedRouteGrant(row,now,now+8000,env));
 });
 test("projection rejects disabled policy, duplicate rows and denied entitlements",async()=>{
- let rows:unknown[]=[row],calls=0;h.feature.mockReset();h.feature.mockResolvedValue(null);
- const client={$queryRaw:async()=>{calls++;return rows;}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ let rows:unknown[]=[row],calls=0,sql="";h.feature.mockReset();h.feature.mockResolvedValue(null);
+ const client={$queryRaw:async(strings:TemplateStringsArray)=>{sql=strings.join("?");calls++;return rows;}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
  assert.deepEqual(await projectHostedProductionRouteGrants(client,{}),[]);assert.equal(calls,0);
- assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.projectId,row.projectId);
+ assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.projectId,row.projectId);assert.ok(sql.includes("pending.action='unpublish'"));assert.ok(!sql.includes("pending.action<>'publish'"));
  rows=[row,row];await assert.rejects(projectHostedProductionRouteGrants(client,env));
  rows=[row];h.feature.mockResolvedValue({code:"denied"});assert.deepEqual(await projectHostedProductionRouteGrants(client,env),[]);
 });

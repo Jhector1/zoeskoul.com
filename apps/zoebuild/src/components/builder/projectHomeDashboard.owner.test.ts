@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -19,16 +19,22 @@ describe("ZoeBuild home and project dashboard UI", () => {
   });
   it("uses a single shared row with attachment, text, and trailing actions in order", () => {
     const css = read("./ZoeBuildPromptComposer.module.css");
-    expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{!props.textOnly&&recordVoice}[^]*?{buildButton}/);
-    expect(composer).toContain('{!props.textOnly&&mediaInput}');
-    expect(composer).toContain('{!props.textOnly&&<div className={composerStyles.leadingAction}>{addMedia}</div>}');
-    expect(composer).toContain('{!props.textOnly&&recordVoice}');
-    expect(composer).toContain('if(props.textOnly && files.length) return;');
+    expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{recordVoice}[^]*?{buildButton}/);
+    expect(composer).toContain('{mediaInput}');
+    expect(composer).toContain('<div className={composerStyles.leadingAction}>{addMedia}</div>');
+    expect(composer).toContain('{recordVoice}');
+    expect(composer).not.toContain("textOnly");
     expect(composer).toContain('props.variant === "home" ? 200 : 144');
     expect(composer).toContain("new ResizeObserver");
     expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 52px;[^}]*border-radius: 16px;/);
     expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
     expect(composer).toContain("composerStyles.creditStatus");
+  });
+  it("retires standalone chat but preserves Free account activation", () => {
+    expect(page).not.toContain("ZoeBuildFreeChat");
+    expect(page).toContain("await loadOrActivateV1FreeAccount(access.userId)");
+    expect(existsSync(new URL("./ZoeBuildFreeChat.tsx", import.meta.url))).toBe(false);
+    expect(existsSync(new URL("../../app/api/build/free-chat/route.ts", import.meta.url))).toBe(false);
   });
   it("keeps project navigation separate from the destructive action", () => {
     expect(page).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton variant="menu"/);

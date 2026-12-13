@@ -3,7 +3,7 @@ const f=vi.hoisted(()=>({query:vi.fn(),owner:vi.fn(),poll:vi.fn(),start:vi.fn(),
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$queryRaw:f.query}}));
 vi.mock("@zoeskoul/build-application",()=>({authorizeBuildMediaOwner:f.owner,readPrivateBuildMedia:f.asset,ingestPrivateBuildMediaVideo:vi.fn()}));
-vi.mock("./zoeMediaPilotJobStore",()=>({createCreditMeteredVideoPollPort:()=>({acquirePoll:f.acquire,read:f.read,finishPoll:f.finish})}));
+vi.mock("./zoeMediaJobStore",()=>({createCreditMeteredVideoPollPort:()=>({acquirePoll:f.acquire,read:f.read,finishPoll:f.finish})}));
 vi.mock("./prismaBuildMediaCatalog",()=>({createPrismaBuildMediaCatalog:()=>({ownership:{},catalog:{}})}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:()=>({})}));
 vi.mock("./zoeGeminiVideoGeneration",()=>({ZOE_GEMINI_VIDEO_MODEL:"gemini-omni-1.2-flash",createZoeGeminiVideoProvider:()=>({poll:f.poll,start:f.start})}));

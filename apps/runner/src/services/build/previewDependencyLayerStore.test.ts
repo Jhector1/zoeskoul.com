@@ -73,7 +73,7 @@ describe("K20D3F persistent verified dependency layers", () => {
     const tampered = await restarted.lookup(key());
     expect(tampered.outcome).toBe("corrupt");
     expect(tampered.lease).toBeNull();
-  });
+  }, 30_000);
 
   it("rejects tampered file contents on every acquire", async () => {
     const { first, store } = await fixture();

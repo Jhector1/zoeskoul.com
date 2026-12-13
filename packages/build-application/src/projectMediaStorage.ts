@@ -15,7 +15,7 @@ import {
   type BuildMediaProjectScope,
 } from "@zoeskoul/build-contracts";
 
-export const PRIVATE_VIDEO_PILOT_MAX_BYTES = 20 * 1024 * 1024;
+export const PRIVATE_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
 
 export class BuildMediaStorageError extends Error {
   constructor(readonly code: string) {
@@ -43,10 +43,11 @@ export interface BuildMediaPrivateObjectStore {
   read(key: string): Promise<Uint8Array | null>;
 }
 
-/** Database adapters MUST implement idempotent atomic insert or return existing. */
+/** Persist immutable identity before remote I/O; only verified bytes may become ready. */
 export interface BuildMediaMetadataRepository {
   find(scope: BuildMediaProjectScope, assetId: string): Promise<BuildMediaAsset | null>;
-  insertIfAbsent(asset: BuildMediaAsset): Promise<BuildMediaAsset>;
+  reserve(asset: BuildMediaAsset): Promise<"pending" | "ready">;
+  commit(asset: BuildMediaAsset): Promise<BuildMediaAsset>;
 }
 
 /** The server's actual image decoder, not AI-produced metadata. */
@@ -122,7 +123,7 @@ function requireSameAsset(expected: BuildMediaAsset, actual: BuildMediaAsset): v
  * Store a private image only after caller authentication, real decoding and SHA.
  * `assetId` is generated server-side and metadata comes from trusted provider
  * completion or authenticated upload processing, never directly from model text.
- * A failure after object upload may leave an orphan: safe GC is a later wave.
+ * Retain the exact pending catalog row across an uncertain storage response.
  */
 export async function ingestPrivateBuildMediaImage(input: Readonly<{
   actorUserId: string;
@@ -164,34 +165,31 @@ export async function ingestPrivateBuildMediaImage(input: Readonly<{
 
 async function commitPrivateAsset(input: Readonly<{store: BuildMediaPrivateObjectStore; catalog: BuildMediaMetadataRepository}>,
   scope: BuildMediaProjectScope, asset: BuildMediaAsset, bytes: Uint8Array): Promise<BuildMediaAsset> {
-  const prior = await input.catalog.find(scope, asset.id);
-  if (prior) {
-    const safePrior = parseBuildMediaAsset(prior, scope);
-    requireSameAsset(asset, safePrior);
-    const stored = await input.store.read(safePrior.objectKey);
-    if (!stored || stored.byteLength !== bytes.byteLength || await sha256(stored) !== asset.sha256) {
-      throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
-    }
-    return safePrior;
+  // No remote I/O until a project-owned immutable journal has committed.
+  const reservation = await input.catalog.reserve(asset);
+  if (reservation !== "pending" && reservation !== "ready") {
+    throw new BuildMediaStorageError("BUILD_MEDIA_CATALOG_RESULT_INVALID");
   }
-  const result = await input.store.putIfAbsent({
-    key: asset.objectKey, bytes, mimeType: asset.mimeType, sha256: asset.sha256,
-  });
-  if (result !== "created" && result !== "already-exists") {
-    throw new BuildMediaStorageError("BUILD_MEDIA_STORE_RESULT_INVALID");
-  }
-  if (result === "already-exists") {
-    const existing = await input.store.read(asset.objectKey);
-    if (!existing || existing.length !== bytes.length || await sha256(existing) !== asset.sha256) {
-      throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_COLLISION");
+  if (reservation === "pending") {
+    const result = await input.store.putIfAbsent({
+      key: asset.objectKey, bytes, mimeType: asset.mimeType, sha256: asset.sha256,
+    });
+    if (result !== "created" && result !== "already-exists") {
+      throw new BuildMediaStorageError("BUILD_MEDIA_STORE_RESULT_INVALID");
     }
   }
-  const committed = parseBuildMediaAsset(await input.catalog.insertIfAbsent(asset), scope);
+  // Even a newly created object is checked before exposing the ready row.
+  const stored = await input.store.read(asset.objectKey);
+  if (!stored || stored.byteLength !== bytes.byteLength || await sha256(stored) !== asset.sha256) {
+    throw new BuildMediaStorageError(reservation === "ready" ?
+      "BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE" : "BUILD_MEDIA_OBJECT_COLLISION");
+  }
+  const committed = parseBuildMediaAsset(await input.catalog.commit(asset), scope);
   requireSameAsset(asset, committed);
   return committed;
 }
 
-/** Generated-only pilot. The trusted inspector verifies MP4 structure and metadata;
+/** Generated-only video ingestion. The trusted inspector verifies MP4 structure and metadata;
  * no client-supplied duration or dimensions enter the catalog. */
 export async function ingestPrivateBuildMediaVideo(input: Readonly<{
   actorUserId: string; buildProjectId: string; ownership: BuildMediaOwnershipReader;
@@ -200,7 +198,7 @@ export async function ingestPrivateBuildMediaVideo(input: Readonly<{
   inspector: {inspect(bytes: Uint8Array): Promise<Readonly<{mimeType: "video/mp4"; width: number; height: number; durationMs: number}>>};
 }>): Promise<BuildMediaAsset> {
   const scope = await authorizeBuildMediaOwner(input);
-  if (!(input.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > PRIVATE_VIDEO_PILOT_MAX_BYTES)
+  if (!(input.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > PRIVATE_VIDEO_MAX_BYTES)
     throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = Uint8Array.from(input.bytes);
   const decoded = await input.inspector.inspect(bytes);
@@ -243,7 +241,7 @@ export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKin
   if ((expectedKind && asset.kind !== expectedKind) || asset.visibility !== "private") {
     throw new BuildMediaStorageError("BUILD_MEDIA_PRIVATE_IMAGE_REQUIRED");
   }
-  if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.origin !== "generated" || asset.byteLength > PRIVATE_VIDEO_PILOT_MAX_BYTES))
+  if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.origin !== "generated" || asset.byteLength > PRIVATE_VIDEO_MAX_BYTES))
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
   const bytes = await input.store.read(asset.objectKey);
   if (!bytes || bytes.byteLength !== asset.byteLength || await sha256(bytes) !== asset.sha256) {

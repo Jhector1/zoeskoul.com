@@ -24,7 +24,7 @@ import {workspaceRuntimeEnvironment} from "../workspace/workspaceFilesystemPolic
 import {STANDALONE_PRISMA_CLIENT_GENERATE_COMMAND} from "./standalonePrismaClientGeneration.js";
 import { env } from "../../lib/env.js";
 import { createTanstackRecoveryJournal } from "./tanstackPreviewDurableRecovery.js";
-import { shouldRunWorkerSmoke, shouldRunReferenceWorkerSmoke, WORKER_REFERENCE_PROJECT, generalWorkerVerificationEnabled } from "./tanstackWorkerRuntimePolicy.js";
+import { generalWorkerVerificationEnabled } from "./tanstackWorkerRuntimePolicy.js";
 import { runTanstackWorkerRuntimeSmoke } from "./tanstackWorkerRuntimeSmoke.js";
 import { PROJECT_DEPENDENCY_APPROVAL_PATH } from "@zoeskoul/build-preparation";
 import { authorizeTanstackBuildDependencies } from "./tanstackPreviewSourceAuthorization.js";
@@ -55,7 +55,6 @@ type VerificationRuntimePlan=Readonly<{
 
 async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecutionScope=StandaloneVerificationExecutionScope>(
   request: ProductionBuildJobRequestV1,
-  referenceAuthorized = false,
   generalAuthorized = false,
   ownerKey?: string,
   reportProgress?:(stage:string,browserStep?:import("@zoeskoul/build-executor-contracts").BrowserProgressStep)=>void,
@@ -70,10 +69,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   verificationRuntime=verificationRuntime?Object.freeze({...verificationRuntime,scope:Object.freeze({...verificationRuntime.scope})}):undefined;
   assertTanstackWorkerBuildRequest(request);
   const snapshotSha256 = createHash("sha256").update(JSON.stringify({files: request.files, binaryFiles: request.binaryFiles ?? []}), "utf8").digest("hex");
-  const reference = referenceAuthorized && shouldRunReferenceWorkerSmoke(request);
-  if (referenceAuthorized !== reference || (request.buildProjectId === WORKER_REFERENCE_PROJECT && !reference))
-    throw new Error("Reference fixture admission refused.");
-  const general = generalAuthorized && generalWorkerVerificationEnabled() && !reference && request.buildProjectId !== WORKER_REFERENCE_PROJECT;
+  const general = generalAuthorized && generalWorkerVerificationEnabled();
   if (generalAuthorized !== general) throw new Error("General Worker verification admission refused.");
   if(request.browserChecks && !general)
     throw new Error("Functional verification admission refused.");
@@ -89,7 +85,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   }
   if(verificationMigration){
     const scope=verificationMigration.scope;
-    if(!general||reference||!dependencyContext||request.browserChecks!==undefined||
+    if(!general||!dependencyContext||request.browserChecks!==undefined||
        !isStandaloneMigrationExecutionScope(scope)||scope.ownerKey!==ownerKey||
        scope.projectId!==request.buildProjectId||scope.sourceVersion!==request.sourceVersion||
        scope.snapshotSha256!==snapshotSha256)throw new Error("APP_DATABASE_MIGRATION_ADMISSION_DENIED");
@@ -97,13 +93,13 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   const renderSmoke=!!verificationRuntime&&isStandaloneRenderSmokeChecks(request.browserChecks);
   if(verificationRuntime){
     const scope=verificationRuntime.scope;
-    if(verificationMigration||!general||reference||!dependencyContext||(renderSmoke?!!verificationRuntime.debugNext:!request.browserChecks?.some(step=>step.op==="click"))||
+    if(verificationMigration||!general||!dependencyContext||(renderSmoke?!!verificationRuntime.debugNext:!request.browserChecks?.some(step=>step.op==="click"))||
        !isStandaloneVerificationExecutionScope(scope)||scope.ownerKey!==ownerKey||scope.projectId!==request.buildProjectId||scope.sourceVersion!==request.sourceVersion||scope.snapshotSha256!==snapshotSha256)
       throw Error("APP_DATABASE_RUNTIME_ADMISSION_DENIED");
   }
   if(compilerScope){
     const scope=Object.freeze({...compilerScope});
-    if(verificationMigration||verificationRuntime||!general||reference||!dependencyContext||request.browserChecks!==undefined||
+    if(verificationMigration||verificationRuntime||!general||!dependencyContext||request.browserChecks!==undefined||
        !isStandaloneVerificationExecutionScope(scope)||scope.ownerKey!==ownerKey||scope.projectId!==request.buildProjectId||scope.sourceVersion!==request.sourceVersion||scope.snapshotSha256!==snapshotSha256||
        !standalonePrismaClientCommands(request))throw Error("APP_DATABASE_COMPILER_ADMISSION_DENIED");
   }
@@ -112,8 +108,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   // enters a public dependency install or publication.
   const registered = dependencyContext ? await registeredStarterDependencyLayer(request,{runtimeImageId:dependencyContext.immutableImageId}) : null;
   if(registered && dependencyContext)dependencyContext={...dependencyContext,key:registered.key};
-  const pilot = shouldRunWorkerSmoke(request) || reference || general;
-  const journal = pilot ? createTanstackRecoveryJournal(env.workspaceRoot) : null;
+  const journal = general ? createTanstackRecoveryJournal(env.workspaceRoot) : null;
   const runId = journal?.runId ?? randomUUID();
   observeExecutionId?.(runId);
   const timed = async <T>(stage:string, work:()=>Promise<T>):Promise<T>=>{
@@ -244,7 +239,6 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
     const runtimeSmoke = journal ? await timed("runtime-smoke",()=>runTanstackWorkerRuntimeSmoke({workspaceDir, artifact, runId,
       onContainerCreated: lifecycle.onContainerCreated!, onContainerRemoved: lifecycle.onContainerRemoved!,
       ...(reportProgress?{reportProgress}:{}),
-      ...(reference ? {reference: true as const} : {}),
       ...(general ? {general: true as const} : {}),
       ...(verifyBrowser ? {verifyBrowser} : {}),
       ...(request.browserChecks ? {browserChecks:request.browserChecks} : {}),
@@ -321,11 +315,11 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
 /** Existing canonical build interface. The service route has no migration
  * argument and can never receive migration-only evidence. */
 export async function executeTanstackWorkerBuild(
- request:ProductionBuildJobRequestV1,referenceAuthorized=false,generalAuthorized=false,
+ request:ProductionBuildJobRequestV1,generalAuthorized=false,
  ownerKey?:string,reportProgress?:(stage:string)=>void,commerceVerificationId?:string,
  observeExecutionId?:(runId:string)=>void,
 ) {
- const result=await executeTanstackWorkerBuildCore(request,referenceAuthorized,generalAuthorized,ownerKey,reportProgress,undefined,undefined,undefined,commerceVerificationId,observeExecutionId);
+ const result=await executeTanstackWorkerBuildCore(request,generalAuthorized,ownerKey,reportProgress,undefined,undefined,undefined,commerceVerificationId,observeExecutionId);
  if(result.kind!=="build")throw new Error("Unexpected migration-only result.");
  return result.receipt;
 }
@@ -337,35 +331,35 @@ export async function executeTanstackWorkerVerificationMigration(
  request:ProductionBuildJobRequestV1,ownerKey:string,plan:VerificationMigrationPlan,
  reportProgress?:(stage:string)=>void,
 ) {
- const result=await executeTanstackWorkerBuildCore(request,false,true,ownerKey,reportProgress,plan);
+ const result=await executeTanstackWorkerBuildCore(request,true,ownerKey,reportProgress,plan);
  if(result.kind!=="migration")throw new Error("Missing migration-only result.");
  return result.receipt;
 }
 
 /** Private development DDL entry, never accepted by ordinary build routes. */
 export async function executeTanstackWorkerDevelopmentMigration(request:ProductionBuildJobRequestV1,ownerKey:string,plan:MigrationPlan<StandaloneDevelopmentMigrationExecutionScope>){
- const result=await executeTanstackWorkerBuildCore(request,false,true,ownerKey,undefined,plan);
+ const result=await executeTanstackWorkerBuildCore(request,true,ownerKey,undefined,plan);
  if(result.kind!=="migration")throw Error("Missing migration-only result.");
  return result.receipt;
 }
 
 /** Private runtime entry point, separate from migration and ordinary build receipts. */
 export async function executeTanstackWorkerVerificationRuntime(request:ProductionBuildJobRequestV1,ownerKey:string,plan:VerificationRuntimePlan,reportProgress?:(stage:string,browserStep?:import("@zoeskoul/build-executor-contracts").BrowserProgressStep)=>void){
- const result=await executeTanstackWorkerBuildCore(request,false,true,ownerKey,reportProgress,undefined,plan,undefined,hasCandidateCommerceTransport(request.files)?plan.scope.attemptId:undefined);
+ const result=await executeTanstackWorkerBuildCore(request,true,ownerKey,reportProgress,undefined,plan,undefined,hasCandidateCommerceTransport(request.files)?plan.scope.attemptId:undefined);
  if(result.kind!=="database-runtime")throw Error("Missing database runtime verification result.");
  return result.receipt;
 }
 
 /** Exact scoped, signed full compilation; no database binding or runtime. */
 export async function executeTanstackWorkerVerificationCompiler(request:ProductionBuildJobRequestV1,ownerKey:string,scope:StandaloneVerificationExecutionScope){
- const result=await executeTanstackWorkerBuildCore(request,false,true,ownerKey,undefined,undefined,undefined,Object.freeze({...scope}));
+ const result=await executeTanstackWorkerBuildCore(request,true,ownerKey,undefined,undefined,undefined,Object.freeze({...scope}));
  if(result.kind!=="database-compiler")throw Error("Missing compiler-only result.");
  return result.receipt;
 }
 
 /** Private synthetic diagnostic entry. Never returns functional or readback evidence. */
 export async function executeTanstackWorkerBrowserDebug(request:ProductionBuildJobRequestV1,ownerKey:string,plan:VerificationRuntimePlan & Required<Pick<VerificationRuntimePlan,"debugNext">>){
- const result=await executeTanstackWorkerBuildCore(request,false,true,ownerKey,undefined,undefined,plan);
+ const result=await executeTanstackWorkerBuildCore(request,true,ownerKey,undefined,undefined,plan);
  if(result.kind!=="database-debug")throw Error("Missing browser debug closure.");
  return result.receipt;
 }

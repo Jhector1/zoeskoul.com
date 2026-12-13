@@ -1,7 +1,9 @@
+import publication_development as development
 """Real bytes and durable fence; only Docker resolution and HTTP smoke mocked."""
-import hashlib,io,json,os,pathlib,tempfile,unittest
+import hashlib, io, json, os, pathlib, tempfile, unittest
 from unittest.mock import patch
-import pilot,control,hosted_fenced_provider as fenced,dependency_transfer as transfer
+import publication_runtime as pilot
+import publication_image_smoke as runtime_fixture, control, hosted_fenced_provider as fenced, dependency_transfer as transfer
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -10,7 +12,7 @@ class Tests(unittest.TestCase):
         self.rootpatch=patch.object(pilot,'ROOT',self.root);self.rootpatch.start()
         self.addCleanup(self.temp.cleanup);self.addCleanup(self.rootpatch.stop);self.addCleanup(self.cleanup)
         fenced.initialize(self.cfg)
-        raw,_=pilot.fixture();b=json.loads(raw);b['buildProjectId']=self.cfg['projectId']
+        raw,_=runtime_fixture.fixture();b=json.loads(raw);b['buildProjectId']=self.cfg['projectId']
         self.payload=b'export default 42;';b['runtimeDependencies'].update(treeBytes=len(self.payload),treeEntries=1,treeSha256=hashlib.sha256(b'F\0index.js\x000\x00'+str(len(self.payload)).encode()+b'\0'+self.payload).hexdigest())
         self.raw=json.dumps(b,separators=(',',':')).encode();self.digest=pilot.sha(self.raw)
         self.identity,self.files=pilot.validate_bundle(self.raw,self.digest)
@@ -27,7 +29,7 @@ class Tests(unittest.TestCase):
             buf=io.BytesIO();transfer.emit_tree(src,self.identity['runtimeDependencies'],buf);buf.seek(0)
             self.directory.mkdir(mode=0o700);pilot.materialize_verified_release(self.directory,self.identity,self.files,buf)
     def retry(self,frame=None,smoke_error=None):
-        with patch.object(control,'resolve',return_value=(self.directory,'fixture',self.receipt)),patch.object(pilot,'smoke',side_effect=smoke_error),patch.object(pilot,'deploy',side_effect=AssertionError('must not deploy')):
+        with patch.object(control,'resolve',return_value=(self.directory,'fixture',self.receipt)),patch.object(pilot,'smoke',side_effect=smoke_error),patch.object(development,'deploy',side_effect=AssertionError('must not deploy')):
             return fenced.apply_input(self.cfg,io.BytesIO(self.frame if frame is None else frame))
     def unchanged(self):self.assertEqual(fenced.status(self.cfg),{'fence':'0','acknowledgement':None})
     def test_retained_retry_and_exact_replay(self):

@@ -4,7 +4,7 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 import {COMMERCE_PROVIDER_DEFINITIONS} from "@/lib/commerce/commerceProviderCatalog";
 import {supportsCommerceProviderExecutionForEnvironments} from "@/lib/commerce/commerceRuntimeRegistry";
 import {COMMERCE_PROVIDER_CAPABILITIES} from "@/lib/commerce/nativeCommerceProvider";
-import {resolveZoeBuildPublishedSiteOrigin} from "./publishOrigins";
+import {productionHostedUiAllowed} from "./hostedProductionPolicy";
 import {buildZoeCapabilityEvidence} from "./zoeCapabilityEvidence";
 
 /** Owner authorization MUST occur in the calling route before this function.
@@ -34,9 +34,9 @@ export async function resolveZoeCapabilityReality(input: Readonly<{
       supportsCommerceProviderExecutionForEnvironments(
         provider.id, capability, provider.environments)),
   }));
-  // Origin validation is configuration evidence only, not deployment readiness.
-  let publishConfigured = false;
-  try { resolveZoeBuildPublishedSiteOrigin(); publishConfigured = true; } catch { /* invalid or absent configuration */ }
+  // Use the same canonical hosting policy as the editor, not the retired
+  // static origin. Configuration is not a plan entitlement or live health proof.
+  const publishConfigured = productionHostedUiAllowed(input.buildProjectId,input.ownerId,input.project.stackId,process.env);
   return buildZoeCapabilityEvidence({
     project: input.project, aiEditAllowed: input.aiEditAllowed,
     publishEnabled: publishConfigured,

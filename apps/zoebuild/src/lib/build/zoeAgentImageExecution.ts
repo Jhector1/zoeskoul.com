@@ -9,12 +9,12 @@ import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart,localCreditMedi
 import {resolveReviewedMediaQuote,resolveReviewedImageSettlementQuote,mediaPricingShape} from "./reviewedMediaPricing";
 import {ZOE_OPENAI_IMAGE_MODEL} from "./zoeOpenAiImageGeneration";
 import {managedBinaryCatalogWritesEnabled,managedBinaryWriteLane} from "./managedBinaryPrismaPolicy";
-import type {MediaPilotInput} from "./zoeMediaImagePilot";
+import type {MediaGenerationInput} from "./zoeMediaGeneration";
 import {generalNativeMediaPlacementEnabled} from "./creditMediaDeploymentPolicy";
 
 /** Fixed canonical request configuration. This is a request shape, not a price or
  * spend approval. No reference/edit generation is exposed by this tool. */
-export function agentImageRequest(intent:Parameters<ZoeAgentImagePort>[0]):MediaPilotInput {
+export function agentImageRequest(intent:Parameters<ZoeAgentImagePort>[0]):MediaGenerationInput {
   if(!isZoeAgentImageIntent(intent))throw Error("AGENT_MEDIA_INTENT_INVALID");
   return {requestId:intent.requestId,kind:"image",prompt:intent.prompt,aspectRatio:intent.aspectRatio,quality:"medium",background:"opaque"};
 }

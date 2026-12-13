@@ -97,6 +97,13 @@ export function createCloudflareR2NativeReclamationStore(rawConfig: BuildMediaR2
   return {removeNative};
 }
 
+/** Deletion-worker-only exact thumbnail reclamation. A missing object is
+ * idempotent success; any uncertain HTTP response leaves the cursor retained. */
+export function createCloudflareR2ThumbnailReclamationStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}) {
+  const {removeThumbnail}=createPrivateStore(rawConfig,options,THUMBNAIL_KEY,512*1024,new Set(["image/jpeg"]),false);
+  return {removeThumbnail};
+}
+
 /** Separate immutable derivative namespace; original keys remain disallowed. */
 export function createCloudflareR2VariantStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
   return createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, new Set(["image/jpeg","image/webp","video/mp4"])).store;
@@ -259,5 +266,14 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       if (response.status !== 204) throw new BuildMediaR2Error("BUILD_MEDIA_R2_DELETE_FAILED", response.status);
     } finally { await response.body?.cancel().catch(() => {}); }
   }
-  return {store, stat, removeNative, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
+  async function removeThumbnail(key:string):Promise<void>{
+    if(keyPattern!==THUMBNAIL_KEY)refuse("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");
+    safeKey(key,THUMBNAIL_KEY);
+    if(await stat(key)===null)return;
+    const response=await signedRequest({method:"DELETE",key});
+    try{if(response.status!==204)throw new BuildMediaR2Error("BUILD_MEDIA_R2_DELETE_FAILED",response.status);}
+    finally{await response.body?.cancel().catch(()=>{});}
+    if(await stat(key)!==null)refuse("BUILD_MEDIA_R2_DELETE_UNVERIFIED");
+  }
+  return {store, stat, removeNative, removeThumbnail, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
 }

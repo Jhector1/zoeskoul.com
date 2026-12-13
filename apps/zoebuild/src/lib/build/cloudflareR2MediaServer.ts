@@ -6,6 +6,7 @@ import {
   createCloudflareR2PrivateObjectStore,
   createCloudflareR2MediaInventoryReader,
   createCloudflareR2ThumbnailInventoryReader,
+  createCloudflareR2ThumbnailReclamationStore,
   createCloudflareR2PublishInventoryReader,
   createCloudflareR2NativeReclamationStore,
   createCloudflareR2VariantStore,
@@ -39,6 +40,11 @@ export function createZoeBuildPublishInventoryReader() {
 /** Server-owned, journal-authorized native reclamation only. */
 export function createZoeBuildNativeReclamationStore() {
   return createCloudflareR2NativeReclamationStore(readPrivateR2Configuration(FILE_NAME));
+}
+
+/** Only the owner-confirmed durable deletion worker uses this exact-key port. */
+export function createZoeBuildThumbnailReclamationStore(){
+  return createCloudflareR2ThumbnailReclamationStore(readPrivateR2Configuration(FILE_NAME));
 }
 
 /** Separate trusted derivative namespace in the same private media bucket. */

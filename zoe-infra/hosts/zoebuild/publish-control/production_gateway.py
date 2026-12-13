@@ -5,8 +5,8 @@ PostgreSQL transport. No serving fallback when a committed grant is absent.
 from pathlib import Path
 import re
 import hosted_application_http as app_http
-import hosted_gateway as gateway
-from hosted_fast_gateway import LineProcess
+import publication_http as gateway
+from publication_http import LineProcess
 import production_runtime as runtime
 import production_route_grants as route_grants
 from fenced_state import require

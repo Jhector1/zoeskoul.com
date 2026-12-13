@@ -4,7 +4,6 @@ import { cookies } from "next/headers";
 import { SESSION_COOKIE } from "@/lib/auth/buildHandoff";
 import { redirect } from "next/navigation";
 
-import {ZoeBuildFreeChat} from "@/components/builder/ZoeBuildFreeChat";
 import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
 import CreateBuildProjectClient from "@/components/builder/CreateBuildProjectClient";
 import { DeleteBuildProjectButton } from "@/components/builder/DeleteBuildProjectButton";
@@ -17,6 +16,7 @@ import { listBuildProjectsCommand } from "@zoeskoul/build-application";
 
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
+import { listOwnedProjectDeletions } from "@/lib/build/projectDeletionCommand";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 
 export const runtime = "nodejs";
@@ -49,15 +49,16 @@ export default async function ZoeBuildProjectsPage({
     );
   }
 
-  const freeStatus=await loadOrActivateV1FreeAccount(access.userId);
+  await loadOrActivateV1FreeAccount(access.userId);
   const projects = await listBuildProjectsCommand({
     access,
     reader: createPrismaBuildProjectReader(prisma),
   });
 
+  const pendingDeletions=await listOwnedProjectDeletions(prisma,access.userId);
+
   return (
     <main className={styles.page}>
-      {freeStatus&&<ZoeBuildFreeChat initial={freeStatus} locale={locale}/>}
       <div className={styles.heading}>
         <div className="min-w-0">
           <h1 className={styles.title}>
@@ -68,6 +69,16 @@ export default async function ZoeBuildProjectsPage({
         <CreateBuildProjectClient />
       </div>
 
+      {pendingDeletions.length>0 ? (
+        <section className={styles.empty} aria-label="Pending project deletion">
+          <h2>Projects being deleted</h2>
+          {pendingDeletions.map(project=>(<div key={project.buildProjectId}>
+            <strong>{project.title}</strong>
+            <p>{project.errorCode?"Cleanup is delayed. The project remains protected and the server will retry.":"Deletion is in progress. You can close this page."}</p>
+          </div>))}
+          <Link href={`/${locale}/projects`}>Refresh status</Link>
+        </section>
+      ):null}
       {projects.length === 0 ? (
         <section className={styles.empty}>
           <h2>Create your first project</h2>

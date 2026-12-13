@@ -10,15 +10,14 @@ import { BROWSER_DEBUG_WINDOW_MS, browserVerificationWindowMs, VERIFICATION_SLOT
 import { docker } from "../docker/dockerClient.js";
 import { buildProductionBuildContainerOptions } from "./executeProductionBuild.js";
 import type { DependencyLayerLease } from "./previewDependencyLayerStore.js";
-import { fetchStandaloneBrowserInsideSandbox, fetchTanstackWorkerReferenceRpcInsideSandbox, fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
+import { fetchStandaloneBrowserInsideSandbox, fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
 import { diagnoseTanstackSsrResponse, TANSTACK_PREVIEW_OFFLINE_ENV } from "./tanstackPreviewRuntimePolicy.js";
 import { workerSmokeCommand, selectWorkerSmokeAssets } from "./tanstackWorkerRuntimePolicy.js";
 import { readTanstackWorkerArtifact } from "./tanstackWorkerArtifact.js";
 import {attachStandaloneDatabaseSandbox,type StandaloneDatabaseSandbox,type StandaloneVerificationExecutionScope} from "./standaloneDatabaseSandbox.js";
-import { serveWorkerBrowserPilot, workerBrowserPilotEnabled, WORKER_BROWSER_PILOT_MAX_MS } from "./tanstackWorkerBrowserPilot.js";
 
-export function workerSmokeContainerOptions(workspaceDir: string, artifact: TanstackWorkerArtifactV1, runId: string, reference = false, general = false, dependencies?: Readonly<{immutableImageId:string; dependencyLease?:DependencyLayerLease}>) {
-  const command = workerSmokeCommand(artifact, reference, general);
+export function workerSmokeContainerOptions(workspaceDir: string, artifact: TanstackWorkerArtifactV1, runId: string, dependencies?: Readonly<{immutableImageId:string; dependencyLease?:DependencyLayerLease}>) {
+  const command = workerSmokeCommand(artifact);
   const base = buildProductionBuildContainerOptions({workspaceDir, command, step:"build", ...dependencies});
   const options = {...base,
     Env:[...base.Env, TANSTACK_PREVIEW_OFFLINE_ENV, "NODE_ENV=production"],
@@ -42,7 +41,6 @@ type BrowserGet = (path:string,accept:string)=>Promise<Readonly<{status:number;h
 export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   workspaceDir:string; artifact:TanstackWorkerArtifactV1; runId:string;
   onContainerCreated:(id:string)=>Promise<void>; onContainerRemoved:()=>Promise<void>;
-  reference?: true;
   reportProgress?:(stage:string)=>void;
   general?: true;
   verifyBrowser?:(get:BrowserGet,windowMs:number,statefulGet?:(request:StandaloneBrowserRequest)=>Promise<StandaloneBrowserReply>)=>Promise<BrowserTerminal | {kind:"debug-closed"}>;
@@ -64,7 +62,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     ...(stage==="browser" && functionalFailure ? {functionalVerification:functionalFailure} : {})});
   let options:ReturnType<typeof workerSmokeContainerOptions>;
   if(input.browserChecks && (!input.general || !input.verifyBrowser))return failed();
-  if(input.databaseRuntime&&(!input.general||input.reference||!input.verifyBrowser||!input.browserChecks?.length||!input.dependencies))return failed();
+  if(input.databaseRuntime&&(!input.general||!input.verifyBrowser||!input.browserChecks?.length||!input.dependencies))return failed();
   // Stateful browser verification is bound to the authenticated private
   // database runtime lease, never an operator-selected environment identity.
   const browserOnly=!!input.databaseRuntime;
@@ -86,7 +84,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     });
   };
   let binding:StandaloneDatabaseSandbox|undefined;
-  try { options=workerSmokeContainerOptions(input.workspaceDir,input.artifact,input.runId,input.reference === true,input.general === true,input.dependencies); }
+  try { options=workerSmokeContainerOptions(input.workspaceDir,input.artifact,input.runId,input.dependencies); }
   catch { return failed(); }
   let stageStart=performance.now();
   const recordStage=(name:string)=>{
@@ -219,21 +217,6 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
       ...(input.verifyBrowser ? {browserSmoke:"passed" as const} : {}),
       ...(renderSmoke?{standaloneRenderSmoke:true as const}:{}),
       ...(functionalSuccess?{functionalVerification:functionalSuccess}:{})};
-    // Temporary exact-artifact pilot. Never expose a TCP or application route.
-    // A disconnected or absent operator cannot extend the original deadline.
-    if(!input.general && (input.reference || workerBrowserPilotEnabled(input.artifact.sha256))) {
-      const windowMs=Math.min(WORKER_BROWSER_PILOT_MAX_MS,Math.floor(hardDeadline-performance.now()));
-      if(windowMs>0) {
-        try {
-          await serveWorkerBrowserPilot({artifact:input.artifact,windowMs,get,
-            ...(input.reference ? {referenceRpc:()=>{
-              if(performance.now()>=hardDeadline)throw new Error("Worker smoke deadline.");
-              return bounded(fetchTanstackWorkerReferenceRpcInsideSandbox(container.id),hardDeadline);
-            }} : {}),
-            onReady:()=>console.info(input.reference ? "U18G8E_REFERENCE_BROWSER_WINDOW_READY" : "U18G3_BROWSER_WINDOW_READY")});
-        } catch { console.warn("U18G3_BROWSER_WINDOW_FAILED"); }
-      }
-    }
   } catch { result=failed();privateOutcome("failed"); }
   finally {
     recordStage(stage);input.reportProgress?.("cleanup");

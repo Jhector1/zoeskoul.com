@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),begin:vi.fn(),admin:vi.fn(),preflight:vi.fn(),provision:vi.fn(),binding:vi.fn(),apply:vi.fn(),journal:vi.fn(),provider:vi.fn(),runtime:vi.fn(),credential:vi.fn(),admit:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),begin:vi.fn(),admin:vi.fn(),preflight:vi.fn(),provision:vi.fn(),binding:vi.fn(),apply:vi.fn(),online:vi.fn(),journal:vi.fn(),provider:vi.fn(),runtime:vi.fn(),credential:vi.fn(),admit:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/build-preparation",()=>({REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack",createRegisteredProductionBuildJob:h.build}));
 vi.mock("@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator",()=>({configuredStandaloneDatabaseAdmin:h.admin,verifyStandaloneDatabaseAdmission:h.preflight,ensureProductionDatabase:h.provision,readOwnedProductionDatabaseBinding:h.binding,createStandaloneDatabaseJournal:h.journal,createStandaloneDatabaseCredentialResolver:()=>({withProductionRuntimeCredential:h.credential})}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
 vi.mock("./hostedPublicationExecutor",()=>({beginHostedPublication:h.begin}));
-vi.mock("./standaloneProductionInitialMigration",()=>({applyProductionInitialMigration:h.apply}));
+vi.mock("./standaloneProductionInitialMigration",()=>({applyProductionInitialMigration:h.apply,applyProductionOnlineMigration:h.online}));
 vi.mock("./privatePublishControl",()=>({hostedPublishSelection:()=>null,invokeHostedFencedCommand:h.provider,invokeHostedPrivateRuntime:h.runtime,invokeHostedRuntimeAdmission:h.admit}));
 vi.mock("./hostedFencedPublication",()=>({executeOwnedFencedPublication:h.provider,recoverOwnedFencedPublication:h.provider}));
 import * as migrationJournal from "./standaloneVerificationMigrationJournal";
@@ -142,15 +142,15 @@ test("ambiguous transport failure retains the consumed runtime claim",async()=>p
 }));
 
 
-async function databaseRuntimeFixture(run:(x:{dispatch:()=>Promise<unknown>;db:PrismaClient;invoke:HostedDatabaseRuntimeDispatch;scoped:typeof intent;reference:typeof ref;bytes:Buffer;setPrepared:(v:boolean)=>void;setRevoked:()=>void;trace:string[];authority:()=>Promise<boolean>;readiness:()=>unknown})=>Promise<void>){
+async function databaseRuntimeFixture(run:(x:{dispatch:()=>Promise<unknown>;db:PrismaClient;invoke:HostedDatabaseRuntimeDispatch;scoped:typeof intent;reference:typeof ref;bytes:Buffer;setPrepared:(v:boolean)=>void;setRevoked:()=>void;trace:string[];authority:()=>Promise<boolean>;readiness:()=>unknown})=>Promise<void>,generation=0n){
  const runtimeEnv={...env,ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1"};
  const bytes=Buffer.from("verified database runtime artifact"),objectSha256=createHash("sha256").update(bytes).digest("hex");
- const scoped={...intent,target:{...target,objectSha256}},reference={...ref,objectSha256,objectKey:fencedBundleKey(intent.ownerId,intent.projectId,scoped.target)};
+ const scoped={...intent,expectedGeneration:generation,target:{...target,objectSha256}},reference={...ref,objectSha256,objectKey:fencedBundleKey(intent.ownerId,intent.projectId,scoped.target)};
  const binding={resourceId:"resource-one",allocationId:"1".repeat(32),database:"zb_"+"a".repeat(40),clusterSystemId:"123"};
  const preparedMeta={kind:"zoebuild-hosted-production-database-v1",ownerId:scoped.ownerId,operationId:scoped.operationId,deploymentId:scoped.target.deploymentId,snapshotSha256:reference.snapshotSha256,artifactHash:scoped.target.artifactHash,objectSha256,databaseRequired:true,history:[{name:"init",checksum:createHash("sha256").update(sql).digest("hex")}],binding,runtime:"not-admitted"};
  let prepared=true,revoked=false,claim:Record<string,unknown>|null=null,ready:unknown,auth:()=>Promise<boolean>=async()=>false;
  const trace:string[]=[];
- const db={...client,buildHostedPublicationOperation:{findFirst:async()=>revoked?null:{id:scoped.operationId}},buildRun:{
+ const db={...client,buildProject:{findFirst:async()=>({id:scoped.projectId,hostedActivation:generation===0n?null:{generation,deploymentId:"previous-deployment"}})},buildHostedPublicationOperation:{findFirst:async()=>revoked?null:{id:scoped.operationId}},buildRun:{
   findFirst:async({where}:{where:Record<string,unknown>})=>{
    if(where.id===`hosted-db:${scoped.operationId}`){if(where.meta)assert.deepEqual((where.meta as {equals:unknown}).equals,preparedMeta);return prepared?{meta:preparedMeta,id:where.id}:null;}
    if(!claim||where.id!==claim.id||where.status!==claim.status)return null;
@@ -164,6 +164,7 @@ async function databaseRuntimeFixture(run:(x:{dispatch:()=>Promise<unknown>;db:P
   trace.push("vault");await consume({...binding,username:binding.database+"_r",password:"c".repeat(64),purpose:"runtime"});
  });
  vi.spyOn(migrationJournal,"reopenProductionMigrationRuntime").mockImplementation(async ({authorize,history})=>{assert.equal(await authorize(),true);assert.deepEqual(history,preparedMeta.history);trace.push("reopen");});
+ vi.spyOn(migrationJournal,"verifyOpenProductionMigrationRuntime").mockImplementation(async ({authorize,history})=>{assert.equal(await authorize(),true);assert.deepEqual(history,preparedMeta.history);trace.push("verify-open");});
  const invoke:HostedDatabaseRuntimeDispatch=async input=>{auth=input.authorize;assert.equal(await auth(),true);assert.equal(input.credential.username,binding.database+"_r");assert.equal(input.credential.purpose,"runtime");assert.deepEqual(Buffer.from(input.bytes),bytes);assert.equal(input.transport.host,"10.10.0.8");trace.push("dispatch");return {state:"private-runtime-ready",projectId:scoped.projectId,operationId:scoped.operationId,objectSha256,publicRouting:false,databaseAdmitted:true};};
  await run({dispatch:()=>dispatchDatabase(db,scoped,reference,bytes,invoke,runtimeEnv),db,invoke,scoped,reference,bytes,setPrepared:v=>{prepared=v;},setRevoked:()=>{revoked=true;},trace,authority:()=>auth(),readiness:()=>ready});
 }
@@ -182,4 +183,38 @@ test("database runtime handoff rejects extra receipt fields and revoked authoriz
  const runtimeEnv={...env,ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1"};
  await assert.rejects(dispatchDatabase(f.db,f.scoped,f.reference,f.bytes,async input=>{const receipt=await f.invoke(input);f.setRevoked();return {...receipt,secret:input.credential.password};},runtimeEnv));
  assert.deepEqual(f.trace,["claim","vault","reopen","dispatch","failed"]);assert.equal(await f.authority(),false);assert.equal(f.readiness(),undefined);
+}));
+
+test("unchanged-schema republication verifies the already-open database without reopening it",async()=>databaseRuntimeFixture(async f=>{
+ await f.dispatch();assert.deepEqual(f.trace,["claim","vault","verify-open","dispatch","ready"]);
+},1n));
+
+async function onlinePreparationFixture(sqlText:string,run:(input:{db:PrismaClient;scoped:typeof intent;reference:typeof ref;binding:{resourceId:string;allocationId:string;database:string;clusterSystemId:string}})=>Promise<void>,changed=true){
+ const baseline=[{name:"init",checksum:createHash("sha256").update(sql).digest("hex")}];
+ const binding={resourceId:"resource-one",allocationId:"1".repeat(32),database:"fixture-db",clusterSystemId:"123"};
+ const prior={kind:"zoebuild-hosted-production-database-v1",ownerId:intent.ownerId,databaseRequired:true,history:baseline,binding,runtime:"not-admitted"};
+ const scoped={...intent,expectedGeneration:1n};
+ const nextFiles=changed?[...files,{path:"prisma/migrations/next/migration.sql",content:sqlText}]:files;
+ const reference={...ref,snapshotSha256:hash(nextFiles)};
+ const db={...client,buildProject:{findFirst:async()=>({id:intent.projectId,hostedActivation:{generation:1n,deploymentId:"prior-deployment"}})},buildRun:{...client.buildRun,findFirst:async({where}:{where:{id:unknown}})=>typeof where.id==="object"?{meta:prior}:claimed?{id:where.id}:null}} as unknown as PrismaClient;
+ h.build.mockReturnValue({files:nextFiles});h.binding.mockResolvedValue(binding);
+ h.online.mockImplementation(async({authorize,baseline:old,target:next}:{authorize:()=>Promise<boolean>;baseline:unknown;target:unknown[]})=>{assert.equal(await authorize(),true);assert.deepEqual(old,baseline);assert.equal(next.length,2);events.push("online-migrate");});
+ vi.spyOn(migrationJournal,"verifyOpenProductionMigrationRuntime").mockImplementation(async ({authorize,history})=>{assert.equal(await authorize(),true);assert.equal(history.length,changed?2:1);events.push("verify-open");});
+ await run({db,scoped,reference,binding});
+}
+test("appends only new-table migrations on the exact retained database before private runtime admission",async()=>onlinePreparationFixture('CREATE TABLE "Supplier" ("id" TEXT NOT NULL);',async f=>{
+ await prepare(f.db,f.scoped,f.reference,env);assert.deepEqual(events,["publication","claim","online-migrate","verify-open","complete"]);assert.equal(h.provision.mock.calls.length,0);assert.equal(h.apply.mock.calls.length,0);assert.deepEqual((completed as {meta:{binding:unknown}}).meta.binding,f.binding);
+}));
+test("unchanged history verifies the same retained binding without DDL",async()=>onlinePreparationFixture('',async f=>{
+ await prepare(f.db,f.scoped,f.reference,env);assert.deepEqual(events,["publication","claim","verify-open","complete"]);assert.equal(h.online.mock.calls.length,0);
+},false));
+test("incompatible history is denied before claiming a publication",async()=>onlinePreparationFixture('ALTER TABLE "Product" ADD COLUMN "name" TEXT;',async f=>{
+ await assert.rejects(prepare(f.db,f.scoped,f.reference,env),/APP_DATABASE_ADDITIVE_MIGRATION_UNSUPPORTED/);assert.deepEqual(events,[]);assert.equal(h.online.mock.calls.length,0);
+}));
+test("different database allocation never produces a preparation receipt",async()=>onlinePreparationFixture('CREATE TABLE "Supplier" ("id" TEXT NOT NULL);',async f=>{
+ h.binding.mockResolvedValue({...f.binding,allocationId:"2".repeat(32)});await assert.rejects(prepare(f.db,f.scoped,f.reference,env));assert.equal(h.online.mock.calls.length,0);assert.ok(!events.includes("complete"));
+}));
+
+test("uncertain online DDL does not retry or mark database preparation ready",async()=>onlinePreparationFixture('CREATE TABLE "Supplier" ("id" TEXT NOT NULL);',async f=>{
+ h.online.mockRejectedValue(Error("migration outcome unknown"));await assert.rejects(prepare(f.db,f.scoped,f.reference,env),/migration outcome unknown/);await assert.rejects(prepare(f.db,f.scoped,f.reference,env),/duplicate claim/);assert.equal(h.online.mock.calls.length,1);assert.ok(!events.includes("complete"));assert.ok(!events.includes("verify-open"));
 }));

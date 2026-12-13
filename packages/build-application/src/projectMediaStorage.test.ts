@@ -13,19 +13,30 @@ const png = Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0
 function harness() {
   const objects = new Map<string, Uint8Array>();
   const rows = new Map<string, BuildMediaAsset>();
+  const pending=new Map<string,BuildMediaAsset>();
   let puts = 0;
   const store: BuildMediaPrivateObjectStore = {
-    async putIfAbsent({key,bytes}) { puts++; if (objects.has(key)) return "already-exists"; objects.set(key,Uint8Array.from(bytes));return "created"; },
+    async putIfAbsent({key,bytes}) { expect([...pending.values()].some(a=>a.objectKey===key)).toBe(true); puts++; if (objects.has(key)) return "already-exists"; objects.set(key,Uint8Array.from(bytes));return "created"; },
     async read(key) { return objects.get(key) ?? null; },
   };
   const catalog: BuildMediaMetadataRepository = {
     async find(s,id) { expect(s).toEqual(scope); return rows.get(id) ?? null; },
-    async insertIfAbsent(asset) { const found = rows.get(asset.id); if (found) return found; rows.set(asset.id,asset);return asset; },
+    async reserve(asset) {
+      const found=rows.get(asset.id)??pending.get(asset.id);
+      if(found && JSON.stringify(found)!==JSON.stringify(asset))throw Error("BUILD_MEDIA_IMMUTABLE_CONFLICT");
+      if(rows.has(asset.id))return "ready";
+      pending.set(asset.id,asset);return "pending";
+    },
+    async commit(asset) {
+      expect(objects.has(asset.objectKey)).toBe(true);
+      if(!pending.has(asset.id)&&!rows.has(asset.id))throw Error("missing reservation");
+      rows.set(asset.id,asset);pending.delete(asset.id);return asset;
+    },
   };
   const inspector = { async inspect(_bytes: Uint8Array) { return {mimeType:"image/png",width:1,height:1}; } };
   const access = {actorUserId:scope.ownerId,buildProjectId:scope.buildProjectId,ownership:{getActiveProjectOwnerId:async()=>scope.ownerId}};
   const input = {...access,assetId,origin:"generated" as const,providerId:"sample-provider",modelId:"image/model",bytes:png,altText:"A chessboard",store,catalog,inspector};
-  return { objects,rows,input,access,store,catalog,inspector, get puts(){return puts;} };
+  return { objects,rows,pending,input,access,store,catalog,inspector, get puts(){return puts;} };
 }
 
 describe("AI4B1 authenticated immutable private media service",()=>{
@@ -106,6 +117,24 @@ describe("AI4B1 authenticated immutable private media service",()=>{
   });
   it("rejects unverified decoded metadata",async()=>{
     const h=harness();await expect(ingestPrivateBuildMediaImage({...h.input,inspector:{async inspect(){return {mimeType:"image/png",width:0,height:1};}}})).rejects.toThrow();
+  });
+  it("does not write when reservation fails",async()=>{
+    const h=harness();const catalog={...h.catalog,reserve:async()=>{throw Error("denied");}};
+    await expect(ingestPrivateBuildMediaImage({...h.input,catalog})).rejects.toThrow("denied");
+    expect(h.puts).toBe(0);expect(h.rows.size).toBe(0);
+  });
+  it("recovers a lost object response without another identity or exposing pending bytes",async()=>{
+    const h=harness();const store={...h.store,putIfAbsent:async(input:Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0])=>{await h.store.putIfAbsent(input);throw Error("lost response");}};
+    await expect(ingestPrivateBuildMediaImage({...h.input,store})).rejects.toThrow("lost response");
+    expect(h.pending.size).toBe(1);expect(h.rows.size).toBe(0);expect(h.objects.size).toBe(1);
+    await expect(readPrivateBuildMediaImage({...h.access,assetId,store:h.store,catalog:h.catalog})).resolves.toBeNull();
+    const asset=await ingestPrivateBuildMediaImage(h.input);
+    expect(h.pending.size).toBe(0);expect(h.rows.get(asset.id)).toEqual(asset);expect(h.objects.size).toBe(1);
+  });
+  it("does not mark a corrupted newly created object ready",async()=>{
+    const h=harness();const store={...h.store,read:async()=>Uint8Array.of(1)};
+    await expect(ingestPrivateBuildMediaImage({...h.input,store})).rejects.toThrow("BUILD_MEDIA_OBJECT_COLLISION");
+    expect(h.rows.size).toBe(0);expect(h.pending.size).toBe(1);
   });
   it("returns missing media as null, not an arbitrary storage object",async()=>{
     const h=harness();await expect(readPrivateBuildMediaImage({...h.access,assetId,store:h.store,catalog:h.catalog})).resolves.toBe(null);

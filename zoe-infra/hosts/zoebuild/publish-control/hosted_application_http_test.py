@@ -5,7 +5,7 @@ from unittest.mock import patch
 import hosted_application_http as a
 import hosted_gateway as g
 import hosted_fast_gateway as fast
-import pilot, control
+import publication_runtime as pilot, control
 H='alpha.sites.zoebuild.test'; P='project-alpha'; O='http://'+H
 
 def frame(method='GET',path='/',headers=None,body=b''):

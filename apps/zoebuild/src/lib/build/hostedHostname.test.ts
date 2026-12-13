@@ -1,18 +1,11 @@
 import assert from "node:assert/strict";
 import { test, vi } from "vitest";
 vi.mock("server-only", () => ({}));
+const policy=vi.hoisted(()=>({scope:vi.fn((projectId:string,ownerId:string):{projectId:string;ownerId:string}|null=>({projectId,ownerId}))}));
+vi.mock("./hostedProductionPolicy",()=>({productionHostedScope:policy.scope}));
 import type { PrismaClient } from "@zoeskoul/db";
 import { hostedTitleLabel, reserveHostedHostname, HOSTED_DEV_DOMAIN } from "./hostedHostname";
 
-const env: Record<string, string | undefined> = process.env;
-
-function enabled() {
-  const keys = ["NODE_ENV", "VERCEL_ENV", "ZOEBUILD_PUBLISH_ENABLED", "ZOEBUILD_HOSTED_HOSTNAMES_ENABLED"] as const;
-  const old = keys.map(k => env[k]);
-  Object.assign(env, { NODE_ENV: "development", VERCEL_ENV: "development",
-    ZOEBUILD_PUBLISH_ENABLED: "0", ZOEBUILD_HOSTED_HOSTNAMES_ENABLED: "1" });
-  return () => keys.forEach((k, i) => old[i] === undefined ? delete env[k] : void (env[k] = old[i]));
-}
 function fixture() {
   const projects = new Map([ ["a", { owner: "alice", title: "Coffee Store", archived: false, stack: "tanstack-start-v1" }],
     ["b", { owner: "bob", title: "Coffee Store", archived: false, stack: "tanstack-start-v1" }] ]);
@@ -37,7 +30,7 @@ function fixture() {
   return { client, projects, rows, state, a, b };
 }
 function run(name: string, fn: (f: ReturnType<typeof fixture>) => Promise<void>) {
-  test(name, async () => { const restore = enabled(); try { await fn(fixture()); } finally { restore(); } });
+  test(name, async () => { policy.scope.mockImplementation((projectId:string,ownerId:string)=>({projectId,ownerId}));await fn(fixture()); });
 }
 test("safe title labels and reserved names", () => {
   assert.equal(hostedTitleLabel(" Café & Art "), "cafe-art");
@@ -82,9 +75,6 @@ run("unrelated database errors are not hidden", async f => {
 run("corrupt existing reservation fails closed", async f => {
   f.rows.set("api.evil.example", "a"); await assert.rejects(f.a(), /INVALID_RESERVATION/); assert.equal(f.rows.size, 1);
 });
-run("production and disabled gates perform no database work", async f => {
-  env.VERCEL_ENV = "production"; await assert.rejects(f.a(), /DISABLED/);
-  env.VERCEL_ENV = "development"; env.NODE_ENV = "production"; await assert.rejects(f.a(), /DISABLED/);
-  env.NODE_ENV = "development"; env.ZOEBUILD_PUBLISH_ENABLED = "1"; await assert.rejects(f.a(), /DISABLED/);
-  env.ZOEBUILD_PUBLISH_ENABLED = "0"; env.ZOEBUILD_HOSTED_HOSTNAMES_ENABLED = "0"; await assert.rejects(f.a(), /DISABLED/); assert.equal(f.state.calls, 0);
+run("unconfigured production hosting performs no database work", async f => {
+  policy.scope.mockReturnValue(null);await assert.rejects(f.a(), /DISABLED/);assert.equal(f.state.calls, 0);
 });

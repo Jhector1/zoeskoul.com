@@ -10,7 +10,7 @@ async function authority(request:Request){
  try{
   const access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true});
   if(!access.userId)return {ok:false,error:json({code:"BUILD_AUTH_REQUIRED"},401)} as const;
-  if(!builderPlanChangeRevision(access.userId,process.env))return {ok:false,error:json({code:"BUILDER_DOWNGRADE_PILOT_REQUIRED"},403)} as const;
+  if(!builderPlanChangeRevision(access.userId,process.env))return {ok:false,error:json({code:"BUILDER_DOWNGRADE_UNAVAILABLE"},503)} as const;
   return {ok:true,userId:access.userId} as const;
  }catch{return {ok:false,error:json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503)} as const;}
 }
@@ -23,7 +23,7 @@ export async function GET(request:Request){
 export async function POST(request:Request){
  if(!isTrustedBillingMutation(request,process.env.NEXT_PUBLIC_ZOEBUILD_ORIGIN?.trim()))return json({code:"BILLING_ORIGIN_MISMATCH"},403);
  const a=await authority(request);if(!a.ok)return a.error;
- if(!builderDowngradeConfirmationAllowed(a.userId,process.env))return json({code:"BUILDER_DOWNGRADE_PILOT_REQUIRED"},403);
+ if(!builderDowngradeConfirmationAllowed(a.userId,process.env))return json({code:"BUILDER_DOWNGRADE_UNAVAILABLE"},503);
  let body:unknown;
  try{const raw=await request.text();if(new TextEncoder().encode(raw).length>1024)return json({code:"REQUEST_TOO_LARGE"},413);body=JSON.parse(raw);}catch{return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);}
  if(!body||typeof body!=="object"||Array.isArray(body))return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);

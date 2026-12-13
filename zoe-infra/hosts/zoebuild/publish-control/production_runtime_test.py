@@ -12,9 +12,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import control
-import pilot
-import hosted_fenced_provider as fenced
+import publication_state as control
+import publication_runtime as pilot
+import publication_image_smoke as runtime_fixture
+import publication_state as fenced
 import production_runtime as runtime
 import dependency_transfer as transfer
 
@@ -26,7 +27,7 @@ class ProductionRuntime(unittest.TestCase):
         runtime.private_dir(self.root,True)
         self.rootpatch=patch.object(pilot,'ROOT',self.root);self.rootpatch.start();self.addCleanup(self.rootpatch.stop)
         self.addCleanup(self.cleanup)
-        raw,_=pilot.fixture();b=json.loads(raw);b['buildProjectId']=self.project
+        raw,_=runtime_fixture.fixture();b=json.loads(raw);b['buildProjectId']=self.project
         payload=b'export default 42;';self.src=self.home/'deps';self.src.mkdir();(self.src/'index.js').write_bytes(payload);(self.src/'index.js').chmod(0o644)
         b['runtimeDependencies'].update(treeBytes=len(payload),treeEntries=1,treeSha256=hashlib.sha256(b'F\0index.js\x000\x00'+str(len(payload)).encode()+b'\0'+payload).hexdigest())
         self.raw=json.dumps(b,separators=(',',':')).encode();self.digest=pilot.sha(self.raw);self.identity,self.files=pilot.validate_bundle(self.raw,self.digest)
@@ -83,7 +84,7 @@ class ProductionRuntime(unittest.TestCase):
         import time
         entry=self.cfg['projects'][self.project];entry['databaseRequired']=True
         start=time.time_ns()//1000000
-        grant={**self.op['target'],'projectId':self.project,'ownerId':'owner-fixture','hostname':entry['host'],'operationId':self.op['operationId'],'snapshotSha256':entry['snapshotSha256'],'resourceId':'resource-fixture','allocationId':'a'*32,'clusterSystemId':'12345','phase':'pending','activationToken':None,'issuedAtMs':start,'expiresAtMs':start+10000}
+        grant={**self.op['target'],'projectId':self.project,'ownerId':'owner-fixture','hostname':entry['host'],'operationId':self.op['operationId'],'sourceOperationId':self.op['operationId'],'fence':'1','snapshotSha256':entry['snapshotSha256'],'resourceId':'resource-fixture','allocationId':'a'*32,'clusterSystemId':'12345','phase':'pending','activationToken':None,'issuedAtMs':start,'expiresAtMs':start+10000}
         grant['database']=g.derive_database(self.project,grant['allocationId'])
         self.assertEqual(g.install(self.root,entry,grant)['state'],'runtime-grant-installed')
         self.assertEqual(g.read(self.root,entry),grant)
@@ -91,6 +92,104 @@ class ProductionRuntime(unittest.TestCase):
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_DATABASE'):g.install(self.root,entry,{**grant,'database':'other'})
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_EXPIRED'):g.validate(grant,entry,{'fence':'0'},start+10000)
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_BINDING_CHANGED'):g.install(self.root,entry,{**grant,'issuedAtMs':start+1,'expiresAtMs':start+10001,'resourceId':'other-resource'})
+    def test_database_grant_republication_follows_exact_next_fence(self):
+        import production_runtime_grants as g
+        import publication_state as authority
+        import time
+        entry=copy.deepcopy(self.cfg['projects'][self.project]);entry['databaseRequired']=True
+        now=time.time_ns()//1000000
+        old={**self.op['target'],'projectId':self.project,'ownerId':'owner-fixture','hostname':entry['host'],'operationId':self.op['operationId'],'sourceOperationId':self.op['operationId'],'fence':'1','snapshotSha256':entry['snapshotSha256'],'resourceId':'resource-fixture','allocationId':'a'*32,'clusterSystemId':'12345','phase':'pending','activationToken':None,'issuedAtMs':now,'expiresAtMs':now+10000}
+        old['database']=g.derive_database(self.project,old['allocationId'])
+        state=fenced.checked_runtime(self.pcfg)
+        state.apply(self.op,lambda expected:expected)
+        first=authority.read_runtime(self.root,self.project)
+        old.update(phase='committed',activationToken=first['activation']['activatedAt'])
+        g.install(self.root,entry,old)
+        next_entry=copy.deepcopy(entry)
+        op=next_entry['operation'];op.update(operationId='second-operation',expectedGeneration='1')
+        op['target'].update(deploymentId='second-deployment',sourceVersion=2,objectSha256='e'*64,artifactHash='f'*64)
+        next_entry['snapshotSha256']='d'*64
+        new={**old,**op['target'],'operationId':op['operationId'],'sourceOperationId':op['operationId'],'fence':'2','snapshotSha256':next_entry['snapshotSha256'],'phase':'pending','activationToken':None,'issuedAtMs':now+1,'expiresAtMs':now+10001}
+        self.assertEqual(g.validate(new,next_entry,first,now+1),new)
+        for bad_state in ({**first,'fence':'0'},{**first,'fence':'2'},{**first,'fence':'3'}):
+            with self.assertRaisesRegex(Exception,'HOSTING_GRANT_FENCE'):g.validate(new,next_entry,bad_state,now+1)
+        g.install(self.root,next_entry,new)
+        self.assertEqual(g.read(self.root,next_entry),new)
+        self.assertEqual(g.read(self.root,entry),old)
+        self.assertNotEqual(g.runtime_directory(self.root,entry),g.runtime_directory(self.root,next_entry))
+        renewed={**old,'issuedAtMs':now+2,'expiresAtMs':now+10002}
+        g.install(self.root,entry,renewed)
+        self.assertEqual(g.read(self.root,next_entry),new)
+        state.apply(op,lambda expected:expected)
+        second=authority.read_runtime(self.root,self.project)
+        self.assertEqual(g.validate(new,next_entry,second,now+2),new)
+        committed={**new,'phase':'committed','activationToken':second['activation']['activatedAt'],'issuedAtMs':now+3,'expiresAtMs':now+10003}
+        g.install(self.root,next_entry,committed)
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_REGRESSION'):g.install(self.root,next_entry,{**new,'issuedAtMs':now+4,'expiresAtMs':now+10004})
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_FENCE'):g.validate(old,entry,second,now)
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_FENCE'):g.install(self.root,entry,{**renewed,'issuedAtMs':now+5,'expiresAtMs':now+10005})
+
+    def test_retained_database_reactivation_reuses_original_mount_and_fences_new_authority(self):
+        import production_runtime_grants as g
+        import production_database_runtime as db
+        import time
+        entry=copy.deepcopy(self.cfg['projects'][self.project]);entry['databaseRequired']=True
+        now=time.time_ns()//1000000
+        old={**self.op['target'],'projectId':self.project,'ownerId':'owner-fixture','hostname':entry['host'],'operationId':self.op['operationId'],'sourceOperationId':self.op['operationId'],'fence':'1','snapshotSha256':entry['snapshotSha256'],'resourceId':'resource-fixture','allocationId':'a'*32,'clusterSystemId':'12345','phase':'pending','activationToken':None,'issuedAtMs':now,'expiresAtMs':now+10000}
+        old['database']=g.derive_database(self.project,old['allocationId'])
+        state=fenced.checked_runtime(self.pcfg)
+        g.install(self.root,entry,old)
+        bridge=self.root/self.digest/'database-runtime';bridge.parent.mkdir(mode=0o700);bridge.mkdir(mode=0o700)
+        db.private_write(bridge/'target.json',{'binding':g.source_binding(old),'target':{}})
+        ack=state.apply(self.op,lambda expected:expected)
+        old.update(phase='committed',activationToken=ack['activation']['activatedAt'],issuedAtMs=now+1,expiresAtMs=now+10001);g.install(self.root,entry,old)
+        stop={**self.op,'operationId':'unpublish-operation','expectedGeneration':'1','action':'unpublish','target':None};state.apply(stop,lambda expected:expected)
+        rollback={**self.op,'operationId':'rollback-operation','expectedGeneration':'2','action':'rollback'}
+        retained={**entry,'operation':rollback}
+        fresh={**old,'operationId':rollback['operationId'],'fence':'3','phase':'pending','activationToken':None,'issuedAtMs':now+2,'expiresAtMs':now+10002}
+        self.assertEqual(g.runtime_directory(self.root,entry),g.runtime_directory(self.root,retained))
+        for bad in ({**fresh,'sourceOperationId':'wrong-source'},{**fresh,'resourceId':'other-resource'},{**fresh,'fence':'2'}):
+            with self.assertRaises(Exception):g.install(self.root,retained,bad)
+        g.install(self.root,retained,fresh);self.assertEqual(g.read(self.root,retained),fresh)
+        self.assertEqual(g.source_binding(fresh),g.source_binding(old))
+        with self.assertRaises(Exception):g.install(self.root,entry,{**old,'issuedAtMs':now+3,'expiresAtMs':now+10003})
+        ack=state.apply(rollback,lambda expected:expected)
+        committed={**fresh,'phase':'committed','activationToken':ack['activation']['activatedAt'],'issuedAtMs':now+4,'expiresAtMs':now+10004}
+        g.install(self.root,retained,committed);self.assertEqual(g.read(self.root,retained),committed)
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_REGRESSION'):g.install(self.root,retained,{**fresh,'issuedAtMs':now+5,'expiresAtMs':now+10005})
+
+    def test_database_rollback_requires_pending_admission_and_retained_proof(self):
+        self.run_prepare()
+        state=fenced.checked_runtime(self.pcfg);state.apply(self.op,lambda expected:expected)
+        cfg=copy.deepcopy(self.cfg);entry=cfg['projects'][self.project];entry['databaseRequired']=True
+        directory=self.root/self.digest;receipt=control.read_private(directory/'receipt.json');receipt['databaseRuntime']={'fixture':True}
+        (directory/'receipt.json').write_text(json.dumps(receipt))
+        stop={**self.op,'operationId':'unpublish-operation','expectedGeneration':'1','action':'unpublish','target':None};state.apply(stop,lambda expected:expected)
+        entry['operation']=stop
+        rollback={**self.op,'operationId':'rollback-operation','expectedGeneration':'2','action':'rollback'}
+        def frame():return io.BytesIO(json.dumps(rollback).encode()+b'\n')
+        with patch.object(runtime,'read_config',return_value=cfg),patch.object(pilot,'smoke') as smoke,patch.object(runtime,'verify_retained_runtime') as verify:
+            with self.assertRaisesRegex(Exception,'HOSTING_ROLLBACK_DATABASE_GRANT_REQUIRED'):runtime.apply_management(cfg,self.project,self.base,self.root,self.d,frame())
+            self.assertEqual(state.read()['fence'],'2');verify.assert_not_called()
+            runtime.write_admission(self.root,{**entry,'operation':rollback},'pending-admission.json')
+            verify.side_effect=RuntimeError('fixture denied')
+            with self.assertRaisesRegex(Exception,'fixture denied'):runtime.apply_management(cfg,self.project,self.base,self.root,self.d,frame())
+            self.assertEqual(state.read()['fence'],'2');smoke.assert_not_called()
+            from unittest.mock import Mock
+            db=Mock();verify.side_effect=None;verify.return_value=({'Name':'/'+self.name},db)
+            ack=runtime.apply_management(cfg,self.project,self.base,self.root,self.d,frame());self.assertEqual(ack['fence'],'3');db.verify.assert_called_once();smoke.assert_called_once()
+
+    def test_ssh_runtime_selects_exact_operation_route_uses_committed(self):
+        import production_hosted_control as cli
+        entry=self.cfg['projects'][self.project]
+        pending=copy.deepcopy(entry);pending['operation'].update(operationId='second-operation',expectedGeneration='1')
+        runtime.write_admission(self.root,pending,'pending-admission.json')
+        for operation,installer,expected in (('renew-runtime-grant',cli.grants,pending),('renew-runtime-grant',cli.grants,entry),('renew-route-grant',cli.route_grants,entry)):
+            grant={'operationId':expected['operation']['operationId']}
+            with patch('sys.argv',['fixture',operation,self.project]),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(grant).encode()))),patch.object(installer,'install',return_value={'state':'fixture'}) as install,patch('sys.stdout',new=io.StringIO()):
+                cli.main()
+                install.assert_called_once_with(self.root,expected,grant)
+
     def test_database_handoff_rejects_migration_role(self):
         import production_database_runtime as db
         import production_runtime_grants as g
@@ -208,7 +307,7 @@ class ProductionRuntime(unittest.TestCase):
             finally:server.shutdown();thread.join()
     def test_public_commands_denied_before_config(self):
         import production_hosted_control as cli
-        for op in ('fenced-apply','serve','worker','install-grants'):
+        for op in ('serve','worker','install-grants'):
             with patch('sys.argv',['fixture',op,self.project]),patch.object(runtime,'guard',side_effect=AssertionError('no guard')):
                 with self.assertRaisesRegex(Exception,'PRODUCTION_PUBLIC_ACTIVATION_NOT_ADMITTED'):cli.main()
 
@@ -217,7 +316,58 @@ class ProductionRuntime(unittest.TestCase):
         self.assertEqual(ssh_arguments('admit-runtime '+self.project),['admit-runtime',self.project])
         self.assertEqual(ssh_arguments('prepare-runtime '+self.project),['prepare-runtime',self.project])
         self.assertEqual(ssh_arguments('fenced-ack '+self.project),['fenced-ack',self.project])
-        for command in (None,'','fenced-init '+self.project,'fenced-apply '+self.project,'serve '+self.project,'prepare-runtime '+self.project+';id','prepare-runtime  '+self.project,'prepare-runtime '+self.project+'\n','prepare-runtime --help'):
+        self.assertEqual(ssh_arguments('fenced-apply '+self.project),['fenced-apply',self.project])
+        for command in (None,'','fenced-init '+self.project,'serve '+self.project,'prepare-runtime '+self.project+';id','prepare-runtime  '+self.project,'prepare-runtime '+self.project+'\n','prepare-runtime --help'):
             with self.assertRaisesRegex(Exception,'PRODUCTION_SSH_COMMAND_DENIED'):ssh_arguments(command)
+
+    def test_management_rejects_development_publish_frames(self):
+        for raw in (fenced.STREAM_MAGIC,b'ZBRETRY1\n',json.dumps(self.op).encode()+b'\n',json.dumps({**self.op,'action':'unpublish','target':None}).encode()+b'\ntrailing'):
+            with self.assertRaises(Exception):runtime.read_management_intent(self.project,io.BytesIO(raw))
+        self.no_activation()
+
+    def test_new_admission_requires_a_committed_prior_fence(self):
+        home=self.home/'admissions';home.mkdir(mode=0o700)
+        policy={k:v for k,v in self.cfg.items() if k!='projects'}
+        entry=copy.deepcopy(self.cfg['projects'][self.project]);next_entry=copy.deepcopy(entry)
+        next_entry['operation']['operationId']='second-operation';next_entry['operation']['expectedGeneration']='1'
+        next_entry['snapshotSha256']='f'*64
+        def current():return runtime.load_admissions(policy,home)
+        def frame(value):return io.BytesIO(json.dumps(value).encode())
+        with patch.object(runtime,'read_config',side_effect=current),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'ROOT',self.root):
+            runtime.admit(current(),home,self.project,self.d,frame(entry))
+            with self.assertRaisesRegex(Exception,'HOSTING_ADMISSION_PREVIOUS_NOT_COMMITTED'):runtime.admit(current(),home,self.project,self.d,frame(next_entry))
+            _,_,root=runtime.roots(home,self.project);pilot.ROOT=root
+            fenced.checked_runtime(self.pcfg).apply(entry['operation'],lambda expected:expected)
+            runtime.admit(current(),home,self.project,self.d,frame(next_entry))
+            self.assertEqual(current()['projects'][self.project],entry)
+            self.assertEqual(runtime.effective_admission(current(),self.project,root)['projects'][self.project],next_entry)
+
+    def test_effective_admission_rechecks_pending_and_committed(self):
+        entry=copy.deepcopy(self.cfg['projects'][self.project]);entry['operation']['operationId']='next-operation';entry['operation']['expectedGeneration']='1'
+        runtime.write_admission(self.root,entry,'pending-admission.json')
+        effective=runtime.effective_admission(self.cfg,self.project,self.root)
+        self.assertEqual(effective['projects'][self.project],entry)
+        self.assertNotEqual(effective,self.cfg)
+        with patch.object(runtime,'read_config',return_value=self.cfg):
+            runtime.require_current_admission(self.cfg,effective,self.project,self.root)
+            runtime.write_admission(self.root,{**entry,'snapshotSha256':'e'*64},'pending-admission.json')
+            with self.assertRaisesRegex(Exception,'HOSTING_ADMISSION_CHANGED'):runtime.require_current_admission(self.cfg,effective,self.project,self.root)
+
+    def test_production_management_unpublish_and_static_rollback(self):
+        self.run_prepare()
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke') as smoke:
+            runtime.commit(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(self.op).encode()+b'\n'+self.raw))
+            unpublish={**self.op,'operationId':'unpublish-operation','expectedGeneration':'1','action':'unpublish','target':None}
+            ack=runtime.apply_management(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(unpublish).encode()+b'\n'))
+            self.assertEqual(ack['state'],'applied-inactive')
+            self.assertEqual(runtime.reconcile_admission(self.cfg,self.project,self.root)['fence'],'2')
+            inactive=copy.deepcopy(self.cfg);inactive['projects'][self.project]['operation']=unpublish
+            self.assertEqual(control.read_private(self.root/'admission.json'),inactive['projects'][self.project])
+            rollback={**self.op,'operationId':'rollback-operation','expectedGeneration':'2','action':'rollback'}
+            with patch.object(runtime,'read_config',return_value=inactive):
+                ack=runtime.apply_management(inactive,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(rollback).encode()+b'\n'))
+            self.assertEqual(ack['state'],'applied-active');self.assertEqual(ack['fence'],'3')
+            self.assertEqual(smoke.call_count,2)
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),1)
 
 if __name__=='__main__':unittest.main()

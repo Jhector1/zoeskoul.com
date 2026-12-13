@@ -5,7 +5,7 @@ import {projectV1UpgradeProration} from "./v1UpgradeProration";
 import type {BuilderUpgradeExpectation} from "@zoeskoul/platform-server/billing/platformBuilderInvoiceEvidence";
 import {reserveBuilderUpgradeCommand,reserveBuilderDowngradeCommand,readBuilderDowngradePeriod,matchesBuilderDowngradeCommand,type BuilderDowngradeExpectation} from "@zoeskoul/platform-server/billing/platformBuilderUpgradeCommand";
 import type {PlanChangeReview} from "./v1PlanChangeReview";
-import {projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,builderDowngradeConfirmationAllowed,v1PlanChangePilotAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,paidDowngradeTarget,type PlanChangeTarget,type ScheduleStatus,type ScheduledPlanChange} from "./v1PlanChangeReview";
+import {projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,builderDowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,paidDowngradeTarget,type PlanChangeTarget,type ScheduleStatus,type ScheduledPlanChange} from "./v1PlanChangeReview";
 import { authorizeBuilderV1TestCheckout,builderV1FreeCheckoutAcceptanceAllowed } from "./builderV1DraftCheckout";
 import {readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {matchesFreeCheckoutReservation,type BuilderFreeCheckoutOffer} from "./v1FreeCheckoutUiPolicy";
@@ -138,7 +138,7 @@ export async function readBuilderV1PlanChangeReview(userId:string,target:PlanCha
 type DowngradeContext={sub:Stripe.Subscription;currentPriceId:string;targetPriceId:string;customerId:string;revisionId:string;targetAmountMinor:number};
 async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,quotedAt?:number,readSchedule=false):Promise<{review:PlanChangeReview;expectation:BuilderUpgradeExpectation|null;downgrade?:DowngradeContext;scheduled?:ScheduledPlanChange}> {
   const selectedRevision=builderPlanChangeRevision(userId,process.env);
-  if(!selectedRevision) throw Error("BUILDER_PLAN_CHANGE_PILOT_REQUIRED");
+  if(!selectedRevision) throw Error("BUILDER_PLAN_CHANGE_UNAVAILABLE");
   const live=process.env.NODE_ENV==="production";
   const liveCatalog=live?await readLiveBuilderCheckoutCatalog():null;
   if(live&&liveCatalog?.revisionId!==selectedRevision)throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
@@ -243,7 +243,7 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
 
 /** Controlled acceptance only. Does not expose an upgrade mutation to the UI. */
 export async function readBuilderV1TestUpgradeQuote(userId:string,target:PlanChangeTarget){
-  if(!v1PlanChangePilotAllowed(userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_PILOT_REQUIRED");
+  if(!localPlanChangeAcceptanceAllowed(userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_UNAVAILABLE");
   const {review,expectation}=await inspectBuilderV1PlanChange(userId,target);
   if(!expectation||!review.upgradeProration)throw Error("BUILDER_UPGRADE_EXECUTABLE_QUOTE_UNAVAILABLE");
   return {current:review.current,target:review.target,currency:review.currency,...review.upgradeProration} as const;
@@ -254,7 +254,7 @@ export async function readBuilderV1TestUpgradeQuote(userId:string,target:PlanCha
  * no local payment/entitlement writes here: the Web webhook owns settlement. */
 export async function confirmBuilderV1Upgrade(input:{userId:string;target:PlanChangeTarget;amountMinor:number;asOf:string;expectedCurrent?:PlanChangeTarget}){
   const revisionId=builderPlanChangeRevision(input.userId,process.env);
-  if(!revisionId||!builderUpgradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_PILOT_REQUIRED");
+  if(!revisionId||!builderUpgradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_UNAVAILABLE");
   const live=process.env.NODE_ENV==="production";
   const quotedAt=Date.parse(input.asOf)/1000;
   if(!Number.isSafeInteger(quotedAt)||!Number.isSafeInteger(input.amountMinor)||input.amountMinor<=0)throw Error("BUILDER_UPGRADE_QUOTE_INVALID");
@@ -291,7 +291,7 @@ async function verifyDowngradeEligibility(userId:string,d:DowngradeContext){
 /** Reserve the exact reviewed period before any Stripe change. The same
  * transaction fence excludes a concurrent upgrade, even across replicas. */
 export async function scheduleBuilderV1Downgrade(input:{userId:string;target:PlanChangeTarget;expectedCurrent:PlanChangeTarget;expectedPeriodEnd:string;expectedMonthlyMinor:number}){
- if(!builderDowngradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_DOWNGRADE_PILOT_REQUIRED");
+ if(!builderDowngradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_DOWNGRADE_UNAVAILABLE");
  const live=process.env.NODE_ENV==="production";
  const {review,downgrade:d}=await inspectBuilderV1PlanChange(input.userId,input.target);
  if(!d||review.direction!=="downgrade"||review.target==="free"||review.current!==input.expectedCurrent||review.currentPeriodEnd!==input.expectedPeriodEnd||review.targetMonthlyAmountMinor!==input.expectedMonthlyMinor)throw Error("BUILDER_DOWNGRADE_REVIEW_CHANGED");

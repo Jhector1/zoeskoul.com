@@ -13,7 +13,7 @@ export async function POST(request:Request){
  let access:Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
  try{access=await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true});}catch{return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503);}
  if(!access.userId)return json({code:"BUILD_AUTH_REQUIRED"},401);
- if(!builderUpgradeConfirmationAllowed(access.userId,process.env))return json({code:"BUILDER_UPGRADE_CONFIRM_PILOT_REQUIRED"},403);
+ if(!builderUpgradeConfirmationAllowed(access.userId,process.env))return json({code:"BUILDER_UPGRADE_CONFIRM_UNAVAILABLE"},503);
  let body:unknown;
  try{const raw=await request.text();if(new TextEncoder().encode(raw).length>1024)return json({code:"REQUEST_TOO_LARGE"},413);body=JSON.parse(raw);}catch{return json({code:"BUILDER_UPGRADE_QUOTE_INVALID"},400);}
  if(!body||typeof body!=="object"||Array.isArray(body))return json({code:"BUILDER_UPGRADE_QUOTE_INVALID"},400);

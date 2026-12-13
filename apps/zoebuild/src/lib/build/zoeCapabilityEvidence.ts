@@ -44,10 +44,9 @@ export type ZoeCapabilityInput = Readonly<{
 export function buildZoeCapabilityEvidence(input: ZoeCapabilityInput) {
   const isTanstack = input.project.stackId === "tanstack-start-v1";
   const editable = input.project.status !== "archived" && isTanstack;
-  // The existing publish endpoint only accepts legacy React/Vite static artifacts.
-  // Registration of a Worker adapter is not evidence that it can deploy.
-  const legacyPublishCandidate = input.project.stackId === "react-vite-v1" &&
-    input.project.status !== "archived" && input.publishEnabled;
+  // Only the canonical TanStack hosted path is advertised. Configuration
+  // does not prove entitlement, a saved revision, or a successful deployment.
+  const hostedPublishCandidate = editable && input.publishEnabled;
   const directory = zoeProviderDirectoryEvidence();
   const providers = input.runtimeProviders.map(provider => {
     const connections = input.connections.filter(c => c.provider === provider.id)
@@ -78,7 +77,7 @@ export function buildZoeCapabilityEvidence(input: ZoeCapabilityInput) {
       description: "TanStack Start with React/TypeScript, file-based TanStack Router and Vite; registered target is a portable Node.js server bundle",
       currentProjectSupported: isTanstack,
       legacyReactVite: "retired-for-new-projects-and-ai-edits",
-      tanstackServerRuntime: "registered-framework-capability-not-unrestricted-ai-backend-editing",
+      tanstackServerRuntime: "implemented-standalone-runtime-requires-verified-source-and-operation-admission",
       nextJsServerRuntime: "not-supported",
       springBootJavaRuntime: "not-supported",
       arbitraryServerBackend: "not-supported",
@@ -87,15 +86,15 @@ export function buildZoeCapabilityEvidence(input: ZoeCapabilityInput) {
     operations: {
       projectSourceInspection: editable ? "available-with-owner-authorization" : "not-available-for-current-stack-or-status",
       projectSourceEditProposal: editable && input.aiEditAllowed
-        ? "supported-reviewed-proposal-only" : "unavailable-for-current-project-or-entitlement",
+        ? "supported-owner-authorized-metered-generation-and-reviewed-source" : "unavailable-for-current-project-or-entitlement",
       sourceSave: editable ? "requires-reviewed-apply-and-source-version-verification" : "unavailable-for-current-project",
       tanstackDevelopmentPreview: editable ? "implemented-but-runtime-not-probed" : "unsupported-for-current-project",
-      ordinaryAiEditScope: editable ? "reviewed-presentation-source-only; protected backend, auth, billing, provider secrets and dependency configuration excluded" : "unavailable-for-current-project",
+      ordinaryAiEditScope: editable ? "authorized-source-edits-and-standalone-application-backend; protected platform infrastructure and provider secrets excluded" : "unavailable-for-current-project",
       backendIntegration: "requires-separately-authorized-implemented-workflow",
       reactVitePreview: "not-the-canonical-development-runtime",
       isolatedProductionBuild: editable ? "implemented-but-not-run" : "unsupported-for-current-project",
-      compiledSitePublish: legacyPublishCandidate
-        ? "legacy-static-endpoint-configured-requires-authorized-build-and-deployment-verification"
+      compiledSitePublish: hostedPublishCandidate
+        ? "hosted-tanstack-configured-requires-entitlement-saved-source-and-deployment-verification"
         : "unavailable-or-disabled-for-current-project",
       cloudflareWorkerPublish: "registered-target-not-implemented-in-current-publish-endpoint",
       customDomainManagement: "not-established-by-current-platform-evidence",
@@ -104,9 +103,9 @@ export function buildZoeCapabilityEvidence(input: ZoeCapabilityInput) {
     applicationDatabase: {
       architecture: "independent-postgresql-per-project; standard-relational-schema-and-prisma-migrations",
       developmentAllocation: input.developmentDatabase ?? "unknown",
-      provisioning: "operator-development-pilot-only",
-      runtimeBinding: "not-admitted-for-project-execution",
-      productionDatabase: "not-enabled",
+      provisioning: editable ? "implemented-requires-owned-standalone-generation-and-database-admission" : "unsupported-for-current-project",
+      runtimeBinding: editable ? "implemented-requires-current-runtime-authority-and-verification" : "unsupported-for-current-project",
+      productionDatabase: hostedPublishCandidate ? "implemented-requires-database-and-publication-admission" : "hosting-unavailable-or-unsupported",
       evidenceLimit: "An allocation is not a migrated schema, application authentication, CRUD test, runtime binding or deployable database.",
     },
     providerDirectory: directory.map(category => ({...category,
@@ -127,7 +126,7 @@ export function buildZoeCapabilityEvidence(input: ZoeCapabilityInput) {
 export const ZOE_CAPABILITY_CONVERSATION_POLICY = [
   "capabilityEvidence is server-derived evidence, more authoritative than general model knowledge, prior assistant messages, and the providerDirectory presentation list.",
   "Interpret the user's actual meaning, including whether they are asking about ability, advice, source generation, preview, execution, integration, or deployment. Do not use literal keyword triggers.",
-  "For new projects and ordinary AI edits, use the registered TanStack Start stack. Distinguish framework support from an implemented and authorized operation; a Node server target is not proof of live hosting. Never describe legacy React/Vite static publishing as TanStack deployment.",
+  "For new projects and ordinary AI edits, use the registered TanStack Start stack. Distinguish framework support from an implemented and authorized operation; a Node server target is not proof of live hosting. The canonical hosted TanStack publication path is implemented; never infer a live deployment from configuration or describe retired React/Vite static publishing as current.",
   "Differentiate: explain or write example code; propose an authorized source edit; apply/save after review; compile; run a preview; publish a site; connect or execute an external provider. These are not interchangeable.",
   "When a framework or backend runtime is unsupported, say plainly which part is unsupported here. You can still discuss it or draft examples, but never promise in-product execution or quietly replace the requested stack.",
   "If a provider is listed but has no executable backend capability, say it is listed or planned rather than connected or operational. If observation is unknown, say connection status was not verified; do not guess disconnected.",

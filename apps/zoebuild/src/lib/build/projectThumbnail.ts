@@ -7,16 +7,14 @@ import { ReactPreviewRequestError } from "./reactPreviewServer";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { createZoeBuildPrivateR2ThumbnailStore } from "./cloudflareR2MediaServer";
 import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
+import {thumbnailKey} from "./projectThumbnailIdentity";
+import {withOwnedThumbnailWrite} from "./projectThumbnailWrite";
+export {thumbnailKey} from "./projectThumbnailIdentity";
 
 type Scope=Readonly<{userId:string;buildProjectId:string;sourceVersion:number}>;
 const MAX_BYTES=PROJECT_THUMBNAIL_MAX_BYTES;
 const pending=new Set<string>();
 export function projectThumbnailEnabled(){return process.env.ZOEBUILD_PROJECT_THUMBNAILS_ENABLED==="true";}
-export function thumbnailKey(scope:Scope){
-  if(!scope.userId||! /^[A-Za-z0-9_-]{4,128}$/.test(scope.buildProjectId)||!Number.isSafeInteger(scope.sourceVersion)||scope.sourceVersion<1)throw new Error("Invalid thumbnail scope.");
-  const owner=createHash("sha256").update(scope.userId).digest("hex");
-  return `project-thumbnails/${owner}/${scope.buildProjectId}/${scope.sourceVersion}/homepage-v1`;
-}
 async function authorize(req:Request,buildProjectId:string,sourceVersion:number):Promise<Scope>{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
   if(!access.userId)throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED","Unauthorized.",401);
@@ -82,14 +80,16 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
       if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
       stage="r2-write";
       const upload={key,bytes,mimeType:"image/jpeg",sha256:createHash("sha256").update(bytes).digest("hex")};
-      if(refresh){await store.replace(upload);return;}
-      const outcome=await store.putIfAbsent(upload);
-      if(outcome==="already-exists"){
-        stage="r2-winner-read";
-        const winner=await store.read(key);
-        if(!winner)throw new Error("Thumbnail unavailable.");
-        assertProjectThumbnailJpeg(winner);
-      }
+      await withOwnedThumbnailWrite(prisma,scope,upload.sha256,async()=>{
+        if(refresh){await store.replace(upload);return;}
+        const outcome=await store.putIfAbsent(upload);
+        if(outcome==="already-exists"){
+          stage="r2-winner-read";
+          const winner=await store.read(key);
+          if(!winner)throw new Error("Thumbnail unavailable.");
+          assertProjectThumbnailJpeg(winner);
+        }
+      });
     }finally{pending.delete(key);}
   } catch (error) {
     if (process.env.NODE_ENV === "development") {

@@ -51,7 +51,7 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllEnvs();});
 describe("Worker verified dependency reuse orchestration",()=>{
   it("authorizes the owner, skips install on hit, and pins both compilers and smoke",async()=>{
-    await executeTanstackWorkerBuild(request,false,true,actor);
+    await executeTanstackWorkerBuild(request,true,actor);
     expect(m.authorize).toHaveBeenCalledWith(request);
     expect(m.authorize.mock.invocationCallOrder[0]).toBeLessThan(m.prepare.mock.invocationCallOrder[0]!);
     expect(m.key).toHaveBeenCalledWith(actor,request,{runtimeImageId:image},"standard");
@@ -66,13 +66,13 @@ describe("Worker verified dependency reuse orchestration",()=>{
   it("attests the exact mounted tree after smoke and before release",async()=>{
     const attest=vi.fn(async()=>({format:"zoebuild-dependency-tree-v1" as const,treeSha256:"d".repeat(64),treeBytes:13,treeEntries:4}));
     m.prepare.mockResolvedValue({mode:"hit",lease:{...lease,attestRuntimeTree:attest}});m.artifact.mockResolvedValue({sha256:"e".repeat(64)});
-    const r=await executeTanstackWorkerBuild(request,false,true,actor);expect(r.runtimeDependencies).toMatchObject({layerKey:"c".repeat(64),runtimeImageId:image,artifactSha256:"e".repeat(64),treeSha256:"d".repeat(64),snapshotSha256:r.snapshotSha256});
+    const r=await executeTanstackWorkerBuild(request,true,actor);expect(r.runtimeDependencies).toMatchObject({layerKey:"c".repeat(64),runtimeImageId:image,artifactSha256:"e".repeat(64),treeSha256:"d".repeat(64),snapshotSha256:r.snapshotSha256});
     expect(m.smoke.mock.invocationCallOrder[0]).toBeLessThan(attest.mock.invocationCallOrder[0]!);expect(attest.mock.invocationCallOrder[0]).toBeLessThan(m.release.mock.invocationCallOrder[0]!);
-    m.prepare.mockResolvedValue({mode:"hit",lease:{...lease,attestRuntimeTree:async()=>null}});await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("no longer matches");
+    m.prepare.mockResolvedValue({mode:"hit",lease:{...lease,attestRuntimeTree:async()=>null}});await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("no longer matches");
   });
   it("cold installs once without a dependency mount, then uses that private workspace",async()=>{
     m.prepare.mockImplementation(async input=>{await input.install();return {mode:"private-install",lease:null};});
-    await executeTanstackWorkerBuild(request,false,true,actor);
+    await executeTanstackWorkerBuild(request,true,actor);
     expect(m.execute).toHaveBeenCalledTimes(3);
     expect(m.execute.mock.calls[0]![0]).toMatchObject({step:"install",immutableImageId:image});
     for(const [a] of m.execute.mock.calls) expect(a.dependencyLease).toBeUndefined();
@@ -82,33 +82,33 @@ describe("Worker verified dependency reuse orchestration",()=>{
   it("prepares reviewed native dependencies only on a signed cold install, before publication",async()=>{
     const prismaRequest={...request,files:request.files.map(f=>f.path==="package.json"?{...f,content:JSON.stringify({...JSON.parse(f.content),devDependencies:{prisma:"7.8.0"}})}:f)};
     m.prepare.mockImplementation(async input=>{await input.install();return {mode:"private-install",lease:null};});
-    await executeTanstackWorkerBuild(prismaRequest,false,true,actor);
+    await executeTanstackWorkerBuild(prismaRequest,true,actor);
     expect(m.execute).toHaveBeenCalledTimes(4);
     expect(m.execute.mock.calls[0]![0]).toMatchObject({step:"install",command:["pnpm","install","--frozen-lockfile","--ignore-scripts"]});
     expect(m.execute.mock.calls[1]![0]).toMatchObject({step:"install",immutableImageId:image,strictCleanup:true});
     expect(m.execute.mock.calls[1]![0].command.slice(0,3)).toEqual(["node","--input-type=commonjs","-e"]);
     expect(m.execute.mock.calls[1]![0].command.at(-1)).toBe("prepare");
     m.execute.mockClear();m.prepare.mockResolvedValue({mode:"hit",lease});
-    await executeTanstackWorkerBuild(prismaRequest,false,true,actor);
+    await executeTanstackWorkerBuild(prismaRequest,true,actor);
     expect(m.execute).toHaveBeenCalledTimes(2);
   });
   it("does not share unsigned fixtures or admit a bad signed identity",async()=>{
     const unsigned={...request,files:request.files.filter(f=>f.path!=="zoebuild-dependency-approval.json")};
-    await executeTanstackWorkerBuild(unsigned,false,true,actor);
+    await executeTanstackWorkerBuild(unsigned,true,actor);
     expect(m.prepare).not.toHaveBeenCalled();expect(m.execute).toHaveBeenCalledTimes(3);
     m.authorize.mockImplementation(()=>{throw new Error("invalid approval");});
-    await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("invalid approval");
-    await expect(executeTanstackWorkerBuild(request,false,true,"bad")).rejects.toThrow("owner required");
+    await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("invalid approval");
+    await expect(executeTanstackWorkerBuild(request,true,"bad")).rejects.toThrow("owner required");
     expect(m.prepare).not.toHaveBeenCalled();expect(m.execute).toHaveBeenCalledTimes(3);
   });
   it("releases a lease after a compiler error only when teardown succeeded",async()=>{
     m.execute.mockRejectedValueOnce(new Error("compiler failed"));
-    await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("compiler failed");
+    await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("compiler failed");
     expect(m.release).toHaveBeenCalledOnce();expect(m.cleanup).toHaveBeenCalledOnce();expect(m.smoke).not.toHaveBeenCalled();
   });
   it("retains the lease and journal if a compiler container survives strict teardown",async()=>{
     m.execute.mockImplementationOnce(async a=>{await a.onContainerCreated("survivor");throw new Error("remove failed");});
-    await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("requires Runner reconciliation");
+    await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("requires Runner reconciliation");
     expect(m.release).not.toHaveBeenCalled();expect(m.cleanup).not.toHaveBeenCalled();
     expect(m.current.containerId).toBe("survivor");
   });
@@ -183,7 +183,7 @@ describe("canonical development migration worker",()=>{
 it("uses registry-only workspace on an initial miss and exact shared key after authorization",async()=>{
   const files=request.files.filter(f=>f.path==="package.json"||f.path==="pnpm-lock.yaml");
   const key="d".repeat(64);m.registered.mockResolvedValue({key,files});
-  await executeTanstackWorkerBuild(request,false,true,actor);
+  await executeTanstackWorkerBuild(request,true,actor);
   expect(m.authorize.mock.invocationCallOrder[0]).toBeLessThan(m.registered.mock.invocationCallOrder[0]!);
   expect(m.workspace.mock.calls[0]?.[0]).toEqual(files);
   expect(m.prepare).toHaveBeenCalledWith(expect.objectContaining({key,registeredSource:{files:request.files,trustedFiles:files}}));
@@ -197,7 +197,7 @@ describe("GEN12K4 registered warm workspace",()=>{
   beforeEach(()=>{m.registered.mockResolvedValue({key,files});m.store.lookup.mockResolvedValue({outcome:"hit",lease,verificationMs:1});});
   it("acquires after authorization, writes full source once, and never enters shared publication",async()=>{
     const progress=vi.fn();
-    await executeTanstackWorkerBuild(request,false,true,actor,progress);
+    await executeTanstackWorkerBuild(request,true,actor,progress);
     expect(m.store.lookup).toHaveBeenCalledExactlyOnceWith(key);
     expect(m.authorize.mock.invocationCallOrder[0]).toBeLessThan(m.store.lookup.mock.invocationCallOrder[0]!);
     expect(m.store.lookup.mock.invocationCallOrder[0]).toBeLessThan(m.workspace.mock.invocationCallOrder[0]!);
@@ -210,7 +210,7 @@ describe("GEN12K4 registered warm workspace",()=>{
   });
   it("returns the verified lease if source allocation fails before execution",async()=>{
     m.workspace.mockRejectedValueOnce(Error("quota exceeded"));
-    await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("quota exceeded");
+    await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("quota exceeded");
     expect(m.release).toHaveBeenCalledOnce();expect(m.prepare).not.toHaveBeenCalled();expect(m.execute).not.toHaveBeenCalled();
   });
   it("retains the pre-acquired registered lease if a compiler survives strict teardown",async()=>{
@@ -218,7 +218,7 @@ describe("GEN12K4 registered warm workspace",()=>{
       await args.onContainerCreated("compiler");
       throw Error("teardown unconfirmed");
     });
-    await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("Worker build cleanup requires Runner reconciliation.");
+    await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("Worker build cleanup requires Runner reconciliation.");
     expect(m.store.lookup).toHaveBeenCalledExactlyOnceWith(key);
     expect(m.prepare).not.toHaveBeenCalled();
     expect(m.release).not.toHaveBeenCalled();
@@ -228,7 +228,7 @@ describe("GEN12K4 registered warm workspace",()=>{
   });
   it("does not start source allocation when verification rejects",async()=>{
     m.store.lookup.mockRejectedValueOnce(Error("verification failed"));
-    await expect(executeTanstackWorkerBuild(request,false,true,actor)).rejects.toThrow("verification failed");
+    await expect(executeTanstackWorkerBuild(request,true,actor)).rejects.toThrow("verification failed");
     expect(m.workspace).not.toHaveBeenCalled();expect(m.execute).not.toHaveBeenCalled();expect(m.prepare).not.toHaveBeenCalled();
   });
 });

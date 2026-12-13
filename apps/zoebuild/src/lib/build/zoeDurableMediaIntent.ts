@@ -6,8 +6,8 @@ import {generateZoeProjectImage} from "./zoeProjectImageGeneration";
 import {generateZoeProjectVideo} from "./zoeProjectVideoGeneration";
 import {ZOE_OPENAI_IMAGE_MODEL} from "./zoeOpenAiImageGeneration";
 import {ZOE_GEMINI_VIDEO_MODEL} from "./zoeGeminiVideoGeneration";
-import {MediaPilotError} from "./zoeMediaImagePilot";
-import {visibleVideoJob} from "./zoeVideoPilotTransport";
+import {MediaGenerationError} from "./zoeMediaGeneration";
+import {visibleVideoJob} from "./zoeVideoTransport";
 import {zoeVideoChatReceipt} from "./zoeChatVideoGeneration";
 import type {ZoeSemanticIntent} from "./zoeSemanticIntent";
 
@@ -20,17 +20,17 @@ function requestIdentity(req:Request,scope:Scope){
   const prefix=`zb:edit:${scope.projectId}:`;
   const id=scope.operationId.slice(prefix.length);
   if(!bound||bound.scope.sourceVersion<=0||bound.grant.route!=="intent"||bound.scope.userId!==scope.userId||bound.scope.projectId!==scope.projectId||bound.scope.operationId!==scope.operationId||
-    scope.operationId!==prefix+id||!isZoeOperationUuid(id)||id!==id.toLowerCase())throw new MediaPilotError("BUILD_FORBIDDEN",403);
+    scope.operationId!==prefix+id||!isZoeOperationUuid(id)||id!==id.toLowerCase())throw new MediaGenerationError("BUILD_FORBIDDEN",403);
   return id;
 }
 function receipt(kind:"image"|"video",id:string,job:Job):Receipt{
-  if(job.id!==id||job.assetId!==`asset_${id.replaceAll("-","")}`)throw new MediaPilotError("MEDIA_PILOT_REQUEST_CONFLICT",409);
+  if(job.id!==id||job.assetId!==`asset_${id.replaceAll("-","")}`)throw new MediaGenerationError("MEDIA_REQUEST_CONFLICT",409);
   if(kind==="video"){
     visibleVideoJob(job); // validate exact persisted identity and state, not a provider URL
     return {ok:true,text:zoeVideoChatReceipt(id)};
   }
   if(job.state==="completed")return {ok:true,text:`Generated image saved to project assets.\n\nAsset: ${job.assetId}\n\nApplication source is unchanged.`};
-  if(!["dispatching","uncertain","failed"].includes(job.state))throw new MediaPilotError("MEDIA_PILOT_REQUEST_CONFLICT",409);
+  if(!["dispatching","uncertain","failed"].includes(job.state))throw new MediaGenerationError("MEDIA_REQUEST_CONFLICT",409);
   return {ok:false,code:"MEDIA_DISPATCH_UNCONFIRMED",text:"Image generation was not confirmed. Check Code → Assets before retrying. The provider may already have charged for the attempt. Application source is unchanged."};
 }
 /** A crash after the paid job claim must never lead to a different model
@@ -43,7 +43,7 @@ export async function recoverDurableMediaIntent(req:Request,scope:Scope,check:Fe
   await check();
   if(!job)return null;
   if(job.ownerId!==scope.userId||job.buildProjectId!==scope.projectId||job.funding!=="credit-metered"||
-    !(job.kind==="image"&&job.providerId==="openai"&&job.modelId===ZOE_OPENAI_IMAGE_MODEL||job.kind==="video"&&job.providerId==="gemini"&&job.modelId===ZOE_GEMINI_VIDEO_MODEL))throw new MediaPilotError("MEDIA_PILOT_REQUEST_CONFLICT",409);
+    !(job.kind==="image"&&job.providerId==="openai"&&job.modelId===ZOE_OPENAI_IMAGE_MODEL||job.kind==="video"&&job.providerId==="gemini"&&job.modelId===ZOE_GEMINI_VIDEO_MODEL))throw new MediaGenerationError("MEDIA_REQUEST_CONFLICT",409);
   return receipt(job.kind==="image"?"image":"video",id,job);
 }
 /** Only standalone media actions use these ports. Combined application image
@@ -54,7 +54,7 @@ export async function dispatchDurableMediaIntent(req:Request,scope:Scope,intent:
   const agent={userId:scope.userId,checkExecution:check};
   if(intent.action==="generate_image"||intent.action==="edit_image"){
     if(!intent.image||intent.imagePlacement||intent.placementAssetId||intent.placementUsage||
-      (intent.action==="edit_image"&&!intent.image.referenceAssetId)||(intent.action==="generate_image"&&intent.image.referenceAssetId))throw new MediaPilotError("MEDIA_PILOT_INPUT_INVALID",400);
+      (intent.action==="edit_image"&&!intent.image.referenceAssetId)||(intent.action==="generate_image"&&intent.image.referenceAssetId))throw new MediaGenerationError("MEDIA_INPUT_INVALID",400);
     const image=intent.image;
     await check();
     const job=await generateZoeProjectImage(req,scope.projectId,async()=>({requestId:id,kind:"image",...image,quality:"low"}),agent);
@@ -62,7 +62,7 @@ export async function dispatchDurableMediaIntent(req:Request,scope:Scope,intent:
     return receipt("image",id,job);
   }
   if(intent.action==="generate_video"){
-    if(!intent.video||intent.placementAssetId||intent.placementUsage)throw new MediaPilotError("MEDIA_PILOT_INPUT_INVALID",400);
+    if(!intent.video||intent.placementAssetId||intent.placementUsage)throw new MediaGenerationError("MEDIA_INPUT_INVALID",400);
     await check();
     const job=await generateZoeProjectVideo(req,scope.projectId,{requestId:id,kind:"video",...intent.video,resolution:intent.video.resolution??"720p"},agent);
     await check();

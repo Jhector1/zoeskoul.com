@@ -181,6 +181,12 @@ async function runtimeCatalog(session:AdminSession,names:RuntimeNames) {
   requireThat(objects.some(o=>o.name==="_prisma_migrations"&&o.kind==="r"),"APP_DATABASE_MIGRATION_HISTORY_REQUIRED");
   return objects;
 }
+async function grantRuntimeCatalogObjects(session:AdminSession,names:RuntimeNames,objects:Awaited<ReturnType<typeof runtimeCatalog>>) {
+  for(const object of objects){
+    if(object.protectedObject||object.required)continue;
+    await session.query(`GRANT ${object.kind==="S"?"USAGE, SELECT ON SEQUENCE":"SELECT, INSERT, UPDATE, DELETE ON TABLE"} public.${ident(object.name)} TO ${ident(names.runtimeRole)}`);
+  }
+}
 async function withRuntimePrivilegeTransaction(connect:AdminConnect,fence:ClusterFence,scope:RuntimePrivilegeScope,write: boolean,runtimeSuspended:boolean,run:(session:AdminSession,names:RuntimeNames)=>Promise<void>) {
   validateFence(fence);
   const names=deriveAppDatabaseNames(scope.projectId,scope.environment,scope.allocationId);
@@ -215,10 +221,7 @@ export async function reconcileIndependentRuntimePrivileges(connect:AdminConnect
     await session.query("RESET ROLE");
     requireThat(await authorize()===true,"APP_DATABASE_RUNTIME_GRANT_DENIED");
     const objects=await runtimeCatalog(session,names);
-    for(const object of objects){
-      if(object.protectedObject||object.required)continue;
-      await session.query(`GRANT ${object.kind==="S"?"USAGE, SELECT ON SEQUENCE":"SELECT, INSERT, UPDATE, DELETE ON TABLE"} public.${ident(object.name)} TO ${ident(names.runtimeRole)}`);
-    }
+    await grantRuntimeCatalogObjects(session,names,objects);
     const verified=await runtimeCatalog(session,names);
     requireThat(JSON.stringify(objects.map(({name,kind})=>({name,kind})))===JSON.stringify(verified.map(({name,kind})=>({name,kind})))&&verified.every(o=>o.protectedObject||o.required),"APP_DATABASE_RUNTIME_PRIVILEGES_MISSING");
     requireThat(await authorize()===true,"APP_DATABASE_RUNTIME_GRANT_DENIED");
@@ -426,3 +429,69 @@ export function setDevelopmentRuntimeFence(connect:AdminConnect,fence:ClusterFen
  * verifier and ACL proof in the same transaction; no credentials are returned. */
 export function suspendProductionRuntime(connect:AdminConnect,fence:ClusterFence,scope:DevelopmentRuntimeFenceScope,binding:string,authorize:()=>Promise<boolean>){return setPersistentRuntimeFence(connect,fence,scope,"production","suspended",binding,authorize);}
 export function reopenProductionRuntime(connect:AdminConnect,fence:ClusterFence,scope:DevelopmentRuntimeFenceScope,binding:string,authorize:()=>Promise<boolean>,verifyHistory:(session:AdminSession)=>Promise<void>){return setPersistentRuntimeFence(connect,fence,scope,"production","open",binding,authorize,verifyHistory);}
+
+/** Verify an already-open production database for unchanged-schema publication.
+ * No suspension, LOGIN/CONNECT mutation, migration or session termination. */
+export async function verifyOpenProductionRuntime(connect:AdminConnect,fence:ClusterFence,scope:DevelopmentRuntimeFenceScope,authorize:()=>Promise<boolean>,verifyHistory:(session:AdminSession)=>Promise<void>):Promise<void>{
+ validateFence(fence);const names=deriveAppDatabaseNames(scope.projectId,"production",scope.allocationId);
+ requireThat(await authorize()===true,"APP_DATABASE_RUNTIME_FENCE_DENIED");
+ await connect(names.database,async session=>{
+  await assertCluster(session,names.database,fence);await session.query("BEGIN READ ONLY");
+  try{
+   await session.query("SET LOCAL search_path=pg_catalog");
+   const lock=await session.query("SELECT pg_try_advisory_xact_lock(99173621,84002) AS locked");
+   requireThat(lock.rows.length===1&&lock.rows[0]?.locked===true,"APP_DATABASE_RUNTIME_FENCE_BUSY");
+   const before=await runtimeFenceState(session,names);
+   requireThat(before.state==="open"&&before.binding===null&&await authorize()===true,"APP_DATABASE_RUNTIME_FENCE_DENIED");
+   await session.query(`SET LOCAL ROLE ${ident(names.migrationRole)}`);
+   await verifyHistory(session);
+   await session.query("RESET ROLE");
+   requireThat((await runtimeCatalog(session,names)).every(o=>o.protectedObject||o.required),"APP_DATABASE_RUNTIME_PRIVILEGES_MISSING");
+   const after=await runtimeFenceState(session,names);
+   requireThat(after.state==="open"&&after.binding===null&&await authorize()===true,"APP_DATABASE_RUNTIME_FENCE_UNCONFIRMED");
+   await session.query("COMMIT");
+  }catch(error){await session.query("ROLLBACK");throw error;}
+ });
+}
+
+/** Trusted, journal-bound online migration primitive. Only the canonical
+ * additive planner may invoke run. Keep existing runtime connections open;
+ * commit migration history and new-object ACLs together. Never repair missing
+ * pre-existing privileges implicitly and never expose migration credentials. */
+export async function withOpenProductionAdditiveMigrationTransaction(connect:AdminConnect,fence:ClusterFence,scope:DevelopmentRuntimeFenceScope,authorize:()=>Promise<boolean>,run:(session:AdminSession)=>Promise<void>):Promise<void>{
+ validateFence(fence);const names=deriveAppDatabaseNames(scope.projectId,"production",scope.allocationId);
+ requireThat(await authorize()===true,"APP_DATABASE_RUNTIME_FENCE_DENIED");
+ await connect(names.database,async session=>{
+  await assertCluster(session,names.database,fence);await session.query("BEGIN");
+  try{
+   await session.query("SET LOCAL search_path=pg_catalog,public");
+   await session.query("SET LOCAL standard_conforming_strings=on");
+   await session.query("SET LOCAL lock_timeout='5s'");
+   await session.query("SET LOCAL statement_timeout='15s'");
+   const lock=await session.query("SELECT pg_try_advisory_xact_lock(99173621,84002) AS locked");
+   requireThat(lock.rows.length===1&&lock.rows[0]?.locked===true,"APP_DATABASE_RUNTIME_FENCE_BUSY");
+   const held=async()=>{
+    const state=await runtimeFenceState(session,names);
+    requireThat(state.state==="open"&&state.binding===null&&await authorize()===true,"APP_DATABASE_RUNTIME_FENCE_DENIED");
+    const active=await session.query("SELECT count(*)::text AS active FROM pg_stat_activity WHERE datname=current_database() AND usename=$1",[names.migrationRole]);
+    requireThat(active.rows.length===1&&active.rows[0]?.active==="0","APP_DATABASE_RUNTIME_FENCE_BUSY");
+   };
+   await held();
+   const before=await runtimeCatalog(session,names);
+   requireThat(before.every(o=>o.protectedObject||o.required),"APP_DATABASE_RUNTIME_PRIVILEGES_MISSING");
+   await session.query(`SET LOCAL ROLE ${ident(names.migrationRole)}`);
+   await run(session);
+   await session.query("RESET ROLE");
+   await held();
+   const after=await runtimeCatalog(session,names);
+   requireThat(before.every(o=>after.some(n=>n.name===o.name&&n.kind===o.kind&&n.required===o.required&&n.protectedObject===o.protectedObject)),"APP_DATABASE_RUNTIME_OBJECT_CHANGED");
+   const additions=after.filter(o=>!before.some(n=>n.name===o.name));
+   requireThat(additions.every(o=>!o.protectedObject),"APP_DATABASE_RUNTIME_OBJECT_CHANGED");
+   await grantRuntimeCatalogObjects(session,names,additions);
+   const verified=await runtimeCatalog(session,names);
+   requireThat(JSON.stringify(after.map(({name,kind})=>({name,kind})))===JSON.stringify(verified.map(({name,kind})=>({name,kind})))&&verified.every(o=>o.protectedObject||o.required),"APP_DATABASE_RUNTIME_PRIVILEGES_MISSING");
+   await held();
+   await session.query("COMMIT");
+  }catch(error){await session.query("ROLLBACK");throw error;}
+ });
+}

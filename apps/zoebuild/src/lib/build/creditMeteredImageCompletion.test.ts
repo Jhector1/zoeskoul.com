@@ -8,7 +8,7 @@ vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({settleAiCreditsInTra
 vi.mock("@zoeskoul/platform-server/billing/platformResourceLedger",()=>({settleMeteredMediaOriginalInTransaction:f.settleStorage,requireMeteredMediaOriginalHold:f.requireStorage}));
 vi.mock("./reviewedMediaPricing",()=>({resolveReviewedImageSettlementQuote:f.quote,mediaPricingShape:vi.fn()}));
 import {completeCreditMeteredImage} from "./creditMeteredImageCompletion";
-import {mediaPilotFingerprint} from "./zoeMediaImagePilot";
+import {mediaGenerationFingerprint} from "./zoeMediaGeneration";
 const request={requestId:"a1234567-1234-4234-8234-123456789abc",kind:"image",prompt:"fixture",aspectRatio:"1:1",quality:"low",background:"opaque"} as const;
 const scope={ownerId:"owner",buildProjectId:"project",modelId:"gpt-image-2.5-flare-2026-09-08",request};
 const result:Extract<ZoeMediaProviderResult,{state:"completed"}>={state:"completed",media:{mimeType:"image/png",bytes:new Uint8Array([1,2,3])},usage:{total_tokens:1300,input_tokens:300,output_tokens:1000,input_tokens_details:{text_tokens:100,image_tokens:200}},providerEvidence:{provider:"openai",model:scope.modelId,responseId:"req_fixture"}};
@@ -20,7 +20,7 @@ beforeEach(()=>{vi.resetAllMocks();f.transaction.mockImplementation(async(cb:(x:
 describe("atomic credit-funded image completion",()=>{
   it("settles verified usage against the claimed request and imported bytes",async()=>{
     expect(await completeCreditMeteredImage(scope,job,result)).toMatchObject({state:"completed"});
-    expect(f.find).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({ownerId:"owner",funding:"credit-metered",requestSha256:mediaPilotFingerprint(request,scope.modelId)})}));
+    expect(f.find).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({ownerId:"owner",funding:"credit-metered",requestSha256:mediaGenerationFingerprint(request,scope.modelId)})}));
     expect(f.asset).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({sha256:createHash("sha256").update(result.media.bytes).digest("hex")})}));
     expect(f.settle).toHaveBeenCalledWith(tx,{userId:"owner",idempotencyKey:"key",pricedUsage:{pricingVersionId:"price",costUsdNano:"32100000"}});
     expect(f.settle.mock.invocationCallOrder[0]).toBeLessThan(f.update.mock.invocationCallOrder[0]!);

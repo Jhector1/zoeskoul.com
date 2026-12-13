@@ -1,8 +1,7 @@
 """Committed production HTTP authority; no pending or hostname-only grants."""
 import time
 import datetime
-import control
-import hosted_committed_authority as committed
+import publication_state as state_io
 import production_runtime_grants as grants
 from fenced_state import require, matches, ID, HEX, TOKEN
 
@@ -13,14 +12,14 @@ def validate(g,entry,state,now=None):
     require(isinstance(g,dict) and set(g)==FIELDS,'HOSTING_ROUTE_GRANT_SHAPE')
     require(type(g['issuedAtMs']) is int and type(g['expiresAtMs']) is int and g['expiresAtMs']-g['issuedAtMs']==grants.TTL_MS and 0<g['issuedAtMs']<=now+grants.SKEW_MS and now<g['expiresAtMs'],'HOSTING_ROUTE_GRANT_EXPIRED')
     op=entry['operation'];target=op['target']
-    require(matches(ID,g['ownerId']) and matches(TOKEN,g['activatedAt']) and g['fence']=='1' and state['intent']==op and committed.match_runtime(g,state),'HOSTING_ROUTE_FENCE')
+    require(matches(ID,g['ownerId']) and matches(TOKEN,g['activatedAt']) and g['fence']==state['fence'] and state['intent']==op and state_io.match_runtime(g,state),'HOSTING_ROUTE_FENCE')
     datetime.datetime.fromisoformat(g['activatedAt'])
     require(g['projectId']==op['projectId'] and g['operationId']==op['operationId'] and g['hostname']==entry['host'] and type(g['databaseRequired']) is bool and g['databaseRequired']==entry['databaseRequired'] and matches(HEX,g['snapshotSha256']) and g['snapshotSha256']==entry['snapshotSha256'] and type(g['sourceVersion']) is int and all(g[k]==target[k] for k in ('deploymentId','sourceVersion','artifactHash','objectSha256')),'HOSTING_ROUTE_IDENTITY')
     return g
 
 def read(root,entry):
     # Serving never creates a missing grant directory or state.
-    return validate(control.read_private(grants.directory(root,False)/'route.json'),entry,committed.read_runtime(root,entry['operation']['projectId']))
+    return validate(state_io.read_private(grants.directory(root,False)/'route.json'),entry,state_io.read_runtime(root,entry['operation']['projectId']))
 
 def install(root,entry,g):
     return grants.install_record(root,entry,g,'route',validate,FIELDS-{'issuedAtMs','expiresAtMs'})

@@ -35,10 +35,10 @@ describe("isolated Worker candidate transport",()=>{
     expect(()=>assertTanstackWorkerBuildRequest(resolved)).not.toThrow();
     expect(()=>assertTanstackWorkerBuildRequest({...resolved})).toThrow();
   });
-  it("rejects altered bytes, trailing bytes and the reference fixture",async()=>{
+  it("rejects altered and trailing bytes without project-id allowlists",async()=>{
     enable();const bad=frame();bad[bad.length-1]=0;
     await expect(resolveWorkerCandidateFrame(bad,actor)).rejects.toThrow(/checksum mismatch/);
     await expect(resolveWorkerCandidateFrame(Buffer.concat([frame(),Buffer.from([0])]),actor)).rejects.toThrow();
-    await expect(resolveWorkerCandidateFrame(frame({...source,buildProjectId:"zoebuild-u18-reference-fixture"}),actor)).rejects.toThrow(/reference fixture refused/);
+    await expect(resolveWorkerCandidateFrame(frame({...source,buildProjectId:"another-owned-project"}),actor)).resolves.toMatchObject({buildProjectId:"another-owned-project"});
   });
 });

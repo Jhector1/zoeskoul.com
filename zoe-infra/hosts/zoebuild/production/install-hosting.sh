@@ -201,7 +201,7 @@ install -d -o root -g root -m 0755 /etc/zoebuild-hosting
 # Guard validates actual root-owned policy, runtime and local image before listener startup.
 as_publisher python3 -B - "$DEST" <<'PY'
 import sys
-sys.path.insert(0,sys.argv[1]);import production_runtime as r,pilot
+sys.path.insert(0,sys.argv[1]);import production_runtime as r,publication_runtime as pilot
 cfg,p=r.guard();assert not cfg['projects'];d=r.docker(p.pw_uid);pilot.verify_image(d,cfg['image'],cfg['revision'],production=True)
 print('HOSTING_OPERATOR_POLICY=PASS')
 PY

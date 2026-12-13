@@ -6,15 +6,15 @@ import {settleAiCreditsInTransaction} from "@zoeskoul/platform-server/ai-credits
 import {settleMeteredMediaOriginalInTransaction} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {mediaPricingShape,resolveReviewedImageSettlementQuote} from "./reviewedMediaPricing";
 import {reviewOpenAiImageUsage} from "./openAiImageUsageReview";
-import {mediaPilotFingerprint,type MediaPilotInput,type PilotJob} from "./zoeMediaImagePilot";
+import {mediaGenerationFingerprint,type MediaGenerationInput,type MediaGenerationJob} from "./zoeMediaGeneration";
 import type {ZoeMediaProviderResult} from "./zoeMediaGenerationProvider";
 
-type Scope=Readonly<{ownerId:string;buildProjectId:string;modelId:string;request:MediaPilotInput}>;
+type Scope=Readonly<{ownerId:string;buildProjectId:string;modelId:string;request:MediaGenerationInput}>;
 type Completed=Extract<ZoeMediaProviderResult,{state:"completed"}>;
 /** Only the server-owned exclusive dispatch may pass its original HTTPS result.
  * Image job schema has no provider response ID; never reconstruct a result from
  * asset metadata or a browser. No public dispatch is authorized by this helper. */
-export async function completeCreditMeteredImage(input:Scope,claimed:PilotJob,result:Completed){
+export async function completeCreditMeteredImage(input:Scope,claimed:MediaGenerationJob,result:Completed){
   const evidence=result.providerEvidence;
   if(claimed.id!==input.request.requestId||evidence?.provider!=="openai"||evidence.model!==input.modelId||
     !/^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,159}$/.test(evidence.responseId)||result.media.mimeType!=="image/png"||
@@ -24,7 +24,7 @@ export async function completeCreditMeteredImage(input:Scope,claimed:PilotJob,re
   const sha256=createHash("sha256").update(result.media.bytes).digest("hex");
   return prisma.$transaction(async tx=>{
     const identity={id:claimed.id,ownerId:input.ownerId,buildProjectId:input.buildProjectId,providerId:"openai",
-      modelId:input.modelId,kind:"image",funding:"credit-metered",requestSha256:mediaPilotFingerprint(input.request,input.modelId)};
+      modelId:input.modelId,kind:"image",funding:"credit-metered",requestSha256:mediaGenerationFingerprint(input.request,input.modelId)};
     const job=await tx.buildMediaGenerationJob.findFirst({where:identity,include:{creditReservation:true}});
     if(!job||!job.creditReservation||job.creditReservation.userId!==input.ownerId||job.assetId!==claimed.assetId)
       throw Error("MEDIA_CREDIT_COMPLETION_SCOPE_INVALID");

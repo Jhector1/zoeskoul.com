@@ -6,7 +6,7 @@ import type {ZoeAssistantRetain} from "./zoeAssistantExecutionLifetime";
 import {executeZoeAnswer} from "./zoeAssistantAnswerService";
 import {readZoeAnswerEventStream} from "./zoeAnswerEventStream";
 import {dispatchDurableMediaIntent,recoverDurableMediaIntent} from "./zoeDurableMediaIntent";
-import {MediaPilotError} from "./zoeMediaImagePilot";
+import {MediaGenerationError} from "./zoeMediaGeneration";
 import {MediaHttpError} from "./privateBuildMediaHttp";
 import {creditMediaRouteError} from "./v1LocalCreditMediaAdmission";
 import {makeZoeChatInteraction} from "@/lib/build/zoeChatInteraction";
@@ -428,7 +428,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     if(error instanceof ZoeAgentExecutionError)return result(requestId,{ok:false,code:error.code,message:error.code==="AGENT_EXECUTION_STOPPED"?"Generation stopped. No further operation was admitted.":"Generation could not be admitted in the current project scope."},409);
     if (isAiCreditShortage(error)) return result(requestId,{ok:false,code:"INSUFFICIENT_CREDITS"},402);
     const mediaError=creditMediaRouteError(error)??error;
-    if(mediaError instanceof MediaPilotError||mediaError instanceof MediaHttpError){
+    if(mediaError instanceof MediaGenerationError||mediaError instanceof MediaHttpError){
       if(mediaError.code==="SESSION_AUTHORITY_UNAVAILABLE")authorityUnavailable=true;
       return result(requestId,{ok:false,code:mediaError.code,message:"Media generation could not be confirmed. Review the retained request and project assets before retrying."},mediaError.status);
     }

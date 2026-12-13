@@ -8,8 +8,6 @@ vi.mock("./privateBuildMediaHttp",()=>({requirePrivateMediaReadBudget:mocks.budg
 vi.mock("./prismaBuildMediaCatalog",()=>({createPrismaBuildMediaCatalog:mocks.catalog}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:mocks.store,createZoeBuildPrivateR2VariantStore:mocks.variantStore}));
 vi.mock("./prismaBuildMediaVariantCatalog",()=>({createPrismaBuildMediaVariantCatalog:mocks.variants}));
-vi.mock("./zoeMediaImagePilot",()=>({mediaPilotEnabled:vi.fn()}));
-vi.mock("./zoeMediaVideoPilot",()=>({videoPilotEnabled:vi.fn()}));
 import {prepareOwnedNativeMediaPlacement,createZoeAgentMediaTool} from "./zoeMediaPlacementServer";
 const scope={ownerId:"owner_test",buildProjectId:"project_test"};
 const assetId=`asset_${"a".repeat(32)}`,sourceSha256="b".repeat(64),profileId="image-card-v1";
@@ -20,7 +18,6 @@ const row={...scope,sourceAssetId:assetId,sourceSha256,profileId,sha256,identity
 const workspace=(content:string):WorkspaceStateV2=>({version:2,language:"web",stdin:"",leftPct:30,expanded:[],openTabs:["node_entry"],entryFileId:"node_entry",activeFileId:"node_entry",nodes:[{id:"node_entry",kind:"file",name:"index.tsx",parentId:null,createdAt:1,updatedAt:1,content}]});
 function enable(){
   vi.stubEnv("NODE_ENV","test");vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","1");vi.stubEnv("ZOEBUILD_MANAGED_R2_WRITES","1");
-  vi.stubEnv("ZOEBUILD_MANAGED_R2_CATALOG_PROJECT_ID",scope.buildProjectId);vi.stubEnv("ZOEBUILD_MANAGED_R2_CATALOG_OWNER_ID",scope.ownerId);vi.stubEnv("ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID","");
 }
 const input=()=>({userId:scope.ownerId,buildProjectId:scope.buildProjectId,workspace:workspace(`const src=import.meta.env.BASE_URL+'${ref}';`)});
 afterEach(()=>{vi.unstubAllEnvs();vi.clearAllMocks();mocks.read.mockReset();mocks.budget.mockReset();mocks.list.mockReset();mocks.placement.mockReset();});

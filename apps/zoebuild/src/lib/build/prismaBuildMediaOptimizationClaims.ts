@@ -3,7 +3,7 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 import {ensureManagedBinaryResourceAccount,lockPlatformResourceAccount,meteredMediaVariantOperation,reserveMeteredMediaVariantInTransaction,settleMeteredMediaVariantInTransaction} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {Prisma} from "@zoeskoul/db";
 import type {BuildMediaOptimizationClaims} from "@zoeskoul/build-application";
-import {nextMediaJournalSlot} from "./zoeMediaPilotQuota";
+import {nextMediaJournalSlot} from "./zoeMediaJournal";
 
 export function createPrismaBuildMediaOptimizationClaims(ownerId:string,generalProjectId:string):BuildMediaOptimizationClaims {
   if(!ownerId||!generalProjectId)throw Error("MEDIA_OPTIMIZATION_OWNER_REFUSED");

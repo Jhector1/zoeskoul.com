@@ -61,7 +61,7 @@ async function addProject(projectSuffix: string) {
     language: "web", workspace: JSON.parse(JSON.stringify(workspace())), currentVersion: 1,
     entryPath: "index.tsx", activePath: "public/assets/images/hero.png",
   } });
-  await prisma.buildProject.create({ data: { id: buildProjectId, codeProjectId } });
+  await prisma.buildProject.create({ data: { id: buildProjectId, codeProjectId, stackId: "tanstack-start-v1" } });
   await prisma.codeProjectRevision.create({ data: {
     projectId: codeProjectId, version: 1, snapshot: JSON.parse(JSON.stringify(workspace())), createdById: owner,
   } });
@@ -90,15 +90,20 @@ describe.skipIf(!enabled)("AI4B4E2E actual Prisma transaction against isolated t
   beforeAll(async () => {
     const url = process.env.DATABASE_URL ?? "";
     const uri = new URL(url);
-    if (uri.hostname !== "127.0.0.1" || uri.port !== "55432" ||
+    const expectedPort = process.env.AI4B4E2E_TEST_PORT ?? "";
+    if (!/^5543[3-9]$/.test(expectedPort) || uri.protocol !== "postgresql:" ||
+        uri.hostname !== "127.0.0.1" || uri.port !== expectedPort ||
+        uri.searchParams.get("schema") !== "public" || uri.searchParams.has("options") ||
         decodeURIComponent(uri.pathname.slice(1)) !== expected) {
       throw Error("AI4B4E2E_UNSAFE_DATABASE_URL");
     }
     ({ prisma } = await import("@zoeskoul/platform-server/prisma"));
     // SELECT-only identity check before any database write through Prisma.
-    const actual = await prisma.$queryRaw<Array<{ database: string; is_standby: boolean }>>`
-      SELECT current_database()::text AS database, pg_is_in_recovery() AS is_standby`;
-    if (actual.length !== 1 || actual[0]?.database !== expected || actual[0]?.is_standby !== false) {
+    const actual = await prisma.$queryRaw<Array<{ database: string; is_standby: boolean; addr: string; port: number; schema: string }>>`
+      SELECT current_database()::text AS database, pg_is_in_recovery() AS is_standby,
+        host(inet_server_addr()) AS addr, inet_server_port() AS port, current_schema() AS schema`;
+    if (actual.length !== 1 || actual[0]?.database !== expected || actual[0]?.is_standby !== false ||
+        actual[0]?.addr !== "127.0.0.1" || actual[0]?.port !== Number(expectedPort) || actual[0]?.schema !== "public") {
       throw Error("AI4B4E2E_CONNECTED_DATABASE_IDENTITY_MISMATCH");
     }
     const nonce = process.env.AI4B4E2E_TEST_NONCE ?? "";
@@ -108,9 +113,9 @@ describe.skipIf(!enabled)("AI4B4E2E actual Prisma transaction against isolated t
     if (guard.length !== 1 || guard[0]?.nonce !== nonce) {
       throw Error("AI4B4E2E_EPHEMERAL_DATABASE_MARKER_INVALID");
     }
-    await prisma.$executeRaw`INSERT INTO "User"("id") VALUES (${owner})`;
+    await prisma.user.create({ data: { id: owner } });
     const module = await import("./prismaManagedBinaryPort");
-    port = module.createPrismaManagedBinaryPort(prisma);
+    port = module.createPrismaManagedBinaryPort(prisma, { general: true });
     ({ stripVerifiedManagedBinaryWorkspace: strip } = await import("./managedBinaryWorkspace"));
     ({ loadHydratedManagedBinaryRevision: load } = await import("./managedBinaryCommit"));
   }, 20000);

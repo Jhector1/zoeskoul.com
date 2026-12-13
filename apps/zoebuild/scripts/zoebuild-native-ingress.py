@@ -15,7 +15,7 @@ CADDY_IMAGE='sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf1
 RUNNER_IMAGE='sha256:2a0127937b3aff2ff6e9486ee51e71653f27492415cfdd17de76fc3a647ba9f7'
 # Signer has an independent immutable runtime image; no reason to recreate it.
 SIGNER_IMAGE='sha256:95134a4b54b5cabd559668b8757ba2b9c4e207d9a30b4e65a8776b664be26eea'
-CORE_PIN='73d7a3aed3bfdf6b9897e07a4287808bf643f8a18e4a163502f2161c0f4748d1'
+CORE_PIN='bd4c62781806483028a073f2ba649ec40374847e1a61a1e3bb6c1d3678169bbf'
 CORE_PATH='zoe-infra/hosts/zoebuild/ingress-signer/signer-core.mjs'
 FILES=('Caddyfile','signer-core.mjs','zoebuild-native-tls-ask.mjs','zoebuild-native-commerce-signer.mjs')
 D=['docker','--host','unix:///var/run/docker.sock']

@@ -10,7 +10,7 @@ export function isPlanChangeTarget(value: unknown): value is PlanChangeTarget {
 }
 
 // Authenticated accounts in the test environment may request their own review.
-export function v1PlanChangePilotAllowed(userId:string, env:Readonly<Record<string,string|undefined>>):boolean {
+export function localPlanChangeAcceptanceAllowed(userId:string, env:Readonly<Record<string,string|undefined>>):boolean {
   if (!userId.trim() || env.NODE_ENV !== "development" ||
       env.ZOEBUILD_V1_TEST_CHECKOUT !== "1" || env.ZOEBUILD_V1_TEST_FULFILLMENT !== "1" ||
       !env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_test_") || !/^[a-f0-9]{64}$/.test(env.ZOEBUILD_V1_TEST_REVISION_ID ?? "")) return false;
@@ -21,7 +21,7 @@ export function v1PlanChangePilotAllowed(userId:string, env:Readonly<Record<stri
  * Live authorization still requires the full catalog and operational checks. */
 export function builderPlanChangeRevision(userId:string,env:Readonly<Record<string,string|undefined>>):string|null {
  if(!userId.trim())return null;
- return env.NODE_ENV==="production"?selectedLiveBuilderRevision(env):v1PlanChangePilotAllowed(userId,env)?env.ZOEBUILD_V1_TEST_REVISION_ID!:null;
+ return env.NODE_ENV==="production"?selectedLiveBuilderRevision(env):localPlanChangeAcceptanceAllowed(userId,env)?env.ZOEBUILD_V1_TEST_REVISION_ID!:null;
 }
 export function builderUpgradeConfirmationAllowed(userId:string,env:Readonly<Record<string,string|undefined>>):boolean {
  return Boolean(builderPlanChangeRevision(userId,env))&&(env.NODE_ENV==="production"||env.ZOEBUILD_V1_TEST_UPGRADE_CONFIRM==="1");

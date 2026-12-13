@@ -23,7 +23,7 @@ describe("Zoé server-owned capability awareness", () => {
     expect(reality.projectRuntime.springBootJavaRuntime).toBe("not-supported");
     expect(reality.projectRuntime.supportedExecutableStack).toBe("tanstack-start-v1");
     expect(reality.operations.tanstackDevelopmentPreview).toContain("not-probed");
-    expect(reality.operations.ordinaryAiEditScope).toContain("presentation-source-only");
+    expect(reality.operations.ordinaryAiEditScope).toContain("standalone-application-backend");
     expect(reality.operations.isolatedProductionBuild).toBe("implemented-but-not-run");
     expect(reality.operations.compiledSitePublish).toContain("unavailable");
   });
@@ -31,7 +31,9 @@ describe("Zoé server-owned capability awareness", () => {
     for(const state of ["unknown","allocated","not-provisioned","reconciliation-required"] as const){
       const evidence=buildZoeCapabilityEvidence({...input,developmentDatabase:state});
       expect(evidence.applicationDatabase.developmentAllocation).toBe(state);
-      expect(evidence.applicationDatabase.runtimeBinding).toBe("not-admitted-for-project-execution");
+      expect(evidence.applicationDatabase.runtimeBinding).toBe("implemented-requires-current-runtime-authority-and-verification");
+      expect(evidence.applicationDatabase.provisioning).toContain("requires-owned-standalone-generation");
+      expect(evidence.applicationDatabase.productionDatabase).toBe("hosting-unavailable-or-unsupported");
       expect(evidence.operations.backendIntegration).toContain("separately-authorized");
     }
   });
@@ -48,7 +50,8 @@ describe("Zoé server-owned capability awareness", () => {
       routes:[{provider:"stripe",environment:"test",capability:"payments",connected:true}]});
     expect(reality.commerce.providers.find(p=>p.id==="stripe")?.connectionObservation)
       .toBe("active-connection-observed");
-    expect(reality.operations.compiledSitePublish).toContain("unavailable");
+    expect(reality.operations.compiledSitePublish).toContain("hosted-tanstack-configured-requires-entitlement");
+    expect(reality.applicationDatabase.productionDatabase).toContain("requires-database-and-publication-admission");
     expect(reality.operations.cloudflareWorkerPublish).toContain("not-implemented");
     expect(reality.operations.domainRegistration).toContain("not-established");
     expect(reality.evidenceLimits.join(" ")).toContain("not a live Runner health check");
@@ -76,19 +79,21 @@ describe("Zoé server-owned capability awareness", () => {
     expect(reality.commerce.projectStoreObservation).toBe("unknown");
   });
   it("restricts archived and unsupported projects and independently gated editing", () => {
-    const archived=buildZoeCapabilityEvidence({...input,project:{stackId:"tanstack-start-v1",status:"archived",sourceVersion:28}});
+    const archived=buildZoeCapabilityEvidence({...input,publishEnabled:true,project:{stackId:"tanstack-start-v1",status:"archived",sourceVersion:28}});
     expect(archived.operations.projectSourceEditProposal).toContain("unavailable");
+    expect(archived.operations.compiledSitePublish).toContain("unavailable");
+    expect(archived.applicationDatabase.runtimeBinding).toBe("unsupported-for-current-project");
     const legacy=buildZoeCapabilityEvidence({...input,project:{stackId:"static-html-v1",status:"draft",sourceVersion:28}});
     expect(legacy.projectRuntime.currentProjectSupported).toBe(false);
     const noAccess=buildZoeCapabilityEvidence({...input,aiEditAllowed:false});
     expect(noAccess.operations.projectSourceEditProposal).toContain("unavailable");
   });
-  it("distinguishes legacy static publishing from current TanStack editing", () => {
+  it("does not advertise retired static publishing even with hosting configured", () => {
     const legacy = buildZoeCapabilityEvidence({...input,publishEnabled:true,
       project:{stackId:"react-vite-v1",status:"draft",sourceVersion:28}});
     expect(legacy.projectRuntime.currentProjectSupported).toBe(false);
     expect(legacy.operations.projectSourceEditProposal).toContain("unavailable");
-    expect(legacy.operations.compiledSitePublish).toContain("requires-authorized-build");
+    expect(legacy.operations.compiledSitePublish).toContain("unavailable");
     expect(legacy.operations.cloudflareWorkerPublish).toContain("not-implemented");
   });
   it("requires honest correction without model-specific keyword triggers", () => {

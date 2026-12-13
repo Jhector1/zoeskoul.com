@@ -23,7 +23,7 @@ describe("canonical credit media admission",()=>{
   it("checks the provider and delegates to the real private ownership boundary",async()=>{
     const req=new Request("https://test.invalid/media",{method:"POST"});f.owner.mockRejectedValueOnce(Error("foreign project"));
     await expect(authorizeLocalCreditMedia(req,"foreign_project","image")).rejects.toThrow("foreign project");expect(f.owner).toHaveBeenCalledWith(req,"foreign_project");
-    f.owner.mockClear();vi.stubEnv("OPENAI_API_KEY","");await expect(authorizeLocalCreditMedia(req,"foreign_project","image")).rejects.toThrow("MEDIA_PILOT_PROVIDER_UNAVAILABLE");expect(f.owner).not.toHaveBeenCalled();
+    f.owner.mockClear();vi.stubEnv("OPENAI_API_KEY","");await expect(authorizeLocalCreditMedia(req,"foreign_project","image")).rejects.toThrow("MEDIA_PROVIDER_UNAVAILABLE");expect(f.owner).not.toHaveBeenCalled();
   });
   it("rejects mismatched authenticated identity before looking up funding",async()=>{
     await expect(authorizeLocalCreditMediaStart({...actor("owner_a"),userId:"owner_b"},"image")).rejects.toThrow("BUILD_AUTH_REQUIRED");expect(f.paid).not.toHaveBeenCalled();

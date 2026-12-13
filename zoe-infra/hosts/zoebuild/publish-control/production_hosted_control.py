@@ -9,9 +9,8 @@ import os
 import re
 import sys
 
-import control  # resolves the shared pilot module in source or installed layout
-import pilot
-import hosted_fenced_provider as fenced
+import publication_state as state_io
+import publication_runtime as runtime_core
 import production_runtime as runtime
 import production_runtime_grants as grants
 import production_route_grants as route_grants
@@ -22,7 +21,7 @@ def ssh_arguments(command):
     # The operator's restricted authorized_keys command runs this exact adapter.
     # Never evaluate SSH_ORIGINAL_COMMAND as shell syntax or expose a public
     # activation command. Admission initializes only a genuinely empty root.
-    match=re.fullmatch(r'(admit-runtime|fenced-ack|prepare-runtime|renew-runtime-grant|renew-route-grant|commit-runtime) ([A-Za-z0-9_][A-Za-z0-9_-]{3,127})',command or '')
+    match=re.fullmatch(r'(admit-runtime|fenced-ack|fenced-apply|prepare-runtime|renew-runtime-grant|renew-route-grant|commit-runtime) ([A-Za-z0-9_][A-Za-z0-9_-]{3,127})',command or '')
     require(match is not None,'PRODUCTION_SSH_COMMAND_DENIED')
     return list(match.groups())
 
@@ -30,9 +29,9 @@ def ssh_arguments(command):
 def main():
     argv=ssh_arguments(os.environ.get('SSH_ORIGINAL_COMMAND')) if sys.argv[1:]==['--ssh'] else None
     a=argparse.ArgumentParser();a.add_argument('operation',choices=('admit-runtime','fenced-init','fenced-ack','prepare-runtime','renew-runtime-grant','renew-route-grant','commit-runtime','fenced-apply','install-grants','serve','worker'));a.add_argument('project');args=a.parse_args(argv)
-    require(args.operation in ('admit-runtime','fenced-ack','prepare-runtime','renew-runtime-grant','renew-route-grant','commit-runtime'),'PRODUCTION_PUBLIC_ACTIVATION_NOT_ADMITTED')
+    require(args.operation in ('admit-runtime','fenced-ack','fenced-apply','prepare-runtime','renew-runtime-grant','renew-route-grant','commit-runtime'),'PRODUCTION_PUBLIC_ACTIVATION_NOT_ADMITTED')
     cfg,p=runtime.guard();project=args.project
-    require(pilot.ID.fullmatch(project),'HOSTING_PROJECT_INVALID')
+    require(runtime_core.ID.fullmatch(project),'HOSTING_PROJECT_INVALID')
     if args.operation=='admit-runtime':
         result=runtime.admit(cfg,p.pw_dir,project,runtime.docker(p.pw_uid),sys.stdin.buffer)
     elif args.operation=='fenced-ack' and project not in cfg['projects']:
@@ -43,12 +42,27 @@ def main():
         require(project in cfg['projects'],'HOSTING_PROJECT_DENIED')
         base,parent,root=runtime.roots(p.pw_dir,project)
         pcfg={'projectId':project,'image':cfg['image'],'revision':cfg['revision']}
-        pilot.ROOT=runtime.private_dir(root)
-        if args.operation=='fenced-ack':result=fenced.status(pcfg)
+        runtime_core.ROOT=runtime.private_dir(root)
+        if args.operation=='fenced-ack':
+            state=runtime.reconcile_admission(cfg,project,root);result={'fence':state['fence'],'acknowledgement':state_io.ack(state)}
+        elif args.operation=='fenced-apply':
+            result=runtime.apply_management(cfg,project,base,root,runtime.docker(p.pw_uid),sys.stdin.buffer)
+            runtime.reconcile_admission(cfg,project,root)
         elif args.operation in ('renew-runtime-grant','renew-route-grant'):
             raw=sys.stdin.buffer.read(65537);require(len(raw)<=65536,'HOSTING_GRANT_TOO_LARGE')
-            result=(grants if args.operation=='renew-runtime-grant' else route_grants).install(root,cfg['projects'][project],pilot.unique_json(raw))
-        elif args.operation=='commit-runtime':result=runtime.commit(cfg,project,base,root,runtime.docker(p.pw_uid),sys.stdin.buffer)
+            grant=runtime_core.unique_json(raw)
+            # Both current and pending DB operations can renew. Never select
+            # a candidate merely because one exists: bind to the exact grant.
+            if args.operation=='renew-runtime-grant':
+                entry=cfg['projects'][project]
+                if grant.get('operationId')!=entry['operation']['operationId']:
+                    entry=runtime.effective_admission(cfg,project,root)['projects'][project]
+                result=grants.install(root,entry,grant)
+            else:
+                result=route_grants.install(root,cfg['projects'][project],grant)
+        elif args.operation=='commit-runtime':
+            result=runtime.commit(cfg,project,base,root,runtime.docker(p.pw_uid),sys.stdin.buffer)
+            runtime.reconcile_admission(cfg,project,root)
         else:result=runtime.prepare(cfg,project,base,parent,root,runtime.docker(p.pw_uid),sys.stdin.buffer)
     print(json.dumps(result,separators=(',',':')),flush=True)
 

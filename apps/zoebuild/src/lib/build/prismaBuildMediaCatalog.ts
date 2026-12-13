@@ -1,14 +1,25 @@
 import "server-only";
+import type {Prisma} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
-import {createDurableBuildMediaCatalog, type DurableMediaCatalogPort,
+import {createDurableBuildMediaCatalog, BuildMediaStorageError, type DurableMediaCatalogPort,
   type MediaCatalogRecord} from "@zoeskoul/build-application";
+
+// Serializable admission conflicts with a concurrent Serializable deletion
+// preflight/final transaction. FK ownership stays intact before any R2 PUT.
+async function requireWritableMediaProject(tx:Prisma.TransactionClient,row:MediaCatalogRecord) {
+  const project=await tx.buildProject.findFirst({where:{id:row.buildProjectId,status:{not:"archived"},
+    codeProject:{ownerId:row.ownerId,archivedAt:null},
+    resources:{none:{type:"preview_origin",provider:"zoebuild-fly-preview-v1",status:{in:["deleting","deleted"]}}}},
+    select:{id:true}});
+  if(!project)throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
+}
 
 /** Server-only Prisma persistence for AI4B1 media orchestration. No user-controlled access. */
 export function createPrismaBuildMediaCatalog(listKind:"image"|"video"="image") {
   const port:DurableMediaCatalogPort={
     async lookupProjectOwner(id) {
-      const p=await prisma.buildProject.findUnique({
-        where:{id},select:{codeProject:{select:{ownerId:true,archivedAt:true}}},
+      const p=await prisma.buildProject.findFirst({
+        where:{id,status:{not:"archived"}},select:{codeProject:{select:{ownerId:true,archivedAt:true}}},
       });
       return p?.codeProject ?? null;
     },
@@ -17,19 +28,21 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"="image") 
         id:assetId,buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,
       }});
     },
-    async createImmutable(row:MediaCatalogRecord) {
-      try {
-        await prisma.buildMediaAsset.create({data:{...row}});
-        return "created";
-      } catch(error) {
-        // Prisma P2002: unique asset ID or object key exists. Re-read and compare.
-        if(error && typeof error==="object" && "code" in error && error.code==="P2002")
-          return "conflict";
-        throw error;
-      }
+    async reserveImmutable(row) {
+      return prisma.$transaction(async tx=>{
+        await requireWritableMediaProject(tx,row);
+        await tx.buildMediaAsset.createMany({data:[row],skipDuplicates:true});
+        return tx.buildMediaAsset.findUnique({where:{id:row.id}});
+      },{isolationLevel:"Serializable"});
     },
-    async findById(assetId) {
-      return prisma.buildMediaAsset.findUnique({where:{id:assetId}});
+    async commitImmutable(row) {
+      return prisma.$transaction(async tx=>{
+        await requireWritableMediaProject(tx,row);
+        // Never create on completion. All immutable fields, including scope
+        // and pending state, must match before promotion; ready replay is read-only.
+        await tx.buildMediaAsset.updateMany({where:{...row},data:{state:"ready"}});
+        return tx.buildMediaAsset.findUnique({where:{id:row.id}});
+      },{isolationLevel:"Serializable"});
     },
     async listScoped(scope,cursor,take) {
       return prisma.buildMediaAsset.findMany({

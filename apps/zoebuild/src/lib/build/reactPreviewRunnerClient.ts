@@ -88,10 +88,11 @@ export async function proxyFetchTrustedReactPreviewAtRunner(args: Readonly<{
 
 /** Runner-only two-phase preview quiescence during a verified project deletion. */
 export async function drainTrustedReactProjectPreviewsAtRunner(args: Readonly<{
-  actorKey: string; buildProjectId: string;
+  actorKey: string; buildProjectId: string; deletionOperationId?: string;
 }>) {
   return runnerPost<{ ok: true; drainId: string; stoppedCount: number }>(
-    "/build/previews/project/drain", args.actorKey, { buildProjectId: args.buildProjectId },
+    "/build/previews/project/drain", args.actorKey, { buildProjectId: args.buildProjectId,
+      ...(args.deletionOperationId ? {deletionOperationId:args.deletionOperationId} : {}) },
   );
 }
 

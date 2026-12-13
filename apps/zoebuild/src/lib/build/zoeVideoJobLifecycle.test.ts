@@ -1,7 +1,7 @@
 import {describe,it,expect,vi} from "vitest";
 import {startDurableVideoJob,advanceDurableVideoJob,VideoImportValidationError,VIDEO_POLL_LIMIT,type VideoJob,type VideoJobPort,type VideoDispatchOutcome,type VideoPollOutcome,type VideoPollLease} from "./zoeVideoJobLifecycle";
 import type {ZoeMediaProviderResult} from "./zoeMediaGenerationProvider";
-import {parseVideoPilotInput,videoPilotFingerprint} from "./zoeMediaVideoPilot";
+import {parseVideoGenerationInput,videoGenerationFingerprint} from "./zoeVideoGenerationInput";
 const id="a1234567-1234-4234-8234-123456789abc";
 const job:VideoJob={id,assetId:"asset_"+id.replaceAll("-",""),state:"dispatching",providerJobId:null,videoAspectRatio:"16:9",videoDurationSeconds:5,videoResolution:"720p",pollAttempts:0};
 const pending={...job,state:"pending",providerJobId:"v1_fixture",pollAttempts:1};
@@ -76,8 +76,8 @@ describe("durable video pilot lifecycle",()=>{
   it("does not claim successful completion on lost lease",async()=>{const p=fixture();p.finishPoll.mockRejectedValueOnce(Error());await expect(advanceDurableVideoJob(p,id,p.poll,p.ingest)).rejects.toThrow();expect(p.finishPoll).toHaveBeenCalledTimes(1);});
 });
 describe("video pilot input",()=>{
-  it("validates bounded inputs and rejects provider URL, key, or overrides",()=>{expect(parseVideoPilotInput(request)).toEqual(request);for(const change of [{kind:"image"},{model:"other"},{durationSeconds:15},{resolution:"1080p"},{referenceAssetId:"https://example.test"},{providerJobId:"v1_other"}])expect(()=>parseVideoPilotInput({...request,...change})).toThrow();});
-  it("binds fingerprint to normalized prompt, model and reference",()=>{const a=parseVideoPilotInput(request);expect(videoPilotFingerprint(a,"m")).toBe(videoPilotFingerprint(parseVideoPilotInput({...request,prompt:" A house "}),"m"));expect(videoPilotFingerprint({...a,durationSeconds:10},"m")).not.toBe(videoPilotFingerprint(a,"m"));expect(videoPilotFingerprint({...a,referenceAssetId:"asset_"+"a".repeat(32)},"m")).not.toBe(videoPilotFingerprint(a,"m"));});
+  it("validates bounded inputs and rejects provider URL, key, or overrides",()=>{expect(parseVideoGenerationInput(request)).toEqual(request);for(const change of [{kind:"image"},{model:"other"},{durationSeconds:15},{resolution:"1080p"},{referenceAssetId:"https://example.test"},{providerJobId:"v1_other"}])expect(()=>parseVideoGenerationInput({...request,...change})).toThrow();});
+  it("binds fingerprint to normalized prompt, model and reference",()=>{const a=parseVideoGenerationInput(request);expect(videoGenerationFingerprint(a,"m")).toBe(videoGenerationFingerprint(parseVideoGenerationInput({...request,prompt:" A house "}),"m"));expect(videoGenerationFingerprint({...a,durationSeconds:10},"m")).not.toBe(videoGenerationFingerprint(a,"m"));expect(videoGenerationFingerprint({...a,referenceAssetId:"asset_"+"a".repeat(32)},"m")).not.toBe(videoGenerationFingerprint(a,"m"));});
 });
 
 describe("credit-funded durable completion hook",()=>{

@@ -1,6 +1,7 @@
 import { beforeEach,describe,expect,it,vi } from "vitest";
 const mocks=vi.hoisted(()=>({owner:vi.fn(),find:vi.fn(),read:vi.fn(),put:vi.fn(),replace:vi.fn(),runner:vi.fn()}));
 vi.mock("server-only",()=>({}));
+vi.mock("./projectThumbnailWrite",()=>({withOwnedThumbnailWrite:async(_client:unknown,_scope:unknown,_sha:string,write:()=>Promise<void>)=>write()}));
 vi.mock("./currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:mocks.owner}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildProject:{findFirst:mocks.find}}}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ThumbnailStore:()=>({read:mocks.read,putIfAbsent:mocks.put,replace:mocks.replace})}));

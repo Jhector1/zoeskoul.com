@@ -8,12 +8,12 @@ const client = readFileSync(new URL("../../components/builder/DeleteBuildProject
 
 describe("V12K12G owned project deletion", () => {
   it("requires verified identity, same origin, title confirmation and rate limiting", () => {
-    for (const rule of ["drainTrustedReactProjectPreviewsAtRunner", "releaseTrustedReactProjectPreviewDrainAtRunner", "requireRunnerActorKey(access.userId)", "enforceSameOriginPost(req)", "requireAuthority: true", "rateLimit(", "confirmTitle", "deleteOwnedBuildProject(prisma"]) {
+    for (const rule of ["requestOwnedProjectDeletion(prisma", "state:\"retiring\"", "ownerId:access.userId", "enforceSameOriginPost(req)", "requireAuthority: true", "rateLimit(", "confirmTitle"]) {
       expect(api).toContain(rule);
     }
   });
   it("deletes canonical CodeProject transactionally and blocks financial/external side effects", () => {
-    for (const rule of ["TransactionIsolationLevel.Serializable", "codeProject.deleteMany", "BUILD_DELETE_ORDERS_PRESENT", "BUILD_DELETE_EXTERNAL_CONNECTIONS", "BUILD_DELETE_EXTERNAL_RESOURCES", "BUILD_DELETE_ACTIVE_WORK", "commerceProviderRoute.deleteMany"]) {
+    for (const rule of ["codeProject.deleteMany", "BUILD_DELETE_ORDERS_PRESENT", "BUILD_DELETE_EXTERNAL_CONNECTIONS", "BUILD_DELETE_EXTERNAL_RESOURCES", "BUILD_DELETE_ACTIVE_WORK", "commerceProviderRoute.deleteMany"]) {
       expect(source).toContain(rule);
     }
     expect(source).not.toContain("aiCreditLedger.delete");
@@ -23,5 +23,8 @@ describe("V12K12G owned project deletion", () => {
     expect(client).toContain('method: "DELETE"');
     expect(client).toContain("window.prompt");
     expect(client).toContain("router.refresh()");
+    expect(client.match(/method: "DELETE"/g)).toHaveLength(1);
+    expect(client).not.toContain("?deletionStatus=1");
+    expect(page).toContain("listOwnedProjectDeletions");
   });
 });

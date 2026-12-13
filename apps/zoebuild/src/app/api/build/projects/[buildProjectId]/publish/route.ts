@@ -322,6 +322,13 @@ export async function POST(
       );
     }
 
+    if (project.stackId === "tanstack-start-v1") {
+      // The canonical hosted command is the only TanStack publishing path.
+      // Missing infrastructure cannot fall through to the static publisher.
+      const {handleHostedPublicationCommand}=await import("@/lib/build/hostedPublicationCommandRoute");
+      return handleHostedPublicationCommand(req,buildProjectId);
+    }
+
     if (
       !project.specification
     ) {

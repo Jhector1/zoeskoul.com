@@ -1,4 +1,4 @@
-# Fresh local PostgreSQL initialization (111-migration checkpoint)
+# Fresh local PostgreSQL initialization (159-migration checkpoint)
 
 Use only for a newly created disposable/local database. The tool requires an
 explicit maintenance URL to `127.0.0.1:<port>/postgres`, password authentication,
@@ -11,18 +11,22 @@ Install locked dependencies and PostgreSQL client tools first. From repository r
 ```bash
 python3 packages/db/scripts/bootstrap-fresh-database.py --self-test
 # Supply ZOE_FRESH_POSTGRES_ADMIN_URL securely in the environment, not in history.
-python3 packages/db/scripts/bootstrap-fresh-database.py --new-database zoe_fresh_example01
+# Set LOCAL_CLUSTER_SYSTEM_ID from the known local cluster (e.g. pg_controldata).
+# Do not derive this expected identity from an unverified TCP connection.
+python3 packages/db/scripts/bootstrap-fresh-database.py --new-database zoe_fresh_example01 \
+  --expected-system-id "$LOCAL_CLUSTER_SYSTEM_ID"
 unset ZOE_FRESH_POSTGRES_ADMIN_URL
 ```
 
 The script creates a NEW database (template0), refuses every existing target,
 checks the reviewed immutable migration manifest, applies the first 44, checks
-the historical index preconditions, records the premature rename as applied,
-then deploys the remaining 66 unchanged migrations. It verifies the complete
+the historical index preconditions, executes the index-creating dependency, then executes the premature rename
+under its original migration name, and deploys the remaining 113 unchanged
+migrations. No migration is marked applied without execution. It verifies the complete
 ledger, final unique index, schema comparison and repeat deployment. It does
 not seed or configure any app. It never drops a database. On failure, keep the
 new database for inspection; do not rerun against it. Use a different new name
-only after diagnosing the failure. The manifest is pinned to the reviewed 111
+only after diagnosing the failure. The manifest is pinned to the reviewed 159
 migrations; future migration changes require a deliberate update and rehearsal.
 
 Existing environments retain their normal reviewed migration-deploy workflow.

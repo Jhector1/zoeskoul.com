@@ -24,7 +24,8 @@ import {
 } from "@zoeskoul/platform-server/prisma";
 
 import ProjectBuilderShell from "./ProjectBuilderShell";
-import { canHydratePrivatePublishing } from "@/lib/build/privatePublishHydration";
+import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
+import { productionHostedUiAllowed } from "@/lib/build/hostedProductionPolicy";
 import { hasReactCommerceCapability,canConnectShopify } from "@/lib/build/reactCommerceCapability";
 
 export const runtime = "nodejs";
@@ -71,6 +72,14 @@ export default async function ZoeBuildWorkspacePage({
 
   if (!project) notFound();
 
+  // Direct editor entry must not require a visit to Projects or Billing to
+  // receive the normal monthly Free allowance. Keep manual editing available
+  // if the funding service is temporarily unavailable.
+  if (access.entitlements.length===0) {
+    try { await loadOrActivateV1FreeAccount(access.userId); }
+    catch { console.warn("[ZoeBuild workspace] Free allowance unavailable"); }
+  }
+
   const initialReceipt=(requestedOperation||(project.sourceVersion===0&&project.status==="draft"))&&project.stackId==="tanstack-start-v1"
     ? await readOwnedInitialBuildGeneration(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId},prisma) : null;
   const initialGeneration=initialReceipt?.queued??initialReceipt?.retry??null;
@@ -107,7 +116,7 @@ export default async function ZoeBuildWorkspacePage({
       }}
       commerceEnabled={hasReactCommerceCapability(project)}
       shopifyConnectable={canConnectShopify(project)}
-      privateHydrationAllowed={project.sourceVersion>0 && (canHydratePrivatePublishing(project,access.userId) || (process.env.NODE_ENV === "development" && process.env.VERCEL_ENV !== "production" && process.env.ZOEBUILD_PUBLISH_ENABLED === "0" && process.env.ZOEBUILD_HOSTED_PUBLISH_DEV === "1" && process.env.ZOEBUILD_HOSTED_FENCED_DEV === "1" && project.buildProjectId === "cmwvhcusk0002u0dlwhxh9uh2" && process.env.ZOEBUILD_HOSTED_FENCED_DEV_PROJECT === project.buildProjectId && !!access.userId && access.userId === process.env.ZOEBUILD_HOSTED_PUBLISH_DEV_OWNER) || (await import("@/lib/build/hostedProductionPolicy")).productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env))}
+      privateHydrationAllowed={project.sourceVersion>0 && productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env)}
       initialDeployment={initialDeployment}
       initialGeneration={initialGeneration}
       initialHomepageAttemptScope={initialHomepageAttemptScope(access.userId)}

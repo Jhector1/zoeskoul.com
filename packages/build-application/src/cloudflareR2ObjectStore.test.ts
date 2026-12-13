@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { createHmac, createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createCloudflareR2PrivateObjectStore, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore } from "./cloudflareR2ObjectStore";
+import { createCloudflareR2PrivateObjectStore, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
 
 const accountId = "a".repeat(32);
 const config = {accountId, bucket: "zoebuild-media-dev", accessKeyId: "B".repeat(32), secretAccessKey: "C".repeat(64)};
@@ -236,4 +236,13 @@ describe("read-only supplemental storage inventory",()=>{
     await expect(p.stat(thumb)).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
     expect(calls).toBe(2);
   });
+});
+
+ describe("exact thumbnail reclamation",()=>{
+ const thumbnail=`project-thumbnails/${"a".repeat(64)}/project_123/1/homepage-v1`;
+ function fixture(statuses:number[]){const methods:string[]=[];const store=createCloudflareR2ThumbnailReclamationStore(config,{now:()=>date,fetchImpl:(async(_url,init)=>{methods.push(init!.method!);const status=statuses.shift();if(status===undefined)throw Error("unexpected request");return new Response(null,{status,headers:status===200?{"content-length":"12"}:{}});}) as typeof fetch});return {store,methods};}
+ it("reconciles exact deletion and verifies absence",async()=>{const f=fixture([200,204,404]);await f.store.removeThumbnail(thumbnail);expect(f.methods).toEqual(["HEAD","DELETE","HEAD"]);});
+ it("replays absence without another deletion",async()=>{const f=fixture([404]);await f.store.removeThumbnail(thumbnail);expect(f.methods).toEqual(["HEAD"]);});
+ it("does not accept an unauthorized or still-present result",async()=>{for(const statuses of [[403],[200,204,200]]){const f=fixture(statuses);await expect(f.store.removeThumbnail(thumbnail)).rejects.toThrow();}});
+ it("cannot remove an original media key",async()=>{const f=fixture([]);await expect(f.store.removeThumbnail(key)).rejects.toThrow();expect(f.methods).toEqual([]);});
 });

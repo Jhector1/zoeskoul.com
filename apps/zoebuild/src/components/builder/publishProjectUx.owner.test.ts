@@ -131,3 +131,5 @@ describe(
     );
   },
 );
+
+it("uses server-owned management eligibility instead of globally disabled controls",()=>{const source=readFileSync(buttonPath,"utf8");expect(source).toContain("release.restoreAvailable===true");expect(source).toContain("disabled={busy||release.restoreAvailable!==true}");expect(source).toContain("disabled={busy||history.unpublishAvailable!==true}");expect(source).not.toContain('disabled title="Verified hosting unpublish is not available"');});

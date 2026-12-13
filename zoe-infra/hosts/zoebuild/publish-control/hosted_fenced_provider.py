@@ -10,44 +10,19 @@ import tempfile
 from types import SimpleNamespace
 
 import control
-import pilot
+import publication_runtime as pilot
+import publication_development as development
+from publication_state import runtime, initialize, checked_runtime, status, read_publish_stream, STREAM_MAGIC
 from dependency_transfer import read_exact, receive_tree, verify_tree
 from fenced_state import FencedState, ack, intent, LIMIT, NAME, require
 
 
-def runtime(cfg):
-    return FencedState(pilot.ROOT, cfg['projectId'])
 
 
-def initialize(cfg):
-    # The state file itself blocks legacy writes immediately. The separate
-    # marker keeps them blocked if the state file subsequently goes missing.
-    s = runtime(cfg)
-    s.initialize_empty()
-    with s.locked() as d:
-        fd = os.open(control.FENCED_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                     os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
-        with os.fdopen(fd, 'wb') as f:
-            f.write(b'fenced-v1\n'); f.flush(); os.fsync(f.fileno())
-        os.fsync(d)
-    return {'fence': '0', 'acknowledgement': None}
 
 
-def checked_runtime(cfg):
-    require(control.fenced_mode(), 'FENCED_MODE_NOT_INITIALIZED')
-    # Missing, corrupt or unsafe marker/state is never grounds for initialization.
-    path = pilot.ROOT / control.FENCED_MARKER
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    from fenced_state import private_file
-    with os.fdopen(fd, 'rb') as f:
-        private_file(f.fileno())
-        require(f.read(32) == b'fenced-v1\n', 'INVALID_FENCED_MARKER')
-    return runtime(cfg)
 
 
-def status(cfg):
-    s = checked_runtime(cfg).read()
-    return {'fence': s['fence'], 'acknowledgement': ack(s)}
 
 
 def prepare(cfg, operation, raw, expected, dependency_stream=None):
@@ -69,7 +44,7 @@ def prepare(cfg, operation, raw, expected, dependency_stream=None):
             with os.fdopen(fd, 'wb') as f:
                 f.write(raw)
             with contextlib.redirect_stdout(sys.stderr):
-                pilot.deploy(SimpleNamespace(bundle=tmp, sha=value['objectSha256'], image=cfg['image'], revision=cfg['revision'], dependency_stream=dependency_stream))
+                development.deploy(SimpleNamespace(bundle=tmp, sha=value['objectSha256'], image=cfg['image'], revision=cfg['revision'], dependency_stream=dependency_stream))
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
     elif dependency_stream is not None:
@@ -106,7 +81,6 @@ def apply(cfg, frame):
 
 # Development-only stream on the existing project-scoped CLI. No alternate
 # active pointer. Replay of an already committed intent is recovered by status.
-STREAM_MAGIC = b'ZBHOST1\n'
 RETRY_MAGIC = b'ZBRETRY1\n'
 
 def retry_retained(cfg, op, raw, expected):
@@ -143,16 +117,3 @@ def apply_input(cfg, stream):
     # throughout materialization, verification and the durable pointer commit.
     s=checked_runtime(cfg)
     return s.apply(op,lambda expected:prepare(cfg,op,raw,expected,stream))
-
-
-def read_publish_stream(cfg,stream):
-    """Read the existing ZBHOST1 payload after its magic, leaving the dependency stream."""
-    line=stream.readline(32)
-    require(line.endswith(b'\n') and line[:-1].isdigit() and len(line)<=16,'INVALID_BUNDLE_LENGTH')
-    n=int(line[:-1]);require(0<n<=pilot.MAX_OBJECT,'INVALID_BUNDLE_LENGTH')
-    header=stream.readline(LIMIT+2)
-    require(header.endswith(b'\n') and len(header)<=LIMIT+1,'INVALID_FRAME')
-    op=pilot.unique_json(header[:-1]);intent(op,cfg['projectId']);require(op['action']=='publish','INVALID_STREAM_ACTION')
-    raw=read_exact(stream,n)
-    require(pilot.sha(raw)==op['target']['objectSha256'],'BUNDLE_DIGEST_MISMATCH')
-    return op,raw

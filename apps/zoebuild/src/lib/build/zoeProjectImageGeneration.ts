@@ -1,12 +1,12 @@
 import "server-only";
 import {ingestPrivateBuildMediaImage,readPrivateBuildMediaImage} from "@zoeskoul/build-application";
-import {createCreditMeteredImageJobPort} from "@/lib/build/zoeMediaPilotJobStore";
+import {createCreditMeteredImageJobPort} from "@/lib/build/zoeMediaJobStore";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
 import {privatePngInspector} from "@/lib/build/privatePngInspector";
 import {requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
 import {createZoeOpenAiImageProvider,ZOE_OPENAI_IMAGE_MODEL} from "@/lib/build/zoeOpenAiImageGeneration";
-import {MediaPilotError,parseMediaPilotInput,runMediaImagePilot} from "@/lib/build/zoeMediaImagePilot";
+import {MediaGenerationError,parseMediaGenerationInput,runMediaImageGeneration} from "@/lib/build/zoeMediaGeneration";
 import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart} from "@/lib/build/v1LocalCreditMediaAdmission";
 import type {ZoeMediaReference} from "@/lib/build/zoeMediaGenerationProvider";
 
@@ -16,13 +16,13 @@ import type {ZoeMediaReference} from "@/lib/build/zoeMediaGenerationProvider";
  * the input only after admission. Job identity and settlement remain owned by
  * the existing exclusive generation job port. */
 export async function generateZoeProjectImage(req:Request,projectId:string,readInput:()=>Promise<unknown>,agent?:Readonly<{userId:string;checkExecution:()=>Promise<void>}>){
-    if(!enforceSameOriginPost(req))throw new MediaPilotError("BUILD_FORBIDDEN",403);
+    if(!enforceSameOriginPost(req))throw new MediaGenerationError("BUILD_FORBIDDEN",403);
     await agent?.checkExecution();
     const authorized=await authorizeLocalCreditMedia(req,projectId,"image");
     const {scope,bound,userId}=authorized;
-    if(agent&&agent.userId!==userId)throw new MediaPilotError("BUILD_FORBIDDEN",403);
+    if(agent&&agent.userId!==userId)throw new MediaGenerationError("BUILD_FORBIDDEN",403);
     const fundingScope=await authorizeLocalCreditMediaStart(authorized,"image");
-    const input=parseMediaPilotInput(await readInput());
+    const input=parseMediaGenerationInput(await readInput());
     const provider=createZoeOpenAiImageProvider({apiKey:process.env.OPENAI_API_KEY!,model:ZOE_OPENAI_IMAGE_MODEL});
     const store=createZoeBuildPrivateR2ObjectStore();
     let reference:ZoeMediaReference|undefined;
@@ -32,15 +32,15 @@ export async function generateZoeProjectImage(req:Request,projectId:string,readI
         ownership:bound.ownership,assetId:input.referenceAssetId,catalog:bound.catalog,store});
       const mime=image?.asset.mimeType;
       if(!image || (mime!=="image/png"&&mime!=="image/jpeg"&&mime!=="image/webp"))
-        throw new MediaPilotError("MEDIA_PILOT_REFERENCE_INVALID",400);
+        throw new MediaGenerationError("MEDIA_REFERENCE_INVALID",400);
       if(image.asset.origin==="uploaded"){
         const {hasSettledUploadedImage}=await import("./zoeUploadedImage");
-        if(!await hasSettledUploadedImage(userId,scope.buildProjectId,input.referenceAssetId))throw new MediaPilotError("MEDIA_PILOT_REFERENCE_INVALID",409);
+        if(!await hasSettledUploadedImage(userId,scope.buildProjectId,input.referenceAssetId))throw new MediaGenerationError("MEDIA_REFERENCE_INVALID",409);
       }
       reference={mimeType:mime,bytes:image.bytes};
     }
     const port=createCreditMeteredImageJobPort({...scope,modelId:provider.model,request:input,fundingScope});
-    const job=await runMediaImagePilot({...port,
+    const job=await runMediaImageGeneration({...port,
       claim:async()=>{await agent?.checkExecution();return port.claim();},
       generate:async()=>{
         await agent?.checkExecution();

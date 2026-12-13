@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 export type DevelopmentMigrationIdentity=Readonly<{ownerKey:string;projectId:string;sourceVersion:number;attemptId:string;snapshotSha256:string}>;
 export type DevelopmentMigrationDrainScope=DevelopmentMigrationIdentity & Readonly<{drainId:string}>;
-type Drain = Readonly<{ id: string; at: number; migration?:DevelopmentMigrationIdentity; phase?:"draining"|"ready"|"executing" }>;
+type Drain = Readonly<{ id: string; at: number; deletionOperationId?:string; migration?:DevelopmentMigrationIdentity; phase?:"draining"|"ready"|"executing" }>;
 const validMigration=(s:DevelopmentMigrationIdentity)=>/^u:[a-f0-9]{64}$/.test(s.ownerKey)&&/^[A-Za-z0-9_-]{4,128}$/.test(s.projectId)&&Number.isSafeInteger(s.sourceVersion)&&s.sourceVersion>=0&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s.attemptId)&&/^[a-f0-9]{64}$/.test(s.snapshotSha256);
 
 /** A start was denied before allocation by the owner/project barrier. */
@@ -48,22 +48,34 @@ export class PreviewProjectDrainRegistry {
     };
   }
 
-  beginDrain(ownerKey: string, projectId: string): string {
+  /** Temporary drains remain exclusive. Durable deletion can retry only with
+   * the same server-generated operation identity; it may never borrow a
+   * temporary snapshot or persistent migration barrier. */
+  beginDrain(ownerKey: string, projectId: string, deletionOperationId?: string): string {
     this.sweep();
     const key = this.key(ownerKey, projectId);
-    if (this.draining.has(key)) throw new Error("Project deletion already in progress.");
+    if (deletionOperationId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deletionOperationId))
+      throw new Error("Invalid deletion operation.");
+    const current = this.draining.get(key);
+    if (current) {
+      if (!current.migration && deletionOperationId !== undefined && current.deletionOperationId === deletionOperationId) {
+        this.draining.set(key, {...current, at: Date.now()});
+        return current.id;
+      }
+      throw new Error("Project deletion already in progress.");
+    }
     if ((this.pending.get(key) ?? 0) > 0) {
       throw new Error("Preview startup in progress; retry project deletion.");
     }
     const id = `drain_${randomUUID()}`;
-    this.draining.set(key, { id, at: Date.now() });
+    this.draining.set(key, { id, at: Date.now(), ...(deletionOperationId ? {deletionOperationId} : {}) });
     return id;
   }
 
   releaseDrain(ownerKey: string, projectId: string, id: string): boolean {
     const key = this.key(ownerKey, projectId);
     const drain = this.draining.get(key);
-    if (!drain || drain.migration || drain.id !== id) return false;
+    if (!drain || drain.migration || drain.deletionOperationId || drain.id !== id) return false;
     this.draining.delete(key);
     return true;
   }

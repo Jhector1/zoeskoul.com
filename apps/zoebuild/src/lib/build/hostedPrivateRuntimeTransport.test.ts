@@ -23,12 +23,15 @@ test("transport streams the original framed bundle and dependencies to only the 
   const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough(),kill:()=>{}});
   child.stdin.on("data",(chunk:Buffer)=>chunks.push(chunk));child.stdin.on("finish",()=>setImmediate(()=>{child.stdout.write(JSON.stringify(receipt));child.emit("close",0);}));return child;
  });
- const result=await invokeHostedPrivateRuntime("owner-123",input,bytes,async()=>new Response("dependency-fixture",{headers:{"content-type":"application/vnd.zoebuild.dependency-tree-v1"}}));
- assert.deepEqual(result,receipt);const frame=Buffer.concat(chunks);assert.ok(frame.subarray(0,20).toString().startsWith(`ZBHOST1\n${bytes.length}\n`));assert.ok(frame.includes(bytes));assert.ok(frame.toString().endsWith("dependency-fixture"));
+ for(const generation of [0n,4n]){
+  chunks.length=0;
+  const result=await invokeHostedPrivateRuntime("owner-123",{...input,expectedGeneration:generation},bytes,async()=>new Response("dependency-fixture",{headers:{"content-type":"application/vnd.zoebuild.dependency-tree-v1"}}));
+  assert.deepEqual(result,receipt);const frame=Buffer.concat(chunks);assert.ok(frame.subarray(0,20).toString().startsWith(`ZBHOST1\n${bytes.length}\n`));assert.ok(frame.includes(bytes));assert.ok(frame.toString().includes(`"expectedGeneration":"${generation}"`));assert.ok(frame.toString().endsWith("dependency-fixture"));
+ }
 }));
-test("wrong owner, generation, source digest and disabled export fail before SSH",async()=>configured(async()=>{
+test("wrong owner, negative generation, source digest and disabled export fail before SSH",async()=>configured(async()=>{
  const source=async()=>{throw Error("unexpected source");};
- await assert.rejects(invokeHostedPrivateRuntime("other-owner",input,bytes,source));await assert.rejects(invokeHostedPrivateRuntime("owner-123",{...input,expectedGeneration:1n},bytes,source));await assert.rejects(invokeHostedPrivateRuntime("owner-123",input,Buffer.from("wrong"),source));process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT="0";await assert.rejects(invokeHostedPrivateRuntime("owner-123",input,bytes,source));assert.equal(h.spawn.mock.calls.length,0);
+ await assert.rejects(invokeHostedPrivateRuntime("other-owner",input,bytes,source));await assert.rejects(invokeHostedPrivateRuntime("owner-123",{...input,expectedGeneration:-1n},bytes,source));await assert.rejects(invokeHostedPrivateRuntime("owner-123",input,Buffer.from("wrong"),source));process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT="0";await assert.rejects(invokeHostedPrivateRuntime("owner-123",input,bytes,source));assert.equal(h.spawn.mock.calls.length,0);
 }));
 
 test("database runtime credential is carried only by the exact authenticated SSH input frame",async()=>configured(async()=>{

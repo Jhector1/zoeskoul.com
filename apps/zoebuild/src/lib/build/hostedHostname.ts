@@ -4,8 +4,8 @@ import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@zoeskoul/db";
 import { productionHostedScope } from "./hostedProductionPolicy";
 
-// PUB3A3 is a development-only reservation foundation. This namespace is
-// intentionally non-public; no DNS, published URL or routing is implied.
+// This is an internal reservation namespace. The production gateway maps the
+// reservation to the configured public domain; the value itself is never a URL.
 export const HOSTED_DEV_DOMAIN = "sites.zoebuild.test";
 const RESERVED = new Set([
   "www", "api", "admin", "auth", "app", "build", "zoebuild", "zoeskoul",
@@ -41,12 +41,6 @@ export function isValidReservation(hostname: string): boolean {
   return /^site-[a-f0-9]{24}$/.test(label) || hostedTitleLabel(label) === label;
 }
 
-export function hostedHostnamePolicyEnabled(): boolean {
-  return process.env.NODE_ENV === "development" && process.env.VERCEL_ENV !== "production"
-    && process.env.ZOEBUILD_PUBLISH_ENABLED === "0"
-    && process.env.ZOEBUILD_HOSTED_HOSTNAMES_ENABLED === "1";
-}
-
 function retryable(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error
     && (error.code === "P2002" || error.code === "P2034");
@@ -62,7 +56,7 @@ export async function reserveHostedHostname(client: PrismaClient, input: Readonl
   ownerId: string; buildProjectId: string;
 }>): Promise<string> {
   const production=productionHostedScope(input.buildProjectId,input.ownerId,process.env);
-  if (!hostedHostnamePolicyEnabled() && production?.ownerId!==input.ownerId) {
+  if (production?.ownerId!==input.ownerId) {
     throw new HostedHostnameError("DISABLED");
   }
   if (!input.ownerId || !input.buildProjectId) throw new HostedHostnameError("NOT_FOUND");

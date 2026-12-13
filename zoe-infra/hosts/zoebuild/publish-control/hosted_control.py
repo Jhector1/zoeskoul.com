@@ -14,7 +14,7 @@ import stat
 import sys
 
 import control
-import pilot
+import publication_runtime as pilot
 
 ALLOWLIST = control.TOOLS / "hosted-projects.json"
 MAX_PROJECTS = 2
@@ -83,30 +83,3 @@ def dispatch(cfg, operation, raw=b""):
     if operation == "status":
         return control.status(cfg)
     raise ValueError("Unsupported hosted operation")
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project")
-    parser.add_argument("operation", choices=("activate", "status", "history", "manage", "fenced-init", "fenced-ack", "fenced-apply"))
-    args = parser.parse_args()
-    # Existing dev-host guard, exact pinned image and operator config validation.
-    legacy = control.configuration()
-    cfg, root = select_project(args.project, legacy, control.read_private(ALLOWLIST), pilot.ROOT)
-    pilot.ROOT = root
-    limit = pilot.MAX_OBJECT + 1 if args.operation == "activate" else 4097 if args.operation == "manage" else 0
-    if args.operation == "fenced-apply":
-        import hosted_fenced_provider as fenced
-        result=fenced.apply_input(cfg,sys.stdin.buffer)
-    else:
-        raw = sys.stdin.buffer.read(limit) if limit else b""
-        result=dispatch(cfg,args.operation,raw)
-    print(json.dumps(result, separators=(",", ":")), flush=True)
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
-        print("HOSTED_CONTROL_FAILED=" + type(exc).__name__, file=sys.stderr, flush=True)
-        raise SystemExit(1)

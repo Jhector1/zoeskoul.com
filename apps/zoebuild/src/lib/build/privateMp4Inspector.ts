@@ -1,14 +1,14 @@
 /** Bounded ISO BMFF inspection for generated, non-fragmented MP4 only.
  * No native decoder, network fetch, external data reference or filesystem I/O.
  * Structural admission, not proof that every compressed frame decodes. */
-import {BuildMediaStorageError,PRIVATE_VIDEO_PILOT_MAX_BYTES} from "@zoeskoul/build-application";
+import {BuildMediaStorageError,PRIVATE_VIDEO_MAX_BYTES} from "@zoeskoul/build-application";
 type Box={type:string;start:number;end:number};
 // C2PA manifest UUID used by ISO BMFF provenance metadata. Treat its
 // payload as opaque; this does not verify the manifest or its signature.
 const C2PA_UUID=[0xd8,0xfe,0xc3,0xd6,0x1b,0x0e,0x48,0x3c,0x92,0x97,0x58,0x28,0x87,0x7e,0xc4,0x81] as const;
 const invalid=():never=>{throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_STRUCTURE_INVALID");};
 export function inspectPrivateMp4(bytes:Uint8Array) {
-  if(!(bytes instanceof Uint8Array)||bytes.length<32||bytes.length>PRIVATE_VIDEO_PILOT_MAX_BYTES)return invalid();
+  if(!(bytes instanceof Uint8Array)||bytes.length<32||bytes.length>PRIVATE_VIDEO_MAX_BYTES)return invalid();
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   let count=0;
   function u32(p:number,end:number){if(p<0||p+4>end)return invalid();return view.getUint32(p);}

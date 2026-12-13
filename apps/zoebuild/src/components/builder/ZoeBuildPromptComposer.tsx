@@ -87,8 +87,6 @@ export function ZoeBuildPromptComposer(props: {
   onCancel?: () => void;
   placeholder?: string;
   variant?: "home";
-  /** Standalone Free chat has no tools, attachments or paid balance. */
-  textOnly?: boolean;
   promptLocked?: boolean;
   messageDraft?: Readonly<{ text: string; reattachMedia: boolean }>;
 }) {
@@ -108,32 +106,32 @@ export function ZoeBuildPromptComposer(props: {
   const billingLocale=segment==="fr"||segment==="ht"?segment:"en";
   const [creditStatus,setCreditStatus]=useState<{label:string; accessInactive:boolean}|null>(null);
   useEffect(()=>{
-    if(props.textOnly){setCreditStatus(null);return;}
     let active=true;
     const reload=async()=>{
       try{
         const response=await fetch("/api/billing/credits",{credentials:"same-origin",cache:"no-store"});
         if(!response.ok){if(active)setCreditStatus(null);return;}
-        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
+        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};billingReviews?:{operationalApprovalsRegistered:boolean};localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
         if(!active)return;
         if(data.unit!=="ledger_unit"){setCreditStatus(null);return;}
         const units=(BigInt(data.subscriptionAvailableUnits)+BigInt(data.purchasedAvailableUnits)).toString();
         const localText = data.localTextAcceptance;
-        const credits=localText?.funding === "free" && BigInt(units)===0n ? (localText.freeAvailableUnits===null?"Unavailable":formatCustomerCredits(localText.freeAvailableUnits,billingLocale)) : formatCustomerCredits(units,billingLocale);
+        const free = data.freeAccount;
+        const credits=free ? (free.availableUnits===null?"Unavailable":formatCustomerCredits(free.availableUnits,billingLocale)) : formatCustomerCredits(units,billingLocale);
         const localAvailable = localText?.state === "ready" && (props.variant === "home" ? localText.website : localText.chat || localText.edit || localText.website);
-        const accessInactive = localText ? !localAvailable : props.variant === "home" ? data.aiAccess?.canGenerateWithAi === false : data.aiAccess?.canEditWithAi === false;
+        const accessInactive = localText ? !localAvailable : free ? !(props.variant === "home" ? data.freeTextAccess?.website : (data.freeTextAccess?.chat || data.freeTextAccess?.edit || data.freeTextAccess?.website)) : props.variant === "home" ? data.aiAccess?.canGenerateWithAi !== true : data.aiAccess?.canEditWithAi !== true;
         const meteringLabel = localAvailable ? "local text setup ready" : data.meteringStatus === "not_activated"
           ? "metering not active"
           : data.meteringStatus === "activation_incomplete"
             ? "AI spending setup incomplete"
-            : "metering status unverified";
+            : data.billingReviews?.operationalApprovalsRegistered ? "metered AI" : "AI spending setup incomplete";
         setCreditStatus({label:`${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "AI access inactive" : meteringLabel}`,accessInactive});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
     window.addEventListener("focus",onFocus);
     return ()=>{active=false;window.removeEventListener("focus",onFocus);};
-  },[billingLocale, props.variant, props.textOnly, requestActive]);
+  },[billingLocale, props.variant, requestActive]);
   const [recording, setRecording] = useState(false);
   const [promptError, setPromptError] =
     useState<string | null>(null);
@@ -313,7 +311,6 @@ export function ZoeBuildPromptComposer(props: {
 
     if (submitInFlightRef.current) return;
     if (props.requestPhase || props.promptLocked) return;
-    if(props.textOnly && files.length) return;
     const prompt = value.trim();
     if (!prompt && files.length === 0) return;
     const submittedRevision = draftRevisionRef.current;
@@ -395,7 +392,7 @@ export function ZoeBuildPromptComposer(props: {
       }}
       placeholder={props.placeholder ?? ""}
       rows={1}
-      aria-label={props.textOnly?"Ask Zoé a question":"Tell Zoé what you want to build"}
+      aria-label="Tell Zoé what you want to build"
       readOnly={props.promptLocked}
     />
   );
@@ -500,15 +497,15 @@ export function ZoeBuildPromptComposer(props: {
         {attachedMedia}
         {feedback}
         <div className={composerStyles.composerRow}>
-          {!props.textOnly&&mediaInput}
-          {!props.textOnly&&<div className={composerStyles.leadingAction}>{addMedia}</div>}
+          {mediaInput}
+          <div className={composerStyles.leadingAction}>{addMedia}</div>
           {promptInput}
           <div className={`zb-composer-actions zb-prompt-actions ${composerStyles.trailingActions}`}>
-            {!props.textOnly&&recordVoice}
+            {recordVoice}
             {buildButton}
           </div>
         </div>
-        {!props.textOnly&&creditStatus ? <p className={composerStyles.creditStatus} aria-live="polite">{creditStatus.label}{" · "}<a className="underline" href={zoeBillingUrl(billingLocale,creditStatus.accessInactive ? "access" : "wallet")} target="_blank" rel="noopener noreferrer">{creditStatus.accessInactive ? "Manage access" : "Billing"} ↗</a></p> : null}
+        {creditStatus ? <p className={composerStyles.creditStatus} aria-live="polite">{creditStatus.label}{" · "}<a className="underline" href={zoeBillingUrl(billingLocale,creditStatus.accessInactive ? "access" : "wallet")} target="_blank" rel="noopener noreferrer">{creditStatus.accessInactive ? "Manage access" : "Billing"} ↗</a></p> : null}
       </form>
     </div>
   );

@@ -6,7 +6,8 @@ import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 type LedgerActivity={kind:string;availableDeltaUnits:string;reservedDeltaUnits:string;at:string};
 type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   purchasedAvailableUnits:string;reservedUnits:string;walletFrozen:boolean;
-  meteringStatus:"not_activated"|"activation_incomplete";
+  meteringStatus:"not_activated"|"activation_incomplete"|"required";
+  freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};
   creditTopUpsAvailable:false;activity:LedgerActivity[];
   aiAccess:{canGenerateWithAi:boolean;canEditWithAi:boolean};
   localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean};
@@ -30,7 +31,7 @@ export default function AiCreditsPanel({locale}:{locale:string}){
     const timer=window.setInterval(onFocus,60000);window.addEventListener("focus",onFocus);
     return ()=>{window.clearInterval(timer);window.removeEventListener("focus",onFocus);};},[reload]);
   const paidUnits=snapshot ? BigInt(snapshot.subscriptionAvailableUnits)+BigInt(snapshot.purchasedAvailableUnits) : 0n;
-  const showFree=snapshot?.localTextAcceptance?.funding==="free"&&paidUnits===0n;
+  const showFree=Boolean(snapshot?.freeAccount);
   return <section aria-labelledby="zoebuild-ai-credit-heading" className="min-w-0 space-y-1 border-t border-current/15">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -43,11 +44,11 @@ export default function AiCreditsPanel({locale}:{locale:string}){
     {snapshot&&<>
       <div>
         <div className="flex flex-wrap items-baseline gap-1">
-          <span className="text-base font-normal tabular-nums">{showFree ? (snapshot.localTextAcceptance?.freeAvailableUnits==null?"Unavailable":formatCustomerCredits(snapshot.localTextAcceptance.freeAvailableUnits,locale)) : formatCustomerCredits(paidUnits.toString(),locale)}</span>
+          <span className="text-base font-normal tabular-nums">{showFree ? (snapshot.freeAccount?.availableUnits==null?"Unavailable":formatCustomerCredits(snapshot.freeAccount!.availableUnits!,locale)) : formatCustomerCredits(paidUnits.toString(),locale)}</span>
           <span className="text-xs opacity-70">{showFree?"Free monthly credits available":"available"}</span>
         </div>
       </div>
-      <p className="text-xs opacity-75">{snapshot.localTextAcceptance ? (snapshot.localTextAcceptance.state==="ready"?"Local text setup ready":"Local text setup unavailable")+" · Production approval pending" : <>{!snapshot.aiAccess.canGenerateWithAi&&!snapshot.aiAccess.canEditWithAi?"AI access inactive · ":""}{snapshot.meteringStatus==="not_activated"?"Metering inactive":"Live AI approval pending"}</>}</p>
+      <p className="text-xs opacity-75">{snapshot.localTextAcceptance ? (snapshot.localTextAcceptance.state==="ready"?"Local text setup ready":"Local text setup unavailable")+" · Production approval pending" : <>{!(snapshot.freeTextAccess?.chat||snapshot.freeTextAccess?.website||snapshot.freeTextAccess?.edit||snapshot.aiAccess.canGenerateWithAi||snapshot.aiAccess.canEditWithAi)?"AI access inactive · ":""}{snapshot.meteringStatus==="not_activated"?"Metering inactive":snapshot.billingReviews.operationalApprovalsRegistered?"Metered AI":"AI spending setup incomplete"}</>}</p>
       {snapshot.walletFrozen&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-sm">AI credit spending is temporarily restricted. Contact support before trying again.</p>}
       <details className="border-t border-current/10 pt-1 text-xs" aria-label="Credit activity and account details">
         <summary className="cursor-pointer font-normal">Activity & access details</summary>
@@ -77,7 +78,7 @@ export default function AiCreditsPanel({locale}:{locale:string}){
             <p>Account grants — AI editing access: <strong>{snapshot.aiAccess.canEditWithAi?"Active":"Not active"}</strong> · Project generation: <strong>{snapshot.aiAccess.canGenerateWithAi?"Active":"Not active"}</strong></p>
             {snapshot.localTextAcceptance && <p className="mt-2">Local text admission: chat {snapshot.localTextAcceptance.chat?"eligible":"unavailable"} · planning {snapshot.localTextAcceptance.website?"eligible":"unavailable"} · editing {snapshot.localTextAcceptance.edit?"eligible":"unavailable"}. Individual requests still require project authorization, available credits and provider success. Media pricing approval remains separate.</p>}
             <p className="mt-2">Reviewed model billing profiles: {snapshot.billingReviews.modelProfilesRegistered?"Registered":"Not registered"} · Operational approvals: {snapshot.billingReviews.operationalApprovalsRegistered?"Registered":"Not registered"}</p>
-            <p className="mt-2">{snapshot.meteringStatus==="not_activated"?"AI credit spending is not yet activated; editing access does not require purchasing credits.":"AI credit enforcement is configured, but live AI execution approval is incomplete."}</p>
+            <p className="mt-2">{snapshot.meteringStatus==="not_activated"?"AI credit spending is not yet activated; editing access does not require purchasing credits.":"AI credit enforcement is configured. Each request must pass current access and billing checks."}</p>
             <p className="mt-2">Subscriptions grant feature access; credits pay for approved metered AI usage. Credits do not unlock Pro features, and available credits do not authorize an unapproved paid AI operation.</p>
           </div>
         </div>

@@ -1,3 +1,4 @@
+import publication_development as development
 """Local fixture tests. No Docker, SSH, DNS, or deployment side effects."""
 import contextlib
 import json
@@ -8,7 +9,8 @@ from unittest.mock import patch
 
 import control
 import hosted_control as hosted
-import pilot
+import publication_runtime as pilot
+import publication_image_smoke as runtime_fixture
 
 
 class HostedTests(unittest.TestCase):
@@ -24,8 +26,8 @@ class HostedTests(unittest.TestCase):
         self.cfg = {'projectId': 'legacy-project', 'image': 'ghcr.io/jhector1/zoeskoul-publish-pilot@sha256:'+'a'*64, 'revision':'b'*40}
         self.allow = {'projectIds': ['project-alpha', 'project-beta']}
         self.receipts = {}
-        self.start(patch.object(pilot, 'deploy', side_effect=self.deploy))
-        self.start(patch.object(pilot, 'load_deployment', side_effect=self.load))
+        self.start(patch.object(development, 'deploy', side_effect=self.deploy))
+        self.start(patch.object(development, 'load_deployment', side_effect=self.load))
         self.smoke = self.start(patch.object(pilot, 'smoke'))
         self.start(patch.object(pilot, 'fetch', return_value=(200,'text/html','',b'<html><body>ok</body></html>')))
 
@@ -46,7 +48,7 @@ class HostedTests(unittest.TestCase):
         return ['mock-docker'], digest, self.receipts[(pilot.ROOT,digest)]
 
     def bundle(self, project, version=1):
-        raw,_ = pilot.fixture(); value = json.loads(raw)
+        raw,_ = runtime_fixture.fixture(); value = json.loads(raw)
         value['buildProjectId'] = project; value['sourceVersion'] = version
         return json.dumps(value).encode()
 

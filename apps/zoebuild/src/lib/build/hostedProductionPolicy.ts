@@ -10,10 +10,7 @@ function originHost(origin:string|undefined):string|null {
   return m[1].length<=253 && labels.length>=2 && labels.every(l=>LABEL.test(l)&&!l.startsWith("xn--")) && SUFFIX.has(labels[labels.length-1]) ? m[1]:null;
 }
 export function productionHostedConfig(env:HostedEnv) {
-  if(env.NODE_ENV!=="production" || env.ZOEBUILD_HOSTED_FENCED_PRODUCTION!=="1" || !["0","false"].includes(env.ZOEBUILD_PUBLISH_ENABLED??"") || env.ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY!=="1") return null;
-  // Do not silently broaden a previously selected operator configuration.
-  if(env.ZOEBUILD_HOSTED_PRODUCTION_OWNER||env.ZOEBUILD_HOSTED_PRODUCTION_PROJECT)return null;
-  if(env.ZOEBUILD_HOSTED_PUBLISH_DEV==="1"||env.ZOEBUILD_HOSTED_FENCED_DEV==="1"||env.ZOEBUILD_PRIVATE_PUBLISH_AUTOMATION==="1") return null;
+  if(env.NODE_ENV!=="production" || env.ZOEBUILD_HOSTED_FENCED_PRODUCTION!=="1" || env.ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY!=="1") return null;
   const publicOrigin=env.ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN??"", controlOrigin=env.ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN??"";
   const domain=originHost(publicOrigin), control=originHost(controlOrigin);
   if(!domain||!control||domain.split(".").length!==2||domain===control.split(".").slice(-2).join(".")) return null;
