@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import {hasCandidateCommerceTransport,parseCandidateCommerceScope,parseBrowserFunctionalChecks,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 import { assertTanstackWorkerBuildRequest } from "./tanstackWorkerBuildPolicy.js";
-import { createWorkspace } from "../workspace/createWorkspace.js";
+import { createWorkspace, ensureWorkspaceRuntimeFiles } from "../workspace/createWorkspace.js";
 import { cleanupWorkspaceNow } from "../workspace/cleanupWorkspace.js";
 import { ensureWorkspaceWritableForShellUser } from "../workspace/workspacePermissions.js";
 import { executeBuildStep } from "./executeProductionBuild.js";
@@ -216,7 +216,14 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       return {kind:"database-compiler" as const,receipt:Object.freeze({state:"database-compiler-verified-unpromoted" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId:compilerScope.attemptId,snapshotSha256})};
     }
     if(retained)reportProgress?.("artifact");
-    const artifact = retained ? await timed("compiled-candidate-restore",()=>restoreStandaloneCompiledCandidate(retained,workspaceDir)) : await timed("artifact",()=>readTanstackWorkerArtifact(workspaceDir));
+    const artifact = retained ? await timed("compiled-candidate-restore",async()=>{
+      // A cache hit restores only compiler outputs, not the dependency mount
+      // destination normally created by a writable compiler sandbox. Prepare
+      // the trusted directory before any read-only runtime container exists.
+      // Never copy dependencies or make the runtime workspace writable.
+      await ensureWorkspaceRuntimeFiles(workspaceDir,["node_modules"]);
+      return restoreStandaloneCompiledCandidate(retained,workspaceDir);
+    }) : await timed("artifact",()=>readTanstackWorkerArtifact(workspaceDir));
     const commerceScope=commerceVerificationId?parseCandidateCommerceScope({actorKey:ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,verificationId:commerceVerificationId,snapshotSha256}):null;
     if(commerceVerificationId&&(!general||!commerceScope||verificationRuntime?.debugNext||!hasCandidateCommerceTransport(request.files)))throw Error("Candidate commerce scope denied.");
         const verifyBrowser: Parameters<typeof runTanstackWorkerRuntimeSmoke>[0]["verifyBrowser"] =

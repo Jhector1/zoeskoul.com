@@ -3,8 +3,8 @@ import {createHash} from "node:crypto";
 import {STANDALONE_RENDER_SMOKE_CHECKS,type ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 import {PROJECT_DEPENDENCY_APPROVAL_PATH} from "@zoeskoul/build-preparation";
 import {TrustedProductionBuildStepFailure} from "./productionBuildStepFailure.js";
-const mock=vi.hoisted(()=>({workspace:vi.fn(async()=>"/fixture/workspace"),permissions:vi.fn(async()=>{}),cleanup:vi.fn(async()=>{}),build:vi.fn(async(_args:{command:readonly string[]})=>{}),prisma:vi.fn(async()=>{}),authorize:vi.fn(),release:vi.fn(),write:vi.fn(async()=>{}),clear:vi.fn(async()=>{}),artifact:vi.fn(),smoke:vi.fn(),migration:vi.fn(),layerIdentity:undefined as string|undefined,collect:vi.fn(),remember:vi.fn(),take:vi.fn(),restore:vi.fn(),key:vi.fn(()=>"compiled-key")}));
-vi.mock("../workspace/createWorkspace.js",()=>({createWorkspace:mock.workspace}));
+const mock=vi.hoisted(()=>({workspace:vi.fn(async()=>"/fixture/workspace"),mountpoints:vi.fn(async(_root:string,_dirs:string[])=>{}),permissions:vi.fn(async()=>{}),cleanup:vi.fn(async()=>{}),build:vi.fn(async(_args:{command:readonly string[]})=>{}),prisma:vi.fn(async()=>{}),authorize:vi.fn(),release:vi.fn(),write:vi.fn(async()=>{}),clear:vi.fn(async()=>{}),artifact:vi.fn(),smoke:vi.fn(),migration:vi.fn(),layerIdentity:undefined as string|undefined,collect:vi.fn(),remember:vi.fn(),take:vi.fn(),restore:vi.fn(),key:vi.fn(()=>"compiled-key")}));
+vi.mock("../workspace/createWorkspace.js",()=>({createWorkspace:mock.workspace,ensureWorkspaceRuntimeFiles:mock.mountpoints}));
 vi.mock("../workspace/cleanupWorkspace.js",()=>({cleanupWorkspaceNow:mock.cleanup}));
 vi.mock("../workspace/workspacePermissions.js",()=>({ensureWorkspaceWritableForShellUser:mock.permissions}));
 vi.mock("./executeProductionBuild.js",()=>({executeBuildStep:mock.build}));
@@ -73,6 +73,27 @@ describe("exact compiler-only Worker",()=>{
   const receipt=await executeTanstackWorkerVerificationRuntime({...request,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS},scope.ownerKey,plan);
   expect(receipt.state).toBe("database-runtime-smoke-verified-unpromoted");expect(mock.prisma).not.toHaveBeenCalled();expect(mock.build).not.toHaveBeenCalled();
   expect(mock.restore).toHaveBeenCalledWith(candidate,"/fixture/workspace");expect(mock.smoke).toHaveBeenCalledWith(expect.objectContaining({artifact,databaseRuntime:plan}));
+  expect(mock.mountpoints).toHaveBeenCalledExactlyOnceWith("/fixture/workspace",["node_modules"]);
+  expect(mock.mountpoints.mock.invocationCallOrder[0]).toBeLessThan(mock.restore.mock.invocationCallOrder[0]!);
+  expect(mock.restore.mock.invocationCallOrder[0]).toBeLessThan(mock.smoke.mock.invocationCallOrder[0]!);
+ });
+ it("fails closed before runtime or restore when cached mountpoint preparation rejects",async()=>{
+  mock.layerIdentity="d".repeat(64);mock.take.mockReturnValue({artifactSha256:"e".repeat(64)});
+  mock.mountpoints.mockRejectedValueOnce(Error("Unsafe workspace runtime directory"));
+  const plan={scope,openRuntimeBinding:vi.fn()};
+  await expect(executeTanstackWorkerVerificationRuntime({...request,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS},scope.ownerKey,plan)).rejects.toThrow("Unsafe workspace runtime directory");
+  expect(mock.restore).not.toHaveBeenCalled();expect(mock.smoke).not.toHaveBeenCalled();expect(plan.openRuntimeBinding).not.toHaveBeenCalled();
+  expect(mock.prisma).not.toHaveBeenCalled();expect(mock.build).not.toHaveBeenCalled();
+  expect(mock.cleanup).toHaveBeenCalledOnce();expect(mock.release).toHaveBeenCalledOnce();expect(mock.clear).toHaveBeenCalledOnce();
+ });
+ it("keeps the cache-miss compiler path unchanged",async()=>{
+  mock.layerIdentity="d".repeat(64);mock.take.mockReturnValue(null);
+  const artifact={sha256:"e".repeat(64)};mock.artifact.mockResolvedValue(artifact);
+  mock.smoke.mockResolvedValue({state:"passed",browserSmoke:"passed",standaloneRenderSmoke:true,artifactSha256:artifact.sha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2});
+  const receipt=await executeTanstackWorkerVerificationRuntime({...request,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS},scope.ownerKey,{scope,openRuntimeBinding:vi.fn()});
+  expect(receipt.state).toBe("database-runtime-smoke-verified-unpromoted");
+  expect(mock.mountpoints).not.toHaveBeenCalled();expect(mock.restore).not.toHaveBeenCalled();expect(mock.prisma).toHaveBeenCalledOnce();expect(mock.build).toHaveBeenCalledTimes(2);
+
  });
  it("does not publish a compiled candidate when strict workspace cleanup fails",async()=>{
   mock.layerIdentity="d".repeat(64);mock.collect.mockResolvedValue({artifactSha256:"e".repeat(64)});mock.cleanup.mockRejectedValueOnce(Error("cleanup failed"));
