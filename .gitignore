@@ -120,3 +120,7 @@ apps/web/.playwright/
 !zoe-infra/hosts/runner/gateway/.env.example
 !zoe-infra/hosts/runner/zoebuild/.env.example
 !zoe-infra/hosts/runner/zoeskoul-learning/.env.example
+
+# ZoeBuild source directories are not build artifacts.
+!/apps/zoebuild/src/**/build/
+!/apps/zoebuild/src/**/build/**
