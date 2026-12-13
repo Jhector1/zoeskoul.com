@@ -1189,3 +1189,61 @@ it("restores a flat route with an excess parent import and exposes exact repair 
  generate:async(request,step)=>{expect(step).toBe(12);expect(request.user).toContain("LOCAL_IMPORT_PATH");expect(request.user).toContain("Existing target: ../lib/commerce.");return{text:call("propose",{summary:"Repair route",edits:[repaired]})};}});
  expect(builds).toBe(1);expect(result.steps).toBe(13);expect(durable).toMatchObject({phase:"proposal-ready",stagedEdits:[lib,repaired]});expect(initial.stagedEdits).toEqual([lib,route]);
 });
+
+it("offers exact early syntax repair pages before a standalone compiler proposal, then continues implementation",async()=>{
+  const home="src/routes/index.tsx",original="export const Route = 1;",path="src/server/inventory.server.ts";
+  // A malformed nested filter near the end of a large staged file, as in
+  // an early draft that has not yet submitted a standalone compiler proposal.
+  const bad='where: search ? { OR: [{ items: { some: { OR: [{ sku: { contains: search } }] } } ] } : undefined,';
+  const good=bad.replace('} } ]','} } } ]');
+  const draft={path,content:"/*"+"x".repeat(18000)+"*/\nexport function listSales(search:string){ return query({\n"+bad+"\n}); }",create:true};
+  const unrelated={path:"src/styles.css",content:"/* retained */\n".repeat(3000),create:true};
+  const restored:ZoeAgentCheckpointState={sourceScope:"standalone-draft",phase:"working",nextStep:12,stagedEdits:[draft,unrelated],fullyReadPaths:[home],inspected:[[home,[{start:0,end:original.length}]]],responseCorrections:0,observations:[{action:"patch",arguments:{},response:{error:"PATCH_ANCHOR_MISSING"}}]};
+  let durable=structuredClone(restored);const calls:number[]=[];
+  await expect(runZoeProjectAgent({workspace:workspace({[home]:original}),project:{title:"App",stackId:"tanstack-start-v1",sourceVersion:0,activePath:home},userRequest:"Build complete app",conversation:[],system:"Implement",sourceScope:"standalone-draft",contextPayloadBytes:32*1024,restoreCheckpoint:restored,resumeCheckpoint:true,validateCandidate:()=>null,checkpoint:async state=>{durable=structuredClone(state);},generate:async(request,step)=>{
+    calls.push(step);if(step===14)throw Error("fixture stops after two actions");const context=JSON.parse(request.user);
+    if(step===12){
+      expect(context.currentSyntaxDiagnostics[0].path).toBe(path);
+      const page=context.compilerRepairSourcePages.find((p:{path:string;content:string})=>p.path===path&&p.content.includes(bad));
+      expect(page).toBeDefined();expect(page.sha256).toBe(createHash("sha256").update(draft.content).digest("hex"));
+      expect(draft.content.slice(page.offset,page.offset+page.content.length)).toBe(page.content);
+      return {text:call("patch",{patches:[{path,before:bad,after:good,offset:page.offset+page.content.indexOf(bad),sha256:page.sha256}]})};
+    }
+    expect(context.currentSyntaxDiagnostics).toEqual([]);expect(context.compilerRepairSourcePages).toBeUndefined();
+    return {text:call("stage",{edits:[{path:"src/server/additional.server.ts",content:"export const remaining = true;",create:true}]})};
+  }})).rejects.toThrow("fixture stops after two actions");
+  expect(calls).toEqual([12,13,14]);expect(durable.nextStep).toBe(14);
+  expect(durable.stagedEdits.find(x=>x.path===path)?.content).toBe(draft.content.replace(bad,good));
+  expect(durable.stagedEdits.find(x=>x.path===unrelated.path)).toEqual(unrelated);
+  expect(durable.stagedEdits.some(x=>x.path==="src/server/additional.server.ts")).toBe(true);
+  expect(durable.observations.some(x=>x.action==="standalone-draft-prepared")).toBe(false);
+});
+
+it("switches from failed exact patch and redundant inspection to a permitted complete-file repair within the same ordinal budget",async()=>{
+ const home="src/routes/index.tsx",path="src/server/service.server.ts",source="export const Route = 1;";
+ const draft={path,content:"export const service = ;",create:true},sibling={path:"src/server/other.server.ts",content:"export const retained = true;",create:true};
+ const fixed={...draft,content:"export const service = 1;"};
+ const restored:ZoeAgentCheckpointState={sourceScope:"standalone-draft",phase:"working",nextStep:0,stagedEdits:[draft,sibling],fullyReadPaths:[home],inspected:[[home,[{start:0,end:source.length}]]],responseCorrections:0,observations:[]};
+ let durable=restored;const calls:number[]=[];
+ await expect(runZoeProjectAgent({workspace:workspace({[home]:source}),project:{title:"App",stackId:"tanstack-start-v1",sourceVersion:2,activePath:home},userRequest:"Build complete app",conversation:[],system:"Implement",sourceScope:"standalone-draft",contextPayloadBytes:64*1024,restoreCheckpoint:restored,resumeCheckpoint:true,maxSteps:4,validateCandidate:()=>null,checkpoint:async state=>{durable=structuredClone(state);},generate:async(request,step)=>{
+  calls.push(step);const context=JSON.parse(request.user);
+  if(step===0)return{text:call("patch",{patches:[{path,before:"absent",after:"1",offset:-1,sha256:""}]})};
+  if(step===1){expect(context.repairStrategy).toMatchObject({kind:"syntax",patchRecovery:{error:"PATCH_ANCHOR_MISSING",sourcePage:{content:draft.content}}});return{text:call("read_staged",{path,offset:0,limit:24000})};}
+  if(step===2){expect(context.repairStrategy).toMatchObject({mode:"change-repair-method"});expect(durable.stagedEdits).toEqual([draft,sibling]);return{text:call("stage",{edits:[fixed]})};}
+  expect(context.currentSyntaxDiagnostics).toEqual([]);expect(context.repairStrategy).toBeUndefined();
+  return{text:call("stage",{edits:[{path:"src/server/remaining.server.ts",content:"export const implemented = true;",create:true}]})};
+ }})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE"});
+ expect(calls).toEqual([0,1,2,3]);expect(durable.nextStep).toBe(4);expect(durable.stagedEdits).toEqual([fixed,sibling,{path:"src/server/remaining.server.ts",content:"export const implemented = true;",create:true}]);
+});
+
+it("keeps the original no-progress guard when the model ignores the repair strategy",async()=>{
+ const home="src/routes/index.tsx",path="src/server/service.server.ts",source="export const Route = 1;";
+ const draft={path,content:"export const service = ;",create:true};
+ const restored:ZoeAgentCheckpointState={sourceScope:"standalone-draft",phase:"working",nextStep:0,stagedEdits:[draft],fullyReadPaths:[home],inspected:[[home,[{start:0,end:source.length}]]],responseCorrections:0,observations:[]};
+ let durable=restored;const calls:number[]=[];
+ await expect(runZoeProjectAgent({workspace:workspace({[home]:source}),project:{title:"App",stackId:"tanstack-start-v1",sourceVersion:2,activePath:home},userRequest:"Build complete app",conversation:[],system:"Implement",sourceScope:"standalone-draft",contextPayloadBytes:64*1024,restoreCheckpoint:restored,resumeCheckpoint:true,maxSteps:8,validateCandidate:()=>null,checkpoint:async state=>{durable=structuredClone(state);},generate:async(request,step)=>{
+  calls.push(step);if(step===2)expect(JSON.parse(request.user).repairStrategy.mode).toBe("change-repair-method");
+  return{text:call("read_staged",{path,offset:0,limit:24000})};
+ }})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE",progress:{madeProgress:false}});
+ expect(calls).toEqual([0,1,2]);expect(durable.nextStep).toBe(3);expect(durable.stagedEdits).toEqual([draft]);
+});

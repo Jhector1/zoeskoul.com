@@ -187,7 +187,12 @@ export function compactZoeAgentContext(request: AiJsonRequest, targetUserBytes: 
   // the compiler locations before optional conversation/history. Never truncate
   // a location page into a prefix that no longer contains the reported code.
   if(compilerRepair){
-    for(const page of array(full.compilerRepairSourcePages))addArray("compilerRepairSourcePages",page);
+    const pages=array(full.compilerRepairSourcePages);
+    for(const page of pages)addArray("compilerRepairSourcePages",page);
+    // For an early syntax rejection the current diagnostic and at least its
+    // first exact location page must travel together. Fail before dispatch
+    // rather than pay for a context that cannot show the known repair site.
+    if(array(full.currentSyntaxDiagnostics).length&&pages.length&&!array(compact.compilerRepairSourcePages).includes(pages[0]))return null;
   }
   // Chat history is useful, but never spend the source budget on it before
   // the exact tool result requested by the model. The original task is fixed.
@@ -212,6 +217,7 @@ export function compactZoeAgentContext(request: AiJsonRequest, targetUserBytes: 
   // page indefinitely, even though the model repeatedly pays to request it.
   const staged=array(full.currentStagedSources);
   const repairTargets=new Set<string>();
+  if(compilerRepair)for(const page of array(full.compilerRepairSourcePages))if(record(page)&&typeof page.path==="string")repairTargets.add(page.path);
   if(compilerRepair&&latestVerification>=0){
     const rejection=observations[latestVerification];
     if(record(rejection)&&record(rejection.response))for(const d of array(rejection.response.diagnostics))if(record(d)&&typeof d.path==="string")repairTargets.add(d.path);

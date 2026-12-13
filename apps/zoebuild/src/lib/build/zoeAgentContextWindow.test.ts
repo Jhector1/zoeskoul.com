@@ -222,3 +222,24 @@ it("recovers complete current route and draft source from a checkpoint with an o
   expect(paid).toBe(1);expect(budget.maxUserBytes).toBeGreaterThan(23654);
   expect(original.user).toBe(JSON.stringify(full));
 });
+
+it("retains current early syntax locations and exact repair text together under compaction",()=>{
+  const path="src/server/service.ts",content="/*"+"x".repeat(25000)+"*/\nconst broken = ;";
+  const diagnostics=[{path,line:2,column:16,code:"TS1109",message:"Expression expected."}];
+  const pages=standaloneCompilerRepairSourcePages(diagnostics,new Map([[path,{content}]]));
+  const request=fixture(),context=JSON.parse(request.user);
+  context.currentSyntaxDiagnostics=diagnostics;context.compilerRepairSourcePages=pages;
+  context.currentStagedSources=[{path,content,create:true,nextOffset:null}];
+  const full={...request,user:JSON.stringify(context)};
+  const packed=compactZoeAgentContext(full,12000)!;const actual=JSON.parse(packed.user);
+  expect(actual.currentSyntaxDiagnostics).toEqual(diagnostics);expect(actual.compilerRepairSourcePages).toEqual(pages);
+  expect(actual.compilerRepairSourcePages[0].content).toContain("const broken = ;");
+  // If a smaller envelope fits diagnostic metadata but not the first page,
+  // refuse the reduced request rather than dispatch without its repair site.
+  let successes=0,refusals=0;
+  for(let budget=1000;budget<6000;budget+=100){
+    const reduced=compactZoeAgentContext(full,budget);
+    if(reduced){expect(JSON.parse(reduced.user).compilerRepairSourcePages[0]).toEqual(pages[0]);successes++;}else refusals++;
+  }
+  expect(successes).toBeGreaterThan(0);expect(refusals).toBeGreaterThan(0);
+});

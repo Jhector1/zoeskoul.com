@@ -33,3 +33,10 @@ describe("exact source-bound patch selection",()=>{
   expect(applyZoeExactSourcePatches(text,[p(0,158,"y","x",zoeSourceSha256(text))])).toEqual({content:text.slice(0,158)+"y "});
  });
 });
+
+it("returns current exact matches for stale, mismatched and missing anchors without changing bytes",()=>{
+ const stale=applyZoeExactSourcePatches(source,[p(0,offsets[0]!,"new","old","0".repeat(64))]);
+ expect(stale).toMatchObject({error:"PATCH_SOURCE_STALE",sha256:hash,matchingOffsets:offsets,moreMatches:false});
+ expect(applyZoeExactSourcePatches(source,[p(0,offsets[0]!+1)])).toMatchObject({error:"PATCH_RANGE_MISMATCH",sha256:hash,matchingOffsets:offsets});
+ expect(applyZoeExactSourcePatches(source,[anchor(0,"absent","new")])).toMatchObject({error:"PATCH_ANCHOR_MISSING",matchingOffsets:[],sha256:hash});
+});

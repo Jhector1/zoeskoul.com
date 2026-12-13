@@ -27,8 +27,8 @@ export function applyZoeExactSourcePatches(source:string,patches:readonly ZoeExa
   let end=0;
   for(const p of ordered){
    if(p.offset<0)return fail("PATCH_SELECTOR_MIXED",p,{instruction:"Use only explicit ranges or only unique anchors per file in one action."});
-   if(p.sha256!==fingerprint)return fail("PATCH_SOURCE_STALE",p,{instruction:"Inspect the current file and use its current sha256. Never guess a fingerprint."});
-   if(p.offset>source.length||p.before.length>source.length-p.offset||splitSurrogate(source,p.offset)||splitSurrogate(source,p.offset+p.before.length)||source.slice(p.offset,p.offset+p.before.length)!==p.before)return fail("PATCH_RANGE_MISMATCH",p,{instruction:"Offset is a zero-based UTF-16 position in the pre-action file; before must exactly match that range."});
+   if(p.sha256!==fingerprint)return fail("PATCH_SOURCE_STALE",p,{...matches(source,p.before),instruction:"Inspect the current file and use its current sha256. Never guess a fingerprint."});
+   if(p.offset>source.length||p.before.length>source.length-p.offset||splitSurrogate(source,p.offset)||splitSurrogate(source,p.offset+p.before.length)||source.slice(p.offset,p.offset+p.before.length)!==p.before)return fail("PATCH_RANGE_MISMATCH",p,{...matches(source,p.before),instruction:"Offset is a zero-based UTF-16 position in the pre-action file; before must exactly match that range."});
    if(p.offset<end)return fail("PATCH_RANGE_OVERLAP",p);
    end=p.offset+p.before.length;
   }
@@ -45,7 +45,7 @@ export function applyZoeExactSourcePatches(source:string,patches:readonly ZoeExa
  for(const p of patches){
   if(p.offset!==-1)return fail("PATCH_SELECTOR_MIXED",p,{instruction:"Use only explicit ranges or only unique anchors per file in one action."});
   const start=content.indexOf(p.before);
-  if(start<0)return fail("PATCH_ANCHOR_MISSING",p,{instruction:"No changes from this patch batch were retained; inspect the pre-action source."});
+  if(start<0)return fail("PATCH_ANCHOR_MISSING",p,{...matches(source,p.before),instruction:"No changes from this patch batch were retained; inspect the pre-action source."});
   if(content.indexOf(p.before,start+1)>=0)return fail("PATCH_ANCHOR_AMBIGUOUS",p,{...matches(source,p.before),instruction:"No changes from this patch batch were retained. Select the intended occurrence(s) using the returned pre-action offsets and sha256, or read the missing range. Do not blindly replace all occurrences."});
   if(splitSurrogate(content,start)||splitSurrogate(content,start+p.before.length))return fail("PATCH_RANGE_MISMATCH",p);
   content=content.slice(0,start)+p.after+content.slice(start+p.before.length);
