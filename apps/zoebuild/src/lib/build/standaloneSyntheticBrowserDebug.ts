@@ -7,7 +7,7 @@ import {fenceIndependentVerificationDatabase,type Prisma,type PrismaClient} from
 import {configuredStandaloneDatabaseAdmin,verifyStandaloneDatabaseAdmission,type VerificationDatabaseScope,type SyntheticBrowserDebugAdmission} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {readActiveStandaloneRuntimePlan} from "./standaloneActiveRuntimePlan";
 import {assertVerificationAllocationQuiescent,parseRuntimeBrowserRejection,runtimeVerificationPlan} from "./standaloneVerificationRuntimeJournal";
-import {parseExpectedMigrationHistory,verificationMigrationBindingFingerprint,verificationRuntimeBindingFingerprint} from "./standaloneVerificationMigrationJournal";
+import {parseExpectedMigrationHistory,verificationMigrationBindingFingerprint,verificationRuntimeBindingFingerprint,ordinaryMigrationRecoveryBinding,observeFencedVerificationMigrationHistory,migrationRecoveryProof,RECONCILED_FENCED_MIGRATION} from "./standaloneVerificationMigrationJournal";
 import type {ZoeBrowserDebugClaim,ZoeBrowserDebugIdentity} from "./zoeBrowserDebugAgent";
 import type {StandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import type {StandaloneBrowserRepairEvidence} from "./zoeStandaloneBrowserRepair";
@@ -130,7 +130,7 @@ async function confirmRunnerQuiescent(input:RunnerRecoveryScope):Promise<boolean
   return !!reply&&typeof reply==="object"&&isDeepStrictEqual(reply,{ok:true,scope,snapshotSha256:input.snapshotSha256,nonce,state:"verification-workers-quiescent"});
  }catch{return false;}
 }
-type RecoveryDependencies=Readonly<{confirmRunner?:typeof confirmRunnerQuiescent;fenceDatabase?:typeof fenceIndependentVerificationDatabase}>;
+type RecoveryDependencies=Readonly<{confirmRunner?:typeof confirmRunnerQuiescent;fenceDatabase?:typeof fenceIndependentVerificationDatabase;observeMigrationHistory?:typeof observeFencedVerificationMigrationHistory}>;
 /** Both lanes share the same ownership, checkpoint and metering fences. */
 async function assertRecoveryExecution(tx:Prisma.TransactionClient,input:RecoveryInput,oldExecutionId:string,debug?:Readonly<{attemptId:string;sequence:number}>){
  need(UUID.test(oldExecutionId)&&oldExecutionId!==input.executionId);
@@ -196,7 +196,41 @@ async function reconcileAbandonedOrdinaryRuntime(tx:Prisma.TransactionClient,inp
  need(await resolveStandaloneRecoveryGeneration(tx,input,bound,env)===generation+1);
 }
 
-/** Resume-only recovery for prepared verification (ordinary or synthetic). The caller holds a NEW authenticated edit execution
+/** A consumed migration claim without a runtime is an unknown outcome.
+ * Its journal predates the executionId field used by runtime journals. Bind
+ * the claim to the unique terminal edit covering its original start time,
+ * then reuse the existing owner/checkpoint/credit and physical fences. */
+async function reconcileAbandonedOrdinaryMigration(tx:Prisma.TransactionClient,input:RecoveryInput,bound:RecoveryBound,env:RecoveryEnv,generation:number,attemptId:string,row:Prisma.BuildRunGetPayload<Prisma.BuildRunDefaultArgs>,deps:RecoveryDependencies){
+ const m=row.meta,secret=env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;
+ need(row.id===attemptId&&row.buildProjectId===input.projectId&&row.sourceVersion===input.sourceVersion&&row.operation==="migrate"&&row.provider==="zoebuild-verification-migration-v1"&&row.status==="running"&&row.errorCode===null&&row.completedAt===null&&row.startedAt&&Number.isFinite(row.startedAt.getTime())&&m&&typeof m==="object"&&!Array.isArray(m)&&typeof m.resourceId==="string"&&!("recovery" in m)&&typeof secret==="string"&&secret.length>=32);
+ const prior=await tx.buildRun.findMany({where:{buildProjectId:input.projectId,operation:"ai_edit",status:{in:["succeeded","failed","canceled"]},startedAt:{lte:row.startedAt},completedAt:{gte:row.startedAt},AND:[{meta:{path:["kind"],equals:"zoe-agent-execution-v1"}},{meta:{path:["userId"],equals:input.ownerId}},{meta:{path:["operationId"],equals:input.operationId}},{meta:{path:["sourceVersion"],equals:input.sourceVersion}}]},select:{id:true,startedAt:true,completedAt:true},take:2});
+ need(prior.length===1&&prior[0]?.startedAt&&prior[0]?.completedAt&&Number.isFinite(prior[0].startedAt.getTime())&&Number.isFinite(prior[0].completedAt.getTime())&&prior[0].startedAt<=row.startedAt&&prior[0].completedAt>=row.startedAt&&prior[0].completedAt.getTime()<=Date.now());
+ const oldExecutionId=prior[0]!.id;
+ await assertRecoveryExecution(tx,input,oldExecutionId);
+ const admin=configuredStandaloneDatabaseAdmin(env);
+ const allocation=await readRecoveryAllocation(tx,input,attemptId,m.resourceId,admin,new Date(),false);
+ const binding=ordinaryMigrationRecoveryBinding({...input,attemptId},allocation.resource,m,secret);
+ need(binding&&binding.clusterSystemId===admin.fence.applicationSystemId&&row.startedAt.getTime()<=binding.expiresAtMs);
+ await verifyStandaloneDatabaseAdmission(tx,admin);
+ if(!await (deps.confirmRunner??confirmRunnerQuiescent)({...input,attemptId}))throw new StandaloneRuntimeRecoveryPending("RUNNER_RECOVERY_UNCONFIRMED");
+ let historyState:Awaited<ReturnType<typeof observeFencedVerificationMigrationHistory>>;
+ try{
+  await assertVerificationAllocationQuiescent(admin,allocation);
+  // Always close both roles, even when the old allocation TTL has expired.
+  // This is idempotent if a prior platform transaction failed after fencing.
+  await (deps.fenceDatabase??fenceIndependentVerificationDatabase)(admin.connect,admin.fence,{projectId:input.projectId,allocationId:allocation.allocationId});
+  historyState=await (deps.observeMigrationHistory??observeFencedVerificationMigrationHistory)(admin,{...allocation,history:binding.history});
+ }catch{throw new StandaloneRuntimeRecoveryPending("DATABASE_RECOVERY_FENCE_UNCONFIRMED");}
+ need(historyState==="absent"||historyState==="matching"||historyState==="other");
+ await assertRecoveryExecution(tx,input,oldExecutionId);
+ need(!await tx.buildRun.findUnique({where:{id:`runtime:${attemptId}`}}));
+ const done=new Date(),recovery={operationId:input.operationId,checkpointSha256:input.checkpointSha256,executionId:oldExecutionId,historyState};
+ const proof=migrationRecoveryProof({...recovery,attemptId,completedAtMs:done.getTime(),bindingFingerprint:binding.original.bindingFingerprint,history:binding.history},secret);
+ const updated=await tx.buildRun.updateMany({where:{id:attemptId,buildProjectId:input.projectId,sourceVersion:input.sourceVersion,operation:"migrate",provider:row.provider,status:"running",errorCode:null,completedAt:null,startedAt:row.startedAt,meta:{equals:m as Prisma.InputJsonObject}},data:{status:"canceled",errorCode:RECONCILED_FENCED_MIGRATION,completedAt:done,summary:"Interrupted isolated migration fenced; history observed, not verified",meta:{...binding.original,recovery:{...recovery,proof}}}});
+ need(updated.count===1);
+ need(await resolveStandaloneRecoveryGeneration(tx,input,bound,env)===generation+1);
+}
+/** Resume-only recovery for prepared verification (migration, ordinary runtime or synthetic). The caller holds a NEW authenticated edit execution
  * and the exact decrypted, dependency-sealed checkpoint. Old credentials are
  * fenced by expiry or confirmed Runner quiescence and role revocation; both independent role
  * session sets must be empty. The existing selector validates the paired
@@ -218,6 +252,14 @@ export async function reconcileExpiredSyntheticBrowserDebug(client:PrismaClient,
    // The existing resume path consumes the new canonical attempt identity and
    // verifies the same prepared source, without another model proposal.
    return null;
+  }
+
+  if(!parent){
+   const migration=await tx.buildRun.findUnique({where:{id:parentId}});
+   if(migration?.status==="running"){
+    await reconcileAbandonedOrdinaryMigration(tx,input,bound,env,generation,parentId,migration,deps);
+    return null;
+   }
   }
 
   // If the transaction committed but checkpoint reopening was interrupted, use

@@ -2,7 +2,7 @@ import "server-only";
 import type {PrismaClient} from "@zoeskoul/db";
 import {createHash,createHmac} from "node:crypto";
 import type {StandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
-import {verificationRuntimeBindingFingerprint} from "./standaloneVerificationMigrationJournal";
+import {verificationRuntimeBindingFingerprint,ordinaryMigrationRecoveryBinding,migrationRecoveryProof,RECONCILED_FENCED_MIGRATION} from "./standaloneVerificationMigrationJournal";
 import {runtimeEvidenceMatchesPlan,parseRuntimeEvidence,parseRuntimeBrowserRejection,parseRuntimeRelayFailure,CLOSED_RUNTIME_RELAY_FAILURE,runtimeVerificationPlan} from "./standaloneVerificationRuntimeJournal";
 
 type Env=Readonly<Record<string,string|undefined>>;
@@ -116,6 +116,19 @@ export async function resolveStandaloneRecoveryGeneration(client:Pick<PrismaClie
   const attemptId=approvedStandaloneMigrationAttempt({...input,requested:true,resume:true,planAttemptSha256:bound.planAttemptSha256,recoveryGeneration},env);
   if(!attemptId)return deny();
   const row=await client.buildRun.findUnique({where:{id:`runtime:${attemptId}`}});
+  // A canceled migration can advance only with the exact durable fence
+  // receipt, and only before any runtime claim. Never treat it as success.
+  if(!row){
+   const migration=await client.buildRun.findUnique({where:{id:attemptId}});
+   if(migration?.errorCode===RECONCILED_FENCED_MIGRATION){
+    const m=migration.meta,secret=env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;
+    if(migration.status!=="canceled"||migration.operation!=="migrate"||migration.provider!=="zoebuild-verification-migration-v1"||migration.buildProjectId!==input.projectId||migration.sourceVersion!==input.sourceVersion||!migration.startedAt||!migration.completedAt||!Number.isFinite(migration.startedAt.getTime())||!Number.isFinite(migration.completedAt.getTime())||migration.startedAt>migration.completedAt||!m||typeof m!=="object"||Array.isArray(m)||typeof m.resourceId!=="string"||typeof secret!=="string")return deny();
+    const resource=await client.buildResource.findUnique({where:{id:m.resourceId}});
+    const binding=ordinaryMigrationRecoveryBinding({...input,attemptId},resource,m,secret),r=m.recovery;
+    if(!binding||migration.startedAt.getTime()>binding.expiresAtMs||!r||typeof r!=="object"||Array.isArray(r)||Object.keys(r).sort().join(",")!=="checkpointSha256,executionId,historyState,operationId,proof"||r.operationId!==input.operationId||typeof r.checkpointSha256!=="string"||!SHA.test(r.checkpointSha256)||typeof r.executionId!=="string"||!ATTEMPT.test(r.executionId)||(r.historyState!=="absent"&&r.historyState!=="matching"&&r.historyState!=="other")||r.proof!==migrationRecoveryProof({attemptId,operationId:input.operationId,checkpointSha256:r.checkpointSha256,executionId:r.executionId,historyState:r.historyState,completedAtMs:migration.completedAt.getTime(),bindingFingerprint:binding.original.bindingFingerprint,history:binding.history},secret))return deny();
+    continue;
+   }
+  }
   const reconciled=row?.status==="canceled"&&row.errorCode===RECONCILED_EXPIRED_RUNTIME;
   const fenced=row?.status==="canceled"&&row.errorCode===RECONCILED_FENCED_RUNTIME;
   const succeeded=row?.status==="succeeded";

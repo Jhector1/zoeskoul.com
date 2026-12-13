@@ -1,6 +1,7 @@
 import "server-only";
 import {createHmac} from "node:crypto";
-import { deriveAppDatabaseNames, reconcileIndependentRuntimePrivileges, observeProductionRuntimeFence, reopenProductionRuntime, verifyOpenProductionRuntime, type PrismaClient, type AdminSession } from "@zoeskoul/db";
+import {isDeepStrictEqual} from "node:util";
+import { deriveAppDatabaseNames, reconcileIndependentRuntimePrivileges, observeProductionRuntimeFence, reopenProductionRuntime, verifyOpenProductionRuntime, type PrismaClient, type Prisma, type AdminSession } from "@zoeskoul/db";
 import type { StandaloneDatabaseAdminConfiguration, VerificationDatabaseScope } from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 
 const PROVIDER="zoebuild-verification-migration-v1";
@@ -63,6 +64,52 @@ export async function readStandaloneMigrationHistoryRows(session:AdminSession){
 }
 async function verifyMigrationHistory(session:AdminSession,history:readonly ExpectedMigration[]){
  need(matchesMigrationHistory(history,await readStandaloneMigrationHistoryRows(session)));
+}
+/** A discarded private verification allocation is never evidence of success.
+ * Reuse the original migration binding; no new credential or TTL is issued. */
+export const RECONCILED_FENCED_MIGRATION="APP_DATABASE_VERIFICATION_FENCED_MIGRATION_RECONCILED";
+export type AbandonedMigrationHistory="absent"|"matching"|"other";
+export function ordinaryMigrationRecoveryBinding(scope:VerificationDatabaseScope,resource:Prisma.BuildResourceGetPayload<Prisma.BuildResourceDefaultArgs>|null,meta:Prisma.JsonValue,secret:string|undefined){
+ if(!resource||resource.buildProjectId!==scope.projectId||resource.provider!=="zoebuild-independent-postgres-v1"||resource.type!=="database"||resource.status!=="ready"||!meta||typeof meta!=="object"||Array.isArray(meta)||typeof secret!=="string"||secret.length<32)return null;
+ const c=resource.config;
+ if(!c||typeof c!=="object"||Array.isArray(c)||c.schemaVersion!==1||c.ownerId!==scope.ownerId||c.environment!=="verification"||c.sourceVersion!==scope.sourceVersion||c.attemptId!==scope.attemptId||c.snapshotSha256!==scope.snapshotSha256||"syntheticBrowserDebug" in c||"existingDataVerification" in c||typeof resource.providerRef!=="string"||!/^[a-f0-9]{32}$/.test(resource.providerRef)||c.allocationId!==resource.providerRef||typeof c.clusterSystemId!=="string"||!/^[0-9]{1,20}$/.test(c.clusterSystemId)||typeof c.database!=="string"||c.database!==deriveAppDatabaseNames(scope.projectId,"verification",resource.providerRef).database||typeof c.expiresAtMs!=="number"||!Number.isSafeInteger(c.expiresAtMs)||c.expiresAtMs<=0||typeof resource.secretRef!=="string"||!resource.secretRef.startsWith("zoebuild-secret:v1:")||typeof c.migrationSecretRef!=="string"||!c.migrationSecretRef.startsWith("zoebuild-secret:v1:")||resource.secretRef===c.migrationSecretRef)return null;
+ const bindingFingerprint=verificationMigrationBindingFingerprint(scope,{id:resource.id,providerRef:resource.providerRef,secretRef:resource.secretRef,migrationSecretRef:c.migrationSecretRef,database:c.database,clusterSystemId:c.clusterSystemId,expiresAtMs:c.expiresAtMs},secret);
+ const history=parseExpectedMigrationHistory(meta.history);
+ if(!history)return null;
+ const original={...identity({...scope,resourceId:resource.id,bindingFingerprint}),history};
+ const {recovery:_,...rest}=meta;
+ if(!isDeepStrictEqual(rest,original))return null;
+ return {original,history,allocationId:resource.providerRef,database:c.database,clusterSystemId:c.clusterSystemId,expiresAtMs:c.expiresAtMs};
+}
+/** Authenticate the terminal reconciliation, not a migration-success receipt.
+ * A successor must derive the same task, allocation and migration history. */
+export function migrationRecoveryProof(input:Readonly<{attemptId:string;operationId:string;checkpointSha256:string;executionId:string;historyState:AbandonedMigrationHistory;completedAtMs:number;bindingFingerprint:string;history:readonly ExpectedMigration[]}>,secret:string){
+ return createHmac("sha256",secret).update(JSON.stringify([RECONCILED_FENCED_MIGRATION,input.attemptId,input.operationId,input.checkpointSha256,input.executionId,input.historyState,input.completedAtMs,input.bindingFingerprint,input.history])).digest("hex");
+}
+/** Observe only the migration ledger, after the permanent role fence. An
+ * absent ledger is not a claim that SQL never ran; all outcomes are discarded
+ * and retained, and a successor must verify from scratch. */
+export async function observeFencedVerificationMigrationHistory(admin:StandaloneDatabaseAdminConfiguration,scope:Readonly<{projectId:string;allocationId:string;database:string;history:readonly ExpectedMigration[]}>):Promise<AbandonedMigrationHistory>{
+ const names=deriveAppDatabaseNames(scope.projectId,"verification",scope.allocationId);
+ need(names.database===scope.database&&admin.fence.applicationSystemId!==admin.fence.platformSystemId);
+ return admin.connect(scope.database,async (session):Promise<AbandonedMigrationHistory>=>{
+  const identity=await session.query("SELECT current_database() AS db, system_identifier::text AS sid, NOT pg_is_in_recovery() AS writable, current_user=session_user AS direct, (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) AS admin FROM pg_control_system()");
+  need(identity.rows.length===1&&identity.rows[0]?.db===scope.database&&identity.rows[0]?.sid===admin.fence.applicationSystemId&&identity.rows[0]?.writable===true&&identity.rows[0]?.direct===true&&identity.rows[0]?.admin===true);
+  const roles=await session.query("SELECT count(*)=2 AND bool_and(NOT rolcanlogin AND NOT has_database_privilege(rolname,$1::text,'CONNECT')) AS closed FROM pg_roles WHERE rolname IN ($2,$3)",[scope.database,names.migrationRole,names.runtimeRole]);
+  need(roles.rows.length===1&&roles.rows[0]?.closed===true);
+  const active=await session.query("SELECT count(*)::text AS active FROM pg_stat_activity WHERE usename=ANY($1::text[])",[[names.migrationRole,names.runtimeRole]]);
+  need(active.rows.length===1&&active.rows[0]?.active==="0");
+  await session.query("BEGIN READ ONLY");
+  try{
+   await session.query("SET LOCAL search_path=pg_catalog");await session.query("SET LOCAL statement_timeout='5s'");
+   const ledger=await session.query("SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS present");
+   need(ledger.rows.length===1&&typeof ledger.rows[0]?.present==="boolean");
+   if(ledger.rows[0]?.present===false)return "absent";
+   // Observe as the exact, now NOLOGIN migration role, not as a superuser.
+   await session.query(`SET LOCAL ROLE "${names.migrationRole}"`);
+   return matchesMigrationHistory(scope.history,await readStandaloneMigrationHistoryRows(session))?"matching":"other";
+  }finally{await session.query("ROLLBACK");}
+ });
 }
 /** Reuse the exact GEN9K2X privilege transaction for either environment.
  * Only a trusted caller holding a durable migration claim and executor cleanup

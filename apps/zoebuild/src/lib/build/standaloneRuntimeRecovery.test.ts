@@ -4,7 +4,7 @@ import {generationReservationKey} from "./generationFundingIdentity";
 import {reconcileExpiredSyntheticBrowserDebug} from "./standaloneSyntheticBrowserDebug";
 import {approvedStandaloneMigrationAttempt,approvedStandaloneRuntimePlan,approvedStandaloneDevelopmentApplyAttempt,resolveStandaloneRecoveryGeneration,RECONCILED_EXPIRED_RUNTIME,RECONCILED_FENCED_RUNTIME,VERIFICATION_RECOVERY_FENCE,RECONCILED_SYNTHETIC_DEBUG,syntheticBrowserDebugAttemptId} from "./zoeStandaloneDraftAuthority";
 import {CLOSED_RUNTIME_RELAY_FAILURE} from "./standaloneVerificationRuntimeJournal";
-import {verificationMigrationBindingFingerprint,verificationRuntimeBindingFingerprint} from "./standaloneVerificationMigrationJournal";
+import {verificationMigrationBindingFingerprint,verificationRuntimeBindingFingerprint,RECONCILED_FENCED_MIGRATION,observeFencedVerificationMigrationHistory} from "./standaloneVerificationMigrationJournal";
 import {parseStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 vi.mock("server-only",()=>({}));
 vi.mock("./standaloneActiveRuntimePlan",()=>({readActiveStandaloneRuntimePlan:async()=>null}));
@@ -190,3 +190,78 @@ it("denies wrong cluster, foreign access, wrong ownership and active sessions be
 it("rolls back when the verification role fence cannot be confirmed",async()=>{
  const f=databaseFenceFixture("closed");await expect(f.run()).rejects.toThrow("APP_DATABASE_VERIFICATION_FENCE_UNCONFIRMED");expect(f.commits()).toBe(0);expect(f.sql.includes("ROLLBACK")).toBe(true);
 });
+
+// Initial revision zero mirrors a live interrupted credential relay. No fake
+// runtime row or migration-success receipt is needed to select a successor.
+function interruptedMigrationFixture(sourceVersion=0,expired=true){
+ const operation="01234567-89ab-4cde-8fab-0123456789ad",input={...scope,sourceVersion,operationId:`zb:edit:${scope.projectId}:${operation}`,executionId:newExecution,checkpointSha256:"c".repeat(64)};
+ const id=approvedStandaloneMigrationAttempt({...input,requested:true,resume:true},env)!,allocationId="a".repeat(32),database=deriveAppDatabaseNames(input.projectId,"verification",allocationId).database;
+ const oldId="01234567-89ab-4cde-8fab-0123456789ab",now=Date.now(),started=new Date(now-60_000),completed=new Date(now-59_000);
+ const resource={id:"resource-0",buildProjectId:input.projectId,type:"database",provider:"zoebuild-independent-postgres-v1",status:"ready",providerRef:allocationId,secretRef:"zoebuild-secret:v1:runtime-fixture",config:{schemaVersion:1,ownerId:input.ownerId,environment:"verification",sourceVersion,attemptId:id,snapshotSha256:input.snapshotSha256,clusterSystemId:"123",allocationId,database,expiresAtMs:now+(expired?-1000:60_000),migrationSecretRef:"zoebuild-secret:v1:migration-fixture"}};
+ const history=[{name:"init",checksum:"e".repeat(64)}],kind="zoebuild-verification-migration-v1";
+ const fingerprint=verificationMigrationBindingFingerprint({...input,attemptId:id},{id:resource.id,providerRef:allocationId,secretRef:resource.secretRef,migrationSecretRef:resource.config.migrationSecretRef,database,clusterSystemId:"123",expiresAtMs:resource.config.expiresAtMs},env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET);
+ const migration={id,buildProjectId:input.projectId,sourceVersion,operation:"migrate",provider:kind,status:"running",errorCode:null,startedAt:started,completedAt:null,meta:{kind,ownerId:input.ownerId,resourceId:resource.id,snapshotSha256:input.snapshotSha256,bindingFingerprint:fingerprint,history}};
+ const executionMeta={kind:"zoe-agent-execution-v1",userId:input.ownerId,operationId:input.operationId,sourceVersion};
+ const old={id:oldId,buildProjectId:input.projectId,operation:"ai_edit",status:"succeeded",startedAt:new Date(now-90_000),completedAt:completed,meta:executionMeta};
+ const current={id:newExecution,errorCode:null,meta:executionMeta};
+ const cp={sourceVersion,phase:"working",nextStep:20,contentSha256:input.checkpointSha256,commitOutcome:null};
+ const rows=new Map<string,Record<string,unknown>>([[id,migration],[oldId,old]]);
+ const opts={owner:true,held:0,oldCount:1,updates:0,failCAS:false,runner:true,fence:true,observe:true};
+ const effects:string[]=[];
+ probe.active="0";probe.sid="123";probe.admit=true;probe.reads=0;
+ const tx={
+  $queryRaw:async()=>opts.owner?[{id:input.projectId}]:[],
+  buildProject:{findFirst:async()=>opts.owner?{id:input.projectId}:null},
+  codeProject:{findFirst:async()=>opts.owner?{creationRequestKey:`zb:initial:v1:${operation}`} :null},
+  zoeBuildAgentCheckpoint:{findUnique:async()=>cp},aiCreditReservation:{count:async()=>opts.held},
+  buildResource:{findUnique:async({where}:{where:{id:string}})=>where.id===resource.id?resource:null},
+  buildRun:{findUnique:async({where}:{where:{id:string}})=>rows.get(where.id)??null,
+   findFirst:async()=>null,
+   findMany:async({where}:{where:{status:unknown}})=>typeof where.status==="object"?Array.from({length:opts.oldCount},()=>old):[current],
+   updateMany:async({where,data}:{where:{id:string;status:string;meta:{equals:unknown}};data:Record<string,unknown>})=>{
+    opts.updates++;const row=rows.get(where.id);if(opts.failCAS||row?.status!==where.status||JSON.stringify(row.meta)!==JSON.stringify(where.meta.equals))return {count:0};Object.assign(row,data);return {count:1};}
+  }
+ };
+ const client={...tx,$transaction:async(fn:(v:typeof tx)=>Promise<unknown>)=>{const saved=structuredClone(rows);try{return await fn(tx);}catch(error){rows.clear();for(const [k,v] of saved)rows.set(k,v);throw error;}}} as unknown as PrismaClient;
+ const run=(historyState:"absent"|"matching"|"other"="absent")=>reconcileExpiredSyntheticBrowserDebug(client,input,bound,env,{
+  confirmRunner:async candidate=>{effects.push("runner");expect(candidate.attemptId).toBe(id);return opts.runner;},
+  fenceDatabase:async(_connect,_fence,fenced)=>{effects.push("fence");expect(fenced).toEqual({projectId:input.projectId,allocationId});if(!opts.fence)throw Error("fence failed");},
+  observeMigrationHistory:async(_admin,observed)=>{effects.push("history");expect(observed.database).toBe(database);expect(observed.history).toEqual(history);if(!opts.observe)throw Error("observe failed");return historyState;}
+ });
+ return {input,id,old,cp,resource,migration,rows,opts,effects,client,run,resolve:()=>resolveStandaloneRecoveryGeneration(client,input,bound,env)};
+}
+it("fences a revision-zero migration and selects one fresh verification attempt without source, resource or history mutation",async()=>{
+ const f=interruptedMigrationFixture(),resource=structuredClone(f.resource),checkpoint=structuredClone(f.cp),history=structuredClone(f.migration.meta.history);
+ expect(await f.resolve()).toBe(0);expect(await f.run()).toBeNull();expect(f.effects).toEqual(["runner","fence","history"]);
+ const row=f.rows.get(f.id)!;expect(row.status).toBe("canceled");expect(row.errorCode).toBe(RECONCILED_FENCED_MIGRATION);expect(row.meta).toMatchObject({history,recovery:{historyState:"absent",operationId:f.input.operationId,checkpointSha256:f.input.checkpointSha256}});
+ expect(f.resource).toEqual(resource);expect(f.cp).toEqual(checkpoint);expect(f.rows.has(`runtime:${f.id}`)).toBe(false);expect(await f.resolve()).toBe(1);expect(await f.run()).toBeNull();expect(f.opts.updates).toBe(1);expect(f.effects).toEqual(["runner","fence","history"]);
+ const next=approvedStandaloneMigrationAttempt({...f.input,requested:true,resume:true,recoveryGeneration:1},env);expect(next).not.toBe(f.id);
+});
+it("abandons completed or partial isolated history without claiming success or replaying old SQL",async()=>{
+ for(const state of ["matching","other"] as const){const f=interruptedMigrationFixture(3);expect(await f.run(state)).toBeNull();expect(f.rows.get(f.id)?.meta).toMatchObject({recovery:{historyState:state}});expect(f.rows.get(f.id)?.status).toBe("canceled");expect(await f.resolve()).toBe(1);}
+});
+it("denies missing or ambiguous execution, active sessions, failed fences, copied data and mismatched resource identity",async()=>{
+ for(const mode of ["old-missing","old-ambiguous","old-active","owner","checkpoint","credits","cluster","admission","sessions","runner","fence","observe","copy","synthetic","fingerprint","history","wrong-allocation","CAS"]){
+  const f=interruptedMigrationFixture(3);
+  if(mode==="old-missing")f.opts.oldCount=0;if(mode==="old-ambiguous")f.opts.oldCount=2;if(mode==="old-active")f.old.status="running";if(mode==="owner")f.opts.owner=false;if(mode==="checkpoint")f.cp.contentSha256="f".repeat(64);if(mode==="credits")f.opts.held=1;if(mode==="cluster")probe.sid="999";if(mode==="admission")probe.admit=false;if(mode==="sessions")probe.active="1";if(mode==="runner")f.opts.runner=false;if(mode==="fence")f.opts.fence=false;if(mode==="observe")f.opts.observe=false;if(mode==="copy")Object.assign(f.resource.config,{existingDataVerification:{}});if(mode==="synthetic")Object.assign(f.resource.config,{syntheticBrowserDebug:{}});if(mode==="fingerprint")f.migration.meta.bindingFingerprint="f".repeat(64);if(mode==="history")f.migration.meta.history=[];if(mode==="wrong-allocation")f.resource.config.database="wrong";if(mode==="CAS")f.opts.failCAS=true;
+  await expect(f.run()).rejects.toThrow();expect(f.rows.get(f.id)?.status).toBe("running");expect(await f.resolve()).toBe(0);
+ }
+});
+it("rejects a tampered terminal recovery proof instead of advancing the attempt",async()=>{
+ for(const mode of ["proof","task","history","allocation","completion"]){const f=interruptedMigrationFixture();await f.run();const row=f.rows.get(f.id)!,meta=row.meta as Record<string,unknown>,recovery=meta.recovery as Record<string,unknown>;
+ if(mode==="proof")recovery.proof="f".repeat(64);if(mode==="task")recovery.operationId="wrong";if(mode==="history")meta.history=[{name:"other",checksum:"e".repeat(64)}];if(mode==="allocation")f.resource.config.allocationId="f".repeat(32);if(mode==="completion")row.completedAt=new Date(0);
+ await expect(f.resolve()).rejects.toThrow();}
+});
+it("retries reconciliation idempotently after the role fence commits but the journal CAS fails",async()=>{const f=interruptedMigrationFixture();f.opts.failCAS=true;await expect(f.run()).rejects.toThrow();expect(await f.resolve()).toBe(0);f.opts.failCAS=false;await f.run();expect(f.effects).toEqual(["runner","fence","history","runner","fence","history"]);expect(await f.resolve()).toBe(1);});
+it("observes only the exact fenced cluster and Prisma history without claiming that an absent ledger means no SQL",async()=>{
+ const projectId="project",allocationId="a".repeat(32),database=deriveAppDatabaseNames(projectId,"verification",allocationId).database,history=[{name:"init",checksum:"e".repeat(64)}];
+ for(const mode of ["absent","matching","other","open","active","cluster"]){
+  const queries:string[]=[];
+  const admin={fence:{applicationSystemId:"123",platformSystemId:"456",maintenanceDatabase:"postgres"},connect:async<T>(_database:string,work:Parameters<AdminConnect>[1]):Promise<T>=>work({query:async sql=>{queries.push(sql);return {rows:sql.includes("pg_control_system")?[{db:database,sid:mode==="cluster"?"999":"123",writable:true,direct:true,admin:true}]:sql.includes("pg_roles WHERE rolname IN")?[{closed:mode!=="open"}]:sql.includes("pg_stat_activity")?[{active:mode==="active"?"1":"0"}]:sql.includes("to_regclass")?[{present:mode!=="absent"}]:sql.includes("migration_name")?[{...history[0],finished:mode==="matching",rolledBack:false}]:[]};}}) as Promise<T>};
+  const observe=()=>observeFencedVerificationMigrationHistory(admin,{projectId,allocationId,database,history});
+  if(["open","active","cluster"].includes(mode))await expect(observe()).rejects.toThrow();else{expect(await observe()).toBe(mode);expect(queries.at(-1)).toBe("ROLLBACK");}
+  expect(queries.some(sql=>/^(ALTER|CREATE|DROP|INSERT|UPDATE|DELETE|GRANT|REVOKE) /i.test(sql))).toBe(false);
+ }
+});
+
+it("fences an unexpired interrupted migration before selecting a successor",async()=>{const f=interruptedMigrationFixture(0,false),expiry=f.resource.config.expiresAtMs;await f.run();expect(f.effects).toEqual(["runner","fence","history"]);expect(f.resource.config.expiresAtMs).toBe(expiry);expect(await f.resolve()).toBe(1);});
