@@ -68,7 +68,7 @@ jobs:
           printf 'Source: %s\nApp: %s\nSigner: %s\n' "$GITHUB_SHA" "$APP_DIGEST" "$SIGNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   runner:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' && inputs.native_hmr == true)
     runs-on: ubuntu-latest
     timeout-minutes: 85
     steps:
@@ -87,21 +87,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v3
-      - name: Build Runner (immutable SHA tag only)
-        id: runner
+      - name: Build Runner once for Linux acceptance
         uses: docker/build-push-action@v6
         with:
           context: .
           file: apps/runner/Dockerfile
           platforms: linux/amd64
-          push: true
+          load: true
           tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-runner:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
-      - name: Verify and record Runner digest
+      - name: Test Linux disk accounting inside the built image
         env:
-          RUNNER_DIGEST: ${{ steps.runner.outputs.digest }}
+          IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-runner:sha-${{ github.sha }}
+        shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")" = "$GITHUB_SHA"
+          docker run --rm --network none --user 0:0 --entrypoint /bin/sh "$IMAGE" -ec '
+            test "$(uname -s)" = Linux
+            cd /app/apps/runner
+            node node_modules/vitest/vitest.mjs run --config vitest.config.ts src/services/workspace/workspacePolicy.disk.test.ts --reporter=json --outputFile=/tmp/zoe-runner-disk.json
+            node -e '\''const r=require("/tmp/zoe-runner-disk.json"); if(r.numTotalTests!==11 || r.numPassedTests!==11 || r.numFailedTests!==0 || r.numPendingTests!==0 || r.numTodoTests!==0 || !r.success) process.exit(1); console.log("LINUX_DISK_ACCOUNTING=11/11_PASS")'\''
+          '
+      - name: Publish tested Runner and record digest
+        env:
+          IMAGE: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-runner:sha-${{ github.sha }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker push "$IMAGE"
+          RUNNER_DIGEST="$(docker buildx imagetools inspect "$IMAGE" | awk '/^Digest:/ {print $2}')"
           [[ "$RUNNER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          printf 'Source: %s\nRunner: %s\n' "$GITHUB_SHA" "$RUNNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Source: %s\nRunner: %s\nLinux disk accounting: 11/11 PASS\n' "$GITHUB_SHA" "$RUNNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  hosted-runtime:
+    if: github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' && inputs.native_hmr == true
+    uses: ./.github/workflows/zoebuild-hosted-runtime.yml
