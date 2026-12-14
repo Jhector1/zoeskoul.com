@@ -183,16 +183,82 @@ with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
   act.routine_bind_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json),raw)
 '''
 
-def stage_arguments(revision,app,runner):
+def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
+
+
+def migration_plan(value,revision):
+    keys={'schema','baseline_revision','release','baseline_inventory_sha256','candidate_inventory_sha256','pending','added_columns','created_tables','reference_tables'}
+    need(isinstance(value,dict) and set(value)==keys and type(value['schema']) is int and value['schema']==1 and value['release']==revision and isinstance(value['baseline_revision'],str) and REV.fullmatch(value['baseline_revision']) and value['baseline_revision']!=revision,'UPDATE_MIGRATION_PLAN_SCOPE')
+    need(all(isinstance(value[k],str) and HEX.fullmatch(value[k]) for k in ('baseline_inventory_sha256','candidate_inventory_sha256')) and value['baseline_inventory_sha256']!=value['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PINS')
+    pending=value['pending'];need(isinstance(pending,list) and 0<len(pending)<=32 and all(isinstance(x,dict) and set(x)=={'name','sha256'} and isinstance(x['name'],str) and re.fullmatch(r'[0-9]{14}_[A-Za-z0-9_]+',x['name']) and isinstance(x['sha256'],str) and HEX.fullmatch(x['sha256']) for x in pending),'UPDATE_MIGRATION_PENDING_FORMAT')
+    names=[x['name'] for x in pending];need(names==sorted(set(names)),'UPDATE_MIGRATION_PENDING_ORDER')
+    def identifiers(xs):return isinstance(xs,list) and len(xs)<=64 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in xs) and xs==sorted(set(xs))
+    cols=value['added_columns'];need(isinstance(cols,dict) and identifiers(sorted(cols)) and all(identifiers(xs) and xs for xs in cols.values()),'UPDATE_MIGRATION_COLUMN_SCOPE')
+    need(identifiers(value['created_tables']) and identifiers(value['reference_tables']) and not set(value['created_tables'])&(set(cols)|set(value['reference_tables'])) and bool(cols or value['created_tables']),'UPDATE_MIGRATION_TABLE_SCOPE')
+    return value
+
+
+def validate_migration_inventories(plan,old,new):
+    pending={x['name']:x['sha256'] for x in plan['pending']}
+    need(bool(old) and sha(canonical(old))==plan['baseline_inventory_sha256'] and sha(canonical(new))==plan['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PIN_MISMATCH')
+    need(not (set(old)&set(pending)) and max(old)<min(pending) and new==dict(old,**pending),'UPDATE_MIGRATION_NOT_APPEND_ONLY')
+    return plan['pending']
+
+
+def git_migration_inventory(root,revision):
+    prefix='packages/db/prisma/migrations/'
+    paths=subprocess.check_output(['git','ls-tree','-r','--name-only','-z',revision,'--',prefix],cwd=root).decode().split('\0')
+    result={}
+    for p in paths:
+        if not p:continue
+        if p==prefix+'migration_lock.toml':continue
+        match=re.fullmatch(re.escape(prefix)+r'([A-Za-z0-9_-]+)/migration[.]sql',p);need(match is not None,'UPDATE_SOURCE_MIGRATION_ENTRY')
+        result[match[1]]=sha(subprocess.check_output(['git','show',revision+':'+p],cwd=root))
+    return result
+
+
+def schema_contract(c,a,cfg,ref,plans):
+    candidate=schema_hash(c,ref);need(HEX.fullmatch(candidate),'UPDATE_PRISMA_FINGERPRINT')
+    refs={x['rollback_image'] for x in plans};need(bool(refs),'UPDATE_PRISMA_BASELINE_IMAGES')
+    old_hashes={schema_hash(c,r) for r in refs}
+    if not cfg.get('migration_plan'):
+        need(old_hashes=={candidate},'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED');return {'prisma_schema_and_migrations_sha256':candidate}
+    plan=cfg['migration_plan'];need(len(refs)==1 and len(old_hashes)==1 and candidate not in old_hashes and all(HEX.fullmatch(x) for x in old_hashes),'UPDATE_MIGRATION_BASELINE_SCHEMA')
+    oldref=next(iter(refs));image=c.inspect(c.D,'image',oldref)
+    need(oldref in image.get('RepoDigests',[]) and image.get('Os')=='linux' and image.get('Architecture')=='amd64' and (image.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')==plan['baseline_revision'],'UPDATE_MIGRATION_BASELINE_IMAGE_REVISION')
+    validate_migration_inventories(plan,a.migration_inventory(c,oldref),a.migration_inventory(c,ref))
+    return {'prisma_schema_and_migrations_sha256':candidate,'baseline_prisma_schema_and_migrations_sha256':next(iter(old_hashes))}
+
+
+def runtime_database_roles(configs,plans):
+    import urllib.parse
+    roles=set()
+    for svc in plans:
+        row=configs[svc['name']][0];env=dict(v.split('=',1) for v in row['Config']['Env'] if '=' in v)
+        try:
+            url=urllib.parse.urlsplit(env.get('DATABASE_URL',''));role=urllib.parse.unquote(url.username or '')
+            need(url.scheme in ('postgresql','postgres') and url.path=='/zoeskoul' and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',role),'ROUTINE_RUNTIME_DB_ROLE_SCOPE')
+        except ValueError:raise RuntimeError('ROUTINE_RUNTIME_DB_ROLE_SCOPE') from None
+        roles.add(role)
+    need(bool(roles),'ROUTINE_RUNTIME_DB_ROLE_SCOPE');return sorted(roles)
+
+
+def pending_names(cfg):return [x['name'] for x in cfg.get('migration_plan',{}).get('pending',[])]
+
+
+def stage_arguments(revision,app,runner,migrations=None):
     need(isinstance(revision,str) and REV.fullmatch(revision),'UPDATE_RELEASE_SHA')
     need(app is not None or runner is not None,'UPDATE_IMAGE_REQUIRED')
     need(app is None or isinstance(app,str) and APP_REF.fullmatch(app),'UPDATE_APP_IMAGE_PIN')
     need(runner is None or isinstance(runner,str) and RUNNER_REF.fullmatch(runner),'UPDATE_RUNNER_IMAGE_PIN')
-    return {'release':revision,'app':app,'runner':runner}
+    result={'release':revision,'app':app,'runner':runner}
+    if migrations is not None:
+        need(app is not None and runner is None,'UPDATE_MIGRATION_APPLICATION_ONLY');result['migration_plan']=migration_plan(migrations,revision)
+    return result
 
-def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None):
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None):
     import io,zipfile
-    cfg=stage_arguments(revision,app,runner)
+    cfg=stage_arguments(revision,app,runner,migrations)
     preparing=stage_pins is not None
     binding=prepare_pins is not None
     need(not (preparing and binding),'UPDATE_PREPARE_OR_BIND')
@@ -205,6 +271,9 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None):
     # Only deployment-tooling work may differ from the accepted source.
     def git(*args):return subprocess.check_output(['git',*args],cwd=root,text=True).strip()
     need(git('rev-parse',revision)==revision,'UPDATE_SOURCE_REVISION')
+    if migrations is not None:
+        subprocess.run(['git','merge-base','--is-ancestor',migrations['baseline_revision'],revision],cwd=root,check=True)
+        validate_migration_inventories(migrations,git_migration_inventory(root,migrations['baseline_revision']),git_migration_inventory(root,revision))
     changed=git('diff','--name-only','--no-renames',revision,'--').splitlines()+git('ls-files','--full-name','--others','--exclude-standard').splitlines()
     allowed={'zoe-infra/hosts/zoebuild/deploy.sh','zoe-infra/hosts/zoebuild/README.md','zoe-infra/production/image_retention.py'}
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
@@ -267,7 +336,7 @@ def stage_host(role,m,cfg,tool):
     import socket,stat
     import deploy as engine,checks as c,activation as a,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
-    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner']),'UPDATE_ARGUMENT_SCOPE')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan')),'UPDATE_ARGUMENT_SCOPE')
     key='app' if role=='web' else 'runner';need(cfg[key] is not None,'UPDATE_ROLE_SCOPE')
     new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key]
     # Component/service mapping is structural, never user-supplied shell text.
@@ -286,9 +355,7 @@ def stage_host(role,m,cfg,tool):
             plans=[a.service_plan(c,new,name,P(temp),media=role=='web') for name in names]
             if role=='web':a.media_image_probe(c,cfg[key])
         if role=='web':
-            candidate=schema_hash(c,cfg[key]);need(HEX.fullmatch(candidate),'UPDATE_PRISMA_FINGERPRINT')
-            for svc in plans:need(schema_hash(c,svc['rollback_image'])==candidate,'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED')
-            retained['prisma_schema_and_migrations_sha256']=candidate
+            retained.update(schema_contract(c,a,cfg,cfg[key],plans))
             # Receiver/signer identity is recorded, not silently promoted.
             for name in m['WEB_NAMES']:
                 if name not in names:
@@ -346,14 +413,16 @@ def component_reference(c,names,key):
     return next(iter(identities))
 
 
-def prepare_web(c,a,co,new,selected,configs,plans):
+def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     import rehearsal,application_update_activation as act
     expected=a.migration_inventory(c,new['IMAGES']['app'])
     # Explicit read-only snapshot, bounded statement/lock time, no DDL or writes.
     sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+co.WORKLOAD_SQL+"; ROLLBACK;"
     lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
     ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
-    ledger=a.ledger_compare(expected,json.loads(lines[2]),[])
+    ledger=a.ledger_compare(expected,json.loads(lines[2]),pending_names(cfg or {}))
+    if cfg and cfg.get('migration_plan'):
+        need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
     counts=json.loads(lines[3]);need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
     c.receiver_check()
     if selected:
@@ -383,7 +452,7 @@ def prepare_host(role,m,cfg,tool,pins):
     import socket
     import deploy as engine,checks as c,activation as a,cutover_coordinator as co,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
-    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner']),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
     names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
     a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
@@ -398,8 +467,7 @@ def prepare_host(role,m,cfg,tool,pins):
             work=P(tmp).resolve();plans=[a.service_plan(c,new,name,work,media=role=='web' and selected) for name in names]
             retained={}
             if role=='web':
-                candidate=schema_hash(c,ref);need(HEX.fullmatch(candidate) and all(schema_hash(c,x['rollback_image'])==candidate for x in plans),'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED')
-                retained['prisma_schema_and_migrations_sha256']=candidate
+                retained.update(schema_contract(c,a,cfg,ref,plans))
                 for name in m['WEB_NAMES']:
                     if name not in names:
                         row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
@@ -418,7 +486,13 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' and cfg.get('migration_plan') else prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            if role=='web' and cfg.get('migration_plan'):
+                import rehearsal
+                # Rehearse before maintenance; never apply to the live database here.
+                roles=runtime_database_roles(configs,plans);co.routine_migration_authority(new,cfg['migration_plan'],roles)
+                evidence['runtime_database_roles']=roles
+                evidence['migration_rehearsal']=rehearsal.routine_rehearse(engine,c,co,new,cfg,evidence,retained)
             need(all(c.file_digest(P(path))==h for path,h in hashes.items()) and c.snapshot(c.D)==before,'UPDATE_PREPARED_BASELINE_CHANGED')
         proof={'schema':1,'kind':'routine-update-preparation','role':role,'host':m['HOSTS'][role][1],'baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'stage_pins':pins,'tool_sha256':tool,'component_selected':selected,'services':plans,'config_sha256':hashes,'baseline':baseline,'retained':retained,'evidence':evidence,'activation_authorized':False}
         d=engine.BASE/'update-prepared'

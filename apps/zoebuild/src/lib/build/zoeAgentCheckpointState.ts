@@ -92,6 +92,8 @@ export type ZoeAgentCheckpointState = Readonly<{
   mediaOptimization?: true;
   /** Generation schema is independently frozen; pending intent is never source authority. */
   mediaGeneration?: true;
+  /** Frozen for new, ordinary initial builds only. Legacy/required media stays fail-closed. */
+  optionalImageGeneration?: true;
   pendingImage?: ZoeAgentImageIntent;
   reasoningSummary?: string;
   proposalSummary?: string;
@@ -126,7 +128,7 @@ export function canUpgradeZoeAgentExistingMedia(state:ZoeAgentCheckpointState):b
 }
 export function upgradeZoeAgentExistingMediaState(state:ZoeAgentCheckpointState):ZoeAgentCheckpointState {
   if(!canUpgradeZoeAgentExistingMedia(state))throw Error("AGENT_CHECKPOINT_MEDIA_UPGRADE_CONFLICT");
-  const {proposalSummary,verificationPurpose,verificationPause,verificationInterruption,mediaGeneration,...retained}=state;
+  const {proposalSummary,verificationPurpose,verificationPause,verificationInterruption,mediaGeneration,optionalImageGeneration:_,...retained}=state;
   return {...retained,phase:"working",mediaReuse:true,mediaOptimization:true,
     observations:[...state.observations,{action:"existing-media-capability-upgraded",arguments:{},response:{
       previousPhase:state.phase,previousMediaGeneration:mediaGeneration===true,...(proposalSummary===undefined?{}:{proposalSummary}),

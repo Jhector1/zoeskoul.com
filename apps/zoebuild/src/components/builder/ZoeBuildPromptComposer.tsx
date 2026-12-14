@@ -16,7 +16,8 @@ import ZoeChatGeneratedImage from "../../app/[locale]/projects/[buildProjectId]/
 import actionButtonStyles from "./ZoeBuildPromptActionButton.module.css";
 import {usePathname} from "next/navigation";
 import {isAiCreditShortage} from "@/lib/billing/creditShortage";
-import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
+import {zoeBillingUrl,zoeCreditShortageBillingAction} from "@/lib/build/zoeAiBillingAction";
+import ZoeBillingActionLinks from "./ZoeBillingActionLinks";
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
 import type { ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
@@ -419,10 +420,7 @@ export function ZoeBuildPromptComposer(props: {
         <aside role="alert" className="space-y-1.5 rounded-lg border border-amber-500/30 p-2.5 text-xs">
           <div className="font-semibold">Not enough AI credits for this request</div>
           <p>Your prompt and attachments are still here. Earlier AI steps may have used credits; check your wallet activity before retrying.</p>
-          <div className="flex flex-wrap gap-2">
-            <a href={zoeBillingUrl(billingLocale,"buy")} target="_blank" rel="noopener noreferrer" className="inline-flex rounded-md border border-current/20 px-2.5 py-1.5 font-medium">Add credits ↗</a>
-            <a href={zoeBillingUrl(billingLocale,"billing")} target="_blank" rel="noopener noreferrer" className="inline-flex px-2 py-1.5 underline">Billing options ↗</a>
-          </div>
+          <ZoeBillingActionLinks action={zoeCreditShortageBillingAction(billingLocale)} showDetail={false}/>
         </aside>
       ) : null}
       {promptError ? <div className="zb-composer-error" role="alert">{promptError}</div> : null}

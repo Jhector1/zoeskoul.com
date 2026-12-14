@@ -2,6 +2,7 @@ import {privateMediaPath} from "../../components/builder/projectMediaClient";
 import {VIDEO_JOB_ID,visibleVideoJob,type VideoReceipt} from "./zoeVideoTransport";
 import {isVideoImportStage} from "./zoeVideoImportStage";
 import {isVideoFailureCode} from "./zoeVideoFailure";
+import {AI_VIDEO_CREDIT_SHORTAGE_MESSAGE} from "./zoeAiBillingAction";
 import type {ZoeVideoIntent} from "./zoeSemanticIntent";
 
 export function zoeVideoChatReceipt(id:string):string {
@@ -23,7 +24,7 @@ const rejectionStatus=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_ACTIVE_JOB"
 const validRetryAt=(value:unknown):value is string=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 export type VideoChatRejection=Readonly<{jobId:string;code:VideoRejectionCode;retryAt?:string}>;
 export function videoChatRejectionMessage(rejection:VideoChatRejection):string {
-  if(rejection.code==="INSUFFICIENT_CREDITS")return "Not enough AI credits for this video. No new video generation was started. Review your credits in Billing.";
+  if(rejection.code==="INSUFFICIENT_CREDITS")return AI_VIDEO_CREDIT_SHORTAGE_MESSAGE;
   if(rejection.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED")return "Video generation is awaiting reviewed pricing. No new video generation was started.";
   if(rejection.code==="MEDIA_VIDEO_ACTIVE_JOB")return "Another video generation is still active. No new video generation was started. Check the existing generation before submitting a new request. Your website is unchanged.";
   const limit=rejection.code==="MEDIA_VIDEO_DAILY_LIMIT"?"The daily video generation limit has been reached.":"The shared daily media generation limit has been reached.";

@@ -222,7 +222,7 @@ def selftest():
 # The binding is intentionally read-only: a prepared receipt is not a fence.
 def routine_scope(m,cfg,pins,tool):
     import coordinator_peer as peer,application_update as app
-    need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner']),'ROUTINE_RELEASE_SCOPE')
+    need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan')),'ROUTINE_RELEASE_SCOPE')
     need(set(pins)=={'web','infra'} and all(isinstance(p,str) and HEX.fullmatch(p) for p in pins.values()) and isinstance(tool,str) and HEX.fullmatch(tool),'ROUTINE_PREPARE_PINS')
     mh=sha(canonical(m));identity={'kind':'routine-update-v1','manifest_sha256':mh,'release':cfg,'prepared':pins,'tool_sha256':tool}
     return peer.scope(sha(canonical(identity)),mh,pins['web'],pins['infra'])
@@ -249,7 +249,11 @@ def routine_prepared(m,cfg,pins,role):
         need(stage['services']==doc['services'] and stage['retained']==doc['retained'] and all(doc['config_sha256'].get(p)==h for p,h in stage['config_sha256'].items()),'ROUTINE_STAGE_PREPARE_DRIFT')
     e=doc['evidence']
     if role=='web':
-        need(e['platform_system_id']==m['PLATFORM_SYSTEM_ID'] and e['receiver_source_parity'] is True and e['candidate_worker_release_check']==('passed' if selected else 'not-selected') and set(e['ledger'])=={'applied','pending'} and type(e['ledger']['applied']) is int and e['ledger']['applied']>0 and e['ledger']['pending']==[] and HEX.fullmatch(e['migration_manifest_sha256']),'ROUTINE_PREPARE_WEB_EVIDENCE')
+        need(e['platform_system_id']==m['PLATFORM_SYSTEM_ID'] and e['receiver_source_parity'] is True and e['candidate_worker_release_check']==('passed' if selected else 'not-selected') and set(e['ledger'])=={'applied','pending'} and type(e['ledger']['applied']) is int and e['ledger']['applied']>0 and e['ledger']['pending']==cfg.get('migration_plan',{}).get('pending',[]) and HEX.fullmatch(e['migration_manifest_sha256']),'ROUTINE_PREPARE_WEB_EVIDENCE')
+        if cfg.get('migration_plan'):
+            import rehearsal
+            need(e['migration_manifest_sha256']==cfg['migration_plan']['candidate_inventory_sha256'],'ROUTINE_MIGRATION_MANIFEST_DRIFT')
+            rehearsal.verify_routine_rehearsal(engine,a,m,cfg,doc['retained'],e['migration_rehearsal'])
     else:
         need(e['admission_open'] is True and type(e['rootless_uid']) is int and e['rootless_uid']>0 and e['rootless_uid']==doc['retained']['rootless_uid'] and e['isolated_admission_lifecycle_rehearsal']==('passed' if selected else 'not-selected'),'ROUTINE_PREPARE_INFRA_EVIDENCE')
     return doc
@@ -278,9 +282,15 @@ def routine_live(m,cfg,role,doc):
         need(plans==doc['services'],'ROUTINE_SERVICE_PLAN_DRIFT')
         configs={n:c.checked_config(n) for n in compose_names}
         if role=='web':
-            h=doc['retained']['prisma_schema_and_migrations_sha256']
-            need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans)}),'ROUTINE_SCHEMA_DRIFT')
-            evidence=app.prepare_web(c,a,co,new,False,configs,plans)
+            if cfg.get('migration_plan'):
+                contract=app.schema_contract(c,a,cfg,ref,plans);need(all(doc['retained'][k]==v for k,v in contract.items()),'ROUTINE_SCHEMA_DRIFT')
+                roles=app.runtime_database_roles(configs,plans);need(roles==doc['evidence']['runtime_database_roles'],'ROUTINE_RUNTIME_DB_ROLE_DRIFT')
+                co.routine_migration_authority(new,cfg['migration_plan'],roles)
+                evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg)
+            else:
+                h=doc['retained']['prisma_schema_and_migrations_sha256']
+                need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans)}),'ROUTINE_SCHEMA_DRIFT')
+                evidence=app.prepare_web(c,a,co,new,False,configs,plans)
             need(all(evidence[k]==doc['evidence'][k] for k in ('platform_system_id','migration_manifest_sha256','ledger','receiver_source_parity')),'ROUTINE_LEDGER_DRIFT')
             result={'idle':evidence['idle_sample'],'workloads':evidence['workloads_sample'],'ledger':evidence['ledger']}
         else:
@@ -454,12 +464,12 @@ def routine_record(d,v):
     return record
 
 
-def routine_approval(s):return {'schema':1,'scope':s,'maintenance_authorized':True,'migration_authorized':False,'automatic_rollback':False}
+def routine_approval(s,cfg=None):return {'schema':1,'scope':s,'maintenance_authorized':True,'migration_authorized':bool((cfg or {}).get('migration_plan')),'automatic_rollback':False}
 
 
-def routine_require_approval(d,s):
+def routine_require_approval(d,s,cfg=None):
     import deploy as engine
-    p=d/'routine-approval.json';need(p.is_file(),'ROUTINE_MAINTENANCE_AUTHORITY');safe(p);need(engine.read(p)==routine_approval(s),'ROUTINE_MAINTENANCE_AUTHORITY')
+    p=d/'routine-approval.json';need(p.is_file(),'ROUTINE_MAINTENANCE_AUTHORITY');safe(p);need(engine.read(p)==routine_approval(s,cfg),'ROUTINE_MAINTENANCE_AUTHORITY')
 
 
 def routine_unit(s,role,phase):return 'zoebuild-routine-'+role+'-'+phase+'-'+s['run_id'][:32]
@@ -522,8 +532,33 @@ def routine_retained(c,doc,exceptions=()):
         need(r['State'].get('Health',{}).get('Status','none') in (('healthy','none') if n=='zoebuild-app-postgres18' else ('healthy',)),'ROUTINE_RETAINED_HEALTH:'+n)
 
 
-def routine_ledger(c,co,a,new,doc):
-    co.db_identity(new);expected=a.migration_inventory(c,new['IMAGES']['app']);need(sha(canonical(expected))==doc['evidence']['migration_manifest_sha256'] and a.ledger_compare(expected,json.loads(co.admin(co.rehearsal.LEDGER)),[])==doc['evidence']['ledger'],'ROUTINE_LEDGER_CHANGED')
+def routine_ledger(c,co,a,new,doc,applied=False):
+    co.db_identity(new);expected=a.migration_inventory(c,new['IMAGES']['app']);ledger=doc['evidence']['ledger'];pending=ledger['pending']
+    target={'applied':ledger['applied']+len(pending),'pending':[]} if applied else ledger
+    need(sha(canonical(expected))==doc['evidence']['migration_manifest_sha256'] and a.ledger_compare(expected,json.loads(co.admin(co.rehearsal.LEDGER)),[] if applied else [x['name'] for x in pending])==target,'ROUTINE_LEDGER_CHANGED')
+
+
+def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
+    # Only called inside the existing detached, two-host fenced transaction.
+    plan=cfg['migration_plan'];routine_rollback_migration_guard(v);fence();routine_ledger(c,co,a,new,doc)
+    need(co.engine.verify_backup('web',backup)==backup,'ROUTINE_MIGRATION_FRESH_BACKUP')
+    co.rehearsal.verify_routine_rehearsal(co.engine,a,new,cfg,doc['retained'],doc['evidence']['migration_rehearsal'])
+    roles=doc['evidence']['runtime_database_roles'];credential=co.routine_migration_authority(new,plan,roles)
+    need(b'\n' not in credential.strip() and b'\r' not in credential.strip(),'ROUTINE_MIGRATION_CREDENTIAL_LINE')
+    pairs=co.rehearsal.routine_preservation_sql(plan)+[(co.rehearsal.FINGERPRINT,co.rehearsal.FINGERPRINT),(CHECKPOINT_SQL,CHECKPOINT_SQL)]
+    before=[co.admin(x) for x,y in pairs]
+    fence();need(all(co.stopped(routine_row(c,co,doc,n)) for n in (co.WEB,co.WORKER,co.RECEIVER,co.AUTH)) and idle(co.workloads()),'ROUTINE_MIGRATION_WRITER_FENCE')
+    routine_ledger(c,co,a,new,doc);record('platform-migration-intent',{'pending':plan['pending'],'backup':backup});fence()
+    result=subprocess.run(co.ops.migration_command(c,new),input=credential.strip()+b'\n',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600);del credential
+    need(result.returncode==0,'ROUTINE_PRISMA_FAILED_RECONCILE_LEDGER_NO_AUTO_RETRY')
+    routine_ledger(c,co,a,new,doc,applied=True);co.rehearsal.routine_postconditions(co.admin,plan,True)
+    co.rehearsal.routine_runtime_privileges(co.admin,plan,roles)
+    need([co.admin(y) for x,y in pairs]==before,'ROUTINE_MIGRATION_PRESERVATION_CHANGED')
+    record('platform-migrations-applied',{'count':len(plan['pending']),'pending':plan['pending']})
+
+
+def routine_rollback_migration_guard(v):
+    need(not any(e['event'] in ('platform-migration-intent','platform-migrations-applied') for e in v['events']),'ROUTINE_MIGRATION_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
 
 
 def routine_wait_idle(co,timeout=180):
@@ -717,6 +752,8 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
         r=c.inspect(c.D,'container',co.WEB);need(not r['State']['Running'] and not r['State'].get('Restarting'),'ROUTINE_PUBLIC_NOT_FENCED')
         remote=routine_rpc(d,m,s);need(remote['status']==expected and not remote['active'],'ROUTINE_LIVE_INFRA_FENCE_LOST')
     fence();record('fresh-backup-intent');backup=engine.verify_backup('web',c.backup('web'));record('fresh-backup-verified',{'backup':backup})
+    if cfg.get('migration_plan'):
+        routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record)
     routine_remote_phase(d,m,s,'replace',record)
     def ready():fence('ready')
     for name in targets:
@@ -728,7 +765,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
             if name==co.AUTH:co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
         elif name==co.AUTH:routine_start_original(c,co,doc,name,record)
     routine_start_original(c,co,doc,co.RECEIVER,record);ready()
-    need(idle(co.workloads()) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc)
+    need(idle(co.workloads()) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
     need(routine_healthy(routine_row(c,co,doc,co.AUTH,'candidate' if selected else 'old',v)),'ROUTINE_DEPENDENCY_HEALTH')
     routine_remote_phase(d,m,s,'open',record)
     def opened():fence('opened')
@@ -737,13 +774,13 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
         opened()
         if selected:co.ops.start_prepared(c,doc,co.service(doc,name),v['containers'][name],'candidate',opened,record)
         else:routine_start_original(c,co,doc,name,record)
-    engine.health('web');routine_retained(c,doc,stopped_names);routine_ledger(c,co,a,new,doc)
+    engine.health('web');routine_retained(c,doc,stopped_names);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
     need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_FINAL_INFRA_HEALTH')
     for name in (*targets,co.RECEIVER):routine_live_config(c,co,new,doc,name,'candidate' if selected and name in targets else 'old',v)
     if selected:
         for name in targets:
             row=routine_row(c,co,doc,name,'candidate',v);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
-    record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':0,'images_removed':False});routine_save(d,v,status='passed',finished=engine.now())
+    record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False});routine_save(d,v,status='passed',finished=engine.now())
 
 
 # This recovery intentionally accepts only the exact early-stop journal prefix
@@ -836,9 +873,10 @@ def routine_transaction_entry(mode,extra=''):
         if mode=='transaction-approve':
             need(not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_APPROVAL_PRIOR_ATTEMPT');need(routine_live(m,cfg,role,doc)['maintenance_ready' if role=='infra' else 'idle'],'ROUTINE_MAINTENANCE_BUSY')
             if role=='infra':co.cli_preflight()
-            peer.install_exact(d/'routine-approval.json',canonical(routine_approval(s))+b'\n');print('ROUTINE_MAINTENANCE_APPROVED='+role,flush=True);return
-        routine_require_approval(d,s)
+            peer.install_exact(d/'routine-approval.json',canonical(routine_approval(s,cfg))+b'\n');print('ROUTINE_MAINTENANCE_APPROVED='+role,flush=True);return
+        routine_require_approval(d,s,cfg)
         if mode=='transaction-rollback':
+            routine_rollback_migration_guard(v)
             need(role=='web' and not extra and v['status'] in ('blocked',*ROUTINE_ACTIVE,'interrupted-or-inactive') and v.get('phase')!='rollback' and not co.unit_active(routine_unit(s,role,v.get('phase','deploy'))),'ROUTINE_ROLLBACK_STATE')
             if v['status'] in ROUTINE_ACTIVE:routine_save(d,v,status='interrupted-or-inactive')
             if 'checkpoint' not in v:routine_capture_early_checkpoint(d,m,cfg,pins,role,s,doc,v)
@@ -863,7 +901,7 @@ def routine_transaction_entry(mode,extra=''):
 
 
 def routine_transaction_endpoint(d,m,cfg,pins,role,s,doc,q):
-    engine,c,co,*_=routine_modules();routine_validate_request(q,s);routine_require_approval(d,s);need(role=='infra','ROUTINE_RPC_ROLE')
+    engine,c,co,*_=routine_modules();routine_validate_request(q,s);routine_require_approval(d,s,cfg);need(role=='infra','ROUTINE_RPC_ROLE')
     # The caller already holds the existing host deployment lock for this
     # endpoint, except read-only status during an active detached job.
     v=routine_state(d,s,role)
@@ -917,6 +955,7 @@ def routine_infra_restore(d,m,cfg,pins,role,s,doc,v,phase,record):
 
 
 def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
+    routine_rollback_migration_guard(v)
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);selected=doc['component_selected'];targets=(co.AUTH,co.WORKER,co.WEB);stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)
     need(v['prior'] in ('blocked','interrupted-or-inactive') and 'checkpoint' in v and not any(e['event'] in ('start-requested','original-start-intent') and (e['details'].get('service') or e['details'].get('name'))==co.WEB for e in v['events']),'ROUTINE_RESTORE_PUBLIC_OUTCOME_REVIEW')
     def current(name):
@@ -1042,7 +1081,8 @@ def routine_transaction_selftest():
         with patch.object(co,'unit_active',return_value=False),patch.object(co,'command',side_effect=RuntimeError('FIXTURE_SUBMISSION')):reject(lambda:routine_submit(d,scope,'web','deploy',v));assert routine_state(d,scope,'web')['status']=='blocked'
     # Web transaction uses real sequence logic and durable JSON journals;
     # Docker, PostgreSQL, SSH and backup operations are replaced by fixtures.
-    def simulate(selected,fail=None):
+    def simulate(selected,fail=None,migrating=False):
+        cfg={'migration_plan':{'pending':[{}]}} if migrating else {}
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'web','status':'running','events':[]};record=routine_record(d,v);names=(co.AUTH,co.WORKER,co.WEB,co.RECEIVER);calls=[];remote={'status':'new','active':False,'phase_ready':True};rows={}
             for n in names:rows[n]={'Id':'old-'+n,'Image':'old','State':{'Running':True,'Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}},'Config':{'Entrypoint':['node','scripts/zoebuild-generation-worker.cjs'],'Cmd':['--run']}}
@@ -1057,28 +1097,93 @@ def routine_transaction_selftest():
             def start_original(c,co,doc,n,rec):calls.append(('start-original',n));rows[n]['State']['Running']=True;return rows[n]['Id']
             def remote_phase(d,m,s,phase,rec):calls.append(('remote',phase));remote['status']=ROUTINE_PHASES[phase][1]
             def cp(co):return {'count':2,'fingerprint':'1'*32 if fail!='checkpoint' or remote['status']=='new' else '2'*32}
+            def migrate(c,co,a,new,doc,cfg,v,backup,fence,rec):
+                assert remote['status']=='fenced' and all(not r['State']['Running'] for r in rows.values())
+                fence();calls.append(('migration','dispatch'));rec('platform-migration-intent')
+                if fail=='migration':raise RuntimeError('FIXTURE_MIGRATION_FAILURE')
+                rec('platform-migrations-applied')
+            stack.enter_context(patch(__name__+'.routine_apply_migrations',side_effect=migrate))
             for obj,name,value in ((co,'command',lambda *x:None),(co,'cli_preflight',lambda:None),(co,'stop_old',stop),(co,'workloads',lambda:{k:(2 if k=='checkpoints' else 0) for k in COUNTS}),(co.ops,'start_prepared',start),(c,'inspect',lambda d,k,n:rows[n]),(c,'backup',lambda r:'fixture'),(engine,'verify_backup',lambda *x:'fixture'),(engine,'health',lambda r:None)):
                 stack.enter_context(patch.object(obj,name,value))
             for n,value in {'routine_current':lambda *x:{},'routine_live':lambda *x:{'idle':fail!='busy'},'routine_rpc':lambda *x:dict(remote),'routine_row':lambda c,co,doc,n,*x:rows[n],'routine_retained':lambda *x:None,'routine_live_config':lambda *x:None,'routine_plan_files':lambda *x:None,'routine_ledger':lambda *x:None,'routine_policy':lambda *x:None,'routine_overlay':create,'routine_remote_phase':remote_phase,'routine_start_original':start_original,'checkpoint':cp}.items():stack.enter_context(patch(__name__+'.'+n,value))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             if fail:
-                reject(lambda:routine_web_run(d,{}, {},{},'web',scope,doc,v,record))
+                reject(lambda:routine_web_run(d,{},cfg,{},'web',scope,doc,v,record))
                 if fail=='busy':assert not calls
                 else:assert not rows[co.WEB]['State']['Running'] and not any(x==('start',co.WEB) for x in calls)
-                if fail=='checkpoint':assert ('remote','open') not in calls
+                if fail in ('checkpoint','migration'):assert ('remote','open') not in calls
+                if fail=='migration':assert ('remote','replace') not in calls;reject(lambda:routine_rollback_migration_guard(v))
             else:
-                routine_web_run(d,{}, {},{},'web',scope,doc,v,record);assert v['status']=='passed';assert [x[1] for x in calls if x[0]=='stop']==[co.WEB,co.WORKER,co.RECEIVER,co.AUTH];assert [x[1] for x in calls if x[0]=='remote']==['fence','replace','open'];assert calls[-1][1]==co.WEB
+                routine_web_run(d,{},cfg,{},'web',scope,doc,v,record);assert v['status']=='passed';assert [x[1] for x in calls if x[0]=='stop']==[co.WEB,co.WORKER,co.RECEIVER,co.AUTH];assert [x[1] for x in calls if x[0]=='remote']==['fence','replace','open'];assert calls[-1][1]==co.WEB
                 assert len([x for x in calls if x[0]=='create'])==(3 if selected else 0)
                 assert calls.index(('remote','open'))<calls.index(('start' if selected else 'start-original',co.WORKER))
-    simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker')
+                if migrating:assert calls.index(('remote','fence'))<calls.index(('migration','dispatch'))<calls.index(('remote','replace'))
+    simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker');simulate(True,migrating=True);simulate(True,'migration',True)
     # Rollback is never admitted from a successful update, active detached job,
     # or a public-start intent. Test the actual host dispatcher.
     with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
         d=P(tmp).resolve();stack.enter_context(patch.object(engine,'BASE',d));stack.enter_context(patch(__name__+'.safe'));stack.enter_context(patch(__name__+'.routine_context',return_value=(d,{}, {},{},'web',scope,{})));stack.enter_context(patch(__name__+'.routine_require_approval'));stack.enter_context(patch.object(co,'unit_active',return_value=False));submit=stack.enter_context(patch(__name__+'.routine_submit',return_value='fixture'))
-        for status,events in [('passed',[]),('blocked',[{'event':'start-requested','details':{'service':co.WEB}}])]:
+        for status,events in [('passed',[]),('blocked',[{'event':'start-requested','details':{'service':co.WEB}}]),('blocked',[{'event':'platform-migration-intent','details':{}}])]:
             routine_save(d,{'schema':1,'scope':scope,'role':'web','status':status,'events':events,'phase':'deploy','checkpoint':{'count':2}});reject(lambda:routine_transaction_entry('transaction-rollback'));assert not submit.called
         routine_save(d,{'schema':1,'scope':scope,'role':'web','status':'blocked','events':[],'phase':'deploy','checkpoint':{'count':2}});routine_transaction_entry('transaction-rollback');assert submit.call_args.args[3]=='rollback'
     print('ROUTINE_UPDATE_TRANSACTION_SELF_TEST=PASS (journal, authorization, phase protocol, selected/retained Web sequence, busy and health/checkpoint denials, rollback admission; mocked operations)')
+
+
+def routine_migration_selftest():
+    from unittest.mock import patch
+    import contextlib,types
+    import application_update as app,activation as a,rehearsal as rehearsal,migration_authority as authority
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,TypeError,ValueError,KeyError):return
+        raise AssertionError('expected migration rejection')
+    old={'20260101000000_baseline':'a'*64};name='20260102000000_add_file';new=dict(old,**{name:'b'*64})
+    plan={'schema':1,'baseline_revision':'a'*40,'release':'b'*40,'baseline_inventory_sha256':sha(canonical(old)),'candidate_inventory_sha256':sha(canonical(new)),'pending':[{'name':name,'sha256':'b'*64}],'added_columns':{'Asset':['name']},'created_tables':['Folder'],'reference_tables':['Project']}
+    ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'c'*64;cfg=app.stage_arguments(plan['release'],ref,None,plan)
+    assert app.validate_migration_inventories(plan,old,new)==plan['pending'] and app.pending_names(cfg)==[name]
+    for bad in (dict(plan,release='c'*40),dict(plan,pending=[]),dict(plan,pending=plan['pending']*2),dict(plan,added_columns={'Asset':['x;drop']}),dict(plan,created_tables=['Asset']),dict(plan,extra=True)):
+        reject(lambda:app.stage_arguments(plan['release'],ref,None,bad))
+    reject(lambda:app.validate_migration_inventories(plan,old,dict(new,**{name:'d'*64})))
+    reject(lambda:app.validate_migration_inventories(plan,{},new))
+    reject(lambda:app.stage_arguments(plan['release'],ref,'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'d'*64,plan))
+    assert routine_approval({},cfg)['migration_authorized'] and not routine_approval({})['migration_authorized']
+    roles=['zoeskoul_app'];sql=authority.routine_sql(plan,roles)
+    assert 'pg_default_acl' in sql and 'public."Asset"' in sql and 'public."Folder"' in sql and 'guard_replace_authority' not in sql
+    reject(lambda:authority.routine_sql(plan,["bad';drop"]))
+    assert app.runtime_database_roles({'x':({'Config':{'Env':['DATABASE_URL=postgresql://zoeskoul_app:never-output@db/zoeskoul']}},[],{})},[{'name':'x'}])==roles
+    rows=[{'name':n,'sha':h,'state':'applied'} for n,h in old.items()];allrows=rows+[{'name':name,'sha':'b'*64,'state':'applied'}]
+    doc={'evidence':{'migration_manifest_sha256':sha(canonical(new)),'ledger':{'applied':1,'pending':plan['pending']},'runtime_database_roles':roles,'migration_rehearsal':{}},'retained':{}}
+    m={'IMAGES':{'app':ref}};co=types.SimpleNamespace(db_identity=lambda *x:None,rehearsal=rehearsal,admin=lambda _:json.dumps(rows));c=types.SimpleNamespace()
+    with patch.object(a,'migration_inventory',return_value=new):
+        routine_ledger(c,co,a,m,doc);reject(lambda:routine_ledger(c,co,a,m,doc,True));co.admin=lambda _:json.dumps(allrows);routine_ledger(c,co,a,m,doc,True);reject(lambda:routine_ledger(c,co,a,m,doc))
+    # The real migration dispatch path: the fence, exact prepared proof and
+    # pre/post ledger must precede service replacement. Failed, unknown and
+    # completed migration intents never dispatch again or allow blind rollback.
+    for fault in (None,'authority','prisma','postcondition','prior-intent'):
+        events=[];v={'events':[]};calls=[];state={'applied':False}
+        if fault=='prior-intent':v['events']=[{'event':'platform-migration-intent'}]
+        def record(n,d=None):events.append(n);v['events'].append({'event':n,'details':d or {}})
+        def credential(*args):
+            if fault=='authority':raise RuntimeError('fixture authority')
+            return b'fixture-secret'
+        def run(cmd,**kw):
+            assert events==['platform-migration-intent'] and kw['input']==b'fixture-secret\n' and kw['stdout']==subprocess.DEVNULL and kw['stderr']==subprocess.DEVNULL
+            calls.append('prisma');state['applied']=fault!='prisma';return types.SimpleNamespace(returncode=1 if fault=='prisma' else 0)
+        def query(q):return 'unchanged'
+        def ledger(c,co,a,m,doc,applied=False):assert state['applied'] is applied
+        def post(*args):
+            if fault=='postcondition':raise RuntimeError('fixture postcondition')
+        co=types.SimpleNamespace(engine=types.SimpleNamespace(verify_backup=lambda *x:'backup'),rehearsal=rehearsal,routine_migration_authority=credential,admin=query,ops=types.SimpleNamespace(migration_command=lambda *x:['fixture-prisma']),stopped=lambda _:True,workloads=lambda:{k:0 for k in COUNTS},WEB='web',WORKER='worker',AUTH='auth',RECEIVER='receiver')
+        with contextlib.ExitStack() as stack:
+            for obj,n,value in ((rehearsal,'verify_routine_rehearsal',lambda *x:None),(rehearsal,'routine_postconditions',post),(rehearsal,'routine_runtime_privileges',lambda *x:None),(subprocess,'run',run)):
+                stack.enter_context(patch.object(obj,n,value))
+            stack.enter_context(patch(__name__+'.routine_row',return_value={}));stack.enter_context(patch(__name__+'.routine_ledger',side_effect=ledger))
+            invoke=lambda:routine_apply_migrations(c,co,a,m,doc,cfg,v,'backup',lambda:None,record)
+            if fault:reject(invoke)
+            else:invoke();assert events==['platform-migration-intent','platform-migrations-applied']
+            assert len(calls)==(0 if fault in ('authority','prior-intent') else 1)
+            if fault!='authority':reject(lambda:routine_rollback_migration_guard(v));reject(invoke)
+    print('ROUTINE_PLATFORM_MIGRATION_SELF_TEST=PASS (plan and inventory pins, restricted roles, pre/post ledger, dispatch/failure/no-replay and rollback denial; mocked host operations)')
 
 
 def routine_infra_transaction_selftest():

@@ -6,6 +6,7 @@ import { nextZoeResponseTypingLength } from "@/lib/build/zoeResponseTyping";
 import styles from "./ZoeAssistantMessage.module.css";
 import ZoeChatMessageActions from "./ZoeChatMessageActions";
 import { zoeAiBillingAction } from "@/lib/build/zoeAiBillingAction";
+import ZoeBillingActionLinks from "@/components/builder/ZoeBillingActionLinks";
 import type { ZoeChatTurn } from "@/lib/build/zoeChatTurns";
 
 /** The shared package owns Markdown, math, links, tables and code blocks.
@@ -66,10 +67,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
           {typing ? <span className={styles.cursor} aria-hidden="true" /> : null}
         </div>
       </article>
-      {!typing && billingAction ? <div className="flex flex-wrap items-center gap-2 px-1 text-xs">
-        <a href={billingAction.href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center rounded-md border border-current/20 px-2.5 py-1.5 font-medium hover:bg-current/5 focus-visible:outline focus-visible:outline-2">{billingAction.label} ↗</a>
-        <span className="opacity-70">{billingAction.detail}</span>
-      </div> : null}
+      {!typing && billingAction ? <div className="px-1"><ZoeBillingActionLinks action={billingAction}/></div> : null}
       {!typing ? <ZoeChatMessageActions message={message} role={role} savedVersion={savedVersion} onReusePrompt={onReusePrompt} onOpenHistory={onOpenHistory}/> : null}
     </div>
   );

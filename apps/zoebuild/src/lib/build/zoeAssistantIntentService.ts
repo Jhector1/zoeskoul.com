@@ -4,6 +4,7 @@ import {generalNativeMediaPlacementEnabled} from "./creditMediaDeploymentPolicy"
 import "server-only";
 import { authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import { isAiCreditShortage } from "@/lib/billing/creditShortage";
+import {aiCreditShortageMessage} from "./zoeAiBillingAction";
 import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
 import type {ZoeAssistantRetain} from "./zoeAssistantExecutionLifetime";
 import {executeZoeAnswer} from "./zoeAssistantAnswerService";
@@ -444,7 +445,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     }finally{if(!classificationSucceeded)await persistStep("failed");}
   } catch (error) {
     if(error instanceof ZoeAgentExecutionError)return result(requestId,{ok:false,code:error.code,message:error.code==="AGENT_EXECUTION_STOPPED"?"Generation stopped. No further operation was admitted.":"Generation could not be admitted in the current project scope."},409);
-    if (isAiCreditShortage(error)) return result(requestId,{ok:false,code:"INSUFFICIENT_CREDITS"},402);
+    if (isAiCreditShortage(error)) return result(requestId,{ok:false,code:"INSUFFICIENT_CREDITS",message:aiCreditShortageMessage()},402);
     const mediaError=creditMediaRouteError(error)??error;
     if(mediaError instanceof MediaGenerationError||mediaError instanceof MediaHttpError){
       if(mediaError.code==="SESSION_AUTHORITY_UNAVAILABLE")authorityUnavailable=true;

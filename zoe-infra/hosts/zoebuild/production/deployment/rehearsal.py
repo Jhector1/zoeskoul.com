@@ -143,6 +143,104 @@ def run(host,rid,mhash,planhash):
             state.update(status='blocked',error=str(ex) if isinstance(ex,RuntimeError) and re.fullmatch('[A-Z0-9_.:-]+',str(ex)) else type(ex).__name__,finished=e.now());e.atomic(p,state)
         raise
     finally:os.close(fd)
+def routine_preservation_sql(plan):
+    # Compare pre-existing values only; new nullable fields are verified separately.
+    import application_update as app
+    app.migration_plan(plan,plan['release'])
+    tables=sorted(set(plan['added_columns'])|set(plan['reference_tables']))
+    def fingerprint(table,after):
+        cols=plan['added_columns'].get(table,[]);expr='to_jsonb(x)'
+        if after and cols:expr+=' - ARRAY['+','.join("'"+x+"'" for x in cols)+']::text[]'
+        return f"""SELECT json_build_object('count',count(*),'hash',md5(COALESCE(string_agg(h,'' ORDER BY h),''))) FROM (SELECT md5(({expr})::text) AS h FROM public."{table}" x) q"""
+    return [(fingerprint(t,False),fingerprint(t,True)) for t in tables]
+
+
+def routine_postconditions(query_fn,plan,require_empty):
+    for table,cols in plan['added_columns'].items():
+        expected=sorted(cols)
+        sql="SELECT COALESCE(json_agg(attname ORDER BY attname),'[]'::json) FROM pg_attribute WHERE attrelid=to_regclass('public.\""+table+"\"') AND attnum>0 AND NOT attisdropped AND NOT attnotnull AND attname IN ("+','.join("'"+x+"'" for x in cols)+')'
+        need(json.loads(query_fn(sql))==expected,'ROUTINE_MIGRATION_ADDED_COLUMNS')
+        if require_empty:
+            need(query_fn('SELECT count(*) FROM public."'+table+'" WHERE '+' OR '.join('"'+x+'" IS NOT NULL' for x in cols))=='0','ROUTINE_MIGRATION_EXISTING_ROWS_CHANGED')
+    for table in plan['created_tables']:
+        need(query_fn("SELECT count(*) FROM pg_class WHERE oid=to_regclass('public.\""+table+"\"') AND relkind='r'")=='1','ROUTINE_MIGRATION_NEW_TABLE_MISSING')
+        if require_empty:need(query_fn('SELECT count(*) FROM public."'+table+'"')=='0','ROUTINE_MIGRATION_NEW_TABLE_NOT_EMPTY')
+
+
+def routine_runtime_privileges(query_fn,plan,roles):
+    need(isinstance(roles,list) and bool(roles) and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in roles),'ROUTINE_RUNTIME_ROLE_FORMAT')
+    for role in roles:
+        for table in sorted(set(plan['added_columns'])|set(plan['created_tables'])):
+            for priv in ('SELECT','INSERT','UPDATE','DELETE'):
+                need(query_fn("SELECT COALESCE(has_table_privilege('"+role+"',to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")=='t','ROUTINE_MIGRATION_RUNTIME_ACL')
+
+
+def routine_sql_bytes(c,ref,plan):
+    base=c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--entrypoint','node',ref]
+    result=[]
+    for row in plan['pending']:
+        sql=subprocess.check_output(base+['-e',"process.stdout.write(require('fs').readFileSync('/app/packages/db/prisma/migrations/'+process.argv[1]+'/migration.sql'))",row['name']],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=60)
+        need(0<len(sql)<=1024*1024 and sha(sql)==row['sha256'],'ROUTINE_MIGRATION_SQL_PIN');result.append(sql)
+    return result
+
+
+def routine_rehearse(engine,c,co,m,cfg,evidence,retained):
+    import activation as a,application_update as app,application_update_activation as act
+    plan=cfg['migration_plan'];ref=m['IMAGES']['app'];co.db_identity(m)
+    expected=a.migration_inventory(c,ref);need(sha(canonical(expected))==plan['candidate_inventory_sha256'],'ROUTINE_REHEARSAL_INVENTORY')
+    pending=app.pending_names(cfg);need(a.ledger_compare(expected,json.loads(co.admin(LEDGER)),pending)==evidence['ledger'],'ROUTINE_REHEARSAL_LEDGER')
+    raw=routine_sql_bytes(c,ref,plan)
+    # Preparation already holds the canonical deployment lock. Durable clone
+    # identity permits exact cleanup after an interrupted preparation.
+    scope={'release':cfg,'platform_system_id':m['PLATFORM_SYSTEM_ID'],'schema':retained['prisma_schema_and_migrations_sha256'],'baseline_schema':retained['baseline_prisma_schema_and_migrations_sha256'],'rehearsal_tool_sha256':sha(P(__file__).read_bytes())}
+    pin=sha(canonical(scope));directory=engine.BASE/'update-migration-rehearsals'
+    if not directory.exists():directory.mkdir(mode=0o700)
+    a.safe_root(directory,True);journal=directory/(pin+'.json');name='zb-db-rehearsal-'+pin[:24]
+    if journal.exists():
+        a.safe_root(journal);prior=engine.read(journal);need(prior['scope']==scope,'ROUTINE_REHEARSAL_SCOPE');remove_own(c,name,prior['token'],prior['pg_image'])
+        if prior.get('status')=='passed':
+            proof={'scope_sha256':pin,'journal_sha256':sha(journal.read_bytes()),'pending':plan['pending'],'preserved':True,'production_migration_applied':False}
+            verify_routine_rehearsal(engine,a,m,cfg,retained,proof);engine.verify_backup('web',prior['backup']);print('ROUTINE_MIGRATION_REHEARSAL=PASS (retained proof)',flush=True);return proof
+        archive=directory/(pin+'.interrupted-'+sha(journal.read_bytes())+'.json');need(not archive.exists(),'ROUTINE_REHEARSAL_ARCHIVE_EXISTS');os.link(journal,archive)
+    before=c.snapshot(c.D);im=c.inspect(c.D,'container',PG)['Image'];token=secrets.token_hex(16)
+    state={'scope':scope,'status':'running','token':token,'pg_image':im};engine.atomic(journal,state)
+    try:
+        backup=P(engine.verify_backup('web',c.backup('web')));state['backup']=str(backup);engine.atomic(journal,state)
+        size=int(co.admin('SELECT pg_database_size(current_database())'));root=c.out(c.D+['info','--format','{{.DockerRootDir}}']);need(shutil.disk_usage(root).free>=3*size+2*1024**3,'REHEARSAL_DISK_HEADROOM')
+        available=int(next(x.split()[1] for x in P('/proc/meminfo').read_text().splitlines() if x.startswith('MemAvailable:')))*1024;need(available>=2*1024**3,'REHEARSAL_MEMORY_HEADROOM')
+        need(name not in c.out(c.D+['ps','-a','--format','{{.Names}}']).splitlines(),'REHEARSAL_NAME_OCCUPIED')
+        args=['create','--name',name,'--pull','never','--network','none','--no-healthcheck','--memory','1g','--cpus','1','--pids-limit','256','--security-opt','no-new-privileges','--label','io.zoeskoul.rehearsal.token='+token,'--env','POSTGRES_PASSWORD='+secrets.token_hex(32),'--env','POSTGRES_DB='+DB,'--volume','/var/lib/postgresql/data',im]
+        cid=c.out(c.D+args);need(re.fullmatch('[a-f0-9]{64}',cid),'REHEARSAL_CONTAINER_ID');prove_clone(c,cid,name,token,im);docker_run(c,['start',cid],timeout=60)
+        for _ in range(90):
+            row=prove_clone(c,cid,name,token,im);need(row['State']['Running'],'REHEARSAL_POSTGRES_EXITED')
+            if subprocess.run(c.D+['exec',cid,'sh','-c','test "$(cat /proc/1/comm)" = postgres'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
+                try:
+                    ident=json.loads(query(c,cid,IDENT,5));need(ident['db']==DB and ident['major']==17 and ident['primary'] and ident['system_id']!=m['PLATFORM_SYSTEM_ID'],'CLONE_DATABASE_IDENTITY');break
+                except subprocess.SubprocessError:pass
+            time.sleep(1)
+        else:raise RuntimeError('CLONE_DATABASE_START_TIMEOUT')
+        with (backup/'platform.dump').open('rb') as f:subprocess.run(c.D+['exec','-i','-u','postgres',cid,'pg_restore','--exit-on-error','--no-owner','--no-acl','-w','-d',DB],stdin=f,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=900)
+        q=lambda sql:query(c,cid,sql,120)
+        need(a.ledger_compare(expected,json.loads(q(LEDGER)),pending)==evidence['ledger'],'ROUTINE_REHEARSAL_RESTORED_LEDGER')
+        pairs=routine_preservation_sql(plan)+[(FINGERPRINT,FINGERPRINT),(act.CHECKPOINT_SQL,act.CHECKPOINT_SQL)]
+        prior=[q(x) for x,y in pairs]
+        for sql in raw:subprocess.run(c.D+['exec','-i','-u','postgres',cid,'psql','-X','-w','-q','-v','ON_ERROR_STOP=1','-d',DB],input=sql,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=120)
+        routine_postconditions(q,plan,True)
+        need([q(y) for x,y in pairs]==prior and a.ledger_compare(expected,json.loads(q(LEDGER)),pending)==evidence['ledger'],'ROUTINE_REHEARSAL_PRESERVATION')
+    finally:remove_own(c,name,token,im)
+    need(c.snapshot(c.D)==before,'ROUTINE_REHEARSAL_CONTAINER_DRIFT')
+    state.update(status='passed',pending=plan['pending'],preserved=True,production_migration_applied=False);engine.atomic(journal,state)
+    proof={'scope_sha256':pin,'journal_sha256':sha(journal.read_bytes()),'pending':plan['pending'],'preserved':True,'production_migration_applied':False}
+    print('ROUTINE_MIGRATION_REHEARSAL=PASS',flush=True);return proof
+
+
+def verify_routine_rehearsal(engine,a,m,cfg,retained,proof):
+    scope={'release':cfg,'platform_system_id':m['PLATFORM_SYSTEM_ID'],'schema':retained['prisma_schema_and_migrations_sha256'],'baseline_schema':retained['baseline_prisma_schema_and_migrations_sha256'],'rehearsal_tool_sha256':sha(P(__file__).read_bytes())}
+    pin=sha(canonical(scope));need(isinstance(proof,dict) and set(proof)=={'scope_sha256','journal_sha256','pending','preserved','production_migration_applied'} and proof['scope_sha256']==pin and proof['pending']==cfg['migration_plan']['pending'] and proof['preserved'] is True and proof['production_migration_applied'] is False,'ROUTINE_REHEARSAL_PROOF_SCOPE')
+    d=engine.BASE/'update-migration-rehearsals';a.safe_root(d,True);p=d/(pin+'.json');a.safe_root(p);raw=p.read_bytes();v=json.loads(raw)
+    need(sha(raw)==proof['journal_sha256'] and v['scope']==scope and v['status']=='passed' and v['pending']==proof['pending'] and v['preserved'] is True and v['production_migration_applied'] is False,'ROUTINE_REHEARSAL_PROOF_DRIFT')
+    return v
+
 def host(mode,host,rid,mhash,planhash):
     d,e,c,m,plan=context(host,rid,mhash,planhash);p=state_path(d,planhash);unit=unit_name(planhash)
     if mode=='status':

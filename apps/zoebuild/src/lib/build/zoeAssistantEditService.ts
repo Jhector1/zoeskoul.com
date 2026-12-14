@@ -29,6 +29,7 @@ import {parseStandaloneProviderRecovery} from "@/lib/build/zoeStandaloneProvider
 import { createPrismaZoeAgentCheckpointStore, readOwnedZoeAgentCheckpoint, ZoeAgentCheckpointError } from "@/lib/build/zoeAgentCheckpointStore";
 import { admitV1FreeTextOperation, authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import { isAiCreditShortage } from "@/lib/billing/creditShortage";
+import {aiCreditShortageMessage} from "./zoeAiBillingAction";
 import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
 import type {ZoeAssistantRetain} from "./zoeAssistantExecutionLifetime";
 import {stageZoeMediaPlacement,prepareOwnedNativeMediaPlacement,createZoeAgentMediaTool} from "@/lib/build/zoeMediaPlacementServer";
@@ -338,9 +339,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       message:madeProgress?`Generation paused. ${checkpointFiles} generated file(s) are preserved. Continue the same task; verified source is unchanged.`:
       `Generation paused without new draft or inspection progress. ${checkpointFiles} generated file(s) are preserved. Review the draft before authorizing more AI work.`};
   }
-  const creditShortageMessage = () => checkpointFiles > 0 ?
-    `Insufficient AI credits. ${checkpointFiles} generated file(s) are preserved in a private working checkpoint. The last verified source is unchanged.` :
-    "Insufficient AI credits. Earlier completed steps may have consumed credits. No verified source was saved.";
+  const creditShortageMessage = () => aiCreditShortageMessage(checkpointFiles);
   try {
     const project = await getBuildProjectCommand({ access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}) });
     if (!project) return result(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
@@ -766,6 +765,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           ...(shopifyDiscovery?{shopifyDiscovery:{binding:shopifyDiscovery.binding,...(shopifyDiscovery.approval?{approval:shopifyDiscovery.approval}:{}),read:async (action:Readonly<{path:string;query:string}>)=>{try{return await shopifyDiscovery!.read(action);}catch(error){if(error instanceof Error&&error.message==="SHOPIFY_DISCOVERY_SCOPE_CHANGED")throw new ZoeEditInputError("SHOPIFY_DISCOVERY_SCOPE_CHANGED","Shopify store or permissions changed. Your private draft is preserved; restore the original authorization before continuing.");throw error;}}}}:{}),
           ...(mediaOptimization?{mediaOptimization:true as const}:{}),
           ...(mediaGenerate?{mediaGenerate}:{}),
+          ...(mediaGenerate && (restored?restored.state.optionalImageGeneration===true:project.sourceVersion===0&&body?.agentImageGenerationRequired!==true)?{optionalImageGeneration:true as const}:{}),
           ...(functionalVerification?{functionalVerification:true as const}:{}),
           ...(publicProgress?{publicProgress:true as const}:{}),
           // Preserve exact required-metering model request bindings on replay.

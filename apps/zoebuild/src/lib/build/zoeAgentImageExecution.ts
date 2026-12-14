@@ -5,6 +5,8 @@ import {generateZoeProjectImage} from "./zoeProjectImageGeneration";
 import {ensureZoePrivateMediaVariant} from "./zoeMediaOptimizationServer";
 import {makeZoeReferencePlacementReferences,type ZoeImagePlacementUsage} from "./zoeVideoReferencePlacement";
 import {isZoeAgentImageIntent,type ZoeAgentImagePort} from "./zoeAgentMediaIntent";
+import {isAiCreditShortage} from "../billing/creditShortage";
+import {MediaGenerationError} from "./zoeMediaGeneration";
 import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart,localCreditMediaProviderConfigured} from "./v1LocalCreditMediaAdmission";
 import {resolveReviewedMediaQuote,resolveReviewedImageSettlementQuote,mediaPricingShape} from "./reviewedMediaPricing";
 import {ZOE_OPENAI_IMAGE_MODEL} from "./zoeOpenAiImageGeneration";
@@ -88,7 +90,17 @@ export async function createZoeAgentImagePort(input:PortInput):Promise<ZoeAgentI
     try{
       await authorize();
       const request=agentImageRequest(intent);
-      const job=await generateZoeProjectImage(input.req,input.buildProjectId,async()=>request,{userId:input.userId,checkExecution:input.checkExecution});
+      // The canonical claim throws only before dispatch; after a successful
+      // claim runMediaImageGeneration retains every unknown outcome as uncertain.
+      // Never classify optimizer or provider failures as non-dispatch.
+      let job:Awaited<ReturnType<typeof generateZoeProjectImage>>;
+      try{job=await generateZoeProjectImage(input.req,input.buildProjectId,async()=>request,{userId:input.userId,checkExecution:input.checkExecution});}
+      catch(error){
+        await input.checkExecution();
+        const reason=isAiCreditShortage(error)?"INSUFFICIENT_CREDITS":error instanceof MediaGenerationError&&error.code==="MEDIA_STORAGE_CAPACITY_REQUIRED"?"MEDIA_STORAGE_CAPACITY_REQUIRED":null;
+        if(reason){console.info("[ZOE-AGENT-IMAGE-ADMISSION]",{projectId:input.buildProjectId,requestId:intent.requestId,reason});return {state:"not-dispatched",reason};}
+        throw error;
+      }
       if(job.id!==intent.requestId||job.assetId!==`asset_${intent.requestId.replaceAll("-","")}`||job.state!=="completed")return {state:"paused"};
       await authorize();
       const optimized=await ensureZoePrivateMediaVariant({userId:input.userId,buildProjectId:input.buildProjectId,assetId:job.assetId,profileId:intent.usage==="image-card"?"image-card-v1":"image-hero-v1",provider:localAgentImageOptimizer,inspector,creditImage:{request:input.req,requestId:intent.requestId,checkExecution:input.checkExecution}});

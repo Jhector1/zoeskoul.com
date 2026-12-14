@@ -404,13 +404,21 @@ def remote_phase(s,digest,phase,record):
         if p['status']==NEXT[phase][1]:record('infra-phase-verified',{'phase':phase,'status':p['status']});return
         need(p['status'] in ('submitted','running') and time.monotonic()<deadline,'CUTOVER_INFRA_PHASE_BLOCKED:'+phase);time.sleep(3)
 
-def fresh_authority(m):
+def migration_authority_probe(m,sql):
     db_identity(m);network=c.inspect(c.D,'network',authority.NET);pg=c.inspect(c.D,'container',authority.PG)
     need(network.get('Internal') is True and network.get('Driver')=='bridge' and not any((pg.get('NetworkSettings',{}).get('Ports') or {}).values()) and authority.NET in pg['NetworkSettings']['Networks'],'CUTOVER_DB_NETWORK_SCOPE')
     ip=pg['NetworkSettings']['Networks'][authority.NET]['IPAddress'];u=pwd.getpwnam('deploy');secret=P(u.pw_dir)/'.local/share/zoeskoul-db17-hotfix/db5a-stage/migration-url';st=secret.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid in (0,u.pw_uid) and not st.st_mode&0o077 and 0<st.st_size<=16384,'CUTOVER_CREDENTIAL_FILE')
     raw=authority.validate_url(secret.read_bytes());ref=m['IMAGES']['app'];need(c.valid_image(c.inspect(c.D,'image',ref),ref),'CUTOVER_DB_PROBE_IMAGE')
-    cmd=c.D+['run','--rm','-i','--pull','never','--network',authority.NET,'--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--workdir','/app/packages/db','--entrypoint','node',ref,'-e',authority.NODE,authority.SQL]
-    p=subprocess.run(cmd,input=raw,capture_output=True,timeout=60);need(p.returncode==0,'CUTOVER_MIGRATION_PROBE_FAILED');v=json.loads(p.stdout);r=v['checks'];need(not authority.validate_result(r,ip) and authority.guard_report(r)['diagnosis']=='authority-present' and v['prisma_cli_present'] is True and v['schema_present'] is True,'CUTOVER_FRESH_MIGRATION_AUTHORITY');return raw
+    cmd=c.D+['run','--rm','-i','--pull','never','--network',authority.NET,'--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--workdir','/app/packages/db','--entrypoint','node',ref,'-e',authority.NODE,sql]
+    p=subprocess.run(cmd,input=raw,capture_output=True,timeout=60);need(p.returncode==0,'CUTOVER_MIGRATION_PROBE_FAILED');v=json.loads(p.stdout);need(v['prisma_cli_present'] is True and v['schema_present'] is True,'CUTOVER_MIGRATION_CLI_REQUIRED');return raw,v['checks'],ip
+
+def fresh_authority(m):
+    raw,r,ip=migration_authority_probe(m,authority.SQL);need(not authority.validate_result(r,ip) and authority.guard_report(r)['diagnosis']=='authority-present','CUTOVER_FRESH_MIGRATION_AUTHORITY');return raw
+
+def routine_migration_authority(m,plan,roles):
+    raw,row,ip=migration_authority_probe(m,authority.routine_sql(plan,roles));identity=authority.identity_report(row,ip)
+    need(all(x is True for x in identity['checks'].values()) and identity['effective_role_mode']=='documented-owner' and row.get('ddl_authority') is True and row.get('ledger_access') is True,'ROUTINE_MIGRATION_AUTHORITY')
+    return raw
 
 def restart_receiver(m,policy,record):
     row=old_row(m,RECEIVER);need(stopped(row),'CUTOVER_RECEIVER_NOT_STOPPED');name=policy['Name'] or 'no';value=name+(':'+str(policy['MaximumRetryCount']) if name=='on-failure' and policy['MaximumRetryCount'] else '')

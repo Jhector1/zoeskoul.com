@@ -46,6 +46,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
   functionalVerification?: true;
   publicProgress?: true;
   mediaGenerate?: Parameters<typeof runZoeProjectAgent>[0]["mediaGenerate"];
+  optionalImageGeneration?: true;
   recoverModelStep?: Parameters<typeof runZoeProjectAgent>[0]["recoverModelStep"];
   checkpoint?: Parameters<typeof runZoeProjectAgent>[0]["checkpoint"];
   restoreCheckpoint?: Parameters<typeof runZoeProjectAgent>[0]["restoreCheckpoint"];
@@ -100,6 +101,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     ...(input.publicProgress?{publicProgress:true as const}:{}),
     ...(input.mediaOptimization?{mediaOptimization:true as const}:{}),
     ...(input.mediaGenerate?{mediaGenerate:input.mediaGenerate}:{}),
+    ...(input.optionalImageGeneration?{optionalImageGeneration:true as const}:{}),
     ...(input.verifyBuild ? {validateIntermediateCandidate:(candidate:Parameters<typeof validate>[0])=>validate(candidate,true),verifyCandidate:async (candidate:Parameters<NonNullable<Parameters<typeof runZoeProjectAgent>[0]["verifyCandidate"]>>[0])=>{
       if(input.savedRepairPaths&&!savedRepairAllowsEdits({savedVersion:input.project.sourceVersion,paths:input.savedRepairPaths},candidate.edits))throw new ZoeEditInputError("SAVED_REPAIR_SCOPE_CHANGED","The repair exceeded its approved source files.");
       const reviewed=prepareTanstackReviewedEdit({workspace:input.workspace,baseVersion:input.project.sourceVersion,

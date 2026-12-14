@@ -7,7 +7,7 @@ import {reopenStandaloneCompilerPreflight,finalizeStandaloneCompilerRepair,final
 import {reopenStandaloneBrowserRepair,type StandaloneBrowserRepairEvidence} from "./zoeStandaloneBrowserRepair";
 import {canonicalAgentBrowserChecks,exactFunctionalPass,validBrowserPlanCorrections,agentReverificationState,agentStalledFinalizationState} from "./zoeAgentFunctionalVerification";
 import {candidateCommitRequestDigest,hasRetainableCandidateEvidence} from "./zoeVerifiedCandidateEvidence";
-import {agentImageObservation,isZoeAgentImageIntent} from "./zoeAgentMediaIntent";
+import {agentImageObservation,agentImageDeclinedObservation,isAgentImageDeclineReason,isZoeAgentImageIntent} from "./zoeAgentMediaIntent";
 import {isTanstackWorkerBrowserDiagnostic} from "@zoeskoul/build-executor-contracts";
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
@@ -63,6 +63,7 @@ function assertState(state:ZoeAgentCheckpointState) {
       (state.mediaReuse!==undefined && state.mediaReuse!==true) ||
       (state.mediaOptimization!==undefined && (state.mediaOptimization!==true || state.mediaReuse!==true || state.mediaGeneration!==undefined)) ||
       (state.mediaGeneration!==undefined && (state.mediaGeneration!==true || state.mediaReuse!==true)) ||
+      (state.optionalImageGeneration!==undefined && (state.optionalImageGeneration!==true || state.mediaGeneration!==true)) ||
       ((state.phase==="media-pending")!==(state.pendingImage!==undefined)) ||
       (state.pendingImage!==undefined && (state.nextStep===0 || state.mediaGeneration!==true || state.proposalSummary!==undefined || !isZoeAgentImageIntent(state.pendingImage))) ||
       !Number.isSafeInteger(state.responseCorrections) || state.responseCorrections<0 ||
@@ -87,6 +88,7 @@ function assertState(state:ZoeAgentCheckpointState) {
   }
 }
 function assertReceiptScope(scope:Scope,state:ZoeAgentCheckpointState){
+  if(state.optionalImageGeneration&&scope.sourceVersion!==0)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_INVALID");
   const proof=state.verifiedCandidate;
   if(proof && (proof.sourceVersion!==scope.sourceVersion || proof.commitBinding?.ownerId!==scope.userId || proof.commitBinding?.projectId!==scope.buildProjectId))
     throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_INVALID");
@@ -205,6 +207,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
       // A Runner result or explicit capability transition resolves state at the SAME model ordinal.
       // CAS the exact encrypted draft digest; no model call was consumed here.
       let previousDigest:string|null=null;
+      let declinedImageRequestId:string|undefined;
       if(previousVerification){
         assertState(previousVerification);
         const beginIntermediate=previousVerification.phase==="working" && state.phase==="verification-pending" && state.verificationPurpose==="intermediate";
@@ -222,13 +225,20 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
         // A media receipt resolves only the exact persisted intent, without
         // changing source, inspection or the already-consumed text ordinal.
         let finishImage=false;
+        let finishDeclinedImage=false;
         if(previousVerification.pendingImage && !state.pendingImage && state.phase==="working"){
           const {pendingImage,...rest}=previousVerification;
           const observation=state.observations.at(-1);
           try{
-            const response=observation?.response as {assetId:string;reference:string};
-            const expected=agentImageObservation(pendingImage,{state:"ready",assetId:response.assetId,reference:response.reference});
-            finishImage=JSON.stringify(state)===JSON.stringify({...rest,phase:"working",observations:[...rest.observations,expected]});
+            const response=observation?.response as {assetId?:string;reference?:string;reason?:unknown}|undefined;
+            if(observation?.action==="media-generation-declined"&&scope.sourceVersion===0&&previousVerification.optionalImageGeneration===true&&isAgentImageDeclineReason(response?.reason)){
+              const expected=agentImageDeclinedObservation(pendingImage,response.reason);
+              finishDeclinedImage=JSON.stringify(state)===JSON.stringify({...rest,phase:"working",observations:[...rest.observations,expected]});
+              finishImage=finishDeclinedImage;
+            }else if(typeof response?.assetId==="string"&&typeof response.reference==="string"){
+              const expected=agentImageObservation(pendingImage,{state:"ready",assetId:response.assetId,reference:response.reference});
+              finishImage=JSON.stringify(state)===JSON.stringify({...rest,phase:"working",observations:[...rest.observations,expected]});
+            }
           }catch{/* mismatched or malformed receipt fails closed */}
         }
         const exactUpgrade=existingMediaUpgrade && canUpgradeZoeAgentExistingMedia(previousVerification) &&
@@ -236,6 +246,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
         if(!standaloneRecovery && (existingMediaUpgrade ? !exactUpgrade : ((!beginIntermediate && !beginVerificationRetry && !finishVerification && !refreshPause && !finishImage && !refreshReceipt && !retainStandalonePreparation && !repairEvidence) ||
           (previousVerification.pendingImage!==undefined && !finishImage) ||
           previousVerification.mediaGeneration!==state.mediaGeneration ||
+          previousVerification.optionalImageGeneration!==state.optionalImageGeneration ||
           previousVerification.nextStep!==state.nextStep || previousVerification.mediaReuse!==state.mediaReuse ||
           previousVerification.mediaOptimization!==state.mediaOptimization ||
           previousVerification.functionalVerification!==state.functionalVerification ||
@@ -249,6 +260,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
           JSON.stringify(previousVerification.browserPlanCorrections)!==JSON.stringify(state.browserPlanCorrections) ||
           JSON.stringify(previousVerification.stagedEdits)!==JSON.stringify(state.stagedEdits))))
           throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+        if(finishDeclinedImage)declinedImageRequestId=previousVerification.pendingImage!.requestId;
         previousDigest=sha256(JSON.stringify(draftFor(previousVerification)));
       }
       const sealed=sealZoeAgentCheckpoint(scope,draftFor(state),keyring);
@@ -306,6 +318,14 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
             if(state.nextStep>4096)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
             const freeKeys=[`${scope.operationId}:edit`,`${scope.operationId}:intent`,`${scope.operationId}:answer`,...Array.from({length:state.nextStep+1},(_,i)=>`${scope.operationId}:edit:step:${i}`)].map(key=>generationReservationKey(scope.userId,key,"free_generation"));
             if(await tx.aiCreditReservation.count({where:{userId:scope.userId,status:"reserved",OR:[{idempotencyKey:{startsWith:`${scope.operationId}:`}},{idempotencyKey:{in:freeKeys}}]}}))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          }
+          // Recheck the canonical atomic job/credit claim before consuming a
+          // declined intent. A held reservation or any job forbids this transition.
+          if(declinedImageRequestId){
+            const operation=`zb:media:${declinedImageRequestId}`;
+            const keys=[generationReservationKey(scope.userId,operation,undefined),generationReservationKey(scope.userId,operation,"free_generation")];
+            if(await tx.buildMediaGenerationJob.findUnique({where:{id:declinedImageRequestId},select:{id:true}})||
+              await tx.aiCreditReservation.findFirst({where:{idempotencyKey:{in:keys}},select:{id:true}}))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
           }
           if(existingMediaUpgrade||repairEvidence||standaloneRecovery){
             const operationKey=`${scope.operationId}:edit:step:${state.nextStep}`;

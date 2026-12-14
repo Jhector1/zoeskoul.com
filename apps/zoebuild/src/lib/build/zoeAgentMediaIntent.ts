@@ -7,7 +7,16 @@ import {readZoeReferencePlacementReferences,type ZoeImagePlacementUsage} from ".
 export type ZoeAgentImageIntent=Readonly<{
   requestId:string;prompt:string;usage:ZoeImagePlacementUsage;aspectRatio:"1:1"|"3:2"|"2:3";
 }>;
-export type ZoeAgentImageResult=Readonly<{state:"ready";assetId:string;reference:string}> | Readonly<{state:"paused"}>;
+export type ZoeAgentImageDeclineReason="INSUFFICIENT_CREDITS"|"MEDIA_STORAGE_CAPACITY_REQUIRED";
+export type ZoeAgentImageResult=Readonly<{state:"ready";assetId:string;reference:string}> | Readonly<{state:"paused"}> | Readonly<{state:"not-dispatched";reason:ZoeAgentImageDeclineReason}>;
+export function isAgentImageDeclineReason(reason:unknown):reason is ZoeAgentImageDeclineReason {
+  return reason==="INSUFFICIENT_CREDITS"||reason==="MEDIA_STORAGE_CAPACITY_REQUIRED";
+}
+/** A terminal non-dispatch receipt is not a generated asset or a spend authorization. */
+export function agentImageDeclinedObservation(intent:ZoeAgentImageIntent,reason:ZoeAgentImageDeclineReason){
+  if(!isZoeAgentImageIntent(intent)||!isAgentImageDeclineReason(reason))throw Error("AGENT_MEDIA_RECEIPT_INVALID");
+  return {action:"media-generation-declined",arguments:{requestId:intent.requestId,usage:intent.usage,aspectRatio:intent.aspectRatio,promptSha256:agentImagePromptDigest(intent.prompt)},response:{state:"not-dispatched",reason,instruction:"No new image was dispatched. Complete the website with existing authorized assets or a deliberate CSS-based design. Do not request more generated images in this task or invent image references. Disclose that optional generated imagery was not added."}};
+}
 export type ZoeAgentImagePort=(intent:ZoeAgentImageIntent)=>Promise<ZoeAgentImageResult>;
 export function isZoeAgentImageIntent(value:unknown):value is ZoeAgentImageIntent {
   if(!value||typeof value!=="object"||Array.isArray(value))return false;

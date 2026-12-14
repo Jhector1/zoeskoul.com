@@ -118,9 +118,14 @@
 .control:focus-visible {outline:2px solid var(--zb-accent);outline-offset:2px;}
 .danger {color:#b91c1c;}
 :global(.dark) .danger {color:#fca5a5;}
-.storageSummary {display:grid;gap:6px;margin:12px 0;padding:10px 0;border-top:1px solid var(--zb-border);border-bottom:1px solid var(--zb-border);}
-.storageSummary progress {width:100%;height:8px;accent-color:var(--zb-accent);}
-.storageSummary button {justify-self:start;}
+.filesIntro {font-size:12px;margin:0 0 8px;}
+.storageSummary {display:grid;gap:5px;margin:8px 0;padding:8px 0;border-top:1px solid var(--zb-border);border-bottom:1px solid var(--zb-border);font-size:11px;}
+.storageSummary strong {font-size:12px;}
+.storageActions {display:flex;align-items:center;gap:4px;}
+.storageSummary progress {display:block;width:100%;height:5px;border:0;border-radius:3px;overflow:hidden;appearance:none;background:color-mix(in srgb,var(--zb-text) 10%,var(--zb-bg));accent-color:var(--zb-accent);}
+.storageSummary progress::-webkit-progress-bar {background:color-mix(in srgb,var(--zb-text) 10%,var(--zb-bg));}
+.storageSummary progress::-webkit-progress-value {background:var(--zb-accent);}
+.storageSummary progress::-moz-progress-bar {background:var(--zb-accent);}
 
 .navGroupEntry {min-width:0;}
 .groupLabel {display:block;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--zb-muted);padding:8px 8px 3px;}

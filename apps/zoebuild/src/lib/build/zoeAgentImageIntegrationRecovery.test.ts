@@ -84,3 +84,36 @@ it("retains completed image evidence and the integration-recovery trigger after 
     generate:async(request)=>{expect(JSON.parse(request.user).retainedGeneratedImages).toHaveLength(2);return action("list",{prefix:"src/"});}})).rejects.toMatchObject({code:"AGENT_INSPECTION_INCOMPLETE"});
   expect(retainedAgentImageEvidence(state.observations)).toHaveLength(2);expect(needsAgentImageIntegrationRecovery(state.observations,state.stagedEdits)).toBe(true);
 });
+
+describe("optional initial media admission",()=>{
+  const initial=()=>({...common(),project:{...common().project,sourceVersion:0},userRequest:"Build a professional architecture studio website"});
+  const image=()=>action("media_generate",{path:"image-hero",prefix:"3:2",query:"Modern architectural exterior"});
+  const edit={path:home,create:false,content:"export const Route = {}; export const title = 'Architecture studio';"};
+  it("consumes a declined optional image once and continues to verified source without requesting a replacement",async()=>{
+    let state:ZoeAgentCheckpointState|undefined,attempts=0,verified=0;
+    const result=await runZoeProjectAgent({...initial(),optionalImageGeneration:true,maxSteps:5,
+      checkpoint:async(next,previous)=>{if(previous)expect(previous).toEqual(state);state=structuredClone(next);},
+      mediaGenerate:async(i)=>{attempts++;expect(state?.pendingImage).toEqual(i);return {state:"not-dispatched",reason:"INSUFFICIENT_CREDITS"};},
+      verifyCandidate:async(candidate)=>{verified++;expect(candidate.edits).toEqual([edit]);return {state:"passed"};},
+      generate:async(request,step)=>{
+        const context=JSON.parse(request.user);if(step===0)return image();
+        expect(context.optionalImageDeclined).toBeTruthy();
+        if(step===1)return image();
+        if(step===2){expect(context.observations.at(-1).response.code).toBe("AGENT_IMAGE_ADMISSION_DECLINED");return action("read",{path:home,limit:1000});}
+        if(step===3)return action("stage",{edits:[edit]});
+        return action("propose",{summary:"Working website without optional generated imagery"});}});
+    expect(attempts).toBe(1);expect(verified).toBe(1);expect(state?.phase).toBe("proposal-ready");
+    expect(state?.pendingImage).toBeUndefined();expect(retainedAgentImageEvidence(state!.observations)).toEqual([]);
+    expect(JSON.parse(result.text).edits).toEqual([edit]);
+  });
+  it("keeps required/legacy images and unknown outcomes pending without another model call",async()=>{
+    for(const optional of [false,true]){
+      let state:ZoeAgentCheckpointState|undefined,calls=0;
+      await expect(runZoeProjectAgent({...initial(),...(optional?{optionalImageGeneration:true as const}:{}),maxSteps:3,
+        checkpoint:async(next)=>{state=structuredClone(next);},verifyCandidate:async()=>{throw Error("NO_VERIFY");},
+        mediaGenerate:async()=>optional?{state:"paused"}:{state:"not-dispatched",reason:"INSUFFICIENT_CREDITS"},
+        generate:async()=>{calls++;return image();}})).rejects.toMatchObject({code:optional?"AGENT_MEDIA_PAUSED":"INSUFFICIENT_CREDITS"});
+      expect(calls).toBe(1);expect(state?.phase).toBe("media-pending");expect(state?.pendingImage).toBeDefined();
+    }
+  });
+});

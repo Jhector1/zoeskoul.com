@@ -73,3 +73,17 @@ it("read-only routing admission can construct the canonical tool without sending
   f.start.mockRejectedValueOnce(Error("funding unavailable"));expect(await createZoeAgentImagePort(input)).toBeUndefined();
   expect(f.generate).not.toHaveBeenCalled();
 });
+
+it("classifies only known pre-dispatch credit and storage refusals, not unknown or optimizer failures",async()=>{
+  const port=await createZoeAgentImagePort(input);
+  f.generate.mockRejectedValueOnce(Object.assign(new Error("shortage"),{code:"INSUFFICIENT_CREDITS"}));
+  expect(await port!(intent)).toEqual({state:"not-dispatched",reason:"INSUFFICIENT_CREDITS"});
+  const {MediaGenerationError}=await import("./zoeMediaGeneration");
+  f.generate.mockRejectedValueOnce(new MediaGenerationError("MEDIA_STORAGE_CAPACITY_REQUIRED",409));
+  expect(await port!(intent)).toEqual({state:"not-dispatched",reason:"MEDIA_STORAGE_CAPACITY_REQUIRED"});
+  f.generate.mockRejectedValueOnce(new Error("unknown"));
+  expect(await port!(intent)).toEqual({state:"paused"});
+  expect(f.optimize).not.toHaveBeenCalled();
+  f.optimize.mockRejectedValueOnce(Object.assign(new Error("shortage"),{code:"INSUFFICIENT_CREDITS"}));
+  expect(await port!(intent)).toEqual({state:"paused"});
+});

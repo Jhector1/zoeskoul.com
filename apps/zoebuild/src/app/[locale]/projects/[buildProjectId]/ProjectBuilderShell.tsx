@@ -58,6 +58,8 @@ import {submitReviewedCandidateApproval} from "@/lib/build/zoeReviewedCandidateI
 import {type ZoeGenerationReply} from "@/lib/build/zoeGenerationContinuation";
 import {ZoeEditStreamFailure} from "@/lib/build/zoeEditEventStream";
 import {isAiCreditShortage,isAiCreditShortageCode,ZoeAiCreditShortageError} from "@/lib/billing/creditShortage";
+import {AI_REPAIR_CREDIT_SHORTAGE_MESSAGE,aiCreditShortageMessage,zoeAiBillingAction} from "@/lib/build/zoeAiBillingAction";
+import ZoeBillingActionLinks from "@/components/builder/ZoeBillingActionLinks";
 import {parseInitialBuildGeneration,type InitialBuildGeneration} from "@/lib/build/initialBuildGenerationContract";
 import {isZoeOperationUuid} from "@/lib/build/aiBillingOperationIdentity";
 import {pendingZoeTaskWatchHandoff, readZoeTaskWatch, zoeTaskWatchRetryAfter, type ZoeTaskWatchHandoff} from "@/lib/build/zoeTaskWatch";
@@ -770,6 +772,7 @@ export default function ProjectBuilderShell(props: {
   const [savedTaskId,setSavedTaskId]=useState("");
   const [savedTaskRefresh,setSavedTaskRefresh]=useState(0);
   const [savedTaskNotice,setSavedTaskNotice]=useState<string|null>(null);
+  const savedTaskBillingAction=savedTaskNotice?zoeAiBillingAction("assistant",savedTaskNotice,props.locale):null;
   // A receipt hands observation to the existing watcher. Restart that watcher
   // once, so a pre-admission idle snapshot cannot dismiss the acknowledgement.
   const [watchHandoff,setWatchHandoff]=useState<ZoeTaskWatchHandoff|null>(null);
@@ -1116,6 +1119,7 @@ export default function ProjectBuilderShell(props: {
       control.check();if(!stillCurrent())return;
       if(response?.status===401)setAssistantAuthNeeded(true);
       if(accepted)acknowledgeDurableCommand(projectId,executionId,"generation");
+      else if(response?.status===402&&isAiCreditShortageCode(payload?.code))setSavedTaskNotice(aiCreditShortageMessage(task.stagedFileCount));
       else setSavedTaskNotice("Resume receipt not confirmed. Your draft is preserved. Review the current task status before retrying.");
     }catch(error){
       if(currentChatProjectRef.current===projectId&&!control.signal.aborted)
@@ -1224,6 +1228,7 @@ export default function ProjectBuilderShell(props: {
       const payload=await response.json().catch(()=>null);
       if(currentChatProjectRef.current!==projectId)return;
       if(response.status===202&&payload?.ok===true&&payload.receipt?.executionId===attempt.executionId){initialRetryRef.current=null;acknowledgeDurableCommand(projectId,attempt.executionId,"generation");}
+      else if(response.status===402&&isAiCreditShortageCode(payload?.code))setSavedTaskNotice(aiCreditShortageMessage());
       else if(response.status===401){setAssistantAuthNeeded(true);setSavedTaskNotice("Reconnect before authorizing generation.");}
       else if(response.status===409){initialRetryRef.current=null;setSavedTaskNotice("The retained generation changed. Review its current status before retrying.");}
       else setSavedTaskNotice("Initial generation submission could not be confirmed. Review the saved task before retrying the same command.");
@@ -1423,7 +1428,7 @@ export default function ProjectBuilderShell(props: {
     repairAttemptsRef.current.add(key);
     setRepairAttempted(key);
     void planChange({files:[],prompt:`Prepare a minimal targeted repair of saved source v${applied.sourceVersion}. The isolated saved build was rejected. ${locations ? `Verified compiler locations: ${locations}.` : "The exact cause is not confirmed."} Inspect only the existing files from the last AI edit: ${applied.editedPaths.join(", ")}. Fix a clear source issue only if you can identify it. Preserve all intended features, layout, data and existing functionality. Do not create files, change dependencies, settings or infrastructure, or regenerate the project. If no clear fix is possible, ask for clarification.`},false,undefined,applied,automatic).catch(error=>{
-      if (currentChatProjectRef.current===applied.projectId) addMessage(isAiCreditShortage(error) ? "Repair needs additional AI credits. No repair was saved." : "Repair could not complete. Review the saved revision or use Undo.");
+      if (currentChatProjectRef.current===applied.projectId) addMessage(isAiCreditShortage(error) ? AI_REPAIR_CREDIT_SHORTAGE_MESSAGE : "Repair could not complete. Review the saved revision or use Undo.");
     });
   }
 
@@ -2136,7 +2141,7 @@ export default function ProjectBuilderShell(props: {
           {pendingWatchHandoff&&!assistantChecking?<p role="status" className={activityStyles.shimmer}>
             {watchUnavailable?"Request receipt confirmed. Reconnecting to server status…":pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…":"Verification command confirmed. Synchronizing status; no new AI generation was authorized."}
           </p>:null}
-          {savedTaskNotice&&!selectedSavedTask?<p role="status" className="zb-project-assistant-plan-error">{savedTaskNotice}</p>:null}
+          {savedTaskNotice&&!selectedSavedTask?<div role="status" className="zb-project-assistant-plan-error"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
           {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking?<div role="status">
             <p>Your initial instruction is saved and ready for generation.</p>
             <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||!chatSnapshotReady||savedExecutionState!=="idle"||assistantChecking||codeDirty||applyingPlan||applyingFileEdit||Boolean(historySwitch)} onClick={()=>void launchRetainedInitial()}>{initialLaunchStarted?"Retry retained request":"Start retained request"}</button>
@@ -2168,7 +2173,7 @@ export default function ProjectBuilderShell(props: {
               {process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<span>Existing images: uses normal AI text credits and storage, without new image generation.</span>:null}
               {!selectedSavedTask.resumable?<span>{selectedSavedTask.sourceVersion!==previewSourceVersion?"An older source revision. Download the preserved draft.":"This task cannot continue from the current state. Download the preserved draft."}</span>:null}
               {savedExecutionState==="running"||savedExecutionState==="stopping"?<span role="status">{savedExecutionState==="stopping"?"Stopping current generation. Refresh after the admitted operation finishes.":retainedAuthorization?"Generation is paused until you authorize the retained task.":"Generation is still active. Progress updates automatically."}</span>:null}
-              {savedTaskNotice?<span role="status">{savedTaskNotice}</span>:null}
+              {savedTaskNotice?<div role="status"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
             </>:null}
             {olderSavedTasks.length>0?<details>
               <summary>Older drafts ({olderSavedTasks.length})</summary>

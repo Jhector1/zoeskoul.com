@@ -108,6 +108,33 @@ const fs=require('fs');const {Client}=require('pg');
 })().catch(()=>{console.error('MIGRATION_READ_ONLY_PROBE_FAILED');process.exitCode=1});
 '''
 
+def routine_sql(plan,roles):
+    import application_update as app
+    app.migration_plan(plan,plan['release'])
+    need(isinstance(roles,list) and bool(roles) and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in roles),'ROUTINE_RUNTIME_ROLE_FORMAT')
+    base=SQL.split(" has_language_privilege",1)[0]
+    predicates=["has_schema_privilege(current_user,'public','USAGE')", "has_schema_privilege(current_user,'public','CREATE')"]
+    for table,cols in plan['added_columns'].items():
+        rel='public."'+table+'"'
+        predicates.append("COALESCE((SELECT pg_has_role(current_user,relowner,'USAGE') FROM pg_class WHERE oid=to_regclass('"+rel+"') AND relkind='r'),false)")
+        for col in cols:
+            predicates.append("NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('"+rel+"') AND attname='"+col+"' AND NOT attisdropped)")
+    for table in plan['reference_tables']:
+        predicates.append("COALESCE(has_table_privilege(current_user,to_regclass('public.\""+table+"\"'),'REFERENCES'),false)")
+    for table in plan['created_tables']:predicates.append("to_regclass('public.\""+table+"\"') IS NULL")
+    # Default table ACLs are a union of global and schema-specific grants.
+    # Probe the effective migration owner and existing runtime roles, without
+    # broad grants, credential disclosure or test DDL on the live database.
+    for role in roles:
+        predicates.append("to_regrole('"+role+"') IS NOT NULL")
+        for table in plan['added_columns']:
+            for priv in ('SELECT','INSERT','UPDATE','DELETE'):
+                predicates.append("COALESCE(has_table_privilege('"+role+"',to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")
+        if plan['created_tables']:
+            for priv in ('SELECT','INSERT','UPDATE','DELETE'):
+                predicates.append("(pg_has_role(to_regrole('"+role+"'),current_user::regrole,'USAGE') OR EXISTS(SELECT 1 FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) x WHERE d.defaclrole=current_user::regrole AND d.defaclobjtype='r' AND d.defaclnamespace IN (0,(SELECT oid FROM pg_namespace WHERE nspname='public')) AND x.privilege_type='"+priv+"' AND CASE WHEN x.grantee=0 THEN true ELSE pg_has_role(to_regrole('"+role+"'),x.grantee,'USAGE') END))")
+    return base+' ('+' AND '.join(predicates)+") AS ddl_authority, has_table_privilege(current_user,'public._prisma_migrations','SELECT') AND has_table_privilege(current_user,'public._prisma_migrations','INSERT') AND has_table_privilege(current_user,'public._prisma_migrations','UPDATE') AS ledger_access) authority"
+
 def repair_eligible(row,guard,missing,result):
     need(missing==['guard_replace_authority'] and row['role']==OWNER_ROLE and row['login_role']==LOGIN_ROLE and guard['diagnosis']=='ownership-or-membership-mismatch' and guard['owner_mode']=='postgres' and guard['default_acl'] is True and guard['owner_usage'] is False and result['prisma_cli_present'] is True and result['schema_present'] is True,'GUARD_OWNER_REPAIR_NOT_ELIGIBLE')
 

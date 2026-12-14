@@ -291,3 +291,12 @@ it("encrypts a saved repair scope and rejects broadened edits or capabilities",(
  expect(JSON.stringify(row)).not.toContain("src/Cart.tsx");expect(openZoeAgentCheckpoint(scope,row,keyring)).toEqual(d);
  for(const state of [{...d.state,stagedEdits:[{path:"src/Other.tsx",content:"other",create:false}]},{...d.state,stagedEdits:[{path:"src/Cart.tsx",content:"new",create:true}]},{...d.state,mediaReuse:true as const}])expect(()=>sealZoeAgentCheckpoint(scope,{...d,state},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
 });
+
+it("binds optional image policy to a new initial draft and rejects an unbound policy",()=>{
+  const initialScope={...scope,sourceVersion:0};
+  const selected:ZoeAgentCheckpointDraft={...draft,state:{...draft.state,mediaReuse:true,mediaGeneration:true,optionalImageGeneration:true}};
+  const row={...initialScope,...sealZoeAgentCheckpoint(initialScope,selected,keyring),nextStep:2,phase:"working",stagedFileCount:1};
+  expect(openZoeAgentCheckpoint(initialScope,row,keyring)).toEqual(selected);
+  expect(()=>sealZoeAgentCheckpoint(scope,selected,keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
+  expect(()=>sealZoeAgentCheckpoint(initialScope,{...selected,state:{...selected.state,mediaGeneration:undefined}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
+});

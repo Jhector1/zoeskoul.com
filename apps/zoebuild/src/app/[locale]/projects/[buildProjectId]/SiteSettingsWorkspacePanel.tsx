@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
 import ProjectMediaLibrary from "@/components/builder/ProjectMediaLibrary";
+import {ZoeFileAction} from "@/components/builder/ZoeFileAction";
 import {DeleteBuildProjectButton} from "@/components/builder/DeleteBuildProjectButton";
 import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
 import {formatNativeStorageBytes,nativeStoragePercent} from "@/lib/billing/nativeStorageDisplay";
@@ -106,7 +107,7 @@ export default function SiteSettingsWorkspacePanel(props: {
         ) : section === "files" ? (
           <section className={styles.page} aria-label="Project files">
             <h2>Files</h2>
-            <p>Manage the private files and media retained in this project. Application source remains in Code.</p>
+            <p className={styles.filesIntro}>Private project files and media. Application source remains in Code.</p>
             <ProjectStorageSummary locale={props.locale} projectId={props.project.buildProjectId}/>
             <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage"/>
           </section>
@@ -221,9 +222,8 @@ function ProjectStorageSummary({locale,projectId}:{locale:string;projectId:strin
   const {snapshot,loading,error,reload}=useNativeStorageCapacity();
   useEffect(()=>{const refresh=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===projectId)void reload();};window.addEventListener(ZOE_MEDIA_UPDATED,refresh);return()=>window.removeEventListener(ZOE_MEDIA_UPDATED,refresh);},[projectId,reload]);
   return <div className={styles.storageSummary}>
-    <div className={styles.settingsRow}><strong>Account native storage allowance</strong><a href={`/${encodeURIComponent(locale)}/billing#native-storage`}>Manage storage</a></div>
+    <div className={styles.settingsRow}><strong>Account storage</strong><div className={styles.storageActions}><a href={`/${encodeURIComponent(locale)}/billing#native-storage`}>Manage storage</a><ZoeFileAction label="Refresh storage" icon="refresh" disabled={loading} onClick={()=>void reload()}/></div></div>
     {snapshot?<><div>{formatNativeStorageBytes(snapshot.used)} used · {formatNativeStorageBytes(snapshot.reserved)} reserved · {formatNativeStorageBytes(snapshot.limit)} allowance</div><progress aria-label="Account storage including reservations" value={nativeStoragePercent(snapshot)} max={100}/></>:<p role="status">{loading?"Loading storage…":error}</p>}
-    <button type="button" className={styles.control} disabled={loading} onClick={()=>void reload()}>Refresh storage</button>
   </div>;
 }
 
