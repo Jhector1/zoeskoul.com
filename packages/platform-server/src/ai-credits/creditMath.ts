@@ -57,13 +57,13 @@ export type AiCreditBucket = Readonly<{
   expiresAt: Date | null;
   createdAt: Date;
 }>;
-/** Deterministic: expiring subscription first, then purchased, earliest expiry first. */
+/** Deterministic: expiring subscription or Free allowance first, then purchased, earliest expiry first. */
 export function allocateAiCreditUnits(lots: readonly AiCreditBucket[], amount: bigint, now: Date) {
   if (amount <= 0n) throw new AiCreditError("INVALID_RESERVATION");
   const sorted = lots.filter(l => l.availableUnits > 0n && (!l.expiresAt || l.expiresAt > now))
     .sort((a, b) => {
       if (a.kind !== b.kind) {
-        const rank = {subscription:0,purchased:1,free_monthly:2};
+        const rank = {subscription:0,free_monthly:1,purchased:2};
         return rank[a.kind]-rank[b.kind];
       }
       const expiry = (a.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -

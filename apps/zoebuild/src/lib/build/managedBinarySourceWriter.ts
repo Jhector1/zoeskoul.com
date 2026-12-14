@@ -24,10 +24,11 @@ import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {generalManagedProjectEligible,managedBinaryWriteLane,managedBinaryCatalogProjectEnabled,managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
 
 import type {ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
+import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
 
 /** Trusted server constructor options, never serialized into an API request. */
-export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope}>;
+export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion}>;
 
 async function requireManagedWriteLane(client:PrismaClient,projectId:string,ownerId:string) {
   void client;
@@ -77,6 +78,7 @@ export async function saveManagedBinarySource(
   if (options.verifiedManagedVariants !== undefined && (!allowCatalogVariants || trustedDependencyMode || !options.verifiedManagedVariants.length)) {
     throw new BuildSourceInputError("Managed catalog selection requires a trusted enabled source writer.");
   }
+  if(options.imageReplacement && (!allowCatalogVariants||!options.verifiedManagedVariants?.length||trustedDependencyMode||initialPromotion||options.createRevision===false||!generalManagedProjectEligible(head)))throw new BuildSourceInputError("Managed image replacement requires an exact eligible managed source.");
   if (general && !generalManagedProjectEligible(head)) return undefined; // legacy writer independently rejects a managed head
   if (head.codeProject.visibility !== "private") throw new BuildSourceInputError("Managed source requires a private project.");
   const parsed = parseBuildWorkspaceMutation(input.workspace);
@@ -88,10 +90,11 @@ export async function saveManagedBinarySource(
   if (parsed.language !== head.codeProject.language) throw new BuildWorkspaceMutationError([
     "Workspace language cannot change during a ZoeBuild source save.",
   ]);
-  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants,...(options.agentCommit?{agentCommit:options.agentCommit}:{})});
+  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants,...(options.agentCommit?{agentCommit:options.agentCommit}:{}),...(options.imageReplacement?{imageReplacement:options.imageReplacement}:{})});
   const initialWorkspace=initialPromotion?await readOwnedUncommittedBuildWorkspace({client,...scope}):null;
   const existing = initialPromotion ? (initialWorkspace ? {kind:"legacy" as const,workspace:initialWorkspace} : null) : await port.readOwnedRevision({scope,sourceVersion:input.baseVersion});
   if (!existing) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
+  if(options.imageReplacement&&existing.kind!=="managed")throw new BuildSourceInputError("Managed image replacement requires a verified managed revision.");
   const hasPng = parsed.nodes.some(node => node.kind === "file" && node.binary?.mimeType === "image/png");
   const hasCatalogFormat = parsed.nodes.some(node => node.kind === "file" && node.binary && ["image/jpeg","image/webp","image/avif","video/mp4"].includes(node.binary.mimeType));
   // Bootstrap must use a server-selected mode, not a browser-controlled clientInstanceId.

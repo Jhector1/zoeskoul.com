@@ -1,5 +1,6 @@
 import {admitV1FreeTextOperation} from "@/lib/billing/v1FreeWebsitePlanningAdmission";
 import {readLocalTextStatus} from "@/lib/billing/v1LocalTextStatus";
+import {mediaCreditReservationGuide} from "@/lib/build/mediaCreditReservationGuide";
 import {NextResponse} from "next/server";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {resolveProductionZoeBuildBillingProfile} from "@/lib/build/reviewedAiBillingRegistry";
@@ -62,6 +63,7 @@ export async function GET(request:Request){
       conversationAccess:{included:true,metered:false},
       meteringStatus:"required",
       creditTopUpsAvailable:false,
+      mediaCreditGuide:mediaCreditReservationGuide(),
       activity:activity.map(item=>({kind:item.kind,availableDeltaUnits:item.availableDelta.toString(),
         reservedDeltaUnits:item.reservedDelta.toString(),at:item.createdAt.toISOString()})),
     });

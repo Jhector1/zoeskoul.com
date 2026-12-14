@@ -70,6 +70,14 @@ it.runIf(process.env.NATIVE_STORAGE_INVENTORY_ACCEPTANCE==="LOCAL_55432_LEARNOIR
    expect(deleted.inventory.categories).toMatchObject({artifacts:"0",manifests:"0"});
    expect(deleted.capacity).toEqual(snapshot.capacity);
    console.log("RETAINED_PAYLOAD_METER_POSTGRES=PASS INSERT_UPDATE_DELETE_TAMPER=PASS");
+   // A large original is a synthetic catalog fixture only: no R2 upload or AI charge.
+   const largeBytes=80n*1024n*1024n*1024n;
+   const large=await tx.buildMediaAsset.create({data:{id:`large-${id}`,buildProjectId:build,ownerId:owner,objectKey:`${objectKey}-large`,sha256,kind:"video",origin:"uploaded",visibility:"private",state:"ready",mimeType:"video/mp4",byteLength:largeBytes}});
+   expect(large.byteLength).toBe(largeBytes);
+   expect((await readNativeRetainedStorageInventory(scopedClient,owner)).inventory).toMatchObject({recordedRemoteObjectBytes:(largeBytes+425n).toString(),categories:{videos:(largeBytes+300n).toString()}});
+   await tx.buildMediaAsset.delete({where:{id:large.id}});
+   expect((await readNativeRetainedStorageInventory(scopedClient,owner)).inventory.recordedRemoteObjectBytes).toBe("425");
+   console.log("ORIGINAL_MEDIA_BIGINT_POSTGRES=PASS");
    // A shared object with conflicting media classifications remains counted once.
    await tx.buildMediaAsset.update({where:{id:`gallery-${id}`},data:{mimeType:"video/mp4"}});
    expect((await readNativeRetainedStorageInventory(scopedClient,owner)).inventory.categories).toMatchObject({images:"0",videos:"300",other:"125"});

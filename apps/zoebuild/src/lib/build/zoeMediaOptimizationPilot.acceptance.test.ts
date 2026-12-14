@@ -46,10 +46,10 @@ describe.skipIf(process.env.ZOEBUILD_MEDIA_OPTIMIZATION_LIVE!=="1")("MEDIA4E2C l
       if(!image)throw Error("MEDIA_OPTIMIZATION_PILOT_IMAGE_NOT_FOUND");
       const input={...base,assetId:imageAsset,profileId:"image-card-v1" as const};
       const first=await ensureZoePrivateMediaVariant(input);if(first.state!=="ready")throw Error("MEDIA_OPTIMIZATION_RESERVED_OR_BLOCKED_NO_RETRY");
-      expect(first.variant.sourceSha256).toBe(image.sha256);expect(first.variant.byteLength).toBeLessThan(image.byteLength);expect(first.variant.mimeType).toBe("image/webp");
+      expect(first.variant.sourceSha256).toBe(image.sha256);expect(first.variant.byteLength).toBeLessThan(Number(image.byteLength));expect(first.variant.mimeType).toBe("image/webp");
       const count=calls;const replay=await ensureZoePrivateMediaVariant(input);expect(replay).toEqual({state:"ready",variant:first.variant,reused:true});expect(calls).toBe(count);
       const original=await prisma.buildMediaAsset.findUnique({where:{id:imageAsset},select:{sha256:true,byteLength:true}});expect(original).toEqual(image);
-      console.log(JSON.stringify({profile:first.variant.profileId,originalBytes:image.byteLength,optimizedBytes:first.variant.byteLength,width:first.variant.width,height:first.variant.height,sha256:first.variant.sha256,sourceSha256:first.variant.sourceSha256,providerCalls:calls,replayReused:true,videoReused:true}));
+      console.log(JSON.stringify({profile:first.variant.profileId,originalBytes:Number(image.byteLength),optimizedBytes:first.variant.byteLength,width:first.variant.width,height:first.variant.height,sha256:first.variant.sha256,sourceSha256:first.variant.sourceSha256,providerCalls:calls,replayReused:true,videoReused:true}));
       console.log("MEDIA4E2C_LIVE_CACHE_MISS=PASS NEW_AI_GENERATIONS=0");
     }finally{await prisma.$disconnect();}
   },240000);

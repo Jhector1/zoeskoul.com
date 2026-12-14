@@ -1,6 +1,7 @@
 "use client";
 
 import {retainZoeComposerAttachments,readZoeComposerImageAttachments,readZoeComposerFileAttachments} from "@/lib/build/zoeComposerImageAttachments";
+import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageReplacementClient";
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
 
 import Link from "next/link";
@@ -937,13 +938,15 @@ export default function ProjectBuilderShell(props: {
       refreshPending=true;
       if(!timer&&!inFlight)timer=setTimeout(()=>{timer=undefined;void refresh();},0);
     };
+    const onReplacementSaved=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===projectId)onFocus();};
+    window.addEventListener(ZOE_MEDIA_REPLACEMENT_SAVED,onReplacementSaved);
     document.addEventListener("visibilitychange",onFocus);
     window.addEventListener("focus",onFocus);
     window.addEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onFocus);
     wakeTaskWatch.current=onFocus;
     // Strict Mode's first discarded mount never opens a request.
     onFocus();
-    return ()=>{controller.abort();if(timer)clearTimeout(timer);if(wakeTaskWatch.current===onFocus)wakeTaskWatch.current=null;document.removeEventListener("visibilitychange",onFocus);window.removeEventListener("focus",onFocus);window.removeEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onFocus);};
+    return ()=>{controller.abort();if(timer)clearTimeout(timer);if(wakeTaskWatch.current===onFocus)wakeTaskWatch.current=null;document.removeEventListener("visibilitychange",onFocus);window.removeEventListener("focus",onFocus);window.removeEventListener(ZOEBUILD_SESSION_RENEWED_EVENT,onFocus);window.removeEventListener(ZOE_MEDIA_REPLACEMENT_SAVED,onReplacementSaved);};
   },[props.project.buildProjectId,props.project.stackId,watchHandoff]);
   useEffect(()=>{wakeTaskWatch.current?.();},[savedTaskRefresh]);
   // Review proposals are browser drafts until an authenticated, verified PATCH
@@ -2339,7 +2342,7 @@ export default function ProjectBuilderShell(props: {
             </button>
           </div>
 
-          <PublishProjectButton initialRevisionPending={previewSourceVersion===0} />
+          <PublishProjectButton locale={props.locale} initialRevisionPending={previewSourceVersion===0} />
           {commerceEnabled && !settingsOpen && mode === "preview" ? (
             <StripeCheckoutReturnNotice buildProjectId={props.project.buildProjectId} />
           ) : null}
@@ -2432,6 +2435,8 @@ export default function ProjectBuilderShell(props: {
               codeDirtyRef.current = dirty;
               setCodeDirty(dirty);
             }}
+            onManageStorage={()=>{setAssistantSettingsSection("files");setAssistantNavigationVersion(v=>v+1);setSettingsOpen(true);}}
+            replacementBlocked={codeDirty||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingWatchHandoff||pendingFileEdit||pendingPlan||historySwitch)}
             remoteWebPreview={fullStackPreview}
             remotePreviewActive={
               !settingsOpen && mode === "code"

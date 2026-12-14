@@ -2,7 +2,7 @@ import {privateMediaPath} from "../../components/builder/projectMediaClient";
 import {VIDEO_JOB_ID,visibleVideoJob,type VideoReceipt} from "./zoeVideoTransport";
 import {isVideoImportStage} from "./zoeVideoImportStage";
 import {isVideoFailureCode} from "./zoeVideoFailure";
-import {AI_VIDEO_CREDIT_SHORTAGE_MESSAGE} from "./zoeAiBillingAction";
+import {AI_VIDEO_CREDIT_SHORTAGE_MESSAGE,AI_VIDEO_PLAN_MESSAGE} from "./zoeAiBillingAction";
 import type {ZoeVideoIntent} from "./zoeSemanticIntent";
 
 export function zoeVideoChatReceipt(id:string):string {
@@ -15,15 +15,16 @@ export function readZoeVideoChatReceipt(role:string,text:string,projectId:string
   if(!match||match[0]!==text||!VIDEO_JOB_ID.test(match[1]!))return null;
   try{return {jobId:match[1]!,endpoint:privateMediaPath(projectId)+"/video",displayText:"Video generation requested.\n\nApplication source is unchanged."};}catch{return null;}
 }
-const REJECTION_CODES=["MEDIA_VIDEO_DAILY_LIMIT","MEDIA_VIDEO_ACTIVE_JOB","INSUFFICIENT_CREDITS","MEDIA_BILLING_PRICE_NOT_REVIEWED"] as const;
+const REJECTION_CODES=["MEDIA_VIDEO_DAILY_LIMIT","MEDIA_VIDEO_ACTIVE_JOB","INSUFFICIENT_CREDITS","MEDIA_BILLING_PRICE_NOT_REVIEWED","BUILDER_V1_FEATURE_NOT_INCLUDED"] as const;
 export type VideoRejectionCode=typeof REJECTION_CODES[number];
 const LEGACY_DAILY_MESSAGE="The daily video generation limit has been reached. No new generation was started. Try a new request after the next UTC day begins.";
 const isRejectionCode=(value:unknown):value is VideoRejectionCode=>typeof value==="string"&&(REJECTION_CODES as readonly string[]).includes(value);
 const quotaRejection=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_DAILY_LIMIT";
-const rejectionStatus=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_ACTIVE_JOB"?409:code==="INSUFFICIENT_CREDITS"?402:code==="MEDIA_BILLING_PRICE_NOT_REVIEWED"?503:429;
+const rejectionStatus=(code:VideoRejectionCode)=>code==="MEDIA_VIDEO_ACTIVE_JOB"?409:code==="INSUFFICIENT_CREDITS"?402:code==="MEDIA_BILLING_PRICE_NOT_REVIEWED"?503:code==="BUILDER_V1_FEATURE_NOT_INCLUDED"?403:429;
 const validRetryAt=(value:unknown):value is string=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 export type VideoChatRejection=Readonly<{jobId:string;code:VideoRejectionCode;retryAt?:string}>;
 export function videoChatRejectionMessage(rejection:VideoChatRejection):string {
+  if(rejection.code==="BUILDER_V1_FEATURE_NOT_INCLUDED")return AI_VIDEO_PLAN_MESSAGE;
   if(rejection.code==="INSUFFICIENT_CREDITS")return AI_VIDEO_CREDIT_SHORTAGE_MESSAGE;
   if(rejection.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED")return "Video generation is awaiting reviewed pricing. No new video generation was started.";
   if(rejection.code==="MEDIA_VIDEO_ACTIVE_JOB")return "Another video generation is still active. No new video generation was started. Check the existing generation before submitting a new request. Your website is unchanged.";

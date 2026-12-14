@@ -46,6 +46,8 @@ const inspector:BuildMediaVariantInspector={async inspect(bytes,mimeType){
   return {...raster,durationMs:null,hasAudio:false};
 }};
 
+export {inspector as localAgentImageVariantInspector};
+
 type ImageScope=Readonly<{req:Request;userId:string;buildProjectId:string;checkExecution:()=>Promise<void>}>;
 type PortInput=ImageScope & Readonly<{restored:boolean}>;
 function agentImageScopeEnabled(input:ImageScope){

@@ -45,7 +45,14 @@ it("keeps documents on the authenticated shared upload endpoint and all-assets l
   expect(route).toContain('createPrismaBuildMediaCatalog("all")');
   expect(source("../../../../../../lib/build/zoeUploadedProjectFile.ts")).toContain("projectFileMimeForName(originalFileName)!==mimeType");
   expect(route).toContain('await uploadOwnedProjectFile({...input,originalFileName:originalFileName??""})');
-  expect(source("./[assetId]/route.ts")).toContain("originalFileName:image.asset.kind===\"file\"?image.asset.originalFileName:undefined");
+  const delivery=source("./[assetId]/route.ts");
+  expect(delivery).toContain('originalFileName:asset.kind==="file"?asset.originalFileName:undefined');
+  expect(delivery).toContain("const asset=await bound.catalog.find(scope,assetId)");
+  expect(delivery.indexOf("await requirePrivateMediaProject(req,buildProjectId)")).toBeLessThan(delivery.indexOf("const asset=await bound.catalog.find(scope,assetId)"));
+  expect(delivery.indexOf("await requirePrivateMediaReadBudget(userId,scope.buildProjectId)")).toBeLessThan(delivery.indexOf("await readOwnedMultipartResponse(req,asset,metadata)"));
+  expect(delivery.indexOf('if(!asset||asset.visibility!=="private")')).toBeLessThan(delivery.indexOf("await readOwnedMultipartResponse(req,asset,metadata)"));
+  expect(delivery).toContain('asset.origin==="uploaded"?await readOwnedMultipartResponse(req,asset,metadata):null');
+  expect(delivery).toContain("privateMediaBytesResponse(req,{...metadata,bytes:image.bytes})");
 });
 
 it("keeps organization on the same current-owner media authority",()=>{

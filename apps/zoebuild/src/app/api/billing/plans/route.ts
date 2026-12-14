@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { listBuilderPlatformPlans,readBuilderV1FreeCheckoutOffers,readBuilderLiveBillingPlans } from "@/lib/billing/platformStripeProvider";
 import { prisma } from "@zoeskoul/platform-server/prisma";
+import {builderMonthlyCreditUnits,readBuilderCommercialRevision} from "@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy";
 import { readBuilderCapabilityRevision } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import { readReviewedBuilderCatalog } from "@zoeskoul/platform-server/billing/platformBuilderPaidPeriod";
 export const runtime="nodejs";
@@ -14,15 +15,17 @@ export async function GET(request:Request){
  catch { return json({code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
  if(!access.userId)return json({error:"Unauthorized"},401);
  try {
+  const commercial=await readBuilderCommercialRevision(prisma).catch(()=>null);
+  const freeOffer=commercial?{monthlyUnits:builderMonthlyCreditUnits(commercial.configuration.freeMonthlyCredits).toString()}:null;
   if(process.env.NODE_ENV==="production"&&process.env.ZOEBUILD_V1_LIVE_REVISION_ID){
-   return json(await readBuilderLiveBillingPlans(access.userId,access.entitlements?.length===0));
+   return json({...await readBuilderLiveBillingPlans(access.userId,access.entitlements?.length===0),freeOffer});
   }
   const catalog=await listBuilderPlatformPlans();
   // Drafts are not public sale offers. Only development may preview a reviewed
   // revision, and its amounts must still match the current provider catalog.
-  if(process.env.NODE_ENV!=="development")return json({...catalog,packagePreview:null});
+  if(process.env.NODE_ENV!=="development")return json({...catalog,freeOffer,packagePreview:null});
   const capabilityPolicy=await readBuilderCapabilityRevision(prisma).catch(()=>null);
-  const unavailable = (status:string) => json({...catalog,capabilityPolicy,packagePreview:null,packagePreviewStatus:status});
+  const unavailable = (status:string) => json({...catalog,freeOffer,capabilityPolicy,packagePreview:null,packagePreviewStatus:status});
   try {
    const revision=await prisma.platformBuilderCatalogRevision.findFirst({orderBy:[{createdAt:"desc"},{id:"desc"}]});
    if(!revision)return unavailable("NO_REVIEWED_REVISION");
@@ -35,7 +38,7 @@ export async function GET(request:Request){
     ?await readBuilderV1FreeCheckoutOffers(access.userId,revision.id,reviewed).catch(()=>[])
     :[];
    // The published configuration is independent of immutable reviewed pricing.
-   return json({...catalog,capabilityPolicy,checkoutMode:"test",freeCheckoutOffers,packagePreviewStatus:"READY",packagePreview:reviewed.map(({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features})=>({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features:[...features],state:"draft" as const}))});
+   return json({...catalog,freeOffer,capabilityPolicy,checkoutMode:"test",freeCheckoutOffers,packagePreviewStatus:"READY",packagePreview:reviewed.map(({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features})=>({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features:[...features],state:"draft" as const}))});
   }catch{return unavailable("CATALOG_READ_FAILED");}
  }
  catch{return json({error:"Builder plans unavailable"},503);}

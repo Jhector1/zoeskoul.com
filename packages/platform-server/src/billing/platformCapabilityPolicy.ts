@@ -40,28 +40,29 @@ export function builderCapabilityConfigured(configuration:BuilderCapabilityConfi
 export function resolveBuilderCapability(input:{configuration:BuilderCapabilityConfiguration;plan:BuilderCapabilityPlan;feature:BuilderCapabilityKey;eligible:boolean;operationReady:boolean}):boolean {
   return input.eligible===true && input.operationReady===true && builderCapabilityConfigured(input.configuration,input.plan,input.feature);
 }
-/** Single coherent active revision read; no mutable process cache. */
-export async function readBuilderCapabilityRevision(client:Pick<PrismaClient,"$queryRaw">):Promise<BuilderCapabilityRevision> {
+/** Shared revision store for server-owned policy families. Callers select a
+ * fixed product key and a strict parser, never a browser-controlled table or key. */
+export type BuilderPolicyProduct="builder_ai"|"builder_commercial";
+export type PolicyRevision<T>=Readonly<{id:string;configuration:T}>;
+export type PolicyHistoryEntry<T>=PolicyRevision<T>&Readonly<{publishedBy:string;createdAt:string}>;
+export async function readPolicyRevision<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
   const rows=await client.$queryRaw<Array<{id:string;configuration:unknown}>>`
     SELECT r.id,r.configuration FROM "PlatformCapabilityPolicyHead" h
     JOIN "PlatformCapabilityPolicyRevision" r ON r.product=h.product AND r.id=h."revisionId"
     WHERE h.product=${product}`;
   if(rows.length!==1 || !rows[0]?.id) throw Error("BUILDER_CAPABILITY_POLICY_UNAVAILABLE");
-  return {id:rows[0].id,configuration:parseBuilderCapabilityConfiguration(rows[0].configuration)};
+  return {id:rows[0].id,configuration:parse(rows[0].configuration)};
 }
-export type BuilderCapabilityHistoryEntry = BuilderCapabilityRevision & Readonly<{publishedBy:string;createdAt:string}>;
-/** Bounded history for authorized operators. Restoring a revision is a new publication. */
-export async function listBuilderCapabilityHistory(client:Pick<PrismaClient,"$queryRaw">):Promise<BuilderCapabilityHistoryEntry[]> {
+export async function listPolicyHistory<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyHistoryEntry<T>[]> {
   const rows=await client.$queryRaw<Array<{id:string;configuration:unknown;publishedBy:string;createdAt:Date}>>`
     SELECT id,configuration,"publishedBy","createdAt" FROM "PlatformCapabilityPolicyRevision"
     WHERE product=${product} ORDER BY "createdAt" DESC,id DESC LIMIT 20`;
-  return rows.map(row=>({id:row.id,configuration:parseBuilderCapabilityConfiguration(row.configuration),publishedBy:row.publishedBy,createdAt:row.createdAt.toISOString()}));
+  return rows.map(row=>({id:row.id,configuration:parse(row.configuration),publishedBy:row.publishedBy,createdAt:row.createdAt.toISOString()}));
 }
-/** Trusted operator service. Callers MUST authorize the actor independently.
- * No unauthenticated mutation endpoint. Compare-and-swap prevents lost updates;
- * immutable revisions preserve audit history. Does not mutate money or grants. */
-export async function publishBuilderCapabilityRevision(input:{client:PrismaClient;expectedRevisionId:string;actorId:string;configuration:unknown}):Promise<BuilderCapabilityRevision> {
-  const configuration=parseBuilderCapabilityConfiguration(input.configuration);
+/** Trusted server service only. Authorization belongs to the existing Admin
+ * caller; the CAS and transaction preserve history and prevent lost updates. */
+export async function publishPolicyRevision<T>(input:{client:PrismaClient;expectedRevisionId:string;actorId:string;configuration:unknown},product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
+  const configuration=parse(input.configuration);
   if(!input.expectedRevisionId.trim() || input.expectedRevisionId.length>64 || !input.actorId.trim() || input.actorId.length>160) throw Error("BUILDER_CAPABILITY_PUBLICATION_INVALID");
   const id=randomUUID();
   return input.client.$transaction(async tx=>{
@@ -70,4 +71,15 @@ export async function publishBuilderCapabilityRevision(input:{client:PrismaClien
     if(updated!==1) throw Error("BUILDER_CAPABILITY_REVISION_CONFLICT");
     return {id,configuration};
   });
+}
+/** Single coherent active revision read; no mutable process cache. */
+export function readBuilderCapabilityRevision(client:Pick<PrismaClient,"$queryRaw">):Promise<BuilderCapabilityRevision> {
+  return readPolicyRevision(client,product,parseBuilderCapabilityConfiguration);
+}
+export type BuilderCapabilityHistoryEntry = PolicyHistoryEntry<BuilderCapabilityConfiguration>;
+export function listBuilderCapabilityHistory(client:Pick<PrismaClient,"$queryRaw">):Promise<BuilderCapabilityHistoryEntry[]> {
+  return listPolicyHistory(client,product,parseBuilderCapabilityConfiguration);
+}
+export function publishBuilderCapabilityRevision(input:{client:PrismaClient;expectedRevisionId:string;actorId:string;configuration:unknown}):Promise<BuilderCapabilityRevision> {
+  return publishPolicyRevision(input,product,parseBuilderCapabilityConfiguration);
 }

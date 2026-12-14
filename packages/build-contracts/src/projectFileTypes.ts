@@ -12,6 +12,10 @@ export const PROJECT_FILE_MIME_BY_EXTENSION = Object.freeze({
   zip: "application/zip",
 } as const);
 export const PROJECT_FILE_MAX_BYTES = 20 * 1024 * 1024;
+/** Browser-safe original transport constants. The storage adapter can plan
+ * wider parts above this envelope without imposing a commercial file limit. */
+export const PRIVATE_ORIGINAL_PART_BYTES=16*1024*1024;
+export const PRIVATE_ORIGINAL_MAX_PARTS=10_000;
 export type ProjectFileMime = (typeof PROJECT_FILE_MIME_BY_EXTENSION)[keyof typeof PROJECT_FILE_MIME_BY_EXTENSION];
 export const PROJECT_FILE_MIMES: readonly ProjectFileMime[] = Object.freeze(Object.values(PROJECT_FILE_MIME_BY_EXTENSION));
 export function projectFileMimeForName(name: unknown): ProjectFileMime | null {

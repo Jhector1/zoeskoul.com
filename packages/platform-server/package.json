@@ -35,6 +35,7 @@
     "./billing/platformPortalLifecycle": "./src/billing/platformPortalLifecycle.ts",
     "./billing/platformCheckoutReservation": "./src/billing/platformCheckoutReservation.ts",
     "./billing/platformBillingRequest": "./src/billing/platformBillingRequest.ts",
+    "./billing/platformBuilderCommercialPolicy": "./src/billing/platformBuilderCommercialPolicy.ts",
     "./billing/platformBuilderPlans": "./src/billing/platformBuilderPlans.ts",
     "./billing/platformBuilderFreePolicy": "./src/billing/platformBuilderFreePolicy.ts",
     "./billing/platformReservedCheckoutGate": "./src/billing/platformReservedCheckoutGate.ts",

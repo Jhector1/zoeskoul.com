@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const m=vi.hoisted(()=>({read:vi.fn(),policy:vi.fn()}));
+const m=vi.hoisted(()=>({read:vi.fn(),policy:vi.fn(),month:vi.fn()}));
 vi.mock("server-only",()=>({}));
+vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.month}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidAccess",()=>({
   readBuilderPaidAccess:m.read,
@@ -12,7 +13,7 @@ const config=()=>({schemaVersion:1,global:switches(),plans:Object.fromEntries(BU
 import {checkV1Feature,readV1CapabilityScope,checkV1CapabilityScope} from "./v1FeatureAccess";
 const env={NODE_ENV:"development",ZOEBUILD_V1_TEST_CHECKOUT:"1",ZOEBUILD_V1_TEST_FULFILLMENT:"1",
   ZOEBUILD_V1_TEST_USER_ID:"pilot",LEARNOIR_STRIPE_SECRET_KEY:"sk_test_fixture",DATABASE_URL:"postgresql://localhost:55432/learnoir_db"};
-beforeEach(()=>{m.read.mockReset();m.policy.mockReset();m.policy.mockResolvedValue({id:"revision",configuration:parseBuilderCapabilityConfiguration(config())});for(const [key,value] of Object.entries(env))vi.stubEnv(key,value);});
+beforeEach(()=>{m.read.mockReset();m.month.mockReset();m.policy.mockReset();m.policy.mockResolvedValue({id:"revision",configuration:parseBuilderCapabilityConfiguration(config())});for(const [key,value] of Object.entries(env))vi.stubEnv(key,value);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("V1 local pilot paid feature restriction",()=>{
   it("allows configured Basic website, image and publishing",async()=>{
@@ -76,4 +77,26 @@ describe("V1 local pilot paid feature restriction",()=>{
   it("fails closed on read errors",async()=>{m.read.mockRejectedValue(Error("unavailable"));expect((await checkV1Feature("pilot","website"))?.status).toBe(503);});
   it("checks every account in production through verified paid access and the active capability revision",async()=>{m.read.mockResolvedValue({packageKey:"basic",features:["website"]});vi.stubEnv("NODE_ENV","production");expect(await checkV1Feature("pilot","website")).toBeNull();expect(m.read).toHaveBeenCalledWith(expect.objectContaining({userId:"pilot"}));expect(m.policy).toHaveBeenCalledTimes(1);});
   it("does not depend on local rollout flags",async()=>{vi.stubEnv("ZOEBUILD_V1_TEST_CHECKOUT","0");vi.stubEnv("ZOEBUILD_V1_TEST_FREE_CHAT","0");m.read.mockResolvedValue({packageKey:"basic",features:["website"]});expect(await checkV1Feature("pilot","website")).toBeNull();expect(m.read).toHaveBeenCalledTimes(1);});
+});
+
+describe("Free platform publishing",()=>{
+  it("allows eligible Free publishing with zero credits, and database runtime admission without unlocking custom domains",async()=>{
+    m.read.mockResolvedValue(null);m.month.mockResolvedValue({kind:"active",availableUnits:"0"});
+    expect(await checkV1Feature("free","publish")).toBeNull();
+    expect((await checkV1Feature("free","custom_domain"))?.status).toBe(403);
+    expect(await checkV1Feature("free","database")).toBeNull();
+    expect(await checkV1Feature("free","full_stack")).toBeNull();
+    m.month.mockResolvedValue({kind:"eligible",availableUnits:null});
+    expect(await checkV1Feature("free","publish")).toBeNull();
+  });
+  it("preserves global and plan switches and distinguishes ineligible accounts from outages",async()=>{
+    m.read.mockResolvedValue(null);m.month.mockResolvedValue({kind:"active",availableUnits:"0"});
+    const c=config();c.plans.free!.publish=false;m.policy.mockResolvedValue({configuration:parseBuilderCapabilityConfiguration(c)});
+    expect((await checkV1Feature("free","publish"))?.status).toBe(403);
+    c.plans.free!.publish=true;c.global.publish=false;m.policy.mockResolvedValue({configuration:parseBuilderCapabilityConfiguration(c)});
+    expect((await checkV1Feature("free","publish"))?.status).toBe(403);
+    m.month.mockRejectedValue(Object.assign(Error(),{code:"V1_FREE_ELIGIBILITY_REQUIRED"}));
+    expect((await checkV1Feature("free","publish"))?.status).toBe(403);
+    m.month.mockRejectedValue(Error("offline"));expect((await checkV1Feature("free","publish"))?.status).toBe(503);
+  });
 });

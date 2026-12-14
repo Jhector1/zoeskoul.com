@@ -14,7 +14,7 @@ const asset=parseBuildMediaAsset({id,scope,kind:"image",origin:"uploaded",visibi
  sha256,objectKey:buildMediaObjectKey(scope,id,sha256),mimeType:"image/png",byteLength:24,width:1,height:1,
  durationMs:null,altText:null,providerId:null,modelId:null},scope);
 const {scope:_scope,...fields}=asset;
-const pending={...fields,ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,state:"pending"};
+const pending={...fields,byteLength:BigInt(fields.byteLength),ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,state:"pending"};
 const writableWhere={id:scope.buildProjectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null},
  resources:{none:{type:"preview_origin",provider:"zoebuild-fly-preview-v1",status:{in:["deleting","deleted"]}}}};
 beforeEach(()=>{

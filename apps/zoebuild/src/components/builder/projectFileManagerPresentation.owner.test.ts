@@ -15,6 +15,16 @@ describe("compact private project file manager",()=>{
     expect(manager).toContain('<ZoeFileDownload');
     expect(css).toContain('grid-template-columns:minmax(0,1fr) auto');
   });
+  it("uses a conventional shared refresh glyph and a labeled folder creation button",()=>{
+    expect(actions).toContain('refresh:"M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"');
+    expect(actions).toContain('children?styles.labeledAction');
+    expect(manager).toMatch(/<ZoeFileAction label="New folder" icon="newFolder"[^\n]*>New folder<\/ZoeFileAction>/);
+    expect(manager).toContain('label="Refresh files" icon="refresh"');
+    const settings=read('../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx');
+    expect(settings).toContain('<NativeStoragePanel projectId={props.project.buildProjectId}');
+    expect(read('../../app/[locale]/billing/NativeStoragePanel.tsx')).toContain('label="Refresh storage" icon="refresh"');
+    expect(css).toContain('.toolbar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}');
+  });
   it("uses one native modal shell for previews, edits and the media picker",()=>{
     expect(popup).toContain('dialog.showModal()');
     expect(popup).toContain('if(!busy)onDismiss()');
@@ -22,8 +32,18 @@ describe("compact private project file manager",()=>{
     expect(manager).toContain('<ZoeProjectPopup open={open} title="Project media"');
     expect(manager).not.toContain('window.confirm(');
   });
-  it("opens full private media only on explicit selection and retains safe document downloads",()=>{
-    expect(manager).toContain('asset.byteLength<=SMALL_PREVIEW_BYTES');
+  it("renders every retained image through the same private path as chat, with lazy loading and safe downloads",()=>{
+    expect(manager).not.toContain('SMALL_PREVIEW_BYTES');
+    expect(manager).toContain('src={asset.previewPath}');
+    expect(manager).not.toContain('?thumbnail=1');
+    expect(manager).not.toContain('asset.byteLength<=SMALL_PREVIEW_BYTES');
+    const chat=read('../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage.tsx');
+    expect(chat).toContain('src={previewPath}');
+    expect(css).toContain('.fileThumb {width:34px;height:34px;');
+    expect(css).toContain('.smallThumbnail {display:block;width:100%;height:100%;object-fit:contain;}');
+    expect(manager).toContain('<ProjectImageThumbnail asset={asset} compact/>');
+    expect(manager).toContain('<ProjectImageThumbnail asset={asset}/>');
+    expect(manager).toContain('loading="lazy" decoding="async"');
     expect(manager).toContain('src={fileDialog.asset.previewPath}');
     expect(manager).toContain('Download the original document to open it securely.');
     expect(manager).toContain('onError={()=>setPreviewFailed(true)}');
@@ -39,9 +59,21 @@ describe("compact private project file manager",()=>{
     expect(manager).toContain('if(fileDialog)setDialogError(message)');
   });
   it("continues using the existing uploader, download transport and explicit destructive confirmations",()=>{
-    expect(manager).toContain('uploadPrivateProjectAsset(buildProjectId,file,controller.signal,fetch,parentId||undefined)');
+    expect(manager).toContain('uploadPrivateProjectAsset(buildProjectId,file,controller.signal,fetch,parentId||undefined,setUploadProgress,inline&&multipartAvailable===true)');
     expect(manager).toContain('`${asset.previewPath}?download=1`');
     expect(manager).toContain('Existing application references and storage usage are preserved.');
     expect(manager).toContain('action:"deleteEmptyFolder",expected:confirmDialog.folder');
   });
+});
+
+it("does not advertise a generated-video duration limit for private files",()=>{
+  expect(manager).not.toContain("MP4 up to 11 seconds");
+  expect(manager).toContain("Files in Trash still use account storage.");
+});
+
+it("keeps completed original purge explicit, separate from trash and pending upload cancellation",()=>{
+  expect(manager).toContain('setFileDialog({type:"purge",asset})');
+  expect(manager).toContain('purgeCompletedProjectOriginal(privateMediaPath(buildProjectId),asset.id,asset.trashedAt');
+  expect(manager).toContain('Permanent deletion pending — storage retained');
+  expect(manager).toContain('Only unused, verified multipart originals are eligible.');
 });

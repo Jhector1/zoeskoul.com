@@ -48,7 +48,7 @@ describe.runIf(process.env.ZOEBUILD_V1_FREE_CHECKOUT_ACCEPTANCE==="RECOVER_ONE_E
    const current=await client.user.findUniqueOrThrow({where:{id:userId}});
    if(current.stripeCustomerId!==customerId||current.billingCheckoutAttemptId||current.billingCheckoutReservedAt)throw Error("FREE_CHECKOUT_RECOVERY_CONCURRENT_CHANGE_NO_RETRY");
    const before=await readBuilderFreeMonth({client,userId});
-   expect(before).toMatchObject({kind:"active",monthlyUnits:"50000",availableUnits:"49995",storageBytes:"1073741824"});
+   expect(before).toMatchObject({kind:"active",monthlyUnits:"30000",availableUnits:"29995",storageBytes:"1073741824"});
    const {startBuilderPlatformCheckout}=await import("./platformStripeProvider");
    const result=await startBuilderPlatformCheckout({userId,priceId:PRICE,checkoutAttemptId:REPLACEMENT_ATTEMPT,locale:"en"});
    expect(result.kind).toBe("created");

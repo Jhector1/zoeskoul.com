@@ -145,12 +145,14 @@ describe("metered derivative reconciliation",()=>{
 describe("metered uploaded original",()=>{
  const assetId=`asset_${"a".repeat(32)}`;
  it("counts settled original once and retains an in-flight hold",async()=>{
-   for(const state of ["settled","reserved"] as const){
-     const snapshot=fixture();snapshot.records=[row(assetId,25n,"gallery")];
+   for(const mime of ["image/png","video/mp4","application/pdf"]){
+    for(const state of ["settled","reserved"] as const){
+     const snapshot=fixture();snapshot.records=[{...row(assetId,25n,"gallery"),mime}];
      snapshot.reservations=[{operationKey:`media-upload:${assetId}`,state,maximumUnits:25n,settledUnits:state==="settled"?25n:0n}];
      snapshot.capacity.used=state==="settled"?"25":"0";snapshot.capacity.reserved=state==="reserved"?"25":"0";
      const report=await inspectNativeStorageReconciliation({ownerId:owner,snapshot,stat:async()=>25n});
      expect(report).toMatchObject({issues:{},conservativeCommittedBytes:"45",conservativeReservedBytes:state==="reserved"?"25":"0"});
+    }
    }
  });
 });

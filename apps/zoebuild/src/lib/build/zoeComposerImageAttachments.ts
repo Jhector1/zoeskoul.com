@@ -1,4 +1,5 @@
 import {isSupportedProjectImage,uploadPrivateProjectImage,projectUploadKind,uploadPrivateProjectAsset} from "../../components/builder/projectMediaClient";
+import {BOUNDED_ORIGINAL_BYTES} from "./originalMultipartPolicy";
 export {ZOE_IMAGE_ATTACHMENT_TYPES} from "../../components/builder/projectMediaClient";
 const ATTACHMENT_ONLY_INSTRUCTION="I attached images. Use them for the immediately preceding request if that instruction is clear; otherwise ask what I would like to do with them. Do not edit without an instruction.";
 const ATTACHMENT_PREFIX="\n\nAttached project images (owner-verified asset references; use the existing media catalog): ";
@@ -56,7 +57,7 @@ export function readZoeComposerFileAttachments(role:string,message:string):Reado
 }
 export async function retainZoeComposerAttachments(input:{projectId:string;prompt:string;files:readonly File[];signal:AbortSignal},transport:typeof fetch=fetch){
   if(!input.files.length||input.files.every(isSupportedProjectImage))return retainZoeComposerImages(input,transport);
-  if(input.files.some(file=>!projectUploadKind(file)))throw Error("Unsupported attachment. Choose a supported image, short MP4 or document up to 20 MiB. No AI request was sent.");
+  if(input.files.some(file=>file.size>BOUNDED_ORIGINAL_BYTES||!projectUploadKind(file)))throw Error("Unsupported attachment. Choose a supported image, MP4 or document up to 20 MiB. No AI request was sent.");
   if(input.prompt.trim().length>7400||input.files.length>MAX_ATTACHMENTS)throw Error("Submit at most eight files with a shorter instruction. No AI request was sent.");
   const references:ZoeRetainedFileReference[]=[];
   for(const file of input.files){

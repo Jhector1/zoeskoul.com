@@ -1,8 +1,14 @@
 import {describe,expect,it} from "vitest";
-import {BUILDER_FREE_MONTHLY_UNITS,BUILDER_FREE_STORAGE_BYTES,builderFreeMonthlyWindow} from "./platformBuilderFreePolicy";
+import {BUILDER_FREE_STORAGE_BYTES,builderFreeMonthlyWindow,existingBuilderFreeMonthlyUnits} from "./platformBuilderFreePolicy";
 describe("V1 Free funding policy",()=>{
- it("uses 50 credits at 1000 units per credit and 1 GiB",()=>{
-  expect(BUILDER_FREE_MONTHLY_UNITS).toBe(50000n);expect(BUILDER_FREE_STORAGE_BYTES).toBe(1024n**3n);
+ it("preserves the existing 1 GiB storage baseline until storage policy cutover",()=>{
+  expect(BUILDER_FREE_STORAGE_BYTES).toBe(1024n**3n);
+ });
+ it("honors previously issued whole-credit quantities, regardless of later policy changes",()=>{
+  expect(existingBuilderFreeMonthlyUnits(50000n)).toBe(50000n);
+  expect(existingBuilderFreeMonthlyUnits(30000n)).toBe(30000n);
+  expect(existingBuilderFreeMonthlyUnits(40000n)).toBe(40000n);
+  for(const invalid of [0n,-1000n,1001n,9223372036854776000n])expect(()=>existingBuilderFreeMonthlyUnits(invalid)).toThrow("V1_FREE_MONTHLY_GRANT_INVALID");
  });
  it("uses the same UTC period across a leap February",()=>{
   const a=builderFreeMonthlyWindow(new Date("2028-02-01T00:00:00Z"));

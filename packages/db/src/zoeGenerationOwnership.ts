@@ -4,9 +4,20 @@ import {requireCanonicalDatabaseUrl} from "./databaseUrl.js";
 /** Dedicated non-pooled session, not a transaction or an expiring lease.
  * A disconnected owner cannot renew/reconnect this capability. The caller
  * must additionally fence every effect with its exact durable execution ID. */
-export type ZoeGenerationOwnership=Readonly<{projectId:string;check:()=>Promise<void>;close:()=>Promise<void>}>;
+export type ZoeSessionOwnership=Readonly<{check:()=>Promise<void>;close:()=>Promise<void>}>;
+export type ZoeGenerationOwnership=ZoeSessionOwnership&Readonly<{projectId:string}>;
 export async function acquireZoeGenerationOwnership(projectId:string):Promise<ZoeGenerationOwnership|null>{
   if(!/^[A-Za-z0-9_-]{1,48}$/.test(projectId))throw Error("GENERATION_OWNERSHIP_SCOPE_INVALID");
+  const ownership=await acquireZoeSessionOwnership("zoebuild-generation-owner-v1:"+projectId);
+  return ownership?{projectId,...ownership}:null;
+}
+
+/** Independent singleton media lane; never holds a generation project lock. */
+export function acquireZoeOriginalMultipartWorkerOwnership():Promise<ZoeSessionOwnership|null>{
+  return acquireZoeSessionOwnership("zoebuild-original-multipart-worker-v1");
+}
+
+async function acquireZoeSessionOwnership(lockKey:string):Promise<ZoeSessionOwnership|null>{
   const client=new Client({connectionString:requireCanonicalDatabaseUrl(),connectionTimeoutMillis:5000,
     statement_timeout:5000,query_timeout:7500,application_name:"zoebuild-generation-ownership",keepAlive:true});
   let lost=false,closed=false;
@@ -14,7 +25,6 @@ export async function acquireZoeGenerationOwnership(projectId:string):Promise<Zo
   const close=async()=>{if(closed)return;closed=true;lost=true;await client.end().catch(()=>{});};
   try{
     await client.connect();
-    const lockKey="zoebuild-generation-owner-v1:"+projectId;
     const locked=await client.query<{locked:boolean;pid:number}>("SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked, pg_backend_pid() AS pid",[lockKey]);
     if(locked.rows.length!==1||locked.rows[0]?.locked!==true){await close();return null;}
     const check=async()=>{
@@ -32,6 +42,6 @@ export async function acquireZoeGenerationOwnership(projectId:string):Promise<Zo
       catch{await close();throw Error("GENERATION_OWNERSHIP_LOST");}
     };
     await check();
-    return {projectId,check,close};
+    return {check,close};
   }catch{await close();throw Error("GENERATION_OWNERSHIP_UNAVAILABLE");}
 }

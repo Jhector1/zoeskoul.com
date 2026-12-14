@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { BUILDER_FREE_MONTHLY_UNITS, BUILDER_FREE_STORAGE_BYTES, builderFreeMonthlyWindow } from "../billing/platformBuilderFreePolicy";
+import {builderMonthlyCreditUnits,readBuilderCommercialRevision} from "../billing/platformBuilderCommercialPolicy";
+import { BUILDER_FREE_STORAGE_BYTES, builderFreeMonthlyWindow, existingBuilderFreeMonthlyUnits } from "../billing/platformBuilderFreePolicy";
 import { Prisma, type PrismaClient } from "@zoeskoul/db";
 import { revokeBuilderStoragePeriodInTransaction, ensureManagedBinaryResourceAccount, lockPlatformResourceAccount, MANAGED_BINARY_RESOURCE } from "../billing/platformResourceLedger";
 import {
@@ -135,15 +136,14 @@ async function assertEligibleFreeUser(tx:Tx,userId:string) {
     const user=await tx.user.findUnique({where:{id:userId},select:{email:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
     // Stripe customer identity is shared. Only explicitly classified Learning
     // subscriptions are harmless here; null and unknown products fail closed.
-    // Keep all shared checkout locks and Builder credit purchase history blocked
-    // until their lifecycle can be verified independently.
+    // Subscription checkout locks still block Free admission. One-time credit
+    // purchase attempts confer no entitlement and do not change plan eligibility.
     if(!user?.email?.trim() || user.billingCheckoutAttemptId || user.billingCheckoutReservedAt ||
-       await tx.subscription.count({where:{userId,OR:[{billingProduct:null},{billingProduct:{not:"learning"}}]}})!==0 ||
-       await tx.zoeBuildAiCreditCheckoutAttempt.count({where:{userId}})!==0)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+       await tx.subscription.count({where:{userId,OR:[{billingProduct:null},{billingProduct:{not:"learning"}}]}})!==0)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
  }
 async function assertFreeFunding(tx:Tx,userId:string) {
     const wallet=await tx.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
-    if(wallet?.riskFrozenAt || await tx.aiCreditLot.count({where:{userId,kind:{not:"free_monthly"}}})!==0)
+    if(wallet?.riskFrozenAt || await tx.aiCreditLot.count({where:{userId,kind:"subscription"}})!==0)
       throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
  }
 
@@ -170,17 +170,20 @@ export async function readBuilderFreeMonth(input:ClientInput) {
     if((account&&!account.meteredAt)||await tx.platformResourceGrant.count({where:key})!==0)
       throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     const lot=await tx.aiCreditLot.findUnique({where:{sourceKey:freeMonthSourceKey(userId,periodKey)}});
-    const allowance={monthlyUnits:BUILDER_FREE_MONTHLY_UNITS.toString(),storageBytes:BUILDER_FREE_STORAGE_BYTES.toString(),expiresAt:expiresAt.toISOString()};
+    const revision=await readBuilderCommercialRevision(tx);
+    const allowance={monthlyUnits:builderMonthlyCreditUnits(revision.configuration.freeMonthlyCredits).toString(),storageBytes:BUILDER_FREE_STORAGE_BYTES.toString(),expiresAt:expiresAt.toISOString()};
     if(!lot)return {...allowance,kind:"eligible" as const,availableUnits:null};
-    if(lot.userId!==userId||lot.kind!=="free_monthly"||lot.grantedUnits!==BUILDER_FREE_MONTHLY_UNITS||lot.expiresAt?.getTime()!==expiresAt.getTime()||!account?.meteredAt||account.includedUnits!==BUILDER_FREE_STORAGE_BYTES||lot.availableUnits<0n||lot.availableUnits>lot.grantedUnits)
+    if(lot.userId!==userId||lot.kind!=="free_monthly"||lot.expiresAt?.getTime()!==expiresAt.getTime()||!account?.meteredAt||account.includedUnits!==BUILDER_FREE_STORAGE_BYTES||lot.availableUnits<0n||lot.availableUnits>lot.grantedUnits)
       throw new AiCreditError("V1_FREE_PRESENTATION_CONFLICT");
-    return {...allowance,kind:"active" as const,availableUnits:lot.availableUnits.toString()};
+    const purchased=await tx.aiCreditLot.aggregate({where:{userId,kind:"purchased",availableUnits:{gt:0n},OR:[{expiresAt:null},{expiresAt:{gt:now}}]},_sum:{availableUnits:true}});
+    return {...allowance,monthlyUnits:existingBuilderFreeMonthlyUnits(lot.grantedUnits).toString(),kind:"active" as const,availableUnits:(lot.availableUnits+(purchased._sum.availableUnits??0n)).toString()};
   },{isolationLevel:"RepeatableRead"});
 }
 
 /** Trusted internal funding only. V1 does not require email verification. Eligible accounts may have a shared Stripe
  * customer and Learning subscriptions, but no Builder or unclassified subscription
- * history, pending checkout, Builder credit checkout history or paid lots.
+ * history, pending subscription checkout or subscription lots. Verified purchased
+ * credits may supplement the monthly allowance.
  * Paid-to-Free transitions require a later, separately verified lifecycle.
  * No provider dispatch or browser route is enabled by this function. */
 export async function fundBuilderFreeMonth(input: ClientInput) {
@@ -202,7 +205,11 @@ export async function fundBuilderFreeMonth(input: ClientInput) {
     if(account.includedUnits!==BUILDER_FREE_STORAGE_BYTES)
       await tx.platformResourceAccount.update({where:{userId_resource:key},data:{includedUnits:BUILDER_FREE_STORAGE_BYTES}});
     await expireLocked(tx,userId,now);
-    const grant=await writeAiCreditLotInTransaction(tx,{userId,sourceKey,kind:"free_monthly",origin:"verified-free-month",units:BUILDER_FREE_MONTHLY_UNITS.toString(),expiresAt:end,now});
+    // Owner and wallet locks are already held: replay the issued lot's exact
+    // quantity, never rewrite it or grant a second monthly allowance.
+    const existing=await tx.aiCreditLot.findUnique({where:{sourceKey}});
+    const units=existing?existingBuilderFreeMonthlyUnits(existing.grantedUnits):builderMonthlyCreditUnits((await readBuilderCommercialRevision(tx)).configuration.freeMonthlyCredits);
+    const grant=await writeAiCreditLotInTransaction(tx,{userId,sourceKey,kind:"free_monthly",origin:"verified-free-month",units:units.toString(),expiresAt:end,now});
     const lot=await tx.aiCreditLot.findUniqueOrThrow({where:{id:grant.id}});
     return {...grant,periodKey,expiresAt:end,availableUnits:lot.availableUnits.toString(),storageBytes:BUILDER_FREE_STORAGE_BYTES.toString()};
   },{isolationLevel:"ReadCommitted"});
@@ -288,9 +295,9 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   if (wallet?.riskFrozenAt) throw new AiCreditError("AI_CREDIT_WALLET_RISK_FROZEN");
   await expireLocked(tx, userId, now);
   const lots = await tx.aiCreditLot.findMany({
-    where: { userId, kind: { in: free ? ["free_monthly"] : ["subscription", "purchased"] }, availableUnits: { gt: 0n }, OR: [ { expiresAt: null }, { expiresAt: { gt: now } } ] },
+    where: { userId, kind: { in: free ? ["free_monthly", "purchased"] : ["subscription", "purchased"] }, availableUnits: { gt: 0n }, OR: [ { expiresAt: null }, { expiresAt: { gt: now } } ] },
   });
-  const scopedLots=lots.filter(lot=>free?lot.kind==="free_monthly":lot.kind==="subscription"||lot.kind==="purchased");
+  const scopedLots=lots.filter(lot=>free?(lot.kind==="free_monthly"||lot.kind==="purchased"):lot.kind==="subscription"||lot.kind==="purchased");
   const allocations = allocateAiCreditUnits(scopedLots, maximumUnits, now);
   const reservation = await tx.aiCreditReservation.create({
     data: {

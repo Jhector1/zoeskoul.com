@@ -36,7 +36,7 @@ describe("Free text routes: server-owned funding and authorization",()=>{
   });
   it("allows only scoped credit media routing in required mode without operator fallback",()=>{
     const route=read("intent");
-    expect(route).toContain('const imageEnabled = await creditMediaIntentAvailable({access,userId},"image")');
+    expect(route).toContain('const imageReadiness = await creditMediaIntentReadiness({access,userId},"image")');
     expect(route).toContain('const videoReadiness = await creditMediaIntentReadiness({access,userId},"video")');
     expect(route).toContain('const durablePlacementAvailable=!!mediaScope&&aiEditAllowed');
     expect(route).toContain('const videoPlacementEnabled=durablePlacementAvailable');

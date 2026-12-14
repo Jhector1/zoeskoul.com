@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {privateMediaPath,readPrivateMediaPage,readPrivateProjectMediaPage,uploadPrivateProjectImage,uploadPrivateProjectFile,uploadPrivateProjectVideo} from "./projectMediaClient";
+import {privateMediaPath,readPrivateMediaPage,readPrivateProjectMediaPage,uploadPrivateProjectImage,uploadPrivateProjectFile,uploadPrivateProjectVideo,projectUploadKind,uploadPrivateProjectAsset} from "./projectMediaClient";
 const project="project-001";
 const id=`asset_${"a".repeat(32)}`;
 const asset={id,kind:"image",origin:"uploaded",mimeType:"image/png",width:10,height:10,
@@ -69,4 +69,31 @@ it("verifies the uploaded MP4 receipt and uses the shared authenticated upload t
   const headers=new Headers(init?.headers);expect(headers.get("Content-Type")).toBe("video/mp4");expect(headers.get("X-Zoe-File-Name")).toBe("clip.mp4");return Response.json({ok:true,asset:clip});
  })).toEqual(clip);
  for(const change of [{originalFileName:"another.mp4"},{origin:"generated",originalFileName:undefined},{byteLength:9}])await expect(uploadPrivateProjectVideo(project,file,signal,async()=>Response.json({ok:true,asset:{...clip,...change}}))).rejects.toThrow();
+});
+
+it("distinguishes storage exhaustion from the current buffered transport limit",async()=>{
+ const file=new File([Uint8Array.of(1,2,3)],"clip.mp4",{type:"video/mp4"}),signal=new AbortController().signal;
+ await expect(uploadPrivateProjectVideo(project,file,signal,async()=>Response.json({ok:false,code:"MEDIA_STORAGE_CAPACITY_REQUIRED"},{status:409}))).rejects.toThrow("Not enough available account storage");
+ await expect(uploadPrivateProjectVideo(project,file,signal,async()=>new Response(null,{status:413}))).rejects.toThrow("upload transport limit");
+});
+
+it("lists quota-sized uploaded originals without widening generated media receipts",()=>{
+ const byteLength=80*1024**3;
+ const file={...asset,kind:"file",mimeType:"application/pdf",originalFileName:"Report.pdf",width:null,height:null,byteLength};
+ const video={...asset,kind:"video",mimeType:"video/mp4",originalFileName:"clip.mp4",byteLength};
+ for(const row of [file,video])expect(readPrivateProjectMediaPage({ok:true,items:[row],nextCursor:null},project).items[0].byteLength).toBe(byteLength);
+ expect(()=>readPrivateProjectMediaPage({ok:true,items:[{...video,origin:"generated",originalFileName:undefined}],nextCursor:null},project)).toThrow();
+});
+
+it("accepts large private raster receipts while retaining generated image bounds",async()=>{
+ const file=new File([new Uint8Array(20*1024**2+1)],"large.png",{type:"image/png"});
+ const large={...asset,byteLength:file.size,organization:{folderId:null,displayName:file.name}};
+ expect(projectUploadKind(file)).toBe("image");
+ expect(()=>readPrivateProjectMediaPage({ok:true,items:[{...large,origin:"generated"}],nextCursor:null},project)).toThrow();
+ const session={assetId:id,phase:"ready",byteLength:file.size,partBytes:16*1024**2,partCount:2,receivedParts:[1,2]};
+ const transport:typeof fetch=async()=>Response.json({ok:true,session,asset:large});
+ expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,transport)).toEqual(large);
+ const renamed={...large,organization:{folderId:null,displayName:"renamed.png"}};
+ expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:renamed}))).toEqual(renamed);
+ await expect(uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:{...large,byteLength:1}}))).rejects.toThrow();
 });

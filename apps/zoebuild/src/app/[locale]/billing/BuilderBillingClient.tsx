@@ -2,7 +2,6 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
-import NativeStoragePanel from "./NativeStoragePanel";
 import { ZoeBuildSkeleton } from "@/components/builder/ZoeBuildSkeleton";
 import AiCreditsPanel from "./AiCreditsPanel";
 import AiCreditPacksPanel from "./AiCreditPacksPanel";
@@ -10,13 +9,12 @@ import {
   builderFlowPassed,type BuilderBillingEvidence,
 } from "@/lib/billing/platformBillingFlowEvidence";
 
-import {formatCustomerCredits} from "./customerCreditDisplay";
 import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
 import BuilderPackageCards, {type PackagePreview} from "./BuilderPackageCards";
 import {freeCheckoutOfferFor,type BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
 import {trustedStripeCheckoutUrl} from "./customAiCreditTopUpPolicy";
 import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
-type Plans={checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
+type Plans={freeOffer?:{monthlyUnits:string}|null;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
 function safeStripeDestination(raw:string,expectedHost:"billing.stripe.com"){
   const link=new URL(raw);
   if(link.protocol!=="https:"||link.hostname!==expectedHost||link.username||link.password)
@@ -56,7 +54,7 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
         fetch(verificationUrl.href,{cache:"no-store",credentials:"same-origin"}),
         reloadPlans?fetch("/api/billing/plans",{cache:"no-store",credentials:"same-origin"}):Promise.resolve(null),
       ]);
-      if(!verificationResponse.ok)throw new Error("Cannot verify your subscription right now. Check the server configuration and try again.");
+      if(!verificationResponse.ok)throw new Error("Could not verify your subscription. Refresh billing to try again.");
       const evidence=await verificationResponse.json() as BuilderBillingEvidence;
       setVerification(evidence);
       setVerificationUnavailable(false);
@@ -181,7 +179,7 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
     {returnState==="success"&&<div role="status" className={`rounded-md border px-2 py-1.5 text-sm ${passed?"border-emerald-500/40 bg-emerald-500/10":"border-amber-500/40 bg-amber-500/10"}`}>
       <strong>{passed?"Stripe confirmed this subscription and its access.":"Returned from Stripe — verifying on the server."}</strong>
       <p className="mt-1 opacity-80">{passed?"The payment session, webhook, owned subscription, and subscription-backed AI grants all agree.":
-        verification?.checkoutReturn==="paid_unreconciled"?"Stripe confirms this payment. The webhook or subscription record has not finished reconciling. Do not pay again; recheck or inspect webhook delivery.":"A success redirect alone is not payment confirmation. We are checking the signed webhook and entitlement records."}</p>
+        verification?.checkoutReturn==="paid_unreconciled"?"Your payment is confirmed. We are updating your subscription. Please do not pay again.":"A success redirect alone is not payment confirmation. We are checking the signed webhook and entitlement records."}</p>
     </div>}
     {returnState==="cancelled"&&<div role="status" className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-sm">
       Checkout was not completed here. Resume it, switch plans, or cancel the pending checkout when available.
@@ -192,12 +190,9 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
       <button type="button" disabled={busy||refreshing} onClick={()=>void cancelCheckout()} className={`${actionButton} border border-current/20`}>Cancel checkout</button>
     </div>}
     {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
-    <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} locale={locale} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
+    <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 
-    <div className="grid items-start gap-2 md:grid-cols-2">
-      {freeStatus?<section className={summaryCard} aria-label="Free AI credits"><h2 className="text-xs font-normal">AI credits</h2><p className="text-lg tabular-nums">{freeStatus.kind==="active"?formatCustomerCredits(freeStatus.availableUnits,locale):"Not allocated yet"}</p><p className="text-xs opacity-75">{freeStatus.kind==="active"?`Renews ${new Date(freeStatus.expiresAt).toLocaleDateString(locale,{timeZone:"UTC"})} (UTC) · no rollover`:"Monthly allowance activation is pending. Refresh billing."}</p><a className="text-xs underline" href={`/${encodeURIComponent(locale)}/projects`}>Ask Zoé</a></section>:<AiCreditsPanel locale={locale}/>}
-      {freeStatus?.kind!=="eligible"&&<NativeStoragePanel/>}
-    </div>
+    <AiCreditsPanel locale={locale}/>
     {!freeStatus&&<section aria-labelledby="builder-plan-heading" className={summaryCard}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -226,12 +221,12 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
         <details className="text-xs leading-relaxed opacity-75" aria-label="Builder plan benefits and limitations">
           <summary className="cursor-pointer text-xs font-normal opacity-100">Subscription details</summary>
           <div className="mt-2 space-y-2">
-            <p>Your verified Builder AI subscription controls generation and source-editing access. Each entitlement can be revoked independently.</p>
-            <p>AI usage credits are separate. This plan does not promise included credits, unlimited generation, custom domains, databases, or advanced publishing features.</p>
-            <p>Pro capabilities appear only after they are implemented and authorized. Platform billing is separate from payments accepted by sites you build.</p>
+            <p>Your subscription determines which features and monthly allowances are included.</p>
+            <p>AI usage consumes credits. Additional credits can be purchased when available.</p>
+            <p>Payments accepted by your published websites are separate from your ZoeBuild subscription.</p>
           </div>
         </details>
     </section>}
-    {!freeStatus&&(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale}/>}
+    {(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale}/>}
   </div>;
 }

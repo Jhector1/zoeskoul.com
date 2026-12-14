@@ -20,6 +20,7 @@ describe("published package capability presentation",()=>{
   const c=config();expect(packageCapabilityDisplay(revision(c),"advanced","team")).toBe("planned");
   c.global.team=false;expect(packageCapabilityDisplay(revision(c),"advanced","team")).toBe("disabled");
   expect(packageCapabilityDisplay(revision(c),"advanced","advanced_deploy")).toBe("planned");
+  expect(packageCapabilityDisplay(revision(c),"basic","custom_domain")).toBe("planned");
  });
  it("reports unknown instead of inventing membership without a policy",()=>{expect(packageCapabilityDisplay(null,"free","website")).toBe("unknown");});
 });

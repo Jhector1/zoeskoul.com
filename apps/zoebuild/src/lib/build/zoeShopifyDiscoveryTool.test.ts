@@ -30,7 +30,7 @@ describe("owner-authorized Shopify agent read port",()=>{
 
 it("allows only explicitly admitted file proposals on an authorized connection, no external write",async()=>{
  const f=fixture();const assetId="asset_0123456789abcdef",query=JSON.stringify({method:"files.publish",input:{assetId}});
- const findFirst=vi.fn(async(_arg:unknown)=>({id:assetId,sha256:"a".repeat(64),kind:"image",mimeType:"image/png",byteLength:100,altText:null,visibility:"private",state:"ready",origin:"generated"}));
+ const findFirst=vi.fn(async(_arg:unknown)=>({id:assetId,sha256:"a".repeat(64),kind:"image",mimeType:"image/png",byteLength:100n,altText:null,visibility:"private",state:"ready",origin:"generated"}));
  Object.assign(f.client,{buildMediaAsset:{findFirst}});
  let tool=await createZoeShopifyDiscoveryTool({...f.scope,approvalActor:"owner",mediaApproval:true});
  expect(tool?.approval?.media).toBeUndefined();expect(await tool?.approval?.propose(query)).toBeNull();expect(findFirst).not.toHaveBeenCalled();
@@ -38,7 +38,7 @@ it("allows only explicitly admitted file proposals on an authorized connection, 
  tool=await createZoeShopifyDiscoveryTool({...f.scope,approvalActor:"owner"});
  expect(await tool?.approval?.propose(query)).toBeNull();expect(findFirst).not.toHaveBeenCalled();
  tool=await createZoeShopifyDiscoveryTool({...f.scope,approvalActor:"owner",mediaApproval:true});
- expect(tool?.approval?.media).toBe(true);expect(await tool?.approval?.propose(query)).toMatchObject({method:"files.publish",input:{assetId},asset:{sha256:"a".repeat(64)}});
+ expect(tool?.approval?.media).toBe(true);expect(await tool?.approval?.propose(query)).toMatchObject({method:"files.publish",input:{assetId},asset:{sha256:"a".repeat(64),byteLength:100}});
  expect(findFirst).toHaveBeenCalledOnce();expect(f.remote).not.toHaveBeenCalled();
  f.admitRead.mockResolvedValue(false);expect(await tool?.approval?.propose(query)).toBeNull();expect(findFirst).toHaveBeenCalledOnce();
  f.routes.pop();await expect(tool?.approval?.propose(query)).rejects.toThrow("SCOPE_CHANGED");expect(f.remote).not.toHaveBeenCalled();

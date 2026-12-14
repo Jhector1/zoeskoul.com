@@ -2,7 +2,9 @@
 import {createHash} from "node:crypto";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {managedAssetFromVerifiedVariant} from "./managedBinaryVariantBinding";
-import {ManagedBinaryRevisionError,type ManagedBinaryScope} from "./managedBinaryRevision";
+import {ManagedBinaryRevisionError,validateManagedBinaryRevision,type ManagedBinaryScope,type ManagedBinaryRevision} from "./managedBinaryRevision";
+import {applicationBinaryPath,replaceApplicationBinaryNodes,type ApplicationBinaryReplacement} from "./projectApplicationBinary";
+import {ZOE_BUILD_SOURCE_MAX_BYTES} from "./zoeSourceEditLimits";
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
 import {nativePlacementRelativePath,type ZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
 import {rewriteZoeNativeMediaLiterals} from "./zoeNativeMediaLiterals";
@@ -66,4 +68,57 @@ export function prepareManagedNativePlacement(input:Readonly<{scope:ManagedBinar
   });
   if(rewritten.length>500)fail("MANAGED_BINARY_WORKSPACE_INVALID");
   return {workspace:{...input.workspace,nodes:rewritten},verifiedVariants:bindings};
+}
+
+/** Identify library-to-source links only from the authoritative version manifest.
+ * Filename guesses and digest-only matching cannot establish provenance. */
+export function readManagedImageReplacementBindings(input:Readonly<{scope:ManagedBinaryScope;previous:ManagedBinaryRevision;baseVersion:number;sourceAssetId:string}>) {
+ if(!/^asset_[a-f0-9]{32}$/.test(input.sourceAssetId))return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
+ const previous=validateManagedBinaryRevision(input.previous,input.scope,input.baseVersion);
+ const bindings=previous.bindings.filter(b=>b.variant?.sourceAssetId===input.sourceAssetId);
+ if(!bindings.length)return fail("MANAGED_REPLACEMENT_LINKS_UNAVAILABLE");
+ if(bindings.some(b=>!b.mimeType.startsWith("image/")||!b.variant?.profileId.startsWith("image-")||!b.path.startsWith("public/"))||new Set(bindings.map(b=>b.variant!.sourceSha256)).size!==1)
+  return fail("MANAGED_REPLACEMENT_LINKS_INVALID");
+ return bindings;
+}
+
+/** Prepare the complete linked image replacement for the existing verified
+ * source writer. Only trusted, owner-read, immutable catalog variants enter
+ * this function. No upload, commit, provider dispatch, or metadata mutation.
+ * A path is revision-local: retain its old name and node ID even if the new
+ * immutable content has a different digest. The version's pin is authoritative.
+ * Ordinary manually copied images lacking catalog provenance are NOT inferred. */
+export function prepareManagedNativeImageReplacement(input:Readonly<{
+ scope:ManagedBinaryScope;previous:ManagedBinaryRevision;baseVersion:number;workspace:WorkspaceStateV2;
+ sourceAssetId:string;replacementAssetId:string;variants:readonly Readonly<{variant:VerifiedInput["variant"];bytes:Uint8Array}>[];timestamp:number;
+}>):Readonly<{workspace:WorkspaceStateV2;verifiedVariants:readonly VerifiedManagedVariantNode[]}> {
+ if(!/^asset_[a-f0-9]{32}$/.test(input.replacementAssetId)||input.sourceAssetId===input.replacementAssetId)return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
+ const bindings=readManagedImageReplacementBindings(input);
+ const required=new Set(bindings.map(b=>b.variant!.profileId));
+ if(input.variants.length!==required.size||input.variants.length>150)return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
+ const chosen=new Map<string,{asset:ReturnType<typeof managedAssetFromVerifiedVariant>;bytes:Uint8Array}>();
+ let sourceDigest:string|undefined;
+ for(const selected of input.variants){
+  const asset=managedAssetFromVerifiedVariant({scope:input.scope,...selected});
+  const variant=asset.variant!;
+  if(variant.sourceAssetId!==input.replacementAssetId||!required.has(variant.profileId)||chosen.has(variant.profileId)||(sourceDigest!==undefined&&sourceDigest!==variant.sourceSha256))return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
+  sourceDigest=variant.sourceSha256;chosen.set(variant.profileId,{asset,bytes:selected.bytes});
+ }
+ const byId=new Map(input.workspace.nodes.map(n=>[n.id,n]));
+ if(byId.size!==input.workspace.nodes.length)return fail("MANAGED_REPLACEMENT_WORKSPACE_MISMATCH");
+ let total=input.workspace.nodes.reduce((sum,n)=>sum+(n.kind==="file"?(n.binary?.sizeBytes??Buffer.byteLength(n.content,"utf8")):0),0);
+ const changes:ApplicationBinaryReplacement[]=[],verifiedVariants:VerifiedManagedVariantNode[]=[];
+ for(const binding of bindings){
+  const node=byId.get(binding.nodeId),selected=chosen.get(binding.variant!.profileId);
+  if(node?.kind!=="file"||!node.binary||node.content!==""||node.binary.encoding!=="base64"||applicationBinaryPath(input.workspace,node.id)!==binding.path||
+    node.binary.mimeType!==binding.mimeType||node.binary.sizeBytes!==binding.byteLength||node.binary.checksum!==`sha256:${binding.sha256}`||!selected||selected.asset.mimeType!==binding.mimeType)
+   return fail("MANAGED_REPLACEMENT_WORKSPACE_MISMATCH");
+  const bytes=Buffer.from(node.binary.data,"base64");
+  if(bytes.length!==binding.byteLength||bytes.toString("base64")!==node.binary.data||createHash("sha256").update(bytes).digest("hex")!==binding.sha256)return fail("MANAGED_REPLACEMENT_WORKSPACE_MISMATCH");
+  total+=selected.asset.byteLength-binding.byteLength;
+  changes.push({nodeId:node.id,expectedPath:binding.path,expected:node.binary,next:{encoding:"base64",data:Buffer.from(selected.bytes).toString("base64"),mimeType:selected.asset.mimeType,sizeBytes:selected.asset.byteLength,checksum:`sha256:${selected.asset.sha256}`}});
+  verifiedVariants.push({nodeId:node.id,asset:selected.asset});
+ }
+ if(total>ZOE_BUILD_SOURCE_MAX_BYTES)return fail("MANAGED_NATIVE_WORKSPACE_LIMIT");
+ return {workspace:replaceApplicationBinaryNodes(input.workspace,changes,input.timestamp),verifiedVariants};
 }

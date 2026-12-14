@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import {describe,it} from "vitest";
+import {IMAGE_REPLACEMENT_PROVIDER,parseImageReplacementCommand,parseImageReplacementRecord,sameImageReplacementCommand} from "./managedImageReplacementCommand";
+import {parseExplicitProjectFileCommand} from "./zoeProjectFileCommandContract";
+const command={operationId:"12345678-1234-4234-8234-123456789abc",baseVersion:5,sourceAssetId:`asset_${"a".repeat(32)}`,replacementAssetId:`asset_${"b".repeat(32)}`};
+const record={...command,kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:"owner_test",sourceSha256:"a".repeat(64),replacementSha256:"b".repeat(64),sourceUpdatedAt:"2026-12-14T12:00:00.000Z",replacementUpdatedAt:"2026-12-14T12:00:00.000Z",attemptId:null};
+describe("durable image replacement command boundary",()=>{
+ it("admits only exact byte-free command identity",()=>{assert.deepEqual(parseImageReplacementCommand(command),command);for(const bad of [{...command,bytes:"anything"},{...command,ownerId:"owner_test"},{...command,baseVersion:0},{...command,baseVersion:2147483647},{...command,operationId:"wrong"},{...command,replacementAssetId:command.sourceAssetId}])assert.equal(parseImageReplacementCommand(bad),null);});
+ it("checks durable binding and rejects malformed attempt or digest",()=>{assert.deepEqual(parseImageReplacementRecord(record),record);for(const bad of [{...record,attemptId:"foreign"},{...record,replacementSha256:record.sourceSha256},{...record,sourceUpdatedAt:"invalid"},{...record,kind:"other"},{...record,extra:true}])assert.equal(parseImageReplacementRecord(bad),null);});
+ it("replay identity includes both assets and the saved base",()=>{assert.ok(sameImageReplacementCommand(command,{...command}));assert.ok(!sameImageReplacementCommand(command,{...command,baseVersion:6}));assert.ok(!sameImageReplacementCommand(command,{...command,replacementAssetId:`asset_${"c".repeat(32)}`}));});
+ it("Zoé accepts only an exact explicit image-replacement command",()=>{assert.deepEqual(parseExplicitProjectFileCommand('Replace image "Images/hero.png" with "Images/new.png"'),{action:"replaceImage",path:"Images/hero.png",replacementPath:"Images/new.png"});for(const bad of ['Replace image "../hero.png" with "new.png"','Replace image "hero.png" with "hero.png"','Replace image "*.png" with "new.png"','What if I replace image "hero.png" with "new.png"?','Replace image "hero.png" with "new.png" and publish'])assert.equal(parseExplicitProjectFileCommand(bad),null);});
+});

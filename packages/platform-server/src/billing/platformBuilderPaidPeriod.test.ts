@@ -1,9 +1,10 @@
+import {readBuilderCommercialRevision,publishBuilderCommercialRevision} from "./platformBuilderCommercialPolicy";
 import {readBuilderCapabilityRevision,publishBuilderCapabilityRevision,resolveBuilderCapability} from "./platformCapabilityPolicy";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { freezeAiCreditWalletForVerifiedStripeRisk, reserveAiCredits, reserveAiCreditsInTransaction, settleAiCredits, settleAiCreditsInTransaction, releaseUnusedAiReservation, fundBuilderFreeMonth, readBuilderFreeMonth } from "../ai-credits/aiCreditLedger";
+import { freezeAiCreditWalletForVerifiedStripeRisk, reserveAiCredits, reserveAiCreditsInTransaction, settleAiCredits, settleAiCreditsInTransaction, releaseUnusedAiReservation, fundBuilderFreeMonth, readBuilderFreeMonth, grantAiCreditLot } from "../ai-credits/aiCreditLedger";
 import { readPlatformResourceCapacity, reservePlatformResource } from "./platformResourceLedger";
 import { recordVerifiedBuilderPaymentRisk } from "./platformBuilderPaymentRiskBarrier";
 import { readBuilderPaidAccess, builderPaidFeatureAllowed } from "./platformBuilderPaidAccess";
@@ -79,21 +80,42 @@ async function localClient(){
  return db;}catch(e){await db.$disconnect();throw e;}
 }
 describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
+ it("changes future Free grants through a commercial revision while preserving issued monthly lots",async()=>{
+  const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`builder-free-policy-${nonce}`;
+  let original:Awaited<ReturnType<typeof readBuilderCommercialRevision>>|undefined;
+  let changed:Awaited<ReturnType<typeof readBuilderCommercialRevision>>|undefined;
+  try{
+   original=await readBuilderCommercialRevision(db);
+   await db.user.create({data:{id:userId,email:`${nonce}@example.invalid`,emailVerified:null}});
+   const first=await fundBuilderFreeMonth({client:db,userId,now:new Date()});
+   const before=await readBuilderFreeMonth({client:db,userId,now:new Date()});
+   changed=await publishBuilderCommercialRevision({client:db,expectedRevisionId:original.id,actorId:"isolated-test",configuration:{...original.configuration,freeMonthlyCredits:"37"}});
+   await expect(publishBuilderCommercialRevision({client:db,expectedRevisionId:original.id,actorId:"isolated-test",configuration:original.configuration})).rejects.toThrow("BUILDER_CAPABILITY_REVISION_CONFLICT");
+   expect((await fundBuilderFreeMonth({client:db,userId,now:new Date()})).id).toBe(first.id);
+   expect((await readBuilderFreeMonth({client:db,userId,now:new Date()})).monthlyUnits).toBe(before.monthlyUnits);
+   const next=await fundBuilderFreeMonth({client:db,userId,now:first.expiresAt});
+   expect(next.availableUnits).toBe("37000");
+   expect((await readBuilderFreeMonth({client:db,userId,now:first.expiresAt})).monthlyUnits).toBe("37000");
+  }finally{
+   try{if(original&&changed)await publishBuilderCommercialRevision({client:db,expectedRevisionId:changed.id,actorId:"isolated-test-restore",configuration:original.configuration});}
+   finally{await db.$disconnect();}
+  }
+ });
  it("funds an email-unverified Free account once per UTC month, enforces 1 GiB, and excludes Free funding from paid reservations",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`builder-free-${nonce}`;
   const scope={userId,resource:"build_managed_binary_bytes" as const};
   const now=new Date();
   try{
    await db.user.create({data:{id:userId,email:`${nonce}@example.invalid`,emailVerified:null}});
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"eligible",monthlyUnits:"50000",availableUnits:null,storageBytes:"1073741824"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"eligible",monthlyUnits:"30000",availableUnits:null,storageBytes:"1073741824"});
    expect(await db.aiCreditWallet.count({where:{userId}})).toBe(0);
    expect(await db.aiCreditLot.count({where:{userId}})).toBe(0);
    expect(await db.platformResourceAccount.count({where:scope})).toBe(0);
    const results=await Promise.all([fundBuilderFreeMonth({client:db,userId,now}),fundBuilderFreeMonth({client:db,userId,now})]);
    expect(results.filter(r=>r.created)).toHaveLength(1);
    expect(results[0].id).toBe(results[1].id);
-   expect(results[0]).toMatchObject({availableUnits:"50000",storageBytes:"1073741824"});
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"50000",storageBytes:"1073741824"});
+   expect(results[0]).toMatchObject({availableUnits:"30000",storageBytes:"1073741824"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"30000",storageBytes:"1073741824"});
    expect(await db.aiCreditLot.count({where:{userId,kind:"free_monthly"}})).toBe(1);
    expect(await db.aiCreditLedgerEntry.count({where:{userId,kind:"grant"}})).toBe(1);
    const cap=await readPlatformResourceCapacity(db,scope,async()=>{throw Error("EXPECTED_INITIALIZED_STORAGE_ACCOUNT");});
@@ -111,14 +133,14 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    const held=await reserveAiCredits({...freeReserve,fundingScope:"free_chat"});
    expect(held.created).toBe(true);
    expect((await reserveAiCredits({...freeReserve,fundingScope:"free_chat"})).created).toBe(false);
-   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:49990n,reservedUnits:10n});
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"49990"});
+   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:29990n,reservedUnits:10n});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"29990"});
    await releaseUnusedAiReservation({client:db,userId,idempotencyKey:freeKey,pricingVersionId:"test",providerNotBilledConfirmed:true,now});
-   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:50000n,reservedUnits:0n});
+   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:30000n,reservedUnits:0n});
    // Future shared generation callers use the same monthly lot and ledger,
    // without claiming the historical chat namespace or the paid lot scope.
    const generationKey=`zb:free-generation:${nonce}`;
-   const generation={...freeReserve,idempotencyKey:generationKey,maximumUnits:"40000"};
+   const generation={...freeReserve,idempotencyKey:generationKey,maximumUnits:"20000"};
    await expect(reserveAiCredits(generation)).rejects.toThrow("RESERVATION_FUNDING_SCOPE_MISMATCH");
    await expect(reserveAiCredits({...generation,fundingScope:"free_chat"})).rejects.toThrow("RESERVATION_FUNDING_SCOPE_MISMATCH");
    await expect(reserveAiCredits({...freeReserve,fundingScope:"free_generation"})).rejects.toThrow("RESERVATION_FUNDING_SCOPE_MISMATCH");
@@ -129,23 +151,23 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
     throw Error("MEDIA_JOB_TRANSACTION_ABORTED");
    })).rejects.toThrow("MEDIA_JOB_TRANSACTION_ABORTED");
    expect(await db.aiCreditReservation.count({where:{idempotencyKey:rollbackKey}})).toBe(0);
-   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:50000n,reservedUnits:0n});
+   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:30000n,reservedUnits:0n});
    const holds=await Promise.all([reserveAiCredits({...generation,fundingScope:"free_generation"}),reserveAiCredits({...generation,fundingScope:"free_generation"})]);
    expect(holds.filter(r=>r.created)).toHaveLength(1);
    expect(holds[0].id).toBe(holds[1].id);
    expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"10000"});
    await expect(reserveAiCredits({...generation,idempotencyKey:`zb:free-generation:over-${nonce}`,maximumUnits:"10001",fundingScope:"free_generation"})).rejects.toThrow("INSUFFICIENT_CREDITS");
    await releaseUnusedAiReservation({client:db,userId,idempotencyKey:generationKey,pricingVersionId:"test",providerNotBilledConfirmed:true,now});
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"50000"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",availableUnits:"30000"});
    expect(await readBuilderFreeMonth({client:db,userId,now:results[0].expiresAt})).toMatchObject({kind:"eligible",availableUnits:null});
    expect(await db.aiCreditLot.count({where:{userId}})).toBe(1);
    const next=await fundBuilderFreeMonth({client:db,userId,now:results[0].expiresAt});
-   expect(next.created).toBe(true);expect(next.availableUnits).toBe("50000");
-   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:0n,expiredUnits:50000n});
+   expect(next.created).toBe(true);expect(next.availableUnits).toBe("30000");
+   expect(await db.aiCreditLot.findUnique({where:{id:results[0].id}})).toMatchObject({availableUnits:0n,expiredUnits:30000n});
    await db.user.update({where:{id:userId},data:{stripeCustomerId:`cus_${nonce}`}});
    const learning=await db.subscription.create({data:{userId,stripeCustomerId:`cus_${nonce}`,stripeSubscriptionId:`sub_learning_${nonce}`,status:"canceled",billingProduct:"learning",currentPeriodEnd:now}});
    const third=await fundBuilderFreeMonth({client:db,userId,now:next.expiresAt});
-   expect(third).toMatchObject({created:true,availableUnits:"50000",storageBytes:"1073741824"});
+   expect(third).toMatchObject({created:true,availableUnits:"30000",storageBytes:"1073741824"});
    await db.subscription.update({where:{id:learning.id},data:{status:"active"}});
    expect((await fundBuilderFreeMonth({client:db,userId,now:next.expiresAt})).created).toBe(false);
    // Unknown products must be rejected by PostgreSQL itself.
@@ -172,7 +194,16 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    await expect(fundBuilderFreeMonth({client:db,userId,now:third.expiresAt})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
    await db.user.update({where:{id:userId},data:{billingCheckoutAttemptId:null,billingCheckoutReservedAt:null}});
    await db.zoeBuildAiCreditCheckoutAttempt.create({data:{attemptId:`credit-${nonce}`,userId,priceId:`price_${nonce}`,customerId:`cus_${nonce}`}});
-   await expect(fundBuilderFreeMonth({client:db,userId,now:third.expiresAt})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   expect((await fundBuilderFreeMonth({client:db,userId,now:next.expiresAt})).created).toBe(false);
+   expect(await readBuilderFreeMonth({client:db,userId,now:next.expiresAt})).toMatchObject({kind:"active",availableUnits:"30000"});
+   const purchased=await grantAiCreditLot({client:db,userId,sourceKey:`verified-topup-${nonce}`,kind:"purchased",origin:"verified-stripe-payment",units:"30000",expiresAt:null,now:next.expiresAt});
+   expect(await readBuilderFreeMonth({client:db,userId,now:next.expiresAt})).toMatchObject({kind:"active",availableUnits:"60000"});
+   const topupKey=`zb:free-generation:topup-${nonce}`;
+   await reserveAiCredits({...freeReserve,idempotencyKey:topupKey,maximumUnits:"40000",now:next.expiresAt,fundingScope:"free_generation"});
+   expect(await db.aiCreditLot.findUnique({where:{id:third.id}})).toMatchObject({availableUnits:0n,reservedUnits:30000n});
+   expect(await db.aiCreditLot.findUnique({where:{id:purchased.id}})).toMatchObject({availableUnits:20000n,reservedUnits:10000n});
+   await releaseUnusedAiReservation({client:db,userId,idempotencyKey:topupKey,pricingVersionId:"test",providerNotBilledConfirmed:true,now:next.expiresAt});
+   expect(await readBuilderFreeMonth({client:db,userId,now:next.expiresAt})).toMatchObject({kind:"active",availableUnits:"60000"});
    expect(await db.aiCreditLot.count({where:{userId,kind:"free_monthly"}})).toBe(3);
   }finally{await db.$disconnect();}
  },30000);
@@ -188,7 +219,7 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
   try{
    await db.user.create({data:{id:userId,email:`${nonce}@example.invalid`,emailVerified:now}});
    const free=await fundBuilderFreeMonth({client:db,userId,now});
-   expect(free).toMatchObject({created:true,availableUnits:"50000",storageBytes:String(gib)});
+   expect(free).toMatchObject({created:true,availableUnits:"30000",storageBytes:String(gib)});
    await db.platformResourceAccount.update({where:{userId_resource:scope},data:{usedUnits:2n*gib}});
    expect((await capacity()).capacity).toMatchObject({limit:String(gib),used:String(2n*gib),state:"over_limit"});
    await db.platformBuilderCatalogRevision.create({data:{id:f.id,plans:f.plans.map(p=>({...p,features:[...p.features]}))}});
@@ -218,7 +249,7 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    const allocations=await db.aiCreditReservationAllocation.findMany({where:{reservationId:held.id}});
    expect(allocations).toHaveLength(1);
    expect(allocations[0]).toMatchObject({lotId:paid.id,reservedUnits:10n});
-   expect(await db.aiCreditLot.findUnique({where:{id:free.id}})).toMatchObject({availableUnits:50000n,reservedUnits:0n});
+   expect(await db.aiCreditLot.findUnique({where:{id:free.id}})).toMatchObject({availableUnits:30000n,reservedUnits:0n});
    await releaseUnusedAiReservation({client:db,userId,idempotencyKey:`paid-after-${nonce}`,pricingVersionId:"test",providerNotBilledConfirmed:true,now});
    expect(await db.aiCreditLot.findUnique({where:{id:paid.id}})).toMatchObject({availableUnits:500000n,reservedUnits:0n});
    expect(await db.aiCreditLot.count({where:{userId}})).toBe(2);
@@ -241,7 +272,7 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    });
    expect(job.creditReservationId).toBeTruthy();
    expect(job.dailySlot).toBe(21);
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"49000"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"29000"});
    await expect(db.buildMediaGenerationJob.create({data:{...data(2),funding:"credit-metered"}})).rejects.toThrow();
    await expect(db.buildMediaGenerationJob.create({data:{...data(2),ownerId:otherId,funding:"credit-metered",creditReservationId:job.creditReservationId}})).rejects.toThrow("MEDIA_CREDIT_OWNER_MISMATCH");
    await expect(db.buildMediaGenerationJob.create({data:{...data(2),funding:"credit-metered",creditReservationId:job.creditReservationId}})).rejects.toThrow();
@@ -254,14 +285,14 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
     await tx.buildMediaGenerationJob.create({data:{...data(21),funding:"credit-metered",creditReservationId:hold.id}});
    })).rejects.toThrow();
    expect(await db.aiCreditReservation.count({where:{idempotencyKey:rollbackKey}})).toBe(0);
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"49000"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"29000"});
    // Positive journal ordinals are not a quota; zero remains invalid.
    await expect(db.$transaction(async tx=>{
     const hold=await reserveAiCreditsInTransaction(tx,{...quote,idempotencyKey:rollbackKey});
     await tx.buildMediaGenerationJob.create({data:{...data(0),funding:"credit-metered",creditReservationId:hold.id}});
    })).rejects.toThrow();
    expect(await db.aiCreditReservation.count({where:{idempotencyKey:rollbackKey}})).toBe(0);
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"49000"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"29000"});
    // Operator funding is retired for new jobs, regardless of ordinal.
    for(const slot of [2,22]){
     await expect(db.buildMediaGenerationJob.create({data:{...data(slot),funding:"operator-pilot"}})).rejects.toThrow("MEDIA_OPERATOR_FUNDING_RETIRED");
@@ -278,13 +309,13 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    })).rejects.toThrow("fixture-final-ack-rollback");
    expect(await db.aiCreditReservation.findUnique({where:{idempotencyKey:key}})).toMatchObject({status:"reserved"});
    expect(await db.buildMediaGenerationJob.findUnique({where:{id:job.id}})).toMatchObject({state:"dispatching"});
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"49000"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"29000"});
    await db.$transaction(async tx=>{
     expect(await settleAiCreditsInTransaction(tx,settlement)).toMatchObject({created:true,settledUnits:"500"});
     expect(await tx.buildMediaGenerationJob.update({where:{id:job.id},data:{state:"completed"}})).toMatchObject({state:"completed"});
    });
    expect(await settleAiCredits({...settlement,client:db})).toMatchObject({created:false,settledUnits:"500"});
-   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"49500"});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({availableUnits:"29500"});
    const videoKey=`zb:free-generation:video-${nonce}`;
    const video=await db.$transaction(async tx=>{
     const hold=await reserveAiCreditsInTransaction(tx,{...quote,idempotencyKey:videoKey});

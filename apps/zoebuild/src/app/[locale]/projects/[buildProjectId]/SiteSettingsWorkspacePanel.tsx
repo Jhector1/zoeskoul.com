@@ -1,12 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import {ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
+import { useRef, useState } from "react";
 import ProjectMediaLibrary from "@/components/builder/ProjectMediaLibrary";
-import {ZoeFileAction} from "@/components/builder/ZoeFileAction";
 import {DeleteBuildProjectButton} from "@/components/builder/DeleteBuildProjectButton";
-import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
-import {formatNativeStorageBytes,nativeStoragePercent} from "@/lib/billing/nativeStorageDisplay";
+import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
+import NativeStoragePanel from "../../billing/NativeStoragePanel";
 import CommerceWorkspacePanel from "./CommerceWorkspacePanel";
 import {ShopifySettingsConnection} from "./ShopifySettingsConnection";
 import ProviderDirectory, { type ProviderDirectoryEntry } from "@/components/builder/ProviderDirectory";
@@ -108,8 +106,8 @@ export default function SiteSettingsWorkspacePanel(props: {
           <section className={styles.page} aria-label="Project files">
             <h2>Files</h2>
             <p className={styles.filesIntro}>Private project files and media. Application source remains in Code.</p>
-            <ProjectStorageSummary locale={props.locale} projectId={props.project.buildProjectId}/>
-            <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage"/>
+            <div className={styles.storageSummary}><NativeStoragePanel projectId={props.project.buildProjectId}/></div>
+            <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage" replacementBlocked={props.projectActionsDisabled}/>
           </section>
         ) : section === "settings" ? (
           <ProjectSettingsPanel key={props.project.buildProjectId} project={props.project} locale={props.locale} autoApply={props.autoApply} preferencesDisabled={props.preferencesDisabled} onAutoApplyChange={props.onAutoApplyChange} projectActionsDisabled={props.projectActionsDisabled} onMetadataChange={props.onMetadataChange} onDomains={()=>navigate("domains")}/>
@@ -172,7 +170,7 @@ export default function SiteSettingsWorkspacePanel(props: {
             />
           </section>
         ) : section === "domains" ? (
-          <DomainsPublishingSettings />
+          <DomainsPublishingSettings locale={props.locale} />
         ) : (
           <section className={styles.page}>
             <span className="zb-commerce-kicker">{selected.title}</span>
@@ -186,8 +184,8 @@ export default function SiteSettingsWorkspacePanel(props: {
   );
 }
 
-function DomainsPublishingSettings() {
-  const {deployment, message, privateManagementAvailable, checking, publishing, managing, publishBlocked, publishBlockReason, publish} = useProjectPublishing();
+function DomainsPublishingSettings({locale}:{locale:string}) {
+  const {deployment, message, privateManagementAvailable, checking, publishing, managing, publishBlocked, publishBlockReason, publish, history} = useProjectPublishing();
   const busy = publishing || managing;
   return <section className={styles.page} aria-label="Domains and publishing">
     <span className="zb-commerce-kicker">Domains &amp; publishing</span>
@@ -198,7 +196,9 @@ function DomainsPublishingSettings() {
         <h3>Website status</h3>
         <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${deployment.publicUrl ? "Published" : "Committed deployment"} · Version ${deployment.sourceVersion}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
         {message ? <p role="status">{message}</p> : null}
+        {history?.publishDenialCode && publishBlockReason ? <p role="status">{publishBlockReason}</p> : null}
         <div className={styles.publishActions}>
+          {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
           {deployment?.publicUrl ? <a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noreferrer">View site</a> : null}
           {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking || publishBlocked} title={publishBlockReason??undefined} onClick={()=>void publish()}>{publishing ? "Publishing…" : "Publish"}</button> : null}
         </div>
@@ -216,15 +216,6 @@ function DomainsPublishingSettings() {
       </section>
     </div>
   </section>;
-}
-
-function ProjectStorageSummary({locale,projectId}:{locale:string;projectId:string}) {
-  const {snapshot,loading,error,reload}=useNativeStorageCapacity();
-  useEffect(()=>{const refresh=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===projectId)void reload();};window.addEventListener(ZOE_MEDIA_UPDATED,refresh);return()=>window.removeEventListener(ZOE_MEDIA_UPDATED,refresh);},[projectId,reload]);
-  return <div className={styles.storageSummary}>
-    <div className={styles.settingsRow}><strong>Account storage</strong><div className={styles.storageActions}><a href={`/${encodeURIComponent(locale)}/billing#native-storage`}>Manage storage</a><ZoeFileAction label="Refresh storage" icon="refresh" disabled={loading} onClick={()=>void reload()}/></div></div>
-    {snapshot?<><div>{formatNativeStorageBytes(snapshot.used)} used · {formatNativeStorageBytes(snapshot.reserved)} reserved · {formatNativeStorageBytes(snapshot.limit)} allowance</div><progress aria-label="Account storage including reservations" value={nativeStoragePercent(snapshot)} max={100}/></>:<p role="status">{loading?"Loading storage…":error}</p>}
-  </div>;
 }
 
 function ProjectSettingsPanel({project,locale,autoApply,preferencesDisabled,onAutoApplyChange,projectActionsDisabled,onMetadataChange,onDomains}:{project:{buildProjectId:string;title:string;description:string|null};locale:string;autoApply:boolean;preferencesDisabled:boolean;onAutoApplyChange:(value:boolean)=>void;projectActionsDisabled:boolean;onMetadataChange:(value:{title:string;description:string|null})=>void;onDomains:()=>void}){

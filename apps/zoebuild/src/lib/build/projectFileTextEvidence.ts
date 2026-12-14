@@ -4,9 +4,9 @@ export type ProjectFileReadEvidence=Readonly<{name:string;mimeType:string;byteLe
 export const PROJECT_FILE_TEXT_BUDGET=48*1024;
 const textMimes=new Set(["text/plain","text/markdown","text/csv","application/json"]);
 export function isReadableProjectText(mime:string){return textMimes.has(mime);}
-export function decodeProjectTextEvidence(bytes:Uint8Array,budget:number){
- if(!Number.isSafeInteger(budget)||budget<0||budget>PROJECT_FILE_TEXT_BUDGET)throw Error("PROJECT_FILE_TEXT_BUDGET_INVALID");
- const size=Math.min(bytes.byteLength,budget),truncated=size<bytes.byteLength;
+export function decodeProjectTextEvidence(bytes:Uint8Array,budget:number,originalByteLength=bytes.byteLength){
+ if(!Number.isSafeInteger(budget)||budget<0||budget>PROJECT_FILE_TEXT_BUDGET||!Number.isSafeInteger(originalByteLength)||originalByteLength<bytes.byteLength||bytes.byteLength<Math.min(originalByteLength,budget))throw Error("PROJECT_FILE_TEXT_BUDGET_INVALID");
+ const size=Math.min(bytes.byteLength,budget),truncated=size<originalByteLength;
  try{
   // stream mode avoids treating a split final UTF-8 code point as corruption.
   const text=new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(0,size),{stream:truncated});

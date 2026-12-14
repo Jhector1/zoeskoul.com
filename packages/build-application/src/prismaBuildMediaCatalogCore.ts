@@ -4,6 +4,18 @@ import {parseBuildMediaAsset, parseBuildMediaScope, type BuildMediaAsset,
 import {BuildMediaStorageError, type BuildMediaMetadataRepository,
   type BuildMediaOwnershipReader} from "./projectMediaStorage";
 
+/** Exact persistence conversion: retain numbers in public JSON, bigint in SQL.
+ * Safe-integer byte lengths cover R2's object capacity without precision loss. */
+export function originalMediaByteLengthFromDatabase(value:bigint):number {
+  if(typeof value!=="bigint"||value<1n||value>BigInt(Number.MAX_SAFE_INTEGER))
+    throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
+  return Number(value);
+}
+export function originalMediaByteLengthToDatabase(value:number):bigint {
+  if(!Number.isSafeInteger(value)||value<1)throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
+  return BigInt(value);
+}
+
 export type MediaCatalogRecord = Readonly<{
   id: string; buildProjectId: string; ownerId: string; objectKey: string;
   sha256: string; kind: string; origin: string; visibility: string; state: string;
@@ -96,7 +108,7 @@ export function createDurableBuildMediaCatalog(port:DurableMediaCatalogPort): Re
         const trusted=parseBuildMediaScope(scope);
         await validOwner(trusted);
         const row=await port.findScoped(trusted,assetId);
-        return row && row.state!=="pending" ? fromRow(row,trusted) : null;
+        return row && row.state!=="pending" && row.state!=="purging" ? fromRow(row,trusted) : null;
       },
       async reserve(asset) {
         const row=toRow(asset);

@@ -1,6 +1,5 @@
 import "server-only";
 import {NextResponse} from "next/server";
-import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
@@ -14,7 +13,6 @@ export async function handleHostedPublicationCommand(req:Request,projectId:strin
  try{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
   if(!access.userId)return reply({ok:false,code:"BUILD_AUTH_REQUIRED"},401);
-  if(!resolveBuildAccess(access).canPublish)return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
   const owned=await prisma.buildProject.findFirst({where:{id:projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:access.userId,archivedAt:null}},select:{id:true}});
   if(!owned)return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
   if(!productionHostedSelection(projectId,process.env))return reply({ok:false,code:"BUILD_HOSTING_UNAVAILABLE"},503);

@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
 import {formatPackCreditValue} from "./customerCreditDisplay";
+import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 import CustomAiCreditTopUp from "./CustomAiCreditTopUp";
 import {
   creditCatalogAvailabilityMessage,getOrCreateCreditCheckoutAttempt,parseAiCreditCatalog,
@@ -87,7 +88,7 @@ export default function AiCreditPacksPanel({locale}:{locale:string}){
       <button type="button" disabled={loading||busy} onClick={()=>void loadCatalog()}
         className="min-h-9 rounded-md border border-current/20 px-2 py-1.5 text-sm font-semibold disabled:opacity-50">Try again</button>
     </div>}
-    {loading&&<p role="status" className="mt-2 text-sm opacity-70">Loading credit options…</p>}
+    {loading&&<div role="status" aria-label="Loading credit options" className="mt-2"><ZoeBuildSkeleton/></div>}
 
     {!loading&&catalog&&<>
       {test&&<div role="status" className="mt-1 inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-xs font-normal text-amber-800 dark:text-amber-200">

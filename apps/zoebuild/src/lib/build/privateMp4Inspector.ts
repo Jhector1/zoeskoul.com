@@ -1,7 +1,7 @@
-/** Bounded ISO BMFF inspection for short, non-fragmented MP4.
+/** Bounded ISO BMFF inspection for non-fragmented MP4.
  * No native decoder, network fetch, external data reference or filesystem I/O.
  * Structural admission, not proof that every compressed frame decodes. */
-import {BuildMediaStorageError,PRIVATE_VIDEO_MAX_BYTES,isPrivateVideoDimensions} from "@zoeskoul/build-application";
+import {BuildMediaStorageError,PRIVATE_VIDEO_MAX_BYTES,isPrivateVideoDimensions,isPrivateVideoDuration} from "@zoeskoul/build-application";
 type Box={type:string;start:number;end:number};
 // C2PA manifest UUID used by ISO BMFF provenance metadata. Treat its
 // payload as opaque; this does not verify the manifest or its signature.
@@ -19,22 +19,13 @@ export function inspectPrivateMp4(bytes:Uint8Array,origin:"generated"|"uploaded"
     while(start<end){
       if(++count>4096||end-start<8)return invalid();
       const size=u32(start,end),type=text(start+4,end);
-      // The pilot accepts finite 32-bit boxes only (file cap is 20 MiB).
+      // This buffered transport accepts finite 32-bit boxes only.
       if(size<8||size>end-start)return invalid();
       out.push({type,start:start+8,end:start+size});start+=size;
     }
     return out;
   }
-  const children=(b:Box)=>boxes(b.start,b.end);
   function one(list:Box[],type:string):Box {const found=list.filter(b=>b.type===type);if(found.length!==1)return invalid();return found[0]!;}
-  function duration(b:Box){
-    const v=bytes[b.start];if(v!==0&&v!==1)return invalid();
-    const p=b.start+(v===0?12:20),scale=u32(p,b.end);
-    if(!scale)return invalid();
-    const ticks=v===0?u32(p+4,b.end):u32(p+4,b.end)*2**32+u32(p+8,b.end);
-    const ms=Math.round(ticks/scale*1000);
-    if(!Number.isSafeInteger(ticks)||ms<1000||ms>11000)return invalid();return ms;
-  }
   const top=boxes(0,bytes.length);
   if(top[0]?.type!=="ftyp")return invalid();
   let provenance=false;
@@ -49,7 +40,38 @@ export function inspectPrivateMp4(bytes:Uint8Array,origin:"generated"|"uploaded"
   }
   const ftyp=one(top,"ftyp");if(ftyp.end-ftyp.start<8||(ftyp.end-ftyp.start)%4!==0)return invalid();
   const data=one(top,"mdat");if(data.end<=data.start)return invalid();
-  const movie=children(one(top,"moov"));
+  const moov=one(top,"moov");
+  return inspectMovieMetadata(bytes.subarray(moov.start,moov.end),data,origin);
+}
+/** Shared metadata checks. Chunk offsets remain absolute original-file offsets. */
+function inspectMovieMetadata(bytes:Uint8Array,data:{start:number;end:number},origin:"generated"|"uploaded") {
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let count=0;
+  function u32(p:number,end:number){if(p<0||p+4>end)return invalid();return view.getUint32(p);}
+  function u16(p:number,end:number){if(p<0||p+2>end)return invalid();return view.getUint16(p);}
+  function text(p:number,end:number){if(p<0||p+4>end)return invalid();return String.fromCharCode(...bytes.subarray(p,p+4));}
+  function boxes(start:number,end:number):Box[]{
+    const out:Box[]=[];
+    while(start<end){
+      if(++count>4096||end-start<8)return invalid();
+      const size=u32(start,end),type=text(start+4,end);
+      // This buffered transport accepts finite 32-bit boxes only.
+      if(size<8||size>end-start)return invalid();
+      out.push({type,start:start+8,end:start+size});start+=size;
+    }
+    return out;
+  }
+  const children=(b:Box)=>boxes(b.start,b.end);
+  function one(list:Box[],type:string):Box {const found=list.filter(b=>b.type===type);if(found.length!==1)return invalid();return found[0]!;}
+  function duration(b:Box){
+    const v=bytes[b.start];if(v!==0&&v!==1)return invalid();
+    const p=b.start+(v===0?12:20),scale=u32(p,b.end);
+    if(!scale)return invalid();
+    const ticks=v===0?u32(p+4,b.end):u32(p+4,b.end)*2**32+u32(p+8,b.end);
+    const ms=Math.round(ticks/scale*1000);
+    if(!Number.isSafeInteger(ticks)||!isPrivateVideoDuration(origin,ms))return invalid();return ms;
+  }
+  const movie=boxes(0,bytes.length);
   if(movie.some(b=>b.type==="mvex"))return invalid();
   const durationMs=duration(one(movie,"mvhd"));
   const tracks=movie.filter(b=>b.type==="trak");if(tracks.length<1||tracks.length>2)return invalid();
@@ -88,4 +110,47 @@ export function inspectPrivateMp4(bytes:Uint8Array,origin:"generated"|"uploaded"
   if(!width||!height)return invalid();
   return {mimeType:"video/mp4" as const,width,height,durationMs};
 }
+/** Inspect uploaded non-fragmented MP4 without downloading mdat. Only top-level
+ * headers, the provenance UUID and bounded moov metadata are read. 64-bit top
+ * level box sizes and co64 offsets are supported; unknown/external references
+ * remain rejected. Call only on an immutable SHA-256-verified original. */
+export async function inspectPrivateMp4Ranges(size:number,read:(start:number,end:number)=>Promise<Uint8Array>){
+  if(!Number.isSafeInteger(size)||size<32)return invalid();
+  const maxMetadata=16*1024*1024;
+  async function exact(start:number,end:number){
+    if(start<0||end<start||end>=size||end-start+1>maxMetadata)return invalid();
+    const bytes=await read(start,end);if(bytes.byteLength!==end-start+1)return invalid();return bytes;
+  }
+  let position=0,count=0,provenance=false,ftyp=false;
+  let data:{start:number;end:number}|undefined,movie:{start:number;end:number}|undefined;
+  while(position<size){
+    if(++count>4096||size-position<8)return invalid();
+    const header=await exact(position,position+7),view=new DataView(header.buffer,header.byteOffset,header.byteLength);
+    let length=view.getUint32(0),headerBytes=8;
+    const type=String.fromCharCode(...header.subarray(4));
+    if(position===0&&type!=="ftyp")return invalid();
+    if(length===1){
+      if(size-position<16)return invalid();const extended=await exact(position+8,position+15);
+      const big=new DataView(extended.buffer,extended.byteOffset,8).getBigUint64(0);
+      if(big>BigInt(Number.MAX_SAFE_INTEGER))return invalid();length=Number(big);headerBytes=16;
+    }
+    if(length<headerBytes||length>size-position)return invalid();
+    const start=position+headerBytes,end=position+length;
+    if(type==="ftyp"){
+      if(ftyp||end-start<8||(end-start)%4!==0)return invalid();ftyp=true;
+    }else if(type==="mdat"){
+      if(data||start===end)return invalid();data={start,end};
+    }else if(type==="moov"){
+      if(movie||start===end||end-start>maxMetadata)return invalid();movie={start,end};
+    }else if(type==="uuid"){
+      if(provenance||end-start<=C2PA_UUID.length)return invalid();
+      const uuid=await exact(start,start+C2PA_UUID.length-1);
+      if(!C2PA_UUID.every((v,i)=>uuid[i]===v))return invalid();provenance=true;
+    }else if(!["free","skip","wide"].includes(type))return invalid();
+    position=end;
+  }
+  if(!ftyp||!data||!movie)return invalid();
+  return inspectMovieMetadata(await exact(movie.start,movie.end-1),data,"uploaded");
+}
+
 export const privateMp4Inspector={async inspect(bytes:Uint8Array){return inspectPrivateMp4(bytes);}};

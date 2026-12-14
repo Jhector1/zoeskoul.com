@@ -1,16 +1,19 @@
 import {describe,it,expect,vi,beforeEach,afterEach} from "vitest";
-const m=vi.hoisted(()=>({auth:vi.fn(),plans:vi.fn(),revision:vi.fn(),review:vi.fn(),offers:vi.fn(),policy:vi.fn(),live:vi.fn()}));
+const m=vi.hoisted(()=>({auth:vi.fn(),plans:vi.fn(),revision:vi.fn(),review:vi.fn(),offers:vi.fn(),policy:vi.fn(),commercial:vi.fn(),live:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.auth}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({listBuilderPlatformPlans:m.plans,readBuilderV1FreeCheckoutOffers:m.offers,readBuilderLiveBillingPlans:m.live}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{platformBuilderCatalogRevision:{findFirst:m.revision}}}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidPeriod",()=>({readReviewedBuilderCatalog:m.review}));
 vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({readBuilderCapabilityRevision:m.policy}));
+vi.mock("@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy",()=>({readBuilderCommercialRevision:m.commercial,builderMonthlyCreditUnits:(credits:string)=>BigInt(credits)*1000n}));
 import {GET} from "./route";
-beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("NODE_ENV","test");vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);m.auth.mockResolvedValue({userId:"me",entitlements:[]});m.offers.mockResolvedValue([]);m.policy.mockResolvedValue({id:"policy",configuration:{}});m.plans.mockResolvedValue({configured:true,plans:[{priceId:"price_builder"}]});});
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("NODE_ENV","test");vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);m.auth.mockResolvedValue({userId:"me",entitlements:[]});m.offers.mockResolvedValue([]);m.policy.mockResolvedValue({id:"policy",configuration:{}});m.commercial.mockResolvedValue({id:"commercial",configuration:{freeMonthlyCredits:"30",paidOffers:{privateDraft:true}}});m.plans.mockResolvedValue({configured:true,plans:[{priceId:"price_builder"}]});});
 afterEach(()=>vi.unstubAllEnvs());
 describe("ZoeBuild platform plans",()=>{
- it("does not call Stripe without authenticated identity",async()=>{m.auth.mockResolvedValue({userId:null});expect((await GET(new Request("https://zoebuild.test/api/billing/plans"))).status).toBe(401);expect(m.plans).not.toHaveBeenCalled();expect(m.revision).not.toHaveBeenCalled();});
- it("only returns server-resolved builder prices",async()=>{const r=await GET(new Request("https://zoebuild.test/api/billing/plans"));expect(r.status).toBe(200);expect(await r.json()).toMatchObject({configured:true,packagePreview:null});expect(m.revision).not.toHaveBeenCalled();});
+ it("does not call Stripe without authenticated identity",async()=>{m.auth.mockResolvedValue({userId:null});expect((await GET(new Request("https://zoebuild.test/api/billing/plans"))).status).toBe(401);expect(m.plans).not.toHaveBeenCalled();expect(m.revision).not.toHaveBeenCalled();expect(m.commercial).not.toHaveBeenCalled();});
+ it("only returns server-resolved builder prices",async()=>{const r=await GET(new Request("https://zoebuild.test/api/billing/plans"));expect(r.status).toBe(200);expect(await r.json()).toMatchObject({configured:true,packagePreview:null,freeOffer:{monthlyUnits:"30000"}});expect(m.revision).not.toHaveBeenCalled();});
+ it("returns only the active Free allowance and never advertises editable paid proposals",async()=>{m.commercial.mockResolvedValue({id:"next",configuration:{freeMonthlyCredits:"37",paidOffers:{privateDraft:true}}});const body=await (await GET(new Request("https://zoebuild.test/api/billing/plans"))).json();expect(body.freeOffer).toEqual({monthlyUnits:"37000"});expect(body).not.toHaveProperty("paidOffers");expect(JSON.stringify(body)).not.toContain("privateDraft");});
+ it("does not invent Free allowances or disable paid catalog reads when the policy is unavailable",async()=>{m.commercial.mockRejectedValue(Error("private policy error"));const body=await (await GET(new Request("https://zoebuild.test/api/billing/plans"))).json();expect(body).toMatchObject({configured:true,freeOffer:null});expect(JSON.stringify(body)).not.toContain("private policy error");});
  it("fails closed when pricing provider is unavailable",async()=>{m.plans.mockRejectedValue(Error("provider"));expect((await GET(new Request("https://zoebuild.test/api/billing/plans"))).status).toBe(503);});
 });
 

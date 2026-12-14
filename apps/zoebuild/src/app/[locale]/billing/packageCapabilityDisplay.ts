@@ -8,6 +8,6 @@ export function packageCapabilityDisplay(revision: BuilderCapabilityRevision | n
   const local = revision?.configuration?.plans?.[plan]?.[feature];
   if (typeof global !== "boolean" || typeof local !== "boolean") return "unknown";
   if (!global || !local) return "disabled";
-  if (feature === "team" || feature === "advanced_deploy") return "planned";
+  if (feature === "team" || feature === "advanced_deploy" || feature === "custom_domain") return "planned";
   return "configured";
 }

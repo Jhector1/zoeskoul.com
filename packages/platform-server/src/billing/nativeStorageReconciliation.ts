@@ -77,7 +77,7 @@ export async function inspectNativeStorageReconciliation(input: {ownerId:string;
     const uploadKey=parts[0]==="project-media"&&parts.length===5&&parts[1]===ownerId&&parts[2]===first.buildId&&/^asset_[a-f0-9]{32}$/.test(parts[3]!)&&rows.some(r=>r.kind==="gallery")&&!original?`media-upload:${parts[3]}`:null;
     const uploadHold=uploadKey?reservations.get(uploadKey):undefined;
     if(uploadHold){
-      if(intent||!first.mime.startsWith("image/")||uploadHold.maximumUnits!==first.bytes)issue("MEDIA_UPLOAD_SETTLEMENT_MISMATCH");
+      if(intent||rows.length!==1||uploadHold.maximumUnits!==first.bytes)issue("MEDIA_UPLOAD_SETTLEMENT_MISMATCH");
       else if(uploadHold.state==="settled"&&uploadHold.settledUnits===first.bytes)expectedUsed+=first.bytes;
       else if(uploadHold.state==="reserved"&&uploadHold.settledUnits===0n){originalHeld=true;matchedReserved.add(uploadKey!);}
       else issue("MEDIA_UPLOAD_SETTLEMENT_MISMATCH");

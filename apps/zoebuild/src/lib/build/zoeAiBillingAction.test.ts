@@ -1,11 +1,17 @@
 import {describe,expect,it} from "vitest";
-import {AI_CREDIT_SHORTAGE_MESSAGE,AI_VIDEO_CREDIT_SHORTAGE_MESSAGE,AI_REPAIR_CREDIT_SHORTAGE_MESSAGE,aiCreditShortageMessage,zoeCreditShortageBillingAction,AI_EDIT_ACCESS_MESSAGE, AI_INTENT_BILLING_MESSAGE, AI_EDIT_BILLING_MESSAGE, AI_ANSWER_BILLING_MESSAGE, zoeAiBillingAction, zoeBillingUrl} from "./zoeAiBillingAction";
+import {AI_PLAN_ACCESS_MESSAGE,AI_IMAGE_PLAN_MESSAGE,AI_VIDEO_PLAN_MESSAGE,AI_CREDIT_SHORTAGE_MESSAGE,AI_VIDEO_CREDIT_SHORTAGE_MESSAGE,AI_REPAIR_CREDIT_SHORTAGE_MESSAGE,aiCreditShortageMessage,zoeCreditShortageBillingAction,AI_EDIT_ACCESS_MESSAGE, AI_INTENT_BILLING_MESSAGE, AI_EDIT_BILLING_MESSAGE, AI_ANSWER_BILLING_MESSAGE, zoeAiBillingAction, zoeBillingUrl} from "./zoeAiBillingAction";
 describe("AI billing navigation only",()=>{
   it("routes entitlement denial to access, not credit purchases",()=>{
-    expect(zoeAiBillingAction("assistant",AI_EDIT_ACCESS_MESSAGE,"en")).toMatchObject({label:"Manage AI access",href:"/en/billing#builder-plan-heading"});
+    expect(zoeAiBillingAction("assistant",AI_EDIT_ACCESS_MESSAGE,"en")).toMatchObject({label:"Manage AI access",href:"/en/billing#subscription-plans"});
+  });
+  it("links confirmed plan denials to Billing, not credit checkout",()=>{
+    for(const message of [AI_PLAN_ACCESS_MESSAGE,AI_IMAGE_PLAN_MESSAGE,AI_VIDEO_PLAN_MESSAGE]){
+      expect(zoeAiBillingAction("assistant",message,"fr")).toMatchObject({label:"View plans",href:"/fr/billing"});
+      expect(zoeAiBillingAction("user",message,"fr")).toBeNull();
+    }
   });
   it("recognizes the historical saved denial",()=>{
-    expect(zoeAiBillingAction("assistant","AI editing permission is not active for this account. Open ZoeBuild Billing → AI credit balance to check your feature grant. No project source was changed.","fr")?.href).toBe("/fr/billing#builder-plan-heading");
+    expect(zoeAiBillingAction("assistant","AI editing permission is not active for this account. Open ZoeBuild Billing → AI credit balance to check your feature grant. No project source was changed.","fr")?.href).toBe("/fr/billing#subscription-plans");
   });
   it("routes setup failures to wallet status, not purchase",()=>{
     for(const text of [AI_INTENT_BILLING_MESSAGE,AI_EDIT_BILLING_MESSAGE,AI_ANSWER_BILLING_MESSAGE])expect(zoeAiBillingAction("assistant",text,"ht")?.href).toBe("/ht/billing#zoebuild-ai-credit-heading");

@@ -2,6 +2,7 @@ import "server-only";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {readBuilderPaidAccess,type BuilderPaidAccess} from "@zoeskoul/platform-server/billing/platformBuilderPaidAccess";
 import {readBuilderCapabilityRevision,resolveBuilderCapability,type BuilderCapabilityConfiguration} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import {readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import type {V1Capability} from "./v1PlanCapabilityPolicy";
 
 export type BuilderCapability=V1Capability|"ai_edit";
@@ -31,5 +32,19 @@ export function checkV1CapabilityScope(scope:BuilderCapabilityScope,feature:Buil
 }
 
 export async function checkV1Feature(userId:string,feature:BuilderCapability):Promise<BuilderCapabilityDenial|null>{
- return checkV1CapabilityScope(await readV1CapabilityScope(userId),feature);
+ const scope=await readV1CapabilityScope(userId);
+ // Publishing and database runtime admission are not metered AI operations. An eligible Free account may
+ // publish on the platform address even with an exhausted monthly balance.
+ // The active policy and all ownership/runtime checks still apply.
+ if((feature==="publish"||feature==="database"||feature==="full_stack")&&scope.kind==="paid_policy"&&!scope.access){
+  try{
+   const month=await readBuilderFreeMonth({client:prisma,userId});
+   const {configuration}=await readBuilderCapabilityRevision(prisma);
+   return resolveBuilderCapability({configuration,plan:"free",feature,eligible:month.kind==="active"||month.kind==="eligible",operationReady:true})?null:{code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403};
+  }catch(error){
+   const code=error&&typeof error==="object"&&"code" in error?error.code:null;
+   return code==="V1_FREE_ELIGIBILITY_REQUIRED"||code==="V1_FREE_FUNDING_CONFLICT"||code==="V1_FREE_STORAGE_CONFLICT"?{code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403}:{code:"BUILDER_V1_ACCESS_UNAVAILABLE",status:503};
+  }
+ }
+ return checkV1CapabilityScope(scope,feature);
 }

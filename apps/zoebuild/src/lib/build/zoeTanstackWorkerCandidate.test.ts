@@ -420,3 +420,17 @@ it("retains actual renderer evidence after bounded exhaustion and does not retry
   expect(await verifyTanstackWorkerEditCandidate({...input(),dependencies:bad.injected})).toMatchObject({state:"not-run",reason:"runner-response-mismatch"});
   expect(bad.build).toHaveBeenCalledOnce();
 });
+
+describe("trusted binary-only replacement verification",()=>{
+ it("requires a trusted native workspace and runtime receipt for empty candidate edits",()=>{
+  const candidate={...input(),edits:[],requireRuntimeReceipt:true};
+  const asset={path:"public/pilot.png",encoding:"base64" as const,data:Buffer.from("pilot").toString("base64"),mimeType:"image/png" as const,sizeBytes:5,checksum:`sha256:${sha256("pilot")}`};
+  const prepare=vi.fn(()=>({protocolVersion:1 as const,operation:"production-build" as const,stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",buildProjectId:"project-a",sourceVersion:7,files:[{path:"src/routes/index.tsx",content:original},...supportFiles],binaryFiles:[asset]}));
+  expect(()=>prepareTanstackWorkerEditCandidate(candidate,prepare)).toThrow();
+  expect(()=>prepareTanstackWorkerEditCandidate({...candidate,requireRuntimeReceipt:false},prepare,workspace())).toThrow();
+  expect(()=>prepareTanstackWorkerEditCandidate({...candidate,sourceKind:"saved"},prepare,workspace())).toThrow();
+  expect(prepare).not.toHaveBeenCalled();
+  const result=prepareTanstackWorkerEditCandidate(candidate,prepare,workspace());
+  expect(result.snapshotSha256).toBe(createHash("sha256").update(JSON.stringify({files:result.request.files,binaryFiles:result.request.binaryFiles??[]})).digest("hex"));
+ });
+});

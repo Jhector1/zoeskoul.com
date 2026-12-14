@@ -17,3 +17,15 @@ describe("independent worker lifecycle",()=>{
   it("retains scanning after a transient failure",async()=>{vi.useFakeTimers();const scan=vi.fn(async()=>[] as ReturnType<typeof row>[]).mockRejectedValueOnce(Error("db"));const f=fixture({scan});await flush();expect(f.port.warn).toHaveBeenCalledWith("scan");await vi.advanceTimersByTimeAsync(10);expect(scan).toHaveBeenCalledTimes(2);});
   it("waits for active video polling as well as generation",async()=>{const gate=deferred();try{const f=fixture({advanceVideos:vi.fn(async()=>gate.promise)});await flush();const done=f.loop.stop();let drained=false;void done.then(()=>{drained=true;});await flush();expect(drained).toBe(false);gate.resolve();await done;expect(drained).toBe(true);}finally{gate.resolve();}});
 });
+
+it("does not block video or generation scans during an original upload and drains the upload on shutdown",async()=>{
+ vi.useFakeTimers();const gate=deferred();try{const f=fixture({advanceUploads:vi.fn(async()=>gate.promise)});await flush();
+ await vi.advanceTimersByTimeAsync(10);expect(f.port.scan).toHaveBeenCalledTimes(2);expect(f.port.advanceVideos).toHaveBeenCalledTimes(2);expect(f.port.advanceUploads).toHaveBeenCalledTimes(1);
+ let drained=false;const done=f.loop.stop();void done.then(()=>{drained=true;});await flush();expect(drained).toBe(false);gate.resolve();await done;expect(drained).toBe(true);}finally{gate.resolve();}
+});
+
+it("keeps the replacement lane independent and drains the admitted operation",async()=>{
+ vi.useFakeTimers();const gate=deferred();try{const f=fixture({advanceReplacements:vi.fn(async()=>gate.promise),advanceUploads:vi.fn(async()=>{})});await flush();
+ await vi.advanceTimersByTimeAsync(10);expect(f.port.scan).toHaveBeenCalledTimes(2);expect(f.port.advanceUploads).toHaveBeenCalledTimes(2);expect(f.port.advanceReplacements).toHaveBeenCalledTimes(1);
+ let drained=false;const done=f.loop.stop();void done.then(()=>{drained=true;});await flush();expect(drained).toBe(false);gate.resolve();await done;expect(drained).toBe(true);}finally{gate.resolve();}
+});

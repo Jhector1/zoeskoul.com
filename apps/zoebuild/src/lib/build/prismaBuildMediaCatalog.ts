@@ -3,7 +3,11 @@ import type {Prisma} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {isProjectFolderId,isProjectAssetNameForMime} from "./projectFileOrganizationContract";
 import {createDurableBuildMediaCatalog, BuildMediaStorageError, type DurableMediaCatalogPort,
-  type MediaCatalogRecord} from "@zoeskoul/build-application";
+  type MediaCatalogRecord, originalMediaByteLengthFromDatabase, originalMediaByteLengthToDatabase} from "@zoeskoul/build-application";
+
+type PersistedMediaCatalogRecord=Omit<MediaCatalogRecord,"byteLength">&{byteLength:bigint};
+const fromDatabase=(row:PersistedMediaCatalogRecord|null):MediaCatalogRecord|null=>row&&({...row,byteLength:originalMediaByteLengthFromDatabase(row.byteLength)});
+const toDatabase=(row:MediaCatalogRecord)=>({...row,byteLength:originalMediaByteLengthToDatabase(row.byteLength)});
 
 // Serializable admission conflicts with a concurrent Serializable deletion
 // preflight/final transaction. FK ownership stays intact before any R2 PUT.
@@ -26,10 +30,10 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="im
       return p?.codeProject ?? null;
     },
     async findScoped(scope, assetId) {
-      return prisma.buildMediaAsset.findFirst({where:{
+      return fromDatabase(await prisma.buildMediaAsset.findFirst({where:{
         id:assetId,buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,
         ...((folderId!==undefined||options?.trash)?{...(folderId!==undefined?{folderId}:{}),...lifecycle,visibility:"private",kind:{in:["image","video","file"]}}:{}),
-      }});
+      }}));
     },
     async reserveImmutable(row) {
       return prisma.$transaction(async tx=>{
@@ -39,8 +43,8 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="im
           if(row.origin!=="uploaded"||!isProjectFolderId(initial)||!await tx.buildProjectFileFolder.findFirst({where:{id:initial,ownerId:row.ownerId,buildProjectId:row.buildProjectId},select:{id:true}}))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
           if(options?.initialDisplayName!==undefined&&!isProjectAssetNameForMime(options.initialDisplayName,row.mimeType))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
         }
-        await tx.buildMediaAsset.createMany({data:[initial!==undefined?{...row,folderId:initial,...(options?.initialDisplayName!==undefined?{displayName:options.initialDisplayName}:{})}:row],skipDuplicates:true});
-        return tx.buildMediaAsset.findUnique({where:{id:row.id}});
+        await tx.buildMediaAsset.createMany({data:[initial!==undefined?{...toDatabase(row),folderId:initial,...(options?.initialDisplayName!==undefined?{displayName:options.initialDisplayName}:{})}:toDatabase(row)],skipDuplicates:true});
+        return fromDatabase(await tx.buildMediaAsset.findUnique({where:{id:row.id}}));
       },{isolationLevel:"Serializable"});
     },
     async commitImmutable(row) {
@@ -48,17 +52,17 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="im
         await requireWritableMediaProject(tx,row);
         // Never create on completion. All immutable fields, including scope
         // and pending state, must match before promotion; ready replay is read-only.
-        await tx.buildMediaAsset.updateMany({where:{...row},data:{state:"ready"}});
-        return tx.buildMediaAsset.findUnique({where:{id:row.id}});
+        await tx.buildMediaAsset.updateMany({where:toDatabase(row),data:{state:"ready"}});
+        return fromDatabase(await tx.buildMediaAsset.findUnique({where:{id:row.id}}));
       },{isolationLevel:"Serializable"});
     },
     async listScoped(scope,cursor,take) {
-      return prisma.buildMediaAsset.findMany({
+      return (await prisma.buildMediaAsset.findMany({
         where:{buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,
           visibility:"private",state:"ready",...lifecycle,...(folderId!==undefined?{folderId}:{}),...(listKind==="all"?{kind:{in:["image","video","file"]}}:{kind:listKind})},
         orderBy:[{createdAt:"desc"},{id:"desc"}],take,
         ...(cursor ? {cursor:{id:cursor},skip:1} : {}),
-      });
+      })).map(row=>({...row,byteLength:originalMediaByteLengthFromDatabase(row.byteLength)}));
     },
   };
   return createDurableBuildMediaCatalog(port);

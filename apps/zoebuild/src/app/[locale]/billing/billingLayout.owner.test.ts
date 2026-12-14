@@ -11,12 +11,13 @@ describe("V12J.28E billing page hierarchy",()=>{
   expect(wallet).toBeGreaterThan(0);
   expect(subscription).toBeGreaterThan(wallet);
   expect(purchase).toBeGreaterThan(subscription);
-  expect(page.indexOf("<NativeStoragePanel/>")).toBeGreaterThan(wallet);
-  expect(page.indexOf("<NativeStoragePanel/>")).toBeLessThan(subscription);
+  expect(page).not.toContain("<NativeStoragePanel");
+  expect(read("AiCreditsPanel.tsx")).toContain('href="#zoebuild-credit-buy-heading"');
+  expect(page).toContain('{(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale}/>}');
  });
- it("prevents equal-height stretch of uneven columns",()=>{
+ it("uses a single full-width credit wallet",()=>{
   const page=read("BuilderBillingClient.tsx");
-  expect(page).toContain('grid items-start gap-2 md:grid-cols-2');
+  expect(page).not.toContain('grid items-start gap-2 md:grid-cols-2');
   expect(page).not.toContain('xl:grid-cols-[minmax(0,1fr)_minmax(350px,0.95fr)]');
  });
  it("uses one compact page heading and flat credit surfaces",()=>{
@@ -73,7 +74,8 @@ describe("V1 subscription package presentation",()=>{
  it("places compact four-package cards above storage and one-time purchases",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");
   expect(page.indexOf("<BuilderPackageCards")).toBeGreaterThan(0);
-  expect(page.indexOf("<BuilderPackageCards")).toBeLessThan(page.indexOf("<NativeStoragePanel/>"));
+  expect(page).not.toContain("<NativeStoragePanel");
+  expect(read("../projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx")).toContain("<NativeStoragePanel projectId=");
   for(const name of ["Free","Basic","Intermediate","Advanced"])expect(cards).toContain(`label:"${name}"`);
   expect(cards).toContain("sm:grid-cols-2 lg:grid-cols-4");expect(cards).toContain("rounded-xl");expect(cards).toContain("p-2.5");
  });
@@ -83,7 +85,9 @@ describe("V1 subscription package presentation",()=>{
   expect(cards).toContain('preview?.length===3');
   expect(cards).toContain('isFree?undefined:reviewed?.find');
   expect(cards).toContain('formatBuilderBillingAmount(locale,"usd",0)');
-  expect(cards).toContain('50 AI credits / month{freeStatus?"":" (proposed)"}');
+  expect(cards).toContain('{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month');
+  expect(cards).not.toContain("BUILDER_FREE_MONTHLY_UNITS");
+  expect(cards).toContain("Monthly allowance unavailable");
   expect(cards).toContain('AI chat · Fast model only');
   expect(cards).toContain('Free chat is not available yet.');
   expect(cards).toContain('isFree?(freeStatus?"Start in chat":"Coming soon"):"Choose plan"');
@@ -200,13 +204,14 @@ describe("V1 subscription feature comparison",()=>{
   const cards=read("BuilderPackageCards.tsx");
   expect(cards).not.toContain("plan.features.includes(feature)");
   expect(cards).toContain("packageCapabilityDisplay(capabilityPolicy,key,feature)");
-  expect(cards).toContain("— Disabled");
-  expect(cards).toContain("operational readiness");
+  expect(cards).not.toContain("— Disabled");
+  expect(cards).not.toContain(">Unknown<");
+  expect(cards).toContain('if(state==="unknown")return loading?<li');
   expect(cards).toContain('key:"ai_edit"');
   expect(cards).toContain('key:"live_preview"');
-  expect(cards).toContain("Feature status cannot be confirmed");
+  expect(cards).toContain("Plan details are temporarily unavailable");
   expect(cards).toContain("Domain registration and renewal are not included");
-  expect(cards).toContain("Draft features are not active entitlements");
+  expect(cards).not.toContain("Draft features are not active entitlements");
   expect(cards).not.toMatch(/font-(bold|semibold)/);
   expect(cards).not.toMatch(/shadow-(sm|md|lg|xl)/);
  });

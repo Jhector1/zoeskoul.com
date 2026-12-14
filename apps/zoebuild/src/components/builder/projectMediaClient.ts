@@ -1,6 +1,8 @@
 /** Strict, untrusted JSON decoder for owner-authorized asset API results. */
 import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime} from "@zoeskoul/build-application/project-file-types";
 import {parseFileOrganization,isProjectAssetNameForMime,isProjectFolderId,isProjectTrashTimestamp,type FileOrganization} from "@/lib/build/projectFileOrganizationContract";
+import {largeOriginalMime,multipartOriginalMime} from "@/lib/build/originalMultipartPolicy";
+import {uploadMultipartProjectOriginal,type ProjectUploadProgress} from "./projectMultipartClient";
 export type PrivateProjectImage = Readonly<{
   id:string;
   kind:"image";
@@ -47,7 +49,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     if(typeof row.id!=="string" || !ASSET_ID.test(row.id) || seen.has(row.id) ||
        !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.mimeType==="video/mp4"&&((row.origin==="generated"&&row.originalFileName===undefined)||(row.origin==="uploaded"&&isProjectAssetNameForMime(row.originalFileName,"video/mp4"))))||(row.kind==="file"&&row.origin==="uploaded"&&typeof row.originalFileName==="string"&&projectFileMimeForName(row.originalFileName)!==null&&projectFileMimeForName(row.originalFileName)===row.mimeType&&row.width===null&&row.height===null&&row.altText===null)) ||
        !Number.isSafeInteger(row.byteLength) || (row.byteLength as number)<1 ||
-       (row.byteLength as number)>MAX_IMAGE_BYTES ||
+       ((row.byteLength as number)>MAX_IMAGE_BYTES && !(row.origin==="uploaded"&&(row.kind==="video"||row.kind==="file"||(row.kind==="image"&&row.mimeType!=="image/avif")))) ||
        (row.width!==null && (!Number.isSafeInteger(row.width) || (row.width as number)<1)) ||
        (row.height!==null && (!Number.isSafeInteger(row.height) || (row.height as number)<1)) ||
        (row.altText!==null && (typeof row.altText!=="string" || row.altText.length>300)) ||
@@ -82,6 +84,8 @@ async function sendPrivateProjectUpload(projectId:string,file:File,signal:AbortS
   const response=await transport(privateMediaPath(projectId),{method:"POST",credentials:"same-origin",headers:{"Content-Type":mimeType,...(kind!=="image"||folderId?{"X-Zoe-File-Name":encodeURIComponent(file.name)}:{}),...(folderId?{"X-Zoe-Upload-Folder":folderId}:{})},body:file,signal});
   const data=await response.json().catch(()=>null);
   const label=kind==="image"?"Image":"File";
+  if(!response.ok&&data?.code==="MEDIA_STORAGE_CAPACITY_REQUIRED")throw Error("Not enough available account storage. Free storage or change your plan.");
+  if(!response.ok&&(response.status===413||data?.code==="BUILD_MEDIA_REQUEST_TOO_LARGE"))throw Error("This upload exceeds the current 20 MiB upload transport limit.");
   if(!response.ok||data?.ok!==true||!data.asset)throw Error(`${label} upload could not be confirmed. Retry the same file to reuse its storage identity.`);
   const page=readPrivateProjectMediaPage({ok:true,items:[data.asset],nextCursor:null},projectId);
   const asset=page.items[0];
@@ -105,7 +109,7 @@ export async function uploadPrivateProjectFile(projectId:string,file:File,signal
 }
 
 export async function uploadPrivateProjectVideo(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string){
-  if(!isProjectAssetNameForMime(file.name,"video/mp4")||file.size<1||file.size>MAX_IMAGE_BYTES||(folderId!==undefined&&!isProjectFolderId(folderId)))throw Error("Choose an MP4 video up to 20 MiB and 11 seconds.");
+  if(!isProjectAssetNameForMime(file.name,"video/mp4")||file.size<1||file.size>MAX_IMAGE_BYTES||(folderId!==undefined&&!isProjectFolderId(folderId)))throw Error("Choose a supported MP4 video up to 20 MiB.");
   const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"video","video/mp4",folderId);
   if(asset.kind!=="video")throw Error("Video upload receipt invalid.");return asset;
 }
@@ -114,14 +118,23 @@ export async function uploadPrivateProjectVideo(projectId:string,file:File,signa
 export const PROJECT_UPLOAD_ACCEPT=[...ZOE_IMAGE_ATTACHMENT_TYPES,".mp4",...Object.keys(PROJECT_FILE_MIME_BY_EXTENSION).map(ext=>`.${ext}`)].join(",");
 export function projectUploadKind(file:File):"image"|"video"|"file"|null {
   if(isSupportedProjectImage(file))return "image";
-  if(file.size<1||file.size>PROJECT_FILE_MAX_BYTES)return null;
+  if(file.size<1)return null;
+  if(file.size>PROJECT_FILE_MAX_BYTES){const mime=largeOriginalMime(file.name,file.size);return mime==="video/mp4"?"video":mime?.startsWith("image/")?"image":mime?"file":null;}
   if(isProjectAssetNameForMime(file.name,"video/mp4"))return "video";
   return projectFileMimeForName(file.name)?"file":null;
 }
-export async function uploadPrivateProjectAsset(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectMedia>{
+export async function uploadPrivateProjectAsset(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string,onProgress?:(progress:ProjectUploadProgress)=>void,allMultipart=false):Promise<PrivateProjectMedia>{
   const kind=projectUploadKind(file);
+  if((allMultipart||file.size>MAX_IMAGE_BYTES)&&kind!==null){
+    if(folderId!==undefined&&!isProjectFolderId(folderId))throw Error("Invalid destination folder.");
+    const mimeType=multipartOriginalMime(file.name,file.size);if(!mimeType)throw Error("Unsupported file format.");
+    const raw=await uploadMultipartProjectOriginal({base:privateMediaPath(projectId),projectId,file,mimeType,folderId,signal,transport,onProgress});
+    const asset=readPrivateProjectMediaPage({ok:true,items:[raw],nextCursor:null},projectId).items[0];
+    if(!asset||asset.kind!==kind||asset.origin!=="uploaded"||asset.mimeType!==mimeType||asset.byteLength!==file.size||(asset.kind!=="image"&&asset.originalFileName!==file.name)||!asset.organization)throw Error("Invalid upload completion receipt.");
+    return asset;
+  }
   if(kind==="image")return uploadPrivateProjectImage(projectId,file,signal,transport,folderId);
   if(kind==="video")return uploadPrivateProjectVideo(projectId,file,signal,transport,folderId);
   if(kind==="file")return uploadPrivateProjectFile(projectId,file,signal,transport,folderId);
-  throw Error("Choose a supported image, short MP4 video or document up to 20 MiB.");
+  throw Error("Choose a supported PNG, JPEG, WebP, MP4 video or document.");
 }

@@ -1,7 +1,8 @@
 import { describe,it,expect,vi,afterEach,beforeEach } from "vitest";
 vi.mock("server-only",()=>({}));
-const m=vi.hoisted(()=>({access:vi.fn(),owned:vi.fn(),transaction:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),owned:vi.fn(),transaction:vi.fn(),feature:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildProject:{findFirst:m.owned},$transaction:m.transaction}}));
+vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:m.feature}));
 vi.mock("./currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
 vi.mock("./cloudflareR2MediaServer",()=>({}));
 vi.mock("./privatePublishControl",()=>({}));
@@ -11,7 +12,7 @@ import { manageHostedPublication,parseFencedManagement } from "./hostedFencedMan
 const id="project-one";
 const context={params:Promise.resolve({buildProjectId:id})};
 const req=()=>new Request("https://build.example.com/api/build/projects/project-one/publish/manage");
-beforeEach(()=>{vi.clearAllMocks();vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOEBUILD_HOSTED_FENCED_PRODUCTION","0");m.access.mockResolvedValue({userId:"owner-one"});m.owned.mockResolvedValue({id});});
+beforeEach(()=>{vi.clearAllMocks();vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOEBUILD_HOSTED_FENCED_PRODUCTION","0");m.access.mockResolvedValue({userId:"owner-one"});m.owned.mockResolvedValue({id});m.feature.mockResolvedValue(null);});
 afterEach(()=>vi.unstubAllEnvs());
 const headers=(action:string,generation="9007199254740993",extra:Record<string,string>={})=>new Headers({"x-zoebuild-release-action":action,"x-zoebuild-fenced-generation":generation,...extra});
 describe("fenced UI management contract",()=>{
@@ -37,8 +38,15 @@ describe("canonical editor ingress for committed history",()=>{
   // Prove the route reaches its existing transaction without changing the history protocol.
   m.transaction.mockResolvedValueOnce({history:{releases:[],active:null,command:null,pending:null}});
   const response=await manageHostedPublication(proxied(),context);
-  expect(response.status).toBe(200);expect(await response.json()).toEqual({ok:true,history:{releases:[],active:null,command:null,pending:null}});
+  expect(response.status).toBe(200);expect(await response.json()).toEqual({ok:true,history:{releases:[],active:null,command:null,pending:null,publishDenialCode:null}});
   expect(m.transaction).toHaveBeenCalledTimes(1);
+ });
+ it("reports plan denial without hiding retained history or unpublish access",async()=>{
+  for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);
+  m.feature.mockResolvedValueOnce({code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403});
+  m.transaction.mockResolvedValueOnce({history:{releases:[{deploymentId:"retained",restoreAvailable:true}],active:null,command:null,pending:null,unpublishAvailable:true}});
+  const response=await manageHostedPublication(proxied(),context);expect(response.status).toBe(200);
+  const data=await response.json();expect(data.history.publishDenialCode).toBe("BUILDER_V1_FEATURE_NOT_INCLUDED");expect(data.history.releases[0].restoreAvailable).toBe(false);expect(data.history.unpublishAvailable).toBe(true);
  });
  it("does not read history for a foreign host, missing HTTPS or foreign owner",async()=>{
   for(const [k,v] of Object.entries(env))vi.stubEnv(k,v);

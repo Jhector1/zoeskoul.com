@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   createCloudflareR2PrivateObjectStore,
+  createCloudflareR2OriginalMultipartStore,
   createCloudflareR2MediaInventoryReader,
   createCloudflareR2ThumbnailInventoryReader,
   createCloudflareR2ThumbnailReclamationStore,
@@ -22,6 +23,11 @@ const FILE_NAME = "zoebuild-media-r2.json";
 /** Trusted media service only: never invoked by generated code or an unauthenticated route. */
 export function createZoeBuildPrivateR2ObjectStore(): BuildMediaPrivateObjectStore {
   return createCloudflareR2PrivateObjectStore(readPrivateR2Configuration(FILE_NAME));
+}
+
+/** Durable, quota-authorized multipart callers only. Never expose credentials or upload IDs to generated code. */
+export function createZoeBuildOriginalMultipartStore(){
+  return createCloudflareR2OriginalMultipartStore(readPrivateR2Configuration(FILE_NAME));
 }
 
 /** Read-only private media metadata; only trusted owner-scoped catalog callers. */

@@ -8,6 +8,7 @@
 import {
   BUILD_MEDIA_LIMITS,
   isPrivateVideoDimensions,
+  isPrivateVideoDuration,
   buildMediaObjectKey,
   parseBuildMediaAsset,
   parseBuildMediaScope,
@@ -191,7 +192,7 @@ async function commitPrivateAsset(input: Readonly<{store: BuildMediaPrivateObjec
   return committed;
 }
 
-/** Generated or owner-uploaded short video ingestion. The trusted inspector verifies MP4 structure and metadata;
+/** Generated or owner-uploaded video ingestion. The trusted inspector verifies MP4 structure and metadata;
  * no client-supplied duration or dimensions enter the catalog. */
 export async function ingestPrivateBuildMediaVideo(input: Readonly<{
   actorUserId: string; buildProjectId: string; ownership: BuildMediaOwnershipReader;
@@ -204,8 +205,7 @@ export async function ingestPrivateBuildMediaVideo(input: Readonly<{
     throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = Uint8Array.from(input.bytes);
   const decoded = await input.inspector.inspect(bytes);
-  if (decoded.mimeType !== "video/mp4" || !isPrivateVideoDimensions(input.origin??"generated",decoded.width,decoded.height) || !Number.isSafeInteger(decoded.durationMs) ||
-      decoded.durationMs < 1000 || decoded.durationMs > 11000 ||
+  if (decoded.mimeType !== "video/mp4" || !isPrivateVideoDimensions(input.origin??"generated",decoded.width,decoded.height) || !isPrivateVideoDuration(input.origin??"generated",decoded.durationMs) ||
       String.fromCharCode(...bytes.subarray(4,8)) !== "ftyp")
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
   const digest = await sha256(bytes);
@@ -278,6 +278,7 @@ export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKin
   }
   if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.byteLength > PRIVATE_VIDEO_MAX_BYTES))
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
+  if (asset.byteLength > BUILD_MEDIA_LIMITS.imageBytes) throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = await input.store.read(asset.objectKey);
   if (!bytes || bytes.byteLength !== asset.byteLength || await sha256(bytes) !== asset.sha256) {
     throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");

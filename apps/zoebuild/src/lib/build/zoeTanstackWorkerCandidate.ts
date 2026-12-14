@@ -100,10 +100,14 @@ export function prepareTanstackWorkerEditCandidate(input: Readonly<{
   if (input.sourceKind === "saved" && (!Array.isArray(input.edits) || input.edits.length !== 0)) {
     throw new TypeError("Saved build verification must not include source edits.");
   }
-  const workspace = input.sourceKind === "saved"
+  if(nativeWorkspace && input.sourceKind==="saved")throw new TypeError("Saved verification cannot replace source.");
+  // A trusted binary-only replacement supplies the exact server-prepared
+  // candidate and still requires the full runtime/public-binary receipt.
+  // The ordinary reviewed text-edit route continues to require nonempty edits.
+  const binaryOnly=!!nativeWorkspace&&Array.isArray(input.edits)&&input.edits.length===0&&input.sourceVersion>0&&input.requireRuntimeReceipt===true;
+  const workspace = input.sourceKind === "saved" || binaryOnly
     ? parseBuildWorkspaceMutation(input.workspace)
     : applyZoeEditsToWorkspace(input.workspace, input.edits);
-  if(nativeWorkspace && input.sourceKind==="saved")throw new TypeError("Saved verification cannot replace source.");
   const request = prepare({
     workspace:nativeWorkspace ? parseBuildWorkspaceMutation(nativeWorkspace) : workspace,
     buildProjectId: input.buildProjectId,

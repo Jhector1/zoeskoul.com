@@ -41,7 +41,7 @@ export async function GET(request:Request) {
         FROM "BuildMediaAsset" a JOIN owned_projects p ON p.id=a."buildProjectId"
         WHERE a."ownerId"=${ownerId}
       ), originals AS (
-        SELECT COALESCE(SUM("byteLength"),0::bigint) AS bytes, COUNT(*) AS count FROM owned_assets
+        SELECT COALESCE(SUM("byteLength"),0)::bigint AS bytes, COUNT(*) AS count FROM owned_assets
       ), derivatives AS (
         SELECT COALESCE(SUM(v."byteLength"),0::bigint) AS bytes, COUNT(*) AS count
         FROM "BuildMediaVariant" v JOIN owned_assets a

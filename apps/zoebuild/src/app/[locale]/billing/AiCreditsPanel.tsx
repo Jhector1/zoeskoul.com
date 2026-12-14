@@ -1,14 +1,15 @@
 "use client";
 import {useCallback,useEffect,useState} from "react";
 import {formatCustomerCredits} from "./customerCreditDisplay";
+import MediaCreditReservationGuide,{type MediaCreditGuide} from "./MediaCreditReservationGuide";
 import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 
 type LedgerActivity={kind:string;availableDeltaUnits:string;reservedDeltaUnits:string;at:string};
 type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   purchasedAvailableUnits:string;reservedUnits:string;walletFrozen:boolean;
   meteringStatus:"not_activated"|"activation_incomplete"|"required";
-  freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};
-  creditTopUpsAvailable:false;activity:LedgerActivity[];
+  freeAccount?:{kind:"active"|"eligible";availableUnits:string|null;expiresAt?:string};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};
+  creditTopUpsAvailable:false;activity:LedgerActivity[];mediaCreditGuide?:MediaCreditGuide|null;
   aiAccess:{canGenerateWithAi:boolean;canEditWithAi:boolean};
   localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean};
   billingReviews:{modelProfilesRegistered:boolean;operationalApprovalsRegistered:boolean};};
@@ -37,7 +38,7 @@ export default function AiCreditsPanel({locale}:{locale:string}){
       <div>
         <h2 id="zoebuild-ai-credit-heading" className="text-xs font-normal">AI credits</h2>
       </div>
-      <button type="button" onClick={()=>void reload()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal">Refresh</button>
+      <div className="flex items-center gap-2"><a className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal" href="#zoebuild-credit-buy-heading">Add credits</a><button type="button" onClick={()=>void reload()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal">Refresh</button></div>
     </div>
     {loading&&!snapshot&&<div role="status" aria-label="Loading credits"><ZoeBuildSkeleton/></div>}
     {error&&<p role="status" className="rounded-md border border-amber-500/30 p-2 text-sm">{error}</p>}
@@ -45,11 +46,14 @@ export default function AiCreditsPanel({locale}:{locale:string}){
       <div>
         <div className="flex flex-wrap items-baseline gap-1">
           <span className="text-base font-normal tabular-nums">{showFree ? (snapshot.freeAccount?.availableUnits==null?"Unavailable":formatCustomerCredits(snapshot.freeAccount!.availableUnits!,locale)) : formatCustomerCredits(paidUnits.toString(),locale)}</span>
-          <span className="text-xs opacity-70">{showFree?"Free monthly credits available":"available"}</span>
+          <span className="text-xs opacity-70">credits available</span>
         </div>
       </div>
+      {showFree&&snapshot.freeAccount?.expiresAt&&<p className="text-xs opacity-75">Monthly allowance renews {new Date(snapshot.freeAccount.expiresAt).toLocaleDateString(locale,{timeZone:"UTC"})}. Purchased credits are separate.</p>}
+      <p className="text-xs opacity-75">AI tasks may reserve estimated credits before starting and settle against measured usage.</p>
       <p className="text-xs opacity-75">{snapshot.localTextAcceptance ? (snapshot.localTextAcceptance.state==="ready"?"Local text setup ready":"Local text setup unavailable")+" · Production approval pending" : <>{!(snapshot.freeTextAccess?.chat||snapshot.freeTextAccess?.website||snapshot.freeTextAccess?.edit||snapshot.aiAccess.canGenerateWithAi||snapshot.aiAccess.canEditWithAi)?"AI access inactive · ":""}{snapshot.meteringStatus==="not_activated"?"Metering inactive":snapshot.billingReviews.operationalApprovalsRegistered?"Metered AI":"AI spending setup incomplete"}</>}</p>
       {snapshot.walletFrozen&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-sm">AI credit spending is temporarily restricted. Contact support before trying again.</p>}
+      {snapshot.mediaCreditGuide&&<MediaCreditReservationGuide guide={snapshot.mediaCreditGuide} locale={locale}/>}
       <details className="border-t border-current/10 pt-1 text-xs" aria-label="Credit activity and account details">
         <summary className="cursor-pointer font-normal">Activity & access details</summary>
         <div className="mt-2 space-y-2.5">

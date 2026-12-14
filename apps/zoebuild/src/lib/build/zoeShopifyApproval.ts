@@ -1,4 +1,5 @@
 import "server-only";
+import {originalMediaByteLengthFromDatabase} from "@zoeskoul/build-application";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {parseShopifyContentWrite,type WriteRequest} from "@/lib/commerce/shopifyContentWrites";
@@ -31,7 +32,7 @@ export function bindShopifyApprovalAsset(write:ShopifyFilePublishRequest,row:{id
 }
 export async function readShopifyApprovalAsset(client:PrismaClient,scope:{buildProjectId:string;actorUserId:string},write:ShopifyFilePublishRequest):Promise<ShopifyMediaApproval|null>{
  const row=await client.buildMediaAsset.findFirst({where:{id:write.input.assetId,buildProjectId:scope.buildProjectId,ownerId:scope.actorUserId,visibility:"private",state:"ready"},select:{id:true,sha256:true,kind:true,mimeType:true,byteLength:true,altText:true,visibility:true,state:true,origin:true}});
- return row?bindShopifyApprovalAsset(write,row):null;
+ return row?bindShopifyApprovalAsset(write,{...row,byteLength:originalMediaByteLengthFromDatabase(row.byteLength)}):null;
 }
 export function shopifyApprovalFileRequest(proposal:ShopifyMediaApproval):ShopifyFilePublishRequest{
  return {method:proposal.method,shop:proposal.shop,confirmed:true,input:{assetId:proposal.input.assetId}};

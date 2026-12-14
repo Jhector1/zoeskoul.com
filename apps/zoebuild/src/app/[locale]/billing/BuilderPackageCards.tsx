@@ -4,6 +4,7 @@ import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
 import type {PlanChangeReview,PlanChangeTarget,ScheduleStatus} from "@/lib/billing/v1PlanChangeReview";
 import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
+import {formatCustomerCredits} from "./customerCreditDisplay";
 import {formatNativeStorageBytes} from "@/lib/billing/nativeStorageDisplay";
 import type {BuilderCurrentPackageKey} from "@/lib/billing/platformBillingFlowEvidence";
 import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
@@ -19,7 +20,7 @@ const featureRows=[
  {key:"live_preview",label:"Live preview"},
  {key:"website",label:"AI websites"},
  {key:"image",label:"AI images"},
- {key:"publish",label:"Website publishing"},
+ {key:"publish",label:"Publish to ZoeBuild address"},
  {key:"custom_domain",label:"Connect own domain"},
  {key:"video",label:"AI videos"},
  {key:"full_stack",label:"Full-stack apps"},
@@ -28,7 +29,7 @@ const featureRows=[
  {key:"advanced_deploy",label:"Advanced deployment"},
 ] as const;
 export type PackagePreview={key:typeof packages[number]["key"];state:"draft"|"published";currency:string;unitAmountMinor:number;monthlyCredits:string;nativeStorageBytes:string;features:readonly string[]};
-export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>}){
+export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeOffer=null,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeOffer?:{monthlyUnits:string}|null;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>}){
  const [schedule,setSchedule]=useState<ScheduleStatus|null>(null);
  const [scheduleUnavailable,setScheduleUnavailable]=useState(false);
  useEffect(()=>{
@@ -87,6 +88,7 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
   }catch{setConfirmationStatus(review.direction==="downgrade"?"Downgrade outcome not confirmed. Refresh billing; do not submit another schedule.":"Upgrade outcome not confirmed. Check billing status; do not submit another payment.");}
   finally{setConfirming(false);setReview(null);}
  };
+ const freeMonthlyUnits=freeOffer&&/^[1-9][0-9]{0,18}$/.test(freeOffer.monthlyUnits)&&BigInt(freeOffer.monthlyUnits)<=9223372036854775807n?freeOffer.monthlyUnits:null;
  const reviewed=!unavailable&&preview?.length===3&&new Set(preview.map(p=>p.key)).size===3&&packages.every(({key})=>preview.some(p=>p.key===key&&p.state===(checkoutMode==="live"?"published":"draft")&&Array.isArray(p.features)))?preview:null;
  const showReview=Boolean(reviewEnabled&&review&&review.current===currentPackageKey&&reviewed&&!loading);
  useEffect(()=>{
@@ -100,10 +102,9 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
    if(trigger?.isConnected&&!trigger.disabled)trigger.focus();
   };
  },[showReview]);
- return <section aria-labelledby="builder-package-heading" className="space-y-2">
-  <div className="flex flex-wrap items-center justify-between gap-1"><h2 id="builder-package-heading" className="text-sm font-normal">Subscription plans</h2><span className="text-xs opacity-70">{reviewed?(checkoutMode==="live"?(freeCheckoutOffers.length?"Live checkout · real payment":"Published plans"):freeCheckoutOffers.length?"Test checkout · no real charge":"Draft · not for sale"):unavailable?"Pricing unavailable":"Not yet available"}</span></div>
-  <p className="text-xs opacity-70">✓ Configured · — Disabled · Planned = not available yet. Configured features still require eligibility, credits and operational readiness.</p>
-  {!capabilityPolicy&&<p role="status" className="text-xs opacity-70">Capability policy unavailable. Feature status cannot be confirmed.</p>}
+ return <section id="subscription-plans" aria-labelledby="builder-package-heading" className="space-y-2">
+  <div className="flex flex-wrap items-center justify-between gap-1"><h2 id="builder-package-heading" className="text-sm font-normal">Subscription plans</h2><span className="text-xs opacity-70">{reviewed?(checkoutMode==="live"?(freeCheckoutOffers.length?"Live checkout · real payment":"Published plans"):freeCheckoutOffers.length?"Test checkout · no real charge":"Draft · not for sale"):loading?"":unavailable?"Pricing unavailable":"Not yet available"}</span></div>
+  {!capabilityPolicy&&!loading&&<p role="status" className="text-xs opacity-70">Plan details are temporarily unavailable. Refresh to try again.</p>}
   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
    {displayPackages.map(({key,label})=>{
     const isFree=key==="free";
@@ -117,20 +118,22 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
      <h3 className="text-sm font-medium">{label}</h3>
      {isFree?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,"usd",0)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
-      <div className="space-y-1 text-xs font-normal"><p>50 AI credits / month{freeStatus?"":" (proposed)"}</p><p>1 GiB storage{freeStatus?"":" (proposed)"}</p><p>No payment required</p></div>
+      <div className="space-y-1 text-xs font-normal">{freeMonthlyUnits?<p>{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month</p>:loading?<ZoeBuildSkeleton/>:<p className="opacity-70">Monthly allowance unavailable</p>}<p>1 GiB storage{freeStatus?"":" (proposed)"}</p><p>No payment required</p></div>
+      {freeStatus?.kind==="active"&&freeMonthlyUnits!==null&&freeStatus.monthlyUnits!==freeMonthlyUnits&&<p className="text-xs opacity-70">Your existing {formatCustomerCredits(freeStatus.monthlyUnits,locale)}-credit allowance remains active until renewal.</p>}
       <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":"Free chat is not available yet."}</p>
      </>:loading?<div aria-label="Loading pricing" role="status"><ZoeBuildSkeleton/></div>:plan?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
-      <div className="space-y-1 text-xs font-normal"><p>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} native storage</p></div>
+      <div className="space-y-1 text-xs font-normal"><p>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} storage</p></div>
      </>:<p className="text-xs opacity-70">Pricing pending</p>}
-     <ul aria-label={`${label} configured features`} className="space-y-1 border-t border-current/10 pt-2 text-xs font-normal">
+     <ul aria-label={`${label} plan features`} aria-busy={loading&&!capabilityPolicy} className="space-y-1 border-t border-current/10 pt-2 text-xs font-normal">
       {featureRows.map(({key:feature,label:featureLabel})=>{
        const state=packageCapabilityDisplay(capabilityPolicy,key,feature);
        const displayLabel=isFree&&feature==="chat"?"AI chat · Fast model only":featureLabel;
+       if(state==="unknown")return loading?<li key={feature} aria-hidden="true" className="flex h-4 items-center gap-2"><span className="h-2.5 w-2.5 shrink-0 rounded-sm bg-current/10"/><span className="h-2.5 w-2/3 rounded-sm bg-current/10"/></li>:null;
        return <li key={feature} className={`flex items-start gap-1.5 ${state==="configured"?"":"opacity-70"}`}>
         <span aria-hidden="true" className="w-3 shrink-0 text-center">{state==="configured"?"✓":state==="disabled"?"—":"·"}</span>
-        <span className="min-w-0 flex-1">{displayLabel}<span className="sr-only">{state==="configured"?": configured, subject to readiness":state==="disabled"?": disabled":state==="planned"?": planned, not available yet":": status unknown"}</span></span>
-        {state==="planned"&&<span aria-hidden="true" className="shrink-0">Planned</span>}{state==="unknown"&&<span className="shrink-0">Unknown</span>}
+        <span className="min-w-0 flex-1">{displayLabel}<span className="sr-only">{state==="configured"?": included":state==="disabled"?": not included":": coming soon"}</span></span>
+        {state==="planned"&&<span aria-hidden="true" className="shrink-0">Coming soon</span>}
        </li>;
       })}
      </ul>
@@ -182,6 +185,6 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
     </div>
    </div>
   </dialog>}
-  {reviewed&&!loading&&<p className="text-xs opacity-70">Domain registration and renewal are not included. Draft features are not active entitlements.</p>}
+  {reviewed&&!loading&&<p className="text-xs opacity-70">Domain registration and renewal are not included.</p>}
  </section>;
 }

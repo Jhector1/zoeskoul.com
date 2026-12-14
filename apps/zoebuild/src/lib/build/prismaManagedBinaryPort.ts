@@ -26,6 +26,7 @@ import {managedVariantIdentity,assertManagedVariantCatalog,assertManagedVariantP
 import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome,type ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
 import {initialWorkspaceOperationId,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
 import {activeSavedHistoryVersion} from "./activeSavedHistoryVersion";
+import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 import {initialGeneratedProjectTitle} from "./initialGeneratedProjectTitle";
 
 // This is still an immutable source revision, not a user-visible saved version.
@@ -81,7 +82,7 @@ function assertStrippedWorkspace(
  */
 export function createPrismaManagedBinaryPort(
   client: PrismaClient,
-  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope}> = {},
+  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion}> = {},
 ): ManagedBinaryAtomicSourcePort<WorkspaceStateV2> {
   return {
     async commitOwnedRevision(prepared) {
@@ -101,9 +102,15 @@ export function createPrismaManagedBinaryPort(
         assertAgentCommitScope(options.agentCommit,{...scope,baseVersion:prepared.expectedBaseVersion});
         if(options.internalDependencyPreparation||options.historicalRestoreVersion!==undefined)return fail("MANAGED_DB_CAS_VERSION_INVALID");
       }
+      if(options.imageReplacement && (initialPromotion||options.internalDependencyPreparation||options.historicalRestoreVersion!==undefined||!options.general||!options.allowCatalogVariants||options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
       const workspace = assertStrippedWorkspace(prepared.snapshot, revision, prepared.sourceVersion);
       return client.$transaction(async tx => {
         if(options.agentCommit)await lockAgentCommitExecution(tx,options.agentCommit);
+        if(options.imageReplacement?.execution){
+          const {assertImageReplacementAdmission,assertImageReplacementExecution}=await import("./managedImageReplacementJournal");
+          assertImageReplacementAdmission(options.imageReplacement,scope,prepared.expectedBaseVersion,options.imageReplacement.execution);
+          await assertImageReplacementExecution(tx,scope,options.imageReplacement.execution);
+        }
         const project = await tx.buildProject.findFirst({
           where: {id: scope.buildProjectId, status: {not: "archived"},
             codeProject: {ownerId: scope.ownerId, archivedAt: null}},
@@ -149,6 +156,20 @@ export function createPrismaManagedBinaryPort(
           source:{visibility:"private",state:"ready"},
         }}) : [];
         const pins = assertManagedVariantCatalog(revision, catalogRows);
+        if(options.imageReplacement){
+          const prior=await tx.buildManagedBinaryRevision.findUnique({where:{buildProjectId_sourceVersion:{buildProjectId:scope.buildProjectId,sourceVersion:prepared.expectedBaseVersion}}});
+          const previous=await tx.codeProjectRevision.findUnique({where:{projectId_version:{projectId:project.codeProject.id,version:prepared.expectedBaseVersion}},select:{snapshot:true,meta:true}});
+          const head=await tx.codeProject.findFirst({where:{id:project.codeProject.id,ownerId:scope.ownerId,archivedAt:null,currentVersion:prepared.expectedBaseVersion},select:{workspace:true}});
+          if(prior?.ownerId!==scope.ownerId||!previous||!head||!isDeepStrictEqual(previous.snapshot,head.workspace)||!Object.hasOwn(record(previous.meta),"managedBinaryRevisionDigest"))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          const previousRevision=validateManagedBinaryRevision(prior.manifest as unknown as ManagedBinaryRevision,scope,prepared.expectedBaseVersion);
+          if(record(previous.meta).managedBinaryRevisionDigest!==digest(previousRevision))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          const previousPins=await tx.buildManagedBinaryVariantPin.findMany({where:{...scope,sourceVersion:prepared.expectedBaseVersion}});
+          assertManagedVariantPins(previousRevision,previousPins);
+          const {assertManagedImageReplacementDelta}=await import("./managedImageReplacementPromotion");
+          assertManagedImageReplacementDelta({scope,baseVersion:prepared.expectedBaseVersion,previous:previousRevision,next:revision,before:previous.snapshot as unknown as WorkspaceStateV2,after:workspace,promotion:options.imageReplacement});
+          if(newIds.length)return fail("MANAGED_REPLACEMENT_PROMOTION_DELTA_INVALID");
+        }
+
         let preparedMeta: Prisma.InputJsonValue | undefined;
         const restoreVersion = options.historicalRestoreVersion;
         if (restoreVersion !== undefined) {
@@ -235,6 +256,7 @@ export function createPrismaManagedBinaryPort(
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             managedBinaryRevisionDigest: digest(revision),
+            ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id}}:{}),
           }),
           createdById: scope.ownerId,
         }});
@@ -255,6 +277,14 @@ export function createPrismaManagedBinaryPort(
             data: {state: "committed"},
           });
           if (marked.count !== 1) return fail("MANAGED_DB_ASSET_INTENT_CONFLICT");
+        }
+        if(options.imageReplacement){
+          const {promoteManagedImageOrganization}=await import("./managedImageReplacementOrganization");
+          await promoteManagedImageOrganization(tx,scope,options.imageReplacement);
+          if(options.imageReplacement.execution){
+            const {finishImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
+            await finishImageReplacementInTransaction(tx,scope,options.imageReplacement.execution);
+          }
         }
         if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,prepared.sourceVersion);
         return {kind: "committed" as const, sourceVersion: prepared.sourceVersion};

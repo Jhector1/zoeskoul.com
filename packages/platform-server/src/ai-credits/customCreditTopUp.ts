@@ -7,7 +7,7 @@ export const ZOE_TOP_UP_POLICY = Object.freeze({
   minUsdMinor: 500, maxUsdMinor: 50000,
   ledgerUnitsPerUsdMinor: 1000,
   customerCreditsPerUsdMinor: 1,
-  presetsUsdMinor: Object.freeze([500, 1000, 2000, 5000]),
+  presetsUsdMinor: Object.freeze([500, 1000, 2500, 5000]),
   liveAuthorized: false,
 });
 export type ZoeTopUpQuote = Readonly<{

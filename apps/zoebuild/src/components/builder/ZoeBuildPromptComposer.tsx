@@ -12,12 +12,14 @@ import {
 import Tooltip from "@zoeskoul/learner-workspace/ui/Tooltip";
 import composerStyles from "./ZoeBuildPromptComposer.module.css";
 import {PROJECT_UPLOAD_ACCEPT,projectUploadKind} from "./projectMediaClient";
+import {BOUNDED_ORIGINAL_BYTES} from "@/lib/build/originalMultipartPolicy";
 import ZoeChatGeneratedImage from "../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage";
 import actionButtonStyles from "./ZoeBuildPromptActionButton.module.css";
 import {usePathname} from "next/navigation";
 import {isAiCreditShortage} from "@/lib/billing/creditShortage";
 import {zoeBillingUrl,zoeCreditShortageBillingAction} from "@/lib/build/zoeAiBillingAction";
 import ZoeBillingActionLinks from "./ZoeBillingActionLinks";
+import MediaCreditReservationGuide,{type MediaCreditGuide} from "../../app/[locale]/billing/MediaCreditReservationGuide";
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
 import type { ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
@@ -106,14 +108,14 @@ export function ZoeBuildPromptComposer(props: {
   const pathname=usePathname();
   const segment=pathname?.split("/")[1];
   const billingLocale=segment==="fr"||segment==="ht"?segment:"en";
-  const [creditStatus,setCreditStatus]=useState<{label:string; accessInactive:boolean}|null>(null);
+  const [creditStatus,setCreditStatus]=useState<{label:string; accessInactive:boolean;mediaCreditGuide?:MediaCreditGuide|null}|null>(null);
   useEffect(()=>{
     let active=true;
     const reload=async()=>{
       try{
         const response=await fetch("/api/billing/credits",{credentials:"same-origin",cache:"no-store"});
         if(!response.ok){if(active)setCreditStatus(null);return;}
-        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};billingReviews?:{operationalApprovalsRegistered:boolean};localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
+        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;mediaCreditGuide?:MediaCreditGuide|null;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};billingReviews?:{operationalApprovalsRegistered:boolean};localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
         if(!active)return;
         if(data.unit!=="ledger_unit"){setCreditStatus(null);return;}
         const units=(BigInt(data.subscriptionAvailableUnits)+BigInt(data.purchasedAvailableUnits)).toString();
@@ -127,7 +129,7 @@ export function ZoeBuildPromptComposer(props: {
           : data.meteringStatus === "activation_incomplete"
             ? "AI spending setup incomplete"
             : data.billingReviews?.operationalApprovalsRegistered ? "metered generation" : "AI spending setup incomplete";
-        setCreditStatus({label:`${props.variant === "home" ? "" : "Free chat · "}${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel}`,accessInactive});
+        setCreditStatus({label:`${props.variant === "home" ? "" : "Free chat · "}${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
@@ -198,11 +200,11 @@ export function ZoeBuildPromptComposer(props: {
 
   function addFiles(incoming: readonly File[]) {
     draftRevisionRef.current += 1;
-    const supported = incoming.filter(file=>props.variant==="home"?isSupportedPromptFile(file):projectUploadKind(file)!==null);
+    const supported = incoming.filter(file=>props.variant==="home"?isSupportedPromptFile(file):file.size<=BOUNDED_ORIGINAL_BYTES&&projectUploadKind(file)!==null);
 
     if (supported.length !== incoming.length) {
       setPromptError(
-        props.variant==="home"?"Only image, video, and audio files can be added.":"Choose a supported image, short MP4 or document up to 20 MiB.",
+        props.variant==="home"?"Only image, video, and audio files can be added.":"Choose a supported image, MP4 or document up to 20 MiB.",
       );
     } else {
       setPromptError(null);
@@ -505,6 +507,7 @@ export function ZoeBuildPromptComposer(props: {
           </div>
         </div>
         {creditStatus ? <p className={composerStyles.creditStatus} aria-live="polite">{creditStatus.label}{" · "}<a className="underline" href={zoeBillingUrl(billingLocale,creditStatus.accessInactive ? "access" : "wallet")} target="_blank" rel="noopener noreferrer">{creditStatus.accessInactive ? "Manage access" : "Billing"} ↗</a></p> : null}
+        {creditStatus?.mediaCreditGuide&&<div className="px-2"><MediaCreditReservationGuide guide={creditStatus.mediaCreditGuide} locale={billingLocale}/></div>}
       </form>
     </div>
   );

@@ -3,12 +3,13 @@
  *
  * AWS Signature V4 over native fetch, with no SDK / workspace dependency added.
  * All inputs remain server-owned. This intentionally exposes NO public URLs,
- * upload presigning, listing or arbitrary S3 commands. A separate trusted
+ * upload presigning, listing or arbitrary S3 commands. The original-object
+ * multipart port is separately constructed for trusted durable callers. A separate trusted
  * reclamation port supports only native original-object deletion.
  * Media and publish artifacts use separate fixed private key policies.
  */
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
-import { PROJECT_FILE_MIMES } from "@zoeskoul/build-contracts";
+import { PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -28,6 +29,27 @@ export class BuildMediaR2Error extends Error {
   }
 }
 
+const MIB = 1024 * 1024;
+// R2's documented effective maximum (5 TiB minus 5 GiB). Not a plan limit.
+export const R2_MULTIPART_OBJECT_MAX_BYTES = 5 * 1024 ** 4 - 5 * 1024 ** 3;
+const R2_PART_COUNT = PRIVATE_ORIGINAL_MAX_PARTS;
+export const R2_ORIGINAL_RANGE_BYTES = 16 * MIB;
+export type R2MultipartPlan = Readonly<{byteLength:number;partBytes:number;partCount:number}>;
+export type R2MultipartPart = Readonly<{partNumber:number;byteLength:number;etag:string}>;
+export type R2MultipartIdentity = Readonly<{key:string;writeId:string;uploadId:string;byteLength:number}>;
+export function planR2Multipart(byteLength:number):R2MultipartPlan {
+  if(!Number.isSafeInteger(byteLength)||byteLength<1||byteLength>R2_MULTIPART_OBJECT_MAX_BYTES)
+    refuse("BUILD_MEDIA_R2_MULTIPART_SIZE_INVALID");
+  const partBytes=Math.max(PRIVATE_ORIGINAL_PART_BYTES,Math.ceil(byteLength/R2_PART_COUNT/MIB)*MIB);
+  return {byteLength,partBytes,partCount:Math.ceil(byteLength/partBytes)};
+}
+export function r2MultipartPartBytes(plan:R2MultipartPlan,partNumber:number):number {
+  const canonical=planR2Multipart(plan.byteLength);
+  if(plan.partBytes!==canonical.partBytes||plan.partCount!==canonical.partCount||
+      !Number.isSafeInteger(partNumber)||partNumber<1||partNumber>plan.partCount)
+    refuse("BUILD_MEDIA_R2_MULTIPART_PART_INVALID");
+  return Math.min(plan.partBytes,plan.byteLength-(partNumber-1)*plan.partBytes);
+}
 const IMAGE_BYTES_LIMIT = 20 * 1024 * 1024; // Must not exceed BUILD_MEDIA_LIMITS.imageBytes.
 const KEY = /^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}$/;
 const VARIANT_KEY = /^project-media-variants\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}\/(?:image-(?:thumb|card|hero)|video-(?:desktop|mobile|background-mobile|poster))-v1\/[0-9a-f]{64}$/;
@@ -124,6 +146,12 @@ export function createCloudflareR2ThumbnailStore(rawConfig: BuildMediaR2Configur
   return {...store, replace};
 }
 
+/** Exact private original-object transport. Call only after durable owner-scoped
+ * admission/reservation. No browser routes or ordinary buffered callers use it. */
+export function createCloudflareR2OriginalMultipartStore(rawConfig:BuildMediaR2Configuration,options:R2Options={}) {
+  return createPrivateStore(rawConfig,options,KEY,IMAGE_BYTES_LIMIT,new Set([...IMAGE_MIME,"video/mp4",...PROJECT_FILE_MIMES])).multipart;
+}
+
 function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Options,
   keyPattern: RegExp, maxBytes: number, mimeTypes: ReadonlySet<string>, digestInKey = true) {
   const config = safeConfig(rawConfig);
@@ -136,34 +164,46 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
   const host = `${config.accountId}.r2.cloudflarestorage.com`;
 
   async function signedRequest(input: Readonly<{
-    method: "GET" | "HEAD" | "PUT" | "DELETE";
+    method: "GET" | "HEAD" | "PUT" | "DELETE" | "POST";
     key: string;
     bytes?: Uint8Array;
     mimeType?: string;
     replace?: boolean;
+    multipart?: Readonly<{query:Readonly<Record<string,string>>;createOnly?:boolean;writeId?:string}>;
+    range?: string;
+    listExactMultipart?: true;
   }>): Promise<Response> {
     const key = safeKey(input.key, keyPattern);
-    const path = `/${config.bucket}/${key}`; // Strict ASCII key grammar; no dot segments or escaping.
+    // ListMultipartUploads is bucket-scoped, but the only allowed listing is
+    // a signed exact original-key prefix. No generic bucket listing surface.
+    if(input.listExactMultipart&&(keyPattern!==KEY||input.method!=="GET"||input.multipart?.query.prefix!==key||input.multipart.query.uploads!==""||input.multipart.query["max-uploads"]!=="2"))refuse("BUILD_MEDIA_R2_MULTIPART_ID_INVALID");
+    const path = input.listExactMultipart?`/${config.bucket}`:`/${config.bucket}/${key}`; // Strict ASCII key grammar.
+    // Encode each query name/value exactly once using AWS's RFC3986 rules.
+    const encode=(value:string)=>encodeURIComponent(value).replace(/[!'()*]/g,c=>`%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    const query=Object.entries(input.multipart?.query??{}).map(([k,v])=>[encode(k),encode(v)] as const)
+      .sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>`${k}=${v}`).join("&");
     const instant = now();
     if (!(instant instanceof Date) || !Number.isFinite(instant.valueOf())) {
       refuse("BUILD_MEDIA_R2_CLOCK_INVALID");
     }
     const amzDate = instant.toISOString().replace(/[-:]|\.\d{3}/g, "");
     const date = amzDate.slice(0, 8);
-    const digest = input.method === "PUT" ? await sha256(input.bytes!) : await sha256(new Uint8Array());
+    const digest = await sha256(input.bytes??new Uint8Array());
     const headers: Record<string, string> = {
       host,
       "x-amz-content-sha256": digest,
       "x-amz-date": amzDate,
     };
-    if (input.method === "PUT") {
-      headers["content-type"] = input.mimeType!;
-      if (!input.replace) headers["if-none-match"] = "*";
-    }
+    if (input.mimeType!==undefined) headers["content-type"]=input.mimeType;
+    if (input.multipart) {
+      if(input.multipart.createOnly)headers["if-none-match"]="*";
+      if(input.multipart.writeId)headers["x-amz-meta-write-id"]=input.multipart.writeId;
+    } else if(input.method==="PUT"&&!input.replace)headers["if-none-match"]="*";
+    if(input.range!==undefined)headers.range=input.range;
     const headerNames = Object.keys(headers).sort();
     const signedHeaders = headerNames.join(";");
     const canonicalHeaders = headerNames.map(name => `${name}:${headers[name]}\n`).join("");
-    const canonicalRequest = [input.method, path, "", canonicalHeaders, signedHeaders, digest].join("\n");
+    const canonicalRequest = [input.method, path, query, canonicalHeaders, signedHeaders, digest].join("\n");
     const scope = `${date}/auto/s3/aws4_request`;
     const toSign = ["AWS4-HMAC-SHA256", amzDate, scope,
       await sha256(encoder.encode(canonicalRequest))].join("\n");
@@ -178,10 +218,10 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     // 'host' is owned by fetch/URL (can't be spoofed); the signer still signs it.
     requestHeaders.delete("host");
     try {
-      return await fetchImpl(`https://${host}${path}`, {
+      return await fetchImpl(`https://${host}${path}${query?`?${query}`:""}`, {
         method: input.method,
         headers: requestHeaders,
-        ...(input.method === "PUT" ? {body: Uint8Array.from(input.bytes!)} : {}),
+        ...(input.bytes!==undefined ? {body: Uint8Array.from(input.bytes)} : {}),
         redirect: "error",
         cache: "no-store",
         signal: AbortSignal.timeout(timeoutMs),
@@ -247,6 +287,162 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
       return result;
     },
   };
+  // Bound both declared and actual response length before allocating/copying.
+  async function exactBody(response:Response,max:number,expected?:number):Promise<Uint8Array>{
+    try{
+      const length=response.headers.get("content-length");
+      if(length!==null&&(!/^\d+$/.test(length)||Number(length)>max||(expected!==undefined&&Number(length)!==expected)))
+        refuse("BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID");
+      if(!response.body)refuse("BUILD_MEDIA_R2_READ_EMPTY");
+      const result=new Uint8Array(expected??max),reader=response.body.getReader();
+      let offset=0;
+      try{
+        while(true){const {done,value}=await reader.read();if(done)break;
+          if(offset+value.byteLength>result.length)refuse("BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID");
+          result.set(value,offset);offset+=value.byteLength;
+        }
+      }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+      if(expected!==undefined&&offset!==expected)refuse("BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID");
+      return expected===undefined?result.slice(0,offset):result;
+    }finally{await response.body?.cancel().catch(()=>{});}
+  }
+  function originalKey(key:string){
+    if(keyPattern!==KEY)refuse("BUILD_MEDIA_R2_KEY_INVALID");
+    return safeKey(key,KEY);
+  }
+  function writeIdentity(writeId:string){
+    if(!/^[a-f0-9]{32}$/.test(writeId))refuse("BUILD_MEDIA_R2_MULTIPART_ID_INVALID");
+  }
+  function uploadIdentity(id:R2MultipartIdentity){
+    originalKey(id.key);writeIdentity(id.writeId);
+    // Upload IDs are opaque but must be bounded and free of controls.
+    if(typeof id.uploadId!=="string"||id.uploadId.length<1||id.uploadId.length>2048||/[^\x21-\x7e]/.test(id.uploadId))
+      refuse("BUILD_MEDIA_R2_MULTIPART_ID_INVALID");
+    return planR2Multipart(id.byteLength);
+  }
+  function validEtag(etag:string){return typeof etag==="string"&&/^"[0-9a-f]{32}"$/.test(etag);}
+  async function xml(response:Response,max=65536){
+    const raw=new TextDecoder("utf-8",{fatal:true}).decode(await exactBody(response,max));
+    // No XML parser/DTD expansion. Only the fixed R2 success envelope is consumed.
+    if(/<!DOCTYPE|<!ENTITY/i.test(raw))refuse("BUILD_MEDIA_R2_MULTIPART_RESPONSE_INVALID");
+    return raw;
+  }
+  function decodeUploadId(value:string){
+    const entities:Record<string,string>={"&amp;":"&","&lt;":"<","&gt;":">","&quot;":'"',"&apos;":"'"};
+    const decoded=value.replace(/&(?:amp|lt|gt|quot|apos);/g,entity=>entities[entity]);
+    return decoded;
+  }
+  const multipart={
+    async begin(input:Readonly<{key:string;writeId:string;byteLength:number;mimeType:string}>):Promise<R2MultipartIdentity>{
+      originalKey(input.key);writeIdentity(input.writeId);planR2Multipart(input.byteLength);
+      if(!mimeTypes.has(input.mimeType))refuse("BUILD_MEDIA_R2_UPLOAD_INVALID");
+      const response=await signedRequest({method:"POST",key:input.key,mimeType:input.mimeType,
+        multipart:{query:{uploads:""},createOnly:true,writeId:input.writeId}});
+      try{
+        if(response.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_MULTIPART_BEGIN_FAILED",response.status);
+        const result=await xml(response);
+        const matches=[...result.matchAll(/<UploadId>([^<]+)<\/UploadId>/g)];
+        if(!/<InitiateMultipartUploadResult(?:\s[^>]*)?>/.test(result)||matches.length!==1||/<Error(?:\s|>)/.test(result))
+          refuse("BUILD_MEDIA_R2_MULTIPART_RESPONSE_INVALID");
+        const id={key:input.key,writeId:input.writeId,byteLength:input.byteLength,uploadId:decodeUploadId(matches[0][1])};
+        uploadIdentity(id);return id;
+      }finally{await response.body?.cancel().catch(()=>{});}
+    },
+    /** Recover only positive, unique evidence of a CreateMultipartUpload for
+     * the server-owned original key. A missing/truncated list is NOT proof
+     * that a dispatched request never created an upload. Never start again. */
+    async recoverStartedUpload(input:Readonly<{key:string;writeId:string;byteLength:number}>):Promise<R2MultipartIdentity|null>{
+      originalKey(input.key);writeIdentity(input.writeId);planR2Multipart(input.byteLength);
+      const response=await signedRequest({method:"GET",key:input.key,listExactMultipart:true,
+        multipart:{query:{uploads:"",prefix:input.key,"max-uploads":"2"}}});
+      let id:R2MultipartIdentity;
+      try{
+        if(response.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_MULTIPART_RECOVERY_UNVERIFIED",response.status);
+        const raw=await xml(response);
+        if(!/<ListMultipartUploadsResult(?:\s[^>]*)?>/.test(raw)||!/<\/ListMultipartUploadsResult>\s*$/.test(raw)||/<Error(?:\s|>)/.test(raw)||!/<IsTruncated>false<\/IsTruncated>/.test(raw)||/<IsTruncated>true<\/IsTruncated>/.test(raw))
+          refuse("BUILD_MEDIA_R2_MULTIPART_RECOVERY_UNVERIFIED");
+        const rows=[...raw.matchAll(/<Upload>([\s\S]*?)<\/Upload>/g)];
+        if(rows.length!==[...raw.matchAll(/<Upload(?:\s[^>]*)?>/g)].length||rows.length!==[...raw.matchAll(/<\/Upload>/g)].length||rows.length>1)refuse("BUILD_MEDIA_R2_MULTIPART_RECOVERY_UNVERIFIED");
+        if(!rows.length)return null;
+        const keys=[...rows[0][1].matchAll(/<Key>([^<]+)<\/Key>/g)],ids=[...rows[0][1].matchAll(/<UploadId>([^<]+)<\/UploadId>/g)];
+        if(keys.length!==1||keys[0][1]!==input.key||ids.length!==1)refuse("BUILD_MEDIA_R2_MULTIPART_RECOVERY_UNVERIFIED");
+        id={...input,uploadId:decodeUploadId(ids[0][1])};uploadIdentity(id);
+      }finally{await response.body?.cancel().catch(()=>{});}
+      // Starting has never admitted parts. An already committed object or
+      // disappeared upload requires reconciliation, not speculative adoption.
+      if(await multipart.committedIdentity(id)!=="absent"||await multipart.isUploadAbsent(id))refuse("BUILD_MEDIA_R2_MULTIPART_RECOVERY_UNVERIFIED");
+      return id;
+    },
+    async putPart(id:R2MultipartIdentity,partNumber:number,bytes:Uint8Array):Promise<R2MultipartPart>{
+      const plan=uploadIdentity(id),size=r2MultipartPartBytes(plan,partNumber);
+      if(!(bytes instanceof Uint8Array)||bytes.byteLength!==size)refuse("BUILD_MEDIA_R2_MULTIPART_PART_INVALID");
+      const response=await signedRequest({method:"PUT",key:id.key,bytes:Uint8Array.from(bytes),
+        multipart:{query:{partNumber:String(partNumber),uploadId:id.uploadId}}});
+      try{
+        if(response.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_MULTIPART_PART_FAILED",response.status);
+        const etag=response.headers.get("etag");if(etag===null||!validEtag(etag))refuse("BUILD_MEDIA_R2_MULTIPART_RESPONSE_INVALID");
+        return {partNumber,byteLength:size,etag};
+      }finally{await response.body?.cancel().catch(()=>{});}
+    },
+    async complete(id:R2MultipartIdentity,parts:readonly R2MultipartPart[]):Promise<void>{
+      const plan=uploadIdentity(id);
+      if(parts.length!==plan.partCount||parts.some((part,i)=>part.partNumber!==i+1||
+        part.byteLength!==r2MultipartPartBytes(plan,i+1)||!validEtag(part.etag)))refuse("BUILD_MEDIA_R2_MULTIPART_PART_INVALID");
+      const body=encoder.encode(`<CompleteMultipartUpload>${parts.map(part=>`<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${part.etag}</ETag></Part>`).join("")}</CompleteMultipartUpload>`);
+      const response=await signedRequest({method:"POST",key:id.key,bytes:body,mimeType:"application/xml",
+        multipart:{query:{uploadId:id.uploadId},createOnly:true}});
+      try{
+        if(response.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_MULTIPART_COMPLETE_UNCONFIRMED",response.status);
+        const result=await xml(response);
+        // S3 may send a 200 containing an XML error. Do not treat it as committed.
+        if(!/<CompleteMultipartUploadResult(?:\s[^>]*)?>/.test(result)||!/<\/CompleteMultipartUploadResult>/.test(result)||/<Error(?:\s|>)/.test(result))
+          refuse("BUILD_MEDIA_R2_MULTIPART_COMPLETE_UNCONFIRMED");
+      }finally{await response.body?.cancel().catch(()=>{});}
+    },
+    async abort(id:R2MultipartIdentity):Promise<void>{
+      uploadIdentity(id);
+      const response=await signedRequest({method:"DELETE",key:id.key,multipart:{query:{uploadId:id.uploadId}}});
+      try{
+        if(response.status!==204&&response.status!==404)throw new BuildMediaR2Error("BUILD_MEDIA_R2_MULTIPART_ABORT_FAILED",response.status);
+      }finally{await response.body?.cancel().catch(()=>{});}
+      // Abort is NOT proof a committed object is absent. Durable callers must reconcile.
+    },
+    async isUploadAbsent(id:R2MultipartIdentity):Promise<boolean>{
+      uploadIdentity(id);
+      const response=await signedRequest({method:"GET",key:id.key,multipart:{query:{uploadId:id.uploadId,"max-parts":"1"}}});
+      try{
+        if(response.status===404){const body=await xml(response);if(/<Code>NoSuchUpload<\/Code>/.test(body))return true;refuse("BUILD_MEDIA_R2_MULTIPART_ABSENCE_UNVERIFIED");}
+        if(response.status===200){
+          const body=await xml(response);
+          if(/<Error(?:\s|>)/.test(body)||!/<ListPartsResult(?:\s[^>]*)?(?:\/>|>[\s\S]*<\/ListPartsResult>)\s*$/.test(body))refuse("BUILD_MEDIA_R2_MULTIPART_ABSENCE_UNVERIFIED");
+          return false;
+        }
+        throw new BuildMediaR2Error("BUILD_MEDIA_R2_MULTIPART_ABSENCE_UNVERIFIED",response.status);
+      }finally{await response.body?.cancel().catch(()=>{});}
+    },
+    async committedIdentity(id:R2MultipartIdentity):Promise<"matching"|"absent"|"different">{
+      uploadIdentity(id);
+      const response=await signedRequest({method:"HEAD",key:id.key});
+      try{
+        if(response.status===404)return "absent"; // not proof of terminal failure
+        if(response.status!==200)throw new BuildMediaR2Error("BUILD_MEDIA_R2_HEAD_FAILED",response.status);
+        return response.headers.get("content-length")===String(id.byteLength)&&response.headers.get("x-amz-meta-write-id")===id.writeId?"matching":"different";
+      }finally{await response.body?.cancel().catch(()=>{});}
+    },
+    async readRange(input:Readonly<{key:string;byteLength:number;start:number;end:number;writeId:string}>):Promise<Uint8Array>{
+      originalKey(input.key);writeIdentity(input.writeId);planR2Multipart(input.byteLength);
+      const {start,end,byteLength}=input;
+      if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>=byteLength||end-start+1>R2_ORIGINAL_RANGE_BYTES)
+        refuse("BUILD_MEDIA_R2_RANGE_INVALID");
+      const response=await signedRequest({method:"GET",key:input.key,range:`bytes=${start}-${end}`});
+      try{
+        if(response.status!==206||response.headers.get("content-range")!==`bytes ${start}-${end}/${byteLength}`||
+           response.headers.get("x-amz-meta-write-id")!==input.writeId||response.headers.has("content-encoding"))
+          throw new BuildMediaR2Error("BUILD_MEDIA_R2_RANGE_UNVERIFIED",response.status);
+        return await exactBody(response,end-start+1,end-start+1);
+      }finally{await response.body?.cancel().catch(()=>{});}
+    },
+  };
   async function stat(key: string): Promise<bigint | null> {
     const response = await signedRequest({method: "HEAD", key});
     try {
@@ -276,5 +472,5 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     finally{await response.body?.cancel().catch(()=>{});}
     if(await stat(key)!==null)refuse("BUILD_MEDIA_R2_DELETE_UNVERIFIED");
   }
-  return {store, stat, removeNative, removeThumbnail, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
+  return {store, stat, removeNative, removeThumbnail, multipart, async replace(input: Parameters<BuildMediaPrivateObjectStore["putIfAbsent"]>[0]) { await put(input, true); }};
 }

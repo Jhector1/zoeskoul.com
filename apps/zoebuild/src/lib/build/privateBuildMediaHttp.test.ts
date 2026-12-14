@@ -40,3 +40,9 @@ it("never renders opaque project files inline, and preserves the safe original f
  expect(new Uint8Array(await response.arrayBuffer())).toEqual(data);
  expect(()=>privateMediaBytesResponse(request,{bytes:data,mimeType:"text/plain",filenameStem:"asset_test",originalFileName:"../notes.txt",requestId:"test"})).toThrow();
 });
+
+it("bounds each multipart HTTP body independently of the original size",async()=>{
+ const url="https://test.invalid/media";
+ expect(await readPrivateMediaUpload(new Request(url,{method:"POST",body:Uint8Array.of(1,2,3)}),3)).toEqual(Uint8Array.of(1,2,3));
+ await expect(readPrivateMediaUpload(new Request(url,{method:"POST",body:Uint8Array.of(1,2,3,4)}),3)).rejects.toMatchObject({status:413});
+});

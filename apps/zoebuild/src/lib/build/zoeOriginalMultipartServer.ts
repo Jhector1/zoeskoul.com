@@ -1,0 +1,51 @@
+import "server-only";
+import {createHash} from "node:crypto";
+import {assertPrivateProjectFile,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
+import {createZoeBuildOriginalMultipartStore} from "./cloudflareR2MediaServer";
+import {createDurableOriginalMultipart,type MultipartScope} from "./durableOriginalMultipart";
+import {createPrismaOriginalMultipartJournal,promoteInspectedOriginalMultipart} from "./prismaOriginalMultipartJournal";
+import {inspectPrivateMp4} from "./privateMp4Inspector";
+import {uploadedImageInspector} from "./zoeUploadedImage";
+import {inspectMultipartRaster} from "./privateMultipartRaster";
+import {inspectLargeOriginalMultipart} from "./inspectOriginalMultipart";
+import {verifyOriginalMultipartObject} from "./verifyOriginalMultipartObject";
+import {MediaHttpError} from "./privateMediaTransport";
+
+/** Internal composition only. No HTTP/browser feature activation in this patch. */
+export function createOwnedOriginalMultipartService(){
+ return createDurableOriginalMultipart(createPrismaOriginalMultipartJournal(),createZoeBuildOriginalMultipartStore());
+}
+
+/** Reuse existing bounded format inspectors for small verified multipart objects.
+ * Large supported originals use range-aware inspection; no account-sized buffer. */
+export async function promoteOwnedBoundedOriginalMultipart(scope:MultipartScope,assetId:string,check:()=>Promise<void>=async()=>{}){
+ await check();
+ const journal=createPrismaOriginalMultipartJournal(),store=createZoeBuildOriginalMultipartStore();
+ const s=await journal.withLocked(scope,assetId,async tx=>tx.session);
+ if((s.phase!=="verified"&&s.phase!=="ready")||!s.uploadId)throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+ const identity={key:s.key,writeId:s.writeId,uploadId:s.uploadId,byteLength:s.byteLength};
+ if(s.byteLength>BUILD_MEDIA_LIMITS.imageBytes){
+  const read=async(start:number,end:number)=>{await check();return store.readRange({key:s.key,writeId:s.writeId,byteLength:s.byteLength,start,end});};
+  if(await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+  const metadata=s.kind==="image"?await inspectMultipartRaster(s,read):await (async()=>{await verifyOriginalMultipartObject(store,identity,check);return inspectLargeOriginalMultipart(s,read);})();
+  if(await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+  await check();
+  return promoteInspectedOriginalMultipart(scope,assetId,metadata);
+ }
+ // Re-verify on readback before format inspection; the same immutable identity
+ // is required on every range. Only the small existing decoder envelope is used.
+ if(await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+ const bytes=new Uint8Array(s.byteLength);
+ for(let start=0;start<s.byteLength;start+=R2_ORIGINAL_RANGE_BYTES){
+  const end=Math.min(s.byteLength,start+R2_ORIGINAL_RANGE_BYTES)-1;
+  await check();
+  bytes.set(await store.readRange({key:s.key,writeId:s.writeId,byteLength:s.byteLength,start,end}),start);
+ }
+ if(createHash("sha256").update(bytes).digest("hex")!==s.sha256||await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+ let metadata:{width:number|null;height:number|null;durationMs:number|null};
+ if(s.kind==="file"){assertPrivateProjectFile(bytes,s.name,s.mimeType);metadata={width:null,height:null,durationMs:null};}
+ else if(s.kind==="video"){const video=inspectPrivateMp4(bytes,"uploaded");metadata={width:video.width,height:video.height,durationMs:video.durationMs};}
+ else{const image=await uploadedImageInspector(s.mimeType).inspect(bytes);metadata={width:image.width,height:image.height,durationMs:null};}
+ await check();
+ return promoteInspectedOriginalMultipart(scope,assetId,metadata);
+}

@@ -1,5 +1,6 @@
 "use client";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import {ZOE_TOP_UP_POLICY} from "@zoeskoul/platform-server/ai-credits/customCreditTopUp";
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
 import {customCreditAmount,getOrCreateCustomCreditCheckoutAttempt,inspectPendingCustomCreditCheckout,
   readAnyCheckoutRecoveryIdentity,releaseVerifiedAnyCheckoutIdentity,
@@ -232,11 +233,11 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
     </div>
     {buying&&<>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Suggested credit amounts">
-        {[5,10,20,50].map(dollars=><button type="button" key={dollars} disabled={busy}
-          aria-pressed={quote?.amountUsdMinor===dollars*100}
-          onClick={()=>{setUnit("usd");setEntry(String(dollars));setError("");}}
-          className={`min-h-10 rounded-md border px-2 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quote?.amountUsdMinor===dollars*100?"border-slate-950 bg-slate-950 text-white dark:border-white dark:bg-white dark:text-slate-950":"border-current/15 hover:border-current/50"}`}>
-          ${dollars}
+        {ZOE_TOP_UP_POLICY.presetsUsdMinor.map(cents=><button type="button" key={cents} disabled={busy}
+          aria-pressed={quote?.amountUsdMinor===cents}
+          onClick={()=>{setUnit("usd");setEntry(String(cents/100));setError("");}}
+          className={`min-h-10 rounded-md border px-2 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quote?.amountUsdMinor===cents?"border-slate-950 bg-slate-950 text-white dark:border-white dark:bg-white dark:text-slate-950":"border-current/15 hover:border-current/50"}`}>
+          {formatBuilderBillingAmount(locale,"USD",cents)}
         </button>)}
       </div>
       <fieldset className="space-y-2" disabled={busy}>

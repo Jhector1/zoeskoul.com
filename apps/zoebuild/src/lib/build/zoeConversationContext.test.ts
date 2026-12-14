@@ -61,7 +61,7 @@ describe("E17K conversational follow-up and frozen billing context", () => {
   it("uses general knowledge for general chat and source evidence for project facts", () => {
     const route = read('./zoeAssistantIntentService.ts');
     expect(route).toContain('deserializeZoeConversationHistory(suppliedConversation)');
-    expect(route).toMatch(/capabilityEvidence:\{\.\.\.capabilityEvidence,videoGenerationReadiness:videoReadiness\}, conversation, .*instruction:prompt/);
+    expect(route).toMatch(/capabilityEvidence:\{\.\.\.capabilityEvidence,imageGenerationReadiness:imageReadiness,videoGenerationReadiness:videoReadiness\}, conversation, .*instruction:prompt/);
     expect(route).toContain('can answer general technology');
     expect(route).toContain('short answer to Zoé');
     expect(route).not.toContain('use ONLY the supplied project metadata');

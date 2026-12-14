@@ -103,3 +103,11 @@ it("persists document original name as immutable metadata and keeps previous med
   await expect(f.catalog.reserve({...doc,originalFileName:"Other.txt"})).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
   expect(await f.catalog.find(scope,id)).toEqual(doc);
 });
+
+it("hides a durably purging original and refuses to revive its immutable identity",async()=>{
+  const f=fixture();await reserveAndCommit(f);f.rows.set(id,{...f.rows.get(id)!,state:"purging"});
+  expect(await f.catalog.find(scope,id)).toBeNull();
+  expect(await f.list(scope,null)).toEqual({items:[],nextCursor:null});
+  await expect(f.catalog.reserve(asset)).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
+  await expect(f.catalog.commit(asset)).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
+});

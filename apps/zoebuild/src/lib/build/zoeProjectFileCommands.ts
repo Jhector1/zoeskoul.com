@@ -6,11 +6,13 @@ import {organizeOwnedProjectFileInTransaction,type OrganizationScope} from "./pr
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
 import {missingProjectFile as missing,resolveOwnedProjectFileFolder as resolveFolder,resolveOwnedProjectFile} from "./projectFileSelection";
 import {projectFilePathParts as segments,escapeProjectFileLabel as safe} from "./projectFileOrganizationContract";
+import {MediaHttpError} from "./privateMediaTransport";
 import type {ExplicitProjectFileCommand} from "./zoeProjectFileCommandContract";
 /** Resolve and mutate within the same Serializable transaction. Exact names only;
  * duplicates require a qualified path, never a guessed target. */
 export async function applyExplicitProjectFileCommand(tx:Prisma.TransactionClient,scope:OrganizationScope,command:ExplicitProjectFileCommand):Promise<string>{
  await requireWritableMediaProject(tx,scope);
+ if(command.action==="replaceImage")throw new MediaHttpError(409,"MANAGED_REPLACEMENT_DURABLE_ADMISSION_REQUIRED");
  if(command.action==="createFolder"){
   const path=segments(command.path),name=path.pop()!;
   const parent=path.length?await resolveFolder(tx,scope,path.join("/")):null;
@@ -58,7 +60,20 @@ export async function commitDurableProjectFileCommand(client:PrismaClient,scope:
    if(!receipt||typeof receipt!=="object"||Array.isArray(receipt)||receipt.digest!==digest||typeof receipt.text!=="string"||!receipt.text||receipt.text.length>4000)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
    return receipt.text;
   }
-  const text=await applyExplicitProjectFileCommand(tx,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId},command)+"\n\nApplication source and AI credits are unchanged.";
+  const organizationScope={ownerId:scope.ownerId,buildProjectId:scope.buildProjectId};
+  let text:string;
+  if(command.action==="replaceImage"){
+   if(process.env.ZOEBUILD_MANAGED_REPLACEMENT!=="1")throw new MediaHttpError(503,"MANAGED_REPLACEMENT_NOT_ACTIVATED");
+   await requireWritableMediaProject(tx,organizationScope);
+   const source=await resolveOwnedProjectFile(tx,organizationScope,command.path),replacement=await resolveOwnedProjectFile(tx,organizationScope,command.replacementPath);
+   // Same logical agent execution always produces the same durable command ID.
+   const h=createHash("sha256").update(JSON.stringify(["image-replacement-v1",scope.ownerId,scope.buildProjectId,rootId,digest])).digest("hex");
+   const operationId=`${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-8${h.slice(17,20)}-${h.slice(20,32)}`;
+   const {admitOwnedImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
+   try{await admitOwnedImageReplacementInTransaction(tx,organizationScope,{operationId,baseVersion:scope.baseVersion,sourceAssetId:source.id,replacementAssetId:replacement.id});}
+   catch(error){const {ManagedBinaryRevisionError}=await import("./managedBinaryRevision");if(error instanceof ManagedBinaryRevisionError)throw new MediaHttpError(409,error.code);throw error;}
+   text=`Replacement queued: ${safe(command.path)} with ${safe(command.replacementPath)}. The worker will verify it before saving a new source version. Check replacement activity in Manage → Files. Existing saved and published versions are unchanged by admission.`;
+  }else text=await applyExplicitProjectFileCommand(tx,organizationScope,command)+"\n\nApplication source and AI credits are unchanged.";
   if(text.length>4000)throw new Error("FILE_COMMAND_RECEIPT_INVALID");
   const changed=await tx.$executeRaw`UPDATE "BuildRun" SET meta=meta||${JSON.stringify({fileCommandReceipt:{digest,text}})}::jsonb,"updatedAt"=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=${rootId} AND "buildProjectId"=${scope.buildProjectId} AND NOT (meta ? 'fileCommandReceipt')`;
   if(changed!==1)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");

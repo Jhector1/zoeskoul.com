@@ -36,7 +36,7 @@ describe("Shopify media approval binds the exact private asset",()=>{
   expect(pendingShopifyContentApproval({...mediaState,observations:[{...mediaState.observations[0],response:{...media,asset:{...media.asset,objectKey:"secret"}}}]})).toBeNull();
  });
  it("scopes metadata lookup by authenticated owner and project, does not select storage keys",async()=>{
-  const findFirst=vi.fn(async(_arg:unknown)=>row);const client={buildMediaAsset:{findFirst}} as never;
+  const findFirst=vi.fn(async(_arg:unknown)=>({...row,byteLength:BigInt(row.byteLength)}));const client={buildMediaAsset:{findFirst}} as never;
   expect(await readShopifyApprovalAsset(client,scope,file)).toEqual(media);
   expect(findFirst.mock.calls[0]?.[0]).toMatchObject({where:{id:assetId,buildProjectId:"project",ownerId:"owner",visibility:"private",state:"ready"}});
   expect(JSON.stringify(findFirst.mock.calls)).not.toContain("objectKey");

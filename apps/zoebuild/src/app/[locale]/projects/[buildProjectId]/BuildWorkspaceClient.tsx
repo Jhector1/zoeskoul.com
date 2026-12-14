@@ -12,6 +12,8 @@ import {useZoeProjectMediaExplorer} from "@/components/builder/useZoeProjectMedi
 import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
 import {nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 import actionStyles from "./ZoeAssistantActions.module.css";
+import ProjectImageReplacementPopup from "@/components/builder/ProjectImageReplacementPopup";
+import {ZoeFileAction} from "@/components/builder/ZoeFileAction";
 
 export type BuildWorkspaceShellProject = Readonly<{
   buildProjectId: string;
@@ -40,6 +42,8 @@ export default function BuildWorkspaceClient({
   onDirtyChange,
   remoteWebPreview,
   remotePreviewActive,
+  replacementBlocked=false,
+  onManageStorage,
 }: {
   project: BuildWorkspaceShellProject;
   locale: string;
@@ -49,6 +53,8 @@ export default function BuildWorkspaceClient({
   onDirtyChange?: (dirty: boolean) => void;
   remoteWebPreview: RemoteWebPreviewDescriptor;
   remotePreviewActive: boolean;
+  replacementBlocked?: boolean;
+  onManageStorage?:()=>void;
 }) {
   const latestWorkspaceRef = useRef<WorkspaceStateV2>(project.workspace);
   const savedWorkspaceRef = useRef<WorkspaceStateV2>(project.workspace);
@@ -57,6 +63,8 @@ export default function BuildWorkspaceClient({
 
   const [sourceVersion, setSourceVersion] = useState(project.sourceVersion);
   const [dirty, setDirty] = useState(false);
+  const [selectedImageNode,setSelectedImageNode]=useState<string|null>(()=>{const node=project.workspace.nodes.find(n=>n.id===project.workspace.activeFileId);return node?.kind==="file"&&node.binary?.mimeType.startsWith("image/")?node.id:null;});
+  const [replacementNode,setReplacementNode]=useState<string|null>(null);
   const [saveState, setSaveState] = useState<SaveState>({
     kind: "idle",
     message: null,
@@ -81,6 +89,8 @@ export default function BuildWorkspaceClient({
     ) => {
       if (!workspace) return;
       onWorkspaceViewChange?.(workspace);
+      const active=workspace.nodes.find(node=>node.id===workspace.activeFileId);
+      setSelectedImageNode(active?.kind==="file"&&active.binary?.mimeType.startsWith("image/")?active.id:null);
       if (meta?.origin !== "user") return;
 
       const previous = latestWorkspaceRef.current;
@@ -151,7 +161,7 @@ export default function BuildWorkspaceClient({
         const missing = typeof payload.shortfall === "string" && /^[1-9][0-9]*$/.test(payload.shortfall)
           ? ` At least ${BigInt(payload.shortfall).toLocaleString("en-US")} more bytes are required.` : "";
         setSaveState({kind:"error",capacityRequired:true,
-          message:`Native file storage capacity reached.${missing} Your unsaved edits remain in the editor. Open usage in a new tab before retrying.`});
+          message:`Native file storage capacity reached.${missing} Your unsaved edits remain in the editor. Review account storage in Manage before retrying.`});
         return;
       }
 
@@ -215,6 +225,7 @@ export default function BuildWorkspaceClient({
         </span>
 
 
+        {selectedImageNode&&sourceVersion>0?<ZoeFileAction label="Replace selected image" icon="replace" disabled={replacementBlocked||dirty||saveState.kind==="saving"} onClick={()=>setReplacementNode(selectedImageNode)}>Replace</ZoeFileAction>:null}
         <button
           type="button"
           onClick={() => void saveSource()}
@@ -230,13 +241,14 @@ export default function BuildWorkspaceClient({
       </div>
 
 
+      {replacementNode?<ProjectImageReplacementPopup key={replacementNode} projectId={project.buildProjectId} selection={{nodeId:replacementNode,baseVersion:sourceVersion}} blocked={replacementBlocked||dirty||saveState.kind==="saving"} onDismiss={()=>setReplacementNode(null)}/>:null}
       {mediaExplorer.status ? (
         <div role="status" className="zb-code-save-message">{mediaExplorer.status}</div>
       ) : null}
 
       {storageWarning && !capacityBlocked ? (
         <div role="status" className="zb-code-save-message">
-          {storageWarning}{" "}<a href={`/${encodeURIComponent(locale)}/billing#native-storage`} target="_blank" rel="noopener noreferrer">View storage usage</a>
+          {storageWarning}{" "}<button type="button" className="underline" onClick={onManageStorage}>Manage storage</button>
         </div>
       ) : null}
 
@@ -247,7 +259,7 @@ export default function BuildWorkspaceClient({
         >
           {saveState.message}
           {saveState.kind === "error" && saveState.capacityRequired && <>
-            {" "}<a href={`/${encodeURIComponent(locale)}/billing#native-storage`} target="_blank" rel="noopener noreferrer">View storage usage</a>
+            {" "}<button type="button" className="underline" onClick={onManageStorage}>Manage storage</button>
           </>}
         </div>
       ) : null}

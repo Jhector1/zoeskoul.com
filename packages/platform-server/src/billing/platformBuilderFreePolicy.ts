@@ -1,5 +1,10 @@
-/** Canonical V1 Free allowance. Native storage is retained managed binary bytes. */
-export const BUILDER_FREE_MONTHLY_UNITS = 50000n;
+/** Previously issued Free lots are authoritative for their original period.
+ * Only call with an owner-scoped, identity-checked persisted monthly lot. A
+ * later commercial revision must not rewrite an issued grant. */
+export function existingBuilderFreeMonthlyUnits(units:bigint):bigint {
+  if(typeof units!=="bigint"||units<=0n||units>9223372036854775807n||units%1000n!==0n)throw Error("V1_FREE_MONTHLY_GRANT_INVALID");
+  return units;
+}
 export const BUILDER_FREE_STORAGE_BYTES = 1073741824n;
 
 /** UTC calendar-month window; the end is exclusive and unused units expire. */

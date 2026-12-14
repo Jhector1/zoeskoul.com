@@ -5,12 +5,21 @@
  * run models, mark provider connections active or save generated application source.
  * Those require authenticated, server-side implementations in later AI4 waves.
  */
-import {PROJECT_FILE_MAX_BYTES, PROJECT_FILE_MIMES, projectFileMimeForName} from "./projectFileTypes";
+import {PROJECT_FILE_MIMES, projectFileMimeForName} from "./projectFileTypes";
 
 /** Native short-MP4 dimension admission. The generated source lane retains its exact provider dimensions. */
 export function isPrivateVideoDimensions(origin:BuildMediaOrigin,width:number,height:number):boolean {
   if(origin==="uploaded")return Number.isInteger(width)&&Number.isInteger(height)&&width>=2&&height>=2&&width<=1920&&height<=1920;
   return (width===1280&&height===720)||(width===720&&height===1280)||(width===640&&height===360)||(width===360&&height===640);
+}
+
+/** PostgreSQL Int representation of retained duration; not a commercial limit.
+ * Generated provider output remains subject to its existing short-clip contract. */
+export const UPLOADED_VIDEO_DURATION_MAX_MS = 2_147_483_647;
+export function isPrivateVideoDuration(origin:BuildMediaOrigin,durationMs:number):boolean {
+  return Number.isSafeInteger(durationMs) && (origin==="uploaded"
+    ? durationMs>=1 && durationMs<=UPLOADED_VIDEO_DURATION_MAX_MS
+    : durationMs>=1000 && durationMs<=11000);
 }
 
 export const BUILD_MEDIA_KINDS = ["image", "video"] as const;
@@ -223,16 +232,16 @@ export function parseBuildMediaAsset(value: unknown, expectedScope: BuildMediaPr
   const expectedKey = buildMediaObjectKey(scope, id, digest);
   if (obj.objectKey !== expectedKey) throw new BuildMediaContractError("BUILD_MEDIA_OBJECT_KEY_MISMATCH");
   const mimeType = member(obj.mimeType, MIME[kind], "BUILD_MEDIA_MIME_INVALID");
-  const byteLength = int(obj.byteLength, 1, kind === "file" ? PROJECT_FILE_MAX_BYTES : kind === "image" ? BUILD_MEDIA_LIMITS.imageBytes : BUILD_MEDIA_LIMITS.videoBytes, "BUILD_MEDIA_SIZE_INVALID");
+  const byteLength = int(obj.byteLength, 1, origin === "uploaded" && (kind === "file" || kind === "video" || (kind === "image" && visibility === "private" && mimeType !== "image/avif")) ? Number.MAX_SAFE_INTEGER : kind === "image" ? BUILD_MEDIA_LIMITS.imageBytes : BUILD_MEDIA_LIMITS.videoBytes, "BUILD_MEDIA_SIZE_INVALID");
   const width = obj.width === null ? null : int(obj.width, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   const height = obj.height === null ? null : int(obj.height, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   if ((width === null) !== (height === null)) throw new BuildMediaContractError("BUILD_MEDIA_DIMENSIONS_INVALID");
   if (kind === "image" && (width === null || obj.durationMs !== null)) throw new BuildMediaContractError("BUILD_MEDIA_IMAGE_METADATA_INVALID");
-  const durationMs = obj.durationMs === null ? null : int(obj.durationMs, 1, BUILD_MEDIA_LIMITS.videoDurationMs, "BUILD_MEDIA_DURATION_INVALID");
+  const durationMs = obj.durationMs === null ? null : int(obj.durationMs, 1, origin === "uploaded" ? UPLOADED_VIDEO_DURATION_MAX_MS : BUILD_MEDIA_LIMITS.videoDurationMs, "BUILD_MEDIA_DURATION_INVALID");
   if (kind === "video" && durationMs === null) throw new BuildMediaContractError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
   if (kind === "file" && (origin !== "uploaded" || visibility !== "private" || width !== null || height !== null || durationMs !== null || obj.altText !== null || projectFileMimeForName(obj.originalFileName) !== mimeType))
     throw new BuildMediaContractError("BUILD_PROJECT_FILE_METADATA_INVALID");
-  if (kind === "video" && origin === "uploaded" && (visibility !== "private" || mimeType !== "video/mp4" || typeof obj.originalFileName !== "string" || obj.originalFileName.length > 240 || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\/\\<>:"|?*]+\.mp4$/iu.test(obj.originalFileName) || obj.originalFileName !== obj.originalFileName.trim() || obj.originalFileName.startsWith(".") || width === null || height === null || !isPrivateVideoDimensions(origin,width,height) || byteLength > PROJECT_FILE_MAX_BYTES || durationMs === null || durationMs < 1000 || durationMs > 11000))
+  if (kind === "video" && origin === "uploaded" && (visibility !== "private" || mimeType !== "video/mp4" || typeof obj.originalFileName !== "string" || obj.originalFileName.length > 240 || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\/\\<>:"|?*]+\.mp4$/iu.test(obj.originalFileName) || obj.originalFileName !== obj.originalFileName.trim() || obj.originalFileName.startsWith(".") || width === null || height === null || !isPrivateVideoDimensions(origin,width,height) || durationMs === null || !isPrivateVideoDuration(origin,durationMs)))
     throw new BuildMediaContractError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
   if (kind !== "file" && !(kind === "video" && origin === "uploaded") && obj.originalFileName !== undefined)
     throw new BuildMediaContractError("BUILD_PROJECT_FILE_METADATA_INVALID");

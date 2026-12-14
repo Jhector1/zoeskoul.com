@@ -16,7 +16,7 @@ describe.runIf(process.env.ZOEBUILD_V1_FREE_CHECKOUT_ACCEPTANCE==="CREATE_ONE_TE
    const owner=await client.user.findUniqueOrThrow({where:{id:userId}});
    if(owner.email!=="zoebuild-free-v1@example.invalid"||owner.stripeCustomerId||owner.billingCheckoutAttemptId||owner.billingCheckoutReservedAt)throw Error("FREE_CHECKOUT_ALREADY_ATTEMPTED_NO_RETRY");
    const before=await readBuilderFreeMonth({client,userId});
-   expect(before).toMatchObject({kind:"active",monthlyUnits:"50000",availableUnits:"49995",storageBytes:"1073741824"});
+   expect(before).toMatchObject({kind:"active",monthlyUnits:"30000",availableUnits:"29995",storageBytes:"1073741824"});
    const {startBuilderPlatformCheckout}=await import("./platformStripeProvider");
    const result=await startBuilderPlatformCheckout({userId,priceId:"price_1UheMFQ7NgL1u0bJqXgdf2z7",checkoutAttemptId:"db867cca-18ae-4c44-b0c1-df3b2d8b033e",locale:"en"});
    expect(result.kind).toBe("created");

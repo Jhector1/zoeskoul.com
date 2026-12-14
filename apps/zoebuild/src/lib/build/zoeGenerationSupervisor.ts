@@ -199,6 +199,8 @@ export function startZoeGenerationSupervisor():GenerationWorkerLoop{
     scan:cursor=>scanSupervisorRows(prisma,cursor),
     recover:async row=>{if("expiredCopiedRuntime" in row){const {reconcileExpiredCopiedRuntime}=await import("./standaloneSyntheticBrowserDebug");await reconcileExpiredCopiedRuntime(prisma,row.id);}else await recoverDurableGeneration(row,productionPort);},
     advanceVideos:async()=>{const m=await import("./zoeVideoAuthorizedAdvance");await m.advanceDueCreditMeteredZoeVideos();},
+    advanceUploads:async()=>{const m=await import("./zoeOriginalMultipartAdvance");await m.advanceDueOriginalMultipart();},
+    advanceReplacements:async()=>{const m=await import("./advanceManagedImageReplacement");await m.advanceDueManagedImageReplacements();},
     warn:phase=>console.warn("[ZOE-GENERATION-SUPERVISOR] "+phase+" unavailable; durable work retained"),
     now:Date.now,scanMs:GENERATION_SCAN_MS,maxConcurrent:MAX_CONCURRENT,
   });

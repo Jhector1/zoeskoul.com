@@ -1,5 +1,6 @@
 "use client";
 
+import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import {publicationCommandInProgress, type PublicationCommandStatus} from "./publicationCommandState";
 
 import {
@@ -27,7 +28,7 @@ export type PublishedDeploymentView =
   }>;
 
 type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null};
-type HistoryView={releases:readonly {deploymentId:string;sourceVersion:number;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;pending?:{operationId:string;action:string}|null};
+type HistoryView={publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;pending?:{operationId:string;action:string}|null};
 function historyMessage(state:HistoryView) {
   if(publicationCommandInProgress(state.command?.status))return "Publication is running on the backend. Refresh Deployments for its status.";
   if(state.command?.status==="failed")return state.pending?"Publication needs reconciliation. No automatic redispatch was performed.":"Publication failed. You may retry if no publication operation was created.";
@@ -55,6 +56,8 @@ type PublishPayload =
 
 function privatePublishMessage(code?: string): string {
   switch (code) {
+    case "BUILDER_V1_FEATURE_NOT_INCLUDED": return "Your current plan does not include publishing. Review your plan in Billing.";
+    case "BUILDER_V1_ACCESS_UNAVAILABLE": return "Publishing eligibility could not be verified. Refresh deployments.";
     case "BUILD_FORBIDDEN": return "Publishing is not authorized for this project revision.";
     case "BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH": return "Publishing could not verify the editor connection. Refresh deployments; if this persists, contact support.";
     case "BUILD_HOSTING_UNAVAILABLE":
@@ -253,7 +256,7 @@ function usePublishingController(
     } finally {operation.current=false;setManaging(false);}
   }
 
-  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : null) : null;
+  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : history.publishDenialCode ? privatePublishMessage(history.publishDenialCode) : null) : null;
   const publishBlocked=publishBlockReason!==null;
   async function publish() {
     if (operation.current || publishBlocked) {
@@ -383,17 +386,17 @@ export function PrivateDeploymentHistory() {
   </>;
 }
 
-export function PublishProjectButton({initialRevisionPending=false}:Readonly<{initialRevisionPending?:boolean}>={}) {
-  const {publishError, deployment, publishing, managing, publishBlocked, publishBlockReason, publish} = useProjectPublishing();
+export function PublishProjectButton({initialRevisionPending=false,locale="en"}:Readonly<{initialRevisionPending?:boolean;locale?:string}>={}) {
+  const {publishError, deployment, publishing, managing, publishBlocked, publishBlockReason, publish, history} = useProjectPublishing();
   const siteLabel = "View site";
   return (
     <div
       className="zb-project-modebar-actions"
       aria-live="polite"
     >
-      {publishError ? (
-        <span className="zb-project-publish-status" role="alert" title={publishError}>
-          {publishError}
+      {publishError || history?.publishDenialCode ? (
+        <span className="zb-project-publish-status" role="alert" title={publishError??publishBlockReason??undefined}>
+          {publishError??publishBlockReason}{(history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"||publishError===privatePublishMessage("BUILDER_V1_FEATURE_NOT_INCLUDED"))&&<> {" "}<a className="underline" href={zoeBillingUrl(locale,"billing")}>View plans</a></>}
         </span>
       ) : null}
 

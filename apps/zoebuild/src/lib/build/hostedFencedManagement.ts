@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
-import { resolveBuildAccess } from "@zoeskoul/build-application";
+import {checkV1Feature} from "../billing/v1FeatureAccess";
 import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
 import { productionHostedSelection, productionHostedRequest, productionHostedScope } from "./hostedProductionPolicy";
 import { pendingIntent } from "./hostedFencedRelease";
@@ -87,9 +87,14 @@ export async function manageHostedPublication(req:Request,ctx:{params:Promise<{b
   if(!production)return fail("BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH",403);
   const s:Scope={ownerId:access.userId,projectId,publicOrigin:production.publicOrigin,controlOrigin:production.controlOrigin};
   const current=await snapshot(s);
-  if(req.method==="GET")return reply({ok:true,history:current.history});
+  // The paid-plan policy is the same authority used by command admission and the worker.
+  // Reading retained history, unpublishing and reconciling an existing operation remain available to its owner.
+  const denial=await checkV1Feature(s.ownerId,"publish");
+  const visibleHistory=(state:Awaited<ReturnType<typeof snapshot>>)=>({...state.history,publishDenialCode:denial?.code??null,
+   releases:state.history.releases.map(release=>({...release,restoreAvailable:!denial&&release.restoreAvailable}))});
+  if(req.method==="GET")return reply({ok:true,history:visibleHistory(current)});
   const m=parseFencedManagement(req.headers);if(!m)return fail("BUILD_PUBLISH_INPUT_INVALID",400);
-  if((m.action==="restore"||m.action==="retry")&&!resolveBuildAccess(access).canPublish)return fail("BUILD_FORBIDDEN",403);
+  if((m.action==="restore"||m.action==="retry")&&denial)return fail(denial.code,denial.status);
   const limited=await rateLimit(`zoebuild-fenced-management:${s.ownerId}:${projectId}`,{bucket:"zoebuild-fenced-management",limit:30,window:"1 h"});if(!limited.ok)return fail("BUILD_RATE_LIMITED",429);
   if(m.generation!==current.generation)return fail("BUILD_FENCED_STALE_GENERATION",409);
   if(!current.hostname)return fail("BUILD_HOSTED_RESERVATION_REQUIRED",409);
@@ -110,6 +115,6 @@ export async function manageHostedPublication(req:Request,ctx:{params:Promise<{b
     await executeOwnedFencedPublication(prisma,{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"rollback",target:{deploymentId:target.recordDeploymentId,sourceVersion:target.sourceVersion,artifactHash:target.artifactHash,objectSha256:target.deploymentId}});
    }
   }
-  const after=await snapshot(s);return reply({ok:!after.pending,history:after.history,...(after.pending?{code:"BUILD_FENCED_OPERATION_PENDING"}:{})},after.pending?409:200);
+  const after=await snapshot(s);return reply({ok:!after.pending,history:visibleHistory(after),...(after.pending?{code:"BUILD_FENCED_OPERATION_PENDING"}:{})},after.pending?409:200);
  }catch(error){if(error instanceof HostedManagementAdmissionError)return fail(error.code,409);return fail("BUILD_FENCED_MANAGEMENT_UNCONFIRMED",503);}
 }

@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {inspectPrivateMp4} from "./privateMp4Inspector";
+import {inspectPrivateMp4,inspectPrivateMp4Ranges} from "./privateMp4Inspector";
 import {ingestPrivateBuildMediaVideo,readPrivateBuildMedia} from "@zoeskoul/build-application";
 import {privateVideoByteRange} from "./privateMediaTransport";
 // Real 5-second, 720p H.264 clip, locally encoded for regression testing.
@@ -88,4 +88,53 @@ it("retains a verified uploaded video with exact owner, immutable filename and n
   expect((await readPrivateBuildMedia(input))?.bytes).toEqual(Uint8Array.from(bytes));
   await expect(ingestPrivateBuildMediaVideo({...input,actorUserId:"foreign_owner"})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
   expect(puts).toBe(1);
+});
+
+function clipWithDuration(ms:number){
+  const b=clip(),mvhd=b.indexOf("mvhd"),mdhd=b.indexOf("mdhd");
+  // Version-0 fixture, movie timescale 1000, media timescale 16384.
+  b.writeUInt32BE(ms,mvhd+20);b.writeUInt32BE(Math.round(ms*16384/1000),mdhd+20);
+  return b;
+}
+it("separates uploaded duration admission from generated clip limits",()=>{
+  for(const durationMs of [500,12000,60000,900000]){
+    const bytes=clipWithDuration(durationMs);
+    expect(inspectPrivateMp4(bytes,"uploaded").durationMs).toBe(durationMs);
+    expect(()=>inspectPrivateMp4(bytes,"generated")).toThrow();
+  }
+  expect(()=>inspectPrivateMp4(clipWithDuration(0),"uploaded")).toThrow();
+});
+it("commits and reads a long uploaded original while refusing the same bytes in the generated lane",async()=>{
+  const bytes=clipWithDuration(900000),actorUserId="owner_test",buildProjectId="project_test",assetId="asset_"+"c".repeat(32);
+  let retained:Awaited<ReturnType<typeof ingestPrivateBuildMediaVideo>>|null=null;
+  let object:Uint8Array|null=null;let puts=0;
+  const catalog={find:async()=>retained,reserve:async()=>retained?"ready" as const:"pending" as const,commit:async(asset:Awaited<ReturnType<typeof ingestPrivateBuildMediaVideo>>)=>{retained=asset;return asset;}};
+  const store={putIfAbsent:async(input:{bytes:Uint8Array})=>{object=input.bytes;puts++;return "created" as const;},read:async()=>object};
+  const common={actorUserId,buildProjectId,assetId,ownership:{getActiveProjectOwnerId:async()=>actorUserId},bytes,catalog,store,inspector:{inspect:async(b:Uint8Array)=>inspectPrivateMp4(b,"uploaded")}};
+  const input={...common,origin:"uploaded" as const,providerId:null,modelId:null,originalFileName:"recording.mp4"};
+  const asset=await ingestPrivateBuildMediaVideo(input);
+  expect(asset.durationMs).toBe(900000);
+  expect(await ingestPrivateBuildMediaVideo(input)).toEqual(asset);
+  expect((await readPrivateBuildMedia(input))?.bytes).toEqual(Uint8Array.from(bytes));
+  await expect(ingestPrivateBuildMediaVideo({...common,origin:"generated",providerId:"provider-test",modelId:"model"})).rejects.toThrow("BUILD_MEDIA_VIDEO_METADATA_INVALID");
+  expect(puts).toBe(1);
+});
+
+// A sparse virtual >4 GiB MP4 with a 64-bit mdat length. No large allocation.
+it("inspects a large sparse uploaded MP4 using only metadata ranges",async()=>{
+ const bytes=clip(),mdat=bytes.indexOf("mdat")-4,mediaStart=mdat+8;
+ const prefix=Buffer.from(bytes.subarray(0,mdat));
+ // Existing 32-bit stco still points to first sample; only the mdat header grew.
+ const stco=prefix.indexOf("stco");prefix.writeUInt32BE(prefix.readUInt32BE(stco+12)+8,stco+12);
+ const header=Buffer.alloc(16);header.writeUInt32BE(1);header.write("mdat",4);header.writeBigUInt64BE(5n*1024n**3n,8);
+ const small=Buffer.concat([prefix,header]);let readBytes=0;
+ const out=await inspectPrivateMp4Ranges(mdat+5*1024**3,async(start,end)=>{readBytes+=end-start+1;if(end>=small.length)throw Error("sample data read");return small.subarray(start,end+1);});
+ expect(out).toEqual(inspectPrivateMp4(bytes));expect(readBytes<small.length*2).toBe(true);
+ expect(mediaStart<small.length).toBe(true);
+});
+it("range inspector preserves provenance and rejects external references",async()=>{
+ const bytes=insertAfterFtyp(uuidBox());const read=async(start:number,end:number)=>bytes.subarray(start,end+1);
+ expect(await inspectPrivateMp4Ranges(bytes.length,read)).toEqual(inspectPrivateMp4(bytes));
+ bytes.writeUInt32BE(0,bytes.indexOf("url ")+4);
+ await expect(inspectPrivateMp4Ranges(bytes.length,read)).rejects.toThrow("BUILD_MEDIA_VIDEO_STRUCTURE_INVALID");
 });
