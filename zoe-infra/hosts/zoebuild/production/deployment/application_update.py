@@ -1,0 +1,593 @@
+"""Prepare an application-only update against the accepted deployed V1 baseline.
+No service stop/start, admission mutation, migration, image deletion or activation.
+The historical coordinator package and its receipts are not rewritten.
+"""
+import base64, copy, hashlib, json, os, pathlib, shlex, subprocess, tempfile
+P=pathlib.Path
+HERE=P(__file__).resolve().parent
+# Release identities are arguments, not source constants. The original
+# cutover receipt is still the authority for this historical baseline adapter.
+import re
+HEX=re.compile(r'[a-f0-9]{64}')
+REV=re.compile(r'[a-f0-9]{40}')
+APP_REF=re.compile(r'ghcr\.io/jhector1/zoeskoul-zoebuild@sha256:[a-f0-9]{64}')
+RUNNER_REF=re.compile(r'ghcr\.io/jhector1/zoeskoul-runner@sha256:[a-f0-9]{64}')
+
+def need(ok,msg):
+    if not ok:raise RuntimeError(msg)
+
+def sha(b):return hashlib.sha256(b).hexdigest()
+
+def validate_release(parent,revision,reference,baseline_code):
+    need(all(isinstance(x,str) for x in (parent,revision,reference,baseline_code)) and REV.fullmatch(parent) and REV.fullmatch(revision) and parent!=revision and APP_REF.fullmatch(reference) and HEX.fullmatch(baseline_code),'APP_UPDATE_RELEASE_ARGUMENTS')
+    return {'baseline_revision':parent,'release':revision,'candidate_image':reference,'baseline_code':baseline_code}
+
+def validate_source(parent,revision,paths):
+    need(REV.fullmatch(parent) and REV.fullmatch(revision) and parent!=revision and bool(paths) and len(paths)==len(set(paths)) and all(n.startswith('apps/zoebuild/') or n=='.github/workflows/build-zoebuild-image.yml' for n in paths),'APP_UPDATE_SOURCE_SCOPE')
+
+def source_checkout(cfg):
+    root=HERE.parents[4]
+    def git(*args):return subprocess.check_output(['git',*args],cwd=root,text=True).strip()
+    parent,revision=cfg['baseline_revision'],cfg['release']
+    subprocess.run(['git','merge-base','--is-ancestor',parent,revision],cwd=root,check=True)
+    subprocess.run(['git','merge-base','--is-ancestor',revision,'HEAD'],cwd=root,check=True)
+    validate_source(parent,revision,git('diff','--name-only','--no-renames',parent,revision).splitlines())
+    need(git('diff','--name-only',revision,'--','apps','packages','.github')=='' and git('ls-files','--others','--exclude-standard','--','apps','packages','.github')=='','APP_UPDATE_APPLICATION_WORKTREE_DIRTY')
+
+def validate_terminal(state,s,role,baseline_code):
+    need(state.get('scope')==s and state.get('code_sha256')==baseline_code and state.get('role')==role and state.get('status')==('technical-activation-passed' if role=='web' else 'opened') and bool(state.get('finished')),'APP_UPDATE_BASELINE_NOT_ACCEPTED')
+
+def event_id(state,name):
+    ids=[e['details']['id'] for e in state['events'] if e['event']=='docker-health-passed' and e['details'].get('service')==name and e['details'].get('mode')=='candidate']
+    need(len(ids)==1 and len(ids[0])==64 and all(c in '0123456789abcdef' for c in ids[0]),'APP_UPDATE_BASELINE_CONTAINER_EVIDENCE:'+name)
+    return ids[0]
+
+# Verify the historical package in full before importing it as root. Execute
+# only this separately pinned prepare adapter; no historical receipt changes.
+BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,re,stat,sys,zipfile
+role,scope_json,digest,encoded,pin,release_json=sys.argv[1:]
+assert os.geteuid()==0 and role in ('web','infra') and re.fullmatch('[a-f0-9]{64}',digest)
+os.umask(0o077)
+s=json.loads(scope_json)
+assert set(s)=={'schema','run_id','manifest_sha256','web_plan','infra_plan'} and s['schema']==1 and all(re.fullmatch('[a-f0-9]{64}',s[k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan'))
+p=pathlib.Path('/var/lib/zoebuild-deploy');d=p/'runs'/s['run_id'];code=d/('cutover-code-'+digest)
+for q in (p,p/'runs',d,code):
+ st=q.lstat();assert stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077
+q=code/'package.zip';st=q.lstat();assert stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077
+raw=q.read_bytes();assert hashlib.sha256(raw).hexdigest()==digest
+with zipfile.ZipFile(io.BytesIO(raw)) as z:
+ names=z.namelist();assert len(names)==len(set(names)) and 'cutover_coordinator.py' in names and all(re.fullmatch('[a-z_]+[.]py',n) for n in names)
+ for n in names:
+  q=code/n;st=q.lstat();assert stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077 and q.read_bytes()==z.read(n)
+ assert set(q.name for q in code.iterdir())==set(names)|{'package.zip'}
+source=base64.b64decode(encoded,validate=True);assert hashlib.sha256(source).hexdigest()==pin
+sys.path.insert(0,str(code));g={'__name__':'application_update_prepare','__file__':str(code/'application_update.py'),'PREPARE_TOOL_SHA256':pin};exec(compile(source,'application_update.py','exec'),g);cfg=json.loads(release_json);assert cfg['baseline_code']==digest;g['host'](role,s,cfg)
+'''
+
+def schema_hash(c,ref):
+    js="""const f=require('fs'),p=require('path'),h=require('crypto').createHash('sha256');
+const base='/app/packages/db/prisma';
+function add(q){const s=f.lstatSync(q);if(s.isDirectory()){for(const n of f.readdirSync(q).sort())add(p.join(q,n));}else if(s.isFile()){const b=f.readFileSync(q);h.update(JSON.stringify([p.relative(base,q),b.length]));h.update(b);}else{throw Error('UNEXPECTED_PRISMA_ENTRY');}}
+add(p.join(base,'schema.prisma'));add(p.join(base,'migrations'));console.log(h.digest('hex'));"""
+    args=c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--entrypoint','node',ref,'-e',js]
+    return subprocess.check_output(args,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).strip()
+
+def host(role,s,cfg):
+    need(cfg==validate_release(cfg['baseline_revision'],cfg['release'],cfg['candidate_image'],cfg['baseline_code']),'APP_UPDATE_RELEASE_FORMAT')
+    baseline_code=cfg['baseline_code'];revision=cfg['release'];reference=cfg['candidate_image'];parent=cfg['baseline_revision']
+    import cutover_coordinator as co
+    c,a,engine=co.c,co.a,co.engine
+    d,m,plan,code,_=co.installed(s,baseline_code,role)
+    need(m['SHA']==parent,'APP_UPDATE_BASELINE_REVISION')
+    fd=engine.lock(co.BASE/'deployment.lock')
+    try:
+        co.require_approval(d,s,baseline_code)
+        state=co.load_state(d,role,s,baseline_code);validate_terminal(state,s,role,baseline_code)
+        for phase in (('deploy',) if role=='web' else ('fence','activate','open')):
+            need(not co.unit_active(co.unit(s,role,phase,baseline_code)),'APP_UPDATE_BASELINE_ACTIVE')
+        engine.health(role);co.ops.verify_files(c,plan)
+        if role=='infra':
+            co.infra_candidate(m,plan,True)
+            need(co.candidate_row(plan,co.RUNNER)['Id']==event_id(state,co.RUNNER),'APP_UPDATE_RUNNER_DRIFT')
+            print('APPLICATION_UPDATE_INFRA_BASELINE=PASS',flush=True);return
+        co.shared_health();co.db_identity(m)
+        remote=co.rpc(s,baseline_code,'cutover-status');need(remote['status']=='opened' and remote['systemd_active'] is False,'APP_UPDATE_INFRA_NOT_OPEN')
+        before=c.snapshot(c.D);new=copy.deepcopy(m);new['SHA']=revision;new['IMAGES']['app']=reference
+        # Construct the new baseline from accepted journal IDs, not mutable tags
+        # or the pre-migration container IDs in the original release manifest.
+        for name in (co.WEB,co.WORKER,co.AUTH,co.SIGNER):
+            svc=co.service(plan,name);row=co.candidate_row(plan,name)
+            need(row['Id']==event_id(state,name) and row['State']['Running'],'APP_UPDATE_CONTAINER_DRIFT:'+name)
+            p=co.attempt_prefix(d,baseline_code).with_suffix('.overlays')/(name+'-candidate.json')
+            co.safe(p);need(p.read_bytes()==a.canonical(svc['overlays']['candidate'])+b'\n','APP_UPDATE_BASELINE_OVERLAY_DRIFT')
+            paths=svc['compose_files']+[str(p)];labels=row['Config']['Labels'];need(labels.get('com.docker.compose.project.config_files')==','.join(paths),'APP_UPDATE_BASELINE_LAYERS')
+            new['SERVICES'][name].update(id=row['Id'],image_id=row['Image'],compose_config_files=','.join(paths))
+            new['CONFIGS']['web'][str(p)]=c.file_digest(p)
+        receiver=co.old_row(m,co.RECEIVER);need(receiver['State']['Running'],'APP_UPDATE_RECEIVER_NOT_RUNNING')
+        c.configure(new)
+        configs={name:c.checked_config(name) for name in (co.WEB,co.WORKER,co.AUTH,co.SIGNER,co.RECEIVER)}
+        c.stage(c.D,'app')
+        expected,_=co.rehearsal.candidate_migrations(c,new,plan)
+        ledger=a.ledger_compare(expected,json.loads(co.admin(co.rehearsal.LEDGER)),[]);need(ledger=={'applied':len(expected),'pending':[]},'APP_UPDATE_LEDGER')
+        old_schema=schema_hash(c,m['IMAGES']['app']);new_schema=schema_hash(c,reference)
+        need(len(old_schema)==64 and all(x in '0123456789abcdef' for x in old_schema) and old_schema==new_schema,'APP_UPDATE_SCHEMA_CHANGED')
+        print('APPLICATION_UPDATE_SCHEMA_AND_MIGRATIONS=PASS COUNT='+str(len(expected)),flush=True)
+        with tempfile.TemporaryDirectory(prefix='zb-app-plan-',dir=d) as temp:
+            services=[a.service_plan(c,new,n,P(temp)) for n in (co.AUTH,co.WORKER,co.WEB)]
+        need(all(x['rollback_image']==m['IMAGES']['app'] for x in services),'APP_UPDATE_ROLLBACK_BASELINE')
+        rows=engine.catalog.inventory(m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'])
+        commercial=engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,m['LIVE_CATALOG_REVISION'])
+        c.worker_check(*configs[co.WORKER],commercial_env=commercial);del commercial
+        need(c.snapshot(c.D)==before,'APP_UPDATE_EXISTING_CONTAINER_INVENTORY_CHANGED')
+        counts=co.workloads();print('APPLICATION_UPDATE_WORKLOAD_SAMPLE='+json.dumps(counts,sort_keys=True),flush=True)
+        # A paused checkpoint is deliberately not treated as an active run.
+        doc={'schema':1,'scope':s,'baseline_code':baseline_code,'prepare_tool_sha256':PREPARE_TOOL_SHA256,'baseline_journal_sha256':c.file_digest(co.journal_path(d,'web',baseline_code)),'baseline_revision':parent,'release':revision,'candidate_image':reference,'rollback_image':m['IMAGES']['app'],'services':services,'config_sha256':new['CONFIGS']['web'],'ledger':ledger,'prisma_schema_sha256':new_schema,'worker_release_check':'passed','activation_authorized':False,'workloads_sample':counts}
+        digest=sha(a.canonical(doc));p=d/('application-update-plan-'+digest+'.json')
+        if p.exists():co.safe(p);need(co.read(p)==doc,'APP_UPDATE_PLAN_DRIFT')
+        else:engine.atomic(p,doc)
+        print('APPLICATION_UPDATE_PLAN_SHA256='+digest,flush=True)
+        print('APPLICATION_UPDATE_PREPARED=PASS',flush=True)
+        print('NO_PRODUCTION_SERVICE_OR_DATABASE_CHANGE=YES',flush=True)
+    finally:os.close(fd)
+
+def release_context(engine,m,receipt,web,infra,revision,reference):
+    import coordinator_peer as peer
+    s=peer.scope(receipt['run_id'],receipt['manifest_sha256'],web,infra)
+    r=engine.receipt_path(m).with_suffix('.cutover.json');need(r.is_file() and not r.is_symlink(),'APP_UPDATE_BASELINE_RECEIPT')
+    prior=engine.read(r);need(prior['scope']==s,'APP_UPDATE_BASELINE_RECEIPT_SCOPE')
+    cfg=validate_release(m['SHA'],revision,reference,prior['code_sha256'])
+    return s,cfg
+
+def prepare_remote(engine,m,s,cfg,role):
+    source=P(__file__).read_bytes()
+    args=(role,json.dumps(s,sort_keys=True,separators=(',',':')),cfg['baseline_code'],base64.b64encode(source).decode(),sha(source),json.dumps(cfg,sort_keys=True,separators=(',',':')))
+    engine.ssh(m,role,'sudo /usr/bin/python3 -I -B -c '+shlex.quote(BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args))
+
+def local(engine,m,receipt,web,infra,revision,reference):
+    s,cfg=release_context(engine,m,receipt,web,infra,revision,reference)
+    source_checkout(cfg)
+    for role in ('infra','web'):prepare_remote(engine,m,s,cfg,role)
+
+# Routine staging uses the same engine, checks and overlay planner. It is
+# deliberately separate from activation authorization, not a second deployer.
+STAGE_MODULES=('application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py')
+PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py')
+STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
+role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
+assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
+if operation in ('prepare','bind'):
+ assert re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}/package[.]zip',encoded)
+ q=pathlib.Path(encoded);u=pwd.getpwnam('deploy').pw_uid;d=q.parent.lstat()
+ assert stat.S_ISDIR(d.st_mode) and d.st_uid==u and not d.st_mode&0o077
+ fd=os.open(q,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+ with os.fdopen(fd,'rb') as f:
+  st=os.fstat(f.fileno());assert stat.S_ISREG(st.st_mode) and st.st_uid==u and 0<st.st_size<=2097152
+  raw=f.read(2097153)
+ assert len(raw)<=2097152
+else:raw=base64.b64decode(encoded,validate=True)
+assert hashlib.sha256(raw).hexdigest()==pin
+names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
+assert operation in ('stage','prepare','bind')
+if operation in ('prepare','bind'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py'))
+with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
+ d=pathlib.Path(temp)
+ with zipfile.ZipFile(io.BytesIO(raw)) as z:
+  assert len(z.namelist())==len(names) and set(z.namelist())==names
+  for n in names:(d/n).write_bytes(z.read(n))
+ sys.path.insert(0,temp)
+ import application_update as app
+ if operation=='stage':app.stage_host(role,json.loads(manifest_json),json.loads(release_json),pin)
+ elif operation=='prepare':app.prepare_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
+ else:
+  import application_update_activation as act
+  act.routine_bind_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json),raw)
+'''
+
+def stage_arguments(revision,app,runner):
+    need(isinstance(revision,str) and REV.fullmatch(revision),'UPDATE_RELEASE_SHA')
+    need(app is not None or runner is not None,'UPDATE_IMAGE_REQUIRED')
+    need(app is None or isinstance(app,str) and APP_REF.fullmatch(app),'UPDATE_APP_IMAGE_PIN')
+    need(runner is None or isinstance(runner,str) and RUNNER_REF.fullmatch(runner),'UPDATE_RUNNER_IMAGE_PIN')
+    return {'release':revision,'app':app,'runner':runner}
+
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None):
+    import io,zipfile
+    cfg=stage_arguments(revision,app,runner)
+    preparing=stage_pins is not None
+    binding=prepare_pins is not None
+    need(not (preparing and binding),'UPDATE_PREPARE_OR_BIND')
+    if preparing:validate_stage_pins(cfg,stage_pins)
+    if binding:
+        import application_update_activation as act
+        act.routine_scope(m,cfg,prepare_pins,'0'*64)
+    root=HERE.parents[4]
+    subprocess.run(['git','merge-base','--is-ancestor',revision,'HEAD'],cwd=root,check=True)
+    # Only deployment-tooling work may differ from the accepted source.
+    def git(*args):return subprocess.check_output(['git',*args],cwd=root,text=True).strip()
+    need(git('rev-parse',revision)==revision,'UPDATE_SOURCE_REVISION')
+    changed=git('diff','--name-only','--no-renames',revision,'--').splitlines()+git('ls-files','--full-name','--others','--exclude-standard').splitlines()
+    allowed={'zoe-infra/hosts/zoebuild/deploy.sh','zoe-infra/hosts/zoebuild/README.md','zoe-infra/production/image_retention.py'}
+    need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
+    with io.BytesIO() as b:
+        with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
+            for name in (PREPARE_MODULES if preparing or binding else STAGE_MODULES):
+                info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
+                z.writestr(info,(HERE/name).read_bytes())
+        raw=b.getvalue()
+    for role,key in (('infra','runner'),('web','app')):
+        if not preparing and not binding and cfg[key] is None:continue
+        def command(source):
+            args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),'bind' if binding else 'prepare' if preparing else 'stage',json.dumps(prepare_pins if binding else stage_pins,separators=(',',':')))
+            result='sudo /usr/bin/python3 -I -B -c '+shlex.quote(STAGE_BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args)
+            need(len(result.encode())<120000,'UPDATE_TRANSPORT_PACKAGE_TOO_LARGE');return result
+        if not preparing and not binding:
+            engine.ssh(m,role,command(base64.b64encode(raw).decode()));continue
+        # Same strict host-key and staged SCP pattern as the canonical cutover
+        # package transfer. Never execute from the operator's staging path.
+        import contextlib
+        with tempfile.TemporaryDirectory(prefix='zb-update-transfer-') as tmp:
+            package=P(tmp)/'package.zip';package.write_bytes(raw)
+            remote=engine.ssh(m,role,'umask 077; mktemp -d /tmp/zb-update.XXXXXXXX',False)
+            need(re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}',remote),'UPDATE_REMOTE_STAGING')
+            target=remote+'/package.zip'
+            try:
+                subprocess.run(['scp','-o','StrictHostKeyChecking=yes',str(package),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL)
+                engine.ssh(m,role,command(target))
+            finally:
+                with contextlib.suppress(Exception):engine.ssh(m,role,'rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
+    if binding:
+        act.routine_peer_local(engine,m,cfg,prepare_pins,sha(raw),'bind');return
+    print('UPDATE_PREPARATION_COMPLETE=PASS' if preparing else 'UPDATE_STAGING_COMPLETE=PASS')
+    print('ACTIVATION_AUTHORIZED=NO')
+
+def verify_executor_socket(user):
+    import stat
+    st=P('/run/user/'+str(user.pw_uid)+'/docker.sock').lstat()
+    need(stat.S_ISSOCK(st.st_mode) and st.st_uid==user.pw_uid,'UPDATE_EXECUTOR_SOCKET_OWNER')
+
+def refresh_services(c,m,new,role,names,hashes):
+    import stat
+    for name in names:
+        row=c.inspect(c.D,'container',name);old=m['SERVICES'][name];labels=row['Config']['Labels']
+        for suffix in ('project','service','working_dir'):
+            label='com.docker.compose.'+('project.' if suffix=='working_dir' else '')+suffix
+            need(labels.get(label)==old['compose_'+suffix],'UPDATE_COMPOSE_TOPOLOGY_DRIFT:'+name)
+        files=labels['com.docker.compose.project.config_files'].split(',');base=old['compose_config_files'].split(',')
+        need(files[:len(base)]==base and len(files)==len(set(files)),'UPDATE_COMPOSE_BASE_LAYERS:'+name)
+        for path in files:
+            q=P(path);need(q.is_absolute() and not q.is_symlink() and q.resolve()==q and q.is_file(),'UPDATE_CONFIG_PATH:'+name)
+            h=c.file_digest(q);need(isinstance(h,str) and HEX.fullmatch(h),'UPDATE_CONFIG_HASH:'+name)
+            if path in m['CONFIGS'][role]:need(h==m['CONFIGS'][role][path],'UPDATE_CONFIG_DRIFT:'+name)
+            else:
+                st=q.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022,'UPDATE_UNREVIEWED_OVERLAY:'+name)
+            hashes[path]=h
+        new['SERVICES'][name].update(id=row['Id'],image_id=row['Image'],compose_config_files=','.join(files))
+
+def stage_host(role,m,cfg,tool):
+    import socket,stat
+    import deploy as engine,checks as c,activation as a,runner_admission as admission
+    need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner']),'UPDATE_ARGUMENT_SCOPE')
+    key='app' if role=='web' else 'runner';need(cfg[key] is not None,'UPDATE_ROLE_SCOPE')
+    new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key]
+    # Component/service mapping is structural, never user-supplied shell text.
+    names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+    a.safe_root(engine.BASE,True)
+    fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        c.configure(new);engine.health(role);before=c.snapshot(c.D)
+        # Verify the original reviewed Compose layers and collect additional
+        # live overlay hashes. Observed layers are evidence, not authorization.
+        for path,h in m['CONFIGS'][role].items():need(c.file_digest(P(path))==h,'UPDATE_BASE_CONFIG_DRIFT:'+P(path).name)
+        hashes=dict(m['CONFIGS'][role]);retained={}
+        refresh_services(c,m,new,role,names,hashes)
+        c.configure(new);c.stage(c.D,key)
+        with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
+            plans=[a.service_plan(c,new,name,P(temp),media=role=='web') for name in names]
+            if role=='web':a.media_image_probe(c,cfg[key])
+        if role=='web':
+            candidate=schema_hash(c,cfg[key]);need(HEX.fullmatch(candidate),'UPDATE_PRISMA_FINGERPRINT')
+            for svc in plans:need(schema_hash(c,svc['rollback_image'])==candidate,'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED')
+            retained['prisma_schema_and_migrations_sha256']=candidate
+            # Receiver/signer identity is recorded, not silently promoted.
+            for name in m['WEB_NAMES']:
+                if name not in names:
+                    row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+        else:
+            svc=plans[0];row=c.inspect(c.D,'container',svc['name'])
+            admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
+            user,executor=a.rootless(c,'zoebuild-exec');retained['rootless_uid']=user.pw_uid
+            verify_executor_socket(user)
+            # Run candidate code in a disposable, isolated Linux process.
+            subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','512m','--user',f'{user.pw_uid}:{user.pw_gid}','--tmpfs','/tmp:rw,nosuid,nodev,mode=1777','--entrypoint','node',cfg[key],'--import=tsx','dist/runtimeWorkspaceSmoke.js'],check=True,stdin=subprocess.DEVNULL,timeout=90)
+        need(all(c.file_digest(P(path))==h for path,h in hashes.items()),'UPDATE_COMPOSE_CHANGED_DURING_STAGE')
+        need(c.snapshot(c.D)==before,'UPDATE_RUNNING_INVENTORY_CHANGED')
+        proof={'schema':1,'role':role,'host':m['HOSTS'][role][1],'baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'tool_sha256':tool,'services':plans,'config_sha256':hashes,'retained':retained,'activation_authorized':False}
+        pin=sha(a.canonical(proof));d=engine.BASE/'update-staging'
+        if not d.exists():d.mkdir(mode=0o700)
+        a.safe_root(d,True);path=d/(pin+'.json')
+        if path.exists():a.safe_root(path);need(engine.read(path)==proof,'UPDATE_STAGE_PROOF_DRIFT')
+        else:engine.atomic(path,proof)
+        print('UPDATE_STAGE_PROOF='+json.dumps(proof,sort_keys=True),flush=True)
+        print('UPDATE_STAGE_SHA256='+pin,flush=True)
+        print('UPDATE_STAGE_ROLE=PASS '+role,flush=True)
+    finally:os.close(fd)
+
+def validate_stage_pins(cfg,pins):
+    need(isinstance(pins,dict) and set(pins)=={'web','infra'},'UPDATE_STAGE_PIN_SCOPE')
+    for role,key in (('web','app'),('infra','runner')):
+        pin=pins[role]
+        need((pin is None and cfg[key] is None) or (cfg[key] is not None and isinstance(pin,str) and HEX.fullmatch(pin)),'UPDATE_STAGE_PIN_REQUIRED:'+role)
+
+
+def read_stage(engine,a,m,cfg,role,pin):
+    d=engine.BASE/'update-staging';a.safe_root(d,True)
+    path=d/(pin+'.json');a.safe_root(path);doc=engine.read(path)
+    need(set(doc)=={'schema','role','host','baseline_manifest_sha256','release','tool_sha256','services','config_sha256','retained','activation_authorized'} and sha(a.canonical(doc))==pin and doc['schema']==1 and doc['role']==role and doc['host']==m['HOSTS'][role][1] and doc['baseline_manifest_sha256']==sha(a.canonical(m)) and doc['release']==cfg and isinstance(doc['tool_sha256'],str) and HEX.fullmatch(doc['tool_sha256']) and doc['activation_authorized'] is False,'UPDATE_STAGED_RECEIPT_IDENTITY')
+    return doc
+
+
+def compare_stage(doc,plans,hashes,retained):
+    need(doc['services']==plans and doc['config_sha256']==hashes and doc['retained']==retained,'UPDATE_STAGED_BASELINE_DRIFT')
+
+
+def component_reference(c,names,key):
+    # For a non-selected component, capture its *current* immutable identity,
+    # never use the original release's obsolete image or promote another image.
+    pattern=APP_REF if key=='app' else RUNNER_REF
+    identities=set()
+    for name in names:
+        row=c.inspect(c.D,'container',name);image=c.inspect(c.D,'image',row['Image'])
+        refs=[r for r in image.get('RepoDigests',[]) if pattern.fullmatch(r)]
+        rev=(image.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')
+        need(len(refs)==1 and isinstance(rev,str) and REV.fullmatch(rev) and image['Id']==row['Image'] and image['Os']=='linux' and image['Architecture']=='amd64','UPDATE_RETAINED_COMPONENT_IDENTITY:'+name)
+        identities.add((refs[0],rev))
+    need(len(identities)==1,'UPDATE_RETAINED_COMPONENT_MIXED_IMAGES')
+    return next(iter(identities))
+
+
+def prepare_web(c,a,co,new,selected,configs,plans):
+    import rehearsal,application_update_activation as act
+    expected=a.migration_inventory(c,new['IMAGES']['app'])
+    # Explicit read-only snapshot, bounded statement/lock time, no DDL or writes.
+    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+co.WORKLOAD_SQL+"; ROLLBACK;"
+    lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
+    ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
+    ledger=a.ledger_compare(expected,json.loads(lines[2]),[])
+    counts=json.loads(lines[3]);need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
+    c.receiver_check()
+    if selected:
+        rows=co.engine.catalog.inventory(new['HOSTS']['web'][1],new['PLATFORM_SYSTEM_ID'])
+        commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
+        c.worker_check(*configs[co.WORKER],commercial_env=commercial);del commercial
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.idle(counts),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected'}
+
+
+def prepare_infra(c,a,co,new,selected,plans,work):
+    import runner_admission as admission
+    svc=plans[0];row=c.inspect(c.D,'container',svc['name']);path=admission.old_path(row)
+    marker=admission.old_marker(path);need(path==admission.HOST and marker is not None,'UPDATE_CANONICAL_ADMISSION_NOT_OPEN')
+    idle=admission.old_snapshot(c,row,True)
+    user,executor=a.rootless(c,'zoebuild-exec');verify_executor_socket(user)
+    before=c.snapshot(executor)
+    if selected:
+        for mode in ('rollback','candidate'):
+            co.ops.exact_service(c,{'services':plans},svc,mode)
+            co.rehearse_image(work,svc,mode)
+    need(c.snapshot(executor)==before and admission.old_marker(path)==marker,'UPDATE_EXECUTOR_OR_ADMISSION_CHANGED')
+    admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
+    return {'rootless_uid':user.pw_uid,'executor_container_count_sample':len(before),'runner_idle_sample':idle,'admission_open':True,'isolated_admission_lifecycle_rehearsal':'passed' if selected else 'not-selected'}
+
+
+def prepare_host(role,m,cfg,tool,pins):
+    import socket
+    import deploy as engine,checks as c,activation as a,cutover_coordinator as co,runner_admission as admission
+    need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner']),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
+    key='app' if role=='web' else 'runner';selected=cfg[key] is not None
+    names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+    a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        staged=read_stage(engine,a,m,cfg,role,pins[role]) if selected else None
+        new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else component_reference(c,names,key)
+        new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role);before=c.snapshot(c.D)
+        hashes=dict(m['CONFIGS'][role]);refresh_services(c,m,new,role,names,hashes);c.configure(new)
+        # Preparation never pulls: staged and rollback images must already exist.
+        need(c.valid_image(c.inspect(c.D,'image',ref),ref),'UPDATE_PREPARED_IMAGE_IDENTITY')
+        with tempfile.TemporaryDirectory(prefix='zb-update-prepare-',dir=engine.BASE) as tmp:
+            work=P(tmp).resolve();plans=[a.service_plan(c,new,name,work,media=role=='web' and selected) for name in names]
+            retained={}
+            if role=='web':
+                candidate=schema_hash(c,ref);need(HEX.fullmatch(candidate) and all(schema_hash(c,x['rollback_image'])==candidate for x in plans),'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED')
+                retained['prisma_schema_and_migrations_sha256']=candidate
+                for name in m['WEB_NAMES']:
+                    if name not in names:
+                        row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+            else:
+                user,_=a.rootless(c,'zoebuild-exec');retained['rootless_uid']=user.pw_uid
+            if staged:compare_stage(staged,plans,hashes,retained)
+            # Full runtime identities are needed later even for components not
+            # being rebuilt. Retained receiver/signer may have appended layers.
+            all_names=m['WEB_NAMES'] if role=='web' else m['INFRA_NAMES']
+            compose_names=[n for n in all_names if n in m['SERVICES'] and n not in names]
+            refresh_services(c,m,new,role,compose_names,hashes);c.configure(new)
+            configs={n:c.checked_config(n) for n in (*names,*compose_names)}
+            baseline={}
+            for name in all_names:
+                row=c.inspect(c.D,'container',name)
+                policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
+                baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
+                if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            need(all(c.file_digest(P(path))==h for path,h in hashes.items()) and c.snapshot(c.D)==before,'UPDATE_PREPARED_BASELINE_CHANGED')
+        proof={'schema':1,'kind':'routine-update-preparation','role':role,'host':m['HOSTS'][role][1],'baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'stage_pins':pins,'tool_sha256':tool,'component_selected':selected,'services':plans,'config_sha256':hashes,'baseline':baseline,'retained':retained,'evidence':evidence,'activation_authorized':False}
+        d=engine.BASE/'update-prepared'
+        if not d.exists():d.mkdir(mode=0o700)
+        a.safe_root(d,True);pin=sha(a.canonical(proof));path=d/(pin+'.json')
+        if path.exists():a.safe_root(path);need(engine.read(path)==proof,'UPDATE_PREPARED_RECEIPT_DRIFT')
+        else:engine.atomic(path,proof)
+        print('UPDATE_PREPARE_EVIDENCE='+json.dumps(evidence,sort_keys=True),flush=True)
+        print('UPDATE_PREPARE_SHA256='+pin,flush=True);print('UPDATE_PREPARE_ROLE=PASS '+role,flush=True)
+    finally:os.close(fd)
+
+
+def stage_selftest():
+    import contextlib, io, socket, types
+    from unittest.mock import patch
+    import deploy as engine,checks as c,activation as a,runner_admission as admission
+    rev='a'*40;app='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64;runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+    cfg=stage_arguments(rev,app,runner)
+    def simulate(role,failure=None):
+        key='app' if role=='web' else 'runner';names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            base=P(tmp).resolve();layer=base/'base.json';layer.write_text('{}');old_hash=sha(layer.read_bytes());extra=base/'extra.json';extra.write_text('{}');m={'HOSTS':{role:['127.0.0.1','fixture']},'SHA':'0'*40,'IMAGES':{},'CONFIGS':{role:{str(layer):old_hash}},'SERVICES':{},'WEB_NAMES':list(names)};rows={};calls=[]
+            for i,name in enumerate(names):
+                e={'id':'1'*64,'image_id':'sha256:'+'2'*64,'compose_project':'fixture','compose_service':name,'compose_working_dir':str(base),'compose_config_files':str(layer)};m['SERVICES'][name]=e
+                rows[name]={'Id':'3'*64,'Image':e['image_id'],'Config':{'Labels':{'com.docker.compose.project':'fixture','com.docker.compose.service':name,'com.docker.compose.project.working_dir':str(base),'com.docker.compose.project.config_files':str(layer)}}}
+            if failure=='topology':rows[names[0]]['Config']['Labels']['com.docker.compose.service']='other'
+            if failure=='config':layer.write_text('changed')
+            snap={'container':('same',True)}
+            def service_plan(c,new,name,work,media=False):
+                assert new['SERVICES'][name]['id']==rows[name]['Id'];calls.append(('plan',name));return {'name':name,'old_image_id':rows[name]['Image'],'rollback_image':'old','candidate_image_id':'new','candidate_image':cfg[key]}
+            def mock_stage(d,k):
+                calls.append(('stage',k))
+                if failure=='image':raise RuntimeError('fixture-image')
+            def snapshot(d):
+                calls.append(('snapshot',));return {'changed':True} if failure=='inventory' and sum(x==('snapshot',) for x in calls)>1 else snap
+            for obj,name,value in ((engine,'BASE',base),(engine,'health',lambda r:None),(a,'safe_root',lambda *a:None),(c,'configure',lambda m:None),(c,'snapshot',snapshot),(c,'inspect',lambda d,k,n:rows[n]),(c,'stage',mock_stage),(a,'service_plan',service_plan),(socket,'gethostname',lambda:'fixture'),(os,'geteuid',lambda:0),(admission,'probe',lambda *args:calls.append(('admission',))),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001,pw_gid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
+            stack.enter_context(patch(__name__+'.verify_executor_socket'))
+            stack.enter_context(patch.object(a,'media_image_probe'))
+            stack.enter_context(patch(__name__+'.schema_hash',side_effect=lambda c,ref:'4'*64 if failure!='schema' or ref!='old' else '5'*64))
+            run=stack.enter_context(patch('subprocess.run'));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            try:stage_host(role,m,cfg,'6'*64)
+            except RuntimeError:
+                assert failure is not None and not list(base.glob('update-staging/*.json'));return
+            assert failure is None
+            proofs=list(base.glob('update-staging/*.json'));assert len(proofs)==1
+            proof=engine.read(proofs[0]);assert proof['activation_authorized'] is False and proof['release']==cfg and len(proof['services'])==len(names) and proofs[0].stem==sha(a.canonical(proof))
+            assert [('stage',key)]==[x for x in calls if x[0]=='stage']
+            assert run.call_count==int(role=='infra')
+            if role=='infra':assert ('admission',) in calls and '--network' in run.call_args.args[0] and 'none' in run.call_args.args[0] and '--read-only' in run.call_args.args[0]
+    simulate('web');simulate('infra')
+    for failure in ('topology','config','image','schema','inventory'):simulate('web',failure)
+    print('UPDATE_STAGING_SELF_TEST=PASS (two host plans, five fail-closed negatives, no SSH/Docker/DB access)')
+
+def prepare_selftest():
+    import contextlib,io,socket,types
+    from unittest.mock import patch
+    import deploy as engine,checks as c,activation as a,cutover_coordinator as co
+    import runner_admission as admission,application_update_activation as act
+    app='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64
+    runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+    ref_by_role={'web':app,'infra':runner};rev='a'*40
+    both=stage_arguments(rev,app,runner)
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('expected prepare rejection')
+    for cfg,pins in ((both,{'web':'1'*64,'infra':'2'*64}), (stage_arguments(rev,app,None),{'web':'1'*64,'infra':None}), (stage_arguments(rev,None,runner),{'web':None,'infra':'2'*64})):
+        validate_stage_pins(cfg,pins)
+    for pins in ({'web':None,'infra':'2'*64},{'web':'bad','infra':'2'*64},{'web':'1'*64,'infra':'2'*64,'extra':None}):reject(lambda:validate_stage_pins(both,pins))
+    reject(lambda:validate_stage_pins(stage_arguments(rev,app,None),{'web':'1'*64,'infra':'2'*64}))
+    def simulate(role,selected,fail=None):
+        key='app' if role=='web' else 'runner';names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+        retained_names=('receiver','shared') if role=='web' else ('appdb',)
+        cfg=both if selected else stage_arguments(rev,None,runner) if role=='web' else stage_arguments(rev,app,None)
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            base=P(tmp).resolve();layer=base/'layer.json';layer.write_text('{}');h=sha(layer.read_bytes())
+            m={'HOSTS':{role:['127.0.0.1','fixture']},'SHA':'0'*40,'IMAGES':{},'CONFIGS':{role:{str(layer):h}},'SERVICES':{},'WEB_NAMES':list(names+retained_names) if role=='web' else [],'INFRA_NAMES':list(names+retained_names) if role=='infra' else []}
+            rows={};plans=[]
+            for i,name in enumerate(names+retained_names):
+                cid=f'{i+1:064x}';image='sha256:'+'d'*64
+                row={'Id':cid,'Image':image,'State':{'Running':True,'StartedAt':'time'},'RestartCount':0,'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}},'Config':{'Labels':{'com.docker.compose.project':'fixture','com.docker.compose.service':name,'com.docker.compose.project.working_dir':str(base),'com.docker.compose.project.config_files':str(layer)}}}
+                rows[name]=row
+                if name in names:
+                    m['SERVICES'][name]={'id':cid,'image_id':image,'compose_project':'fixture','compose_service':name,'compose_working_dir':str(base),'compose_config_files':str(layer)}
+                    plans.append({'name':name,'old_container_id':cid,'old_image_id':image,'rollback_image':'old','candidate_image':ref_by_role[role],'candidate_image_id':'new'})
+            retained={'prisma_schema_and_migrations_sha256':'4'*64,**{n:{'id':rows[n]['Id'],'image_id':rows[n]['Image']} for n in retained_names}} if role=='web' else {'rootless_uid':1001}
+            proof={'schema':1,'role':role,'host':'fixture','baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'tool_sha256':'6'*64,'services':plans,'config_sha256':{str(layer):h},'retained':retained,'activation_authorized':False}
+            pin=sha(a.canonical(proof));pins={'web':'1'*64 if cfg['app'] else None,'infra':'2'*64 if cfg['runner'] else None};pins[role]=pin if selected else None
+            d=base/'update-staging';d.mkdir();engine.atomic(d/(pin+'.json'),dict(proof,activation_authorized=True) if fail=='receipt' else proof)
+            if fail=='container':rows[names[0]]['Id']='9'*64
+            if fail=='config':layer.write_text('changed')
+            snapshots=[]
+            def snapshot(d):
+                snapshots.append(d);return {'changed':True} if fail=='inventory' and len(snapshots)>1 else {'same':True}
+            def plan(c,new,name,work,media=False):
+                out=dict(next(x for x in plans if x['name']==name));out['old_container_id']=rows[name]['Id'];return out
+            def inspect(d,k,n):return rows[n] if k=='container' else {'Id':'new'}
+            for obj,name,value in ((engine,'BASE',base),(engine,'health',lambda r:None),(a,'safe_root',lambda *args:None),(c,'configure',lambda m:None),(c,'snapshot',snapshot),(c,'inspect',inspect),(c,'valid_image',lambda *args:fail!='image'),(c,'checked_config',lambda n:(rows[n],[],{})),(a,'service_plan',plan),(socket,'gethostname',lambda:'fixture'),(os,'geteuid',lambda:0),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
+            stack.enter_context(patch(__name__+'.component_reference',return_value=(ref_by_role[role],rev)))
+            stack.enter_context(patch(__name__+'.schema_hash',return_value='4'*64))
+            web=stack.enter_context(patch(__name__+'.prepare_web',return_value={'ledger':{'applied':2,'pending':[]}}))
+            infra=stack.enter_context(patch(__name__+'.prepare_infra',return_value={'admission_open':True}))
+            stage=stack.enter_context(patch.object(c,'stage',side_effect=AssertionError('must not pull')))
+            run=stack.enter_context(patch('subprocess.run',side_effect=AssertionError('no host access')))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            if fail:
+                reject(lambda:prepare_host(role,m,cfg,'7'*64,pins));assert not list(base.glob('update-prepared/*.json'));return
+            prepare_host(role,m,cfg,'7'*64,pins)
+            files=list(base.glob('update-prepared/*.json'));assert len(files)==1
+            result=engine.read(files[0]);assert result['activation_authorized'] is False and result['stage_pins']==pins and result['component_selected'] is selected and set(result['baseline'])==set(names+retained_names) and files[0].stem==sha(a.canonical(result))
+            assert web.call_count==int(role=='web') and infra.call_count==int(role=='infra') and stage.call_count==run.call_count==0
+    for role in ('web','infra'):
+        simulate(role,True);simulate(role,False)
+    for fail in ('receipt','container','config','image','inventory'):simulate('web',True,fail)
+    # Actual read-only ledger orchestration; no provider or DB access.
+    expected={'first':'a'*64,'second':'b'*64};ledger=[{'name':n,'sha':h,'state':'applied'} for n,h in expected.items()]
+    counts={k:0 for k in act.COUNTS};counts['checkpoints']=2
+    ident={'db':'zoeskoul','major':17,'system_id':'123','primary':True}
+    new={'IMAGES':{'app':app},'PLATFORM_SYSTEM_ID':'123'}
+    with patch.object(a,'migration_inventory',return_value=expected),patch.object(c,'receiver_check') as receiver,patch('subprocess.check_output') as query:
+        def result(identity=ident,rows=ledger,values=counts):return '\n'.join((json.dumps(identity),'on',json.dumps(rows),json.dumps(values)))
+        query.return_value=result();out=prepare_web(c,a,co,new,False,{},[]);assert out['ledger']=={'applied':2,'pending':[]} and out['idle_sample'] is True and receiver.call_count==1
+        assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
+        for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False))):
+            query.return_value=value;reject(lambda:prepare_web(c,a,co,new,False,{},[]))
+    # Real infra preparation sequence uses isolated existing rehearsal helper,
+    # never mutates the actual admission marker or executor inventory.
+    with contextlib.ExitStack() as stack:
+        svc={'name':admission.NAME,'old_image_id':'old'};row={'Id':'running'}
+        for obj,name,value in ((c,'inspect',lambda *args:row),(c,'snapshot',lambda *args:{}),(admission,'old_path',lambda r:admission.HOST),(admission,'old_marker',lambda p:{'mode':0o444}),(admission,'old_snapshot',lambda *args:True),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
+        stack.enter_context(patch(__name__+'.verify_executor_socket'))
+        probe=stack.enter_context(patch.object(admission,'probe'));exact=stack.enter_context(patch.object(co.ops,'exact_service'));rehearse=stack.enter_context(patch.object(co,'rehearse_image'))
+        out=prepare_infra(c,a,co,{},True,[svc],P('/unused'));assert out['isolated_admission_lifecycle_rehearsal']=='passed' and [x.args[-1] for x in rehearse.call_args_list]==['rollback','candidate'] and exact.call_count==2 and probe.call_count==1
+    # Exercise the actual deterministic package transport (no SSH/SCP calls).
+    from unittest.mock import Mock
+    transport=Mock();m={'HOSTS':{'web':['192.0.2.1','web-fixture'],'infra':['192.0.2.2','infra-fixture']}}
+    def ssh(m,role,command,tty=True):
+        calls.append((role,command,tty))
+        if command.startswith('umask'):return '/tmp/zb-update.ABCDEFGH'
+    def git(args,**kw):return rev if args[1]=='rev-parse' else ''
+    calls=[];transport.ssh.side_effect=ssh
+    with patch('subprocess.check_output',side_effect=git),patch('subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
+        stage_local(transport,m,rev,app,runner,{'web':'1'*64,'infra':'2'*64})
+        copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==2 and all('StrictHostKeyChecking=yes' in x for x in copies)
+        assert len(calls)==6 and [r for r,cmd,tty in calls if tty]==['infra','web'] and all(len(cmd.encode())<120000 for _,cmd,_ in calls)
+        assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd for _,cmd,tty in calls if tty)
+    print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')
+
+
+def selftest():
+    compile(BOOTSTRAP,'app-update-bootstrap','exec');compile(STAGE_BOOTSTRAP,'update-stage-bootstrap','exec')
+    parent='a'*40;revision='b'*40;baseline_code='c'*64
+    reference='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'d'*64
+    cfg=validate_release(parent,revision,reference,baseline_code)
+    assert cfg['release']==revision
+    paths=['apps/zoebuild/src/example.ts']
+    validate_source(parent,revision,paths)
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('expected rejection')
+    for args in ((parent,revision,paths+['packages/db/prisma/schema.prisma']),(revision,revision,paths),(parent,parent,paths),(parent,revision,paths+['apps/runner/x.ts'])):reject(lambda:validate_source(*args))
+    for args in ((parent,revision,reference.replace('@sha256:',':'),baseline_code),(parent,revision,reference,'bad'),(parent,parent,reference,baseline_code)):reject(lambda:validate_release(*args))
+    s={'run_id':'a'*64};state={'scope':s,'code_sha256':baseline_code,'role':'web','status':'technical-activation-passed','finished':'now','events':[{'event':'docker-health-passed','details':{'service':'web','mode':'candidate','id':'b'*64}}]}
+    validate_terminal(state,s,'web',baseline_code);assert event_id(state,'web')=='b'*64
+    for changes in ({'status':'running'},{'code_sha256':'d'*64},{'scope':{}},{'role':'infra'},{'finished':None}):reject(lambda:validate_terminal(dict(state,**changes),s,'web',baseline_code))
+    for events in ([],state['events']*2):reject(lambda:event_id(dict(state,events=events),'web'))
+    runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'e'*64
+    for app,r in ((reference,None),(None,runner),(reference,runner)):assert stage_arguments(revision,app,r)['release']==revision
+    for app,r in ((None,None),(runner,None),(None,reference),(reference.split('@')[0]+':latest',None)):reject(lambda:stage_arguments(revision,app,r))
+    stage_selftest();prepare_selftest()
+    print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')

@@ -168,7 +168,12 @@ async function main(){
       const gateway=createAuthorityGateway({handleAuthority:authority.handlePrivateRunnerAuthority,authorityHost:process.env.ZOEBUILD_INTERNAL_AUTHORITY_HOST,privateOnly:production,tlsOptions});
       try{await new Promise((ok,no)=>{gateway.once('error',no);gateway.listen(33004,production?'0.0.0.0':'127.0.0.1',ok);});}catch(error){await db.$disconnect();throw error;}
       console.log('ZOEBUILD_PRIVATE_AUTHORITY=READY PORT=33004');
-      let stopping=false;const shutdown=()=>{if(stopping)return;stopping=true;gateway.close(async()=>{await db.$disconnect();process.exit(0);});gateway.closeIdleConnections();};
+      let stopping=false;const shutdown=async()=>{
+        if(stopping)return;stopping=true;
+        if(!production){gateway.close(async()=>{await db.$disconnect();process.exit(0);});gateway.closeIdleConnections();return;}
+        try{await serviceConfig.stopAuthorityService(gateway,()=>db.$disconnect());process.exit(0);}
+        catch{process.exitCode=1;}
+      };
       process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);return;
     }
     phase='worker';

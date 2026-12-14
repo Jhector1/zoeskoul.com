@@ -45,5 +45,18 @@ async function checkAuthority(host){
   req.setTimeout(5000,()=>req.destroy(Error('AUTHORITY_HEALTH_TIMEOUT')));req.on('error',no);req.end('{}');
  });
 }
-module.exports={authorityAddress,readAuthorityTls,assertServiceStorage,startHeartbeat,checkHeartbeat,checkAuthority};
+// Authority shutdown is distinct from the generation supervisor. Keep the
+// process alive until both accepted HTTP handlers and Prisma disconnection
+// settle; report which phase is stalled without logging request data.
+async function stopAuthorityService(gateway,disconnect,report=console.log){
+ let stage='http-drain',timer;const started=Date.now();
+ const progress=()=>report('ZOEBUILD_PRIVATE_AUTHORITY=DRAINING '+JSON.stringify({stage,elapsedMs:Date.now()-started,...gateway.authorityDrainStatus()}));
+ try{
+  const drain=gateway.drainAuthority();progress();timer=setInterval(progress,10_000);
+  await drain;stage='database-disconnect';progress();await disconnect();
+  report('ZOEBUILD_PRIVATE_AUTHORITY=STOPPED');
+ }catch(error){report('ZOEBUILD_PRIVATE_AUTHORITY=STOP_FAILED STAGE='+stage);throw error;}
+ finally{clearInterval(timer);}
+}
+module.exports={authorityAddress,readAuthorityTls,assertServiceStorage,startHeartbeat,checkHeartbeat,checkAuthority,stopAuthorityService};
 if(require.main===module){Promise.resolve().then(()=>{if(process.argv[2]==='worker-health')return checkHeartbeat();if(process.argv[2]==='authority-health')return checkAuthority(process.env.ZOEBUILD_INTERNAL_AUTHORITY_HOST);throw Error('INVALID_HEALTH_MODE');}).catch(()=>{process.exitCode=1;});}
