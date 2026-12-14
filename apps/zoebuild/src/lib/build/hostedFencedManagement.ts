@@ -82,9 +82,9 @@ export async function manageHostedPublication(req:Request,ctx:{params:Promise<{b
   if(!owned)return fail("BUILD_PROJECT_NOT_FOUND",404);
   const selected=productionHostedSelection(projectId,process.env);
   if(!selected)return fail("BUILD_HOSTING_UNAVAILABLE",503);
-  const origin=new URL(req.url).origin;
-  const production=productionHostedRequest(origin,projectId,process.env);
-  if(!production||!productionHostedScope(projectId,access.userId,process.env))return fail("BUILD_FORBIDDEN",403);
+  if(!productionHostedScope(projectId,access.userId,process.env))return fail("BUILD_FORBIDDEN",403);
+  const production=productionHostedRequest(req,projectId,process.env);
+  if(!production)return fail("BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH",403);
   const s:Scope={ownerId:access.userId,projectId,publicOrigin:production.publicOrigin,controlOrigin:production.controlOrigin};
   const current=await snapshot(s);
   if(req.method==="GET")return reply({ok:true,history:current.history});

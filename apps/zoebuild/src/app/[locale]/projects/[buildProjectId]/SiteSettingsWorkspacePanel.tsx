@@ -187,7 +187,7 @@ export default function SiteSettingsWorkspacePanel(props: {
 }
 
 function DomainsPublishingSettings() {
-  const {deployment, message, privateManagementAvailable, checking, publishing, managing, publish} = useProjectPublishing();
+  const {deployment, message, privateManagementAvailable, checking, publishing, managing, publishBlocked, publishBlockReason, publish} = useProjectPublishing();
   const busy = publishing || managing;
   return <section className={styles.page} aria-label="Domains and publishing">
     <span className="zb-commerce-kicker">Domains &amp; publishing</span>
@@ -200,7 +200,7 @@ function DomainsPublishingSettings() {
         {message ? <p role="status">{message}</p> : null}
         <div className={styles.publishActions}>
           {deployment?.publicUrl ? <a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noreferrer">View site</a> : null}
-          {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking} onClick={()=>void publish()}>{publishing ? "Publishing…" : "Publish"}</button> : null}
+          {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking || publishBlocked} title={publishBlockReason??undefined} onClick={()=>void publish()}>{publishing ? "Publishing…" : "Publish"}</button> : null}
         </div>
       </section>
       <section className={styles.publishCard} aria-label="Domains">

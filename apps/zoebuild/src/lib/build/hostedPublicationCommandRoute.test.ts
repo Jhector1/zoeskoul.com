@@ -12,9 +12,9 @@ vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./hostedPublicationCommand",()=>({enqueueHostedPublication:h.enqueue}));
 import {handleHostedPublicationCommand} from "./hostedPublicationCommandRoute";
 const projectId="project-fixture",ownerId="owner-fixture";
-const env={NODE_ENV:"production",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com"};
+const env={NODE_ENV:"production",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com",APP_ORIGIN:"https://build.example.com",ZOEBUILD_EDITOR_ORIGIN:"https://build.example.com"};
 const original={...process.env};
-const req=(origin="https://build.example.com",body?:string)=>new Request(origin+"/publish",{method:"POST",...(body!==undefined?{body}:{})});
+const req=(origin="https://build.example.com",body?:string,internal=false)=>new Request((internal?"http://127.0.0.1:3000":origin)+"/publish",{method:"POST",headers:{host:new URL(origin).host,"x-forwarded-host":new URL(origin).host,"x-forwarded-proto":"https",origin},...(body!==undefined?{body}:{})});
 const command={id:"command-fixture",status:"queued",sourceVersion:1,errorCode:null};
 beforeEach(()=>{Object.assign(process.env,env);for(const m of Object.values(h))m.mockReset();h.access.mockResolvedValue({userId:ownerId,entitlements:["build_publish"]});h.sameOrigin.mockReturnValue(true);h.feature.mockResolvedValue(null);h.rate.mockResolvedValue({ok:true});h.enqueue.mockResolvedValue(command);h.owned.mockImplementation(async({where})=>where.id===projectId&&where.codeProject.ownerId===ownerId?{id:projectId}:null);});
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
@@ -30,3 +30,11 @@ test("a second customer can enqueue only their own project",async()=>{
  assert.equal(h.enqueue.mock.calls.length,1);
 });
 test("rate limit and service errors do not claim publication",async()=>{h.rate.mockResolvedValue({ok:false});assert.equal((await handleHostedPublicationCommand(req(),projectId)).status,429);assert.equal(h.enqueue.mock.calls.length,0);h.rate.mockResolvedValue({ok:true});h.enqueue.mockRejectedValue(Error("internal secret"));const r=await handleHostedPublicationCommand(req(),projectId);assert.equal(r.status,503);assert.deepEqual(await r.json(),{ok:false,code:"BUILD_HOSTED_PUBLICATION_COMMAND_UNAVAILABLE"});});
+
+test("queues publication through canonical ingress even with an internal listener URL",async()=>{
+ const r=await handleHostedPublicationCommand(req(undefined,undefined,true),projectId);
+ assert.equal(r.status,202);assert.equal(h.enqueue.mock.calls.length,1);
+ h.sameOrigin.mockReturnValue(false);
+ assert.equal((await handleHostedPublicationCommand(req(undefined,undefined,true),projectId)).status,403);
+ assert.equal(h.enqueue.mock.calls.length,1);
+});

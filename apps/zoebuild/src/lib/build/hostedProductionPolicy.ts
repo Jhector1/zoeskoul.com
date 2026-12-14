@@ -1,3 +1,5 @@
+import {isNativePreviewEditorIngress,resolveNativePreviewEditorConfig} from "./reactPreviewApplicationOrigin";
+
 // Global production infrastructure policy. Ownership is always established by the caller's database read; this module never grants ownership.
 export type HostedEnv=Readonly<Record<string,string|undefined>>;
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
@@ -30,9 +32,19 @@ export function productionHostedUiAllowed(projectId:string,userId:string|null|un
   const p=productionHostedScope(projectId,userId,env);
   return !!p && stackId==="tanstack-start-v1";
 }
-export function productionHostedRequest(origin:string,projectId:string,env:HostedEnv){
+/** Next may reconstruct request.url using its private listener. The editor
+ * ingress already validates the fixed Host and forwarded protocol; reuse that
+ * boundary, never derive hosting authority from a request-supplied origin.
+ * Mutation callers must still perform their independent CSRF and owner checks. */
+export function productionHostedRequest(request:Request,projectId:string,env:HostedEnv){
   const p=productionHostedSelection(projectId,env);
-  return p?.controlOrigin===origin?p:null;
+  if(!p||env.APP_ORIGIN!==p.controlOrigin)return null;
+  try{
+    const editor=resolveNativePreviewEditorConfig(env);
+    if(editor.editorOrigin!==p.controlOrigin)return null;
+    const ingress={host:request.headers.get("host"),forwardedHost:request.headers.get("x-forwarded-host"),forwardedProto:request.headers.get("x-forwarded-proto")};
+    return ingress.forwardedProto==="https"&&isNativePreviewEditorIngress(ingress,editor)?p:null;
+  }catch{return null;}
 }
 export function productionControlArgs(projectId:string,operation:"admit-runtime"|"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"){
   if(!ID.test(projectId)||projectId.startsWith("-")||!["admit-runtime","fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime"].includes(operation))throw new Error("PRODUCTION_CONTROL_INPUT_INVALID");

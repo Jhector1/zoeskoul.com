@@ -18,7 +18,8 @@ export async function handleHostedPublicationCommand(req:Request,projectId:strin
   const owned=await prisma.buildProject.findFirst({where:{id:projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:access.userId,archivedAt:null}},select:{id:true}});
   if(!owned)return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
   if(!productionHostedSelection(projectId,process.env))return reply({ok:false,code:"BUILD_HOSTING_UNAVAILABLE"},503);
-  if(!productionHostedRequest(new URL(req.url).origin,projectId,process.env)||!productionHostedScope(projectId,access.userId,process.env))return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
+  if(!productionHostedScope(projectId,access.userId,process.env))return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
+  if(!productionHostedRequest(req,projectId,process.env))return reply({ok:false,code:"BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH"},403);
   const denial=await checkV1Feature(access.userId,"publish");if(denial)return reply({ok:false,code:denial.code},denial.status);
   const limited=await rateLimit(`zoebuild-hosted-command:${access.userId}:${projectId}`,{bucket:"zoebuild-hosted-command",limit:12,window:"1 h"});
   if(!limited.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);

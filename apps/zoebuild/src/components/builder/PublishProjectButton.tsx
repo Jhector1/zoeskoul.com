@@ -1,5 +1,7 @@
 "use client";
 
+import {publicationCommandInProgress, type PublicationCommandStatus} from "./publicationCommandState";
+
 import {
   ProjectPublishIcon,
 } from "./ProjectTopbarIcons";
@@ -24,10 +26,10 @@ export type PublishedDeploymentView =
     hostname?: string;
   }>;
 
-type HostedCommandView={id:string;sourceVersion:number;status:"queued"|"running"|"succeeded"|"failed"|"canceled";errorCode:string|null};
+type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null};
 type HistoryView={releases:readonly {deploymentId:string;sourceVersion:number;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;pending?:{operationId:string;action:string}|null};
 function historyMessage(state:HistoryView) {
-  if(state.command?.status==="queued"||state.command?.status==="running")return "Publication is running on the backend. Refresh Deployments for its status.";
+  if(publicationCommandInProgress(state.command?.status))return "Publication is running on the backend. Refresh Deployments for its status.";
   if(state.command?.status==="failed")return state.pending?"Publication needs reconciliation. No automatic redispatch was performed.":"Publication failed. You may retry if no publication operation was created.";
   if(state.pending) return "Publication pending. Recover the exact operation before starting another.";
   if(state.fenced) return state.active ? `Committed deployment v${state.active.sourceVersion}` : "Site unpublished";
@@ -35,7 +37,7 @@ function historyMessage(state:HistoryView) {
 }
 type PublishPayload =
   | {ok:true;state:"committed";deployment:unknown}
-  | {ok:true;state:"queued"|"running"|"succeeded"|"failed"|"canceled";command:HostedCommandView}
+  | {ok:true;state:PublicationCommandStatus;command:HostedCommandView}
   | {
       ok: true;
 
@@ -54,6 +56,7 @@ type PublishPayload =
 function privatePublishMessage(code?: string): string {
   switch (code) {
     case "BUILD_FORBIDDEN": return "Publishing is not authorized for this project revision.";
+    case "BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH": return "Publishing could not verify the editor connection. Refresh deployments; if this persists, contact support.";
     case "BUILD_HOSTING_UNAVAILABLE":
     case "BUILD_STANDALONE_HOSTING_NOT_READY": return "Production hosting is unavailable.";
     case "BUILD_FENCED_OPERATION_PENDING": return "Publication pending. Open Deployments to recover the existing operation.";
@@ -119,10 +122,13 @@ function usePublishingController(
   async function fetchHistory(signal?:AbortSignal):Promise<HistoryView|null> {
     if (!canReadPrivate()) return null;
     const response=await fetch(managementUrl,{credentials:"same-origin",cache:"no-store",signal});
-    if ([400,401,403,404,405,410].includes(response.status)) throw new PublishingHistoryUnavailable();
+    if ([400,401,403,404,405,410].includes(response.status)) {
+      const error=await response.json().catch(()=>null);
+      throw new PublishingHistoryUnavailable(error?.code==="BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH"?privatePublishMessage(error.code):"Publishing management is unavailable.");
+    }
     if (!response.ok) {
       const error=await response.json().catch(()=>null);
-      if(error?.code==="BUILD_HOSTING_UNAVAILABLE")throw new PublishingHistoryUnavailable();
+      if(error?.code==="BUILD_HOSTING_UNAVAILABLE")throw new PublishingHistoryUnavailable("Production hosting is unavailable.");
       return null;
     }
     const payload=await response.json();
@@ -155,7 +161,7 @@ function usePublishingController(
       try{state=await fetchHistory(controller.signal);}
       catch(error){
         if(!current())return;
-        if(error instanceof PublishingHistoryUnavailable){setChecking(false);setManagementMessage("Publishing management is unavailable.");setMessage("Publishing management is unavailable.");return;}
+        if(error instanceof PublishingHistoryUnavailable){setChecking(false);setManagementMessage(error.message);setMessage(error.message);return;}
         state=null;
       }
       if (!current()) return;
@@ -185,7 +191,7 @@ function usePublishingController(
         try{state=await fetchHistory(controller.signal);}
         catch(error){
           if(controller.signal.aborted||attempt!==publishAttempt.current)return;
-          if(error instanceof PublishingHistoryUnavailable){setHistory(null);setPrivateManagementAvailable(false);setManagementMessage("Publishing management is unavailable.");return;}
+          if(error instanceof PublishingHistoryUnavailable){setHistory(null);setPrivateManagementAvailable(false);setManagementMessage(error.message);setMessage(error.message);return;}
           state=null;
         }
         if(controller.signal.aborted||attempt!==publishAttempt.current)return;
@@ -247,8 +253,10 @@ function usePublishingController(
     } finally {operation.current=false;setManaging(false);}
   }
 
+  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : null) : null;
+  const publishBlocked=publishBlockReason!==null;
   async function publish() {
-    if (operation.current || (fencedProject && (!history || history.pending || (history.command && ["queued","running"].includes(history.command.status))))) {
+    if (operation.current || publishBlocked) {
       return;
     }
 
@@ -325,7 +333,7 @@ function usePublishingController(
 
   return { publishing, deployment, message, publishError, history, managing, managementMessage, checking,
     privateManagementAvailable: props.privateHydrationAllowed===true && (fencedProject || privateManagementAvailable || history !== null),
-    publishBlocked: fencedProject && (checking || !history || !!history.pending || (!!history.command && history.command.status!=="failed")),
+    publishBlocked, publishBlockReason,
     refreshHistory, manage, publish };
 }
 
@@ -376,7 +384,7 @@ export function PrivateDeploymentHistory() {
 }
 
 export function PublishProjectButton({initialRevisionPending=false}:Readonly<{initialRevisionPending?:boolean}>={}) {
-  const {publishError, deployment, publishing, managing, publishBlocked, publish} = useProjectPublishing();
+  const {publishError, deployment, publishing, managing, publishBlocked, publishBlockReason, publish} = useProjectPublishing();
   const siteLabel = "View site";
   return (
     <div
@@ -410,7 +418,7 @@ export function PublishProjectButton({initialRevisionPending=false}:Readonly<{in
         type="button"
         className="zb-project-publish-button"
         disabled={initialRevisionPending || publishing || managing || publishBlocked}
-        title={initialRevisionPending?"Publish is available after the first verified version is saved.":undefined}
+        title={initialRevisionPending?"Publish is available after the first verified version is saved.":publishBlockReason??undefined}
         onClick={()=>{if(!initialRevisionPending)void publish();}}
       >
           <ProjectPublishIcon className="zb-project-publish-icon" />
