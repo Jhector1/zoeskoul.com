@@ -31,11 +31,13 @@ function need(ok:unknown,code="APP_DATABASE_VERIFICATION_DISPATCH_DENIED"):asser
  * Provisioning, runtime credentials and promotion require current owned
  * resource, operation and journal authority on both services.
  * A failed/ambiguous attempt is never replayed. */
-export async function prepareOwnedStandaloneDraftMigration(input:Parameters<typeof prepareOwnedStandaloneDraftDependencies>[0]) {
+export async function prepareOwnedStandaloneDraftMigration(input:Parameters<typeof prepareOwnedStandaloneDraftDependencies>[0]&Readonly<{assertDatabaseAuthorization:()=>Promise<void>}>) {
  input=Object.freeze({...input,access:Object.freeze({...input.access,entitlements:Object.freeze([...input.access.entitlements])})});
  const client=input.client;
+ await input.assertDatabaseAuthorization();
  const prepared=await prepareOwnedStandaloneDraftDependencies(input);
  need(prepared.state==="dependencies-prepared-unverified"&&prepared.workspaceSha256===candidateCommitRequestDigest(prepared.workspace));
+ const assertAuthorizedCandidate=async()=>{await input.assertDatabaseAuthorization();await prepared.assertCurrent();};
  const request=prepared.request;
  const commerceRequired=prepared.verificationPlan?.commerceRequired;
  need(!!commerceRequired===(requiresCandidateCommerceVerification(request.files,prepared.specification.requirements.commerce))&&!!commerceRequired===hasCandidateCommerceTransport(request.files),"APP_DATABASE_COMMERCE_PLAN_DENIED");
@@ -52,7 +54,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
  if(copyPlan){try{const {compilePendingAdditiveMigrations}=await import("./standaloneAdditiveMigrationPolicy");compilePendingAdditiveMigrations(request.files,baseline,history);existingDevelopmentEligible=true;}catch{/* Unsupported migrations remain private. */}}
  const snapshotSha256=sha(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}));
  need(snapshotSha256===prepared.snapshotSha256);
- await prepared.assertCurrent();
+ await assertAuthorizedCandidate();
  let started=false;
  let compilerStarted=false;
  function scopedAttempt(attemptId:string){
@@ -61,11 +63,11 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   const authorize=async(candidate:VerificationDatabaseScope)=>{
    try {
     if(candidate.ownerId!==scope.ownerId||candidate.projectId!==scope.projectId||candidate.sourceVersion!==scope.sourceVersion||candidate.attemptId!==scope.attemptId||candidate.snapshotSha256!==scope.snapshotSha256||!standaloneVerificationDatabaseAllowed(scope))return false;
-    await prepared.assertCurrent();
+    await assertAuthorizedCandidate();
     // Match the exact operator-owned project BEFORE allocating. The
     // authority independently enforces the same identity at handoff.
     const project=await client.buildProject.findFirst({where:{id:scope.projectId,stackId:"tanstack-start-v1",status:"draft",codeProject:{ownerId:scope.ownerId,visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:scope.sourceVersion}},select:{id:true}});
-    await prepared.assertCurrent();
+    await assertAuthorizedCandidate();
     return project?.id===scope.projectId&&standaloneVerificationDatabaseAllowed(scope);
    }catch{return false;}
   };
@@ -74,9 +76,9 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
  async function executeScopedCompilerPreflight(attemptId:string){
   const scope={ownerId:prepared.ownerId,projectId:prepared.projectId,sourceVersion:prepared.baseVersion,snapshotSha256};
   const assertAuthorized=async()=>{
-   await prepared.assertCurrent();
+   await assertAuthorizedCandidate();
    need(standaloneCompilerIdentityValid({...scope,attemptId})&&await readStandaloneDraftProject(client,scope),"APP_DATABASE_COMPILER_ADMISSION_DENIED");
-   await prepared.assertCurrent();
+   await assertAuthorizedCandidate();
   };
   await assertAuthorized();
   need(!compilerStarted,"APP_DATABASE_COMPILER_ADMISSION_DENIED");compilerStarted=true;
@@ -133,7 +135,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   const [resources,existing]=await Promise.all([readResources(attemptId),client.buildRun.findFirst({where:{id:attemptId},select:{id:true}})]);
   need(resources.length<=1,"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED");
   const resource=resources[0];
-  await prepared.assertCurrent();
+  await assertAuthorizedCandidate();
   if(!resource&&!existing){need(await authorize(scope));return null;}
   if(resource&&!existing&&await readCopyAwaitingMigration(attemptId))return null;
   const bound=boundResource(scope,resource);
@@ -218,6 +220,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
      finally{const released=await releaseTrustedReactProjectPreviewDrainAtRunner({actorKey,buildProjectId:scope.projectId,drainId:drain.drainId});need(released.ok===true,"APP_DATABASE_EXISTING_DATA_COPY_REQUIRED");}
     }
    }
+   need(await authorize(scope));
    const receipt=await executeScopedVerificationMigrationAtRunner({ownerId:scope.ownerId,attemptId,request});
    need(receipt.state==="migration-history-verified"&&receipt.projectId===scope.projectId&&receipt.sourceVersion===scope.sourceVersion&&receipt.attemptId===attemptId&&receipt.snapshotSha256===snapshotSha256);
    need(await readSucceeded(scope,resourceId));
@@ -234,7 +237,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   const browserSha256=sha(JSON.stringify(checks));
   need(plan.browserSha256===browserSha256&&await authorize(scope));
   const journal=await client.buildRun.findFirst({where:{id:`runtime:${attemptId}`},select:{meta:true,status:true,buildProjectId:true,sourceVersion:true,operation:true,provider:true}});
-  await prepared.assertCurrent();
+  await assertAuthorizedCandidate();
   if(!journal)return null;
   need(journal.status==="succeeded"&&journal.buildProjectId===scope.projectId&&journal.sourceVersion===scope.sourceVersion&&journal.operation==="test"&&journal.provider==="zoebuild-verification-runtime-v1","APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");
   const meta=journal.meta;
@@ -290,7 +293,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   const attemptId=syntheticBrowserDebugAttemptId(parentAttemptId),{scope,authorize}=scopedAttempt(attemptId);
   const marker={parentAttemptId,executionId:input.executionId,checkpointSha256:prepared.checkpointSha256,operationId:prepared.operationId};
   need(await authorize(scope));
-  if(await observeClosedSyntheticBrowserDebug(client,scope,marker)){await prepared.assertCurrent();return undefined;}
+  if(await observeClosedSyntheticBrowserDebug(client,scope,marker)){await assertAuthorizedCandidate();return undefined;}
   const assertAuthorized=async()=>{await args.assertFunding();need(await authorize(scope)&&await readSyntheticDebugAdmission(client,scope,marker),"APP_DATABASE_BROWSER_DEBUG_RECONCILIATION_REQUIRED");};
   const admin=configuredStandaloneDatabaseAdmin(process.env);await verifyStandaloneDatabaseAdmission(client,admin);
   need(await authorize(scope)&&!await client.buildResource.findFirst({where:resourceWhere(attemptId),select:{id:true}})&&!await client.buildRun.findFirst({where:{id:attemptId},select:{id:true}}),"APP_DATABASE_BROWSER_DEBUG_RECONCILIATION_REQUIRED");
@@ -313,7 +316,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
    nextCommand:async observation=>{latest={...observation,jpeg:null};return agent.nextCommand(observation);}});
   need(result.snapshotSha256===scope.snapshotSha256&&result.attemptId===attemptId,"APP_DATABASE_BROWSER_DEBUG_RECONCILIATION_REQUIRED");
   await agent.confirmClosed();
-  await prepared.assertCurrent();
+  await assertAuthorizedCandidate();
   need(latest,"APP_DATABASE_BROWSER_DEBUG_RECONCILIATION_REQUIRED");
   return Object.freeze({attemptId,observation:latest});
  }
@@ -324,7 +327,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
  async function issueScopedDevelopmentMigration(verificationAttemptId:string,browserChecks:unknown,developmentAttemptId:string){
   const verified=await observeScopedRuntime(verificationAttemptId,browserChecks);
   need(verified,"APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");
-  await prepared.assertCurrent();
+  await assertAuthorizedCandidate();
   const {issueInitialDevelopmentMigrationTicket,issueTrustedDevelopmentMigrationTicket}=await import("./standaloneDevelopmentMigrationAuthority");
   if(copyPlan){need(existingDevelopmentEligible);return issueTrustedDevelopmentMigrationTicket(client,prepared,input.executionId,developmentAttemptId);}
   return issueInitialDevelopmentMigrationTicket(client,prepared,input.executionId,developmentAttemptId);
@@ -336,7 +339,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   need(!copyPlan||existingDevelopmentEligible,"APP_DATABASE_EXISTING_DATA_DEVELOPMENT_APPLY_REQUIRED");
   const verified=await observeScopedRuntime(attemptId,browserChecks);
   need(verified,"APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");
-  await prepared.assertCurrent();
+  await assertAuthorizedCandidate();
   const {issueStandalonePromotionProof,assertStandalonePromotionWorkspace}=await import("./standaloneVerifiedSourcePromotion");
   const proof=issueStandalonePromotionProof({ownerId:prepared.ownerId,buildProjectId:prepared.projectId,operationId:prepared.operationId,baseVersion:prepared.baseVersion,executionId:input.executionId,editsSha256:prepared.editsSha256,checkpointContentSha256:prepared.checkpointSha256,
     attemptId,resourceId:verified.resourceId,snapshotSha256,workspaceSha256:prepared.workspaceSha256,specification:prepared.specification,history,
@@ -346,7 +349,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   assertStandalonePromotionWorkspace(commit,workspace);
   const {saveBuildProjectSourceCommand,promoteInitialBuildProjectSourceCommand}=await import("@zoeskoul/build-application");
   const {createPrismaBuildProjectSourceWriter}=await import("./saveBuildProjectSource");
-  await prepared.assertCurrent();
+  await assertAuthorizedCandidate();
   const writer=createPrismaBuildProjectSourceWriter(client,{agentCommit:commit});
   // The first independently verified database application uses the same initial
   // source command; existing-data evolution retains the positive-version CAS.
@@ -360,7 +363,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
   * promotion; ambiguous or unfinished DDL remains fenced. */
  async function assertScopedInitialDevelopmentAdmission(verificationAttemptId:string,developmentAttemptId:string,checkOwner:()=>Promise<void>){
   const scope={ownerId:prepared.ownerId,projectId:prepared.projectId,sourceVersion:prepared.baseVersion};
-  await checkOwner();await prepared.assertCurrent();
+  await checkOwner();await assertAuthorizedCandidate();
   const {developmentMigrationAuthorityKey}=await import("./standaloneDevelopmentMigrationTicket");
   const recoveryGeneration=await resolveStandaloneRecoveryGeneration(client,{...scope,snapshotSha256,operationId:input.operationId},prepared.verificationPlan);
   need(!!developmentMigrationAuthorityKey(process.env)&&(!prepared.savedHasMigrationSql||existingDevelopmentEligible)&&approvedStandaloneDevelopmentApplyAttempt({...scope,snapshotSha256,verificationAttemptId,requested:true,resume:true,planAttemptSha256:prepared.verificationPlan?.planAttemptSha256,recoveryGeneration})===developmentAttemptId&&await readStandaloneDraftProject(client,scope),"APP_DATABASE_DEVELOPMENT_APPLY_DENIED");
@@ -370,7 +373,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
    const admin=configuredStandaloneDatabaseAdmin(process.env);
    const binding=await client.$transaction(tx=>lockDevelopmentMigrationReadiness(tx,{...scope,snapshotSha256,history,applicationSystemId:admin.fence.applicationSystemId}));
    need(binding.id===`development:${developmentAttemptId}`&&JSON.stringify(binding.expected.baseline)===JSON.stringify(baseline),"APP_DATABASE_DEVELOPMENT_MIGRATION_RECONCILIATION_REQUIRED");
-   await checkOwner();await prepared.assertCurrent();
+   await checkOwner();await assertAuthorizedCandidate();
    return {kind:"promotion-only" as const,binding};
   }
   need(!await hasBlockingDevelopmentMigration(client,scope.projectId,scope.sourceVersion),"APP_DATABASE_DEVELOPMENT_MIGRATION_RECONCILIATION_REQUIRED");
@@ -379,7 +382,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
  async function applyScopedInitialDevelopment(verificationAttemptId:string,browserChecks:unknown,developmentAttemptId:string,checkOwner:()=>Promise<void>,beforePromotion:()=>Promise<void>){
   const scope={ownerId:prepared.ownerId,projectId:prepared.projectId,sourceVersion:prepared.baseVersion};
   const approved=async()=>approvedStandaloneDevelopmentApplyAttempt({...scope,snapshotSha256,verificationAttemptId,requested:true,resume:true,planAttemptSha256:prepared.verificationPlan?.planAttemptSha256,recoveryGeneration:await resolveStandaloneRecoveryGeneration(client,{...scope,snapshotSha256,operationId:input.operationId},prepared.verificationPlan)})===developmentAttemptId;
-  const current=async()=>{await checkOwner();await prepared.assertCurrent();need(await approved()&&(!prepared.savedHasMigrationSql||existingDevelopmentEligible)&&await readStandaloneDraftProject(client,scope),"APP_DATABASE_DEVELOPMENT_APPLY_DENIED");};
+  const current=async()=>{await checkOwner();await assertAuthorizedCandidate();need(await approved()&&(!prepared.savedHasMigrationSql||existingDevelopmentEligible)&&await readStandaloneDraftProject(client,scope),"APP_DATABASE_DEVELOPMENT_APPLY_DENIED");};
   const verify=async()=>{await current();need(await observeScopedRuntime(verificationAttemptId,browserChecks),"APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");};
   const {hasBlockingDevelopmentMigration,lockDevelopmentMigrationReadiness}=await import("./standaloneDevelopmentMigrationJournal");
   const {ensureDevelopmentDatabase}=await import("@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator");

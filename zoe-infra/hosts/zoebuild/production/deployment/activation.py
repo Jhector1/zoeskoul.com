@@ -33,9 +33,19 @@ MEDIA_FILE='zoebuild-media-r2.json'
 MEDIA_HOST=MEDIA_ROOT/MEDIA_FILE
 MEDIA_TARGET='/home/node/.zoeskoul/secrets/'+MEDIA_FILE
 MEDIA_UID=1000
+GEMINI_FILE='zoebuild-video-gemini.json'
+GEMINI_HOST=MEDIA_ROOT/GEMINI_FILE
+GEMINI_TARGET='/home/node/.zoeskoul/secrets/'+GEMINI_FILE
+GEMINI_SERVICES=('zoebuild','zoebuild-generation-worker')
+SECRET_KINDS=('r2','gemini')
+
+def secret_fields(kind):
+    need(kind in SECRET_KINDS,'MEDIA_SECRET_KIND')
+    return MEDIA_FIELDS if kind=='r2' else {'apiKey':r'[A-Za-z0-9_.-]{20,512}'}
 MEDIA_FIELDS={'accountId':r'[0-9a-f]{32}','bucket':r'[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])','accessKeyId':r'[A-Za-z0-9]{16,128}','secretAccessKey':r'[A-Za-z0-9+/=_-]{16,256}'}
 
-def media_config(raw):
+def media_config(raw,kind="r2"):
+    fields=secret_fields(kind)
     def unique(pairs):
         out={}
         for k,v in pairs:
@@ -44,17 +54,17 @@ def media_config(raw):
     need(0<len(raw)<=4096,'MEDIA_SECRET_SIZE')
     try:v=json.loads(raw,object_pairs_hook=unique)
     except (ValueError,UnicodeError):raise RuntimeError('MEDIA_SECRET_INVALID') from None
-    need(isinstance(v,dict) and set(v)==set(MEDIA_FIELDS) and all(isinstance(v[k],str) and re.fullmatch(p,v[k]) for k,p in MEDIA_FIELDS.items()),'MEDIA_SECRET_INVALID')
+    need(isinstance(v,dict) and set(v)==set(fields) and all(isinstance(v[k],str) and re.fullmatch(p,v[k]) for k,p in fields.items()),'MEDIA_SECRET_INVALID')
     return v
 
-def read_media_secret(path,uid):
+def read_media_secret(path,uid,kind="r2"):
     try:
         fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,'rb') as f:
             st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and 0<st.st_size<=4096,'MEDIA_SECRET_UNSAFE')
             raw=f.read(4097)
     except OSError:raise RuntimeError('MEDIA_SECRET_MISSING_OR_UNREADABLE') from None
-    media_config(raw);return raw
+    media_config(raw,kind);return raw
 
 def media_parent(path):
     # No writable or symlinked ancestor under which an unprivileged user can
@@ -69,13 +79,15 @@ def media_parent(path):
 def media_host_ready():
     media_parent(MEDIA_ROOT);safe_root(MEDIA_STATE_ROOT,True);safe_root(MEDIA_ROOT,True)
     read_media_secret(MEDIA_HOST,MEDIA_UID)
+    if os.path.lexists(GEMINI_HOST):read_media_secret(GEMINI_HOST,MEDIA_UID,"gemini")
 
-def install_media_secret(host,staging):
+def install_media_secret(host,staging,kind="r2"):
+    secret_fields(kind)
     import fcntl
     need(os.geteuid()==0 and socket.gethostname()==host,'MEDIA_PROVISION_HOST')
     need(re.fullmatch(r'/tmp/zb-media\.[A-Za-z0-9]{8}/secret.json',staging),'MEDIA_PROVISION_STAGING')
     path=P(staging);uid=pwd.getpwnam('deploy').pw_uid;st=path.parent.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o700,'MEDIA_PROVISION_STAGING_DIR')
-    raw=read_media_secret(path,uid)
+    raw=read_media_secret(path,uid,kind)
     base=MEDIA_STATE_ROOT;media_parent(base);safe_root(base,True)
     fd=os.open(base/'deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
@@ -86,18 +98,20 @@ def install_media_secret(host,staging):
             safe_root(journal);need(read(journal)['status'] in ('passed','opened','rolled-back','aborted-before-maintenance','drain-aborted'),'MEDIA_PROVISION_ACTIVE_UPDATE')
         media_parent(MEDIA_ROOT.parent)
         # Refuse ambiguous existing secrets rather than silently migrate or rotate.
-        need(not os.path.lexists(P('/opt/zoeskoul/secrets/zoebuild-media')/MEDIA_FILE),'MEDIA_PREVIOUS_LOCATION_PRESENT_REVIEW_REQUIRED')
+        if kind=='r2':need(not os.path.lexists(P('/opt/zoeskoul/secrets/zoebuild-media')/MEDIA_FILE),'MEDIA_PREVIOUS_LOCATION_PRESENT_REVIEW_REQUIRED')
+        else:media_host_ready()
         if not os.path.lexists(MEDIA_ROOT):MEDIA_ROOT.mkdir(mode=0o700)
         media_parent(MEDIA_ROOT);safe_root(MEDIA_ROOT,True)
-        write_media_secret(MEDIA_HOST,raw,MEDIA_UID,MEDIA_UID)
+        write_media_secret(MEDIA_HOST if kind=='r2' else GEMINI_HOST,raw,MEDIA_UID,MEDIA_UID,kind)
         media_host_ready();print('MEDIA_SECRET_PROVISIONED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
+        if kind=='gemini':print('VIDEO_PROVIDER_SECRET_PROVISIONED=PASS',flush=True)
     finally:os.close(fd)
 
-def write_media_secret(path,raw,uid,gid):
-    media_config(raw)
+def write_media_secret(path,raw,uid,gid,kind="r2"):
+    media_config(raw,kind)
     if os.path.lexists(path):
         import hmac
-        need(hmac.compare_digest(read_media_secret(path,uid),raw),'MEDIA_SECRET_ALREADY_EXISTS_NO_ROTATION')
+        need(hmac.compare_digest(read_media_secret(path,uid,kind),raw),'MEDIA_SECRET_ALREADY_EXISTS_NO_ROTATION')
         return
     tmpfd,tmp=tempfile.mkstemp(prefix='.media-',dir=path.parent)
     try:
@@ -109,15 +123,20 @@ def write_media_secret(path,raw,uid,gid):
     try:os.fsync(sync)
     finally:os.close(sync)
 
-def media_mount():return {'type':'bind','source':str(MEDIA_HOST),'target':MEDIA_TARGET,'read_only':True,'bind':{'create_host_path':False}}
+def secret_mount(host,target):return {'type':'bind','source':str(host),'target':target,'read_only':True,'bind':{'create_host_path':False}}
+def media_mount():return secret_mount(MEDIA_HOST,MEDIA_TARGET)
+def gemini_mount():return secret_mount(GEMINI_HOST,GEMINI_TARGET)
+def media_mounts(service):
+    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])
 def media_overlay(service,ref):
-    doc=overlay(service,ref);doc['services'][service]['volumes']=[media_mount()];return doc
+    doc=overlay(service,ref);doc['services'][service]['volumes']=media_mounts(service);return doc
 
 def media_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) for v in rows),'MEDIA_VOLUME_FORMAT')
     for v in rows:
-        target=P(v['target']);wanted=P(MEDIA_TARGET)
-        need(target.is_absolute() and (target==wanted or (target not in wanted.parents and wanted not in target.parents)),'MEDIA_CONFLICTING_MOUNT')
+        target=P(v['target']);need(target.is_absolute(),'MEDIA_VOLUME_FORMAT')
+        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET)):
+            need(target==wanted or (target not in wanted.parents and wanted not in target.parents),'MEDIA_CONFLICTING_MOUNT')
     return rows
 
 def normalize_media_mount(v):
@@ -126,26 +145,36 @@ def normalize_media_mount(v):
     return v
 
 def check_media_overlay(base,actual,service,ref):
-    wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);matches=[v for v in after if v['target']==MEDIA_TARGET];existing=[v for v in before if v['target']==MEDIA_TARGET]
-    need(len(existing)<=1 and all(normalize_media_mount(v)==media_mount() for v in existing),'MEDIA_EXISTING_MOUNT_SCOPE')
-    need(len(matches)==1 and normalize_media_mount(matches[0])==media_mount(),'MEDIA_MOUNT_SCOPE')
-    need([v for v in before if v['target']!=MEDIA_TARGET]==[v for v in after if v['target']!=MEDIA_TARGET],'MEDIA_UNRELATED_MOUNTS')
+    wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service)}
+    targets={MEDIA_TARGET,GEMINI_TARGET}
+    for target in targets:
+        old=[v for v in before if v['target']==target];new=[v for v in after if v['target']==target];mount=expected.get(target)
+        need(len(old)<=1 and all(normalize_media_mount(v)==mount for v in old),'MEDIA_EXISTING_MOUNT_SCOPE')
+        need(len(new)==(1 if mount else 0) and all(normalize_media_mount(v)==mount for v in new),'MEDIA_MOUNT_SCOPE')
+    need([v for v in before if v['target'] not in targets]==[v for v in after if v['target'] not in targets],'MEDIA_UNRELATED_MOUNTS')
     s.update(image=ref,pull_policy='never',volumes=after);need(wanted==actual,'MEDIA_UNRELATED_CONFIGURATION')
 
 def verify_media_mount(row):
-    matches=[v for v in row.get('Mounts',[]) if v.get('Destination')==MEDIA_TARGET]
-    need(len(matches)==1 and matches[0].get('Type')=='bind' and matches[0].get('Source')==str(MEDIA_HOST) and matches[0].get('RW') is False,'MEDIA_LIVE_MOUNT_SCOPE')
+    service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service)}
+    for target in (MEDIA_TARGET,GEMINI_TARGET):
+        matches=[v for v in row.get('Mounts',[]) if v.get('Destination')==target];mount=expected.get(target)
+        need(len(matches)==(1 if mount else 0) and all(v.get('Type')=='bind' and v.get('Source')==mount['source'] and v.get('RW') is False for v in matches),'MEDIA_LIVE_MOUNT_SCOPE')
 
 MEDIA_RUNTIME_PROBE="""const fs=require('node:fs'),os=require('node:os'),p=require('node:path');const path=p.join(os.homedir(),'.zoeskoul','secrets','zoebuild-media-r2.json');if(path!=='/home/node/.zoeskoul/secrets/zoebuild-media-r2.json'||process.getuid()!==1000)process.exit(1);const fd=fs.openSync(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.size<1||s.size>4096)process.exit(1);const c=JSON.parse(fs.readFileSync(fd,'utf8'));if(!c||Object.keys(c).sort().join(',')!=='accessKeyId,accountId,bucket,secretAccessKey'||typeof c.accountId!=='string'||!/^[0-9a-f]{32}$/.test(c.accountId)||typeof c.bucket!=='string'||!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(c.bucket)||typeof c.accessKeyId!=='string'||!/^[A-Za-z0-9]{16,128}$/.test(c.accessKeyId)||typeof c.secretAccessKey!=='string'||!/^[A-Za-z0-9+\\/=_-]{16,256}$/.test(c.secretAccessKey))process.exit(1)}finally{fs.closeSync(fd)}"""
 
+GEMINI_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secrets/zoebuild-video-gemini.json';if(process.getuid()!==1000||require('node:os').homedir()!=='/home/node')process.exit(1);const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(!v||Object.keys(v).join(',')!=='apiKey'||typeof v.apiKey!=='string'||!/^[A-Za-z0-9_.-]{20,512}$/.test(v.apiKey))process.exit(1);if(process.env.GEMINI_API_KEY?.trim()&&process.env.GEMINI_API_KEY.trim()!==v.apiKey)process.exit(1)}finally{fs.closeSync(fd)}"""
+
 def media_image_probe(c,ref):
     media_host_ready()
-    subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,src='+str(MEDIA_HOST)+',dst='+MEDIA_TARGET+',readonly','--entrypoint','node',ref,'-e',MEDIA_RUNTIME_PROBE],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else []):
+        subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,src='+str(host)+',dst='+target+',readonly','--entrypoint','node',ref,'-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
     print('MEDIA_CANDIDATE_SECRET_READ=PASS NO_PROVIDER_WRITES=YES',flush=True)
 
 def media_live_probe(c,row):
     media_host_ready();verify_media_mount(row)
-    subprocess.run(c.D+['exec',row['Id'],'node','-e',MEDIA_RUNTIME_PROBE],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+    service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service')
+    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else []):
+        subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
 
 
 def service_plan(c,m,name,work,media=False):
@@ -162,6 +191,10 @@ def service_plan(c,m,name,work,media=False):
             need(COMPONENTS[name]=='app','MEDIA_SERVICE_SCOPE');media_host_ready()
             live_uid_home=subprocess.check_output(c.D+['exec',row['Id'],'node','-e',"console.log(JSON.stringify([process.getuid(),require('node:os').homedir()]))"],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=20)
             need(json.loads(live_uid_home)==[MEDIA_UID,'/home/node'],'MEDIA_RUNTIME_IDENTITY')
+            if target in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST):
+                configured=[v.split('=',1)[1].strip() for v in row['Config'].get('Env',[]) if v.startswith('GEMINI_API_KEY=')]
+                key=media_config(read_media_secret(GEMINI_HOST,MEDIA_UID,'gemini'),'gemini')['apiKey']
+                need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
         doc=media_overlay(target,im) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         (check_media_overlay if with_media else check_overlay)(before,compose_json(c,cmd+['-f',str(p)]),target,im);overlays[mode]=doc
     print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
@@ -324,6 +357,20 @@ def media_selftest():
     with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
         media_image_probe(c,ref);cmd=run.call_args.args[0];assert '--network' in cmd and cmd[cmd.index('--network')+1]=='none' and '--read-only' in cmd and '--mount' in cmd and 'readonly' in cmd[cmd.index('--mount')+1]
         media_live_probe(c,dict(row,Id='fixture'));assert run.call_args.args[0][:4]==['docker','exec','fixture','node'];assert data['secretAccessKey'] not in str(run.call_args_list)
+    gem=canonical({'apiKey':'x'*39});assert media_config(gem,'gemini')=={'apiKey':'x'*39}
+    auth='AQ.'+'x'*40;assert media_config(canonical({'apiKey':auth}),'gemini')=={'apiKey':auth}
+    for bad in (auth+'\n',auth+' ',auth+'\t',auth+'/'):reject(lambda:media_config(canonical({'apiKey':bad}),'gemini'))
+    for invalid in (b'{}',canonical({'apiKey':'short'}),canonical({'apiKey':'x'*39,'extra':1}),b'{"apiKey":"x","apiKey":"y"}'):
+        reject(lambda:media_config(invalid,'gemini'))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'gemini.json';write_media_secret(f,gem,os.getuid(),os.getgid(),'gemini');assert read_media_secret(f,os.getuid(),'gemini')==gem
+        reject(lambda:write_media_secret(f,canonical({'apiKey':'z'*39}),os.getuid(),os.getgid(),'gemini'))
+        assert f.read_bytes()==gem
+    with patch('os.path.lexists',side_effect=lambda p:p==GEMINI_HOST):
+        assert media_mounts('zoebuild')==[media_mount(),gemini_mount()] and media_mounts('zoebuild-generation-worker')==[media_mount(),gemini_mount()] and media_mounts('zoebuild-private-authority')==[media_mount()]
+        b={'services':{'zoebuild':{'image':'old','environment':{'keep':'yes'}}}};a=copy.deepcopy(b);a['services']['zoebuild'].update(image='new',pull_policy='never',volumes=media_mounts('zoebuild'));check_media_overlay(b,a,'zoebuild','new')
+        a['services']['zoebuild']['volumes'][1]['read_only']=False;reject(lambda:check_media_overlay(b,a,'zoebuild','new'))
+    print('VIDEO_SECRET_CONFIGURATION_SELF_TEST=PASS (shared secret transport, scoped mounts, no rotation; no host access)')
     print('ROUTINE_MEDIA_CONFIGURATION_SELF_TEST=PASS (strict secret schema and permissions, atomic no-overwrite, exact read-only mount, same-image delta, redacted probes; no host access)')
 
 

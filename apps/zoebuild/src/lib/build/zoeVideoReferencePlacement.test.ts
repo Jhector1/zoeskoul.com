@@ -34,6 +34,16 @@ describe("existing video placement references",()=>{
     await verifyZoeMediaPlacement(workspace(paths.map(p=>JSON.stringify(p)).join("\n")),receipt);
     await expect(verifyZoeMediaPlacement(workspace("none"),receipt)).rejects.toThrow();
   });
+  it("keeps existing video selection available without provider generation",()=>{
+    const schema=zoeSemanticIntentSchema(false,false,true);
+    expect(schema.properties.action.enum).toContain("place_video");
+    expect(schema.properties.action.enum).not.toContain("generate_video");
+    expect(schema.required).toEqual(expect.arrayContaining(["videoPlacement","videoPlacementAssetId","videoPlacementUsage"]));
+    expect(schema.required).not.toContain("videoPrompt");
+    expect(parseZoeSemanticIntent(intent,false,[],false,true,[id])).toMatchObject({action:"place_video",placementAssetId:id,placementUsage:"video-background"});
+    expect(parseZoeSemanticIntent({...intent,videoPlacementAssetId:other},false,[],false,true,[id]).action).toBe("clarify");
+    expect(()=>parseZoeSemanticIntent({...intent,action:"generate_video"},false,[],false,true,[id])).toThrow();
+  });
   it("gates the action and schema, distinguishes discussion and rejects unknown selections",()=>{
     expect(zoeSemanticIntentSchema(true,true).properties.action.enum).not.toContain("place_video");
     expect(zoeSemanticIntentSchema(true,true,true).properties.action.enum).toContain("place_video");

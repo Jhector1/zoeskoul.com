@@ -9,6 +9,7 @@ export type MediaCatalogRecord = Readonly<{
   sha256: string; kind: string; origin: string; visibility: string; state: string;
   mimeType: string; byteLength: number; width: number|null; height: number|null;
   durationMs: number|null; altText: string|null; providerId: string|null; modelId: string|null;
+  originalFileName?: string|null;
 }>;
 
 /** Atomically reserve on an active owned project, then promote only the exact pending identity. */
@@ -38,6 +39,7 @@ export function createDurableBuildMediaCatalog(port:DurableMediaCatalogPort): Re
       visibility:row.visibility,state:row.state,mimeType:row.mimeType,
       byteLength:row.byteLength,width:row.width,height:row.height,
       durationMs:row.durationMs,altText:row.altText,providerId:row.providerId,modelId:row.modelId,
+      ...(row.originalFileName!=null?{originalFileName:row.originalFileName}:{}),
     },scope);
   }
   function same(a:BuildMediaAsset,b:BuildMediaAsset):boolean {
@@ -45,7 +47,7 @@ export function createDurableBuildMediaCatalog(port:DurableMediaCatalogPort): Re
       a.mimeType===b.mimeType && a.byteLength===b.byteLength && a.kind===b.kind &&
       a.origin===b.origin && a.visibility===b.visibility && a.state===b.state &&
       a.width===b.width && a.height===b.height && a.durationMs===b.durationMs &&
-      a.altText===b.altText && a.providerId===b.providerId && a.modelId===b.modelId;
+      a.altText===b.altText && a.providerId===b.providerId && a.modelId===b.modelId && a.originalFileName===b.originalFileName;
   }
   function toRow(asset:BuildMediaAsset):MediaCatalogRecord {
     const trusted=parseBuildMediaScope(asset.scope);
@@ -56,6 +58,7 @@ export function createDurableBuildMediaCatalog(port:DurableMediaCatalogPort): Re
       visibility:safe.visibility,state:"pending",mimeType:safe.mimeType,
       byteLength:safe.byteLength,width:safe.width,height:safe.height,
       durationMs:safe.durationMs,altText:safe.altText,providerId:safe.providerId,modelId:safe.modelId,
+      ...(safe.originalFileName!==undefined?{originalFileName:safe.originalFileName}:{}),
     };
   }
   function verifyRow(asset:BuildMediaAsset,row:MediaCatalogRecord|null) {

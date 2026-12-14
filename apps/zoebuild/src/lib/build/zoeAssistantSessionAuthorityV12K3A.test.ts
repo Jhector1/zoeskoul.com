@@ -48,12 +48,17 @@ describe("V12K3A session-authority distinction",()=>{
     expect(code).toContain('assistantRequestInFlight.current');
     expect(code).toContain('Reconnect Zoéskoul session');
   });
-  it("preserves model authorization, rate limiting and billing operation identity",()=>{
+  it("preserves model authorization, rate limiting and metered execution identity",()=>{
     for(const routeName of ["intent","answer","edit"]){
       const code=source(routeName==="intent"?"./zoeAssistantIntentService.ts":routeName==="edit"?"./zoeAssistantEditService.ts":routeName==="answer"?"./zoeAssistantAnswerService.ts":`../../app/api/build/projects/[buildProjectId]/assistant/${routeName}/route.ts`);
       expect(code).toContain("enforceSameOriginPost(req)");
       expect(code).toContain("rateLimit(");
-      expect(code).toContain("requireZoeAiBillingOperationId(");
+      if(routeName==="answer"){
+        expect(code).not.toContain("requireZoeAiBillingOperationId(");
+        expect(code).toContain("createZoeConversationTransport()");
+        expect(code).toContain("await checkAuthority()");
+        expect(code).not.toContain("requireAiCreditReservation(");
+      }else expect(code).toContain("requireZoeAiBillingOperationId(");
     }
   });
 });

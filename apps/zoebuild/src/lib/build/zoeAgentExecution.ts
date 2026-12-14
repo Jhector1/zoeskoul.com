@@ -166,6 +166,11 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
       if(!row)throw Error("AGENT_REPLY_INVALID");
       return row;
     },
+    async commitProjectFileCommand(command:import("./zoeProjectFileCommandContract").ExplicitProjectFileCommand){
+      if(!scope.ownership||!scope.continuationGrant||sourceVersion<=0)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+      const {commitDurableProjectFileCommand}=await import("./zoeProjectFileCommands");
+      return commitDurableProjectFileCommand(client,{ownerId:userId,buildProjectId,operationId,baseVersion:sourceVersion,executionId},recoveryRoot,command,()=>scope.ownership!.check());
+    },
     async releaseWaitingOwnership(){await scope.ownership?.close();},
     async markInitialHandoff() {
       if(sourceVersion!==0||!scope.initialGeneration?.funding)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");

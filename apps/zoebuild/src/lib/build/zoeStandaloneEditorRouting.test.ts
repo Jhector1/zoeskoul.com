@@ -60,7 +60,7 @@ describe("scoped standalone editor routing",()=>{
   const intent=read("./zoeAssistantIntentService.ts");
   const edit=read("./zoeAssistantEditService.ts");
   const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-  expect(intent).toContain("requiredMetering&&aiEditAllowed");expect(intent).not.toContain("For this private full-stack draft, turn off");
+  expect(intent).toContain("checkV1DatabaseAuthoring(fresh)");expect(intent).not.toContain("For this private full-stack draft, turn off");
   expect(intent).toContain('(intent.action==="edit"||intent.action==="standalone_draft")');
   // The canonical server handoff must preserve the admitted standalone lane.
   expect(intent).toContain('const handoff=async(pagePath:string|null,standalone:boolean,imageRequired:boolean,placement?:{assetId:string;usage:NonNullable<ZoeSemanticIntent["placementUsage"]>})');

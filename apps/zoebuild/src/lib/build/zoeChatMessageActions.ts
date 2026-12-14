@@ -1,5 +1,5 @@
 import type { ZoeChatTurn } from "./zoeChatTurns";
-import {readZoeComposerImageAttachments} from "./zoeComposerImageAttachments";
+import {readZoeComposerImageAttachments,readZoeComposerFileAttachments} from "./zoeComposerImageAttachments";
 
 export type ZoeChatDraft = Readonly<{ text: string; reattachMedia: boolean }>;
 
@@ -9,7 +9,7 @@ export function chatDraftForTurn(turns: readonly ZoeChatTurn[], index: number): 
   for (let i = index; i >= 0; i--) {
     const turn = turns[i];
     if (turn.role !== "user") continue;
-    const attachments=readZoeComposerImageAttachments(turn.role,turn.text);
+    const attachments=readZoeComposerImageAttachments(turn.role,turn.text)??readZoeComposerFileAttachments(turn.role,turn.text);
     if(attachments)return attachments.text?{text:attachments.text,reattachMedia:true}:null;
     const suffix = / · [1-9]\d* attachment\(s\)$/.test(turn.text);
     const text = (suffix ? turn.text.replace(/ · [1-9]\d* attachment\(s\)$/, "") : turn.text).trim();

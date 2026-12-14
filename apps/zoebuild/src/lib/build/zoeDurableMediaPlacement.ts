@@ -31,7 +31,7 @@ export function assertDurablePlacementEdits(receipt:ZoeMediaPlacementReceipt,edi
 export function assertDurablePlacementDraft(draft:ZoeAgentCheckpointDraft) {
   if(draft.placementReceipt===undefined)return;
   const r=readDurablePlacementReceipt(draft.placementReceipt);
-  if(draft.funding!=="paid"||draft.requestedPage!==null||draft.state.sourceScope||draft.state.mediaReuse||draft.state.mediaGeneration||draft.state.mediaOptimization||draft.state.shopifyDiscoveryBinding)throw Error("AGENT_MEDIA_PLACEMENT_INVALID");
+  if((draft.funding!=="paid"&&draft.funding!=="free_generation")||draft.requestedPage!==null||draft.state.sourceScope||draft.state.mediaReuse||draft.state.mediaGeneration||draft.state.mediaOptimization||draft.state.shopifyDiscoveryBinding)throw Error("AGENT_MEDIA_PLACEMENT_INVALID");
   if(draft.state.phase==="proposal-ready")assertDurablePlacementEdits(r,draft.state.stagedEdits);
 }
 export function placementCheckpointRequestParts(draft:Pick<ZoeAgentCheckpointDraft,"userRequest"|"conversation"|"requestedPage"|"placementReceipt">):unknown[] {

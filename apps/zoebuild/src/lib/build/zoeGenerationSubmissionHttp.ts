@@ -50,17 +50,16 @@ export async function submitZoeGenerationCommand(req:Request,ctx:{params:Promise
     if(!userId||!sessionHash)return response(401,{ok:false,code:"BUILD_AUTH_REQUIRED"});
     const authority=await readGenerationAuthority(prisma,{userId,sessionHash});
     if(authority!=="active")return response(authority==="revoked"?403:409,{ok:false,code:authority==="revoked"?"GENERATION_REAUTHORIZATION_REVOKED":"GENERATION_REAUTHORIZATION_REQUIRED"});
-    const limited=await rateLimit(`zoebuild-generation-command:${userId}:${buildProjectId}`,{bucket:"zoebuild-generation-command",limit:30,window:"1 h"});
+    const limited=await rateLimit(`zoebuild-generation-command:${userId}:${buildProjectId}`,{bucket:"zoebuild-generation-command",limit:12,window:"1 m"});
     if(!limited.ok){const r=response(429,{ok:false,code:"BUILD_RATE_LIMITED"});r.headers.set("Retry-After",String(Math.max(1,Math.ceil((limited.resetMs-Date.now())/1000))));return r;}
     const editCommand=body.command==="reauthorize"||body.command==="recover_provider"||body.command==="retry_verification"||body.command==="resume_saved"||(body.command==="submit"&&record(body.body)&&body.body.savedRepair!==undefined);
     const funding=access.entitlements.length===0?"free_generation" as const:"paid" as const;
-    if(funding==="free_generation"){
-      const permission=await authorizeV1FreeTextOperation(access,editCommand?"edit":"intent");
+    if(editCommand&&funding==="free_generation"){
+      const permission=await authorizeV1FreeTextOperation(access,"edit");
       if(permission.kind==="denied")return response(permission.status,{ok:false,code:permission.code});
-    }else{
+    }else if(editCommand){
       const scope=await readV1CapabilityScope(userId);
-      const denials=[checkV1CapabilityScope(scope,"chat"),checkV1CapabilityScope(scope,"website"),checkV1CapabilityScope(scope,"ai_edit"),checkV1CapabilityScope(scope,"image"),checkV1CapabilityScope(scope,"video")];
-      const denial=editCommand?denials[2]:denials.every(d=>d!==null)?denials[0]:null;
+      const denial=checkV1CapabilityScope(scope,"ai_edit");
       if(denial)return response(denial.status,{ok:false,code:denial.code});
       if(!resolveBuildAccess(access).canEditWithAi)return response(403,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"});
     }

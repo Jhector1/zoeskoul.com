@@ -34,7 +34,7 @@ describe(
   "ZoeBuild commerce workspace ownership",
   () => {
     it(
-      "shows Site Settings for every project and gates commerce integrations by stack",
+      "shows Manage for every project and gates commerce integrations by stack",
       () => {
         const shell =
           source(
@@ -68,7 +68,7 @@ describe(
         expect(
           shell,
         ).toContain(
-          "Site Settings",
+          "Manage",
         );
       },
     );

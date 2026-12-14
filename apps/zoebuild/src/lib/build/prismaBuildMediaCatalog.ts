@@ -1,12 +1,13 @@
 import "server-only";
 import type {Prisma} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
+import {isProjectFolderId,isProjectAssetNameForMime} from "./projectFileOrganizationContract";
 import {createDurableBuildMediaCatalog, BuildMediaStorageError, type DurableMediaCatalogPort,
   type MediaCatalogRecord} from "@zoeskoul/build-application";
 
 // Serializable admission conflicts with a concurrent Serializable deletion
 // preflight/final transaction. FK ownership stays intact before any R2 PUT.
-async function requireWritableMediaProject(tx:Prisma.TransactionClient,row:MediaCatalogRecord) {
+export async function requireWritableMediaProject(tx:Prisma.TransactionClient,row:Pick<MediaCatalogRecord,"buildProjectId"|"ownerId">) {
   const project=await tx.buildProject.findFirst({where:{id:row.buildProjectId,status:{not:"archived"},
     codeProject:{ownerId:row.ownerId,archivedAt:null},
     resources:{none:{type:"preview_origin",provider:"zoebuild-fly-preview-v1",status:{in:["deleting","deleted"]}}}},
@@ -15,7 +16,8 @@ async function requireWritableMediaProject(tx:Prisma.TransactionClient,row:Media
 }
 
 /** Server-only Prisma persistence for AI4B1 media orchestration. No user-controlled access. */
-export function createPrismaBuildMediaCatalog(listKind:"image"|"video"="image") {
+export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="image",folderId?:string|null,options?:Readonly<{trash?:boolean;initialFolderId?:string;initialDisplayName?:string}>) {
+  const lifecycle=options?.trash?{trashedAt:{not:null}}:{trashedAt:null};
   const port:DurableMediaCatalogPort={
     async lookupProjectOwner(id) {
       const p=await prisma.buildProject.findFirst({
@@ -26,12 +28,18 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"="image") 
     async findScoped(scope, assetId) {
       return prisma.buildMediaAsset.findFirst({where:{
         id:assetId,buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,
+        ...((folderId!==undefined||options?.trash)?{...(folderId!==undefined?{folderId}:{}),...lifecycle,visibility:"private",kind:{in:["image","video","file"]}}:{}),
       }});
     },
     async reserveImmutable(row) {
       return prisma.$transaction(async tx=>{
         await requireWritableMediaProject(tx,row);
-        await tx.buildMediaAsset.createMany({data:[row],skipDuplicates:true});
+        const initial=options?.initialFolderId;
+        if(initial!==undefined){
+          if(row.origin!=="uploaded"||!isProjectFolderId(initial)||!await tx.buildProjectFileFolder.findFirst({where:{id:initial,ownerId:row.ownerId,buildProjectId:row.buildProjectId},select:{id:true}}))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
+          if(options?.initialDisplayName!==undefined&&!isProjectAssetNameForMime(options.initialDisplayName,row.mimeType))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
+        }
+        await tx.buildMediaAsset.createMany({data:[initial!==undefined?{...row,folderId:initial,...(options?.initialDisplayName!==undefined?{displayName:options.initialDisplayName}:{})}:row],skipDuplicates:true});
         return tx.buildMediaAsset.findUnique({where:{id:row.id}});
       },{isolationLevel:"Serializable"});
     },
@@ -47,7 +55,7 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"="image") 
     async listScoped(scope,cursor,take) {
       return prisma.buildMediaAsset.findMany({
         where:{buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,
-          visibility:"private",state:"ready",kind:listKind},
+          visibility:"private",state:"ready",...lifecycle,...(folderId!==undefined?{folderId}:{}),...(listKind==="all"?{kind:{in:["image","video","file"]}}:{kind:listKind})},
         orderBy:[{createdAt:"desc"},{id:"desc"}],take,
         ...(cursor ? {cursor:{id:cursor},skip:1} : {}),
       });

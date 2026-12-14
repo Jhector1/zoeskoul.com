@@ -23,3 +23,16 @@
 .dialogImage {display:block;width:auto;height:auto;max-width:100%;max-height:74dvh;object-fit:contain;margin:auto;}
 .detail {margin-top:9px;font-size:12px;opacity:.75;overflow-wrap:anywhere;}
 @media (prefers-reduced-motion: reduce) {.root * {scroll-behavior:auto;}}
+
+.inlinePanel {display:flex;flex-direction:column;gap:10px;min-width:0;}
+.search {min-width:0;padding:6px 8px;border:1px solid var(--zb-border);border-radius:6px;background:var(--zb-surface);color:var(--zb-text);font:inherit;}
+.fileList {display:grid;gap:0;border-top:1px solid var(--zb-border);}
+.fileRow {display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;padding:8px 0;border-bottom:1px solid var(--zb-border);}
+.fileRow > a:first-child {flex:1;min-width:0;display:flex;align-items:center;gap:8px;text-decoration:none;border:0;padding:0;}
+.fileRow .thumbnail,.fileRow .placeholder {width:42px;height:38px;flex:none;}
+.fileRow .cardLabel {flex:1;min-width:0;}
+
+.folderRow {display:flex;align-items:center;gap:8px;padding:8px 4px;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--zb-border);color:inherit;font:inherit;cursor:pointer;overflow-wrap:anywhere;}
+.folderRow:hover {background:color-mix(in srgb,currentColor 5%,transparent);}
+.folderRow:disabled {opacity:.5;cursor:default;}
+.folderRow:focus-visible {outline:2px solid currentColor;outline-offset:2px;}

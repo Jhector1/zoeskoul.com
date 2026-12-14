@@ -158,6 +158,7 @@ model BuildProject {
   browserReadGrants BuildDevelopmentPreviewReadGrant[]
   previewAdmissionChallenges BuildDevelopmentPreviewAdmissionChallenge[]
   mediaAssets BuildMediaAsset[]
+  fileFolders BuildProjectFileFolder[]
   managedBinaryRevisions BuildManagedBinaryRevision[]
   managedBinaryUploadIntents BuildManagedBinaryUploadIntent[]
   shopifyMutationReceipts BuildShopifyMutationReceipt[]
@@ -240,6 +241,19 @@ model BuildDevelopmentPreviewAdmissionChallenge {
 
 
 /** AI4B3A — private, project-owned immutable generated/uploaded media metadata. */
+/// Logical folders only. Stable asset IDs and immutable object keys never change.
+model BuildProjectFileFolder {
+  id String @id @db.VarChar(128)
+  buildProjectId String
+  ownerId String @db.VarChar(128)
+  parentId String @default("") @db.VarChar(128)
+  name String @db.VarChar(80)
+  createdAt DateTime @default(now())
+  buildProject BuildProject @relation(fields:[buildProjectId],references:[id],onDelete:Cascade)
+  @@unique([buildProjectId,ownerId,parentId,name],map:"BuildProjectFileFolder_sibling_key")
+  @@index([buildProjectId,ownerId,parentId,id],map:"BuildProjectFileFolder_children_idx")
+}
+
 model BuildMediaAsset {
   id             String       @id @db.VarChar(128)
   buildProjectId String
@@ -256,6 +270,10 @@ model BuildMediaAsset {
   height         Int?
   durationMs     Int?
   altText        String?      @db.VarChar(300)
+  originalFileName String?   @db.VarChar(240)
+  displayName    String?      @db.VarChar(240)
+  folderId       String?      @db.VarChar(128)
+  trashedAt      DateTime?
   providerId     String?      @db.VarChar(64)
   modelId        String?      @db.VarChar(128)
   createdAt      DateTime     @default(now())
@@ -264,6 +282,8 @@ model BuildMediaAsset {
 
   variants BuildMediaVariant[]
 
+  @@index([buildProjectId, ownerId, folderId, createdAt], map: "BuildMediaAsset_folder_idx")
+  @@index([buildProjectId, ownerId, trashedAt, createdAt], map: "BuildMediaAsset_trash_idx")
   @@unique([id, ownerId, buildProjectId, sha256], map: "BuildMediaAsset_variant_scope_key")
   @@index([buildProjectId, createdAt])
   @@index([ownerId, buildProjectId, createdAt])

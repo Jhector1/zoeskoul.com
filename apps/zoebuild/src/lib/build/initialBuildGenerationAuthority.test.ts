@@ -50,12 +50,12 @@ describe("GEN13B initial dispatch authority",()=>{
   expect(claim.indexOf("consumeQueuedInitialBuildGeneration(tx,")).toBeLessThan(claim.indexOf("await tx.buildRun.create"));
   expect(claim).toContain('requireZoeAiBillingOperationId({supplied:initial.operationId,purpose:"edit",projectId:buildProjectId})!==operationId');
  });
- it("routes only validated initial input through the existing authenticated, metered intent path",()=>{
+ it("routes only validated initial input through the existing authenticated intent path",()=>{
   const source=readFileSync(new URL("./zoeAssistantIntentService.ts",import.meta.url),"utf8");
   expect(source).toContain("initialLaunch&&(!continueRequested||baseVersion!==0");
   expect(source).toContain("previous.length!==0||suppliedConversation.length!==0");
   expect(source).toContain("initialGeneration:{operationId:initialOperation,prompt,funding:");
-  expect(source.indexOf("claimZoeAgentExecution({client:")).toBeLessThan(source.indexOf("createRequiredZoeBuildAssistantTransport({"));
+  expect(source.indexOf("claimZoeAgentExecution({client:")).toBeLessThan(source.indexOf("createZoeConversationTransport()"));
  });
  it("uses the existing create route with fresh session authority and strict body shape",()=>{
   const source=readFileSync(new URL("../../app/api/build/projects/route.ts",import.meta.url),"utf8");

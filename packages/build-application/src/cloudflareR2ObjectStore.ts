@@ -8,6 +8,7 @@
  * Media and publish artifacts use separate fixed private key policies.
  */
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
+import { PROJECT_FILE_MIMES } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -67,7 +68,7 @@ function safeKey(key: string, pattern: RegExp): string {
 type R2Options = Readonly<{fetchImpl?: typeof fetch; now?: () => Date; timeoutMs?: number}>;
 
 export function createCloudflareR2PrivateObjectStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
-  return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, new Set([...IMAGE_MIME, "video/mp4"])).store;
+  return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, new Set([...IMAGE_MIME, "video/mp4", ...PROJECT_FILE_MIMES])).store;
 }
 
 /** Read-only retained-media reconciliation. No listing, PUT or DELETE is

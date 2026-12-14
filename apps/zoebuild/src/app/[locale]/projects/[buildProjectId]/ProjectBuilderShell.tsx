@@ -1,6 +1,6 @@
 "use client";
 
-import {retainZoeComposerImages,readZoeComposerImageAttachments} from "@/lib/build/zoeComposerImageAttachments";
+import {retainZoeComposerAttachments,readZoeComposerImageAttachments,readZoeComposerFileAttachments} from "@/lib/build/zoeComposerImageAttachments";
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
 
 import Link from "next/link";
@@ -1155,7 +1155,7 @@ export default function ProjectBuilderShell(props: {
       await ensureChatHistoryLoaded();await historyWritesRef.current;control.check();
       if(!stillCurrent())throw Error("Project changed before submission. No new AI request was admitted.");
       const conversation=resumed?deferredHistoryRef.current??[]:serializeZoeConversationHistory(chatHistoryRef.current);
-      const prompt=await retainZoeComposerImages({projectId,prompt:submission.prompt,files:submission.files,signal:control.signal});
+      const prompt=await retainZoeComposerAttachments({projectId,prompt:submission.prompt,files:submission.files,signal:control.signal});
       control.check();if(!stillCurrent())throw Error("Project changed while retaining attachments. No new AI request was admitted.");
       if(submission.files.length)window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
       const result=await submitFreshZoeEditorCommand({storage:window.sessionStorage,projectId,sourceVersion,prompt,previousInstructions:previousAssistantInstructions.current.slice(-6).map(v=>v.slice(0,1000)),conversation,autoApplyVerified:repair?automaticRepair&&autoRepairEnabledRef.current:autoApplyStyles,...(savedRepair?{savedRepair}:{}),control,stillCurrent});
@@ -1907,6 +1907,7 @@ export default function ProjectBuilderShell(props: {
                 const generatedImage = readZoeChatGeneratedImage(message.role,message.text,props.project.buildProjectId);
                 const interaction=readZoeChatInteraction(message.role,message.text,props.project.buildProjectId);
                 const uploadedImages=readZoeComposerImageAttachments(message.role,message.text);
+                const uploadedFiles=readZoeComposerFileAttachments(message.role,message.text);
                 return <Fragment key={message.clientTurnId ?? `${index}:${message.role}:${message.text}`}>
                 {uploadedImages && <div role="group" aria-label="Uploaded images"
                   className={activityStyles.historyImageGrid}
@@ -1915,8 +1916,11 @@ export default function ProjectBuilderShell(props: {
                     <ZoeChatGeneratedImage origin="uploaded" previewPath={privateMediaPath(props.project.buildProjectId,assetId)}/>
                   </div>)}
                 </div>}
-                {(!uploadedImages||uploadedImages.text) && <ZoeAssistantMessage
-                  message={interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? uploadedImages?.text ?? message.text}
+                {uploadedFiles&&<div role="group" aria-label="Retained project attachments" className="flex flex-wrap justify-end gap-2">
+                  {uploadedFiles.references.map((ref,i)=><a key={ref.assetId} className="zb-media-chip" href={`${privateMediaPath(props.project.buildProjectId,ref.assetId)}?download=1`} title="Download retained project attachment">{ref.kind==="image"?"Image":ref.kind==="video"?"Video":"File"} {i+1} ↓</a>)}
+                </div>}
+                {((!uploadedImages&&!uploadedFiles)||uploadedImages?.text||uploadedFiles?.text) && <ZoeAssistantMessage
+                  message={interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? uploadedImages?.text ?? uploadedFiles?.text ?? message.text}
                   savedVersion={message.savedVersion}
                   role={message.role}
                   locale={props.locale}
@@ -2175,7 +2179,7 @@ export default function ProjectBuilderShell(props: {
               </div>)}
             </details>:null}
           </section>:null}
-          {props.project.stackId==="tanstack-start-v1"?<p style={{fontSize:11,margin:"0 4px 5px"}}>Submitted generation continues on the server, even after closing this tab (uses credits).</p>:null}
+          {props.project.stackId==="tanstack-start-v1"?<p style={{fontSize:11,margin:"0 4px 5px"}}>Chat is free. Submitted generation uses credits and continues on the server, even after closing this tab.</p>:null}
           {assistantStopNotice ? <p role="status" className="zb-project-assistant-plan-error">{assistantStopNotice}</p> : null}
           {backgroundActive&&recoveredStop?.projectId===props.project.buildProjectId&&recoveredStop.executionId===recoveredExecutionId&&recoveredStop.notice?<p role="status" className="zb-project-assistant-plan-error">{recoveredStop.notice}</p>:null}
           {props.project.stackId === "tanstack-start-v1" ? (
@@ -2326,7 +2330,7 @@ export default function ProjectBuilderShell(props: {
               aria-pressed={settingsOpen}
               onClick={() => setSettingsOpen(true)}
             >
-              Site Settings
+              Manage
             </button>
           </div>
 
@@ -2435,7 +2439,13 @@ export default function ProjectBuilderShell(props: {
           <SiteSettingsWorkspacePanel
             key={`assistant-settings:${assistantNavigationVersion}`}
             initialSection={assistantSettingsSection}
-            project={props.project}
+            locale={props.locale}
+            autoApply={autoApplyStyles}
+            preferencesDisabled={Boolean(pendingWatchHandoff)||!preferencesReady||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingFileEdit)||Boolean(pendingPlan)}
+            onAutoApplyChange={value=>{if(!sourceApplyInFlightRef.current)changeGenerationPreferences({autoApply:value});}}
+            projectActionsDisabled={codeDirty||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingWatchHandoff||pendingFileEdit||pendingPlan||historySwitch)}
+            onMetadataChange={value=>setEditorProject(current=>({...current,...value}))}
+            project={editorProject}
             candidateHostname={commerceCandidate}
             commerceEnabled={commerceEnabled}
             shopifyConnectable={shopifyConnectable}

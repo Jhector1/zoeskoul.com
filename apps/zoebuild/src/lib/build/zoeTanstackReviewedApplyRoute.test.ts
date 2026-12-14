@@ -14,7 +14,7 @@ vi.mock("@/lib/billing/creditShortage",()=>({}));
 vi.mock("@/lib/billing/v1FeatureAccess",()=>({checkV1Feature:m.paidAdmission}));
 vi.mock("next/server",()=>({NextResponse:{json:(data:unknown,init:ResponseInit)=>Response.json(data,init)}}));
 vi.mock("@/lib/build/zoeMediaPlacementServer",()=>({prepareOwnedNativeMediaPlacement:m.prepare,stageZoeMediaPlacement:m.stage}));
-vi.mock("@/lib/build/zoeVideoReferencePlacement",()=>({assertZoeReferencePlacementReferences:()=>{},readZoeReferencePlacementReferences:()=>[]}));
+vi.mock("@/lib/build/zoeVideoReferencePlacement",async(importOriginal)=>({...await importOriginal<typeof import("./zoeVideoReferencePlacement")>()}));
 vi.mock("@/lib/build/zoeMediaPlacement",()=>({assertZoeMediaPlacementReference:()=>{}}));
 vi.mock("@/lib/build/zoeAssistantPerformance",()=>({}));
 vi.mock("@/lib/build/zoeCapabilityReality",()=>({}));
@@ -109,9 +109,35 @@ describe("V1 reviewed native-media apply admission",()=>{
     m.access.mockReset().mockResolvedValue({...owner,entitlements:["build_ai_edit"]});m.decision.mockReturnValueOnce({canEditWithAi:true}).mockReturnValue({canEditWithAi:false});
     expect((await PATCH(request(),ctx)).status).toBe(403);expect(m.save).not.toHaveBeenCalled();
   });
-  it("does not admit explicit manual media placement in the Free pilot",async()=>{
-    expect((await PATCH(request({placementAssetId:"asset_fixture",placementUsage:"image-card"}),ctx)).status).toBe(422);
-    expect(m.stage).not.toHaveBeenCalled();expect(m.commit).not.toHaveBeenCalled();expect(m.save).not.toHaveBeenCalled();
+  it("allows exact owned Free image placement with fresh verification and media recheck",async()=>{
+    const assetId="asset_"+"a".repeat(32),hash="b".repeat(64),path=`__zoebuild_media/v1/${assetId}/image-card-v1/${hash}.webp`;
+    const receipt={assetId,usage:"image-card",path,checksum:`sha256:${hash}`,references:[path]};
+    m.stage.mockResolvedValue({workspace,receipt});
+    const response=await PATCH(request({placementAssetId:assetId,placementUsage:"image-card",edits:[{path:"src/routes/index.tsx",content:`export const fixture = "${path}";`,create:false,beforeSha256:"e".repeat(64)}]}),ctx);
+    expect(response.status).toBe(200);expect(await response.json()).toMatchObject({ok:true,sourceVersion:3,placement:receipt});
+    expect(m.stage).toHaveBeenCalledTimes(2);expect(m.commit).toHaveBeenCalledOnce();expect(m.save).toHaveBeenCalledOnce();
+  });
+  it("allows exact existing Free video replacement and rechecks all variant references",async()=>{
+    const assetId="asset_"+"a".repeat(32),hash="b".repeat(64);
+    const references=["video-desktop-v1","video-mobile-v1","video-poster-v1"].map(profile=>`__zoebuild_media/v1/${assetId}/${profile}/${hash}.${profile==="video-poster-v1"?"jpg":"mp4"}`);
+    const receipt={assetId,usage:"video-inline",path:references[0],checksum:`sha256:${hash}`,references};
+    m.stage.mockResolvedValue({workspace,receipt});
+    const edits=[{path:"src/routes/index.tsx",content:`export const fixture = ${JSON.stringify(references)};`,create:false,beforeSha256:"e".repeat(64)}];
+    expect((await PATCH(request({placementAssetId:assetId,placementUsage:"video-inline",edits}),ctx)).status).toBe(200);
+    expect(m.stage).toHaveBeenCalledTimes(2);expect(m.commit).toHaveBeenCalledOnce();expect(m.save).toHaveBeenCalledOnce();
+  });
+  it("refuses a video replacement missing a required verified reference",async()=>{
+    const assetId="asset_"+"a".repeat(32),hash="b".repeat(64);
+    const references=["video-desktop-v1","video-mobile-v1","video-poster-v1"].map(profile=>`__zoebuild_media/v1/${assetId}/${profile}/${hash}.${profile==="video-poster-v1"?"jpg":"mp4"}`);
+    m.stage.mockResolvedValue({workspace,receipt:{assetId,usage:"video-inline",path:references[0],checksum:`sha256:${hash}`,references}});
+    expect((await PATCH(request({placementAssetId:assetId,placementUsage:"video-inline"}),ctx)).status).toBe(422);
+    expect(m.commit).not.toHaveBeenCalled();expect(m.save).not.toHaveBeenCalled();
+  });
+  it("refuses an image placement whose source does not reference the selected asset",async()=>{
+    const assetId="asset_"+"a".repeat(32),hash="b".repeat(64),path=`__zoebuild_media/v1/${assetId}/image-card-v1/${hash}.webp`;
+    m.stage.mockResolvedValue({workspace,receipt:{assetId,usage:"image-card",path,checksum:`sha256:${hash}`,references:[path]}});
+    expect((await PATCH(request({placementAssetId:assetId,placementUsage:"image-card"}),ctx)).status).toBe(422);
+    expect(m.stage).toHaveBeenCalledOnce();expect(m.commit).not.toHaveBeenCalled();expect(m.save).not.toHaveBeenCalled();
   });
   it("rejects stale source and missing ownership before verification",async()=>{
     m.project.mockResolvedValueOnce(null);

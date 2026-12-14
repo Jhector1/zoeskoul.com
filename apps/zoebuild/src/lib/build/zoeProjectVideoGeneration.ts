@@ -1,4 +1,5 @@
 import "server-only";
+import {resolveZoeGeminiVideoKey} from "@/lib/build/zoeGeminiVideoCredential";
 import {readPrivateBuildMediaImage} from "@zoeskoul/build-application";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
@@ -22,7 +23,8 @@ export async function generateZoeProjectVideo(req:Request,projectId:string,body:
     if(agent&&agent.userId!==userId)throw new MediaGenerationError("BUILD_FORBIDDEN",403);
     await requirePrivateMediaReadBudget(userId,scope.buildProjectId);
     const binding={...scope,providerId:"gemini",modelId:ZOE_GEMINI_VIDEO_MODEL};
-    const provider=createZoeGeminiVideoProvider({apiKey:process.env.GEMINI_API_KEY!,model:binding.modelId});
+    const key=resolveZoeGeminiVideoKey();if(!key)throw new MediaGenerationError("MEDIA_PROVIDER_UNAVAILABLE",503);
+    const provider=createZoeGeminiVideoProvider({apiKey:key,model:binding.modelId});
     const store=createZoeBuildPrivateR2ObjectStore();
     const storage={actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,store};
     const input=parseVideoGenerationInput(body);

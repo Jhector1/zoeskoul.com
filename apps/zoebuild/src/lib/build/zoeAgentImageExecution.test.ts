@@ -3,6 +3,7 @@ import {createHash} from "node:crypto";
 import sharp from "sharp";
 const f=vi.hoisted(()=>({generate:vi.fn(),optimize:vi.fn(),auth:vi.fn(),start:vi.fn(),quote:vi.fn(),settleQuote:vi.fn(),guard:vi.fn(),creditMode:vi.fn(),owner:vi.fn()}));
 vi.mock("server-only",()=>({}));
+vi.mock("./privateBuildMediaHttp",()=>({requirePrivateMediaProject:f.auth}));
 vi.mock("./zoeProjectImageGeneration",()=>({generateZoeProjectImage:f.generate}));
 vi.mock("./zoeMediaOptimizationServer",()=>({ensureZoePrivateMediaVariant:f.optimize}));
 vi.mock("./prismaBuildMediaOptimizationClaims",()=>({requireLocalMediaOptimizationDatabase:f.guard}));
@@ -60,7 +61,7 @@ it("optimizes only the exact existing metered image identity without new generat
   expect(await port!("https://example.invalid/image.png","image-card")).toBe(false);
   f.optimize.mockResolvedValueOnce({state:"reserved_or_blocked"});expect(await port!(assetId,"image-hero")).toBe(false);
   f.auth.mockResolvedValueOnce({userId:"foreign"});expect(await port!(assetId,"image-card")).toBe(false);
-  expect(f.optimize).toHaveBeenCalledTimes(2);expect(f.generate).not.toHaveBeenCalled();expect(f.quote).not.toHaveBeenCalled();
+  expect(f.optimize).toHaveBeenCalledTimes(2);expect(f.generate).not.toHaveBeenCalled();expect(f.quote).not.toHaveBeenCalled();expect(f.start).not.toHaveBeenCalled();
   checkExecution.mockRejectedValue(Error("stopped"));await expect(port!(assetId,"image-card")).rejects.toThrow("stopped");
 });
 

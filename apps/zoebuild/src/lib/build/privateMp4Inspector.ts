@@ -1,13 +1,13 @@
-/** Bounded ISO BMFF inspection for generated, non-fragmented MP4 only.
+/** Bounded ISO BMFF inspection for short, non-fragmented MP4.
  * No native decoder, network fetch, external data reference or filesystem I/O.
  * Structural admission, not proof that every compressed frame decodes. */
-import {BuildMediaStorageError,PRIVATE_VIDEO_MAX_BYTES} from "@zoeskoul/build-application";
+import {BuildMediaStorageError,PRIVATE_VIDEO_MAX_BYTES,isPrivateVideoDimensions} from "@zoeskoul/build-application";
 type Box={type:string;start:number;end:number};
 // C2PA manifest UUID used by ISO BMFF provenance metadata. Treat its
 // payload as opaque; this does not verify the manifest or its signature.
 const C2PA_UUID=[0xd8,0xfe,0xc3,0xd6,0x1b,0x0e,0x48,0x3c,0x92,0x97,0x58,0x28,0x87,0x7e,0xc4,0x81] as const;
 const invalid=():never=>{throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_STRUCTURE_INVALID");};
-export function inspectPrivateMp4(bytes:Uint8Array) {
+export function inspectPrivateMp4(bytes:Uint8Array,origin:"generated"|"uploaded"="generated") {
   if(!(bytes instanceof Uint8Array)||bytes.length<32||bytes.length>PRIVATE_VIDEO_MAX_BYTES)return invalid();
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   let count=0;
@@ -79,7 +79,7 @@ export function inspectPrivateMp4(bytes:Uint8Array) {
     if(kind==="vide"){
       if(width||!(entry.type==="avc1"||entry.type==="avc3"))return invalid();
       width=u16(entry.start+24,entry.end);height=u16(entry.start+26,entry.end);
-      if(!((width===1280&&height===720)||(width===720&&height===1280)||(width===640&&height===360)||(width===360&&height===640)))return invalid();
+      if(!isPrivateVideoDimensions(origin,width,height))return invalid();
       one(boxes(entry.start+78,entry.end),"avcC");
     }else if(kind==="soun"){
       if(audio||entry.type!=="mp4a")return invalid();audio=true;

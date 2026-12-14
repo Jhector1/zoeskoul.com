@@ -8,7 +8,9 @@ ENV PNPM_HOME=/pnpm \
 WORKDIR /app
 RUN corepack enable \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client ffmpeg curl gpg \
+    && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client ffmpeg curl gpg python3 poppler-utils \
+    && /usr/bin/python3 --version \
+    && /usr/bin/pdftotext -v \
     && install -d -m 0755 /usr/share/keyrings \
     && curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/zoebuild-pgdg.asc \
     && test "$(gpg --batch --show-keys --with-colons /usr/share/keyrings/zoebuild-pgdg.asc | awk -F: '$1=="fpr" {print $10; exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 \

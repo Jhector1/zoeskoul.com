@@ -25,7 +25,12 @@ describe("ZoeBuild project-detail HTTP boundary", () => {
 
     expect(source).toContain("export async function GET");
     expect(source).toContain("export async function DELETE");
-    expect(source).not.toContain("export async function PATCH");
+    expect(source).toContain("export async function PATCH");
+    expect(source).toContain("updateOwnedProjectMetadata");
+    expect(source).toContain("ownerId:access.userId");
+    expect(source).toContain("enforceSameOriginPost(req)");
+    expect(source).toContain("BUILD_METADATA_CONFLICT");
+    expect(source).toContain("BUILD_PROJECT_BUSY");
     expect(source).not.toContain("export async function POST");
     expect(source).not.toContain("export async function PUT");
 

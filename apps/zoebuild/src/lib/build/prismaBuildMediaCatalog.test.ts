@@ -2,7 +2,7 @@ import {beforeEach,describe,expect,it,vi} from "vitest";
 import {buildMediaObjectKey,parseBuildMediaAsset} from "@zoeskoul/build-application";
 
 const f=vi.hoisted(()=>{
- const tx={buildProject:{findFirst:vi.fn()},buildMediaAsset:{createMany:vi.fn(),updateMany:vi.fn(),findUnique:vi.fn()}};
+ const tx={buildProject:{findFirst:vi.fn()},buildProjectFileFolder:{findFirst:vi.fn()},buildMediaAsset:{createMany:vi.fn(),updateMany:vi.fn(),findUnique:vi.fn(),findFirst:vi.fn(),findMany:vi.fn()}};
  return {tx,prisma:{...tx,$transaction:vi.fn()}};
 });
 vi.mock("server-only",()=>({}));
@@ -49,4 +49,40 @@ describe("durable original media write admission",()=>{
   await expect(createPrismaBuildMediaCatalog().catalog.commit(asset)).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
   expect(f.tx.buildMediaAsset.createMany).not.toHaveBeenCalled();
  });
+});
+
+// Organization is a view of the canonical catalog, never a separate asset identity.
+it("filters managed listing and cursors by the exact private folder",async()=>{
+ const folderId=`folder_${"a".repeat(32)}`;
+ f.tx.buildMediaAsset.findMany.mockResolvedValue([{...pending,state:"ready",folderId,displayName:"Logo.png"}]);
+ expect(await createPrismaBuildMediaCatalog("all",folderId).list(scope,null)).toEqual({items:[asset],nextCursor:null});
+ expect(f.tx.buildMediaAsset.findMany).toHaveBeenCalledWith({where:{buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,visibility:"private",state:"ready",trashedAt:null,folderId,kind:{in:["image","video","file"]}},orderBy:[{createdAt:"desc"},{id:"desc"}],take:41});
+ f.tx.buildMediaAsset.findFirst.mockResolvedValue(null);
+ await expect(createPrismaBuildMediaCatalog("all",folderId).list(scope,id)).rejects.toThrow("BUILD_MEDIA_CURSOR_INVALID");
+ expect(f.tx.buildMediaAsset.findFirst).toHaveBeenCalledWith({where:{id,buildProjectId:scope.buildProjectId,ownerId:scope.ownerId,folderId,trashedAt:null,visibility:"private",kind:{in:["image","video","file"]}}});
+});
+
+it("keeps existing direct references readable but excludes trash from ordinary lists",async()=>{
+ const trashedAt=new Date("2026-12-14T00:00:00.000Z");
+ f.tx.buildMediaAsset.findFirst.mockResolvedValue({...pending,state:"ready",trashedAt});
+ expect(await createPrismaBuildMediaCatalog().catalog.find(scope,id)).toEqual(asset);
+ expect(f.tx.buildMediaAsset.findFirst).toHaveBeenLastCalledWith({where:{id,buildProjectId:scope.buildProjectId,ownerId:scope.ownerId}});
+ f.tx.buildMediaAsset.findMany.mockResolvedValue([]);
+ await createPrismaBuildMediaCatalog().list(scope,null);
+ expect(f.tx.buildMediaAsset.findMany.mock.calls.at(-1)?.[0].where).toMatchObject({trashedAt:null});
+ f.tx.buildMediaAsset.findMany.mockResolvedValue([{...pending,state:"ready",trashedAt}]);
+ expect(await createPrismaBuildMediaCatalog("all",undefined,{trash:true}).list(scope,null)).toEqual({items:[asset],nextCursor:null});
+ expect(f.tx.buildMediaAsset.findMany.mock.calls.at(-1)?.[0].where).toMatchObject({trashedAt:{not:null}});
+});
+it("sets destination only during initial immutable reserve and never moves an existing upload on replay",async()=>{
+ const folderId=`folder_${"a".repeat(32)}`;
+ const bound=createPrismaBuildMediaCatalog("image",undefined,{initialFolderId:folderId,initialDisplayName:"Logo.png"});
+ f.tx.buildProjectFileFolder.findFirst.mockResolvedValue({id:folderId});
+ f.tx.buildMediaAsset.findUnique.mockResolvedValue({...pending,state:"ready",folderId:null,displayName:"Moved.png"});
+ expect(await bound.catalog.reserve(asset)).toBe("ready");
+ expect(f.tx.buildMediaAsset.createMany).toHaveBeenCalledWith({data:[{...pending,folderId,displayName:"Logo.png"}],skipDuplicates:true});
+ expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ f.tx.buildProjectFileFolder.findFirst.mockResolvedValue(null);
+ await expect(bound.catalog.reserve(asset)).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
+ expect(f.tx.buildMediaAsset.createMany).toHaveBeenCalledTimes(1);
 });

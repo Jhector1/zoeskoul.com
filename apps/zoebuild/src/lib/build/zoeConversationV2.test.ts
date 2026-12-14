@@ -49,7 +49,8 @@ describe("Zoé V2 natural language and authoritative outcomes",()=>{
     expect(answer).toContain("ZOE_NATURAL_CONVERSATION_POLICY,");
     expect(shell).toContain("describeZoeActionReceipt(");
     expect(answer).toContain("getBuildProjectCommand(");
-    expect(answer).toContain("createRequiredZoeBuildAssistantTransport");
+    expect(answer).toContain("createZoeConversationTransport()");
+    expect(answer).not.toContain("createRequiredZoeBuildAssistantTransport");
   });
   it("prioritizes natural language but preserves existing review gates",()=>{
     expect(ZOE_NATURAL_CONVERSATION_POLICY).toContain("not an audit log");

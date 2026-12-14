@@ -39,10 +39,10 @@ export async function GET(request:Request){
         if(code!=="V1_FREE_ELIGIBILITY_REQUIRED"&&code!=="V1_FREE_FUNDING_CONFLICT"&&code!=="V1_FREE_STORAGE_CONFLICT")throw error;
       }
       if(freeAccount){
-        const [chat,website,edit]=freeAccount.kind==="active"?await Promise.all([
-          admitV1FreeTextOperation(access,"answer"),admitV1FreeTextOperation(access,"plan"),admitV1FreeTextOperation(access,"edit")
-        ]):[{kind:"denied"},{kind:"denied"},{kind:"denied"}];
-        freeTextAccess={chat:chat.kind==="metered",website:website.kind==="metered",edit:edit.kind==="metered"};
+        const [website,edit]=freeAccount.kind==="active"?await Promise.all([
+          admitV1FreeTextOperation(access,"plan"),admitV1FreeTextOperation(access,"edit")
+        ]):[{kind:"denied"},{kind:"denied"}];
+        freeTextAccess={chat:true,website:website.kind==="metered",edit:edit.kind==="metered"};
       }
     }
     let productionReviewed=false;
@@ -59,6 +59,7 @@ export async function GET(request:Request){
         modelProfilesRegistered:productionReviewed,
         operationalApprovalsRegistered:productionReviewed,
       },
+      conversationAccess:{included:true,metered:false},
       meteringStatus:"required",
       creditTopUpsAvailable:false,
       activity:activity.map(item=>({kind:item.kind,availableDeltaUnits:item.availableDelta.toString(),

@@ -1,0 +1,9 @@
+{
+  "migration_count": 159,
+  "migration_manifest_sha256": "a1ae567f8e4079e3904bb85d9a34c2e8eb089d6f7d1124714eca10287f5dedeb",
+  "pending_platform_migrations": [
+    "20261213030000_zoebuild_fly_retirement_completion"
+  ],
+  "release": "279992dc381fb2c669a8ca32664f70a5c5bbe025",
+  "schema": 1
+}

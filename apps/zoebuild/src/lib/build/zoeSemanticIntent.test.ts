@@ -121,3 +121,26 @@ describe("paid worker exact native media placement",()=>{
   expect(parse({...video,action:"generate_video"}).action).toBe("clarify");
  });
 });
+
+it("accepts exact existing image placement when all new media creation is disabled",()=>{
+ const id="asset_"+"a".repeat(32);
+ const value={action:"place_image",pagePath:"none",provider:"",reply:"",conversationMode:"act",runtimeSupport:"supported",imagePlacement:"website",imageReferenceAssetId:id,imagePlacementUsage:"image-card"};
+ const schema=zoeSemanticIntentSchema(true,false,false,true,false,true,false,false);
+ expect(schema.properties.action.enum).toContain("place_image");
+ expect(schema.properties.action.enum).not.toContain("generate_image");
+ expect(schema.properties.action.enum).not.toContain("edit_image");
+ const parse=(v:unknown)=>parseZoeSemanticIntent(v,true,[id],false,false,[],true,false,true);
+ expect(parse(value)).toMatchObject({action:"place_image",placementAssetId:id,placementUsage:"image-card"});
+ expect(()=>parse({...value,action:"generate_image"})).toThrow();
+ expect(parse({...value,imageReferenceAssetId:"asset_"+"b".repeat(32)}).action).toBe("clarify");
+});
+
+it("offers a read-only project inventory only when the backend handler is available",()=>{
+ const args=[false,[],false,false,[],false,false,false,false,false] as const;
+ const input={action:"file_inventory",pagePath:"none",provider:"",reply:"",conversationMode:"act"};
+ expect(()=>parseZoeSemanticIntent(input,...args,false)).toThrow("BUILD_INTENT_INVALID");
+ expect(parseZoeSemanticIntent(input,...args,true).action).toBe("file_inventory");
+ expect(zoeSemanticIntentSchema(false,false,false,false,false,false,false,false,true).properties.action.enum).toContain("file_inventory");
+ expect(zoeSemanticIntentSchema().properties.action.enum).not.toContain("file_inventory");
+ expect(()=>parseZoeSemanticIntent({...input,action:"trashAsset"},...args,true)).toThrow("BUILD_INTENT_INVALID");
+});

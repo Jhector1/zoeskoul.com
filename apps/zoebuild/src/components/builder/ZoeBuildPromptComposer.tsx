@@ -11,6 +11,7 @@ import {
 
 import Tooltip from "@zoeskoul/learner-workspace/ui/Tooltip";
 import composerStyles from "./ZoeBuildPromptComposer.module.css";
+import {PROJECT_UPLOAD_ACCEPT,projectUploadKind} from "./projectMediaClient";
 import ZoeChatGeneratedImage from "../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage";
 import actionButtonStyles from "./ZoeBuildPromptActionButton.module.css";
 import {usePathname} from "next/navigation";
@@ -124,8 +125,8 @@ export function ZoeBuildPromptComposer(props: {
           ? "metering not active"
           : data.meteringStatus === "activation_incomplete"
             ? "AI spending setup incomplete"
-            : data.billingReviews?.operationalApprovalsRegistered ? "metered AI" : "AI spending setup incomplete";
-        setCreditStatus({label:`${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "AI access inactive" : meteringLabel}`,accessInactive});
+            : data.billingReviews?.operationalApprovalsRegistered ? "metered generation" : "AI spending setup incomplete";
+        setCreditStatus({label:`${props.variant === "home" ? "" : "Free chat · "}${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel}`,accessInactive});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
@@ -196,11 +197,11 @@ export function ZoeBuildPromptComposer(props: {
 
   function addFiles(incoming: readonly File[]) {
     draftRevisionRef.current += 1;
-    const supported = incoming.filter(isSupportedPromptFile);
+    const supported = incoming.filter(file=>props.variant==="home"?isSupportedPromptFile(file):projectUploadKind(file)!==null);
 
     if (supported.length !== incoming.length) {
       setPromptError(
-        "Only image, video, and audio files can be added.",
+        props.variant==="home"?"Only image, video, and audio files can be added.":"Choose a supported image, short MP4 or document up to 20 MiB.",
       );
     } else {
       setPromptError(null);
@@ -403,7 +404,7 @@ export function ZoeBuildPromptComposer(props: {
       ) : (
         <span className="zb-media-chip" key={`${file.name}-${file.size}-${index}`}>
           <span className="zb-media-chip-name" title={file.name}>
-            {file.type.startsWith("video/") ? "Video" : "Audio"}: {file.name}
+            {file.type.startsWith("video/") ? "Video" : file.type.startsWith("audio/")?"Audio":"File"}: {file.name}
           </span>
           <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)}>
             ×
@@ -432,20 +433,20 @@ export function ZoeBuildPromptComposer(props: {
       ref={mediaInputRef}
       className="zb-media-input"
       type="file"
-      accept="image/*,video/*,audio/*"
+      accept={props.variant==="home"?"image/*,video/*,audio/*":PROJECT_UPLOAD_ACCEPT}
       multiple
       onChange={chooseMedia}
-      aria-label="Upload image, video, or audio"
+      aria-label="Upload project attachments"
     />
   );
   const addMedia = (
-    <Tooltip tip="Add media" side="top">
+    <Tooltip tip="Add files" side="top">
       <button
         type="button"
         className="zb-media-button"
         onClick={() => mediaInputRef.current?.click()}
         disabled={requestActive}
-        aria-label="Add media"
+        aria-label="Add files"
       >
         <svg className="zb-composer-action-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
           <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
@@ -454,12 +455,12 @@ export function ZoeBuildPromptComposer(props: {
     </Tooltip>
   );
   const recordVoice = (
-    <Tooltip tip="Record voice" side="top">
+    <Tooltip tip={isHome?"Record voice":"Voice attachments are not supported in the editor yet"} side="top">
       <button
         type="button"
         className="zb-media-button"
         onClick={toggleVoiceRecording}
-        disabled={requestActive}
+        disabled={requestActive||!isHome}
         aria-label="Record voice"
       >
         <svg className="zb-composer-action-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">

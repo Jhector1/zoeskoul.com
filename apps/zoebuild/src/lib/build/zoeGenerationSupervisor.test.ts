@@ -5,7 +5,7 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("@zoeskoul/db/zoe-generation-authority",()=>({readGenerationAuthority:vi.fn()}));
 vi.mock("./zoeAgentCheckpointStore",()=>({readOwnedZoeAgentCheckpoint:vi.fn()}));
 vi.mock("./buildAccessSnapshot",()=>({loadBuildAccessSnapshot:vi.fn()}));
-import {recoverDurableGeneration,recoveryProbeDelay,type GenerationSupervisorPort} from "./zoeGenerationSupervisor";
+import {recoverDurableGeneration,recoveryProbeDelay,scanSupervisorRows,type GenerationSupervisorPort} from "./zoeGenerationSupervisor";
 import type {GenerationGrant} from "./zoeDurableGenerationGrant";
 import {prepareStandaloneVerificationRecovery,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import type {ZoeAgentCheckpointState} from "./zoeAgentCheckpointState";
@@ -49,4 +49,15 @@ describe("durable generation reconstruction",()=>{
  it("backs off temporary authority outages or pre-admission transport errors",async()=>{for(const o of [{authority:async()=>"unavailable" as const},{dispatch:async()=>503},{dispatch:async()=>{throw Error("lost");}}]){const f=fixture(row,o);expect(await recoverDurableGeneration(row,f.port)).toBe("deferred");expect(f.disposition).toHaveBeenCalledWith(row,f.owner,"retry");}expect(recoveryProbeDelay(1)).toBe(15000);expect(recoveryProbeDelay(100)).toBe(900000);});
  it("does not retire a successor when response is lost after admission",async()=>{const f=fixture();const p={...f.port,dispatch:async()=>{f.setCurrent(null);throw Error("lost response");}};expect(await recoverDurableGeneration(row,p)).toBe("recovered");expect(f.disposition).not.toHaveBeenCalled();});
  it("rejects wrong funding or missing required checkpoint",async()=>{const f=fixture(row,{checkpoint:async()=>({sourceVersion:0,draft:{funding:"free_generation"}} as Awaited<ReturnType<GenerationSupervisorPort["checkpoint"]>>)});expect(await recoverDurableGeneration(row,f.port)).toBe("paused");expect(f.dispatch).not.toHaveBeenCalled();const g=fixture(row,{open:()=>({...grant,route:"edit",body:{resumeCheckpoint:true,baseVersion:0,autoContinue:true}})});expect(await recoverDurableGeneration(row,g.port)).toBe("paused");});
+});
+
+it("merges expired copied verification into the same bounded project scheduler",async()=>{
+ const sql:string[]=[];
+ const generation=Array.from({length:24},(_,i)=>({...row,id:`a${String(i).padStart(2,"0")}`}));
+ const runtime={id:"runtime:abc",projectId:"p",meta:null,expiredCopiedRuntime:true};
+ const client={$queryRaw:async(parts:TemplateStringsArray)=>{const text=parts.join("?");sql.push(text);return text.includes('"expiredCopiedRuntime"')?[runtime]:generation;}} as unknown as Parameters<typeof scanSupervisorRows>[0];
+ expect(await scanSupervisorRows(client,"")).toEqual(generation);
+ generation.splice(0,23);
+ expect(await scanSupervisorRows(client,"a22")).toEqual([...generation,runtime]);
+ expect(sql[1]).toContain("existingDataVerification");expect(sql[1]).toContain("clock_timestamp()");expect(sql[1]).toContain("NOT EXISTS");
 });

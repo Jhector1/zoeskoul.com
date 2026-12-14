@@ -1,4 +1,6 @@
-/** AI4B4B: strict, untrusted JSON decoder for owner-authorized media API results. */
+/** Strict, untrusted JSON decoder for owner-authorized asset API results. */
+import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime} from "@zoeskoul/build-application/project-file-types";
+import {parseFileOrganization,isProjectAssetNameForMime,isProjectFolderId,isProjectTrashTimestamp,type FileOrganization} from "@/lib/build/projectFileOrganizationContract";
 export type PrivateProjectImage = Readonly<{
   id:string;
   kind:"image";
@@ -11,8 +13,9 @@ export type PrivateProjectImage = Readonly<{
   previewPath:string;
 }>;
 
-export type PrivateProjectVideo=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType">&{kind:"video";origin:"generated";mimeType:"video/mp4"}>;
-export type PrivateProjectMedia=PrivateProjectImage|PrivateProjectVideo;
+export type PrivateProjectVideo=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType">&{kind:"video";origin:"generated"|"uploaded";mimeType:"video/mp4";originalFileName?:string}>;
+export type PrivateProjectFile=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType"|"width"|"height"|"altText">&{kind:"file";origin:"uploaded";mimeType:ProjectFileMime;originalFileName:string;width:null;height:null;altText:null}>;
+export type PrivateProjectMedia=(PrivateProjectImage|PrivateProjectVideo|PrivateProjectFile)&Readonly<{organization?:FileOrganization;trashedAt?:string}>;
 export type PrivateProjectImagePage = Readonly<{
   items:readonly PrivateProjectImage[];
   nextCursor:string|null;
@@ -42,7 +45,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     if(!item || typeof item!=="object" || Array.isArray(item))throw Error("INVALID_MEDIA_ITEM");
     const row=item as Record<string,unknown>;
     if(typeof row.id!=="string" || !ASSET_ID.test(row.id) || seen.has(row.id) ||
-       !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.origin==="generated"&&row.mimeType==="video/mp4")) ||
+       !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.mimeType==="video/mp4"&&((row.origin==="generated"&&row.originalFileName===undefined)||(row.origin==="uploaded"&&isProjectAssetNameForMime(row.originalFileName,"video/mp4"))))||(row.kind==="file"&&row.origin==="uploaded"&&typeof row.originalFileName==="string"&&projectFileMimeForName(row.originalFileName)!==null&&projectFileMimeForName(row.originalFileName)===row.mimeType&&row.width===null&&row.height===null&&row.altText===null)) ||
        !Number.isSafeInteger(row.byteLength) || (row.byteLength as number)<1 ||
        (row.byteLength as number)>MAX_IMAGE_BYTES ||
        (row.width!==null && (!Number.isSafeInteger(row.width) || (row.width as number)<1)) ||
@@ -51,11 +54,15 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
        row.previewPath!==privateMediaPath(buildProjectId,row.id))
       throw Error("INVALID_MEDIA_ITEM");
     seen.add(row.id);
-    const shared={id:row.id,
+    const organization=row.organization===undefined?undefined:parseFileOrganization(row.organization);
+    if(organization===null||(organization?.displayName!==null&&organization?.displayName!==undefined&&!isProjectAssetNameForMime(organization.displayName,String(row.mimeType))))throw Error("INVALID_MEDIA_ORGANIZATION");
+    if(row.trashedAt!==undefined&&(!organization||!isProjectTrashTimestamp(row.trashedAt)))throw Error("INVALID_MEDIA_TRASH_STATE");
+    const shared={id:row.id,...(organization?{organization}:{}),...(typeof row.trashedAt==="string"?{trashedAt:row.trashedAt}:{}),
       width:row.width as number|null,height:row.height as number|null,
       byteLength:row.byteLength as number,altText:row.altText as string|null,
       previewPath:row.previewPath as string};
-    return row.kind==="video"?{...shared,kind:"video",origin:"generated",mimeType:"video/mp4"}:{...shared,kind:"image",origin:row.origin as PrivateProjectImage["origin"],mimeType:row.mimeType as PrivateProjectImage["mimeType"]};
+    if(row.kind==="file")return {...shared,kind:"file",origin:"uploaded",mimeType:row.mimeType as ProjectFileMime,originalFileName:row.originalFileName as string,width:null,height:null,altText:null};
+    return row.kind==="video"?{...shared,kind:"video",origin:row.origin as PrivateProjectVideo["origin"],mimeType:"video/mp4",...(typeof row.originalFileName==="string"?{originalFileName:row.originalFileName}:{})}:{...shared,kind:"image",origin:row.origin as PrivateProjectImage["origin"],mimeType:row.mimeType as PrivateProjectImage["mimeType"]};
   });
   return {items,nextCursor:data.nextCursor as string|null};
 }
@@ -63,4 +70,58 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
 export function readPrivateMediaPage(value:unknown,buildProjectId:string):PrivateProjectImagePage {
  const page=readPrivateProjectMediaPage(value,buildProjectId);
  return {...page,items:page.items.filter((item):item is PrivateProjectImage=>item.kind==="image")};
+}
+
+/** One receipt-checked image upload path for the composer and project file manager. */
+export const ZOE_IMAGE_ATTACHMENT_TYPES=["image/png","image/jpeg","image/webp"] as const;
+export function isSupportedProjectImage(file:File):boolean {
+  return ZOE_IMAGE_ATTACHMENT_TYPES.some(type=>type===file.type)&&file.size>0&&file.size<=MAX_IMAGE_BYTES;
+}
+async function sendPrivateProjectUpload(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch,kind:"image"|"file"|"video",mimeType:string,folderId?:string){
+  signal.throwIfAborted();
+  const response=await transport(privateMediaPath(projectId),{method:"POST",credentials:"same-origin",headers:{"Content-Type":mimeType,...(kind!=="image"||folderId?{"X-Zoe-File-Name":encodeURIComponent(file.name)}:{}),...(folderId?{"X-Zoe-Upload-Folder":folderId}:{})},body:file,signal});
+  const data=await response.json().catch(()=>null);
+  const label=kind==="image"?"Image":"File";
+  if(!response.ok||data?.ok!==true||!data.asset)throw Error(`${label} upload could not be confirmed. Retry the same file to reuse its storage identity.`);
+  const page=readPrivateProjectMediaPage({ok:true,items:[data.asset],nextCursor:null},projectId);
+  const asset=page.items[0];
+  if(page.items.length!==1||asset?.kind!==kind||(folderId!==undefined&&!asset.organization)||asset.origin!=="uploaded"||asset.mimeType!==mimeType||asset.byteLength!==file.size||!/^asset_[a-f0-9]{32}$/.test(asset.id)||((asset.kind==="file"||asset.kind==="video")&&asset.originalFileName!==file.name))throw Error(`${label} upload receipt invalid.`);
+  signal.throwIfAborted();return asset;
+}
+export async function uploadPrivateProjectImage(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectImage&Readonly<{organization?:FileOrganization;trashedAt?:string}>> {
+  if(!isSupportedProjectImage(file))throw Error("Choose a PNG, JPEG or WebP image up to 20 MiB.");
+  if(folderId!==undefined&&(!isProjectFolderId(folderId)||!isProjectAssetNameForMime(file.name,file.type)))throw Error("Invalid folder or filename.");
+  const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"image",file.type,folderId);
+  if(asset.kind!=="image")throw Error("Image upload receipt invalid.");return asset;
+}
+
+/** Same private endpoint, exact receipt and browser scope as image uploads. */
+export async function uploadPrivateProjectFile(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectFile&Readonly<{organization?:FileOrganization;trashedAt?:string}>>{
+  const mimeType=projectFileMimeForName(file.name);
+  if(folderId!==undefined&&!isProjectFolderId(folderId))throw Error("Invalid destination folder.");
+  if(!mimeType||file.size<1||file.size>PROJECT_FILE_MAX_BYTES)throw Error("Choose a supported file up to 20 MiB.");
+  const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"file",mimeType,folderId);
+  if(asset.kind!=="file")throw Error("File upload receipt invalid.");return asset;
+}
+
+export async function uploadPrivateProjectVideo(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string){
+  if(!isProjectAssetNameForMime(file.name,"video/mp4")||file.size<1||file.size>MAX_IMAGE_BYTES||(folderId!==undefined&&!isProjectFolderId(folderId)))throw Error("Choose an MP4 video up to 20 MiB and 11 seconds.");
+  const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"video","video/mp4",folderId);
+  if(asset.kind!=="video")throw Error("Video upload receipt invalid.");return asset;
+}
+
+/** Shared format selection for every project-owned upload surface. */
+export const PROJECT_UPLOAD_ACCEPT=[...ZOE_IMAGE_ATTACHMENT_TYPES,".mp4",...Object.keys(PROJECT_FILE_MIME_BY_EXTENSION).map(ext=>`.${ext}`)].join(",");
+export function projectUploadKind(file:File):"image"|"video"|"file"|null {
+  if(isSupportedProjectImage(file))return "image";
+  if(file.size<1||file.size>PROJECT_FILE_MAX_BYTES)return null;
+  if(isProjectAssetNameForMime(file.name,"video/mp4"))return "video";
+  return projectFileMimeForName(file.name)?"file":null;
+}
+export async function uploadPrivateProjectAsset(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectMedia>{
+  const kind=projectUploadKind(file);
+  if(kind==="image")return uploadPrivateProjectImage(projectId,file,signal,transport,folderId);
+  if(kind==="video")return uploadPrivateProjectVideo(projectId,file,signal,transport,folderId);
+  if(kind==="file")return uploadPrivateProjectFile(projectId,file,signal,transport,folderId);
+  throw Error("Choose a supported image, short MP4 video or document up to 20 MiB.");
 }

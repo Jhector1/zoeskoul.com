@@ -25,7 +25,7 @@ describe(
     );
 
     it(
-      "keeps the project Preview surface mounted while Code or Site Settings is active",
+      "keeps the project Preview surface mounted while Code or Manage is active",
       () => {
         expect(shell).toContain(
           'className="zb-project-preview-stage"',

@@ -7,7 +7,7 @@ import {localProjectTextScope,resolveLocalProjectTextPolicy} from "../build/v1Lo
 import { assertZoeProductionBillingReady } from "../build/zoeProductionBillingGate";
 import { V1_FREE_FAST_MODEL } from "./v1PlanCapabilityPolicy";
 
-export type FreeTextOperation = "plan" | "intent" | "answer" | "edit";
+export type FreeTextOperation = "plan" | "edit";
 
 export type FreeWebsitePlanningAdmission =
   | Readonly<{ kind: "metered"; fundingScope: "free_generation" }>
@@ -48,10 +48,7 @@ export async function authorizeV1FreeTextOperation(access: BuildAccessSnapshot, 
     const month = await readBuilderFreeMonth({client:prisma,userId});
     if (month.kind !== "active") return denied("V1_FREE_ACTIVATION_REQUIRED", 403);
     const {configuration}=await readBuilderCapabilityRevision(prisma);
-    const features = operation === "intent" ? ["chat", "website", "ai_edit", "image", "video"] as const :
-      operation === "plan" ? ["website"] as const : operation === "answer" ? ["chat"] as const :
-      operation === "edit" ? ["ai_edit"] as const : [];
-    // Intent is a routing hint, never permission to execute the selected action.
+    const features = operation === "plan" ? ["website"] as const : operation === "edit" ? ["ai_edit"] as const : [];
     if (!features.some(feature=>resolveBuilderCapability({configuration,plan:"free",feature,eligible:true,operationReady:true})))
       return denied("BUILDER_V1_FEATURE_NOT_INCLUDED",403);
     return {kind:"authorized"};

@@ -1,11 +1,15 @@
-/** AI4B4A: owner-scoped image listing and private, server-validated PNG uploads. */
-import {ingestPrivateBuildMediaImage} from "@zoeskoul/build-application";
+/** Owner-scoped private asset listing and bounded image/document uploads. */
+import {PROJECT_FILE_MIMES,projectFileMimeForName} from "@zoeskoul/build-application";
 import {enforceSameOriginPost,exceedsContentLength} from "@zoeskoul/platform-server/http";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
-import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
-import {uploadedImageInspector,uploadedImageId,reserveUploadedImage,settleUploadedImage} from "@/lib/build/zoeUploadedImage";
 import {handleMediaError,mediaJson,MediaHttpError,publicMediaMetadata,
   readPrivateMediaUpload,requirePrivateMediaProject,requirePrivateMediaReadBudget} from "@/lib/build/privateBuildMediaHttp";
+
+import {createPrismaBuildMediaCatalog} from "@/lib/build/prismaBuildMediaCatalog";
+import {requireOwnedProjectFolder,readOwnedFileOrganization} from "@/lib/build/projectFileOrganization";
+import {isProjectFolderParent,isProjectFolderId} from "@/lib/build/projectFileOrganizationContract";
+import {uploadOwnedProjectFile,uploadOwnedProjectImage,uploadOwnedProjectVideo} from "@/lib/build/zoeUploadedProjectFile";
+import {listOwnedProjectFilePage,organizedProjectAssetMetadata} from "@/lib/build/projectFileInventory";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -27,14 +31,32 @@ export async function GET(req:Request,ctx:Params) {
     const {scope,bound,userId}=await requirePrivateMediaProject(req,buildProjectId);
     await requirePrivateMediaReadBudget(userId,scope.buildProjectId);
     const url=new URL(req.url);
-    if([...url.searchParams.keys()].some(k=>k!=="cursor"))
+    if([...url.searchParams.keys()].some(k=>k!=="cursor"&&k!=="kind"&&k!=="folder"&&k!=="trash") || (url.searchParams.has("kind")&&url.searchParams.get("kind")!=="all") || ["cursor","kind","folder","trash"].some(k=>url.searchParams.getAll(k).length>1))
       throw new MediaHttpError(400,"BUILD_MEDIA_QUERY_INVALID");
     const cursor=url.searchParams.get("cursor");
-    const page=await bound.list(scope,cursor);
+    const trash=url.searchParams.has("trash");
+    if(trash&&(url.searchParams.get("trash")!=="1"||url.searchParams.has("folder")||url.searchParams.get("kind")!=="all"))throw new MediaHttpError(400,"BUILD_MEDIA_QUERY_INVALID");
+    if(url.searchParams.has("folder")||trash){
+      const folder=url.searchParams.get("folder");
+      if(!trash&&(url.searchParams.get("kind")!=="all"||!isProjectFolderParent(folder)))throw new MediaHttpError(400,"BUILD_MEDIA_QUERY_INVALID");
+      const page=await listOwnedProjectFilePage(scope,{cursor,...(trash?{trash:true}:{folderId:folder||null})});
+      return mediaJson(requestId,{ok:true,...page});
+    }
+    const page=await (url.searchParams.get("kind")==="all"?createPrismaBuildMediaCatalog("all"):bound).list(scope,cursor);
     return mediaJson(requestId,{ok:true,
       items:page.items.map(asset=>publicMediaMetadata(asset,scope.buildProjectId)),
       nextCursor:page.nextCursor});
   } catch(error){return handleMediaError(requestId,error);}
+}
+
+async function uploadMetadata(asset:Parameters<typeof publicMediaMetadata>[0],scope:Parameters<typeof readOwnedFileOrganization>[0],folderId:string|null){
+  const metadata=publicMediaMetadata(asset,scope.buildProjectId);
+  if(!folderId)return metadata;
+  // Replay may retain a file which has since been moved or trashed. Return its real location,
+  // never claim that it was moved back or silently change a user's organization.
+  const [row]=await readOwnedFileOrganization(scope,[asset.id]);
+  if(!row)throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
+  return organizedProjectAssetMetadata(asset,scope,row);
 }
 
 export async function POST(req:Request,ctx:Params) {
@@ -44,24 +66,24 @@ export async function POST(req:Request,ctx:Params) {
     if(exceedsContentLength(req,MAX_UPLOAD_BYTES))
       throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");
     const mimeType=req.headers.get("content-type")??"";
-    if(!["image/png","image/jpeg","image/webp"].includes(mimeType))
+    const videoKind=mimeType==="video/mp4";
+    const fileKind=PROJECT_FILE_MIMES.some(type=>type===mimeType);
+    if(!fileKind&&!videoKind&&!["image/png","image/jpeg","image/webp"].includes(mimeType))
       throw new MediaHttpError(415,"BUILD_MEDIA_UPLOAD_TYPE_UNSUPPORTED");
     const {buildProjectId}=await ctx.params;
-    const {scope,bound,userId}=await requirePrivateMediaProject(req,buildProjectId);
+    const {scope,userId}=await requirePrivateMediaProject(req,buildProjectId);
     await limited(userId,scope.buildProjectId);
+    const folderId=req.headers.get("x-zoe-upload-folder");
+    if(folderId!==null){if(!isProjectFolderId(folderId))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");await requireOwnedProjectFolder(scope,folderId);}
     const bytes=await readPrivateMediaUpload(req);
-    const inspector=uploadedImageInspector(mimeType);
-    // Decode before reserving; malformed input never consumes storage capacity.
-    const decoded=await inspector.inspect(bytes);
-    const id=uploadedImageId(userId,scope.buildProjectId,bytes);
-    await reserveUploadedImage(userId,id,bytes.length);
-    const asset=await ingestPrivateBuildMediaImage({
-      actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,
-      assetId:id,origin:"uploaded",providerId:null,modelId:null,
-      bytes,altText:null,inspector:{inspect:async()=>decoded},
-      store:createZoeBuildPrivateR2ObjectStore(),catalog:bound.catalog,
-    });
-    await settleUploadedImage(userId,scope.buildProjectId,id,asset.sha256,asset.byteLength);
-    return mediaJson(requestId,{ok:true,asset:publicMediaMetadata(asset,scope.buildProjectId)},201);
+    let originalFileName:string|undefined;
+    if(fileKind||videoKind||folderId){
+      try{originalFileName=decodeURIComponent(req.headers.get("x-zoe-file-name")??"");}
+      catch{throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");}
+    }
+    if(fileKind&&projectFileMimeForName(originalFileName)!==mimeType)throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
+    const input={userId,buildProjectId:scope.buildProjectId,bytes,mimeType,...(folderId?{folderId}:{})};
+    const asset=videoKind?await uploadOwnedProjectVideo({...input,originalFileName:originalFileName??""}):fileKind?await uploadOwnedProjectFile({...input,originalFileName:originalFileName??""}):await uploadOwnedProjectImage({...input,...(originalFileName!==undefined?{originalFileName}:{})});
+    return mediaJson(requestId,{ok:true,asset:await uploadMetadata(asset,scope,folderId)},201);
   } catch(error){return handleMediaError(requestId,error);}
 }

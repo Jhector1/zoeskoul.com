@@ -31,7 +31,7 @@ const active={executionId,operationId,checkpointSha256};
 let resource: {id:string;status:string;providerRef:string;config:Record<string,unknown>};
 let migrationClaim:boolean,runtimeClaim:boolean,duplicates:boolean,owned:boolean;
 let client: unknown;
-const plan=()=>prepareOwnedStandaloneDraftMigration({client,access:{userId:ownerId,entitlements:[]},buildProjectId:projectId,operationId,baseVersion:sourceVersion,approvedCheckpointSha256:checkpointSha256,executionId} as unknown as Parameters<typeof prepareOwnedStandaloneDraftMigration>[0]);
+const plan=()=>prepareOwnedStandaloneDraftMigration({client,access:{userId:ownerId,entitlements:[]},buildProjectId:projectId,operationId,baseVersion:sourceVersion,approvedCheckpointSha256:checkpointSha256,executionId,assertDatabaseAuthorization:async()=>{}} as unknown as Parameters<typeof prepareOwnedStandaloneDraftMigration>[0]);
 beforeEach(()=>{
  vi.resetAllMocks();migrationClaim=false;runtimeClaim=false;duplicates=false;owned=true;
  resource={id:resourceId,status:"ready",providerRef:allocationId,config:{schemaVersion:1,environment:"verification",ownerId,clusterSystemId:"123",allocationId,attemptId,sourceVersion,snapshotSha256,expiresAtMs:Date.now()+60000,existingDataVerification:copyPlan}};

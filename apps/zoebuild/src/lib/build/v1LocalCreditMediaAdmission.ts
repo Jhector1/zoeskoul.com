@@ -1,4 +1,5 @@
 import "server-only";
+import {resolveZoeGeminiVideoKey} from "./zoeGeminiVideoCredential";
 import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
@@ -17,7 +18,7 @@ type Authorized=Awaited<ReturnType<typeof requirePrivateMediaProject>>;
 /** Provider readiness is independent of the deployment host. The authenticated
  * job claim still checks the exact reviewed quote and reserves credits. */
 export function localCreditMediaProviderConfigured(kind:"image"|"video",env:Env=process.env,_platform=process.platform):boolean{
-  return Boolean((kind==="image"?env.OPENAI_API_KEY:env.GEMINI_API_KEY)?.trim());
+  return kind==="image"?Boolean(env.OPENAI_API_KEY?.trim()):Boolean(resolveZoeGeminiVideoKey(env));
 }
 export async function authorizeLocalCreditMedia(req:Request,projectId:string,kind:"image"|"video"){
   if(!localCreditMediaProviderConfigured(kind))throw new MediaGenerationError("MEDIA_PROVIDER_UNAVAILABLE",503);
@@ -52,12 +53,24 @@ export async function authorizeLocalCreditMediaStart(authorized:Pick<Authorized,
 /** Read-only routing hint after project ownership and metered intent admission.
  * The POST route independently verifies DB identity, ownership, funding, exact
  * reviewed price and durable reservation. A denial never selects operator funding. */
-export async function creditMediaIntentAvailable(authorized:Pick<Authorized,"userId"|"access">,kind:"image"|"video",platform=process.platform):Promise<boolean>{
-  if(!localCreditMediaProviderConfigured(kind,process.env,platform))return false;
+export type CreditMediaIntentReadiness="available"|"provider-not-configured"|"pricing-not-ready"|"plan-not-included"|"free-activation-required"|"account-not-eligible"|"access-unavailable";
+export async function creditMediaIntentReadiness(authorized:Pick<Authorized,"userId"|"access">,kind:"image"|"video",platform=process.platform):Promise<CreditMediaIntentReadiness>{
+  if(!localCreditMediaProviderConfigured(kind,process.env,platform))return "provider-not-configured";
   try{await authorizeLocalCreditMediaStart(authorized,kind);
-    return hasReviewedMediaPrice(kind,kind==="image"?ZOE_OPENAI_IMAGE_MODEL:ZOE_GEMINI_VIDEO_MODEL);
+    return hasReviewedMediaPrice(kind,kind==="image"?ZOE_OPENAI_IMAGE_MODEL:ZOE_GEMINI_VIDEO_MODEL)?"available":"pricing-not-ready";
+  }catch(error){
+    if(error instanceof MediaGenerationError){
+      if(error.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED")return "pricing-not-ready";
+      if(error.code==="BUILDER_V1_FEATURE_NOT_INCLUDED")return "plan-not-included";
+      if(error.code==="V1_FREE_ACTIVATION_REQUIRED")return "free-activation-required";
+      if(error.code==="V1_FREE_ELIGIBILITY_REQUIRED")return "account-not-eligible";
+      if(error.status===403||error.status===404)return "access-unavailable";
+    }
+    throw error;
   }
-  catch(error){if(error instanceof MediaGenerationError&&(error.status===403||error.status===404||error.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED"))return false;throw error;}
+}
+export async function creditMediaIntentAvailable(authorized:Pick<Authorized,"userId"|"access">,kind:"image"|"video",platform=process.platform):Promise<boolean>{
+  return await creditMediaIntentReadiness(authorized,kind,platform)==="available";
 }
 export function creditMediaRouteError(error:unknown):MediaGenerationError|null{
   if(error instanceof ReviewedMediaPricingError)return new MediaGenerationError(error.code,503);

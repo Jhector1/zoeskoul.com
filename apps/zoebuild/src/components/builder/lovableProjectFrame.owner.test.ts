@@ -79,7 +79,7 @@ describe(
     );
 
     it(
-      "switches the right workspace among Preview, Code, and Site Settings without navigation",
+      "switches the right workspace among Preview, Code, and Manage without navigation",
       () => {
         const source =
           readFileSync(
@@ -108,7 +108,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "Site Settings",
+          "Manage",
         );
 
         expect(

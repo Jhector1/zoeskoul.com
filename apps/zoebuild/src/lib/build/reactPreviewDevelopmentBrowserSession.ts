@@ -117,6 +117,14 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
       prepare ? "Preparing saved project dependencies." : "Saved preview admission conflict.",
       409, developmentFailureRequestId(record?.requestId ?? response.headers.get("X-Request-Id")) ?? undefined);
   }
+  // Only a normalized missing-lease response from the update endpoint
+  // authorizes the existing planned saved-source restart. An untyped 404,
+  // missing project, or failed initial admission is not proof of lease loss.
+  if (operation === "update" && response.status === 404 &&
+      exactKeys(body,["ok","code"]) && body.ok === false && body.code === "BUILD_PREVIEW_NOT_FOUND")
+    throw new DevelopmentBrowserSessionError("RESTART_REQUIRED",
+      "The previous preview lease is no longer available. Reopening the saved revision.",404,
+      developmentFailureRequestId(body.requestId ?? response.headers.get("X-Request-Id")) ?? undefined,sourceVersion);
   if (!response.ok || !exactKeys(body, ["ok"]) || body.ok !== true)
     throw new DevelopmentBrowserSessionError(
       response.status === 409 ? "RESTART_REQUIRED" :

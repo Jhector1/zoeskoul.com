@@ -95,3 +95,11 @@ describe("AI4B3A durable media catalog boundary",()=>{
   await expect(reserveAndCommit(f)).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
  });
 });
+
+it("persists document original name as immutable metadata and keeps previous media rows compatible",async()=>{
+  const f=fixture();const doc=parseBuildMediaAsset({...asset,kind:"file",origin:"uploaded",mimeType:"text/plain",originalFileName:"Notes.txt",width:null,height:null,altText:null,providerId:null,modelId:null},scope);
+  expect(await reserveAndCommit(f,doc)).toEqual(doc);
+  expect(f.rows.get(id)?.originalFileName).toBe("Notes.txt");
+  await expect(f.catalog.reserve({...doc,originalFileName:"Other.txt"})).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
+  expect(await f.catalog.find(scope,id)).toEqual(doc);
+});

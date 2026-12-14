@@ -132,15 +132,19 @@ export async function confirmRunnerQuiescent(input:RunnerRecoveryScope):Promise<
 }
 type RecoveryDependencies=Readonly<{confirmRunner?:typeof confirmRunnerQuiescent;fenceDatabase?:typeof fenceIndependentVerificationDatabase;observeMigrationHistory?:typeof observeFencedVerificationMigrationHistory}>;
 /** Both lanes share the same ownership, checkpoint and metering fences. */
-async function assertRecoveryExecution(tx:Prisma.TransactionClient,input:RecoveryInput,oldExecutionId:string,debug?:Readonly<{attemptId:string;sequence:number}>){
- need(UUID.test(oldExecutionId)&&oldExecutionId!==input.executionId);
+async function assertRecoveryExecution(tx:Prisma.TransactionClient,input:RecoveryInput,oldExecutionId:string,debug?:Readonly<{attemptId:string;sequence:number}>,idleRuntime?:Readonly<{id:string;startedAt:Date}>){
+ need(UUID.test(oldExecutionId)&&(idleRuntime?oldExecutionId===input.executionId&&!debug:oldExecutionId!==input.executionId));
  const current=await tx.buildRun.findMany({where:{buildProjectId:input.projectId,operation:"ai_edit",status:"running"},select:{id:true,meta:true,errorCode:true},take:2});
  const old=await tx.buildRun.findUnique({where:{id:oldExecutionId}});
  const checkpoint=await tx.zoeBuildAgentCheckpoint.findUnique({where:{buildProjectId_userId_operationId:{buildProjectId:input.projectId,userId:input.ownerId,operationId:input.operationId}},select:{sourceVersion:true,phase:true,nextStep:true,contentSha256:true,commitOutcome:true}});
 
   const executionMatches=(value:Prisma.JsonValue|null)=>value&&typeof value==="object"&&!Array.isArray(value)&&value.kind==="zoe-agent-execution-v1"&&value.userId===input.ownerId&&value.operationId===input.operationId&&value.sourceVersion===input.sourceVersion;
-  need(current.length===1&&current[0]?.id===input.executionId&&current[0].errorCode===null&&executionMatches(current[0].meta)&&old?.buildProjectId===input.projectId&&old.operation==="ai_edit"&&["succeeded","failed","canceled"].includes(old.status)&&old.completedAt&&executionMatches(old.meta)&&checkpoint?.sourceVersion===input.sourceVersion&&checkpoint.phase==="working"&&checkpoint.contentSha256===input.checkpointSha256&&checkpoint.commitOutcome===null);
+  need((idleRuntime?current.length===0:current.length===1&&current[0]?.id===input.executionId&&current[0].errorCode===null&&executionMatches(current[0].meta))&&old?.buildProjectId===input.projectId&&old.operation==="ai_edit"&&["succeeded","failed","canceled"].includes(old.status)&&old.completedAt&&executionMatches(old.meta)&&checkpoint?.sourceVersion===input.sourceVersion&&checkpoint.phase==="working"&&checkpoint.contentSha256===input.checkpointSha256&&checkpoint.commitOutcome===null);
 
+ if(idleRuntime){
+  need(old.startedAt&&old.startedAt<=idleRuntime.startedAt&&old.completedAt>=idleRuntime.startedAt);
+  need(await tx.buildRun.count({where:{buildProjectId:input.projectId,status:{in:["queued","running"]},id:{not:idleRuntime.id}}})===0);
+ }
  need(Number.isSafeInteger(checkpoint.nextStep)&&checkpoint.nextStep>=0&&checkpoint.nextStep<ZOE_AGENT_MAX_NEXT_STEP);
  const taskKeys=[`${input.operationId}:edit`,`${input.operationId}:edit:step:${checkpoint.nextStep}`];
  const prefixes=[{idempotencyKey:{startsWith:`${input.operationId}:`}}];
@@ -162,24 +166,50 @@ async function readRecoveryAllocation(tx:Prisma.TransactionClient,input:Recovery
 }
 /** Unknown ordinary-runtime outcomes are never interpreted as success or as a
  * functional rejection. Only a fresh isolated attempt may verify this source.
- * Existing-data copy recovery is deliberately excluded from this entry point. */
-async function reconcileAbandonedOrdinaryRuntime(tx:Prisma.TransactionClient,input:RecoveryInput,bound:RecoveryBound,env:RecoveryEnv,generation:number,attemptId:string,row:Prisma.BuildRunGetPayload<Prisma.BuildRunDefaultArgs>,deps:RecoveryDependencies){
+ * Copied data uses the same binding and journal path, but only in the
+ * expired, idle background lane after authenticating the retained archive. */
+async function reconcileAbandonedOrdinaryRuntime(tx:Prisma.TransactionClient,input:RecoveryInput,bound:RecoveryBound,env:RecoveryEnv,generation:number,attemptId:string,row:Prisma.BuildRunGetPayload<Prisma.BuildRunDefaultArgs>,deps:RecoveryDependencies,idleOwner?:()=>Promise<void>){
  const m=row.meta,plan=runtimeVerificationPlan(bound.plan,bound.commerceRequired);
  need(row.id===`runtime:${attemptId}`&&row.buildProjectId===input.projectId&&row.sourceVersion===input.sourceVersion&&row.operation==="test"&&row.provider==="zoebuild-verification-runtime-v1"&&row.status==="running"&&row.errorCode===null&&row.completedAt===null&&row.startedAt&&Number.isFinite(row.startedAt.getTime())&&m&&typeof m==="object"&&!Array.isArray(m)&&typeof m.executionId==="string"&&typeof m.resourceId==="string"&&typeof m.bindingFingerprint==="string"&&SHA.test(m.bindingFingerprint));
  const identity={kind:row.provider,ownerId:input.ownerId,resourceId:m.resourceId,snapshotSha256:input.snapshotSha256,bindingFingerprint:m.bindingFingerprint,executionId:m.executionId,checkpointSha256:input.checkpointSha256,operationId:input.operationId,browserSha256:plan.browserSha256,apiSha256:plan.apiSha256,readbackSha256:plan.readbackSha256,...(plan.verificationMode?{verificationMode:plan.verificationMode}:{}),...(plan.commerceRequired?{commerceRequired:true}:{})};
  need(isDeepStrictEqual(m,identity));
- await assertRecoveryExecution(tx,input,m.executionId);
+ const idleRuntime=idleOwner?{id:row.id,startedAt:row.startedAt}:undefined;
+ await assertRecoveryExecution(tx,input,m.executionId,undefined,idleRuntime);
  const admin=configuredStandaloneDatabaseAdmin(env),done=new Date();
  const allocation=await readRecoveryAllocation(tx,input,attemptId,m.resourceId,admin,done,false),c=allocation.config,resource=allocation.resource;
- need(!("syntheticBrowserDebug" in c)&&!("existingDataVerification" in c)&&typeof c.migrationSecretRef==="string"&&c.migrationSecretRef.startsWith("zoebuild-secret:v1:")&&typeof resource.secretRef==="string"&&resource.secretRef.startsWith("zoebuild-secret:v1:")&&resource.secretRef!==c.migrationSecretRef&&typeof resource.providerRef==="string"&&typeof c.clusterSystemId==="string"&&typeof c.expiresAtMs==="number"&&row.startedAt.getTime()<=c.expiresAtMs);
+ need(!("syntheticBrowserDebug" in c)&&(idleOwner?"existingDataVerification" in c:!("existingDataVerification" in c))&&typeof c.migrationSecretRef==="string"&&c.migrationSecretRef.startsWith("zoebuild-secret:v1:")&&typeof resource.secretRef==="string"&&resource.secretRef.startsWith("zoebuild-secret:v1:")&&resource.secretRef!==c.migrationSecretRef&&typeof resource.providerRef==="string"&&typeof c.clusterSystemId==="string"&&typeof c.expiresAtMs==="number"&&row.startedAt.getTime()<=c.expiresAtMs);
  const secret=env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;
  need(typeof secret==="string"&&secret.length>=32);
- const migrationFingerprint=verificationMigrationBindingFingerprint({...input,attemptId},{id:m.resourceId,providerRef:resource.providerRef,secretRef:resource.secretRef,migrationSecretRef:c.migrationSecretRef,database:allocation.database,clusterSystemId:c.clusterSystemId,expiresAtMs:c.expiresAtMs},secret);
+ const copyServices=idleOwner?await import("./standaloneExistingDataVerification"):null;
+ const copyPlan=copyServices?.parseExistingDataCopyPlan(c.existingDataVerification)??undefined;
+ if(idleOwner){
+  const clock=await tx.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AS now`;
+  need(copyPlan&&c.expiresAtMs<=done.getTime()&&clock.length===1&&clock[0]?.now instanceof Date&&clock[0].now.getTime()>=c.expiresAtMs);
+ }
+ const migrationFingerprint=verificationMigrationBindingFingerprint({...input,attemptId},{id:m.resourceId,providerRef:resource.providerRef,secretRef:resource.secretRef,migrationSecretRef:c.migrationSecretRef,database:allocation.database,clusterSystemId:c.clusterSystemId,expiresAtMs:c.expiresAtMs},secret,copyPlan);
  const migration=await tx.buildRun.findUnique({where:{id:attemptId}}),mm=migration?.meta;
  need(migration?.status==="succeeded"&&migration.errorCode===null&&migration.buildProjectId===input.projectId&&migration.sourceVersion===input.sourceVersion&&migration.operation==="migrate"&&migration.provider==="zoebuild-verification-migration-v1"&&migration.completedAt&&Number.isFinite(migration.completedAt.getTime())&&migration.completedAt.getTime()<=row.startedAt.getTime()&&mm&&typeof mm==="object"&&!Array.isArray(mm)&&mm.kind===migration.provider&&mm.ownerId===input.ownerId&&mm.resourceId===m.resourceId&&mm.snapshotSha256===input.snapshotSha256&&mm.bindingFingerprint===migrationFingerprint&&parseExpectedMigrationHistory(mm.history)&&verificationRuntimeBindingFingerprint(migrationFingerprint,plan,secret)===m.bindingFingerprint);
  await verifyStandaloneDatabaseAdmission(tx,admin);
  const expired=c.expiresAtMs<=done.getTime();
- if(expired)await assertVerificationAllocationQuiescent(admin,allocation);
+ if(idleOwner){
+  need(expired&&copyServices&&copyPlan&&isDeepStrictEqual(parseExpectedMigrationHistory(mm.history),copyPlan.target));
+  const copyScope={ownerId:input.ownerId,projectId:input.projectId,sourceVersion:input.sourceVersion,attemptId,snapshotSha256:input.snapshotSha256};
+  const copy=await copyServices.readExistingDataCopy(tx,copyScope,resource.id,allocation.allocationId,copyPlan,env);
+  need(copy&&copy.evidence.clusterSystemId===admin.fence.applicationSystemId&&copy.evidence.sourceAllocationId!==allocation.allocationId);
+  const authorize=async()=>{
+   await idleOwner();
+   await assertRecoveryExecution(tx,input,m.executionId as string,undefined,idleRuntime);
+   return isDeepStrictEqual(await tx.buildRun.findUnique({where:{id:row.id}}),row)&&isDeepStrictEqual(await tx.buildRun.findUnique({where:{id:attemptId}}),migration)&&isDeepStrictEqual(await tx.buildResource.findUnique({where:{id:resource.id}}),resource)&&await readStandaloneDraftProject(tx,input,env);
+  };
+  need(await authorize());
+  await (await import("./standaloneExistingDataRecoveryArchive")).verifyRecoveryArchive(copy.recovery,copy.recoveryArchive,authorize,AbortSignal.timeout(80_000));
+  need(await (deps.confirmRunner??confirmRunnerQuiescent)(copyScope));
+  await assertVerificationAllocationQuiescent(admin,allocation);
+  need(await authorize());
+  await (deps.fenceDatabase??fenceIndependentVerificationDatabase)(admin.connect,admin.fence,{projectId:input.projectId,allocationId:allocation.allocationId});
+  await assertVerificationAllocationQuiescent(admin,allocation);
+  need(await (deps.confirmRunner??confirmRunnerQuiescent)(copyScope)&&await authorize());
+ }else if(expired)await assertVerificationAllocationQuiescent(admin,allocation);
  else{
   // The original execution is terminal and its runtime claim is already
   // consumed. A late redispatch cannot obtain another grant for that ID.
@@ -194,6 +224,38 @@ async function reconcileAbandonedOrdinaryRuntime(tx:Prisma.TransactionClient,inp
  const updated=await tx.buildRun.updateMany({where:{id:row.id,buildProjectId:input.projectId,sourceVersion:input.sourceVersion,operation:"test",provider:row.provider,status:"running",errorCode:null,completedAt:null,meta:{equals:m as Prisma.InputJsonObject}},data:{status:"canceled",errorCode:expired?RECONCILED_EXPIRED_RUNTIME:RECONCILED_FENCED_RUNTIME,completedAt:new Date(),summary:expired?"Expired verification runtime reconciled; unknown outcome, not verified":"Quiescent verification runtime and database credentials fenced; unknown outcome, not verified",...(!expired?{meta:{...identity,recoveryFence:VERIFICATION_RECOVERY_FENCE}}:{})}});
  need(updated.count===1);
  need(await resolveStandaloneRecoveryGeneration(tx,input,bound,env)===generation+1);
+}
+
+/** Idle background recovery of one expired copied-data runtime. No session
+ * continuation, AI dispatch, plan admission, source save or customer charge.
+ * The worker holds the same distributed project ownership as a live edit. */
+export async function reconcileExpiredCopiedRuntime(client:PrismaClient,runId:string,env:RecoveryEnv=process.env,deps:RecoveryDependencies={}):Promise<boolean>{
+ if(!runId.startsWith("runtime:")||!UUID.test(runId.slice(8)))return false;
+ const first=await client.buildRun.findUnique({where:{id:runId}}),m=first?.meta;
+ if(!first||first.status!=="running"||first.operation!=="test"||first.provider!=="zoebuild-verification-runtime-v1"||typeof first.sourceVersion!=="number"||first.sourceVersion<1||!m||typeof m!=="object"||Array.isArray(m)||typeof m.ownerId!=="string"||typeof m.operationId!=="string"||typeof m.executionId!=="string"||!UUID.test(m.executionId)||typeof m.snapshotSha256!=="string"||!SHA.test(m.snapshotSha256)||typeof m.checkpointSha256!=="string"||!SHA.test(m.checkpointSha256))return false;
+ const prefix=`zb:edit:${first.buildProjectId}:`;
+ if(!m.operationId.startsWith(prefix)||!UUID.test(m.operationId.slice(prefix.length)))return false;
+ const input:RecoveryInput={projectId:first.buildProjectId,ownerId:m.ownerId,sourceVersion:first.sourceVersion,operationId:m.operationId,executionId:m.executionId,snapshotSha256:m.snapshotSha256,checkpointSha256:m.checkpointSha256};
+ const {acquireZoeGenerationOwnership}=await import("@zoeskoul/db/zoe-generation-ownership");
+ const owner=await acquireZoeGenerationOwnership(input.projectId);if(!owner)return false;
+ try{
+  await owner.check();
+  const {readOwnedZoeAgentCheckpoint}=await import("./zoeAgentCheckpointStore");
+  const checkpoint=await readOwnedZoeAgentCheckpoint({client,userId:input.ownerId,buildProjectId:input.projectId,operationId:input.operationId});
+  need(checkpoint?.sourceVersion===input.sourceVersion&&checkpoint.contentSha256===input.checkpointSha256&&(checkpoint.draft.funding==="paid"||checkpoint.draft.funding==="free_generation"));
+  const {bindStandaloneDraftVerificationPlan}=await import("./standaloneDraftVerificationPlan");
+  const bound=bindStandaloneDraftVerificationPlan(checkpoint.draft.state,input.snapshotSha256);need(bound);
+  return await client.$transaction(async tx=>{
+   const locked=await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${input.projectId} AND c."ownerId"=${input.ownerId} AND b.status='draft' AND c."archivedAt" IS NULL AND c."currentVersion"=${input.sourceVersion} FOR UPDATE OF b FOR SHARE OF c`;
+   need(locked.length===1&&await readStandaloneDraftProject(tx,input,env));
+   const row=await tx.buildRun.findUnique({where:{id:runId}});need(row&&isDeepStrictEqual(row,first));
+   const generation=await resolveStandaloneRecoveryGeneration(tx,input,bound,env);
+   const attemptId=approvedStandaloneMigrationAttempt({...input,requested:true,resume:true,planAttemptSha256:bound.planAttemptSha256,recoveryGeneration:generation},env);
+   need(attemptId&&runId===`runtime:${attemptId}`);
+   await reconcileAbandonedOrdinaryRuntime(tx,input,bound,env,generation,attemptId,row,deps,()=>owner.check());
+   await owner.check();return true;
+  },{maxWait:5000,timeout:150_000});
+ }finally{await owner.close();}
 }
 
 /** A consumed migration claim without a runtime is an unknown outcome.

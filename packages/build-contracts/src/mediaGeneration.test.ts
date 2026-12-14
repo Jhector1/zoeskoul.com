@@ -104,3 +104,10 @@ describe("project-owned AI media boundary", () => {
     expect(() => listEligibleBuildMediaProviders({ request: { kind: "image", mode: "draft", referenceAssetIds: [] }, capabilities, availability: [{ providerId: "image-service", modelId: "image/fast", configured: true, measuredP95Ms: -3 }] })).toThrow();
   });
 });
+
+it("separates download-only stored files from AI media generation",()=>{
+  const file={...image,kind:"file",origin:"uploaded",mimeType:"application/pdf",originalFileName:"Report.pdf",width:null,height:null,durationMs:null,altText:null,providerId:null,modelId:null};
+  expect(parseBuildMediaAsset(file,scope)).toEqual(file);
+  for(const change of [{visibility:"public"},{originalFileName:"../Report.pdf"},{originalFileName:"Report.xlsx"},{originalFileName:undefined},{width:1,height:1},{origin:"generated",providerId:"provider-test",modelId:"model"},{mimeType:"text/html"}])expect(()=>parseBuildMediaAsset({...file,...change},scope)).toThrow();
+  expect(()=>parseBuildMediaGenerationRequest({...base,kind:"file"},scope)).toThrow();
+});

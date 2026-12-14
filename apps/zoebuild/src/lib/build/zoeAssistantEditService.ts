@@ -1,3 +1,4 @@
+import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {canRetryVerificationOnly,verificationRetryCheckpointCurrent} from "./zoeVerificationRetryPolicy";
 import "server-only";
 import {readZoeSavedRepairScope,savedRepairAllowsEdits} from "./zoeSavedRepairScope";
@@ -31,7 +32,7 @@ import { isAiCreditShortage } from "@/lib/billing/creditShortage";
 import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
 import type {ZoeAssistantRetain} from "./zoeAssistantExecutionLifetime";
 import {stageZoeMediaPlacement,prepareOwnedNativeMediaPlacement,createZoeAgentMediaTool} from "@/lib/build/zoeMediaPlacementServer";
-import {assertZoeReferencePlacementReferences,readZoeReferencePlacementReferences} from "@/lib/build/zoeVideoReferencePlacement";
+import {assertZoeReferencePlacementReferences,readZoeReferencePlacementReferences,isZoeReferencePlacementUsage} from "@/lib/build/zoeVideoReferencePlacement";
 import {readDurablePlacementReceipt,revalidateDurablePlacement} from "./zoeDurableMediaPlacement";
 import {assertZoeMediaPlacementReference,type ZoeMediaPlacementReceipt} from "@/lib/build/zoeMediaPlacement";
 import { measureZoeAssistantPhase, recordZoeAssistantElapsed } from "@/lib/build/zoeAssistantPerformance";
@@ -351,8 +352,8 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
     if ((requestedRepair || freeFunding || resumeRequested || standaloneRequested || body?.agentImageGenerationRequired===true) && project.stackId !== "tanstack-start-v1")
       return result(requestId,{ok:false,code:"BUILD_EDIT_STACK_UNSUPPORTED"},422);
     if (project.stackId === "tanstack-start-v1") {
-      // Media is separately metered; this path only admits text edits.
-      if (freeFunding && (body?.placementAssetId !== undefined || body?.placementUsage !== undefined))
+      // Existing exact native media references are source edits, not provider generation.
+      if (freeFunding && (body?.placementAssetId !== undefined || body?.placementUsage !== undefined) && !isZoeReferencePlacementUsage(body?.placementUsage))
         return result(requestId,{ok:false,code:"BUILD_AI_MEDIA_METERING_REQUIRED"},403);
       if (freeFunding) {
         const admission = resumeRequested ? await authorizeV1FreeTextOperation(access,"edit") : await admitV1FreeTextOperation(access,"edit");
@@ -400,7 +401,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           return result(requestId,{ok:false,code:"SAVED_REPAIR_SCOPE_CHANGED",message:"The saved repair scope changed. Your private draft is preserved."},409);
       }
       if(owned?.draft.placementReceipt){
-        if(freeFunding||!durableGenerationBinding(req)||!resumeRequested||upgradeRequested)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+        if((freeFunding&&!isZoeReferencePlacementUsage(owned.draft.placementReceipt.usage))||!durableGenerationBinding(req)||!resumeRequested||upgradeRequested)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
         try{placement=await revalidateDurablePlacement(owned.draft.placementReceipt,frozen=>stageZoeMediaPlacement({userId:access.userId!,buildProjectId,assetId:frozen.assetId,usage:frozen.usage,workspace:project.workspace}));}
         catch{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}
       }
@@ -425,6 +426,10 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         if(!owned||owned.sourceVersion!==project.sourceVersion||owned.draft.state.sourceScope!=="standalone-draft"||!verificationRetryCheckpointCurrent(owned.draft.state,body?.verificationDraftSha256))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
       }
       const standaloneSelected=standaloneRequested||owned?.draft.state.sourceScope==="standalone-draft"||existingStandaloneApplication;
+      if(standaloneSelected){
+        const denial=await checkV1DatabaseAuthoring(access);
+        if(denial)return result(requestId,{ok:false,code:denial.code,message:"This database-backed change is not authorized by your current plan. Saved source, data and private drafts are preserved."},denial.status);
+      }
       const verificationRequested=standaloneMigrationRequested||standaloneRuntimeRequested||standaloneRepairRequested;
       const readAuthorizedDraft=()=>readStandaloneDraftProject(prisma,standaloneScope);
       const currentRepairApproval=async()=>{
@@ -478,7 +483,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         const currentFreeFunding=fresh.entitlements.length===0;
         if(currentFreeFunding!==freeFunding)
           throw new ZoeEditInputError("AGENT_CHECKPOINT_FUNDING_CHANGED","Funding changed. Resume the saved task explicitly to continue.");
-        const denial=await reviewedEditDenial(fresh,currentFreeFunding);
+        const denial=await reviewedEditDenial(fresh,currentFreeFunding)??(standaloneDraft?await checkV1DatabaseAuthoring(fresh):null);
         if(denial)throw new ZoeEditInputError(denial.code,"Generation authorization changed. Your private draft is saved.");
         await executionCheck();
       },{requestId});
@@ -679,6 +684,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       const system = [
         "You are Zoé editing the EXISTING user's TanStack Start React/TypeScript project, not creating a new runtime.",
         ...(placement?.receipt.usage?.startsWith("image-") ? [`Place the already optimized image using the exact quoted logical path: ${JSON.stringify(placement.receipt.references)}. Use import.meta.env.BASE_URL + the literal path as the image source. Use responsive sizing, appropriate alt text and preserve unrelated content. Do not create a binary file, remote URL, or another generation. Preview only; do not claim publication.`] : placement?.receipt.usage ? [`Place the already optimized video using these exact quoted logical paths: ${JSON.stringify(placement.receipt.references)}. Use import.meta.env.BASE_URL + each literal path. Use every selected path in actual source, with the poster and video sources. ${placement.receipt.usage==="video-background"?"Use muted autoplay, loop and playsInline, preserving readable content and respecting reduced motion. For React, synchronize playback explicitly after hydration with a video ref and effect: set muted before play(), handle a rejected play promise without an unhandled error, pause when reduced motion is requested, and clean up preference listeners. Do not override browser autoplay restrictions.":"Use a normal controllable video, preserve audio, poster and responsive desktop/mobile selection."} Do not create binary files, remote URLs, credentials, or another generation. Preserve unrelated source. Preview only; do not claim publication.`] : placement ? [`The user's requested image already exists in the candidate as ${placement.receipt.path}. Do NOT generate another image, use a remote URL, or create binary source. Implement only the requested placement with the exact path relative to public/; in JSX use import.meta.env.BASE_URL + "${placement.receipt.path.slice(7)}" so it works with prefixed preview URLs. Preserve unrelated source. At least one proposed changed file must reference the asset. Do not claim placement succeeded before saving.`] : []),
+        ...(placement?.receipt.usage?["For a requested replacement, inspect the actual existing component and replace the specified rendered media source(s) and poster rather than appending a duplicate element. Preserve its layout, semantics and unrelated content unless the user requests a change. Never overwrite or delete catalog originals or history. If the target cannot be identified from source and request, clarify instead of guessing."]:[]),
         ...(savedRepair?[`This is a saved-revision compiler repair. Modify only these existing files: ${JSON.stringify(savedRepair.paths)}. No creation, dependency changes, media, connector actions, or project rebuild. If no supported fix exists, clarify.`]:[]),
         ZOE_CAPABILITY_CONVERSATION_POLICY,
         ZOE_NATURAL_CONVERSATION_POLICY,
@@ -861,7 +867,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
               // exact failed candidate may reopen. A generic 409 cannot do so.
               const prior=await readOwnedZoeAgentCheckpoint({client:prisma,userId:standaloneScope.ownerId,buildProjectId,operationId:meteringOperationId});
               if(!prior||!restored||prior.draft.state.standaloneDependencyPreparation===undefined||!isDeepStrictEqual(prior.draft.state,restored.state))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
-              const candidate=await prepareOwnedStandaloneDraftMigration({client:prisma,access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),operationId:meteringOperationId,baseVersion:project.sourceVersion,approvedCheckpointSha256:prior.contentSha256,executionId,execute:async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}});
+              const candidate=await prepareOwnedStandaloneDraftMigration({client:prisma,access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),operationId:meteringOperationId,baseVersion:project.sourceVersion,approvedCheckpointSha256:prior.contentSha256,executionId,assertDatabaseAuthorization:recheckFundingAuthority,execute:async()=>{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}});
               if(!repairApproval||candidate.snapshotSha256!==repairApproval.snapshotSha256||prior.draft.funding!==repairApproval.funding)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
               await recheckFundingAuthority();
               const evidence=await candidate.observeScopedBrowserRejection(repairApproval.attemptId,repairApproval.checks);
@@ -909,7 +915,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             try{
               candidate=await measureZoeAssistantPhase("dependency_prepare",()=>prepareOwnedStandaloneDraftMigration({client:prisma,access,buildProjectId,
                 reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),operationId:meteringOperationId,baseVersion:project.sourceVersion,
-                approvedCheckpointSha256:checkpoint.contentSha256,executionId,performanceRequestId:requestId,execute:async args=>{
+                approvedCheckpointSha256:checkpoint.contentSha256,executionId,assertDatabaseAuthorization:recheckFundingAuthority,performanceRequestId:requestId,execute:async args=>{
                   await recheckFundingAuthority();
                   return executeTrustedDependencyLockBootstrapAtRunner(args);
                 }}),{requestId});
@@ -1652,7 +1658,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
     if (project.status === "archived") return result(requestId, { ok: false, code: "BUILD_PROJECT_ARCHIVED" }, 409);
     // Eligible local presentation saves use the same CAS writer as Code.
     // Other reviewed edits still require the trusted isolated Worker compile.
-    if (freeFunding && (project.stackId !== "tanstack-start-v1" || body.placementAssetId !== undefined || body.placementUsage !== undefined))
+    if (freeFunding && (project.stackId !== "tanstack-start-v1" || ((body.placementAssetId !== undefined || body.placementUsage !== undefined)&&!isZoeReferencePlacementUsage(body.placementUsage))))
       return result(requestId,{ok:false,code:"BUILD_EDIT_STACK_OR_MEDIA_UNSUPPORTED"},422);
     if (project.stackId === "tanstack-start-v1") {
       if (project.sourceVersion !== body.baseVersion) return await recoverCommit() ?? result(requestId,
@@ -1669,7 +1675,7 @@ async function applyReviewedEdit(req:Request,ctx:{params:Promise<{buildProjectId
       const task=taskOperation?await readOwnedZoeAgentCheckpoint({client:prisma,userId:access.userId,buildProjectId,operationId:taskOperation}):null;
       if(task?.draft.savedRepair&&(placement||!savedRepairAllowsEdits(task.draft.savedRepair,validateZoeEdits(project.workspace,body.edits))))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
       if(task?.draft.placementReceipt){
-        if(freeFunding||task.draft.funding!=="paid"||task.sourceVersion!==project.sourceVersion)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+        if(task.draft.funding!==(freeFunding?"free_generation":"paid")||(freeFunding&&!isZoeReferencePlacementUsage(task.draft.placementReceipt.usage))||task.sourceVersion!==project.sourceVersion)throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
         const frozen=readDurablePlacementReceipt(task.draft.placementReceipt);
         try{placement=await revalidateDurablePlacement(frozen,selected=>stageZoeMediaPlacement({userId:access.userId!,buildProjectId,assetId:selected.assetId,usage:selected.usage,workspace:project.workspace}));}
         catch{throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");}

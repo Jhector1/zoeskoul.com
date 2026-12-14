@@ -44,7 +44,7 @@ describe(
     }),
 
     it(
-      "keeps Preview, Code and Site Settings in the project modebar",
+      "keeps Preview, Code and Manage in the project modebar",
       () => {
         const project =
           readFileSync(
@@ -85,7 +85,7 @@ describe(
         expect(
           project,
         ).toContain(
-          "Site Settings",
+          "Manage",
         );
         expect(project).toContain('onClick={() => setSettingsOpen(true)}');
         expect(project).toContain("<SiteSettingsWorkspacePanel");

@@ -35,7 +35,8 @@ describe("E17L.5 bounded intent diagnostics and no double-spend retry", () => {
   });
   it("keeps existing billing transport, operation identity, and ledger retry handling unchanged", () => {
     expect(route).toContain("requireZoeAiBillingOperationId({");
-    expect(route).toContain("createRequiredZoeBuildAssistantTransport({");
+    expect(route).toContain("createZoeConversationTransport()");
+    expect(route).not.toContain("createRequiredZoeBuildAssistantTransport");
     // The validation stage and safe classifier must be wired correctly.
     // Ignore whitespace and whether the diagnostic helper is inlined or assigned.
     expect(route).toMatch(/\bphase\s*=\s*["']response_validation["']\s*;/);

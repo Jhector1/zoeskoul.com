@@ -5,8 +5,17 @@
  * run models, mark provider connections active or save generated application source.
  * Those require authenticated, server-side implementations in later AI4 waves.
  */
+import {PROJECT_FILE_MAX_BYTES, PROJECT_FILE_MIMES, projectFileMimeForName} from "./projectFileTypes";
+
+/** Native short-MP4 dimension admission. The generated source lane retains its exact provider dimensions. */
+export function isPrivateVideoDimensions(origin:BuildMediaOrigin,width:number,height:number):boolean {
+  if(origin==="uploaded")return Number.isInteger(width)&&Number.isInteger(height)&&width>=2&&height>=2&&width<=1920&&height<=1920;
+  return (width===1280&&height===720)||(width===720&&height===1280)||(width===640&&height===360)||(width===360&&height===640);
+}
+
 export const BUILD_MEDIA_KINDS = ["image", "video"] as const;
 export type BuildMediaKind = (typeof BUILD_MEDIA_KINDS)[number];
+export type BuildStoredAssetKind = BuildMediaKind | "file";
 export const BUILD_MEDIA_MODES = ["draft", "final"] as const;
 export type BuildMediaMode = (typeof BUILD_MEDIA_MODES)[number];
 export const BUILD_MEDIA_JOB_STATES = ["queued", "running", "verifying", "ready", "failed", "cancelled"] as const;
@@ -44,7 +53,8 @@ export type BuildMediaJob = Readonly<{
 export type BuildMediaAsset = Readonly<{
   id: string;
   scope: BuildMediaProjectScope;
-  kind: BuildMediaKind;
+  kind: BuildStoredAssetKind;
+  originalFileName?: string;
   origin: BuildMediaOrigin;
   visibility: BuildMediaVisibility;
   state: "ready";
@@ -93,7 +103,8 @@ const ASSET_ID = /^[A-Za-z0-9_-]{10,128}$/;
 const PROVIDER_ID = /^[a-z][a-z0-9-]{1,63}$/;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-const MIME: Readonly<Record<BuildMediaKind, readonly string[]>> = {
+const MIME: Readonly<Record<BuildStoredAssetKind, readonly string[]>> = {
+  file: PROJECT_FILE_MIMES,
   image: ["image/jpeg", "image/png", "image/webp", "image/avif"],
   video: ["video/mp4", "video/webm"],
 };
@@ -200,25 +211,31 @@ export function buildMediaObjectKey(
 
 export function parseBuildMediaAsset(value: unknown, expectedScope: BuildMediaProjectScope): BuildMediaAsset {
   const obj = record(value);
-  onlyKeys(obj, ["id", "scope", "kind", "origin", "visibility", "state", "sha256", "objectKey", "mimeType", "byteLength", "width", "height", "durationMs", "altText", "providerId", "modelId"]);
+  onlyKeys(obj, ["id", "scope", "kind", "origin", "visibility", "state", "sha256", "objectKey", "mimeType", "byteLength", "width", "height", "durationMs", "altText", "providerId", "modelId", "originalFileName"]);
   const scope = parseBuildMediaScope(obj.scope);
   assertSameBuildMediaScope(expectedScope, scope);
   const id = match(obj.id, ASSET_ID, "BUILD_MEDIA_ASSET_ID_INVALID");
   const digest = match(obj.sha256, SHA256, "BUILD_MEDIA_HASH_INVALID");
   if (obj.state !== "ready") throw new BuildMediaContractError("BUILD_MEDIA_ASSET_NOT_READY");
-  const kind = member(obj.kind, BUILD_MEDIA_KINDS, "BUILD_MEDIA_KIND_INVALID");
+  const kind = member(obj.kind, [...BUILD_MEDIA_KINDS, "file"] as const, "BUILD_MEDIA_KIND_INVALID");
   const origin = member(obj.origin, ["uploaded", "generated"], "BUILD_MEDIA_ORIGIN_INVALID");
   const visibility = member(obj.visibility, ["private", "public"], "BUILD_MEDIA_VISIBILITY_INVALID");
   const expectedKey = buildMediaObjectKey(scope, id, digest);
   if (obj.objectKey !== expectedKey) throw new BuildMediaContractError("BUILD_MEDIA_OBJECT_KEY_MISMATCH");
   const mimeType = member(obj.mimeType, MIME[kind], "BUILD_MEDIA_MIME_INVALID");
-  const byteLength = int(obj.byteLength, 1, kind === "image" ? BUILD_MEDIA_LIMITS.imageBytes : BUILD_MEDIA_LIMITS.videoBytes, "BUILD_MEDIA_SIZE_INVALID");
+  const byteLength = int(obj.byteLength, 1, kind === "file" ? PROJECT_FILE_MAX_BYTES : kind === "image" ? BUILD_MEDIA_LIMITS.imageBytes : BUILD_MEDIA_LIMITS.videoBytes, "BUILD_MEDIA_SIZE_INVALID");
   const width = obj.width === null ? null : int(obj.width, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   const height = obj.height === null ? null : int(obj.height, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   if ((width === null) !== (height === null)) throw new BuildMediaContractError("BUILD_MEDIA_DIMENSIONS_INVALID");
   if (kind === "image" && (width === null || obj.durationMs !== null)) throw new BuildMediaContractError("BUILD_MEDIA_IMAGE_METADATA_INVALID");
   const durationMs = obj.durationMs === null ? null : int(obj.durationMs, 1, BUILD_MEDIA_LIMITS.videoDurationMs, "BUILD_MEDIA_DURATION_INVALID");
   if (kind === "video" && durationMs === null) throw new BuildMediaContractError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
+  if (kind === "file" && (origin !== "uploaded" || visibility !== "private" || width !== null || height !== null || durationMs !== null || obj.altText !== null || projectFileMimeForName(obj.originalFileName) !== mimeType))
+    throw new BuildMediaContractError("BUILD_PROJECT_FILE_METADATA_INVALID");
+  if (kind === "video" && origin === "uploaded" && (visibility !== "private" || mimeType !== "video/mp4" || typeof obj.originalFileName !== "string" || obj.originalFileName.length > 240 || !/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\/\\<>:"|?*]+\.mp4$/iu.test(obj.originalFileName) || obj.originalFileName !== obj.originalFileName.trim() || obj.originalFileName.startsWith(".") || width === null || height === null || !isPrivateVideoDimensions(origin,width,height) || byteLength > PROJECT_FILE_MAX_BYTES || durationMs === null || durationMs < 1000 || durationMs > 11000))
+    throw new BuildMediaContractError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
+  if (kind !== "file" && !(kind === "video" && origin === "uploaded") && obj.originalFileName !== undefined)
+    throw new BuildMediaContractError("BUILD_PROJECT_FILE_METADATA_INVALID");
   const altText = obj.altText;
   if (altText !== null && (typeof altText !== "string" || altText.length > BUILD_MEDIA_LIMITS.altTextChars)) {
     throw new BuildMediaContractError("BUILD_MEDIA_ALT_TEXT_INVALID");
@@ -229,7 +246,7 @@ export function parseBuildMediaAsset(value: unknown, expectedScope: BuildMediaPr
       (origin === "uploaded" && providerId !== null)) {
     throw new BuildMediaContractError("BUILD_MEDIA_PROVENANCE_INVALID");
   }
-  return { id, scope, kind, origin, visibility, state: "ready", sha256: digest, objectKey: expectedKey, mimeType, byteLength, width, height, durationMs, altText, providerId, modelId };
+  return { id, scope, kind, ...(obj.originalFileName !== undefined ? {originalFileName:obj.originalFileName as string} : {}), origin, visibility, state: "ready", sha256: digest, objectKey: expectedKey, mimeType, byteLength, width, height, durationMs, altText, providerId, modelId };
 }
 
 /** A handle is not a public URL or an access grant; resolution is server-owned. */

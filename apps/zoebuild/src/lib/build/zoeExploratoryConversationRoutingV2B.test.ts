@@ -12,8 +12,8 @@ describe("Zoé exploratory conversation dispatch",()=>{
     expect(intentRoute).toContain("Do NOT launch the source-editing or inspection workflow");
     expect(intentRoute).toContain("not a keyword or punctuation rule");
     // The schema and parser must receive the same capability decisions.
-    expect(intentRoute).toContain("responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable)");
-    expect(intentRoute).toContain("parseZoeSemanticIntent(parseAiJsonText<unknown>(output.text),mediaEnabled,imageReferences,videoEnabled,videoPlacementEnabled,videoEvidence.map(v=>v.id),imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable)");
+    expect(intentRoute).toContain("responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope))");
+    expect(intentRoute).toContain("parseZoeSemanticIntent(parseAiJsonText<unknown>(output.text),mediaEnabled,imageReferences,videoEnabled,videoPlacementEnabled,videoEvidence.map(v=>v.id),imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope))");
   });
   it("allows normal conversation without any edit-agent dispatch",()=>{
     const mistaken={action:"edit",pagePath:"none",provider:"",reply:"",runtimeSupport:"not-applicable",conversationMode:"discuss"};

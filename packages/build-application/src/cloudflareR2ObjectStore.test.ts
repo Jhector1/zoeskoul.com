@@ -246,3 +246,19 @@ describe("read-only supplemental storage inventory",()=>{
  it("does not accept an unauthorized or still-present result",async()=>{for(const statuses of [[403],[200,204,200]]){const f=fixture(statuses);await expect(f.store.removeThumbnail(thumbnail)).rejects.toThrow();}});
  it("cannot remove an original media key",async()=>{const f=fixture([]);await expect(f.store.removeThumbnail(key)).rejects.toThrow();expect(f.methods).toEqual([]);});
 });
+
+it("writes supported document bytes only under the existing immutable private key",async()=>{
+  const bytes=new TextEncoder().encode("name,quantity\napple,3"),sha256=sha(bytes);
+  const docKey=`project-media/user_test1/build_test1/asset_doc001/${sha256}`;
+  const h=fake((url,init)=>{
+    expect(url.pathname).toBe(`/${config.bucket}/${docKey}`);
+    const headers=new Headers(init.headers);
+    expect(headers.get("content-type")).toBe("text/csv");
+    expect(headers.get("if-none-match")).toBe("*");
+    expect(headers.get("authorization")).toBe(independentSignature("PUT",url.pathname,headers));
+    return new Response(null,{status:200});
+  });
+  expect(await h.store.putIfAbsent({key:docKey,bytes,mimeType:"text/csv",sha256})).toBe("created");
+  await expect(h.store.putIfAbsent({key:docKey,bytes,mimeType:"text/html",sha256})).rejects.toThrow();
+  expect(h.requests).toBe(1);
+});

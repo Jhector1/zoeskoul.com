@@ -1,6 +1,8 @@
 import {describe,expect,it,vi} from "vitest";
 import {createDevelopmentPreviewBrowserSession,DEVELOPMENT_BROWSER_GRANT_RENEW_MS,DevelopmentBrowserSessionError} from "./reactPreviewDevelopmentBrowserSession";
 
+import {createDevelopmentPreviewEditorLifecycle} from "./reactPreviewDevelopmentEditorLifecycle";
+
 const project="project_test",previewId="preview_11111111-1111-4111-8111-111111111111";
 const root=`/api/build/projects/${project}/preview`;
 const documentUrl="https://p-me-ca978112ca.preview.test/";
@@ -48,6 +50,43 @@ describe("native-origin development browser session",()=>{
     const {session}=fixture();await session.start(7);
     await expect(session.update(6)).rejects.toBeInstanceOf(DevelopmentBrowserSessionError);
     const restarted=await session.restart(7);expect(restarted.documentUrl).toBe(documentUrl);
+  });
+  it("reopens the latest saved revision after a normalized missing-lease update without replaying the update",async()=>{
+    const {session,fetchClient}=fixture();
+    const normal=fetchClient.getMockImplementation()!;
+    const replacement="preview_22222222-2222-4222-8222-222222222222";
+    let starts=0;
+    fetchClient.mockImplementation(async(path,init)=>{
+      if(path.endsWith("/update"))return json({ok:false,code:"BUILD_PREVIEW_NOT_FOUND",message:"private upstream text"},404);
+      if(path.endsWith("/start")&&++starts===2)return json({ok:true,previewId:replacement,sourceVersion:JSON.parse(String(init.body)).sourceVersion});
+      return normal(path,init);
+    });
+    const onDocument=vi.fn(),onFailure=vi.fn(),recoveryDelay=vi.fn(async()=>{});
+    const lifecycle=createDevelopmentPreviewEditorLifecycle({controller:session,onDocument,onFailure,onWaiting:vi.fn(),recoveryDelay,maxRecoveryAttempts:0});
+    try{
+      lifecycle.savedRevision(7,true);
+      await vi.waitFor(()=>expect(lifecycle.readyDocument()?.sourceVersion).toBe(7));
+      lifecycle.savedRevision(8,true);
+      expect(lifecycle.readyDocument()).toBeNull();
+      await vi.waitFor(()=>expect(lifecycle.readyDocument()).toMatchObject({sourceVersion:8,previewId:replacement}));
+      expect(fetchClient.mock.calls.map(call=>call[0])).toEqual([
+        `${root}/development/start`,`${root}/${previewId}/development/read-access`,
+        `${root}/${previewId}/development/update`,`${root}/development/start`,
+        `${root}/${replacement}/development/read-access`,
+      ]);
+      expect(onFailure).not.toHaveBeenCalled();expect(recoveryDelay).not.toHaveBeenCalled();
+    }finally{lifecycle.dispose();}
+  });
+  it.each(["BUILD_PROJECT_NOT_FOUND","NOT_FOUND"])("does not treat %s as a planned lease restart",async(code)=>{
+    const {session,fetchClient}=fixture();await session.start(7);
+    fetchClient.mockResolvedValueOnce(json({ok:false,code},404));
+    await expect(session.update(8)).rejects.toMatchObject({code:"UNAVAILABLE",httpStatus:404});
+    expect(session.snapshot()).toBeNull();
+  });
+  it("does not reclassify a missing initial admission as a stale lease",async()=>{
+    const {session,fetchClient}=fixture();
+    fetchClient.mockResolvedValueOnce(json({ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404));
+    await expect(session.start(7)).rejects.toMatchObject({code:"UNAVAILABLE",httpStatus:404});
   });
   it("polls only explicit pending origin admission, without restarting the Runner",async()=>{
     vi.useFakeTimers();try{

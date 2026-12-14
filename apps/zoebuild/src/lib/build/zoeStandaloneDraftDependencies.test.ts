@@ -223,12 +223,14 @@ function migrationFixture(edits=migrationEdits,verificationPlan?:ReturnType<type
   control.run=true;if(control.stopAfterDispatch)f.control.active=false;
   return {state:"migration-history-verified",projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId:id,snapshotSha256:control.receiptDrift?"b".repeat(64):digest};
  });
- const plan=()=>prepareOwnedStandaloneDraftMigration({...f.input,approvedCheckpointSha256:f.control.row!.contentSha256});
+ const assertDatabaseAuthorization=vi.fn(async()=>{});
+ const plan=()=>prepareOwnedStandaloneDraftMigration({...f.input,approvedCheckpointSha256:f.control.row!.contentSha256,assertDatabaseAuthorization});
  const enable=(digest:string)=>{vi.stubEnv("NODE_ENV","development");vi.stubEnv("DATABASE_URL","postgresql://test:fixture@127.0.0.1:55432/learnoir_db?schema=public");vi.stubEnv("ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET","s".repeat(48));vi.stubEnv("ZOEBUILD_STANDALONE_DRAFT_PILOT_SCOPE",`${scope.userId}:${scope.buildProjectId}:${scope.sourceVersion}`);vi.stubEnv("ZOEBUILD_APP_DB_VERIFICATION_PILOT_SCOPE",`${scope.buildProjectId}:${scope.sourceVersion}:${attemptId}:${digest}`);};
- return {...f,migrationControl:control,plan,enable,resource,run,projectLookup:project};
+ return {...f,migrationControl:control,plan,enable,resource,run,projectLookup:project,assertDatabaseAuthorization};
 }
 describe("GEN9F-C private candidate-bound migration bridge",()=>{
  beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_APP_DB_VERIFICATION_PILOT_SCOPE",undefined);});
+ it("refuses database allocation when the current plan changes after preparation",async()=>{const f=migrationFixture(),p=await f.plan();f.enable(p.snapshotSha256);f.assertDatabaseAuthorization.mockRejectedValue(Error("plan revoked"));await expect(p.executeScopedMigration(attemptId)).rejects.toThrow();expect(migration.allocate).not.toHaveBeenCalled();expect(migration.dispatch).not.toHaveBeenCalled();});
  it("does not issue a development migration ticket before exact runtime verification",async()=>{const f=migrationFixture(),p=await f.plan();f.enable(p.snapshotSha256);await expect(p.issueScopedDevelopmentMigration(attemptId,[],executionId)).rejects.toThrow();expect(migration.allocate).not.toHaveBeenCalled();expect(migration.dispatch).not.toHaveBeenCalled();});
  it("prepares an exact signed request without database allocation and accepts only migration-history evidence",async()=>{
   const f=migrationFixture(),original=structuredClone(f.project);const p=await f.plan();

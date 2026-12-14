@@ -78,7 +78,7 @@ describe("user credit ledger read only",()=>{
     m.admit.mockImplementation(async(_access,operation)=>({kind:operation==="plan"?"metered":"denied"}));
     const body=await (await GET(request())).json();
     expect(body.freeAccount.availableUnits).toBe("49995");
-    expect(body.freeTextAccess).toEqual({chat:false,website:true,edit:false});
+    expect(body.freeTextAccess).toEqual({chat:true,website:true,edit:false});
     expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});
     expect(m.free).toHaveBeenCalledWith(expect.objectContaining({userId:"self"}));
   });
@@ -88,12 +88,12 @@ describe("user credit ledger read only",()=>{
     expect(m.free).not.toHaveBeenCalled();
     m.access.mockResolvedValue({userId:"self",entitlements:[]});
     m.free.mockResolvedValue({kind:"eligible",availableUnits:null});
-    expect((await (await GET(request())).json()).freeTextAccess).toEqual({chat:false,website:false,edit:false});
+    expect((await (await GET(request())).json()).freeTextAccess).toEqual({chat:true,website:false,edit:false});
     expect(m.admit).not.toHaveBeenCalled();
   });
   it("reports chat-only Free access without inventing editing or planning permissions",async()=>{
     m.free.mockResolvedValue({kind:"active",availableUnits:"49995"});
-    m.admit.mockImplementation(async(_access,operation)=>({kind:operation==="answer"?"metered":"denied"}));
+    m.admit.mockResolvedValue({kind:"denied"});
     const body=await (await GET(request())).json();
     expect(body.freeTextAccess).toEqual({chat:true,website:false,edit:false});
     expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});

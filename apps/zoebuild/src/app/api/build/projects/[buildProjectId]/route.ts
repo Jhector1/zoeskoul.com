@@ -1,3 +1,4 @@
+import {parseProjectMetadataChange,updateOwnedProjectMetadata} from "@/lib/build/projectManagementMetadata";
 import { NextResponse } from "next/server";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
@@ -95,6 +96,36 @@ export async function GET(
       500,
     );
   }
+}
+
+/** Owner-only metadata edit; never modifies application source or storage. */
+export async function PATCH(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
+  const requestId=crypto.randomUUID();
+  if(!enforceSameOriginPost(req))return json(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+  try{
+    const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+    if(!access.userId)return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+    const {buildProjectId}=await ctx.params;
+    const limited=await rateLimit(`zoebuild-project-metadata:${access.userId}:${buildProjectId}`,{bucket:"zoebuild-project-metadata",limit:30,window:"1 h"}).catch(()=>null);
+    if(!limited)return json(requestId,{ok:false,code:"BUILD_SERVICE_UNAVAILABLE"},503);
+    if(!limited.ok)return json(requestId,{ok:false,code:"BUILD_RATE_LIMITED"},429);
+    const declared=req.headers.get("content-length");
+    if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>16384))return json(requestId,{ok:false,code:"BUILD_METADATA_INVALID"},400);
+    let change:ReturnType<typeof parseProjectMetadataChange>=null;
+    // Bound streamed input independently of Content-Length.
+    const reader=req.body?.getReader();
+    if(!reader)return json(requestId,{ok:false,code:"BUILD_METADATA_INVALID"},400);
+    try{
+      let size=0;const chunks:Uint8Array[]=[];
+      while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16384)throw Error("too large");chunks.push(value);}
+      change=parseProjectMetadataChange(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    }catch{}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+    if(!change)return json(requestId,{ok:false,code:"BUILD_METADATA_INVALID"},400);
+    const state=await updateOwnedProjectMetadata(prisma,{ownerId:access.userId,buildProjectId,...change});
+    if(state==="not-found")return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+    if(state!=="updated")return json(requestId,{ok:false,code:state==="busy"?"BUILD_PROJECT_BUSY":"BUILD_METADATA_CONFLICT",message:state==="busy"?"Project work is active. Try again after it finishes.":"Project details changed. Refresh before editing again."},409);
+    return json(requestId,{ok:true,projectId:buildProjectId,...change.next});
+  }catch{return json(requestId,{ok:false,code:"BUILD_METADATA_UNAVAILABLE",message:"Project details could not be confirmed. Refresh before retrying."},503);}
 }
 
 /** Destructive owner action. Never accepts a project ID or authority from the request body. */

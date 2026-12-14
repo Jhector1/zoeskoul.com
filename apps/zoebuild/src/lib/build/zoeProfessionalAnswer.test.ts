@@ -31,11 +31,12 @@ describe("E17L.5 professional answer architecture",()=>{
   });
   it("requires canonical owner and entitlement gates on the second operation",()=>{
     const route=source("./zoeAssistantAnswerService.ts");
-    for(const fragment of ["getBuildProjectCommand(","resolveBuildAccess(access).canEditWithAi",
-      "enforceSameOriginPost(req)","requireZoeAiBillingOperationId",'purpose:"answer"',
-      "createRequiredZoeBuildAssistantTransport", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
+    for(const fragment of ["getBuildProjectCommand(","enforceSameOriginPost(req)","await executionFence()",
+      "createZoeConversationTransport()", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
       expect(route).toContain(fragment);
     expect(route).not.toContain("directProviderCall");
+    expect(route).not.toContain("createRequiredZoeBuildAssistantTransport");
+    expect(route).not.toContain("admitV1FreeTextOperation");
     const metering=source("./serverOwnedZoeBuildMetering.ts");
     expect(metering).toContain('purpose: "intent" | "edit" | "answer"');
   });

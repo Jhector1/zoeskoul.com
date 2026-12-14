@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   authorizeBuildMediaOwner, assertBuildMediaImageSignature,
   ingestPrivateBuildMediaImage, readPrivateBuildMediaImage,
-  ingestPrivateBuildMediaVideo, readPrivateBuildMedia,
+  ingestPrivateBuildMediaVideo, readPrivateBuildMedia, ingestPrivateBuildProjectFile, assertPrivateProjectFile,
   type BuildMediaMetadataRepository, type BuildMediaPrivateObjectStore,
 } from "./projectMediaStorage";
 import type { BuildMediaAsset } from "@zoeskoul/build-contracts";
@@ -164,6 +164,29 @@ describe("generated private video storage",()=>{
     await expect(ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){throw Error("invalid");}}})).rejects.toThrow();
     await expect(ingestPrivateBuildMediaVideo({...v,actorUserId:"other_user"})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
     await expect(ingestPrivateBuildMediaVideo({...v,bytes:new Uint8Array(20*1024*1024+1)})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
+    expect(h.puts).toBe(0);
+  });
+});
+
+
+describe("canonical private project file storage",()=>{
+  it("uses the same immutable catalog and verified object bytes on retry",async()=>{
+    const h=harness();const bytes=new TextEncoder().encode("name,quantity\nApple,12");
+    const input={...h.access,assetId,originalFileName:"inventory.csv",mimeType:"text/csv",bytes,store:h.store,catalog:h.catalog};
+    const a=await ingestPrivateBuildProjectFile(input);
+    expect(a).toMatchObject({kind:"file",origin:"uploaded",originalFileName:"inventory.csv",width:null,height:null});
+    expect(await ingestPrivateBuildProjectFile(input)).toEqual(a);expect(h.puts).toBe(1);
+    expect(await readPrivateBuildMedia(input,"file")).toEqual({asset:a,bytes});
+    await expect(readPrivateBuildMediaImage(input)).rejects.toThrow();
+    await expect(ingestPrivateBuildProjectFile({...input,originalFileName:"different.csv"})).rejects.toThrow("BUILD_MEDIA_IMMUTABLE_CONFLICT");
+    h.objects.set(a.objectKey,new Uint8Array(bytes.length));
+    await expect(readPrivateBuildMedia(input,"file")).rejects.toThrow("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
+  });
+  it("rejects unsafe names, bad headers, binary text, invalid JSON and foreign ownership",async()=>{
+    const h=harness(),bytes=new TextEncoder().encode("test");
+    for(const [name,mime] of [["../x.txt","text/plain"],["x.pdf","application/pdf"],["x.json","application/json"],["x.zip","application/zip"],["x.html","text/html"]])expect(()=>assertPrivateProjectFile(bytes,name,mime)).toThrow();
+    expect(()=>assertPrivateProjectFile(Uint8Array.of(255,0),"x.txt","text/plain")).toThrow();
+    await expect(ingestPrivateBuildProjectFile({...h.access,actorUserId:"another_user",assetId,originalFileName:"x.txt",mimeType:"text/plain",bytes,store:h.store,catalog:h.catalog})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
     expect(h.puts).toBe(0);
   });
 });

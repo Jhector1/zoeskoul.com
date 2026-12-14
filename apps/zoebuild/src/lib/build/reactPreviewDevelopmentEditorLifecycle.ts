@@ -200,8 +200,8 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         // Do not retry the old version while React commits that rehydration.
         return;
       }
-      // A saved image rename/upload/remove is intentionally classified by the
-      // trusted Runner as RESTART_REQUIRED (HTTP 409). One source-fenced
+      // A saved image rename/upload/remove or a typed missing preview lease
+      // (HTTP 409 / 404) requires a fresh admission. One source-fenced
       // replacement is normal, not a failed recovery or a reason to burn the
       // transient-failure budget. Only an UPDATE may take this fast path;
       // repeated start/restart failures still consume the bounded budget.

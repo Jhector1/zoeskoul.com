@@ -1,4 +1,5 @@
 import "server-only";
+import {resolveZoeGeminiVideoKey} from "./zoeGeminiVideoCredential";
 import {ingestPrivateBuildMediaVideo,readPrivateBuildMedia} from "@zoeskoul/build-application";
 import {createCreditMeteredVideoPollPort} from "./zoeMediaJobStore";
 import {advanceDurableVideoJob,VideoImportValidationError} from "./zoeVideoJobLifecycle";
@@ -46,7 +47,7 @@ export async function advanceAuthorizedCreditMeteredZoeVideo(input:AuthorizedAdv
 /** Existing generation supervisor invokes this bounded scan. No new job or
  * provider submission is possible: the existing funded poll lease is authority. */
 export async function advanceDueCreditMeteredZoeVideos(){
-  const key=process.env.GEMINI_API_KEY?.trim();if(!key)return;
+  const key=resolveZoeGeminiVideoKey();if(!key)return;
   const [{authorizeBuildMediaOwner},{prisma},{runZoeVideoBackgroundBatch},{createPrismaBuildMediaCatalog},{createZoeBuildPrivateR2ObjectStore},{createZoeGeminiVideoProvider,ZOE_GEMINI_VIDEO_MODEL}]=await Promise.all([
     import("@zoeskoul/build-application"),import("@zoeskoul/platform-server/prisma"),import("./zoeVideoBackgroundBatch"),import("./prismaBuildMediaCatalog"),import("./cloudflareR2MediaServer"),import("./zoeGeminiVideoGeneration")]);
   const now=new Date();

@@ -1,3 +1,4 @@
+import {resolveZoeGeminiVideoKey} from "@/lib/build/zoeGeminiVideoCredential";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {createZoeBuildPrivateR2ObjectStore} from "@/lib/build/cloudflareR2MediaServer";
@@ -67,9 +68,9 @@ export async function POST(req:Request,ctx:Params){
     const recovery=await readRecoveryJob(scope,pollId);
     if(recovery.state!=="pending")
       return mediaJson(id,{ok:true,job:visibleVideoJob(recovery)},recovery.state==="dispatching"?202:200);
-    if(!process.env.GEMINI_API_KEY?.trim())
-      throw new MediaGenerationError("MEDIA_PROVIDER_UNAVAILABLE",503);
-    const provider=createZoeGeminiVideoProvider({apiKey:process.env.GEMINI_API_KEY!,model:binding.modelId});
+    const key=resolveZoeGeminiVideoKey();
+    if(!key)throw new MediaGenerationError("MEDIA_PROVIDER_UNAVAILABLE",503);
+    const provider=createZoeGeminiVideoProvider({apiKey:key,model:binding.modelId});
     const store=createZoeBuildPrivateR2ObjectStore();
     const storage={actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,store};
     const job=await advanceAuthorizedCreditMeteredZoeVideo({binding,storage,provider,pollId});

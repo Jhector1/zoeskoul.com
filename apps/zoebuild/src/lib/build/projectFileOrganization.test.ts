@@ -1,0 +1,151 @@
+import {beforeEach,describe,expect,it,vi} from "vitest";
+const f=vi.hoisted(()=>{
+ const tx={buildProject:{findFirst:vi.fn()},buildProjectFileFolder:{findFirst:vi.fn(),findMany:vi.fn(),createMany:vi.fn(),updateMany:vi.fn(),deleteMany:vi.fn()},buildMediaAsset:{findFirst:vi.fn(),findMany:vi.fn(),updateMany:vi.fn()}};
+ return {tx,prisma:{...tx,$transaction:vi.fn()}};
+});
+vi.mock("server-only",()=>({}));
+vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:f.prisma}));
+import {organizeOwnedProjectFile,listOwnedProjectFolders,readOwnedFileOrganization} from "./projectFileOrganization";
+import {isProjectAssetNameForMime,parseFileOrganizationCommand,projectAssetDefaultName} from "./projectFileOrganizationContract";
+import {privateMediaBytesResponse} from "./privateMediaTransport";
+const scope={ownerId:"owner_test",buildProjectId:"project_test"},assetId="asset_1234567890",folderId=`folder_${"a".repeat(32)}`,otherFolder=`folder_${"b".repeat(32)}`;
+const folder={id:folderId,parentId:"",name:"Documents"};
+const expected={folderId:null,displayName:null};
+const next={folderId,displayName:"New name.csv"};
+const command={action:"organizeAsset",assetId,expected,next} as const;
+const ready={...scope,id:assetId,visibility:"private",state:"ready",kind:{in:["image","video","file"]},trashedAt:null};
+beforeEach(()=>{
+ vi.resetAllMocks();f.prisma.$transaction.mockImplementation(async fn=>fn(f.tx));
+ f.tx.buildProject.findFirst.mockResolvedValue({id:scope.buildProjectId});
+ f.tx.buildProjectFileFolder.findFirst.mockResolvedValue(folder);
+ f.tx.buildProjectFileFolder.createMany.mockResolvedValue({count:1});
+ f.tx.buildProjectFileFolder.updateMany.mockResolvedValue({count:1});
+ f.tx.buildProjectFileFolder.deleteMany.mockResolvedValue({count:1});
+ f.tx.buildMediaAsset.findFirst.mockResolvedValue({id:assetId,mimeType:"text/csv",...expected});
+ f.tx.buildMediaAsset.updateMany.mockResolvedValue({count:1});
+});
+describe("canonical file organization",()=>{
+ it("rejects unsafe names, scope injection and extension substitutions",()=>{
+  for(const name of ["../a.csv","a/b.csv","a\n.csv","a\u202e.csv","a.html","a.csv ",".csv"])expect(isProjectAssetNameForMime(name,"text/csv")).toBe(false);
+  expect(isProjectAssetNameForMime("Nouveau fichier.CSV","text/csv")).toBe(true);
+  expect(isProjectAssetNameForMime("logo.jpeg","image/jpeg")).toBe(true);
+  expect(projectAssetDefaultName({id:assetId,mimeType:"video/mp4"})).toBe(`${assetId}.mp4`);
+  expect(parseFileOrganizationCommand({...command,ownerId:"other"})).toBeNull();
+  expect(parseFileOrganizationCommand({...command,next:{folderId:"../other",displayName:null}})).toBeNull();
+ });
+ it("creates or reuses a scoped root folder by exact sibling name",async()=>{
+  const action={action:"createFolder",parentId:"",name:folder.name};
+  expect(await organizeOwnedProjectFile(scope,action)).toEqual({action:action.action,folder});
+  expect(f.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable"});
+  expect(f.tx.buildProjectFileFolder.createMany).toHaveBeenCalledWith({data:[{...scope,parentId:"",name:folder.name,id:expect.stringMatching(/^folder_[a-f0-9]{32}$/)}],skipDuplicates:true});
+  f.tx.buildProjectFileFolder.createMany.mockResolvedValue({count:0});
+  expect(await organizeOwnedProjectFile(scope,action)).toEqual({action:action.action,folder});
+ });
+ it("allows nesting only under an owned parent",async()=>{
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,{action:"createFolder",parentId:otherFolder,name:"Child"})).rejects.toMatchObject({status:404});
+  expect(f.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,id:otherFolder},select:{id:true}});
+  expect(f.tx.buildProjectFileFolder.createMany).not.toHaveBeenCalled();
+ });
+ it("checks active ownership before any metadata mutation",async()=>{
+  f.tx.buildProject.findFirst.mockResolvedValue(null);
+  await expect(organizeOwnedProjectFile(scope,command)).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
+  expect(f.tx.buildMediaAsset.findFirst).not.toHaveBeenCalled();expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ });
+ it("renames and moves through exact scope and compare-and-set, changing no content identity",async()=>{
+  expect(await organizeOwnedProjectFile(scope,command)).toEqual({action:command.action,assetId,organization:next});
+  expect(f.tx.buildMediaAsset.findFirst).toHaveBeenCalledWith({where:ready,select:{id:true,mimeType:true,folderId:true,displayName:true}});
+  expect(f.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,id:folderId},select:{id:true}});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledWith({where:{...ready,...expected},data:next});
+ });
+ it("rejects foreign files, foreign folders and MIME changes",async()=>{
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,command)).rejects.toMatchObject({status:404});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,command)).rejects.toMatchObject({status:404});
+  await expect(organizeOwnedProjectFile(scope,{...command,next:{...next,displayName:"new.pdf"}})).rejects.toMatchObject({status:400});
+  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ });
+ it("rejects stale organization and update races but accepts exact-result replay",async()=>{
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce({id:assetId,mimeType:"text/csv",folderId:null,displayName:"Different.csv"});
+  await expect(organizeOwnedProjectFile(scope,command)).rejects.toMatchObject({status:409});
+  f.tx.buildMediaAsset.updateMany.mockResolvedValueOnce({count:0});
+  await expect(organizeOwnedProjectFile(scope,command)).rejects.toMatchObject({status:409});
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce({id:assetId,mimeType:"text/csv",...next});
+  expect(await organizeOwnedProjectFile(scope,command)).toEqual({action:command.action,assetId,organization:next});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledTimes(1);
+ });
+ it("paginates only direct scoped children and rejects a foreign cursor",async()=>{
+  f.tx.buildProjectFileFolder.findMany.mockResolvedValue([folder]);
+  expect(await listOwnedProjectFolders(scope,"",null)).toEqual({folders:[folder],nextCursor:null});
+  expect(f.tx.buildProjectFileFolder.findMany).toHaveBeenCalledWith({where:{...scope,parentId:""},orderBy:{id:"asc"},take:41,select:{id:true,parentId:true,name:true}});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
+  await expect(listOwnedProjectFolders(scope,"",otherFolder)).rejects.toMatchObject({status:404});
+  expect(f.tx.buildProjectFileFolder.findMany).toHaveBeenCalledTimes(1);
+ });
+ it("returns only bounded scoped metadata for canonical list items",async()=>{
+  f.tx.buildMediaAsset.findMany.mockResolvedValue([{id:assetId,...next}]);
+  expect(await readOwnedFileOrganization(scope,[assetId])).toEqual([{id:assetId,...next}]);
+  expect(f.tx.buildMediaAsset.findMany).toHaveBeenCalledWith({where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},id:{in:[assetId]}},select:{id:true,folderId:true,displayName:true,trashedAt:true}});
+  await expect(readOwnedFileOrganization(scope,Array(41).fill(assetId))).rejects.toMatchObject({status:400});
+ });
+ it("downloads a renamed file as an attachment while retaining the verified bytes",async()=>{
+  const bytes=new TextEncoder().encode("a,b\n1,2"),req=new Request("https://example.invalid/media?download=1");
+  const data={bytes,mimeType:"text/csv",filenameStem:assetId,requestId:"test",originalFileName:"Old.csv",downloadName:"New name.csv"};
+  const response=privateMediaBytesResponse(req,data);
+  expect(response.headers.get("Content-Disposition")).toBe("attachment; filename*=UTF-8''New%20name.csv");
+  expect(response.headers.get("Content-Type")).toBe("application/octet-stream");
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  expect(()=>privateMediaBytesResponse(req,{...data,downloadName:"unsafe.html"})).toThrow();
+ });
+});
+
+describe("reversible project file lifecycle",()=>{
+ it("renames the exact folder and refuses conflicting sibling names",async()=>{
+  const cmd={action:"renameFolder",expected:folder,name:"Reports"};
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
+  expect(await organizeOwnedProjectFile(scope,cmd)).toEqual({action:cmd.action,folder:{...folder,name:"Reports"}});
+  expect(f.tx.buildProjectFileFolder.updateMany).toHaveBeenCalledWith({where:{...scope,...folder},data:{name:"Reports"}});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce({id:otherFolder});
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({status:409});
+  expect(f.tx.buildProjectFileFolder.updateMany).toHaveBeenCalledTimes(1);
+ });
+ it("removes only a confirmed empty folder; refuses foreign, stale, pending or trashed children",async()=>{
+  const cmd={action:"deleteEmptyFolder",expected:folder};
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({status:404});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce({...folder,name:"Other"});
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({status:409});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce({id:otherFolder});
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({code:"BUILD_PROJECT_FOLDER_NOT_EMPTY"});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce({id:assetId});
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({code:"BUILD_PROJECT_FOLDER_NOT_EMPTY"});
+  expect(f.tx.buildMediaAsset.findFirst).toHaveBeenLastCalledWith({where:{...scope,folderId},select:{id:true}});
+  expect(f.tx.buildProjectFileFolder.deleteMany).not.toHaveBeenCalled();
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null);
+  expect(await organizeOwnedProjectFile(scope,cmd)).toEqual({action:cmd.action,folderId});
+  expect(f.tx.buildProjectFileFolder.deleteMany).toHaveBeenCalledWith({where:{...scope,...folder}});
+ });
+ it("trashes only metadata and restores using exact trash timestamp and original folder",async()=>{
+  const row={id:assetId,mimeType:"text/csv",...next,trashedAt:null};
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(row);
+  const result=await organizeOwnedProjectFile(scope,{action:"trashAsset",assetId,expected:next});
+  expect(result.action).toBe("trashAsset");if(result.action!=="trashAsset")throw Error("bad receipt");
+  const timestamp=result.trashedAt;if(typeof timestamp!=="string")throw Error("missing timestamp");
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledWith({where:{...ready,...next},data:{trashedAt:new Date(timestamp)}});
+  f.tx.buildMediaAsset.findFirst.mockResolvedValue({...row,trashedAt:new Date(timestamp)});
+  await expect(organizeOwnedProjectFile(scope,{action:"restoreAsset",assetId,expected:next,trashedAt:"2020-01-01T00:00:00.000Z"})).rejects.toMatchObject({status:409});
+  expect(await organizeOwnedProjectFile(scope,{action:"restoreAsset",assetId,expected:next,trashedAt:timestamp})).toEqual({action:"restoreAsset",assetId,trashedAt:null});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenLastCalledWith({where:{...ready,...next,trashedAt:new Date(timestamp)},data:{trashedAt:null}});
+ });
+ it("rejects foreign assets, stale organization, and invalid restore tokens without a write",async()=>{
+  const cmd={action:"trashAsset",assetId,expected:next};
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({status:404});
+  await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({status:409});
+  await expect(organizeOwnedProjectFile(scope,{action:"restoreAsset",assetId,expected:next,trashedAt:"bad"})).rejects.toMatchObject({status:400});
+  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ });
+});

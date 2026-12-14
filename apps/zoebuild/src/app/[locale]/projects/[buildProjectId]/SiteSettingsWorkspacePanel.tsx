@@ -1,6 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
+import ProjectMediaLibrary from "@/components/builder/ProjectMediaLibrary";
+import {DeleteBuildProjectButton} from "@/components/builder/DeleteBuildProjectButton";
+import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
+import {formatNativeStorageBytes,nativeStoragePercent} from "@/lib/billing/nativeStorageDisplay";
 import CommerceWorkspacePanel from "./CommerceWorkspacePanel";
 import {ShopifySettingsConnection} from "./ShopifySettingsConnection";
 import ProviderDirectory, { type ProviderDirectoryEntry } from "@/components/builder/ProviderDirectory";
@@ -10,6 +15,8 @@ import styles from "./SiteSettingsWorkspacePanel.module.css";
 
 export type Section =
   | "general"
+  | "files"
+  | "settings"
   | "commerce"
   | "payments"
   | "marketing"
@@ -19,14 +26,16 @@ export type Section =
   | "integrations";
 
 const SECTIONS: readonly { id: Section; title: string; description: string }[] = [
-  { id: "general", title: "General", description: "Project information" },
+  { id: "general", title: "Overview", description: "Project information" },
+  { id: "files", title: "Files", description: "Private files and media" },
+  { id: "databases", title: "Databases", description: "Project databases and backend services" },
   { id: "commerce", title: "Store & commerce", description: "Products, cart and orders" },
   { id: "payments", title: "Payments", description: "Providers, webhooks and environments" },
   { id: "marketing", title: "Email & marketing", description: "Campaigns and email providers" },
-  { id: "databases", title: "Databases", description: "Project databases and backend services" },
   { id: "seo", title: "SEO & analytics", description: "Discoverability and measurement" },
   { id: "domains", title: "Domains & publishing", description: "Site addresses and release settings" },
   { id: "integrations", title: "Integrations", description: "Connected external services" },
+  { id: "settings", title: "Settings", description: "Project preferences and danger zone" },
 ];
 
 const DIRECTORY_CATEGORIES: readonly ProviderDirectoryCategory[] = ["commerce", "payments", "marketing", "databases", "seo"];
@@ -36,7 +45,13 @@ const CATEGORY_TITLES: Readonly<Record<ProviderDirectoryCategory, string>> = {
 };
 
 export default function SiteSettingsWorkspacePanel(props: {
-  project: Readonly<{ buildProjectId: string; title: string; stackId: string | null }>;
+  project: Readonly<{ buildProjectId: string; title: string; description: string|null; stackId: string | null }>;
+  locale:string;
+  autoApply:boolean;
+  preferencesDisabled:boolean;
+  onAutoApplyChange:(value:boolean)=>void;
+  projectActionsDisabled:boolean;
+  onMetadataChange:(value:{title:string;description:string|null})=>void;
   commerceEnabled: boolean;
   shopifyConnectable:boolean;
   candidateHostname?: string | null;
@@ -56,12 +71,13 @@ export default function SiteSettingsWorkspacePanel(props: {
   };
 
   return (
-    <div className={styles.root} aria-label="Site settings">
-      <nav className={styles.navigation} aria-label="Site settings sections">
-        <div className={styles.navTitle}>Site Settings</div>
+    <div className={styles.root} aria-label="Project management">
+      <nav className={styles.navigation} aria-label="Manage sections">
+        <div className={styles.navTitle}>Manage</div>
         {SECTIONS.map((entry) => (
+          <div key={entry.id} className={styles.navGroupEntry}>
+            {entry.id==="general"||entry.id==="commerce"||entry.id==="seo"||entry.id==="settings"?<span className={styles.groupLabel}>{entry.id==="general"?"Project":entry.id==="commerce"?"Business":entry.id==="seo"?"Deployment":"Administration"}</span>:null}
           <button
-            key={entry.id}
             className={styles.navItem}
             data-active={section === entry.id ? "true" : "false"}
             type="button"
@@ -71,21 +87,31 @@ export default function SiteSettingsWorkspacePanel(props: {
             <strong>{entry.title}</strong>
             <small>{entry.description}</small>
           </button>
+          </div>
         ))}
       </nav>
       <div className={styles.content} ref={contentRef}>
         {section === "general" ? (
           <section className={styles.page}>
-            <span className="zb-commerce-kicker">General</span>
-            <h2>Project settings</h2>
+            <span className="zb-commerce-kicker">Project</span>
+            <h2>Overview</h2>
             <p>Manage your project and its connected services from one place.</p>
             <dl className={styles.details}>
               <div><dt>Project</dt><dd>{props.project.title}</dd></div>
               <div><dt>Framework</dt><dd>{props.project.stackId ?? "Not selected"}</dd></div>
               <div><dt>Store support</dt><dd>{props.commerceEnabled ? "Available" : "Not configured for this project"}</dd></div>
             </dl>
-            <p className={styles.note}>Project metadata editing is not available on this page yet. Existing project settings are unchanged.</p>
+            <button type="button" className={styles.control} onClick={()=>navigate("settings")}>Edit project settings</button>
           </section>
+        ) : section === "files" ? (
+          <section className={styles.page} aria-label="Project files">
+            <h2>Files</h2>
+            <p>Manage the private files and media retained in this project. Application source remains in Code.</p>
+            <ProjectStorageSummary locale={props.locale} projectId={props.project.buildProjectId}/>
+            <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage"/>
+          </section>
+        ) : section === "settings" ? (
+          <ProjectSettingsPanel key={props.project.buildProjectId} project={props.project} locale={props.locale} autoApply={props.autoApply} preferencesDisabled={props.preferencesDisabled} onAutoApplyChange={props.onAutoApplyChange} projectActionsDisabled={props.projectActionsDisabled} onMetadataChange={props.onMetadataChange} onDomains={()=>navigate("domains")}/>
         ) : section === "commerce" || section === "payments" ? (
           props.commerceEnabled ? (
             <CommerceWorkspacePanel
@@ -188,5 +214,74 @@ function DomainsPublishingSettings() {
         </> : <p>{checking ? "Checking release management availability…" : "Publishing management is unavailable for this project."}</p>}
       </section>
     </div>
+  </section>;
+}
+
+function ProjectStorageSummary({locale,projectId}:{locale:string;projectId:string}) {
+  const {snapshot,loading,error,reload}=useNativeStorageCapacity();
+  useEffect(()=>{const refresh=(event:Event)=>{if(event instanceof CustomEvent&&event.detail?.buildProjectId===projectId)void reload();};window.addEventListener(ZOE_MEDIA_UPDATED,refresh);return()=>window.removeEventListener(ZOE_MEDIA_UPDATED,refresh);},[projectId,reload]);
+  return <div className={styles.storageSummary}>
+    <div className={styles.settingsRow}><strong>Account native storage allowance</strong><a href={`/${encodeURIComponent(locale)}/billing#native-storage`}>Manage storage</a></div>
+    {snapshot?<><div>{formatNativeStorageBytes(snapshot.used)} used · {formatNativeStorageBytes(snapshot.reserved)} reserved · {formatNativeStorageBytes(snapshot.limit)} allowance</div><progress aria-label="Account storage including reservations" value={nativeStoragePercent(snapshot)} max={100}/></>:<p role="status">{loading?"Loading storage…":error}</p>}
+    <button type="button" className={styles.control} disabled={loading} onClick={()=>void reload()}>Refresh storage</button>
+  </div>;
+}
+
+function ProjectSettingsPanel({project,locale,autoApply,preferencesDisabled,onAutoApplyChange,projectActionsDisabled,onMetadataChange,onDomains}:{project:{buildProjectId:string;title:string;description:string|null};locale:string;autoApply:boolean;preferencesDisabled:boolean;onAutoApplyChange:(value:boolean)=>void;projectActionsDisabled:boolean;onMetadataChange:(value:{title:string;description:string|null})=>void;onDomains:()=>void}){
+  const [expected,setExpected]=useState({title:project.title,description:project.description});
+  const [title,setTitle]=useState(project.title);
+  const [description,setDescription]=useState(project.description??"");
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [notice,setNotice]=useState("");
+  const inFlight=useRef(false);
+  const changed=title.trim()!==expected.title||(description.trim()||null)!==expected.description;
+  // Do not overwrite a user's form when another tab changes project metadata.
+  const stale=project.title!==expected.title||project.description!==expected.description;
+  const applyMetadata=(value:{title:string;description:string|null})=>{setExpected(value);setTitle(value.title);setDescription(value.description??"");onMetadataChange(value);};
+  async function reload(){
+    if(inFlight.current)return;
+    inFlight.current=true;setBusy(true);setError("");setNotice("");
+    try{
+      const response=await fetch(`/api/build/projects/${encodeURIComponent(project.buildProjectId)}`,{credentials:"same-origin",cache:"no-store"});
+      const data=await response.json().catch(()=>null),current=data?.project;
+      if(!response.ok||data?.ok!==true||current?.buildProjectId!==project.buildProjectId||typeof current.title!=="string"||(current.description!==null&&typeof current.description!=="string"))throw Error("Current project details could not be loaded.");
+      applyMetadata({title:current.title,description:current.description});
+    }catch(e){setError(e instanceof Error?e.message:"Current project details could not be loaded.");}
+    finally{inFlight.current=false;setBusy(false);}
+  }
+  async function save(){
+    if(inFlight.current||projectActionsDisabled||stale||!changed||!title.trim())return;
+    inFlight.current=true;setBusy(true);setError("");setNotice("");
+    const next={title:title.trim(),description:description.trim()||null};
+    try{
+      const response=await fetch(`/api/build/projects/${encodeURIComponent(project.buildProjectId)}`,{method:"PATCH",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({expected,next})});
+      const data=await response.json().catch(()=>null);
+      if(!response.ok||data?.ok!==true||data.projectId!==project.buildProjectId||data.title!==next.title||data.description!==next.description)throw Error(typeof data?.message==="string"?data.message:"Project settings could not be confirmed. Refresh before retrying.");
+      applyMetadata(next);setNotice("Project settings saved.");
+    }catch(e){setError(e instanceof Error?e.message:"Project settings could not be confirmed.");}
+    finally{inFlight.current=false;setBusy(false);}
+  }
+  return <section className={styles.page} aria-label="Project settings">
+    <h2>Settings</h2><p>Manage project preferences and lifecycle.</p>
+    <section className={styles.settingsGroup}>
+      <h3>General</h3>
+      <form className={styles.settingsForm} onSubmit={e=>{e.preventDefault();void save();}}>
+        <label>Project name<input value={title} maxLength={100} required disabled={busy} onChange={e=>setTitle(e.target.value)}/></label>
+        <label>Description<textarea value={description} maxLength={2000} rows={3} disabled={busy} onChange={e=>setDescription(e.target.value)}/></label>
+        {error?<p role="alert">{error}</p>:null}{notice?<p role="status">{notice}</p>:null}
+        <div className={styles.settingsRow}><button type="submit" className={styles.control} disabled={busy||projectActionsDisabled||stale||!changed||!title.trim()}>Save changes</button><button type="button" className={styles.control} disabled={busy} onClick={()=>{if(!changed||window.confirm("Discard unsaved project settings?"))void reload();}}>{stale?"Load current details":"Refresh details"}</button></div>
+      </form>
+    </section>
+    <section className={styles.settingsGroup}>
+      <h3>Development</h3>
+      <label className={styles.settingsRow}><span>Auto-apply verified changes</span><input type="checkbox" checked={autoApply} disabled={preferencesDisabled} onChange={e=>onAutoApplyChange(e.target.checked)}/></label>
+      <p>Uses the same generation preference as the editor. Applies only to future authorized requests.</p>
+    </section>
+    <section className={styles.settingsGroup} aria-label="Danger zone">
+      <h3 className={styles.danger}>Danger zone</h3>
+      <div className={styles.settingsRow}><div><strong>Unpublish project</strong><p>Manage the active release without deleting saved source.</p></div><button type="button" className={styles.control} onClick={onDomains}>Publishing settings</button></div>
+      <div className={styles.settingsRow}><div><strong>Delete project</strong><p>Queue permanent project retirement. Active work, financial records and external resources may block deletion.</p></div><DeleteBuildProjectButton buildProjectId={project.buildProjectId} title={project.title} disabled={projectActionsDisabled||busy||stale} returnPath={`/${encodeURIComponent(locale)}/projects`}/></div>
+    </section>
   </section>;
 }

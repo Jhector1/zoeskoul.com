@@ -641,6 +641,7 @@ export async function applyBuildProjectPlanCommand(
 
 // AI4B1: authenticated, immutable media storage application service.
 export * from "./projectMediaStorage";
+export {PROJECT_FILE_MAX_BYTES,PROJECT_FILE_MIMES,PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName} from "@zoeskoul/build-contracts";
 
 // AI4B2: private R2 object-storage adapter (server-owned credentials only).
 export * from "./cloudflareR2ObjectStore";
@@ -648,7 +649,7 @@ export * from "./cloudflareR2ObjectStore";
 export * from "./prismaBuildMediaCatalogCore";
 
 // AI4B4A hotfix: one canonical media contract surface for the editor app.
-export { BuildMediaContractError, BUILD_MEDIA_LIMITS, buildMediaObjectKey, parseBuildMediaAsset } from "@zoeskoul/build-contracts";
+export { BuildMediaContractError, BUILD_MEDIA_LIMITS, buildMediaObjectKey, parseBuildMediaAsset, isPrivateVideoDimensions } from "@zoeskoul/build-contracts";
 
 export * from "./cloudflareMediaOptimizer";
 

@@ -31,24 +31,13 @@ describe("Free website text planning admission",()=>{
 });
 
 describe("shared Free project text admission",()=>{
-  it.each([["plan","website"],["answer","chat"],["edit","ai_edit"]] as const)("checks only the %s permission",async(operation,feature)=>{
+  it.each([["plan","website"],["edit","ai_edit"]] as const)("checks only the %s permission",async(operation,feature)=>{
     m.configured.mockImplementation((input:{feature:string})=>input.feature===feature);
     expect(await admitV1FreeTextOperation(access,operation)).toEqual({kind:"metered",fundingScope:"free_generation"});
     expect(m.configured).toHaveBeenCalledTimes(1);
     expect(m.configured).toHaveBeenCalledWith(expect.objectContaining({plan:"free",feature}));
   });
-  it("allows intent classification for independently enabled edit or chat",async()=>{
-    m.configured.mockImplementation((input:{feature:string})=>input.feature==="ai_edit");
-    expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
-    m.configured.mockImplementation((input:{feature:string})=>input.feature==="chat");
-    expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
-  });
-  it("never treats intent as permission to perform an edit",async()=>{
-    m.configured.mockImplementation((input:{feature:string})=>input.feature==="chat");
-    expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
-    expect(await admitV1FreeTextOperation(access,"edit")).toMatchObject({kind:"denied",status:403});
-  });
-  it.each(["answer","intent","edit"] as const)("blocks %s when approvals are missing",async(operation)=>{
+  it.each(["plan","edit"] as const)("blocks %s when approvals are missing",async(operation)=>{
     m.ready.mockImplementation(()=>{throw Error("unreviewed");});
     expect(await admitV1FreeTextOperation(access,operation)).toMatchObject({kind:"denied",status:503});
   });
@@ -65,14 +54,9 @@ describe("shared Free project text admission",()=>{
 });
 
 
-it("uses the catalog for media-only intent classification independently of retired test flags",async()=>{
-  vi.stubEnv("ZOEBUILD_V1_TEST_MEDIA_CREDITS","1");
-  m.configured.mockImplementation((input:{feature:string})=>input.feature==="video");
-  expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
-  expect(await authorizeV1FreeTextOperation(access,"edit")).toMatchObject({kind:"denied"});
-  expect(await authorizeV1FreeTextOperation(access,"answer")).toMatchObject({kind:"denied"});
-  vi.stubEnv("ZOEBUILD_V1_TEST_MEDIA_CREDITS","0");
-  expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"metered"});
-  m.configured.mockReturnValue(false);
-  expect(await admitV1FreeTextOperation(access,"intent")).toMatchObject({kind:"denied"});
+it("never treats retired conversation operation names as metered generation",async()=>{
+  for(const operation of ["answer","intent"] as const){
+    expect(await admitV1FreeTextOperation(access,operation as never)).toMatchObject({kind:"denied"});
+  }
+  expect(m.ready).not.toHaveBeenCalled();
 });

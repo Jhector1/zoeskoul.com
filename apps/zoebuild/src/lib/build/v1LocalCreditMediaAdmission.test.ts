@@ -9,7 +9,7 @@ vi.mock("@zoeskoul/build-application",()=>({resolveBuildAccess:f.access}));
 vi.mock("./privateBuildMediaHttp",()=>({requirePrivateMediaProject:f.owner}));
 vi.mock("../billing/v1FeatureAccess",()=>({readV1CapabilityScope:f.paidScope,checkV1CapabilityScope:f.paidCheck}));
 vi.mock("../billing/v1FreeChatPilot",()=>({freeChatPilotAllowed:(id:string,env:Record<string,string>)=>id===env.ZOEBUILD_V1_FREE_TEST_USER_ID&&env.ZOEBUILD_V1_TEST_FREE_CHAT==="1"&&id!==env.ZOEBUILD_V1_TEST_USER_ID}));
-import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart,creditMediaRouteError,creditMediaIntentAvailable,localCreditMediaProviderConfigured} from "./v1LocalCreditMediaAdmission";
+import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart,creditMediaRouteError,creditMediaIntentAvailable,creditMediaIntentReadiness,localCreditMediaProviderConfigured} from "./v1LocalCreditMediaAdmission";
 import {ReviewedMediaPricingError} from "./reviewedMediaPricing";
 vi.mock("./reviewedMediaPricing",async(importOriginal)=>({...(await importOriginal<typeof import("./reviewedMediaPricing")>()),hasReviewedMediaPrice:f.price}));
 const actor=(userId:string,entitlements:readonly string[]=[])=>({userId,access:{userId,entitlements}} as Parameters<typeof authorizeLocalCreditMediaStart>[0]);
@@ -52,6 +52,15 @@ describe("canonical credit media admission",()=>{
     f.paid.mockResolvedValue({packageKey:"studio"});const paid=actor("paid",["build_ai_edit"]);expect(await creditMediaIntentAvailable(paid,"image")).toBe(true);
     f.resolve.mockReturnValue(false);expect(await creditMediaIntentAvailable(paid,"image")).toBe(false);
     f.revision.mockRejectedValue(Error("BUILDER_CAPABILITY_POLICY_UNAVAILABLE"));await expect(creditMediaIntentAvailable(paid,"image")).rejects.toThrow("BUILDER_CAPABILITY_POLICY_UNAVAILABLE");
+  });
+  it("reports distinct video readiness without authorizing provider dispatch",async()=>{
+    const owner=actor("owner");
+    expect(await creditMediaIntentReadiness(owner,"video")).toBe("available");
+    f.resolve.mockReturnValueOnce(false);expect(await creditMediaIntentReadiness(owner,"video")).toBe("plan-not-included");
+    f.month.mockResolvedValueOnce({kind:"inactive"});expect(await creditMediaIntentReadiness(owner,"video")).toBe("free-activation-required");
+    f.month.mockRejectedValueOnce({code:"V1_FREE_ELIGIBILITY_REQUIRED"});expect(await creditMediaIntentReadiness(owner,"video")).toBe("account-not-eligible");
+    f.price.mockReturnValueOnce(false);expect(await creditMediaIntentReadiness(owner,"video")).toBe("pricing-not-ready");
+    f.paid.mockClear();vi.stubEnv("GEMINI_API_KEY","");expect(await creditMediaIntentReadiness(owner,"video")).toBe("provider-not-configured");expect(f.paid).not.toHaveBeenCalled();
   });
   it("returns explicit safe pricing and shortage responses",()=>{expect(creditMediaRouteError(new ReviewedMediaPricingError("MEDIA_BILLING_PRICE_NOT_REVIEWED"))).toMatchObject({status:503,code:"MEDIA_BILLING_PRICE_NOT_REVIEWED"});expect(creditMediaRouteError({code:"INSUFFICIENT_CREDITS"})).toMatchObject({status:402,code:"INSUFFICIENT_CREDITS"});expect(creditMediaRouteError(Error("secret"))).toBeNull();});
 });

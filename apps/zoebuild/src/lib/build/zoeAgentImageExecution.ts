@@ -106,9 +106,17 @@ export async function createZoeAgentImagePort(input:PortInput):Promise<ZoeAgentI
  * is exposed, and no model-provided request/job identity is accepted. */
 export type ZoeAgentExistingImageOptimizer=(assetId:string,usage:ZoeImagePlacementUsage)=>Promise<boolean>;
 export async function createZoeAgentExistingImageOptimizer(input:ImageScope):Promise<ZoeAgentExistingImageOptimizer|undefined>{
-  const enabled=()=>agentImageScopeEnabled(input);
+  const scope={ownerId:input.userId,buildProjectId:input.buildProjectId};
+  const enabled=()=>generalNativeMediaPlacementEnabled(input.buildProjectId)&&managedBinaryCatalogWritesEnabled(scope)&&managedBinaryWriteLane(input.buildProjectId)==="general";
   if(!enabled())return undefined;
-  const authorize=()=>authorizeAgentImageScope(input,enabled,"AGENT_MEDIA_REUSE_UNAVAILABLE");
+  const authorize=async()=>{
+    await input.checkExecution();
+    if(!enabled())throw Error("AGENT_MEDIA_REUSE_UNAVAILABLE");
+    const {requirePrivateMediaProject}=await import("./privateBuildMediaHttp");
+    const authorized=await requirePrivateMediaProject(input.req,input.buildProjectId);
+    if(authorized.userId!==input.userId)throw Error("AGENT_MEDIA_REUSE_UNAVAILABLE");
+    await input.checkExecution();
+  };
   try{await authorize();}catch{await input.checkExecution();return undefined;}
   return async(assetId,usage)=>{
     await input.checkExecution();

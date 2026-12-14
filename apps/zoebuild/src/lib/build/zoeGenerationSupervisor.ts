@@ -114,7 +114,7 @@ function queryRows(client:PrismaClient,id:string|null,cursor:string){
       ((r.operation='ai_edit' AND r.status='running' AND r.meta->>'kind'='zoe-agent-execution-v1' AND r.meta->>'continuationRequested'='true') OR
        (r.operation='generate' AND r.status='queued' AND r.provider='zoebuild-initial-generation-v1' AND r.meta->>'kind'='zoebuild-initial-generation-v1') OR
        (r.operation='generate' AND r.status='queued' AND r.provider=${GENERATION_SUBMISSION_KIND} AND r.meta->>'kind'=${GENERATION_SUBMISSION_KIND}))
-      AND (${id}::text IS NULL OR r.id=${id}) AND (${id}::text IS NOT NULL OR r.id>${cursor}) ORDER BY r.id LIMIT ${BATCH}`;
+      AND (${id}::text IS NULL OR r.id=${id}) AND (${id}::text IS NOT NULL OR r.id COLLATE "C">${cursor}) ORDER BY r.id COLLATE "C" LIMIT ${BATCH}`;
 }
 async function recordDisposition(client:PrismaClient,row:Row,ownership:ZoeGenerationOwnership,kind:ProbeDisposition){
   await ownership.check();
@@ -176,6 +176,18 @@ const productionPort:GenerationSupervisorPort={ownership:acquireZoeGenerationOwn
   checkpoint:scope=>readOwnedZoeAgentCheckpoint({client:prisma,userId:scope.userId,buildProjectId:scope.projectId,operationId:scope.operationId}),
   dispatch,disposition:(row,owner,kind)=>recordDisposition(prisma,row,owner,kind),now:Date.now,uuid:randomUUID};
 
+type CopiedRuntimeRow=Readonly<{id:string;projectId:string;meta:null;expiredCopiedRuntime:true}>;
+export async function scanSupervisorRows(client:PrismaClient,cursor:string):Promise<readonly (Row|CopiedRuntimeRow)[]> {
+ const [generation,runtimes]=await Promise.all([queryRows(client,null,cursor),client.$queryRaw<CopiedRuntimeRow[]>`SELECT r.id,r."buildProjectId" AS "projectId",NULL::jsonb AS meta,true AS "expiredCopiedRuntime"
+ FROM "BuildRun" r JOIN "BuildResource" a ON a.id=r.meta->>'resourceId' AND a."buildProjectId"=r."buildProjectId"
+ WHERE r.status='running' AND r.operation='test' AND r.provider='zoebuild-verification-runtime-v1' AND r.id COLLATE "C">${cursor}
+ AND a.status='ready' AND a.type='database' AND a.provider='zoebuild-independent-postgres-v1' AND a.config->>'environment'='verification' AND a.config ? 'existingDataVerification'
+ AND CASE WHEN jsonb_typeof(a.config->'expiresAtMs')='number' THEN (a.config->>'expiresAtMs')::numeric<=extract(epoch from clock_timestamp())*1000 ELSE false END
+ AND NOT EXISTS (SELECT 1 FROM "BuildRun" other WHERE other."buildProjectId"=r."buildProjectId" AND other.id<>r.id AND other.status IN ('queued','running'))
+ ORDER BY r.id COLLATE "C" LIMIT ${BATCH}`]);
+ return [...generation,...runtimes].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0).slice(0,BATCH);
+}
+
 const globalSupervisor=globalThis as typeof globalThis&{__zoeDurableGenerationSupervisor?:GenerationWorkerLoop};
 /** Canonical worker entrypoint. No web launcher readiness or request lifetime
  * participates in scheduling. Per-job authority, funding, ownership and Runner
@@ -184,8 +196,8 @@ export function startZoeGenerationSupervisor():GenerationWorkerLoop{
   if(process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||!process.argv[1]?.endsWith("/zoebuild-generation-worker.cjs")||process.argv[2]!=="--run"||process.env.NODE_ENV==="test"||process.env.NEXT_RUNTIME||process.env.NEXT_PHASE==="phase-production-build"||process.env.NEXT_PRIVATE_BUILD_WORKER==="1"||process.env.ZOEBUILD_BUILD_CHECK==="1")throw Error("GENERATION_WORKER_RUNTIME_REQUIRED");
   if(globalSupervisor.__zoeDurableGenerationSupervisor)return globalSupervisor.__zoeDurableGenerationSupervisor;
   const worker=startGenerationWorkerLoop({
-    scan:cursor=>queryRows(prisma,null,cursor),
-    recover:row=>recoverDurableGeneration(row,productionPort),
+    scan:cursor=>scanSupervisorRows(prisma,cursor),
+    recover:async row=>{if("expiredCopiedRuntime" in row){const {reconcileExpiredCopiedRuntime}=await import("./standaloneSyntheticBrowserDebug");await reconcileExpiredCopiedRuntime(prisma,row.id);}else await recoverDurableGeneration(row,productionPort);},
     advanceVideos:async()=>{const m=await import("./zoeVideoAuthorizedAdvance");await m.advanceDueCreditMeteredZoeVideos();},
     warn:phase=>console.warn("[ZOE-GENERATION-SUPERVISOR] "+phase+" unavailable; durable work retained"),
     now:Date.now,scanMs:GENERATION_SCAN_MS,maxConcurrent:MAX_CONCURRENT,

@@ -26,8 +26,9 @@ describe("ZoeBuild multimodal AI planning boundary", () => {
     );
 
     expect(composer).toContain(
-      'accept="image/*,video/*,audio/*"',
+      'accept={props.variant==="home"?"image/*,video/*,audio/*":PROJECT_UPLOAD_ACCEPT}',
     );
+    expect(composer).toContain("projectUploadKind(file)!==null");
     expect(composer).toContain("MediaRecorder");
     expect(composer).toContain("navigator.mediaDevices");
     expect(composer).toContain("files.length > 0");

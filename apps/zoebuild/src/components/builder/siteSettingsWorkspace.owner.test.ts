@@ -9,9 +9,9 @@ const commerce = file("apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/
 const stripe = file("apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/StripeConnectionPanel.tsx");
 const css = file("apps/zoebuild/src/app/globals.css");
 describe("ZoeBuild settings workspace owners", () => {
-  it("routes every project to Site Settings while gating commercial controls by stack", () => {
+  it("routes every project to Manage while gating commercial controls by stack", () => {
     expect(shell).toContain("<SiteSettingsWorkspacePanel");
-    expect(shell).toContain("Site Settings");
+    expect(shell).toContain("Manage");
     expect(settings).toContain('props.commerceEnabled ? (');
     expect(settings).toContain("Commerce is not enabled");
   });
@@ -31,4 +31,13 @@ describe("ZoeBuild settings workspace owners", () => {
     expect(css).toContain("ZOEBUILD_SITE_SETTINGS_E2");
     expect(css).toContain("overflow-wrap: anywhere");
   });
+});
+
+it("mounts the shared private file library and reuses durable project deletion and generation preferences",()=>{
+ expect(settings).toContain('context="manage"');
+ expect(settings).toContain('<DeleteBuildProjectButton');
+ expect(settings).toContain('useNativeStorageCapacity()');
+ expect(settings).toContain('onAutoApplyChange(e.target.checked)');
+ expect(shell).toContain('changeGenerationPreferences({autoApply:value})');
+ expect(settings).toContain('method:"PATCH"');
 });
