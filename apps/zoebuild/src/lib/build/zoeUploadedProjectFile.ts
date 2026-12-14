@@ -16,7 +16,7 @@ type IngestionPorts=Pick<Parameters<typeof ingestPrivateBuildProjectFile>[0],"ac
 async function retainOwnedUpload(input:UploadScope,assetId:string,kind:"image"|"file"|"video",ingest:(ports:IngestionPorts)=>ReturnType<typeof ingestPrivateBuildProjectFile>,displayName?:string){
   const {userId,buildProjectId,bytes,folderId}=input;
   if(folderId!==undefined&&!isProjectFolderId(folderId))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
-  const bound=folderId?createPrismaBuildMediaCatalog("image",undefined,{initialFolderId:folderId,...(displayName!==undefined?{initialDisplayName:displayName}:{})}):createPrismaBuildMediaCatalog();
+  const bound=folderId||displayName!==undefined?createPrismaBuildMediaCatalog("image",undefined,{...(folderId?{initialFolderId:folderId}:{}),...(displayName!==undefined?{initialDisplayName:displayName}:{})}):createPrismaBuildMediaCatalog();
   if(await bound.ownership.getActiveProjectOwnerId(buildProjectId)!==userId)throw new MediaHttpError(404,"BUILD_MEDIA_NOT_FOUND");
   const store=createZoeBuildPrivateR2ObjectStore();
   await reserveUploadedProjectAsset(userId,assetId,bytes.length);
@@ -37,6 +37,7 @@ export async function uploadOwnedProjectFile(input:UploadScope&{originalFileName
 export async function uploadOwnedProjectImage(input:UploadScope&{mimeType:string;originalFileName?:string}){
   const {userId,buildProjectId,mimeType,folderId,originalFileName}=input;
   const bytes=Uint8Array.from(input.bytes);
+  if(originalFileName!==undefined&&!isProjectAssetNameForMime(originalFileName,mimeType))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
   let destination:Readonly<{folderId:string;name:string}>|undefined;
   if(folderId!==undefined){
     if(!isProjectFolderId(folderId)||!isProjectAssetNameForMime(originalFileName,mimeType))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
@@ -45,7 +46,7 @@ export async function uploadOwnedProjectImage(input:UploadScope&{mimeType:string
   const inspector=uploadedImageInspector(mimeType);
   const decoded=await inspector.inspect(bytes);
   const assetId=uploadedImageId(userId,buildProjectId,bytes,destination);
-  return retainOwnedUpload({...input,bytes},assetId,"image",ports=>ingestPrivateBuildMediaImage({...ports,origin:"uploaded",providerId:null,modelId:null,altText:null,inspector:{inspect:async()=>decoded}}),destination?.name);
+  return retainOwnedUpload({...input,bytes},assetId,"image",ports=>ingestPrivateBuildMediaImage({...ports,origin:"uploaded",providerId:null,modelId:null,altText:null,inspector:{inspect:async()=>decoded}}),originalFileName);
 }
 
 /** Owner uploaded MP4, never a generated provider job. Structural verification precedes reservation. */

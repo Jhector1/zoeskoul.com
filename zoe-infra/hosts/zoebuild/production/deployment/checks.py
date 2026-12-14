@@ -148,7 +148,7 @@ def checked_config(name):
     print(json.dumps({'service':name,'compose_layers':len(paths),'environment_matches':True,'networks':sorted(r['NetworkSettings']['Networks']),'safe_flags':flags},sort_keys=True),flush=True)
     return r,cmd,service
 
-def worker_check(r,cmd,service,commercial_env):
+def worker_check(r,cmd,service,commercial_env,runtime_policy=None):
     need(r['Config']['Entrypoint']==['node','scripts/zoebuild-generation-worker.cjs'] and r['Config']['Cmd']==['--run'] and r['Config']['WorkingDir']=='/app/apps/zoebuild','WORKER_COMMAND_NOT_CANONICAL')
     need(not r['HostConfig']['Privileged'] and r['HostConfig']['ReadonlyRootfs'] and r['Config']['User']=='node','WORKER_SECURITY_MISMATCH')
     need(not service.get('ports'),'WORKER_PUBLIC_PORTS')
@@ -160,7 +160,9 @@ def worker_check(r,cmd,service,commercial_env):
         # command-line arguments, manifest, journal, or printed Compose config.
         fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,'w') as f:
-            json.dump({'services':{SERVICES[WORKER]['compose_service']:{'image':IMAGES['app'],'pull_policy':'never','environment':commercial_env}}},f)
+            import activation
+            env={**commercial_env,**activation.runtime_environment(runtime_policy,SERVICES[WORKER]['compose_service'])}
+            json.dump({'services':{SERVICES[WORKER]['compose_service']:{'image':IMAGES['app'],'pull_policy':'never','environment':env}}},f)
         import selectors, time, uuid
         name='zb-prod5-worker-check-'+uuid.uuid4().hex[:16]
         print('CANDIDATE_CHECK_CONTAINER='+name,flush=True)

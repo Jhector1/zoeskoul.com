@@ -121,6 +121,13 @@ def routine_sql(plan,roles):
             predicates.append("NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('"+rel+"') AND attname='"+col+"' AND NOT attisdropped)")
     for table in plan['reference_tables']:
         predicates.append("COALESCE(has_table_privilege(current_user,to_regclass('public.\""+table+"\"'),'REFERENCES'),false)")
+    for table in plan.get('widened_columns',{}):
+        predicates.append("COALESCE((SELECT pg_has_role(current_user,relowner,'USAGE') FROM pg_class WHERE oid=to_regclass('public.\""+table+"\"') AND relkind='r'),false)")
+    for table in sorted(set(plan.get('created_triggers',{}))-set(plan['created_tables'])):
+        predicates.append("COALESCE(has_table_privilege(current_user,to_regclass('public.\""+table+"\"'),'TRIGGER'),false)")
+    if plan.get('policy_transitions'):
+        for table,privs in [('PlatformCapabilityPolicyRevision',('SELECT','INSERT')),('PlatformCapabilityPolicyHead',('SELECT','INSERT','UPDATE'))]:
+            for priv in privs:predicates.append("COALESCE(has_table_privilege(current_user,to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")
     for table in plan['created_tables']:predicates.append("to_regclass('public.\""+table+"\"') IS NULL")
     # Default table ACLs are a union of global and schema-specific grants.
     # Probe the effective migration owner and existing runtime roles, without

@@ -30,6 +30,7 @@ export async function retainZoeComposerImages(input:{projectId:string;prompt:str
   for(const file of input.files){
     input.signal.throwIfAborted();
     const asset=await uploadPrivateProjectImage(input.projectId,file,input.signal,transport);
+    if(asset.trashedAt)throw Error("An identical image is in Trash. Restore it before attaching. No AI request was sent.");
     if(!ids.includes(asset.id))ids.push(asset.id);
   }
   input.signal.throwIfAborted();

@@ -76,26 +76,38 @@ export function readPrivateMediaPage(value:unknown,buildProjectId:string):Privat
 
 /** One receipt-checked image upload path for the composer and project file manager. */
 export const ZOE_IMAGE_ATTACHMENT_TYPES=["image/png","image/jpeg","image/webp"] as const;
+/** Browser MIME can be absent for a perfectly valid local WebP. The server still
+ * verifies signature and decoded content before admitting storage. */
+export function projectImageUploadMime(file:Pick<File,"name"|"type">):typeof ZOE_IMAGE_ATTACHMENT_TYPES[number]|null {
+  return ZOE_IMAGE_ATTACHMENT_TYPES.find(type=>isProjectAssetNameForMime(file.name,type)&&(file.type===type||file.type===""||file.type==="application/octet-stream"))??null;
+}
 export function isSupportedProjectImage(file:File):boolean {
-  return ZOE_IMAGE_ATTACHMENT_TYPES.some(type=>type===file.type)&&file.size>0&&file.size<=MAX_IMAGE_BYTES;
+  return projectImageUploadMime(file)!==null&&file.size>0&&file.size<=MAX_IMAGE_BYTES;
 }
 async function sendPrivateProjectUpload(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch,kind:"image"|"file"|"video",mimeType:string,folderId?:string){
   signal.throwIfAborted();
-  const response=await transport(privateMediaPath(projectId),{method:"POST",credentials:"same-origin",headers:{"Content-Type":mimeType,...(kind!=="image"||folderId?{"X-Zoe-File-Name":encodeURIComponent(file.name)}:{}),...(folderId?{"X-Zoe-Upload-Folder":folderId}:{})},body:file,signal});
+  const response=await transport(privateMediaPath(projectId),{method:"POST",credentials:"same-origin",headers:{"Content-Type":mimeType,"X-Zoe-File-Name":encodeURIComponent(file.name),...(folderId?{"X-Zoe-Upload-Folder":folderId}:{})},body:file,signal});
   const data=await response.json().catch(()=>null);
   const label=kind==="image"?"Image":"File";
   if(!response.ok&&data?.code==="MEDIA_STORAGE_CAPACITY_REQUIRED")throw Error("Not enough available account storage. Free storage or change your plan.");
   if(!response.ok&&(response.status===413||data?.code==="BUILD_MEDIA_REQUEST_TOO_LARGE"))throw Error("This upload exceeds the current 20 MiB upload transport limit.");
-  if(!response.ok||data?.ok!==true||!data.asset)throw Error(`${label} upload could not be confirmed. Retry the same file to reuse its storage identity.`);
+  if(!response.ok||data?.ok!==true||!data.asset){
+    const code=typeof data?.code==="string"&&/^[A-Z][A-Z0-9_]{0,95}$/.test(data.code)?data.code:null;
+    const requestId=typeof data?.requestId==="string"&&/^[a-f0-9-]{36}$/.test(data.requestId)?data.requestId:null;
+    const detail=` (${response.status}${code?` · ${code}`:""}${requestId?` · request ${requestId}`:""})`;
+    if(code==="BUILD_MEDIA_IMAGE_DECODE_INVALID"||code==="BUILD_MEDIA_SIGNATURE_INVALID")throw Error("Image bytes could not be decoded as a supported single-frame image."+detail);
+    throw Error(`${label} upload could not be confirmed. Retry the same file to reuse its storage identity.${detail}`);
+  }
   const page=readPrivateProjectMediaPage({ok:true,items:[data.asset],nextCursor:null},projectId);
   const asset=page.items[0];
   if(page.items.length!==1||asset?.kind!==kind||(folderId!==undefined&&!asset.organization)||asset.origin!=="uploaded"||asset.mimeType!==mimeType||asset.byteLength!==file.size||!/^asset_[a-f0-9]{32}$/.test(asset.id)||((asset.kind==="file"||asset.kind==="video")&&asset.originalFileName!==file.name))throw Error(`${label} upload receipt invalid.`);
   signal.throwIfAborted();return asset;
 }
 export async function uploadPrivateProjectImage(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectImage&Readonly<{organization?:FileOrganization;trashedAt?:string}>> {
-  if(!isSupportedProjectImage(file))throw Error("Choose a PNG, JPEG or WebP image up to 20 MiB.");
-  if(folderId!==undefined&&(!isProjectFolderId(folderId)||!isProjectAssetNameForMime(file.name,file.type)))throw Error("Invalid folder or filename.");
-  const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"image",file.type,folderId);
+  const mimeType=projectImageUploadMime(file);
+  if(!mimeType||!isSupportedProjectImage(file))throw Error("Choose a PNG, JPEG or WebP image up to 20 MiB.");
+  if(folderId!==undefined&&!isProjectFolderId(folderId))throw Error("Invalid folder or filename.");
+  const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"image",mimeType,folderId);
   if(asset.kind!=="image")throw Error("Image upload receipt invalid.");return asset;
 }
 

@@ -155,7 +155,7 @@ PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','c
 STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
 role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
 assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
-if operation in ('prepare','bind'):
+if operation in ('stage','prepare','bind'):
  assert re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}/package[.]zip',encoded)
  q=pathlib.Path(encoded);u=pwd.getpwnam('deploy').pw_uid;d=q.parent.lstat()
  assert stat.S_ISDIR(d.st_mode) and d.st_uid==u and not d.st_mode&0o077
@@ -164,7 +164,7 @@ if operation in ('prepare','bind'):
   st=os.fstat(f.fileno());assert stat.S_ISREG(st.st_mode) and st.st_uid==u and 0<st.st_size<=2097152
   raw=f.read(2097153)
  assert len(raw)<=2097152
-else:raw=base64.b64decode(encoded,validate=True)
+else:raise AssertionError('UPDATE_OPERATION_SCOPE')
 assert hashlib.sha256(raw).hexdigest()==pin
 names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
 assert operation in ('stage','prepare','bind')
@@ -188,13 +188,31 @@ def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode
 
 def migration_plan(value,revision):
     keys={'schema','baseline_revision','release','baseline_inventory_sha256','candidate_inventory_sha256','pending','added_columns','created_tables','reference_tables'}
-    need(isinstance(value,dict) and set(value)==keys and type(value['schema']) is int and value['schema']==1 and value['release']==revision and isinstance(value['baseline_revision'],str) and REV.fullmatch(value['baseline_revision']) and value['baseline_revision']!=revision,'UPDATE_MIGRATION_PLAN_SCOPE')
+    need(isinstance(value,dict) and type(value.get('schema')) is int and value['schema'] in (1,2) and set(value)==(keys if value['schema']==1 else keys|{'widened_columns','created_triggers','policy_transitions','preserve_tables'}) and value['release']==revision and isinstance(value['baseline_revision'],str) and REV.fullmatch(value['baseline_revision']) and value['baseline_revision']!=revision,'UPDATE_MIGRATION_PLAN_SCOPE')
     need(all(isinstance(value[k],str) and HEX.fullmatch(value[k]) for k in ('baseline_inventory_sha256','candidate_inventory_sha256')) and value['baseline_inventory_sha256']!=value['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PINS')
     pending=value['pending'];need(isinstance(pending,list) and 0<len(pending)<=32 and all(isinstance(x,dict) and set(x)=={'name','sha256'} and isinstance(x['name'],str) and re.fullmatch(r'[0-9]{14}_[A-Za-z0-9_]+',x['name']) and isinstance(x['sha256'],str) and HEX.fullmatch(x['sha256']) for x in pending),'UPDATE_MIGRATION_PENDING_FORMAT')
     names=[x['name'] for x in pending];need(names==sorted(set(names)),'UPDATE_MIGRATION_PENDING_ORDER')
     def identifiers(xs):return isinstance(xs,list) and len(xs)<=64 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in xs) and xs==sorted(set(xs))
     cols=value['added_columns'];need(isinstance(cols,dict) and identifiers(sorted(cols)) and all(identifiers(xs) and xs for xs in cols.values()),'UPDATE_MIGRATION_COLUMN_SCOPE')
     need(identifiers(value['created_tables']) and identifiers(value['reference_tables']) and not set(value['created_tables'])&(set(cols)|set(value['reference_tables'])) and bool(cols or value['created_tables']),'UPDATE_MIGRATION_TABLE_SCOPE')
+    if value['schema']==2:
+        widened=value['widened_columns'];triggers=value['created_triggers'];transitions=value['policy_transitions'];preserve=value['preserve_tables']
+        need(identifiers(preserve) and not set(preserve)&set(value['created_tables']),'UPDATE_MIGRATION_PRESERVE_SCOPE')
+        need(isinstance(widened,dict) and identifiers(sorted(widened)) and all(isinstance(v,list) and identifiers(v) and v for v in widened.values()),'UPDATE_MIGRATION_WIDENED_SCOPE')
+        need(not set(widened)&set(value['created_tables']) and all(not set(v)&set(cols.get(t,[])) for t,v in widened.items()),'UPDATE_MIGRATION_WIDENED_OVERLAP')
+        need(isinstance(triggers,dict) and identifiers(sorted(triggers)) and all(isinstance(v,dict) and identifiers(sorted(v)) and v and all(isinstance(fn,str) and identifiers([fn]) for fn in v.values()) for v in triggers.values()),'UPDATE_MIGRATION_TRIGGER_SCOPE')
+        need(isinstance(transitions,list) and len(transitions)<=16,'UPDATE_MIGRATION_POLICY_SCOPE')
+        if transitions:need(not {'PlatformCapabilityPolicyRevision','PlatformCapabilityPolicyHead'}&(set(preserve)|set(cols)|set(value['reference_tables'])|set(widened)|set(triggers)|set(value['created_tables'])),'UPDATE_MIGRATION_POLICY_PRESERVATION_OVERLAP')
+        seen=set();products=set()
+        for row in transitions:
+            need(isinstance(row,dict) and set(row) in ({'product','id','published_by','patch'},{'product','id','published_by','configuration'}),'UPDATE_MIGRATION_POLICY_FIELDS')
+            need(all(isinstance(row[k],str) and re.fullmatch(r'[A-Za-z0-9_:-]{1,'+str(n)+r'}',row[k]) for k,n in [('product',32),('id',64),('published_by',160)]),'UPDATE_MIGRATION_POLICY_IDENTITY')
+            need(row['id'] not in seen,'UPDATE_MIGRATION_POLICY_DUPLICATE');seen.add(row['id'])
+            if 'configuration' in row:
+                need(row['product'] not in products and isinstance(row['configuration'],dict) and 0<len(canonical(row['configuration']))<=8192,'UPDATE_MIGRATION_POLICY_INITIAL')
+            else:
+                patch=row['patch'];need(isinstance(patch,list) and 0<len(patch)<=32 and all(isinstance(v,dict) and set(v)=={'path','value'} and isinstance(v['path'],list) and 0<len(v['path'])<=8 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',k) for k in v['path']) and type(v['value']) is bool for v in patch),'UPDATE_MIGRATION_POLICY_PATCH')
+            products.add(row['product'])
     return value
 
 
@@ -246,7 +264,7 @@ def runtime_database_roles(configs,plans):
 def pending_names(cfg):return [x['name'] for x in cfg.get('migration_plan',{}).get('pending',[])]
 
 
-def stage_arguments(revision,app,runner,migrations=None):
+def stage_arguments(revision,app,runner,migrations=None,policy=None):
     need(isinstance(revision,str) and REV.fullmatch(revision),'UPDATE_RELEASE_SHA')
     need(app is not None or runner is not None,'UPDATE_IMAGE_REQUIRED')
     need(app is None or isinstance(app,str) and APP_REF.fullmatch(app),'UPDATE_APP_IMAGE_PIN')
@@ -254,11 +272,14 @@ def stage_arguments(revision,app,runner,migrations=None):
     result={'release':revision,'app':app,'runner':runner}
     if migrations is not None:
         need(app is not None and runner is None,'UPDATE_MIGRATION_APPLICATION_ONLY');result['migration_plan']=migration_plan(migrations,revision)
+    if policy is not None:
+        import activation
+        need(app is not None and runner is None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
     return result
 
-def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None):
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None):
     import io,zipfile
-    cfg=stage_arguments(revision,app,runner,migrations)
+    cfg=stage_arguments(revision,app,runner,migrations,policy)
     preparing=stage_pins is not None
     binding=prepare_pins is not None
     need(not (preparing and binding),'UPDATE_PREPARE_OR_BIND')
@@ -289,8 +310,6 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
             args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),'bind' if binding else 'prepare' if preparing else 'stage',json.dumps(prepare_pins if binding else stage_pins,separators=(',',':')))
             result='sudo /usr/bin/python3 -I -B -c '+shlex.quote(STAGE_BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args)
             need(len(result.encode())<120000,'UPDATE_TRANSPORT_PACKAGE_TOO_LARGE');return result
-        if not preparing and not binding:
-            engine.ssh(m,role,command(base64.b64encode(raw).decode()));continue
         # Same strict host-key and staged SCP pattern as the canonical cutover
         # package transfer. Never execute from the operator's staging path.
         import contextlib
@@ -336,7 +355,7 @@ def stage_host(role,m,cfg,tool):
     import socket,stat
     import deploy as engine,checks as c,activation as a,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
-    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan')),'UPDATE_ARGUMENT_SCOPE')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy')),'UPDATE_ARGUMENT_SCOPE')
     key='app' if role=='web' else 'runner';need(cfg[key] is not None,'UPDATE_ROLE_SCOPE')
     new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key]
     # Component/service mapping is structural, never user-supplied shell text.
@@ -352,7 +371,7 @@ def stage_host(role,m,cfg,tool):
         refresh_services(c,m,new,role,names,hashes)
         c.configure(new);c.stage(c.D,key)
         with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
-            plans=[a.service_plan(c,new,name,P(temp),media=role=='web') for name in names]
+            plans=[a.service_plan(c,new,name,P(temp),media=role=='web',**({'policy':cfg['runtime_policy']} if role=='web' and 'runtime_policy' in cfg else {})) for name in names]
             if role=='web':a.media_image_probe(c,cfg[key])
         if role=='web':
             retained.update(schema_contract(c,a,cfg,cfg[key],plans))
@@ -428,7 +447,8 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     if selected:
         rows=co.engine.catalog.inventory(new['HOSTS']['web'][1],new['PLATFORM_SYSTEM_ID'])
         commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
-        c.worker_check(*configs[co.WORKER],commercial_env=commercial);del commercial
+        policy=(cfg or {}).get('runtime_policy')
+        c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
     return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.idle(counts),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected'}
 
 
@@ -452,7 +472,7 @@ def prepare_host(role,m,cfg,tool,pins):
     import socket
     import deploy as engine,checks as c,activation as a,cutover_coordinator as co,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
-    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
     names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
     a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
@@ -464,7 +484,7 @@ def prepare_host(role,m,cfg,tool,pins):
         # Preparation never pulls: staged and rollback images must already exist.
         need(c.valid_image(c.inspect(c.D,'image',ref),ref),'UPDATE_PREPARED_IMAGE_IDENTITY')
         with tempfile.TemporaryDirectory(prefix='zb-update-prepare-',dir=engine.BASE) as tmp:
-            work=P(tmp).resolve();plans=[a.service_plan(c,new,name,work,media=role=='web' and selected) for name in names]
+            work=P(tmp).resolve();plans=[a.service_plan(c,new,name,work,media=role=='web' and selected,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {})) for name in names]
             retained={}
             if role=='web':
                 retained.update(schema_contract(c,a,cfg,ref,plans))
@@ -486,7 +506,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' and cfg.get('migration_plan') else prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' and (cfg.get('migration_plan') or cfg.get('runtime_policy')) else prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
             if role=='web' and cfg.get('migration_plan'):
                 import rehearsal
                 # Rehearse before maintenance; never apply to the live database here.
@@ -639,6 +659,11 @@ def prepare_selftest():
         copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==2 and all('StrictHostKeyChecking=yes' in x for x in copies)
         assert len(calls)==6 and [r for r,cmd,tty in calls if tty]==['infra','web'] and all(len(cmd.encode())<120000 for _,cmd,_ in calls)
         assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd for _,cmd,tty in calls if tty)
+        calls.clear();run.reset_mock()
+        stage_local(transport,m,rev,app,None)
+        copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==1 and 'StrictHostKeyChecking=yes' in copies[0]
+        assert len(calls)==3 and [r for r,cmd,tty in calls if tty]==['web']
+        assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd and len(cmd.encode())<120000 for _,cmd,tty in calls if tty)
     print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')
 
 

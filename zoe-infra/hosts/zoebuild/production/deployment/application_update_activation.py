@@ -222,7 +222,7 @@ def selftest():
 # The binding is intentionally read-only: a prepared receipt is not a fence.
 def routine_scope(m,cfg,pins,tool):
     import coordinator_peer as peer,application_update as app
-    need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan')),'ROUTINE_RELEASE_SCOPE')
+    need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy')),'ROUTINE_RELEASE_SCOPE')
     need(set(pins)=={'web','infra'} and all(isinstance(p,str) and HEX.fullmatch(p) for p in pins.values()) and isinstance(tool,str) and HEX.fullmatch(tool),'ROUTINE_PREPARE_PINS')
     mh=sha(canonical(m));identity={'kind':'routine-update-v1','manifest_sha256':mh,'release':cfg,'prepared':pins,'tool_sha256':tool}
     return peer.scope(sha(canonical(identity)),mh,pins['web'],pins['infra'])
@@ -278,7 +278,7 @@ def routine_live(m,cfg,role,doc):
         return out
     need(baseline()==doc['baseline'],'ROUTINE_BASELINE_DRIFT')
     with tempfile.TemporaryDirectory(prefix='zb-routine-review-',dir=engine.BASE) as tmp:
-        work=P(tmp).resolve();plans=[a.service_plan(c,new,n,work,media=role=='web' and selected) for n in names]
+        work=P(tmp).resolve();plans=[a.service_plan(c,new,n,work,media=role=='web' and selected,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {})) for n in names]
         need(plans==doc['services'],'ROUTINE_SERVICE_PLAN_DRIFT')
         configs={n:c.checked_config(n) for n in compose_names}
         if role=='web':
@@ -546,6 +546,7 @@ def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
     roles=doc['evidence']['runtime_database_roles'];credential=co.routine_migration_authority(new,plan,roles)
     need(b'\n' not in credential.strip() and b'\r' not in credential.strip(),'ROUTINE_MIGRATION_CREDENTIAL_LINE')
     pairs=co.rehearsal.routine_preservation_sql(plan)+[(co.rehearsal.FINGERPRINT,co.rehearsal.FINGERPRINT),(CHECKPOINT_SQL,CHECKPOINT_SQL)]
+    co.rehearsal.routine_schema_preconditions(co.admin,plan)
     before=[co.admin(x) for x,y in pairs]
     fence();need(all(co.stopped(routine_row(c,co,doc,n)) for n in (co.WEB,co.WORKER,co.RECEIVER,co.AUTH)) and idle(co.workloads()),'ROUTINE_MIGRATION_WRITER_FENCE')
     routine_ledger(c,co,a,new,doc);record('platform-migration-intent',{'pending':plan['pending'],'backup':backup});fence()

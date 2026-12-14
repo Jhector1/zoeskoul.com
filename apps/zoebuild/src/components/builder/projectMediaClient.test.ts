@@ -97,3 +97,20 @@ it("accepts large private raster receipts while retaining generated image bounds
  expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:renamed}))).toEqual(renamed);
  await expect(uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:{...large,byteLength:1}}))).rejects.toThrow();
 });
+
+it("retains the exact root WebP name even when browser MIME metadata is missing",async()=>{
+ const file=new File([new Uint8Array(256)],"My artwork.webp",{type:""}),signal=new AbortController().signal;
+ const receipt={...asset,mimeType:"image/webp",organization:{folderId:null,displayName:file.name}};
+ expect(projectUploadKind(file)).toBe("image");
+ expect(await uploadPrivateProjectImage(project,file,signal,async(_url,init)=>{
+  const h=new Headers(init?.headers);expect(h.get("Content-Type")).toBe("image/webp");expect(h.get("X-Zoe-File-Name")).toBe(encodeURIComponent(file.name));
+  return Response.json({ok:true,asset:receipt});
+ })).toEqual(receipt);
+ const mismatch=new File([new Uint8Array(256)],"My artwork.webp",{type:"image/png"});
+ expect(projectUploadKind(mismatch)).toBeNull();
+});
+it("reports a bounded server failure code without exposing arbitrary upstream text",async()=>{
+ const file=new File([new Uint8Array(256)],"Logo.webp",{type:"image/webp"});
+ const err=await uploadPrivateProjectImage(project,file,new AbortController().signal,async()=>Response.json({ok:false,code:"BUILD_MEDIA_IMAGE_DECODE_INVALID",message:"do-not-render-secret"},{status:400})).catch(e=>e);
+ expect(err.message).toContain("BUILD_MEDIA_IMAGE_DECODE_INVALID");expect(err.message).not.toContain("do-not-render-secret");
+});

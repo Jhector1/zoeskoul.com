@@ -26,11 +26,15 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     try {
       const {assertOwnedFlyPreviewOriginReady}=await import("./reactPreviewFlyOriginAuthority");
       const {requestOwnedFlyOrigin}=await import("./reactPreviewFlyProvision");
-      if(await requestOwnedFlyOrigin(input.buildProjectId,input.access.userId)==="pending")
+      const admission=await requestOwnedFlyOrigin(input.buildProjectId,input.access.userId);
+      if(admission==="capacity")
+        throw new ReactPreviewRequestError("FLY_PREVIEW_CAPACITY_FULL","Preview capacity is temporarily full. Your saved project is unchanged.",503);
+      if(admission==="pending")
         throw new ReactPreviewRequestError("BUILD_PREVIEW_ORIGIN_PROVISIONING","Preparing isolated preview origin.",202);
       await assertOwnedFlyPreviewOriginReady(input.buildProjectId, new URL(documentUrl).hostname);
     } catch(error) {
-      if(error instanceof ReactPreviewRequestError&&error.code==="BUILD_PREVIEW_ORIGIN_PROVISIONING")throw error;
+      if(error instanceof ReactPreviewRequestError&&["BUILD_PREVIEW_ORIGIN_PROVISIONING","FLY_PREVIEW_CAPACITY_FULL"].includes(error.code))throw error;
+      console.warn("[zoebuild preview admission]",{requestId:input.requestId,stage:"fly-origin"});
       throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
     }
   }
@@ -48,6 +52,7 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     if(probe.sourceVersion!==input.sourceVersion||probe.response.status<200||probe.response.status>=400)
       throw new Error("Preview unavailable.");
   }catch{
+    console.warn("[zoebuild preview admission]",{requestId:input.requestId,stage:"runner-head-probe"});
     throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
   }
   const challengeToken=await createNativePreviewAdmissionChallenge({

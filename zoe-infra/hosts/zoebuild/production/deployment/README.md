@@ -505,3 +505,75 @@ its checks. Coordinated routine activation remains a separate implementation
 and live-acceptance requirement within this same deployment engine. Historical
 one-time migration/recovery pins remain intact. A technical activation receipt
 is not customer acceptance or checkpoint rollback compatibility.
+
+### Local application release build
+
+`deploy.sh release-build --branch BRANCH --base BASE_SHA --manifest FILE
+--manifest-sha SHA256 --message MESSAGE` verifies a reviewed source manifest
+and every changed/staged/committed path, commits only that scope, pushes the
+exact commit without force, dispatches the existing application-only native
+HMR workflow, watches its exact run and returns the immutable app image digest.
+It does not certify application tests, deploy services, run database migrations
+or activate a Stripe catalog. Run local acceptance before using it. The
+manifest and its hash must be independently reviewed, not produced from
+unreviewed working-tree changes by this command.
+
+Resume a clean committed release with `deploy.sh release-build --branch BRANCH
+--revision RELEASE_SHA`. If multiple matching workflow runs exist or dispatch
+has an uncertain outcome, use `--run-id RUN_ID` after verifying the run in
+GitHub. With `--run-id`, the command only attaches to and verifies that run;
+it never commits, pushes or dispatches. Receipts and a local lock live under
+Git's common directory `zoebuild-release-build/`. A lost dispatch response is
+not automatically retried. The returned digest is still subject to the existing
+host staging image revision checks. Use `deploy.sh release-build-self-test` for
+local mocked GitHub/registry tests (no network or production access).
+
+### Current application identity discovery
+
+`deploy.sh baseline-status "$BASELINE_MANIFEST"` reads the exact three running
+application container identities and their Docker image metadata, without
+requiring an assumed previous revision. It verifies the expected host and
+Compose service labels and repeats inspection to reject observed drift. It
+prints only IDs, repository digests, revision and health metadata, not
+environment variables. A common immutable image and revision are printed
+only when all three running services agree. Mixed images and ambiguous
+digests are reported for operator review, not adopted as a new baseline.
+This does not approve any deployment or verify migrations, secrets, provider
+pricing or application functionality. The existing `update-media-status`
+remains the strict expected-image readiness check. `baseline-status-self-test`
+uses only local fixtures and is also included in `self-test`.
+
+### Typed routine migration evidence (schema 2)
+
+The existing `--migration-plan` accepts schema 1 unchanged and schema 2 with
+`widened_columns` (integer to bigint only), `created_triggers` (table → trigger
+name → zero-argument function name), `preserve_tables` (additional row
+fingerprints), and `policy_transitions` (ordered versioned capability policy
+revisions). An initial policy configuration is an object; subsequent or
+existing-policy steps use explicit boolean JSON paths. These are evidence
+contracts, not SQL execution instructions. Only the existing pinned append-only
+Prisma migrations are executed. The clone and fenced production path compare
+existing row fingerprints, preserve earlier policy revisions and unrelated
+heads, compare each expected policy revision against the actual configuration
+and publisher, and check the final heads. Widened columns and enabled trigger
+identities are verified. The pre-migration authority probe includes required
+ownership, trigger and policy DML privileges. Any discrepancy stops the
+existing operation; no automatic migration retry or rollback is added.
+
+A schema-2 plan must be explicitly reviewed and passed to `update-stage`,
+`update-prepare`, and later binding/activation with identical contents. Keep
+commercial catalog activation and provider acceptance separate. The typed gate
+self-test uses mocked database query results; the canonical isolated clone
+rehearsal is required for SQL and live database acceptance.
+
+### Reviewed application runtime policy
+
+Routine application-only updates may pass `--runtime-policy /path/to/reviewed.json`
+through stage, prepare, bind, activation and subsequent status/rollback calls.
+Allowed optional keys: `fly_max_gateways` (positive safe integer reflecting
+operator-reviewed provider capacity), `multipart_customer_upload` and
+`managed_replacement` (booleans). Only Web and generation-worker receive these
+non-secret settings. Existing configuration, token scope, image identities,
+migration scope and unrelated services are retained. Policy is part of the
+immutable stage/preparation/coordinator identity; no policy change is applied
+until explicit activation. Rollback uses the previous Compose configuration.

@@ -49,9 +49,9 @@ export async function GET(req:Request,ctx:Params) {
   } catch(error){return handleMediaError(requestId,error);}
 }
 
-async function uploadMetadata(asset:Parameters<typeof publicMediaMetadata>[0],scope:Parameters<typeof readOwnedFileOrganization>[0],folderId:string|null){
+async function uploadMetadata(asset:Parameters<typeof publicMediaMetadata>[0],scope:Parameters<typeof readOwnedFileOrganization>[0],folderId:string|null,includeOrganization=false){
   const metadata=publicMediaMetadata(asset,scope.buildProjectId);
-  if(!folderId)return metadata;
+  if(!folderId&&!includeOrganization)return metadata;
   // Replay may retain a file which has since been moved or trashed. Return its real location,
   // never claim that it was moved back or silently change a user's organization.
   const [row]=await readOwnedFileOrganization(scope,[asset.id]);
@@ -77,13 +77,13 @@ export async function POST(req:Request,ctx:Params) {
     if(folderId!==null){if(!isProjectFolderId(folderId))throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");await requireOwnedProjectFolder(scope,folderId);}
     const bytes=await readPrivateMediaUpload(req);
     let originalFileName:string|undefined;
-    if(fileKind||videoKind||folderId){
+    if(fileKind||videoKind||folderId||req.headers.has("x-zoe-file-name")){
       try{originalFileName=decodeURIComponent(req.headers.get("x-zoe-file-name")??"");}
       catch{throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");}
     }
     if(fileKind&&projectFileMimeForName(originalFileName)!==mimeType)throw new MediaHttpError(400,"BUILD_PROJECT_FILE_INVALID");
     const input={userId,buildProjectId:scope.buildProjectId,bytes,mimeType,...(folderId?{folderId}:{})};
     const asset=videoKind?await uploadOwnedProjectVideo({...input,originalFileName:originalFileName??""}):fileKind?await uploadOwnedProjectFile({...input,originalFileName:originalFileName??""}):await uploadOwnedProjectImage({...input,...(originalFileName!==undefined?{originalFileName}:{})});
-    return mediaJson(requestId,{ok:true,asset:await uploadMetadata(asset,scope,folderId)},201);
+    return mediaJson(requestId,{ok:true,asset:await uploadMetadata(asset,scope,folderId,originalFileName!==undefined&&!fileKind&&!videoKind)},201);
   } catch(error){return handleMediaError(requestId,error);}
 }

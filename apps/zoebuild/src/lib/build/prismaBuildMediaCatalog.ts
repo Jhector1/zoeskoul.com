@@ -41,9 +41,10 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="im
         const initial=options?.initialFolderId;
         if(initial!==undefined){
           if(row.origin!=="uploaded"||!isProjectFolderId(initial)||!await tx.buildProjectFileFolder.findFirst({where:{id:initial,ownerId:row.ownerId,buildProjectId:row.buildProjectId},select:{id:true}}))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
-          if(options?.initialDisplayName!==undefined&&!isProjectAssetNameForMime(options.initialDisplayName,row.mimeType))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
         }
-        await tx.buildMediaAsset.createMany({data:[initial!==undefined?{...toDatabase(row),folderId:initial,...(options?.initialDisplayName!==undefined?{displayName:options.initialDisplayName}:{})}:toDatabase(row)],skipDuplicates:true});
+        const name=options?.initialDisplayName;
+        if(name!==undefined&&(row.origin!=="uploaded"||!isProjectAssetNameForMime(name,row.mimeType)))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
+        await tx.buildMediaAsset.createMany({data:[{...toDatabase(row),...(initial!==undefined?{folderId:initial}:{}),...(name!==undefined?{displayName:name}:{})}],skipDuplicates:true});
         return fromDatabase(await tx.buildMediaAsset.findUnique({where:{id:row.id}}));
       },{isolationLevel:"Serializable"});
     },

@@ -86,3 +86,14 @@ it("sets destination only during initial immutable reserve and never moves an ex
  await expect(bound.catalog.reserve(asset)).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
  expect(f.tx.buildMediaAsset.createMany).toHaveBeenCalledTimes(1);
 });
+
+it("retains the first valid root image filename without mutating an existing immutable upload",async()=>{
+ const bound=createPrismaBuildMediaCatalog("image",undefined,{initialDisplayName:"Artwork.webp"});
+ await expect(bound.catalog.reserve(asset)).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
+ expect(f.tx.buildMediaAsset.createMany).not.toHaveBeenCalled();
+ const named=createPrismaBuildMediaCatalog("image",undefined,{initialDisplayName:"Artwork.png"});
+ f.tx.buildMediaAsset.findUnique.mockResolvedValue({...pending,state:"ready",folderId:"folder_"+"a".repeat(32),displayName:"Renamed.png"});
+ await named.catalog.reserve(asset);
+ expect(f.tx.buildMediaAsset.createMany).toHaveBeenCalledWith({data:[{...pending,displayName:"Artwork.png"}],skipDuplicates:true});
+ expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+});

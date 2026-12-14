@@ -1,4 +1,5 @@
 /** Quota-reserved private original upload commands. No R2 credentials leave the server. */
+import {hasEmptyCommandBody} from "@/lib/build/emptyCommandBody";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
 import {handleMediaError,mediaJson,MediaHttpError,readPrivateMediaUpload,requirePrivateMediaProject} from "@/lib/build/privateBuildMediaHttp";
@@ -33,7 +34,7 @@ export async function POST(req:Request,ctx:Params){
   if(!rate)throw new MediaHttpError(503,"BUILD_MEDIA_RATE_LIMIT_UNAVAILABLE");
   if(!rate.ok)throw new MediaHttpError(429,"BUILD_MEDIA_RATE_LIMITED");
   if(action==="list"){
-   if(assetId!==null||part!==null||req.body!==null||(cursor!==null&&!assetPattern.test(cursor)))throw invalid();
+   if(assetId!==null||part!==null||!await hasEmptyCommandBody(req)||(cursor!==null&&!assetPattern.test(cursor)))throw invalid();
    return mediaJson(requestId,{ok:true,...await listOwnedOriginalMultipartPending(scope,cursor)});
   }
   if(cursor!==null)throw invalid();
@@ -65,7 +66,7 @@ export async function POST(req:Request,ctx:Params){
    const lock=await acquireZoeGenerationOwnership(scope.buildProjectId);if(!lock)throw new MediaHttpError(409,"BUILD_MEDIA_PURGE_CONFLICT");
    try{await lock.check();return mediaJson(requestId,{ok:true,session:await requestOwnedCompletedOriginalPurge(scope,assetId,body.trashedAt)});}finally{await lock.close();}
   }
-  if(part!==null||req.body!==null)throw invalid();
+  if(part!==null||!await hasEmptyCommandBody(req))throw invalid();
   if(action==="cancel")return mediaJson(requestId,{ok:true,session:await requestOwnedOriginalMultipartCancellation(scope,assetId)});
   const session=action==="start"?await service.start(scope,assetId):action==="finish"?await service.requestCompletion(scope,assetId):action==="status"?await service.status(scope,assetId):null;
   if(!session)throw invalid();

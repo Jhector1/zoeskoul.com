@@ -147,15 +147,66 @@ def routine_preservation_sql(plan):
     # Compare pre-existing values only; new nullable fields are verified separately.
     import application_update as app
     app.migration_plan(plan,plan['release'])
-    tables=sorted(set(plan['added_columns'])|set(plan['reference_tables']))
+    tables=sorted(set(plan['added_columns'])|set(plan['reference_tables'])|set(plan.get('widened_columns',{}))|set(plan.get('preserve_tables',[]))| (set(plan.get('created_triggers',{}))-set(plan['created_tables'])))
     def fingerprint(table,after):
         cols=plan['added_columns'].get(table,[]);expr='to_jsonb(x)'
         if after and cols:expr+=' - ARRAY['+','.join("'"+x+"'" for x in cols)+']::text[]'
         return f"""SELECT json_build_object('count',count(*),'hash',md5(COALESCE(string_agg(h,'' ORDER BY h),''))) FROM (SELECT md5(({expr})::text) AS h FROM public."{table}" x) q"""
-    return [(fingerprint(t,False),fingerprint(t,True)) for t in tables]
+    pairs=[(fingerprint(t,False),fingerprint(t,True)) for t in tables]
+    if plan.get('policy_transitions'):
+        # Existing revisions are immutable, except that the named new revisions
+        # are inserted and the named heads move. Compare all unrelated rows.
+        steps=plan['policy_transitions'];ids=','.join("'"+x['id']+"'" for x in steps);products=','.join("'"+x+"'" for x in sorted({x['product'] for x in steps}))
+        def policy_hash(table,where=''):
+            return f"SELECT jsonb_build_object('count',count(*),'hash',md5(COALESCE(string_agg(h,'' ORDER BY h),''))) FROM (SELECT md5(to_jsonb(x)::text) h FROM public.\"{table}\" x {where}) q"
+        pairs.append((policy_hash('PlatformCapabilityPolicyRevision'),policy_hash('PlatformCapabilityPolicyRevision','WHERE id NOT IN ('+ids+')')))
+        h=policy_hash('PlatformCapabilityPolicyHead','WHERE product NOT IN ('+products+')');pairs.append((h,h))
+        expressions={};last={}
+        def j(value):return "convert_from(decode('"+canonical(value).hex()+"','hex'),'UTF8')::jsonb"
+        for row in steps:
+            product=row['product'];pid=row['id'];actor=row['published_by']
+            if product not in expressions:
+                expressions[product]="(SELECT r.configuration FROM public.\"PlatformCapabilityPolicyHead\" h JOIN public.\"PlatformCapabilityPolicyRevision\" r ON r.product=h.product AND r.id=h.\"revisionId\" WHERE h.product='"+product+"')"
+            if 'configuration' in row:expressions[product]=j(row['configuration'])
+            else:
+                for item in row['patch']:
+                    path="ARRAY["+','.join("'"+x+"'" for x in item['path'])+"]::text[]"
+                    expressions[product]="jsonb_set("+expressions[product]+","+path+","+j(item['value'])+",false)"
+            expected="SELECT jsonb_build_object('id','"+pid+"','product','"+product+"','configuration',"+expressions[product]+",'publishedBy','"+actor+"')"
+            actual="SELECT jsonb_build_object('id',id,'product',product,'configuration',configuration,'publishedBy',\"publishedBy\") FROM public.\"PlatformCapabilityPolicyRevision\" WHERE id='"+pid+"'"
+            pairs.append((expected,actual));last[product]=pid
+        for product,pid in last.items():pairs.append(("SELECT '"+pid+"'","SELECT \"revisionId\" FROM public.\"PlatformCapabilityPolicyHead\" WHERE product='"+product+"'"))
+    return pairs
+
+
+def routine_schema_preconditions(query_fn,plan):
+    for table,cols in plan.get('widened_columns',{}).items():
+        for col in cols:
+            need(query_fn(column_type_sql(table,col,'int4'))=='1','ROUTINE_MIGRATION_WIDENED_BASELINE')
+    for table,triggers in plan.get('created_triggers',{}).items():
+        for name in triggers:
+            need(query_fn(trigger_sql(table,name))=='0','ROUTINE_MIGRATION_TRIGGER_ALREADY_EXISTS')
+    for row in plan.get('policy_transitions',[]):
+        need(query_fn("SELECT count(*) FROM public.\"PlatformCapabilityPolicyRevision\" WHERE id='"+row['id']+"'")=='0','ROUTINE_MIGRATION_POLICY_REVISION_EXISTS')
+        if 'configuration' in row:
+            need(query_fn("SELECT count(*) FROM public.\"PlatformCapabilityPolicyHead\" WHERE product='"+row['product']+"'")=='0','ROUTINE_MIGRATION_POLICY_HEAD_EXISTS')
+
+
+def column_type_sql(table,col,typ):
+    return "SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.\""+table+"\"') AND attname='"+col+"' AND atttypid='pg_catalog."+typ+"'::regtype AND attnum>0 AND NOT attisdropped"
+
+
+def trigger_sql(table,name,fn=None):
+    sql="SELECT count(*) FROM pg_trigger t WHERE t.tgrelid=to_regclass('public.\""+table+"\"') AND t.tgname='"+name+"' AND NOT t.tgisinternal"
+    if fn:sql+=" AND t.tgenabled='O' AND t.tgfoid=to_regprocedure('public."+fn+"()')"
+    return sql
 
 
 def routine_postconditions(query_fn,plan,require_empty):
+    for table,cols in plan.get('widened_columns',{}).items():
+        for col in cols:need(query_fn(column_type_sql(table,col,'int8'))=='1','ROUTINE_MIGRATION_WIDENED_COLUMN')
+    for table,triggers in plan.get('created_triggers',{}).items():
+        for name,fn in triggers.items():need(query_fn(trigger_sql(table,name,fn))=='1','ROUTINE_MIGRATION_TRIGGER_MISSING')
     for table,cols in plan['added_columns'].items():
         expected=sorted(cols)
         sql="SELECT COALESCE(json_agg(attname ORDER BY attname),'[]'::json) FROM pg_attribute WHERE attrelid=to_regclass('public.\""+table+"\"') AND attnum>0 AND NOT attisdropped AND NOT attnotnull AND attname IN ("+','.join("'"+x+"'" for x in cols)+')'
@@ -223,6 +274,7 @@ def routine_rehearse(engine,c,co,m,cfg,evidence,retained):
         q=lambda sql:query(c,cid,sql,120)
         need(a.ledger_compare(expected,json.loads(q(LEDGER)),pending)==evidence['ledger'],'ROUTINE_REHEARSAL_RESTORED_LEDGER')
         pairs=routine_preservation_sql(plan)+[(FINGERPRINT,FINGERPRINT),(act.CHECKPOINT_SQL,act.CHECKPOINT_SQL)]
+        routine_schema_preconditions(q,plan)
         prior=[q(x) for x,y in pairs]
         for sql in raw:subprocess.run(c.D+['exec','-i','-u','postgres',cid,'psql','-X','-w','-q','-v','ON_ERROR_STOP=1','-d',DB],input=sql,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=120)
         routine_postconditions(q,plan,True)
@@ -293,6 +345,36 @@ def selftest():
     with patch.object(c,'inspect',return_value=bad):reject(lambda:prove_clone(c,'cid','test','t','im'))
     reject(lambda:prove_clone(c,'cid','test','wrong','im'))
     print('MIGRATION_REHEARSAL_SELF_TEST=PASS (ledger and isolation guards; no Docker access)')
+    typed_migration_selftest()
+
+
+def typed_migration_selftest():
+    import copy,application_update as app,migration_authority as authority
+    plan={'schema':2,'baseline_revision':'a'*40,'release':'b'*40,'baseline_inventory_sha256':'c'*64,'candidate_inventory_sha256':'d'*64,'pending':[{'name':'20260102000000_add_file','sha256':'e'*64}], 'added_columns':{},'created_tables':['Journal'],'reference_tables':['Asset'],'preserve_tables':['Wallet'],'widened_columns':{'Asset':['bytes']},'created_triggers':{'Project':{'fence':'guard_fn'}},'policy_transitions':[
+        {'product':'builder_ai','id':'r1','published_by':'migration:1','patch':[{'path':['plans','free','publish'],'value':True}]},
+        {'product':'builder_ai','id':'r2','published_by':'migration:2','patch':[{'path':['plans','free','database'],'value':True}]},
+        {'product':'builder_commercial','id':'r3','published_by':'migration:3','configuration':{'freeMonthlyCredits':'30','text':"x'\\y"}}]}
+    assert app.migration_plan(plan,plan['release'])==plan
+    pairs=routine_preservation_sql(plan)
+    assert len(pairs)==10 and any('public."Wallet"' in x for x,y in pairs)
+    assert any('WHERE id NOT IN (\'r1\',\'r2\',\'r3\')' in y for x,y in pairs)
+    assert any(x.count('jsonb_set(')==2 and "'r2'" in y for x,y in pairs)
+    assert any("SELECT 'r2'"==x and "product='builder_ai'" in y for x,y in pairs)
+    assert any('convert_from(decode(' in x and "'r3'" in y for x,y in pairs)
+    q=lambda s:'1' if '::regtype' in s else '0'
+    routine_schema_preconditions(q,plan)
+    routine_postconditions(lambda s:'0' if s=='SELECT count(*) FROM public."Journal"' else '1',plan,True)
+    sql=authority.routine_sql(plan,['app_role']);assert 'TRIGGER' in sql and 'PlatformCapabilityPolicyHead' in sql and 'relowner' in sql and 'public."Wallet"' not in sql
+    faults=[dict(plan,widened_columns={'Asset':['bad;sql']}),dict(plan,created_triggers={'Project':{'fence':'bad;sql'}}),dict(plan,preserve_tables=['Journal']),dict(plan,reference_tables=['PlatformCapabilityPolicyHead']),dict(plan,policy_transitions=plan['policy_transitions']+[plan['policy_transitions'][0]])]
+    for bad in faults:
+        try:app.migration_plan(bad,bad['release'])
+        except RuntimeError:pass
+        else:raise AssertionError('INVALID_TYPED_PLAN_ACCEPTED')
+    for fn in (lambda:routine_schema_preconditions(lambda s:'0',plan),lambda:routine_schema_preconditions(lambda s:'1',plan),lambda:routine_postconditions(lambda s:'0',plan,True),lambda:routine_postconditions(lambda s:'1' if '::regtype' in s else '0',plan,True)):
+        try:fn()
+        except RuntimeError:pass
+        else:raise AssertionError('INVALID_TYPED_SCHEMA_ACCEPTED')
+    print('TYPED_MIGRATION_GATE_SELF_TEST=PASS (schema and policy evidence, 9 negative fixtures; mocked SQL results)')
 if __name__=='__main__':
     try:host(*sys.argv[1:])
     except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as ex:

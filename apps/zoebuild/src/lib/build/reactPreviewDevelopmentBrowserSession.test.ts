@@ -97,9 +97,31 @@ describe("native-origin development browser session",()=>{
       expect(fetchClient.mock.calls.filter(call=>call[0].endsWith("/start"))).toHaveLength(1);expect(reads).toBe(2);
     }finally{vi.useRealTimers();}
   });
+  it("stops lifecycle recovery when Fly capacity is exhausted",async()=>{
+    const {fetchClient,session}=fixture(), normal=fetchClient.getMockImplementation()!;
+    const requestId="12345678-1234-1234-1234-123456789abc";
+    fetchClient.mockImplementation(async(path,init)=>path.endsWith("/read-access")?json({ok:false,code:"FLY_PREVIEW_CAPACITY_FULL",requestId},503):normal(path,init));
+    const onFailure=vi.fn(),recoveryDelay=vi.fn(async()=>{});
+    const lifecycle=createDevelopmentPreviewEditorLifecycle({controller:session,onDocument:vi.fn(),onFailure,onWaiting:vi.fn(),recoveryDelay,maxRecoveryAttempts:5});
+    try{
+      lifecycle.savedRevision(7,true);
+      await vi.waitFor(()=>expect(onFailure).toHaveBeenCalledTimes(1));
+      expect(onFailure.mock.calls[0][0]).toMatchObject({code:"FLY_PREVIEW_CAPACITY_FULL",httpStatus:503,requestId});
+      expect(fetchClient.mock.calls.filter(call=>call[0].endsWith("/read-access"))).toHaveLength(1);
+      expect(recoveryDelay).not.toHaveBeenCalled();
+    }finally{lifecycle.dispose();}
+  });
   it("preserves typed infrastructure failures without remote text",async()=>{
     const fetchClient=vi.fn(async()=>json({ok:false,code:"RUNNER_DISK_LOW",message:"secret"},503));
     const error=await createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient}).start(7).catch(value=>value);
     expect(error).toMatchObject({code:"RUNNER_DISK_LOW"});expect(error.message).not.toContain("secret");
   });
+});
+
+it("retains only the safe support request ID for read-access failure",async()=>{
+ const {session,fetchClient}=fixture();const normal=fetchClient.getMockImplementation()!;
+ const requestId="12345678-1234-1234-1234-123456789abc";
+ fetchClient.mockImplementation(async(path,init)=>path.endsWith("/read-access")?json({ok:false,code:"BUILD_PREVIEW_UNAVAILABLE",message:"private upstream text",requestId},503):normal(path,init));
+ const error=await session.start(7).catch(value=>value);
+ expect(error).toMatchObject({code:"UNAVAILABLE",httpStatus:503,requestId,sourceVersion:7});expect(error.message).not.toContain("private upstream text");
 });

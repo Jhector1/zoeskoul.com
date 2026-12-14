@@ -1,4 +1,5 @@
 import "server-only";
+import {hasEmptyCommandBody} from "./emptyCommandBody";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@zoeskoul/platform-server/prisma";
@@ -74,7 +75,7 @@ export function parseFencedManagement(headers:Headers){
 export async function manageHostedPublication(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
  const {buildProjectId:projectId}=await ctx.params;
  if(req.method!=="GET"&&req.method!=="POST")return fail("BUILD_PUBLISH_INPUT_INVALID",400);
- if(req.method==="POST"&&(!enforceSameOriginPost(req)||req.body!==null||![null,"0"].includes(req.headers.get("content-length"))))return fail("BUILD_FORBIDDEN",403);
+ if(req.method==="POST"&&(!enforceSameOriginPost(req)||!await hasEmptyCommandBody(req)))return fail("BUILD_FORBIDDEN",403);
  try{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
   if(!access.userId)return fail("BUILD_AUTH_REQUIRED",401);

@@ -34,7 +34,7 @@ export class DevelopmentBrowserSessionError extends Error {
   constructor(readonly code: "INVALID_REVISION" | "RESTART_REQUIRED" |
     "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" |
     "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" | "START_UNAVAILABLE" | "PROJECT_DRAINING" |
-    "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "ORIGIN_PROVISIONING", message: string,
+    "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "FLY_PREVIEW_CAPACITY_FULL" | "ORIGIN_PROVISIONING", message: string,
     readonly httpStatus?: number, readonly requestId?: string, readonly sourceVersion?: number) {
     super(message);
     this.name = "DevelopmentBrowserSessionError";
@@ -134,7 +134,7 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
         operation === "update" && response.status === 503 && exactKeys(body,["code"]) &&
           body.code === "BUILD_PREVIEW_UPDATE_RETRYABLE" ?
           "Development preview update was not applied." : "Development preview unavailable.",
-      response.status,
+      response.status, developmentFailureRequestId((exactKeys(body,["requestId"])?body.requestId:undefined)??response.headers.get("X-Request-Id"))??undefined, sourceVersion,
     );
   return body;
 }

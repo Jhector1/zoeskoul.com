@@ -82,3 +82,5 @@
 @media (pointer:coarse) {.iconAction {min-width:40px;min-height:40px;}.fileOpen,.destinationFolder {min-height:40px;}}
 
 @container (max-width:280px) {.fileRow {grid-template-columns:minmax(0,1fr);}.filterRow {grid-template-columns:minmax(0,1fr);}.rowActions {justify-content:flex-end;}}
+
+.dropTarget {outline:2px solid var(--zb-text);outline-offset:-2px;background:color-mix(in srgb,var(--zb-text) 6%,var(--zb-bg));}

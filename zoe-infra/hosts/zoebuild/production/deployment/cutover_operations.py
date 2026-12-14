@@ -29,13 +29,24 @@ def exact_service(c, plan, svc, mode):
     need(image['Id']==expected and ref in image.get('RepoDigests',[]), 'CUTOVER_IMAGE_IDENTITY')
     if mode=='candidate':need(c.valid_image(image,ref),'CUTOVER_CANDIDATE_REVISION')
     expected_overlay=activation.overlay(svc['service'],ref)
-    if has_media(svc,mode):activation.media_host_ready();expected_overlay=activation.media_overlay(svc['service'],ref)
+    if mode=='candidate' and activation.runtime_environment(planned_policy(plan),svc['service']):
+        need(has_media(svc,mode,plan),'CUTOVER_RUNTIME_POLICY_OVERLAY_REQUIRED')
+    if has_media(svc,mode,plan):activation.media_host_ready();expected_overlay=activation.media_overlay(svc['service'],ref,planned_policy(plan))
     need(svc['overlays'][mode]==expected_overlay,'CUTOVER_OVERLAY_SCOPE')
     return expected,ref
 
 
-def has_media(svc,mode):
-    return mode=='candidate' and activation.COMPONENTS.get(svc['name'])=='app' and svc['overlays'][mode]==activation.media_overlay(svc['service'],svc['candidate_image'])
+def planned_policy(plan):
+    release=plan.get('release')
+    return release.get('runtime_policy') if isinstance(release,dict) else None
+
+def has_media(svc,mode,plan):
+    return mode=='candidate' and activation.COMPONENTS.get(svc['name'])=='app' and svc['overlays'][mode]==activation.media_overlay(svc['service'],svc['candidate_image'],planned_policy(plan))
+
+def verify_runtime_env(row,svc,mode,plan):
+    env=activation.runtime_environment(planned_policy(plan),svc['service']) if mode=='candidate' else {}
+    actual=row.get('Config',{}).get('Env',[])
+    need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in env.items()),'CUTOVER_RUNTIME_POLICY_DRIFT')
 
 def compose_command(c, svc):
     cmd=c.D+['compose','--project-name',svc['project'],'--project-directory',svc['working_directory']]
@@ -85,7 +96,7 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
     cmd=compose_command(c,svc)
     before=activation.compose_json(c,cmd);resolved=activation.compose_json(c,cmd+['-f',str(path)])
     if gated_runner:admission.check_resolved(before,resolved,svc)
-    elif has_media(svc,mode):activation.check_media_overlay(before,resolved,svc['service'],ref)
+    elif has_media(svc,mode,plan):activation.check_media_overlay(before,resolved,svc['service'],ref,planned_policy(plan))
     else:activation.check_overlay(before,resolved,svc['service'],ref)
     if old['Image']==expected:
         # A previous successful create can be recognized only by the exact
@@ -93,7 +104,8 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
         paths=(old['Config'].get('Labels') or {}).get('com.docker.compose.project.config_files','').split(',')
         if paths==svc['compose_files']+[str(path)]:
             if gated_runner:admission.verify_mount(old,svc)
-            if has_media(svc,mode):activation.verify_media_mount(old)
+            if has_media(svc,mode,plan):activation.verify_media_mount(old)
+            verify_runtime_env(old,svc,mode,plan)
             return old['Id']
     inventory=c.snapshot(c.D)
     record('create-started',{'service':svc['name'],'old_id':old['Id'],'target_image':expected,'mode':mode})
@@ -102,7 +114,8 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
     new=c.inspect(c.D,'container',svc['name'])
     need(new['Image']==expected and service_labels(new,svc) and not new['State']['Running'],'CUTOVER_CREATE_POSTCONDITION')
     if gated_runner:admission.verify_mount(new,svc)
-    if has_media(svc,mode):activation.verify_media_mount(new)
+    if has_media(svc,mode,plan):activation.verify_media_mount(new)
+    verify_runtime_env(new,svc,mode,plan)
     paths=(new['Config'].get('Labels') or {}).get('com.docker.compose.project.config_files','').split(',')
     need(paths==svc['compose_files']+[str(path)],'CUTOVER_CREATE_OVERLAY_IDENTITY')
     after=c.snapshot(c.D)
@@ -119,7 +132,7 @@ def start_prepared(c,plan,svc,cid,mode,assert_fenced,record,timeout=300):
     gated_runner=mode=='candidate' and svc['name']==admission.NAME
     if gated_runner:
         admission.verify_mount(row,svc);need(not admission.check_dir(admission.HOST),'RUNNER_START_ADMISSION_OPEN')
-    if has_media(svc,mode):activation.verify_media_mount(row)
+    if has_media(svc,mode,plan):activation.verify_media_mount(row)
     record('start-requested',{'service':svc['name'],'id':cid,'mode':mode})
     if not row['State']['Running']:
         subprocess.run(c.D+['start',cid],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
@@ -131,7 +144,8 @@ def start_prepared(c,plan,svc,cid,mode,assert_fenced,record,timeout=300):
         need(health in ('starting','unhealthy') and time.monotonic()<deadline,'CUTOVER_SERVICE_HEALTH_TIMEOUT')
         time.sleep(2)
     if gated_runner:admission.probe(c,svc,cid,False)
-    if has_media(svc,mode):activation.media_live_probe(c,row)
+    verify_runtime_env(row,svc,mode,plan)
+    if has_media(svc,mode,plan):activation.media_live_probe(c,row)
     record('docker-health-passed',{'service':svc['name'],'id':cid,'mode':mode})
     return cid
 

@@ -142,8 +142,26 @@ def gemini_mount():return secret_mount(GEMINI_HOST,GEMINI_TARGET)
 def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])
-def media_overlay(service,ref):
-    doc=overlay(service,ref);doc['services'][service]['volumes']=media_mounts(service);return doc
+# Explicit, non-secret runtime settings only; never copy credentials between services.
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement'}
+def runtime_policy(value):
+    need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
+    for k,v in value.items():
+        need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
+    return value
+
+def runtime_environment(policy,service):
+    if policy is None:return {}
+    runtime_policy(policy)
+    if service not in GEMINI_SERVICES:return {}
+    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT'}
+    return {names[k]:str(int(v)) for k,v in policy.items()}
+
+def media_overlay(service,ref,policy=None):
+    doc=overlay(service,ref);target=doc['services'][service];target['volumes']=media_mounts(service)
+    env=runtime_environment(policy,service)
+    if env:target['environment']=env
+    return doc
 
 def media_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) for v in rows),'MEDIA_VOLUME_FORMAT')
@@ -158,7 +176,7 @@ def normalize_media_mount(v):
     if bind.get('propagation')=='rprivate':bind.pop('propagation')
     return v
 
-def check_media_overlay(base,actual,service,ref):
+def check_media_overlay(base,actual,service,ref,policy=None):
     wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service)}
     targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET}
     for target in targets:
@@ -166,7 +184,10 @@ def check_media_overlay(base,actual,service,ref):
         need(len(old)<=1 and all(normalize_media_mount(v)==mount for v in old),'MEDIA_EXISTING_MOUNT_SCOPE')
         need(len(new)==(1 if mount else 0) and all(normalize_media_mount(v)==mount for v in new),'MEDIA_MOUNT_SCOPE')
     need([v for v in before if v['target'] not in targets]==[v for v in after if v['target'] not in targets],'MEDIA_UNRELATED_MOUNTS')
-    s.update(image=ref,pull_policy='never',volumes=after);need(wanted==actual,'MEDIA_UNRELATED_CONFIGURATION')
+    s.update(image=ref,pull_policy='never',volumes=after)
+    env=runtime_environment(policy,service)
+    if env:s['environment']={**(s.get('environment') or {}),**env}
+    need(wanted==actual,'MEDIA_UNRELATED_CONFIGURATION')
 
 def verify_media_mount(row):
     service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service)}
@@ -193,7 +214,7 @@ def media_live_probe(c,row):
         subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
 
 
-def service_plan(c,m,name,work,media=False):
+def service_plan(c,m,name,work,media=False,policy=None):
     row,cmd,service=c.checked_config(name);e=m['SERVICES'][name];target=e['compose_service'];ref=m['IMAGES'][COMPONENTS[name]]
     image=c.inspect(c.D,'image',ref);need(c.valid_image(image,ref),'CANDIDATE_IMAGE_IDENTITY')
     old=c.inspect(c.D,'image',row['Image']);repo=ref.split('@')[0]
@@ -211,8 +232,11 @@ def service_plan(c,m,name,work,media=False):
                 configured=[v.split('=',1)[1].strip() for v in row['Config'].get('Env',[]) if v.startswith('GEMINI_API_KEY=')]
                 key=media_config(read_media_secret(GEMINI_HOST,MEDIA_UID,'gemini'),'gemini')['apiKey']
                 need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
-        doc=media_overlay(target,im) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
-        (check_media_overlay if with_media else check_overlay)(before,compose_json(c,cmd+['-f',str(p)]),target,im);overlays[mode]=doc
+        doc=media_overlay(target,im,policy) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
+        resolved=compose_json(c,cmd+['-f',str(p)])
+        if with_media:check_media_overlay(before,resolved,target,im,policy)
+        else:check_overlay(before,resolved,target,im)
+        overlays[mode]=doc
     print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
     return {'name':name,'project':e['compose_project'],'service':target,'working_directory':e['compose_working_dir'],'compose_files':e['compose_config_files'].split(','),'old_container_id':row['Id'],'old_image_id':row['Image'],'rollback_image':refs[0],'candidate_image':ref,'candidate_image_id':image['Id'],'overlays':overlays}
 
@@ -410,7 +434,37 @@ def media_selftest():
     print('ROUTINE_MEDIA_CONFIGURATION_SELF_TEST=PASS (strict secret schema and permissions, atomic no-overwrite, exact read-only mount, same-image delta, redacted probes; no host access)')
 
 
+def runtime_policy_selftest():
+    from unittest.mock import patch
+    import application_update as app,cutover_operations as ops
+    policy={'fly_max_gateways':4,'multipart_customer_upload':True,'managed_replacement':True}
+    ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('RUNTIME_POLICY_EXPECTED_REJECTION')
+    assert app.stage_arguments('a'*40,ref,None,policy=policy)['runtime_policy']==policy
+    assert 'runtime_policy' not in app.stage_arguments('a'*40,ref,None)
+    for bad in ({},{'fly_max_gateways':True},{'fly_max_gateways':0},{'fly_max_gateways':9007199254740992},{'managed_replacement':1},{'DATABASE_URL':'bad'}):reject(lambda:runtime_policy(bad))
+    reject(lambda:app.stage_arguments('a'*40,ref,'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64,policy=policy))
+    for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+        env=runtime_environment(policy,service)
+        assert bool(env)==(service!='zoebuild-private-authority')
+        with patch(__name__+'.media_mounts',return_value=[]):
+            base={'services':{service:{'image':'old','environment':{'SECRET':'fixture'},'volumes':[]}}}
+            after=copy.deepcopy(base);after['services'][service].update(image=ref,pull_policy='never');after['services'][service]['environment'].update(env)
+            check_media_overlay(base,after,service,ref,policy)
+            bad=copy.deepcopy(after);bad['services'][service]['environment']['SECRET']='changed';reject(lambda:check_media_overlay(base,bad,service,ref,policy))
+            svc={'service':service,'name':'zoebuild-web-'+service+'-1','candidate_image':ref,'overlays':{'candidate':media_overlay(service,ref,policy)}}
+            plan={'release':{'runtime_policy':policy}}
+            assert ops.has_media(svc,'candidate',plan)
+            ops.verify_runtime_env({'Config':{'Env':[k+'='+v for k,v in env.items()]}},svc,'candidate',plan)
+            if env:reject(lambda:ops.verify_runtime_env({'Config':{'Env':[]}},svc,'candidate',plan))
+    print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
+
+
 def selftest():
+    runtime_policy_selftest()
     def reject(f):
         try:f()
         except RuntimeError:return

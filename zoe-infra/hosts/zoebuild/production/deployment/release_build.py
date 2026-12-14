@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Local-only release build orchestration; no host or billing activation."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = 'Jhector1/zoeskoul.com'
+IMAGE = 'ghcr.io/jhector1/zoeskoul-zoebuild'
+WORKFLOW = 'build-zoebuild-image.yml'
+SHA = re.compile(r'[0-9a-f]{40}')
+HEX = re.compile(r'[0-9a-f]{64}')
+RUN = re.compile(r'[1-9][0-9]*')
+APP_STEP = 'Build ZoeBuild app (immutable SHA tag only)'
+SIGNER_STEP = 'Build signer (immutable SHA tag only)'
+RUN_FIELDS = 'databaseId,headSha,headBranch,event,status,conclusion,url'
+
+
+def need(ok, code):
+    if not ok:
+        raise RuntimeError(code)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_manifest(raw, expected):
+    need(HEX.fullmatch(expected) and sha(raw) == expected, 'RELEASE_MANIFEST_SHA_MISMATCH')
+    entries = {}
+    for line in raw.decode('utf-8').splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
+        need(match is not None, 'RELEASE_MANIFEST_LINE')
+        digest, name = match.groups()
+        path = PurePosixPath(name)
+        need(not path.is_absolute() and name == path.as_posix() and name not in ('.', '..')
+             and not any(p.lower() in ('.git', '..') for p in path.parts)
+             and '\\' not in name and name not in entries, 'RELEASE_MANIFEST_PATH')
+        entries[name] = digest
+    need(bool(entries), 'RELEASE_MANIFEST_EMPTY')
+    return entries
+
+
+def verify_files(root, entries):
+    for name, digest in entries.items():
+        path = root / name
+        need(path.is_file() and path.resolve() == path and not path.is_symlink(), 'RELEASE_FILE_MISSING_OR_SYMLINK: '+name)
+        need(sha(path.read_bytes()) == digest, 'RELEASE_SOURCE_DRIFT: '+name)
+    print(f'FULL_ACCEPTED_SOURCE={len(entries)}/{len(entries)} PASS', flush=True)
+
+
+class Commands:
+    def __init__(self, root):
+        self.root = root
+
+    def run(self, args, *, capture=False, data=None):
+        return subprocess.run(args, cwd=self.root, input=data, check=True,
+                              stdout=subprocess.PIPE if capture else None).stdout
+
+    def git(self, *args):
+        return self.run(['git', *args], capture=True).decode().strip()
+
+    def gh(self, *args, capture=False):
+        return self.run(['gh', *args, '--repo', REPO], capture=capture)
+
+    def paths(self, *args):
+        return set(self.run(['git', *args], capture=True).decode().split('\0')) - {''}
+
+
+def accepted_commit(c, base, branch, entries, message):
+    need(SHA.fullmatch(base) and c.git('rev-parse', 'HEAD') == base, 'RELEASE_BASE_MISMATCH')
+    need(c.git('branch', '--show-current') == branch, 'RELEASE_BRANCH_MISMATCH')
+    verify_files(c.root, entries)
+    changed = c.paths('diff', '--name-only', '--no-renames', '-z', 'HEAD', '--') | c.paths('ls-files', '--others', '--exclude-standard', '-z')
+    need(bool(changed), 'RELEASE_NO_CHANGES')
+    need(changed <= entries.keys(), 'RELEASE_UNREVIEWED_PATHS: '+', '.join(sorted(changed - entries.keys())))
+    need(c.paths('diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--') <= changed, 'RELEASE_UNREVIEWED_STAGED_PATHS')
+    c.run(['git', '--literal-pathspecs', 'add', '--pathspec-from-file=-', '--pathspec-file-nul'],
+          data=('\0'.join(sorted(changed))+'\0').encode())
+    need(c.paths('diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--') == changed, 'RELEASE_STAGED_DRIFT')
+    c.run(['git', 'diff', '--cached', '--check'])
+    c.run(['git', 'diff', '--cached', '--stat'])
+    # Verify the staged blobs, not only working-tree contents (Git filters and
+    # commit hooks must not silently substitute accepted bytes).
+    for name in sorted(changed):
+        need(sha(c.run(['git', 'show', ':'+name], capture=True)) == entries[name], 'RELEASE_STAGED_BYTES: '+name)
+    c.run(['git', 'commit', '-m', message])
+    revision = c.git('rev-parse', 'HEAD')
+    need(SHA.fullmatch(revision) and c.git('rev-parse', 'HEAD^') == base, 'RELEASE_COMMIT_PARENT')
+    need(c.paths('diff', '--name-only', '--no-renames', '-z', base, revision, '--') == changed, 'RELEASE_COMMIT_SCOPE')
+    for name in sorted(changed):
+        need(sha(c.run(['git', 'show', revision+':'+name], capture=True)) == entries[name], 'RELEASE_COMMITTED_BYTES: '+name)
+    verify_files(c.root, entries)
+    need(not c.git('status', '--porcelain'), 'RELEASE_DIRTY_AFTER_COMMIT')
+    print('RELEASE_SHA='+revision, flush=True)
+    return revision
+
+
+def check_origin(c):
+    allowed = {'https://github.com/jhector1/zoeskoul.com', 'git@github.com:jhector1/zoeskoul.com',
+               'ssh://git@github.com/jhector1/zoeskoul.com'}
+    for mode in ([], ['--push']):
+        urls = c.git('remote', 'get-url', *mode, '--all', 'origin').splitlines()
+        need(len(urls) == 1 and urls[0].lower().removesuffix('.git') in allowed, 'RELEASE_ORIGIN_MISMATCH')
+
+
+def remote_head(c, branch):
+    ref = 'refs/heads/'+branch
+    value = c.git('ls-remote', '--heads', 'origin', ref).splitlines()
+    need(len(value) == 1, 'RELEASE_REMOTE_BRANCH_MISSING')
+    parts = value[0].split('\t')
+    need(len(parts) == 2 and SHA.fullmatch(parts[0]) and parts[1] == ref, 'RELEASE_REMOTE_BRANCH_IDENTITY')
+    return parts[0]
+
+
+def run_list(c, revision, branch):
+    rows = json.loads(c.gh('run', 'list', '--workflow', WORKFLOW, '--commit', revision,
+                          '--branch', branch, '--event', 'workflow_dispatch', '--limit', '100',
+                          '--json', RUN_FIELDS, capture=True))
+    need(isinstance(rows, list), 'RELEASE_RUN_LIST')
+    for row in rows:
+        validate_run(row, revision, branch)
+    return rows
+
+
+def validate_run(row, revision, branch):
+    rid = str(row['databaseId'])
+    need(RUN.fullmatch(rid) and row['headSha'] == revision and row['headBranch'] == branch
+         and row['event'] == 'workflow_dispatch'
+         and row['url'].lower() == f'https://github.com/{REPO.lower()}/actions/runs/{rid}', 'RELEASE_WORKFLOW_IDENTITY')
+    return rid
+
+
+def confirm_build(c, revision, branch, rid):
+    rows = run_list(c, revision, branch)
+    need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
+    print('GITHUB_RUN_ID='+rid, flush=True)
+    c.gh('run', 'watch', rid, '--exit-status')
+    row = json.loads(c.gh('run', 'view', rid, '--json', RUN_FIELDS+',jobs', capture=True))
+    need(validate_run(row, revision, branch) == rid and row['status'] == 'completed'
+         and row['conclusion'] == 'success', 'RELEASE_WORKFLOW_NOT_SUCCESSFUL')
+    jobs = {j['name']: j for j in row['jobs']}
+    need(jobs.get('images', {}).get('conclusion') == 'success' and
+         all(jobs.get(k, {}).get('conclusion') == 'skipped' for k in ('runner', 'hosted-runtime')), 'RELEASE_APPLICATION_ONLY_JOBS')
+    steps = {s['name']: s['conclusion'] for s in jobs['images']['steps']}
+    need(steps.get(APP_STEP) == 'success' and steps.get(SIGNER_STEP) == 'skipped', 'RELEASE_APPLICATION_ONLY_STEPS')
+    tag = IMAGE+':'+revision+'-native-hmr'
+    raw = c.run(['docker', 'buildx', 'imagetools', 'inspect', tag], capture=True).decode()
+    matches = re.findall(r'^Digest:\s+(sha256:[0-9a-f]{64})\s*$', raw, re.M)
+    need(len(matches) == 1, 'RELEASE_IMAGE_DIGEST_UNAVAILABLE')
+    return IMAGE+'@'+matches[0]
+
+
+def atomic_receipt(path, value):
+    fd, temporary = tempfile.mkstemp(prefix='.release-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(value, f, sort_keys=True, indent=2)
+            f.write('\n'); f.flush(); os.fsync(f.fileno())
+        os.replace(temporary, path)
+        fd = os.open(path.parent, os.O_RDONLY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+    finally:
+        if os.path.exists(temporary): os.unlink(temporary)
+
+
+def build(c, n, state_dir, *, sleep=time.sleep):
+    need(c.git('check-ref-format', '--branch', n.branch) == n.branch, 'RELEASE_INVALID_BRANCH')
+    check_origin(c)
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    need(not state_dir.is_symlink(), 'RELEASE_RECEIPT_DIRECTORY')
+    with (state_dir/'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if n.manifest:
+            need(remote_head(c, n.branch) == n.base, 'RELEASE_REMOTE_BASE_MISMATCH')
+            entries = parse_manifest(Path(n.manifest).read_bytes(), n.manifest_sha)
+            revision = accepted_commit(c, n.base, n.branch, entries, n.message)
+        else:
+            revision = n.revision
+        need(SHA.fullmatch(revision), 'RELEASE_REVISION_FORMAT')
+        receipt = state_dir/(revision+'.json')
+        prior = json.loads(receipt.read_text()) if receipt.exists() else None
+        if prior:
+            need(not n.run_id or not prior.get('run_id') or n.run_id == prior['run_id'], 'RELEASE_RECEIPT_RUN_MISMATCH')
+            need(prior['revision'] == revision and prior['branch'] == n.branch, 'RELEASE_RECEIPT_IDENTITY')
+        if not n.run_id:
+            need(c.git('rev-parse', 'HEAD') == revision and c.git('branch', '--show-current') == n.branch
+                 and not c.git('status', '--porcelain'), 'RELEASE_COMMITTED_SOURCE_REQUIRED')
+            old = remote_head(c, n.branch)
+            if old != revision:
+                need(c.git('rev-parse', 'HEAD^') == old, 'RELEASE_PUSH_NOT_SINGLE_APPROVED_COMMIT')
+                c.run(['git', 'push', 'origin', revision+':refs/heads/'+n.branch])
+                need(remote_head(c, n.branch) == revision, 'RELEASE_PUSH_IDENTITY')
+        rows = run_list(c, revision, n.branch)
+        rid = n.run_id or (prior or {}).get('run_id')
+        if not rid and rows:
+            need(len(rows) == 1, 'RELEASE_MULTIPLE_RUNS_USE_RUN_ID')
+            rid = str(rows[0]['databaseId'])
+        if not rid:
+            need(not prior, 'RELEASE_DISPATCH_OUTCOME_UNKNOWN_USE_RUN_ID')
+            need(remote_head(c, n.branch) == revision, 'RELEASE_BRANCH_CHANGED_BEFORE_DISPATCH')
+            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching'})
+            # A lost response must not result in an automatic duplicate build.
+            c.gh('workflow', 'run', WORKFLOW, '--ref', n.branch, '-f', 'native_hmr=true',
+                 '-f', 'application_only=true', '-f', 'runner_only=false')
+            for _ in range(30):
+                rows = run_list(c, revision, n.branch)
+                if rows: break
+                sleep(2)
+            need(len(rows) == 1, 'RELEASE_DISPATCH_UNCONFIRMED_USE_RUN_ID')
+            rid = str(rows[0]['databaseId'])
+        need(RUN.fullmatch(rid), 'RELEASE_RUN_ID_FORMAT')
+        need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
+        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid}
+        if prior and prior.get('app_image'):
+            watching['app_image'] = prior['app_image']
+        atomic_receipt(receipt, watching)
+        image = confirm_build(c, revision, n.branch, rid)
+        if prior and prior.get('app_image'):
+            need(prior['app_image'] == image, 'RELEASE_IMAGE_DIGEST_DRIFT')
+        atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'built', 'run_id': rid, 'app_image': image})
+        print('RELEASE_SHA='+revision+'\nRELEASE_BRANCH='+n.branch+'\nAPP_IMAGE='+image+
+              '\nAPPLICATION_BUILD=PASS\nRECEIPT='+str(receipt)+
+              '\nDATABASE_MIGRATION_APPLIED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO', flush=True)
+        return image
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--branch', required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--manifest'); mode.add_argument('--revision')
+    p.add_argument('--manifest-sha'); p.add_argument('--base'); p.add_argument('--message'); p.add_argument('--run-id')
+    n = p.parse_args()
+    need((bool(n.manifest_sha) and bool(n.base) and bool(n.message) and not n.run_id) if n.manifest
+         else not any((n.manifest_sha, n.base, n.message)), 'RELEASE_ARGUMENT_SCOPE')
+    if n.revision: need(SHA.fullmatch(n.revision), 'RELEASE_REVISION_FORMAT')
+    if n.base: need(SHA.fullmatch(n.base), 'RELEASE_BASE_FORMAT')
+    if n.run_id: need(RUN.fullmatch(n.run_id), 'RELEASE_RUN_ID_FORMAT')
+    root = Path(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip()).resolve()
+    need(Path(__file__).resolve().parents[5] == root, 'RELEASE_WRONG_REPOSITORY')
+    c = Commands(root)
+    git_dir = Path(c.git('rev-parse', '--git-common-dir'))
+    if not git_dir.is_absolute(): git_dir = root/git_dir
+    build(c, n, git_dir.resolve()/'zoebuild-release-build')
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try: main()
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        print('RELEASE_BUILD_BLOCKED='+ (str(e) if isinstance(e, RuntimeError) else type(e).__name__), file=sys.stderr)
+        sys.exit(1)

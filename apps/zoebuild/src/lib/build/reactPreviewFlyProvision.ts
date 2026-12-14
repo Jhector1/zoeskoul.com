@@ -19,7 +19,7 @@ function configFor(projectId:string,env=process.env){
 /** Called only after authenticated project ownership and current source validation.
  * Reserve the resource and vault credential atomically, before any provider call.
  * Global capacity reflects provisioned provider capacity, not customer tier. */
-export async function requestOwnedFlyOrigin(projectId:string,ownerId:string):Promise<"ready"|"pending">{
+export async function requestOwnedFlyOrigin(projectId:string,ownerId:string):Promise<"ready"|"pending"|"capacity">{
  const {config,capacity}=configFor(projectId);
  return prisma.$transaction(async tx=>{
   await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended('zoebuild-fly-preview-capacity-v1',0))`;
@@ -35,7 +35,7 @@ export async function requestOwnedFlyOrigin(projectId:string,ownerId:string):Pro
    if(row.status==="provisioning")return "pending";
    throw unavailable();
   }
-  if(await tx.buildResource.count({where:{...where,status:{not:"deleted"}}})>=capacity)throw unavailable();
+  if(await tx.buildResource.count({where:{...where,status:{not:"deleted"}}})>=capacity)return "capacity";
   const {secretRef}=await createBuildSecretStore({prisma:tx}).put({buildProjectId:projectId,value:{transportSecret:randomBytes(32).toString("hex")}});
   await tx.buildResource.create({data:{...where,buildProjectId:projectId,secretRef,status:"provisioning",region:config.region,config}});
   return "pending";

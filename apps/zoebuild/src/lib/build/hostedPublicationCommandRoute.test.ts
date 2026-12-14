@@ -47,3 +47,9 @@ test("queues publication through canonical ingress even with an internal listene
  assert.equal((await handleHostedPublicationCommand(req(undefined,undefined,true),projectId)).status,403);
  assert.equal(h.enqueue.mock.calls.length,1);
 });
+
+test("accepts an adapter-wrapped empty POST but not any nonempty body",async()=>{
+ assert.equal((await handleHostedPublicationCommand(req(undefined,""),projectId)).status,202);
+ assert.equal((await handleHostedPublicationCommand(req(undefined,"x"),projectId)).status,403);
+ assert.equal(h.enqueue.mock.calls.length,1);
+});

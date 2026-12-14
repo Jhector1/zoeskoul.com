@@ -44,6 +44,12 @@ describe("compact private project file manager",()=>{
     expect(manager).toContain('<ProjectImageThumbnail asset={asset} compact/>');
     expect(manager).toContain('<ProjectImageThumbnail asset={asset}/>');
     expect(manager).toContain('loading="lazy" decoding="async"');
+    const viewer=read("ProjectImageViewer.tsx");
+    expect(manager).toContain('<ProjectImageViewer open title={popupTitle} previewPath={fileDialog.asset.previewPath}');
+    expect(chat).toContain('<ProjectImageViewer open={opened}');
+    expect(chat).not.toContain('<dialog');
+    expect(viewer).toContain('<ZoeProjectPopup open title={title}');
+    expect(viewer).toContain('src={previewPath}');
     expect(manager).toContain('src={fileDialog.asset.previewPath}');
     expect(manager).toContain('Download the original document to open it securely.');
     expect(manager).toContain('onError={()=>setPreviewFailed(true)}');
@@ -76,4 +82,12 @@ it("keeps completed original purge explicit, separate from trash and pending upl
   expect(manager).toContain('purgeCompletedProjectOriginal(privateMediaPath(buildProjectId),asset.id,asset.trashedAt');
   expect(manager).toContain('Permanent deletion pending — storage retained');
   expect(manager).toContain('Only unused, verified multipart originals are eligible.');
+});
+
+it("moves dragged private assets using the existing owner-bound organization CAS",()=>{
+ expect(manager).toContain('draggable={inline&&!trash&&!organizing&&!uploading&&!!asset.organization}');
+ expect(manager).toContain('dragging.current={id:asset.id,expected:asset.organization}');
+ expect(manager).toContain('onDrop={event=>drop(event,folder.id)}');
+ expect(manager).toContain('expected:source.expected,next:{...source.expected,folderId}');
+ expect(manager).not.toContain('dataTransfer.getData(');
 });
