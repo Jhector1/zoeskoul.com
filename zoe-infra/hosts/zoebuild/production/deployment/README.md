@@ -528,6 +528,23 @@ not automatically retried. The returned digest is still subject to the existing
 host staging image revision checks. Use `deploy.sh release-build-self-test` for
 local mocked GitHub/registry tests (no network or production access).
 
+Use `--commit-only` with the same reviewed manifest arguments to commit and
+push the accepted source without invoking GitHub Actions or Docker. This is
+for consolidating source candidates before a single final build. It cannot
+be combined with `--revision`, `--run-id` or `--with-signer`.
+
+For an ingress signer upgrade, pass `--with-signer` to the existing build
+command (including when resuming a run). The existing workflow then builds
+only the application and signer at the reviewed revision. It records both
+immutable digests, verifies both build steps and requires Runner and hosted
+runtime jobs to be skipped. The receipt binds build scope; an earlier
+application-only receipt cannot be silently upgraded to include a signer at
+the same revision. A retained digest is never overwritten on verification
+failure. This is image preparation only: the new signer is not deployed,
+its admission mount is not enrolled, and hosted-grant ownership is unchanged.
+The canonical edge self-test also executes the existing ingress admission
+fixture alongside the signer and Cloudflare Worker regressions.
+
 ### Current application identity discovery
 
 `deploy.sh baseline-status "$BASELINE_MANIFEST"` reads the exact three running

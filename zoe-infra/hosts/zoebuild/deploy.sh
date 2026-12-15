@@ -20,7 +20,7 @@ case "${1:-}" in
     ;;
   cloudflare-edge-self-test)
     test "$#" -eq 1
-    node --test "$HERE/ingress-signer/signer-core.test.mjs" "$HERE/cloudflare-edge/preview-worker.test.mjs"
+    node --test "$HERE/ingress-signer/signer-core.test.mjs" "$HERE/cloudflare-edge/preview-worker.test.mjs" "$HERE/ingress-signer/admission-gate.test.mjs"
     python3 -B "$HERE/cloudflare-edge/preflight.py" --self-test
     python3 -B "$HERE/cloudflare-edge/publication_canary.py" self-test
     python3 -B "$HERE/cloudflare-edge/tunnel_connector.py" self-test

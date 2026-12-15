@@ -14,6 +14,7 @@ import time
 
 REPO = 'Jhector1/zoeskoul.com'
 IMAGE = 'ghcr.io/jhector1/zoeskoul-zoebuild'
+SIGNER_IMAGE = IMAGE+'-ingress-signer'
 WORKFLOW = 'build-zoebuild-image.yml'
 SHA = re.compile(r'[0-9a-f]{40}')
 HEX = re.compile(r'[0-9a-f]{64}')
@@ -138,7 +139,7 @@ def validate_run(row, revision, branch):
     return rid
 
 
-def confirm_build(c, revision, branch, rid):
+def confirm_build(c, revision, branch, rid, with_signer=False):
     rows = run_list(c, revision, branch)
     need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
     print('GITHUB_RUN_ID='+rid, flush=True)
@@ -150,12 +151,15 @@ def confirm_build(c, revision, branch, rid):
     need(jobs.get('images', {}).get('conclusion') == 'success' and
          all(jobs.get(k, {}).get('conclusion') == 'skipped' for k in ('runner', 'hosted-runtime')), 'RELEASE_APPLICATION_ONLY_JOBS')
     steps = {s['name']: s['conclusion'] for s in jobs['images']['steps']}
-    need(steps.get(APP_STEP) == 'success' and steps.get(SIGNER_STEP) == 'skipped', 'RELEASE_APPLICATION_ONLY_STEPS')
-    tag = IMAGE+':'+revision+'-native-hmr'
-    raw = c.run(['docker', 'buildx', 'imagetools', 'inspect', tag], capture=True).decode()
-    matches = re.findall(r'^Digest:\s+(sha256:[0-9a-f]{64})\s*$', raw, re.M)
-    need(len(matches) == 1, 'RELEASE_IMAGE_DIGEST_UNAVAILABLE')
-    return IMAGE+'@'+matches[0]
+    need(steps.get(APP_STEP) == 'success' and steps.get(SIGNER_STEP) == ('success' if with_signer else 'skipped'), 'RELEASE_IMAGE_SELECTION_STEPS')
+    def image_digest(repository, tag):
+        raw = c.run(['docker', 'buildx', 'imagetools', 'inspect', repository+':'+tag], capture=True).decode()
+        matches = re.findall(r'^Digest:\s+(sha256:[0-9a-f]{64})\s*$', raw, re.M)
+        need(len(matches) == 1, 'RELEASE_IMAGE_DIGEST_UNAVAILABLE')
+        return repository+'@'+matches[0]
+    images = {'app_image': image_digest(IMAGE, revision+'-native-hmr')}
+    if with_signer: images['signer_image'] = image_digest(SIGNER_IMAGE, revision)
+    return images
 
 
 def atomic_receipt(path, value):
@@ -173,6 +177,10 @@ def atomic_receipt(path, value):
 
 
 def build(c, n, state_dir, *, sleep=time.sleep):
+    with_signer = getattr(n, 'with_signer', False)
+    commit_only = getattr(n, 'commit_only', False)
+    need(type(with_signer) is bool and type(commit_only) is bool and
+         (not commit_only or (n.manifest and not with_signer and not n.run_id)), 'RELEASE_BUILD_MODE')
     need(c.git('check-ref-format', '--branch', n.branch) == n.branch, 'RELEASE_INVALID_BRANCH')
     check_origin(c)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -191,6 +199,10 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         if prior:
             need(not n.run_id or not prior.get('run_id') or n.run_id == prior['run_id'], 'RELEASE_RECEIPT_RUN_MISMATCH')
             need(prior['revision'] == revision and prior['branch'] == n.branch, 'RELEASE_RECEIPT_IDENTITY')
+            # Old application-only receipts predate this field. A previously
+            # selected scope cannot be silently changed for an immutable tag.
+            need(prior.get('with_signer', False) is with_signer and
+                 (with_signer or 'signer_image' not in prior), 'RELEASE_RECEIPT_BUILD_SCOPE')
         if not n.run_id:
             need(c.git('rev-parse', 'HEAD') == revision and c.git('branch', '--show-current') == n.branch
                  and not c.git('status', '--porcelain'), 'RELEASE_COMMITTED_SOURCE_REQUIRED')
@@ -199,6 +211,10 @@ def build(c, n, state_dir, *, sleep=time.sleep):
                 need(c.git('rev-parse', 'HEAD^') == old, 'RELEASE_PUSH_NOT_SINGLE_APPROVED_COMMIT')
                 c.run(['git', 'push', 'origin', revision+':refs/heads/'+n.branch])
                 need(remote_head(c, n.branch) == revision, 'RELEASE_PUSH_IDENTITY')
+        if commit_only:
+            print('RELEASE_SHA='+revision+'\nRELEASE_BRANCH='+n.branch+
+                  '\nREVIEWED_SOURCE_COMMITTED_AND_PUSHED=PASS\nAPPLICATION_BUILD_REQUESTED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO', flush=True)
+            return revision
         rows = run_list(c, revision, n.branch)
         rid = n.run_id or (prior or {}).get('run_id')
         if not rid and rows:
@@ -207,10 +223,11 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         if not rid:
             need(not prior, 'RELEASE_DISPATCH_OUTCOME_UNKNOWN_USE_RUN_ID')
             need(remote_head(c, n.branch) == revision, 'RELEASE_BRANCH_CHANGED_BEFORE_DISPATCH')
-            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching'})
+            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching', 'with_signer': with_signer})
             # A lost response must not result in an automatic duplicate build.
             c.gh('workflow', 'run', WORKFLOW, '--ref', n.branch, '-f', 'native_hmr=true',
-                 '-f', 'application_only=true', '-f', 'runner_only=false')
+                 '-f', 'application_only=true', '-f', 'runner_only=false',
+                 *(['-f', 'include_signer=true'] if with_signer else []))
             for _ in range(30):
                 rows = run_list(c, revision, n.branch)
                 if rows: break
@@ -219,18 +236,23 @@ def build(c, n, state_dir, *, sleep=time.sleep):
             rid = str(rows[0]['databaseId'])
         need(RUN.fullmatch(rid), 'RELEASE_RUN_ID_FORMAT')
         need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
-        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid}
-        if prior and prior.get('app_image'):
-            watching['app_image'] = prior['app_image']
-        atomic_receipt(receipt, watching)
-        image = confirm_build(c, revision, n.branch, rid)
-        if prior and prior.get('app_image'):
-            need(prior['app_image'] == image, 'RELEASE_IMAGE_DIGEST_DRIFT')
-        atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'built', 'run_id': rid, 'app_image': image})
-        print('RELEASE_SHA='+revision+'\nRELEASE_BRANCH='+n.branch+'\nAPP_IMAGE='+image+
+        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid, 'with_signer': with_signer}
+        for key in ('app_image', 'signer_image'):
+            if prior and key in prior: watching[key] = prior[key]
+        # A previously dispatched run already has a durable intent. An
+        # unrecorded, explicitly adopted run must first prove its requested
+        # scope; a wrong-scope inspection must not poison its future receipt.
+        if receipt.exists(): atomic_receipt(receipt, watching)
+        images = confirm_build(c, revision, n.branch, rid, with_signer)
+        for key in ('app_image', 'signer_image'):
+            if prior and key in prior:
+                need(images.get(key) == prior[key], 'RELEASE_IMAGE_DIGEST_DRIFT:'+key)
+        atomic_receipt(receipt, {**watching, **images, 'phase': 'built'})
+        print('RELEASE_SHA='+revision+'\nRELEASE_BRANCH='+n.branch+'\nAPP_IMAGE='+images['app_image']+
+              ('\nSIGNER_IMAGE='+images['signer_image']+'\nSIGNER_BUILD=PASS' if with_signer else '')+
               '\nAPPLICATION_BUILD=PASS\nRECEIPT='+str(receipt)+
               '\nDATABASE_MIGRATION_APPLIED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO', flush=True)
-        return image
+        return images['app_image']
 
 
 def main():
@@ -239,6 +261,9 @@ def main():
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest'); mode.add_argument('--revision')
     p.add_argument('--manifest-sha'); p.add_argument('--base'); p.add_argument('--message'); p.add_argument('--run-id')
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument('--with-signer', action='store_true', help='build app and ingress signer, retain Runner/runtime')
+    modes.add_argument('--commit-only', action='store_true', help='commit and push reviewed manifest without dispatching CI')
     n = p.parse_args()
     need((bool(n.manifest_sha) and bool(n.base) and bool(n.message) and not n.run_id) if n.manifest
          else not any((n.manifest_sha, n.base, n.message)), 'RELEASE_ARGUMENT_SCOPE')

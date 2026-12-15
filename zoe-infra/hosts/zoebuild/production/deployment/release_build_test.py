@@ -24,6 +24,8 @@ class Fake(rb.Commands):
         self.digest = DIGEST
         self.lose_dispatch = False
         self.bad_jobs = False
+        self.with_signer = False
+        self.signer_digest = 'c'*64
 
     def run(self, args, *, capture=False, data=None):
         self.calls.append(tuple(args))
@@ -40,6 +42,7 @@ class Fake(rb.Commands):
             if args[1:3] == ['workflow', 'run']:
                 self.dispatches += 1
                 assert 'application_only=true' in args and 'runner_only=false' in args and 'native_hmr=true' in args
+                self.with_signer = 'include_signer=true' in args
                 if self.lose_dispatch:
                     raise RuntimeError('fake lost response')
                 self.rows = [self.row(self.remote)]
@@ -50,14 +53,15 @@ class Fake(rb.Commands):
                 row = dict(self.rows[0], jobs=[
                     {'name':'images','conclusion':'success','steps':[
                         {'name':rb.APP_STEP,'conclusion':'success'},
-                        {'name':rb.SIGNER_STEP,'conclusion':'skipped'}]},
+                        {'name':rb.SIGNER_STEP,'conclusion':'success' if self.with_signer else 'skipped'}]},
                     {'name':'runner','conclusion':'success' if self.bad_jobs else 'skipped'},
                     {'name':'hosted-runtime','conclusion':'skipped'}])
                 return json.dumps(row).encode()
             raise AssertionError(args)
         if args[0] == 'docker':
             assert args[:4] == ['docker','buildx','imagetools','inspect']
-            return ('Name: '+args[4]+'\nDigest: sha256:'+self.digest+'\n').encode()
+            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.digest
+            return ('Name: '+args[4]+'\nDigest: sha256:'+digest+'\n').encode()
         return super().run(args, capture=capture, data=data)
 
     def row(self, revision):
@@ -82,10 +86,11 @@ class Tests(unittest.TestCase):
         self.base = self.c.git('rev-parse','HEAD'); self.c.remote = self.base
         self.manifest = Path(self.tmp.name)/'manifest.sha256'
 
-    def args(self, *, manifest=False, run_id=None):
+    def args(self, *, manifest=False, run_id=None, with_signer=False, commit_only=False):
         return argparse.Namespace(branch=BRANCH,manifest=str(self.manifest) if manifest else None,
             manifest_sha=rb.sha(self.manifest.read_bytes()) if manifest else None,base=self.base if manifest else None,
-            message='accepted release' if manifest else None,revision=None if manifest else self.c.git('rev-parse','HEAD'),run_id=run_id)
+            message='accepted release' if manifest else None,revision=None if manifest else self.c.git('rev-parse','HEAD'),run_id=run_id,
+            with_signer=with_signer,commit_only=commit_only)
 
     def prepare(self):
         (self.root/'file.txt').write_text('new\n')
@@ -154,6 +159,58 @@ class Tests(unittest.TestCase):
         for _ in range(2):
             with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT'):self.build(self.args(run_id=RID))
         self.assertEqual(json.loads((self.state/(self.base+'.json')).read_text())['app_image'],rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_app_and_signer_build_and_resume(self):
+        n=self.prepare();n.with_signer=True
+        self.assertEqual(self.build(n),rb.IMAGE+'@sha256:'+DIGEST)
+        revision=self.c.git('rev-parse','HEAD')
+        receipt=self.state/(revision+'.json')
+        self.assertEqual(json.loads(receipt.read_text())['signer_image'],rb.SIGNER_IMAGE+'@sha256:'+'c'*64)
+        self.assertIn(('docker','buildx','imagetools','inspect',rb.SIGNER_IMAGE+':'+revision),self.c.calls)
+        self.assertEqual(self.build(self.args(with_signer=True)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args())
+        self.c.signer_digest='d'*64
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT:signer_image'):self.build(self.args(with_signer=True))
+        self.assertEqual(json.loads(receipt.read_text())['signer_image'],rb.SIGNER_IMAGE+'@sha256:'+'c'*64)
+
+    def test_wrong_signer_step_cannot_be_accepted(self):
+        self.c.rows=[self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError,'IMAGE_SELECTION_STEPS'):self.build(self.args(run_id=RID,with_signer=True))
+        self.assertFalse(any(x[0]=='docker' for x in self.c.calls))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_unrequested_signer_cannot_be_accepted(self):
+        self.c.rows=[self.c.row(self.base)];self.c.with_signer=True
+        with self.assertRaisesRegex(RuntimeError,'IMAGE_SELECTION_STEPS'):self.build(self.args(run_id=RID))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.assertEqual(self.build(self.args(run_id=RID,with_signer=True)),rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_commit_only_reuses_reviewed_commit_and_never_builds(self):
+        n=self.prepare();n.commit_only=True
+        revision=self.build(n)
+        self.assertEqual(self.c.git('rev-parse','HEAD'),revision)
+        self.assertEqual(self.c.remote,revision)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,0))
+        self.assertFalse(any(x[0] in ('gh','docker') for x in self.c.calls))
+        self.assertFalse((self.state/(revision+'.json')).exists())
+        self.assertEqual(self.build(self.args(with_signer=True)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_commit_only_rejects_revision_and_build_flags(self):
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(self.args(commit_only=True))
+        n=self.prepare();n.commit_only=True;n.with_signer=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_old_application_only_receipt_remains_compatible(self):
+        self.c.rows=[self.c.row(self.base)]
+        self.build(self.args(run_id=RID))
+        path=self.state/(self.base+'.json');old=json.loads(path.read_text());del old['with_signer'];path.write_text(json.dumps(old))
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args(run_id=RID,with_signer=True))
 
     def test_multiple_runs_require_id(self):
         self.c.rows=[self.c.row(self.base),dict(self.c.row(self.base),databaseId=23456,url=f'https://github.com/{rb.REPO}/actions/runs/23456')]
