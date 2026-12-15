@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { listBuilderPlatformPlans,readBuilderV1FreeCheckoutOffers,readBuilderLiveBillingPlans } from "@/lib/billing/platformStripeProvider";
 import { prisma } from "@zoeskoul/platform-server/prisma";
-import {builderMonthlyCreditUnits,readBuilderCommercialRevision} from "@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy";
+import {builderFreeStorageBytes,builderMonthlyCreditUnits,readBuilderCommercialRevision} from "@zoeskoul/platform-server/billing/platformBuilderCommercialPolicy";
 import { readBuilderCapabilityRevision } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import { readReviewedBuilderCatalog } from "@zoeskoul/platform-server/billing/platformBuilderPaidPeriod";
 export const runtime="nodejs";
@@ -16,7 +16,7 @@ export async function GET(request:Request){
  if(!access.userId)return json({error:"Unauthorized"},401);
  try {
   const commercial=await readBuilderCommercialRevision(prisma).catch(()=>null);
-  const freeOffer=commercial?{monthlyUnits:builderMonthlyCreditUnits(commercial.configuration.freeMonthlyCredits).toString()}:null;
+  const freeOffer=commercial?{monthlyUnits:builderMonthlyCreditUnits(commercial.configuration.freeMonthlyCredits).toString(),storageBytes:builderFreeStorageBytes(commercial.configuration).toString()}:null;
   if(process.env.NODE_ENV==="production"&&process.env.ZOEBUILD_V1_LIVE_REVISION_ID){
    return json({...await readBuilderLiveBillingPlans(access.userId,access.entitlements?.length===0),freeOffer});
   }

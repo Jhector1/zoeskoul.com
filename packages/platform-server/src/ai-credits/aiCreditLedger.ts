@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import {builderMonthlyCreditUnits,readBuilderCommercialRevision} from "../billing/platformBuilderCommercialPolicy";
-import { BUILDER_FREE_STORAGE_BYTES, builderFreeMonthlyWindow, existingBuilderFreeMonthlyUnits } from "../billing/platformBuilderFreePolicy";
+import {builderFreeStorageBytes,builderMonthlyCreditUnits,readBuilderCommercialRevision} from "../billing/platformBuilderCommercialPolicy";
+import { builderFreeMonthlyWindow, existingBuilderFreeMonthlyUnits } from "../billing/platformBuilderFreePolicy";
 import { Prisma, type PrismaClient } from "@zoeskoul/db";
 import { revokeBuilderStoragePeriodInTransaction, ensureManagedBinaryResourceAccount, lockPlatformResourceAccount, MANAGED_BINARY_RESOURCE } from "../billing/platformResourceLedger";
 import {
@@ -170,13 +170,14 @@ export async function readBuilderFreeMonth(input:ClientInput) {
     if((account&&!account.meteredAt)||await tx.platformResourceGrant.count({where:key})!==0)
       throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     const lot=await tx.aiCreditLot.findUnique({where:{sourceKey:freeMonthSourceKey(userId,periodKey)}});
+    if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:expiresAt}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     const revision=await readBuilderCommercialRevision(tx);
-    const allowance={monthlyUnits:builderMonthlyCreditUnits(revision.configuration.freeMonthlyCredits).toString(),storageBytes:BUILDER_FREE_STORAGE_BYTES.toString(),expiresAt:expiresAt.toISOString()};
+    const allowance={monthlyUnits:builderMonthlyCreditUnits(revision.configuration.freeMonthlyCredits).toString(),storageBytes:builderFreeStorageBytes(revision.configuration).toString(),expiresAt:expiresAt.toISOString()};
     if(!lot)return {...allowance,kind:"eligible" as const,availableUnits:null};
-    if(lot.userId!==userId||lot.kind!=="free_monthly"||lot.expiresAt?.getTime()!==expiresAt.getTime()||!account?.meteredAt||account.includedUnits!==BUILDER_FREE_STORAGE_BYTES||lot.availableUnits<0n||lot.availableUnits>lot.grantedUnits)
+    if(lot.userId!==userId||lot.kind!=="free_monthly"||lot.expiresAt?.getTime()!==expiresAt.getTime()||!account?.meteredAt||account.includedUnits<=0n||lot.availableUnits<0n||lot.availableUnits>lot.grantedUnits)
       throw new AiCreditError("V1_FREE_PRESENTATION_CONFLICT");
     const purchased=await tx.aiCreditLot.aggregate({where:{userId,kind:"purchased",availableUnits:{gt:0n},OR:[{expiresAt:null},{expiresAt:{gt:now}}]},_sum:{availableUnits:true}});
-    return {...allowance,monthlyUnits:existingBuilderFreeMonthlyUnits(lot.grantedUnits).toString(),kind:"active" as const,availableUnits:(lot.availableUnits+(purchased._sum.availableUnits??0n)).toString()};
+    return {...allowance,storageBytes:account.includedUnits.toString(),monthlyUnits:existingBuilderFreeMonthlyUnits(lot.grantedUnits).toString(),kind:"active" as const,availableUnits:(lot.availableUnits+(purchased._sum.availableUnits??0n)).toString()};
   },{isolationLevel:"RepeatableRead"});
 }
 
@@ -200,18 +201,22 @@ export async function fundBuilderFreeMonth(input: ClientInput) {
     const account=await lockPlatformResourceAccount(tx,key);
     if(!account.meteredAt || await tx.platformResourceGrant.count({where:key})!==0)
       throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
-    // Only this explicitly admitted account changes baseline. Never delete
+    // Only a new UTC month may change the storage baseline. Never delete
     // objects or clear existing usage/reservations when lowering capacity.
-    if(account.includedUnits!==BUILDER_FREE_STORAGE_BYTES)
-      await tx.platformResourceAccount.update({where:{userId_resource:key},data:{includedUnits:BUILDER_FREE_STORAGE_BYTES}});
-    await expireLocked(tx,userId,now);
-    // Owner and wallet locks are already held: replay the issued lot's exact
-    // quantity, never rewrite it or grant a second monthly allowance.
+    // Preserve the account's already-issued monthly allowance on replay.
     const existing=await tx.aiCreditLot.findUnique({where:{sourceKey}});
-    const units=existing?existingBuilderFreeMonthlyUnits(existing.grantedUnits):builderMonthlyCreditUnits((await readBuilderCommercialRevision(tx)).configuration.freeMonthlyCredits);
+    if(existing&&(existing.userId!==userId||existing.kind!=="free_monthly"||existing.expiresAt?.getTime()!==end.getTime()||account.includedUnits<=0n))throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    // An explicitly backdated request must not change a later month's allowance.
+    if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:end}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    const configuration=existing?null:(await readBuilderCommercialRevision(tx)).configuration;
+    const storageBytes=configuration?builderFreeStorageBytes(configuration):account.includedUnits;
+    if(configuration&&account.includedUnits!==storageBytes)
+      await tx.platformResourceAccount.update({where:{userId_resource:key},data:{includedUnits:storageBytes}});
+    await expireLocked(tx,userId,now);
+    const units=existing?existingBuilderFreeMonthlyUnits(existing.grantedUnits):builderMonthlyCreditUnits(configuration!.freeMonthlyCredits);
     const grant=await writeAiCreditLotInTransaction(tx,{userId,sourceKey,kind:"free_monthly",origin:"verified-free-month",units:units.toString(),expiresAt:end,now});
     const lot=await tx.aiCreditLot.findUniqueOrThrow({where:{id:grant.id}});
-    return {...grant,periodKey,expiresAt:end,availableUnits:lot.availableUnits.toString(),storageBytes:BUILDER_FREE_STORAGE_BYTES.toString()};
+    return {...grant,periodKey,expiresAt:end,availableUnits:lot.availableUnits.toString(),storageBytes:storageBytes.toString()};
   },{isolationLevel:"ReadCommitted"});
 }
 

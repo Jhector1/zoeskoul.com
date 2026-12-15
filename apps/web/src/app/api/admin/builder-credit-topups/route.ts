@@ -1,5 +1,7 @@
 import {requireAdmin} from "@/lib/admin/requireAdmin";
 import {auth} from "@/lib/auth";
+import {prisma} from "@/lib/prisma";
+import {verifyBuilderLivePlatformDatabase} from "@/lib/billing/builderPlatformDatabaseIdentity";
 import {appCorsJson,appCorsPreflight,applyAppCorsHeaders,isAppOriginAllowed,isAppMutationOriginAllowed} from "@/lib/http/appCors";
 import {readLimitedHandoffJson} from "@/lib/auth/buildHandoffBody";
 import {readCreditCatalogRevision,publishCreditCatalog,liveCreditProviderConfigured} from "@/lib/billing/zoeBuildAiCreditCatalog.server";
@@ -10,7 +12,7 @@ export const dynamic="force-dynamic";
 function json(req:Request,data:Record<string,unknown>,status=200){return appCorsJson(req,data,{status});}
 async function deny(req:Request){if(!isAppOriginAllowed(req))return json(req,{error:"Forbidden"},403);const denied=await requireAdmin(req);return denied?applyAppCorsHeaders(req,denied):null;}
 export function OPTIONS(req:Request){return appCorsPreflight(req);}
-export async function GET(req:Request){const denied=await deny(req);if(denied)return denied;try{return json(req,{active:await readCreditCatalogRevision(),providerConfigured:liveCreditProviderConfigured(),fundingEnabled:process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live",conversionVersionId:target.conversion.versionId,creditUnitsPerCredit:target.conversion.creditUnitsPerCredit,evidenceFields:CREDIT_REVIEW_FIELDS});}catch{return json(req,{error:"Credit catalog unavailable"},503);}}
+export async function GET(req:Request){const denied=await deny(req);if(denied)return denied;try{return json(req,{active:await readCreditCatalogRevision(),providerConfigured:liveCreditProviderConfigured(),fundingEnabled:process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live",publicationAllowed:await verifyBuilderLivePlatformDatabase(prisma),conversionVersionId:target.conversion.versionId,creditUnitsPerCredit:target.conversion.creditUnitsPerCredit,evidenceFields:CREDIT_REVIEW_FIELDS});}catch{return json(req,{error:"Credit catalog unavailable"},503);}}
 export async function POST(req:Request){
   if(!isAppMutationOriginAllowed(req))return json(req,{error:"Forbidden"},403);
   const denied=await deny(req);if(denied)return denied;
@@ -19,6 +21,6 @@ export async function POST(req:Request){
   if(typeof actor!=="string"||!actor.trim()||actor.length>160)return json(req,{error:"Authenticated operator required"},403);
   let body:Record<string,unknown>|null;let configuration:ReturnType<typeof parseCreditCatalogPolicy>;
   try{body=await readLimitedHandoffJson(req,65536);if(!body||Object.keys(body).length!==2||!(body.expectedRevisionId===null||typeof body.expectedRevisionId==="string"&&body.expectedRevisionId.length>0&&body.expectedRevisionId.length<=64))throw Error();configuration=parseCreditCatalogPolicy(body.configuration);}catch{return json(req,{error:"Invalid credit pricing or review evidence"},400);}
-  try{return json(req,{active:await publishCreditCatalog({expectedRevisionId:body!.expectedRevisionId as string|null,actorId:actor,configuration})});}
+  try{if(!await verifyBuilderLivePlatformDatabase(prisma))return json(req,{error:"Platform database identity could not be verified"},403);return json(req,{active:await publishCreditCatalog({expectedRevisionId:body!.expectedRevisionId as string|null,actorId:actor,configuration})});}
   catch(e){const code=e instanceof Error?e.message:"";if(code==="BUILDER_CAPABILITY_REVISION_CONFLICT")return json(req,{error:"Catalog changed. Reload before publishing."},409);if(["AI_CREDIT_PRICE_REVIEW_FAILED","AI_CREDIT_CATALOG_HISTORY_CONFLICT","AI_CREDIT_PROVIDER_NOT_READY"].includes(code))return json(req,{error:"Provider price, historical terms or readiness failed review",code},409);return json(req,{error:"Credit catalog publication unavailable"},503);}
 }

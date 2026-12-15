@@ -82,19 +82,24 @@ async function localClient(){
 describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
  it("changes future Free grants through a commercial revision while preserving issued monthly lots",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`builder-free-policy-${nonce}`;
+  const grantTime=new Date();
   let original:Awaited<ReturnType<typeof readBuilderCommercialRevision>>|undefined;
   let changed:Awaited<ReturnType<typeof readBuilderCommercialRevision>>|undefined;
   try{
    original=await readBuilderCommercialRevision(db);
    await db.user.create({data:{id:userId,email:`${nonce}@example.invalid`,emailVerified:null}});
-   const first=await fundBuilderFreeMonth({client:db,userId,now:new Date()});
-   const before=await readBuilderFreeMonth({client:db,userId,now:new Date()});
-   changed=await publishBuilderCommercialRevision({client:db,expectedRevisionId:original.id,actorId:"isolated-test",configuration:{...original.configuration,freeMonthlyCredits:"37"}});
+   const first=await fundBuilderFreeMonth({client:db,userId,now:grantTime});
+   const before=await readBuilderFreeMonth({client:db,userId,now:grantTime});
+   changed=await publishBuilderCommercialRevision({client:db,expectedRevisionId:original.id,actorId:"isolated-test",configuration:{...original.configuration,freeMonthlyCredits:"37",freeNativeStorageBytes:"2147483648"}});
    await expect(publishBuilderCommercialRevision({client:db,expectedRevisionId:original.id,actorId:"isolated-test",configuration:original.configuration})).rejects.toThrow("BUILDER_CAPABILITY_REVISION_CONFLICT");
-   expect((await fundBuilderFreeMonth({client:db,userId,now:new Date()})).id).toBe(first.id);
-   expect((await readBuilderFreeMonth({client:db,userId,now:new Date()})).monthlyUnits).toBe(before.monthlyUnits);
+   const replay=await fundBuilderFreeMonth({client:db,userId,now:grantTime});
+   expect(replay.id).toBe(first.id);expect(replay.storageBytes).toBe(first.storageBytes);
+   expect((await readBuilderFreeMonth({client:db,userId,now:grantTime})).storageBytes).toBe(before.storageBytes);
+   expect((await readBuilderFreeMonth({client:db,userId,now:grantTime})).monthlyUnits).toBe(before.monthlyUnits);
    const next=await fundBuilderFreeMonth({client:db,userId,now:first.expiresAt});
-   expect(next.availableUnits).toBe("37000");
+   expect(next.availableUnits).toBe("37000");expect(next.storageBytes).toBe("2147483648");
+   expect((await readBuilderFreeMonth({client:db,userId,now:first.expiresAt})).storageBytes).toBe("2147483648");
+   await expect(fundBuilderFreeMonth({client:db,userId,now:grantTime})).rejects.toThrow("V1_FREE_STORAGE_CONFLICT");
    expect((await readBuilderFreeMonth({client:db,userId,now:first.expiresAt})).monthlyUnits).toBe("37000");
   }finally{
    try{if(original&&changed)await publishBuilderCommercialRevision({client:db,expectedRevisionId:changed.id,actorId:"isolated-test-restore",configuration:original.configuration});}
@@ -338,7 +343,14 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
  },20000);
  it("publishes capability switches atomically without rewriting payment evidence",async()=>{
   const db=await localClient();try{
+   const countRevisions=async()=>{
+    const rows=await db.$queryRaw<Array<{count:bigint}>>`SELECT count(*) AS count FROM "PlatformCapabilityPolicyRevision" WHERE product='builder_ai'`;
+    if(rows.length!==1 || typeof rows[0]?.count!=="bigint") throw Error("BUILDER_CAPABILITY_HISTORY_COUNT_INVALID");
+    return rows[0].count;
+   };
    const before=await readBuilderCapabilityRevision(db);
+   const beforeCount=await countRevisions();
+   expect(beforeCount).toBeGreaterThanOrEqual(1n);
    const config=before.configuration;
    const disabled={...config,plans:{...config.plans,free:{...config.plans.free,website:false}}};
    const results=await Promise.allSettled([publishBuilderCapabilityRevision({client:db,expectedRevisionId:before.id,actorId:"isolated-test",configuration:disabled}),publishBuilderCapabilityRevision({client:db,expectedRevisionId:before.id,actorId:"isolated-test",configuration:disabled})]);
@@ -348,11 +360,12 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    expect(active.id).not.toBe(before.id);
    expect(resolveBuilderCapability({configuration:active.configuration,plan:"free",feature:"website",eligible:true,operationReady:true})).toBe(false);
    expect(resolveBuilderCapability({configuration:active.configuration,plan:"basic",feature:"website",eligible:true,operationReady:true})).toBe(true);
-   const count=await db.$queryRaw<Array<{count:bigint}>>`SELECT count(*) AS count FROM "PlatformCapabilityPolicyRevision" WHERE product='builder_ai'`;
-   expect(count[0]?.count).toBe(2n);
+   expect(await countRevisions()).toBe(beforeCount+1n);
    await expect(db.$executeRaw`UPDATE "PlatformCapabilityPolicyRevision" SET "publishedBy"='tampered' WHERE id=${before.id}`).rejects.toThrow();
    const restored=await publishBuilderCapabilityRevision({client:db,expectedRevisionId:active.id,actorId:"isolated-test",configuration:config});
-   expect(restored.id).not.toBe(before.id);expect(restored.configuration).toEqual(config);
+   expect(restored.id).not.toBe(before.id);expect(restored.id).not.toBe(active.id);expect(restored.configuration).toEqual(config);
+   expect(await countRevisions()).toBe(beforeCount+2n);
+   expect(await readBuilderCapabilityRevision(db)).toEqual(restored);
   }finally{await db.$disconnect();}
  },30000);
  it("preflight: isolated database has all migrations",async()=>{

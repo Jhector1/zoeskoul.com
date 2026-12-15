@@ -14,7 +14,7 @@ import BuilderPackageCards, {type PackagePreview} from "./BuilderPackageCards";
 import {freeCheckoutOfferFor,type BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
 import {trustedStripeCheckoutUrl} from "./customAiCreditTopUpPolicy";
 import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
-type Plans={freeOffer?:{monthlyUnits:string}|null;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
+type Plans={freeOffer?:{monthlyUnits:string;storageBytes:string}|null;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
 function safeStripeDestination(raw:string,expectedHost:"billing.stripe.com"){
   const link=new URL(raw);
   if(link.protocol!=="https:"||link.hostname!==expectedHost||link.username||link.password)

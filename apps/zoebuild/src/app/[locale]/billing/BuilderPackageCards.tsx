@@ -29,7 +29,7 @@ const featureRows=[
  {key:"advanced_deploy",label:"Advanced deployment"},
 ] as const;
 export type PackagePreview={key:typeof packages[number]["key"];state:"draft"|"published";currency:string;unitAmountMinor:number;monthlyCredits:string;nativeStorageBytes:string;features:readonly string[]};
-export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeOffer=null,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeOffer?:{monthlyUnits:string}|null;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>}){
+export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeOffer=null,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeOffer?:{monthlyUnits:string;storageBytes:string}|null;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>}){
  const [schedule,setSchedule]=useState<ScheduleStatus|null>(null);
  const [scheduleUnavailable,setScheduleUnavailable]=useState(false);
  useEffect(()=>{
@@ -89,6 +89,10 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
   finally{setConfirming(false);setReview(null);}
  };
  const freeMonthlyUnits=freeOffer&&/^[1-9][0-9]{0,18}$/.test(freeOffer.monthlyUnits)&&BigInt(freeOffer.monthlyUnits)<=9223372036854775807n?freeOffer.monthlyUnits:null;
+ const storageOffer=freeOffer?.storageBytes;
+ const validFreeStorage=(value:string|undefined)=>!!value&&/^[1-9][0-9]{0,18}$/.test(value)&&BigInt(value)<=9223372036854775807n;
+ const freeStorage=validFreeStorage(storageOffer)?storageOffer:null;
+ const issuedStorage=freeStatus?.kind==="active"&&validFreeStorage(freeStatus.storageBytes)?freeStatus.storageBytes:null;
  const reviewed=!unavailable&&preview?.length===3&&new Set(preview.map(p=>p.key)).size===3&&packages.every(({key})=>preview.some(p=>p.key===key&&p.state===(checkoutMode==="live"?"published":"draft")&&Array.isArray(p.features)))?preview:null;
  const showReview=Boolean(reviewEnabled&&review&&review.current===currentPackageKey&&reviewed&&!loading);
  useEffect(()=>{
@@ -118,8 +122,9 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
      <h3 className="text-sm font-medium">{label}</h3>
      {isFree?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,"usd",0)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
-      <div className="space-y-1 text-xs font-normal">{freeMonthlyUnits?<p>{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month</p>:loading?<ZoeBuildSkeleton/>:<p className="opacity-70">Monthly allowance unavailable</p>}<p>1 GiB storage{freeStatus?"":" (proposed)"}</p><p>No payment required</p></div>
+      <div className="space-y-1 text-xs font-normal">{freeMonthlyUnits?<p>{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month</p>:loading?<ZoeBuildSkeleton/>:<p className="opacity-70">Monthly allowance unavailable</p>}{freeStorage?<p>{formatNativeStorageBytes(freeStorage)} storage</p>:<p className="opacity-70">Storage allowance unavailable</p>}<p>No payment required</p></div>
       {freeStatus?.kind==="active"&&freeMonthlyUnits!==null&&freeStatus.monthlyUnits!==freeMonthlyUnits&&<p className="text-xs opacity-70">Your existing {formatCustomerCredits(freeStatus.monthlyUnits,locale)}-credit allowance remains active until renewal.</p>}
+      {issuedStorage&&freeStorage&&issuedStorage!==freeStorage&&<p className="text-xs opacity-70">Your existing {formatNativeStorageBytes(issuedStorage)} storage allowance remains active until renewal.</p>}
       <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":"Free chat is not available yet."}</p>
      </>:loading?<div aria-label="Loading pricing" role="status"><ZoeBuildSkeleton/></div>:plan?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>

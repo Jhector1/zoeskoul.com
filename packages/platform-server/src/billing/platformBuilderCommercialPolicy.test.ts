@@ -1,6 +1,6 @@
 import {describe,expect,it} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
-import {builderMonthlyCreditUnits,parseBuilderCommercialPolicy,readBuilderCommercialRevision,listBuilderCommercialHistory,publishBuilderCommercialRevision,reviewBuilderCommercialOffers} from "./platformBuilderCommercialPolicy";
+import {builderFreeStorageBytes,builderMonthlyCreditUnits,parseBuilderCommercialPolicy,readBuilderCommercialRevision,listBuilderCommercialHistory,publishBuilderCommercialRevision,reviewBuilderCommercialOffers} from "./platformBuilderCommercialPolicy";
 import {BUILDER_PACKAGE_KEYS} from "./platformBuilderPlans";
 const policy=()=>({schemaVersion:1,freeMonthlyCredits:"30",paidOffers:{basic:{monthlyCredits:"300",nativeStorageBytes:"10737418240",unitAmountMinor:1500},intermediate:{monthlyCredits:"1000",nativeStorageBytes:"26843545600",unitAmountMinor:3500},advanced:{monthlyCredits:"3000",nativeStorageBytes:"107374182400",unitAmountMinor:7900}}});
 const revision=()=>({id:"revision-one",configuration:parseBuilderCommercialPolicy(policy())});
@@ -8,6 +8,15 @@ describe("editable Builder commercial policy",()=>{
  it("uses the shared credit conversion and accepts operator-changed whole allowances",()=>{
   expect(builderMonthlyCreditUnits(parseBuilderCommercialPolicy(policy()).freeMonthlyCredits)).toBe(30000n);
   expect(builderMonthlyCreditUnits(parseBuilderCommercialPolicy({...policy(),freeMonthlyCredits:"37"}).freeMonthlyCredits)).toBe(37000n);
+ });
+ it("retains historical Free storage and validates prospective storage policy",()=>{
+  expect(builderFreeStorageBytes(parseBuilderCommercialPolicy(policy()))).toBe(1073741824n);
+  const historical=policy();historical.paidOffers.basic.nativeStorageBytes="1024";
+  expect(parseBuilderCommercialPolicy(historical)).toEqual(historical);
+  const updated=parseBuilderCommercialPolicy({...policy(),freeNativeStorageBytes:"2147483648"});
+  expect(builderFreeStorageBytes(updated)).toBe(2147483648n);
+  expect(updated.freeNativeStorageBytes).toBe("2147483648");
+  for(const freeNativeStorageBytes of [undefined,null,"0","1.5","10737418240","9223372036854775808"])expect(()=>parseBuilderCommercialPolicy({...policy(),freeNativeStorageBytes})).toThrow();
  });
  it("rejects unknown keys, invalid amounts, unsafe ranges and descending offers",()=>{
   for(const bad of [null,{}, {...policy(),schemaVersion:2},{...policy(),currency:"usd"},...([0,"0","1.5","9223372036854775807","400"] as const).map(freeMonthlyCredits=>({...policy(),freeMonthlyCredits})),{...policy(),paidOffers:{...policy().paidOffers,basic:{...policy().paidOffers.basic,unitAmountMinor:0}}},{...policy(),paidOffers:{...policy().paidOffers,advanced:{...policy().paidOffers.advanced,nativeStorageBytes:"1"}}}])expect(()=>parseBuilderCommercialPolicy(bad)).toThrow();

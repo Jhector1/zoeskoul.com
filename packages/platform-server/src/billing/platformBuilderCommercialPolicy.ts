@@ -1,16 +1,18 @@
 import type {PrismaClient} from "@zoeskoul/db";
 import {positiveInteger,ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from "../ai-credits/creditMath";
 import {BUILDER_PACKAGE_KEYS,parseBuilderPackageDrafts,reviewBuilderPackageDrafts,type BuilderPackageKey,type ProviderRecurringPrice} from "./platformBuilderPlans";
+import {BUILDER_FREE_STORAGE_BYTES} from "./platformBuilderFreePolicy";
 import type {PlatformPriceRecord} from "./productCatalog";
 import {readPolicyRevision,listPolicyHistory,publishPolicyRevision,type PolicyRevision} from "./platformCapabilityPolicy";
 
 /** Active Free credit policy and editable paid offer proposals. A proposal is
  * never a saleable price: verified Stripe prices must be reviewed and bound by
- * the existing catalog authority. Storage and top-up policy for Free accounts
- * remain at their existing runtime values pending ledger/checkout cutover. */
+ * the existing catalog authority. Free storage is applied by the existing
+ * resource ledger at the next monthly grant; old revisions remain readable. */
 export type BuilderCommercialPolicy=Readonly<{
   schemaVersion:1;
   freeMonthlyCredits:string;
+  freeNativeStorageBytes?:string;
   paidOffers:Readonly<Record<BuilderPackageKey,Readonly<{monthlyCredits:string;nativeStorageBytes:string;unitAmountMinor:number}>>>;
 }>;
 export type BuilderCommercialRevision=PolicyRevision<BuilderCommercialPolicy>;
@@ -30,10 +32,12 @@ export function builderMonthlyCreditUnits(value:string):bigint{
   return positiveInteger((credits*factor).toString(),"MONTHLY_CREDIT_UNITS");
 }
 export function parseBuilderCommercialPolicy(value:unknown):BuilderCommercialPolicy{
-  const root=exact(value,["schemaVersion","freeMonthlyCredits","paidOffers"]);
+  const hasStorage=!!value&&typeof value==="object"&&Object.prototype.hasOwnProperty.call(value,"freeNativeStorageBytes");
+  const root=exact(value,hasStorage?["schemaVersion","freeMonthlyCredits","freeNativeStorageBytes","paidOffers"]:["schemaVersion","freeMonthlyCredits","paidOffers"]);
   if(root.schemaVersion!==1)return invalid();
   const freeMonthlyCredits=quantity(root.freeMonthlyCredits);
-  let previousCredits=builderMonthlyCreditUnits(freeMonthlyCredits),previousStorage=0n,previousPrice=0;
+  const freeNativeStorageBytes=hasStorage?quantity(root.freeNativeStorageBytes):undefined;
+  let previousCredits=builderMonthlyCreditUnits(freeMonthlyCredits),previousStorage=BigInt(freeNativeStorageBytes??"0"),previousPrice=0;
   const paid=exact(root.paidOffers,BUILDER_PACKAGE_KEYS);
   const entries=BUILDER_PACKAGE_KEYS.map(key=>{
     const row=exact(paid[key],["monthlyCredits","nativeStorageBytes","unitAmountMinor"]);
@@ -43,7 +47,11 @@ export function parseBuilderCommercialPolicy(value:unknown):BuilderCommercialPol
     previousCredits=credits;previousStorage=storage;previousPrice=price;
     return [key,Object.freeze({monthlyCredits,nativeStorageBytes,unitAmountMinor:price})] as const;
   });
-  return Object.freeze({schemaVersion:1,freeMonthlyCredits,paidOffers:Object.freeze(Object.fromEntries(entries) as BuilderCommercialPolicy["paidOffers"])});
+  return Object.freeze({schemaVersion:1,freeMonthlyCredits,...(freeNativeStorageBytes===undefined?{}:{freeNativeStorageBytes}),paidOffers:Object.freeze(Object.fromEntries(entries) as BuilderCommercialPolicy["paidOffers"])});
+}
+/** Historical policy rows omit storage; their issued default is 1 GiB. */
+export function builderFreeStorageBytes(configuration:BuilderCommercialPolicy):bigint {
+  return configuration.freeNativeStorageBytes===undefined?BUILDER_FREE_STORAGE_BYTES:positiveInteger(quantity(configuration.freeNativeStorageBytes),"FREE_STORAGE_BYTES");
 }
 export function readBuilderCommercialRevision(client:Pick<PrismaClient,"$queryRaw">){return readPolicyRevision(client,product,parseBuilderCommercialPolicy);}
 export function listBuilderCommercialHistory(client:Pick<PrismaClient,"$queryRaw">){return listPolicyHistory(client,product,parseBuilderCommercialPolicy);}
