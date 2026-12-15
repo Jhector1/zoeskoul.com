@@ -9,6 +9,18 @@ def require(ok,code):
     if not ok: raise RuntimeError(code)
 def out(args):
     return subprocess.check_output(args,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=30).strip()
+def customer_readiness(env):
+    mode=env.get('ZOEBUILD_AI_CREDIT_FUNDING_MODE','')
+    token=lambda name:bool(re.fullmatch(r'[A-Za-z0-9._-]{20,512}',env.get(name,'')))
+    read=token('CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN');write=token('CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN')
+    return {'credit_funding_mode':mode if mode in ('off','sandbox-only','live') else 'off-or-invalid',
+      'stripe_webhook_configured':bool(re.fullmatch(r'whsec_[A-Za-z0-9_]{10,}',env.get('STRIPE_WEBHOOK_SECRET',''))),
+      'custom_domain_enabled':env.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED')=='1',
+      'custom_domain_review_configured':env.get('ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW')=='cloudflare-saas-2026-12-14',
+      'custom_domain_zone_configured':bool(re.fullmatch('[a-f0-9]{32}',env.get('CLOUDFLARE_ZONE_ID',''))),
+      'custom_domain_target_configured':env.get('ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET')=='connect.zoebuild.site',
+      'custom_domain_read_token_configured':read,'custom_domain_write_token_configured':write,
+      'custom_domain_token_separation_configured':read and write and env.get('CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN')!=env.get('CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN')}
 def classify(env):
     v=env.get('ZOEBUILD_V1_LIVE_REVISION_ID','');k=env.get('LEARNOIR_STRIPE_SECRET_KEY','')
     return {'production':env.get('NODE_ENV')=='production','revision_state':'valid-format' if REV.fullmatch(v) else 'invalid-format' if v else 'missing','revision':v if REV.fullmatch(v) else None,'stripe_key_mode':'live-format' if KEY.fullmatch(k) else 'test' if k.startswith('sk_test_') else 'missing' if not k else 'unsupported-format','portal_id_configured':bool(re.fullmatch(r'bpc_[A-Za-z0-9_]+',env.get('ZOESKOUL_STRIPE_LIVE_PORTAL_CONFIGURATION_ID',''))),'price_registry_configured':bool(env.get('ZOEBUILD_AI_STRIPE_PRICE_IDS')),'product_registry_configured':bool(env.get('ZOEBUILD_AI_STRIPE_PRODUCT_IDS'))}
@@ -20,7 +32,7 @@ def inventory(expected_host,expected_cluster):
         r=json.loads(out(D+['container','inspect',name]))[0]
         require(r['Name']=='/'+name and r['State']['Running'],'CATALOG_SERVICE_IDENTITY')
         env=dict(e.split('=',1) for e in r['Config']['Env'] if '=' in e);envs[name]=env
-        row=classify(env)
+        row={**classify(env),**customer_readiness(env)}
         if name!='zoeskoul-web':
             # The real shared identity resolver; no DB connection or provider call.
             code="const f=require('./scripts/zoebuild-worker-platform-identity.cjs');console.log(f.resolveAuthorityPlatformIdentity(process.env)?'valid':'invalid')"
@@ -84,7 +96,13 @@ def selftest():
         assert 'fixture' not in json.dumps(classify(dict(valid,**{k:'sk_test_fixture'})))
     assert classify({})['revision_state']=='missing'
     assert classify({'LEARNOIR_STRIPE_SECRET_KEY':'sk_test_fixture'})['stripe_key_mode']=='test'
-    print('CATALOG_STATUS_SELF_TEST=PASS (no host access)')
+    cfg={'ZOEBUILD_AI_CREDIT_FUNDING_MODE':'live','STRIPE_WEBHOOK_SECRET':'whsec_secret_fixture_test','CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN':'a'*30,'CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN':'b'*30}
+    result=customer_readiness(cfg)
+    assert result['credit_funding_mode']=='live' and result['stripe_webhook_configured'] and result['custom_domain_token_separation_configured']
+    assert not customer_readiness({**cfg,'CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN':'a'*30})['custom_domain_token_separation_configured']
+    assert not customer_readiness({})['custom_domain_read_token_configured']
+    assert all(secret not in json.dumps(result) for secret in ('whsec_secret_fixture_test','a'*30,'b'*30))
+    print('CATALOG_STATUS_SELF_TEST=PASS (no host access; customer readiness redaction)')
     import contextlib,io
     rev='a'*64; key='sk_live_fixture_not_for_output'
     def fixture(env,resolved=None):

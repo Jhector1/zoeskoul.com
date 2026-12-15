@@ -1,11 +1,11 @@
 import "server-only";
 import {createHash} from "node:crypto";
-import {assertPrivateProjectFile,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
+import {assertPrivateProjectFile,assertBuildMediaImageSignature,BUILD_MEDIA_LIMITS,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
 import {createZoeBuildOriginalMultipartStore} from "./cloudflareR2MediaServer";
 import {createDurableOriginalMultipart,type MultipartScope} from "./durableOriginalMultipart";
 import {createPrismaOriginalMultipartJournal,promoteInspectedOriginalMultipart} from "./prismaOriginalMultipartJournal";
 import {inspectPrivateMp4} from "./privateMp4Inspector";
-import {uploadedImageInspector} from "./zoeUploadedImage";
+import {inspectPrivateOriginalRaster} from "./privateRasterInspection";
 import {inspectMultipartRaster} from "./privateMultipartRaster";
 import {inspectLargeOriginalMultipart} from "./inspectOriginalMultipart";
 import {verifyOriginalMultipartObject} from "./verifyOriginalMultipartObject";
@@ -41,11 +41,12 @@ export async function promoteOwnedBoundedOriginalMultipart(scope:MultipartScope,
   await check();
   bytes.set(await store.readRange({key:s.key,writeId:s.writeId,byteLength:s.byteLength,start,end}),start);
  }
- if(createHash("sha256").update(bytes).digest("hex")!==s.sha256||await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+ if(await store.committedIdentity(identity)!=="matching")throw new MediaHttpError(409,"BUILD_MEDIA_MULTIPART_CONFLICT");
+ if(createHash("sha256").update(bytes).digest("hex")!==s.sha256)throw Error("BUILD_MEDIA_MULTIPART_DIGEST_MISMATCH");
  let metadata:{width:number|null;height:number|null;durationMs:number|null};
  if(s.kind==="file"){assertPrivateProjectFile(bytes,s.name,s.mimeType);metadata={width:null,height:null,durationMs:null};}
  else if(s.kind==="video"){const video=inspectPrivateMp4(bytes,"uploaded");metadata={width:video.width,height:video.height,durationMs:video.durationMs};}
- else{const image=await uploadedImageInspector(s.mimeType).inspect(bytes);metadata={width:image.width,height:image.height,durationMs:null};}
+ else{assertBuildMediaImageSignature(bytes,s.mimeType);const image=await inspectPrivateOriginalRaster(Buffer.from(bytes),s.mimeType);metadata={width:image.width,height:image.height,durationMs:null};}
  await check();
  return promoteInspectedOriginalMultipart(scope,assetId,metadata);
 }

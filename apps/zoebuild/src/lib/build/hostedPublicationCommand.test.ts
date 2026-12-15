@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build}));
 vi.mock("@zoeskoul/platform-server/server/runnerClient",()=>({openRunnerRuntimeDependencyStream:h.stream}));
@@ -15,6 +15,7 @@ vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleSt
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
 vi.mock("./hostedHostname",()=>({reserveHostedHostname:h.hostname}));
 vi.mock("./hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
+vi.mock("./hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
 import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor} from "./hostedPublicationCommand";
 const s={ownerId:"owner-fixture",projectId:"project-fixture"};
 const env={NODE_ENV:"production",ZOEBUILD_GENERATION_WORKER_PROCESS:"1",ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com"};
@@ -26,6 +27,7 @@ const bytes=Buffer.from("artifact");
 const ref={objectKey:"fixture",snapshotSha256,objectSha256:sha(bytes)};
 const receipt={fixture:true},ticket={expiresAtMs:Date.now()+60_000,signature:"fixture"};
 const execution={ok:true,result:{artifact:{type:"node-server-bundle"},runtimeDependencies:receipt,dependencyExportTicket:ticket}};
+let archived:Record<string,any>[];
 let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint;
 const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"lt" in v?row![k] instanceof Date&&row![k]<v.lt:v&&typeof v==="object"&&"not" in v?row![k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(row![k]):row![k]===v);
 const client={
@@ -37,13 +39,13 @@ const client={
  if(!row||!owned)return null;
  const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&!!prior)&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt);
  return eligible?{...row,buildProject:{codeProject:{ownerId:s.ownerId}}}:null;
- },create:async({data}:any)=>{if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null,updatedAt:new Date()};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data,updatedAt:data.updatedAt??new Date()};return {count:1};}}
+ },create:async({data}:any)=>{if(data.provider==="zoebuild-hosted-publication-command-history-v1"){archived.push(data);return data;}if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null,createdAt:new Date(),updatedAt:new Date()};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data,updatedAt:data.updatedAt??new Date()};return {count:1};}}
 } as unknown as PrismaClient;
 beforeEach(()=>{
- Object.assign(process.env,env);row=null;committed=null;prior=null;owned=true;version=1;generation=0n;
+ Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
- h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);
+ h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
  h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{await dependencies(new AbortController().signal);committed={id:operationId};prior=null;return {state:"completed",operation:{operationId},generation:_generation+1n};});
 });
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
@@ -169,4 +171,18 @@ test("fresh recovery refuses a different candidate without dependency dispatch",
  const expected={...ref,artifactSha256:"a".repeat(64)};h.stage.mockImplementation(async({store}:any)=>{await store.putIfAbsent({key:"different",bytes,sha256:ref.objectSha256});return expected;});
  h.recover.mockImplementation(async(_client,_scope,_expected,_store,renew)=>{await renew(expected);return true;});
  await advanceHostedPublication(client);assert.equal(row!.status,"failed");assert.equal(h.stream.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,1);
+});
+
+test("a newer saved revision queues an exact eligible replacement and archives the failed command",async()=>{
+ await enqueueHostedPublication(client,s);
+ const previous=row!.meta.operationId;
+ h.publish.mockImplementationOnce(async()=>{prior={id:previous,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:0n,targetSourceVersion:1};throw Error("unstarted failure");});
+ await advanceHostedPublication(client);assert.equal(row?.status,"failed");version=2;
+ assert.equal((await enqueueHostedPublication(client,s)).status,"failed");assert.equal(archived.length,0);
+ h.predecessor.mockResolvedValue({evidence:{snapshotSha256}});
+ const replacement=await enqueueHostedPublication(client,s);
+ assert.equal(replacement.sourceVersion,2);assert.equal(replacement.status,"queued");assert.equal(row!.meta.supersedes,previous);assert.notEqual(row!.meta.operationId,previous);
+ assert.equal(archived.length,1);assert.equal(archived[0]?.meta.operationId,previous);assert.equal(archived[0]?.status,"failed");
+ assert.equal(h.publish.mock.calls.length,1);
+ await advanceHostedPublication(client);assert.equal(h.publish.mock.calls[1]?.[7],previous);assert.equal(row?.status,"succeeded");
 });

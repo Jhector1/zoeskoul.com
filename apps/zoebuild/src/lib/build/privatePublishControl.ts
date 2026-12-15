@@ -68,12 +68,14 @@ export async function invokeHostedPrivateRuntime(ownerId:string,input:PendingHos
 
 /** Immutable host admission from the already verified backend publication.
  * No image, domain, capacity, owner override or credential in the payload. */
-export async function invokeHostedRuntimeAdmission(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:Uint8Array|undefined,hostname:string,snapshotSha256:string,databaseRequired:boolean):Promise<void>{
+export async function invokeHostedRuntimeAdmission(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:Uint8Array|undefined,hostname:string,snapshotSha256:string,databaseRequired:boolean,previousAdmission?:Readonly<{host:string;operation:{operationId:string;projectId:string;expectedGeneration:"0";action:"publish";target:import("./hostedPublicationRecovery").HostedPublicationTarget};snapshotSha256:string;databaseRequired:boolean}>):Promise<void>{
  const selected=productionHostedScope(input.projectId,ownerId,process.env);
  if(!selected||input.ownerId!==ownerId||(input.action!=="publish"&&(input.action!=="rollback"||!databaseRequired))||input.expectedGeneration<0n||!input.target||!isValidReservation(hostname)||!HEX.test(snapshotSha256)||typeof databaseRequired!=="boolean")throw Error("HOSTED_RUNTIME_ADMISSION_DENIED");
  const encoded=Buffer.from(encodeFencedOperation(input,bytes));
  const operation=JSON.parse(encoded.subarray(0,encoded.indexOf(10)).toString("utf8"));
- const payload=Buffer.from(JSON.stringify({host:hostname,operation,snapshotSha256,databaseRequired}));
+ const replacementAdmission={host:hostname,operation,snapshotSha256,databaseRequired};
+ if(previousAdmission&&!(input.action==="publish"&&input.expectedGeneration===0n&&previousAdmission.host===hostname&&previousAdmission.databaseRequired===databaseRequired&&previousAdmission.operation.projectId===input.projectId&&previousAdmission.operation.operationId!==input.operationId&&previousAdmission.operation.target.sourceVersion<input.target.sourceVersion))throw Error("HOSTED_RUNTIME_SUPERSESSION_DENIED");
+ const payload=Buffer.from(JSON.stringify(previousAdmission?{previousAdmission,replacementAdmission}:replacementAdmission));
  const raw=await runProductionControlCommand("admit-runtime",payload,input.projectId,productionControlArgs(input.projectId,"admit-runtime"));
  const result:unknown=JSON.parse(raw);
  if(!result||typeof result!=="object"||Array.isArray(result)||Object.keys(result).length!==4||!("state" in result)||result.state!=="runtime-admitted"||!("projectId" in result)||result.projectId!==input.projectId||!("operationId" in result)||result.operationId!==input.operationId||!("objectSha256" in result)||result.objectSha256!==input.target.objectSha256)throw Error("HOSTED_RUNTIME_ADMISSION_ACK_DENIED");

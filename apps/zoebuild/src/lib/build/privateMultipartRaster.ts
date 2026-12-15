@@ -4,12 +4,12 @@ import {mkdtemp,open,rm,statfs,unlink,rmdir,access} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {assertBuildMediaImageSignature,R2_ORIGINAL_RANGE_BYTES} from "@zoeskoul/build-application";
-import {inspectPrivateRaster} from "./privateRasterInspection";
+import {inspectPrivateOriginalRaster} from "./privateRasterInspection";
 import {MediaHttpError} from "./privateMediaTransport";
 
 const SCRATCH_HEADROOM=256n*1024n*1024n;
 /** Stage only one range at a time on private worker scratch. Verify the exact
- * bytes passed to the shared decoder. Scratch exhaustion and transport errors
+ * bytes passed to the shared original inspector. Scratch exhaustion and transport errors
  * are retryable, never evidence of an invalid original. No R2 deletion here. */
 export async function inspectMultipartRaster(input:{byteLength:number;sha256:string;mimeType:string},read:(start:number,end:number)=>Promise<Uint8Array>,scratchRoot=tmpdir()){
  if(!Number.isSafeInteger(input.byteLength)||input.byteLength<1||!/^[a-f0-9]{64}$/.test(input.sha256))throw Error("BUILD_MEDIA_MULTIPART_RASTER_IDENTITY_INVALID");
@@ -44,7 +44,7 @@ export async function inspectMultipartRaster(input:{byteLength:number;sha256:str
     }
    }
    if(digest.digest("hex")!==input.sha256)throw Error("BUILD_MEDIA_MULTIPART_DIGEST_MISMATCH");
-   const image=await inspectPrivateRaster(decoderPath,input.mimeType);
+   const image=await inspectPrivateOriginalRaster(decoderPath,input.mimeType);
    return {width:image.width,height:image.height,durationMs:null};
   }finally{await handle.close();}
  }finally{if(named)await rm(dir,{recursive:true,force:true});}

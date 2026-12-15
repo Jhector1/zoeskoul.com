@@ -190,3 +190,24 @@ describe("canonical private project file storage",()=>{
     expect(h.puts).toBe(0);
   });
 });
+
+it("never passes an original-only uploaded raster into bounded processing reads",async()=>{
+  const h=harness();const a=await ingestPrivateBuildMediaImage({...h.input,origin:"uploaded",providerId:null,modelId:null});
+  h.rows.set(assetId,{...a,width:9151,height:7259});
+  let reads=0;
+  const store={...h.store,async read(){reads++;return png;}};
+  await expect(readPrivateBuildMediaImage({...h.access,assetId,store,catalog:h.catalog})).rejects.toThrow("BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED");
+  expect(reads).toBe(0);
+  expect(h.rows.get(assetId)?.width).toBe(9151);
+});
+
+it("allows the bounded local-only derivative reader but not public original reads",async()=>{
+ const {readPrivateBuildMediaForLocalVariant}=await import("./projectMediaStorage");
+ const h=harness();const a=await ingestPrivateBuildMediaImage({...h.input,origin:"uploaded",providerId:null,modelId:null});
+ h.rows.set(assetId,{...a,width:9151,height:7259});
+ const input={...h.access,assetId,store:h.store,catalog:h.catalog};
+ await expect(readPrivateBuildMediaForLocalVariant(input)).resolves.toMatchObject({asset:{width:9151,height:7259}});
+ await expect(readPrivateBuildMediaImage(input)).rejects.toThrow("BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED");
+ h.rows.set(assetId,{...a,width:12000,height:12000});
+ await expect(readPrivateBuildMediaForLocalVariant(input)).rejects.toThrow("BUILD_MEDIA_LOCAL_VARIANT_SOURCE_INVALID");
+});

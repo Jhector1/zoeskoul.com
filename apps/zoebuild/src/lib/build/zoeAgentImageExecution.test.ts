@@ -87,3 +87,16 @@ it("classifies only known pre-dispatch credit and storage refusals, not unknown 
   f.optimize.mockRejectedValueOnce(Object.assign(new Error("shortage"),{code:"INSUFFICIENT_CREDITS"}));
   expect(await port!(intent)).toEqual({state:"paused"});
 });
+
+it("makes bounded thumbnail and website derivatives from a 66MP private original",async()=>{
+ const width=9151,height=7259;
+ const bytes=await sharp({create:{width,height,channels:4,background:"#345678"},limitInputPixels:false}).png().toBuffer();
+ const sha256=createHash("sha256").update(bytes).digest("hex");
+ const source:Parameters<typeof localAgentImageOptimizer.optimize>[0]["source"]={id:assetId,scope,kind:"image",origin:"uploaded",visibility:"private",state:"ready",sha256,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${assetId}/${sha256}`,mimeType:"image/png",byteLength:bytes.length,width,height,durationMs:null,altText:null,providerId:null,modelId:null};
+ for(const [profileId,edge] of [["image-thumb-v1",320],["image-card-v1",800],["image-hero-v1",1600]] as const){
+  const output=await localAgentImageOptimizer.optimize({scope,source,bytes,profileId});const meta=await sharp(output.bytes).metadata();
+  expect(meta.width).toBe(edge);expect(meta.height).toBe(Math.round(height*edge/width));expect(output.bytes.length).toBeLessThan(bytes.length);
+ }
+ vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","0");
+ await expect(localAgentImageOptimizer.optimize({scope,source,bytes,profileId:"image-thumb-v1"})).rejects.toThrow("RESOURCE_UNAVAILABLE");
+},30000);

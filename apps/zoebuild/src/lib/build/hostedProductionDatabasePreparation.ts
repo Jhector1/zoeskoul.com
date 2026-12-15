@@ -1,7 +1,7 @@
 import "server-only";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
-import {initialProductionRuntimeFenceBinding,type PrismaClient} from "@zoeskoul/db";
+import {initialProductionRuntimeFenceBinding,observeProductionRuntimeFence,type PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob,REGISTERED_FULLSTACK_MANIFEST} from "@zoeskoul/build-preparation";
 import {configuredStandaloneDatabaseAdmin,createStandaloneDatabaseCredentialResolver,createStandaloneDatabaseJournal,ensureProductionDatabase,readOwnedProductionDatabaseBinding,verifyStandaloneDatabaseAdmission,type ProductionDatabaseScope,type DevelopmentDatabaseCredential} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
@@ -18,6 +18,7 @@ import {applyProductionInitialMigration,applyProductionOnlineMigration} from "./
 import {parseExpectedMigrationHistory,reconcileProductionMigrationHistory,reopenProductionMigrationRuntime,verifyOpenProductionMigrationRuntime} from "./standaloneVerificationMigrationJournal";
 import {invokeHostedPrivateRuntime,type HostedDependencySource} from "./privatePublishControl";
 import {encodeFencedOperation} from "./hostedFencedProtocol";
+import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 
 const PROVIDER="zoebuild-hosted-production-database-v1";
 const RUNTIME_PROVIDER="zoebuild-hosted-private-runtime-v1";
@@ -31,7 +32,7 @@ function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Rec
  const identity=resolveAuthorityPlatformIdentity(env),systemId=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration>=0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId));
  const where={id:projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId,currentVersion:target.sourceVersion,archivedAt:null}};
- const operationWhere={id:operationId,buildProjectId:projectId,requestedByOwnerId:ownerId,expectedGeneration,action,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null,activationToken:null};
+ const operationWhere={id:operationId,buildProjectId:projectId,requestedByOwnerId:ownerId,expectedGeneration,action,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null,supersededBy:null,activationToken:null};
  const checkScope=async(databaseRequired:boolean)=>{
   if(!productionHostedScope(projectId,ownerId,env))return false;
   const [actual]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
@@ -47,7 +48,7 @@ function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Rec
  * operation and a unique migration claim before any external database change.
  * Neither a successful claim nor an initialized schema authorizes public serving.
  * Ambiguous provisioning or DDL stays pending; never retry initial SQL. */
-export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,env:Readonly<Record<string,string|undefined>>=process.env):Promise<HostedPublicationRecord>{
+export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,env:Readonly<Record<string,string|undefined>>=process.env,supersedes?:string):Promise<HostedPublicationRecord>{
  const {ownerId,projectId,operationId}=input;
  const target=Object.freeze({...input.target});
  const intent=Object.freeze({...input,target});
@@ -62,11 +63,24 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  // when the saved specification or registered full-stack profile requires it.
  const databaseRequired=saved.specification.requirements.database||request.files.some(f=>f.path==="prisma.config.ts"||f.path.startsWith("prisma/")||f.path==="package.json"&&f.content===REGISTERED_FULLSTACK_MANIFEST);
  const history=databaseRequired?expectedStandaloneDevelopmentHistory(request.files):[];
- if(databaseRequired&&input.expectedGeneration===0n)compileInitialAdditiveMigrations(request.files,history);
+ const predecessor=supersedes?await readSupersessionPredecessor(client,{ownerId,projectId},supersedes,target.sourceVersion):null;
+ if(supersedes)need(input.expectedGeneration===0n&&predecessor&&(predecessor.evidence.kind==="database")===databaseRequired&&(predecessor.evidence.kind!=="database"||isDeepStrictEqual(predecessor.evidence.history,history)));
+ if(databaseRequired&&input.expectedGeneration===0n&&!supersedes)compileInitialAdditiveMigrations(request.files,history);
  if(databaseRequired)need(configuredStandaloneDatabaseTransport(env));
  const admin=databaseRequired?configuredStandaloneDatabaseAdmin(env):null;
  if(admin)await verifyStandaloneDatabaseAdmission(client,admin);
  need(await checkScope(databaseRequired));
+ // Read the canonical production allocation and actual suspended role before
+ // replacing the journal. The new durable claim below rechecks the full history
+ // and ACLs while the same fence remains held.
+ if(admin&&predecessor){
+  need(predecessor.evidence.kind==="database");
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  const binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId);
+  need(isDeepStrictEqual(binding,predecessor.evidence.binding));
+  const observed=await observeProductionRuntimeFence(admin.connect,admin.fence,{projectId,allocationId:binding.allocationId});
+  need(observed.state==="suspended"&&observed.binding===initialProductionRuntimeFenceBinding(projectId,binding.allocationId)&&await checkScope(databaseRequired));
+ }
  // Reject incompatible history before consuming the publication operation.
  // The subsequent durable claim and exact SQL history check fence execution.
  const previous=input.expectedGeneration>0n?await client.buildRun.findFirst({where:{buildProjectId:projectId,operation:"migrate",provider:PROVIDER,status:"succeeded",completedAt:{not:null},errorCode:null,id:{not:`hosted-db:${operationId}`}},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{meta:true}}):null;
@@ -79,7 +93,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
    if(!isDeepStrictEqual(baseline,history))compileOnlineProductionMigrations(request.files,baseline,history);
   }else need(prior.binding===null&&Array.isArray(prior.history)&&prior.history.length===0);
  }
- const publication=await beginHostedPublication(client,intent);
+ const publication=await (supersedes?beginHostedPublication(client,intent,{supersedes}):beginHostedPublication(client,intent));
  need(publication.state==="pending");
  const meta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired,history:history.map(m=>({name:m.name,checksum:m.checksum}))};
  const run={id:`hosted-db:${operationId}`,buildProjectId:projectId,operation:"migrate" as const,provider:PROVIDER,sourceVersion:target.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
@@ -91,7 +105,15 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  const authorize=async()=>await pending()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}});
  need(await authorize());
  let binding:Awaited<ReturnType<typeof readOwnedProductionDatabaseBinding>>|null=null;
- if(admin&&input.expectedGeneration===0n){
+ if(admin&&predecessor){
+  need(predecessor.evidence.kind==="database");
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId);
+  need(isDeepStrictEqual(binding,predecessor.evidence.binding)&&await authorize());
+  // Exact initial suspension and SQL history are independently verified by
+  // the existing database-local fence and ACL reconciliation primitive.
+  await reconcileProductionMigrationHistory({scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),authorize,history});
+ }else if(admin&&input.expectedGeneration===0n){
   const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
   const ready=await ensureProductionDatabase({scope,journal:createStandaloneDatabaseJournal(client),connect:admin.connect,fence:admin.fence,authorize:async candidate=>candidate.ownerId===ownerId&&candidate.projectId===projectId&&candidate.sourceVersion===scope.sourceVersion&&await authorize()});
   binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,ready.resourceId);
@@ -132,7 +154,12 @@ export async function admitPreparedHostedProductionRuntime(client:PrismaClient,i
  };
  need(await authorize());
  const {invokeHostedRuntimeAdmission}=await import("./privatePublishControl");
- await invokeHostedRuntimeAdmission(ownerId,input,bytes,hostname,ref.snapshotSha256,databaseRequired);
+ const previous=await client.buildHostedPublicationOperation.findFirst({where:{buildProjectId:projectId,requestedByOwnerId:ownerId,supersededBy:operationId},select:{id:true}});
+ if(previous){
+  const proof=await readSupersessionPredecessor(client,{ownerId,projectId},previous.id,target.sourceVersion,operationId);
+  need(proof&&(proof.evidence.kind==="database")===databaseRequired&&await authorize());
+  await invokeHostedRuntimeAdmission(ownerId,input,bytes,hostname,ref.snapshotSha256,databaseRequired,{operation:{operationId:proof.previous.id,projectId,expectedGeneration:"0",action:"publish",target:proof.target},host:hostname,snapshotSha256:proof.evidence.snapshotSha256,databaseRequired});
+ }else await invokeHostedRuntimeAdmission(ownerId,input,bytes,hostname,ref.snapshotSha256,databaseRequired);
  need(await authorize());
 }
 

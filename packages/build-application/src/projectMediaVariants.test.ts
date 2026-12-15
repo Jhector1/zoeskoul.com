@@ -67,3 +67,14 @@ describe("cache-first optimization with durable spend fence",()=>{
   it("does not persist when entitlement is revoked during provider execution",async()=>{const f=await optimizationFixture();f.input.provider.optimize.mockImplementationOnce(async()=>{f.input.authorizeOptimization.mockRejectedValueOnce(Error("revoked"));return f.input.candidate});await expect(ensurePrivateBuildMediaVariant(f.input)).rejects.toThrow("revoked");expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();expect(f.input.claims.settle).toHaveBeenCalledWith(f.input.candidate.variantIdentity,"uncertain");});
   it("does not dispatch when spend limit or reservation conflict denies claim",async()=>{const f=await optimizationFixture();f.input.claims.reserve.mockResolvedValueOnce(false);expect(await ensurePrivateBuildMediaVariant(f.input)).toEqual({state:"reserved_or_blocked"});expect(f.input.provider.optimize).not.toHaveBeenCalled();});
 });
+
+it("does not reserve or write storage when the trusted local original codec fails",async()=>{
+  const f=await optimizationFixture();
+  const original=Uint8Array.from([137,80,78,71,13,10,26,10,...new Array(100).fill(0)]);
+  const sha256=await digest(original);
+  const source:BuildMediaAsset={...f.asset,kind:"image",origin:"uploaded",mimeType:"image/png",width:9151,height:7259,durationMs:null,providerId:null,modelId:null,sha256,objectKey:buildMediaObjectKey(scope,id,sha256),byteLength:original.length};
+  f.input.catalog.find.mockResolvedValue(source);f.input.store.read.mockResolvedValue(original);
+  const provider={optimize:vi.fn(async()=>{throw Error("LOCAL_CODEC_FAILED");})};
+  await expect(ensurePrivateBuildMediaVariant({...f.input,profileId:"image-thumb-v1",localOriginal:true,provider})).rejects.toThrow("LOCAL_CODEC_FAILED");
+  expect(provider.optimize).toHaveBeenCalledTimes(1);expect(f.input.claims.reserve).not.toHaveBeenCalled();expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();
+});

@@ -24,6 +24,16 @@ beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_EDITOR_ORIGIN","https://
 afterEach(()=>vi.unstubAllEnvs());
 describe("native application gateway ownership and revision fences",()=>{
  it("checks owner and current revision, strips platform cookie and touches the grant after Runner response",async()=>{expect(await (await read("/inventory?x=1")).text()).toBe("ok");expect(checkDurablePreviewGrant).toHaveBeenCalledWith(token,identity);expect(requireOwnedReactPreviewHead).toHaveBeenCalledTimes(2);expect(touchDurablePreviewGrant).toHaveBeenCalledWith(token,identity);expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({buildProjectId:project,previewId,sourceVersion:8,request:expect.objectContaining({path:"/inventory?x=1",cookie:"session=app",host,origin})}));});
+ it("emits numeric native timing only on the authorized response, with no generated timing or cross-origin disclosure",async()=>{
+   const upstream=response();
+   vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValueOnce({...upstream,response:{...upstream.response,headers:{...upstream.response.headers,"server-timing":"untrusted;desc=private","timing-allow-origin":"*"}}} as never);
+   const result=await read("/assets/main.js");
+   expect(result.headers.get("server-timing")).toMatch(/^gateway;dur=\d+\.\d, authorization;dur=\d+\.\d, runner_roundtrip;dur=\d+\.\d, postcheck;dur=\d+\.\d$/);
+   expect(result.headers.has("timing-allow-origin")).toBe(false);
+   expect(touchDurablePreviewGrant).toHaveBeenCalledWith(token,identity);
+   vi.mocked(touchDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));
+   const denied=await read();expect(denied.status).toBe(502);expect(denied.headers.has("server-timing")).toBe(false);
+ });
  it("rejects absent and duplicate platform cookies before Runner",async()=>{expect((await read("/",{},null)).status).toBe(401);expect((await read("/",{},`${NATIVE_PREVIEW_SESSION_COOKIE}=${token}; ${NATIVE_PREVIEW_SESSION_COOKIE}=${token}`)).status).toBe(401);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();});
  it("denies foreign project, revoked grant and regressed source",async()=>{vi.mocked(lookupDurablePreviewGrant).mockResolvedValueOnce({...grant,buildProjectId:"other"});expect((await read()).status).toBe(403);vi.mocked(checkDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));expect((await read()).status).toBe(403);vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:6} as never);expect((await read()).status).toBe(404);expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();});
  it("discards bytes on stale Runner revision, changed saved head or mid-flight grant revocation",async()=>{vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValueOnce(response(7) as never);expect((await read()).status).toBe(502);vi.mocked(requireOwnedReactPreviewHead).mockResolvedValueOnce({sourceVersion:8} as never).mockResolvedValueOnce({sourceVersion:9} as never);expect((await read()).status).toBe(502);vi.mocked(touchDurablePreviewGrant).mockRejectedValueOnce(Error("revoked"));expect((await read()).status).toBe(502);});

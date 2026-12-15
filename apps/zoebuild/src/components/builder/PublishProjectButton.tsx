@@ -28,10 +28,10 @@ export type PublishedDeploymentView =
   }>;
 
 type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null};
-type HistoryView={publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;pending?:{operationId:string;action:string}|null};
+type HistoryView={publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;supersessionAvailable?:boolean;pending?:{operationId:string;action:string}|null};
 function historyMessage(state:HistoryView) {
   if(publicationCommandInProgress(state.command?.status))return "Publication is running on the backend. Refresh Deployments for its status.";
-  if(state.command?.status==="failed")return state.pending?"Publication needs recovery. The original release is preserved.":"Publication failed. You can retry publishing.";
+  if(state.command?.status==="failed")return state.supersessionAvailable?"A newer saved revision can replace the failed publication. The original operation and database will be preserved.":state.pending?"Publication needs recovery. The original release is preserved.":"Publication failed. You can retry publishing.";
   if(state.pending) return "Publication pending. Recover the exact operation before starting another.";
   if(state.fenced) return state.active ? `Committed deployment v${state.active.sourceVersion}` : "Site unpublished";
   return state.active ? `Committed deployment v${state.active.sourceVersion}` : "Site unpublished";
@@ -58,6 +58,8 @@ function privatePublishMessage(code?: string): string {
   switch (code) {
     case "BUILDER_V1_FEATURE_NOT_INCLUDED": return "Your current plan does not include publishing. Review your plan in Billing.";
     case "BUILDER_V1_ACCESS_UNAVAILABLE": return "Publishing eligibility could not be verified. Refresh deployments.";
+    case "BUILD_PROJECT_NOT_FOUND": return "Project could not be found for this account. Reopen it from your project list.";
+    case "BUILD_PUBLISH_NOT_FOUND": return "The saved application could not be found for publication. Refresh its saved revision.";
     case "BUILD_FORBIDDEN": return "Publishing is not authorized for this project revision.";
     case "BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH": return "Publishing could not verify the editor connection. Refresh deployments; if this persists, contact support.";
     case "BUILD_HOSTING_UNAVAILABLE":
@@ -260,7 +262,7 @@ function usePublishingController(
     } finally {operation.current=false;setManaging(false);}
   }
 
-  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : history.publishDenialCode ? privatePublishMessage(history.publishDenialCode) : null) : null;
+  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending && !history.supersessionAvailable ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : history.publishDenialCode ? privatePublishMessage(history.publishDenialCode) : null) : null;
   const publishBlocked=publishBlockReason!==null;
   async function publish() {
     if (operation.current || publishBlocked) {
@@ -305,13 +307,11 @@ function usePublishingController(
         !payload ||
         !payload.ok
       ) {
-        throw new Error(
-          payload &&
-          !payload.ok &&
-          payload.message
-            ? payload.message
-            : privatePublishMessage(payload && !payload.ok ? payload.code : undefined),
-        );
+        const code=payload&&!payload.ok&&typeof payload.code==="string"&&/^[A-Z][A-Z0-9_]{0,95}$/.test(payload.code)?payload.code:undefined;
+        const rawRequestId=response.headers.get("x-request-id");
+        const requestId=rawRequestId&&/^[a-f0-9-]{36}$/i.test(rawRequestId)?rawRequestId:undefined;
+        const failure=code?privatePublishMessage(code):response.status===404?"Publishing endpoint or project was not found. Reload the editor before retrying.":payload&&!payload.ok&&payload.message?payload.message:privatePublishMessage();
+        throw new Error(`${failure} (HTTP ${response.status}${code?` · ${code}`:""}${requestId?` · request ${requestId}`:""})`);
       }
 
       if ("state" in payload) {
@@ -373,7 +373,7 @@ export function PrivateDeploymentHistory() {
     {history ? <>
       {history.fenced ? <p style={{fontSize:12,margin:"8px 0"}}>Committed generation {history.generation} · {history.publicHosting?"Public hosting":"Private hosting"}{history.publicHostname ? ` · ${history.active ? "Website" : "Reserved address"}: ${history.publicHostname}` : ""}{history.publicHosting?"":". Public HTTPS is not configured."}</p>:null}
       {history.command ? <p role="status" style={{fontSize:12}}>Publication command: {history.command.status} · revision {history.command.sourceVersion}</p>:null}
-      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>Publication pending. Serving authorization may be unavailable.<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy||history.pending.action!=="rollback"} title="Retry the exact retained deployment operation" onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
+      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>{history.supersessionAvailable?"A newer saved revision is eligible to replace the failed publication.":"Publication pending. Serving authorization may be unavailable."}<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy||history.pending.action!=="rollback"} title="Retry the exact retained deployment operation" onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
       <p style={{fontSize:12,margin:"8px 0"}}>{history.active?`Active revision v${history.active.sourceVersion}`:"Site unpublished"} · {history.releases.length}/{history.retentionLimit??5} retained releases</p>
       {history.releases.length===0 ? <p>No retained deployments yet.</p> : null}
       {history.releases.map(release=>{
@@ -392,7 +392,7 @@ export function PrivateDeploymentHistory() {
 
 export function PublishProjectButton({initialRevisionPending=false,locale="en"}:Readonly<{initialRevisionPending?:boolean;locale?:string}>={}) {
   const {publishError, deployment, publishing, managing, publishBlocked, publishBlockReason, publish, history, manage} = useProjectPublishing();
-  const recovering=!!history?.pending && !publicationCommandInProgress(history?.command?.status);
+  const recovering=!!history?.pending && !history.supersessionAvailable && !publicationCommandInProgress(history?.command?.status);
   const inProgress=publicationCommandInProgress(history?.command?.status);
   const siteLabel = "View site";
   return (
@@ -432,7 +432,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en"}:
         onClick={()=>{if(!initialRevisionPending){if(recovering)void manage("recover",null);else void publish();}}}
       >
           <ProjectPublishIcon className="zb-project-publish-icon" />
-        {recovering ? (managing ? "Recovering…" : "Recover") : publishing || inProgress ? "Publishing…" : "Publish"}
+        {recovering ? (managing ? "Recovering…" : "Recover") : publishing || inProgress ? "Publishing…" : history?.supersessionAvailable ? "Publish latest" : "Publish"}
       </button>
     </div>
   );

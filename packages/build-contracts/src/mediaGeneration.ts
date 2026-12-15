@@ -127,6 +127,12 @@ export const BUILD_MEDIA_LIMITS = {
   altTextChars: 300,
 } as const;
 
+/** Processing safety, not storage capacity. Private originals may exceed this
+ * envelope, but consumers must use a separately verified derivative. */
+export function isBuildMediaRasterProcessingEligible(width:number|null,height:number|null):boolean {
+  return width!==null&&height!==null&&Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>0&&height>0&&width<=BUILD_MEDIA_LIMITS.imageDimension&&height<=BUILD_MEDIA_LIMITS.imageDimension&&width*height<=16_000_000;
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new BuildMediaContractError("BUILD_MEDIA_INVALID_RECORD");

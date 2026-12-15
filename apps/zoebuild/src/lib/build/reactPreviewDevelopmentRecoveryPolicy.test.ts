@@ -53,6 +53,20 @@ describe("development HMR socket rotation",()=>{
     expect(c.meaningfulRecovery(one,active)).toBe(true);
     expect(active.close).not.toHaveBeenCalled();
   });
+  it("hands a denied ticket directly to fresh admission, without same-lease retry",()=>{
+    const c=coordinator(),candidate=socket(),id=c.beginAttempt()!;
+    expect(c.recordFailure(id,candidate,true)).toMatchObject({handled:true,retry:false,delayMs:null,retainedActive:false});
+    expect(c.beginAttempt()).toBeNull();
+  });
+  it("keeps a healthy stream after a denied rotation and re-admits on its real gap",()=>{
+    const c=coordinator(),active=socket(),candidate=socket(),id=c.beginAttempt()!;
+    c.promote(id,active);const next=c.beginAttempt()!;
+    expect(c.recordFailure(next,candidate,true)).toMatchObject({handled:true,retry:false,retainedActive:true});
+    expect(active.close).not.toHaveBeenCalled();
+    expect(c.beginAttempt()).toBeNull();
+    expect(c.recordFailure(id,active)).toMatchObject({handled:true,retry:false,delayMs:null,retainedActive:false});
+    expect(c.beginAttempt()).toBeNull();
+  });
   it("bounds reconnects and resets only after active meaningful recovery",()=>{
     const c=coordinator();
     for(const expected of [

@@ -53,13 +53,18 @@ def main():
             grant=runtime_core.unique_json(raw)
             # Both current and pending DB operations can renew. Never select
             # a candidate merely because one exists: bind to the exact grant.
-            if args.operation=='renew-runtime-grant':
-                entry=cfg['projects'][project]
-                if grant.get('operationId')!=entry['operation']['operationId']:
-                    entry=runtime.effective_admission(cfg,project,root)['projects'][project]
-                result=grants.install(root,entry,grant)
-            else:
-                result=route_grants.install(root,cfg['projects'][project],grant)
+            with runtime.admission_mutation_lock(base,project):
+                # Never install a lease using the predecessor observed before
+                # an admission supersession. This lock is independent of the
+                # capacity lock held during private runtime preparation.
+                cfg=runtime.read_config()
+                if args.operation=='renew-runtime-grant':
+                    entry=cfg['projects'][project]
+                    if grant.get('operationId')!=entry['operation']['operationId']:
+                        entry=runtime.effective_admission(cfg,project,root)['projects'][project]
+                    result=grants.install(root,entry,grant)
+                else:
+                    result=route_grants.install(root,cfg['projects'][project],grant)
         elif args.operation=='commit-runtime':
             result=runtime.commit(cfg,project,base,root,runtime.docker(p.pw_uid),sys.stdin.buffer)
             runtime.reconcile_admission(cfg,project,root)

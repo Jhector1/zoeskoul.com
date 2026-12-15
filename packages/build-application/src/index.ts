@@ -649,12 +649,12 @@ export * from "./cloudflareR2ObjectStore";
 export * from "./prismaBuildMediaCatalogCore";
 
 // AI4B4A hotfix: one canonical media contract surface for the editor app.
-export { BuildMediaContractError, BUILD_MEDIA_LIMITS, buildMediaObjectKey, parseBuildMediaAsset, isPrivateVideoDimensions, isPrivateVideoDuration } from "@zoeskoul/build-contracts";
+export { BuildMediaContractError, BUILD_MEDIA_LIMITS, buildMediaObjectKey, parseBuildMediaAsset, isPrivateVideoDimensions, isPrivateVideoDuration, isBuildMediaRasterProcessingEligible } from "@zoeskoul/build-contracts";
 
 export * from "./cloudflareMediaOptimizer";
 
 export * from "./projectMediaVariants";
 
-export {buildMediaOptimizationProfile,planBuildMediaOptimization,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-contracts";
+export {buildMediaOptimizationProfile,planBuildMediaOptimization,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,LOCAL_ORIGINAL_VARIANT_MAX_PIXELS,isLocalOriginalVariantSource,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-contracts";
 
 export * from "./projectMediaOptimization";

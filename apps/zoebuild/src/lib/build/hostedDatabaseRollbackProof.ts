@@ -31,9 +31,9 @@ export async function prepareHostedRollbackProof(client:PrismaClient,input:Input
   if(!productionHostedScope(projectId,ownerId,process.env)||await checkV1Feature(ownerId,"publish")||await checkV1Feature(ownerId,"database"))return false;
   const p=await client.buildProject.findFirst({where:{...owned,codeProject:{...owned.codeProject,currentVersion:sourceVersion},hostedHostname:{is:{hostname}}},select:{hostedActivation:{select:{generation:true}}}});
   if(!p||(p.hostedActivation?.generation??0n)!==expectedGeneration)return false;
-  const pending=await client.buildHostedPublicationOperation.findFirst({where:{buildProjectId:projectId,completedAt:null},select:{id:true}});
+  const pending=await client.buildHostedPublicationOperation.findFirst({where:{buildProjectId:projectId,completedAt:null,supersededBy:null},select:{id:true}});
   if(retry?pending?.id!==operationId:!!pending)return false;
-  if(retry&&!await client.buildHostedPublicationOperation.findFirst({where:{...pendingWhere,buildProjectId:projectId,completedAt:null,activationToken:null},select:{id:true}}))return false;
+  if(retry&&!await client.buildHostedPublicationOperation.findFirst({where:{...pendingWhere,buildProjectId:projectId,completedAt:null,supersededBy:null,activationToken:null},select:{id:true}}))return false;
   return !await client.buildRun.findFirst({where:{buildProjectId:projectId,provider:"zoebuild-hosted-publication-command-v1",operation:"deploy",status:{in:["queued","running"]}},select:{id:true}});
  };
  const admin=configuredStandaloneDatabaseAdmin(process.env);

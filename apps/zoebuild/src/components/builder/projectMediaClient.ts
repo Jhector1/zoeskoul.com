@@ -1,5 +1,5 @@
 /** Strict, untrusted JSON decoder for owner-authorized asset API results. */
-import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime} from "@zoeskoul/build-application/project-file-types";
+import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime,isBuildMediaRasterProcessingEligible} from "@zoeskoul/build-application/project-file-types";
 import {parseFileOrganization,isProjectAssetNameForMime,isProjectFolderId,isProjectTrashTimestamp,type FileOrganization} from "@/lib/build/projectFileOrganizationContract";
 import {largeOriginalMime,multipartOriginalMime} from "@/lib/build/originalMultipartPolicy";
 import {uploadMultipartProjectOriginal,type ProjectUploadProgress} from "./projectMultipartClient";
@@ -13,11 +13,15 @@ export type PrivateProjectImage = Readonly<{
   byteLength:number;
   altText:string|null;
   previewPath:string;
+  thumbnailPath?:string;
 }>;
 
 export type PrivateProjectVideo=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType">&{kind:"video";origin:"generated"|"uploaded";mimeType:"video/mp4";originalFileName?:string}>;
 export type PrivateProjectFile=Readonly<Omit<PrivateProjectImage,"kind"|"origin"|"mimeType"|"width"|"height"|"altText">&{kind:"file";origin:"uploaded";mimeType:ProjectFileMime;originalFileName:string;width:null;height:null;altText:null}>;
 export type PrivateProjectMedia=(PrivateProjectImage|PrivateProjectVideo|PrivateProjectFile)&Readonly<{organization?:FileOrganization;trashedAt?:string}>;
+export function isOriginalOnlyImage(asset:PrivateProjectMedia|PrivateProjectImage):boolean {
+  return asset.kind==="image"&&asset.origin==="uploaded"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
+}
 export type PrivateProjectImagePage = Readonly<{
   items:readonly PrivateProjectImage[];
   nextCursor:string|null;
@@ -55,6 +59,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
        (row.altText!==null && (typeof row.altText!=="string" || row.altText.length>300)) ||
        row.previewPath!==privateMediaPath(buildProjectId,row.id))
       throw Error("INVALID_MEDIA_ITEM");
+    if(row.thumbnailPath!==undefined&&(row.kind!=="image"||row.thumbnailPath!==`${row.previewPath}/variants/image-thumb-v1`))throw Error("INVALID_MEDIA_THUMBNAIL");
     seen.add(row.id);
     const organization=row.organization===undefined?undefined:parseFileOrganization(row.organization);
     if(organization===null||(organization?.displayName!==null&&organization?.displayName!==undefined&&!isProjectAssetNameForMime(organization.displayName,String(row.mimeType))))throw Error("INVALID_MEDIA_ORGANIZATION");
@@ -62,7 +67,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     const shared={id:row.id,...(organization?{organization}:{}),...(typeof row.trashedAt==="string"?{trashedAt:row.trashedAt}:{}),
       width:row.width as number|null,height:row.height as number|null,
       byteLength:row.byteLength as number,altText:row.altText as string|null,
-      previewPath:row.previewPath as string};
+      previewPath:row.previewPath as string,...(typeof row.thumbnailPath==="string"?{thumbnailPath:row.thumbnailPath}:{})};
     if(row.kind==="file")return {...shared,kind:"file",origin:"uploaded",mimeType:row.mimeType as ProjectFileMime,originalFileName:row.originalFileName as string,width:null,height:null,altText:null};
     return row.kind==="video"?{...shared,kind:"video",origin:row.origin as PrivateProjectVideo["origin"],mimeType:"video/mp4",...(typeof row.originalFileName==="string"?{originalFileName:row.originalFileName}:{})}:{...shared,kind:"image",origin:row.origin as PrivateProjectImage["origin"],mimeType:row.mimeType as PrivateProjectImage["mimeType"]};
   });
@@ -71,7 +76,7 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
 
 export function readPrivateMediaPage(value:unknown,buildProjectId:string):PrivateProjectImagePage {
  const page=readPrivateProjectMediaPage(value,buildProjectId);
- return {...page,items:page.items.filter((item):item is PrivateProjectImage=>item.kind==="image")};
+ return {...page,items:page.items.filter((item):item is PrivateProjectImage=>item.kind==="image"&&!isOriginalOnlyImage(item))};
 }
 
 /** One receipt-checked image upload path for the composer and project file manager. */

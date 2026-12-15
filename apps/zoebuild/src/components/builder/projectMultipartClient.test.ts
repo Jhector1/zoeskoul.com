@@ -74,3 +74,14 @@ it("requires an exact owner-scoped permanent deletion receipt and distinguishes 
  const row={assetId,phase:"purging",name:"notes.json",folderId:null,mimeType:"application/json",byteLength:10,receivedBytes:10};
  expect(await listPendingProjectUploads(base,null,async()=>Response.json({ok:true,sessions:[row],nextCursor:null}))).toEqual({sessions:[row],nextCursor:null});expect(canCancelPendingProjectUpload("purging")).toBe(false);
 });
+
+it("stops polling a definitively rejected upload and leaves verified cleanup to the server",async()=>{
+ const file=new File([new Uint8Array(100)],"bad.png",{type:"image/png"});
+ const calls:string[]=[];
+ const transport:typeof fetch=async(input)=>{
+  const action=new URL(String(input),"https://test.invalid").searchParams.get("action")!;calls.push(action);
+  return Response.json({ok:true,session:{assetId,phase:"rejected",byteLength:file.size,partBytes:MULTIPART_PART_ENVELOPE,partCount:1,receivedParts:[1]}});
+ };
+ await expect(uploadMultipartProjectOriginal({base,projectId,file,mimeType:"image/png",signal:new AbortController().signal,transport})).rejects.toThrow("verified cleanup");
+ expect(calls).toEqual(["admit"]);
+});

@@ -22,6 +22,7 @@ case "${1:-}" in
     test "$#" -eq 1
     node --test "$HERE/ingress-signer/signer-core.test.mjs" "$HERE/cloudflare-edge/preview-worker.test.mjs"
     python3 -B "$HERE/cloudflare-edge/preflight.py" --self-test
+    python3 -B "$HERE/cloudflare-edge/publication_canary.py" self-test
     python3 -B "$HERE/cloudflare-edge/tunnel_connector.py" self-test
     exec python3 -B "$HERE/cloudflare-edge/origin_integration.py" --self-test
     ;;
@@ -43,6 +44,10 @@ case "${1:-}" in
   cloudflare-origin-inventory)
     shift
     exec python3 -B "$HERE/cloudflare-edge/origin_integration.py" "$@"
+    ;;
+  cloudflare-publication-exact)
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/publication_canary.py" "$@"
     ;;
   cloudflare-edge-preflight)
     shift

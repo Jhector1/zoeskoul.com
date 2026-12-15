@@ -128,7 +128,14 @@ def publication_inventory(platform_id):
  SELECT r."buildProjectId" AS project_id, CASE WHEN r.meta->>'operationId' ~ '^[A-Za-z0-9_-]{4,128}$' THEN r.meta->>'operationId' END AS operation_id, r."sourceVersion" AS revision,r.status::text AS status,
  CASE WHEN r."errorCode" ~ '^[A-Z][A-Z0-9_]{0,95}$' THEN r."errorCode" END AS error_code,
  r."updatedAt" AS updated_at,
- EXISTS(SELECT 1 FROM public."BuildHostedPublicationOperation" o WHERE o."buildProjectId"=r."buildProjectId" AND o.id=(r.meta->>'operationId') AND o."completedAt" IS NULL) AS pending,
+ (SELECT CASE WHEN h.hostname ~ '^[a-z0-9-]{1,63}[.]sites[.]zoebuild[.]test$' THEN h.hostname END FROM public."BuildHostedHostname" h WHERE h."buildProjectId"=r."buildProjectId") AS reserved_hostname,
+ (SELECT c."currentVersion" FROM public."BuildProject" p JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id=r."buildProjectId") AS current_saved_revision,
+ (SELECT q.status::text FROM public."BuildRun" q WHERE q.id='hosted-resume:'||(r.meta->>'operationId') AND q."buildProjectId"=r."buildProjectId" AND q.provider='zoebuild-hosted-publication-resume-v1') AS resume_status,
+ (SELECT CASE WHEN q."errorCode" ~ '^[A-Z][A-Z0-9_]{0,95}$' THEN q."errorCode" END FROM public."BuildRun" q WHERE q.id='hosted-resume:'||(r.meta->>'operationId') AND q."buildProjectId"=r."buildProjectId" AND q.provider='zoebuild-hosted-publication-resume-v1') AS resume_error_code,
+ (SELECT q."updatedAt" FROM public."BuildRun" q WHERE q.id='hosted-resume:'||(r.meta->>'operationId') AND q."buildProjectId"=r."buildProjectId" AND q.provider='zoebuild-hosted-publication-resume-v1') AS resume_updated_at,
+ EXISTS(SELECT 1 FROM public."BuildRun" q WHERE q.id='hosted-resume:'||(r.meta->>'operationId')) AS resume_claim_exists,
+ EXISTS(SELECT 1 FROM public."BuildRun" q WHERE q.id='hosted-runtime:'||(r.meta->>'operationId')) AS runtime_claim_exists,
+ EXISTS(SELECT 1 FROM public."BuildHostedPublicationOperation" o WHERE o."buildProjectId"=r."buildProjectId" AND o.id=(r.meta->>'operationId') AND o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL) AS pending,
  (SELECT q.status::text FROM public."BuildRun" q WHERE q.id='hosted-db:'||(r.meta->>'operationId') AND q."buildProjectId"=r."buildProjectId" AND q.provider='zoebuild-hosted-production-database-v1') AS database_status,
  (SELECT CASE WHEN q."errorCode" ~ '^[A-Z][A-Z0-9_]{0,95}$' THEN q."errorCode" END FROM public."BuildRun" q WHERE q.id='hosted-db:'||(r.meta->>'operationId') AND q."buildProjectId"=r."buildProjectId" AND q.provider='zoebuild-hosted-production-database-v1') AS database_error_code,
  (SELECT q.status::text FROM public."BuildRun" q WHERE q.id='hosted-runtime:'||(r.meta->>'operationId') AND q."buildProjectId"=r."buildProjectId" AND q.provider='zoebuild-hosted-private-runtime-v1') AS runtime_status,
@@ -136,7 +143,7 @@ def publication_inventory(platform_id):
  FROM public."BuildRun" r WHERE r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy' AND r."buildProjectId" ~ '^[A-Za-z0-9_-]{1,128}$' ORDER BY r."updatedAt" DESC LIMIT 20
 ) SELECT json_build_object('platform_identity_matches',(SELECT system_identifier::text='PLATFORM_ID' FROM pg_control_system()) AND NOT pg_is_in_recovery() AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999,
  'commands',COALESCE((SELECT json_agg(commands) FROM commands),'[]'::json),
- 'pending_count',(SELECT count(*) FROM public."BuildHostedPublicationOperation" WHERE "completedAt" IS NULL),
+ 'pending_count',(SELECT count(*) FROM public."BuildHostedPublicationOperation" o WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL),
  'committed_count',(SELECT count(*) FROM public."BuildHostedActivation" WHERE "deploymentId" IS NOT NULL),
  'reserved_namespace_collision_count',(SELECT count(*) FROM public."BuildHostedHostname" WHERE split_part(hostname,'.',1) IN ('connect','publish-origin','preview-origin','fallback') OR split_part(hostname,'.',1) LIKE 'p-%' OR split_part(hostname,'.',1) LIKE 'zb-origin-check-%'));'''.replace('PLATFORM_ID',platform_id)
     result=json.loads(output(D+['exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',"BEGIN READ ONLY; SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='2s'; "+sql+' COMMIT;'],timeout=25))
@@ -705,7 +712,7 @@ def self_test():
     good={'platform_identity_matches':True,'commands':[],'pending_count':1,'committed_count':0,'reserved_namespace_collision_count':0}
     with patch(__name__+'.output',return_value=json.dumps(good)) as f:
         publication_inventory('1234'); sql=f.call_args.args[0][-1]
-        assert sql.startswith('BEGIN READ ONLY;') and 'hosted-db:' in sql and 'hosted-runtime:' in sql and 'secretRef' not in sql and 'activationToken' not in sql
+        assert sql.startswith('BEGIN READ ONLY;') and all(field in sql for field in ('hosted-db:','hosted-runtime:','hosted-resume:','resume_claim_exists','runtime_claim_exists','reserved_hostname','current_saved_revision','resume_error_code')) and 'secretRef' not in sql and 'activationToken' not in sql
         try:publication_inventory("1';DROP TABLE x;")
         except RuntimeError:pass
         else:raise AssertionError('UNSAFE_SQL_ID')

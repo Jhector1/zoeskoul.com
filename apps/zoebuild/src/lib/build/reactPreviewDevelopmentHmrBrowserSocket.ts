@@ -32,7 +32,7 @@ export type DevelopmentHmrWebSocket = {
 };
 
 export class DevelopmentHmrBrowserSocketError extends Error {
-  constructor() {
+  constructor(public readonly requiresPreviewReadmission = false) {
     super("Development HMR connection unavailable.");
     this.name = "DevelopmentHmrBrowserSocketError";
   }
@@ -153,7 +153,12 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
           signal:AbortSignal.any([ticketRequest.signal,AbortSignal.timeout(SOCKET_CONNECT_MS)]),
         },
       );
-      if (closed || stamp !== generation || !response.ok ||
+      if (closed || stamp !== generation) throw new DevelopmentHmrBrowserSocketError();
+      // A missing/changed ticket identity is not a transient socket failure.
+      // Do not trust an error body or request another ticket for this lease.
+      if (response.status === 404 || response.status === 409)
+        throw new DevelopmentHmrBrowserSocketError(true);
+      if (!response.ok ||
           !(response.headers.get("content-type") ?? "").startsWith("application/json"))
         throw new DevelopmentHmrBrowserSocketError();
       const raw: unknown = await response.json();
@@ -224,9 +229,9 @@ export function createDevelopmentHmrBrowserSocket(input: Readonly<{
           else if (!closed && stamp === generation) input.onStatus?.("disconnected");
         };
       });
-    } catch {
+    } catch (error) {
       if (!closed && stamp === generation) input.onStatus?.("unavailable");
-      throw new DevelopmentHmrBrowserSocketError();
+      throw error instanceof DevelopmentHmrBrowserSocketError ? error : new DevelopmentHmrBrowserSocketError();
     }
   }
 

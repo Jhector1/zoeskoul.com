@@ -28,7 +28,7 @@ let completed:unknown;
 const client={
  $queryRaw:async()=>[{ok:identity}],
  buildProject:{findFirst:async()=>owned?{id:intent.projectId,hostedActivation:null}:null},
- buildHostedPublicationOperation:{findFirst:async()=>pending?{id:intent.operationId}:null},
+ buildHostedPublicationOperation:{findFirst:async({where}:{where:Record<string,unknown>})=>pending&&typeof where.supersededBy!=="string"?{id:intent.operationId}:null},
  buildRun:{create:async({data}:{data:{meta:unknown}})=>{assert.ok(data.meta);if(claimed)throw Error("duplicate claim");claimed=true;events.push("claim");return {id:"hosted-db:operation-one"};},findFirst:async()=>claimed?{id:"hosted-db:operation-one"}:null,updateMany:async({data}:{data:unknown})=>{events.push("complete");completed=data;return {count:completeCount};}},
 } as unknown as PrismaClient;
 const admin={fence:{applicationSystemId:"123",platformSystemId:"456",maintenanceDatabase:"postgres"},connect:async()=>{throw Error("unexpected direct DB call");}};

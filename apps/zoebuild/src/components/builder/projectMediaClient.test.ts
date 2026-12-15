@@ -114,3 +114,10 @@ it("reports a bounded server failure code without exposing arbitrary upstream te
  const err=await uploadPrivateProjectImage(project,file,new AbortController().signal,async()=>Response.json({ok:false,code:"BUILD_MEDIA_IMAGE_DECODE_INVALID",message:"do-not-render-secret"},{status:400})).catch(e=>e);
  expect(err.message).toContain("BUILD_MEDIA_IMAGE_DECODE_INVALID");expect(err.message).not.toContain("do-not-render-secret");
 });
+
+it("lists high-resolution originals in Manage without offering them to processing pickers",()=>{
+ const original={...asset,width:9151,height:7259};
+ const page={ok:true,items:[original],nextCursor:null};
+ expect(readPrivateProjectMediaPage(page,project).items).toEqual([original]);
+ expect(readPrivateMediaPage(page,project).items).toEqual([]);
+});

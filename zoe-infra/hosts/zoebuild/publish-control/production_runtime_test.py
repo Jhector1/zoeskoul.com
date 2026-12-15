@@ -186,7 +186,7 @@ class ProductionRuntime(unittest.TestCase):
         runtime.write_admission(self.root,pending,'pending-admission.json')
         for operation,installer,expected in (('renew-runtime-grant',cli.grants,pending),('renew-runtime-grant',cli.grants,entry),('renew-route-grant',cli.route_grants,entry)):
             grant={'operationId':expected['operation']['operationId']}
-            with patch('sys.argv',['fixture',operation,self.project]),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(grant).encode()))),patch.object(installer,'install',return_value={'state':'fixture'}) as install,patch('sys.stdout',new=io.StringIO()):
+            with patch('sys.argv',['fixture',operation,self.project]),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch.object(runtime,'read_config',return_value=self.cfg),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(grant).encode()))),patch.object(installer,'install',return_value={'state':'fixture'}) as install,patch('sys.stdout',new=io.StringIO()):
                 cli.main()
                 install.assert_called_once_with(self.root,expected,grant)
 
@@ -386,6 +386,53 @@ class ProductionRuntime(unittest.TestCase):
             runtime.admit(current(),home,self.project,self.d,frame(next_entry))
             self.assertEqual(current()['projects'][self.project],entry)
             self.assertEqual(runtime.effective_admission(current(),self.project,root)['projects'][self.project],next_entry)
+
+    def test_unstarted_admission_supersession_preserves_history_and_fence(self):
+        home=self.home/'supersession';home.mkdir(mode=0o700)
+        policy={k:v for k,v in self.cfg.items() if k!='projects'}
+        previous=copy.deepcopy(self.cfg['projects'][self.project]);entry=copy.deepcopy(previous)
+        entry['operation']['operationId']='replacement-operation';entry['operation']['target'].update(sourceVersion=2,objectSha256='e'*64,artifactHash='f'*64,deploymentId='replacement-deployment');entry['snapshotSha256']='d'*64
+        def current():return runtime.load_admissions(policy,home)
+        def frame(value):return io.BytesIO(json.dumps(value).encode())
+        envelope={'previousAdmission':previous,'replacementAdmission':entry}
+        with patch.object(runtime,'read_config',side_effect=current),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'ROOT',self.root):
+            runtime.admit(current(),home,self.project,self.d,frame(previous))
+            base,parent,root=runtime.roots(home,self.project);pilot.ROOT=root
+            before=(root/'admission.json').read_bytes()
+            for altered in ({**entry,'host':'other.sites.zoebuild.test'},{**entry,'databaseRequired':True},{**entry,'operation':{**entry['operation'],'target':{**entry['operation']['target'],'sourceVersion':1}}}):
+                with self.assertRaisesRegex(Exception,'HOSTING_SUPERSESSION_IDENTITY'):runtime.admit(current(),home,self.project,self.d,frame({**envelope,'replacementAdmission':altered}))
+            with self.assertRaisesRegex(Exception,'HOSTING_SUPERSESSION_PREDECESSOR_CHANGED'):runtime.admit(current(),home,self.project,self.d,frame({**envelope,'previousAdmission':{**previous,'snapshotSha256':('b' if previous['snapshotSha256']!='b'*64 else 'c')*64}}))
+            for name in ('pending-admission.json','runtime-grants',self.digest):
+                (root/name).mkdir(mode=0o700)
+                with self.assertRaisesRegex(Exception,'HOSTING_SUPERSESSION_RUNTIME_EVIDENCE'):runtime.admit(current(),home,self.project,self.d,frame(envelope))
+                (root/name).rmdir()
+            self.container={'fixture':True}
+            with self.assertRaisesRegex(Exception,'HOSTING_UNRECONCILED_CONTAINERS'):runtime.admit(current(),home,self.project,self.d,frame(envelope))
+            self.container=None
+            self.assertEqual((root/'admission.json').read_bytes(),before)
+            with patch.object(runtime,'write_admission',side_effect=RuntimeError('interrupted before switch')):
+                with self.assertRaisesRegex(RuntimeError,'interrupted'):runtime.admit(current(),home,self.project,self.d,frame(envelope))
+            self.assertEqual(current()['projects'][self.project],previous)
+            history=base/'admission-history'/self.project/(previous['operation']['operationId']+'.json')
+            self.assertEqual(control.read_private(history),envelope)
+            result=runtime.admit(current(),home,self.project,self.d,frame(envelope));self.assertEqual(result['operationId'],'replacement-operation')
+            self.assertEqual(current()['projects'][self.project],entry);self.assertEqual(fenced.status(self.pcfg),{'fence':'0','acknowledgement':None})
+            self.assertEqual(runtime.admit(current(),home,self.project,self.d,frame(envelope)),result)
+            self.assertEqual(control.read_private(history),envelope)
+            with self.assertRaisesRegex(Exception,'HOSTING_ADMISSION_PREVIOUS_NOT_COMMITTED'):runtime.admit(current(),home,self.project,self.d,frame(previous))
+            self.assertFalse(any(x[1]=='run' for x in self.commands))
+
+    def test_supersession_cannot_replace_an_activated_admission(self):
+        home=self.home/'committed';home.mkdir(mode=0o700);policy={k:v for k,v in self.cfg.items() if k!='projects'}
+        old=copy.deepcopy(self.cfg['projects'][self.project]);new=copy.deepcopy(old);new['operation']['operationId']='replacement-operation';new['operation']['target']['sourceVersion']=2
+        def current():return runtime.load_admissions(policy,home)
+        def frame(value):return io.BytesIO(json.dumps(value).encode())
+        with patch.object(runtime,'read_config',side_effect=current),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'ROOT',self.root):
+            runtime.admit(current(),home,self.project,self.d,frame(old))
+            _,_,root=runtime.roots(home,self.project);pilot.ROOT=root
+            fenced.checked_runtime(self.pcfg).apply(old['operation'],lambda expected:expected)
+            with self.assertRaisesRegex(Exception,'HOSTING_SUPERSESSION_ALREADY_ACTIVATED'):runtime.admit(current(),home,self.project,self.d,frame({'previousAdmission':old,'replacementAdmission':new}))
+            self.assertEqual(current()['projects'][self.project],old)
 
     def test_effective_admission_rechecks_pending_and_committed(self):
         entry=copy.deepcopy(self.cfg['projects'][self.project]);entry['operation']['operationId']='next-operation';entry['operation']['expectedGeneration']='1'

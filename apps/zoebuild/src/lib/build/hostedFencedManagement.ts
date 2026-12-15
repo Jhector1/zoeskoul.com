@@ -13,6 +13,7 @@ import { executeOwnedFencedPublication, recoverOwnedFencedPublication,retryOwned
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
 import {readRetainedHostedEvidence,readLatestHostedEvidence,compatibleRetainedHostedEvidence,HostedManagementAdmissionError} from "./hostedRetainedReleaseAdmission";
 import { isValidReservation } from "./hostedHostname";
+import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 const HEX=/^[a-f0-9]{64}$/;
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
@@ -27,10 +28,10 @@ function need(v:unknown):asserts v {if(!v)throw new Error("FENCED_HISTORY_INVALI
 // The read model is committed database history, never proof of public reachability.
 async function snapshot(s:Scope){
  return prisma.$transaction(async tx=>{
-  const p=await tx.buildProject.findFirst({where:where(s),select:{hostedHostname:{select:{hostname:true}},hostedActivation:{select:{generation:true,deploymentId:true,activationToken:true}}}});
+  const p=await tx.buildProject.findFirst({where:where(s),select:{codeProject:{select:{currentVersion:true}},hostedHostname:{select:{hostname:true}},hostedActivation:{select:{generation:true,deploymentId:true,activationToken:true}}}});
   need(p);const hostname=p.hostedHostname?.hostname??null;need(hostname===null||isValidReservation(hostname));
   const generation=p.hostedActivation?.generation??0n;
-  const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null}});
+  const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null}});
   const latest=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:{not:null}},orderBy:{expectedGeneration:"desc"}});
   need(generation===0n?!latest:latest?.expectedGeneration===generation-1n && latest.requestedByOwnerId===s.ownerId);
   const rows=await tx.buildHostedPublicationOperation.findMany({where:{buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,completedAt:{not:null},targetDeploymentId:{not:null},action:{in:["publish","rollback"]}},distinct:["targetDeploymentId"],orderBy:{expectedGeneration:"desc"},take:3});
@@ -52,11 +53,12 @@ async function snapshot(s:Scope){
   } else {need(!p.hostedActivation?.activationToken&&(!latest||latest.action==="unpublish"));}
   if(pending){need(hostname&&pending.expectedGeneration===generation);pendingIntent({...s,hostname},pending);}
   const command=await (await import("./hostedPublicationCommand")).readHostedPublicationCommand(tx,s);
+  const supersessionAvailable=!!(pending&&generation===0n&&!active&&command?.status==="failed"&&p.codeProject.currentVersion>=command.sourceVersion&&await readSupersessionPredecessor(tx,s,pending.id,p.codeProject.currentVersion));
   const managementAvailable=!pending&&command?.status!=="queued"&&command?.status!=="running";
   const last=releases[0]?.evidence??null;
   const latestEvidence=last?.kind==="database"?await readLatestHostedEvidence(tx,s,true):last;
   const retained=releases.map(({evidence,...release})=>({...release,restoreAvailable:managementAvailable&&compatibleRetainedHostedEvidence(last,latestEvidence)&&compatibleRetainedHostedEvidence(evidence,latestEvidence)&&active?.deploymentId!==release.deploymentId}));
-  return {hostname,generation,pending,history:{active,releases:retained,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
+  return {hostname,generation,pending,history:{active,releases:retained,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,...(supersessionAvailable?{supersessionAvailable:true}:{}),fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
  },{isolationLevel:"RepeatableRead"});
 }
 export function parseFencedManagement(headers:Headers){
@@ -91,7 +93,7 @@ export async function manageHostedPublication(req:Request,ctx:{params:Promise<{b
   // The paid-plan policy is the same authority used by command admission and the worker.
   // Reading retained history, unpublishing and reconciling an existing operation remain available to its owner.
   const denial=await checkV1Feature(s.ownerId,"publish");
-  const visibleHistory=(state:Awaited<ReturnType<typeof snapshot>>)=>({...state.history,publishDenialCode:denial?.code??null,
+  const visibleHistory=(state:Awaited<ReturnType<typeof snapshot>>)=>({...state.history,publishDenialCode:denial?.code??null,...(denial&&state.history.supersessionAvailable?{supersessionAvailable:false}:{}),
    releases:state.history.releases.map(release=>({...release,restoreAvailable:!denial&&release.restoreAvailable}))});
   if(req.method==="GET")return reply({ok:true,history:visibleHistory(current)});
   const m=parseFencedManagement(req.headers);if(!m)return fail("BUILD_PUBLISH_INPUT_INVALID",400);

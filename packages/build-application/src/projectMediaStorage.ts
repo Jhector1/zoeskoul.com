@@ -8,6 +8,8 @@
 import {
   BUILD_MEDIA_LIMITS,
   isPrivateVideoDimensions,
+  isBuildMediaRasterProcessingEligible,
+  isLocalOriginalVariantSource,
   isPrivateVideoDuration,
   buildMediaObjectKey,
   parseBuildMediaAsset,
@@ -262,7 +264,15 @@ type PrivateReadInput = Readonly<{
 export async function readPrivateBuildMediaImage(input: PrivateReadInput) {
   return readPrivateBuildMedia(input, "image");
 }
-export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKind?: BuildStoredAssetKind): Promise<Readonly<{ asset: BuildMediaAsset; bytes: Uint8Array }> | null> {
+export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKind?: BuildStoredAssetKind) {
+  return readPrivateBuildMediaBounded(input,expectedKind,false);
+}
+/** Trusted local variant work only. Never use this reader for HTTP delivery,
+ * prompt attachments, generated app source, or external optimizer dispatch. */
+export async function readPrivateBuildMediaForLocalVariant(input:PrivateReadInput){
+  return readPrivateBuildMediaBounded(input,"image",true);
+}
+async function readPrivateBuildMediaBounded(input: PrivateReadInput, expectedKind: BuildStoredAssetKind|undefined, localOriginal:boolean): Promise<Readonly<{ asset: BuildMediaAsset; bytes: Uint8Array }> | null> {
   const scope = await authorizeBuildMediaOwner({
     actorUserId: input.actorUserId, buildProjectId: input.buildProjectId,
     ownership: input.ownership,
@@ -278,6 +288,9 @@ export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKin
   }
   if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.byteLength > PRIVATE_VIDEO_MAX_BYTES))
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
+  if(localOriginal&&!isLocalOriginalVariantSource(asset))throw new BuildMediaStorageError("BUILD_MEDIA_LOCAL_VARIANT_SOURCE_INVALID");
+  if (!localOriginal && asset.origin === "uploaded" && asset.kind === "image" && !isBuildMediaRasterProcessingEligible(asset.width,asset.height))
+    throw new BuildMediaStorageError("BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED");
   if (asset.byteLength > BUILD_MEDIA_LIMITS.imageBytes) throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = await input.store.read(asset.objectKey);
   if (!bytes || bytes.byteLength !== asset.byteLength || await sha256(bytes) !== asset.sha256) {

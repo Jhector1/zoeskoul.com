@@ -58,10 +58,8 @@ export async function uploadMultipartProjectOriginal(input:{base:string;projectI
  while(true){
   if(session.phase==="canceling")throw Error("Cancellation is pending on the server. Select the same file after cleanup to upload again.");
   if(session.phase==="rejected"){
-   progress("rejected",file.size,id,true);
-   // Keep the operation and its explicit Cancel action visible; no destructive
-   // cleanup is implied merely by a failed validation.
-   await delay(5000,signal);session=readSession((await command("status",id)).session,file.size,id);continue;
+   progress("rejected",file.size,id,false);
+   throw Error("File verification rejected. The server will release reserved storage after verified cleanup.");
   }
   if(!["completing","verified","ready"].includes(session.phase))throw Error("Upload is not ready for verification. Select the same file to resume.");
   progress("verifying",file.size,id,session.phase==="verified");

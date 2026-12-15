@@ -131,6 +131,15 @@ describe("Phase 4E3C4A browser WebSocket admission (no iframe wiring)", () => {
       expect(f.statuses).toHaveBeenCalledWith("unavailable");
     }
   });
+  it("classifies missing and stale ticket identities without trusting an error payload", async () => {
+    for (const status of [404,409,503]) {
+      const f=make({fetchClient:vi.fn(async()=>new Response("untrusted",{status}))});
+      await expect(f.client.connect()).rejects.toMatchObject({requiresPreviewReadmission:status!==503});
+      expect(f.openWebSocket).not.toHaveBeenCalled();
+      expect(f.statuses).toHaveBeenCalledWith("unavailable");
+      f.client.close();
+    }
+  });
   it("closes on failed handshake and refuses reuse of a consumed ticket", async () => {
     const f = make();
     const pending = f.client.connect();

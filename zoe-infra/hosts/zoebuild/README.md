@@ -90,8 +90,17 @@ bash "$D" cloudflare-publication-key-stage "$KEY" --confirm
 bash "$D" cloudflare-edge-preflight --publication-authenticated-check --publication-key-file "$KEY"
 # Render exact canary candidate (no provider writes):
 bash "$D" cloudflare-edge-preflight --publication-canary-config
-# AFTER separately reviewed Worker deployment with matching secret:
+# Read-only provider inventory, or initial deployment with explicit CANARY approval:
+bash "$D" cloudflare-edge-preflight --publication-canary-inventory
+bash "$D" cloudflare-edge-preflight --publication-canary-deploy --publication-key-file "$KEY"
+# Exact old unrouted Worker cache incompatibility repair, explicit REPAIR approval:
+bash "$D" cloudflare-edge-preflight --publication-canary-repair --publication-key-file "$KEY"
+# Retained fixed Worker with no route, explicit RESUME approval:
+bash "$D" cloudflare-edge-preflight --publication-canary-resume --publication-key-file "$KEY"
+# Independent exact-host check; no writes:
 bash "$D" cloudflare-edge-preflight --publication-canary-check
+# Explicit rollback of only the exact canary route from its reported ID:
+bash "$D" cloudflare-edge-preflight --publication-canary-remove <CANARY_ROUTE_ID>
 ```
 
 The protected Infra key is root-owned, group-readable (0440) by the existing
@@ -100,16 +109,56 @@ restarts the gateway or rotates an existing key; an identical staging replay
 is safe, a different key is refused. Keep the local key out of Git, archives,
 console output and chat. The Worker must receive the same value as a protected
 `PUBLICATION_EDGE_SECRET` binding, not a plain config variable. Do not reuse
-preview or Cloudflare API tokens. Provider secret upload and Worker deployment
-are not implemented by this source delta. Inventory and verify the script's
-existing version and routes before any provider update; do not replace a Worker
-with unrelated active routes. The generated canary config contains only the
-exact `zb-origin-check-publication.zoebuild.site/*` route, no wildcard, and
-serves only the synthetic nonce endpoint. Canary failure is not authorization
-to switch public routing. First remove the canary route/restore the prior
-Worker version before a controller rollback. A full production Worker rollout
-and provider rollback still require a reviewed provider transaction and live
+preview or Cloudflare API tokens. Initial provider deployment requires a
+scoped Workers Scripts Edit account token, Workers Routes Edit for zoebuild.site,
+Zone Read and DNS Read. Use the interactive hidden token prompt and an exclusive
+Cloudflare change window. The initial transaction refuses existing scripts or
+routes, validates the existing proxied wildcard and enrolled origin, uploads the
+pinned modules and protected secret binding in one TLS request, verifies disabled
+workers.dev and preview URLs, and creates only the exact
+`zb-origin-check-publication.zoebuild.site/*` route. It serves only the synthetic
+nonce endpoint. A failed live check removes the exact newly created route if
+unchanged; the un-routed script is retained. Unknown provider outcomes require
+fresh inventory, not another upload or route mutation. The only permitted script replacement is an explicitly approved repair of
+the exact pinned old, unrouted canary, with matching bindings and disabled
+public development endpoints. Unknown scripts are refused. There is no
+automatic script replacement or deletion. First remove the exact canary route before a
+controller rollback. A full production Worker rollout still requires a reviewed
+provider transaction, version rollback and live
 HTTP, upgrade, route-grant and custom hostname acceptance. Keep Fly and the
 existing preview route until independent PSL/browser isolation and HMR gates
 are accepted. Neither the controller switch with occupied runtimes nor DB-backed
 runtime reclamation is completed by this change.
+
+### Exact customer publication pilot
+
+Use the same existing Worker, origin and gateway with one explicitly reviewed
+customer host (no wildcard route, DNS writes, SaaS or Fly changes). The canary
+remains active and the Worker denies any other customer or preview hostname
+if attached to an accidentally broader route. The pilot requires the selected
+host to deny a signed request before promotion; it does not publish or grant
+a runtime. Use only an owned, currently unpublished project. The existing
+controller remains the authority for actual committed publication.
+
+```bash
+D=zoe-infra/hosts/zoebuild/deploy.sh
+KEY="$HOME/.zoeskoul/secrets/publication-edge.key"
+HOST=new-project.zoebuild.site # replace only with the reviewed project hostname
+bash "$D" cloudflare-publication-exact self-test
+bash "$D" cloudflare-publication-exact plan "$HOST"
+bash "$D" cloudflare-publication-exact apply "$HOST" --key-file "$KEY"
+# Recovery or rollback (explicit operator confirmation, even after commit):
+bash "$D" cloudflare-publication-exact rollback "$HOST" --key-file "$KEY"
+```
+
+Plan and apply verify pinned source, bindings, exact route inventory, DNS and
+protected key continuity. Promotion needs a fresh scoped Workers/DNS/Zone
+token and an exclusive change window. No secrets are printed. After the
+confirmed upload and exact route creation the public negative probe and
+existing canary must pass. Unknown outcomes or failed checks require a fresh
+plan, not replay. Rollback removes only the selected route and restores the
+current pinned Worker to canary-only mode; it never changes customer data.
+An already committed customer's site will become unavailable during rollback.
+A positive saved-revision publication and authenticated browser acceptance
+remain separate gates. The first pilot intentionally retains bounded HTTP and
+disabled published WebSockets and custom-hostname mode.

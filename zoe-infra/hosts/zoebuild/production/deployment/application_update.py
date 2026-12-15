@@ -2,7 +2,7 @@
 No service stop/start, admission mutation, migration, image deletion or activation.
 The historical coordinator package and its receipts are not rewritten.
 """
-import base64, copy, hashlib, json, os, pathlib, shlex, subprocess, tempfile
+import base64, copy, hashlib, json, os, pathlib, shlex, subprocess, sys, tempfile
 P=pathlib.Path
 HERE=P(__file__).resolve().parent
 # Release identities are arguments, not source constants. The original
@@ -266,7 +266,9 @@ def pending_names(cfg):return [x['name'] for x in cfg.get('migration_plan',{}).g
 
 
 def reviewed_hosting_plan(value):
-    need(isinstance(value,dict) and set(value)=={'bundle_sha256','admission_snapshot_sha256','resourceBudget'},'HOSTING_ROUTINE_PLAN_SHAPE')
+    need(isinstance(value,dict) and set(value) in ({'bundle_sha256','admission_snapshot_sha256','resourceBudget'},{'bundle_sha256','admission_snapshot_sha256','resourceBudget','pendingPublications'}),'HOSTING_ROUTINE_PLAN_SHAPE')
+    if 'pendingPublications' in value:
+        pending=value['pendingPublications'];need(isinstance(pending,dict) and 0<len(pending)<=128 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',k) and isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',v) for k,v in pending.items()) and len(set(pending.values()))==len(pending),'HOSTING_ROUTINE_PENDING_PUBLICATION_SCOPE')
     need(all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','admission_snapshot_sha256')),'HOSTING_ROUTINE_PLAN_PIN')
     budget=value['resourceBudget'];need(isinstance(budget,dict) and set(budget)=={'memoryMiB','cpuMillis','pids','reserveMemoryMiB','reserveDiskMiB','reserveInodes'} and all(type(v) is int and 0<v<=2**31-1 for v in budget.values()),'HOSTING_ROUTINE_BUDGET_SHAPE')
     need(budget['memoryMiB']>=512 and budget['cpuMillis']>=750 and budget['pids']>=96 and budget['reserveMemoryMiB']>=1024 and budget['reserveDiskMiB']>=5120 and budget['reserveInodes']>=1024,'HOSTING_ROUTINE_BUDGET_FLOOR')
@@ -432,10 +434,20 @@ def validate_stage_pins(cfg,pins):
         need((pin is None and cfg[key] is None) or (cfg[key] is not None and isinstance(pin,str) and HEX.fullmatch(pin)),'UPDATE_STAGE_PIN_REQUIRED:'+role)
 
 
+def staged_release_matches(staged,cfg):
+    # Image staging never authorizes workloads. A subsequent admission review
+    # may add ONLY the exact pending-publication mapping, with all image,
+    # migration, runtime policy, controller and resource pins unchanged.
+    if staged==cfg:return True
+    if not cfg.get('hosting_plan',{}).get('pendingPublications'):return False
+    prior=copy.deepcopy(cfg);del prior['hosting_plan']['pendingPublications']
+    return staged==prior
+
+
 def read_stage(engine,a,m,cfg,role,pin):
     d=engine.BASE/'update-staging';a.safe_root(d,True)
     path=d/(pin+'.json');a.safe_root(path);doc=engine.read(path)
-    need(set(doc)=={'schema','role','host','baseline_manifest_sha256','release','tool_sha256','services','config_sha256','retained','activation_authorized'} and sha(a.canonical(doc))==pin and doc['schema']==1 and doc['role']==role and doc['host']==m['HOSTS'][role][1] and doc['baseline_manifest_sha256']==sha(a.canonical(m)) and doc['release']==cfg and isinstance(doc['tool_sha256'],str) and HEX.fullmatch(doc['tool_sha256']) and doc['activation_authorized'] is False,'UPDATE_STAGED_RECEIPT_IDENTITY')
+    need(set(doc)=={'schema','role','host','baseline_manifest_sha256','release','tool_sha256','services','config_sha256','retained','activation_authorized'} and sha(a.canonical(doc))==pin and doc['schema']==1 and doc['role']==role and doc['host']==m['HOSTS'][role][1] and doc['baseline_manifest_sha256']==sha(a.canonical(m)) and staged_release_matches(doc['release'],cfg) and isinstance(doc['tool_sha256'],str) and HEX.fullmatch(doc['tool_sha256']) and doc['activation_authorized'] is False,'UPDATE_STAGED_RECEIPT_IDENTITY')
     return doc
 
 
@@ -462,20 +474,26 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     import rehearsal,application_update_activation as act
     expected=a.migration_inventory(c,new['IMAGES']['app'])
     # Explicit read-only snapshot, bounded statement/lock time, no DDL or writes.
-    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+co.WORKLOAD_SQL+"; ROLLBACK;"
+    pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
+    workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else co.WORKLOAD_SQL
+    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+workload_sql+"; ROLLBACK;"
     lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
     ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
     ledger=a.ledger_compare(expected,json.loads(lines[2]),pending_names(cfg or {}))
     if cfg and cfg.get('migration_plan'):
         need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
-    counts=json.loads(lines[3]);need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
+    sample=json.loads(lines[3]);extra={}
+    if pending:
+        counts,proof=act.pending_workload_evidence(sample,pending);extra['pending_publication_evidence']=proof
+    else:counts=sample
+    need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
     c.receiver_check()
     if selected:
         rows=co.engine.catalog.inventory(new['HOSTS']['web'][1],new['PLATFORM_SYSTEM_ID'])
         commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
         policy=(cfg or {}).get('runtime_policy')
         c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
-    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.idle(counts),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected'}
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
 
 
 def prepare_infra(c,a,co,new,selected,plans,work):
@@ -532,7 +550,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' and (cfg.get('migration_plan') or cfg.get('runtime_policy')) else prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' and (cfg.get('migration_plan') or cfg.get('runtime_policy') or cfg.get('hosting_plan',{}).get('pendingPublications')) else prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
             if role=='web' and cfg.get('migration_plan'):
                 import rehearsal
                 # Rehearse before maintenance; never apply to the live database here.
@@ -667,6 +685,17 @@ def prepare_selftest():
         assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
         for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False))):
             query.return_value=value;reject(lambda:prepare_web(c,a,co,new,False,{},[]))
+        # New Web preparation binds a reviewed dormant operation using the
+        # same atomic snapshot as the migration ledger and all other counts.
+        reviewed={'project-fixture':'operation-fixture'}
+        cfg={'hosting_plan':{'pendingPublications':reviewed}}
+        row={'project_id':'project-fixture','operation_id':'operation-fixture','eligible':True,'fingerprint':'d'*64}
+        sample={'workloads':dict(counts,pending_publications=1),'pending':[row]}
+        query.return_value=result(values=sample)
+        out=prepare_web(c,a,co,new,False,{},[],cfg)
+        assert out['idle_sample'] is True and out['pending_publication_evidence']=={'project-fixture':{'operationId':'operation-fixture','sha256':'d'*64}}
+        assert 'hosted-resume:' in query.call_args.args[0][-1]
+        query.return_value=result(values=dict(sample,pending=[dict(row,eligible=False)]));reject(lambda:prepare_web(c,a,co,new,False,{},[],cfg))
     # Real infra preparation sequence uses isolated existing rehearsal helper,
     # never mutates the actual admission marker or executor inventory.
     with contextlib.ExitStack() as stack:

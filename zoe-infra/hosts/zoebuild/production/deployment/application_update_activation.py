@@ -21,6 +21,89 @@ def scope_ok(s):
     need(set(s)=={'schema','run_id','manifest_sha256','web_plan','infra_plan'} and s['schema']==1 and all(isinstance(s[k],str) and HEX.fullmatch(s[k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan')),'APP_ACTIVATION_SCOPE')
 def idle(v):
     return set(v)==COUNTS and all(type(x) is int and x>=0 for x in v.values()) and all(v[k]==0 for k in COUNTS-{'checkpoints'})
+
+
+def pending_aware_idle(counts,reviewed=None):
+    if not reviewed:return idle(counts)
+    # Only the explicitly reviewed pending intents are subtracted; all other
+    # activity counters remain subject to the original strict idle predicate.
+    return isinstance(counts,dict) and type(counts.get('pending_publications')) is int and counts['pending_publications']==len(reviewed) and idle(dict(counts,pending_publications=0))
+
+
+def pending_workload_sql(workload_sql):
+    # A single read-only statement observes counts and exact durable intents in
+    # the same PostgreSQL snapshot. No external identifiers are interpolated.
+    # updatedAt of the failed command is a probe heartbeat, not a mutation of
+    # its immutable operation identity; exclude ONLY that field from its hash.
+    return """WITH pending AS (
+ SELECT o."buildProjectId" AS project_id,o.id AS operation_id,
+ COALESCE(o."expectedGeneration"=0 AND o.action='publish' AND o."activationToken" IS NULL
+ AND o."targetSourceVersion">0 AND o."targetDeploymentId" IS NOT NULL
+ AND o."targetArtifactHash" ~ '^[a-f0-9]{64}$' AND o."targetObjectSha256" ~ '^[a-f0-9]{64}$'
+ AND r."buildProjectId"=o."buildProjectId" AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy'
+ AND r.status='failed' AND r."completedAt" IS NOT NULL
+ AND r."errorCode" IN ('HOSTED_PUBLICATION_RECONCILIATION_REQUIRED','HOSTED_PUBLICATION_HOSTED_RUNTIME_UNCONFIRMED')
+ AND r."sourceVersion"=o."targetSourceVersion" AND r.meta->>'kind'=r.provider
+ AND r.meta->>'projectId'=o."buildProjectId" AND r.meta->>'ownerId'=o."requestedByOwnerId"
+ AND r.meta->>'operationId'=o.id AND r.meta->>'expectedGeneration'='0'
+ AND r.meta->>'sourceVersion'=o."targetSourceVersion"::text AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'
+ AND b."buildProjectId"=o."buildProjectId" AND b.provider='zoebuild-hosted-production-database-v1' AND b.operation='migrate'
+ AND b.status='succeeded' AND b."completedAt" IS NOT NULL AND b."errorCode" IS NULL AND b."sourceVersion"=o."targetSourceVersion"
+ AND b.meta->>'kind'=b.provider AND b.meta->>'ownerId'=o."requestedByOwnerId" AND b.meta->>'operationId'=o.id
+ AND b.meta->>'deploymentId'=o."targetDeploymentId" AND b.meta->>'snapshotSha256'=r.meta->>'snapshotSha256'
+ AND b.meta->>'artifactHash'=o."targetArtifactHash" AND b.meta->>'objectSha256'=o."targetObjectSha256"
+ AND b.meta->>'runtime'='not-admitted' AND jsonb_typeof(b.meta->'databaseRequired')='boolean'
+ AND (h."buildProjectId" IS NULL OR (h.generation=0 AND h."deploymentId" IS NULL AND h."activationToken" IS NULL))
+ AND NOT EXISTS(SELECT 1 FROM public."BuildRun" q WHERE q.id='hosted-runtime:'||o.id)
+ AND (q.id IS NULL OR (q."buildProjectId"=o."buildProjectId" AND q.provider='zoebuild-hosted-publication-resume-v1' AND q.operation='deploy' AND q.status='failed' AND q."completedAt" IS NOT NULL AND q."errorCode"='HOSTED_RESUME_REVIEW_REQUIRED' AND q."sourceVersion"=o."targetSourceVersion" AND q.meta->>'ownerId'=o."requestedByOwnerId" AND q.meta->>'operationId'=o.id AND q.meta->>'objectSha256'=o."targetObjectSha256")),false) AS eligible,
+ encode(sha256(convert_to(jsonb_build_array(to_jsonb(o)-'supersededAt'-'supersededBy',to_jsonb(r)-'updatedAt',to_jsonb(b),to_jsonb(h),to_jsonb(q))::text,'UTF8')),'hex') AS fingerprint
+ FROM public."BuildHostedPublicationOperation" o
+ LEFT JOIN public."BuildRun" r ON r.id='hosted-command:'||encode(sha256(convert_to(o."buildProjectId",'UTF8')),'hex')
+ LEFT JOIN public."BuildRun" b ON b.id='hosted-db:'||o.id
+ LEFT JOIN public."BuildHostedActivation" h ON h."buildProjectId"=o."buildProjectId"
+ LEFT JOIN public."BuildRun" q ON q.id='hosted-resume:'||o.id
+ WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL ORDER BY o."buildProjectId",o.id LIMIT 129
+) SELECT json_build_object('workloads',("""+workload_sql+"""),'pending',COALESCE((SELECT json_agg(pending ORDER BY project_id,operation_id) FROM pending),'[]'::json))"""
+
+
+def pending_workload_evidence(sample,reviewed):
+    need(isinstance(sample,dict) and set(sample)=={'workloads','pending'},'ROUTINE_PENDING_WORKLOAD_FORMAT')
+    counts=sample['workloads'];rows=sample['pending']
+    need(isinstance(counts,dict) and set(counts)==COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'ROUTINE_PENDING_WORKLOAD_COUNTERS')
+    need(isinstance(rows,list) and len(rows)==counts['pending_publications']==len(reviewed),'ROUTINE_PENDING_PUBLICATION_COUNT_DRIFT')
+    evidence={}
+    for row in rows:
+        need(isinstance(row,dict) and set(row)=={'project_id','operation_id','eligible','fingerprint'},'ROUTINE_PENDING_PUBLICATION_FORMAT')
+        project=row['project_id'];operation=row['operation_id'];digest=row['fingerprint']
+        need(isinstance(project,str) and project not in evidence and reviewed.get(project)==operation and row['eligible'] is True and isinstance(digest,str) and HEX.fullmatch(digest),'ROUTINE_PENDING_PUBLICATION_NOT_DORMANT')
+        evidence[project]={'operationId':operation,'sha256':digest}
+    need(set(evidence)==set(reviewed),'ROUTINE_PENDING_PUBLICATION_SCOPE_DRIFT')
+    return counts,evidence
+
+
+def reviewed_pending(doc):return doc.get('release',{}).get('hosting_plan',{}).get('pendingPublications')
+
+
+def routine_workload_idle(co,doc):
+    reviewed=reviewed_pending(doc)
+    if not reviewed:return idle(co.workloads())
+    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+pending_workload_sql(co.WORKLOAD_SQL)+"; ROLLBACK;"
+    sample=json.loads(co.admin(sql))
+    counts,evidence=pending_workload_evidence(sample,reviewed)
+    need(evidence==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
+    return pending_aware_idle(counts,reviewed)
+
+
+def routine_hosting_snapshot(doc):
+    plan=doc.get('release',{}).get('hosting_plan')
+    if plan is None:return None
+    details=doc['evidence']['hosting_plan'];snapshot=details['admission_snapshot']
+    need(details['upgrade_mode']=='admission-only-controller' and isinstance(snapshot,dict) and sha(canonical(snapshot))==plan['admission_snapshot_sha256'],'ROUTINE_HOSTING_SNAPSHOT_DRIFT')
+    need(not snapshot or plan.get('pendingPublications'),'ROUTINE_HOSTING_PENDING_REVIEW_REQUIRED')
+    if plan.get('pendingPublications'):need(set(snapshot)==set(plan['pendingPublications']),'ROUTINE_HOSTING_PENDING_PROJECT_DRIFT')
+    return snapshot
+
+
 def validate_plan(doc,s,pin,cfg):
     need(HEX.fullmatch(pin) and sha(canonical(doc))==pin and doc['schema']==1 and doc['scope']==s and all(doc[k]==cfg[k] for k in ('baseline_code','prepare_tool_sha256','baseline_revision','release','candidate_image')) and doc['worker_release_check']=='passed' and doc['activation_authorized'] is False and set(doc['ledger'])=={'applied','pending'} and type(doc['ledger']['applied']) is int and doc['ledger']['applied']>=0 and doc['ledger']['pending']==[] and HEX.fullmatch(doc['prisma_schema_sha256']),'APP_ACTIVATION_PLAN_IDENTITY')
     need(tuple(x['name'] for x in doc['services'])==TARGETS,'APP_ACTIVATION_SERVICE_SCOPE')
@@ -254,11 +337,15 @@ def routine_prepared(m,cfg,pins,role):
             import rehearsal
             need(e['migration_manifest_sha256']==cfg['migration_plan']['candidate_inventory_sha256'],'ROUTINE_MIGRATION_MANIFEST_DRIFT')
             rehearsal.verify_routine_rehearsal(engine,a,m,cfg,doc['retained'],e['migration_rehearsal'])
+        reviewed=reviewed_pending(doc)
+        need(('pending_publication_evidence' in e)==bool(reviewed),'ROUTINE_PENDING_PUBLICATION_PREPARE_SCOPE')
+        if reviewed:
+            proof=e['pending_publication_evidence'];need(isinstance(proof,dict) and set(proof)==set(reviewed) and all(isinstance(row,dict) and set(row)=={'operationId','sha256'} and row['operationId']==reviewed[k] and isinstance(row['sha256'],str) and HEX.fullmatch(row['sha256']) for k,row in proof.items()),'ROUTINE_PENDING_PUBLICATION_PREPARE_EVIDENCE')
     else:
         need(e['admission_open'] is True and type(e['rootless_uid']) is int and e['rootless_uid']>0 and e['rootless_uid']==doc['retained']['rootless_uid'] and e['isolated_admission_lifecycle_rehearsal']==('passed' if selected else 'not-selected'),'ROUTINE_PREPARE_INFRA_EVIDENCE')
     need(('hosting_plan' in e)==(role=='infra' and bool(cfg.get('hosting_plan'))),'ROUTINE_HOSTING_PREPARE_SCOPE')
     if role=='infra' and cfg.get('hosting_plan'):
-        h=e['hosting_plan'];need(h['upgrade_mode']=='admission-only-controller' and h['candidate_policy']['resourceBudget']==cfg['hosting_plan']['resourceBudget'] and sha(canonical(h['admission_snapshot']))==cfg['hosting_plan']['admission_snapshot_sha256'],'ROUTINE_HOSTING_PREPARE_EVIDENCE')
+        h=e['hosting_plan'];need(h['upgrade_mode']=='admission-only-controller' and h['candidate_policy']['resourceBudget']==cfg['hosting_plan']['resourceBudget'] and sha(canonical(h['admission_snapshot']))==cfg['hosting_plan']['admission_snapshot_sha256'],'ROUTINE_HOSTING_PREPARE_EVIDENCE');routine_hosting_snapshot(doc)
     return doc
 
 
@@ -293,7 +380,8 @@ def routine_live(m,cfg,role,doc):
             else:
                 h=doc['retained']['prisma_schema_and_migrations_sha256']
                 need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans)}),'ROUTINE_SCHEMA_DRIFT')
-                evidence=app.prepare_web(c,a,co,new,False,configs,plans)
+                evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg) if reviewed_pending(doc) else app.prepare_web(c,a,co,new,False,configs,plans)
+            if reviewed_pending(doc):need(evidence['pending_publication_evidence']==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
             need(all(evidence[k]==doc['evidence'][k] for k in ('platform_system_id','migration_manifest_sha256','ledger','receiver_source_parity')),'ROUTINE_LEDGER_DRIFT')
             result={'idle':evidence['idle_sample'],'workloads':evidence['workloads_sample'],'ledger':evidence['ledger']}
         else:
@@ -559,13 +647,14 @@ def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
     pairs=co.rehearsal.routine_preservation_sql(plan)+[(co.rehearsal.FINGERPRINT,co.rehearsal.FINGERPRINT),(CHECKPOINT_SQL,CHECKPOINT_SQL)]
     co.rehearsal.routine_schema_preconditions(co.admin,plan)
     before=[co.admin(x) for x,y in pairs]
-    fence();need(all(co.stopped(routine_row(c,co,doc,n)) for n in (co.WEB,co.WORKER,co.RECEIVER,co.AUTH)) and idle(co.workloads()),'ROUTINE_MIGRATION_WRITER_FENCE')
+    fence();need(all(co.stopped(routine_row(c,co,doc,n)) for n in (co.WEB,co.WORKER,co.RECEIVER,co.AUTH)) and routine_workload_idle(co,doc),'ROUTINE_MIGRATION_WRITER_FENCE')
     routine_ledger(c,co,a,new,doc);record('platform-migration-intent',{'pending':plan['pending'],'backup':backup});fence()
     result=subprocess.run(co.ops.migration_command(c,new),input=credential.strip()+b'\n',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600);del credential
     need(result.returncode==0,'ROUTINE_PRISMA_FAILED_RECONCILE_LEDGER_NO_AUTO_RETRY')
     routine_ledger(c,co,a,new,doc,applied=True);co.rehearsal.routine_postconditions(co.admin,plan,True)
     co.rehearsal.routine_runtime_privileges(co.admin,plan,roles)
     need([co.admin(y) for x,y in pairs]==before,'ROUTINE_MIGRATION_PRESERVATION_CHANGED')
+    if reviewed_pending(doc):need(routine_workload_idle(co,doc),'ROUTINE_MIGRATION_PENDING_PUBLICATION_CHANGED')
     record('platform-migrations-applied',{'count':len(plan['pending']),'pending':plan['pending']})
 
 
@@ -573,13 +662,15 @@ def routine_rollback_migration_guard(v):
     need(not any(e['event'] in ('platform-migration-intent','platform-migrations-applied') for e in v['events']),'ROUTINE_MIGRATION_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
 
 
-def routine_wait_idle(co,timeout=180):
+def routine_wait_idle(co,doc,timeout=180):
     deadline=time.monotonic()+timeout
-    while not idle(co.workloads()):need(time.monotonic()<deadline,'ROUTINE_WEB_DRAIN_TIMEOUT');time.sleep(3)
+    while not routine_workload_idle(co,doc):need(time.monotonic()<deadline,'ROUTINE_WEB_DRAIN_TIMEOUT');time.sleep(3)
 
 
 def routine_executor(c,co,a,m,doc):
-    user,executor=a.rootless(c,'zoebuild-exec');need(user.pw_uid==doc['evidence']['rootless_uid'],'ROUTINE_EXECUTOR_UID');co.infra_idle(m)
+    user,executor=a.rootless(c,'zoebuild-exec');need(user.pw_uid==doc['evidence']['rootless_uid'],'ROUTINE_EXECUTOR_UID');snapshot=routine_hosting_snapshot(doc)
+    if snapshot is None:co.infra_idle(m)
+    else:co.infra_idle(m,snapshot)
     need(not c.snapshot(executor),'ROUTINE_EXECUTOR_BUSY')
 
 
@@ -601,7 +692,9 @@ def routine_preview_inventory_sample(c,co,admission,a,app,new,doc,row,opened,all
     need(admission.old_path(row)==admission.HOST,'ROUTINE_PREVIEW_GATE_PATH')
     user,executor=a.rootless(c,'zoebuild-exec');app.verify_executor_socket(user)
     need(user.pw_uid==doc['evidence']['rootless_uid'],'ROUTINE_EXECUTOR_UID')
-    co.infra_hosted_idle(new)
+    snapshot=routine_hosting_snapshot(doc)
+    if snapshot is None:co.infra_hosted_idle(new)
+    else:co.infra_hosted_idle(new,snapshot)
     before=c.snapshot(executor);v=admission.old_counters(c,row,opened)
     if not admission.preview_only_snapshot(v,opened):return None
     if c.snapshot(executor)!=before:raise PreviewInventoryChanged()
@@ -768,9 +861,9 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     js="const s=require('fs').readFileSync('scripts/zoebuild-generation-worker.cjs','utf8');if(!s.includes('SIGTERM')||!s.includes('ZOEBUILD_GENERATION_WORKER=STOPPED')||!s.includes('await worker.stop()'))process.exit(1)"
     co.command(c.D+['exec',w['Id'],'node','-e',js],20)
     # The Web stays fenced until compatible private dependencies and Runner are healthy.
-    record('maintenance-started');co.stop_old(new,co.WEB,record);routine_wait_idle(co);co.stop_old(new,co.WORKER,record)
+    record('maintenance-started');co.stop_old(new,co.WEB,record);routine_wait_idle(co,doc);co.stop_old(new,co.WORKER,record)
     co.stop_old(new,co.RECEIVER,record);co.stop_old(new,co.AUTH,record)
-    need(all(co.stopped(routine_row(c,co,doc,n)) for n in stopped_names) and idle(co.workloads()),'ROUTINE_WEB_NOT_FENCED')
+    need(all(co.stopped(routine_row(c,co,doc,n)) for n in stopped_names) and routine_workload_idle(co,doc),'ROUTINE_WEB_NOT_FENCED')
     retained=checkpoint(co);routine_save(d,v,checkpoint=retained);record('checkpoint-before',retained);routine_ledger(c,co,a,new,doc)
     routine_remote_phase(d,m,s,'fence',record)
     def fence(expected='fenced'):
@@ -791,7 +884,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
             if name==co.AUTH:co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
         elif name==co.AUTH:routine_start_original(c,co,doc,name,record)
     routine_start_original(c,co,doc,co.RECEIVER,record);ready()
-    need(idle(co.workloads()) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
+    need(routine_workload_idle(co,doc) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
     need(routine_healthy(routine_row(c,co,doc,co.AUTH,'candidate' if selected else 'old',v)),'ROUTINE_DEPENDENCY_HEALTH')
     routine_remote_phase(d,m,s,'open',record)
     def opened():fence('opened')
@@ -854,9 +947,9 @@ def routine_capture_early_checkpoint(d,m,cfg,pins,role,s,doc,v):
     rows=routine_early_stop_rows(c,co,doc,names,v)
     print('EARLY_STOP_ORIGINAL_SERVICES='+json.dumps(rows,sort_keys=True),flush=True)
     need(not rows[-1]['running'],'EARLY_STOP_AUTHORITY_STILL_RUNNING_NO_FORCE')
-    need(idle(co.workloads()),'EARLY_STOP_WORKLOAD_BUSY');routine_ledger(c,co,a,new,doc)
+    need(routine_workload_idle(co,doc),'EARLY_STOP_WORKLOAD_BUSY');routine_ledger(c,co,a,new,doc)
     retained=checkpoint(co)
-    need(routine_early_stop_rows(c,co,doc,names,v)==rows and idle(co.workloads()) and checkpoint(co)==retained,'EARLY_STOP_EVIDENCE_CHANGED')
+    need(routine_early_stop_rows(c,co,doc,names,v)==rows and routine_workload_idle(co,doc) and checkpoint(co)==retained,'EARLY_STOP_EVIDENCE_CHANGED')
     # Persist the archived original journal and the checkpoint/event together
     # before submission. A crash here leaves an ordinary blocked rollback
     # with a truthful post-stop fingerprint, never a fake pre-stop receipt.
@@ -993,7 +1086,7 @@ def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
         return routine_row(c,co,doc,name,'candidate' if name in v.get('containers',{}) else 'old',v)
     def public_fence():
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names);need(co.stopped(current(co.WEB)),'ROUTINE_RESTORE_PUBLIC_NOT_FENCED')
-    public_fence();need(idle(co.workloads()) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_CHECKPOINT_OR_WORKLOAD_CHANGED');routine_ledger(c,co,a,new,doc)
+    public_fence();need(routine_workload_idle(co,doc) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_CHECKPOINT_OR_WORKLOAD_CHANGED');routine_ledger(c,co,a,new,doc)
     remote=routine_rpc(d,m,s);need(remote['status'] in ('new','fenced','ready','opened','drain-aborted') and not remote['active'],'ROUTINE_RESTORE_REMOTE_OUTCOME_REVIEW')
     routine_recheck_early_stop(d,c,co,doc,v,remote)
     # Every current service must be an exact journaled candidate or the
@@ -1005,7 +1098,7 @@ def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
         row=current(name)
         if row['State']['Running']:
             current_manifest=copy.deepcopy(new);current_manifest['SERVICES'][name].update(id=row['Id'],image_id=row['Image']);co.stop_old(current_manifest,name,record)
-    need(idle(co.workloads()) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_DRAIN_CHANGED')
+    need(routine_workload_idle(co,doc) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_DRAIN_CHANGED')
     original_remote=remote['status'] in ('new','drain-aborted')
     if not original_remote:routine_remote_phase(d,m,s,'restore',record)
     def fence():
@@ -1027,7 +1120,7 @@ def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
             row=restored_row(name);co.ops.start_prepared(c,doc,co.service(doc,name),row['Id'],'rollback',guard,record);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
         else:routine_start_original(c,co,doc,name,record)
     start(co.AUTH,lambda:restored_fence(expected));routine_start_original(c,co,doc,co.RECEIVER,record)
-    need(idle(co.workloads()) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_CHECKPOINT_CHANGED');routine_ledger(c,co,a,new,doc)
+    need(routine_workload_idle(co,doc) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_CHECKPOINT_CHANGED');routine_ledger(c,co,a,new,doc)
     if expected=='restored':routine_remote_phase(d,m,s,'restore-open',record);expected='rolled-back'
     start(co.WORKER,lambda:restored_fence(expected));start(co.WEB,lambda:restored_fence(expected))
     engine.health('web');routine_retained(c,doc,stopped_names);routine_ledger(c,co,a,new,doc);need(routine_rpc(d,m,s)['status']==expected,'ROUTINE_RESTORE_FINAL_INFRA')
@@ -1344,6 +1437,18 @@ def routine_preview_maintenance_selftest():
         child['RestartCount']=0
         with patch.object(c,'snapshot',return_value={}):
             v['previews'].update(active=0,totalReserved=0,closing=0);assert sample(False,initial['inventory'])['idle']
+    # Exercise the real maintenance adapters with a pinned admission-only
+    # plan. A nonempty namespace remains forbidden for ordinary updates.
+    snapshot={'project-fixture':{'admission.json':'a'*64}}
+    doc['release']={'hosting_plan':{'admission_snapshot_sha256':sha(canonical(snapshot)),'pendingPublications':{'project-fixture':'operation-fixture'}}}
+    doc['evidence']['hosting_plan']={'upgrade_mode':'admission-only-controller','admission_snapshot':snapshot}
+    v['admissionOpen']=True;v['previews'].update(active=0,totalReserved=0,closing=0)
+    with patch.object(admission,'old_path',return_value=admission.HOST),patch.object(admission,'old_counters',return_value=v),patch.object(c,'snapshot',return_value={}),patch.object(co,'infra_hosted_idle') as guard:
+        assert sample()['idle'];guard.assert_called_once_with({},snapshot)
+        doc['evidence']['hosting_plan']['admission_snapshot']={'unexpected':{}}
+        try:sample()
+        except RuntimeError as e:assert str(e)=='ROUTINE_HOSTING_SNAPSHOT_DRIFT'
+        else:raise AssertionError('unreviewed hosting snapshot accepted')
     print('ROUTINE_PREVIEW_MAINTENANCE_SELF_TEST=PASS (preview-only readiness, busy/unknown/quarantine denial, stopped cleanup, exact drift, true zero; no host access)')
 
 
@@ -1458,6 +1563,26 @@ def routine_selftest():
     with patch.object(peer,'capture_public_key',return_value=key),contextlib.redirect_stdout(io.StringIO()):
         routine_peer_local(remote,m,cfg,pins,tool,'bind');assert [r for r,_,_ in calls]==['infra','infra','web'];assert all(s['run_id'] in cmd for _,cmd,tty in calls if tty)
         calls.clear();routine_peer_local(remote,m,cfg,pins,tool,'revoke');assert len(calls)==1 and calls[0][0]=='infra' and calls[0][1].endswith(' revoke')
+    # Admission-only maintenance must never clear or complete a journal.
+    reviewed={'project-fixture':'operation-fixture'};counts={k:0 for k in COUNTS};counts.update(pending_publications=1,checkpoints=6)
+    row={'project_id':'project-fixture','operation_id':'operation-fixture','eligible':True,'fingerprint':'e'*64}
+    sample={'workloads':counts,'pending':[row]};_,proof=pending_workload_evidence(sample,reviewed)
+    doc={'release':{'hosting_plan':{'pendingPublications':reviewed}},'evidence':{'pending_publication_evidence':proof}}
+    q=Mock();q.WORKLOAD_SQL='SELECT NULL';q.admin.return_value=json.dumps(sample)
+    assert not idle(counts) and routine_workload_idle(q,doc)
+    sql=q.admin.call_args.args[0];assert 'READ ONLY' in sql and 'ROLLBACK;' in sql and 'hosted-resume:' in sql and 'hosted-runtime:' in sql and 'not-admitted' in sql and 'updatedAt' in sql and 'LIMIT 129' in sql
+    for k in COUNTS-{'pending_publications','checkpoints'}:
+        q.admin.return_value=json.dumps(dict(sample,workloads=dict(counts,**{k:1})));assert not routine_workload_idle(q,doc)
+    for bad in (dict(sample,pending=[]),dict(sample,pending=[dict(row,eligible=False)]),dict(sample,pending=[dict(row,operation_id='other')]),dict(sample,pending=[dict(row,project_id='other')]),dict(sample,pending=[dict(row,fingerprint='f'*64)]),dict(sample,workloads=dict(counts,pending_publications=2)),dict(sample,workloads=dict(counts,running_runs=False))):
+        q.admin.return_value=json.dumps(bad);reject(lambda:routine_workload_idle(q,doc))
+    q.workloads.return_value=counts;assert not routine_workload_idle(q,{})
+    _,plain_cfg,_,_=fixture('web');plain_cfg=app.stage_arguments(plain_cfg['release'],plain_cfg['app'],None,hosting=h)
+    reviewed_cfg=copy.deepcopy(plain_cfg);reviewed_cfg['hosting_plan']['pendingPublications']=reviewed
+    assert app.reviewed_hosting_plan(reviewed_cfg['hosting_plan'])==reviewed_cfg['hosting_plan'] and app.staged_release_matches(plain_cfg,reviewed_cfg)
+    assert not app.staged_release_matches(dict(plain_cfg,release='0'*40),reviewed_cfg)
+    assert not app.staged_release_matches(dict(plain_cfg,hosting_plan=dict(plain_cfg['hosting_plan'],admission_snapshot_sha256='0'*64)),reviewed_cfg)
+    for bad in ({},{'bad!':'operation-fixture'},{'project-fixture':'bad!'}, {'project-one':'same-operation','project-two':'same-operation'}):reject(lambda:app.reviewed_hosting_plan(dict(plain_cfg['hosting_plan'],pendingPublications=bad)))
+    print('ROUTINE_ADMITTED_PENDING_MAINTENANCE_SELF_TEST=PASS (exact reviewed dormant intent, drift and busy workload denials, staging scope; mocked PostgreSQL)')
     print('ROUTINE_UPDATE_BINDING_SELF_TEST=PASS (four scopes, receipt and live drift, package integrity, restricted read-only peer, exact revocation; no host access)')
 
 

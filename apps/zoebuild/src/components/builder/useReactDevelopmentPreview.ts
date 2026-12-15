@@ -10,7 +10,7 @@ import { developmentCapacityFailure, developmentFailureRequestId } from "@/lib/b
 import { requestSavedPreviewDependencyPreparation } from "@/lib/build/sharedPreviewDependencyPreparation";
 import { createDevelopmentPreviewBrowserSession, type DevelopmentBrowserSession } from "@/lib/build/reactPreviewDevelopmentBrowserSession";
 import { createDevelopmentPreviewEditorLifecycle } from "@/lib/build/reactPreviewDevelopmentEditorLifecycle";
-import { createDevelopmentHmrBrowserSocket } from "@/lib/build/reactPreviewDevelopmentHmrBrowserSocket";
+import { createDevelopmentHmrBrowserSocket, DevelopmentHmrBrowserSocketError } from "@/lib/build/reactPreviewDevelopmentHmrBrowserSocket";
 import { createDevelopmentHmrIframeBridge } from "@/lib/build/reactPreviewDevelopmentHmrIframeBridge";
 import {
   createDevelopmentHmrRotationCoordinator,
@@ -445,15 +445,16 @@ export function useReactDevelopmentPreview(input: Readonly<{
     let connecting:BrowserSocket|null=null;
     let retryTimer:number|null=null;
     let rotationDeferred=false;
-    const scheduleRecovery=(reason:string,attempt:number,candidate:BrowserSocket)=>{
+    const scheduleRecovery=(reason:string,attempt:number,candidate:BrowserSocket,requiresReadmission=false)=>{
       if(disposed)return;
-      const decision=rotation.recordFailure(attempt,candidate);
+      const decision=rotation.recordFailure(attempt,candidate,requiresReadmission);
       if(!decision.handled)return;
       candidate.close();
       if(decision.retainedActive){
         diagnostic(`${reason}_rotation_retry_${decision.attempt}`);
         // Never mark a transport gap while the previous stream is live.
         // Its lifetime/close callback still owns actual recovery.
+        if(!decision.retry&&retryTimer!==null){window.clearTimeout(retryTimer);retryTimer=null;}
         if(decision.retry&&decision.delayMs!==null&&retryTimer===null)retryTimer=window.setTimeout(()=>{retryTimer=null;void connect();},decision.delayMs);
         return;
       }
@@ -471,6 +472,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
         return;
       }
       if(!decision.retry || decision.delayMs===null) {
+        if(retryTimer!==null){window.clearTimeout(retryTimer);retryTimer=null;}
         requestDevelopmentRecovery(reason);
         return;
       }
@@ -513,7 +515,9 @@ export function useReactDevelopmentPreview(input: Readonly<{
           bridge.push(frame);
         },
         onStatus:status=>{
-          if ((status==="disconnected" || status==="unavailable") && !disposed)
+          // connect() failures are classified in its catch below. Only a
+          // previously opened stream may report an asynchronous disconnect.
+          if (status==="disconnected" && !disposed)
             scheduleRecovery("socket_"+status,attempt,next);
         },
       });
@@ -536,9 +540,10 @@ export function useReactDevelopmentPreview(input: Readonly<{
         }
         promoted.retired?.close();
         markMeaningfulRecovery();
-      } catch {
+      } catch (error) {
         next.close();
-        if (!disposed) scheduleRecovery("socket_connect_failed",attempt,next);
+        const readmit=error instanceof DevelopmentHmrBrowserSocketError && error.requiresPreviewReadmission;
+        if (!disposed) scheduleRecovery(readmit?"hmr_ticket_readmission_required":"socket_connect_failed",attempt,next,readmit);
       } finally {connecting=null;}
     };
     const wake=()=>{

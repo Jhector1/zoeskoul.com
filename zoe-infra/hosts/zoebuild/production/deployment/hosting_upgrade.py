@@ -79,7 +79,7 @@ def assert_empty(c,m):
     projects=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects';need(not projects.is_symlink() and (not projects.exists() or (projects.is_dir() and not any(projects.iterdir()))),'HOSTING_UPGRADE_PROJECTS_OCCUPIED')
     return p,d
 
-def admission_only_snapshot(home,uid):
+def admission_only_snapshot(home,uid,expected_operations=None):
     """Exact first-publication namespace evidence for a controller-only
     replacement. Existing released containers (including retained DB relays
     with immutable /code mounts), grants and pending replacements are outside
@@ -97,7 +97,8 @@ def admission_only_snapshot(home,uid):
         for k,x in pairs:need(k not in v,'HOSTING_ADMITTED_JSON_DUPLICATE');v[k]=x
         return v
     for path in (home/'.zoeskoul',base,parent):
-        if not os.path.lexists(path):return {}
+        if not os.path.lexists(path):
+            need(not expected_operations,'HOSTING_ADMITTED_OPERATION_SCOPE');return {}
         directory(path)
     result={}
     fields={'admission.json','activation.lock','fenced-mode-v1','fenced-active-v1.json'}
@@ -111,7 +112,9 @@ def admission_only_snapshot(home,uid):
         need(set(e)=={'host','operation','snapshotSha256','databaseRequired'} and set(op)=={'operationId','projectId','expectedGeneration','action','target'} and op['projectId']==project.name and op['expectedGeneration']=='0' and op['action']=='publish','HOSTING_ADMITTED_OPERATION_SCOPE')
         # Full schema/hostname/image validation is performed by the canonical
         # controller guard during candidate validation, not reimplemented here.
+        if expected_operations is not None:need(expected_operations.get(project.name)==op['operationId'],'HOSTING_ADMITTED_REVIEWED_OPERATION_MISMATCH')
         result[project.name]={n:sha(data) for n,data in raw.items()}
+    if expected_operations is not None:need(set(result)==set(expected_operations),'HOSTING_ADMITTED_REVIEWED_PROJECT_MISMATCH')
     return result
 
 
@@ -158,7 +161,8 @@ def old_controller_pins(path):
 def prepare_admitted_plan(c,m,bundle,settings):
     """Read-only live binding; identical plan required before mutation."""
     reviewed_plan(settings);p,d=activation.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'] and not c.snapshot(d),'HOSTING_ADMITTED_EXECUTOR_OCCUPIED')
-    snapshot=admission_only_snapshot(p.pw_dir,p.pw_uid)
+    snapshot=admission_only_snapshot(p.pw_dir,p.pw_uid,settings.get('pendingPublications'))
+    need(not snapshot or settings.get('pendingPublications'),'HOSTING_ADMITTED_PENDING_REVIEW_REQUIRED')
     need(sha(json.dumps(snapshot,sort_keys=True,separators=(',',':')).encode())==settings['admission_snapshot_sha256'],'HOSTING_ROUTINE_SNAPSHOT_PIN')
     safe_file(bundle,(0,));need(bundle.stat().st_size<=2097152 and sha(bundle.read_bytes())==settings['bundle_sha256'],'HOSTING_ROUTINE_BUNDLE_PIN')
     with tarfile.open(bundle,'r:gz') as t:
@@ -370,6 +374,8 @@ def selftest():
         for name,raw in [('admission.json',json.dumps(e).encode()),('fenced-mode-v1',b'fenced-v1\n'),('fenced-active-v1.json',json.dumps(state).encode()),('activation.lock',b'')]:
             q=project/name;q.write_bytes(raw);q.chmod(0o600)
         snapshot=admission_only_snapshot(home,os.getuid());assert set(snapshot)=={project.name} and snapshot[project.name]['admission.json']==sha((project/'admission.json').read_bytes())
+        assert admission_only_snapshot(home,os.getuid(),{project.name:'operation-fixture'})==snapshot
+        for bad in ({},{project.name:'different'},{project.name:'operation-fixture','another-project':'other-operation'}):reject(lambda:admission_only_snapshot(home,os.getuid(),bad))
         for name in ('pending-admission.json','runtime-grants','a'*64):
             q=project/name;q.mkdir();reject(lambda:admission_only_snapshot(home,os.getuid()));q.rmdir()
         q=project/'fenced-active-v1.json';q.write_text(json.dumps(dict(state,fence='1')));reject(lambda:admission_only_snapshot(home,os.getuid()));q.write_text(json.dumps(state))

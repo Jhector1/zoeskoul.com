@@ -251,7 +251,8 @@ function CustomDomainSettings({projectId,locale}:{projectId:string;locale:string
   <p>Connect a domain you already own. ZoeBuild does not register or transfer domains.</p>
   <label>Domain name<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="www.example.com" value={hostname} disabled={busy||!providerAvailable||!connectAllowed} onChange={event=>setHostname(event.target.value)} /></label>
   {!providerAvailable?<p role="status">Custom-domain provider activation is not available yet.</p>:null}
-  {denialCode? <p><a href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> to enable custom domains.</p>:null}
+  {providerAvailable&&denialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"?<p><a href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> to enable custom domains.</p>:null}
+  {providerAvailable&&denialCode==="BUILDER_V1_ACCESS_UNAVAILABLE"?<p role="status">Your domain eligibility could not be confirmed. Refresh and try again.</p>:null}
   {error?<p role="alert">{error}</p>:null}{message?<p role="status">{message}</p>:null}
   <button type="submit" className={styles.control} disabled={busy||!providerAvailable||!connectAllowed||!hostname.trim()}>{busy?"Connecting…":"Connect domain"}</button>
  </form>;

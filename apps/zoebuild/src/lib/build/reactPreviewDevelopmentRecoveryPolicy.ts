@@ -88,9 +88,10 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
   let closed = false;
   let failedCandidate=0;
   let rotationFailures=0;
+  let readmissionAfterActive=false;
 
   function beginAttempt() {
-    if (closed) return null;
+    if (closed || readmissionAfterActive) return null;
     latestCandidate = ++sequence;
     return latestCandidate;
   }
@@ -102,14 +103,15 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
     rotationFailures=0;
     return {accepted: true, retired} as const;
   }
-  function recordFailure(id: number, socket: T): DevelopmentSocketFailure {
+  function recordFailure(id: number, socket: T, requiresReadmission=false): DevelopmentSocketFailure {
     if (closed || id===failedCandidate)
       return {handled:false,retry:false,attempt:failures,delayMs:null,retainedActive:Boolean(active)};
     if (active && (active.id !== id || active.socket !== socket)) {
       if(id!==latestCandidate || id===active.id)return {handled:false,retry:false,attempt:failures,delayMs:null,retainedActive:true};
       failedCandidate=id;
       rotationFailures++;
-      const retry=rotationFailures<=input.maxFailures;
+      if(requiresReadmission)readmissionAfterActive=true;
+      const retry=!readmissionAfterActive&&rotationFailures<=input.maxFailures;
       return {handled:true,retry,attempt:rotationFailures,delayMs:retry?Math.min(input.maxDelayMs,input.baseDelayMs*2**Math.max(0,rotationFailures-1)):null,retainedActive:true};
     }
     if (!active && id !== latestCandidate)
@@ -117,7 +119,9 @@ export function createDevelopmentHmrRotationCoordinator<T extends ClosableSocket
     if(id===latestCandidate)failedCandidate=id;
     if (active?.id === id && active.socket === socket) active = null;
     failures++;
-    const retry = failures <= input.maxFailures;
+    const retry = !requiresReadmission && !readmissionAfterActive && failures <= input.maxFailures;
+    // A denied lease requires the existing fresh admission handoff.
+    if(requiresReadmission)readmissionAfterActive=true;
     return {
       handled:true,retry,attempt:failures,
       delayMs:retry ? Math.min(input.maxDelayMs,

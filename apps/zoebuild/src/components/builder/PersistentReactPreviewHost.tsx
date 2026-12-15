@@ -108,16 +108,28 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
 
   useLayoutEffect(()=>{
     if (!activeTarget) { setRect(null); return; }
-    const measure=()=>setRect(rectOf(activeTarget));
-    measure();
-    const observer=new ResizeObserver(measure);
+    let scheduled:number|null=null;
+    const measure=()=>{
+      const next=rectOf(activeTarget);
+      // Scroll, resize and ResizeObserver can report identical geometry.
+      // Preserve the state reference rather than re-rendering the preview.
+      setRect(previous=>previous&&previous.top===next.top&&previous.left===next.left&&
+        previous.width===next.width&&previous.height===next.height?previous:next);
+    };
+    const scheduleMeasure=()=>{
+      if(scheduled!==null)return;
+      scheduled=window.requestAnimationFrame(()=>{scheduled=null;measure();});
+    };
+    measure(); // Initial panel switch is measured before paint.
+    const observer=new ResizeObserver(scheduleMeasure);
     observer.observe(activeTarget);
-    window.addEventListener("resize",measure);
-    window.addEventListener("scroll",measure,true);
+    window.addEventListener("resize",scheduleMeasure);
+    window.addEventListener("scroll",scheduleMeasure,true);
     return ()=>{
       observer.disconnect();
-      window.removeEventListener("resize",measure);
-      window.removeEventListener("scroll",measure,true);
+      if(scheduled!==null)window.cancelAnimationFrame(scheduled);
+      window.removeEventListener("resize",scheduleMeasure);
+      window.removeEventListener("scroll",scheduleMeasure,true);
     };
   },[activeTarget]);
 

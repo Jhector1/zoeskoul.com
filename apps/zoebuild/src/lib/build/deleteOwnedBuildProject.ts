@@ -72,7 +72,7 @@ export async function assessOwnedBuildProjectDeletion(
       tx.buildMediaAsset.count({where:projectScope}),
       tx.buildArtifact.count({where:projectScope}),
       tx.connectorProjectBinding.count({where:projectScope}),
-      tx.buildHostedPublicationOperation.count({where:{...projectScope,completedAt:null}}),
+      tx.buildHostedPublicationOperation.count({where:{...projectScope,completedAt:null,supersededBy:null}}),
       // Preserve ambiguous dispatch/import and funding evidence. Do not infer
       // remote absence from a failed UI operation or an expired polling lease.
       tx.buildMediaGenerationJob.count({where:{...projectScope,OR:[

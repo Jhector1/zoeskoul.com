@@ -16,6 +16,13 @@ describe("ZoeBuild persistent React preview host",()=>{
   expect(host).toContain("activeSlotId");
  });
 
+ it("coalesces geometry updates and preserves the iframe when coordinates are unchanged",()=>{
+  expect(host).toContain("window.requestAnimationFrame");
+  expect(host).toContain("window.cancelAnimationFrame(scheduled)");
+  expect(host).toContain("previous.width===next.width&&previous.height===next.height?previous:next");
+  expect(host).toContain("measure(); // Initial panel switch is measured before paint.");
+ });
+
  it("parks browser state for the runner ten-minute idle window",()=>{
   expect(host).toContain("10 * 60_000");
   expect(host).toContain('"hidden"');

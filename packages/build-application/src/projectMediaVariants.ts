@@ -1,5 +1,5 @@
 import {BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,planBuildMediaOptimization,type BuildMediaOptimizationPlan,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-contracts";
-import {authorizeBuildMediaOwner,assertBuildMediaImageSignature,readPrivateBuildMedia,BuildMediaStorageError,type BuildMediaPrivateObjectStore} from "./projectMediaStorage";
+import {authorizeBuildMediaOwner,assertBuildMediaImageSignature,readPrivateBuildMedia,readPrivateBuildMediaForLocalVariant,BuildMediaStorageError,type BuildMediaPrivateObjectStore} from "./projectMediaStorage";
 import type {BuildMediaOptimizationOutput} from "./cloudflareMediaOptimizer";
 
 export type BuildMediaVariantRecord=Readonly<{
@@ -56,7 +56,7 @@ export async function readPrivateBuildMediaVariant(input:Input){
 /** Commit a trusted provider result only after source integrity and independent decoding.
  * The same profile is immutable: conflicting bytes never replace the winning row/object.
  * Paid dispatch coordination belongs to a separate durable lease before transformation. */
-export async function commitPrivateBuildMediaVariant(input:Input&Readonly<{candidate:BuildMediaOptimizationOutput;inspector:BuildMediaVariantInspector}>){
+export async function commitPrivateBuildMediaVariant(input:Input&Readonly<{candidate:BuildMediaOptimizationOutput;inspector:BuildMediaVariantInspector;localOriginal?:true}>){
   const plan=await authorizedPlan(input);
   const {source,profile,variantIdentity,profileId}=plan;
   const candidate=input.candidate;
@@ -68,7 +68,7 @@ export async function commitPrivateBuildMediaVariant(input:Input&Readonly<{candi
     if(previous.sha256!==candidate.sha256||previous.providerId!==candidate.providerId)return fail("BUILD_MEDIA_VARIANT_IMMUTABLE_CONFLICT");
     return (await verifiedBytes(input,previous,plan)).variant;
   }
-  const original=await readPrivateBuildMedia(input);
+  const original=await (input.localOriginal?readPrivateBuildMediaForLocalVariant(input):readPrivateBuildMedia(input));
   if(!original||original.asset.sha256!==source.sha256||original.asset.id!==source.id)return fail("BUILD_MEDIA_VARIANT_SOURCE_MISMATCH");
   if(profile.mimeType==="video/mp4"){
     if(String.fromCharCode(...bytes.subarray(4,8))!=="ftyp")return fail("BUILD_MEDIA_VARIANT_SIGNATURE_INVALID");

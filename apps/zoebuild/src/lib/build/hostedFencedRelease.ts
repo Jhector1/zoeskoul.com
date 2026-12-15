@@ -54,7 +54,7 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
   const state=await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:filter,select:{hostedActivation:{select:{generation:true}}}});
     need(p,"FENCED_PROJECT_DENIED");
-    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null}});
+    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null}});
     return {generation:p.hostedActivation?.generation??0n,pending};
   },{isolationLevel:"RepeatableRead"});
   if(state.pending){
@@ -75,7 +75,7 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
 /** A ready target is verified build material, not proof of active serving.
  * Never modify an existing artifact/deployment to force identity equality. */
 function assertStandaloneHostingActivationReady():void { throw new Error("BUILD_STANDALONE_HOSTING_NOT_READY"); }
-export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies?:HostedDependencySource,operationId=randomUUID() as string){
+export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies?:HostedDependencySource,operationId=randomUUID() as string,supersedes?:string){
   need(ID.test(operationId),"FENCED_OPERATION_ID_INVALID");
   const production=productionHostedSelection(s.projectId,process.env);
   if(!production)assertStandaloneHostingActivationReady();
@@ -84,7 +84,8 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
   await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:{...filter,codeProject:{...filter.codeProject,currentVersion:ref.sourceVersion}},select:{hostedActivation:{select:{generation:true}}}});
     need(p&&(p.hostedActivation?.generation??0n)===generation,"FENCED_SOURCE_OR_GENERATION_CHANGED");
-    need(!await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null},select:{id:true}}),"FENCED_OPERATION_PENDING");
+    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}});
+    need(supersedes?generation===0n&&pending?.id===supersedes:!pending,"FENCED_OPERATION_PENDING");
     const data={buildProjectId:s.projectId,sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,kind:ref.kind,provider:HOSTED_RUNTIME_PROVIDER,outputPath:ref.objectKey,fileCount:ref.artifactFiles,totalBytes:ref.artifactBytes};
     const existing=await tx.buildArtifact.findFirst({where:{buildProjectId:data.buildProjectId,sourceVersion:data.sourceVersion,artifactHash:data.artifactHash}});
     const a=existing??await tx.buildArtifact.create({data});
@@ -98,7 +99,7 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
   // operation. Keep activation fenced until the hosted runtime consumer exists.
   if(production){
     const {prepareOwnedHostedProductionDatabase,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime,commitPreparedHostedProductionRuntime}=await import("./hostedProductionDatabasePreparation");
-    const publication=await prepareOwnedHostedProductionDatabase(client,input,ref);
+    const publication=await (supersedes?prepareOwnedHostedProductionDatabase(client,input,ref,process.env,supersedes):prepareOwnedHostedProductionDatabase(client,input,ref));
     // A real backend caller with the original attested dependency stream may
     // continue through private runtime preparation and the provider fence.
     // Browser activation and public serving remain separately gated.
@@ -121,7 +122,7 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   const p=await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{hostedHostname:{select:{hostname:true}}}});
   if(!p?.hostedHostname)return false;
   const scope={...s,hostname:p.hostedHostname.hostname};scopeWhere(scope);
-  const row=await client.buildHostedPublicationOperation.findFirst({where:{id:expected.operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:expected.expectedGeneration,targetSourceVersion:expected.sourceVersion,completedAt:null,activationToken:null}});
+  const row=await client.buildHostedPublicationOperation.findFirst({where:{id:expected.operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:expected.expectedGeneration,targetSourceVersion:expected.sourceVersion,completedAt:null,supersededBy:null,activationToken:null}});
   if(!row)return false;
   const input=pendingIntent(scope,row);
   need(input.action==="publish"&&input.operationId===expected.operationId&&input.expectedGeneration===expected.expectedGeneration&&input.target.sourceVersion===expected.sourceVersion,"FENCED_RECOVERY_SCOPE_MISMATCH");

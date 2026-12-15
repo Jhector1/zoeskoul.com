@@ -34,7 +34,7 @@ describe("compact private project file manager",()=>{
   });
   it("renders every retained image through the same private path as chat, with lazy loading and safe downloads",()=>{
     expect(manager).not.toContain('SMALL_PREVIEW_BYTES');
-    expect(manager).toContain('src={asset.previewPath}');
+    expect(manager).toContain('src={asset.thumbnailPath??asset.previewPath}');
     expect(manager).not.toContain('?thumbnail=1');
     expect(manager).not.toContain('asset.byteLength<=SMALL_PREVIEW_BYTES');
     const chat=read('../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage.tsx');
@@ -78,7 +78,9 @@ it("does not advertise a generated-video duration limit for private files",()=>{
 });
 
 it("keeps completed original purge explicit, separate from trash and pending upload cancellation",()=>{
-  expect(manager).toContain('setFileDialog({type:"purge",asset})');
+  expect(manager).toContain('setFileDialog({type:"purge",asset:selectedFile})');
+  expect(manager).toContain('Permanently delete selected file');
+  expect(manager).toContain('multipartAvailable&&selectedFile.origin==="uploaded"');
   expect(manager).toContain('purgeCompletedProjectOriginal(privateMediaPath(buildProjectId),asset.id,asset.trashedAt');
   expect(manager).toContain('Permanent deletion pending — storage retained');
   expect(manager).toContain('Only unused, verified multipart originals are eligible.');
@@ -90,4 +92,16 @@ it("moves dragged private assets using the existing owner-bound organization CAS
  expect(manager).toContain('onDrop={event=>drop(event,folder.id)}');
  expect(manager).toContain('expected:source.expected,next:{...source.expected,folderId}');
  expect(manager).not.toContain('dataTransfer.getData(');
+});
+
+it("moves organization actions into one compact selection toolbar, retaining hover and touch access",()=>{
+ expect(manager).toContain('aria-label="File selection actions"');
+ expect(manager).toContain('aria-label="Select all loaded files"');
+ expect(manager).toContain('Move selected files to trash');
+ expect(manager).toContain('fileDialog.assets.map(asset=>({action:"organizeAsset",assetId:asset.id,expected:asset.organization!');
+ expect(manager).toContain('fileDialog.assets.map(asset=>({action:"trashAsset",assetId:asset.id,expected:asset.organization!');
+ expect(manager).toContain('styles.hoverActions');
+ expect(css).toContain('.selectableRow:focus-within .hoverActions');
+ expect(css).toContain('grid-template-columns:20px minmax(0,1fr) auto');
+ expect(css).toContain('@media (hover:hover) and (pointer:fine)');
 });

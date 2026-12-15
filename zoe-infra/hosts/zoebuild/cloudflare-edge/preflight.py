@@ -314,9 +314,18 @@ def publication_probe(key_file=None,canary=False,connect=http.client.HTTPSConnec
             conn.request('GET',path,headers={'Accept-Encoding':'identity','Cache-Control':'no-cache, no-store','Connection':'close','User-Agent':'ZoeBuild-edge-preflight/1',**headers})
             res=conn.getresponse();body=res.read(16385)
             checks={'statusMatches':res.status==expected,'cloudflareResponse':bool(re.fullmatch(r'[0-9a-fA-F]{16,32}-[A-Z0-9]{3,8}',res.getheader('CF-Ray',''))),'noCachedHit':res.getheader('CF-Cache-Status','').upper() in ('','DYNAMIC','BYPASS','MISS'),'noCookie':not res.getheader('Set-Cookie'),'noRedirect':not res.getheader('Location'),'expectedBody':body==b'' if expected==204 else len(body)<=16384 and b'<p>Error code: 404</p>' in body}
-        except (OSError,http.client.HTTPException):raise ValueError('PUBLICATION_PROBE_UNCONFIRMED') from None
+        except (OSError,http.client.HTTPException) as exc:
+            if canary:print('PUBLICATION_CANARY_CONNECTION_FAILURE='+type(exc).__name__,flush=True)
+            raise ValueError('PUBLICATION_PROBE_UNCONFIRMED') from None
         finally:conn.close()
-        if not all(checks.values()):raise ValueError('PUBLICATION_PROBE_FAILED')
+        if not all(checks.values()):
+            if canary:
+                cache=res.getheader('CF-Cache-Status','').upper()
+                safe_cache=cache if cache in ('','DYNAMIC','BYPASS','MISS','HIT','NONE/UNKNOWN','EXPIRED','REVALIDATED','STALE','UPDATING') else 'OTHER'
+                stage=res.getheader('x-zoebuild-canary-stage','')
+                stage=stage if stage in ('proof','fetch','response') else 'unreported'
+                print('PUBLICATION_CANARY_PROBE_EVIDENCE='+json.dumps({'workerStage':stage,'status':res.status,'checks':checks,'cacheStatus':safe_cache,'bodyBytes':len(body),'workerErrorShape':body==b'Preview transport unavailable.'},sort_keys=True),flush=True)
+            raise ValueError('PUBLICATION_PROBE_FAILED')
     if canary:request({},204)
     else:
         stamp=str(int(time.time()));msg='\n'.join(('publication-origin-v1',PUBLISH_ORIGIN,PUBLICATION_CANARY,'GET',path,stamp,'-')).encode('ascii');proof=hmac.new(key,msg,hashlib.sha256).hexdigest()
@@ -545,10 +554,16 @@ def self_test():
     origin_apply_self_test()
     public_origin_probe_self_test()
     publication_probe_self_test()
+    import publication_canary
+    publication_canary.self_test()
     print('CLOUDFLARE_PREFLIGHT_SELF_TEST=PASS (PSL exact rule, local snapshot, DNS and zone fixtures; no network)')
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--provider',action='store_true',help='optional authenticated GET-only inventory; prompt for scoped read token');ap.add_argument('--self-test',action='store_true');ap.add_argument('--origin-enrollment-plan',metavar='TUNNEL_UUID',help='GET-only exact publication origin enrollment inventory');ap.add_argument('--origin-enrollment-apply',metavar='TUNNEL_UUID');ap.add_argument('--plan-sha256');ap.add_argument('--confirm',action='store_true');ap.add_argument('--origin-https-check',action='store_true',help='read-only fixed public origin TLS and negative HTTP probe');ap.add_argument('--publication-authenticated-check',action='store_true');ap.add_argument('--publication-canary-check',action='store_true');ap.add_argument('--publication-key-file');ap.add_argument('--publication-canary-config',action='store_true');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--provider',action='store_true',help='optional authenticated GET-only inventory; prompt for scoped read token');ap.add_argument('--self-test',action='store_true');ap.add_argument('--origin-enrollment-plan',metavar='TUNNEL_UUID',help='GET-only exact publication origin enrollment inventory');ap.add_argument('--origin-enrollment-apply',metavar='TUNNEL_UUID');ap.add_argument('--plan-sha256');ap.add_argument('--confirm',action='store_true');ap.add_argument('--origin-https-check',action='store_true',help='read-only fixed public origin TLS and negative HTTP probe');ap.add_argument('--publication-authenticated-check',action='store_true');ap.add_argument('--publication-canary-check',action='store_true');ap.add_argument('--publication-key-file');ap.add_argument('--publication-canary-config',action='store_true');ap.add_argument('--publication-canary-inventory',action='store_true');ap.add_argument('--publication-canary-deploy',action='store_true');ap.add_argument('--publication-canary-remove',metavar='ROUTE_ID');ap.add_argument('--publication-canary-resume',action='store_true');ap.add_argument('--publication-canary-repair',action='store_true');a=ap.parse_args()
+    if a.publication_canary_inventory or a.publication_canary_deploy or a.publication_canary_remove or a.publication_canary_resume or a.publication_canary_repair:
+        if sum(bool(v) for v in (a.publication_canary_inventory,a.publication_canary_deploy,a.publication_canary_remove,a.publication_canary_resume,a.publication_canary_repair))!=1 or any((a.self_test,a.provider,a.origin_enrollment_plan,a.origin_enrollment_apply,a.origin_https_check,a.plan_sha256,a.confirm,a.publication_authenticated_check,a.publication_canary_check,a.publication_canary_config)) or bool(a.publication_key_file)!=(a.publication_canary_deploy or a.publication_canary_resume or a.publication_canary_repair):raise ValueError('CANARY_ARGUMENT_SCOPE')
+        import publication_canary as canary
+        canary.main('deploy' if a.publication_canary_deploy else 'resume' if a.publication_canary_resume else 'repair' if a.publication_canary_repair else 'remove' if a.publication_canary_remove else 'inventory',a.publication_key_file,a.publication_canary_remove);return
     if a.publication_canary_config:
         if any((a.self_test,a.provider,a.origin_enrollment_plan,a.origin_enrollment_apply,a.origin_https_check,a.plan_sha256,a.confirm,a.publication_authenticated_check,a.publication_canary_check,a.publication_key_file)):raise ValueError('PUBLICATION_CANARY_ARGUMENT_SCOPE')
         print(json.dumps(publication_canary_config(),indent=2));return

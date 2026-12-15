@@ -56,3 +56,19 @@ it("uses the same full pixel decoder for PNG, JPEG and WebP file-backed original
   expect(await readdir(root)).toEqual([]);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+it("retains an actual high-resolution PNG original without a full raster decode",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"zoe-large-original-"));
+ try{
+  // Same 66.4MP dimensions as the reported artwork, no fixture customer data.
+  const width=9151,height=7259;
+  const bytes=await sharp({create:{width,height,channels:3,background:"white"},limitInputPixels:false}).png().toBuffer();
+  expect(bytes.length).toBeLessThan(20*1024**2);
+  const metadata=await inspectMultipartRaster({byteLength:bytes.length,sha256:hash(bytes),mimeType:"image/png"},async(start,end)=>bytes.subarray(start,end+1),root);
+  expect(metadata).toEqual({width,height,durationMs:null});
+  const {inspectPrivateRaster,inspectPrivateOriginalRaster}=await import("./privateRasterInspection");
+  await expect(inspectPrivateOriginalRaster(bytes,"image/png")).resolves.toEqual({mimeType:"image/png",width,height});
+  await expect(inspectPrivateRaster(bytes,"image/png")).rejects.toThrow();
+  expect(await readdir(root)).toEqual([]);
+ }finally{await rm(root,{recursive:true,force:true});}
+},30000);

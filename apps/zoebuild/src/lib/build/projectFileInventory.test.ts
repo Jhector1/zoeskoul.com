@@ -1,6 +1,7 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const f=vi.hoisted(()=>({owner:vi.fn(),list:vi.fn(),metadata:vi.fn(),folder:vi.fn(),catalog:vi.fn()}));
+const f=vi.hoisted(()=>({thumbs:vi.fn(),owner:vi.fn(),list:vi.fn(),metadata:vi.fn(),folder:vi.fn(),catalog:vi.fn()}));
 vi.mock("server-only",()=>({}));
+vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildMediaVariant:{findMany:f.thumbs}}}));
 vi.mock("./prismaBuildMediaCatalog",()=>({createPrismaBuildMediaCatalog:f.catalog}));
 vi.mock("./projectFileOrganization",()=>({readOwnedFileOrganization:f.metadata,requireOwnedProjectFolder:f.folder}));
 import {listOwnedProjectFilePage,formatOwnedProjectFileInventory} from "./projectFileInventory";
@@ -41,4 +42,13 @@ describe("shared private file inventory",()=>{
   const identities=[["zoe-upload-v1",scope.ownerId,scope.buildProjectId],["zoe-upload-folder-v1",scope.ownerId,scope.buildProjectId,folderId,"logo.png"],["zoe-file-upload-v1",scope.ownerId,scope.buildProjectId,"Notes.txt","text/plain"],["zoe-file-upload-folder-v1",scope.ownerId,scope.buildProjectId,folderId,"Notes.txt","text/plain"]];
   for(const identity of identities)expect(projectUploadAssetId(identity,bytes)).toBe("asset_"+createHash("sha256").update(JSON.stringify([...identity,sha])).digest("hex").slice(0,32));
  });
+});
+
+it("returns a thumbnail only for a matching owner-scoped source digest",async()=>{
+ const image={...asset,kind:"image",mimeType:"image/png",width:9151,height:7259};f.list.mockResolvedValue({items:[image],nextCursor:null});
+ f.thumbs.mockResolvedValue([{sourceAssetId:asset.id,sourceSha256:asset.sha256}]);
+ expect((await listOwnedProjectFilePage(scope,{cursor:null})).items[0]).toMatchObject({thumbnailPath:`/api/build/projects/${scope.buildProjectId}/media/${asset.id}/variants/image-thumb-v1`});
+ expect(f.thumbs).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,profileId:"image-thumb-v1"})}));
+ f.thumbs.mockResolvedValue([{sourceAssetId:asset.id,sourceSha256:"b".repeat(64)}]);
+ expect((await listOwnedProjectFilePage(scope,{cursor:null})).items[0]).not.toHaveProperty("thumbnailPath");
 });

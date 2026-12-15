@@ -266,7 +266,7 @@ def db_identity(m):need(json.loads(admin(rehearsal.IDENT))=={'db':'zoeskoul','ma
 # The shared Web source is reviewed for this exact running image revision. Its
 # billing/auth writers stay online. Never revoke the shared DB login or freeze
 # the whole database. Verify the dedicated workload tables after fencing.
-WORKLOAD_SQL='''SELECT json_build_object('queued_runs',(SELECT count(*) FROM public."BuildRun" WHERE status='queued'),'running_runs',(SELECT count(*) FROM public."BuildRun" WHERE status='running'),'pending_publications',(SELECT count(*) FROM public."BuildHostedPublicationOperation" WHERE "completedAt" IS NULL),'active_hosted_selections',(SELECT count(*) FROM public."BuildHostedActivation" WHERE "deploymentId" IS NOT NULL),'checkpoints',(SELECT count(*) FROM public."ZoeBuildAgentCheckpoint"),'inflight_media',(SELECT count(*) FROM public."BuildMediaGenerationJob" WHERE state IN ('dispatching','pending')),'inflight_deployments',(SELECT count(*) FROM public."BuildDeployment" WHERE status IN ('queued','building','deploying')),'inflight_fly',(SELECT count(*) FROM public."BuildResource" WHERE provider='zoebuild-fly-preview-v1' AND status IN ('requested','provisioning','deleting')))'''
+WORKLOAD_SQL='''SELECT json_build_object('queued_runs',(SELECT count(*) FROM public."BuildRun" WHERE status='queued'),'running_runs',(SELECT count(*) FROM public."BuildRun" WHERE status='running'),'pending_publications',(SELECT count(*) FROM public."BuildHostedPublicationOperation" o WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL),'active_hosted_selections',(SELECT count(*) FROM public."BuildHostedActivation" WHERE "deploymentId" IS NOT NULL),'checkpoints',(SELECT count(*) FROM public."ZoeBuildAgentCheckpoint"),'inflight_media',(SELECT count(*) FROM public."BuildMediaGenerationJob" WHERE state IN ('dispatching','pending')),'inflight_deployments',(SELECT count(*) FROM public."BuildDeployment" WHERE status IN ('queued','building','deploying')),'inflight_fly',(SELECT count(*) FROM public."BuildResource" WHERE provider='zoebuild-fly-preview-v1' AND status IN ('requested','provisioning','deleting')))'''
 def workloads():
     v=json.loads(admin(WORKLOAD_SQL));need(set(v)=={'queued_runs','running_runs','pending_publications','active_hosted_selections','checkpoints','inflight_media','inflight_deployments','inflight_fly'} and all(type(n) is int and n>=0 for n in v.values()),'CUTOVER_WORKLOAD_FORMAT');return v
 
@@ -286,11 +286,12 @@ def web_preflight(d,m,plan,s):
     command(c.D+['exec',w['Id'],'node','-e',js],20)
     return v
 
-def infra_idle(m):
-    p,rd=a.rootless(c,'zoebuild-exec');need(not c.snapshot(rd),'CUTOVER_RUNNER_EXECUTOR_OCCUPIED');infra_hosted_idle(m)
+def infra_idle(m,admitted_snapshot=None):
+    p,rd=a.rootless(c,'zoebuild-exec');need(not c.snapshot(rd),'CUTOVER_RUNNER_EXECUTOR_OCCUPIED');infra_hosted_idle(m,admitted_snapshot)
 
-def infra_hosted_idle(m):
-    hosting.assert_empty(c,m)
+def infra_hosted_idle(m,admitted_snapshot=None):
+    if admitted_snapshot is None:hosting.assert_empty(c,m)
+    else:hosting.assert_admitted_only(c,m,admitted_snapshot)
     # No active restricted hosted-control process. This is an empty-executor V1
     # adapter; the normal live-project upgrade path must be implemented separately.
     u=pwd.getpwnam('zoebuild-publish')

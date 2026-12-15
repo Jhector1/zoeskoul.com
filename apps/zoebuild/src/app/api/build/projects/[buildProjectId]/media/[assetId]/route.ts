@@ -1,5 +1,5 @@
 /** AI4B4A: authenticated, integrity-checked private media bytes. No signed/public URLs. */
-import {readPrivateBuildMedia,buildMediaObjectKey} from "@zoeskoul/build-application";
+import {readPrivateBuildMedia,buildMediaObjectKey,isBuildMediaRasterProcessingEligible} from "@zoeskoul/build-application";
 import {readOwnedFileOrganization} from "@/lib/build/projectFileOrganization";
 import {isProjectAssetNameForMime,projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
 import {readOwnedMultipartResponse} from "@/lib/build/ownedMultipartDelivery";
@@ -22,6 +22,8 @@ async function read(req:Request,ctx:{params:Promise<{buildProjectId:string;asset
     const asset=await bound.catalog.find(scope,assetId);
     if(!asset||asset.visibility!=="private")return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND"},404);
     let downloadName:string|undefined;
+    const originalOnly=asset.origin==="uploaded"&&asset.kind==="image"&&!isBuildMediaRasterProcessingEligible(asset.width,asset.height);
+    if(originalOnly&&new URL(req.url).searchParams.get("download")!=="1")return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED"},409);
     if(new URL(req.url).searchParams.get("download")==="1"){
       const [row]=await readOwnedFileOrganization(scope,[asset.id]);
       if(!row)return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND"},404);

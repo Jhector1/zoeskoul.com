@@ -14,13 +14,14 @@ import {stageTanstackPublishArtifact,type TanstackPublishArtifactReference} from
 import {productionHostedConfig,productionHostedScope} from "./hostedProductionPolicy";
 import {reserveHostedHostname} from "./hostedHostname";
 import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRelease";
+import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 
 const PROVIDER="zoebuild-hosted-publication-command-v1";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const hash=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");
 type Scope=Readonly<{ownerId:string;projectId:string}>;
-type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string;expectedGeneration:string};
+type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string;expectedGeneration:string;supersedes?:string};
 type Row={id:string;buildProjectId:string;provider:string|null;operation:string;sourceVersion:number|null;status:"queued"|"running"|"succeeded"|"failed"|"canceled";meta:unknown;errorCode:string|null};
 type CommandReader=Pick<PrismaClient,"buildRun">;
 function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_PUBLICATION_COMMAND_DENIED");}
@@ -29,7 +30,8 @@ const commandWhere=(s:Scope)=>({id:commandId(s),buildProjectId:s.projectId,provi
 function decode(s:Scope,row:Row):Meta{
  const m=row.meta as Partial<Meta>|null;
  need(row.id===commandId(s)&&row.buildProjectId===s.projectId&&row.provider===PROVIDER&&row.operation==="deploy"&&m&&m.kind===PROVIDER&&m.ownerId===s.ownerId&&m.projectId===s.projectId&&typeof m.sourceVersion==="number"&&Number.isSafeInteger(m.sourceVersion)&&m.sourceVersion>0&&row.sourceVersion===m.sourceVersion&&typeof m.snapshotSha256==="string"&&SHA.test(m.snapshotSha256)&&typeof m.operationId==="string"&&ID.test(m.operationId)&&typeof m.expectedGeneration==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(m.expectedGeneration)&&BigInt(m.expectedGeneration)<9223372036854775807n);
- return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId,expectedGeneration:m.expectedGeneration};
+ need(m.supersedes===undefined||typeof m.supersedes==="string"&&ID.test(m.supersedes)&&m.supersedes!==m.operationId&&m.expectedGeneration==="0");
+ return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId,expectedGeneration:m.expectedGeneration,...(m.supersedes?{supersedes:m.supersedes}:{})};
 }
 function view(s:Scope,row:Row){const m=decode(s,row);return {id:row.id,sourceVersion:m.sourceVersion,status:row.status,errorCode:row.errorCode};}
 export async function readHostedPublicationCommand(client:CommandReader,s:Scope){
@@ -72,17 +74,29 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
    need(p);const generation=p.hostedActivation?.generation??0n;
    const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID(),expectedGeneration:generation.toString()};
    const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status))return existing;
-   const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null},select:{id:true,requestedByOwnerId:true,action:true,expectedGeneration:true,targetSourceVersion:true}});
+   const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true,requestedByOwnerId:true,action:true,expectedGeneration:true,targetSourceVersion:true}});
    if(pending){
-    // Keep the original command visible after an uncertain provider outcome.
-    // Never reset a command or dispatch a new operation while an intent is open.
+    // An uncertain outcome remains pending. Only a provably unstarted first
+    // publication with a newer saved revision may queue a replacement.
     const retained=existing&&await tx.buildRun.findFirst({where:commandWhere(s)});
     need(existing&&retained);
     const bound=decode(s,retained);
-    need(pending.id===bound.operationId&&pending.requestedByOwnerId===s.ownerId&&pending.action==="publish"&&pending.expectedGeneration===BigInt(bound.expectedGeneration)&&pending.targetSourceVersion===bound.sourceVersion);
-    return view(s,retained);
+    need((pending.id===bound.operationId||pending.id===bound.supersedes)&&pending.requestedByOwnerId===s.ownerId&&pending.action==="publish"&&pending.expectedGeneration===BigInt(bound.expectedGeneration));
+    if(pending.id===bound.operationId)need(pending.targetSourceVersion===bound.sourceVersion);
+    if(generation!==0n||existing.status!=="failed"||pending.targetSourceVersion===null||sourceVersion<=pending.targetSourceVersion||sourceVersion<bound.sourceVersion)return view(s,retained);
+    // Only the exact failed, unstarted predecessor can be replaced. An
+    // unsuccessful replacement build leaves that original journal pending.
+    const proof=await readSupersessionPredecessor(tx,s,pending.id,sourceVersion);
+    if(!proof)return view(s,retained);
+    if(pending.id===bound.operationId)need(proof.evidence.snapshotSha256===bound.snapshotSha256);
+    else need(bound.supersedes===pending.id&&bound.expectedGeneration==="0");
+    meta.supersedes=pending.id;
+    need(retained.completedAt!==null);
+    await tx.buildRun.create({data:{id:`hosted-command-history:${bound.operationId}`,buildProjectId:s.projectId,provider:"zoebuild-hosted-publication-command-history-v1",operation:"deploy",sourceVersion:bound.sourceVersion,status:"failed",startedAt:retained.startedAt,completedAt:retained.completedAt,errorCode:retained.errorCode,summary:retained.summary,meta:bound,createdAt:retained.createdAt,updatedAt:retained.updatedAt}});
+
    }
    if(existing){
+    if(!pending){const retained=await tx.buildRun.findFirst({where:commandWhere(s)});need(retained);need(!decode(s,retained).supersedes||existing.status==="succeeded");}
     const reset=await tx.buildRun.updateMany({where:{...commandWhere(s),status:{in:["succeeded","failed","canceled"]},completedAt:{not:null}},data:{sourceVersion,meta,status:"queued",startedAt:null,completedAt:null,errorCode:null,summary:"Hosted publication queued"}});
     need(reset.count===1);const row=await tx.buildRun.findFirst({where:commandWhere(s)});need(row);return view(s,row);
    }
@@ -177,7 +191,7 @@ export async function advanceHostedPublication(client:PrismaClient){
   phase="HOSTED_RUNTIME";
   const record=await publishFencedRelease(client,{...s,hostname},expectedGeneration,ref,bytes,async signal=>{
    await authorize();return openRunnerRuntimeDependencyStream(actorKey,{scope:{buildProjectId:s.projectId,sourceVersion,receipt},ticket},signal);
-  },operationId);
+  },operationId,...(meta.supersedes?[meta.supersedes] as const:[]));
   need(record.state==="completed"&&record.operation.operationId===operationId&&record.generation===expectedGeneration+1n);
   const done=await client.buildRun.updateMany({where:running,data:{status:"succeeded",completedAt:new Date(),summary:"Hosted deployment committed"}});need(done.count===1);
  }catch{

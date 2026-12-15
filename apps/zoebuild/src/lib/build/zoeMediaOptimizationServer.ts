@@ -11,8 +11,23 @@ import {managedBinaryCatalogWritesEnabled,managedBinaryWriteLane} from "./manage
 import {zoeVideoPlacementProfiles,type ZoeVideoPlacementUsage} from "./zoeVideoReferencePlacement";
 
 /** Trusted optimizer entry point. The credit lane proves project access and the completed source job. */
-export async function ensureZoePrivateMediaVariant(input:{userId:string;buildProjectId:string;assetId:string;profileId:BuildMediaOptimizationProfileId;provider:BuildMediaOptimizationProvider;inspector:BuildMediaVariantInspector;creditImage?:Readonly<{request:Request;requestId:string;checkExecution:()=>Promise<void>;reuseExisting?:true}>;uploadedImage?:Readonly<{request:Request;checkExecution:()=>Promise<void>}>;uploadedVideo?:Readonly<{request:Request;checkExecution:()=>Promise<void>}>;creditVideo?:Readonly<{request:Request;requestId:string;checkExecution:()=>Promise<void>}>;manualReplacement?:Readonly<{checkExecution:()=>Promise<void>}>}){
+export async function ensureZoePrivateMediaVariant(input:{userId:string;buildProjectId:string;assetId:string;profileId:BuildMediaOptimizationProfileId;provider:BuildMediaOptimizationProvider;inspector:BuildMediaVariantInspector;creditImage?:Readonly<{request:Request;requestId:string;checkExecution:()=>Promise<void>;reuseExisting?:true}>;uploadedImage?:Readonly<{request:Request;checkExecution:()=>Promise<void>}>;uploadedVideo?:Readonly<{request:Request;checkExecution:()=>Promise<void>}>;creditVideo?:Readonly<{request:Request;requestId:string;checkExecution:()=>Promise<void>}>;manualReplacement?:Readonly<{checkExecution:()=>Promise<void>}>;localOriginal?:true;libraryThumbnail?:Readonly<{checkExecution:()=>Promise<void>}>}){
+  if(input.localOriginal&&!(input.uploadedImage||input.libraryThumbnail))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
+  if(input.localOriginal){
+    const {localAgentImageOptimizer}=await import("./zoeAgentImageExecution");
+    if(input.provider!==localAgentImageOptimizer)throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
+  }
   async function authorizeOptimization(){
+    if(input.libraryThumbnail){
+      const scope={ownerId:input.userId,buildProjectId:input.buildProjectId};
+      const check=input.libraryThumbnail.checkExecution;
+      if(!input.localOriginal||input.creditImage||input.creditVideo||input.uploadedImage||input.uploadedVideo||input.manualReplacement||input.profileId!=="image-thumb-v1"||process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||!generalNativeMediaPlacementEnabled(scope.buildProjectId)||!managedBinaryCatalogWritesEnabled(scope))throw Error("MEDIA_OPTIMIZATION_NOT_ADMITTED");
+      await check();
+      const source=await prisma.buildMediaAsset.findFirst({where:{...scope,id:input.assetId,kind:"image",origin:"uploaded",visibility:"private",state:"ready",trashedAt:null,buildProject:{status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}}},select:{id:true}});
+      const {hasSettledUploadedImage}=await import("./zoeUploadedImage");
+      if(!source||!await hasSettledUploadedImage(scope.ownerId,scope.buildProjectId,input.assetId))throw Error("MEDIA_OPTIMIZATION_UPLOAD_RECEIPT_REQUIRED");
+      await check();return;
+    }
     if(input.manualReplacement){
       const scope={ownerId:input.userId,buildProjectId:input.buildProjectId};
       const check=input.manualReplacement.checkExecution;
@@ -78,7 +93,7 @@ export async function ensureZoePrivateMediaVariant(input:{userId:string;buildPro
   }
   await authorizeOptimization();
   const bound=createPrismaBuildMediaCatalog(input.creditVideo||input.uploadedVideo?"video":"image");
-  return ensurePrivateBuildMediaVariant({actorUserId:input.userId,buildProjectId:input.buildProjectId,assetId:input.assetId,profileId:input.profileId,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore(),variants:createPrismaBuildMediaVariantCatalog(input.userId),variantStore:createZoeBuildPrivateR2VariantStore(),claims:createPrismaBuildMediaOptimizationClaims(input.userId,input.buildProjectId),provider:input.provider,inspector:input.inspector,authorizeOptimization});
+  return ensurePrivateBuildMediaVariant({actorUserId:input.userId,buildProjectId:input.buildProjectId,assetId:input.assetId,profileId:input.profileId,ownership:bound.ownership,catalog:bound.catalog,store:createZoeBuildPrivateR2ObjectStore(),variants:createPrismaBuildMediaVariantCatalog(input.userId),variantStore:createZoeBuildPrivateR2VariantStore(),claims:createPrismaBuildMediaOptimizationClaims(input.userId,input.buildProjectId),provider:input.provider,inspector:input.inspector,...(input.localOriginal?{localOriginal:true as const}:{}),authorizeOptimization});
 }
 
 /** Prepare the exact retained original under the current worker execution.

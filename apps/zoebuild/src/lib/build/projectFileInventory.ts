@@ -1,4 +1,5 @@
 import "server-only";
+import {prisma} from "@zoeskoul/platform-server/prisma";
 import {authorizeBuildMediaOwner} from "@zoeskoul/build-application";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {readOwnedFileOrganization,requireOwnedProjectFolder,type OrganizationScope} from "./projectFileOrganization";
@@ -21,10 +22,14 @@ export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cu
   const page=await bound.list(scope,input.cursor);
   const metadata=await readOwnedFileOrganization(scope,page.items.map(asset=>asset.id));
   const byId=new Map(metadata.map(row=>[row.id,row]));
+  const images=page.items.filter(asset=>asset.kind==="image");
+  const thumbRows=images.length?await prisma.buildMediaVariant.findMany({where:{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,profileId:"image-thumb-v1",sourceAssetId:{in:images.map(asset=>asset.id)}},select:{sourceAssetId:true,sourceSha256:true}}):[];
+  const thumbById=new Map(thumbRows.map(row=>[row.sourceAssetId,row.sourceSha256]));
   const items=page.items.map(asset=>{
     const row=byId.get(asset.id);
     if(!row||(input.folderId!==undefined&&row.folderId!==input.folderId)||Boolean(row.trashedAt)!==Boolean(input.trash))throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
-    return organizedProjectAssetMetadata(asset,scope,row);
+    const metadata=organizedProjectAssetMetadata(asset,scope,row);
+    return {...metadata,...(asset.kind==="image"&&thumbById.has(asset.id)&&thumbById.get(asset.id)===asset.sha256?{thumbnailPath:`${metadata.previewPath}/variants/image-thumb-v1`}:{})};
   });
   return {items,nextCursor:page.nextCursor};
 }

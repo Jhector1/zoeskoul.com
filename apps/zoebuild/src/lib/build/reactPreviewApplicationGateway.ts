@@ -13,6 +13,7 @@ import {injectNativeIframeHmrBootstrap} from "./reactPreviewDevelopmentNativeIfr
 import {nativeMutationOriginAllowed,nativeApplicationSetCookie,nativePreviewRedirect,nativeResponseHasBody,readBoundedNativeBody} from "./reactPreviewNativeHttpPolicy";
 
 import {NATIVE_PREVIEW_HEALTH_PATH} from "./reactPreviewExternalNavigationProtocol";
+import {previewServerTimingHeader} from "./previewPerformance";
 
 const MAX_BODY=256*1024;
 const METHODS=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]);
@@ -73,6 +74,7 @@ export async function admitNativePreviewApplication(request:Request,buildProject
 
 export async function serveNativePreviewApplication(request:Request,buildProjectId:string,host:string,pathname:string,search:string):Promise<Response> {
   const requestId=crypto.randomUUID();
+  const gatewayStarted=performance.now();
   if(!METHODS.has(request.method))return new Response(null,{status:405,headers:{Allow:[...METHODS].join(", ")}});
   const config=resolveNativePreviewOriginConfig(),applicationOrigin=nativePreviewApplicationOrigin(buildProjectId,config);
   const fetchSite=request.headers.get("sec-fetch-site");
@@ -93,6 +95,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
   let failureStage="request-target";
   let runnerStatus:number|null=null;
   const started=performance.now();
+  const authorizationMs=started-gatewayStarted;
   try{
     if(pathname===NATIVE_PREVIEW_COMMERCE_PATH){
       if(search!==""||!project.commerceEnabled)return new Response("Not found.",{status:404,headers:{"Cache-Control":"no-store"}});
@@ -122,12 +125,15 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     failureStage="actor";
     const actorKey=await requireRunnerActorKey(grant.userId);
     failureStage="runner-fetch";
+    const runnerStarted=performance.now();
     const result=await proxyNativeDevelopmentApplicationAtRunner({actorKey,previewId:grant.previewId,buildProjectId,
       sourceVersion:project.sourceVersion,signal:request.signal,requestId,request:{operation:"native-application-http",path,method:request.method,
         accept:(request.headers.get("accept")??"*/*").slice(0,256),contentType:(request.headers.get("content-type")??"").slice(0,180),
         cookie:healthProbe?"":applicationCookieHeader(request.headers.get("cookie")),range:(request.headers.get("range")??"").slice(0,180),
         host,origin:applicationOrigin,serverFn:!healthProbe&&request.headers.get("x-tsr-serverfn")==="true",bodyBase64,
         ...(fetchSite===null?{}:{fetchSite})}});
+    const runnerMs=performance.now()-runnerStarted;
+    const recheckStarted=performance.now();
     failureStage="runner-revision";
     if(result.sourceVersion!==project.sourceVersion)throw new Error("stale");
     failureStage="saved-head";
@@ -137,6 +143,7 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     failureStage="grant-touch";
     await touchDurablePreviewGrant(token,identity);
     if(healthProbe)return new Response(null,{status:204,headers:{"Cache-Control":"no-store","X-ZoeBuild-Preview-Version":String(identity.sourceVersion),"X-Request-Id":requestId}});
+    const recheckMs=performance.now()-recheckStarted;
     failureStage="response-headers";
     const headers=new Headers({"Cache-Control":"private, no-store","Referrer-Policy":"same-origin",
       "X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin"});
@@ -151,6 +158,15 @@ export async function serveNativePreviewApplication(request:Request,buildProject
     let bytes=Buffer.from(result.response.bodyBase64,"base64");
     if(result.response.status>=200&&result.response.status<300&&/^text\/html(?:\s*;|$)/i.test(headers.get("content-type")??"")&&nativeResponseHasBody(request.method,result.response.status))
       bytes=Buffer.from(injectNativeIframeHmrBootstrap(bytes.toString("utf8"),config.editorOrigin,project.sourceVersion),"utf8");
+    // Fixed numeric metrics only, emitted after both ownership/revision and grant checks.
+    // Do not forward a generated application's Server-Timing or expose cross-origin timing.
+    headers.set("Server-Timing",previewServerTimingHeader([
+      {name:"gateway",durationMs:performance.now()-gatewayStarted},
+      {name:"authorization",durationMs:authorizationMs},
+      {name:"runner_roundtrip",durationMs:runnerMs},
+      {name:"postcheck",durationMs:recheckMs},
+    ]));
+    headers.delete("Timing-Allow-Origin");
     return new Response(nativeResponseHasBody(request.method,result.response.status)?bytes:null,{status:result.response.status,headers});
   }catch(error){
     // Fixed categories only: never log URLs, cookies, tokens, source, payloads,

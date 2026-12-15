@@ -63,7 +63,7 @@ test('does not retry or leak upstream exception or credentials',async()=>{
 const publicationKey='b'.repeat(64);
 const sharedEnv={...env,PUBLISHED_ROUTING_MODE:'authenticated-origin-v1',PUBLICATION_EDGE_SECRET:publicationKey,PUBLISH_ORIGIN_HOST:'publish-origin.'+domain,PREVIEW_ROUTING_MODE:'existing'};
 function assertPublication(url,opts,hostname,target,upgrade=false){
- assert.equal(url,'https://'+sharedEnv.PUBLISH_ORIGIN_HOST+target);assert.equal(opts.cf.resolveOverride,undefined);
+ assert.equal(url,'https://'+sharedEnv.PUBLISH_ORIGIN_HOST+target);assert.equal(opts.cf.resolveOverride,undefined);assert.equal(opts.cache,'no-store');assert.equal(opts.cf.cacheTtl,undefined);assert.equal(opts.cf.cacheEverything,false);
  assert.equal(opts.headers.get('host'),null);assert.equal(opts.headers.get('x-zoebuild-publication-host'),hostname);
  const stamp=opts.headers.get('x-zoebuild-publication-timestamp');assert.match(stamp,/^[0-9]{10}$/);
  const expected=createHmac('sha256',publicationKey).update(['publication-origin-v1',sharedEnv.PUBLISH_ORIGIN_HOST,hostname,opts.method,target,stamp,upgrade?'websocket':'-'].join('\n')).digest('hex');
@@ -123,4 +123,30 @@ test('exact canary mode signs only a credential-free fixed probe and cannot reac
  assert.equal((await sharedFetch(input(path,{},h),cfg,fetcher)).status,204);
  for(const req of [input('/',{},h),input(path,{},'customer.'+domain),input(path,{},host),input(path,{headers:{cookie:'sid=x'}},h),input(path,{headers:{authorization:'Bearer app'}},h),input(path,{method:'POST',body:'x'},h)])assert.equal((await sharedFetch(req,cfg,fetcher)).status,421);
  assert.equal((await sharedFetch(input(path,{},h),sharedEnv,fetcher)).status,421);assert.equal(calls,1);
+});
+
+test('publication canary obeys Cloudflare no-store TTL contract and reports safe failure stage',async()=>{
+ const cfg={...sharedEnv,PUBLISHED_ROUTING_MODE:'authenticated-origin-canary-v1'},h='zb-origin-check-publication.'+domain,path='/_zoebuild_origin_probe/v1?nonce='+'b'.repeat(32);
+ const runtimeFetch=async(url,opts)=>{
+   if(opts.cache==='no-store'&&opts.cf?.cacheTtl!==undefined&&opts.cf.cacheTtl!==-1)throw new TypeError('incompatible TTL');
+   assertPublication(url,opts,h,path);return new Response(null,{status:204});
+ };
+ assert.equal((await sharedFetch(input(path,{},h),cfg,runtimeFetch)).status,204);
+ const failed=await sharedFetch(input(path,{},h),cfg,async()=>{throw Error(publicationKey);});
+ assert.equal(failed.status,502);assert.equal(failed.headers.get('x-zoebuild-canary-stage'),'fetch');assert.equal(await failed.text(),'Preview transport unavailable.');
+ const nonCanary=await sharedFetch(input('/',{},'customer.'+domain),sharedEnv,async()=>{throw Error(publicationKey);});
+ assert.equal(nonCanary.headers.get('x-zoebuild-canary-stage'),null);
+});
+
+
+test('exact customer promotion preserves canary and denies every other hostname before upstream dispatch',async()=>{
+ const customer='customer.'+domain,canary='zb-origin-check-publication.'+domain,path='/_zoebuild_origin_probe/v1?nonce='+'a'.repeat(32);
+ const cfg={...sharedEnv,PUBLISHED_ROUTING_MODE:'authenticated-origin-exact-v1',PUBLICATION_EXACT_HOST:customer,CUSTOM_HOSTNAME_MODE:'disabled'};
+ let calls=0;
+ const upstream=(url,opts)=>{calls++;const target=opts.headers.get('x-zoebuild-publication-host');assertPublication(url,opts,target,target===canary?path:'/');return new Response(null,{status:target===canary?204:404});};
+ assert.equal((await sharedFetch(input(path,{},canary),cfg,upstream)).status,204);
+ assert.equal((await sharedFetch(input('/',{},customer),cfg,upstream)).status,404);
+ for(const req of [input('/',{},'other.'+domain),input('/',{},host),input('/',{},'customer.example.com'),input('/',{},canary),input(path,{headers:{cookie:'app=x'}},canary)])assert.equal((await sharedFetch(req,cfg,upstream)).status,421);
+ for(const bad of [{PUBLICATION_EXACT_HOST:host},{PUBLICATION_EXACT_HOST:'connect.'+domain},{PUBLICATION_EXACT_HOST:'evil.example.com'},{PUBLICATION_EXACT_HOST:undefined},{CUSTOM_HOSTNAME_MODE:'cloudflare-saas-v1'},{PREVIEW_ROUTING_MODE:'authenticated'}])assert.equal((await sharedFetch(input('/',{},customer),{...cfg,...bad},upstream)).status,503);
+ assert.equal(calls,2);
 });

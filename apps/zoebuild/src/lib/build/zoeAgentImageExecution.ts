@@ -1,6 +1,6 @@
 import "server-only";
 import {createHash} from "node:crypto";
-import {planBuildMediaOptimization,type BuildMediaOptimizationProvider,type BuildMediaVariantInspector} from "@zoeskoul/build-application";
+import {planBuildMediaOptimization,isBuildMediaRasterProcessingEligible,isLocalOriginalVariantSource,LOCAL_ORIGINAL_VARIANT_MAX_PIXELS,type BuildMediaOptimizationProvider,type BuildMediaVariantInspector} from "@zoeskoul/build-application";
 import {generateZoeProjectImage} from "./zoeProjectImageGeneration";
 import {ensureZoePrivateMediaVariant} from "./zoeMediaOptimizationServer";
 import {makeZoeReferencePlacementReferences,type ZoeImagePlacementUsage} from "./zoeVideoReferencePlacement";
@@ -25,19 +25,35 @@ export function agentImageRequest(intent:Parameters<ZoeAgentImagePort>[0]):Media
  * The existing shared planner, durable claim, independent validation, R2
  * readback and catalog settlement still own the operation. No external
  * optimizer billing or network request is introduced by this adapter. */
+let largeRasterActive=false;
 export const localAgentImageOptimizer:BuildMediaOptimizationProvider={async optimize(input){
   const plan=planBuildMediaOptimization(input.source,input.scope,input.profileId);
   const {profile}=plan;
-  if((plan.profileId!=="image-card-v1"&&plan.profileId!=="image-hero-v1")||profile.sourceKind!=="image"||!["image/png","image/jpeg","image/webp"].includes(input.source.mimeType)||
+  if((!["image-thumb-v1","image-card-v1","image-hero-v1"].includes(plan.profileId))||profile.sourceKind!=="image"||!["image/png","image/jpeg","image/webp"].includes(input.source.mimeType)||
     input.bytes.byteLength!==input.source.byteLength||input.bytes.byteLength>20*1024*1024||
     createHash("sha256").update(input.bytes).digest("hex")!==input.source.sha256)throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");
-  const {default:sharp}=await import("sharp");
-  const image=sharp(Buffer.from(input.bytes),{failOn:"warning",limitInputPixels:16_000_000,sequentialRead:true});
-  const info=await image.metadata();
-  if(info.format!==input.source.mimeType.slice(6)||(info.pages??1)!==1||info.width!==input.source.width||info.height!==input.source.height)throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");
-  const bytes=await image.resize({width:plan.width,height:plan.height,fit:"inside",withoutEnlargement:true}).webp({quality:profile.quality}).timeout({seconds:30}).toBuffer();
-  if(!bytes.length||bytes.length>5*1024*1024||bytes.length>=input.bytes.byteLength)throw Error("AGENT_MEDIA_OPTIMIZATION_OUTPUT_INVALID");
-  return {variantIdentity:plan.variantIdentity,profileId:plan.profileId,sourceSha256:input.source.sha256,providerId:"sharp",mimeType:"image/webp",bytes,sha256:createHash("sha256").update(bytes).digest("hex")};
+  const large=!isBuildMediaRasterProcessingEligible(input.source.width,input.source.height);
+  if(large){
+    if(!isLocalOriginalVariantSource(input.source))throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");
+    // The existing worker has an independently enforced cgroup memory limit.
+    // Never admit large decoding on the public Web process, or concurrently
+    // with another large decode in this worker. Headroom is a conservative
+    // preflight, not an assertion of per-job peak memory.
+    if(process.env.NODE_ENV==="production"&&(process.env.ZOEBUILD_GENERATION_WORKER_PROCESS!=="1"||typeof process.availableMemory!=="function"||process.availableMemory()<512*1024*1024))throw Error("AGENT_MEDIA_OPTIMIZATION_RESOURCE_UNAVAILABLE");
+    if(largeRasterActive)throw Error("AGENT_MEDIA_OPTIMIZATION_RESOURCE_UNAVAILABLE");
+    largeRasterActive=true;
+  }
+  try{
+    const {default:sharp}=await import("sharp");
+    const image=sharp(Buffer.from(input.bytes),{failOn:"warning",limitInputPixels:large?LOCAL_ORIGINAL_VARIANT_MAX_PIXELS:16_000_000,sequentialRead:true});
+    try{
+      const info=await image.metadata();
+      if(info.format!==input.source.mimeType.slice(6)||(info.pages??1)!==1||info.width!==input.source.width||info.height!==input.source.height||(large&&info.depth!=="uchar"))throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");
+      const bytes=await image.resize({width:plan.width,height:plan.height,fit:"inside",withoutEnlargement:true}).webp({quality:profile.quality}).timeout({seconds:30}).toBuffer();
+      if(!bytes.length||bytes.length>5*1024*1024||bytes.length>=input.bytes.byteLength)throw Error("AGENT_MEDIA_OPTIMIZATION_OUTPUT_INVALID");
+      return {variantIdentity:plan.variantIdentity,profileId:plan.profileId,sourceSha256:input.source.sha256,providerId:"sharp",mimeType:"image/webp",bytes,sha256:createHash("sha256").update(bytes).digest("hex")};
+    }finally{image.destroy();}
+  }finally{if(large)largeRasterActive=false;}
 }};
 const inspector:BuildMediaVariantInspector={async inspect(bytes,mimeType){
   if(mimeType!=="image/webp")throw Error("AGENT_MEDIA_OPTIMIZATION_OUTPUT_INVALID");
@@ -160,7 +176,7 @@ export async function createZoeAgentUploadedImageOptimizer(input:ImageScope):Pro
     await input.checkExecution();
     if(!/^asset_[a-f0-9]{32}$/.test(assetId)||!(["image-card","image-hero"] as string[]).includes(usage))return false;
     try{
-      const result=await ensureZoePrivateMediaVariant({userId:input.userId,buildProjectId:input.buildProjectId,assetId,profileId:usage==="image-card"?"image-card-v1":"image-hero-v1",provider:localAgentImageOptimizer,inspector,uploadedImage:{request:input.req,checkExecution:input.checkExecution}});
+      const result=await ensureZoePrivateMediaVariant({userId:input.userId,buildProjectId:input.buildProjectId,assetId,profileId:usage==="image-card"?"image-card-v1":"image-hero-v1",provider:localAgentImageOptimizer,inspector,localOriginal:true,uploadedImage:{request:input.req,checkExecution:input.checkExecution}});
       await input.checkExecution();return result.state==="ready";
     }catch{await input.checkExecution();return false;}
   };

@@ -13,7 +13,7 @@ const ack={operationId:input.operationId,projectId:scope.projectId,fence:1n,stat
 const finish={...scope,operationId:input.operationId,acknowledgement:ack};
 const deployment={id:target.deploymentId,buildProjectId:scope.projectId,sourceVersion:7,environment:"production",provider:HOSTED_RUNTIME_PROVIDER,kind:HOSTED_RUNTIME_KIND,status:"ready",artifactHash:target.artifactHash,providerRef:target.objectSha256};
 type Selection={generation:bigint;deploymentId:string|null;activationToken:string|null};
-type Row={id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null;activationToken:string|null;completedAt:Date|null};
+type Row={id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null;activationToken:string|null;completedAt:Date|null;supersededBy?:string|null};
 function fixture(){
   let selection:Selection|null=null;let rows:Row[]=[];
   const f={eligible:true,publicationCommand:false,deployment:{...deployment},loseJournal:false,loseSelection:false,loseProof:false,proofs:[] as unknown[],conflict:"",isolation:[] as string[],get selection(){return selection;},get rows(){return rows;},advance(g:bigint){selection={generation:g,deploymentId:null,activationToken:null};}};
@@ -22,7 +22,7 @@ function fixture(){
     buildDeployment:{findFirst:async()=>f.deployment},
     buildRun:{findFirst:async()=>f.publicationCommand?{id:"queued-publication"}:null,create:async({data}:{data:unknown})=>{if(f.loseProof)throw Error("proof insert failed");f.proofs.push(data);return data;}},
     buildHostedPublicationOperation:{findFirst:async({where}:{where:Partial<Row>})=>rows.find(r=>matches(r,where))??null,
-      create:async({data}:{data:Row})=>{const r={...data,completedAt:null,activationToken:null};rows.push(r);return r;},
+      create:async({data}:{data:Row})=>{const r={...data,completedAt:null,activationToken:null,supersededBy:null};rows.push(r);return r;},
       updateMany:async({where,data}:{where:Partial<Row>;data:Partial<Row>})=>{if(f.loseJournal)return {count:0};let count=0;rows=rows.map(r=>matches(r,where)?(count++,{...r,...data}):r);return {count};}},
     buildHostedActivation:{create:async({data}:{data:Selection})=>{selection={generation:data.generation,deploymentId:data.deploymentId,activationToken:data.activationToken};return selection;},
       updateMany:async({where,data}:{where:{generation:bigint};data:Selection})=>{if(f.loseSelection||selection?.generation!==where.generation)return {count:0};selection={...data};return {count:1};}}};

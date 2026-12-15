@@ -188,12 +188,74 @@ def write_lifecycle(directory,state,operation,reason):
     return value
 
 
+@contextlib.contextmanager
+def admission_mutation_lock(base,project):
+    # Separate from capacity: a live prepare holds capacity while waiting for
+    # runtime grant renewal. Grant renewal must never wait on that lock.
+    locks=private_dir(base/'admission-locks',True)
+    fd=os.open(locks/(project+'.lock'),os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        private_file(fd);fcntl.flock(fd,fcntl.LOCK_EX);yield
+    finally:os.close(fd)
+
+
+def retain_supersession(base,project,previous,entry):
+    history=private_dir(private_dir(base/'admission-history',True)/project,True)
+    path=history/(previous['operation']['operationId']+'.json')
+    record={'previousAdmission':previous,'replacementAdmission':entry}
+    if os.path.lexists(path):
+        require(state_io.read_private(path)==record,'HOSTING_SUPERSESSION_HISTORY_CONFLICT');return
+    fd,tmp=tempfile.mkstemp(prefix='.supersession-',dir=history)
+    try:
+        with os.fdopen(fd,'w') as f:
+            json.dump(record,f,separators=(',',':'),allow_nan=False);f.flush();os.fsync(f.fileno())
+        os.link(tmp,path);runtime_core.sync_directory(history)
+        runtime_core.sync_directory(history.parent);runtime_core.sync_directory(base)
+    finally:
+        if os.path.lexists(tmp):os.unlink(tmp)
+
+
+def supersede_admission(cfg,home,project,d,previous,entry):
+    parse_config({**cfg,'projects':{**cfg['projects'],project:previous}})
+    parse_config({**cfg,'projects':{**cfg['projects'],project:entry}})
+    old,new=previous['operation'],entry['operation']
+    require(old['action']==new['action']=='publish' and old['expectedGeneration']==new['expectedGeneration']=='0' and old['operationId']!=new['operationId'] and old['target']['sourceVersion']<new['target']['sourceVersion'] and previous['host']==entry['host'] and previous['databaseRequired']==entry['databaseRequired'],'HOSTING_SUPERSESSION_IDENTITY')
+    base,parent,root=roots(home,project)
+    with capacity_lock(base),admission_mutation_lock(base,project):
+        current=read_config()
+        require({k:v for k,v in current.items() if k!='projects'}=={k:v for k,v in cfg.items() if k!='projects'},'HOSTING_POLICY_CHANGED')
+        require(project in current['projects'],'HOSTING_SUPERSESSION_ABSENT')
+        actual=current['projects'][project]
+        if actual==entry:
+            # Exact replay after a lost acknowledgement; never create history
+            # retroactively or touch a prepared release on replay.
+            path=private_dir(private_dir(base/'admission-history')/project)/(old['operationId']+'.json')
+            require(state_io.read_private(path)=={'previousAdmission':previous,'replacementAdmission':entry},'HOSTING_SUPERSESSION_HISTORY_CONFLICT')
+        else:
+            require(actual==previous,'HOSTING_SUPERSESSION_PREDECESSOR_CHANGED')
+            runtime_core.ROOT=private_dir(root)
+            state=state_io.checked_runtime({'projectId':project,'image':cfg['image'],'revision':cfg['revision']})
+            with state.locked() as directory:
+                observed=state._read(directory)
+                require(observed['fence']=='0' and observed['intent'] is None and observed['activation'] is None,'HOSTING_SUPERSESSION_ALREADY_ACTIVATED')
+                require(set(x.name for x in root.iterdir())=={'activation.lock','admission.json',state_io.FENCED_MARKER,state_io.FENCED_STATE},'HOSTING_SUPERSESSION_RUNTIME_EVIDENCE')
+                # Reconcile the whole isolated engine; stopped/orphaned
+                # containers are not evidence of an unstarted runtime.
+                capacity_inventory(current,parent,d)
+                require(read_config()==current,'HOSTING_ADMISSION_CHANGED')
+                retain_supersession(base,project,previous,entry)
+                write_admission(root,entry)
+    return {'state':'runtime-admitted','projectId':project,'operationId':new['operationId'],'objectSha256':new['target']['objectSha256']}
+
+
 def admit(cfg,home,project,d,stream):
     """Only the restricted backend SSH key can submit this operation. The
     operator policy fixes image, domain and capacity; callers cannot alter it.
     Exact admission retry is read-only. No adoption of incomplete roots."""
     raw=stream.read(65537);require(len(raw)<=65536,'HOSTING_ADMISSION_TOO_LARGE')
     entry=runtime_core.unique_json(raw)
+    if isinstance(entry,dict) and set(entry)=={'previousAdmission','replacementAdmission'}:
+        return supersede_admission(cfg,home,project,d,entry['previousAdmission'],entry['replacementAdmission'])
     parse_config({**cfg,'projects':{**cfg['projects'],project:entry}})
     base,parent,root=roots(home,project,True)
     with capacity_lock(base):

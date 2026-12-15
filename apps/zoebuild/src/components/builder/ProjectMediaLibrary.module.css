@@ -90,3 +90,16 @@
   .compactPopup[open], .widePopup[open] { animation: zb-popup-enter 140ms ease-out; }
   @keyframes zb-popup-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 }
+
+/* Compact, contextual selection; keep the existing file-row visual language. */
+.selectionToolbar {display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;padding:5px 2px;border-bottom:1px solid var(--zb-border);}
+.selectionCount {font-size:12px;white-space:nowrap;}
+.selectionCheck {width:14px;height:14px;margin:0 3px 0 2px;accent-color:var(--zb-text);cursor:pointer;}
+.selectionCheck:disabled {cursor:default;}
+.selectableRow {grid-template-columns:20px minmax(0,1fr) auto;}
+.selectedRow {background:color-mix(in srgb,var(--zb-text) 5%,transparent);}
+@media (hover:hover) and (pointer:fine) {
+ .hoverActions {opacity:0;}
+ .selectableRow:hover .hoverActions,.selectableRow:focus-within .hoverActions {opacity:1;}
+}
+@container (max-width:280px) {.selectableRow {grid-template-columns:20px minmax(0,1fr) auto;}}

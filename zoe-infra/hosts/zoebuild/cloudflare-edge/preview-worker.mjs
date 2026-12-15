@@ -1,6 +1,6 @@
 import {EDGE_AUTH,EDGE_HOST,EDGE_IP,MAX_BODY,METHODS,allowedTarget,validDomain,previewHostIdentity,strippedPreviewHeader,validatePreviewEdgeConfig} from '../ingress-signer/preview-edge-contract.mjs';
 
-const error=(status)=>new Response('Preview transport unavailable.',{status,headers:{'cache-control':'private, no-store','content-type':'text/plain; charset=utf-8'}});
+const error=(status,stage)=>new Response('Preview transport unavailable.',{status,headers:{'cache-control':'private, no-store','content-type':'text/plain; charset=utf-8',...(stage?{'x-zoebuild-canary-stage':stage}:{})}});
 async function validIdentity(host,domain) {
   const identity=previewHostIdentity(host,domain);if(!identity)return false;
   const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity.id)));
@@ -80,13 +80,21 @@ export async function sharedFetch(request,env,fetchOrigin=fetch,makeUpgrade=(hea
   if(env.PUBLISHED_ROUTING_MODE===undefined||env.PUBLISHED_ROUTING_MODE==='disabled')return previewFetch(request,env,fetchOrigin);
   const domain=env.PREVIEW_DOMAIN,origin=env.PUBLISH_ORIGIN_HOST;
   const canaryOnly=env.PUBLISHED_ROUTING_MODE==='authenticated-origin-canary-v1';
+  const exactOnly=env.PUBLISHED_ROUTING_MODE==='authenticated-origin-exact-v1';
+  const exactHost=env.PUBLICATION_EXACT_HOST;
+  // Exact rollout is a separate, fail-closed mode, even if an operator
+  // accidentally attaches an overly broad provider route.
+  if(exactOnly){
+    const label=typeof exactHost==='string'&&typeof domain==='string'&&exactHost.endsWith('.'+domain)?exactHost.slice(0,-domain.length-1):'';
+    if(!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)||RESERVED.has(label)||/^ns\d+$/.test(label)||label.startsWith('p-')||label.startsWith('xn--')||label.startsWith('zb-origin-check-')||env.CUSTOM_HOSTNAME_MODE!=='disabled'||env.PREVIEW_ROUTING_MODE!=='existing')return error(503);
+  }else if(exactHost!==undefined)return error(503);
   const secret=env.PUBLICATION_EDGE_SECRET;
-  if((!canaryOnly&&env.PUBLISHED_ROUTING_MODE!=='authenticated-origin-v1')||!validDomain(domain)||origin!=='publish-origin.'+domain||!['existing','authenticated'].includes(env.PREVIEW_ROUTING_MODE)||typeof secret!=='string'||!(/^[a-f0-9]{64}$/).test(secret)||secret===env.PREVIEW_EDGE_SECRET)return error(503);
+  if((!canaryOnly&&!exactOnly&&env.PUBLISHED_ROUTING_MODE!=='authenticated-origin-v1')||!validDomain(domain)||origin!=='publish-origin.'+domain||!['existing','authenticated'].includes(env.PREVIEW_ROUTING_MODE)||typeof secret!=='string'||!(/^[a-f0-9]{64}$/).test(secret)||secret===env.PREVIEW_EDGE_SECRET)return error(503);
   const u=new URL(request.url);
   if(u.protocol!=='https:'||u.port||u.username||u.password||(request.headers.has('host')&&request.headers.get('host')!==u.host))return error(421);
   const target=u.pathname+u.search;
-  const probe=canaryOnly&&u.hostname===PROBE_LABEL+'.'+domain&&request.method==='GET'&&u.pathname===PROBE_PATH&&/^\?nonce=[a-f0-9]{32}$/.test(u.search)&&!request.body&&!request.headers.has('upgrade')&&!request.headers.has('authorization')&&!request.headers.has('cookie')&&!request.headers.has('transfer-encoding')&&[null,'0'].includes(request.headers.get('content-length'));
-  if(canaryOnly&&!probe)return error(421);
+  const probe=(canaryOnly||exactOnly)&&u.hostname===PROBE_LABEL+'.'+domain&&request.method==='GET'&&u.pathname===PROBE_PATH&&/^\?nonce=[a-f0-9]{32}$/.test(u.search)&&!request.body&&!request.headers.has('upgrade')&&!request.headers.has('authorization')&&!request.headers.has('cookie')&&!request.headers.has('transfer-encoding')&&[null,'0'].includes(request.headers.get('content-length'));
+  if((canaryOnly&&!probe)||(exactOnly&&!probe&&u.hostname!==exactHost))return error(421);
   const sameZone=u.hostname.endsWith('.'+domain),customHostname=!sameZone&&env.CUSTOM_HOSTNAME_MODE==='cloudflare-saas-v1';
   if(!sameZone&&!customHostname)return error(421);
   if(customHostname&&(!validDomain(u.hostname)||!PUBLIC_HOST.test(u.hostname)||u.hostname.startsWith('xn--')||u.hostname.endsWith('.zoebuild.site')||u.hostname.endsWith('.zoeskoul.com')||u.hostname.endsWith('.zoebuild.test')))return error(421);
@@ -112,6 +120,7 @@ export async function sharedFetch(request,env,fetchOrigin=fetch,makeUpgrade=(hea
     for(const k of ['sec-websocket-key','sec-websocket-extensions','sec-websocket-version'])headers.delete(k);
     headers.set('upgrade','websocket');
   }
+  let stage='proof';
   try{
     // Always use the enrolled origin's URL and Host, never resolveOverride.
     // The proof is scoped to this transport; application authorization and
@@ -119,7 +128,10 @@ export async function sharedFetch(request,env,fetchOrigin=fetch,makeUpgrade=(hea
     const stamp=String(Math.floor(Date.now()/1000));
     headers.set(PUBLICATION_HOST,u.hostname);headers.set(PUBLICATION_TIME,stamp);
     headers.set(PUBLICATION_PROOF,await publicationProof(secret,origin,u.hostname,request.method,target,stamp,upgrade));
-    const result=await fetchOrigin('https://'+origin+target,{method:request.method,headers,body,...(mode==='streaming-v1'&&body?{duplex:'half'}:{}),redirect:'manual',cache:'no-store',cf:{cacheTtl:0,cacheEverything:false},signal:request.signal});
+    stage='fetch';
+    // cache:no-store already sets the runtime TTL. Explicit cacheTtl:0 conflicts.
+    const result=await fetchOrigin('https://'+origin+target,{method:request.method,headers,body,...(mode==='streaming-v1'&&body?{duplex:'half'}:{}),redirect:'manual',cache:'no-store',cf:{cacheEverything:false},signal:request.signal});
+    stage='response';
     const out=new Headers(result.headers);for(const key of [...out.keys()])if(key.startsWith('x-zoebuild-'))out.delete(key);
     out.set('cache-control','private, no-store');
     if(result.status===101){
@@ -128,7 +140,8 @@ export async function sharedFetch(request,env,fetchOrigin=fetch,makeUpgrade=(hea
       return makeUpgrade(out,result.webSocket);
     }
     if(result.webSocket)return error(502);
-    return new Response(result.body,{status:result.status,statusText:result.statusText,headers:out});
-  }catch{return error(502);}
+    const responseBody=request.method==='HEAD'||[204,205,304].includes(result.status)?null:result.body;
+    return new Response(responseBody,{status:result.status,statusText:result.statusText,headers:out});
+  }catch{return error(502,probe?stage:undefined);}
 }
 export default {fetch(request,env){return sharedFetch(request,env);}};
