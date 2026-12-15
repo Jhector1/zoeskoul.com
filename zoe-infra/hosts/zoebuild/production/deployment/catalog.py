@@ -1,5 +1,5 @@
 """Read-only live catalog inventory; no Stripe API calls or secret output."""
-import json, os, re, socket, subprocess, sys
+import json, os, pwd, re, socket, subprocess, sys
 D=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
 NAMES=('zoebuild-web-zoebuild-1','zoebuild-web-zoebuild-generation-worker-1','zoeskoul-web')
 REV=re.compile(r'[a-f0-9]{64}')
@@ -24,7 +24,31 @@ def customer_readiness(env):
 def classify(env):
     v=env.get('ZOEBUILD_V1_LIVE_REVISION_ID','');k=env.get('LEARNOIR_STRIPE_SECRET_KEY','')
     return {'production':env.get('NODE_ENV')=='production','revision_state':'valid-format' if REV.fullmatch(v) else 'invalid-format' if v else 'missing','revision':v if REV.fullmatch(v) else None,'stripe_key_mode':'live-format' if KEY.fullmatch(k) else 'test' if k.startswith('sk_test_') else 'missing' if not k else 'unsupported-format','portal_id_configured':bool(re.fullmatch(r'bpc_[A-Za-z0-9_]+',env.get('ZOESKOUL_STRIPE_LIVE_PORTAL_CONFIGURATION_ID',''))),'price_registry_configured':bool(env.get('ZOEBUILD_AI_STRIPE_PRICE_IDS')),'product_registry_configured':bool(env.get('ZOEBUILD_AI_STRIPE_PRODUCT_IDS'))}
-def inventory(expected_host,expected_cluster):
+def thumbnail_switch(env):
+    value=env.get('ZOEBUILD_PROJECT_THUMBNAILS_ENABLED')
+    return 'enabled' if value=='true' else 'disabled' if value=='false' else 'missing' if value in (None,'') else 'invalid'
+
+def runner_inventory(expected_host):
+    require(os.geteuid()==0 and socket.gethostname()==expected_host,'THUMBNAIL_RUNNER_HOST_IDENTITY')
+    name='zoebuild-runner-runner-1'
+    rows=json.loads(out(D+['container','inspect',name]));require(len(rows)==1,'THUMBNAIL_RUNNER_CARDINALITY')
+    row=rows[0];labels=row['Config'].get('Labels') or {}
+    require(row['Name']=='/'+name and row['State']['Running'] and labels.get('com.docker.compose.project')=='zoebuild-runner' and labels.get('com.docker.compose.service')=='runner','THUMBNAIL_RUNNER_IDENTITY')
+    env=dict(e.split('=',1) for e in row['Config']['Env'] if '=' in e)
+    ref=env.get('ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID','');valid=bool(re.fullmatch(r'sha256:[a-f0-9]{64}',ref));present=False
+    user=pwd.getpwnam('zoebuild-exec');require(user.pw_uid==1001,'THUMBNAIL_EXECUTOR_IDENTITY')
+    d=['/usr/sbin/runuser','-u','zoebuild-exec','--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','XDG_RUNTIME_DIR=/run/user/1001','/usr/bin/docker','--host','unix:///run/user/1001/docker.sock']
+    sec=json.loads(out(d+['info','--format','{{json .SecurityOptions}}']));require(any(x.split(',')[0]=='name=rootless' for x in sec),'THUMBNAIL_EXECUTOR_NOT_ROOTLESS')
+    if valid:
+        try:
+            images=json.loads(out(d+['image','inspect',ref]));present=len(images)==1 and images[0].get('Id')==ref
+        except (subprocess.SubprocessError,OSError,ValueError,TypeError):pass
+    result={'service':name,'thumbnail_switch':thumbnail_switch(env),'zoebuild_pool':env.get('RUNNER_EXECUTION_POOL')=='zoebuild','renderer_image_pin_valid':valid,'renderer_image_present_in_rootless_executor':present,'renderer_isolation_verified':False}
+    print('THUMBNAIL_RUNNER_STATUS='+json.dumps(result,sort_keys=True),flush=True)
+    print('THUMBNAIL_RUNNER_STATUS_COMPLETE=PASS NO_PRODUCTION_MUTATIONS=YES',flush=True)
+    return result
+
+def inventory(expected_host,expected_cluster,customer_detail=False):
     require(os.geteuid()==0 and socket.gethostname()==expected_host,'CATALOG_HOST_IDENTITY')
     require(re.fullmatch(r'[1-9][0-9]{0,19}',expected_cluster),'CATALOG_CLUSTER_PIN')
     envs={}
@@ -33,6 +57,11 @@ def inventory(expected_host,expected_cluster):
         require(r['Name']=='/'+name and r['State']['Running'],'CATALOG_SERVICE_IDENTITY')
         env=dict(e.split('=',1) for e in r['Config']['Env'] if '=' in e);envs[name]=env
         row={**classify(env),**customer_readiness(env)}
+        if customer_detail:
+            iid=r.get('Image','');require(bool(re.fullmatch(r'sha256:[a-f0-9]{64}',iid)),'CATALOG_IMAGE_IDENTITY')
+            images=json.loads(out(D+['image','inspect',iid]));require(len(images)==1 and images[0].get('Id')==iid,'CATALOG_IMAGE_INSPECTION')
+            revision=(images[0]['Config'].get('Labels') or {}).get('org.opencontainers.image.revision','')
+            row.update({'application_image_id':iid,'application_revision':revision if isinstance(revision,str) and re.fullmatch('[a-f0-9]{40}',revision) else None,'thumbnail_switch':thumbnail_switch(env),'credit_live_product_configured':bool(re.fullmatch(r'prod_[A-Za-z0-9_]+',env.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID','')))})
         if name!='zoeskoul-web':
             # The real shared identity resolver; no DB connection or provider call.
             code="const f=require('./scripts/zoebuild-worker-platform-identity.cjs');console.log(f.resolveAuthorityPlatformIdentity(process.env)?'valid':'invalid')"
@@ -48,15 +77,22 @@ SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='3s';
 SELECT json_build_object('db',current_database(),'system_id',(SELECT system_identifier::text FROM pg_control_system()),'major',current_setting('server_version_num')::int/10000,'read_only',current_setting('transaction_read_only'),'primary',NOT pg_is_in_recovery());
 SELECT COALESCE(json_agg(x ORDER BY x.id),'[]'::json) FROM (SELECT r.id, count(b."priceId") AS binding_count, COALESCE(array_agg(b."packageKey" ORDER BY b."packageKey") FILTER (WHERE b."priceId" IS NOT NULL),ARRAY[]::varchar[]) AS package_keys FROM "PlatformBuilderCatalogRevision" r LEFT JOIN "PlatformBuilderCatalogPriceBinding" b ON b."revisionId"=r.id GROUP BY r.id ORDER BY r.id LIMIT 100) x;
 COMMIT;'''
+    if customer_detail:
+        # Only counts and structural shape; never expose price IDs, evidence refs or terms.
+        sql=sql.replace('COMMIT;',"""SELECT json_build_object('head_count',count(h.product),'pack_count',COALESCE(sum(CASE WHEN jsonb_typeof(r.configuration->'packs')='array' THEN jsonb_array_length(r.configuration->'packs') ELSE 0 END),0),'pack_array_valid',COALESCE(bool_and(jsonb_typeof(r.configuration->'packs')='array'),false)) FROM "PlatformCapabilityPolicyHead" h JOIN "PlatformCapabilityPolicyRevision" r ON r.product=h.product AND r.id=h."revisionId" WHERE h.product='builder_credit_topup';
+COMMIT;""")
     lines=out(D+['exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql]).splitlines()
-    require(len(lines)==2,'CATALOG_SQL_OUTPUT')
-    ident,rows=map(json.loads,lines)
+    require(len(lines)==(3 if customer_detail else 2),'CATALOG_SQL_OUTPUT')
+    ident,rows=map(json.loads,lines[:2])
     require(ident=={'db':'zoeskoul','system_id':expected_cluster,'major':17,'read_only':'on','primary':True},'CATALOG_DB_IDENTITY')
     require(isinstance(rows,list),'CATALOG_ROWS_INVALID')
     print('CATALOG_PLATFORM_DB_IDENTITY=PASS',flush=True)
     for r in rows:
         require(isinstance(r.get('id'),str) and REV.fullmatch(r['id']) and isinstance(r.get('binding_count'),int) and isinstance(r.get('package_keys'),list),'CATALOG_ROW_INVALID')
         print(json.dumps({'revision':r['id'],'binding_count':r['binding_count'],'expected_package_keys':r['package_keys']==['advanced','basic','intermediate'],'selection_matches_worker':r['id']==envs[NAMES[1]].get('ZOEBUILD_V1_LIVE_REVISION_ID')},sort_keys=True),flush=True)
+    if customer_detail:
+        topup=json.loads(lines[2]);require(set(topup)=={'head_count','pack_count','pack_array_valid'} and type(topup['head_count']) is int and 0<=topup['head_count']<=1 and type(topup['pack_count']) is int and topup['pack_count']>=0 and type(topup['pack_array_valid']) is bool,'CATALOG_TOPUP_COUNT_SHAPE')
+        print('CREDIT_TOPUP_CATALOG_STATUS='+json.dumps({**topup,'stripe_prices_verified':False},sort_keys=True),flush=True)
     print('CATALOG_REVISIONS_REPORTED='+str(len(rows)),flush=True)
     print('CATALOG_STATUS=COLLECTED (not commercial approval)',flush=True)
     print('NO_STRIPE_CALLS_OR_DATABASE_MUTATIONS=YES',flush=True)
@@ -130,7 +166,20 @@ def selftest():
         except RuntimeError as e:assert key not in str(e)
         else:raise RuntimeError('CATALOG_RELEASE_NEGATIVE_TEST_FAILED')
     print('CATALOG_RELEASE_ENV_SELF_TEST=PASS (2 positive, 10 negative; no host access)')
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    for v,wanted in ((None,'missing'),('true','enabled'),('false','disabled'),('secret-fixture','invalid')):
+        assert thumbnail_switch({} if v is None else {'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED':v})==wanted
+    ref='sha256:'+'a'*64
+    container={'Name':'/zoebuild-runner-runner-1','State':{'Running':True},'Config':{'Labels':{'com.docker.compose.project':'zoebuild-runner','com.docker.compose.service':'runner'},'Env':['RUNNER_EXECUTION_POOL=zoebuild','ZOEBUILD_PROJECT_THUMBNAILS_ENABLED=true','ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID='+ref,'SECRET=never-print']}}
+    with patch(__name__+'.os.geteuid',return_value=0),patch(__name__+'.socket.gethostname',return_value='infra'),patch(__name__+'.pwd.getpwnam',return_value=SimpleNamespace(pw_uid=1001)),patch(__name__+'.out',side_effect=[json.dumps([container]),json.dumps(['name=rootless']),json.dumps([{'Id':ref}])]) as calls,contextlib.redirect_stdout(io.StringIO()) as cap:
+        report=runner_inventory('infra');assert report['renderer_image_present_in_rootless_executor'] and report['thumbnail_switch']=='enabled' and not report['renderer_isolation_verified']
+        assert 'never-print' not in cap.getvalue() and ref not in cap.getvalue()
+        assert 'unix:///run/user/1001/docker.sock' in calls.call_args.args[0]
+    print('CUSTOMER_ACTIVATION_INVENTORY_SELF_TEST=PASS (switch classification, exact rootless renderer lookup and redaction; mocked Docker)')
 if __name__=='__main__':
-    try:inventory(*sys.argv[1:])
+    try:
+        if len(sys.argv)==3 and sys.argv[1]=='runner-thumbnails':runner_inventory(sys.argv[2])
+        else:inventory(*sys.argv[1:],customer_detail=True)
     except (RuntimeError,subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError,IndexError) as e:
         print('CATALOG_STATUS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr);sys.exit(1)

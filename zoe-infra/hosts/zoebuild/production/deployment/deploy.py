@@ -1432,7 +1432,9 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'baseline_inventory.py').read_text())+' '+' '.join(shlex.quote(v) for v in args))
         return
     if action=='catalog-status':
-        ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+shlex.quote(m['HOSTS']['web'][1])+' '+shlex.quote(m['PLATFORM_SYSTEM_ID']));return
+        source=shlex.quote((HERE/'catalog.py').read_text())
+        ssh(m,'web','sudo /usr/bin/python3 -B -c '+source+' '+shlex.quote(m['HOSTS']['web'][1])+' '+shlex.quote(m['PLATFORM_SYSTEM_ID']))
+        ssh(m,'infra','sudo /usr/bin/python3 -B -c '+source+' runner-thumbnails '+shlex.quote(m['HOSTS']['infra'][1]));return
     if action in ('migration-authority','repair-migration-guard-owner'):
         receipt=read(r);require(receipt['release']==m['SHA'] and receipt['manifest_sha256']==sha(mpath.read_bytes()),'PREPARED_RECEIPT_IDENTITY');id=run_id(receipt['run_id']);plan=run_id(plan_sha or '')
         args=(m['HOSTS']['web'][1],id,receipt['manifest_sha256'],plan,'repair-guard-owner' if action=='repair-migration-guard-owner' else 'read-only')

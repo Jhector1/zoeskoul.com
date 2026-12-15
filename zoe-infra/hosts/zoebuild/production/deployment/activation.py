@@ -143,7 +143,7 @@ def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -154,8 +154,13 @@ def runtime_environment(policy,service):
     if policy is None:return {}
     runtime_policy(policy)
     if service not in GEMINI_SERVICES:return {}
-    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT'}
-    return {names[k]:str(int(v)) for k,v in policy.items() if k!='runtime_dependency_export' or service=='zoebuild-generation-worker'}
+    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED'}
+    # The server thumbnail gate compares against the literal string 'true'.
+    # Only editor Web serves thumbnails or admits a capture request.
+    return {names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
+            for k,v in policy.items()
+            if (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            and (k!='project_thumbnails' or service=='zoebuild')}
 
 def media_overlay(service,ref,policy=None):
     doc=overlay(service,ref);target=doc['services'][service];target['volumes']=media_mounts(service)
@@ -437,7 +442,7 @@ def media_selftest():
 def runtime_policy_selftest():
     from unittest.mock import patch
     import application_update as app,cutover_operations as ops
-    policy={'fly_max_gateways':4,'multipart_customer_upload':True,'managed_replacement':True,'runtime_dependency_export':True}
+    policy={'fly_max_gateways':4,'multipart_customer_upload':True,'managed_replacement':True,'runtime_dependency_export':True,'project_thumbnails':True}
     ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64
     def reject(fn):
         try:fn()
@@ -445,12 +450,16 @@ def runtime_policy_selftest():
         raise AssertionError('RUNTIME_POLICY_EXPECTED_REJECTION')
     assert app.stage_arguments('a'*40,ref,None,policy=policy)['runtime_policy']==policy
     assert 'runtime_policy' not in app.stage_arguments('a'*40,ref,None)
-    for bad in ({},{'fly_max_gateways':True},{'fly_max_gateways':0},{'fly_max_gateways':9007199254740992},{'managed_replacement':1},{'runtime_dependency_export':1},{'DATABASE_URL':'bad'}):reject(lambda:runtime_policy(bad))
+    for bad in ({},{'fly_max_gateways':True},{'fly_max_gateways':0},{'fly_max_gateways':9007199254740992},{'managed_replacement':1},{'runtime_dependency_export':1},{'project_thumbnails':1},{'project_thumbnails':'true'},{'DATABASE_URL':'bad'}):reject(lambda:runtime_policy(bad))
     reject(lambda:app.stage_arguments('a'*40,ref,'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64,policy=policy))
     for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
         env=runtime_environment(policy,service)
         assert bool(env)==(service!='zoebuild-private-authority')
         assert ('ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT' in env)==(service=='zoebuild-generation-worker')
+        key='ZOEBUILD_PROJECT_THUMBNAILS_ENABLED'
+        assert env.get(key)==('true' if service=='zoebuild' else None)
+        assert runtime_environment({'project_thumbnails':False},service)==({key:'false'} if service=='zoebuild' else {})
+        assert key not in runtime_environment({'managed_replacement':True},service)
         with patch(__name__+'.media_mounts',return_value=[]):
             base={'services':{service:{'image':'old','environment':{'SECRET':'fixture'},'volumes':[]}}}
             after=copy.deepcopy(base);after['services'][service].update(image=ref,pull_policy='never');after['services'][service]['environment'].update(env)
