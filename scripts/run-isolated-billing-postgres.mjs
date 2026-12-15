@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { mkdtempSync, openSync, closeSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { disposablePorts, freshBillingEnv, freshHostedDomainTest, loopbackPortFree, parseFreshBillingArgs, prepareDisposableCluster, selectDisposablePort } from './isolated-billing-cluster.mjs';
+import { disposablePorts, freshBillingEnv, freshHostedDomainTest, freshHostedRenewalTest, loopbackPortFree, parseFreshBillingArgs, prepareDisposableCluster, selectDisposablePort } from './isolated-billing-cluster.mjs';
 
 // Keep the existing local development mode and add a separately guarded fresh
 // cluster mode. Neither mode ever runs write-bearing tests on the base DB.
@@ -20,7 +20,7 @@ const freshOptions = fresh ? parseFreshBillingArgs(args.slice(1)) : undefined;
 const schemaSnapshot = !fresh && args[0] === '--schema-snapshot';
 const tutoringOrderRehearsal = fresh || args[0] === '--rehearse-tutoring-index-order';
 const testFiles = fresh ? freshOptions.testFiles : schemaSnapshot || tutoringOrderRehearsal ? args.slice(1) : args;
-if (!testFiles.length || testFiles.some(x => !/^packages\/platform-server\/src\/billing\/[A-Za-z0-9_.-]+\.test\.ts$/.test(x) && x !== "packages/platform-server/src/projects/standaloneProductionDatabase.postgres.test.ts" && !(fresh && x === freshHostedDomainTest))) {
+if (!testFiles.length || testFiles.some(x => !/^packages\/platform-server\/src\/billing\/[A-Za-z0-9_.-]+\.test\.ts$/.test(x) && x !== "packages/platform-server/src/projects/standaloneProductionDatabase.postgres.test.ts" && !(fresh && [freshHostedDomainTest,freshHostedRenewalTest].includes(x)))) {
   throw new Error('ISOLATED_BILLING_TEST_PATH_REQUIRED');
 }
 if (process.env.NODE_ENV === 'production') throw Error('ISOLATED_BILLING_PRODUCTION_ENV_REFUSED');
@@ -242,9 +242,10 @@ try {
       console.log('ISOLATED_BILLING_DISPOSABLE_GUARD=PASS');
     } finally { await db.end(); }
   }
-  const rootTests = testFiles.filter(file => file !== freshHostedDomainTest);
+  const hostedTests = testFiles.filter(file => [freshHostedDomainTest,freshHostedRenewalTest].includes(file));
+  const rootTests = testFiles.filter(file => !hostedTests.includes(file));
   if (rootTests.length) run(['exec', 'vitest', 'run', ...rootTests, ...(fresh ? ['--maxWorkers=1'] : [])]);
-  if (fresh && testFiles.includes(freshHostedDomainTest)) run(['--dir', 'apps/zoebuild', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts', freshHostedDomainTest, '--maxWorkers=1']);
+  if (fresh && hostedTests.length) run(['--dir', 'apps/zoebuild', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts', ...hostedTests, '--maxWorkers=1']);
   ensureNotInterrupted();
 } catch (error) {
   failure = error;

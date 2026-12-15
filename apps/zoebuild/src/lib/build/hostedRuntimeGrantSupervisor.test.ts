@@ -10,8 +10,8 @@ afterEach(()=>{vi.useRealTimers();vi.resetAllMocks();});
 it("keeps route and database grant refresh independent and observes only completed acknowledgements",async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
  const db={} as PrismaClient;let release!:()=>void;
- m.scopes.mockResolvedValue([{projectId:"p"}]);m.runtime.mockResolvedValue({operationId:"r"});m.runtimeAck.mockImplementation(()=>new Promise<void>(r=>release=r));
- m.routes.mockResolvedValue([{operationId:"route"}]);m.routeAck.mockResolvedValue(undefined);
+ m.scopes.mockResolvedValue([{projectId:"p"}]);m.runtime.mockResolvedValue({operationId:"r",expiresAtMs:Date.now()+10000});m.runtimeAck.mockImplementation(()=>new Promise<void>(r=>release=r));
+ m.routes.mockImplementation(async (_db,_env,selected)=>{selected(1);return [{operationId:"route",expiresAtMs:Date.now()+10000}];});m.routeAck.mockResolvedValue(undefined);
  const supervisor=startHostedRuntimeGrantSupervisor(db);
  try{
   await vi.advanceTimersByTimeAsync(1);
@@ -22,7 +22,30 @@ it("keeps route and database grant refresh independent and observes only complet
   expect(m.runtimeAck).toHaveBeenCalledTimes(1);expect(m.routeAck).toHaveBeenCalledTimes(2);
   release();await vi.advanceTimersByTimeAsync(1);
   expect(supervisor.observation().database.lastSuccess).toBeGreaterThan(0);
+  expect(supervisor.observation().database.lastCycle).toEqual({selected:1,projected:1,acknowledged:1,minimumExpiryMs:Date.parse("2026-12-15T12:00:10Z")});
+  expect(supervisor.observation().routes.lastCycle).toMatchObject({selected:1,projected:1,acknowledged:1});
  }finally{release?.();await supervisor.stop();}
  expect(supervisor.observation().stopped).toBe(true);
  const calls=m.routeAck.mock.calls.length;await vi.advanceTimersByTimeAsync(20000);expect(m.routeAck).toHaveBeenCalledTimes(calls);
+});
+
+it("distinguishes partial or empty cycles from acknowledged coverage and retains failure evidence",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+ m.scopes.mockResolvedValue([{projectId:"p"},{projectId:"denied"}]);
+ m.runtime.mockImplementation(async (_db,scope)=>scope.projectId==="p"?{operationId:"r",expiresAtMs:Date.now()+10000}:null);
+ m.runtimeAck.mockResolvedValue(undefined);
+ m.routes.mockImplementation(async (_db,_env,selected)=>{selected(2);return [{operationId:"route",expiresAtMs:Date.now()+10000}];});
+ m.routeAck.mockResolvedValue(undefined);
+ const supervisor=startHostedRuntimeGrantSupervisor({} as PrismaClient);
+ try{
+  await vi.advanceTimersByTimeAsync(1);
+  expect(supervisor.observation().database.lastCycle).toMatchObject({selected:2,projected:1,acknowledged:1});
+  const cycle=supervisor.observation().routes.lastCycle;
+  expect(cycle).toMatchObject({selected:2,projected:1,acknowledged:1});
+  m.routeAck.mockRejectedValueOnce(Error("denied"));m.scopes.mockResolvedValue([]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(supervisor.observation().database.lastCycle).toEqual({selected:0,projected:0,acknowledged:0,minimumExpiryMs:null});
+  expect(supervisor.observation().routes.lastCycle).toBe(cycle);
+  expect(supervisor.observation().routes.lastFailure).toBeGreaterThan(supervisor.observation().routes.lastSuccess);
+ }finally{await supervisor.stop();}
 });

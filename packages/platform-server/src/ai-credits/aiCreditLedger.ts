@@ -211,9 +211,9 @@ export async function readBuilderFreeMonth(input:ClientInput) {
     await assertEligibleFreeUser(tx,userId,now);
     await assertFreeFunding(tx,userId,now);
     const key={userId,resource:MANAGED_BINARY_RESOURCE};
-    const account=await tx.platformResourceAccount.findUnique({where:{userId_resource:key}});
+    const account=await tx.platformResourceAccount.findUnique({where:{userId_resource:key},select:{meteredAt:true,includedUnits:true}});
     await assertFreeStorage(tx,userId,now,account);
-    const lot=await tx.aiCreditLot.findUnique({where:{sourceKey:freeMonthSourceKey(userId,periodKey)}});
+    const lot=await tx.aiCreditLot.findUnique({where:{sourceKey:freeMonthSourceKey(userId,periodKey)},select:{userId:true,kind:true,expiresAt:true,availableUnits:true,grantedUnits:true}});
     if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:expiresAt}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     const revision=await readBuilderCommercialRevision(tx);
     const allowance={monthlyUnits:builderMonthlyCreditUnits(revision.configuration.freeMonthlyCredits).toString(),storageBytes:builderFreeStorageBytes(revision.configuration).toString(),expiresAt:expiresAt.toISOString()};

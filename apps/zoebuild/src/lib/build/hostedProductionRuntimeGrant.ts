@@ -1,6 +1,6 @@
 import "server-only";
 import {deriveAppDatabaseNames,type PrismaClient} from "@zoeskoul/db";
-import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
+import {resolveHostedGrantPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {productionHostedConfig,productionHostedScope,type HostedEnv} from "./hostedProductionPolicy";
 
@@ -34,9 +34,14 @@ export function validateHostedRuntimeGrant(row:Row,issuedAtMs:number,now:number,
 export async function projectHostedProductionRuntimeGrant(client:PrismaClient,requested:{projectId:string;ownerId:string;operationId:string},env:HostedEnv=process.env):Promise<HostedProductionRuntimeGrant|null>{
  const scope=productionHostedScope(requested.projectId,requested.ownerId,env);if(!scope)return null;
  need(typeof requested.operationId==="string"&&ID.test(requested.operationId));
- const started=Date.now(),identity=resolveAuthorityPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"",cluster=env.ZOEBUILD_APP_DB_SYSTEM_ID??"";
+ const featureDenied=async(feature:"publish"|"database")=>{
+  const denial=await checkV1Feature(scope.ownerId,feature);
+  if(env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS==="1"&&denial?.status===503)throw Error("HOSTED_RENEWAL_POLICY_UNAVAILABLE");
+  return Boolean(denial);
+ };
+ const started=Date.now(),identity=resolveHostedGrantPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"",cluster=env.ZOEBUILD_APP_DB_SYSTEM_ID??"";
  need(identity?.database==="zoeskoul"&&identity.role&&/^\d{1,20}$/.test(platform)&&/^\d{1,20}$/.test(cluster)&&platform!==cluster);
- if(await checkV1Feature(scope.ownerId,"publish")||await checkV1Feature(scope.ownerId,"database"))return null;
+ if(await featureDenied("publish")||await featureDenied("database"))return null;
  const rows=await client.$queryRaw<Row[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",source.id AS "sourceOperationId",(o."expectedGeneration"+1)::text AS fence,d.id AS "deploymentId",d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",CASE WHEN o."completedAt" IS NULL AND o."supersededBy" IS NULL THEN 'pending' ELSE 'committed' END AS phase,o."activationToken",r.id AS "resourceId",r.config->>'allocationId' AS "allocationId",r.config->>'database' AS database,r.config->>'clusterSystemId' AS "clusterSystemId"
  FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId"
  JOIN "BuildHostedHostname" h ON h."buildProjectId"=p.id
@@ -65,7 +70,7 @@ export async function projectHostedProductionRuntimeGrant(client:PrismaClient,re
  if(!rows.length)return null;need(rows.length===1&&rows[0]!.operationId===requested.operationId);
  // Recheck paid access after the coherent DB observation. Time spent reading
  // the platform or entitlements consumes the same short lease budget.
- if(await checkV1Feature(scope.ownerId,"publish")||await checkV1Feature(scope.ownerId,"database"))return null;
+ if(await featureDenied("publish")||await featureDenied("database"))return null;
  return validateHostedRuntimeGrant(rows[0]!,started,Date.now(),{...scope,clusterSystemId:cluster});
 }
 

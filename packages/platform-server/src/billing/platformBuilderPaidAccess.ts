@@ -36,7 +36,7 @@ export async function readBuilderPaidAccess(input: Readonly<{
   // risk marker recorded before the funded-wallet handler has finished.
   const rows = await client.$queryRaw<PaidRow[]>`
     WITH active AS (
-      SELECT * FROM "Subscription"
+      SELECT "userId","stripeCustomerId","stripeSubscriptionId","currentPeriodEnd","priceId" FROM "Subscription"
       WHERE "userId"=${userId} AND "billingProduct"='builder_ai'
         AND "status"='active' AND "currentPeriodEnd">${now}
     )

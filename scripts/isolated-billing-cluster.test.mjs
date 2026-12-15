@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { parseFreshBillingArgs, freshBillingTests, freshHostedDomainTest, freshBillingEnv, loopbackPortFree,
+import { parseFreshBillingArgs, freshBillingTests, freshHostedDomainTest, freshHostedRenewalTest, freshBillingEnv, loopbackPortFree,
   selectDisposablePort, prepareDisposableCluster, disposablePorts } from './isolated-billing-cluster.mjs';
 
 test('fresh mode selects the two canonical tests and strictly validates its options', () => {
   assert.deepEqual(parseFreshBillingArgs([]).testFiles, freshBillingTests);
   assert.deepEqual(parseFreshBillingArgs([freshBillingTests[1],freshHostedDomainTest]).testFiles,[freshBillingTests[1],freshHostedDomainTest]);
+  assert.deepEqual(parseFreshBillingArgs([freshBillingTests[1],freshHostedRenewalTest]).testFiles,[freshBillingTests[1],freshHostedRenewalTest]);
+  assert.throws(()=>parseFreshBillingArgs([freshHostedRenewalTest]),/ISOLATED_BILLING_/);
+  assert.throws(()=>parseFreshBillingArgs([freshBillingTests[1],freshHostedRenewalTest,freshHostedRenewalTest]),/ISOLATED_BILLING_/);
   assert.throws(()=>parseFreshBillingArgs([freshHostedDomainTest]),/ISOLATED_BILLING_/);
   assert.throws(()=>parseFreshBillingArgs([freshBillingTests[1],freshHostedDomainTest,freshHostedDomainTest]),/ISOLATED_BILLING_/);
   assert.equal(parseFreshBillingArgs(['--port=55439', '--pg-bin=/usr/local/opt/postgresql@18/bin']).port, 55439);

@@ -1,6 +1,6 @@
 import "server-only";
 import type {PrismaClient} from "@zoeskoul/db";
-import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
+import {resolveHostedGrantPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {productionHostedConfig,productionHostedScope,type HostedEnv} from "./hostedProductionPolicy";
 import {HOSTED_RUNTIME_GRANT_MS} from "./hostedProductionRuntimeGrant";
@@ -25,9 +25,9 @@ export function validateHostedRouteGrant(row:Row,issuedAtMs:number,now:number,en
 }
 /** Exact committed deployment, not a route derived from a reservation. One
  * platform snapshot, followed by current paid access checks. No vault reads. */
-export async function projectHostedProductionRouteGrants(client:PrismaClient,env:HostedEnv=process.env):Promise<HostedProductionRouteGrant[]>{
- if(!productionHostedConfig(env))return [];
- const started=Date.now(),identity=resolveAuthorityPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
+export async function projectHostedProductionRouteGrants(client:PrismaClient,env:HostedEnv=process.env,observeSelected?:(selected:number)=>void):Promise<HostedProductionRouteGrant[]>{
+ if(!productionHostedConfig(env)){observeSelected?.(0);return [];}
+ const started=Date.now(),identity=resolveHostedGrantPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(identity?.database==="zoeskoul"&&identity.role&&/^\d{1,20}$/.test(platform));
  const rows=await client.$queryRaw<ProjectedRow[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",ARRAY(SELECT cd.hostname::text FROM "BuildCustomDomain" cd WHERE cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile') ORDER BY cd.hostname) AS "customHostnames",p."primaryCustomHostname",p."redirectCustomDomains"
  FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId"
@@ -52,11 +52,17 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  ORDER BY p.id LIMIT 17`;
  need(rows.length<=16&&new Set(rows.map(r=>r.projectId)).size===rows.length&&new Set(rows.map(r=>r.hostname)).size===rows.length);
  const grants=await Promise.all(rows.map(async row=>{
+  const denied=async(feature:"publish"|"database"|"custom_domain")=>{
+   const denial=await checkV1Feature(row.ownerId,feature);
+   if(env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS==="1"&&denial?.status===503)throw Error("HOSTED_RENEWAL_POLICY_UNAVAILABLE");
+   return Boolean(denial);
+  };
   const checked=validateHostedRouteGrant(row,started,Date.now(),env);
-  if(await checkV1Feature(checked.ownerId,"publish")||checked.databaseRequired&&await checkV1Feature(checked.ownerId,"database"))return null;
-  const customHostnames=env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1"&&checked.customHostnames.length&&!await checkV1Feature(checked.ownerId,"custom_domain")?[...checked.customHostnames]:[];
+  if(await denied("publish")||checked.databaseRequired&&await denied("database"))return null;
+  const customHostnames=env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1"&&checked.customHostnames.length&&!await denied("custom_domain")?[...checked.customHostnames]:[];
   const redirectCustomHostname=customDomainRedirectTarget(customHostnames,row.primaryCustomHostname,row.redirectCustomDomains);
   return validateHostedRouteGrant({...row,customHostnames,redirectCustomHostname},started,Date.now(),env);
  }));
+ observeSelected?.(rows.length);
  return grants.filter((g):g is HostedProductionRouteGrant=>g!==null);
 }

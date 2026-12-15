@@ -42,3 +42,13 @@ test("verified pair and redirect are renewable authorization, not deployment ide
  const revoked=(await projectHostedProductionRouteGrants(client,env))[0];assert.deepEqual(revoked?.customHostnames,[]);assert.equal(revoked?.redirectCustomHostname,undefined);
  h.feature.mockResolvedValue(null);assert.deepEqual((await projectHostedProductionRouteGrants(client,{...env,ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"0"}))[0]?.customHostnames,[]);
 });
+
+test("renewal-only identity and projection counts distinguish policy failure from denied entitlement",async()=>{
+ const renewal={...env,DATABASE_URL:env.DATABASE_URL.replace("zoeskoul_app","zoebuild_hosted_renewal"),UPSTASH_REDIS_REST_URL:undefined,UPSTASH_REDIS_REST_TOKEN:undefined,ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS:"1"};
+ const client={$queryRaw:async(_sql:TemplateStringsArray,...args:unknown[])=>{assert.ok(args.includes("zoebuild_hosted_renewal"));return [row];}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ h.feature.mockReset();h.feature.mockResolvedValue(null);let selected=-1;
+ assert.equal((await projectHostedProductionRouteGrants(client,renewal,count=>{selected=count;})).length,1);assert.equal(selected,1);
+ h.feature.mockResolvedValue({status:403});assert.deepEqual(await projectHostedProductionRouteGrants(client,renewal,count=>{selected=count;}),[]);assert.equal(selected,1);
+ h.feature.mockResolvedValue({status:503});await assert.rejects(projectHostedProductionRouteGrants(client,renewal),/HOSTED_RENEWAL_POLICY_UNAVAILABLE/);
+ await assert.rejects(projectHostedProductionRouteGrants(client,{...renewal,ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS:undefined}));
+});

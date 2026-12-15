@@ -4,30 +4,40 @@ import {projectHostedProductionRuntimeGrant,readHostedRuntimeGrantScopes} from "
 import {projectHostedProductionRouteGrants} from "./hostedProductionRouteGrant";
 import {invokeHostedRouteGrant,invokeHostedRuntimeGrant} from "./privatePublishControl";
 
+type Cycle=Readonly<{selected:number|null;projected:number;acknowledged:number;minimumExpiryMs:number|null}>;
+type Health={lastSuccess:number;lastFailure:number;lastCycle:Cycle|null};
 /** Independent renewal loops share the worker lifetime, not each other's
  * failure or delay. No replay or extension of an old lease on error. */
 export function startHostedRuntimeGrantSupervisor(client:PrismaClient){
  let stopped=false;
- // This is observation, not a lease or proof that every retained application
- // is healthy. Only completed, acknowledged refreshes can advance readiness.
- const health={database:{lastSuccess:0,lastFailure:0},routes:{lastSuccess:0,lastFailure:0}};
- function loop(refresh:()=>Promise<void>,warning:string,kind:keyof typeof health){
+ // Counts distinguish a completed empty/partial cycle from acknowledged work.
+ // Neither these counts nor lastSuccess prove coverage of an independent host
+ // inventory. A controller must compare that inventory before handoff.
+ const initial=():Health=>({lastSuccess:0,lastFailure:0,lastCycle:null});
+ const health={database:initial(),routes:initial()};
+ function loop(refresh:()=>Promise<Cycle>,warning:string,kind:keyof typeof health){
   let timer:ReturnType<typeof setTimeout>|undefined,inFlight:Promise<void>|undefined;
-  const tick=()=>{if(stopped)return;inFlight=refresh().then(()=>{health[kind].lastSuccess=Date.now();}).catch(()=>{health[kind].lastFailure=Date.now();console.warn(warning);}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
+  const tick=()=>{if(stopped)return;inFlight=refresh().then(cycle=>{if(!stopped){health[kind].lastCycle=Object.freeze(cycle);health[kind].lastSuccess=Date.now();}}).catch(()=>{health[kind].lastFailure=Date.now();console.warn(warning);}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
   tick();return async()=>{if(timer)clearTimeout(timer);await inFlight;};
  }
  const database=loop(async()=>{
   const scopes=await readHostedRuntimeGrantScopes(client);
+  let projected=0,acknowledged=0,minimumExpiryMs:number|null=null;
   const results=await Promise.allSettled(scopes.map(async scope=>{
    const grant=await projectHostedProductionRuntimeGrant(client,scope);
-   if(!stopped&&grant)await invokeHostedRuntimeGrant(grant);
+   if(!grant)return;
+   projected++;
+   if(!stopped){await invokeHostedRuntimeGrant(grant);acknowledged++;minimumExpiryMs=minimumExpiryMs===null?grant.expiresAtMs:Math.min(minimumExpiryMs,grant.expiresAtMs);}
   }));
   if(results.some(r=>r.status==="rejected"))throw Error("HOSTED_RUNTIME_GRANT_RENEWAL_UNAVAILABLE");
+  return {selected:scopes.length,projected,acknowledged,minimumExpiryMs};
  },"HOSTED_RUNTIME_GRANT_RENEWAL_UNAVAILABLE","database");
  const routes=loop(async()=>{
-  const grants=await projectHostedProductionRouteGrants(client);
-  const results=await Promise.allSettled(grants.map(async grant=>{if(!stopped)await invokeHostedRouteGrant(grant);}));
+  let selected:number|null=null,acknowledged=0,minimumExpiryMs:number|null=null;
+  const grants=await projectHostedProductionRouteGrants(client,process.env,count=>{selected=count;});
+  const results=await Promise.allSettled(grants.map(async grant=>{if(!stopped){await invokeHostedRouteGrant(grant);acknowledged++;minimumExpiryMs=minimumExpiryMs===null?grant.expiresAtMs:Math.min(minimumExpiryMs,grant.expiresAtMs);}}));
   if(results.some(r=>r.status==="rejected"))throw Error("HOSTED_ROUTE_GRANT_RENEWAL_UNAVAILABLE");
+  return {selected,projected:grants.length,acknowledged,minimumExpiryMs};
  },"HOSTED_ROUTE_GRANT_RENEWAL_UNAVAILABLE","routes");
  return {observation(){return {stopped,database:{...health.database},routes:{...health.routes}};},async stop(){stopped=true;await Promise.all([database(),routes()]);}};
 }

@@ -12,7 +12,8 @@ const mode=process.argv[2];
 const releaseChecking=mode==='--release-check';
 const checking=mode==='--check'||releaseChecking;
 const authorityMode=mode==='--authority';
-const renewalMode=mode==='--hosted-grants';
+const renewalChecking=mode==='--hosted-grants-check';
+const renewalMode=mode==='--hosted-grants'||renewalChecking;
 function mark(s){console.log(s+'=PASS');}
 function ensure(v){if(!v)throw new Error('WORKER_RUNTIME_ASSERTION_FAILED');}
 async function observePlatformDatabase(db,production){
@@ -37,7 +38,7 @@ async function main(){
     nextRequire('@next/env').loadEnvConfig(app,true,{info(){},error(){}});
   }
   const {resolveWorkerPlatformIdentity,verifyWorkerPlatformObservation}=appRequire(resolve(app,'scripts/zoebuild-worker-platform-identity.cjs'));
-  const identity=resolveWorkerPlatformIdentity(process.env);
+  const identity=resolveWorkerPlatformIdentity(process.env,{renewalOnly:renewalMode});
   const production=identity.environment==='production';
   if(releaseChecking)ensure(production);
   // Preserve the already validated service environment before this process
@@ -65,21 +66,32 @@ async function main(){
   // renews until that handoff is implemented and verified.
   if(renewalMode){
     phase='hosted-grants';ensure(production);
+    ensure(renewalChecking); // Exclusive activation is not enrolled yet.
+    globalThis.fetch=async()=>{throw new Error('HOSTED_RENEWAL_CHECK_HTTP_FORBIDDEN');};
     const load=p=>appRequire(resolve(app,p));
     ensure(load('src/lib/build/hostedProductionPolicy.ts').productionHostedConfig(process.env));
     const {getPrismaClient}=appRequire('@zoeskoul/db');
     const db=getPrismaClient();
-    let supervisor;
     try{
       const {rows,productionRows}=await observePlatformDatabase(db,production);
       verifyWorkerPlatformObservation(identity,rows,productionRows);
-      // No other service imports, no provider dispatch, no publication commands.
+      const {verifyHostedRenewalPrivileges}=appRequire(resolve(app,'scripts/zoebuild-hosted-renewal-privileges.cjs'));
+      await verifyHostedRenewalPrivileges(db);
       process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS='1';
-      supervisor=load('src/lib/build/hostedRuntimeGrantSupervisor.ts').startHostedRuntimeGrantSupervisor(db);
-    }catch(error){await db.$disconnect();throw error;}
-    let closing=false;const shutdown=async()=>{if(closing)return;closing=true;try{await supervisor.stop();await db.$disconnect();process.exit(0);}catch{process.exit(1);}};
-    process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());
-    console.log('ZOEBUILD_HOSTED_GRANT_PROCESS=STARTED');return;
+      // Read-only rehearsal: use the very same production grant projections,
+      // including current billing and custom domain entitlements. No SSH,
+      // leases, provider writes, supervisors or application DB connections.
+      const {readHostedRuntimeGrantScopes,projectHostedProductionRuntimeGrant}=load('src/lib/build/hostedProductionRuntimeGrant.ts');
+      const {projectHostedProductionRouteGrants}=load('src/lib/build/hostedProductionRouteGrant.ts');
+      const scopes=await readHostedRuntimeGrantScopes(db);
+      let routeSelected=null;
+      const [runtime,routes]=await Promise.all([Promise.all(scopes.map(scope=>projectHostedProductionRuntimeGrant(db,scope))),projectHostedProductionRouteGrants(db,process.env,count=>{routeSelected=count;})]);
+      ensure(Number.isSafeInteger(routeSelected)&&routeSelected>=routes.length);
+      console.log('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+JSON.stringify({runtimeScopes:scopes.length,runtimeProjected:runtime.filter(Boolean).length,routeSelected,routeProjected:routes.length}));
+      mark('HOSTED_RENEWAL_RESTRICTED_ROLE');
+      mark('HOSTED_RENEWAL_PROJECTION_CHECK');
+    }finally{await db.$disconnect();}
+    return;
   }
 
   // All service HTTP calls are forbidden in this import-only process.
