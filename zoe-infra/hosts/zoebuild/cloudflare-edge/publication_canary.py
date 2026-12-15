@@ -28,6 +28,12 @@ SCRIPTS = f'/accounts/{ACCOUNT}/workers/scripts'
 WORKER = SCRIPTS + '/' + SCRIPT
 ROUTES = f'/zones/{ZONE}/workers/routes'
 DNS = f'/zones/{ZONE}/dns_records'
+SAAS_CONNECT = 'connect.'+pf.PREVIEW_ZONE
+SAAS_FALLBACK = f'/zones/{ZONE}/custom_hostnames/fallback_origin'
+SAAS_INVENTORY = f'/zones/{ZONE}/custom_hostnames?per_page=100'
+# The originless fallback deliberately cannot bypass the authenticated Worker.
+SAAS_DNS_BODY = {'type':'AAAA','name':SAAS_CONNECT,'content':'100::','proxied':True,'ttl':1}
+SAAS_FALLBACK_BODY = {'origin':SAAS_CONNECT}
 HEX = re.compile(r'[a-f0-9]{32}')
 BASE = Path(__file__).resolve().parent
 
@@ -37,11 +43,54 @@ def need(condition, code):
         raise ValueError(code)
 
 
+def api_operation(path, method):
+    # Fixed labels only: no query strings, IDs, URLs or provider text.
+    exact = {SCRIPTS:'WORKER_LIST', WORKER:'WORKER_UPLOAD',
+             WORKER+'/settings':'WORKER_SETTINGS', WORKER+'/subdomain':'WORKER_SUBDOMAIN',
+             ROUTES:'WORKER_ROUTES', DNS:'DNS_RECORDS',
+             SAAS_FALLBACK:'SAAS_FALLBACK_ORIGIN', SAAS_INVENTORY:'SAAS_CUSTOM_HOSTNAMES'}
+    if path in exact: return exact[path]
+    if path.startswith('/zones?'): return 'ZONE_LOOKUP'
+    if path.startswith(DNS+'?'): return 'DNS_LOOKUP'
+    if path.startswith(ROUTES+'/'): return 'WORKER_ROUTE'
+    return 'UNKNOWN'
+
+
+def api_diagnostic(path, method, status, envelope=None):
+    # Read only bounded numeric codes. Never expose provider messages, source,
+    # request headers, credentials, raw responses or untrusted strings.
+    errors=envelope.get('errors') if isinstance(envelope,dict) else None
+    codes=[]
+    if isinstance(errors,list):
+        codes=sorted({e['code'] for e in errors[:32] if isinstance(e,dict) and
+                      type(e.get('code')) is int and 0<=e['code']<=999999999})
+    print('PUBLICATION_API_FAILURE='+json.dumps({
+        'operation':api_operation(path,method),'method':method,'status':status,
+        'providerCodes':codes},sort_keys=True),file=sys.stderr,flush=True)
+
+
+class SaaSFallback4041551(ValueError):
+    """Exact observed provider response; NOT proof of absence by itself."""
+
+
+def fallback_404_1551(path, method, status, envelope):
+    if (path!=SAAS_FALLBACK or method!='GET' or status!=404 or
+        not isinstance(envelope,dict) or envelope.get('success') is not False or
+        envelope.get('result') is not None):
+        return False
+    errors=envelope.get('errors')
+    return (isinstance(errors,list) and len(errors)==1 and isinstance(errors[0],dict)
+            and type(errors[0].get('code')) is int and errors[0]['code']==1551)
+
+
 def api(path, token, method='GET', data=None, content_type='application/json'):
     # No redirect, no credentials on argv, no raw provider bodies/errors printed.
     allowed = (
         (method == 'GET' and (path in (SCRIPTS, ROUTES, WORKER+'/subdomain', WORKER+'/settings') or
             path.startswith('/zones?') or path.startswith(DNS+'?')))
+        or (method == 'GET' and path in (SAAS_FALLBACK,SAAS_INVENTORY))
+        or (method == 'POST' and path == DNS and data == SAAS_DNS_BODY)
+        or (method == 'PUT' and path == SAAS_FALLBACK and data == SAAS_FALLBACK_BODY)
         or (method == 'PUT' and path == WORKER)
         or (method == 'POST' and path in (WORKER+'/subdomain', ROUTES))
         or (method == 'DELETE' and path.startswith(ROUTES+'/') and
@@ -60,11 +109,25 @@ def api(path, token, method='GET', data=None, content_type='application/json'):
         need(len(raw) <= 4*1024*1024, 'CANARY_RESPONSE_LIMIT')
         result = json.loads(raw)
     except urllib.error.HTTPError as exc:
-        raise ValueError('CANARY_HTTP_'+str(exc.code)) from None
+        status=exc.code
+        envelope=None
+        try:
+            raw=exc.read(65537)
+            if len(raw)<=65536: envelope=json.loads(raw)
+        except (OSError,ValueError,UnicodeError):
+            pass
+        finally:
+            exc.close()
+        api_diagnostic(path,method,status,envelope)
+        if fallback_404_1551(path,method,status,envelope):
+            raise SaaSFallback4041551('CANARY_HTTP_404') from None
+        raise ValueError('CANARY_HTTP_'+str(status)) from None
     except (OSError, ValueError, UnicodeError):
+        api_diagnostic(path,method,'UNCONFIRMED')
         raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED') from None
-    need(isinstance(result, dict) and result.get('success') is True and 'result' in result,
-         'CANARY_API_DENIED')
+    if not (isinstance(result,dict) and result.get('success') is True and 'result' in result):
+        api_diagnostic(path,method,'API_DENIED',result)
+        raise ValueError('CANARY_API_DENIED')
     return result
 
 
@@ -211,6 +274,13 @@ def download_modules(token):
     try:
         with urllib.request.build_opener(pf.NoRedirect()).open(req,timeout=30) as res:
             content=res.headers.get('Content-Type','');raw=res.read(4*1024*1024+1)
+    except urllib.error.HTTPError as exc:
+        # HTTPError inherits OSError. Preserve status before the generic catch;
+        # never print the response body, request headers or credentials.
+        code=exc.code
+        exc.close()
+        need(type(code) is int and 300<=code<=599,'CANARY_WORKER_DOWNLOAD_UNCONFIRMED')
+        raise ValueError('CANARY_WORKER_DOWNLOAD_HTTP_'+str(code)) from None
     except (OSError,ValueError):raise ValueError('CANARY_WORKER_DOWNLOAD_UNCONFIRMED') from None
     return parse_modules(content,raw)
 
@@ -446,6 +516,84 @@ def self_test(previous_modules=None):
         raw=b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{name}"\r\nContent-Type: application/javascript+module\r\n\r\n'.encode()+code+b'\r\n') for name,code in modules.items())+f'--{boundary}--\r\n'.encode()
         assert parse_modules('multipart/form-data; boundary='+boundary,raw)==modules
         reject(lambda:parse_modules('application/json',b'{}'),'CANARY_WORKER_DOWNLOAD_SHAPE')
+        # Exercise the actual download boundary, not only the MIME parser.
+        from unittest.mock import patch,Mock
+        opener=Mock()
+        response=Mock()
+        response.__enter__=Mock(return_value=response)
+        response.__exit__=Mock(return_value=False)
+        response.headers={'Content-Type':'multipart/form-data; boundary='+boundary}
+        response.read.return_value=raw
+        with patch('urllib.request.build_opener',return_value=opener):
+            opener.open.return_value=response
+            assert download_modules('fixture-token')==modules
+            req=opener.open.call_args.args[0]
+            assert req.full_url==pf.API+WORKER and req.get_method()=='GET'
+            assert req.get_header('Authorization')=='Bearer fixture-token'
+            assert response.read.call_args.args==(4*1024*1024+1,)
+            for code in (301,401,403,404,429,500,503):
+                body=io.BytesIO(b'private provider diagnostic')
+                opener.open.side_effect=urllib.error.HTTPError(pf.API+WORKER,code,'private diagnostic',{},body)
+                reject(lambda:download_modules('fixture-token'),'CANARY_WORKER_DOWNLOAD_HTTP_'+str(code))
+                assert body.closed
+            opener.open.side_effect=urllib.error.URLError('private network detail')
+            reject(lambda:download_modules('fixture-token'),'CANARY_WORKER_DOWNLOAD_UNCONFIRMED')
+            opener.open.side_effect=None
+            response.headers={'Content-Type':'application/json'}
+            response.read.return_value=b'{}'
+            reject(lambda:download_modules('fixture-token'),'CANARY_WORKER_DOWNLOAD_SHAPE')
+    # Exercise the actual JSON API boundary for every read operation, including
+    # SaaS fallback 404. No HTTP error is converted into permission to write.
+    cases=[(SCRIPTS,'WORKER_LIST'),(WORKER+'/settings','WORKER_SETTINGS'),
+           (WORKER+'/subdomain','WORKER_SUBDOMAIN'),(ROUTES,'WORKER_ROUTES'),
+           (SAAS_INVENTORY,'SAAS_CUSTOM_HOSTNAMES'),(SAAS_FALLBACK,'SAAS_FALLBACK_ORIGIN'),
+           (DNS+'?name=fixture','DNS_LOOKUP'),('/zones?name=fixture','ZONE_LOOKUP')]
+    from unittest.mock import patch,Mock
+    with contextlib.redirect_stderr(io.StringIO()) as log,patch('urllib.request.build_opener',return_value=opener):
+        for path,label in cases:
+            for status in (403,404,429,503):
+                body=io.BytesIO(json.dumps({'errors':[{'code':7003,'message':'private provider detail'},
+                    {'code':'private-string'},{'code':True}], 'success':False}).encode())
+                opener.open.side_effect=urllib.error.HTTPError(pf.API+path,status,'private diagnostic',{},body)
+                reject(lambda:api(path,'fixture-token'),'CANARY_HTTP_'+str(status))
+                assert body.closed
+                req=opener.open.call_args.args[0];assert req.full_url==pf.API+path and req.get_method()=='GET'
+                line=log.getvalue().splitlines()[-1];assert line.startswith('PUBLICATION_API_FAILURE=')
+                assert json.loads(line.split('=',1)[1])=={'operation':label,'method':'GET','status':status,'providerCodes':[7003]}
+        for raw in (b'not json',b'x'*65537,b'{"errors":null}'):
+            body=io.BytesIO(raw);opener.open.side_effect=urllib.error.HTTPError(pf.API+SAAS_FALLBACK,404,'private diagnostic',{},body)
+            reject(lambda:api(SAAS_FALLBACK,'fixture-token'),'CANARY_HTTP_404');assert body.closed
+            assert json.loads(log.getvalue().splitlines()[-1].split('=',1)[1])['providerCodes']==[]
+        opener.open.side_effect=urllib.error.URLError('private transport')
+        reject(lambda:api(SAAS_FALLBACK,'fixture-token'),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
+        assert json.loads(log.getvalue().splitlines()[-1].split('=',1)[1])['status']=='UNCONFIRMED'
+        opener.open.side_effect=None;response.read.return_value=b'{"success":false,"errors":[{"code":1234,"message":"private"}],"result":null}'
+        reject(lambda:api(SAAS_FALLBACK,'fixture-token'),'CANARY_API_DENIED')
+        assert json.loads(log.getvalue().splitlines()[-1].split('=',1)[1])['providerCodes']==[1234]
+        # Only the exact fallback GET, single numeric 1551, failed envelope
+        # and absent result produces the distinct review-required exception.
+        base={'success':False,'result':None,'errors':[{'code':1551,'message':'private'}]}
+        for path,status,envelope,typed in (
+            (SAAS_FALLBACK,404,base,True),
+            (SAAS_FALLBACK,403,base,False),
+            (SAAS_INVENTORY,404,base,False),
+            (SAAS_FALLBACK,404,{**base,'errors':[{'code':1551},{'code':7003}]},False),
+            (SAAS_FALLBACK,404,{**base,'errors':[{'code':'1551'}]},False),
+            (SAAS_FALLBACK,404,{**base,'success':True},False),
+            (SAAS_FALLBACK,404,{**base,'result':{'origin':'other.example'}},False)):
+            body=io.BytesIO(json.dumps(envelope).encode())
+            opener.open.side_effect=urllib.error.HTTPError(pf.API+path,status,'private',{},body)
+            try:api(path,'fixture-token')
+            except ValueError as exc:
+                assert (type(exc) is SaaSFallback4041551)==typed and str(exc)=='CANARY_HTTP_'+str(status)
+            else:raise AssertionError('unexpected success')
+            assert body.closed
+        opener.open.side_effect=None
+        response.read.return_value=b'{"success":true,"result":null}'
+        assert api(SAAS_FALLBACK,'fixture-token')=={'success':True,'result':None}
+        assert not any(secret in log.getvalue() for secret in ('fixture-token','private','https://', 'name=fixture'))
+    print('PUBLICATION_JSON_API_DIAGNOSTICS_SELF_TEST=PASS (eight read operations, 32 HTTP failures, malformed and oversized bodies, transport, API denial, success; no secret disclosure; mocked provider)')
+    print('PUBLICATION_WORKER_DOWNLOAD_SELF_TEST=PASS (exact GET, multipart success, seven HTTP statuses, transport failure, invalid response shape; mocked provider)')
     print('PUBLICATION_CANARY_PROVIDER_SELF_TEST=PASS (initial create, exact route rollback, existing script/route, DNS and plan drift, incomplete inventory, uncertain dispatch, retained module/settings verification route-only resume and scoped unrouted replacement; mocked provider, no network)')
 
 
@@ -469,18 +617,25 @@ def exact_candidate(host):
     return public,modules
 
 
-def exact_state(token,host,request=api,download=download_modules):
+def exact_state(token,host,request=api,download=download_modules,*,allow_direct_identity=False):
     exact_host(host)
     state=inventory(token,request)
     # Reuse the existing canary DNS/Tunnel validation, without permitting
     # any extra script or route to be silently overwritten.
     initial({**state,'scriptPresent':False,'routes':[]})
-    need(state['scriptPresent'],'EXACT_CANARY_REQUIRED')
+    listed=state['scriptPresent']
+    need(listed or allow_direct_identity,'EXACT_CANARY_REQUIRED')
     recs=rows(request(DNS+'?'+urllib.parse.urlencode({'name':host,'per_page':100}),token))
     need(not recs,'EXACT_CUSTOMER_DNS_CONFLICT')
     canaries=[r for r in state['routes'] if r['pattern']==PATTERN and r['script']==SCRIPT]
     customers=[r for r in state['routes'] if r['pattern']==host+'/*' and r['script']==SCRIPT]
     need(len(canaries)==1 and len(customers)<=1 and len(state['routes'])==1+len(customers),'EXACT_ROUTE_SCOPE')
+    if not listed:
+        # Only SaaS preparation may reconcile an omitted list entry. Both
+        # existing named routes and all direct named Worker evidence are
+        # mandatory; never use this to authorize initial creation or upload.
+        need(len(customers)==1,'SAAS_DIRECT_WORKER_ROUTE_REQUIRED')
+        print('SAAS_WORKER_LIST_ENTRY_MISSING=YES DIRECT_VERIFICATION_REQUIRED=YES',flush=True)
     modules=download(token)
     public,_=candidate()
     current_hash=hashlib.sha256(modules.get('cloudflare-edge/preview-worker.mjs',b'')).hexdigest()
@@ -499,6 +654,9 @@ def exact_state(token,host,request=api,download=download_modules):
         need(current_hash==public['modules']['cloudflare-edge/preview-worker.mjs'],'EXACT_MODE_SOURCE_DRIFT')
     else:raise ValueError('EXACT_MODE_UNKNOWN')
     worker_evidence(token,public,modules,request,expected)
+    if not listed:
+        need(mode=='authenticated-origin-exact-v1','SAAS_DIRECT_WORKER_MODE_REQUIRED')
+        state={**state,'scriptPresent':True,'scriptEvidence':'direct-verified-list-omitted'}
     return {'host':host,'inventory':state,'mode':mode,'sourceSha256':current_hash,'customerRouteId':customers[0]['id'] if customers else None}
 
 
@@ -579,10 +737,111 @@ def exact_rollback(token,key,reviewed,request=api,download=download_modules,prob
     print('PUBLICATION_EXACT_ROLLBACK=PASS CANARY_RETAINED=YES WILDCARD_MUTATED=NO DNS_MUTATED=NO',flush=True)
 
 
+def saas_dns_record(record):
+    need(isinstance(record,dict) and isinstance(record.get('id'),str) and HEX.fullmatch(record['id']) and
+         record.get('proxied') is True and type(record.get('ttl')) is int and
+         all(record.get(k)==v for k,v in SAAS_DNS_BODY.items()),'SAAS_CONNECT_DNS_CONFLICT')
+    return {k:record[k] for k in ('id',*SAAS_DNS_BODY)}
+
+
+def saas_fallback_state(envelope):
+    # Parse only successful provider responses. The separately reviewed
+    # initial-enrollment 404 path is handled by saas_state, never here.
+    need(envelope.get('success') is True and 'result' in envelope and not envelope.get('errors'),'SAAS_FALLBACK_UNCONFIRMED')
+    r=envelope['result']
+    if r is None or r=={}:return None
+    need(isinstance(r,dict) and r.get('origin')==SAAS_CONNECT and r.get('status') in
+         ('initializing','pending_deployment','active') and not r.get('errors'),'SAAS_FALLBACK_CONFLICT')
+    return {'origin':r['origin'],'status':r['status']}
+
+
+def saas_state(token,host,request=api,download=download_modules,*,confirm_fallback_absent=False):
+    exact=exact_state(token,host,request,download,allow_direct_identity=True)
+    need(exact['mode']=='authenticated-origin-exact-v1' and exact['customerRouteId'] is not None,'SAAS_EXACT_BASELINE_REQUIRED')
+    envelope=request(SAAS_INVENTORY,token)
+    info=envelope.get('result_info')
+    need(not rows(envelope) and isinstance(info,dict) and type(info.get('total_count')) is int and
+         info['total_count']==0,'SAAS_EXISTING_CUSTOM_HOSTNAMES')
+    records=rows(request(DNS+'?'+urllib.parse.urlencode({'name':SAAS_CONNECT,'per_page':100}),token))
+    need(len(records)<=1,'SAAS_CONNECT_DNS_CONFLICT')
+    dns=saas_dns_record(records[0]) if records else None
+    evidence='provider-success'
+    try:
+        fallback=saas_fallback_state(request(SAAS_FALLBACK,token))
+    except SaaSFallback4041551:
+        # The provider's numeric code is not publicly documented as absence.
+        # Require an explicit independent operator review of the zone's
+        # Custom Hostnames dashboard; all preceding inventory gates must pass.
+        need(confirm_fallback_absent,'SAAS_FALLBACK_404_1551_REVIEW_REQUIRED')
+        fallback=None
+        evidence='operator-confirmed-absent-provider-404-1551'
+    need(fallback is None or dns is not None,'SAAS_FALLBACK_DNS_MISSING')
+    return {'exact':exact,'connectDns':dns,'fallback':fallback,'fallbackEvidence':evidence,'customHostnames':0}
+
+
+def saas_steps(state):
+    if state['fallback'] is not None:
+        return []
+    return ([] if state['connectDns'] else ['create-connect-dns'])+['set-fallback-origin']
+
+
+def saas_prepare(token,host,reviewed,request=api,download=download_modules,probe=pf.publication_probe,*,confirm_fallback_absent=False):
+    # No routes, Worker code/bindings, existing DNS or custom hostnames change.
+    # An exclusive provider window is required; provider APIs do not offer CAS.
+    state=saas_state(token,host,request,download,confirm_fallback_absent=confirm_fallback_absent)
+    need(state==reviewed,'SAAS_PLAN_DRIFT')
+    probe(canary=True,announce=False)
+    need(saas_state(token,host,request,download,confirm_fallback_absent=confirm_fallback_absent)==state,'SAAS_PLAN_DRIFT')
+    for step in saas_steps(state):
+        need(saas_state(token,host,request,download,confirm_fallback_absent=confirm_fallback_absent)==state,'SAAS_PLAN_DRIFT')
+        print('SAAS_PROVIDER_DISPATCH='+step,flush=True)
+        if step=='create-connect-dns':
+            created=saas_dns_record(request(DNS,token,'POST',dict(SAAS_DNS_BODY))['result'])
+            expected={**state,'connectDns':created}
+            after=saas_state(token,host,request,download,confirm_fallback_absent=confirm_fallback_absent)
+            need(after==expected,'SAAS_CONNECT_CREATE_UNCONFIRMED')
+        else:
+            created=saas_fallback_state(request(SAAS_FALLBACK,token,'PUT',dict(SAAS_FALLBACK_BODY)))
+            need(created is not None,'SAAS_FALLBACK_WRITE_UNCONFIRMED')
+            after=saas_state(token,host,request,download,confirm_fallback_absent=confirm_fallback_absent)
+            # The provider can advance from initializing to active between reads.
+            order={'initializing':0,'pending_deployment':1,'active':2}
+            need(after['fallback'] is not None and order[after['fallback']['status']]>=order[created['status']] and
+                 after=={**state,'fallback':after['fallback'],'fallbackEvidence':'provider-success'},'SAAS_FALLBACK_WRITE_UNCONFIRMED')
+        state=after
+        probe(canary=True,announce=False)
+    return state
+
+
+def saas_main(action,host,plan_sha,confirm_fallback_absent=False):
+    exact_host(host);need(sys.stdin.isatty(),'SAAS_INTERACTIVE_TERMINAL_REQUIRED')
+    need((action=='saas-plan' and plan_sha is None) or (action=='saas-prepare' and isinstance(plan_sha,str) and re.fullmatch(r'[a-f0-9]{64}',plan_sha)),'SAAS_ARGUMENT_SCOPE')
+    token=getpass.getpass('Cloudflare scoped '+('READ' if action=='saas-plan' else 'DNS/SSL WRITE and Workers READ')+' API token (not saved): ')
+    need(re.fullmatch(r'[A-Za-z0-9_-]{20,256}',token),'TOKEN_FORMAT')
+    state=saas_state(token,host,confirm_fallback_absent=confirm_fallback_absent)
+    plan={'state':state,'steps':saas_steps(state)}
+    digest=pf.fingerprint(plan)
+    print('PUBLICATION_SAAS_PLAN='+json.dumps(plan,sort_keys=True),flush=True)
+    print('PUBLICATION_SAAS_PLAN_SHA256='+digest,flush=True)
+    if action=='saas-plan':
+        print('PUBLICATION_SAAS_PLAN=PASS PROVIDER_MUTATED=NO CUSTOM_DOMAINS_ENABLED=NO');return
+    need(digest==plan_sha,'SAAS_REVIEWED_PLAN_DRIFT')
+    need(input('Exclusive Cloudflare change window; type PREPARE '+SAAS_CONNECT+': ')=='PREPARE '+SAAS_CONNECT,'SAAS_CONFIRMATION_REQUIRED')
+    try:after=saas_prepare(token,host,state,confirm_fallback_absent=confirm_fallback_absent)
+    except (OSError,ValueError):
+        print('SAAS_OUTCOME_REQUIRES_FRESH_PLAN=YES NO_AUTOMATIC_REPLAY=YES',flush=True);raise
+    print('PUBLICATION_SAAS_PREPARED_STATE='+json.dumps(after,sort_keys=True))
+    status=after['fallback']['status'] if after['fallback'] else 'missing'
+    print('PUBLICATION_SAAS_PREPARATION='+('PASS' if status=='active' else 'PENDING')+' FALLBACK_STATUS='+status+' WORKER_MUTATED=NO ROUTES_MUTATED=NO CUSTOM_DOMAINS_ENABLED=NO')
+
+
 def exact_main(argv):
     import argparse
     parser=argparse.ArgumentParser(description='Exact-host publication promotion using the retained canary')
-    parser.add_argument('action',choices=('plan','apply','rollback','self-test'));parser.add_argument('host',nargs='?');parser.add_argument('--key-file');args=parser.parse_args(argv)
+    parser.add_argument('action',choices=('plan','apply','rollback','self-test','saas-plan','saas-prepare'));parser.add_argument('host',nargs='?');parser.add_argument('--key-file');parser.add_argument('--plan-sha');parser.add_argument('--confirm-fallback-absent',action='store_true',help='Only after independently verifying no fallback is configured in the zone dashboard');args=parser.parse_args(argv)
+    if args.action in ('saas-plan','saas-prepare'):
+        need(args.key_file is None,'SAAS_ARGUMENT_SCOPE');saas_main(args.action,args.host,args.plan_sha,args.confirm_fallback_absent);return
+    need(args.plan_sha is None and not args.confirm_fallback_absent,'EXACT_ARGUMENT_SCOPE')
     if args.action=='self-test':
         need(args.host is None and args.key_file is None,'EXACT_ARGUMENT_SCOPE');exact_self_test();return
     host=exact_host(args.host);need(sys.stdin.isatty(),'EXACT_INTERACTIVE_TERMINAL_REQUIRED')
@@ -665,6 +924,101 @@ def exact_self_test():
             if path==ROUTES and method=='POST':raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
             return result
         reject(lambda:exact_apply('fixture','1'*64,before,uncertain,f.download,negative,canary_probe,lambda _:None),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert f.writes()==['PUT','POST'];assert f.state()['customerRouteId']==customer['id']
+    # Reuse the same exact-host inventory fixture; no alternate fake controller.
+    class SaaSFixture(Fixture):
+        def __init__(self):
+            super().__init__();self.routes.append(copy.deepcopy(customer));self.vars=exact_candidate(host)[0]['vars']
+            self.connect=[];self.fallback=None;self.hostnames=[];self.missing_count=False;self.unknown_after=None;self.omit_script=False;self.deny_settings=False;self.fallback_404=False;self.generic_404=False
+        def request(self,path,token,method='GET',data=None,content_type='application/json'):
+            assert token=='fixture'
+            if path==SCRIPTS and method=='GET' and self.omit_script:
+                self.calls.append((method,path));return {'success':True,'result':[]}
+            if path==WORKER+'/settings' and self.deny_settings:
+                raise ValueError('CANARY_HTTP_403')
+            if path==SAAS_INVENTORY and method=='GET':
+                self.calls.append((method,path));return {'success':True,'result':copy.deepcopy(self.hostnames),'result_info':{} if self.missing_count else {'total_count':len(self.hostnames),'total_pages':1}}
+            if path==SAAS_FALLBACK and method=='GET':
+                self.calls.append((method,path))
+                if self.fallback is None and self.generic_404:raise ValueError('CANARY_HTTP_404')
+                if self.fallback is None and self.fallback_404:raise SaaSFallback4041551('CANARY_HTTP_404')
+                return {'success':True,'result':copy.deepcopy(self.fallback)}
+            if path==SAAS_FALLBACK and method=='PUT':
+                assert data==SAAS_FALLBACK_BODY and not self.fallback and len(self.connect)==1
+                self.calls.append((method,path));self.fallback={'origin':SAAS_CONNECT,'status':'pending_deployment'}
+                if self.unknown_after==path:raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
+                return {'success':True,'result':copy.deepcopy(self.fallback)}
+            if path.startswith(DNS+'?') and urllib.parse.parse_qs(urllib.parse.urlparse(path).query).get('name')==[SAAS_CONNECT] and method=='GET':
+                self.calls.append((method,path));return {'success':True,'result':copy.deepcopy(self.connect)}
+            if path==DNS and method=='POST':
+                assert data==SAAS_DNS_BODY and not self.connect
+                self.calls.append((method,path));self.connect=[{'id':'f'*32,**data}]
+                if self.unknown_after==path:raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
+                return {'success':True,'result':copy.deepcopy(self.connect[0])}
+            assert method=='GET',(method,path)
+            return super().request(path,token,method,data,content_type)
+        def state(self,confirmed=False):return saas_state('fixture',host,self.request,self.download,confirm_fallback_absent=confirmed)
+        def prepare(self,reviewed,probe=canary_probe,confirmed=False):return saas_prepare('fixture',host,reviewed,self.request,self.download,probe,confirm_fallback_absent=confirmed)
+    with contextlib.redirect_stdout(io.StringIO()):
+        # A specific provider 404 still requires independent dashboard review;
+        # the review is bound into the plan and rechecked before each write.
+        f=SaaSFixture();f.fallback_404=True
+        reject(f.state,'SAAS_FALLBACK_404_1551_REVIEW_REQUIRED');assert not f.writes()
+        before=f.state(True);assert before['fallbackEvidence']=='operator-confirmed-absent-provider-404-1551'
+        assert saas_steps(before)==['create-connect-dns','set-fallback-origin']
+        reject(lambda:f.prepare(before),'SAAS_FALLBACK_404_1551_REVIEW_REQUIRED');assert not f.writes()
+        after=f.prepare(before,confirmed=True);assert after['fallbackEvidence']=='provider-success' and f.writes()==['POST','PUT']
+        assert not saas_steps(f.state());assert f.state()==after
+        f=SaaSFixture();f.fallback_404=True;before=f.state(True);f.fallback_404=False
+        reject(lambda:f.prepare(before,confirmed=True),'SAAS_PLAN_DRIFT');assert not f.writes()
+        f=SaaSFixture();f.generic_404=True;reject(lambda:f.state(True),'CANARY_HTTP_404');assert not f.writes()
+        f=SaaSFixture();f.fallback_404=True;f.hostnames=[{'hostname':'customer.example'}]
+        reject(lambda:f.state(True),'SAAS_EXISTING_CUSTOM_HOSTNAMES');assert not f.writes()
+        f=SaaSFixture();f.fallback_404=True;f.unknown_after=DNS;before=f.state(True)
+        reject(lambda:f.prepare(before,confirmed=True),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert f.writes()==['POST']
+        assert saas_steps(f.state(True))==['set-fallback-origin']
+        f=SaaSFixture();f.fallback_404=True;f.unknown_after=SAAS_FALLBACK;before=f.state(True)
+        reject(lambda:f.prepare(before,confirmed=True),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert f.writes()==['POST','PUT']
+        assert not saas_steps(f.state())
+        f=SaaSFixture();f.fallback_404=True;f.fallback={'origin':'other.zoebuild.site','status':'active'}
+        reject(lambda:f.state(True),'SAAS_FALLBACK_CONFLICT');assert not f.writes()
+        # A list omission alone is not proof of absence. Direct evidence
+        # must bind exact routes, module bytes, settings and disabled subdomain.
+        f=SaaSFixture();f.omit_script=True;before=f.state();assert before['exact']['inventory']['scriptEvidence']=='direct-verified-list-omitted';assert not f.writes()
+        reject(lambda:exact_state('fixture',host,f.request,f.download),'EXACT_CANARY_REQUIRED')
+        after=f.prepare(before);assert after['exact']==before['exact'];assert f.writes()==['POST','PUT']
+        f=SaaSFixture();f.omit_script=True;f.deny_settings=True;reject(f.state,'CANARY_HTTP_403');assert not f.writes()
+        f=SaaSFixture();f.omit_script=True;f.modules={**f.modules,'cloudflare-edge/preview-worker.mjs':b'wrong'};reject(f.state,'EXACT_WORKER_SOURCE_DRIFT');assert not f.writes()
+        f=SaaSFixture();f.omit_script=True;f.routes.pop();reject(f.state,'SAAS_DIRECT_WORKER_ROUTE_REQUIRED');assert not f.writes()
+        f=SaaSFixture();f.omit_script=True;f.sub['enabled']=True;reject(f.state,'CANARY_SUBDOMAIN_NOT_DISABLED');assert not f.writes()
+        f=SaaSFixture();f.omit_script=True;before=f.state();f.omit_script=False;reject(lambda:f.prepare(before),'SAAS_PLAN_DRIFT');assert not f.writes()
+        f=SaaSFixture();before=f.state();assert saas_steps(before)==['create-connect-dns','set-fallback-origin'];assert not f.writes()
+        after=f.prepare(before);assert after['exact']==before['exact'];assert after['fallback']['status']=='pending_deployment';assert f.writes()==['POST','PUT']
+        assert saas_steps(after)==[];assert f.prepare(after)==after;assert f.writes()==['POST','PUT']
+        f.fallback['status']='active';assert f.state()['fallback']['status']=='active';assert not saas_steps(f.state())
+        f=SaaSFixture();f.connect=[{'id':'f'*32,**SAAS_DNS_BODY}];assert saas_steps(f.state())==['set-fallback-origin'];f.prepare(f.state());assert f.writes()==['PUT']
+        f=SaaSFixture();before=f.state();f.connect=[{'id':'f'*32,**SAAS_DNS_BODY}];reject(lambda:f.prepare(before),'SAAS_PLAN_DRIFT');assert not f.writes()
+        f=SaaSFixture();f.connect=[{'id':'f'*32,**SAAS_DNS_BODY,'content':'2001:db8::1'}];reject(f.state,'SAAS_CONNECT_DNS_CONFLICT');assert not f.writes()
+        f=SaaSFixture();f.fallback={'origin':'other.zoebuild.site','status':'active'};reject(f.state,'SAAS_FALLBACK_CONFLICT');assert not f.writes()
+        f=SaaSFixture();f.fallback={'origin':SAAS_CONNECT,'status':'active'};reject(f.state,'SAAS_FALLBACK_DNS_MISSING');assert not f.writes()
+        f=SaaSFixture();f.hostnames=[{'hostname':'customer.example'}];reject(f.state,'SAAS_EXISTING_CUSTOM_HOSTNAMES');assert not f.writes()
+        f=SaaSFixture();f.missing_count=True;reject(f.state,'SAAS_EXISTING_CUSTOM_HOSTNAMES');assert not f.writes()
+        f=SaaSFixture();f.routes.pop();reject(f.state,'SAAS_EXACT_BASELINE_REQUIRED');assert not f.writes()
+        f=SaaSFixture();f.unknown_after=DNS;reject(lambda:f.prepare(f.state()),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert f.writes()==['POST'];assert saas_steps(f.state())==['set-fallback-origin']
+        f=SaaSFixture();f.unknown_after=SAAS_FALLBACK;reject(lambda:f.prepare(f.state()),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert f.writes()==['POST','PUT'];assert saas_steps(f.state())==[]
+        f=SaaSFixture();def_before=f.state()
+        def failed_probe(**kw):raise ValueError('FIXTURE_PROBE_FAILED')
+        reject(lambda:f.prepare(def_before,failed_probe),'FIXTURE_PROBE_FAILED');assert not f.writes()
+        f=SaaSFixture();def_before=f.state()
+        def failed_after_dns(**kw):
+            if f.connect:raise ValueError('FIXTURE_PROBE_FAILED')
+        reject(lambda:f.prepare(def_before,failed_after_dns),'FIXTURE_PROBE_FAILED');assert f.writes()==['POST']
+        reject(lambda:saas_fallback_state({'success':False,'result':None}),'SAAS_FALLBACK_UNCONFIRMED')
+        reject(lambda:saas_fallback_state({'success':True}),'SAAS_FALLBACK_UNCONFIRMED')
+        reject(lambda:saas_fallback_state({'success':True,'result':{'origin':SAAS_CONNECT,'status':'deployment_timed_out'}}),'SAAS_FALLBACK_CONFLICT')
+        reject(lambda:api(DNS,'fixture','POST',{**SAAS_DNS_BODY,'name':'*.zoebuild.site'}),'CANARY_API_SCOPE')
+        reject(lambda:api(SAAS_FALLBACK,'fixture','PUT',{'origin':'other.zoebuild.site'}),'CANARY_API_SCOPE')
+        reject(lambda:api(SAAS_FALLBACK,'fixture','DELETE'),'CANARY_API_SCOPE')
+    print('PUBLICATION_SAAS_PREPARATION_SELF_TEST=PASS (exact baseline, direct identity on list omission, independently reviewed 404/1551, originless DNS, fallback, pending/active reconciliation, conflict, drift, ambiguous writes, probe and API scope; mocked provider)')
     import hmac,ssl
     class ProbeFixture:
         def __init__(self,target,port,timeout,context):

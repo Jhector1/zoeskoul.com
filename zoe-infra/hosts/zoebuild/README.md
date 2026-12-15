@@ -48,6 +48,43 @@ by `ZOEBUILD_CUSTOM_DOMAINS_ENABLED=1`, the dated provider-review marker, a fixe
 `connect.zoebuild.site` CNAME target, zone ID, and distinct read/write API tokens.
 None of those values are activated by this repository change.
 
+#### Initial SaaS fallback preparation (no routing activation)
+
+Run `deploy.sh cloudflare-publication-exact saas-plan new-project.zoebuild.site`
+from an interactive terminal with the zone/DNS/Workers/SSL read permissions.
+Only an exact, verified retained Worker with its canary and existing customer
+route, zero custom hostnames, and an empty or matching fallback is accepted.
+After reviewing the plan, run `deploy.sh cloudflare-publication-exact
+saas-prepare new-project.zoebuild.site --plan-sha <reviewed SHA256>` with the
+same read permissions and scoped DNS and SSL/Certificates write permissions.
+The operator must have an exclusive Cloudflare change window and explicitly
+confirm. The only writes are creation of the proxied originless AAAA `100::`
+record for `connect.zoebuild.site`, if absent, and setting that hostname as
+fallback, if explicitly absent. No Worker, tunnel, route, other DNS, existing
+fallback or custom hostname is modified. The originless record must not be
+used for customer traffic before routing is activated. Existing exact routes
+and the canary are checked before writes and after each successful write.
+Pending fallback activation is not success; use `saas-plan` again to observe
+active status, not to blindly repeat mutations. A fresh reviewed plan is
+required after a partial or uncertain outcome. A missing/failed API result
+is not evidence of absence. If the exact fallback GET returns HTTP 404 with
+only provider error 1551 in a failed envelope, independently verify in the
+zone's Custom Hostnames dashboard that no fallback is configured. Only after
+that review, append `--confirm-fallback-absent` to both `saas-plan` and
+`saas-prepare`. The plan digest includes this evidence distinction; a generic
+404, other code, conflicting fallback, nonempty hostname inventory, missing
+operator review or drift still blocks writes. This is an operator attestation,
+not an API guarantee or a documented interpretation of error 1551. Once the
+fallback exists, use the ordinary plan without the flag. No automated deletion
+is authorized by this preparatory operation.
+
+This operation intentionally does not activate general publication, change
+PSL/preview cutover, or enroll the customer hostname lifecycle. Cloudflare's
+Worker-as-fallback guidance requires safe route coverage and exclusions before
+custom traffic can be accepted. See
+https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/worker-as-origin/.
+
+
 ### Cloudflare connector-only enrollment
 
 Use `deploy.sh cloudflare-tunnel-install --tunnel-id <UUID> --confirm-connector` from the operator terminal. Paste the dashboard Docker command or raw tunnel token at the hidden prompt; it is parsed, not executed. The connector is installed on the manifest Web host using the existing verified SSH transport, sudo, and deployment lock. The official versioned cloudflared image is resolved to a digest, the exact identity is retained, and the nonroot container uses a read-only token-file mount from a root-protected directory. No host port or application network is attached; the dedicated bridge and connector are the only new Docker resources. This is an outbound connection candidate, not a routing cutover. Create a new tunnel with no published routes before enrollment.
