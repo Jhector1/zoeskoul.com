@@ -34,6 +34,14 @@ SAAS_INVENTORY = f'/zones/{ZONE}/custom_hostnames?per_page=100'
 # The originless fallback deliberately cannot bypass the authenticated Worker.
 SAAS_DNS_BODY = {'type':'AAAA','name':SAAS_CONNECT,'content':'100::','proxied':True,'ttl':1}
 SAAS_FALLBACK_BODY = {'origin':SAAS_CONNECT}
+# More-specific no-script routes preserve all existing first-party traffic,
+# except the two retained exact routes, which are more specific still.
+SAAS_EXCLUSIONS = (pf.PREVIEW_ZONE+'/*','*.'+pf.PREVIEW_ZONE+'/*')
+SAAS_CATCHALL = '*/*'
+SAAS_ROUTING_MODE = 'authenticated-origin-v1'
+SAAS_EXACT_MODULE_SHA256 = '9b0babe46d27656076d51edbbf980a931d8b60ae894afd7f8126e83ad7e2c9f8'
+SAAS_ROLLBACK_REVISION = 'c6779c8c61e46014e7e0c7b40a8c380314b41750'
+WORKER_MODULE = 'cloudflare-edge/preview-worker.mjs'
 HEX = re.compile(r'[a-f0-9]{32}')
 BASE = Path(__file__).resolve().parent
 
@@ -149,7 +157,7 @@ def candidate():
         'ingress-signer/preview-edge-contract.mjs': (BASE.parent/'ingress-signer/preview-edge-contract.mjs').read_bytes(),
     }
     expected = {
-        'cloudflare-edge/preview-worker.mjs': '9b0babe46d27656076d51edbbf980a931d8b60ae894afd7f8126e83ad7e2c9f8',
+        'cloudflare-edge/preview-worker.mjs': '668f06661ba5a29936cf18d74c6566cd3d23e8ccc5657e85554d065a5964c65b',
         'ingress-signer/preview-edge-contract.mjs': '3bfeb9fc1715864ae62c084b94406f29ffa4b859da4b666e47446940da38ddc2',
     }
     hashes = {k: hashlib.sha256(v).hexdigest() for k,v in modules.items()}
@@ -310,8 +318,8 @@ def retained_evidence(token, state, request=api, download=download_modules, prev
         expected=public['modules']
         # A retained, previously accepted fixed canary can still resume after
         # installing exact-host support locally but before Worker promotion.
-        if hashlib.sha256(observed_modules.get('cloudflare-edge/preview-worker.mjs',b'')).hexdigest()==EXACT_PREDECESSOR_MODULE_SHA256:
-            expected={**expected,'cloudflare-edge/preview-worker.mjs':EXACT_PREDECESSOR_MODULE_SHA256}
+        if (old_hash:=hashlib.sha256(observed_modules.get(WORKER_MODULE,b'')).hexdigest()) in (EXACT_PREDECESSOR_MODULE_SHA256,SAAS_EXACT_MODULE_SHA256):
+            expected={**expected,WORKER_MODULE:old_hash}
     return worker_evidence(token,public,observed_modules,request,expected)
 
 
@@ -617,7 +625,7 @@ def exact_candidate(host):
     return public,modules
 
 
-def exact_state(token,host,request=api,download=download_modules,*,allow_direct_identity=False):
+def exact_state(token,host,request=api,download=download_modules,*,allow_direct_identity=False,saas_routing=False):
     exact_host(host)
     state=inventory(token,request)
     # Reuse the existing canary DNS/Tunnel validation, without permitting
@@ -629,7 +637,14 @@ def exact_state(token,host,request=api,download=download_modules,*,allow_direct_
     need(not recs,'EXACT_CUSTOMER_DNS_CONFLICT')
     canaries=[r for r in state['routes'] if r['pattern']==PATTERN and r['script']==SCRIPT]
     customers=[r for r in state['routes'] if r['pattern']==host+'/*' and r['script']==SCRIPT]
-    need(len(canaries)==1 and len(customers)<=1 and len(state['routes'])==1+len(customers),'EXACT_ROUTE_SCOPE')
+    extras=[r for r in state['routes'] if r not in canaries+customers]
+    need(len(canaries)==1 and len(customers)<=1,'EXACT_ROUTE_SCOPE')
+    if saas_routing:
+        need(len(customers)==1 and len({r['pattern'] for r in extras})==len(extras) and
+             len({r['id'] for r in state['routes']})==len(state['routes']) and
+             all((r['pattern'] in SAAS_EXCLUSIONS and r['script'] is None) or
+                 (r['pattern']==SAAS_CATCHALL and r['script']==SCRIPT) for r in extras),'SAAS_ROUTING_ROUTE_SCOPE')
+    else:need(not extras,'EXACT_ROUTE_SCOPE')
     if not listed:
         # Only SaaS preparation may reconcile an omitted list entry. Both
         # existing named routes and all direct named Worker evidence are
@@ -640,7 +655,7 @@ def exact_state(token,host,request=api,download=download_modules,*,allow_direct_
     public,_=candidate()
     current_hash=hashlib.sha256(modules.get('cloudflare-edge/preview-worker.mjs',b'')).hexdigest()
     expected={**public['modules'],'cloudflare-edge/preview-worker.mjs':current_hash}
-    need(current_hash in (EXACT_PREDECESSOR_MODULE_SHA256,public['modules']['cloudflare-edge/preview-worker.mjs']),'EXACT_WORKER_SOURCE_DRIFT')
+    need(current_hash in (EXACT_PREDECESSOR_MODULE_SHA256,SAAS_EXACT_MODULE_SHA256,public['modules']['cloudflare-edge/preview-worker.mjs']),'EXACT_WORKER_SOURCE_DRIFT')
     # Read actual mode only; no binding values (especially secrets) are printed.
     settings=request(WORKER+'/settings',token)['result']
     bindings=settings.get('bindings') if isinstance(settings,dict) else None
@@ -651,11 +666,18 @@ def exact_state(token,host,request=api,download=download_modules,*,allow_direct_
         need(not customers,'EXACT_ROUTE_WITH_CANARY_MODE')
     elif mode=='authenticated-origin-exact-v1':
         public,_=exact_candidate(host)
-        need(current_hash==public['modules']['cloudflare-edge/preview-worker.mjs'],'EXACT_MODE_SOURCE_DRIFT')
+        need(current_hash in (SAAS_EXACT_MODULE_SHA256,public['modules'][WORKER_MODULE]),'EXACT_MODE_SOURCE_DRIFT')
+    elif saas_routing and mode==SAAS_ROUTING_MODE:
+        public,_=saas_routing_candidate()
+        need(current_hash==public['modules'][WORKER_MODULE],'SAAS_ROUTING_SOURCE_DRIFT')
     else:raise ValueError('EXACT_MODE_UNKNOWN')
+    if saas_routing:
+        need(mode in ('authenticated-origin-exact-v1',SAAS_ROUTING_MODE),'SAAS_ROUTING_MODE_REQUIRED')
+        if any(r['pattern']==SAAS_CATCHALL for r in extras):
+            need(mode==SAAS_ROUTING_MODE and all(any(r['pattern']==p for r in extras) for p in SAAS_EXCLUSIONS),'SAAS_ROUTING_EXCLUSIONS_REQUIRED')
     worker_evidence(token,public,modules,request,expected)
     if not listed:
-        need(mode=='authenticated-origin-exact-v1','SAAS_DIRECT_WORKER_MODE_REQUIRED')
+        need(mode=='authenticated-origin-exact-v1' or (saas_routing and mode==SAAS_ROUTING_MODE),'SAAS_DIRECT_WORKER_MODE_REQUIRED')
         state={**state,'scriptPresent':True,'scriptEvidence':'direct-verified-list-omitted'}
     return {'host':host,'inventory':state,'mode':mode,'sourceSha256':current_hash,'customerRouteId':customers[0]['id'] if customers else None}
 
@@ -755,9 +777,9 @@ def saas_fallback_state(envelope):
     return {'origin':r['origin'],'status':r['status']}
 
 
-def saas_state(token,host,request=api,download=download_modules,*,confirm_fallback_absent=False):
-    exact=exact_state(token,host,request,download,allow_direct_identity=True)
-    need(exact['mode']=='authenticated-origin-exact-v1' and exact['customerRouteId'] is not None,'SAAS_EXACT_BASELINE_REQUIRED')
+def saas_state(token,host,request=api,download=download_modules,*,confirm_fallback_absent=False,saas_routing=False):
+    exact=exact_state(token,host,request,download,allow_direct_identity=True,saas_routing=saas_routing)
+    need((exact['mode']=='authenticated-origin-exact-v1' or (saas_routing and exact['mode']==SAAS_ROUTING_MODE)) and exact['customerRouteId'] is not None,'SAAS_EXACT_BASELINE_REQUIRED')
     envelope=request(SAAS_INVENTORY,token)
     info=envelope.get('result_info')
     need(not rows(envelope) and isinstance(info,dict) and type(info.get('total_count')) is int and
@@ -835,10 +857,152 @@ def saas_main(action,host,plan_sha,confirm_fallback_absent=False):
     print('PUBLICATION_SAAS_PREPARATION='+('PASS' if status=='active' else 'PENDING')+' FALLBACK_STATUS='+status+' WORKER_MUTATED=NO ROUTES_MUTATED=NO CUSTOM_DOMAINS_ENABLED=NO')
 
 
+
+def saas_routing_candidate():
+    public,modules=candidate()
+    return {**public,'vars':{**public['vars'],'PUBLISHED_ROUTING_MODE':SAAS_ROUTING_MODE,
+                            'CUSTOM_HOSTNAME_MODE':'cloudflare-saas-v1'}},modules
+
+
+def saas_rollback_candidate(host,read_original=None):
+    # Git is the existing source authority. Never download an arbitrary old
+    # Worker or use a second maintained copy. Pin the reviewed prior commit AND bytes.
+    import subprocess
+    public,modules=exact_candidate(host)
+    if read_original is None:
+        def read_original():
+            root=BASE.parents[3]
+            try:return subprocess.run(['git','-C',str(root),'show',SAAS_ROLLBACK_REVISION+':zoe-infra/hosts/zoebuild/'+WORKER_MODULE],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=10).stdout
+            except (OSError,subprocess.SubprocessError):raise ValueError('SAAS_ROLLBACK_SOURCE_UNAVAILABLE') from None
+    source=read_original()
+    need(isinstance(source,bytes) and hashlib.sha256(source).hexdigest()==SAAS_EXACT_MODULE_SHA256,'SAAS_ROLLBACK_SOURCE_DRIFT')
+    return {**public,'modules':{**public['modules'],WORKER_MODULE:SAAS_EXACT_MODULE_SHA256}},{**modules,WORKER_MODULE:source}
+
+
+def saas_routing_state(token,host,request=api,download=download_modules):
+    state=saas_state(token,host,request,download,saas_routing=True)
+    need(state['connectDns'] is not None and state['fallback']=={'origin':SAAS_CONNECT,'status':'active'},'SAAS_ROUTING_FALLBACK_NOT_ACTIVE')
+    return state
+
+
+def saas_routing_steps(state,rollback=False):
+    e=state['exact'];patterns={r['pattern'] for r in e['inventory']['routes']}
+    if rollback:
+        return ([('delete-route',SAAS_CATCHALL)] if SAAS_CATCHALL in patterns else [])+ \
+            ([('restore-exact-worker',None)] if e['mode']==SAAS_ROUTING_MODE or e['sourceSha256']!=SAAS_EXACT_MODULE_SHA256 else [])+ \
+            [('delete-route',p) for p in reversed(SAAS_EXCLUSIONS) if p in patterns]
+    return [('create-exclusion',p) for p in SAAS_EXCLUSIONS if p not in patterns]+ \
+        ([('promote-worker',None)] if e['mode']!=SAAS_ROUTING_MODE else [])+ \
+        ([('create-catchall',SAAS_CATCHALL)] if SAAS_CATCHALL not in patterns else [])
+
+
+def saas_customer_probe(host,connect=None):
+    # Non-mutating, bounded root document reachability check for the already
+    # published exact-host application. Never print its content or cookies.
+    import http.client,ssl
+    exact_host(host)
+    path='/?zoebuild-edge-check='+secrets.token_hex(16)
+    conn=(connect or http.client.HTTPSConnection)(host,443,timeout=15,context=ssl.create_default_context())
+    try:
+        conn.request('GET',path,headers={'Accept-Encoding':'identity','Cache-Control':'no-cache, no-store','Connection':'close','User-Agent':'ZoeBuild-edge-preflight/1'})
+        res=conn.getresponse();body=res.read(1)
+        need(res.status==200 and bool(body) and not res.getheader('Location') and
+             res.getheader('Content-Type','').split(';',1)[0].strip().lower()=='text/html' and
+             bool(re.fullmatch(r'[0-9a-fA-F]{16,32}-[A-Z0-9]{3,8}',res.getheader('CF-Ray',''))) and
+             res.getheader('CF-Cache-Status','').upper() in ('','DYNAMIC','BYPASS','MISS'),'SAAS_EXISTING_CUSTOMER_PROBE_FAILED')
+    except (OSError,http.client.HTTPException):raise ValueError('SAAS_EXISTING_CUSTOMER_PROBE_UNCONFIRMED') from None
+    finally:conn.close()
+
+
+def saas_routing_transition(token,key,host,reviewed,rollback,request=api,download=download_modules,probe=pf.publication_probe,customer_probe=saas_customer_probe,pause=time.sleep,read_original=None):
+    # One reviewed state, an exclusive window, exact route IDs, no automatic
+    # replay on uncertain writes. Existing exact customer/canary routes are
+    # never changed. All writes leave DNS and SaaS fallback unchanged.
+    old_public,old_modules=saas_rollback_candidate(host,read_original)
+    state=saas_routing_state(token,host,request,download)
+    need(state==reviewed,'SAAS_ROUTING_PLAN_DRIFT')
+    def verify_public():
+        for attempt in range(7):
+            try:probe(canary=True,announce=False);customer_probe(host);return
+            except (OSError,ValueError):
+                if attempt==6:raise ValueError('SAAS_ROUTING_PUBLIC_PROBE_FAILED') from None
+                pause(5)
+    # Rollback must remain possible if public routing is broken; the CLI
+    # separately verifies the signed origin with the existing private key.
+    if not rollback:verify_public()
+    for step,pattern in saas_routing_steps(state,rollback):
+        need(saas_routing_state(token,host,request,download)==state,'SAAS_ROUTING_PLAN_DRIFT')
+        e=state['exact'];inv=e['inventory'];routes=inv['routes']
+        print('SAAS_ROUTING_PROVIDER_DISPATCH='+step+((':'+pattern) if pattern else ''),flush=True)
+        if step in ('promote-worker','restore-exact-worker'):
+            public,modules=(saas_routing_candidate() if step=='promote-worker' else (old_public,old_modules))
+            exact_upload(token,public,modules,key,request)
+            expected={**e,'mode':public['vars']['PUBLISHED_ROUTING_MODE'],'sourceSha256':public['modules'][WORKER_MODULE]}
+        elif step=='delete-route':
+            chosen=next(r for r in routes if r['pattern']==pattern)
+            request(ROUTES+'/'+chosen['id'],token,'DELETE')
+            expected={**e,'inventory':{**inv,'routes':[r for r in routes if r!=chosen]}}
+        else:
+            body={'pattern':pattern}
+            if step=='create-catchall':body['script']=SCRIPT
+            created=request(ROUTES,token,'POST',body)['result']
+            need(isinstance(created,dict) and isinstance(created.get('id'),str) and HEX.fullmatch(created['id']) and
+                 created.get('pattern')==pattern and created.get('script')==body.get('script') and
+                 all(r['id']!=created['id'] for r in routes),'SAAS_ROUTING_ROUTE_CREATE_UNCONFIRMED')
+            row={'id':created['id'],'pattern':pattern,'script':body.get('script')}
+            expected={**e,'inventory':{**inv,'routes':sorted(routes+[row],key=lambda r:r['id'])}}
+        after=saas_routing_state(token,host,request,download)
+        need(after=={**state,'exact':expected},'SAAS_ROUTING_POST_WRITE_DRIFT')
+        state=after
+        if not rollback:verify_public()
+    verify_public()
+    need(saas_routing_state(token,host,request,download)==state,'SAAS_ROUTING_POST_PROBE_DRIFT')
+    need(not saas_routing_steps(state,rollback),'SAAS_ROUTING_INCOMPLETE')
+    return state
+
+
+def saas_routing_main(action,host,plan_sha,key_file):
+    exact_host(host);need(sys.stdin.isatty(),'SAAS_ROUTING_INTERACTIVE_TERMINAL_REQUIRED')
+    planning=action in ('saas-route-plan','saas-route-rollback-plan')
+    rollback=action in ('saas-route-rollback-plan','saas-route-rollback')
+    need((planning and plan_sha is None and key_file is None) or
+         (not planning and key_file and isinstance(plan_sha,str) and re.fullmatch(r'[a-f0-9]{64}',plan_sha)),'SAAS_ROUTING_ARGUMENT_SCOPE')
+    # Require the exact original source to be available before any promotion.
+    old_public,_=saas_rollback_candidate(host)
+    token=getpass.getpass('Cloudflare scoped '+('READ' if planning else 'Workers EDIT and Routes WRITE, DNS/SSL READ')+' API token (not saved): ')
+    need(re.fullmatch(r'[A-Za-z0-9_-]{20,256}',token),'TOKEN_FORMAT')
+    state=saas_routing_state(token,host)
+    plan={'state':state,'rollback':rollback,'steps':saas_routing_steps(state,rollback),
+          'rollbackSourceSha256':old_public['modules'][WORKER_MODULE],
+          'candidateSha256':pf.fingerprint(saas_routing_candidate()[0])}
+    digest=pf.fingerprint(plan)
+    print('PUBLICATION_SAAS_ROUTING_PLAN='+json.dumps(plan,sort_keys=True),flush=True)
+    print('PUBLICATION_SAAS_ROUTING_PLAN_SHA256='+digest,flush=True)
+    if planning:
+        if not rollback:
+            pf.publication_probe(canary=True,announce=False)
+            saas_customer_probe(host)
+            need(saas_routing_state(token,host)==state,'SAAS_ROUTING_POST_PROBE_DRIFT')
+        print('PUBLICATION_SAAS_ROUTING_PLAN=PASS PROVIDER_MUTATED=NO');return
+    need(digest==plan_sha,'SAAS_ROUTING_REVIEWED_PLAN_DRIFT')
+    import origin_integration as integration
+    key=integration.key_bytes(Path(key_file).expanduser(),os.getuid())[:-1].decode('ascii')
+    pf.publication_probe(key_file,announce=False)
+    confirmation=('ROLLBACK SAAS ROUTING ' if rollback else 'ENABLE SAAS ROUTING ')+pf.PREVIEW_ZONE
+    need(input('Exclusive Cloudflare change window; type '+confirmation+': ')==confirmation,'SAAS_ROUTING_CONFIRMATION_REQUIRED')
+    try:after=saas_routing_transition(token,key,host,state,rollback)
+    except (OSError,ValueError):
+        print('SAAS_ROUTING_OUTCOME_REQUIRES_FRESH_PLAN=YES NO_AUTOMATIC_REPLAY=YES',flush=True);raise
+    print('PUBLICATION_SAAS_ROUTING_STATE='+json.dumps(after,sort_keys=True))
+    print('PUBLICATION_SAAS_ROUTING_'+('ROLLBACK' if rollback else 'PROMOTION')+'=PASS EXISTING_CUSTOMER_HTTP=PASS CANARY=PASS DNS_MUTATED=NO CUSTOM_DOMAINS_ENROLLED=NO PREVIEW_CUTOVER_AUTHORIZED=NO')
+
+
 def exact_main(argv):
     import argparse
     parser=argparse.ArgumentParser(description='Exact-host publication promotion using the retained canary')
-    parser.add_argument('action',choices=('plan','apply','rollback','self-test','saas-plan','saas-prepare'));parser.add_argument('host',nargs='?');parser.add_argument('--key-file');parser.add_argument('--plan-sha');parser.add_argument('--confirm-fallback-absent',action='store_true',help='Only after independently verifying no fallback is configured in the zone dashboard');args=parser.parse_args(argv)
+    parser.add_argument('action',choices=('plan','apply','rollback','self-test','saas-plan','saas-prepare','saas-route-plan','saas-route-apply','saas-route-rollback-plan','saas-route-rollback'));parser.add_argument('host',nargs='?');parser.add_argument('--key-file');parser.add_argument('--plan-sha');parser.add_argument('--confirm-fallback-absent',action='store_true',help='Only after independently verifying no fallback is configured in the zone dashboard');args=parser.parse_args(argv)
+    if args.action.startswith('saas-route-'):
+        need(not args.confirm_fallback_absent,'SAAS_ROUTING_ARGUMENT_SCOPE');saas_routing_main(args.action,args.host,args.plan_sha,args.key_file);return
     if args.action in ('saas-plan','saas-prepare'):
         need(args.key_file is None,'SAAS_ARGUMENT_SCOPE');saas_main(args.action,args.host,args.plan_sha,args.confirm_fallback_absent);return
     need(args.plan_sha is None and not args.confirm_fallback_absent,'EXACT_ARGUMENT_SCOPE')
@@ -1019,6 +1183,88 @@ def exact_self_test():
         reject(lambda:api(SAAS_FALLBACK,'fixture','PUT',{'origin':'other.zoebuild.site'}),'CANARY_API_SCOPE')
         reject(lambda:api(SAAS_FALLBACK,'fixture','DELETE'),'CANARY_API_SCOPE')
     print('PUBLICATION_SAAS_PREPARATION_SELF_TEST=PASS (exact baseline, direct identity on list omission, independently reviewed 404/1551, originless DNS, fallback, pending/active reconciliation, conflict, drift, ambiguous writes, probe and API scope; mocked provider)')
+    # Exercise the actual promotion/rollback controller against the same
+    # provider fixture, including the byte-exact historical rollback source.
+    old_public,old_modules=saas_rollback_candidate(host)
+    def original():return old_modules[WORKER_MODULE]
+    class RoutingFixture(SaaSFixture):
+        def __init__(self):
+            super().__init__();self.modules=copy.deepcopy(old_modules)
+            self.connect=[{'id':'f'*32,**SAAS_DNS_BODY}];self.fallback={'origin':SAAS_CONNECT,'status':'active'}
+            self.route_ids={SAAS_EXCLUSIONS[0]:'1'*32,SAAS_EXCLUSIONS[1]:'2'*32,SAAS_CATCHALL:'3'*32}
+            self.uncertain_step=None;self.dispatched=[];self.drift=False
+        def request(self,path,token,method='GET',data=None,content_type='application/json'):
+            if path==ROUTES and method=='POST':
+                assert token=='fixture' and data['pattern'] in self.route_ids
+                pattern=data['pattern'];assert not any(r['pattern']==pattern for r in self.routes)
+                assert data==({'pattern':pattern,'script':SCRIPT} if pattern==SAAS_CATCHALL else {'pattern':pattern})
+                if pattern==SAAS_CATCHALL:
+                    assert self.vars==saas_routing_candidate()[0]['vars']
+                    assert all(any(r['pattern']==p and r['script'] is None for r in self.routes) for p in SAAS_EXCLUSIONS)
+                self.calls.append((method,path));self.dispatched.append(('add',pattern))
+                row={'id':self.route_ids[pattern],'pattern':pattern,'script':data.get('script')};self.routes.append(row)
+                if self.uncertain_step==('add',pattern):raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
+                return {'success':True,'result':copy.deepcopy(row)}
+            if method=='DELETE' and path.startswith(ROUTES+'/'):
+                selected=next(r for r in self.routes if r['id']==path.rsplit('/',1)[-1]);assert selected['pattern'] in self.route_ids
+                if selected['pattern']!=SAAS_CATCHALL:assert not any(r['pattern']==SAAS_CATCHALL for r in self.routes)
+                self.calls.append((method,path));self.dispatched.append(('delete',selected['pattern']));self.routes.remove(selected)
+                if self.uncertain_step==('delete',selected['pattern']):raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
+                return {'success':True,'result':{'id':selected['id']}}
+            if path==WORKER and method=='PUT':
+                assert not any(r['pattern']==SAAS_CATCHALL for r in self.routes)
+                result=Fixture.request(self,path,token,method,data,content_type)
+                self.dispatched.append(('upload',self.vars['PUBLISHED_ROUTING_MODE']))
+                if self.uncertain_step==self.dispatched[-1]:raise ValueError('CANARY_PROVIDER_OUTCOME_UNCONFIRMED')
+                return result
+            return super().request(path,token,method,data,content_type)
+        def route_state(self):return saas_routing_state('fixture',host,self.request,self.download)
+        def transition(self,state,rollback=False,customer_check=lambda h:None):
+            return saas_routing_transition('fixture','1'*64,host,state,rollback,self.request,self.download,canary_probe,customer_check,lambda _:None,original)
+    def assert_preserved(f):
+        assert canary in f.routes and customer in f.routes
+        assert f.connect==[{'id':'f'*32,**SAAS_DNS_BODY}] and f.fallback=={'origin':SAAS_CONNECT,'status':'active'}
+    def check_customer(h):assert h==host
+    with contextlib.redirect_stdout(io.StringIO()):
+        f=RoutingFixture();before=f.route_state();assert before['exact']['sourceSha256']==SAAS_EXACT_MODULE_SHA256
+        assert saas_steps(f.state())==[] # old read-only preparation still works
+        assert saas_routing_steps(before)==[('create-exclusion',p) for p in SAAS_EXCLUSIONS]+[('promote-worker',None),('create-catchall',SAAS_CATCHALL)]
+        after=f.transition(before,customer_check=check_customer);assert_preserved(f);assert f.route_state()==after
+        assert f.dispatched==[('add',p) for p in SAAS_EXCLUSIONS]+[('upload',SAAS_ROUTING_MODE),('add',SAAS_CATCHALL)]
+        assert not saas_routing_steps(after);assert f.transition(after)==after and len(f.dispatched)==4
+        # The old exact controller must not mutate the expanded route inventory.
+        reject(f.state,'EXACT_ROUTE_SCOPE')
+        restored=f.transition(after,True,check_customer);assert restored==before;assert f.modules==old_modules
+        assert f.dispatched[4:]==[('delete',SAAS_CATCHALL),('upload','authenticated-origin-exact-v1')]+[('delete',p) for p in reversed(SAAS_EXCLUSIONS)]
+        assert_preserved(f);assert not saas_routing_steps(restored,True)
+        # Refuse arbitrary route additions, missing exclusions, nonempty SaaS
+        # inventory, source drift, wrong fallback, and concurrent edits.
+        f=RoutingFixture();f.routes.append({'id':'9'*32,'pattern':'other.example/*','script':SCRIPT});reject(f.route_state,'SAAS_ROUTING_ROUTE_SCOPE');assert not f.writes()
+        f=RoutingFixture();f.routes.append({'id':'9'*32,'pattern':SAAS_EXCLUSIONS[0],'script':SCRIPT});reject(f.route_state,'SAAS_ROUTING_ROUTE_SCOPE');assert not f.writes()
+        f=RoutingFixture();f.routes.append({'id':'9'*32,'pattern':SAAS_CATCHALL,'script':SCRIPT});reject(f.route_state,'SAAS_ROUTING_EXCLUSIONS_REQUIRED');assert not f.writes()
+        f=RoutingFixture();f.hostnames=[{'hostname':'customer.example'}];reject(f.route_state,'SAAS_EXISTING_CUSTOM_HOSTNAMES');assert not f.writes()
+        f=RoutingFixture();f.fallback['status']='pending_deployment';reject(f.route_state,'SAAS_ROUTING_FALLBACK_NOT_ACTIVE');assert not f.writes()
+        f=RoutingFixture();before=f.route_state();f.routes.append({'id':'1'*32,'pattern':SAAS_EXCLUSIONS[0],'script':None});reject(lambda:f.transition(before),'SAAS_ROUTING_PLAN_DRIFT');assert not f.writes()
+        reject(lambda:saas_rollback_candidate(host,lambda:b'wrong'),'SAAS_ROLLBACK_SOURCE_DRIFT')
+        # Uncertain provider responses stop immediately. A fresh reviewed
+        # plan can resume or roll back the observed exact partial state.
+        for uncertain in [('add',p) for p in SAAS_EXCLUSIONS]+[('upload',SAAS_ROUTING_MODE),('add',SAAS_CATCHALL)]:
+            f=RoutingFixture();before=f.route_state();f.uncertain_step=uncertain
+            reject(lambda:f.transition(before),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert f.dispatched[-1]==uncertain;assert_preserved(f)
+            f.uncertain_step=None;partial=f.route_state();assert f.transition(partial,True)==before
+        f=RoutingFixture();before=f.route_state();after=f.transition(before);f.uncertain_step=('delete',SAAS_CATCHALL)
+        reject(lambda:f.transition(after,True),'CANARY_PROVIDER_OUTCOME_UNCONFIRMED');assert not any(r['pattern']==SAAS_CATCHALL for r in f.routes)
+        f.uncertain_step=None;assert f.transition(f.route_state(),True)==before
+        f=RoutingFixture();before=f.route_state()
+        def failed_customer(h):raise ValueError('FIXTURE_CUSTOMER_DOWN')
+        reject(lambda:f.transition(before,customer_check=failed_customer),'SAAS_ROUTING_PUBLIC_PROBE_FAILED');assert not f.writes()
+        f=RoutingFixture();before=f.route_state()
+        def fail_after_upload(h):
+            if f.vars['PUBLISHED_ROUTING_MODE']==SAAS_ROUTING_MODE:raise ValueError('FIXTURE_CUSTOMER_DOWN')
+        reject(lambda:f.transition(before,customer_check=fail_after_upload),'SAAS_ROUTING_PUBLIC_PROBE_FAILED');assert not any(r['pattern']==SAAS_CATCHALL for r in f.routes)
+        assert f.transition(f.route_state(),True,fail_after_upload)==before # rollback works even if pre-rollback app check would fail
+        f=RoutingFixture();f.omit_script=True;before=f.route_state();after=f.transition(before);assert after['exact']['inventory']['scriptEvidence']=='direct-verified-list-omitted';assert f.transition(after,True)==before
+    print('PUBLICATION_SAAS_ROUTING_SELF_TEST=PASS (retained exact routes, two no-script exclusions, catchall last, byte-exact rollback, zero hostname scope, drift, partial writes, failed public probe and reconciliation; mocked provider)')
     import hmac,ssl
     class ProbeFixture:
         def __init__(self,target,port,timeout,context):
@@ -1040,6 +1286,21 @@ def exact_self_test():
     class WrongResponse(ProbeFixture):
         def getheader(self,k,default=None):return 'HIT' if k=='CF-Cache-Status' else super().getheader(k,default)
     reject(lambda:exact_probe(host,connect=WrongResponse),'EXACT_NEGATIVE_PROBE_FAILED')
+    class CustomerProbeFixture:
+        def __init__(self,target,port,timeout,context):
+            assert target==host and port==443 and timeout==15 and context.check_hostname and context.verify_mode==ssl.CERT_REQUIRED
+            self.status=200
+        def request(self,method,path,headers):
+            assert method=='GET' and re.fullmatch(r'/\?zoebuild-edge-check=[a-f0-9]{32}',path)
+            assert not any(k.lower().startswith('x-zoebuild-') for k in headers)
+        def getresponse(self):return self
+        def read(self,n):assert n==1;return b'<'
+        def getheader(self,k,default=None):return {'CF-Ray':'a'*16+'-ORD','CF-Cache-Status':'DYNAMIC','Content-Type':'text/html; charset=utf-8'}.get(k,default)
+        def close(self):pass
+    saas_customer_probe(host,CustomerProbeFixture)
+    class CustomerWrongResponse(CustomerProbeFixture):
+        def getheader(self,k,default=None):return 'HIT' if k=='CF-Cache-Status' else super().getheader(k,default)
+    reject(lambda:saas_customer_probe(host,CustomerWrongResponse),'SAAS_EXISTING_CUSTOMER_PROBE_FAILED')
     print('PUBLICATION_EXACT_SELF_TEST=PASS (promotion, rollback, scope, drift, failed and uncertain provider outcomes, TLS and HMAC fixtures; mocked provider, no network)')
 
 

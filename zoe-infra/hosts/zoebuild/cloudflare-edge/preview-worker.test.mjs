@@ -122,7 +122,7 @@ test('exact canary mode signs only a credential-free fixed probe and cannot reac
  const fetcher=(url,opts)=>{calls++;assertPublication(url,opts,h,path);assert.equal(opts.headers.get('authorization'),null);assert.equal(opts.headers.get('cookie'),null);return new Response(null,{status:204});};
  assert.equal((await sharedFetch(input(path,{},h),cfg,fetcher)).status,204);
  for(const req of [input('/',{},h),input(path,{},'customer.'+domain),input(path,{},host),input(path,{headers:{cookie:'sid=x'}},h),input(path,{headers:{authorization:'Bearer app'}},h),input(path,{method:'POST',body:'x'},h)])assert.equal((await sharedFetch(req,cfg,fetcher)).status,421);
- assert.equal((await sharedFetch(input(path,{},h),sharedEnv,fetcher)).status,421);assert.equal(calls,1);
+ assert.equal((await sharedFetch(input(path,{},h),sharedEnv,fetcher)).status,204);assert.equal(calls,2);
 });
 
 test('publication canary obeys Cloudflare no-store TTL contract and reports safe failure stage',async()=>{
@@ -149,4 +149,14 @@ test('exact customer promotion preserves canary and denies every other hostname 
  for(const req of [input('/',{},'other.'+domain),input('/',{},host),input('/',{},'customer.example.com'),input('/',{},canary),input(path,{headers:{cookie:'app=x'}},canary)])assert.equal((await sharedFetch(req,cfg,upstream)).status,421);
  for(const bad of [{PUBLICATION_EXACT_HOST:host},{PUBLICATION_EXACT_HOST:'connect.'+domain},{PUBLICATION_EXACT_HOST:'evil.example.com'},{PUBLICATION_EXACT_HOST:undefined},{CUSTOM_HOSTNAME_MODE:'cloudflare-saas-v1'},{PREVIEW_ROUTING_MODE:'authenticated'}])assert.equal((await sharedFetch(input('/',{},customer),{...cfg,...bad},upstream)).status,503);
  assert.equal(calls,2);
+});
+
+// The provider route keeps first-party ingress unchanged; the Worker itself
+// still denies reserved/foreign platform names if a route is misconfigured.
+test('general SaaS mode retains only the strict authenticated canary and denies platform roots',async()=>{
+ const cfg={...sharedEnv,CUSTOM_HOSTNAME_MODE:'cloudflare-saas-v1'},h='zb-origin-check-publication.'+domain,path='/_zoebuild_origin_probe/v1?nonce='+'c'.repeat(32);let calls=0;
+ const upstream=(url,opts)=>{calls++;assertPublication(url,opts,h,path);return new Response(null,{status:204});};
+ assert.equal((await sharedFetch(input(path,{},h),cfg,upstream)).status,204);
+ for(const req of [input('/',{},h),input(path,{headers:{cookie:'app=x'}},h),input(path,{headers:{authorization:'Bearer app'}},h),input(path,{headers:{expect:'100-continue'}},h),input(path,{method:'HEAD'},h),input(path+'&x=1',{},h),input('/',{},domain),input('/',{},'zoebuild.site'),input('/',{},'zoeskoul.com'),input('/',{},'zoebuild.test'),input('/',{},'foo.zoeskoul.com'),input('/',{},'connect.'+domain),input('/',{},'publish-origin.'+domain)])assert.equal((await sharedFetch(req,cfg,upstream)).status,421);
+ assert.equal(calls,1);
 });

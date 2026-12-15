@@ -93,11 +93,11 @@ export async function sharedFetch(request,env,fetchOrigin=fetch,makeUpgrade=(hea
   const u=new URL(request.url);
   if(u.protocol!=='https:'||u.port||u.username||u.password||(request.headers.has('host')&&request.headers.get('host')!==u.host))return error(421);
   const target=u.pathname+u.search;
-  const probe=(canaryOnly||exactOnly)&&u.hostname===PROBE_LABEL+'.'+domain&&request.method==='GET'&&u.pathname===PROBE_PATH&&/^\?nonce=[a-f0-9]{32}$/.test(u.search)&&!request.body&&!request.headers.has('upgrade')&&!request.headers.has('authorization')&&!request.headers.has('cookie')&&!request.headers.has('transfer-encoding')&&[null,'0'].includes(request.headers.get('content-length'));
+  const probe=u.hostname===PROBE_LABEL+'.'+domain&&request.method==='GET'&&u.pathname===PROBE_PATH&&/^\?nonce=[a-f0-9]{32}$/.test(u.search)&&!request.body&&!request.headers.has('upgrade')&&!request.headers.has('authorization')&&!request.headers.has('cookie')&&!request.headers.has('transfer-encoding')&&!request.headers.has('expect')&&[null,'0'].includes(request.headers.get('content-length'));
   if((canaryOnly&&!probe)||(exactOnly&&!probe&&u.hostname!==exactHost))return error(421);
   const sameZone=u.hostname.endsWith('.'+domain),customHostname=!sameZone&&env.CUSTOM_HOSTNAME_MODE==='cloudflare-saas-v1';
   if(!sameZone&&!customHostname)return error(421);
-  if(customHostname&&(!validDomain(u.hostname)||!PUBLIC_HOST.test(u.hostname)||u.hostname.startsWith('xn--')||u.hostname.endsWith('.zoebuild.site')||u.hostname.endsWith('.zoeskoul.com')||u.hostname.endsWith('.zoebuild.test')))return error(421);
+  if(customHostname&&(!validDomain(u.hostname)||!PUBLIC_HOST.test(u.hostname)||u.hostname.startsWith('xn--')||[domain,'zoebuild.site','zoeskoul.com','zoebuild.test'].some(suffix=>u.hostname===suffix||u.hostname.endsWith('.'+suffix))))return error(421);
   const label=sameZone?u.hostname.slice(0,-domain.length-1):null;
   if(sameZone&&(!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)||label.startsWith('xn--')))return error(421);
   if(sameZone&&label.startsWith('p-')){

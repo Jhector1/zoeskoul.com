@@ -85,6 +85,70 @@ custom traffic can be accepted. See
 https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/worker-as-origin/.
 
 
+#### SaaS Worker routing promotion (initial zero-hostname enrollment only)
+
+After fallback activation, reuse the existing `zoebuild-preview-edge` Worker
+and the authenticated publication origin. The new general mode preserves the
+credential-free fixed publication canary; the platform apex and protected
+platform namespaces are not custom hostnames. The gateway still exclusively
+authorizes committed hostname grants; Worker routing is not domain ownership.
+
+This initial activation deliberately does not cut over existing first-party
+preview or non-exact platform publication routes. Two no-script routes,
+`zoebuild.site/*` and `*.zoebuild.site/*`, take precedence over `*/*`; the
+retained exact customer and publication canary routes take precedence over
+those exclusions. Cloudflare evaluates the incoming custom hostname against
+the SaaS zone routes. The catch-all is installed **last**, after both exclusions
+and the general authenticated Worker are verified. DNS and fallback are unchanged.
+See https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/worker-as-origin/
+and https://developers.cloudflare.com/workers/configuration/routing/routes/.
+
+```
+D=zoe-infra/hosts/zoebuild/deploy.sh
+HOST=new-project.zoebuild.site
+KEY="$HOME/.zoeskoul/secrets/publication-edge.key"
+bash "$D" cloudflare-publication-exact saas-route-plan "$HOST"
+# Only after reviewing the exact plan and an exclusive change window:
+bash "$D" cloudflare-publication-exact saas-route-apply "$HOST" --plan-sha <reviewed SHA256> --key-file "$KEY"
+# If rollback is needed, always get a fresh plan:
+bash "$D" cloudflare-publication-exact saas-route-rollback-plan "$HOST"
+bash "$D" cloudflare-publication-exact saas-route-rollback "$HOST" --plan-sha <reviewed rollback SHA256> --key-file "$KEY"
+```
+
+Plan requires Workers Content/Metadata Read plus zone/DNS/Routes/SSL Read.
+Apply/rollback require the Worker editor role, zone Workers Routes Write and
+read access to DNS, SSL/Certificates and zone. Use the existing publication
+key, never regenerate it. The controller reads the exact rollback Worker
+module from Git commit `c6779c8c61e46014e7e0c7b40a8c380314b41750` and verifies
+its pinned SHA256 before any promotion. Keep that commit locally accessible.
+It requires the exact two existing publication routes and only the known
+promotion routes (including a safely interrupted partial state), active
+matching fallback and DNS, zero SaaS custom hostnames, verified Worker modules
+and bindings, disabled development subdomains, a fresh plan digest and an
+exclusive provider window. No blind replay of uncertain writes. The direct
+signed origin probe checks the existing key before any mutation. Promotion
+probes the retained canary and the existing customer's uncached HTML root
+(HTTPS 200) before and after each change, with bounded retries. A failed probe
+stops progression; rollback planning is available even if public checks fail.
+Rollback removes only the catch-all first, restores the byte-exact historical
+Worker module and bindings, then removes the two known exclusions. Existing
+exact route IDs, DNS, fallback, Tunnel and application data are retained. The
+controller refuses unrelated route drift or nonempty hostname inventory rather
+than silently remove customer routing. A fresh plan is required on failure.
+
+The HTTP probe is a transport reachability gate, not browser/application
+functional acceptance. The Cloudflare fallback and broad route must be live
+verified with a disposable customer-owned CNAME and a committed project grant
+before enabling the application-side domain lifecycle. First-party wildcard
+publication/preview cutover, provider hostname creation, primary root/www pairs
+and canonical redirects are separate acceptance work; this operation does not
+activate ZoeBuild customer-domain settings or claim zero downtime. The current
+schema has a unique project association for custom domains; root/www pairs
+require a coordinated owner-verified hostname journal and grant update, not
+an unconditional edge redirect. No Docker rebuild is needed for this edge-only
+candidate.
+
+
 ### Cloudflare connector-only enrollment
 
 Use `deploy.sh cloudflare-tunnel-install --tunnel-id <UUID> --confirm-connector` from the operator terminal. Paste the dashboard Docker command or raw tunnel token at the hidden prompt; it is parsed, not executed. The connector is installed on the manifest Web host using the existing verified SSH transport, sudo, and deployment lock. The official versioned cloudflared image is resolved to a digest, the exact identity is retained, and the nonroot container uses a read-only token-file mount from a root-protected directory. No host port or application network is attached; the dedicated bridge and connector are the only new Docker resources. This is an outbound connection candidate, not a routing cutover. Create a new tunnel with no published routes before enrollment.
