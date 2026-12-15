@@ -87,15 +87,15 @@ def retained_workload_sql(workload_sql):
     # the same MVCC snapshot. This is preservation evidence, never a route grant.
     return """WITH retained AS (
  SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) AS identity,
- encode(sha256(convert_to(jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),to_jsonb(cd))::text,'UTF8')),'hex') AS fingerprint
+ encode(sha256(convert_to(jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),CASE WHEN COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' AND to_jsonb(p)->>'primaryCustomHostname' IS NULL AND cd.n<=1 THEN cd.domains->0 ELSE jsonb_build_object('domains',cd.domains,'primary',to_jsonb(p)->>'primaryCustomHostname','redirect',COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')) END)::text,'UTF8')),'hex') AS fingerprint
  FROM public."BuildHostedActivation" a
  JOIN public."BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=a."buildProjectId"
  JOIN public."BuildHostedPublicationOperation" o ON o."buildProjectId"=a."buildProjectId" AND o."expectedGeneration"=a.generation-1 AND o."completedAt" IS NOT NULL AND o.action IN ('publish','rollback') AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken"
  JOIN public."BuildHostedHostname" h ON h."buildProjectId"=a."buildProjectId" AND h.hostname=d.hostname
  JOIN public."BuildProject" p ON p.id=a."buildProjectId"
  JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" AND cp."ownerId"=o."requestedByOwnerId"
- LEFT JOIN public."BuildCustomDomain" cd ON cd."buildProjectId"=p.id
- WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND (cd."operationStatus" IS NULL OR cd."operationStatus"<>'pending') AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
+ LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.hostname),'[]'::jsonb) domains,COALESCE(bool_or(r."operationStatus"='pending'),false) pending FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id) cd ON true
+ WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND NOT cd.pending AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
  ORDER BY a."buildProjectId" LIMIT 129
 ) SELECT json_build_object('workloads',("""+workload_sql+"""),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json))"""
 

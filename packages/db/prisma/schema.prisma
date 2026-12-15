@@ -148,7 +148,9 @@ model BuildProject {
   secrets       BuildSecret[]
   deployments   BuildDeployment[]
   hostedHostname BuildHostedHostname?
-  customDomain BuildCustomDomain?
+  customDomains BuildCustomDomain[]
+  primaryCustomHostname String? @db.VarChar(253)
+  redirectCustomDomains Boolean @default(true)
   hostedActivation BuildHostedActivation?
   hostedPublicationOperations BuildHostedPublicationOperation[]
   artifacts     BuildArtifact[]
@@ -772,13 +774,13 @@ model BuildHostedHostname {
   buildProject   BuildProject? @relation(fields: [buildProjectId], references: [id], onDelete: SetNull)
 }
 
-// One customer hostname binding per project. The hostname row survives project
+// Customer hostname bindings retain global ownership. The hostname row survives project
 // deletion/removal so ownership history and provider deletion evidence cannot
 // be silently reassigned to another tenant.
 model BuildCustomDomain {
   hostname           String        @id @db.VarChar(253)
   ownerId            String        @db.VarChar(128)
-  buildProjectId     String?       @unique
+  buildProjectId     String?
   providerHostnameId String?       @unique @db.VarChar(64)
   cnameTarget        String        @db.VarChar(253)
   providerStatus     String        @db.VarChar(32)
@@ -793,6 +795,7 @@ model BuildCustomDomain {
   updatedAt          DateTime      @updatedAt
   buildProject       BuildProject? @relation(fields: [buildProjectId], references: [id], onDelete: SetNull)
 
+  @@index([buildProjectId])
   @@index([ownerId, updatedAt])
   @@index([operationStatus, updatedAt])
 }

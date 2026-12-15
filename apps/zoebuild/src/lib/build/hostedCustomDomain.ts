@@ -4,6 +4,7 @@ import {randomUUID} from "node:crypto";
 import {domainToASCII} from "node:url";
 import {isIP} from "node:net";
 import {Prisma,type BuildCustomDomain,type PrismaClient} from "@zoeskoul/db";
+import {isCustomDomainPair,effectivePrimaryCustomHostname} from "./hostedCustomDomainPair";
 import type {CloudflareCustomHostname,CustomHostnameValidationRecord} from "./cloudflareCustomHostnameProvider";
 
 const LABEL=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -16,7 +17,7 @@ type Provider=Readonly<{find(hostname:string):Promise<CloudflareCustomHostname|n
 export type HostedCustomDomainView=Readonly<{
  hostname:string;state:"pending"|"ready"|"error";providerStatus:string;sslStatus:string;errorCode:string|null;
  dns:Readonly<{cname:CustomHostnameValidationRecord;ownership:CustomHostnameValidationRecord|null;certificateValidation:readonly CustomHostnameValidationRecord[]}>;
- updatedAt:string;
+ updatedAt:string;removalPending:boolean;
 }>;
 
 export class HostedCustomDomainError extends Error{
@@ -25,7 +26,7 @@ export class HostedCustomDomainError extends Error{
 export function normalizeCustomerHostname(input:string){
  const value=input.trim().toLowerCase(),ascii=domainToASCII(value);
  if(!ascii||ascii!==value||ascii.length<4||ascii.length>253||ascii.endsWith(".")||isIP(ascii)!==0)throw new HostedCustomDomainError("CUSTOM_DOMAIN_INVALID");
- const labels=ascii.split(".");if(labels.length<2||labels.some(label=>!LABEL.test(label)))throw new HostedCustomDomainError("CUSTOM_DOMAIN_INVALID");
+ const labels=ascii.split(".");if(labels.length<2||labels.some(label=>!LABEL.test(label)||label.startsWith("xn--")))throw new HostedCustomDomainError("CUSTOM_DOMAIN_INVALID");
  if(RESERVED_SUFFIXES.some(suffix=>ascii===suffix||ascii.endsWith("."+suffix))||RESERVED_TLDS.has(labels.at(-1)!))throw new HostedCustomDomainError("CUSTOM_DOMAIN_RESERVED");
  return ascii;
 }
@@ -43,7 +44,7 @@ export function hostedCustomDomainView(row:BuildCustomDomain):HostedCustomDomain
  if(!normalizeCustomerHostname(row.hostname)||!STATUS.test(row.providerStatus)||!STATUS.test(row.sslStatus))throw Error("CUSTOM_DOMAIN_STATE_INVALID");
  const records=validation(row.validation),ready=row.removedAt===null&&row.operationKind!=="remove"&&row.providerStatus==="active"&&row.sslStatus==="active"&&row.operationStatus==="succeeded";
  const state=ready?"ready":row.operationStatus==="failed"?"error":"pending";
- return {hostname:row.hostname,state,providerStatus:row.providerStatus,sslStatus:row.sslStatus,errorCode:row.errorCode,dns:{cname:{type:"CNAME",name:row.hostname,value:row.cnameTarget},...records},updatedAt:row.updatedAt.toISOString()};
+ return {hostname:row.hostname,state,providerStatus:row.providerStatus,sslStatus:row.sslStatus,errorCode:row.errorCode,dns:{cname:{type:"CNAME",name:row.hostname,value:row.cnameTarget},...records},updatedAt:row.updatedAt.toISOString(),removalPending:row.operationKind==="remove"};
 }
 function providerData(value:CloudflareCustomHostname){return {providerHostnameId:value.id,providerStatus:value.status,sslStatus:value.sslStatus,validation:{ownership:value.ownership,certificateValidation:value.certificateValidation},operationStatus:"succeeded",errorCode:null} as const;}
 async function markProviderMissing(client:PrismaClient,row:BuildCustomDomain){
@@ -71,13 +72,26 @@ async function reconcile(client:PrismaClient,row:BuildCustomDomain,provider:Prov
   throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
  }
 }
-export async function readHostedCustomDomain(client:PrismaClient,scope:{ownerId:string;projectId:string},provider?:Provider){
- if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))return null;
- let row=await client.buildCustomDomain.findFirst({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
- if(!row)return null;
- // A read must never undo a pending or failed removal. Only a removal retry can settle it.
- if(provider&&row.operationKind!=="remove")row=await reconcile(client,row,provider);
- return hostedCustomDomainView(row);
+export async function readHostedCustomDomains(client:PrismaClient,scope:{ownerId:string;projectId:string},provider?:Provider){
+ if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
+ const project=await client.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{primaryCustomHostname:true,redirectCustomDomains:true}});
+ if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
+ const rows=await client.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null},orderBy:{hostname:"asc"}});
+ if(rows.length>2||rows.length===2&&!isCustomDomainPair(rows[0]!.hostname,rows[1]!.hostname))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+ const results=await Promise.allSettled(rows.map(async row=>hostedCustomDomainView(provider&&row.operationKind!=="remove"?await reconcile(client,row,provider):row)));
+ const domains=results.map(result=>{if(result.status==="rejected")throw result.reason;return result.value;});
+ const primaryHostname=effectivePrimaryCustomHostname(domains.filter(d=>d.state==="ready").map(d=>d.hostname),project.primaryCustomHostname);
+ return {domains,primaryHostname,preferredHostname:project.primaryCustomHostname,redirectEnabled:project.redirectCustomDomains};
+}
+export async function configureHostedCustomDomains(client:PrismaClient,scope:{ownerId:string;projectId:string},requested:string,redirectEnabled:boolean){
+ const hostname=normalizeCustomerHostname(requested);
+ return client.$transaction(async tx=>{
+  const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{id:true}});
+  if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
+  const rows=await tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
+  if(rows.length>2||rows.length===2&&!isCustomDomainPair(rows[0]!.hostname,rows[1]!.hostname)||!rows.some(r=>r.hostname===hostname&&hostedCustomDomainView(r).state==="ready"))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  await tx.buildProject.update({where:{id:project.id},data:{primaryCustomHostname:hostname,redirectCustomDomains:redirectEnabled}});
+ },{isolationLevel:"Serializable"});
 }
 export async function connectHostedCustomDomain(client:PrismaClient,scope:{ownerId:string;projectId:string},requested:string,cnameTarget:string,provider:Provider){
  const hostname=normalizeCustomerHostname(requested);if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
@@ -85,8 +99,9 @@ export async function connectHostedCustomDomain(client:PrismaClient,scope:{owner
  const row=await client.$transaction(async tx=>{
   const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null},hostedActivation:{deploymentId:{not:null}},hostedHostname:{isNot:null}},select:{id:true}});
   if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROJECT_NOT_PUBLISHED");
-  const [projectDomain,claimed]=await Promise.all([tx.buildCustomDomain.findUnique({where:{buildProjectId:scope.projectId}}),tx.buildCustomDomain.findUnique({where:{hostname}})]);
-  if(projectDomain&&projectDomain.hostname!==hostname)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  const [projectDomains,claimed]=await Promise.all([tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,removedAt:null}}),tx.buildCustomDomain.findUnique({where:{hostname}})]);
+  const others=projectDomains.filter(d=>d.hostname!==hostname);
+  if(others.length>1||others.some(d=>d.ownerId!==scope.ownerId||d.operationKind==="remove"||!isCustomDomainPair(d.hostname,hostname)))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.operationKind==="remove"&&claimed.removedAt===null)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.ownerId!==scope.ownerId)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.buildProjectId&&claimed.buildProjectId!==scope.projectId)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
@@ -105,11 +120,14 @@ export async function connectHostedCustomDomain(client:PrismaClient,scope:{owner
   throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
  }
 }
-export async function removeHostedCustomDomain(client:PrismaClient,scope:{ownerId:string;projectId:string},provider:Provider){
+export async function removeHostedCustomDomain(client:PrismaClient,scope:{ownerId:string;projectId:string},provider:Provider,requested?:string){
+ const hostname=requested===undefined?undefined:normalizeCustomerHostname(requested);
  const operationId=randomUUID();
  const row=await client.$transaction(async tx=>{
-  const current=await tx.buildCustomDomain.findFirst({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
-  if(!current)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
+  const rows=await tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null,...(hostname?{hostname}:{})}});
+  if(rows.length>1)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  const current=rows[0];if(!current)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
+  await tx.buildProject.updateMany({where:{id:scope.projectId,primaryCustomHostname:current.hostname,codeProject:{ownerId:scope.ownerId}},data:{primaryCustomHostname:null}});
   return tx.buildCustomDomain.update({where:{hostname:current.hostname},data:{operationId,operationKind:"remove",operationStatus:"pending",errorCode:null}});
  },{isolationLevel:"Serializable"});
  try{

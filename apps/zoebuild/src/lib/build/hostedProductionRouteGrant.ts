@@ -5,19 +5,23 @@ import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {productionHostedConfig,productionHostedScope,type HostedEnv} from "./hostedProductionPolicy";
 import {HOSTED_RUNTIME_GRANT_MS} from "./hostedProductionRuntimeGrant";
 import {isValidReservation} from "./hostedHostname";
+import {customDomainRedirectTarget,isCustomDomainPair} from "./hostedCustomDomainPair";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const TOKEN=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/;
-type Row={projectId:string;ownerId:string;hostname:string;operationId:string;deploymentId:string;fence:string;sourceVersion:number;artifactHash:string;objectSha256:string;snapshotSha256:string;activatedAt:string;databaseRequired:boolean;customHostnames:readonly string[]};
+type Row={projectId:string;ownerId:string;hostname:string;operationId:string;deploymentId:string;fence:string;sourceVersion:number;artifactHash:string;objectSha256:string;snapshotSha256:string;activatedAt:string;databaseRequired:boolean;customHostnames:readonly string[];redirectCustomHostname?:string|null};
+type ProjectedRow=Row & {primaryCustomHostname:string|null;redirectCustomDomains:boolean};
 export type HostedProductionRouteGrant=Readonly<Row & {issuedAtMs:number;expiresAtMs:number}>;
 function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_ROUTE_GRANT_DENIED");}
 export function validateHostedRouteGrant(row:Row,issuedAtMs:number,now:number,env:HostedEnv):HostedProductionRouteGrant{
  need(row&&productionHostedScope(row.projectId,row.ownerId,env)&&[row.projectId,row.ownerId,row.operationId,row.deploymentId].every(v=>typeof v==="string"&&ID.test(v))&&typeof row.hostname==="string"&&isValidReservation(row.hostname));
  need(/^[1-9][0-9]{0,18}$/.test(row.fence)&&BigInt(row.fence)<9223372036854775807n&&Number.isSafeInteger(row.sourceVersion)&&row.sourceVersion>0&&[row.artifactHash,row.objectSha256,row.snapshotSha256].every(v=>typeof v==="string"&&SHA.test(v))&&typeof row.activatedAt==="string"&&TOKEN.test(row.activatedAt)&&Number.isFinite(Date.parse(row.activatedAt))&&typeof row.databaseRequired==="boolean");
- need(Array.isArray(row.customHostnames)&&row.customHostnames.length<=1&&row.customHostnames.every(host=>typeof host==="string"&&host===host.toLowerCase()&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)&&!["zoebuild.site","zoeskoul.com","sites.zoebuild.test"].some(suffix=>host===suffix||host.endsWith("."+suffix))));
+ need(Array.isArray(row.customHostnames)&&row.customHostnames.length<=2&&new Set(row.customHostnames).size===row.customHostnames.length&&row.customHostnames.every(host=>typeof host==="string"&&host.length<=253&&!host.split(".").some(label=>label.startsWith("xn--"))&&host===host.toLowerCase()&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)&&!["zoebuild.site","zoeskoul.com","sites.zoebuild.test"].some(suffix=>host===suffix||host.endsWith("."+suffix))));
+ need(row.customHostnames.length!==2||isCustomDomainPair(row.customHostnames[0]!,row.customHostnames[1]!));
+ need(row.redirectCustomHostname===undefined||row.redirectCustomHostname===null||row.customHostnames.length===2&&row.customHostnames.includes(row.redirectCustomHostname));
  need(Number.isSafeInteger(issuedAtMs)&&now>=issuedAtMs&&now<issuedAtMs+HOSTED_RUNTIME_GRANT_MS-2000);
  const {projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired}=row,customHostnames=Object.freeze([...row.customHostnames]);
- return Object.freeze({projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired,customHostnames,issuedAtMs,expiresAtMs:issuedAtMs+HOSTED_RUNTIME_GRANT_MS});
+ return Object.freeze({projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired,customHostnames,...(row.redirectCustomHostname?{redirectCustomHostname:row.redirectCustomHostname}:{}),issuedAtMs,expiresAtMs:issuedAtMs+HOSTED_RUNTIME_GRANT_MS});
 }
 /** Exact committed deployment, not a route derived from a reservation. One
  * platform snapshot, followed by current paid access checks. No vault reads. */
@@ -25,10 +29,9 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  if(!productionHostedConfig(env))return [];
  const started=Date.now(),identity=resolveAuthorityPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(identity?.database==="zoeskoul"&&identity.role&&/^\d{1,20}$/.test(platform));
- const rows=await client.$queryRaw<Row[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",CASE WHEN cd.hostname IS NULL THEN ARRAY[]::text[] ELSE ARRAY[cd.hostname] END AS "customHostnames"
+ const rows=await client.$queryRaw<ProjectedRow[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",ARRAY(SELECT cd.hostname::text FROM "BuildCustomDomain" cd WHERE cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile') ORDER BY cd.hostname) AS "customHostnames",p."primaryCustomHostname",p."redirectCustomDomains"
  FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId"
  JOIN "BuildHostedHostname" h ON h."buildProjectId"=p.id
- LEFT JOIN "BuildCustomDomain" cd ON cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile')
  JOIN "BuildHostedActivation" a ON a."buildProjectId"=p.id AND a.generation>0
  JOIN "BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=p.id
  JOIN "BuildHostedPublicationOperation" o ON o."buildProjectId"=p.id AND o."expectedGeneration"=a.generation-1 AND o.action IN ('publish','rollback') AND o."requestedByOwnerId"=c."ownerId" AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken" AND o."completedAt" IS NOT NULL
@@ -51,8 +54,9 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  const grants=await Promise.all(rows.map(async row=>{
   const checked=validateHostedRouteGrant(row,started,Date.now(),env);
   if(await checkV1Feature(checked.ownerId,"publish")||checked.databaseRequired&&await checkV1Feature(checked.ownerId,"database"))return null;
-  const customHostnames=checked.customHostnames.length&&!await checkV1Feature(checked.ownerId,"custom_domain")?[...checked.customHostnames]:[];
-  return validateHostedRouteGrant({...row,customHostnames},started,Date.now(),env);
+  const customHostnames=env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1"&&checked.customHostnames.length&&!await checkV1Feature(checked.ownerId,"custom_domain")?[...checked.customHostnames]:[];
+  const redirectCustomHostname=customDomainRedirectTarget(customHostnames,row.primaryCustomHostname,row.redirectCustomDomains);
+  return validateHostedRouteGrant({...row,customHostnames,redirectCustomHostname},started,Date.now(),env);
  }));
  return grants.filter((g):g is HostedProductionRouteGrant=>g!==null);
 }

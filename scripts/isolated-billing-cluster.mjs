@@ -13,6 +13,8 @@ export const freshBillingTests = Object.freeze([
   'packages/platform-server/src/billing/platformBuilderPaidPeriod.test.ts',
 ]);
 
+export const freshHostedDomainTest = 'apps/zoebuild/src/lib/build/hostedCustomDomainPairs.postgres.acceptance.test.ts';
+
 export function parseFreshBillingArgs(args) {
   const options = { pgBin: undefined, port: undefined, testFiles: [] };
   for (const arg of args) {
@@ -24,7 +26,7 @@ export function parseFreshBillingArgs(args) {
       const port = arg.slice('--port='.length);
       if (options.port !== undefined || !/^5543[3-9]$/.test(port)) throw Error('ISOLATED_BILLING_PORT_INVALID');
       options.port = Number(port);
-    } else if (freshBillingTests.includes(arg) && !options.testFiles.includes(arg)) {
+    } else if ((freshBillingTests.includes(arg) || arg === freshHostedDomainTest) && !options.testFiles.includes(arg)) {
       options.testFiles.push(arg);
     } else throw Error('ISOLATED_BILLING_FRESH_ARGUMENT_INVALID');
   }

@@ -177,6 +177,44 @@ class ProductionGateway(unittest.TestCase):
         (self.root/'runtime-grants'/'route.json').unlink();self.assertIsNone(resolve(signed('www.customer.com')))
         self.routes.edge_key=None;self.assertIsNone(resolve(h))
 
+    def test_verified_pair_redirects_over_authenticated_https_gateway(self):
+        self.commit();self.routes.edge_key=b'b'*64
+        self.grant['customHostnames']=['customer.com','www.customer.com'];self.grant['redirectCustomHostname']='www.customer.com'
+        grants.install(self.root,self.entry,self.grant)
+        path='/account/orders?next=%2Fcart&x=1';origin='publish-origin.'+self.domain
+        def headers(host,method='GET'):
+            stamp=str(int(time.time()))
+            return {'Host':origin,prod.EDGE_HOST:host,prod.EDGE_TIME:stamp,prod.EDGE_PROOF:hmac.new(self.routes.edge_key,prod.edge_message(origin,host,method,path,stamp,False),hashlib.sha256).hexdigest()}
+        def req(server,host,method='GET',signed=True):
+            c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=3)
+            try:
+                c.request(method,path,headers=headers(host,method) if signed else {'Host':origin});r=c.getresponse();r.read();return r.status,r.getheader('Location'),r.getheader('Cache-Control')
+            finally:c.close()
+        with gateway.Gateway(('127.0.0.1',0),{},fetch=lambda *_:None,lookup=self.routes.lookup,guard=self.routes.guard,application_http=True,public_domain=self.domain,request_host_parser=self.routes.resolve_request) as server:
+            thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
+            try:
+                self.assertEqual(req(server,'customer.com'),(308,'https://www.customer.com'+path,'private, no-store'))
+                self.assertEqual(req(server,'customer.com','HEAD')[0],308)
+                self.assertEqual(req(server,'customer.com','POST')[0],404)
+                self.assertEqual(req(server,'customer.com',signed=False)[0],404)
+                self.assertEqual(req(server,'other.customer.com')[0],404)
+                # primary is forwarded, not redirected; fixture fetch returns no response
+                self.assertEqual(req(server,'www.customer.com')[0],404)
+                newer={**self.grant,'redirectCustomHostname':'customer.com','issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+                grants.install(self.root,self.entry,newer)
+                self.assertEqual(req(server,'www.customer.com')[:2],(308,'https://customer.com'+path))
+                newer={**newer,'issuedAtMs':self.now+2,'expiresAtMs':self.now+10002};del newer['redirectCustomHostname']
+                grants.install(self.root,self.entry,newer)
+                self.assertEqual(req(server,'www.customer.com')[0],404)
+                (self.root/'runtime-grants'/'route.json').unlink()
+                self.assertEqual(req(server,'www.customer.com')[0],404)
+            finally:server.shutdown();thread.join(2)
+
+    def test_invalid_pair_and_redirect_grant_rejected(self):
+        self.commit()
+        for extra in ({'customHostnames':['customer.com','other.com']},{'customHostnames':['customer.com','customer.com']},{'customHostnames':['customer.com'],'redirectCustomHostname':'customer.com'},{'customHostnames':['customer.com','www.customer.com'],'redirectCustomHostname':'other.com'}):
+            with self.assertRaises(Exception):grants.install(self.root,self.entry,{**self.grant,**extra})
+
     def test_ssh_key_cannot_start_listener(self):
         import production_hosted_control as ctl
         self.assertEqual(ctl.ssh_arguments('renew-route-grant '+self.project),['renew-route-grant',self.project])

@@ -6,7 +6,7 @@ import {checkV1Feature} from "@/lib/billing/v1FeatureAccess";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {productionHostedRequest,productionHostedScope} from "@/lib/build/hostedProductionPolicy";
 import {cloudflareCustomHostnameConfig,createCloudflareCustomHostnameProvider} from "@/lib/build/cloudflareCustomHostnameProvider";
-import {connectHostedCustomDomain,HostedCustomDomainError,readHostedCustomDomain,removeHostedCustomDomain} from "@/lib/build/hostedCustomDomain";
+import {connectHostedCustomDomain,configureHostedCustomDomains,HostedCustomDomainError,readHostedCustomDomains,removeHostedCustomDomain} from "@/lib/build/hostedCustomDomain";
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -31,9 +31,9 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
  try{
   let provider,providerAvailable=true;
   try{const config=cloudflareCustomHostnameConfig(process.env);provider=createCloudflareCustomHostnameProvider(config);}catch{providerAvailable=false;}
-  let domain;
-  try{domain=await readHostedCustomDomain(prisma,owned,provider);}catch{providerAvailable=false;domain=await readHostedCustomDomain(prisma,owned);}
-  return reply({ok:true,domain,providerAvailable,connectAllowed:!denial,denialCode:denial?.code??null});
+  let settings;
+  try{settings=await readHostedCustomDomains(prisma,owned,provider);}catch{providerAvailable=false;settings=await readHostedCustomDomains(prisma,owned);}
+  return reply({ok:true,...settings,domain:settings.domains[0]??null,providerAvailable,connectAllowed:!denial,denialCode:denial?.code??null});
  }catch(error){return failure(error);}
 }
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
@@ -44,17 +44,29 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
  let body:unknown;try{body=JSON.parse(raw);}catch{return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);}
  if(!body||typeof body!=="object"||Array.isArray(body))return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);
  const input=body as Record<string,unknown>,action=input.action;
- if(!["connect","remove","reconcile"].includes(String(action))||Object.keys(input).some(key=>!['action','hostname'].includes(key))||action!=="connect"&&"hostname" in input)return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);
- if(action==="connect"&&typeof input.hostname!=="string")return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);
+ if(typeof action!=="string"||!["connect","remove","reconcile","configure"].includes(action)||Object.keys(input).some(key=>!["action","hostname","redirectEnabled"].includes(key))||action==="reconcile"&&"hostname" in input||action!=="configure"&&"redirectEnabled" in input)return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);
+ if((action==="connect"||action==="configure"||"hostname" in input)&&typeof input.hostname!=="string"||action==="configure"&&typeof input.redirectEnabled!=="boolean")return reply({ok:false,code:"CUSTOM_DOMAIN_INVALID"},400);
  const limited=await rateLimit(`zoebuild-custom-domain:${owned.ownerId}:${owned.projectId}`,{bucket:"zoebuild-custom-domain",limit:20,window:"1 h"});if(!limited.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
  try{
   if(action==="reconcile"){
    const config=cloudflareCustomHostnameConfig(process.env),provider=createCloudflareCustomHostnameProvider(config);
-   return reply({ok:true,domain:await readHostedCustomDomain(prisma,owned,provider)});
+   const settings=await readHostedCustomDomains(prisma,owned,provider);
+   return reply({ok:true,...settings,domain:settings.domains[0]??null});
+  }
+  if(action!=="remove"){
+   const denial=await checkV1Feature(owned.ownerId,"custom_domain");if(denial)return reply({ok:false,code:denial.code},denial.status);
+  }
+  if(action==="configure"){
+   cloudflareCustomHostnameConfig(process.env);
+   await configureHostedCustomDomains(prisma,owned,input.hostname as string,input.redirectEnabled as boolean);
+   return reply({ok:true,...await readHostedCustomDomains(prisma,owned)});
   }
   const config=cloudflareCustomHostnameConfig(process.env,true),provider=createCloudflareCustomHostnameProvider(config);
-  if(action==="remove")return reply({ok:true,result:await removeHostedCustomDomain(prisma,owned,provider)});
-  const denial=await checkV1Feature(owned.ownerId,"custom_domain");if(denial)return reply({ok:false,code:denial.code},denial.status);
-  return reply({ok:true,domain:await connectHostedCustomDomain(prisma,owned,input.hostname as string,config.cnameTarget,provider)});
+  if(action==="remove"){
+   const result=await removeHostedCustomDomain(prisma,owned,provider,input.hostname as string|undefined);
+   return reply({ok:true,result,...await readHostedCustomDomains(prisma,owned)});
+  }
+  const domain=await connectHostedCustomDomain(prisma,owned,input.hostname as string,config.cnameTarget,provider);
+  return reply({ok:true,domain,...await readHostedCustomDomains(prisma,owned)});
  }catch(error){return failure(error);}
 }

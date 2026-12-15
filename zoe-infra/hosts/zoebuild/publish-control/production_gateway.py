@@ -82,6 +82,20 @@ class Routes:
                 return None
             if public in (self.domain,'publish-origin.'+self.domain,'connect.'+self.domain,'preview-origin.'+self.domain,'fallback.'+self.domain) or public.startswith(('p-','zb-origin-check-')) and public.endswith('.'+self.domain):return None
             values=[public]
+            # Only the authenticated edge path can emit customer-domain redirects.
+            # Resolve the same owner-bound current grant used to serve the app.
+            try:
+                host,public_origin=self.resolve(values,PORT)
+                if public_origin is not None:
+                    project=self.lookup(host);before=self.guard(host,project);selected=self.selected(host,project)
+                    if selected is None or before is None:return None
+                    cfg,_,g=selected;target=g.get('redirectCustomHostname')
+                    if self.grant_guard(cfg,g)!=before:return None
+                    if target and public!=target and public in g['customHostnames']:
+                        if method not in ('GET','HEAD') or headers.get_all('Upgrade') or headers.get_all('Transfer-Encoding') or headers.get_all('Expect') or headers.get_all('Content-Length',[]) not in ([],['0']):return None
+                        if self.resolve([target],PORT)!=(host,'https://'+target) or self.guard(host,project)!=before:return None
+                        return gateway.DomainRedirect('https://'+target+path)
+            except (ValueError,RuntimeError,OSError):return None
         elif has_transport:return None
         try:return self.resolve(values,PORT)
         except (ValueError,RuntimeError):return None
@@ -118,8 +132,10 @@ class Routes:
         selected=self.selected(host,project)
         if selected is None:return None
         cfg,_,g=selected
+        return self.grant_guard(cfg,g)
+    def grant_guard(self,cfg,g):
         # Stable binding across a valid renewal. Expiry is checked on every read.
-        return ('fenced',cfg['image'],cfg['revision'],self.domain,*[g[k] for k in sorted(route_grants.FIELDS-{'issuedAtMs','expiresAtMs'})])
+        return ('fenced',cfg['image'],cfg['revision'],self.domain,*[g[k] for k in sorted(route_grants.FIELDS-{'issuedAtMs','expiresAtMs'})],g.get('redirectCustomHostname'))
     def bound_runtime(self,host,project,before):
         selected=self.selected(host,project)
         if selected is None:return None
