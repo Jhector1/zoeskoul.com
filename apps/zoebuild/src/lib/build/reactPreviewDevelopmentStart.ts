@@ -57,7 +57,7 @@ export async function startOwnedReactDevelopmentPreviewFromSavedSource(input: Re
     } else failureCode="UNCLASSIFIED_ERROR";
     throw error;
   } finally {
-    if(process.env.NODE_ENV==="development") {
+    if(process.env.NODE_ENV==="development" || (!success && stage==="runner")) {
       const finished=performance.now();
       const sourceVersion=typeof input.sourceVersion==="number"&&Number.isSafeInteger(input.sourceVersion)&&input.sourceVersion>0?input.sourceVersion:null;
       const requestId=typeof input.requestId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId)?input.requestId:null;

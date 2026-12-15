@@ -21,7 +21,7 @@ export async function requireWritableMediaProject(tx:Prisma.TransactionClient,ro
 
 /** Server-only Prisma persistence for AI4B1 media orchestration. No user-controlled access. */
 export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="image",folderId?:string|null,options?:Readonly<{trash?:boolean;initialFolderId?:string;initialDisplayName?:string}>) {
-  const lifecycle=options?.trash?{trashedAt:{not:null}}:{trashedAt:null};
+  const lifecycle=options?.trash?{trashedAt:{not:null},folderTrashId:null}:{trashedAt:null};
   const port:DurableMediaCatalogPort={
     async lookupProjectOwner(id) {
       const p=await prisma.buildProject.findFirst({
@@ -40,7 +40,7 @@ export function createPrismaBuildMediaCatalog(listKind:"image"|"video"|"all"="im
         await requireWritableMediaProject(tx,row);
         const initial=options?.initialFolderId;
         if(initial!==undefined){
-          if(row.origin!=="uploaded"||!isProjectFolderId(initial)||!await tx.buildProjectFileFolder.findFirst({where:{id:initial,ownerId:row.ownerId,buildProjectId:row.buildProjectId},select:{id:true}}))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
+          if(row.origin!=="uploaded"||!isProjectFolderId(initial)||!await tx.buildProjectFileFolder.findFirst({where:{id:initial,ownerId:row.ownerId,buildProjectId:row.buildProjectId,trashRootId:null},select:{id:true}}))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
         }
         const name=options?.initialDisplayName;
         if(name!==undefined&&(row.origin!=="uploaded"||!isProjectAssetNameForMime(name,row.mimeType)))throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");

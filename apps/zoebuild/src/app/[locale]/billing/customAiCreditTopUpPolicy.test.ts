@@ -64,7 +64,7 @@ describe("V12J.28D custom top-up presentation and retry safety",()=>{
   // rather than freezing one particular JSX rendering style.
   expect(panel).toMatch(/const\s+test\s*=\s*catalog\?\.mode\s*===\s*"sandbox-only"/);
   expect(panel).toMatch(/const\s+hasTestOffer\s*=\s*Boolean\(\s*test\s*&&\s*catalog\?\.available\s*\)/);
-  expect(panel).toMatch(/\{catalog\.mode!=="live"&&<div[\s\S]*?<CustomAiCreditTopUp\s+locale=\{locale\}\s+enabled=\{Boolean\(hasTestOffer\)&&!busy\}/);
+  expect(panel).toMatch(/<CustomAiCreditTopUp\s+locale=\{locale\}\s+enabled=\{catalog\.mode!=="live"&&Boolean\(hasTestOffer\)&&!busy\}/);
   expect(panel).not.toContain('Custom top-up pricing');
   expect(panel).not.toContain('Verified fixed-price packs');
   expect(panel.match(/<CustomAiCreditTopUp/g)?.length).toBe(1);
@@ -171,12 +171,13 @@ describe("V12J.28D custom top-up presentation and retry safety",()=>{
   expect(readCustomCheckoutRecoveryIdentity(store(JSON.stringify({mode:"sandbox-only",id:`zb-ai-${uuid}`,
    priceId:"price_foo",time:now})))).toBeNull();
  });
- it("recovers historical sandbox fixed-price identity only with strict shape",()=>{
+ it("recovers historical sandbox and live fixed-price identities with strict shape",()=>{
   const legacy=JSON.stringify({priceId:"price_old123",id:`zb-ai-${uuid}`,time:now});
   expect(readAnyCheckoutRecoveryIdentity(store(legacy))).toEqual({purchaseKind:"fixed",id:`zb-ai-${uuid}`,priceId:"price_old123"});
   const withMode=JSON.stringify({mode:"sandbox-only",priceId:"price_old123",id:`zb-ai-${uuid}`,time:now});
   expect(readAnyCheckoutRecoveryIdentity(store(withMode))).toEqual({purchaseKind:"fixed",id:`zb-ai-${uuid}`,priceId:"price_old123"});
-  for(const item of [{mode:"live"},{priceId:"oops"},{purchaseKind:"custom"},{time:-1},{amountUsdMinor:500}]){
+  expect(readAnyCheckoutRecoveryIdentity(store(JSON.stringify({mode:"live",priceId:"price_old123",id:`zb-ai-${uuid}`,time:now})))).toEqual({purchaseKind:"fixed",id:`zb-ai-${uuid}`,priceId:"price_old123",mode:"live"});
+  for(const item of [{mode:"bad"},{priceId:"oops"},{purchaseKind:"custom"},{time:-1},{amountUsdMinor:500}]){
     const value=JSON.stringify({mode:"sandbox-only",priceId:"price_old123",id:`zb-ai-${uuid}`,time:now,...item});
     expect(readAnyCheckoutRecoveryIdentity(store(value))).toBeNull();
   }

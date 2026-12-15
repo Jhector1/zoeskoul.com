@@ -613,6 +613,50 @@ Test the local transport without contacting either host:
 bash zoe-infra/hosts/zoebuild/deploy.sh transport-self-test
 ```
 
+### Automatic operator authentication
+
+The canonical deployment engine defaults to automatic sudo renewal and
+single-copy stdout. The one-time, explicitly reviewed sudoers Defaults policy
+is `Defaults:deploy timestamp_type=global, timestamp_timeout=30` on both hosts.
+It does not grant new commands or store a password, but other sessions of the
+trusted `deploy` operator account can reuse that timestamp. Do not use a shared
+service account or grant NOPASSWD for Python, Docker or shell.
+
+```bash
+D=zoe-infra/hosts/zoebuild/deploy.sh
+M=zoe-infra/hosts/zoebuild/production/deployment/release-v1.json
+# Only once per host, outside an active deployment:
+bash "$D" operator-auth configure "$M" --confirm-shared-sudo-window
+# Then run ordinary canonical deployment commands with reviewed pins.
+# No begin or exports required. To invalidate cached sudo authorization:
+bash "$D" operator-auth end "$M"
+```
+
+Before each direct privileged dispatch the engine verifies the SSH host key,
+remote hostname and operator identity, runs `sudo -v` on a separate SSH PTY,
+and sends the password prompt/output only to the operator terminal. Sudo
+reuses or refreshes the existing server timestamp, prompting only if required.
+The actual command runs once with `sudo -n`; a failure is never retried
+implicitly. The automatic mode requires the global timestamp policy and an
+interactive terminal. If cache reuse is unavailable, inspect authorization or
+use `ZOEBUILD_DEPLOY_SUDO=interactive` for that invocation. Explicit `cached`
+mode still uses noninteractive sudo without a renewal step. `operator-auth
+begin`, `status`, and `end` remain available for deliberate preauthentication,
+noninteractive timestamp verification and invalidation. Existing environment
+overrides remain supported; unset them to return to the automatic defaults.
+
+Normal stdout is emitted once, suitable for `tee`; use
+`ZOEBUILD_DEPLOY_OUTPUT=mirror` if also displaying a redirected log is desired.
+Explicit interactive fallback defaults to mirroring when redirected so its
+password prompt is visible. Authentication, receipt pins, maintenance
+confirmation, migration authorization and host identity remain separate.
+Automatic renewal is not unattended approval, and does not change restricted
+host-to-host peer dispatch or independent Cloudflare tooling. The timestamp
+expires normally unless refreshed; `operator-auth end` clears it explicitly.
+To remove the exact managed policy and invalidate all operator sudo timestamps,
+run `bash "$D" operator-auth remove "$M" --confirm-shared-sudo-window` outside
+an active release. A partial enrollment can be resumed explicitly.
+
 ### Shared Cloudflare preview edge candidate
 
 `deploy.sh cloudflare-edge-self-test` exercises the Worker handler with a real

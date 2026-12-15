@@ -250,10 +250,14 @@ model BuildProjectFileFolder {
   ownerId String @db.VarChar(128)
   parentId String @default("") @db.VarChar(128)
   name String @db.VarChar(80)
+  // All active descendants of a trashed root retain their original hierarchy.
+  trashRootId String? @db.VarChar(128)
+  trashedAt DateTime?
   createdAt DateTime @default(now())
   buildProject BuildProject @relation(fields:[buildProjectId],references:[id],onDelete:Cascade)
   @@unique([buildProjectId,ownerId,parentId,name],map:"BuildProjectFileFolder_sibling_key")
   @@index([buildProjectId,ownerId,parentId,id],map:"BuildProjectFileFolder_children_idx")
+  @@index([buildProjectId,ownerId,trashRootId],map:"BuildProjectFileFolder_trash_idx")
 }
 
 model BuildMediaAsset {
@@ -276,6 +280,7 @@ model BuildMediaAsset {
   displayName    String?      @db.VarChar(240)
   folderId       String?      @db.VarChar(128)
   trashedAt      DateTime?
+  folderTrashId  String?      @db.VarChar(128)
   providerId     String?      @db.VarChar(64)
   modelId        String?      @db.VarChar(128)
   createdAt      DateTime     @default(now())

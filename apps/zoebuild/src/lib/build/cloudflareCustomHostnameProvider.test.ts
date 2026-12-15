@@ -22,6 +22,10 @@ describe("Cloudflare custom hostname provider",()=>{
     expect(fetchImpl.mock.calls[1]?.[1]?.headers).toMatchObject({Authorization:`Bearer ${config.writeToken}`});
     expect(String(fetchImpl.mock.calls[1]?.[1]?.body)).not.toContain(config.writeToken);
   });
+  it("preserves an active CNAME certificate validation record",async()=>{
+    const provider=createCloudflareCustomHostnameProvider(config,vi.fn(async()=>response({...result,ssl:{status:"active",validation_records:[{status:"active",cname_name:"_acme-challenge.www.customer.example",cname_target:"verify.example.net"}]}})) as typeof fetch);
+    expect((await provider.read(id,host)).certificateValidation).toEqual([{type:"CNAME",name:"_acme-challenge.www.customer.example",value:"verify.example.net"}]);
+  });
   it("fails closed on duplicate, foreign or malformed provider records",async()=>{
     const duplicate=createCloudflareCustomHostnameProvider(config,vi.fn(async()=>response([result,result])) as typeof fetch);
     await expect(duplicate.find(host)).rejects.toThrow("CUSTOM_DOMAIN_PROVIDER_DUPLICATE");

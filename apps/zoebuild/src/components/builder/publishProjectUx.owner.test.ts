@@ -98,7 +98,7 @@ describe(
     );
 
     it(
-      "rehydrates Published vN and View site from persisted server state",
+      "rehydrates published identity and View site from persisted server state",
       () => {
         const shell =
           readFileSync(
@@ -121,7 +121,7 @@ describe(
         );
 
         expect(source).toContain(
-          "`Published v${props.initialDeployment.sourceVersion}`",
+          "publishedDeploymentLabel(props.initialDeployment)",
         );
 
         expect(source).toContain(

@@ -16,7 +16,7 @@ export function initialApplicationPresentation(input:Readonly<{
   taskPhase?:string;
   assistantBusy?:boolean;
 }>):InitialApplicationPresentation {
-  if(input.sourceVersion>0)return {header:`Version ${input.sourceVersion}`,activity:"Application ready",recoveryNotice:null};
+  if(input.sourceVersion>0)return {header:`Revision ${input.sourceVersion}`,activity:"Application ready",recoveryNotice:null};
   const base={header:"Creating your application",recoveryNotice:null};
   if(input.executionStage==="queued")return {...base,activity:"Queued for generation…"};
   if(input.executionState==="stopping")return {...base,activity:"Stopping generation…"};

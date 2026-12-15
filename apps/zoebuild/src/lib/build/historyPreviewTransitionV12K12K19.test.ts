@@ -6,11 +6,11 @@ const read=(path:string)=>readFileSync(new URL(path,import.meta.url),"utf8");
 describe("K19 nonblocking, accessible saved-version switching",()=>{
   it("uses actual restore and runner states, never a wall-clock failure",()=>{
     expect(historyPreviewTransitionCopy({target:16,sourceVersion:null,restoreError:false,previewState:"starting",previewMessage:null}).title)
-      .toContain("Opening Version 16");
+      .toContain("Opening Revision 16");
     expect(historyPreviewTransitionCopy({target:16,sourceVersion:57,restoreError:false,previewState:"starting",previewMessage:"Preparing your website…"}).description)
       .toBe("Preparing your website…");
     expect(historyPreviewTransitionCopy({target:16,sourceVersion:57,restoreError:false,previewState:"ready",previewMessage:null}).title)
-      .toContain("Loading Version 16 website");
+      .toContain("Loading Revision 16 website");
     expect(historyPreviewTransitionCopy({target:16,sourceVersion:57,restoreError:false,previewState:"error",previewMessage:"Runner unavailable"}).description)
       .toBe("Runner unavailable");
     expect(historyPreviewTransitionCopy({target:16,sourceVersion:57,restoreError:true,previewState:"starting",previewMessage:null}).description)

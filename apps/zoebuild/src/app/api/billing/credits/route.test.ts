@@ -13,7 +13,7 @@ beforeEach(()=>{
   vi.clearAllMocks();delete process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT;
   m.access.mockResolvedValue({userId:"self",entitlements:[]});
   m.balance.mockResolvedValue({subscriptionAvailableUnits:"1500",purchasedAvailableUnits:"200",reservedUnits:"50"});
-  m.activity.mockResolvedValue([{kind:"consume",availableDelta:-30n,reservedDelta:-30n,createdAt:new Date("2026-10-22T12:00:00Z")}]);
+  m.activity.mockResolvedValue([{kind:"consume",availableDelta:0n,reservedDelta:-30n,consumedDelta:30n,createdAt:new Date("2026-10-22T12:00:00Z")}]);
   m.wallet.mockResolvedValue({riskFrozenAt:null});
   m.localText.mockResolvedValue(null);
   m.free.mockRejectedValue(Object.assign(new Error("ineligible"),{code:"V1_FREE_ELIGIBILITY_REQUIRED"}));
@@ -28,14 +28,14 @@ describe("user credit ledger read only",()=>{
     const response=await GET(request());expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toContain("no-store");
     expect(m.balance).toHaveBeenCalledWith(expect.objectContaining({userId:"self"}));
-    expect(m.activity).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"self"},take:12}));
+    expect(m.activity).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"self",kind:"consume",consumedDelta:{gt:0n}},take:12}));
     expect(m.wallet).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"self"}}));
   });
   it("returns exact ledger units as strings without inventing top-up prices",async()=>{
     const body=await (await GET(request())).json();
     expect(body).toMatchObject({unit:"ledger_unit",creditDomain:"zoebuild_ai_units",subscriptionAvailableUnits:"1500",
       purchasedAvailableUnits:"200",reservedUnits:"50",creditTopUpsAvailable:false,meteringStatus:"required"});
-    expect(body.activity[0]).toMatchObject({availableDeltaUnits:"-30",reservedDeltaUnits:"-30"});
+    expect(body.activity[0]).toMatchObject({availableDeltaUnits:"0",reservedDeltaUnits:"-30",consumedDeltaUnits:"30"});
     expect(JSON.stringify(body)).not.toContain("self");
   });
   it("reports canonical separate editing and generation grants, never a paid status",async()=>{

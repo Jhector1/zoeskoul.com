@@ -46,17 +46,20 @@ describe("V12J.28E billing page hierarchy",()=>{
    expect(read(name)).not.toMatch(/\bshadow-(sm|md|lg|xl)\b/);
   }
  });
- it("keeps technical details collapsible and actual wallet data visible",()=>{
+ it("keeps customer usage collapsible and actual wallet data visible without technical accounting details",()=>{
   const wallet=read("AiCreditsPanel.tsx");
   expect(wallet).toContain('BigInt(snapshot.subscriptionAvailableUnits)+BigInt(snapshot.purchasedAvailableUnits)');
   expect(wallet).toContain('formatCustomerCredits(paidUnits.toString(),locale)');
-  expect(wallet).toContain('View exact ledger units');
-  expect(wallet).toContain('Activity & access details');
+  expect(wallet).toContain('Recent usage');
+  expect(wallet).toContain('customerUsageUnits(entry)');
+  expect(wallet).toContain('formatCustomerCredits(entry.units,locale)');
+  expect(wallet).toContain('customerPlanAccess(snapshot)');
+  for(const text of ['View exact ledger units','Activity & access details','Account grants','Reviewed model billing profiles','Operational approvals','availableDeltaUnits','reservedDeltaUnits'])expect(wallet).not.toContain(text);
  });
  it("keeps live custom checkout disabled and existing Stripe safety checks intact",()=>{
   const packs=read("AiCreditPacksPanel.tsx");
   const custom=read("CustomAiCreditTopUp.tsx");
-  expect(packs).toContain('catalog.mode!=="live"');
+  expect(packs).toContain('enabled={catalog.mode!=="live"&&Boolean(hasTestOffer)&&!busy}');
   expect(packs).toContain('hasTestOffer');
   expect(packs).toContain('getOrCreateCreditCheckoutAttempt');
   expect(custom).toContain('getOrCreateCustomCreditCheckoutAttempt');

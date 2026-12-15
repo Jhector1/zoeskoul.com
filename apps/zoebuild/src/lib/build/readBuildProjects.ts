@@ -56,7 +56,7 @@ function mapSummary(row: {
  */
 export function createPrismaBuildProjectReader(
   client: PrismaClient,
-  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true}>,
+  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true; recentLimit?: 4}>,
 ): BuildProjectReadPort {
   return {
     async listOwnedBuildProjects(ownerId) {
@@ -71,6 +71,7 @@ export function createPrismaBuildProjectReader(
             archivedAt: null,
           },
         },
+        ...(options?.recentLimit ? {take:options.recentLimit,orderBy:[{codeProject:{lastOpenedAt:{sort:"desc" as const,nulls:"last" as const}}},{codeProject:{updatedAt:"desc" as const}},{id:"asc" as const}]} : {}),
         select: {
           id: true,
           status: true,
@@ -88,9 +89,8 @@ export function createPrismaBuildProjectReader(
         },
       });
 
-      return rows
-        .map(mapSummary)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const summaries=rows.map(mapSummary);
+      return options?.recentLimit ? summaries : summaries.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
     },
 
     async getOwnedBuildProject(ownerId, buildProjectId) {

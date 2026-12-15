@@ -42,7 +42,7 @@ export function resolveBuilderCapability(input:{configuration:BuilderCapabilityC
 }
 /** Shared revision store for server-owned policy families. Callers select a
  * fixed product key and a strict parser, never a browser-controlled table or key. */
-export type BuilderPolicyProduct="builder_ai"|"builder_commercial";
+export type BuilderPolicyProduct="builder_ai"|"builder_commercial"|"builder_credit_topup";
 export type PolicyRevision<T>=Readonly<{id:string;configuration:T}>;
 export type PolicyHistoryEntry<T>=PolicyRevision<T>&Readonly<{publishedBy:string;createdAt:string}>;
 export async function readPolicyRevision<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
@@ -61,13 +61,15 @@ export async function listPolicyHistory<T>(client:Pick<PrismaClient,"$queryRaw">
 }
 /** Trusted server service only. Authorization belongs to the existing Admin
  * caller; the CAS and transaction preserve history and prevent lost updates. */
-export async function publishPolicyRevision<T>(input:{client:PrismaClient;expectedRevisionId:string;actorId:string;configuration:unknown},product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
+export async function publishPolicyRevision<T>(input:{client:PrismaClient;expectedRevisionId:string|null;actorId:string;configuration:unknown},product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
   const configuration=parse(input.configuration);
-  if(!input.expectedRevisionId.trim() || input.expectedRevisionId.length>64 || !input.actorId.trim() || input.actorId.length>160) throw Error("BUILDER_CAPABILITY_PUBLICATION_INVALID");
+  if((input.expectedRevisionId!==null&&(!input.expectedRevisionId.trim()||input.expectedRevisionId.length>64)) || !input.actorId.trim() || input.actorId.length>160) throw Error("BUILDER_CAPABILITY_PUBLICATION_INVALID");
   const id=randomUUID();
   return input.client.$transaction(async tx=>{
     await tx.$executeRaw`INSERT INTO "PlatformCapabilityPolicyRevision" (id,product,configuration,"publishedBy") VALUES (${id},${product},${JSON.stringify(configuration)}::jsonb,${input.actorId})`;
-    const updated=await tx.$executeRaw`UPDATE "PlatformCapabilityPolicyHead" SET "revisionId"=${id} WHERE product=${product} AND "revisionId"=${input.expectedRevisionId}`;
+    const updated=input.expectedRevisionId===null
+      ? await tx.$executeRaw`INSERT INTO "PlatformCapabilityPolicyHead" (product,"revisionId") VALUES (${product},${id}) ON CONFLICT (product) DO NOTHING`
+      : await tx.$executeRaw`UPDATE "PlatformCapabilityPolicyHead" SET "revisionId"=${id} WHERE product=${product} AND "revisionId"=${input.expectedRevisionId}`;
     if(updated!==1) throw Error("BUILDER_CAPABILITY_REVISION_CONFLICT");
     return {id,configuration};
   });

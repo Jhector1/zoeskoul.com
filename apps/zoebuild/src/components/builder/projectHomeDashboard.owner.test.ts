@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const page = read("../../app/[locale]/projects/page.tsx");
+const cards = read("./ProjectCards.tsx");
+const home = read("../../app/page.tsx");
 const menu = read("./ProjectCardActions.tsx");
 const composer = read("./ZoeBuildPromptComposer.tsx");
 const landing = read("./ZoeBuildLanding.tsx");
@@ -37,17 +39,21 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(existsSync(new URL("../../app/api/build/free-chat/route.ts", import.meta.url))).toBe(false);
   });
   it("keeps project navigation separate from the destructive action", () => {
-    expect(page).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton variant="menu"/);
+    expect(cards).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton variant="menu"/);
     expect(menu).toContain("<details");
     expect(menu).toContain("<summary");
     expect(menu).toContain('event.key === "Escape"');
-    expect(page).not.toContain("<iframe");
+    expect(cards).not.toContain("<iframe");
+    expect(page).toContain("<ProjectCards");
+    expect(home).toContain("<ProjectCards projects={projects.slice(0,3)}");
+    expect(home).toContain("recentLimit:4");
+    expect(home).toContain("projects.length>3");
   });
   it("preserves owner-scoped list reads and does not pretend a thumbnail exists", () => {
     expect(page).toContain("listBuildProjectsCommand({");
     expect(page).toContain("loadCurrentBuildAccessSnapshot()");
-    expect(page).toContain("ProjectHomepageThumbnail");
-    expect(page).toContain("/thumbnail/${project.sourceVersion}");
+    expect(cards).toContain("ProjectHomepageThumbnail");
+    expect(cards).toContain("/thumbnail/${project.sourceVersion}");
     expect(read("./ProjectHomepageThumbnail.tsx")).toContain("Homepage preview not captured");
     expect(read("./ProjectHomepageThumbnail.tsx")).toContain('loading="lazy"');
   });
@@ -71,7 +77,7 @@ describe("thumbnail lifecycle UI",()=>{
     const thumbnail=read("./ProjectHomepageThumbnail.tsx");
     const hook=read("./useReactDevelopmentPreview.ts");
     expect(menu).toContain("Refresh thumbnail");
-    expect(page).toContain("?refreshThumbnail=${project.sourceVersion}");
+    expect(cards).toContain("?refreshThumbnail=${project.sourceVersion}");
     expect(thumbnail).toContain("?display=1");
     expect(thumbnail).toContain("Previous homepage");
     expect(thumbnail).not.toContain('method:"POST"');

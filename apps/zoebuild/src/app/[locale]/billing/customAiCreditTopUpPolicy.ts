@@ -124,10 +124,10 @@ export function releaseVerifiedCustomCheckoutIdentity(storage:Pick<Storage,"getI
 
 /** Recover a historical FIXED pack using the same original attempt identity.
  * Missing mode is allowed only for the old sandbox V1 shape; the server
- * independently proves that the session belongs to a TEST Stripe customer. */
+ * independently proves the session and its configured Stripe environment. */
 export type AnyCheckoutRecoveryIdentity =
   | (CustomCheckoutRecoveryIdentity & Readonly<{purchaseKind:"custom"}>)
-  | Readonly<{purchaseKind:"fixed";id:string;priceId:string}>;
+  | Readonly<{purchaseKind:"fixed";id:string;priceId:string;mode?:"live"}>;
 const FIXED_PRICE=/^price_[A-Za-z0-9_]+$/;
 export function readAnyCheckoutRecoveryIdentity(storage:Pick<Storage,"getItem">):
   AnyCheckoutRecoveryIdentity|null {
@@ -140,12 +140,12 @@ export function readAnyCheckoutRecoveryIdentity(storage:Pick<Storage,"getItem">)
   try{value=JSON.parse(raw);}catch{return null;}
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const saved=value as Record<string,unknown>;
-  if(saved.purchaseKind!==undefined || (saved.mode!==undefined&&saved.mode!=="sandbox-only") ||
+  if(saved.purchaseKind!==undefined || (saved.mode!==undefined&&saved.mode!=="sandbox-only"&&saved.mode!=="live") ||
      typeof saved.priceId!=="string"||!FIXED_PRICE.test(saved.priceId)||
      typeof saved.id!=="string"||!ATTEMPT_ID.test(saved.id)||
      typeof saved.time!=="number"||!Number.isSafeInteger(saved.time)||saved.time<0||
      saved.amountUsdMinor!==undefined)return null;
-  return {purchaseKind:"fixed",id:saved.id,priceId:saved.priceId};
+  return {purchaseKind:"fixed",id:saved.id,priceId:saved.priceId,...(saved.mode==="live"?{mode:"live" as const}:{})};
 }
 
 /** Retire only the identity which a fresh Web/Stripe status and release response
@@ -157,7 +157,7 @@ export function releaseVerifiedAnyCheckoutIdentity(storage:Pick<Storage,"getItem
   if(current.purchaseKind==="custom" && verified.purchaseKind==="custom" &&
      current.amountUsdMinor!==verified.amountUsdMinor)return false;
   if(current.purchaseKind==="fixed" && verified.purchaseKind==="fixed" &&
-     current.priceId!==verified.priceId)return false;
+     (current.priceId!==verified.priceId||current.mode!==verified.mode))return false;
   try{storage.removeItem(STORAGE_KEY);return storage.getItem(STORAGE_KEY)===null;}catch{return false;}
 }
 

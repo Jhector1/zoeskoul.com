@@ -28,7 +28,7 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  const rows=await client.$queryRaw<Row[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",CASE WHEN cd.hostname IS NULL THEN ARRAY[]::text[] ELSE ARRAY[cd.hostname] END AS "customHostnames"
  FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId"
  JOIN "BuildHostedHostname" h ON h."buildProjectId"=p.id
- LEFT JOIN "BuildCustomDomain" cd ON cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded'
+ LEFT JOIN "BuildCustomDomain" cd ON cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile')
  JOIN "BuildHostedActivation" a ON a."buildProjectId"=p.id AND a.generation>0
  JOIN "BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=p.id
  JOIN "BuildHostedPublicationOperation" o ON o."buildProjectId"=p.id AND o."expectedGeneration"=a.generation-1 AND o.action IN ('publish','rollback') AND o."requestedByOwnerId"=c."ownerId" AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken" AND o."completedAt" IS NOT NULL

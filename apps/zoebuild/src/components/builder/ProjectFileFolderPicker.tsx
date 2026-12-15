@@ -7,7 +7,7 @@ import {ZoeFileGlyph} from "./ZoeFileAction";
 import styles from "./ProjectMediaLibrary.module.css";
 
 /** Destination navigation is independent of the underlying file list. */
-export default function ProjectFileFolderPicker({projectId,sourceFolderId,busy,onCancel,onMove}:{projectId:string;sourceFolderId:string|null;busy:boolean;onCancel:()=>void;onMove:(folderId:string|null)=>void}){
+export default function ProjectFileFolderPicker({projectId,sourceFolderId,busy,onCancel,onMove,excludedFolderIds=[]}:{projectId:string;sourceFolderId:string|null;excludedFolderIds?:readonly string[];busy:boolean;onCancel:()=>void;onMove:(folderId:string|null)=>void}){
   const [trail,setTrail]=useState<readonly ProjectFileFolder[]>([]);
   const parent=trail.at(-1)?.id??"";
   const [folders,setFolders]=useState<readonly ProjectFileFolder[]>([]);
@@ -29,7 +29,7 @@ export default function ProjectFileFolderPicker({projectId,sourceFolderId,busy,o
   return <div className={styles.popupBody}>
     <nav className={styles.breadcrumbs} aria-label="Destination folder"><button type="button" disabled={busy||!parent} onClick={()=>navigate([])}>Root</button>{trail.map((folder,i)=><span key={folder.id}><ZoeFileGlyph name="chevron"/><button type="button" disabled={busy||i===trail.length-1} onClick={()=>navigate(trail.slice(0,i+1))}>{folder.name}</button></span>)}</nav>
     <div className={styles.folderPickerList} aria-busy={loading}>
-      {folders.map(folder=><button key={folder.id} type="button" className={styles.destinationFolder} disabled={busy||loading} onClick={()=>navigate([...trail,folder])}><ZoeFileGlyph name="folder"/><span>{folder.name}</span><ZoeFileGlyph name="chevron"/></button>)}
+      {folders.map(folder=><button key={folder.id} type="button" className={styles.destinationFolder} disabled={busy||loading||excludedFolderIds.includes(folder.id)} onClick={()=>navigate([...trail,folder])}><ZoeFileGlyph name="folder"/><span>{folder.name}</span><ZoeFileGlyph name="chevron"/></button>)}
       {loading?<p className={styles.note} role="status">Loading folders…</p>:null}
       {!loading&&!error&&folders.length===0?<p className={styles.note}>No subfolders. You can select this location.</p>:null}
       {error?<><p className={styles.error} role="alert">{error}</p><button type="button" className={styles.button} disabled={busy||loading} onClick={()=>setReload(x=>x+1)}>Retry</button></>:null}

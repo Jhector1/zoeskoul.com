@@ -247,17 +247,153 @@ def relay_ssh(args,role,terminal,output,mirror,timeout=SSH_COMMAND_TIMEOUT,captu
         proc.stdout.close()
 
 
-def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False):
-    target='deploy@'+m['HOSTS'][role][0];args=['ssh',*SSH_OPTIONS,'-tt' if tty else '-nT',target,cmd]
+def operator_sudo_mode():
+    mode=os.environ.get('ZOEBUILD_DEPLOY_SUDO','auto')
+    require(mode in ('auto','interactive','cached'),'OPERATOR_SUDO_MODE_INVALID')
+    return mode
+
+
+def operator_transport_command(cmd,mode=None):
+    mode=operator_sudo_mode() if mode is None else mode
+    require(mode in ('auto','interactive','cached'),'OPERATOR_SUDO_MODE_INVALID')
+    # Rewrite only direct canonical dispatch, never arbitrary quoted code.
+    if mode in ('auto','cached') and cmd.startswith('sudo /usr/bin/python3 '):
+        return 'sudo -n '+cmd[5:]
+    return cmd
+
+
+def operator_mirror(stdout_isatty,mode=None):
+    # Normal stdout (including tee) receives each line exactly once. In the
+    # explicit interactive fallback keep prompts visible during redirection.
+    mode=operator_sudo_mode() if mode is None else mode
+    output=os.environ.get('ZOEBUILD_DEPLOY_OUTPUT','mirror' if mode=='interactive' else 'tee')
+    require(output in ('mirror','tee'),'OPERATOR_OUTPUT_MODE_INVALID')
+    return not stdout_isatty and output=='mirror'
+
+
+def operator_auth_command(m,role,operation):
+    host=shlex.quote(m['HOSTS'][role][1])
+    return 'test "$(id -un)" = deploy && test "$(hostname)" = '+host+' && /usr/bin/sudo '+operation
+
+
+def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False,auth_only=False,prefix=''):
+    mode='interactive' if auth_only else operator_sudo_mode()
+    direct=cmd.startswith('sudo /usr/bin/python3 ')
+    require(not prefix or direct and tty,'SSH_PRIVILEGED_PREFIX_SCOPE')
+    require(not auth_only or tty and not capture and not prefix,'SSH_AUTH_ONLY_SCOPE')
+    require(not (direct and mode=='auto') or tty,'SSH_AUTO_AUTH_TERMINAL_REQUIRED')
+    target='deploy@'+m['HOSTS'][role][0];base=['ssh',*SSH_OPTIONS,'-tt' if tty else '-nT',target]
+    args=base+[prefix+operator_transport_command(cmd,mode)]
     if tty:
         try:terminal=open('/dev/tty','r+b',buffering=0)
         except OSError:raise RuntimeError('SSH_INTERACTIVE_TERMINAL_REQUIRED') from None
-        with terminal:
-            return relay_ssh(args,role,terminal,sys.stdout.buffer,not sys.stdout.isatty(),timeout,capture)
+        with terminal as terminal:
+            # Authentication is a distinct, non-mutating command. sudo itself
+            # checks/refreshes the global timestamp and only asks if expired.
+            # Keep its output on the actual terminal, not in tee or receipts.
+            mirror=operator_mirror(sys.stdout.isatty(),mode)
+            if direct and mode=='auto':
+                relay_ssh(base+[operator_auth_command(m,role,'-v')],role+'-auth',terminal,terminal,False,timeout=SSH_SUDO_PROMPT_TIMEOUT+30)
+                print('OPERATOR_AUTH_READY='+role,flush=True)
+            # Never retry this dispatch automatically, even if sudo expires
+            # between validation and execution or SSH loses the connection.
+            return relay_ssh(args,role,terminal,terminal if auth_only else sys.stdout.buffer,False if auth_only else mirror,timeout,capture)
     require(not capture,'SSH_CAPTURE_REQUIRES_INTERACTIVE_TERMINAL')
     print('SSH_CONNECT='+role,file=sys.stderr,flush=True)
     try:return subprocess.check_output(args,text=True,timeout=60).strip()
     except subprocess.TimeoutExpired:raise RuntimeError('SSH_NONINTERACTIVE_TIMEOUT:'+role) from None
+
+
+OPERATOR_POLICY_SOURCE=r'''
+import os, pathlib, stat, subprocess, tempfile
+POLICY=b"# ZoeInfra operator sudo timestamp (no command grants)\nDefaults:deploy timestamp_type=global, timestamp_timeout=30\n"
+NAME="90-zoebuild-deploy-auth"
+def policy_change(directory, action, validate, owner=0):
+    directory=pathlib.Path(directory)
+    st=directory.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=owner or st.st_mode&0o022:
+        raise RuntimeError("OPERATOR_POLICY_DIRECTORY_UNSAFE")
+    path=directory/NAME
+    def existing():
+        try:st=path.lstat()
+        except FileNotFoundError:return False
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=owner or stat.S_IMODE(st.st_mode)!=0o440 or path.read_bytes()!=POLICY:
+            raise RuntimeError("OPERATOR_POLICY_DRIFT")
+        return True
+    def sync():
+        fd=os.open(directory,os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    validate(None)
+    present=existing()
+    if action=="configure" and present or action=="remove" and not present:return "unchanged"
+    if action not in ("configure","remove"):raise RuntimeError("OPERATOR_POLICY_ACTION")
+    fd,temp=tempfile.mkstemp(prefix=".zoebuild-auth-",dir=directory)
+    tmp=pathlib.Path(temp)
+    try:
+        with os.fdopen(fd,"wb") as f:
+            os.fchmod(f.fileno(),0o440);f.write(POLICY);f.flush();os.fsync(f.fileno())
+        validate(tmp)
+        if action=="configure":
+            os.link(tmp,path);sync()
+            try:validate(None)
+            except BaseException:
+                if existing():path.unlink();sync()
+                raise
+        else:
+            if not existing():raise RuntimeError("OPERATOR_POLICY_DRIFT")
+            path.unlink();sync()
+            try:validate(None)
+            except BaseException:
+                os.link(tmp,path);sync();raise
+        return "changed"
+    finally:tmp.unlink(missing_ok=True)
+def main(action,host):
+    import socket
+    if os.geteuid()!=0 or os.environ.get("SUDO_USER")!="deploy" or socket.gethostname()!=host:
+        raise RuntimeError("OPERATOR_POLICY_IDENTITY")
+    def validate(p):
+        args=["/usr/sbin/visudo","-c"] if p is None else ["/usr/sbin/visudo","-cf",str(p)]
+        subprocess.run(args,check=True,timeout=20,stdout=subprocess.DEVNULL)
+    state=policy_change("/etc/sudoers.d",action,validate)
+    print("OPERATOR_POLICY="+state+" NO_COMMAND_GRANTS=YES",flush=True)
+if __name__=="__main__":
+    import sys
+    main(*sys.argv[1:])
+'''
+
+def operator_auth(m,action,remote=None):
+    """Opt-in operator credential cache only; no policy installation or release approval."""
+    require(action in ('begin','status','end','configure','remove'),'OPERATOR_AUTH_ACTION')
+    remote=remote or (lambda m,role,cmd:ssh(m,role,cmd,auth_only=True))
+    def invoke(role,operation):
+        remote(m,role,operator_auth_command(m,role,operation))
+    failed=[];attempted=[]
+    for role in ('web','infra'):
+        try:
+            attempted.append(role)
+            if action=='begin':
+                invoke(role,'-v')
+                # A separate SSH channel and PTY must reuse the server cache.
+                invoke(role,'-n -v')
+            elif action=='status':invoke(role,'-n -v')
+            elif action=='end':invoke(role,'-k')
+            else:
+                # An existing authorized operator must approve sudo itself.
+                remote(m,role,'sudo /usr/bin/python3 -I -B -c '+shlex.quote(OPERATOR_POLICY_SOURCE)+' '+shlex.quote(action)+' '+shlex.quote(m['HOSTS'][role][1]))
+                if action=='remove':invoke(role,'-K')
+            print('OPERATOR_AUTH_'+action.upper()+'=PASS '+role,flush=True)
+        except (RuntimeError,OSError,subprocess.SubprocessError):
+            failed.append(role)
+            print('OPERATOR_AUTH_'+action.upper()+'=FAILED '+role,file=sys.stderr,flush=True)
+            if action=='begin':
+                for target in attempted:
+                    try:invoke(target,'-k')
+                    except (RuntimeError,OSError,subprocess.SubprocessError):
+                        print('OPERATOR_AUTH_CLEAR_UNCONFIRMED='+target,file=sys.stderr,flush=True)
+                break
+    require(not failed,'OPERATOR_AUTH_'+action.upper()+'_INCOMPLETE:'+','.join(failed))
+    print('OPERATOR_AUTH_SCOPE=operator-only DEPLOYMENT_AUTHORIZED=NO',flush=True)
 
 
 def save_update_receipt(phase,role,cfg,tool,pin,pins=None,root=None):
@@ -341,6 +477,103 @@ def transport_selftest():
         try:c.out(['fixture'])
         except RuntimeError as e:assert str(e)=='DEPLOYMENT_INSPECTION_TIMEOUT'
         else:raise AssertionError('inspection timeout not enforced')
+    m={'HOSTS':{'web':['192.0.2.2','fixture-web'],'infra':['192.0.2.1','fixture-infra']}}
+    with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'cached','ZOEBUILD_DEPLOY_OUTPUT':'tee'}):
+        assert operator_transport_command('sudo /usr/bin/python3 -I -B fixture')=='sudo -n /usr/bin/python3 -I -B fixture'
+        assert operator_transport_command('echo sudo /usr/bin/python3')=='echo sudo /usr/bin/python3'
+        assert not operator_mirror(False) and not operator_mirror(True)
+    with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'interactive','ZOEBUILD_DEPLOY_OUTPUT':'mirror'}):
+        assert operator_transport_command('sudo /usr/bin/python3 -B fixture')=='sudo /usr/bin/python3 -B fixture'
+        assert operator_mirror(False) and not operator_mirror(True)
+    with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'invalid'}):
+        try:operator_transport_command('fixture')
+        except RuntimeError:pass
+        else:raise AssertionError('invalid sudo mode accepted')
+    with patch.dict(os.environ,{},clear=True):
+        assert operator_sudo_mode()=='auto' and not operator_mirror(False) and not operator_mirror(True)
+        assert operator_transport_command('sudo /usr/bin/python3 -I -B fixture')=='sudo -n /usr/bin/python3 -I -B fixture'
+        assert operator_transport_command('echo sudo /usr/bin/python3')=='echo sudo /usr/bin/python3'
+        with tempfile.TemporaryFile('w+b') as terminal:
+            with patch('builtins.open',return_value=contextlib.nullcontext(terminal)),patch.object(sys.modules[__name__],'relay_ssh',return_value={}) as relay:
+                ssh(m,'infra','sudo /usr/bin/python3 -I -B fixture')
+                assert relay.call_count==2
+                auth,dispatch=[call.args for call in relay.call_args_list]
+                assert auth[0][-1]=='test "$(id -un)" = deploy && test "$(hostname)" = fixture-infra && /usr/bin/sudo -v'
+                assert auth[2] is terminal and auth[3] is terminal and auth[4] is False
+                assert dispatch[0][-1]=='sudo -n /usr/bin/python3 -I -B fixture' and dispatch[3] is sys.stdout.buffer and dispatch[4] is False
+                assert all('StrictHostKeyChecking=yes' in x[0] for x in (auth,dispatch))
+                relay.reset_mock();relay.side_effect=[subprocess.CalledProcessError(1,['ssh'])]
+                try:ssh(m,'web','sudo /usr/bin/python3 -B fixture')
+                except subprocess.CalledProcessError:pass
+                else:raise AssertionError('failed authentication accepted')
+                assert relay.call_count==1
+                relay.reset_mock();relay.side_effect=[{},subprocess.CalledProcessError(1,['ssh'])]
+                try:ssh(m,'web','sudo /usr/bin/python3 -B fixture')
+                except subprocess.CalledProcessError:pass
+                else:raise AssertionError('failed dispatch accepted')
+                assert relay.call_count==2
+                relay.reset_mock();relay.side_effect=None
+                ssh(m,'web','sudo /usr/bin/python3 -B fixture',prefix='set -e; ')
+                assert relay.call_count==2 and relay.call_args.args[0][-1]=='set -e; sudo -n /usr/bin/python3 -B fixture'
+                relay.reset_mock();ssh(m,'web','echo fixture');assert relay.call_count==1
+                relay.reset_mock();ssh(m,'web','sudo /usr/bin/python3 -B fixture',auth_only=True)
+                assert relay.call_count==1 and relay.call_args.args[0][-1]=='sudo /usr/bin/python3 -B fixture' and relay.call_args.args[3] is terminal
+                with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'cached'}):
+                    relay.reset_mock();ssh(m,'web','sudo /usr/bin/python3 -B fixture');assert relay.call_count==1 and relay.call_args.args[0][-1].startswith('sudo -n ')
+                with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'interactive'}):
+                    relay.reset_mock();ssh(m,'web','sudo /usr/bin/python3 -B fixture');assert relay.call_count==1 and relay.call_args.args[0][-1].startswith('sudo /usr/bin/python3 ')
+            try:ssh(m,'web','sudo /usr/bin/python3 -B fixture',tty=False)
+            except RuntimeError as e:assert str(e)=='SSH_AUTO_AUTH_TERMINAL_REQUIRED'
+            else:raise AssertionError('auto authentication without terminal accepted')
+    print('OPERATOR_AUTO_AUTH_SELF_TEST=PASS (default renewal, terminal-only auth, one dispatch, failure/no-replay, prefix, explicit modes and host-key scope; mocked SSH)')
+    calls=[]
+    def fake_auth(m,role,cmd):
+        assert 'test "$(id -un)" = deploy' in cmd and 'fixture-'+role in cmd
+        calls.append((role,cmd.split('/usr/bin/sudo ')[1]))
+    operator_auth(m,'begin',fake_auth)
+    assert calls==[('web','-v'),('web','-n -v'),('infra','-v'),('infra','-n -v')]
+    calls.clear();operator_auth(m,'status',fake_auth);operator_auth(m,'end',fake_auth)
+    assert calls==[('web','-n -v'),('infra','-n -v'),('web','-k'),('infra','-k')]
+    calls.clear()
+    def failing_auth(m,role,cmd):
+        fake_auth(m,role,cmd)
+        if role=='infra' and cmd.endswith('-n -v'):raise RuntimeError('fixture timestamp unavailable')
+    try:operator_auth(m,'begin',failing_auth)
+    except RuntimeError:pass
+    else:raise AssertionError('unshared timestamp accepted')
+    assert calls[-2:]==[('web','-k'),('infra','-k')]
+    ns={'__name__':'operator_policy_fixture'};exec(compile(OPERATOR_POLICY_SOURCE,'operator-policy','exec'),ns)
+    with tempfile.TemporaryDirectory() as temp:
+        directory=P(temp);policy=directory/ns['NAME'];checks=[]
+        def validate(path):checks.append(path is None)
+        change=ns['policy_change'];owner=os.getuid()
+        assert change(directory,'configure',validate,owner)=='changed' and policy.read_bytes()==ns['POLICY'] and policy.stat().st_mode&0o777==0o440
+        assert change(directory,'configure',validate,owner)=='unchanged'
+        assert change(directory,'remove',validate,owner)=='changed' and not policy.exists()
+        checks.clear()
+        def invalid_after(path):
+            checks.append(path is None)
+            if len(checks)==3:raise RuntimeError('fixture visudo rejection')
+        try:change(directory,'configure',invalid_after,owner)
+        except RuntimeError:pass
+        else:raise AssertionError('invalid sudoers accepted')
+        assert not policy.exists()
+        change(directory,'configure',validate,owner);checks.clear()
+        try:change(directory,'remove',invalid_after,owner)
+        except RuntimeError:pass
+        else:raise AssertionError('invalid removal accepted')
+        assert policy.read_bytes()==ns['POLICY']
+        policy.unlink();policy.symlink_to('/dev/null')
+        try:change(directory,'configure',validate,owner)
+        except RuntimeError:pass
+        else:raise AssertionError('symlink policy accepted')
+        assert policy.is_symlink();policy.unlink()
+        policy.write_text('unreviewed');policy.chmod(0o440)
+        try:change(directory,'remove',validate,owner)
+        except RuntimeError:pass
+        else:raise AssertionError('unreviewed policy removed')
+        assert policy.read_text()=='unreviewed'
+    print('OPERATOR_AUTH_SELF_TEST=PASS (two-host cache verification, cleanup, strict command scope, single-copy output, exact policy installation and rollback fixtures; no host access)')
     print('DEPLOYMENT_TRANSPORT_SELF_TEST=PASS (real local PTY prompt/input, credential exclusion, auth and command deadlines, pin parsing, private receipt, inspection timeout, strict host key; no host access)')
 
 def submit(m,raw,role):
@@ -350,8 +583,9 @@ def submit(m,raw,role):
         with tempfile.TemporaryDirectory() as td:
             archive=P(td)/'release.zip';archive.write_bytes(raw)
             subprocess.run(['scp',*SSH_OPTIONS,str(archive),str(HERE/'deploy.py'),str(HERE/'checks.py'),str(HERE/'catalog.py'),target+':'+remote+'/'],check=True,stdin=subprocess.DEVNULL,timeout=300)
-        q=shlex.quote;cmd='set -e; cd '+q(remote)+'; printf "%s  %s\\n" '+q(c.file_digest(HERE/'deploy.py'))+' deploy.py '+q(c.file_digest(HERE/'checks.py'))+' checks.py '+q(c.file_digest(HERE/'catalog.py'))+' catalog.py | sha256sum -c -; sudo /usr/bin/python3 -B '+q(remote+'/deploy.py')+' _install '+role+' '+id+' '+q(remote+'/release.zip')
-        ssh(m,role,cmd)
+        q=shlex.quote;prefix='set -e; cd '+q(remote)+'; printf "%s  %s\\n" '+q(c.file_digest(HERE/'deploy.py'))+' deploy.py '+q(c.file_digest(HERE/'checks.py'))+' checks.py '+q(c.file_digest(HERE/'catalog.py'))+' catalog.py | sha256sum -c -; '
+        cmd='sudo /usr/bin/python3 -B '+q(remote+'/deploy.py')+' _install '+role+' '+id+' '+q(remote+'/release.zip')
+        ssh(m,role,cmd,prefix=prefix)
     finally:
         with contextlib.suppress(Exception):ssh(m,role,'rm -rf -- '+shlex.quote(remote),False)
 # Small standalone inspection command: it cannot depend on an installed engine.
@@ -1294,6 +1528,15 @@ def selftest():
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
 def main():
+    if sys.argv[1:2]==['operator-auth']:
+        a=argparse.ArgumentParser(prog='deploy.sh operator-auth')
+        a.add_argument('operation',choices=('begin','status','end','configure','remove'))
+        a.add_argument('manifest',type=P)
+        a.add_argument('--confirm-shared-sudo-window',action='store_true')
+        n=a.parse_args(sys.argv[2:])
+        require(n.confirm_shared_sudo_window==(n.operation in ('configure','remove')),'OPERATOR_POLICY_EXPLICIT_CONFIRMATION_REQUIRED')
+        require(n.operation not in ('configure','remove') or operator_sudo_mode() in ('auto','interactive'),'OPERATOR_POLICY_INTERACTIVE_SUDO_REQUIRED')
+        operator_auth(manifest(n.manifest.resolve()),n.operation);return
     a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
     migration_actions=('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile')
     require(n.migration_plan is None or n.action in migration_actions and n.app_image is not None and n.runner_image is None,'MIGRATION_PLAN_COMMAND_SCOPE')

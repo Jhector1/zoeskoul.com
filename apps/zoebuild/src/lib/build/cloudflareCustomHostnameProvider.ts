@@ -42,7 +42,7 @@ function parseResult(value:unknown,expected?:string):CloudflareCustomHostname{
     for(const raw of s.validation_records){
       if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("CUSTOM_DOMAIN_PROVIDER_RESPONSE_INVALID");
       const x=raw as Record<string,unknown>;
-      const normalized=record(x.status==="active"?"TXT":x.txt_name?"TXT":"CNAME",x.txt_name??x.cname_name,x.txt_value??x.cname_target);
+      const normalized=record("TXT",x.txt_name,x.txt_value)??record("CNAME",x.cname_name,x.cname_target);
       if(normalized)certificateValidation.push(normalized);
     }
   }

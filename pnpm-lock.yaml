@@ -715,6 +715,9 @@ importers:
       '@zoeskoul/provider-presets':
         specifier: workspace:*
         version: link:../../packages/provider-presets
+      jszip:
+        specifier: ^3.10.1
+        version: 3.10.1
       next:
         specifier: 16.1.1
         version: 16.1.1(@babel/core@7.29.0)(@playwright/test@1.59.1)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)

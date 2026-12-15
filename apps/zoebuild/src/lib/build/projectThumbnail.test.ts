@@ -63,6 +63,12 @@ describe("thumbnail lifecycle",()=>{
     expect(mocks.read.mock.calls.map(call=>call[0])).toEqual([3,2].map(sourceVersion=>thumbnailKey({userId:"owner_a",buildProjectId:project,sourceVersion})));
     expect(mocks.runner).not.toHaveBeenCalled();
   });
+  it("skips a corrupt JPEG without masking store errors",async()=>{
+    mocks.read.mockResolvedValueOnce(Buffer.from("not a jpeg")).mockResolvedValueOnce(jpeg);
+    expect(await readProjectThumbnailDisplay(req,project,3)).toMatchObject({version:2,bytes:jpeg});
+    mocks.read.mockRejectedValueOnce(new Error("store unavailable"));
+    await expect(readProjectThumbnailDisplay(req,project,3)).rejects.toThrow("store unavailable");
+  });
   it("bounds a missing-image search to four keys and refuses direct historical access",async()=>{
     mocks.find.mockResolvedValue({codeProject:{currentVersion:9}});
     expect(await readProjectThumbnailDisplay(req,project,9)).toMatchObject({bytes:null,version:null});

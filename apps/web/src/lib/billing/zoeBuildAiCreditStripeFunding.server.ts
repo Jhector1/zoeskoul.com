@@ -1,3 +1,5 @@
+import {recordZoeBuildAiCreditCheckoutSession} from "./zoeBuildAiCreditCheckoutAttempt";
+import {historicalCreditPack} from "./zoeBuildAiCreditCatalog.server";
 import "server-only";
 import type Stripe from "stripe";
 import { prisma } from "@/lib/prisma";
@@ -64,6 +66,15 @@ const deps: ZoeBuildAiCreditStripeDeps = {
     });
     return row;
   },
+  async recoverFixedSession(proof,sessionId){
+    if(proof.stripeSessionId!==null||!sessionId.startsWith("cs_live_"))return false;
+    const sessions=await getStripe().checkout.sessions.list({customer:proof.customerId,limit:100});
+    if(sessions.has_more||sessions.data.length>100)return false;
+    const matches=sessions.data.filter(s=>s.metadata?.checkoutAttemptId===proof.attemptId&&s.metadata?.zoebuildAiCreditPurchase==="v1");
+    if(matches.length!==1||matches[0]?.id!==sessionId||matches[0].livemode!==true||matches[0].metadata?.creditPackPriceId!==proof.priceId)return false;
+    await recordZoeBuildAiCreditCheckoutSession({client:prisma,attemptId:proof.attemptId,userId:proof.userId,customerId:proof.customerId,priceId:proof.priceId,stripeSessionId:sessionId,live:true});
+    return true;
+  },
   async grantPurchasedCredits({userId, sourceKey, units}) {
     return grantAiCreditLot({client: prisma, userId, sourceKey, units,
       kind: "purchased", origin: "verified-stripe-payment", expiresAt: null });
@@ -74,7 +85,12 @@ const deps: ZoeBuildAiCreditStripeDeps = {
 export async function reconcileZoeBuildAiCreditCheckoutEvent(event: Stripe.Event) {
   const rawMode = process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE;
   const mode: CreditFundingMode = rawMode === "sandbox-only" || rawMode === "live" ? rawMode : "off";
-  return reconcileZoeBuildAiCreditCheckout({
-    event, deps, mode, approvedPacks: approvedZoeBuildCreditPacks(mode),
-  });
+  if(event.livemode){
+    // The existing signature and Stripe environment guards run before this adapter.
+    // A retired offer must still settle an already admitted exact payment.
+    const priceId=(event.data.object as Stripe.Checkout.Session).metadata?.creditPackPriceId;
+    const pack=priceId?await historicalCreditPack(priceId):null;
+    return reconcileZoeBuildAiCreditCheckout({event,deps,mode:"live",approvedPacks:pack?[pack]:[]});
+  }
+  return reconcileZoeBuildAiCreditCheckout({event,deps,mode,approvedPacks:approvedZoeBuildCreditPacks(mode)});
 }

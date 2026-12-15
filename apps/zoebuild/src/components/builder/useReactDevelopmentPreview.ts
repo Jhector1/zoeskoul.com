@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay, thumbnailCaptureDelay, type ThumbnailStatus } from "@/lib/build/projectThumbnailRetry";
+import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay, thumbnailCaptureDelay, isThumbnailCaptureReceipt, type ThumbnailStatus } from "@/lib/build/projectThumbnailRetry";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
@@ -44,6 +44,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   sourceVersion: number;
   savedSourceReady: boolean;
   thumbnailPaused?: boolean;
+  thumbnailsEnabled?: boolean;
   renewalPaused?: () => boolean;
   maintenancePaused?: () => boolean;
   onDevelopmentError?: (sourceVersion:number, kind?: "vite" | "startup")=>void;
@@ -524,7 +525,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       connecting=next;
       try {
         await next.connect();
-        if (disposed) {next.close();return;}
+        if (disposed || recoveryIssued || activeRef.current!==recoveryOwner) {next.close();return;}
         const promoted=rotation.promote(attempt,next);
         if(!promoted.accepted){next.close();return;}
         if(retryTimer!==null){window.clearTimeout(retryTimer);retryTimer=null;}
@@ -582,7 +583,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const thumbnailAttempt = useRef<{key:string;attempts:number;finished:boolean;refresh:boolean}|null>(null);
   const [thumbnailState,setThumbnailState] = useState<{key:string;status:ThumbnailStatus}|null>(null);
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_ZOEBUILD_PROJECT_THUMBNAILS_ENABLED !== "true" || !thumbnailReady || !currentPreviewId) return;
+    if (input.thumbnailsEnabled !== true || !thumbnailReady || !currentPreviewId) return;
     const url=new URL(window.location.href);
     const refresh=url.searchParams.get("refreshThumbnail")===String(input.sourceVersion);
     if (refresh || thumbnailAttempt.current?.key!==thumbnailKey) {
@@ -620,6 +621,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       try{
         const response=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({sourceVersion:input.sourceVersion}),signal:abort.signal});
         status=response.status;
+        if(status===200&&!(await isThumbnailCaptureReceipt(response,input.sourceVersion)))status=502;
         if(process.env.NODE_ENV==="development")console.info("[ZOE-THUMBNAIL]",JSON.stringify({sourceVersion:input.sourceVersion,status,attempt:attempt.attempts}));
       }catch{/* A failed network attempt is retryable only while this saved preview is still live. */}
       finally{running=false;}
@@ -651,7 +653,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       document.removeEventListener("keydown",onActivity,true);
       document.removeEventListener("input",onActivity,true);
     };
-  }, [thumbnailReady,currentPreviewId,input.buildProjectId,input.sourceVersion,thumbnailKey]);
+  }, [thumbnailReady,currentPreviewId,input.buildProjectId,input.sourceVersion,thumbnailKey,input.thumbnailsEnabled]);
 
   const preview = resultForProject?.preview;
   if (!input.enabled || !preview || !resultForProject) return null;

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("./deleteOwnedBuildProject.ts", import.meta.url), "utf8");
 const api = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/route.ts", import.meta.url), "utf8");
 const page = readFileSync(new URL("../../app/[locale]/projects/page.tsx", import.meta.url), "utf8");
+const cards = readFileSync(new URL("../../components/builder/ProjectCards.tsx", import.meta.url), "utf8");
 const client = readFileSync(new URL("../../components/builder/DeleteBuildProjectButton.tsx", import.meta.url), "utf8");
 
 describe("V12K12G owned project deletion", () => {
@@ -19,7 +20,8 @@ describe("V12K12G owned project deletion", () => {
     expect(source).not.toContain("aiCreditLedger.delete");
   });
   it("renders project deletion outside the project navigation link", () => {
-    expect(page).toContain("<DeleteBuildProjectButton");
+    expect(page).toContain("<ProjectCards");
+    expect(cards).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton/);
     expect(client).toContain('method: "DELETE"');
     expect(client).toContain("window.prompt");
     expect(client).toContain("router.refresh()");

@@ -194,13 +194,14 @@ function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:s
     <div className={styles.publishCards}>
       <section className={styles.publishCard} aria-label="Website status">
         <h3>Website status</h3>
-        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${deployment.publicUrl ? "Published" : "Committed deployment"} · Version ${deployment.sourceVersion}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
+        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${deployment.publicUrl ? "Published" : "Committed deployment"} · ${deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Source revision ${deployment.sourceVersion}`}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
+        {deployment?.publishedVersion ? <p>Source revision {deployment.sourceVersion}</p> : null}
         {message ? <p role="status">{message}</p> : null}
         {history?.publishDenialCode && publishBlockReason ? <p role="status">{publishBlockReason}</p> : null}
         <div className={styles.publishActions}>
           {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
           {deployment?.publicUrl ? <a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noreferrer">View site</a> : null}
-          {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking || publishBlocked} title={publishBlockReason??undefined} onClick={()=>void publish()}>{publishing ? "Publishing…" : "Publish"}</button> : null}
+          {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking || publishBlocked} title={publishBlockReason??undefined} onClick={()=>void publish()}>{publishing ? "Publishing…" : history?.nextPublishedVersion ? `Publish v${history.nextPublishedVersion}` : "Publish"}</button> : null}
         </div>
       </section>
       <section className={styles.publishCard} aria-label="Domains">

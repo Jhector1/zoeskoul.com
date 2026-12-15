@@ -10,7 +10,7 @@ export async function resolveOwnedProjectFileFolder(tx:Prisma.TransactionClient,
  let parentId="";let result:{id:string;parentId:string;name:string}|null=null;
  if(path==="/")return null;
  for(const name of segments(path)){
-  result=await tx.buildProjectFileFolder.findFirst({where:{...scope,parentId,name},select:folderSelect});
+  result=await tx.buildProjectFileFolder.findFirst({where:{...scope,parentId,name,trashRootId:null},select:folderSelect});
   if(!result)throw missingProjectFile();parentId=result.id;
  }
  return result;
@@ -22,7 +22,7 @@ export async function resolveOwnedProjectFile(tx:Prisma.TransactionClient,scope:
  const qualified=path.length>0||pathValue.startsWith("/");
  const parent=path.length?await resolveOwnedProjectFileFolder(tx,scope,path.join("/")):null;
  const candidateId=name.slice(0,name.lastIndexOf("."));
- const candidates=await tx.buildMediaAsset.findMany({where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},trashedAt:trash?{not:null}:null,...(qualified?{folderId:parent?.id??null}:{}),OR:[{displayName:name},{displayName:null,originalFileName:name},{displayName:null,originalFileName:null,id:candidateId}]},select:{id:true,mimeType:true,originalFileName:true,displayName:true,folderId:true,trashedAt:true},take:3});
+ const candidates=await tx.buildMediaAsset.findMany({where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},trashedAt:trash?{not:null}:null,...(trash?{folderTrashId:null}:{}),...(qualified?{folderId:parent?.id??null}:{}),OR:[{displayName:name},{displayName:null,originalFileName:name},{displayName:null,originalFileName:null,id:candidateId}]},select:{id:true,mimeType:true,originalFileName:true,displayName:true,folderId:true,trashedAt:true},take:3});
  const matches=candidates.filter(asset=>(asset.displayName??projectAssetDefaultName(asset))===name);
  if(!matches.length)throw missingProjectFile();if(matches.length!==1||candidates.length>=3)throw ambiguous();
  return matches[0]!;

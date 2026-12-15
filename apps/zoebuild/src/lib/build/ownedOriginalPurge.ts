@@ -67,7 +67,7 @@ export async function requestOwnedCompletedOriginalPurge(scope:MultipartScope,as
   if(await tx.buildMediaOriginalPurge.count({where:{...scope,completedAt:null}}))throw conflict();
   const locks=await tx.$queryRaw<Array<{id:string}>>`SELECT a.id FROM "BuildMediaAsset" a JOIN "BuildMediaMultipartUpload" u ON u."assetId"=a.id WHERE a.id=${assetId} AND a."ownerId"=${scope.ownerId} AND a."buildProjectId"=${scope.buildProjectId} FOR UPDATE OF a,u`;
   if(locks.length!==1)throw unavailable();
-  const asset=await tx.buildMediaAsset.findFirst({where:{...scope,id:assetId,origin:"uploaded",visibility:"private",state:"ready",trashedAt:new Date(trashedAt)},include:{multipartUpload:true}});
+  const asset=await tx.buildMediaAsset.findFirst({where:{...scope,id:assetId,origin:"uploaded",visibility:"private",state:"ready",folderTrashId:null,trashedAt:new Date(trashedAt)},include:{multipartUpload:true}});
   const journal=asset?.multipartUpload;
   if(!asset||!journal||journal.phase!=="ready"||!journal.uploadId||asset.objectKey!==buildMediaObjectKey(scope,assetId,asset.sha256)||asset.providerId!==null||asset.modelId!==null)throw unavailable();
   originalMediaByteLengthFromDatabase(asset.byteLength);
@@ -75,7 +75,7 @@ export async function requestOwnedCompletedOriginalPurge(scope:MultipartScope,as
   if(!hold||hold.state!=="settled"||hold.maximumUnits!==asset.byteLength||hold.settledUnits!==asset.byteLength||account.usedUnits<asset.byteLength)throw conflict();
   await ensureUnreferenced(tx,scope,asset,codeId);
   await tx.buildMediaOriginalPurge.create({data:{assetId,...scope,objectKey:asset.objectKey,sha256:asset.sha256,byteLength:asset.byteLength,writeId:journal.writeId,uploadId:journal.uploadId,trashedAt:new Date(trashedAt)}});
-  const changed=await tx.buildMediaAsset.updateMany({where:{...scope,id:assetId,state:"ready",trashedAt:new Date(trashedAt)},data:{state:"purging"}});
+  const changed=await tx.buildMediaAsset.updateMany({where:{...scope,id:assetId,state:"ready",folderTrashId:null,trashedAt:new Date(trashedAt)},data:{state:"purging"}});
   if(changed.count!==1)throw conflict();
   await bumpProjectFence(tx,scope);
   return {assetId,phase:"purging" as const};

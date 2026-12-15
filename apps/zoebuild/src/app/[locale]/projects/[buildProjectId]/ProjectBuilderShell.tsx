@@ -116,6 +116,7 @@ type BuildWorkspaceProps =
 export default function ProjectBuilderShell(props: {
   locale: string;
   commerceEnabled: boolean;
+  thumbnailsEnabled?: boolean;
   shopifyConnectable:boolean;
   project:
     BuildWorkspaceProps["project"];
@@ -126,6 +127,12 @@ export default function ProjectBuilderShell(props: {
   initialHomepageAttemptScope?:string;
   initialReceiptOperation?:string|null;
 }) {
+  useEffect(()=>{
+    // View metadata is best-effort and never delays editor hydration or preview.
+    const controller=new AbortController();
+    void fetch(`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/view`,{method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal}).catch(()=>{});
+    return ()=>controller.abort();
+  },[props.project.buildProjectId]);
   const [initialLaunchStarted,setInitialLaunchStarted]=useState(false);
   const initialRetryRef=useRef<{operationId:string;executionId:string;projectId:string}|null>(null);
   const [mode, setMode] =
@@ -365,6 +372,7 @@ export default function ProjectBuilderShell(props: {
     renewalPaused: () => sourceApplyInFlightRef.current || historyRestoreInFlightRef.current,
     // The server's explicit drain response activates this wait, never mere AI activity.
     maintenancePaused: () => assistantRequestInFlight.current || sourceApplyInFlightRef.current || historyRestoreInFlightRef.current || backgroundActive,
+    thumbnailsEnabled: props.thumbnailsEnabled,
     thumbnailPaused: codeDirty || assistantChecking || applyingFileEdit || applyingPlan ||
       verifyingSavedBuild || Boolean(historySwitch),
     restoredDependencyPinned: restoredVersionPinned === previewSourceVersion,
@@ -1756,7 +1764,7 @@ export default function ProjectBuilderShell(props: {
                   ? "Conversation unavailable"
                   : chatSavedVersion === null
                   ? "Loading conversation…"
-                  : chatSavedVersion>0?`Version ${chatSavedVersion}`:initialPresentation.header}
+                  : chatSavedVersion>0?`Revision ${chatSavedVersion}`:initialPresentation.header}
               </p>
             </div>
           </header>
@@ -2410,7 +2418,7 @@ export default function ProjectBuilderShell(props: {
           {historySwitch?.sourceVersion === null ? <div role="status"
             style={{position:"absolute",inset:0,zIndex:30,display:"grid",placeItems:"center",
               padding:24,background:"var(--zb-surface,var(--background,#fff))"}}>
-            <p>Opening Version {historySwitch.target} files…</p>
+            <p>Opening Revision {historySwitch.target} files…</p>
           </div> : null}
           <BuildWorkspaceClient
             key={`${props.project.buildProjectId}:applied:${editorHydrationEpoch}`}

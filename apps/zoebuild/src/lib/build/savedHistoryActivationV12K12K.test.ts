@@ -36,9 +36,9 @@ describe("V12K12K saved version switching and dated history", () => {
   it("allows paged history navigation down to version one", () => {
     expect(route).toContain("beforeVersion");
     expect(route).toContain("version: {lt: Number(before)}");
-    expect(view).toContain("Load older versions");
+    expect(view).toContain("Load older revisions");
     expect(view).toContain("groupRevisionsByDate(revisions)");
     expect(view).toContain("<details key={group.key}");
-    expect(view).toContain("Switch to version");
+    expect(view).toContain("Switch to revision");
   });
 });

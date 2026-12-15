@@ -53,7 +53,7 @@ describe("private initial application presentation",()=>{
       header:"Creating your application",activity:"Preparing application…",recoveryNotice:null,
     });
     expect(JSON.stringify(initialApplicationPresentation({sourceVersion:0,executionState:"idle"}))).not.toMatch(/Version 0|V0/);
-    expect(initialApplicationPresentation({sourceVersion:1,executionState:"idle"}).header).toBe("Version 1");
+    expect(initialApplicationPresentation({sourceVersion:1,executionState:"idle"}).header).toBe("Revision 1");
   });
   it("distinguishes verify, durable recovery and atomic first-save stages",()=>{
     expect(initialApplicationPresentation({sourceVersion:0,executionState:"running",taskPhase:"verification-pending"}).activity).toBe("Verifying application…");
@@ -102,7 +102,7 @@ it("does not claim automatic recovery when the retained task is idle",()=>{
     expect(initialApplicationPresentation({sourceVersion:0,executionState:"idle",executionStage:"waiting-authorization"}).activity).toBe("Preparing application…");
   });
   it("preserves the positive saved revision presentation",()=>{
-    expect(initialApplicationPresentation({sourceVersion:1,executionState:"running",executionStage:"waiting-authorization"}).header).toBe("Version 1");
+    expect(initialApplicationPresentation({sourceVersion:1,executionState:"running",executionStage:"waiting-authorization"}).header).toBe("Revision 1");
   });
 });
 

@@ -25,9 +25,10 @@ export async function GET(request:Request){
     const decision=resolveBuildAccess(access);
     const [balance,activity,wallet,localTextAcceptance]=await Promise.all([
       getAiCreditBalance({client:prisma,userId:access.userId}),
-      prisma.aiCreditLedgerEntry.findMany({where:{userId:access.userId},
-        select:{kind:true,availableDelta:true,reservedDelta:true,createdAt:true},
-        orderBy:{createdAt:"desc"},take:12}),
+      // Recent customer usage is settled consumption, not reservation churn.
+      prisma.aiCreditLedgerEntry.findMany({where:{userId:access.userId,kind:"consume",consumedDelta:{gt:0n}},
+        select:{kind:true,availableDelta:true,reservedDelta:true,consumedDelta:true,createdAt:true},
+        orderBy:[{createdAt:"desc"},{id:"desc"}],take:12}),
       prisma.aiCreditWallet.findUnique({where:{userId:access.userId},select:{riskFrozenAt:true}}),
       readLocalTextStatus(access),
     ]);
@@ -65,7 +66,7 @@ export async function GET(request:Request){
       creditTopUpsAvailable:false,
       mediaCreditGuide:mediaCreditReservationGuide(),
       activity:activity.map(item=>({kind:item.kind,availableDeltaUnits:item.availableDelta.toString(),
-        reservedDeltaUnits:item.reservedDelta.toString(),at:item.createdAt.toISOString()})),
+        reservedDeltaUnits:item.reservedDelta.toString(),consumedDeltaUnits:item.consumedDelta.toString(),at:item.createdAt.toISOString()})),
     });
   }catch{return json({error:"Credit ledger temporarily unavailable"},503);}
 }

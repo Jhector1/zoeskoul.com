@@ -44,7 +44,7 @@ describe("canonical file organization",()=>{
  it("allows nesting only under an owned parent",async()=>{
   f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
   await expect(organizeOwnedProjectFile(scope,{action:"createFolder",parentId:otherFolder,name:"Child"})).rejects.toMatchObject({status:404});
-  expect(f.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,id:otherFolder},select:{id:true}});
+  expect(f.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,id:otherFolder,trashRootId:null},select:{id:true}});
   expect(f.tx.buildProjectFileFolder.createMany).not.toHaveBeenCalled();
  });
  it("checks active ownership before any metadata mutation",async()=>{
@@ -55,7 +55,7 @@ describe("canonical file organization",()=>{
  it("renames and moves through exact scope and compare-and-set, changing no content identity",async()=>{
   expect(await organizeOwnedProjectFile(scope,command)).toEqual({action:command.action,assetId,organization:next});
   expect(f.tx.buildMediaAsset.findFirst).toHaveBeenCalledWith({where:ready,select:{id:true,mimeType:true,folderId:true,displayName:true}});
-  expect(f.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,id:folderId},select:{id:true}});
+  expect(f.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,id:folderId,trashRootId:null},select:{id:true}});
   expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledWith({where:{...ready,...expected},data:next});
  });
  it("rejects foreign files, foreign folders and MIME changes",async()=>{
@@ -78,7 +78,7 @@ describe("canonical file organization",()=>{
  it("paginates only direct scoped children and rejects a foreign cursor",async()=>{
   f.tx.buildProjectFileFolder.findMany.mockResolvedValue([folder]);
   expect(await listOwnedProjectFolders(scope,"",null)).toEqual({folders:[folder],nextCursor:null});
-  expect(f.tx.buildProjectFileFolder.findMany).toHaveBeenCalledWith({where:{...scope,parentId:""},orderBy:{id:"asc"},take:41,select:{id:true,parentId:true,name:true}});
+  expect(f.tx.buildProjectFileFolder.findMany).toHaveBeenCalledWith({where:{...scope,parentId:"",trashRootId:null},orderBy:{id:"asc"},take:41,select:{id:true,parentId:true,name:true}});
   f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
   await expect(listOwnedProjectFolders(scope,"",otherFolder)).rejects.toMatchObject({status:404});
   expect(f.tx.buildProjectFileFolder.findMany).toHaveBeenCalledTimes(1);
@@ -105,7 +105,7 @@ describe("reversible project file lifecycle",()=>{
   const cmd={action:"renameFolder",expected:folder,name:"Reports"};
   f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
   expect(await organizeOwnedProjectFile(scope,cmd)).toEqual({action:cmd.action,folder:{...folder,name:"Reports"}});
-  expect(f.tx.buildProjectFileFolder.updateMany).toHaveBeenCalledWith({where:{...scope,...folder},data:{name:"Reports"}});
+  expect(f.tx.buildProjectFileFolder.updateMany).toHaveBeenCalledWith({where:{...scope,...folder,trashRootId:null},data:{name:"Reports"}});
   f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce({id:otherFolder});
   await expect(organizeOwnedProjectFile(scope,cmd)).rejects.toMatchObject({status:409});
   expect(f.tx.buildProjectFileFolder.updateMany).toHaveBeenCalledTimes(1);
@@ -126,7 +126,7 @@ describe("reversible project file lifecycle",()=>{
   f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
   f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null);
   expect(await organizeOwnedProjectFile(scope,cmd)).toEqual({action:cmd.action,folderId});
-  expect(f.tx.buildProjectFileFolder.deleteMany).toHaveBeenCalledWith({where:{...scope,...folder}});
+  expect(f.tx.buildProjectFileFolder.deleteMany).toHaveBeenCalledWith({where:{...scope,...folder,trashRootId:null}});
  });
  it("trashes only metadata and restores using exact trash timestamp and original folder",async()=>{
   const row={id:assetId,mimeType:"text/csv",...next,trashedAt:null};
@@ -148,4 +148,46 @@ describe("reversible project file lifecycle",()=>{
   await expect(organizeOwnedProjectFile(scope,{action:"restoreAsset",assetId,expected:next,trashedAt:"bad"})).rejects.toMatchObject({status:400});
   expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
  });
+});
+
+
+describe("mixed selection move",()=>{
+ const destination={id:otherFolder,parentId:"",name:"Archive"};
+ const batch={action:"moveSelection",parentId:otherFolder,folders:[folder],assets:[{assetId,expected}]} as const;
+ it("moves siblings in a single serializable transaction without rewriting descendants",async()=>{
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(destination).mockResolvedValueOnce(folder).mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,batch)).resolves.toEqual({action:"moveSelection",parentId:otherFolder,folderIds:[folderId],assetIds:[assetId]});
+  expect(f.tx.buildProjectFileFolder.updateMany).toHaveBeenCalledWith({where:{...scope,...folder,trashRootId:null},data:{parentId:otherFolder}});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledWith({where:{...ready,...expected},data:{folderId:otherFolder}});
+ });
+ it("rejects moving a folder into itself or its descendants before mutation",async()=>{
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce({...destination,parentId:folderId});
+  await expect(organizeOwnedProjectFile(scope,batch)).rejects.toMatchObject({status:409});
+  expect(f.tx.buildProjectFileFolder.updateMany).not.toHaveBeenCalled();
+ });
+ it("rejects stale folders, foreign destinations and duplicate selections",async()=>{
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(null);
+  await expect(organizeOwnedProjectFile(scope,batch)).rejects.toMatchObject({status:404});
+  f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(destination).mockResolvedValueOnce({...folder,name:"Renamed"});
+  await expect(organizeOwnedProjectFile(scope,batch)).rejects.toMatchObject({status:409});
+  expect(parseFileOrganizationCommand({...batch,folders:[folder,folder]})).toBeNull();
+  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ });
+});
+
+it("moves folder and descendants to one reversible group without touching previously trashed files",async()=>{
+ const child={id:otherFolder};
+ f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder);
+ f.tx.buildProjectFileFolder.findMany.mockResolvedValueOnce([child]).mockResolvedValueOnce([]);
+ f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null);
+ f.tx.buildProjectFileFolder.updateMany.mockResolvedValue({count:1});
+ f.tx.buildMediaAsset.updateMany.mockResolvedValue({count:1});
+ const result=await organizeOwnedProjectFile(scope,{action:"trashSelection",folders:[folder],assets:[]});
+ expect(result.action).toBe("trashSelection");if(result.action!=="trashSelection")throw Error("receipt");
+ expect(f.tx.buildMediaAsset.updateMany).toHaveBeenCalledWith({where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},folderId:{in:[folder.id,otherFolder]},trashedAt:null},data:{trashedAt:new Date(result.trashedAt),folderTrashId:folder.id}});
+ f.tx.buildProjectFileFolder.findFirst.mockResolvedValueOnce(folder);
+ f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null);
+ const restored=await organizeOwnedProjectFile(scope,{action:"restoreFolder",expected:folder,trashedAt:result.trashedAt});
+ expect(restored).toEqual({action:"restoreFolder",folderId:folder.id,trashedAt:null});
+ expect(f.tx.buildMediaAsset.updateMany).toHaveBeenLastCalledWith({where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},folderTrashId:folder.id,trashedAt:new Date(result.trashedAt)},data:{folderTrashId:null,trashedAt:null}});
 });

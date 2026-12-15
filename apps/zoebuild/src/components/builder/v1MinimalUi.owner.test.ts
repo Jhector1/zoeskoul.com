@@ -7,21 +7,21 @@ describe("V1 compact ZoeBuild UI", () => {
     expect(global).toContain("--zb-radius: 6px");
     expect(read("./ZoeBuildPromptComposer.module.css")).toContain("border-radius: 16px");
     const dashboard = read("../../app/[locale]/projects/ProjectsPage.module.css");
-    expect(dashboard).toContain("--zb-project-card-radius: 14px");
+    expect(dashboard).toContain("--zb-project-card-radius: 7px");
     expect(dashboard).toContain("border-radius: var(--zb-project-card-radius)");
-    expect(dashboard).toContain("box-shadow: var(--zb-shadow-raised)");
+    expect(dashboard).toContain("box-shadow: none");
   });
   it("keeps the project grid compact, responsive and the separate action menu unclipped", () => {
     const dashboard = read("../../app/[locale]/projects/ProjectsPage.module.css");
-    const page = read("../../app/[locale]/projects/page.tsx");
+    const page = read("./ProjectCards.tsx");
     const thumbnail = read("./ProjectHomepageThumbnail.module.css");
     const menu = read("./ProjectCardActions.module.css");
-    expect(dashboard).toContain("repeat(auto-fill, minmax(min(100%, 170px), 1fr))");
-    expect(dashboard).toContain("repeat(auto-fill, minmax(min(100%, 150px), 1fr))");
+    expect(dashboard).toContain("repeat(auto-fill, minmax(min(100%, 170px), 220px))");
+    expect(dashboard).toContain("repeat(auto-fill, minmax(min(100%, 150px), 220px))");
     expect(dashboard).toMatch(/\.card\s*\{[^}]*max-width: 220px/);
     expect(dashboard).not.toMatch(/\.card\s*\{[^}]*overflow:\s*(hidden|clip)/);
-    expect(dashboard).toContain("--zb-project-card-inset: 5px");
-    expect(page).toMatch(/className=\{styles.details\}[^]*?className=\{styles.stack\}[^]*?hasSavedVersion\?`Version \$\{project.sourceVersion\}`:"Creating application"[^]*?<time dateTime=\{project.updatedAt\}/);
+    expect(dashboard).toContain("--zb-project-card-inset: 4px");
+    expect(page).toMatch(/className=\{styles.details\}[^]*?className=\{styles.stack\}[^]*?hasSavedVersion\?`Revision \$\{project.sourceVersion\}`:"Creating application"[^]*?<time dateTime=\{project.updatedAt\}/);
     expect(page).not.toContain("<p className={styles.stack}>");
     expect(thumbnail).toContain("border-radius: var(--zb-project-thumbnail-radius, var(--zb-radius))");
     expect(thumbnail).toContain(".silentStatus");

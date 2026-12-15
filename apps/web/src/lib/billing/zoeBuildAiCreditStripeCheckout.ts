@@ -51,7 +51,7 @@ export type ZoeBuildCreditCheckoutDeps = Readonly<{
   claimAttempt(input: Readonly<{attemptId: string; userId: string; priceId: string;
     customerId: string}>): Promise<{claimed: boolean; stripeSessionId: string | null}>;
   recordSession(input: Readonly<{attemptId: string; userId: string; priceId: string;
-    customerId: string; stripeSessionId: string}>): Promise<{recorded: boolean}>;
+    customerId: string; stripeSessionId: string;live?:boolean}>): Promise<{recorded: boolean}>;
   retrieveSession(sessionId: string): Promise<ZoeBuildCreditCheckoutSession>;
   listSessions(customerId: string): Promise<Readonly<{
     data: readonly ZoeBuildCreditCheckoutSession[]; hasMore: boolean;
@@ -179,6 +179,7 @@ export async function createZoeBuildAiCreditTestCheckout(input: Readonly<{
     // Bypass the truncated customer history: the immutable DB reference owns
     // this attempt. Re-check the actual current Stripe Session and line items.
     const found = await input.deps.retrieveSession(claim.stripeSessionId);
+    if(found.id!==claim.stripeSessionId)refuse("AI_CREDIT_CHECKOUT_ATTEMPT_CONFLICT");
     return confirmSession(found);
   }
   const recent = await input.deps.listSessions(customerId);
@@ -193,7 +194,7 @@ export async function createZoeBuildAiCreditTestCheckout(input: Readonly<{
     const result = await confirmSession(found);
     await input.deps.recordSession({attemptId: input.checkoutAttemptId,
       userId: input.userId, priceId: pack.priceId, customerId,
-      stripeSessionId: found.id});
+      stripeSessionId: found.id,...(live?{live:true}:{})});
     return result;
   }
   if (!claim.claimed) {
@@ -221,7 +222,7 @@ export async function createZoeBuildAiCreditTestCheckout(input: Readonly<{
   // locate the existing Stripe Session rather than create a second checkout.
   await input.deps.recordSession({attemptId: input.checkoutAttemptId,
     userId: input.userId, priceId: pack.priceId, customerId,
-    stripeSessionId: session.id});
+    stripeSessionId: session.id,...(live?{live:true}:{})});
   return {sessionId: session.id, url: session.url, status: "open", created: true};
 }
 

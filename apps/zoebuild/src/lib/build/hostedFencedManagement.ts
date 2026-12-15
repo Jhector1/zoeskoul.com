@@ -13,6 +13,7 @@ import { executeOwnedFencedPublication, recoverOwnedFencedPublication,retryOwned
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
 import {readRetainedHostedEvidence,readLatestHostedEvidence,compatibleRetainedHostedEvidence,HostedManagementAdmissionError} from "./hostedRetainedReleaseAdmission";
 import { isValidReservation } from "./hostedHostname";
+import {readHostedPublishedVersions} from "./hostedPublishedVersions";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 const HEX=/^[a-f0-9]{64}$/;
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
@@ -44,12 +45,14 @@ async function snapshot(s:Scope){
    const runtimeKind=evidence?.kind??"unverified";
    releases.push({deploymentId:t.objectSha256,recordDeploymentId:t.deploymentId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,createdAt:d.createdAt.toISOString(),runtimeKind,evidence});
   }
-  let active: {deploymentId:string;sourceVersion:number;artifactHash:string;deployedAt:string;publicUrl:string;fenced:true;hostname:string}|null=null;
+  const {versions,nextPublishedVersion}=await readHostedPublishedVersions(tx,s,generation,releases.map(r=>({deploymentId:r.recordDeploymentId,sourceVersion:r.sourceVersion,artifactHash:r.artifactHash,objectSha256:r.deploymentId})));
+  let active: {deploymentId:string;sourceVersion:number;publishedVersion:string;artifactHash:string;deployedAt:string;publicUrl:string;fenced:true;hostname:string}|null=null;
   if(p.hostedActivation?.deploymentId){
    const a=p.hostedActivation;
    need(latest&&latest.requestedByOwnerId===s.ownerId&&latest.targetDeploymentId===a.deploymentId&&latest.activationToken===a.activationToken&&a.activationToken&&hostname);
    const d=releases.find(r=>r.recordDeploymentId===a.deploymentId);need(d&&latest.targetObjectSha256===d.deploymentId&&latest.targetArtifactHash===d.artifactHash&&latest.targetSourceVersion===d.sourceVersion);
-   active={deploymentId:d.deploymentId,sourceVersion:d.sourceVersion,artifactHash:d.artifactHash,deployedAt:a.activationToken,publicUrl:publicUrl(hostname,s.publicOrigin),fenced:true as const,hostname};
+   const publishedVersion=versions.get(d.recordDeploymentId);need(publishedVersion);
+   active={deploymentId:d.deploymentId,sourceVersion:d.sourceVersion,publishedVersion,artifactHash:d.artifactHash,deployedAt:a.activationToken,publicUrl:publicUrl(hostname,s.publicOrigin),fenced:true as const,hostname};
   } else {need(!p.hostedActivation?.activationToken&&(!latest||latest.action==="unpublish"));}
   if(pending){need(hostname&&pending.expectedGeneration===generation);pendingIntent({...s,hostname},pending);}
   const command=await (await import("./hostedPublicationCommand")).readHostedPublicationCommand(tx,s);
@@ -57,8 +60,8 @@ async function snapshot(s:Scope){
   const managementAvailable=!pending&&command?.status!=="queued"&&command?.status!=="running";
   const last=releases[0]?.evidence??null;
   const latestEvidence=last?.kind==="database"?await readLatestHostedEvidence(tx,s,true):last;
-  const retained=releases.map(({evidence,...release})=>({...release,restoreAvailable:managementAvailable&&compatibleRetainedHostedEvidence(last,latestEvidence)&&compatibleRetainedHostedEvidence(evidence,latestEvidence)&&active?.deploymentId!==release.deploymentId}));
-  return {hostname,generation,pending,history:{active,releases:retained,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,...(supersessionAvailable?{supersessionAvailable:true}:{}),fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
+  const retained=releases.map(({evidence,...release})=>({...release,publishedVersion:versions.get(release.recordDeploymentId)!,restoreAvailable:managementAvailable&&compatibleRetainedHostedEvidence(last,latestEvidence)&&compatibleRetainedHostedEvidence(evidence,latestEvidence)&&active?.deploymentId!==release.deploymentId}));
+  return {hostname,generation,pending,history:{active,releases:retained,nextPublishedVersion,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,...(supersessionAvailable?{supersessionAvailable:true}:{}),fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
  },{isolationLevel:"RepeatableRead"});
 }
 export function parseFencedManagement(headers:Headers){

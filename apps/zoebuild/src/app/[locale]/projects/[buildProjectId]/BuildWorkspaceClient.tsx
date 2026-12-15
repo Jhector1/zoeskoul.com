@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
@@ -14,6 +14,12 @@ import {nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 import actionStyles from "./ZoeAssistantActions.module.css";
 import ProjectImageReplacementPopup from "@/components/builder/ProjectImageReplacementPopup";
 import {ZoeFileAction} from "@/components/builder/ZoeFileAction";
+import {resolveWorkspaceFileCapability} from "@zoeskoul/code-contracts";
+
+function selectedTextFile(workspace:WorkspaceStateV2){
+  const node=workspace.nodes.find(n=>n.id===workspace.activeFileId);
+  return node?.kind==="file"&&!node.binary&&resolveWorkspaceFileCapability(node.name)?.storage==="text"?node.id:null;
+}
 
 export type BuildWorkspaceShellProject = Readonly<{
   buildProjectId: string;
@@ -65,10 +71,17 @@ export default function BuildWorkspaceClient({
   const [dirty, setDirty] = useState(false);
   const [selectedImageNode,setSelectedImageNode]=useState<string|null>(()=>{const node=project.workspace.nodes.find(n=>n.id===project.workspace.activeFileId);return node?.kind==="file"&&node.binary?.mimeType.startsWith("image/")?node.id:null;});
   const [replacementNode,setReplacementNode]=useState<string|null>(null);
+  const [selectedTextNode,setSelectedTextNode]=useState(()=>selectedTextFile(project.workspace));
+  const selectedTextNodeRef=useRef(selectedTextNode);
+  const replaceInputRef=useRef<HTMLInputElement>(null);
+  const replacementSelectionRef=useRef<{nodeId:string;workspace:WorkspaceStateV2}|null>(null);
   const [saveState, setSaveState] = useState<SaveState>({
     kind: "idle",
     message: null,
   });
+
+  const textReplacementBlockedRef=useRef(replacementBlocked||dirty||saveState.kind==="saving");
+  useLayoutEffect(()=>{textReplacementBlockedRef.current=replacementBlocked||dirty||saveState.kind==="saving";},[replacementBlocked,dirty,saveState.kind]);
 
   const capacityBlocked = saveState.kind === "error" && saveState.capacityRequired === true;
   const {snapshot:storageCapacity}=useNativeStorageCapacity(`${sourceVersion}:${capacityBlocked}`);
@@ -91,6 +104,8 @@ export default function BuildWorkspaceClient({
       onWorkspaceViewChange?.(workspace);
       const active=workspace.nodes.find(node=>node.id===workspace.activeFileId);
       setSelectedImageNode(active?.kind==="file"&&active.binary?.mimeType.startsWith("image/")?active.id:null);
+      selectedTextNodeRef.current=selectedTextFile(workspace);
+      setSelectedTextNode(selectedTextNodeRef.current);
       if (meta?.origin !== "user") return;
 
       const previous = latestWorkspaceRef.current;
@@ -226,6 +241,16 @@ export default function BuildWorkspaceClient({
 
 
         {selectedImageNode&&sourceVersion>0?<ZoeFileAction label="Replace selected image" icon="replace" disabled={replacementBlocked||dirty||saveState.kind==="saving"} onClick={()=>setReplacementNode(selectedImageNode)}>Replace</ZoeFileAction>:null}
+        {selectedTextNode&&sourceVersion>0?<ZoeFileAction label="Replace selected source file" icon="replace" disabled={replacementBlocked||dirty||saveState.kind==="saving"} onClick={()=>{
+          if(textReplacementBlockedRef.current||selectedTextNodeRef.current!==selectedTextNode)return;
+          replacementSelectionRef.current={nodeId:selectedTextNode,workspace:latestWorkspaceRef.current};
+          replaceInputRef.current?.click();
+        }}>Replace</ZoeFileAction>:null}
+        <input ref={replaceInputRef} type="file" hidden aria-label="Choose replacement source file" onChange={event=>{
+          const file=event.currentTarget.files?.[0],selection=replacementSelectionRef.current;
+          event.currentTarget.value="";replacementSelectionRef.current=null;
+          if(file&&selection)void mediaExplorer.replaceTextFile(file,selection.nodeId,selection.workspace,()=>!textReplacementBlockedRef.current&&selectedTextNodeRef.current===selection.nodeId);
+        }}/>
         <button
           type="button"
           onClick={() => void saveSource()}

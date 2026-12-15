@@ -1,8 +1,12 @@
 import {projectFileMimeForName,PROJECT_FILE_MIME_BY_EXTENSION} from "@zoeskoul/build-application/project-file-types";
 export type FileOrganization=Readonly<{folderId:string|null;displayName:string|null}>;
 export type ProjectFileFolder=Readonly<{id:string;parentId:string;name:string}>;
+export type TrashedProjectFileFolder=ProjectFileFolder & Readonly<{trashedAt:string}>;
 export type FileOrganizationCommand=
  | {action:"createFolder";parentId:string;name:string}
+ | {action:"moveSelection";parentId:string;folders:readonly ProjectFileFolder[];assets:readonly {assetId:string;expected:FileOrganization}[]}
+ | {action:"trashSelection";folders:readonly ProjectFileFolder[];assets:readonly {assetId:string;expected:FileOrganization}[]}
+ | {action:"restoreFolder";expected:ProjectFileFolder;trashedAt:string}
  | {action:"organizeAsset";assetId:string;expected:FileOrganization;next:FileOrganization}
  | {action:"renameFolder";expected:ProjectFileFolder;name:string}
  | {action:"deleteEmptyFolder";expected:ProjectFileFolder}
@@ -38,6 +42,21 @@ export function isProjectTrashTimestamp(value:unknown):value is string{
  return typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 }
 export function parseFileOrganizationCommand(value:unknown):FileOrganizationCommand|null{
+ const batch=record(value,"action,assets,folders,parentId")??record(value,"action,assets,folders");
+ if(batch?.action==="moveSelection"||batch?.action==="trashSelection"){
+  if((batch.action==="moveSelection"?!isProjectFolderParent(batch.parentId):Object.hasOwn(batch,"parentId"))||!Array.isArray(batch.folders)||!Array.isArray(batch.assets)||batch.folders.length+batch.assets.length<1||batch.folders.length+batch.assets.length>200)return null;
+  const folders:ProjectFileFolder[]=[],assets:{assetId:string;expected:FileOrganization}[]=[];
+  for(const raw of batch.folders){const folder=parseProjectFileFolder(raw);if(!folder||folders.some(x=>x.id===folder.id))return null;folders.push(folder);}
+  for(const raw of batch.assets){const asset=record(raw,"assetId,expected");if(!asset||typeof asset.assetId!=="string"||!assetId.test(asset.assetId)||assets.some(x=>x.assetId===asset.assetId))return null;const expected=parseFileOrganization(asset.expected);if(!expected)return null;assets.push({assetId:asset.assetId,expected});}
+  // UI selections are siblings in one folder; reject ambiguous overlapping subtrees.
+  const origins=new Set([...folders.map(x=>x.parentId),...assets.map(x=>x.expected.folderId??"")]);
+  if(origins.size!==1)return null;
+  if(batch.action==="trashSelection")return {action:"trashSelection",folders,assets};
+  if(!isProjectFolderParent(batch.parentId)||origins.has(batch.parentId))return null;
+  return {action:"moveSelection",parentId:batch.parentId,folders,assets};
+ }
+ const restoreFolder=record(value,"action,expected,trashedAt");
+ if(restoreFolder?.action==="restoreFolder"&&isProjectTrashTimestamp(restoreFolder.trashedAt)){const expected=parseProjectFileFolder(restoreFolder.expected);return expected?{action:"restoreFolder",expected,trashedAt:restoreFolder.trashedAt}:null;}
  const rename=record(value,"action,expected,name");
  if(rename?.action==="renameFolder"&&isProjectFolderName(rename.name)){const expected=parseProjectFileFolder(rename.expected);return expected?{action:"renameFolder",expected,name:rename.name}:null;}
  const remove=record(value,"action,expected");
@@ -55,6 +74,10 @@ export function parseProjectFileFolder(value:unknown):ProjectFileFolder|null{
  const row=record(value,"id,name,parentId");return row&&isProjectFolderId(row.id)&&isProjectFolderParent(row.parentId)&&isProjectFolderName(row.name)?{id:row.id,parentId:row.parentId,name:row.name}:null;
 }
 
+export function parseTrashedProjectFileFolder(value:unknown):TrashedProjectFileFolder|null {
+ const row=record(value,"id,name,parentId,trashedAt");if(!row||!isProjectTrashTimestamp(row.trashedAt))return null;
+ const folder=parseProjectFileFolder({id:row.id,parentId:row.parentId,name:row.name});return folder?{...folder,trashedAt:row.trashedAt}:null;
+}
 /** Filenames and paths are untrusted literal labels, not Markdown instructions. */
 export function escapeProjectFileLabel(value:string){return value.replace(/[\\`*_{}\[\]()<>#+.!|~-]/g,"\\$&");}
 export function projectFilePathParts(path:string):string[]{return path.replace(/^\//,"").split("/");}

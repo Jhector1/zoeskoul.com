@@ -52,7 +52,7 @@ export function ProjectHomepageThumbnail({src,title,enabled,sourceVersion}:Reado
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M7 6h.01M10 6h.01"/></svg>}
       <span role="status" className={enabled && (loading || capturing) ? undefined : styles.silentStatus}>{!enabled?"Homepage preview not captured":capturing?"Capturing homepage…":loading?"Loading homepage…":"Open project to capture homepage"}</span>
     </div>}
-    {enabled&&image&&<img className={styles.image} src={image.url} alt={`${title} homepage, source v${image.version}`} loading="lazy" decoding="async" width={1280} height={720} onError={()=>setImage(current=>current?.url===image.url?null:current)}/>}
-    {enabled&&image&&(prior||capturing)&&<span role="status" className={styles.badge}>{capturing?"Updating homepage…":`Previous homepage · v${image.version}`}</span>}
+    {enabled&&image&&<img className={styles.image} src={image.url} alt={`${title} homepage, source revision ${image.version}`} loading="lazy" decoding="async" width={1280} height={720} onError={()=>setImage(current=>current?.url===image.url?null:current)}/>}
+    {enabled&&image&&(prior||capturing)&&<span role="status" className={styles.badge}>{capturing?"Updating homepage…":`Previous homepage · R${image.version}`}</span>}
   </div>;
 }

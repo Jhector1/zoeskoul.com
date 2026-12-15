@@ -17,7 +17,7 @@ type RecoveryDisplay =
 function sameIdentity(a:AnyCheckoutRecoveryIdentity,b:AnyCheckoutRecoveryIdentity|null):boolean {
   return b!==null&&a.id===b.id&&a.purchaseKind===b.purchaseKind&&
     (a.purchaseKind==="custom"&&b.purchaseKind==="custom"?a.amountUsdMinor===b.amountUsdMinor:
-      a.purchaseKind==="fixed"&&b.purchaseKind==="fixed"&&a.priceId===b.priceId);
+      a.purchaseKind==="fixed"&&b.purchaseKind==="fixed"&&a.priceId===b.priceId&&a.mode===b.mode);
 }
 
 async function recoveryRequest(action:"status"|"release"|"cancel",identity:AnyCheckoutRecoveryIdentity){
@@ -95,6 +95,7 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
           onReconciledRef.current?.("verified");
           if(result.state==="funded"){
             setNotice("Payment complete. Your credits have been added.");
+            window.dispatchEvent(new Event("zoebuild:credits-funded"));
           }else setNotice("Your previous payment has ended. You can choose a new amount.");
         }
       }else if(result.state==="completed"){
@@ -154,6 +155,7 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
         onReconciledRef.current?.("verified");
         if(outcome.wasFunded===true){
           setNotice("Payment complete. Your credits have been added.");
+            window.dispatchEvent(new Event("zoebuild:credits-funded"));
         }else setNotice(reason==="change"?"Choose a new amount for your credits.":
           "Your unfinished payment was canceled. No new charge was made.");
       }
@@ -208,7 +210,7 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
     recovery.kind==="settling"?"Adding your credits…":
     recovery.kind==="problem"?"Try again":
     quote?`Continue · ${formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}`:"Continue to payment";
-  const buttonDisabled=busy||!enabled||recovery.kind==="checking"||recovery.kind==="settling"||
+  const buttonDisabled=busy||(buying&&!enabled)||recovery.kind==="checking"||recovery.kind==="settling"||
     (buying&&!quote);
   function primaryAction(){
     if(recovery.kind==="finish")void reconcile("finish");

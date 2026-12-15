@@ -1,12 +1,12 @@
 import {privateMediaPath} from "./projectMediaClient";
-import {isProjectFolderId,isProjectTrashTimestamp,parseProjectFileFolder,parseFileOrganization,type FileOrganizationCommand,type ProjectFileFolder} from "@/lib/build/projectFileOrganizationContract";
+import {isProjectFolderId,isProjectTrashTimestamp,parseProjectFileFolder,parseTrashedProjectFileFolder,parseFileOrganization,type FileOrganizationCommand,type ProjectFileFolder,type TrashedProjectFileFolder} from "@/lib/build/projectFileOrganizationContract";
 const endpoint=(projectId:string)=>`${privateMediaPath(projectId)}/organization`;
-export async function listProjectFolders(projectId:string,parentId:string,cursor:string|null,signal?:AbortSignal,transport:typeof fetch=fetch){
- const params=new URLSearchParams({parent:parentId});if(cursor)params.set("cursor",cursor);
+export async function listProjectFolders(projectId:string,parentId:string,cursor:string|null,signal?:AbortSignal,transport:typeof fetch=fetch,trash=false){
+ const params=new URLSearchParams({parent:parentId});if(trash)params.set("trash","1");if(cursor)params.set("cursor",cursor);
  const response=await transport(`${endpoint(projectId)}?${params}`,{credentials:"same-origin",cache:"no-store",signal});
  const data=await response.json().catch(()=>null);
  if(!response.ok||data?.ok!==true||!Array.isArray(data.folders)||data.folders.length>40||(data.nextCursor!==null&&!isProjectFolderId(data.nextCursor)))throw Error("Unable to list project folders.");
- const folders:ProjectFileFolder[]=[];for(const raw of data.folders){const folder=parseProjectFileFolder(raw);if(!folder||folder.parentId!==parentId||folders.some(old=>old.id===folder.id))throw Error("Invalid folder listing.");folders.push(folder);}
+ const folders:(ProjectFileFolder|TrashedProjectFileFolder)[]=[];for(const raw of data.folders){const folder=trash?parseTrashedProjectFileFolder(raw):parseProjectFileFolder(raw);if(!folder||(!trash&&folder.parentId!==parentId)||folders.some(old=>old.id===folder.id))throw Error("Invalid folder listing.");folders.push(folder);}
  if(data.nextCursor!==null&&data.nextCursor!==folders.at(-1)?.id)throw Error("Invalid folder cursor.");
  return {folders,nextCursor:data.nextCursor as string|null};
 }
@@ -14,6 +14,11 @@ export async function changeProjectFileOrganization(projectId:string,command:Fil
  const response=await transport(endpoint(projectId),{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(command),signal});
  const data=await response.json().catch(()=>null);
  if(!response.ok||data?.ok!==true||data.action!==command.action)throw Error(data?.code==="BUILD_PROJECT_FOLDER_NOT_EMPTY"?"Move all files (including trashed files) and remove subfolders before deleting this folder.":response.status===409?"File or folder changed. Refresh before trying again.":"File operation could not be confirmed. Refresh before retrying.");
+ if(command.action==="restoreFolder"){if(data.folderId!==command.expected.id||data.trashedAt!==null)throw Error("Invalid folder restore receipt.");return;}
+ if(command.action==="trashSelection"){if(!isProjectTrashTimestamp(data.trashedAt)||JSON.stringify(data.folderIds)!==JSON.stringify(command.folders.map(x=>x.id))||JSON.stringify(data.assetIds)!==JSON.stringify(command.assets.map(x=>x.assetId)))throw Error("Invalid trash receipt.");return;}
+ if(command.action==="moveSelection"){
+  if(data.parentId!==command.parentId||JSON.stringify(data.folderIds)!==JSON.stringify(command.folders.map(x=>x.id))||JSON.stringify(data.assetIds)!==JSON.stringify(command.assets.map(x=>x.assetId)))throw Error("Invalid move receipt.");return;
+ }
  if(command.action==="createFolder"||command.action==="renameFolder"){
   const folder=parseProjectFileFolder(data.folder);if(!folder||folder.name!==command.name||folder.parentId!==(command.action==="createFolder"?command.parentId:command.expected.parentId)||(command.action==="renameFolder"&&folder.id!==command.expected.id))throw Error("Invalid folder receipt.");return;
  }

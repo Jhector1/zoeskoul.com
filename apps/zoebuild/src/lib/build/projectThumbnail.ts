@@ -40,9 +40,13 @@ export async function readProjectThumbnailDisplay(req:Request,buildProjectId:str
   for(let version=sourceVersion;version>=Math.max(1,sourceVersion-3);version--){
     const bytes=await store.read(thumbnailKey({...scope,sourceVersion:version}));
     if(!bytes)continue;
+    // A corrupt cached JPEG is not a valid display receipt. Continue the
+    // bounded historical lookup, without suppressing store or ownership errors.
+    let validated:Uint8Array;
+    try{validated=assertProjectThumbnailJpeg(bytes);}catch{continue;}
     const after=await authorize(req,buildProjectId,sourceVersion);
     if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
-    return {bytes:assertProjectThumbnailJpeg(bytes),version,capturing:pending.has(thumbnailKey(scope))};
+    return {bytes:validated,version,capturing:pending.has(thumbnailKey(scope))};
   }
   const after=await authorize(req,buildProjectId,sourceVersion);
   if(after.userId!==scope.userId)throw new Error("Thumbnail unavailable.");
@@ -92,7 +96,7 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
       });
     }finally{pending.delete(key);}
   } catch (error) {
-    if (process.env.NODE_ENV === "development") {
+    if (process.env.NODE_ENV === "development" || stage === "runner-capture" || stage === "r2-write" || stage === "jpeg-validation" || stage === "cache-validation") {
       const e=error && typeof error === "object" ? error as {code?:unknown;status?:unknown;message?:unknown} : {};
       const allowed=new Set([
         "ENOENT","EACCES","ELOOP","EPERM","THUMBNAIL_UNAVAILABLE",

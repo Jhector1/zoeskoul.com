@@ -3,6 +3,12 @@ export const THUMBNAIL_INITIAL_DELAY_MS = 12_000;
 export const THUMBNAIL_RETRY_DELAYS_MS = [8_000, 20_000] as const;
 export const THUMBNAIL_MAX_ATTEMPTS = 1 + THUMBNAIL_RETRY_DELAYS_MS.length;
 export type ThumbnailStatus = "waiting" | "capturing" | "retrying" | "saved" | "failed";
+/** Only an exact saved-revision receipt counts as a completed capture. */
+export async function isThumbnailCaptureReceipt(response:Response,sourceVersion:number):Promise<boolean>{
+  if(response.status!==200||!response.headers.get("content-type")?.startsWith("application/json"))return false;
+  const value:unknown=await response.json().catch(()=>null);
+  return !!value&&typeof value==="object"&&"ok" in value&&value.ok===true&&"sourceVersion" in value&&value.sourceVersion===sourceVersion;
+}
 export function thumbnailRetryDelay(attempts: number, status: number | null): number | null {
   if (status !== null && status !== 503 && status !== 429) return null;
   return THUMBNAIL_RETRY_DELAYS_MS[attempts - 1] ?? null;

@@ -94,10 +94,10 @@ export default function ProjectRevisionHistory(props: Readonly<{
     void fetch(pageUrl,{credentials:"same-origin",cache:"no-store"})
       .then(async response => {
         const data: unknown = await response.json().catch(() => null);
-        if (!response.ok || !data || typeof data !== "object") throw new Error("Version history is unavailable.");
+        if (!response.ok || !data || typeof data !== "object") throw new Error("Revision history is unavailable.");
         const payload = data as {ok?:boolean;revisions?:Revision[];hasMore?:boolean;activeVersion?:number|null;currentVersion?:number};
         if (!payload.ok || !Array.isArray(payload.revisions) || payload.currentVersion !== props.currentVersion ||
-            !(payload.activeVersion===null||Number.isSafeInteger(payload.activeVersion))) throw new Error("Version history is unavailable or stale.");
+            !(payload.activeVersion===null||Number.isSafeInteger(payload.activeVersion))) throw new Error("Revision history is unavailable or stale.");
         if (active) {
           setRevisions(payload.revisions.filter(revision=>Number.isSafeInteger(revision.version)&&revision.version>0));
           setLoadedPageKey(pageKey);
@@ -257,7 +257,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
   return <section className={styles.history} aria-label="Saved project versions" data-testid="zoebuild-revision-history">
     <button ref={headingRef} type="button" className={styles.headingButton} aria-expanded={expanded}
       onClick={()=>{if(expanded) consumedUndoRef.current=props.undoRequest??null;setExpanded(!expanded);setFocusVersion(null);setSelected(null);setPreview(null);setComparison(null);}}>
-      <span className={styles.headingText}><span aria-hidden="true">◷</span> Version history
+      <span className={styles.headingText}><span aria-hidden="true">◷</span> Revision history
         {activeVersion === null ? null : <span className={styles.headingSubtitle}>V{activeVersion}</span>}
       </span>
       <span className={styles.chevron} aria-hidden="true">{expanded?"⌃":"⌄"}</span>
@@ -268,30 +268,30 @@ export default function ProjectRevisionHistory(props: Readonly<{
         : "Switch versions without adding saves. The selected version becomes Current; your live site remains unchanged."}</p>
       {props.buildVerification}
       {focusVersion !== null ? <div className={styles.preview} aria-label="Message version lookup">
-        <div className={styles.previewHeading}><strong>Saved version V{focusVersion}</strong>
-          <button type="button" disabled={busy || loading} onClick={()=>setFocusVersion(null)}>Recent versions</button></div>
+        <div className={styles.previewHeading}><strong>Revision {focusVersion}</strong>
+          <button type="button" disabled={busy || loading} onClick={()=>setFocusVersion(null)}>Recent revisions</button></div>
         <p className={styles.muted}>This is the message's saved-version label, not an undo of that individual edit.</p>
         {focusStatus === "current" ? <p className={styles.muted}>This version is already current.</p> : null}
         {focusStatus === "missing" ? <p className={styles.muted}>No visible saved snapshot matches this message version.</p> : null}
         {focusStatus === "read-only" ? <p className={styles.muted}>This saved version cannot be restored in the current project.</p> : null}
         {focusStatus === "available" ? <button type="button" className={styles.restoreButton}
-          disabled={loading || busy || props.disabled} onClick={()=>requestAction("switch",focusVersion)}>Switch to V{focusVersion}…</button> : null}
+          disabled={loading || busy || props.disabled} onClick={()=>requestAction("switch",focusVersion)}>Switch to revision {focusVersion}…</button> : null}
       </div> : null}
       {props.disabled ? <p className={styles.notice}>Save unsaved code and finish the current action before restoring.</p> : null}
       {historyError ? <p role="alert" className={styles.error}>{historyError}</p> : null}
-      {loading && !revisions.length ? <p role="status" className={styles.muted}>Loading versions…</p> : null}
-      {!loading && !revisions.length && !historyError ? <p className={styles.muted}>No saved versions yet.</p> : null}
+      {loading && !revisions.length ? <p role="status" className={styles.muted}>Loading revisions…</p> : null}
+      {!loading && !revisions.length && !historyError ? <p className={styles.muted}>No saved revisions yet.</p> : null}
       <div className={styles.dateList}>
         {pageReady && groups.map(group=><details key={group.key} className={styles.dateGroup}>
           <summary className={styles.dateSummary}>
             <span className={styles.dateTitle}>{group.label}</span>
-            <span className={styles.dateCount}>{group.revisions.length} {group.revisions.length===1?"version":"versions"}</span>
+            <span className={styles.dateCount}>{group.revisions.length} {group.revisions.length===1?"revision":"revisions"}</span>
           </summary>
           <div className={styles.versionList}>
             {group.revisions.map(revision => <div className={styles.versionRow} key={revision.version}>
               <div className={styles.versionInfo}>
                 <div className={styles.versionHeading}>
-                  <strong>Version {revision.version}</strong>
+                  <strong>Revision {revision.version}</strong>
                   {revision.version===activeVersion ? <span className={styles.currentBadge}>Current</span> : null}
                 </div>
                 <span className={styles.time}>
@@ -305,13 +305,13 @@ export default function ProjectRevisionHistory(props: Readonly<{
                 {revision.version !== activeVersion ? <>
                   {canSwitchHistoryRevision(props.stackId, revision) ? <button type="button" className={styles.restoreButton}
                     disabled={busy||props.disabled} onClick={()=>requestAction("switch",revision.version)}>
-                    {busy&&selected===revision.version?"Switching…":"Switch to version"}
+                    {busy&&selected===revision.version?"Switching…":"Switch to revision"}
                   </button> : props.stackId === "tanstack-start-v1" ?
                     <span className={styles.muted} title="This version is not an eligible managed image revision">Read-only version</span> : null}
                   <button type="button" className={styles.viewButton} disabled={busy}
                     onClick={()=>void compareVersion(revision.version)}>Compare</button>
                   {canDeleteHistoryRevision(props.stackId) ? <button type="button" className={styles.deleteButton}
-                    aria-label={`Delete saved Version ${revision.version}`}
+                    aria-label={`Delete saved Revision ${revision.version}`}
                     disabled={busy||props.disabled} onClick={()=>requestAction("delete",revision.version)}>Delete</button> : null}
                 </> : null}
               </div>
@@ -320,9 +320,9 @@ export default function ProjectRevisionHistory(props: Readonly<{
         </details>)}
       </div>
       {pageReady && hasMore ? <button type="button" className={styles.moreButton} disabled={loading||busy}
-        onClick={()=>void loadOlderVersions()}>{loading?"Loading…":"Load older versions"}</button> : null}
-      {selected!==null&&comparison ? <section className={styles.preview} aria-label={`Version ${selected} comparison`}>
-        <div className={styles.previewHeading}><strong>Current vs Version {selected}</strong>
+        onClick={()=>void loadOlderVersions()}>{loading?"Loading…":"Load older revisions"}</button> : null}
+      {selected!==null&&comparison ? <section className={styles.preview} aria-label={`Revision ${selected} comparison`}>
+        <div className={styles.previewHeading}><strong>Current vs Revision {selected}</strong>
           <button type="button" onClick={()=>{setComparison(null);setSelected(null);}}>Close</button></div>
         <p className={styles.muted}>Compared complete saved file contents, including dependencies. Source contents are not returned.</p>
         <p className={styles.muted}>{comparison.changes.length} changed file(s) · {comparison.scannedFiles} inspected ·
@@ -333,7 +333,7 @@ export default function ProjectRevisionHistory(props: Readonly<{
           </li>)}</ul>}
       </section> : null}
       {selected!==null&&preview ? <div className={styles.preview} aria-label={`Source version ${selected} file preview`}>
-        <div className={styles.previewHeading}><strong>Version {selected} · Saved files</strong>
+        <div className={styles.previewHeading}><strong>Revision {selected} · Saved files</strong>
           <button type="button" onClick={()=>{setPreview(null);setSelected(null);}}>Close</button></div>
         <p className={styles.muted}>Read-only excerpts; binary assets, secret files and large content are not displayed.</p>
         {preview.files.map(file=><details key={file.path} className={styles.file}>
@@ -351,11 +351,11 @@ export default function ProjectRevisionHistory(props: Readonly<{
         if (!busy) setPendingAction(null);
       }}>
       {pendingAction ? <div className={styles.confirmContent}>
-        <span className={styles.confirmEyebrow}>Version history</span>
+        <span className={styles.confirmEyebrow}>Revision history</span>
         <h3 id="zoebuild-version-dialog-heading">
           {pendingAction.kind === "switch"
-            ? `Switch to Version ${pendingAction.version}?`
-            : `Delete Version ${pendingAction.version}?`}
+            ? `Switch to Revision ${pendingAction.version}?`
+            : `Delete Revision ${pendingAction.version}?`}
         </h3>
         <p id="zoebuild-version-dialog-description">
           {pendingAction.kind === "switch"

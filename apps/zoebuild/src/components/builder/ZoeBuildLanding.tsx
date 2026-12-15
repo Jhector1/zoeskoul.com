@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState,type ReactNode } from "react";
 import { useAppPreferences } from "@zoeskoul/preferences/react";
 import { getOrCreateAiBrowserAttempt } from "@/lib/build/aiBrowserAttemptRecovery";
 import { parseInitialBuildGeneration, readInitialBuildLaunchReceipt } from "@/lib/build/initialBuildGenerationContract";
@@ -10,7 +10,7 @@ import { ZoeBuildSkeleton } from "./ZoeBuildSkeleton";
 
 const HOME_ACTION_WORDS = ["build", "design", "launch"] as const;
 
-export function ZoeBuildLanding({attemptScope}:{attemptScope:string|null}) {
+export function ZoeBuildLanding({attemptScope,recentProjects}:{attemptScope:string|null;recentProjects?:ReactNode}) {
   const {preferences}=useAppPreferences();
   const locale=preferences.locale==="fr"||preferences.locale==="ht"?preferences.locale:"en";
   const [planning, setPlanning] = useState(false);
@@ -38,7 +38,7 @@ export function ZoeBuildLanding({attemptScope}:{attemptScope:string|null}) {
   }
 
   return (
-    <main className={styles.home}>
+    <main className={`${styles.home} ${recentProjects?styles.withRecent:""}`}>
       <section className={styles.center} aria-labelledby="zb-home-heading">
         <div className={styles.intro}>
           <h1 id="zb-home-heading" className={styles.heading} aria-label="What will you build today?">
@@ -58,6 +58,7 @@ export function ZoeBuildLanding({attemptScope}:{attemptScope:string|null}) {
         />
         {planning ? <div className={styles.status} role="status"><ZoeBuildSkeleton /><span>Creating your project…</span></div> : null}
       </section>
+      {recentProjects}
     </main>
   );
 }

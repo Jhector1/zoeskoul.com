@@ -1,9 +1,10 @@
+import {activeCreditPacks} from "./zoeBuildAiCreditCatalog.server";
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { getStripe } from "@/lib/stripe";
+import {getOrCreateStripeCustomerId} from "./stripeService";
 import {
   approvedZoeBuildSandboxCreditPacks,
-  approvedZoeBuildCreditPacks,
   creditFundingIsLive,
   type CreditFundingMode,
 } from "./zoeBuildAiCreditStripeFunding";
@@ -16,7 +17,7 @@ import {
 /**
  * Server-only composition. NO PUBLIC ROUTE is attached here. A future route
  * must authenticate the user and provide the server-owned userId, not a body ID.
- * No customer auto-creation or credit grants. Live checkout additionally
+ * No credit grants. Live checkout additionally
  * requires the explicitly reviewed production pack registry.
  */
 import {claimZoeBuildAiCreditCheckoutAttempt,
@@ -27,6 +28,7 @@ import {claimZoeBuildAiCreditCheckoutAttempt,
 const deps: ZoeBuildCustomCheckoutDeps = {
   async retrievePrice(id) {
     const price = await getStripe().prices.retrieve(id);
+    if(price.livemode&&(typeof price.product==="string"?price.product:price.product?.id)!==process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID)throw Error("AI_CREDIT_PRODUCT_MISMATCH");
     return {
       id: price.id, livemode: price.livemode, active: price.active,
       type: price.type, currency: price.currency,
@@ -39,7 +41,16 @@ const deps: ZoeBuildCustomCheckoutDeps = {
     const user = await prisma.user.findUnique({
       where: { id: userId }, select: { stripeCustomerId: true },
     });
-    return user?.stripeCustomerId ?? null;
+    if(!user)return null;
+    const wallet=await prisma.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
+    if(wallet?.riskFrozenAt)throw Error("AI_CREDIT_WALLET_RISK_FROZEN");
+    // First-time buyers reuse the shared platform customer lifecycle. Existing
+    // identities are never replaced by a credit purchase or recovery path.
+    const customerId=user.stripeCustomerId??await getOrCreateStripeCustomerId(userId,{allowReplacement:false});
+    const [bound,risk]=await Promise.all([prisma.user.findUnique({where:{id:userId},select:{stripeCustomerId:true}}),prisma.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}})]);
+    if(risk?.riskFrozenAt)throw Error("AI_CREDIT_WALLET_RISK_FROZEN");
+    if(bound?.stripeCustomerId!==customerId)throw Error("AI_CREDIT_CUSTOMER_BINDING_CHANGED");
+    return customerId;
   },
   async retrieveCustomer(id) {
     const customer = await getStripe().customers.retrieve(id);
@@ -143,7 +154,7 @@ export async function createZoeBuildAiCreditCheckoutForAuthenticatedUser(args: R
     checkoutAttemptId: args.checkoutAttemptId,
     appOrigin: args.appOrigin,
     mode,
-    approvedPacks: approvedZoeBuildCreditPacks(mode),
+    approvedPacks: await activeCreditPacks(mode),
   });
 }
 
@@ -166,7 +177,7 @@ export async function verifiedZoeBuildAiSandboxCatalog() {
 }
 
 /** Mode-bound catalog for the authenticated billing route. No live catalog
- * can appear until the independently reviewed live pack registry is compiled.
+ * can appear until the independently reviewed database catalog is published.
  * Server re-fetches the Stripe Price even after approval. */
 export async function verifiedZoeBuildAiCreditCatalog() {
   const mode: CreditFundingMode =
@@ -175,7 +186,7 @@ export async function verifiedZoeBuildAiCreditCatalog() {
       ? process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE : "off";
   const expectedLive = creditFundingIsLive(mode);
   if (expectedLive === null) return [];
-  const reviewed = approvedZoeBuildCreditPacks(mode);
+  const reviewed = await activeCreditPacks(mode);
   if (reviewed.length === 0) return [];
   const output = [];
   for (const pack of reviewed) {
@@ -199,5 +210,5 @@ export async function createZoeBuildAiCustomCheckoutForAuthenticatedUser(args:Re
     ? "sandbox-only":process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live"?"live":"off";
   return createZoeBuildAiCustomCheckout({deps,userId:args.authenticatedUserId,
     amountUsdMinor:args.amountUsdMinor,checkoutAttemptId:args.checkoutAttemptId,
-    appOrigin:args.appOrigin,mode,approvedPacks:approvedZoeBuildCreditPacks(mode)});
+    appOrigin:args.appOrigin,mode,approvedPacks:await activeCreditPacks(mode)});
 }

@@ -66,7 +66,7 @@ export default function ZoeChatMessageActions({message, role, savedVersion, onRe
         <button ref={triggerRef} type="button" className={styles.iconButton} aria-label="More message actions"
           aria-expanded={open} onClick={() => setOpen(value => !value)}><ActionIcon name="more"/></button>
       </Tooltip>
-      {visibleSavedVersion !== undefined ? <span className={styles.actionStatus} aria-label={`Conversation version ${visibleSavedVersion}`}>V{visibleSavedVersion}</span> : null}
+      {visibleSavedVersion !== undefined ? <span className={styles.actionStatus} aria-label={`Conversation revision ${visibleSavedVersion}`}>R{visibleSavedVersion}</span> : null}
       {status ? <span className={styles.actionStatus} role="status">{status}</span> : null}
     </div>
     {open ? <div className={styles.actionPanel} aria-label="More message actions">

@@ -103,3 +103,5 @@
  .selectableRow:hover .hoverActions,.selectableRow:focus-within .hoverActions {opacity:1;}
 }
 @container (max-width:280px) {.selectableRow {grid-template-columns:20px minmax(0,1fr) auto;}}
+
+.archiveForm { display: inline-flex; margin: 0; }

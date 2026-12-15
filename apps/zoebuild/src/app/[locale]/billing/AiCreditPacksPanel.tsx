@@ -111,8 +111,8 @@ export default function AiCreditPacksPanel({locale,open,onOpen,onDismiss}:{local
       {live&&<p role="status" className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs font-medium">Stripe live mode · A confirmed purchase initiates a real charge.</p>}
       {!catalog.available&&<p role="status" className="mt-2 rounded-md border border-current/10 bg-slate-500/5 p-2 text-xs opacity-75">{creditCatalogAvailabilityMessage(catalog.mode)}</p>}
 
-      {catalog.mode!=="live"&&<div className="mt-1 w-full">
-        <CustomAiCreditTopUp locale={locale} enabled={Boolean(hasTestOffer)&&!busy}
+      {<div className="mt-1 w-full">
+        <CustomAiCreditTopUp locale={locale} enabled={catalog.mode!=="live"&&Boolean(hasTestOffer)&&!busy}
           onCheckoutReconciled={onCheckoutReconciled} onBusyChange={setCustomBusy}/>
       </div>}
 
@@ -124,7 +124,7 @@ export default function AiCreditPacksPanel({locale,open,onOpen,onDismiss}:{local
         <div className="grid items-start gap-2 grid-cols-2">{catalog.packs.map(pack=><article key={pack.priceId} className="border-t border-current/15 py-2">
           <p className="text-xs font-medium tabular-nums">{formatBuilderBillingAmount(locale,"USD",pack.amountUsdMinor)}</p>
           <p className="mt-1 text-xs opacity-75">{formatPackCreditValue(pack.creditUnits,locale)}</p>
-          <button type="button" disabled={busy||!liveAcknowledged} onClick={()=>void purchase(pack)} className="mt-2 min-h-9 w-full rounded-md bg-slate-950 px-2 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-slate-950">
+          <button type="button" disabled={busy||customBusy||!liveAcknowledged} onClick={()=>void purchase(pack)} className="mt-2 min-h-9 w-full rounded-md bg-slate-950 px-2 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-slate-950">
             {busy?"Opening Stripe…":"Buy · Real payment"}</button>
         </article>)}</div>
       </div>}

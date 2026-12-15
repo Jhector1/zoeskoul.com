@@ -73,4 +73,8 @@ export async function verifyCustomCreditCheckoutForAuthenticatedUser(input:Reado
 
 export async function verifyFixedCreditCheckoutForAuthenticatedUser(input:Readonly<{
   authenticatedUserId:string;checkoutAttemptId:string;priceId:string;cancel?:boolean;
-}>){return verifyFixedCreditCheckout({...input,deps});}
+}>){
+  const key=process.env.LEARNOIR_STRIPE_SECRET_KEY??"";
+  if(!/^sk_(?:test|live)_[A-Za-z0-9_]+$/.test(key))return Promise.resolve({state:"unresolved"} as const);
+  return verifyFixedCreditCheckout({...input,deps,live:key.startsWith("sk_live_")});
+}

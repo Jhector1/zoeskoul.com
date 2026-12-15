@@ -40,7 +40,7 @@ describe("explicit private file commands",()=>{
  });
  it("resolves an exact scoped path and delegates to the shared organization service",async()=>{
   const x=fixture();expect(await applyExplicitProjectFileCommand(x.db,scope,command)).toContain("Renamed");
-  expect(x.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,parentId:"",name:"Documents"},select:{id:true,parentId:true,name:true}});
+  expect(x.tx.buildProjectFileFolder.findFirst).toHaveBeenCalledWith({where:{...scope,parentId:"",name:"Documents",trashRootId:null},select:{id:true,parentId:true,name:true}});
   expect(x.tx.buildMediaAsset.findMany).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({...scope,folderId:folder.id,trashedAt:null})}));
   expect(f.organize).toHaveBeenCalledWith(x.db,scope,{action:"organizeAsset",assetId:asset.id,expected:{folderId:folder.id,displayName:null},next:{folderId:folder.id,displayName:"stock.csv"}});
  });

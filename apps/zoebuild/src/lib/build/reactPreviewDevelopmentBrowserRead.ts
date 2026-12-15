@@ -1,6 +1,7 @@
 import "server-only";
 
 import { requireOwnedReactPreviewHead, ReactPreviewRequestError } from "@/lib/build/reactPreviewServer";
+import {RunnerHttpError} from "@zoeskoul/platform-server/server/runnerClient";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import { createNativePreviewAdmissionChallenge, NATIVE_PREVIEW_ADMISSION_PATH } from "./reactPreviewApplicationAdmission";
 import { nativePreviewApplicationOrigin, resolveNativePreviewOriginConfig } from "./reactPreviewApplicationOrigin";
@@ -51,7 +52,11 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
       request:{operation:"native-application-http",path:"/",method:"HEAD",accept:"text/html",contentType:"",cookie:"",range:"",host,origin:new URL(documentUrl).origin,serverFn:false,bodyBase64:""}});
     if(probe.sourceVersion!==input.sourceVersion||probe.response.status<200||probe.response.status>=400)
       throw new Error("Preview unavailable.");
-  }catch{
+  }catch(error){
+    // Only the service-authenticated stale-route class proves the old lease
+    // cannot be used. An application HEAD 404 or a transport 503 does not.
+    if(error instanceof RunnerHttpError&&error.status===410&&error.code==="PREVIEW_ROUTE_STALE")
+      throw new ReactPreviewRequestError("BUILD_PREVIEW_NOT_FOUND","The previous preview lease is no longer available.",404);
     console.warn("[zoebuild preview admission]",{requestId:input.requestId,stage:"runner-head-probe"});
     throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
   }

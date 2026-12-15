@@ -51,7 +51,13 @@ describe("E16C5A2B durable Checkout attempt identity (no charge/grant)",()=>{
     await expect(recordZoeBuildAiCreditCheckoutSession({...saved(client),userId:"forged"}))
       .rejects.toThrow("AI_CREDIT_ATTEMPT_SESSION_CONFLICT");
   });
-  it("rejects malformed attempt and live session IDs before DB mutation",async()=>{
+  it("records an exact live session only with explicit server-verified mode",async()=>{
+    const {client,getRow}=fake();await claimZoeBuildAiCreditCheckoutAttempt(data(client));
+    expect(await recordZoeBuildAiCreditCheckoutSession({...saved(client),stripeSessionId:"cs_live_exact",live:true})).toEqual({recorded:true});
+    expect(getRow()?.stripeSessionId).toBe("cs_live_exact");
+    await expect(recordZoeBuildAiCreditCheckoutSession({...saved(client),live:true})).rejects.toThrow("AI_CREDIT_ATTEMPT_INVALID");
+  });
+  it("rejects malformed attempt and unverified live session IDs before DB mutation",async()=>{
     const {client}=fake();
     await expect(claimZoeBuildAiCreditCheckoutAttempt({...data(client),attemptId:"bad"}))
       .rejects.toThrow("AI_CREDIT_ATTEMPT_INVALID");

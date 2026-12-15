@@ -96,10 +96,10 @@ it("moves dragged private assets using the existing owner-bound organization CAS
 
 it("moves organization actions into one compact selection toolbar, retaining hover and touch access",()=>{
  expect(manager).toContain('aria-label="File selection actions"');
- expect(manager).toContain('aria-label="Select all loaded files"');
- expect(manager).toContain('Move selected files to trash');
- expect(manager).toContain('fileDialog.assets.map(asset=>({action:"organizeAsset",assetId:asset.id,expected:asset.organization!');
- expect(manager).toContain('fileDialog.assets.map(asset=>({action:"trashAsset",assetId:asset.id,expected:asset.organization!');
+ expect(manager).toContain('aria-label="Select all loaded files and folders"');
+ expect(manager).toContain('Move selected files and folders to trash');
+ expect(manager).toContain('action:"moveSelection",parentId:folderId??"",folders:fileDialog.folders');
+ expect(manager).toContain('action:"trashSelection",folders:fileDialog.folders.map(({id,parentId,name})=>({id,parentId,name})),assets:fileDialog.assets.map(asset=>({assetId:asset.id,expected:asset.organization!}))');
  expect(manager).toContain('styles.hoverActions');
  expect(css).toContain('.selectableRow:focus-within .hoverActions');
  expect(css).toContain('grid-template-columns:20px minmax(0,1fr) auto');

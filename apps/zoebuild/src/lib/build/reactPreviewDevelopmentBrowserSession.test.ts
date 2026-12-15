@@ -46,6 +46,15 @@ describe("native-origin development browser session",()=>{
     expect(fetchClient.mock.calls.filter(call=>call[0].endsWith("/development/read-access"))).toHaveLength(2);
     expect(first.documentUrl).toBe(renewed.documentUrl);
   });
+  it("classifies a typed missing grant as a lost lease, not a missing project",async()=>{
+    const {session,fetchClient}=fixture();await session.start(7);
+    fetchClient.mockResolvedValueOnce(json({ok:false,code:"BUILD_PREVIEW_NOT_FOUND"},404));
+    await expect(session.renew()).rejects.toMatchObject({code:"RESTART_REQUIRED",httpStatus:404});
+    expect(session.snapshot()).toBeNull();
+    await session.restart(7);
+    fetchClient.mockResolvedValueOnce(json({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404));
+    await expect(session.renew()).rejects.toMatchObject({code:"UNAVAILABLE",httpStatus:404});
+  });
   it("restarts through a new owner-authorized admission and rejects regressions",async()=>{
     const {session}=fixture();await session.start(7);
     await expect(session.update(6)).rejects.toBeInstanceOf(DevelopmentBrowserSessionError);

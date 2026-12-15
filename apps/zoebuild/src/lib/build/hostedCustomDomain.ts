@@ -41,7 +41,7 @@ function validation(value:unknown){
 }
 export function hostedCustomDomainView(row:BuildCustomDomain):HostedCustomDomainView{
  if(!normalizeCustomerHostname(row.hostname)||!STATUS.test(row.providerStatus)||!STATUS.test(row.sslStatus))throw Error("CUSTOM_DOMAIN_STATE_INVALID");
- const records=validation(row.validation),ready=row.providerStatus==="active"&&row.sslStatus==="active"&&row.operationStatus==="succeeded";
+ const records=validation(row.validation),ready=row.removedAt===null&&row.operationKind!=="remove"&&row.providerStatus==="active"&&row.sslStatus==="active"&&row.operationStatus==="succeeded";
  const state=ready?"ready":row.operationStatus==="failed"?"error":"pending";
  return {hostname:row.hostname,state,providerStatus:row.providerStatus,sslStatus:row.sslStatus,errorCode:row.errorCode,dns:{cname:{type:"CNAME",name:row.hostname,value:row.cnameTarget},...records},updatedAt:row.updatedAt.toISOString()};
 }
@@ -75,7 +75,8 @@ export async function readHostedCustomDomain(client:PrismaClient,scope:{ownerId:
  if(!ID.test(scope.ownerId)||!ID.test(scope.projectId))return null;
  let row=await client.buildCustomDomain.findFirst({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
  if(!row)return null;
- if(provider)row=await reconcile(client,row,provider);
+ // A read must never undo a pending or failed removal. Only a removal retry can settle it.
+ if(provider&&row.operationKind!=="remove")row=await reconcile(client,row,provider);
  return hostedCustomDomainView(row);
 }
 export async function connectHostedCustomDomain(client:PrismaClient,scope:{ownerId:string;projectId:string},requested:string,cnameTarget:string,provider:Provider){
@@ -86,6 +87,7 @@ export async function connectHostedCustomDomain(client:PrismaClient,scope:{owner
   if(!project)throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROJECT_NOT_PUBLISHED");
   const [projectDomain,claimed]=await Promise.all([tx.buildCustomDomain.findUnique({where:{buildProjectId:scope.projectId}}),tx.buildCustomDomain.findUnique({where:{hostname}})]);
   if(projectDomain&&projectDomain.hostname!==hostname)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
+  if(claimed&&claimed.operationKind==="remove"&&claimed.removedAt===null)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.ownerId!==scope.ownerId)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed&&claimed.buildProjectId&&claimed.buildProjectId!==scope.projectId)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   if(claimed)return tx.buildCustomDomain.update({where:{hostname},data:{buildProjectId:scope.projectId,cnameTarget,removedAt:null,operationId,operationKind:claimed.providerHostnameId?"reconcile":"create",operationStatus:"pending",errorCode:null}});
@@ -111,9 +113,13 @@ export async function removeHostedCustomDomain(client:PrismaClient,scope:{ownerI
   return tx.buildCustomDomain.update({where:{hostname:current.hostname},data:{operationId,operationKind:"remove",operationStatus:"pending",errorCode:null}});
  },{isolationLevel:"Serializable"});
  try{
-  const remote=row.providerHostnameId?{id:row.providerHostnameId}:await provider.find(row.hostname);
+  // Verify exact hostname at the provider before deleting. Never delete an unrelated
+  // resource based solely on a stored provider ID.
+  const remote=await findProviderHostname(row,provider);
+  if(remote&&row.providerHostnameId&&remote.id!==row.providerHostnameId)
+   throw new Error("CUSTOM_DOMAIN_PROVIDER_ID_CHANGED");
   if(remote)await provider.remove(remote.id);
-  const updated=await client.buildCustomDomain.updateMany({where:{hostname:row.hostname,ownerId:scope.ownerId,buildProjectId:scope.projectId,operationId},data:{buildProjectId:null,providerStatus:"deleted",sslStatus:"deleted",validation:Prisma.JsonNull,operationStatus:"succeeded",errorCode:null,removedAt:new Date()}});
+  const updated=await client.buildCustomDomain.updateMany({where:{hostname:row.hostname,ownerId:scope.ownerId,buildProjectId:scope.projectId,operationId},data:{buildProjectId:null,providerHostnameId:null,providerStatus:"deleted",sslStatus:"deleted",validation:Prisma.JsonNull,operationStatus:"succeeded",errorCode:null,removedAt:new Date()}});
   if(updated.count!==1)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   return {hostname:row.hostname,removed:true as const};
  }catch(error){

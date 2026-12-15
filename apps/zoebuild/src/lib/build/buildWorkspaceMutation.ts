@@ -202,6 +202,25 @@ function validateFullPaths(nodes: RawNode[]): string[] {
   return [];
 }
 
+/** Explicit replacement keeps the existing source identity and uses the same
+ * workspace validator as the server save. Never creates or overwrites a binary. */
+export function replaceSelectedApplicationTextFile(workspace:WorkspaceStateV2,nodeId:string,bytes:Uint8Array,timestamp:number):WorkspaceStateV2 {
+  const target=workspace.nodes.find(node=>node.id===nodeId);
+  if(target?.kind!=="file"||target.binary||workspace.activeFileId!==nodeId||
+      resolveWorkspaceFileCapability(target.name)?.storage!=="text")
+    throw new BuildWorkspaceMutationError(["Select a supported text source file before replacing it."]);
+  if(bytes.byteLength>BUILD_SOURCE_WORKSPACE_POLICY.maxFileContentBytes)
+    throw new BuildWorkspaceMutationError(["Replacement exceeds the source text-file size limit."]);
+  let content:string;
+  try{content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{
+    throw new BuildWorkspaceMutationError(["Replacement is not valid UTF-8."]);
+  }
+  if(content.includes("\0")||new TextEncoder().encode(content).byteLength!==bytes.byteLength)
+    throw new BuildWorkspaceMutationError(["Replacement contains unsupported text bytes."]);
+  if(!Number.isSafeInteger(timestamp)||timestamp<0)throw new BuildWorkspaceMutationError(["Invalid edit timestamp."]);
+  return parseBuildWorkspaceMutation({...workspace,nodes:workspace.nodes.map(node=>node.id===nodeId?{...target,content,updatedAt:timestamp}:node)});
+}
+
 export function parseBuildWorkspaceMutation(
   value: unknown,
 ): WorkspaceStateV2 {

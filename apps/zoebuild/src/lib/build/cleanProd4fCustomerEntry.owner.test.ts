@@ -23,6 +23,10 @@ describe("canonical V1 customer entry wiring",()=>{
     const composer=read("../../components/builder/ZoeBuildPromptComposer.tsx");
     const panel=read("../../app/[locale]/billing/AiCreditsPanel.tsx");
     expect(composer).toContain("data.freeTextAccess?.chat || data.freeTextAccess?.edit");
-    expect(panel).toContain("snapshot.freeTextAccess?.chat||snapshot.freeTextAccess?.website");
+    const display=read("../../app/[locale]/billing/customerCreditDisplay.ts");
+    expect(panel).toContain("customerPlanAccess(snapshot)");
+    expect(display).toContain("snapshot.freeTextAccess?.website===true");
+    expect(display).toContain("snapshot.freeTextAccess?.edit===true");
+    expect(display).not.toContain("snapshot.freeTextAccess?.chat");
   });
 });

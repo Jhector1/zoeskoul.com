@@ -95,3 +95,9 @@
   .center { gap: 10px; }
   .heading { font-size: clamp(19px, 6vw, 24px); }
 }
+
+.withRecent { align-content: center; gap: 32px; }
+.recent { width: min(100%, 680px); min-width: 0; }
+.recentHeading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; }
+.recentHeading h2 { font-size:14px; font-weight:600; margin:0; }
+.recentHeading a { font-size:12px; color:var(--zb-muted); text-decoration:underline; text-underline-offset:3px; }

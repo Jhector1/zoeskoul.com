@@ -5,7 +5,7 @@ const source=(path:string)=>readFileSync(new URL(path,import.meta.url),"utf8");
 
 describe("GEN13B.4 private zero-version presentation boundaries",()=>{
   it("keeps project cards, chat badges, history and publishing on positive saved versions",()=>{
-    const cards=source("../../app/[locale]/projects/page.tsx");
+    const cards=source("../../components/builder/ProjectCards.tsx");
     const messages=source("../../app/[locale]/projects/[buildProjectId]/ZoeChatMessageActions.tsx");
     const history=source("../../app/[locale]/projects/[buildProjectId]/ProjectRevisionHistory.tsx");
     const publish=source("../../components/builder/PublishProjectButton.tsx");

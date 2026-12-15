@@ -323,13 +323,13 @@ const customerDeps: PlatformStripeCustomerDeps = {
   findUser: (userId) => prisma.user.findUnique({
     where:{id:userId}, select:{email:true,stripeCustomerId:true},
   }),
-  setCustomerId: (userId, customerId) => prisma.user.update({
-    where:{id:userId}, data:{stripeCustomerId:customerId},
-  }),
+  compareAndSetCustomerId: async (userId,expected,customerId) => (await prisma.user.updateMany({
+    where:{id:userId,stripeCustomerId:expected},data:{stripeCustomerId:customerId},
+  })).count===1,
   retrieveCustomer: (customerId) => platformStripe().customers.retrieve(customerId),
-  createCustomer: (userId,email) => platformStripe().customers.create({
+  createCustomer: (userId,email,idempotencyKey) => platformStripe().customers.create({
     metadata:{userId}, email:email??undefined,
-  }),
+  },{idempotencyKey}),
 };
 
 /** Refuse portal access without a verified Builder subscription and customer binding. */

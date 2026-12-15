@@ -638,18 +638,18 @@ const platformStripeCustomerDeps: PlatformStripeCustomerDeps = {
     findUser: (userId) => prisma.user.findUnique({
         where: { id: userId }, select: { email: true, stripeCustomerId: true },
     }),
-    setCustomerId: (userId, customerId) => prisma.user.update({
-        where: { id: userId }, data: { stripeCustomerId: customerId },
-    }),
+    compareAndSetCustomerId: async (userId, expected, customerId) => (await prisma.user.updateMany({
+        where: {id:userId,stripeCustomerId:expected}, data: {stripeCustomerId:customerId},
+    })).count===1,
     retrieveCustomer: (customerId) => getStripe().customers.retrieve(customerId),
-    createCustomer: (userId, email) => getStripe().customers.create({
+    createCustomer: (userId, email, idempotencyKey) => getStripe().customers.create({
         email: email ?? undefined, metadata: { userId },
-    }),
+    },{idempotencyKey}),
 };
 
 /** Shared platform billing customer, not a generated merchant storefront customer. */
-export async function getOrCreateStripeCustomerId(userId: string): Promise<string> {
-    return getOrCreatePlatformStripeCustomerId({ userId, deps: platformStripeCustomerDeps });
+export async function getOrCreateStripeCustomerId(userId: string, options?:{allowReplacement?:boolean}): Promise<string> {
+    return getOrCreatePlatformStripeCustomerId({userId,deps:platformStripeCustomerDeps,...options});
 }
 
 async function withValidCustomer<T>(

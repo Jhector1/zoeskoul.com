@@ -24,6 +24,7 @@ import {
 } from "@zoeskoul/platform-server/prisma";
 
 import ProjectBuilderShell from "./ProjectBuilderShell";
+import {projectThumbnailEnabled} from "@/lib/build/projectThumbnail";
 import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
 import { productionHostedUiAllowed } from "@/lib/build/hostedProductionPolicy";
 import { hasReactCommerceCapability,canConnectShopify } from "@/lib/build/reactCommerceCapability";
@@ -80,20 +81,14 @@ export default async function ZoeBuildWorkspacePage({
     catch { console.warn("[ZoeBuild workspace] Free allowance unavailable"); }
   }
 
-  const initialReceipt=(requestedOperation||(project.sourceVersion===0&&project.status==="draft"))&&project.stackId==="tanstack-start-v1"
-    ? await readOwnedInitialBuildGeneration(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId},prisma) : null;
+  // Both are independently owner-scoped reads, after project authorization
+  // and Free allowance initialization. Avoid serializing their database I/O.
+  const [initialReceipt,initialDeployment]=await Promise.all([
+    (requestedOperation||(project.sourceVersion===0&&project.status==="draft"))&&project.stackId==="tanstack-start-v1"
+      ? readOwnedInitialBuildGeneration(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId},prisma) : null,
+    readLatestOwnedPublishedDeployment(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId}),
+  ]);
   const initialGeneration=initialReceipt?.queued??initialReceipt?.retry??null;
-  const initialDeployment =
-    await readLatestOwnedPublishedDeployment(
-      prisma,
-      {
-        ownerId:
-          access.userId,
-
-        buildProjectId:
-          project.buildProjectId,
-      },
-    );
 
   return (
     <ProjectBuilderShell
@@ -114,6 +109,7 @@ export default async function ZoeBuildWorkspacePage({
         language: project.language,
         workspace: project.workspace,
       }}
+      thumbnailsEnabled={projectThumbnailEnabled() && project.stackId==="tanstack-start-v1"}
       commerceEnabled={hasReactCommerceCapability(project)}
       shopifyConnectable={canConnectShopify(project)}
       privateHydrationAllowed={project.sourceVersion>0 && productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env)}

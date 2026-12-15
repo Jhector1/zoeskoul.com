@@ -4,7 +4,7 @@ function setup(url="https://zoebuild.example.com/billing") {
  let customer="cus_old";
  const customerDeps = {
   findUser:vi.fn().mockImplementation(async()=>({email:"u@example.com",stripeCustomerId:customer})),
-  setCustomerId:vi.fn().mockImplementation(async(_user:string,id:string|null)=>{customer=id??""}),
+  compareAndSetCustomerId:vi.fn().mockImplementation(async(_user:string,expected:string|null,id:string)=>{if(customer!==expected)return false;customer=id;return true;}),
   retrieveCustomer:vi.fn().mockResolvedValue({deleted:false}),
   createCustomer:vi.fn().mockResolvedValue({id:"cus_new"}),
  };

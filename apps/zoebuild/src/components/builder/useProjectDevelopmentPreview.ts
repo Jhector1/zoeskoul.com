@@ -14,6 +14,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
   workspace: WorkspaceStateV2;
   allowDependencyBootstrap: boolean;
   thumbnailPaused?: boolean;
+  thumbnailsEnabled?: boolean;
   renewalPaused?: () => boolean;
   maintenancePaused?: () => boolean;
   onDevelopmentError?: (sourceVersion:number, kind?: "vite" | "startup")=>void;
@@ -29,6 +30,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
     buildProjectId: input.buildProjectId,
     sourceVersion: input.sourceVersion,
     savedSourceReady: input.allowDependencyBootstrap,
+    thumbnailsEnabled: input.thumbnailsEnabled,
     thumbnailPaused: input.thumbnailPaused,
     renewalPaused: input.renewalPaused,
     maintenancePaused: input.maintenancePaused,

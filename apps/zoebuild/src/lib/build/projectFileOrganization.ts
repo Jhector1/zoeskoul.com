@@ -18,7 +18,7 @@ const same=(a:FileOrganization,b:FileOrganization)=>a.folderId===b.folderId&&a.d
 /** Shared owner-scoped metadata command. No R2 operation, funding, source revision, or
  * immutable catalog field changes. Manual and agent operations share this implementation. */
 export async function organizeOwnedProjectFile(scope:OrganizationScope,value:unknown,client:PrismaClient=prisma){
- return client.$transaction(tx=>organizeOwnedProjectFileInTransaction(tx,scope,value),{isolationLevel:"Serializable"});
+ return client.$transaction(tx=>organizeOwnedProjectFileInTransaction(tx,scope,value),{isolationLevel:"Serializable",...(parseFileOrganizationCommand(value)?.action==="trashSelection"?{timeout:15000}:{})});
 }
 
 /** The same metadata operation inside an already authorized serializable transaction. */
@@ -26,36 +26,103 @@ export async function organizeOwnedProjectFileInTransaction(tx:Prisma.Transactio
  const command=parseFileOrganizationCommand(value);if(!command)throw invalid();
   await requireWritableMediaProject(tx,scope);
   const where=scopeWhere(scope);
-  const folderExists=async(id:string)=>!!await tx.buildProjectFileFolder.findFirst({where:{...where,id},select:{id:true}});
+  const activeFolderWhere={...where,trashRootId:null};
+  const folderExists=async(id:string)=>!!await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id},select:{id:true}});
+  if(command.action==="trashSelection"){
+   const stamp=new Date();
+   for(const expected of command.folders){
+    const root=await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,...expected},select:folderSelect});
+    if(!root)throw conflict();
+    const seen=new Set<string>([root.id]);let level=[root.id];
+    // Independently trashed descendants keep their own restoration group.
+    for(let depth=0;level.length;depth++){
+     if(depth>=64||seen.size>10000)throw new MediaHttpError(413,"BUILD_PROJECT_FILE_SELECTION_TOO_LARGE");
+     const rows=await tx.buildProjectFileFolder.findMany({where:{...activeFolderWhere,parentId:{in:level}},select:{id:true},take:10001-seen.size});
+     level=[];for(const row of rows){if(seen.has(row.id))throw conflict();seen.add(row.id);level.push(row.id);}
+    }
+    const ids=[...seen];
+    if(await tx.buildMediaAsset.findFirst({where:{...where,folderId:{in:ids},state:{in:["pending","purging"]}},select:{id:true}}))throw conflict();
+    const children=ids.filter(id=>id!==root.id);
+    if(children.length&&(await tx.buildProjectFileFolder.updateMany({where:{...activeFolderWhere,id:{in:children}},data:{trashRootId:root.id}})).count!==children.length)throw conflict();
+    if((await tx.buildProjectFileFolder.updateMany({where:{...activeFolderWhere,...expected},data:{trashRootId:root.id,trashedAt:stamp}})).count!==1)throw conflict();
+    await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),folderId:{in:ids},trashedAt:null},data:{trashedAt:stamp,folderTrashId:root.id}});
+   }
+   for(const asset of command.assets){
+    const changed=await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),id:asset.assetId,...asset.expected,trashedAt:null},data:{trashedAt:stamp}});
+    if(changed.count!==1)throw conflict();
+   }
+   return {action:command.action,folderIds:command.folders.map(x=>x.id),assetIds:command.assets.map(x=>x.assetId),trashedAt:stamp.toISOString()} as const;
+  }
+  if(command.action==="restoreFolder"){
+   const expected=command.expected, stamp=new Date(command.trashedAt);
+   const root=await tx.buildProjectFileFolder.findFirst({where:{...where,...expected,trashRootId:expected.id,trashedAt:stamp},select:folderSelect});
+   if(!root||(root.parentId&&!await folderExists(root.parentId)))throw conflict();
+   // Match the exact group, not all independently trashed files under the folder.
+   if(await tx.buildMediaAsset.findFirst({where:{...where,folderTrashId:root.id,OR:[{state:{not:"ready"}},{trashedAt:null},{trashedAt:{not:stamp}}]},select:{id:true}}))throw conflict();
+   await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),folderTrashId:root.id,trashedAt:stamp},data:{folderTrashId:null,trashedAt:null}});
+   const restored=await tx.buildProjectFileFolder.updateMany({where:{...where,trashRootId:root.id},data:{trashRootId:null,trashedAt:null}});
+   if(restored.count<1)throw conflict();
+   return {action:command.action,folderId:root.id,trashedAt:null} as const;
+  }
+  if(command.action==="moveSelection"){
+   // Check the destination's full ancestry in the same serializable transaction.
+   // Moving a folder changes only its parent; all descendant asset identities remain intact.
+   const selected=new Set(command.folders.map(folder=>folder.id));
+   const visited=new Set<string>();
+   let ancestor=command.parentId;
+   while(ancestor){
+    if(selected.has(ancestor)||visited.has(ancestor))throw conflict();
+    visited.add(ancestor);
+    const row=await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id:ancestor},select:folderSelect});
+    if(!row)throw notFound();ancestor=row.parentId;
+   }
+   for(const expected of command.folders){
+    const current=await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id:expected.id},select:folderSelect});
+    if(!current)throw notFound();if(current.parentId!==expected.parentId||current.name!==expected.name)throw conflict();
+    if(await tx.buildProjectFileFolder.findFirst({where:{...where,parentId:command.parentId,name:expected.name},select:{id:true}}))throw conflict();
+   }
+   for(const asset of command.assets){
+    const current=await tx.buildMediaAsset.findFirst({where:{...readyWhere(scope),id:asset.assetId,trashedAt:null},select:assetSelect});
+    if(!current)throw notFound();if(!same(current,asset.expected))throw conflict();
+   }
+   for(const expected of command.folders){
+    const result=await tx.buildProjectFileFolder.updateMany({where:{...activeFolderWhere,...expected},data:{parentId:command.parentId}});if(result.count!==1)throw conflict();
+   }
+   for(const asset of command.assets){
+    const result=await tx.buildMediaAsset.updateMany({where:{...readyWhere(scope),id:asset.assetId,trashedAt:null,...asset.expected},data:{folderId:command.parentId||null}});if(result.count!==1)throw conflict();
+   }
+   return {action:command.action,folderIds:command.folders.map(x=>x.id),assetIds:command.assets.map(x=>x.assetId),parentId:command.parentId} as const;
+  }
   if(command.action==="createFolder"){
    if(command.parentId!==""&&!await folderExists(command.parentId))throw notFound();
    const location={...where,parentId:command.parentId,name:command.name};
    await tx.buildProjectFileFolder.createMany({data:[{...location,id:`folder_${randomUUID().replace(/-/g,"")}`}],skipDuplicates:true});
-   const folder=await tx.buildProjectFileFolder.findFirst({where:location,select:folderSelect});if(!folder)throw conflict();
+   const folder=await tx.buildProjectFileFolder.findFirst({where:{...location,trashRootId:null},select:folderSelect});if(!folder)throw conflict();
    return {action:command.action,folder} as const;
   }
   if(command.action==="renameFolder"||command.action==="deleteEmptyFolder"){
    const expected=command.expected;
-   const folder=await tx.buildProjectFileFolder.findFirst({where:{...where,id:expected.id},select:folderSelect});
+   const folder=await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id:expected.id},select:folderSelect});
    if(!folder)throw notFound();
    if(folder.parentId!==expected.parentId)throw conflict();
    if(command.action==="renameFolder"&&folder.name===command.name)return {action:command.action,folder} as const;
    if(folder.name!==expected.name)throw conflict();
    if(command.action==="renameFolder"){
     if(await tx.buildProjectFileFolder.findFirst({where:{...where,parentId:expected.parentId,name:command.name},select:{id:true}}))throw conflict();
-    const changed=await tx.buildProjectFileFolder.updateMany({where:{...where,...expected},data:{name:command.name}});
+    const changed=await tx.buildProjectFileFolder.updateMany({where:{...activeFolderWhere,...expected},data:{name:command.name}});
     if(changed.count!==1)throw conflict();
     return {action:command.action,folder:{...folder,name:command.name}} as const;
    }
    // Any retained or pending asset (including trash) or child prevents removal.
    if(await tx.buildProjectFileFolder.findFirst({where:{...where,parentId:expected.id},select:{id:true}})||await tx.buildMediaAsset.findFirst({where:{...where,folderId:expected.id},select:{id:true}}))throw new MediaHttpError(409,"BUILD_PROJECT_FOLDER_NOT_EMPTY");
-   const removed=await tx.buildProjectFileFolder.deleteMany({where:{...where,...expected}});
+   const removed=await tx.buildProjectFileFolder.deleteMany({where:{...activeFolderWhere,...expected}});
    if(removed.count!==1)throw conflict();
    return {action:command.action,folderId:expected.id} as const;
   }
   const assetWhere={...readyWhere(scope),id:command.assetId};
   if(command.action==="trashAsset"||command.action==="restoreAsset"){
-   const asset=await tx.buildMediaAsset.findFirst({where:assetWhere,select:{...assetSelect,trashedAt:true}});if(!asset)throw notFound();
+   const asset=await tx.buildMediaAsset.findFirst({where:assetWhere,select:{...assetSelect,trashedAt:true,folderTrashId:true}});if(!asset)throw notFound();
+   if(asset.folderTrashId)throw conflict();
    if(!same(asset,command.expected))throw conflict();
    if(command.action==="trashAsset"&&asset.trashedAt)return {action:command.action,assetId:asset.id,trashedAt:asset.trashedAt.toISOString()} as const;
    if(command.action==="restoreAsset"&&!asset.trashedAt)return {action:command.action,assetId:asset.id,trashedAt:null} as const;
@@ -80,8 +147,8 @@ export async function listOwnedProjectFolders(scope:OrganizationScope,parentId:s
  if(!isProjectFolderParent(parentId)||(cursor!==null&&!isProjectFolderId(cursor)))throw invalid();
  return client.$transaction(async tx=>{
   await requireWritableMediaProject(tx,scope);
-  const where={...scopeWhere(scope),parentId};
-  if(parentId!==""&&!await tx.buildProjectFileFolder.findFirst({where:{...scopeWhere(scope),id:parentId},select:{id:true}}))throw notFound();
+  const where={...scopeWhere(scope),parentId,trashRootId:null};
+  if(parentId!==""&&!await tx.buildProjectFileFolder.findFirst({where:{...scopeWhere(scope),id:parentId,trashRootId:null},select:{id:true}}))throw notFound();
   if(cursor!==null&&!await tx.buildProjectFileFolder.findFirst({where:{...where,id:cursor},select:{id:true}}))throw notFound();
   const rows=await tx.buildProjectFileFolder.findMany({where:{...where,...(cursor?{id:{gt:cursor}}:{})},orderBy:{id:"asc"},take:41,select:folderSelect});
   const folders=rows.slice(0,40);return {folders,nextCursor:rows.length>40?folders.at(-1)!.id:null};
@@ -89,7 +156,18 @@ export async function listOwnedProjectFolders(scope:OrganizationScope,parentId:s
 }
 export async function requireOwnedProjectFolder(scope:OrganizationScope,folderId:string|null,client:PrismaClient=prisma){
  if(folderId===null)return;
- if(!isProjectFolderId(folderId)||!await client.buildProjectFileFolder.findFirst({where:{...scopeWhere(scope),id:folderId},select:{id:true}}))throw notFound();
+ if(!isProjectFolderId(folderId)||!await client.buildProjectFileFolder.findFirst({where:{...scopeWhere(scope),id:folderId,trashRootId:null},select:{id:true}}))throw notFound();
+}
+export async function listOwnedTrashedProjectFolders(scope:OrganizationScope,cursor:string|null,client:PrismaClient=prisma){
+ if(cursor!==null&&!isProjectFolderId(cursor))throw invalid();
+ return client.$transaction(async tx=>{
+  await requireWritableMediaProject(tx,scope);
+  const where={...scopeWhere(scope),trashedAt:{not:null}};
+  if(cursor!==null&&!await tx.buildProjectFileFolder.findFirst({where:{...where,id:cursor},select:{id:true}}))throw notFound();
+  const rows=await tx.buildProjectFileFolder.findMany({where:{...where,...(cursor?{id:{gt:cursor}}:{})},orderBy:{id:"asc"},take:41,select:{...folderSelect,trashedAt:true}});
+  const folders=rows.slice(0,40).map(row=>({...row,trashedAt:row.trashedAt!.toISOString()}));
+  return {folders,nextCursor:rows.length>40?folders.at(-1)!.id:null};
+ },{isolationLevel:"Serializable"});
 }
 /** Only enrich already-authorized canonical catalog rows. No raw storage identity exposed. */
 export async function readOwnedFileOrganization(scope:OrganizationScope,ids:readonly string[],client:PrismaClient=prisma){
