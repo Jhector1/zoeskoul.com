@@ -451,7 +451,10 @@ def runtime_policy_selftest():
     assert app.stage_arguments('a'*40,ref,None,policy=policy)['runtime_policy']==policy
     assert 'runtime_policy' not in app.stage_arguments('a'*40,ref,None)
     for bad in ({},{'fly_max_gateways':True},{'fly_max_gateways':0},{'fly_max_gateways':9007199254740992},{'managed_replacement':1},{'runtime_dependency_export':1},{'project_thumbnails':1},{'project_thumbnails':'true'},{'DATABASE_URL':'bad'}):reject(lambda:runtime_policy(bad))
-    reject(lambda:app.stage_arguments('a'*40,ref,'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64,policy=policy))
+    runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64
+    assert app.stage_arguments('a'*40,ref,runner,policy=policy)['runtime_policy']==policy
+    reject(lambda:app.stage_arguments('a'*40,None,runner,policy=policy))
+    assert runtime_environment(policy,'runner')=={}
     for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
         env=runtime_environment(policy,service)
         assert bool(env)==(service!='zoebuild-private-authority')

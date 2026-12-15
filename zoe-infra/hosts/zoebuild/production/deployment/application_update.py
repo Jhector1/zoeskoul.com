@@ -286,7 +286,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         need(app is not None and runner is None,'UPDATE_MIGRATION_APPLICATION_ONLY');result['migration_plan']=migration_plan(migrations,revision)
     if policy is not None:
         import activation
-        need(app is not None and runner is None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
+        need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     return result
@@ -391,7 +391,7 @@ def stage_host(role,m,cfg,tool):
     a.safe_root(engine.BASE,True)
     fd=engine.lock(engine.BASE/'deployment.lock')
     try:
-        c.configure(new);engine.health(role);before=c.snapshot(c.D)
+        c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
         # Verify the original reviewed Compose layers and collect additional
         # live overlay hashes. Observed layers are evidence, not authorization.
         for path,h in m['CONFIGS'][role].items():need(c.file_digest(P(path))==h,'UPDATE_BASE_CONFIG_DRIFT:'+P(path).name)
@@ -526,7 +526,7 @@ def prepare_host(role,m,cfg,tool,pins):
     try:
         staged=read_stage(engine,a,m,cfg,role,pins[role]) if selected else None
         new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else component_reference(c,names,key)
-        new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role);before=c.snapshot(c.D)
+        new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
         hashes=dict(m['CONFIGS'][role]);refresh_services(c,m,new,role,names,hashes);c.configure(new)
         # Preparation never pulls: staged and rollback images must already exist.
         need(c.valid_image(c.inspect(c.D,'image',ref),ref),'UPDATE_PREPARED_IMAGE_IDENTITY')
@@ -583,7 +583,7 @@ def stage_selftest():
     from unittest.mock import patch
     import deploy as engine,checks as c,activation as a,runner_admission as admission
     rev='a'*40;app='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64;runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
-    cfg=stage_arguments(rev,app,runner)
+    cfg=stage_arguments(rev,app,runner,policy={'project_thumbnails':True})
     def simulate(role,failure=None):
         key='app' if role=='web' else 'runner';names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
@@ -594,7 +594,8 @@ def stage_selftest():
             if failure=='topology':rows[names[0]]['Config']['Labels']['com.docker.compose.service']='other'
             if failure=='config':layer.write_text('changed')
             snap={'container':('same',True)}
-            def service_plan(c,new,name,work,media=False):
+            def service_plan(c,new,name,work,media=False,policy=None):
+                assert policy==(cfg['runtime_policy'] if role=='web' else None)
                 assert new['SERVICES'][name]['id']==rows[name]['Id'];calls.append(('plan',name));return {'name':name,'old_image_id':rows[name]['Image'],'rollback_image':'old','candidate_image_id':'new','candidate_image':cfg[key]}
             def mock_stage(d,k):
                 calls.append(('stage',k))
@@ -627,7 +628,7 @@ def prepare_selftest():
     app='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64
     runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
     ref_by_role={'web':app,'infra':runner};rev='a'*40
-    both=stage_arguments(rev,app,runner)
+    both=stage_arguments(rev,app,runner,policy={'project_thumbnails':True})
     def reject(fn):
         try:fn()
         except RuntimeError:return
@@ -660,7 +661,8 @@ def prepare_selftest():
             snapshots=[]
             def snapshot(d):
                 snapshots.append(d);return {'changed':True} if fail=='inventory' and len(snapshots)>1 else {'same':True}
-            def plan(c,new,name,work,media=False):
+            def plan(c,new,name,work,media=False,policy=None):
+                assert policy==(cfg.get('runtime_policy') if role=='web' and selected else None)
                 out=dict(next(x for x in plans if x['name']==name));out['old_container_id']=rows[name]['Id'];return out
             def inspect(d,k,n):return rows[n] if k=='container' else {'Id':'new'}
             for obj,name,value in ((engine,'BASE',base),(engine,'health',lambda r:None),(a,'safe_root',lambda *args:None),(c,'configure',lambda m:None),(c,'snapshot',snapshot),(c,'inspect',inspect),(c,'valid_image',lambda *args:fail!='image'),(c,'checked_config',lambda n:(rows[n],[],{})),(a,'service_plan',plan),(socket,'gethostname',lambda:'fixture'),(os,'geteuid',lambda:0),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
@@ -764,5 +766,20 @@ def selftest():
     runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'e'*64
     for app,r in ((reference,None),(None,runner),(reference,runner)):assert stage_arguments(revision,app,r)['release']==revision
     for app,r in ((None,None),(runner,None),(None,reference),(reference.split('@')[0]+':latest',None)):reject(lambda:stage_arguments(revision,app,r))
+    # Runtime policy is scoped to selected application services, never the Runner.
+    import activation
+    policy={'project_thumbnails':True}
+    both=stage_arguments(revision,reference,runner,policy=policy)
+    assert both['runtime_policy']==policy and both['runner']==runner
+    validate_stage_pins(both,{'web':'1'*64,'infra':'2'*64})
+    assert activation.runtime_environment(policy,'zoebuild')=={'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED':'true'}
+    for service in ('zoebuild-generation-worker','zoebuild-private-authority','runner'):
+        assert activation.runtime_environment(policy,service)=={}
+    reject(lambda:stage_arguments(revision,None,runner,policy=policy))
+    reject(lambda:stage_arguments(revision,reference,runner,policy={'project_thumbnails':'true'}))
+    reject(lambda:stage_arguments(revision,reference,runner,policy={'secret':'value'}))
+    reject(lambda:stage_arguments(revision,reference,runner,migrations={}))
+    reject(lambda:stage_arguments(revision,reference,runner,hosting={}))
+    print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
     stage_selftest();prepare_selftest()
     print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')

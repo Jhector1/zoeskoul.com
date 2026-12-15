@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import {checkPlatformStripeEventEnvironment} from "@zoeskoul/platform-server/billing/platformStripeEventEnvironment";
 import {isBuilderV1LocalTestDatabase} from "@zoeskoul/platform-server/billing/platformBuilderFreePolicy";
 import { prisma } from "@/lib/prisma";
+import {verifyBuilderLivePlatformDatabase} from "./builderPlatformDatabaseIdentity";
 import { getStripe } from "@/lib/stripe";
 import { resolvePlatformBillingCatalog } from "@zoeskoul/platform-server/billing/productCatalog";
 import { registeredBuilderStripeProducts, stripePriceProductId, verifiedStripePlatformProduct } from "@zoeskoul/platform-server/billing/platformStripeProductIdentity";
@@ -76,10 +77,7 @@ export function reconcileV1PaidInvoiceFromStripe(input: Input) {
       if(revisionId===null){
         // Live invoice fulfillment must target the same verified platform DB17
         // cluster as the production worker, never a copied local database.
-        const systemId=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
-        if(!systemId || !/^[1-9][0-9]{0,19}$/.test(systemId)) throw Error("BUILDER_V1_LIVE_DATABASE_IDENTITY_REQUIRED");
-        const rows=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user='zoeskoul_app' AND session_user='zoeskoul_app' AND current_setting('server_version_num')::int>=170000 AND current_setting('server_version_num')::int<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
-        if(rows.length!==1 || rows[0]?.ok!==true) throw Error("BUILDER_V1_LIVE_DATABASE_IDENTITY_REQUIRED");
+        if(!await verifyBuilderLivePlatformDatabase(prisma))throw Error("BUILDER_V1_LIVE_DATABASE_IDENTITY_REQUIRED");
       }
       const [binding,owner]=await Promise.all([
         prisma.platformBuilderCatalogPriceBinding.findUnique({where:{priceId},select:{revisionId:true}}),

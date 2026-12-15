@@ -3,6 +3,7 @@ import { createApiClient } from "@zoeskoul/api-client";
 import "./builderBillingPlans.css";
 import {BuilderCreditTopUpManager} from "./BuilderCreditTopUpManager";
 import { BuilderCapabilityManager } from "./BuilderCapabilityManager";
+import {BuilderCommercialManager} from "./BuilderCommercialManager";
 
 const keys=["basic","intermediate","advanced"] as const;
 type Draft={key:typeof keys[number];priceId:string;monthlyCredits:string;nativeStorageBytes:string};
@@ -41,6 +42,7 @@ export function BuilderBillingPlansPage({apiOrigin}:{apiOrigin:string}) {
    </tbody></table></div>
    <button className="button button-secondary" type="submit" disabled={busy||ids.length<3}>{busy?"Working…":"Verify and save draft"}</button>
   </form><p role="status">{message}</p>
+  <BuilderCommercialManager apiOrigin={apiOrigin}/>
   <BuilderCapabilityManager apiOrigin={apiOrigin}/>
   <BuilderCreditTopUpManager apiOrigin={apiOrigin}/>
   <h2>Reviewed revisions</h2>{revisions.length===0?<p>No saved revisions.</p>:revisions.map(r=><div className="builder-plan-revision" key={r.id}><small>{new Date(r.createdAt).toLocaleString()} · Draft</small>{r.plans.map(p=><div key={p.key}><strong>{p.label}</strong> · {p.unitAmountMinor} minor units {p.currency.toUpperCase()} / month · {p.monthlyCredits} credits · {storageLabel(p.nativeStorageBytes)} <small>{p.features.join(", ")}</small></div>)}</div>)}

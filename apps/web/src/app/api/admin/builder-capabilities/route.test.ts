@@ -14,7 +14,7 @@ function req(payload:unknown=body,origin:string|null="http://localhost:3001",met
 }
 describe("Admin capability configuration",()=>{
  beforeEach(()=>{
-  vi.resetAllMocks();vi.stubEnv("NODE_ENV","development");vi.stubEnv("DATABASE_URL","postgresql://localhost:55432/learnoir_db?schema=public");
+  vi.resetAllMocks();vi.stubEnv("NODE_ENV","development");vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID",undefined);vi.stubEnv("DATABASE_URL","postgresql://localhost:55432/learnoir_db?schema=public");
   m.admin.mockResolvedValue(null);m.auth.mockResolvedValue({user:{id:"actual-admin"}});m.query.mockResolvedValue([{db:"learnoir_db",schema:"public",addr:"127.0.0.1",port:55432,replica:false}]);
   m.read.mockResolvedValue({id:"r1",configuration});m.history.mockResolvedValue([]);m.publish.mockResolvedValue({id:"r2",configuration});
  });
@@ -35,8 +35,13 @@ describe("Admin capability configuration",()=>{
  it("uses authenticated actor and expected revision for atomic publication",async()=>{
   expect((await POST(req())).status).toBe(200);expect(m.publish).toHaveBeenCalledWith(expect.objectContaining({actorId:"actual-admin",expectedRevisionId:"r1",configuration}));
  });
- it("refuses publication in production, remote DB configuration and wrong actual DB",async()=>{
+ it("refuses unpinned production, remote local DB configuration and wrong actual DB",async()=>{
   vi.stubEnv("NODE_ENV","production");expect((await POST(req())).status).toBe(403);vi.stubEnv("NODE_ENV","development");vi.stubEnv("DATABASE_URL","postgresql://remote:55432/learnoir_db");expect((await POST(req())).status).toBe(403);vi.stubEnv("DATABASE_URL","postgresql://localhost:55432/learnoir_db");m.query.mockResolvedValue([{db:"other"}]);expect((await POST(req())).status).toBe(403);expect(m.publish).not.toHaveBeenCalled();
+ });
+ it("publishes only against the pinned live platform database",async()=>{
+  vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID","7710090622432636966");
+  m.query.mockResolvedValueOnce([{ok:false}]);expect((await POST(req())).status).toBe(403);expect(m.publish).not.toHaveBeenCalled();
+  m.query.mockResolvedValueOnce([{ok:true}]);expect((await POST(req())).status).toBe(200);expect(m.publish).toHaveBeenCalledTimes(1);
  });
  it("reports stale publication and unavailable service without leaking details",async()=>{
   m.publish.mockRejectedValueOnce(Error("BUILDER_CAPABILITY_REVISION_CONFLICT"));expect((await POST(req())).status).toBe(409);m.publish.mockRejectedValueOnce(Error("private database details"));const res=await POST(req());expect(res.status).toBe(503);expect(await res.text()).not.toContain("private database details");

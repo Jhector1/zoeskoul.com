@@ -415,7 +415,7 @@ def routine_live(m,cfg,role,doc):
     names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
     all_names=m['WEB_NAMES' if role=='web' else 'INFRA_NAMES']
     new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else app.component_reference(c,names,key)
-    new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role)
+    new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role)
     hashes=dict(m['CONFIGS'][role]);compose_names=[n for n in all_names if n in m['SERVICES']]
     app.refresh_services(c,m,new,role,compose_names,hashes);c.configure(new)
     need(hashes==doc['config_sha256'],'ROUTINE_CONFIG_DRIFT')
@@ -628,11 +628,21 @@ def public_maintenance_status(v,now):
     return {'schema':1,'updateId':sha(('public-maintenance-v1:'+v['scope']['run_id']).encode())[:16],'phase':phase,'updatedAt':now}
 
 
+def create_public_maintenance_directory(directory):
+    # The detached controller has umask 077. Set the exact public mode only
+    # on a newly created directory; never repair an existing untrusted path.
+    try:directory.mkdir(mode=0o755)
+    except FileExistsError:return
+    fd=os.open(directory,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fchmod(fd,0o755)
+    finally:os.close(fd)
+
+
 def publish_public_maintenance(d,v,now):
     # A separate root-owned directory, never mount the private run journal.
     if v['role']!='web' or d!=BASE/'runs'/v['scope']['run_id']:return
-    directory=BASE/'public-maintenance';directory.mkdir(mode=0o755,exist_ok=True)
-    st=directory.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o755,'PUBLIC_MAINTENANCE_DIRECTORY')
+    directory=BASE/'public-maintenance';create_public_maintenance_directory(directory)
+    st=directory.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o755 and directory.resolve()==directory,'PUBLIC_MAINTENANCE_DIRECTORY')
     fd,tmp=tempfile.mkstemp(prefix='.status-',dir=directory)
     try:
         with os.fdopen(fd,'wb') as f:
@@ -656,6 +666,14 @@ def public_maintenance_selftest():
     v['status']='blocked';phase('attention');v['status']='running';v['phase']='rollback';phase('recovering')
     v['status']='rolled-back';phase('attention');v['events'].append({'event':'rollback-health-passed','details':{}});phase('restored')
     v['status']='aborted-before-maintenance';phase('cancelled')
+    with tempfile.TemporaryDirectory() as tmp:
+        directory=P(tmp)/'public';old_umask=os.umask(0o077)
+        try:
+            create_public_maintenance_directory(directory)
+            assert stat.S_IMODE(directory.stat().st_mode)==0o755
+            directory.chmod(0o700);create_public_maintenance_directory(directory)
+            assert stat.S_IMODE(directory.stat().st_mode)==0o700
+        finally:os.umask(old_umask)
     print('PUBLIC_MAINTENANCE_PROJECTION_SELF_TEST=PASS (real journal phases, terminal proof and redacted schema)')
 
 

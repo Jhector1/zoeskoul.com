@@ -27,6 +27,61 @@ def file_digest(p):
         for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
     return h.hexdigest()
 
+SHARED_WEB_COMPOSE='/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.yml'
+SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE='7aab6efad9dbd4065327496291737b55b6598d5fc13bcdc46b9530e4eeae158c'
+SHARED_WEB_COMPOSE_WITH_MAINTENANCE='c45609c0a85c8538ed9091fee79b2aef90da536b502c5911810a3c2e376985b8'
+PUBLIC_MAINTENANCE_DIRECTORY='/var/lib/zoebuild-deploy/public-maintenance'
+PUBLIC_MAINTENANCE_TARGET='/run/zoebuild-maintenance'
+
+
+def maintenance_manifest_transition(m,compose_bytes):
+    import copy
+    # Only the previously accepted two-line bind-mount addition is authorized.
+    delta=b'      # Read only the sanitized public projection, never the deployment journals.\n      - /var/lib/zoebuild-deploy/public-maintenance:/run/zoebuild-maintenance:ro\n'
+    need(m['CONFIGS']['web'].get(SHARED_WEB_COMPOSE)==SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE and m['WEB_FILES'].get('docker-compose.yml')==SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE,'SHARED_WEB_MAINTENANCE_BASELINE')
+    need(compose_bytes.count(delta)==1 and hashlib.sha256(compose_bytes).hexdigest()==SHARED_WEB_COMPOSE_WITH_MAINTENANCE and hashlib.sha256(compose_bytes.replace(delta,b'',1)).hexdigest()==SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE,'SHARED_WEB_MAINTENANCE_CONFIG_DELTA')
+    result=copy.deepcopy(m)
+    result['CONFIGS']['web'][SHARED_WEB_COMPOSE]=SHARED_WEB_COMPOSE_WITH_MAINTENANCE
+    result['WEB_FILES']['docker-compose.yml']=SHARED_WEB_COMPOSE_WITH_MAINTENANCE
+    return result
+
+
+def verify_shared_web_maintenance_mount(m,role):
+    if role!='web' or m['CONFIGS']['web'].get(SHARED_WEB_COMPOSE)!=SHARED_WEB_COMPOSE_WITH_MAINTENANCE:return
+    # A locally generated successor manifest is not evidence of a live change.
+    need(m['WEB_FILES'].get('docker-compose.yml')==SHARED_WEB_COMPOSE_WITH_MAINTENANCE and file_digest(pathlib.Path(SHARED_WEB_COMPOSE))==SHARED_WEB_COMPOSE_WITH_MAINTENANCE,'SHARED_WEB_MAINTENANCE_LIVE_CONFIG')
+    directory=pathlib.Path(PUBLIC_MAINTENANCE_DIRECTORY)
+    st=directory.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o755 and directory.resolve()==directory,'SHARED_WEB_MAINTENANCE_DIRECTORY')
+    row=inspect(D,'container','zoeskoul-web')
+    mounts=[v for v in row.get('Mounts',[]) if v.get('Destination')==PUBLIC_MAINTENANCE_TARGET]
+    need(row['State']['Running'] and row['State'].get('Health',{}).get('Status')=='healthy' and len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==PUBLIC_MAINTENANCE_DIRECTORY and mounts[0].get('RW') is False,'SHARED_WEB_MAINTENANCE_LIVE_MOUNT')
+    print('SHARED_WEB_MAINTENANCE_MOUNT=PASS',flush=True)
+
+
+def maintenance_manifest_selftest(compose_bytes):
+    from unittest.mock import patch
+    m={'CONFIGS':{'web':{SHARED_WEB_COMPOSE:SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE,'other':'retained'},'infra':{'other':'retained'}},'WEB_FILES':{'docker-compose.yml':SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE,'other':'retained'},'other':'retained'}
+    new=maintenance_manifest_transition(m,compose_bytes)
+    assert new['CONFIGS']['web'][SHARED_WEB_COMPOSE]==SHARED_WEB_COMPOSE_WITH_MAINTENANCE and new['WEB_FILES']['docker-compose.yml']==SHARED_WEB_COMPOSE_WITH_MAINTENANCE
+    assert new['other']==m['other'] and new['CONFIGS']['infra']==m['CONFIGS']['infra'] and new['CONFIGS']['web']['other']=='retained' and new['WEB_FILES']['other']=='retained'
+    assert m['CONFIGS']['web'][SHARED_WEB_COMPOSE]==SHARED_WEB_COMPOSE_BEFORE_MAINTENANCE
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('expected refusal')
+    reject(lambda:maintenance_manifest_transition(m,compose_bytes+b'\n'))
+    reject(lambda:maintenance_manifest_transition(new,compose_bytes))
+    reject(lambda:maintenance_manifest_transition(m,compose_bytes.replace(b':ro\n',b':rw\n',1)))
+    import types
+    row={'State':{'Running':True,'Health':{'Status':'healthy'}},'Mounts':[{'Destination':PUBLIC_MAINTENANCE_TARGET,'Source':PUBLIC_MAINTENANCE_DIRECTORY,'Type':'bind','RW':False}]}
+    with patch(__name__+'.file_digest',return_value=SHARED_WEB_COMPOSE_WITH_MAINTENANCE),patch(__name__+'.inspect',return_value=row) as probe,patch.object(pathlib.Path,'lstat',return_value=types.SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=0)),patch.object(pathlib.Path,'resolve',lambda p:p):
+        verify_shared_web_maintenance_mount(m,'web');verify_shared_web_maintenance_mount(new,'infra');assert not probe.called
+        verify_shared_web_maintenance_mount(new,'web')
+        row['Mounts'][0]['RW']=True;reject(lambda:verify_shared_web_maintenance_mount(new,'web'))
+        row['Mounts'].clear();reject(lambda:verify_shared_web_maintenance_mount(new,'web'))
+    print('SHARED_WEB_MAINTENANCE_MANIFEST_SELF_TEST=PASS (exact delta and read-only mount; mocked host)')
+
+
 def valid_image(row,ref):
     return (ref in (row.get('RepoDigests') or []) and row.get('Os')=='linux' and row.get('Architecture')=='amd64' and (row.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')==SHA)
 

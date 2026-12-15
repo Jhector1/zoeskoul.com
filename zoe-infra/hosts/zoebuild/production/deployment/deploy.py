@@ -1486,7 +1486,7 @@ def selftest():
     import activation,rehearsal,migration_authority,cutover_operations,runner_admission,coordinator_peer,hosting_upgrade,cutover_coordinator
     import pre_migration_recovery, application_update, application_update_activation
     import migration_key_configuration, initial_journal_migration, baseline_inventory
-    baseline_inventory.selftest();transport_selftest()
+    baseline_inventory.selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
     initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
     m=manifest(HERE/'release-v1.json');c.configure(m);c.selftest();c.profile_self_test();catalog.selftest();subprocess.run([sys.executable,'-B',str(retention_source()),'--self-test'],check=True)
     with tempfile.TemporaryDirectory() as work:
@@ -1530,6 +1530,17 @@ def selftest():
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
 def main():
+    if sys.argv[1:2]==['maintenance-manifest']:
+        parser=argparse.ArgumentParser(prog='deploy.sh maintenance-manifest')
+        parser.add_argument('manifest',type=P);parser.add_argument('output',type=P)
+        n=parser.parse_args(sys.argv[2:])
+        source=HERE.parents[2]/'web'/'docker-compose.yml'
+        require(source.is_file() and not source.is_symlink(),'SHARED_WEB_MAINTENANCE_SOURCE')
+        result=c.maintenance_manifest_transition(manifest(n.manifest.resolve()),source.read_bytes())
+        # Never overwrite the accepted original manifest or another file.
+        with n.output.open('x',encoding='utf8') as f:json.dump(result,f,sort_keys=True,indent=2);f.write('\n')
+        print('MAINTENANCE_MANIFEST_PREPARED='+str(n.output),flush=True)
+        print('PRODUCTION_MUTATED=NO ACTIVATION_AUTHORIZED=NO',flush=True);return
     if sys.argv[1:2]==['operator-auth']:
         a=argparse.ArgumentParser(prog='deploy.sh operator-auth')
         a.add_argument('operation',choices=('begin','status','end','configure','remove'))
@@ -1545,7 +1556,7 @@ def main():
     require(n.confirm_platform_migrations==(n.action=='update-activate' and n.migration_plan is not None),'EXPLICIT_PLATFORM_MIGRATION_CONFIRMATION_REQUIRED_FOR_ACTIVATION_ONLY')
     runtime_policy=None
     if n.runtime_policy is not None:
-        require(n.action in ('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile') and n.app_image is not None and n.runner_image is None,'RUNTIME_POLICY_COMMAND_SCOPE')
+        require(n.action in ('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile') and n.app_image is not None,'RUNTIME_POLICY_COMMAND_SCOPE')
         p=P(n.runtime_policy);require(p.is_file() and not p.is_symlink() and p.stat().st_size<=4096,'RUNTIME_POLICY_FILE')
         import activation
         runtime_policy=activation.runtime_policy(read(p))
