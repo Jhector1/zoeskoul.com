@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { PrismaClient } from "@zoeskoul/db";
+import type { Prisma, PrismaClient } from "@zoeskoul/db";
 import { grantAiCreditLotInTransaction } from "../ai-credits/aiCreditLedger";
 import { grantBuilderStoragePeriodInTransaction } from "./platformResourceLedger";
 import type { BuilderInvoiceProof } from "./platformBuilderInvoiceEvidence";
@@ -29,7 +29,9 @@ export function readReviewedBuilderCatalog(revision: {id:string;plans:unknown}):
  * A transaction either binds all three prices or none; previous bindings
  * cannot be overwritten. Stable price ordering avoids competing lock orders. */
 export async function bindReviewedBuilderPrices(client:PrismaClient, revisionId:string) {
-  return client.$transaction(async tx=>{
+  return client.$transaction(tx=>bindReviewedBuilderPricesInTransaction(tx,revisionId),{isolationLevel:"ReadCommitted"});
+}
+export async function bindReviewedBuilderPricesInTransaction(tx:Prisma.TransactionClient,revisionId:string) {
     const revision=await tx.platformBuilderCatalogRevision.findUniqueOrThrow({where:{id:revisionId}});
     const plans=readReviewedBuilderCatalog(revision);
     const expected=plans.map(p=>({priceId:p.priceId,revisionId,packageKey:p.key})).sort((a,b)=>a.priceId < b.priceId ? -1 : a.priceId > b.priceId ? 1 : 0);
@@ -38,7 +40,6 @@ export async function bindReviewedBuilderPrices(client:PrismaClient, revisionId:
     if(rows.length!==expected.length || expected.some(e=>!rows.some(r=>r.priceId===e.priceId&&r.revisionId===e.revisionId&&r.packageKey===e.packageKey)))
       throw Error("BUILDER_PRICE_BINDING_CONFLICT");
     return expected;
-  },{isolationLevel:"ReadCommitted"});
 }
 
 /** Normalized evidence supplied ONLY by the future server-side Stripe invoice

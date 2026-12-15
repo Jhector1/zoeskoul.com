@@ -8,16 +8,15 @@ import type {BuilderUpgradeExpectation} from "./platformBuilderInvoiceEvidence";
 type Reader=Pick<Prisma.TransactionClient,"platformBuilderCatalogPriceBinding">;
 async function plans(client:Reader,currentPriceId:string,targetPriceId:string,revisionId:string){
  const [a,b]=await Promise.all([currentPriceId,targetPriceId].map(priceId=>client.platformBuilderCatalogPriceBinding.findUnique({where:{priceId},include:{revision:true}})));
- if(!a||!b||a.revisionId!==revisionId||b.revisionId!==revisionId)throw Error("BUILDER_UPGRADE_COMMAND_BINDING_INVALID");
- const reviewed=readReviewedBuilderCatalog(a.revision);
- const current=reviewed.find(p=>p.priceId===currentPriceId&&p.key===a.packageKey),target=reviewed.find(p=>p.priceId===targetPriceId&&p.key===b.packageKey);
+ if(!a||!b||b.revisionId!==revisionId||a.revision.id!==a.revisionId||b.revision.id!==b.revisionId)throw Error("BUILDER_UPGRADE_COMMAND_BINDING_INVALID");
+ const current=readReviewedBuilderCatalog(a.revision).find(p=>p.priceId===currentPriceId&&p.key===a.packageKey),target=readReviewedBuilderCatalog(b.revision).find(p=>p.priceId===targetPriceId&&p.key===b.packageKey);
  if(!current||!target)throw Error("BUILDER_UPGRADE_COMMAND_BINDING_INVALID");
- return {current,target};
+ return {current,target,currentRevisionId:a.revisionId};
 }
 function validate(e:BuilderUpgradeExpectation){
  for(const [v,prefix] of [[e.originalInvoiceId,"in_"],[e.subscriptionId,"sub_"],[e.customerId,"cus_"],[e.itemId,"si_"],[e.productId,"prod_"],[e.current.priceId,"price_"],[e.target.priceId,"price_"]] as const)
   if(typeof v!=="string"||!v.startsWith(prefix)||v.length<=prefix.length||v.length>140||!/^[A-Za-z0-9_]+$/.test(v))throw Error("BUILDER_UPGRADE_COMMAND_INVALID");
- if(!e.userId.trim()||![e.periodStart,e.periodEnd,e.prorationDate,e.expectedAmountMinor].every(Number.isSafeInteger)||e.periodStart<=0||e.periodEnd-e.periodStart<28*86400||e.periodEnd-e.periodStart>32*86400||e.prorationDate<e.periodStart||e.prorationDate>=e.periodEnd||e.expectedAmountMinor<=0||e.current.currency!=="usd"||e.target.currency!=="usd"||e.current.interval!=="month"||e.target.interval!=="month"||e.current.intervalCount!==1||e.target.intervalCount!==1||e.target.unitAmountMinor<=e.current.unitAmountMinor||e.expectedAmountMinor>e.target.unitAmountMinor-e.current.unitAmountMinor+1||BigInt(e.target.monthlyCreditUnits)<=BigInt(e.current.monthlyCreditUnits)||BigInt(e.target.nativeStorageBytes)<=BigInt(e.current.nativeStorageBytes)||((BigInt(e.target.monthlyCreditUnits)-BigInt(e.current.monthlyCreditUnits))*BigInt(e.periodEnd-e.prorationDate)/BigInt(e.periodEnd-e.periodStart))<=0n)throw Error("BUILDER_UPGRADE_COMMAND_INVALID");
+ if(!e.userId.trim()||![e.periodStart,e.periodEnd,e.prorationDate,e.expectedAmountMinor].every(Number.isSafeInteger)||e.periodStart<=0||e.periodEnd-e.periodStart<28*86400||e.periodEnd-e.periodStart>32*86400||e.prorationDate<e.periodStart||e.prorationDate>=e.periodEnd||e.expectedAmountMinor<=0||e.current.currency!=="usd"||e.target.currency!=="usd"||e.current.interval!=="month"||e.target.interval!=="month"||e.current.intervalCount!==1||e.target.intervalCount!==1||["basic","intermediate","advanced"].indexOf(e.target.key)<=["basic","intermediate","advanced"].indexOf(e.current.key)||e.target.unitAmountMinor<=e.current.unitAmountMinor||e.expectedAmountMinor>e.target.unitAmountMinor-e.current.unitAmountMinor+1||BigInt(e.target.monthlyCreditUnits)<=BigInt(e.current.monthlyCreditUnits)||BigInt(e.target.nativeStorageBytes)<=BigInt(e.current.nativeStorageBytes)||((BigInt(e.target.monthlyCreditUnits)-BigInt(e.current.monthlyCreditUnits))*BigInt(e.periodEnd-e.prorationDate)/BigInt(e.periodEnd-e.periodStart))<=0n)throw Error("BUILDER_UPGRADE_COMMAND_INVALID");
 }
 /** Called ONLY after the server re-previews the explicitly approved amount.
  * A committed command is a one-way fence: ambiguous dispatches must never be
@@ -32,8 +31,8 @@ export async function reserveBuilderUpgradeCommand(input:{client:PrismaClient;ex
   const locks=await tx.$queryRaw<Array<{userId:string}>>`SELECT s."userId" FROM "Subscription" s JOIN "User" u ON u.id=s."userId" WHERE s."stripeSubscriptionId"=${e.subscriptionId} FOR UPDATE OF s FOR SHARE OF u`;
   const sub=await tx.subscription.findUnique({where:{stripeSubscriptionId:e.subscriptionId}});
   const access=await readBuilderPaidAccess({client:tx,userId:e.userId,now});
-  if(locks.length!==1||locks[0]?.userId!==e.userId||!sub||sub.userId!==e.userId||sub.stripeCustomerId!==e.customerId||sub.priceId!==e.current.priceId||sub.billingProduct!=="builder_ai"||sub.status!=="active"||sub.cancelAtPeriodEnd||!access||access.revisionId!==revisionId||access.packageKey!==e.current.key||access.periodEnd.getTime()!==e.periodEnd*1000)throw Error("BUILDER_UPGRADE_COMMAND_OWNERSHIP_INVALID");
   const verified=await plans(tx,e.current.priceId,e.target.priceId,revisionId);
+  if(locks.length!==1||locks[0]?.userId!==e.userId||!sub||sub.userId!==e.userId||sub.stripeCustomerId!==e.customerId||sub.priceId!==e.current.priceId||sub.billingProduct!=="builder_ai"||sub.status!=="active"||sub.cancelAtPeriodEnd||!access||access.revisionId!==verified.currentRevisionId||access.packageKey!==e.current.key||access.periodEnd.getTime()!==e.periodEnd*1000)throw Error("BUILDER_UPGRADE_COMMAND_OWNERSHIP_INVALID");
   if(!isDeepStrictEqual(verified.current,e.current)||!isDeepStrictEqual(verified.target,e.target))throw Error("BUILDER_UPGRADE_COMMAND_BINDING_INVALID");
   if(await tx.platformBuilderDowngradeCommand.findUnique({where:{originalInvoiceId:e.originalInvoiceId}})||await tx.platformBuilderUpgradePayment.findUnique({where:{originalInvoiceId:e.originalInvoiceId}}))throw Error("BUILDER_UPGRADE_PERIOD_ALREADY_CHANGED");
   const saved=await tx.platformBuilderUpgradeCommand.createMany({data:[{originalInvoiceId:e.originalInvoiceId,itemId:e.itemId,productId:e.productId,targetPriceId:e.target.priceId,prorationDate:new Date(e.prorationDate*1000),amountMinor:BigInt(e.expectedAmountMinor)}],skipDuplicates:true});
@@ -49,7 +48,7 @@ export async function readBuilderUpgradeCommand(input:{client:PrismaClient;subsc
  const original=rows[0],command=original?.upgradeCommand;
  if(rows.length!==1||!original||!command||original.lot.userId!==userId)throw Error("BUILDER_UPGRADE_COMMAND_REQUIRED");
  const verified=await plans(client,original.priceId,command.targetPriceId,revisionId);
- const expected={userId,subscriptionId,customerId:original.customerId,originalInvoiceId:original.invoiceId,itemId:command.itemId,productId:command.productId,...verified,periodStart:original.periodStart.getTime()/1000,periodEnd:original.periodEnd.getTime()/1000,prorationDate:command.prorationDate.getTime()/1000,expectedAmountMinor:Number(command.amountMinor)};
+ const expected={userId,subscriptionId,customerId:original.customerId,originalInvoiceId:original.invoiceId,itemId:command.itemId,productId:command.productId,current:verified.current,target:verified.target,periodStart:original.periodStart.getTime()/1000,periodEnd:original.periodEnd.getTime()/1000,prorationDate:command.prorationDate.getTime()/1000,expectedAmountMinor:Number(command.amountMinor)};
  validate(expected);return expected;
 }
 
@@ -94,8 +93,8 @@ export async function reserveBuilderDowngradeCommand(input:{client:PrismaClient;
   const sub=await tx.subscription.findUnique({where:{stripeSubscriptionId:e.subscriptionId}});
   const access=await readBuilderPaidAccess({client:tx,userId:e.userId,now});
   const verified=await plans(tx,e.currentPriceId,e.targetPriceId,e.revisionId);
-  if(locks.length!==1||locks[0]?.userId!==e.userId||!sub||sub.userId!==e.userId||sub.stripeCustomerId!==e.customerId||sub.priceId!==e.currentPriceId||sub.billingProduct!=="builder_ai"||sub.status!=="active"||sub.cancelAtPeriodEnd||sub.currentPeriodEnd?.getTime()!==e.periodEnd*1000||!access||access.revisionId!==e.revisionId||access.packageKey!==verified.current.key||access.periodEnd.getTime()!==e.periodEnd*1000)throw Error("BUILDER_DOWNGRADE_COMMAND_OWNERSHIP_INVALID");
-  if(verified.current.currency!=="usd"||verified.target.currency!=="usd"||verified.current.interval!=="month"||verified.target.interval!=="month"||verified.current.intervalCount!==1||verified.target.intervalCount!==1||verified.target.unitAmountMinor!==e.targetAmountMinor||verified.target.unitAmountMinor>=verified.current.unitAmountMinor||BigInt(verified.target.monthlyCreditUnits)>=BigInt(verified.current.monthlyCreditUnits)||BigInt(verified.target.nativeStorageBytes)>=BigInt(verified.current.nativeStorageBytes))throw Error("BUILDER_DOWNGRADE_COMMAND_BINDING_INVALID");
+  if(locks.length!==1||locks[0]?.userId!==e.userId||!sub||sub.userId!==e.userId||sub.stripeCustomerId!==e.customerId||sub.priceId!==e.currentPriceId||sub.billingProduct!=="builder_ai"||sub.status!=="active"||sub.cancelAtPeriodEnd||sub.currentPeriodEnd?.getTime()!==e.periodEnd*1000||!access||access.revisionId!==verified.currentRevisionId||access.packageKey!==verified.current.key||access.periodEnd.getTime()!==e.periodEnd*1000)throw Error("BUILDER_DOWNGRADE_COMMAND_OWNERSHIP_INVALID");
+  if(["basic","intermediate","advanced"].indexOf(verified.target.key)>=["basic","intermediate","advanced"].indexOf(verified.current.key)||verified.current.currency!=="usd"||verified.target.currency!=="usd"||verified.current.interval!=="month"||verified.target.interval!=="month"||verified.current.intervalCount!==1||verified.target.intervalCount!==1||verified.target.unitAmountMinor!==e.targetAmountMinor||verified.target.unitAmountMinor>=verified.current.unitAmountMinor||BigInt(verified.target.monthlyCreditUnits)>=BigInt(verified.current.monthlyCreditUnits)||BigInt(verified.target.nativeStorageBytes)>=BigInt(verified.current.nativeStorageBytes))throw Error("BUILDER_DOWNGRADE_COMMAND_BINDING_INVALID");
   const saved=await tx.platformBuilderDowngradeCommand.createMany({data:[downgradeData(e,current.invoiceId)],skipDuplicates:true});
   if(saved.count!==1)throw Error("BUILDER_DOWNGRADE_PERIOD_ALREADY_RESERVED");
   return {idempotencyKey:`zoebuild-v1-downgrade:${current.invoiceId}`} as const;

@@ -33,6 +33,7 @@ export type PlanChangeReview = Readonly<{
   currentPeriodEnd:string; currency:string; currentMonthlyAmountMinor:number;
   targetMonthlyAmountMinor:number; targetMonthlyCredits:string|null; targetStorageBytes:string|null;
   upgradeProration?:V1UpgradeProration|null;
+  reviewBinding?:string;
   confirmationEnabled:boolean; blocker:"UPGRADE_PRORATION_SETTLEMENT_REQUIRED"|"RENEWAL_SWITCH_ACCEPTANCE_REQUIRED"|"FREE_ENTITLEMENT_NOT_ACTIVE"|"UPGRADE_CONFIRMATION_READY"|"UPGRADE_EXECUTABLE_QUOTE_UNAVAILABLE"|"DOWNGRADE_CONFIRMATION_READY";
 }>;
 
@@ -50,6 +51,13 @@ export function projectV1PlanChangeReview(input:Readonly<{
   if(target!=="free" && (!next || next.currency!==current.currency || next.unitAmountMinor===current.unitAmountMinor))
     throw Error("BUILDER_PLAN_CHANGE_INVALID");
   const upgrade=Boolean(next && next.unitAmountMinor>current.unitAmountMinor);
+  if(next){
+    const rank=["basic","intermediate","advanced"];
+    const upward=rank.indexOf(next.key)>rank.indexOf(current.key);
+    const creditIncrease=BigInt(next.monthlyCreditUnits)>BigInt(current.monthlyCreditUnits);
+    const storageIncrease=BigInt(next.nativeStorageBytes)>BigInt(current.nativeStorageBytes);
+    if(upgrade!==upward||creditIncrease!==upward||storageIncrease!==upward||next.monthlyCreditUnits===current.monthlyCreditUnits||next.nativeStorageBytes===current.nativeStorageBytes)throw Error("BUILDER_PLAN_CHANGE_INVALID");
+  }
   return {current:current.key,target,direction:upgrade?"upgrade":"downgrade",
     timing:upgrade?"after_verified_upgrade_payment":"period_end",currentPeriodEnd:periodEnd.toISOString(),
     currency:current.currency,currentMonthlyAmountMinor:current.unitAmountMinor,targetMonthlyAmountMinor:next?.unitAmountMinor??0,

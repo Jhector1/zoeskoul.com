@@ -32,6 +32,8 @@ import {registeredBuilderStripeProducts,stripePriceProductId,requireVerifiedBuil
 import { verifiedPlatformSubscriptionRows } from "@zoeskoul/platform-server/billing/platformSubscriptionOwnership";
 import { classifyBuilderCheckoutSession } from "./platformBillingFlowEvidence";
 import {selectedLiveBuilderRevision,assertLiveBuilderCatalog} from "./productionBuilderCheckoutPolicy";
+import {resolveBuilderLiveCatalogRevision} from "@zoeskoul/platform-server/billing/platformBuilderLiveCatalog";
+import {createHash} from "node:crypto";
 import {assertZoeProductionBillingReady} from "../build/zoeProductionBillingGate";
 import {PROJECT_TEXT_CANDIDATE} from "../build/projectTextPolicyBounds";
 import {readBuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
@@ -136,18 +138,18 @@ export async function readBuilderV1PlanChangeReview(userId:string,target:PlanCha
 }
 
 type DowngradeContext={sub:Stripe.Subscription;currentPriceId:string;targetPriceId:string;customerId:string;revisionId:string;targetAmountMinor:number};
-async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,quotedAt?:number,readSchedule=false):Promise<{review:PlanChangeReview;expectation:BuilderUpgradeExpectation|null;downgrade?:DowngradeContext;scheduled?:ScheduledPlanChange}> {
-  const selectedRevision=builderPlanChangeRevision(userId,process.env);
-  if(!selectedRevision) throw Error("BUILDER_PLAN_CHANGE_UNAVAILABLE");
+async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,quotedAt?:number,readSchedule=false):Promise<{review:PlanChangeReview;expectation:BuilderUpgradeExpectation|null;downgrade?:DowngradeContext;scheduled?:ScheduledPlanChange;targetRevisionId?:string}> {
+  const bootstrap=builderPlanChangeRevision(userId,process.env);
+  if(!bootstrap) throw Error("BUILDER_PLAN_CHANGE_UNAVAILABLE");
   const live=process.env.NODE_ENV==="production";
   const liveCatalog=live?await readLiveBuilderCheckoutCatalog():null;
-  if(live&&liveCatalog?.revisionId!==selectedRevision)throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
+  const selectedRevision=liveCatalog?.revisionId??bootstrap;
   const now=new Date();
   const [access,user]=await Promise.all([
     readBuilderPaidAccess({client:prisma,userId,now}),
     prisma.user.findUnique({where:{id:userId},select:{stripeCustomerId:true}}),
   ]);
-  if(!access || !user?.stripeCustomerId || access.revisionId!==selectedRevision)
+  if(!access || !user?.stripeCustomerId || (!live&&access.revisionId!==selectedRevision))
     throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
   const [remote,revision]=await Promise.all([
     readBuilderStripeLifecycle(user.stripeCustomerId),
@@ -155,8 +157,8 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
   ]);
   if(!remote || !revision || remote.status!=="active" || remote.periodEnd!==access.periodEnd.toISOString() ||
       remote.cancelAtPeriodEnd || remote.cancelAt) throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
-  const plans=readReviewedBuilderCatalog(revision);
-  const current=plans.find(p=>p.key===access.packageKey);
+  const originalPlans=readReviewedBuilderCatalog(revision);
+  const current=originalPlans.find(p=>p.key===access.packageKey);
   if(!current)throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
   const stripe=platformStripe();
   const [sub,owner]=await Promise.all([
@@ -173,35 +175,46 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
     throw Error("BUILDER_PLAN_CHANGE_CURRENT_UNVERIFIED");
   const catalog=resolvePlatformBillingCatalog(process.env);
   const products=registeredBuilderStripeProducts(process.env);
+  const plans=liveCatalog?[current,...liveCatalog.plans.filter(p=>p.key!==current.key)]:originalPlans;
   const next=plans.find(p=>p.key===target);
   if(target!=="free"&&!next)throw Error("BUILDER_PLAN_CHANGE_INVALID");
   // Reuse the existing bound draft authorization; never trust a browser price.
-  const verifyPlan=async (plan:NonNullable<typeof current>)=>{
-    if(live){
-      if(!liveCatalog?.plans.some(p=>p.key===plan.key&&p.priceId===plan.priceId))throw Error("BUILDER_PLAN_CHANGE_BINDING_REQUIRED");
-      return; // The complete live catalog already verified the exact prices and bindings.
-    }
+  const verifyPlan=async (plan:NonNullable<typeof current>,expectedRevision:string,requireActive=false)=>{
     const [price,binding]=await Promise.all([
       stripe.prices.retrieve(plan.priceId),
       prisma.platformBuilderCatalogPriceBinding.findUnique({where:{priceId:plan.priceId}}),
     ]);
     requireVerifiedBuilderStripePrice({catalog,priceId:price.id,stripeProductId:stripePriceProductId(price.product),builderProductIds:products});
-    projectBuilderBillingPlan(catalog,price);
-    if(!binding || binding.revisionId!==revision.id || binding.packageKey!==plan.key)throw Error("BUILDER_PLAN_CHANGE_BINDING_REQUIRED");
-    authorizeBuilderV1TestCheckout({userId,price,binding,plan,env:process.env});
+    if(!binding || binding.revisionId!==expectedRevision || binding.packageKey!==plan.key)throw Error("BUILDER_PLAN_CHANGE_BINDING_REQUIRED");
+    if(live){
+      // An inactive historical price may still fund an existing subscription.
+      // It must never be sold as a new target; the active target catalog has
+      // already independently verified all three active prices.
+      if(price.id!==plan.priceId||(requireActive&&!price.active)||!price.livemode||price.currency!==plan.currency||price.unit_amount!==plan.unitAmountMinor||price.type!=="recurring"||price.billing_scheme!=="per_unit"||price.recurring?.interval!=="month"||price.recurring.interval_count!==1||price.recurring.usage_type!=="licensed"||price.lookup_key?.startsWith("zoebuild_v1_test_draft_")||price.metadata?.zoebuild_release==="v1-test-draft")throw Error("BUILDER_PLAN_CHANGE_BINDING_REQUIRED");
+    }else{
+      projectBuilderBillingPlan(catalog,price);
+      authorizeBuilderV1TestCheckout({userId,price,binding,plan,env:process.env});
+    }
   };
-  await Promise.all([current,...(next&&next.key!==current.key?[next]:[])].map(verifyPlan));
-  const review=projectV1PlanChangeReview({current,target,plans,periodEnd:access.periodEnd,now:new Date()});
+  await verifyPlan(current,revision.id);
+  if(next&&next.key!==current.key)await verifyPlan(next,selectedRevision,true);
+  const projected=projectV1PlanChangeReview({current,target,plans,periodEnd:access.periodEnd,now:new Date()});
+  const review={...projected,...(live&&next?{reviewBinding:createHash("sha256").update(JSON.stringify([userId,sub.id,item.id,revision.id,selectedRevision,current.priceId,next.priceId,access.periodEnd.toISOString()])).digest("hex")}: {})};
   if(sub.schedule){
     // Only the status reader may inspect an existing schedule. All mutation
     // and quote paths continue to refuse any attached schedule.
     if(!readSchedule||target!=="free")throw Error("BUILDER_DOWNGRADE_SCHEDULE_INVALID");
     const scheduleId=typeof sub.schedule==="string"?sub.schedule:sub.schedule.id;
     const schedule=await stripe.subscriptionSchedules.retrieve(scheduleId);
-    const scheduledTarget=plans.find(p=>p.priceId===schedule.metadata?.targetPriceId);
+    // A prior reserved schedule stays bound to its original target revision,
+    // not whichever new catalog is now advertised.
+    const scheduledRevisionId=schedule.metadata?.revisionId;
+    if(!scheduledRevisionId||! /^[a-f0-9]{64}$/.test(scheduledRevisionId)||(!live&&scheduledRevisionId!==selectedRevision))throw Error("BUILDER_DOWNGRADE_SCHEDULE_NOT_VERIFIED");
+    const scheduledRevision=await prisma.platformBuilderCatalogRevision.findUnique({where:{id:scheduledRevisionId}});
+    const scheduledTarget=scheduledRevision&&readReviewedBuilderCatalog(scheduledRevision).find(p=>p.priceId===schedule.metadata?.targetPriceId);
     if(!scheduledTarget||!paidDowngradeTarget(current.key,scheduledTarget.key))throw Error("BUILDER_DOWNGRADE_SCHEDULE_NOT_VERIFIED");
-    await verifyPlan(scheduledTarget);
-    const expected=downgradeExpectation(userId,{sub,currentPriceId:current.priceId,targetPriceId:scheduledTarget.priceId,customerId:user.stripeCustomerId,revisionId:revision.id,targetAmountMinor:scheduledTarget.unitAmountMinor});
+    await verifyPlan(scheduledTarget,scheduledRevisionId);
+    const expected=downgradeExpectation(userId,{sub,currentPriceId:current.priceId,targetPriceId:scheduledTarget.priceId,customerId:user.stripeCustomerId,revisionId:scheduledRevisionId,targetAmountMinor:scheduledTarget.unitAmountMinor});
     const original=await readBuilderDowngradePeriod(prisma,expected);
     if(!matchesBuilderDowngradeCommand(original,expected))throw Error("BUILDER_DOWNGRADE_SCHEDULE_NOT_VERIFIED");
     assertScheduledDowngrade(schedule,{...expected,livemode:live});
@@ -216,7 +229,7 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
     const original=await prisma.platformBuilderPeriodPayment.findUnique({where:{subscriptionId_periodStart:{subscriptionId:sub.id,periodStart:new Date(item.current_period_start*1000)}},select:{downgradeCommand:{select:{originalInvoiceId:true}}}});
     if(original?.downgradeCommand)throw Error("BUILDER_DOWNGRADE_CHECK_STATUS_NO_RETRY");
   }
-  if(review.direction!=="upgrade"||!next)return {review,expectation:null,...(next?{downgrade:{sub,currentPriceId:current.priceId,targetPriceId:next.priceId,customerId:user.stripeCustomerId,revisionId:revision.id,targetAmountMinor:next.unitAmountMinor}}:{})};
+  if(review.direction!=="upgrade"||!next)return {review,expectation:null,...(next?{downgrade:{sub,currentPriceId:current.priceId,targetPriceId:next.priceId,customerId:user.stripeCustomerId,revisionId:selectedRevision,targetAmountMinor:next.unitAmountMinor}}:{})};
   // Preview only: no subscription update, charge, or ledger mutation.
   const currentSecond=Math.floor(Date.now()/1000),prorationDate=quotedAt??currentSecond;
   if(!Number.isSafeInteger(prorationDate)||prorationDate>currentSecond||currentSecond-prorationDate>300||prorationDate<item.current_period_start||prorationDate>=item.current_period_end)return {review:{...review,upgradeProration:null},expectation:null};
@@ -237,7 +250,7 @@ async function inspectBuilderV1PlanChange(userId:string,target:PlanChangeTarget,
     const oldLine=invoice.lines.data.find(line=>line.pricing?.price_details?.price===current.priceId&&line.parent?.subscription_item_details?.proration===true);
     const newLine=invoice.lines.data.find(line=>line.pricing?.price_details?.price===next.priceId&&line.parent?.subscription_item_details?.proration===true);
     if(!original||!productId||!oldLine||!newLine||original.upgradeCommand||original.upgrade||original.downgradeCommand||original.lot.userId!==userId||original.priceId!==current.priceId||original.customerId!==user.stripeCustomerId||original.invoiceId!==latestInvoice||original.periodEnd.getTime()!==item.current_period_end*1000||oldLine.parent?.subscription_item_details?.proration_details?.credited_items?.invoice!==original.invoiceId||oldLine.pricing?.price_details?.product!==productId||newLine.pricing?.price_details?.product!==productId||sub.collection_method!=="charge_automatically")return {review:result,expectation:null};
-    return {review:result,expectation:{userId,customerId:user.stripeCustomerId,subscriptionId:sub.id,itemId:item.id,originalInvoiceId:original.invoiceId,productId,current,target:next,periodStart:item.current_period_start,periodEnd:item.current_period_end,prorationDate,expectedAmountMinor:upgradeProration.amountMinor}};
+    return {review:result,targetRevisionId:selectedRevision,expectation:{userId,customerId:user.stripeCustomerId,subscriptionId:sub.id,itemId:item.id,originalInvoiceId:original.invoiceId,productId,current,target:next,periodStart:item.current_period_start,periodEnd:item.current_period_end,prorationDate,expectedAmountMinor:upgradeProration.amountMinor}};
   } catch {return {review:{...review,upgradeProration:null},expectation:null};}
 }
 
@@ -252,14 +265,13 @@ export async function readBuilderV1TestUpgradeQuote(userId:string,target:PlanCha
 /** The authenticated owner explicitly approves the exact server-quoted amount and
  * timestamp. Reserve before the single Stripe update. No automatic retry and
  * no local payment/entitlement writes here: the Web webhook owns settlement. */
-export async function confirmBuilderV1Upgrade(input:{userId:string;target:PlanChangeTarget;amountMinor:number;asOf:string;expectedCurrent?:PlanChangeTarget}){
-  const revisionId=builderPlanChangeRevision(input.userId,process.env);
-  if(!revisionId||!builderUpgradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_UNAVAILABLE");
+export async function confirmBuilderV1Upgrade(input:{userId:string;target:PlanChangeTarget;amountMinor:number;asOf:string;expectedCurrent?:PlanChangeTarget;reviewBinding?:string}){
+  if(!builderUpgradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_UPGRADE_CONFIRM_UNAVAILABLE");
   const live=process.env.NODE_ENV==="production";
   const quotedAt=Date.parse(input.asOf)/1000;
   if(!Number.isSafeInteger(quotedAt)||!Number.isSafeInteger(input.amountMinor)||input.amountMinor<=0)throw Error("BUILDER_UPGRADE_QUOTE_INVALID");
-  const {expectation:e}=await inspectBuilderV1PlanChange(input.userId,input.target,quotedAt);
-  if(!e||e.expectedAmountMinor!==input.amountMinor||(input.expectedCurrent!==undefined&&e.current.key!==input.expectedCurrent))throw Error("BUILDER_UPGRADE_QUOTE_CHANGED");
+  const {expectation:e,review,targetRevisionId:revisionId}=await inspectBuilderV1PlanChange(input.userId,input.target,quotedAt);
+  if(!e||!revisionId||(live&&(!input.reviewBinding||input.reviewBinding!==review.reviewBinding))||e.expectedAmountMinor!==input.amountMinor||(input.expectedCurrent!==undefined&&e.current.key!==input.expectedCurrent))throw Error("BUILDER_UPGRADE_QUOTE_CHANGED");
   const {idempotencyKey}=await reserveBuilderUpgradeCommand({client:prisma,expected:e,revisionId});
   // Never use a payment behavior that would apply unpaid changes.
   const updated=await platformStripe().subscriptions.update(e.subscriptionId,{items:[{id:e.itemId,price:e.target.priceId,quantity:1}],proration_behavior:"always_invoice",proration_date:e.prorationDate,payment_behavior:"pending_if_incomplete"},{idempotencyKey});
@@ -290,11 +302,11 @@ async function verifyDowngradeEligibility(userId:string,d:DowngradeContext){
 }
 /** Reserve the exact reviewed period before any Stripe change. The same
  * transaction fence excludes a concurrent upgrade, even across replicas. */
-export async function scheduleBuilderV1Downgrade(input:{userId:string;target:PlanChangeTarget;expectedCurrent:PlanChangeTarget;expectedPeriodEnd:string;expectedMonthlyMinor:number}){
+export async function scheduleBuilderV1Downgrade(input:{userId:string;target:PlanChangeTarget;expectedCurrent:PlanChangeTarget;expectedPeriodEnd:string;expectedMonthlyMinor:number;reviewBinding?:string}){
  if(!builderDowngradeConfirmationAllowed(input.userId,process.env))throw Error("BUILDER_DOWNGRADE_UNAVAILABLE");
  const live=process.env.NODE_ENV==="production";
  const {review,downgrade:d}=await inspectBuilderV1PlanChange(input.userId,input.target);
- if(!d||review.direction!=="downgrade"||review.target==="free"||review.current!==input.expectedCurrent||review.currentPeriodEnd!==input.expectedPeriodEnd||review.targetMonthlyAmountMinor!==input.expectedMonthlyMinor)throw Error("BUILDER_DOWNGRADE_REVIEW_CHANGED");
+ if(!d||(live&&(!input.reviewBinding||input.reviewBinding!==review.reviewBinding))||review.direction!=="downgrade"||review.target==="free"||review.current!==input.expectedCurrent||review.currentPeriodEnd!==input.expectedPeriodEnd||review.targetMonthlyAmountMinor!==input.expectedMonthlyMinor)throw Error("BUILDER_DOWNGRADE_REVIEW_CHANGED");
  const expected=await verifyDowngradeEligibility(input.userId,d),e={...expected,livemode:live};
  const stripe=platformStripe();
  const before=await stripe.subscriptions.retrieve(e.subscriptionId);
@@ -367,12 +379,14 @@ export async function createBuilderPlatformBillingPortal(userId:string,locale:st
  * The selected revision is explicit, never the latest draft. No price creation,
  * grant, provider model dispatch, or subscription mutation occurs here. */
 async function readLiveBuilderCheckoutCatalog() {
-  const revisionId=selectedLiveBuilderRevision(process.env);
-  if(!revisionId)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
+  const bootstrap=selectedLiveBuilderRevision(process.env);
+  if(!bootstrap)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
   assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE);
   const systemId=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
   const rows=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user='zoeskoul_app' AND session_user='zoeskoul_app' AND current_setting('server_version_num')::integer>=170000 AND current_setting('server_version_num')::integer<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
   if(rows.length!==1||rows[0]?.ok!==true)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
+  const revisionId=await resolveBuilderLiveCatalogRevision(prisma,bootstrap);
+  if(!revisionId)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
   await requireRestrictedLivePortalConfiguration({configurationId:process.env.ZOESKOUL_STRIPE_LIVE_PORTAL_CONFIGURATION_ID,
     retrieveConfiguration:id=>platformStripe().billingPortal.configurations.retrieve(id)});
   const [revision,bindings,capabilityPolicy]=await Promise.all([

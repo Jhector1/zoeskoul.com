@@ -19,6 +19,7 @@ type PaidRow = {
   revisionId: string; plans: unknown; packageKey: string; priceId: string;
   periodEnd: Date; amountMinor: bigint; grantedUnits: bigint; storageUnits: bigint;
   periodStart?: Date; upgradePriceId?: string | null; upgradePackageKey?: string | null;
+  upgradeRevisionId?: string | null; upgradePlans?: unknown;
   upgradeAt?: Date | null; upgradeUnits?: bigint | null; upgradeStorage?: bigint | null;
 };
 
@@ -42,6 +43,7 @@ export async function readBuilderPaidAccess(input: Readonly<{
     SELECT r.id AS "revisionId", r.plans, b."packageKey", p."priceId",
            p."periodEnd", p."periodStart", p."amountMinor", l."grantedUnits", g.units AS "storageUnits",
            up."targetPriceId" AS "upgradePriceId", ub."packageKey" AS "upgradePackageKey",
+           ur.id AS "upgradeRevisionId", ur.plans AS "upgradePlans",
            up."prorationDate" AS "upgradeAt", ul."grantedUnits" AS "upgradeUnits", ug.units AS "upgradeStorage"
     FROM active s
     JOIN "User" u ON u.id=s."userId" AND u."stripeCustomerId"=s."stripeCustomerId"
@@ -57,7 +59,8 @@ export async function readBuilderPaidAccess(input: Readonly<{
       AND g."userId"=s."userId" AND g.resource='build_managed_binary_bytes'
       AND g."startsAt"=p."periodStart" AND g."endsAt"=p."periodEnd" AND g."revokedAt" IS NULL
     LEFT JOIN "PlatformBuilderUpgradePayment" up ON up."originalInvoiceId"=p."invoiceId"
-    LEFT JOIN "PlatformBuilderCatalogPriceBinding" ub ON ub."priceId"=up."targetPriceId" AND ub."revisionId"=b."revisionId"
+    LEFT JOIN "PlatformBuilderCatalogPriceBinding" ub ON ub."priceId"=up."targetPriceId"
+    LEFT JOIN "PlatformBuilderCatalogRevision" ur ON ur.id=ub."revisionId"
     LEFT JOIN "AiCreditLot" ul ON ul.id=up."lotId" AND ul."userId"=s."userId"
       AND ul.kind='subscription' AND ul."expiresAt"=p."periodEnd"
     LEFT JOIN "PlatformResourceGrant" ug ON ug."sourceKey"=('builder-storage-period:' || ul.id)
@@ -65,7 +68,7 @@ export async function readBuilderPaidAccess(input: Readonly<{
       AND ug."startsAt"=up."prorationDate" AND ug."endsAt"=p."periodEnd" AND ug."revokedAt" IS NULL
     WHERE (SELECT count(*) FROM active)=1
       AND ((up."lotId" IS NULL AND p."priceId"=s."priceId") OR
-           (up."targetPriceId"=s."priceId" AND ub."priceId" IS NOT NULL AND ul.id IS NOT NULL AND ug.id IS NOT NULL
+           (up."targetPriceId"=s."priceId" AND ub."priceId" IS NOT NULL AND ur.id IS NOT NULL AND ul.id IS NOT NULL AND ug.id IS NOT NULL
             AND up."prorationDate"<=${now} AND NOT EXISTS (SELECT 1 FROM "PlatformBuilderPaymentRiskBarrier" risk
                         WHERE risk."paymentIntentId"=up."paymentIntentId")))
       AND p."periodStart"<=${now} AND p."periodEnd">${now}
@@ -79,16 +82,17 @@ export async function readBuilderPaidAccess(input: Readonly<{
   if (!plan || BigInt(plan.unitAmountMinor) !== row.amountMinor ||
       BigInt(plan.monthlyCreditUnits) !== row.grantedUnits ||
       BigInt(plan.nativeStorageBytes) !== row.storageUnits) return null;
-  let effective=plan;
+  let effective=plan,effectiveRevisionId=row.revisionId;
   if(row.upgradePriceId){
-    const target=plans.find(p=>p.priceId===row.upgradePriceId&&p.key===row.upgradePackageKey);
+    if(!row.upgradeRevisionId)return null;
+    const target=readReviewedBuilderCatalog({id:row.upgradeRevisionId,plans:row.upgradePlans}).find(p=>p.priceId===row.upgradePriceId&&p.key===row.upgradePackageKey);
     const start=row.periodStart?.getTime(),end=row.periodEnd.getTime(),at=row.upgradeAt?.getTime();
-    if(!target||start===undefined||at===undefined||![start,end,at].every(Number.isSafeInteger)||start>at||at>=end||at>now.getTime()||target.unitAmountMinor<=plan.unitAmountMinor||BigInt(target.nativeStorageBytes)!==row.upgradeStorage)return null;
+    if(!target||start===undefined||at===undefined||![start,end,at].every(Number.isSafeInteger)||start>at||at>=end||at>now.getTime()||target.unitAmountMinor<=plan.unitAmountMinor||["basic","intermediate","advanced"].indexOf(target.key)<=["basic","intermediate","advanced"].indexOf(plan.key)||BigInt(target.nativeStorageBytes)<=BigInt(plan.nativeStorageBytes)||BigInt(target.nativeStorageBytes)!==row.upgradeStorage)return null;
     const delta=(BigInt(target.monthlyCreditUnits)-BigInt(plan.monthlyCreditUnits))*BigInt(end-at)/BigInt(end-start);
     if(delta<=0n||delta!==row.upgradeUnits)return null;
-    effective=target;
+    effective=target;effectiveRevisionId=row.upgradeRevisionId;
   }
-  return {packageKey:effective.key, revisionId:row.revisionId, periodEnd:row.periodEnd,
+  return {packageKey:effective.key, revisionId:effectiveRevisionId, periodEnd:row.periodEnd,
     features:BUILDER_V1_ELIGIBLE_FEATURES.filter(feature => effective.features.includes(feature))};
 }
 

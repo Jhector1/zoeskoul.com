@@ -1,4 +1,5 @@
-import {readBuilderCommercialRevision,publishBuilderCommercialRevision} from "./platformBuilderCommercialPolicy";
+import {readBuilderLiveCatalogSelection,resolveBuilderLiveCatalogRevision,publishBuilderLiveCatalog} from "./platformBuilderLiveCatalog";
+import {readBuilderCommercialRevision,publishBuilderCommercialRevision,reviewBuilderCommercialOffers} from "./platformBuilderCommercialPolicy";
 import {readBuilderCapabilityRevision,publishBuilderCapabilityRevision,resolveBuilderCapability} from "./platformCapabilityPolicy";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
@@ -80,6 +81,44 @@ async function localClient(){
  return db;}catch(e){await db.$disconnect();throw e;}
 }
 describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
+ it("activates immutable reviewed catalogs atomically with proposal and head CAS",async()=>{
+  const db=await localClient(),nonce=randomBytes(12).toString("hex"),bootstrap="a".repeat(64);
+  try{
+   const commercial=await readBuilderCommercialRevision(db);
+   const prepare=async(suffix:string)=>{
+    const priceIds=Object.fromEntries(BUILDER_PACKAGE_KEYS.map(key=>[key,`price_${key}_${nonce}_${suffix}`])) as Record<typeof BUILDER_PACKAGE_KEYS[number],string>;
+    const catalog=BUILDER_PACKAGE_KEYS.map(key=>({product:"builder_ai" as const,tier:"subscription" as const,priceId:priceIds[key]}));
+    const prices=BUILDER_PACKAGE_KEYS.map(key=>({id:priceIds[key],active:true,livemode:true,currency:"usd",type:"recurring",billing_scheme:"per_unit",unit_amount:commercial.configuration.paidOffers[key].unitAmountMinor,recurring:{interval:"month",interval_count:1,usage_type:"licensed"},nickname:null}));
+    const plans=reviewBuilderCommercialOffers({revision:commercial,priceIds,catalog,verifiedPrices:prices});
+    const id=createHash("sha256").update(JSON.stringify(plans)).digest("hex");
+    await db.platformBuilderCatalogRevision.create({data:{id,plans:plans.map(p=>({...p,features:[...p.features]}))}});
+    return {id,prices};
+   };
+   expect(await readBuilderLiveCatalogSelection(db)).toBeNull();
+   expect(await resolveBuilderLiveCatalogRevision(db,bootstrap)).toBe(bootstrap);
+   const a=await prepare("first"),b=await prepare("second");
+   const command={client:db,actorId:"isolated-catalog-admin",expectedRevisionId:null,commercialRevisionId:commercial.id,catalogRevisionId:a.id,prices:a.prices};
+   await expect(publishBuilderLiveCatalog({...command,commercialRevisionId:"stale-proposal"})).rejects.toThrow("BUILDER_CAPABILITY_REVISION_CONFLICT");
+   await expect(publishBuilderLiveCatalog({...command,prices:a.prices.map((p,i)=>i===0?{...p,livemode:false}:p)})).rejects.toThrow("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
+   expect(await db.platformBuilderCatalogPriceBinding.count({where:{revisionId:a.id}})).toBe(0);
+   const attempts=await Promise.allSettled([publishBuilderLiveCatalog(command),publishBuilderLiveCatalog(command)]);
+   expect(attempts.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+   const selected=await readBuilderLiveCatalogSelection(db);if(!selected)throw Error("EXPECTED_SELECTION");
+   expect(selected.configuration.catalogRevisionId).toBe(a.id);
+   expect(await resolveBuilderLiveCatalogRevision(db,bootstrap)).toBe(a.id);
+   const oldBindings=await db.platformBuilderCatalogPriceBinding.findMany({where:{revisionId:a.id},orderBy:{priceId:"asc"}});
+   expect(oldBindings).toHaveLength(3);
+   const next={...command,catalogRevisionId:b.id,prices:b.prices};
+   await expect(publishBuilderLiveCatalog(next)).rejects.toThrow("BUILDER_CAPABILITY_REVISION_CONFLICT");
+   expect(await db.platformBuilderCatalogPriceBinding.count({where:{revisionId:b.id}})).toBe(0);
+   const activated=await publishBuilderLiveCatalog({...next,expectedRevisionId:selected.id});
+   expect(await resolveBuilderLiveCatalogRevision(db,bootstrap)).toBe(b.id);
+   expect(await readBuilderLiveCatalogSelection(db)).toEqual(activated);
+   expect(await db.platformBuilderCatalogPriceBinding.findMany({where:{revisionId:a.id},orderBy:{priceId:"asc"}})).toEqual(oldBindings);
+   expect(await db.platformBuilderCatalogPriceBinding.count({where:{revisionId:b.id}})).toBe(3);
+   await expect(db.$executeRaw`UPDATE "PlatformCapabilityPolicyRevision" SET "publishedBy"='forged' WHERE id=${selected.id}`).rejects.toThrow("Capability policy revisions are immutable");
+  }finally{await db.$disconnect();}
+ },90000);
  it("changes future Free grants through a commercial revision while preserving issued monthly lots",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`builder-free-policy-${nonce}`;
   const grantTime=new Date();
@@ -460,12 +499,13 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    expect(await db.aiCreditLedgerEntry.count({where:{userId,kind:"grant"}})).toBe(1);
   }finally{await db.$disconnect();}
  },90000);
- it("settles one differential upgrade atomically, exposes its capability and revokes dependent storage on risk",async()=>{
+ it.each([false,true])("settles one differential upgrade atomically, exposes capability and revokes dependent storage on risk (cross revision: %s)",async(crossRevision)=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),f=fixture(nonce),userId=`builder-upgrade-${nonce}`;
   const now=new Date(Math.floor(Date.now()/1000)*1000), start=new Date(now.getTime()-15*86400000),end=new Date(now.getTime()+15*86400000);
   const e={...evidence(nonce),priceId:f.plans[0]!.priceId,periodStart:start,periodEnd:end,subscriptionPeriodStart:start,subscriptionPeriodEnd:end};
   const monthly={evidence:e,invoicePaymentId:`inpay_${nonce}`,paymentIntentId:`pi_${nonce}`,chargeId:`ch_${nonce}`};
-  const current=f.plans[0]!,target=f.plans[1]!;
+  const nextCatalog=crossRevision?fixture(`${nonce}_next`):f;
+  const current=f.plans[0]!,target=nextCatalog.plans[1]!;
   const expected={userId,customerId:e.customerId,subscriptionId:e.subscriptionId,itemId:`si_${nonce}`,originalInvoiceId:e.invoiceId,productId:`prod_${nonce}`,current,target,periodStart:start.getTime()/1000,periodEnd:end.getTime()/1000,prorationDate:now.getTime()/1000,expectedAmountMinor:500};
   const proof={invoiceId:`in_upgrade_${nonce}`,invoicePaymentId:`inpay_upgrade_${nonce}`,paymentIntentId:`pi_upgrade_${nonce}`,chargeId:`ch_upgrade_${nonce}`,subscriptionId:e.subscriptionId,customerId:e.customerId,itemId:expected.itemId,originalInvoiceId:e.invoiceId,currentPriceId:current.priceId,targetPriceId:target.priceId,amountMinor:500,currency:"usd",periodStart:start,periodEnd:end,prorationDate:now};
   const storage={userId,resource:"build_managed_binary_bytes" as const};
@@ -473,20 +513,21 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
   try{
    await db.platformBuilderCatalogRevision.create({data:{id:f.id,plans:f.plans.map(p=>({...p,features:[...p.features]}))}});
    await bindReviewedBuilderPrices(db,f.id);
+   if(crossRevision){await db.platformBuilderCatalogRevision.create({data:{id:nextCatalog.id,plans:nextCatalog.plans.map(p=>({...p,features:[...p.features]}))}});await bindReviewedBuilderPrices(db,nextCatalog.id);}
    await db.user.create({data:{id:userId,stripeCustomerId:e.customerId}});
    await db.subscription.create({data:{userId,stripeCustomerId:e.customerId,stripeSubscriptionId:e.subscriptionId,status:"active",billingProduct:"builder_ai",priceId:current.priceId,currentPeriodEnd:end}});
    const initial=await fulfillVerifiedBuilderMonthlyCredits({client:db,proof:monthly,now});
    if(initial.kind!=="fulfilled")throw Error("EXPECTED_MONTHLY_FUNDING");
    expect((await readBuilderPaidAccess({client:db,userId,now}))?.packageKey).toBe("basic");
-   await expect(readBuilderUpgradeCommand({client:db,subscriptionId:e.subscriptionId,periodEnd:end,userId,revisionId:f.id})).rejects.toThrow("BUILDER_UPGRADE_COMMAND_REQUIRED");
+   await expect(readBuilderUpgradeCommand({client:db,subscriptionId:e.subscriptionId,periodEnd:end,userId,revisionId:nextCatalog.id})).rejects.toThrow("BUILDER_UPGRADE_COMMAND_REQUIRED");
    await expect(settle()).rejects.toThrow("BUILDER_UPGRADE_COMMAND_REQUIRED");
-   const command={client:db,expected,revisionId:f.id,now};
+   const command={client:db,expected,revisionId:nextCatalog.id,now};
    await expect(reserveBuilderUpgradeCommand({...command,now:new Date(now.getTime()+300001)})).rejects.toThrow("BUILDER_UPGRADE_QUOTE_EXPIRED");
    const attempts=await Promise.allSettled(Array.from({length:4},()=>reserveBuilderUpgradeCommand(command)));
    expect(attempts.filter(a=>a.status==="fulfilled")).toHaveLength(1);
    expect(attempts.filter(a=>a.status==="rejected")).toHaveLength(3);
-   expect(await readBuilderUpgradeCommand({client:db,subscriptionId:e.subscriptionId,periodEnd:end,userId,revisionId:f.id})).toEqual(expected);
-   await expect(readBuilderUpgradeCommand({client:db,subscriptionId:e.subscriptionId,periodEnd:end,userId:"other",revisionId:f.id})).rejects.toThrow("BUILDER_UPGRADE_COMMAND_REQUIRED");
+   expect(await readBuilderUpgradeCommand({client:db,subscriptionId:e.subscriptionId,periodEnd:end,userId,revisionId:nextCatalog.id})).toEqual(expected);
+   await expect(readBuilderUpgradeCommand({client:db,subscriptionId:e.subscriptionId,periodEnd:end,userId:"other",revisionId:nextCatalog.id})).rejects.toThrow("BUILDER_UPGRADE_COMMAND_REQUIRED");
    await expect(db.platformBuilderUpgradeCommand.update({where:{originalInvoiceId:e.invoiceId},data:{amountMinor:1n}})).rejects.toThrow("Builder upgrade payment evidence cannot be modified or deleted");
    await expect(settle()).rejects.toThrow("BUILDER_UPGRADE_OWNERSHIP_INVALID");
    await db.subscription.update({where:{stripeSubscriptionId:e.subscriptionId},data:{priceId:target.priceId}});
@@ -502,7 +543,7 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    expect(await db.aiCreditLot.findUnique({where:{id:initial.id}})).toMatchObject({grantedUnits:500000n,availableUnits:500000n});
    expect(await db.aiCreditLedgerEntry.count({where:{userId,kind:"grant"}})).toBe(2);
    expect(await db.platformBuilderPeriodPayment.count({where:{subscriptionId:e.subscriptionId}})).toBe(1);
-   expect((await readBuilderPaidAccess({client:db,userId,now}))?.packageKey).toBe("intermediate");
+   expect(await readBuilderPaidAccess({client:db,userId,now})).toMatchObject({packageKey:"intermediate",revisionId:nextCatalog.id});
    const capacity=await readPlatformResourceCapacity(db,storage,async()=>{throw Error("EXPECTED_INITIALIZED_STORAGE_ACCOUNT");});
    expect(capacity.capacity).toMatchObject({included:target.nativeStorageBytes,limit:target.nativeStorageBytes});
    await expect(fulfillVerifiedBuilderUpgrade({client:db,proof:{...proof,invoiceId:`in_conflict_${nonce}`},expected,now})).rejects.toThrow("BUILDER_UPGRADE_PERIOD_ALREADY_CHANGED");
@@ -517,19 +558,21 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
   }finally{await db.$disconnect();}
  },90000);
 
- it("serializes ordinary paid downgrades with upgrades without modifying existing funding",async()=>{
+ it.each([false,true])("serializes paid downgrades with upgrades without modifying existing funding (cross revision: %s)",async(crossRevision)=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),f=fixture(nonce),userId=`builder-downgrade-${nonce}`;
   const now=new Date(Math.floor(Date.now()/1000)*1000),start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)),end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1));
   // Use a deterministic mid-period observation rather than depending on today's renewal hour.
-  const at=new Date(start.getTime()+14*86400000),current=f.plans[1]!,lower=f.plans[0]!,higher=f.plans[2]!;
+  const nextCatalog=crossRevision?fixture(`${nonce}_next`):f;
+  const at=new Date(start.getTime()+14*86400000),current=f.plans[1]!,lower=nextCatalog.plans[0]!,higher=nextCatalog.plans[2]!;
   const e={...evidence(nonce),priceId:current.priceId,amountDueMinor:current.unitAmountMinor,amountPaidMinor:current.unitAmountMinor,periodStart:start,periodEnd:end,subscriptionPeriodStart:start,subscriptionPeriodEnd:end};
   const monthly={evidence:e,invoicePaymentId:`inpay_${nonce}`,paymentIntentId:`pi_${nonce}`,chargeId:`ch_${nonce}`};
   const scope={userId,customerId:e.customerId,subscriptionId:e.subscriptionId,itemId:`si_${nonce}`,periodStart:start.getTime()/1000,periodEnd:end.getTime()/1000};
-  const downgrade={client:db,now:at,expected:{...scope,currentPriceId:current.priceId,targetPriceId:lower.priceId,revisionId:f.id,latestInvoiceId:e.invoiceId,targetAmountMinor:lower.unitAmountMinor}};
-  const upgrade={client:db,now:at,revisionId:f.id,expected:{...scope,originalInvoiceId:e.invoiceId,productId:`prod_${nonce}`,current,target:higher,prorationDate:at.getTime()/1000,expectedAmountMinor:500}};
+  const downgrade={client:db,now:at,expected:{...scope,currentPriceId:current.priceId,targetPriceId:lower.priceId,revisionId:nextCatalog.id,latestInvoiceId:e.invoiceId,targetAmountMinor:lower.unitAmountMinor}};
+  const upgrade={client:db,now:at,revisionId:nextCatalog.id,expected:{...scope,originalInvoiceId:e.invoiceId,productId:`prod_${nonce}`,current,target:higher,prorationDate:at.getTime()/1000,expectedAmountMinor:500}};
   try{
    await db.platformBuilderCatalogRevision.create({data:{id:f.id,plans:f.plans.map(p=>({...p,features:[...p.features]}))}});
    await bindReviewedBuilderPrices(db,f.id);
+   if(crossRevision){await db.platformBuilderCatalogRevision.create({data:{id:nextCatalog.id,plans:nextCatalog.plans.map(p=>({...p,features:[...p.features]}))}});await bindReviewedBuilderPrices(db,nextCatalog.id);}
    await db.user.create({data:{id:userId,stripeCustomerId:e.customerId}});
    await db.subscription.create({data:{userId,stripeCustomerId:e.customerId,stripeSubscriptionId:e.subscriptionId,status:"active",billingProduct:"builder_ai",priceId:current.priceId,currentPeriodEnd:end}});
    await fulfillVerifiedBuilderMonthlyCredits({client:db,proof:monthly,now:at});
@@ -538,7 +581,7 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    expect((await db.platformBuilderUpgradeCommand.count({where:{originalInvoiceId:e.invoiceId}}))+(await db.platformBuilderDowngradeCommand.count({where:{originalInvoiceId:e.invoiceId}}))).toBe(1);
    await expect(reserveBuilderDowngradeCommand(downgrade)).rejects.toThrow();
    await expect(reserveBuilderUpgradeCommand(upgrade)).rejects.toThrow();
-   expect((await readBuilderPaidAccess({client:db,userId,now:at}))?.packageKey).toBe("intermediate");
+   expect(await readBuilderPaidAccess({client:db,userId,now:at})).toMatchObject({packageKey:"intermediate",revisionId:f.id});
    expect(await db.aiCreditLot.count({where:{userId}})).toBe(1);
    expect(await db.subscription.findUnique({where:{stripeSubscriptionId:e.subscriptionId}})).toMatchObject({priceId:current.priceId,currentPeriodEnd:end});
    if(await db.platformBuilderDowngradeCommand.findUnique({where:{originalInvoiceId:e.invoiceId}}))await expect(db.platformBuilderDowngradeCommand.delete({where:{originalInvoiceId:e.invoiceId}})).rejects.toThrow("Builder upgrade payment evidence cannot be modified or deleted");

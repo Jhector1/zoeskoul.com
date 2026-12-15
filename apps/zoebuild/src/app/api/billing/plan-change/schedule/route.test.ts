@@ -20,7 +20,8 @@ describe("paid downgrade UI boundary",()=>{
 
 it("uses the canonical live catalog for downgrade admission, never stale local flags",async()=>{
  for(const [key,value] of Object.entries({NODE_ENV:"production",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:"b".repeat(64)}))vi.stubEnv(key,value);
- expect((await POST(req())).status).toBe(202);expect(m.schedule).toHaveBeenCalledOnce();
+ expect((await POST(req())).status).toBe(400);
+ expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(202);expect(m.schedule).toHaveBeenCalledOnce();
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);{const denied=await POST(req());expect(denied.status).toBe(503);expect(await denied.json()).toEqual({code:"BUILDER_DOWNGRADE_UNAVAILABLE"});}expect(m.schedule).toHaveBeenCalledOnce();
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID","b".repeat(64));
  expect((await GET(new Request(url))).status).toBe(200);expect(m.read).toHaveBeenCalledWith("tester");

@@ -22,7 +22,7 @@ export function projectBuilderUpgradeSettlement(input:Readonly<{
     p.subscriptionId!==e.subscriptionId||p.customerId!==e.customerId||p.itemId!==e.itemId||p.originalInvoiceId!==e.originalInvoiceId||
     p.currentPriceId!==e.current.priceId||p.targetPriceId!==e.target.priceId||p.amountMinor!==e.expectedAmountMinor||
     p.currency!==e.current.currency||p.currency!==e.target.currency||!Number.isSafeInteger(p.amountMinor)||p.amountMinor<=0||
-    e.target.unitAmountMinor<=e.current.unitAmountMinor) throw Error("BUILDER_UPGRADE_SETTLEMENT_INVALID");
+    ["basic","intermediate","advanced"].indexOf(e.target.key)<=["basic","intermediate","advanced"].indexOf(e.current.key)||e.target.unitAmountMinor<=e.current.unitAmountMinor) throw Error("BUILDER_UPGRADE_SETTLEMENT_INVALID");
   const quantities=[e.current.monthlyCreditUnits,e.target.monthlyCreditUnits,e.current.nativeStorageBytes,e.target.nativeStorageBytes];
   if(quantities.some(v=>!(/^[1-9][0-9]{0,18}$/).test(v)))throw Error("BUILDER_UPGRADE_SETTLEMENT_INVALID");
   const currentUnits=positiveInteger(e.current.monthlyCreditUnits,"CURRENT_UNITS"),targetUnits=positiveInteger(e.target.monthlyCreditUnits,"TARGET_UNITS");
@@ -59,9 +59,8 @@ export async function fulfillVerifiedBuilderUpgrade(input:Readonly<{
     const subscription=await tx.subscription.findUnique({where:{stripeSubscriptionId:p.subscriptionId},include:{user:{select:{stripeCustomerId:true}}}});
     if(owners.length!==1||owners[0]?.userId!==e.userId||!subscription||subscription.userId!==e.userId||subscription.billingProduct!=="builder_ai"||subscription.status!=="active"||subscription.priceId!==p.targetPriceId||subscription.stripeCustomerId!==p.customerId||subscription.user.stripeCustomerId!==p.customerId||subscription.currentPeriodEnd?.getTime()!==p.periodEnd.getTime())throw Error("BUILDER_UPGRADE_OWNERSHIP_INVALID");
     const [currentBinding,targetBinding]=await Promise.all([p.currentPriceId,p.targetPriceId].map(priceId=>tx.platformBuilderCatalogPriceBinding.findUnique({where:{priceId},include:{revision:true}})));
-    if(!currentBinding||!targetBinding||currentBinding.revisionId!==targetBinding.revisionId)throw Error("BUILDER_UPGRADE_BINDING_INVALID");
-    const plans=readReviewedBuilderCatalog(currentBinding.revision);
-    const current=plans.find(x=>x.priceId===p.currentPriceId&&x.key===currentBinding.packageKey),target=plans.find(x=>x.priceId===p.targetPriceId&&x.key===targetBinding.packageKey);
+    if(!currentBinding||!targetBinding)throw Error("BUILDER_UPGRADE_BINDING_INVALID");
+    const current=readReviewedBuilderCatalog(currentBinding.revision).find(x=>x.priceId===p.currentPriceId&&x.key===currentBinding.packageKey),target=readReviewedBuilderCatalog(targetBinding.revision).find(x=>x.priceId===p.targetPriceId&&x.key===targetBinding.packageKey);
     if(!current||!target||!isDeepStrictEqual(current,e.current)||!isDeepStrictEqual(target,e.target)||original.amountMinor!==BigInt(current.unitAmountMinor)||original.lot.grantedUnits!==BigInt(current.monthlyCreditUnits))throw Error("BUILDER_UPGRADE_BINDING_INVALID");
     const originalStorage=await tx.platformResourceGrant.findUnique({where:{sourceKey:`builder-storage-period:${original.lotId}`}});
     if(!originalStorage||originalStorage.userId!==e.userId||originalStorage.resource!=="build_managed_binary_bytes"||originalStorage.revokedAt||originalStorage.units!==BigInt(current.nativeStorageBytes)||originalStorage.startsAt.getTime()!==p.periodStart.getTime()||originalStorage.endsAt?.getTime()!==p.periodEnd.getTime())throw Error("BUILDER_UPGRADE_ORIGINAL_STORAGE_INVALID");

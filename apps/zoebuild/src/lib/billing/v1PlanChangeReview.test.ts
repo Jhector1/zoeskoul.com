@@ -61,3 +61,10 @@ it("uses the selected live catalog for paid plan changes without enabling the te
  expect(builderDowngradeConfirmationAllowed("tester",live)).toBe(true);expect(builderDowngradeConfirmationAllowed("tester",{...live,ZOEBUILD_V1_LIVE_REVISION_ID:undefined})).toBe(false);
  expect(builderPlanChangeRevision("",live)).toBeNull();expect(builderUpgradeConfirmationAllowed("tester",{...live,ZOEBUILD_V1_LIVE_REVISION_ID:undefined})).toBe(false);
 });
+
+it("refuses a cross-revision target whose allowances or price reverse the requested tier direction",()=>{
+ const current=plans[0]!,target={...plans[1]!,priceId:"price_new_intermediate"};
+ expect(projectV1PlanChangeReview({current,target:"intermediate",plans:[current,target,plans[2]!],now,periodEnd}).direction).toBe("upgrade");
+ for(const change of [{unitAmountMinor:1000},{monthlyCreditUnits:"400000"},{nativeStorageBytes:current.nativeStorageBytes}])
+  expect(()=>projectV1PlanChangeReview({current,target:"intermediate",plans:[current,{...target,...change},plans[2]!],now,periodEnd})).toThrow("BUILDER_PLAN_CHANGE_INVALID");
+});

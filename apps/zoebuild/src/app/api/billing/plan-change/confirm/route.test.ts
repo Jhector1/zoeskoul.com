@@ -19,6 +19,7 @@ describe("test upgrade confirmation",()=>{
 
 it("admits the authenticated route with an explicit production catalog, not a test flag",async()=>{
  for(const [key,value] of Object.entries({NODE_ENV:"production",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"123",UPSTASH_REDIS_REST_URL:"https://redis.example",UPSTASH_REDIS_REST_TOKEN:"fixture",LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture",ZOEBUILD_V1_LIVE_REVISION_ID:"b".repeat(64),ZOEBUILD_V1_TEST_UPGRADE_CONFIRM:""}))vi.stubEnv(key,value);
- expect((await POST(req())).status).toBe(202);expect(m.confirm).toHaveBeenCalledOnce();
+ expect((await POST(req())).status).toBe(400);
+ expect((await POST(req({...payload,reviewBinding:"c".repeat(64)}))).status).toBe(202);expect(m.confirm).toHaveBeenCalledOnce();
  vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID",undefined);{const denied=await POST(req());expect(denied.status).toBe(503);expect(await denied.json()).toEqual({code:"BUILDER_UPGRADE_CONFIRM_UNAVAILABLE"});}expect(m.confirm).toHaveBeenCalledOnce();
 });

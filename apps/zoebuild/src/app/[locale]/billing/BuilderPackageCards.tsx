@@ -73,12 +73,12 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
   confirmationLock.current=true;setConfirming(true);setReviewError("");
   try{
    if(review.direction==="downgrade"){
-    const response=await fetch("/api/billing/plan-change/schedule",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({current:review.current,target:review.target,periodEnd:review.currentPeriodEnd,monthlyAmountMinor:review.targetMonthlyAmountMinor})});
+    const response=await fetch("/api/billing/plan-change/schedule",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({current:review.current,target:review.target,periodEnd:review.currentPeriodEnd,monthlyAmountMinor:review.targetMonthlyAmountMinor,...(review.reviewBinding?{reviewBinding:review.reviewBinding}:{})})});
     const data=await response.json();
     if(response.status!==202||data.kind!=="scheduled"||data.current!==review.current||data.target!==review.target||data.effectiveAt!==review.currentPeriodEnd||data.nextAmountMinor!==review.targetMonthlyAmountMinor||data.currency!==review.currency)throw Error("UNKNOWN_OUTCOME");
     setSchedule(data);setConfirmationStatus("Downgrade scheduled. Your current plan stays active until renewal.");return;
    }
-   const response=await fetch("/api/billing/plan-change/confirm",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({current:review.current,target:review.target,...review.upgradeProration})});
+   const response=await fetch("/api/billing/plan-change/confirm",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({current:review.current,target:review.target,...review.upgradeProration,...(review.reviewBinding?{reviewBinding:review.reviewBinding}:{})})});
    const data=await response.json();
    if(response.status===409&&data.code==="BUILDER_UPGRADE_QUOTE_STALE"){
     confirmationLock.current=false;setReview(null);setReviewError("Quote expired or changed. Review the new amount before confirming.");return;

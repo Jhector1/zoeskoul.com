@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "@zoeskoul/db";
+import type { Prisma, PrismaClient } from "@zoeskoul/db";
 
 // A stable feature vocabulary, not an authorization or a commercial catalog.
 export const BUILDER_CAPABILITY_KEYS = ["chat", "website", "image", "video", "full_stack", "database", "publish", "custom_domain", "team", "advanced_deploy", "ai_edit", "live_preview"] as const;
@@ -42,16 +42,22 @@ export function resolveBuilderCapability(input:{configuration:BuilderCapabilityC
 }
 /** Shared revision store for server-owned policy families. Callers select a
  * fixed product key and a strict parser, never a browser-controlled table or key. */
-export type BuilderPolicyProduct="builder_ai"|"builder_commercial"|"builder_credit_topup";
+export type BuilderPolicyProduct="builder_ai"|"builder_commercial"|"builder_credit_topup"|"builder_live_catalog";
 export type PolicyRevision<T>=Readonly<{id:string;configuration:T}>;
 export type PolicyHistoryEntry<T>=PolicyRevision<T>&Readonly<{publishedBy:string;createdAt:string}>;
-export async function readPolicyRevision<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
+export async function readOptionalPolicyRevision<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>|null> {
   const rows=await client.$queryRaw<Array<{id:string;configuration:unknown}>>`
     SELECT r.id,r.configuration FROM "PlatformCapabilityPolicyHead" h
-    JOIN "PlatformCapabilityPolicyRevision" r ON r.product=h.product AND r.id=h."revisionId"
+    LEFT JOIN "PlatformCapabilityPolicyRevision" r ON r.product=h.product AND r.id=h."revisionId"
     WHERE h.product=${product}`;
+  if(rows.length===0)return null;
   if(rows.length!==1 || !rows[0]?.id) throw Error("BUILDER_CAPABILITY_POLICY_UNAVAILABLE");
   return {id:rows[0].id,configuration:parse(rows[0].configuration)};
+}
+export async function readPolicyRevision<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
+  const revision=await readOptionalPolicyRevision(client,product,parse);
+  if(!revision)throw Error("BUILDER_CAPABILITY_POLICY_UNAVAILABLE");
+  return revision;
 }
 export async function listPolicyHistory<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyHistoryEntry<T>[]> {
   const rows=await client.$queryRaw<Array<{id:string;configuration:unknown;publishedBy:string;createdAt:Date}>>`
@@ -62,17 +68,20 @@ export async function listPolicyHistory<T>(client:Pick<PrismaClient,"$queryRaw">
 /** Trusted server service only. Authorization belongs to the existing Admin
  * caller; the CAS and transaction preserve history and prevent lost updates. */
 export async function publishPolicyRevision<T>(input:{client:PrismaClient;expectedRevisionId:string|null;actorId:string;configuration:unknown},product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
+  return input.client.$transaction(tx=>publishPolicyRevisionInTransaction({...input,client:tx},product,parse));
+}
+/** Reuse the same CAS within a caller's existing atomic publication. */
+export async function publishPolicyRevisionInTransaction<T>(input:{client:Prisma.TransactionClient;expectedRevisionId:string|null;actorId:string;configuration:unknown},product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>> {
   const configuration=parse(input.configuration);
   if((input.expectedRevisionId!==null&&(!input.expectedRevisionId.trim()||input.expectedRevisionId.length>64)) || !input.actorId.trim() || input.actorId.length>160) throw Error("BUILDER_CAPABILITY_PUBLICATION_INVALID");
   const id=randomUUID();
-  return input.client.$transaction(async tx=>{
+  const tx=input.client;
     await tx.$executeRaw`INSERT INTO "PlatformCapabilityPolicyRevision" (id,product,configuration,"publishedBy") VALUES (${id},${product},${JSON.stringify(configuration)}::jsonb,${input.actorId})`;
     const updated=input.expectedRevisionId===null
       ? await tx.$executeRaw`INSERT INTO "PlatformCapabilityPolicyHead" (product,"revisionId") VALUES (${product},${id}) ON CONFLICT (product) DO NOTHING`
       : await tx.$executeRaw`UPDATE "PlatformCapabilityPolicyHead" SET "revisionId"=${id} WHERE product=${product} AND "revisionId"=${input.expectedRevisionId}`;
     if(updated!==1) throw Error("BUILDER_CAPABILITY_REVISION_CONFLICT");
     return {id,configuration};
-  });
 }
 /** Single coherent active revision read; no mutable process cache. */
 export function readBuilderCapabilityRevision(client:Pick<PrismaClient,"$queryRaw">):Promise<BuilderCapabilityRevision> {

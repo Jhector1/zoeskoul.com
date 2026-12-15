@@ -4,6 +4,7 @@ import "./builderBillingPlans.css";
 import {BuilderCreditTopUpManager} from "./BuilderCreditTopUpManager";
 import { BuilderCapabilityManager } from "./BuilderCapabilityManager";
 import {BuilderCommercialManager} from "./BuilderCommercialManager";
+import {BuilderLiveCatalogManager} from "./BuilderLiveCatalogManager";
 
 const keys=["basic","intermediate","advanced"] as const;
 type Draft={key:typeof keys[number];priceId:string;monthlyCredits:string;nativeStorageBytes:string};
@@ -45,6 +46,7 @@ export function BuilderBillingPlansPage({apiOrigin}:{apiOrigin:string}) {
   <BuilderCommercialManager apiOrigin={apiOrigin}/>
   <BuilderCapabilityManager apiOrigin={apiOrigin}/>
   <BuilderCreditTopUpManager apiOrigin={apiOrigin}/>
+  <BuilderLiveCatalogManager apiOrigin={apiOrigin} revisions={revisions}/>
   <h2>Reviewed revisions</h2>{revisions.length===0?<p>No saved revisions.</p>:revisions.map(r=><div className="builder-plan-revision" key={r.id}><small>{new Date(r.createdAt).toLocaleString()} · Draft</small>{r.plans.map(p=><div key={p.key}><strong>{p.label}</strong> · {p.unitAmountMinor} minor units {p.currency.toUpperCase()} / month · {p.monthlyCredits} credits · {storageLabel(p.nativeStorageBytes)} <small>{p.features.join(", ")}</small></div>)}</div>)}
  </section>;
 }

@@ -28,9 +28,9 @@ export async function POST(request:Request){
  try{const raw=await request.text();if(new TextEncoder().encode(raw).length>1024)return json({code:"REQUEST_TOO_LARGE"},413);body=JSON.parse(raw);}catch{return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);}
  if(!body||typeof body!=="object"||Array.isArray(body))return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);
  const p=body as Record<string,unknown>;
- if(Object.keys(p).sort().join(",")!=="current,monthlyAmountMinor,periodEnd,target"||!isPlanChangeTarget(p.current)||!isPlanChangeTarget(p.target)||!paidDowngradeTarget(p.current,p.target)||typeof p.monthlyAmountMinor!=="number"||!Number.isSafeInteger(p.monthlyAmountMinor)||p.monthlyAmountMinor<=0||typeof p.periodEnd!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/.test(p.periodEnd)||!Number.isFinite(Date.parse(p.periodEnd)))return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);
+ if(Object.keys(p).sort().join(",")!==(process.env.NODE_ENV==="production"?"current,monthlyAmountMinor,periodEnd,reviewBinding,target":"current,monthlyAmountMinor,periodEnd,target")||(process.env.NODE_ENV==="production"&&(typeof p.reviewBinding!=="string"||! /^[a-f0-9]{64}$/.test(p.reviewBinding)))||!isPlanChangeTarget(p.current)||!isPlanChangeTarget(p.target)||!paidDowngradeTarget(p.current,p.target)||typeof p.monthlyAmountMinor!=="number"||!Number.isSafeInteger(p.monthlyAmountMinor)||p.monthlyAmountMinor<=0||typeof p.periodEnd!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/.test(p.periodEnd)||!Number.isFinite(Date.parse(p.periodEnd)))return json({code:"BUILDER_DOWNGRADE_REQUEST_INVALID"},400);
  try{
-  const result=await scheduleBuilderV1Downgrade({userId:a.userId,target:p.target,expectedCurrent:p.current,expectedPeriodEnd:p.periodEnd,expectedMonthlyMinor:p.monthlyAmountMinor});
+  const result=await scheduleBuilderV1Downgrade({userId:a.userId,target:p.target,expectedCurrent:p.current,expectedPeriodEnd:p.periodEnd,expectedMonthlyMinor:p.monthlyAmountMinor,...(typeof p.reviewBinding==="string"?{reviewBinding:p.reviewBinding}:{})});
   // No raw Stripe IDs in the public response.
   return json({kind:result.kind,current:result.current,target:result.target,effectiveAt:result.effectiveAt,nextAmountMinor:result.nextAmountMinor,currency:"usd"},202);
  }catch{return json({code:"BUILDER_DOWNGRADE_CHECK_STATUS_NO_RETRY"},409);}

@@ -139,3 +139,30 @@ export const BUILDER_PACKAGE_FEATURES = Object.freeze({
   intermediate: Object.freeze(["website", "image", "publish", "custom_domain", "video", "full_stack", "database"] as const),
   advanced: Object.freeze(["website", "image", "publish", "custom_domain", "video", "full_stack", "database", "team", "advanced_deploy"] as const),
 });
+
+type Binding=Readonly<{priceId:string;revisionId:string;packageKey:string}>;
+export type LiveBuilderPrice=Readonly<{id:string;active:boolean;livemode:boolean;currency:string;unit_amount:number|null;
+  lookup_key?:string|null;metadata?:Readonly<Record<string,string>>|null;type:string;billing_scheme:string;
+  recurring:Readonly<{interval:string;interval_count:number;usage_type:string}>|null}>;
+const deny=():never=>{throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");};
+/** All three packages must agree, not just the price requested by the browser.
+ * readReviewedBuilderCatalog has already verified the snapshot digest. The
+ * provider adapter independently verifies each Stripe product allowlist entry. */
+export function assertLiveBuilderCatalog(input:Readonly<{revisionId:string;plans:readonly ReviewedBuilderPackage[];
+  bindings:readonly Binding[];prices:readonly LiveBuilderPrice[]}>):void {
+  const {revisionId,plans,bindings,prices}=input;
+  if(!/^[a-f0-9]{64}$/.test(revisionId)||plans.length!==3||bindings.length!==3||prices.length!==3||
+    new Set(plans.map(p=>p.key)).size!==3||new Set(plans.map(p=>p.priceId)).size!==3||
+    !["basic","intermediate","advanced"].every(k=>plans.some(p=>p.key===k)))deny();
+  for(const plan of plans){
+    const matches=bindings.filter(b=>b.priceId===plan.priceId);
+    const provider=prices.filter(p=>p.id===plan.priceId);
+    if(matches.length!==1||matches[0]?.revisionId!==revisionId||matches[0]?.packageKey!==plan.key||provider.length!==1)deny();
+    const price=provider[0]!;
+    if(price.lookup_key?.startsWith("zoebuild_v1_test_draft_")||price.metadata?.zoebuild_release==="v1-test-draft")deny();
+    if(price.active!==true||price.livemode!==true||price.type!=="recurring"||price.billing_scheme!=="per_unit"||
+      price.recurring?.usage_type!=="licensed"||price.recurring.interval!=="month"||price.recurring.interval_count!==1||
+      plan.interval!=="month"||plan.intervalCount!==1||plan.currency!=="usd"||plan.currency!==price.currency||
+      !Number.isSafeInteger(plan.unitAmountMinor)||plan.unitAmountMinor<=0||price.unit_amount!==plan.unitAmountMinor)deny();
+  }
+}
