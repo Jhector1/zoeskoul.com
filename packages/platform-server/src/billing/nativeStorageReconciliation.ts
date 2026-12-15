@@ -10,7 +10,19 @@ const unsigned = (value: string) => {
 
 /** A read-only proposal for reconciliation. Never use this result to admit
  * writes or release reservations. No claim about orphan or publish bytes. */
+type RecordedSnapshot=Pick<Snapshot,"capacity"|"inventory"|"records"|"reservations"|"mediaJobs"|"mediaVariants">;
 export async function inspectNativeStorageReconciliation(input: {ownerId:string;snapshot:Snapshot;stat:Stat}) {
+  return reconcileRecordedStorage(input);
+}
+
+/** The same owner/object/hold matching rules, without any remote requests.
+ * This is a conservative recorded-byte admission floor, not a complete R2
+ * inventory or permission to release a reservation. */
+export async function recordedNativeStorageAdmissionFloor(input:{ownerId:string;snapshot:RecordedSnapshot}) {
+  const result=await reconcileRecordedStorage(input);
+  return {used:BigInt(result.conservativeUsedBytes),reserved:BigInt(result.conservativeReservedBytes)};
+}
+async function reconcileRecordedStorage(input: {ownerId:string;snapshot:RecordedSnapshot;stat?:Stat}) {
   const {ownerId,snapshot,stat}=input;
   if (!/^[A-Za-z0-9_-]{4,128}$/.test(ownerId)) throw Error("NATIVE_STORAGE_OWNER_INVALID");
   const groups = new Map<string, Snapshot["records"]>();
@@ -128,6 +140,7 @@ export async function inspectNativeStorageReconciliation(input: {ownerId:string;
     // from this floor; its entire maximum is already counted as reserved.
     const coveredByReservation=Boolean((held||originalHeld||variantHeld) && rows.length===1);
     if(!coveredByReservation)retainedFloor+=first.bytes;
+    if (!stat) continue; // Admission uses only recorded bytes and exact holds.
     // Sequential bounded HEAD calls; no materialization of payload bytes.
     let actual:bigint|null;
     try {actual=await stat(key);} catch {issue("REMOTE_METADATA_UNAVAILABLE");continue;}

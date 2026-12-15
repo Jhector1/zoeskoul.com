@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from "vitest";
-import {inspectNativeStorageReconciliation,inspectNativeSupplementalStorage} from "./nativeStorageReconciliation";
+import {inspectNativeStorageReconciliation,inspectNativeSupplementalStorage,recordedNativeStorageAdmissionFloor} from "./nativeStorageReconciliation";
 import {meteredMediaVariantOperation,METERED_MEDIA_VARIANT_MAX_BYTES,type readNativeStorageReconciliationSnapshot} from "./platformResourceLedger";
 type Snapshot=Awaited<ReturnType<typeof readNativeStorageReconciliationSnapshot>>;
 const sha="a".repeat(64),owner="owner_test",buildId="build_test";
@@ -8,6 +8,14 @@ const row=(id:string,bytes:bigint,kind:string,intentId:string|null=null,state:st
 function fixture(){return {capacity:{used:"100",reserved:"50",limit:"1000"},inventory:{retainedDatabaseBytes:"20",categories:{applicationData:"0"}},records:[row("original_a",100n,"intent","a","committed"),row("original_a",100n,"gallery"),row("original_b",50n,"intent","b","pending"),row("original_c",25n,"gallery")],reservations:[{operationKey:"a",state:"settled",maximumUnits:100n,settledUnits:100n},{operationKey:"b",state:"reserved",maximumUnits:50n,settledUnits:0n}]} as unknown as Snapshot;}
 const stat=async(k:string)=>k===key("original_a")?100n:k===key("original_b")?50n:25n;
 describe("native storage reconciliation",()=>{
+ it("uses the same conservative recorded-byte floor without any remote metadata",async()=>{
+   const s=fixture();
+   expect(await recordedNativeStorageAdmissionFloor({ownerId:owner,snapshot:s})).toEqual({used:145n,reserved:50n});
+   s.capacity.used="110";s.capacity.reserved="40";
+   expect(await recordedNativeStorageAdmissionFloor({ownerId:owner,snapshot:s})).toEqual({used:155n,reserved:50n});
+   s.records.push(row("original_b",50n,"gallery"));
+   expect(await recordedNativeStorageAdmissionFloor({ownerId:owner,snapshot:s})).toEqual({used:205n,reserved:50n});
+ });
  it("counts shared objects once and does not charge pending objects twice",async()=>{
    const read=vi.fn(stat); const result=await inspectNativeStorageReconciliation({ownerId:owner,snapshot:fixture(),stat:read});
    expect(read).toHaveBeenCalledTimes(3);expect(result).toMatchObject({issues:{},candidateUsedBytes:"145",candidateCommittedBytes:"195",candidateAvailableBytes:"805",verifiedPendingBytes:"50",verifiedGalleryOnlyBytes:"25",quotaActivationAuthorized:false});

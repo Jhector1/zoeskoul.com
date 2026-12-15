@@ -6,7 +6,7 @@ import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { freezeAiCreditWalletForVerifiedStripeRisk, reserveAiCredits, reserveAiCreditsInTransaction, settleAiCredits, settleAiCreditsInTransaction, releaseUnusedAiReservation, fundBuilderFreeMonth, readBuilderFreeMonth, grantAiCreditLot, assertBuilderFreeCheckoutRecovery } from "../ai-credits/aiCreditLedger";
-import { readPlatformResourceCapacity, reservePlatformResource } from "./platformResourceLedger";
+import { readPlatformResourceCapacity, reservePlatformResource, readNativeRetainedStorageInventory, reservePlatformResourceInTransaction, finishPlatformResourceInTransaction, MANAGED_BINARY_RESOURCE } from "./platformResourceLedger";
 import { recordVerifiedBuilderPaymentRisk } from "./platformBuilderPaymentRiskBarrier";
 import { readBuilderPaidAccess, builderPaidFeatureAllowed } from "./platformBuilderPaidAccess";
 import { reserveBuilderUpgradeCommand,readBuilderUpgradeCommand,reserveBuilderDowngradeCommand } from "./platformBuilderUpgradeCommand";
@@ -81,6 +81,46 @@ async function localClient(){
  return db;}catch(e){await db.$disconnect();throw e;}
 }
 describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
+ it.runIf(process.env.RESOURCE_PG_ACCEPTANCE==="ISOLATED_DISPOSABLE")("enforces recorded retained storage on new media reservations without rewriting usage or denying settlement",async()=>{
+  const db=await localClient(),id=randomUUID(),owner=`retained-${id}`,code=`code-${id}`,build=`build-${id}`;
+  const rollback=new Error("RETAINED_ADMISSION_FIXTURE_ROLLBACK");
+  const prior=process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION;
+  try{
+   process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION="1";
+   await expect(db.$transaction(async tx=>{
+    await tx.user.create({data:{id:owner}});
+    await tx.codeProject.create({data:{id:code,ownerId:owner,title:"Retained admission fixture",language:"web",workspace:{note:"é"}}});
+    await tx.buildProject.create({data:{id:build,codeProjectId:code}});
+    await tx.codeProjectRevision.create({data:{projectId:code,version:1,snapshot:{note:"old"}}});
+    const scope={userId:owner,resource:MANAGED_BINARY_RESOURCE};
+    await tx.platformResourceAccount.create({data:{...scope,includedUnits:1000n,usedUnits:100n,meteredAt:new Date()}});
+    const sha256="c".repeat(64),key=(asset:string)=>`project-media/${owner}/${build}/${asset}/${sha256}`;
+    for(const [asset,state,byteLength] of [[`retained-${id}`,"committed",100],[`pending-${id}`,"pending",50]] as const){
+     await tx.buildManagedBinaryUploadIntent.create({data:{assetId:asset,buildProjectId:build,ownerId:owner,plannedBaseVersion:1,objectKey:key(asset),sha256,mimeType:"image/png",byteLength,state}});
+     await tx.platformResourceReservation.create({data:{...scope,operationKey:asset,maximumUnits:BigInt(byteLength),settledUnits:state==="committed"?BigInt(byteLength):0n,state:state==="committed"?"settled":"reserved",...(state==="committed"?{finishedAt:new Date()}: {})}});
+    }
+    for(const [asset,byteLength] of [[`retained-${id}`,100n],[`legacy-${id}`,25n]] as const){
+     await tx.buildMediaAsset.create({data:{id:`gallery-${asset}`,buildProjectId:build,ownerId:owner,objectKey:key(asset),sha256,kind:"image",origin:"uploaded",visibility:"private",state:"ready",mimeType:"image/png",byteLength}});
+    }
+    const scoped={$transaction:(fn:(t:typeof tx)=>Promise<unknown>)=>fn(tx)} as unknown as typeof db;
+    const snapshot=await readNativeRetainedStorageInventory(scoped,owner),dbBytes=BigInt(snapshot.inventory.retainedDatabaseBytes);
+    expect(dbBytes).toBeGreaterThan(0n);
+    const used=dbBytes+125n,remaining=1000n-used-50n;
+    expect(snapshot.capacity).toMatchObject({used:used.toString(),reserved:"50",remaining:remaining.toString()});
+    expect((await readPlatformResourceCapacity(scoped,scope,async()=>{throw Error("UNEXPECTED_INITIALIZATION");})).capacity).toEqual(snapshot.capacity);
+    expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"over",maximumUnits:remaining+1n})).toMatchObject({kind:"capacity_required",shortfall:"1"});
+    expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"exact",maximumUnits:remaining})).toMatchObject({kind:"reserved"});
+    expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"exact",maximumUnits:remaining})).toMatchObject({kind:"existing"});
+    expect(await reservePlatformResourceInTransaction(tx,{...scope,operationKey:"new",maximumUnits:1n})).toMatchObject({kind:"capacity_required"});
+    expect(await finishPlatformResourceInTransaction(tx,{...scope,operationKey:"exact",outcome:"released"})).toEqual({changed:true});
+    expect((await tx.platformResourceAccount.findUniqueOrThrow({where:{userId_resource:scope}})).usedUnits).toBe(100n);
+    expect(await tx.buildManagedBinaryUploadIntent.count({where:{ownerId:owner}})).toBe(2);
+    throw rollback;
+   },{isolationLevel:"ReadCommitted",timeout:30000})).rejects.toBe(rollback);
+   expect(await db.user.count({where:{id:owner}})).toBe(0);
+  }finally{if(prior===undefined)delete process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION;else process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION=prior;await db.$disconnect();}
+ },45000);
+
  it("activates immutable reviewed catalogs atomically with proposal and head CAS",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),bootstrap="a".repeat(64);
   try{

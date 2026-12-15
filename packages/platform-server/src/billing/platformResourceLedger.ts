@@ -65,7 +65,10 @@ async function capacityForAccount(tx: Tx, input: Scope, account: { includedUnits
  * this does not create accounts or authorize growth. */
 export async function readPlatformResourceCapacity(client: PrismaClient, input: Scope,
   uninitialized: (tx: Tx) => Promise<{included: bigint; used: bigint}>) {
-  return client.$transaction(tx=>observePlatformResourceCapacity(tx,input,uninitialized),{isolationLevel:"RepeatableRead"});
+  return client.$transaction(async tx=>{
+    const snapshot=await observePlatformResourceCapacity(tx,input,uninitialized);
+    return {...snapshot,capacity:await projectRetainedAdmissionCapacity(tx,input,snapshot.capacity)};
+  },{isolationLevel:"RepeatableRead"});
 }
 
 async function observePlatformResourceCapacity(tx:Tx,input:Scope,
@@ -85,7 +88,8 @@ async function observePlatformResourceCapacity(tx:Tx,input:Scope,
  * SQL-maintained per-record byte meters avoid reading payloads on inventory
  * requests. Aggregation still scales with retained metadata row count.
  * Remote bytes are catalog/intents evidence only, not verified R2 existence.
- * Run only on explicit inspection, not on the frequently polled quota path. */
+ * The opt-in recorded admission path uses the same metered records; its cost
+ * scales with retained metadata and must be reviewed before production rollout. */
 const nativeInventoryKeys = [
   "sourceHeads", "sourceRevisions", "agentCheckpoints", "managedManifests",
   "compiledArtifactFiles", "applicationData", "managedBinaryIntents", "galleryAssets", "mediaVariants",
@@ -171,7 +175,8 @@ async function observeNativeRetainedStorage(tx: Tx, userId: string) {
 
 /** One repeatable-read snapshot for existing ledger and observed retained
  * data. No reservation, grant, resource account or storage object is changed.
- * This is a reconciliation prerequisite, not a new quota authority. */
+ * Capacity uses the same reviewed admission floor when enabled; the
+ * inventory itself remains an observation, not an additional ledger. */
 export async function readNativeRetainedStorageInventory(client: PrismaClient, userId: string) {
   if (!userId) throw Error("RESOURCE_INVALID_OWNER");
   const input = {userId, resource:MANAGED_BINARY_RESOURCE};
@@ -179,20 +184,15 @@ export async function readNativeRetainedStorageInventory(client: PrismaClient, u
     const snapshot=await observePlatformResourceCapacity(tx,input,async t=>({
       included:managedBinaryIncludedBytes(),used:await retainedManagedBinaryBytes(t,userId),
     }));
-    return {...snapshot,inventory:await observeNativeRetainedStorage(tx,userId)};
+    const inventory=await observeNativeRetainedStorage(tx,userId);
+    return {...snapshot,capacity:await projectRetainedAdmissionCapacity(tx,input,snapshot.capacity,inventory),inventory};
   },{isolationLevel:"RepeatableRead"});
 }
 
-/** Internal reconciliation evidence, never a browser response. Keep object
- * identities private. Remote I/O happens only after this transaction closes. */
-export async function readNativeStorageReconciliationSnapshot(client: PrismaClient, userId: string) {
-  if (!userId) throw Error("RESOURCE_INVALID_OWNER");
-  const input = {userId, resource: MANAGED_BINARY_RESOURCE};
-  return client.$transaction(async tx => {
-    const account = await observePlatformResourceCapacity(tx,input,async t=>({
-      included:managedBinaryIncludedBytes(),used:await retainedManagedBinaryBytes(t,userId),
-    }));
-    const inventory = await observeNativeRetainedStorage(tx,userId);
+/** Metadata and journal reads shared by reconciliation and admission.
+ * No object-store requests inside the resource-account transaction. */
+async function readRecordedStorageEvidence(tx:Tx,userId:string){
+    const input={userId,resource:MANAGED_BINARY_RESOURCE};
     const records = await tx.$queryRaw<Array<{objectKey:string;buildId:string;bytes:bigint;sha256:string;mime:string;kind:string;intentId:string|null;state:string|null}>>`
       WITH owned AS (
         SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId"
@@ -220,6 +220,37 @@ export async function readNativeStorageReconciliationSnapshot(client: PrismaClie
       SELECT a.identity,a."buildProjectId" AS "buildId",a.state
       FROM "BuildMediaOptimizationAttempt" a WHERE a."ownerId"=${userId}
       ORDER BY a.identity`;
+
+    return {records,reservations,mediaJobs,mediaVariants};
+}
+
+function retainedAdmissionEnabled(input:Scope){
+  return input.resource===MANAGED_BINARY_RESOURCE && process.env.ZOEBUILD_RETAINED_STORAGE_ADMISSION==="1";
+}
+async function retainedAdmissionCapacity(tx:Tx,input:Scope,capacity:{included:bigint;purchased:bigint;used:bigint;reserved:bigint},inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>){
+  if(!retainedAdmissionEnabled(input))return capacity;
+  const {recordedNativeStorageAdmissionFloor}=await import("./nativeStorageReconciliation");
+  const evidence=await readRecordedStorageEvidence(tx,input.userId);
+  const floor=await recordedNativeStorageAdmissionFloor({ownerId:input.userId,snapshot:{...evidence,inventory:inventory??await observeNativeRetainedStorage(tx,input.userId),capacity:projectResourceCapacity(capacity)}});
+  // Never reduce existing ledger commitments, even if metadata drift exists.
+  return {...capacity,used:floor.used>capacity.used?floor.used:capacity.used,reserved:floor.reserved>capacity.reserved?floor.reserved:capacity.reserved};
+}
+async function projectRetainedAdmissionCapacity(tx:Tx,input:Scope,capacity:ReturnType<typeof projectResourceCapacity>,inventory?:Awaited<ReturnType<typeof observeNativeRetainedStorage>>){
+  if(!retainedAdmissionEnabled(input))return capacity;
+  return projectResourceCapacity(await retainedAdmissionCapacity(tx,input,{included:BigInt(capacity.included),purchased:BigInt(capacity.purchased),used:BigInt(capacity.used),reserved:BigInt(capacity.reserved)},inventory));
+}
+
+/** Internal reconciliation evidence, never a browser response. Keep object
+ * identities private. Remote I/O happens only after this transaction closes. */
+export async function readNativeStorageReconciliationSnapshot(client: PrismaClient, userId: string) {
+  if (!userId) throw Error("RESOURCE_INVALID_OWNER");
+  const input = {userId, resource: MANAGED_BINARY_RESOURCE};
+  return client.$transaction(async tx => {
+    const account = await observePlatformResourceCapacity(tx,input,async t=>({
+      included:managedBinaryIncludedBytes(),used:await retainedManagedBinaryBytes(t,userId),
+    }));
+    const inventory = await observeNativeRetainedStorage(tx,userId);
+    const {records,reservations,mediaJobs,mediaVariants}=await readRecordedStorageEvidence(tx,userId);
 
     // Retained release bundle paths and fenced publication targets. The
     // artifact totalBytes describes the compiled files, not the JSON R2 bundle.
@@ -281,7 +312,7 @@ export async function reservePlatformResourceInTransaction(tx: Tx, input: Operat
     if (prior.maximumUnits !== maximumUnits) throw Error("RESOURCE_OPERATION_CONFLICT");
     return { kind: "existing" as const, state: prior.state };
   }
-  const capacity = await capacityForAccount(tx, key, account);
+  const capacity = await retainedAdmissionCapacity(tx,key,await capacityForAccount(tx, key, account));
   const decision = evaluateResourceGrowth(capacity, maximumUnits);
   if (decision.capacity.committed + maximumUnits > MAX && decision.allowed) throw Error("RESOURCE_ACCOUNTING_RANGE_EXCEEDED");
   if (!decision.allowed)
