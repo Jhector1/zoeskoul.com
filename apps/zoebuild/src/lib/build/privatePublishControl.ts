@@ -12,8 +12,9 @@ import type {PendingHostedPublication} from "./hostedPublicationRecovery";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const MAX_BYTES=56*1024*1024;
-async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"|"admit-runtime",bytes:Uint8Array|undefined,hostedProject:string,productionArgs:string[],stream?: (signal:AbortSignal)=>AsyncIterable<Uint8Array>):Promise<string> {
-  if (!ID.test(hostedProject) || !["fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime","admit-runtime"].includes(operation)) throw new Error("Invalid hosted command");
+async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"|"admit-runtime"|"renewal-owner-status",bytes:Uint8Array|undefined,hostedProject:string,productionArgs:string[],stream?: (signal:AbortSignal)=>AsyncIterable<Uint8Array>):Promise<string> {
+  if (!ID.test(hostedProject) || !["fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime","admit-runtime","renewal-owner-status"].includes(operation)) throw new Error("Invalid hosted command");
+  if(operation==="renewal-owner-status"&&(hostedProject!=="renewal-service"||bytes!==undefined||stream))throw Error("Invalid hosted renewal status command");
   if(operation==="admit-runtime"&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>65536||stream))throw Error("Invalid hosted admission command");
   if(operation==="commit-runtime"&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>MAX_BYTES+16385||stream))throw Error("Invalid hosted commit command");
   if((operation==="renew-runtime-grant"||operation==="renew-route-grant")&&(!hostedProject||!productionArgs||!bytes||bytes.byteLength>65536||stream))throw Error("Invalid hosted grant command");
@@ -23,7 +24,7 @@ async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"
     let size=0; const chunks:Buffer[]=[];
     const stop=new AbortController();let written=!stream;
     const fail=()=>{clearTimeout(timer); stop.abort(); child.kill(); reject(new Error("Private publishing control unavailable"));};
-    const timer=setTimeout(fail,(operation==="fenced-apply" || operation==="prepare-runtime" || operation==="commit-runtime") ? 480_000 : (operation==="renew-runtime-grant"||operation==="renew-route-grant") ? 7_000 : 30_000);
+    const timer=setTimeout(fail,(operation==="fenced-apply" || operation==="prepare-runtime" || operation==="commit-runtime") ? 480_000 : (operation==="renew-runtime-grant"||operation==="renew-route-grant"||operation==="renewal-owner-status") ? 7_000 : 30_000);
     child.on("error",fail); child.stdin.on("error",fail);
     child.stdout.on("data",(chunk:Buffer)=>{size+=chunk.length;if(size>65536)fail();else chunks.push(chunk);});
     child.on("close",code=>{clearTimeout(timer);if(code===0 && size<=65536 && written)resolve(Buffer.concat(chunks).toString("utf8"));else {stop.abort();reject(new Error("Private publishing control failed"));}});
@@ -118,6 +119,16 @@ export async function invokeHostedDatabasePrivateRuntime(ownerId:string,input:Pe
 export async function invokeHostedRuntimeCommit(ownerId:string,input:PendingHostedPublication & {ownerId:string},bytes:Uint8Array){
  if(!productionHostedScope(input.projectId,ownerId,process.env)||input.ownerId!==ownerId||input.action!=="publish"||input.expectedGeneration<0n)throw Error("HOSTED_RUNTIME_COMMIT_DENIED");
  return runProductionControlCommand("commit-runtime",encodeFencedOperation(input,bytes),input.projectId,productionControlArgs(input.projectId,"commit-runtime"));
+}
+
+/** Read the host's exclusive renewal owner through the same pinned SSH
+ * transport. This status does not prove grant coverage or authorize a switch. */
+export async function readHostedRenewalOwner():Promise<"worker"|"independent">{
+ const subject="renewal-service",operation="renewal-owner-status";
+ const raw=await runProductionControlCommand(operation,undefined,subject,productionControlArgs(subject,operation));
+ const v:unknown=JSON.parse(raw);
+ if(!v||typeof v!=="object"||Object.keys(v).length!==2||!("protocol" in v)||v.protocol!==1||!("owner" in v)||(v.owner!=="worker"&&v.owner!=="independent"))throw Error("HOSTED_RENEWAL_OWNER_STATUS_DENIED");
+ return v.owner;
 }
 
 /** Committed HTTP lease only, issued by the worker; no public mutation. */

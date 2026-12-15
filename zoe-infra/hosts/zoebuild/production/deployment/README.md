@@ -1043,3 +1043,34 @@ with the generation worker. Retained storage admission only covers the accepted
 recorded media path. The installed renderer inventory does not certify
 rootless JPEG capture, R2 isolation or cleanup. These remain live acceptance
 blockers, as does custom-domain provider configuration.
+
+### Independent hosted renewal: ownership protocol source readiness
+
+The hosted controller now supports `renewal-owner-status renewal-service`
+through both restricted keys. Grant installation takes a shared lock on
+`~zoebuild-publish/.zoebuild-renewal-owner.lock` and checks the root-owned
+`/etc/zoebuild-hosting/renewal-owner` marker while holding that lock and the
+existing per-project admission lock. An absent marker preserves `worker`; an
+invalid marker fails closed. The dedicated key can renew only in `independent`
+mode and the general control key can renew only in `worker` mode. A future
+operator-owned handoff must acquire the exclusive lock on that same inode,
+verify the installed controller and both forced commands, and atomically change
+the marker only after proving a warm standby and fresh host grant coverage.
+Do not manually create or change that marker.
+
+The opt-in `hosted-renewal` Compose profile uses a separate restricted
+DB environment and renewal SSH key, without ordinary worker secrets or ports.
+It starts in standby when the host reports `worker`; the existing supervisor
+starts only after the host reports `independent`. The worker can participate in
+the same lifecycle when the future enrollment sets
+`ZOEBUILD_HOSTED_RENEWAL_COORDINATED=1`; default worker behavior is unchanged.
+The read-only `--hosted-grants-check` still performs no SSH or grant writes.
+The service's heartbeat distinguishes standby from active completed cycles;
+it does not prove exact cross-host inventory coverage.
+
+This is not production enrollment. Do not start the profile, modify live
+Compose, install the controller, enroll keys, change ownership, or bypass
+`ROUTINE_INDEPENDENT_RENEWAL_NOT_ENROLLED` on the strength of source tests.
+The canonical deployment still needs reviewed DB/SSH credential enrollment,
+controller installation, verified cross-host coverage, transfer/rollback
+transactions and retained-service verification across normal updates.

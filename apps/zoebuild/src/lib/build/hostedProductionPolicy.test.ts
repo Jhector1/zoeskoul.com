@@ -24,6 +24,8 @@ test("renewal process uses only the separately enrolled renewal credential",()=>
  const previous=process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS;
  try{process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS="1";
   for(const op of ["renew-runtime-grant","renew-route-grant"] as const)assert.ok(productionControlArgs("project-123",op).includes("/run/secrets/zoebuild_hosting_renewal_key"));
+  assert.ok(productionControlArgs("renewal-service","renewal-owner-status").includes("/run/secrets/zoebuild_hosting_renewal_key"));
+  assert.throws(()=>productionControlArgs("project-123","renewal-owner-status"));
   for(const op of ["admit-runtime","fenced-ack","fenced-apply","prepare-runtime","commit-runtime"] as const)assert.throws(()=>productionControlArgs("project-123",op));
  }finally{if(previous===undefined)delete process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS;else process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS=previous;}
 });

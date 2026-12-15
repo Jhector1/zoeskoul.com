@@ -37,6 +37,8 @@ async function main(){
     const nextRequire=createRequire(appRequire.resolve('next/package.json'));
     nextRequire('@next/env').loadEnvConfig(app,true,{info(){},error(){}});
   }
+  const renewalService=renewalMode?appRequire(resolve(app,'scripts/zoebuild-hosted-renewal-service.cjs')):null;
+  if(renewalMode&&!renewalChecking)renewalService.assertRenewalServiceEnvironment(process.env);
   const {resolveWorkerPlatformIdentity,verifyWorkerPlatformObservation}=appRequire(resolve(app,'scripts/zoebuild-worker-platform-identity.cjs'));
   const identity=resolveWorkerPlatformIdentity(process.env,{renewalOnly:renewalMode});
   const production=identity.environment==='production';
@@ -61,13 +63,13 @@ async function main(){
   const esm=await import(pathToFileURL(dbRequire.resolve('tsx/esm/api')).href);
   esm.register({tsconfig});
   mark('WORKER_TYPESCRIPT_RUNTIME');
-  // Standalone, renewal-only entrypoint. The deployer must first enroll the
-  // restricted SSH credential and transfer ownership; ordinary --run still
-  // renews until that handoff is implemented and verified.
+  // Standalone renewal-only entrypoint. The host's exclusive credential fence
+  // decides when this process can renew; until then it stays in standby.
+  // A projection-only rehearsal remains separate and never opens SSH.
   if(renewalMode){
     phase='hosted-grants';ensure(production);
-    ensure(renewalChecking); // Exclusive activation is not enrolled yet.
-    globalThis.fetch=async()=>{throw new Error('HOSTED_RENEWAL_CHECK_HTTP_FORBIDDEN');};
+    const service=renewalService;
+    globalThis.fetch=async()=>{throw new Error('HOSTED_RENEWAL_HTTP_FORBIDDEN');};
     const load=p=>appRequire(resolve(app,p));
     ensure(load('src/lib/build/hostedProductionPolicy.ts').productionHostedConfig(process.env));
     const {getPrismaClient}=appRequire('@zoeskoul/db');
@@ -90,8 +92,19 @@ async function main(){
       console.log('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+JSON.stringify({runtimeScopes:scopes.length,runtimeProjected:runtime.filter(Boolean).length,routeSelected,routeProjected:routes.length}));
       mark('HOSTED_RENEWAL_RESTRICTED_ROLE');
       mark('HOSTED_RENEWAL_PROJECTION_CHECK');
-    }finally{await db.$disconnect();}
-    return;
+      if(!renewalChecking){
+        const {readHostedRenewalOwner}=load('src/lib/build/privatePublishControl.ts');
+        const {startHostedRuntimeGrantSupervisor}=load('src/lib/build/hostedRuntimeGrantSupervisor.ts');
+        const lifecycle=await service.startHostedRenewalService({expectedOwner:'independent',readOwner:readHostedRenewalOwner,startSupervisor:()=>startHostedRuntimeGrantSupervisor(db),observe:service.writeRenewalObservation});
+        // The service owns no general generation, publication, application DB
+        // or provider credentials. Stop the renewal loops before disconnect.
+        let closing=false;
+        const shutdown=async()=>{if(closing)return;closing=true;try{await lifecycle.stop();await db.$disconnect();process.exit(0);}catch{process.exit(1);}};
+        process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
+        mark('HOSTED_RENEWAL_SERVICE_STARTED');return;
+      }
+    }catch(error){await db.$disconnect();throw error;}
+    await db.$disconnect();return;
   }
 
   // All service HTTP calls are forbidden in this import-only process.
@@ -229,7 +242,15 @@ async function main(){
       worker=sup.startZoeGenerationSupervisor();
       ensure(typeof worker?.stop==='function');
       if(production&&load('src/lib/build/hostedProductionPolicy.ts').productionHostedConfig(process.env)){
-        hostedGrants=load('src/lib/build/hostedRuntimeGrantSupervisor.ts').startHostedRuntimeGrantSupervisor(db);
+        const {startHostedRuntimeGrantSupervisor}=load('src/lib/build/hostedRuntimeGrantSupervisor.ts');
+        if(process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED==='1'){
+          const {readHostedRenewalOwner}=load('src/lib/build/privatePublishControl.ts');
+          const {startHostedRenewalService}=appRequire(resolve(app,'scripts/zoebuild-hosted-renewal-service.cjs'));
+          hostedGrants=await startHostedRenewalService({expectedOwner:'worker',readOwner:readHostedRenewalOwner,startSupervisor:()=>startHostedRuntimeGrantSupervisor(db)});
+        }else{
+          ensure(process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED===undefined||process.env.ZOEBUILD_HOSTED_RENEWAL_COORDINATED==='0');
+          hostedGrants=startHostedRuntimeGrantSupervisor(db);
+        }
         hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
       }
     }catch(error){stopHeartbeat?.();await projectDeletions?.stop();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}

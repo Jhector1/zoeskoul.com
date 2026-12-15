@@ -186,9 +186,46 @@ class ProductionRuntime(unittest.TestCase):
         runtime.write_admission(self.root,pending,'pending-admission.json')
         for operation,installer,expected in (('renew-runtime-grant',cli.grants,pending),('renew-runtime-grant',cli.grants,entry),('renew-route-grant',cli.route_grants,entry)):
             grant={'operationId':expected['operation']['operationId']}
-            with patch('sys.argv',['fixture',operation,self.project]),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch.object(runtime,'read_config',return_value=self.cfg),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(grant).encode()))),patch.object(installer,'install',return_value={'state':'fixture'}) as install,patch('sys.stdout',new=io.StringIO()):
+            with patch('sys.argv',['fixture',operation,self.project]),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch.object(runtime,'read_config',return_value=self.cfg),patch.object(cli,'read_renewal_owner',return_value='worker'),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(grant).encode()))),patch.object(installer,'install',return_value={'state':'fixture'}) as install,patch('sys.stdout',new=io.StringIO()):
                 cli.main()
                 install.assert_called_once_with(self.root,expected,grant)
+
+    def test_renewal_owner_file_and_exclusive_grant_dispatch(self):
+        import production_hosted_control as cli
+        marker=self.home/'renewal-owner'
+        self.assertEqual(cli.read_renewal_owner(marker,os.getuid()),'worker')
+        for owner in ('worker','independent'):
+            marker.write_text(owner+'\n');marker.chmod(0o644)
+            self.assertEqual(cli.read_renewal_owner(marker,os.getuid()),owner)
+            for dedicated in (False,True):
+                if dedicated==(owner=='independent'):cli.require_renewal_owner(owner,dedicated)
+                else:
+                    with self.assertRaisesRegex(Exception,'HOSTING_RENEWAL_OWNER_DENIED'):cli.require_renewal_owner(owner,dedicated)
+            for operation,installer in (('renew-runtime-grant',cli.grants),('renew-route-grant',cli.route_grants)):
+                for dedicated in (False,True):
+                    grant={'operationId':self.op['operationId']}
+                    with patch('sys.argv',['fixture','--ssh-renewal' if dedicated else '--ssh']),patch.dict(os.environ,{'SSH_ORIGINAL_COMMAND':operation+' '+self.project}),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch.object(runtime,'read_config',return_value=self.cfg),patch.object(cli,'read_renewal_owner',return_value=owner),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(json.dumps(grant).encode()))),patch.object(installer,'install',return_value={'state':'fixture'}) as install,patch('sys.stdout',new=io.StringIO()):
+                        if dedicated==(owner=='independent'):cli.main();install.assert_called_once()
+                        else:
+                            with self.assertRaisesRegex(Exception,'HOSTING_RENEWAL_OWNER_DENIED'):cli.main()
+                            install.assert_not_called()
+        for raw in ('unknown\n','independent','worker\nindependent\n',''):
+            marker.write_text(raw)
+            with self.assertRaises(Exception):cli.read_renewal_owner(marker,os.getuid())
+        marker.write_text('worker\n');marker.chmod(0o666)
+        with self.assertRaises(Exception):cli.read_renewal_owner(marker,os.getuid())
+        marker.unlink();marker.symlink_to(self.home/'missing')
+        with self.assertRaises(OSError):cli.read_renewal_owner(marker,os.getuid())
+        marker.unlink()
+        with cli.renewal_owner_lock(self.home):
+            import fcntl
+            with (self.home/'.zoebuild-renewal-owner.lock').open('rb') as f:
+                with self.assertRaises(BlockingIOError):fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        for dedicated in (False,True):
+            with patch('sys.argv',['fixture','--ssh-renewal' if dedicated else '--ssh']),patch.dict(os.environ,{'SSH_ORIGINAL_COMMAND':'renewal-owner-status renewal-service'}),patch.object(runtime,'guard',return_value=(self.cfg,SimpleNamespace(pw_dir=self.home,pw_uid=os.getuid()))),patch.object(cli,'read_renewal_owner',return_value='worker'),patch('sys.stdin',SimpleNamespace(buffer=io.BytesIO(b''))),patch('sys.stdout',new=io.StringIO()) as out:
+                cli.main();self.assertEqual(json.loads(out.getvalue()),{'protocol':1,'owner':'worker'})
+        for command in ('renewal-owner-status project-test','renewal-owner-status renewal-service;id','renewal-owner-status  renewal-service'):
+            with self.assertRaises(Exception):cli.ssh_arguments(command,renewal_only=True)
 
     def test_database_handoff_rejects_migration_role(self):
         import production_database_runtime as db

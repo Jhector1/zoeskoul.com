@@ -164,6 +164,56 @@ services:
       retries: 3
       start_period: 90s
 
+  # Independently enrolled renewal service. Missing optional env leaves the
+  # normal Compose graph readable; explicit launch fails the runtime identity
+  # and scope checks until the operator provisions the dedicated credential.
+  zoebuild-hosted-renewal:
+    profiles: [hosted-renewal]
+    image: ${ZOEBUILD_RENEWAL_IMAGE:-zoebuild-renewal-not-configured:invalid}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file:
+      - path: /opt/zoeskoul/secrets/zoebuild-hosted-renewal/application.env
+        required: false
+    environment:
+      NODE_ENV: production
+      TSX_DISABLE_CACHE: "1"
+      ZOEBUILD_HOSTED_RENEWAL_SERVICE: "1"
+    working_dir: /app/apps/zoebuild
+    entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
+    command: [--hosted-grants]
+    user: node
+    networks:
+      - database_private
+      - zoebuild_outbound
+    read_only: true
+    tmpfs: [/tmp:rw,noexec,nosuid,size=64m]
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-hosted-renewal/ssh_key
+        target: /run/secrets/zoebuild_hosting_renewal_key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild_hosting_known_hosts
+        target: /run/secrets/zoebuild_hosting_known_hosts
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 0.5
+    logging: *zoebuild_logging
+    healthcheck:
+      test: [CMD, node, scripts/zoebuild-hosted-renewal-service.cjs, health]
+      interval: 2s
+      timeout: 2s
+      retries: 4
+      start_period: 30s
+
   zoebuild-private-authority:
     profiles: [v1-services]
     image: ${ZOEBUILD_SERVICE_IMAGE:-zoebuild-service-not-configured:invalid}

@@ -12,6 +12,14 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/hosting_upgrade.py" resource-preflight "$@"
     ;;
+  hosted-renewal-self-test)
+    test "$#" -eq 1
+    REPO="$(cd -- "$HERE/../../.." && pwd -P)"
+    node --test "$REPO/apps/zoebuild/scripts/zoebuild-hosted-renewal-service.test.cjs" "$REPO/apps/zoebuild/scripts/zoebuild-worker-platform-identity.test.cjs"
+    (cd "$HERE/publish-control" && python3 -B -m unittest production_runtime_test production_gateway_test hosted_application_http_test)
+    python3 -B "$HERE/production/deployment/hosting_upgrade.py" self-test
+    exec python3 -B "$HERE/production/package-hosting.py" --self-test
+    ;;
   hosting-resource-self-test)
     test "$#" -eq 1
     (cd "$HERE/publish-control" && python3 -B -m unittest production_runtime_test production_gateway_test hosted_application_http_test)

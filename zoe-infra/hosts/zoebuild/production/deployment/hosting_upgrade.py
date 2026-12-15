@@ -143,7 +143,9 @@ def renewal_only(args,env,code):
         command=matches[0]
     elif len(rest)==2:command=b' '.join(rest)
     else:return False
-    return re.fullmatch(rb'(renew-runtime-grant|renew-route-grant) [A-Za-z0-9_][A-Za-z0-9_-]{3,127}',command) is not None
+    # The exact owner-status RPC is read-only. A standby poll must not be
+    # mistaken for an in-flight publication mutation.
+    return command==b'renewal-owner-status renewal-service' or re.fullmatch(rb'(renew-runtime-grant|renew-route-grant) [A-Za-z0-9_][A-Za-z0-9_-]{3,127}',command) is not None
 
 
 def no_publication_mutation_inflight(uid,code):
@@ -464,6 +466,8 @@ def retained_platform_selftest():
     code=P('/opt/zoebuild-hosting-'+'a'*16);script=os.fsencode(str(code/'production_hosted_control.py'))
     args=[b'/usr/bin/python3',b'-B',script,b'--ssh']
     assert renewal_only(args,b'X=private\0SSH_ORIGINAL_COMMAND=renew-route-grant project-fixture\0',code)
+    assert renewal_only(args,b'SSH_ORIGINAL_COMMAND=renewal-owner-status renewal-service\0',code)
+    assert not renewal_only(args,b'SSH_ORIGINAL_COMMAND=renewal-owner-status project-fixture\0',code)
     assert renewal_only(args[:-1]+[b'renew-runtime-grant',b'project-fixture'],b'',code)
     for command in (b'fenced-ack project-fixture',b'commit-runtime project-fixture',b'renew-route-grant project-fixture extra',b'renew-route-grant -invalid',b'renew-route-grant project-fixture\0SSH_ORIGINAL_COMMAND=fenced-apply project-fixture'):
         assert not renewal_only(args,b'SSH_ORIGINAL_COMMAND='+command+b'\0',code)
