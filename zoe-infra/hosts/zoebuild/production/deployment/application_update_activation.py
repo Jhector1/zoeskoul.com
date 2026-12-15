@@ -987,6 +987,10 @@ def routine_remote_phase(d,m,s,phase,record):
 
 
 def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
+    # Until the independent renewal service owns all active grants, stopping
+    # the generation worker can expire public routes within seconds. Retained
+    # identity snapshots alone are not proof of continued service.
+    need(not doc.get('evidence',{}).get('retained_publications'),'ROUTINE_INDEPENDENT_RENEWAL_NOT_ENROLLED')
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);selected=doc['component_selected']
     signer_selected=bool(a.ingress_ref(cfg.get('runtime_policy')))
     enrolled=doc.get('evidence',{}).get('ingress_enrolled',False)
@@ -1475,6 +1479,9 @@ def routine_transaction_selftest():
                 assert len([x for x in calls if x[0]=='create'])==((3 if selected else 0)+int(signer_selected))
                 assert calls.index(('remote','open'))<calls.index(('start' if selected else 'start-original',co.WORKER))
                 if migrating:assert calls.index(('remote','fence'))<calls.index(('migration','dispatch'))<calls.index(('remote','replace'))
+    # A retained customer selection must be denied before even loading host modules.
+    with patch(__name__+'.routine_modules',side_effect=AssertionError('HOST_ACCESS_BEFORE_RENEWAL_GATE')):
+        reject(lambda:routine_web_run(None,{}, {},{},'web',{}, {'evidence':{'retained_publications':{'project_fixture':{}}}}, {},lambda *x:None))
     simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker');simulate(True,migrating=True);simulate(True,'migration',True)
     simulate(True,enrolled=True);simulate(True,signer_selected=True);simulate(True,enrolled=True,signer_selected=True);simulate(True,'ingress-drain',enrolled=True);simulate(True,'worker',enrolled=True)
     print('ROUTINE_INGRESS_SEQUENCE_SELF_TEST=PASS (first enrollment, retained gate, selected gate, drain failure and worker failure; mocked host operations)')

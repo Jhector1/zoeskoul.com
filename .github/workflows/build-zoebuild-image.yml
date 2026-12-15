@@ -20,6 +20,12 @@ on:
         default: false
         required: false
 
+      include_web:
+        description: "Also build shared Web/Admin and billing API at this exact revision"
+        type: boolean
+        default: false
+        required: false
+
       runner_only:
         description: "Rebuild only Runner; reuse application, signer and hosted runtime"
         type: boolean
@@ -41,6 +47,7 @@ jobs:
           APPLICATION_ONLY: ${{ inputs.application_only }}
           RUNNER_ONLY: ${{ inputs.runner_only }}
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
+          INCLUDE_WEB: ${{ inputs.include_web }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -50,6 +57,10 @@ jobs:
           fi
           if [[ "$INCLUDE_SIGNER" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
             echo "::error::include_signer requires application_only and excludes runner_only"
+            exit 1
+          fi
+          if [[ "$INCLUDE_WEB" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
+            echo "::error::include_web requires application_only and excludes runner_only"
             exit 1
           fi
           if [[ "$RUNNER_ONLY" == true ]]; then
@@ -107,18 +118,39 @@ jobs:
           tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-zoebuild-ingress-signer:${{ github.sha }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
+      - name: Build shared Web (immutable SHA tag only)
+        if: ${{ inputs.include_web }}
+        id: web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
       - name: Verify and record image digests
         env:
           APP_DIGEST: ${{ steps.app.outputs.digest }}
           SIGNER_DIGEST: ${{ steps.signer.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
           APPLICATION_ONLY: ${{ inputs.application_only }}
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
+          INCLUDE_WEB: ${{ inputs.include_web }}
         run: |
           set -euo pipefail
           [[ "$APP_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'Source: %s\nApp: %s\n' "$GITHUB_SHA" "$APP_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$INCLUDE_WEB" == true ]]; then
+            [[ "$WEB_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf 'Shared Web: %s\n' "$WEB_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ "$APPLICATION_ONLY" == true && "$INCLUDE_SIGNER" != true ]]; then
-            printf 'Application-only build: signer, Runner and hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'ZoeBuild signer, Runner and hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
           else
             [[ "$SIGNER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
             printf 'Signer: %s\n' "$SIGNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"

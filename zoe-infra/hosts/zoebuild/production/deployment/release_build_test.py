@@ -26,6 +26,8 @@ class Fake(rb.Commands):
         self.bad_jobs = False
         self.with_signer = False
         self.signer_digest = 'c'*64
+        self.with_web = False
+        self.web_digest = 'd'*64
 
     def run(self, args, *, capture=False, data=None):
         self.calls.append(tuple(args))
@@ -43,6 +45,7 @@ class Fake(rb.Commands):
                 self.dispatches += 1
                 assert 'application_only=true' in args and 'runner_only=false' in args and 'native_hmr=true' in args
                 self.with_signer = 'include_signer=true' in args
+                self.with_web = 'include_web=true' in args
                 if self.lose_dispatch:
                     raise RuntimeError('fake lost response')
                 self.rows = [self.row(self.remote)]
@@ -53,14 +56,15 @@ class Fake(rb.Commands):
                 row = dict(self.rows[0], jobs=[
                     {'name':'images','conclusion':'success','steps':[
                         {'name':rb.APP_STEP,'conclusion':'success'},
-                        {'name':rb.SIGNER_STEP,'conclusion':'success' if self.with_signer else 'skipped'}]},
+                        {'name':rb.SIGNER_STEP,'conclusion':'success' if self.with_signer else 'skipped'},
+                        {'name':rb.WEB_STEP,'conclusion':'success' if self.with_web else 'skipped'}]},
                     {'name':'runner','conclusion':'success' if self.bad_jobs else 'skipped'},
                     {'name':'hosted-runtime','conclusion':'skipped'}])
                 return json.dumps(row).encode()
             raise AssertionError(args)
         if args[0] == 'docker':
             assert args[:4] == ['docker','buildx','imagetools','inspect']
-            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.digest
+            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.web_digest if args[4].startswith(rb.WEB_IMAGE+':') else self.digest
             return ('Name: '+args[4]+'\nDigest: sha256:'+digest+'\n').encode()
         return super().run(args, capture=capture, data=data)
 
@@ -86,11 +90,11 @@ class Tests(unittest.TestCase):
         self.base = self.c.git('rev-parse','HEAD'); self.c.remote = self.base
         self.manifest = Path(self.tmp.name)/'manifest.sha256'
 
-    def args(self, *, manifest=False, run_id=None, with_signer=False, commit_only=False):
+    def args(self, *, manifest=False, run_id=None, with_signer=False, with_web=False, commit_only=False):
         return argparse.Namespace(branch=BRANCH,manifest=str(self.manifest) if manifest else None,
             manifest_sha=rb.sha(self.manifest.read_bytes()) if manifest else None,base=self.base if manifest else None,
             message='accepted release' if manifest else None,revision=None if manifest else self.c.git('rev-parse','HEAD'),run_id=run_id,
-            with_signer=with_signer,commit_only=commit_only)
+            with_signer=with_signer,with_web=with_web,commit_only=commit_only)
 
     def prepare(self):
         (self.root/'file.txt').write_text('new\n')
@@ -211,6 +215,27 @@ class Tests(unittest.TestCase):
         path=self.state/(self.base+'.json');old=json.loads(path.read_text());del old['with_signer'];path.write_text(json.dumps(old))
         self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
         with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args(run_id=RID,with_signer=True))
+
+    def test_shared_web_scope_and_digest_retained(self):
+        self.build(self.args(with_signer=True,with_web=True))
+        receipt=json.loads((self.state/(self.base+'.json')).read_text())
+        self.assertEqual(receipt['web_image'],rb.WEB_IMAGE+'@sha256:'+self.c.web_digest)
+        self.assertTrue(receipt['with_web'])
+        self.assertEqual(self.c.dispatches,1)
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args(with_signer=True))
+        self.c.web_digest='e'*64
+        with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT:web_image'):self.build(self.args(with_signer=True,with_web=True))
+        self.assertEqual(self.c.dispatches,1)
+
+    def test_shared_web_adoption_wrong_scope(self):
+        self.c.rows=[self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError,'SHARED_WEB_SELECTION_STEP'):self.build(self.args(run_id=RID,with_web=True))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+
+    def test_shared_web_commit_only_exclusion(self):
+        n=self.prepare();n.commit_only=True;n.with_web=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
 
     def test_multiple_runs_require_id(self):
         self.c.rows=[self.c.row(self.base),dict(self.c.row(self.base),databaseId=23456,url=f'https://github.com/{rb.REPO}/actions/runs/23456')]

@@ -2,6 +2,7 @@ import {withCheckoutRecoveryAudit} from "./zoeBuildAiCreditCheckoutDiagnostics";
 import "server-only";
 import {prisma} from "@/lib/prisma";
 import {getStripe} from "@/lib/stripe";
+import {verifyBuilderLivePlatformDatabase} from "./builderPlatformDatabaseIdentity";
 import {verifyCustomCreditCheckout,verifyFixedCreditCheckout,type RecoveryDeps}
   from "./zoeBuildAiCreditCheckoutRecovery";
 
@@ -76,5 +77,7 @@ export async function verifyFixedCreditCheckoutForAuthenticatedUser(input:Readon
 }>){
   const key=process.env.LEARNOIR_STRIPE_SECRET_KEY??"";
   if(!/^sk_(?:test|live)_[A-Za-z0-9_]+$/.test(key))return Promise.resolve({state:"unresolved"} as const);
-  return verifyFixedCreditCheckout({...input,deps,live:key.startsWith("sk_live_")});
+  const live=key.startsWith("sk_live_");
+  if(live&&!await verifyBuilderLivePlatformDatabase(prisma))return {state:"unresolved"} as const;
+  return verifyFixedCreditCheckout({...input,deps,live});
 }

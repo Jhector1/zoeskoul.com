@@ -1530,6 +1530,13 @@ def selftest():
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
 def main():
+    if sys.argv[1:2]==['credit-price-review']:
+        parser=argparse.ArgumentParser(prog='deploy.sh credit-price-review')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--product',required=True);parser.add_argument('--price',required=True);parser.add_argument('--amount-cents',required=True,type=int)
+        n=parser.parse_args(sys.argv[2:]);require(re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',n.product) and re.fullmatch(r'price_[A-Za-z0-9_]{1,150}',n.price) and 500<=n.amount_cents<=50000,'CREDIT_REVIEW_ARGUMENTS')
+        m=manifest(n.manifest.resolve());args=('credit-price-review',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.product,n.price,str(n.amount_cents))
+        ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
     if sys.argv[1:2]==['maintenance-manifest']:
         parser=argparse.ArgumentParser(prog='deploy.sh maintenance-manifest')
         parser.add_argument('manifest',type=P);parser.add_argument('output',type=P)

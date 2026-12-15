@@ -1014,3 +1014,32 @@ Independent hosting grant renewal is not enrolled by this change. Do not launch
 the separate hosted-grants entrypoint alongside the ordinary worker until a
 reviewed exclusive handoff and read-only database authority are implemented and
 validated. This change alone does not guarantee uninterrupted published serving.
+
+### Customer commercial closure (source-only candidate)
+
+`deploy.sh credit-price-review --product prod_... --price price_... --amount-cents 500`
+uses the pinned Web host, live shared Web Stripe identity and existing read-only
+platform inventory. It performs only HTTPS GETs for the specified product and
+price, requires active/live/fixed USD one-time terms, and prints safe review
+evidence. It never configures a product, charges a card, grants credits,
+creates a catalog revision, changes an environment file, or certifies fees,
+tax obligations, settlement, or commercial approval. Keep funding disabled.
+After the shared Web product ID is configured by the authorized operator,
+publish reviewed terms via the existing Admin credit manager with the actual
+six independent review references; do not copy credentials to generation.
+
+The optional `release-build --with-web` uses the same workflow and accepted
+commit to build the shared Web image including the Admin/API changes. It is
+compatible with `--with-signer` but not `--commit-only`. Its receipt includes
+`web_image`; it verifies the requested step and immutable image digest on
+resume. It does not promote or deploy Web, Runner, signer or application.
+Deploy the shared Web candidate separately through its existing authorized
+Web tooling after verifying its digest and migration compatibility.
+
+Routine Web activation now refuses retained public selections until a proven
+independent grant renewal handoff is implemented. `--hosted-grants-check` is
+still projection-only; do not bypass the guard or start an extra renewal loop
+with the generation worker. Retained storage admission only covers the accepted
+recorded media path. The installed renderer inventory does not certify
+rootless JPEG capture, R2 isolation or cleanup. These remain live acceptance
+blockers, as does custom-domain provider configuration.

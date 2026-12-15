@@ -1,10 +1,12 @@
 """Read-only live catalog inventory; no Stripe API calls or secret output."""
-import json, os, pwd, re, socket, subprocess, sys
+import datetime, json, os, pwd, re, socket, subprocess, sys, urllib.request
 D=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
 NAMES=('zoebuild-web-zoebuild-1','zoebuild-web-zoebuild-generation-worker-1','zoeskoul-web')
 REV=re.compile(r'[a-f0-9]{64}')
 KEY=re.compile(r'sk_live_[A-Za-z0-9_]+')
 RELEASE_CHECK_KEYS=('ZOEBUILD_V1_LIVE_REVISION_ID','LEARNOIR_STRIPE_SECRET_KEY')
+CHECKOUT_KEYS=('LEARNOIR_STRIPE_SECRET_KEY','ZOESKOUL_STRIPE_LIVE_PORTAL_CONFIGURATION_ID','ZOEBUILD_AI_STRIPE_PRICE_IDS','ZOEBUILD_AI_STRIPE_PRODUCT_IDS')
+WORKER_FORBIDDEN_KEYS=(*CHECKOUT_KEYS,'STRIPE_WEBHOOK_SECRET','ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID')
 def require(ok,code):
     if not ok: raise RuntimeError(code)
 def out(args):
@@ -69,8 +71,12 @@ def inventory(expected_host,expected_cluster,customer_detail=False):
             except (subprocess.SubprocessError,OSError): result='unavailable'
             row['authority_identity_config']=result if result in ('valid','invalid') else 'unavailable'
         print(json.dumps({'service':name,**row},sort_keys=True),flush=True)
-    for key in ('ZOEBUILD_V1_LIVE_REVISION_ID','LEARNOIR_STRIPE_SECRET_KEY','ZOESKOUL_STRIPE_LIVE_PORTAL_CONFIGURATION_ID','ZOEBUILD_AI_STRIPE_PRICE_IDS','ZOEBUILD_AI_STRIPE_PRODUCT_IDS'):
-        vals=[e.get(key) for e in envs.values()];print(key+'_PARITY='+('MATCH' if all(vals) and len(set(vals))==1 else 'MISSING_OR_DIFFERENT'),flush=True)
+    # Compare only the checkout consumers. The ordinary generation process
+    # has no reason to hold Stripe credentials; absence is intentional.
+    for key in CHECKOUT_KEYS:
+        vals=[envs[name].get(key) for name in (NAMES[0],NAMES[2])]
+        print(key+'_CHECKOUT_PARITY='+('MATCH' if all(vals) and len(set(vals))==1 else 'MISSING_OR_DIFFERENT'),flush=True)
+    print('GENERATION_WORKER_STRIPE_SCOPE='+('EXCESS_CONFIGURATION' if any(envs[NAMES[1]].get(k) for k in WORKER_FORBIDDEN_KEYS) else 'ISOLATED'),flush=True)
     # Transaction is read-only; no plan snapshot contents, credentials or price IDs printed.
     sql='''BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='3s';
@@ -89,7 +95,7 @@ COMMIT;""")
     print('CATALOG_PLATFORM_DB_IDENTITY=PASS',flush=True)
     for r in rows:
         require(isinstance(r.get('id'),str) and REV.fullmatch(r['id']) and isinstance(r.get('binding_count'),int) and isinstance(r.get('package_keys'),list),'CATALOG_ROW_INVALID')
-        print(json.dumps({'revision':r['id'],'binding_count':r['binding_count'],'expected_package_keys':r['package_keys']==['advanced','basic','intermediate'],'selection_matches_worker':r['id']==envs[NAMES[1]].get('ZOEBUILD_V1_LIVE_REVISION_ID')},sort_keys=True),flush=True)
+        print(json.dumps({'revision':r['id'],'binding_count':r['binding_count'],'expected_package_keys':r['package_keys']==['advanced','basic','intermediate'],'selection_matches_editor':r['id']==envs[NAMES[0]].get('ZOEBUILD_V1_LIVE_REVISION_ID'),'selection_matches_shared_web':r['id']==envs[NAMES[2]].get('ZOEBUILD_V1_LIVE_REVISION_ID')},sort_keys=True),flush=True)
     if customer_detail:
         topup=json.loads(lines[2]);require(set(topup)=={'head_count','pack_count','pack_array_valid'} and type(topup['head_count']) is int and 0<=topup['head_count']<=1 and type(topup['pack_count']) is int and topup['pack_count']>=0 and type(topup['pack_array_valid']) is bool,'CATALOG_TOPUP_COUNT_SHAPE')
         print('CREDIT_TOPUP_CATALOG_STATUS='+json.dumps({**topup,'stripe_prices_verified':False},sort_keys=True),flush=True)
@@ -124,6 +130,37 @@ def release_check_environment(web,worker,rows,expected_revision):
     print('CANDIDATE_COMMERCIAL_CONFIGURATION_SCOPE=EPHEMERAL_RELEASE_CHECK_ONLY',flush=True)
     return {k:src[k] for k in RELEASE_CHECK_KEYS}
 
+def verify_credit_price(product,price,product_id,price_id,cents):
+    require(re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',product_id) and re.fullmatch(r'price_[A-Za-z0-9_]{1,150}',price_id) and type(cents) is int and 500<=cents<=50000,'CREDIT_REVIEW_ARGUMENTS')
+    require(product.get('id')==product_id and product.get('object')=='product' and product.get('active') is True and product.get('livemode') is True and not product.get('deleted'),'CREDIT_REVIEW_PRODUCT_INVALID')
+    require(price.get('id')==price_id and price.get('object')=='price' and price.get('active') is True and price.get('livemode') is True and price.get('product')==product_id and price.get('currency')=='usd' and price.get('type')=='one_time' and price.get('billing_scheme')=='per_unit' and type(price.get('unit_amount')) is int and price['unit_amount']==cents and 'recurring' in price and price['recurring'] is None and 'custom_unit_amount' in price and price['custom_unit_amount'] is None,'CREDIT_REVIEW_PRICE_INVALID')
+
+def credit_price_review(expected_host,expected_cluster,product_id,price_id,cents_raw):
+    require(os.geteuid()==0 and socket.gethostname()==expected_host,'CREDIT_REVIEW_HOST_IDENTITY')
+    require(re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',product_id) and re.fullmatch(r'price_[A-Za-z0-9_]{1,150}',price_id) and re.fullmatch(r'[0-9]{3,5}',cents_raw),'CREDIT_REVIEW_ARGUMENTS')
+    cents=int(cents_raw);require(500<=cents<=50000,'CREDIT_REVIEW_AMOUNT')
+    # Reuse the catalog read-only database identity guard; no approval inferred.
+    inventory(expected_host,expected_cluster,customer_detail=True)
+    rows=json.loads(out(D+['container','inspect',NAMES[2]]));require(len(rows)==1,'CREDIT_REVIEW_WEB_CARDINALITY')
+    row=rows[0];require(row['Name']=='/'+NAMES[2] and row['State']['Running'],'CREDIT_REVIEW_WEB_IDENTITY')
+    env=dict(e.split('=',1) for e in row['Config']['Env'] if '=' in e)
+    key=env.get('LEARNOIR_STRIPE_SECRET_KEY','');require(env.get('NODE_ENV')=='production' and KEY.fullmatch(key),'CREDIT_REVIEW_LIVE_KEY_REQUIRED')
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    def retrieve(path):
+        try:
+            request=urllib.request.Request('https://api.stripe.com/v1/'+path,headers={'Authorization':'Bearer '+key,'Accept':'application/json'},method='GET')
+            with opener.open(request,timeout=15) as response:
+                raw=response.read(262145);require(response.status==200 and len(raw)<=262144,'CREDIT_REVIEW_STRIPE_RESPONSE')
+            value=json.loads(raw);require(isinstance(value,dict),'CREDIT_REVIEW_STRIPE_SHAPE');return value
+        except (OSError,ValueError,RuntimeError):raise RuntimeError('CREDIT_REVIEW_STRIPE_UNAVAILABLE') from None
+    product=retrieve('products/'+product_id);price=retrieve('prices/'+price_id)
+    verify_credit_price(product,price,product_id,price_id,cents)
+    after=json.loads(out(D+['container','inspect',NAMES[2]]));require(len(after)==1 and after[0]['Id']==row['Id'] and after[0]['State']['StartedAt']==row['State']['StartedAt'] and after[0]['State']['Running'],'CREDIT_REVIEW_WEB_CHANGED')
+    print('CREDIT_PRICE_REVIEW='+json.dumps({'product_id':product_id,'price_id':price_id,'amount_usd_minor':cents,'verified_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'livemode':True,'one_time':True,'product_configured_on_shared_web':env.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID')==product_id,'webhook_configured':customer_readiness(env)['stripe_webhook_configured'],'funding_mode':customer_readiness(env)['credit_funding_mode']},sort_keys=True),flush=True)
+    print('CREDIT_PRICE_REVIEW=PASS NO_PROVIDER_WRITES=YES NO_COMMERCIAL_APPROVAL=YES',flush=True)
+
 def selftest():
     valid={'NODE_ENV':'production','ZOEBUILD_V1_LIVE_REVISION_ID':'a'*64,'LEARNOIR_STRIPE_SECRET_KEY':'sk_live_fixture'}
     assert classify(valid)['stripe_key_mode']=='live-format'
@@ -138,6 +175,14 @@ def selftest():
     assert not customer_readiness({**cfg,'CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN':'a'*30})['custom_domain_token_separation_configured']
     assert not customer_readiness({})['custom_domain_read_token_configured']
     assert all(secret not in json.dumps(result) for secret in ('whsec_secret_fixture_test','a'*30,'b'*30))
+    prod={'id':'prod_fixture','object':'product','active':True,'livemode':True}
+    price={'id':'price_fixture','object':'price','active':True,'livemode':True,'product':'prod_fixture','currency':'usd','type':'one_time','billing_scheme':'per_unit','unit_amount':500,'recurring':None,'custom_unit_amount':None}
+    verify_credit_price(prod,price,'prod_fixture','price_fixture',500)
+    for p,q in [(dict(prod,active=False),price),(dict(prod,livemode=False),price),(dict(prod,deleted=True),price),(prod,dict(price,product='prod_other')),(prod,dict(price,unit_amount=499)),(prod,dict(price,livemode=False)),(prod,dict(price,recurring={})),(prod,dict(price,custom_unit_amount={})),(prod,dict(price,active=False)),(prod,dict(price,currency='eur'))]:
+        try:verify_credit_price(p,q,'prod_fixture','price_fixture',500)
+        except RuntimeError:pass
+        else:raise RuntimeError('CREDIT_REVIEW_NEGATIVE_TEST_FAILED')
+    print('CREDIT_PRICE_REVIEW_SELF_TEST=PASS (1 positive, 10 negative; no provider access)')
     print('CATALOG_STATUS_SELF_TEST=PASS (no host access; customer readiness redaction)')
     import contextlib,io
     rev='a'*64; key='sk_live_fixture_not_for_output'
@@ -179,7 +224,8 @@ def selftest():
     print('CUSTOMER_ACTIVATION_INVENTORY_SELF_TEST=PASS (switch classification, exact rootless renderer lookup and redaction; mocked Docker)')
 if __name__=='__main__':
     try:
-        if len(sys.argv)==3 and sys.argv[1]=='runner-thumbnails':runner_inventory(sys.argv[2])
+        if len(sys.argv)==7 and sys.argv[1]=='credit-price-review':credit_price_review(*sys.argv[2:])
+        elif len(sys.argv)==3 and sys.argv[1]=='runner-thumbnails':runner_inventory(sys.argv[2])
         else:inventory(*sys.argv[1:],customer_detail=True)
     except (RuntimeError,subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError,IndexError) as e:
         print('CATALOG_STATUS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr);sys.exit(1)

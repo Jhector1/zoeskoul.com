@@ -2,6 +2,7 @@ import {activeCreditPacks} from "./zoeBuildAiCreditCatalog.server";
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { getStripe } from "@/lib/stripe";
+import {assertLiveCreditPrice} from "./zoeBuildAiCreditLivePrice.server";
 import {getOrCreateStripeCustomerId} from "./stripeService";
 import {
   approvedZoeBuildSandboxCreditPacks,
@@ -27,8 +28,8 @@ import {claimZoeBuildAiCreditCheckoutAttempt,
 
 const deps: ZoeBuildCustomCheckoutDeps = {
   async retrievePrice(id) {
-    const price = await getStripe().prices.retrieve(id);
-    if(price.livemode&&(typeof price.product==="string"?price.product:price.product?.id)!==process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID)throw Error("AI_CREDIT_PRODUCT_MISMATCH");
+    const price = await getStripe().prices.retrieve(id,{expand:["product"]});
+    if(price.livemode)assertLiveCreditPrice(price,id,process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID);
     return {
       id: price.id, livemode: price.livemode, active: price.active,
       type: price.type, currency: price.currency,
