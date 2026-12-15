@@ -1,4 +1,5 @@
 import "server-only";
+import { committedPublishedSourceVersion } from "./committedPublicationSummary";
 
 import {
   BUILD_PROJECT_LIFECYCLE_STATUSES,
@@ -63,7 +64,9 @@ export function createPrismaBuildProjectReader(
       const userId = ownerId.trim();
       if (!userId) return [];
 
-      const rows = await client.buildProject.findMany({
+      // Relations may be loaded by separate Prisma queries; use one consistent
+      // owner-scoped snapshot so publication and activation cannot disagree.
+      const rows = await client.$transaction(tx => tx.buildProject.findMany({
         where: {
           status: { not: "archived" },
           codeProject: {
@@ -76,6 +79,9 @@ export function createPrismaBuildProjectReader(
           id: true,
           status: true,
           stackId: true,
+          hostedHostname:{select:{hostname:true}},
+          hostedActivation:{select:{generation:true,deploymentId:true,activationToken:true,deployment:{select:{id:true,buildProjectId:true,sourceVersion:true,artifactHash:true,providerRef:true,provider:true,kind:true,environment:true,status:true,hostname:true}}}},
+          hostedPublicationOperations:{where:{completedAt:{not:null}},orderBy:{expectedGeneration:"desc"},take:1,select:{requestedByOwnerId:true,expectedGeneration:true,action:true,targetDeploymentId:true,targetSourceVersion:true,targetArtifactHash:true,targetObjectSha256:true,activationToken:true}},
           codeProject: {
             select: {
               id: true,
@@ -87,9 +93,9 @@ export function createPrismaBuildProjectReader(
             },
           },
         },
-      });
+      }),{isolationLevel:"RepeatableRead"});
 
-      const summaries=rows.map(mapSummary);
+      const summaries=rows.map(row=>({...mapSummary(row),publishedSourceVersion:committedPublishedSourceVersion(row,userId)}));
       return options?.recentLimit ? summaries : summaries.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
     },
 

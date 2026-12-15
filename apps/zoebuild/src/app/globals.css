@@ -2363,3 +2363,15 @@ a {
   .zb-create-project-input { min-height: 44px; }
   .zb-create-project-close { width: 44px; flex-basis: 44px; }
 }
+
+/* Keep the editor mounted throughout the platform update. */
+.zb-maintenance-notice {
+  position: fixed; inset: auto 16px 16px auto; z-index: 100;
+  width: min(360px, calc(100vw - 32px)); padding: 12px 14px;
+  display: flex; align-items: flex-start; gap: 12px;
+  border: 1px solid var(--zb-border, #64748b); border-radius: 8px;
+  background: var(--zb-bg, white); color: var(--foreground, #0f172a);
+  font-size: 13px; line-height: 1.5; box-shadow: 0 3px 12px #0002;
+}
+.zb-maintenance-notice strong { display: block; font-size: 14px; }
+.zb-maintenance-notice button { margin-inline-start: auto; color: inherit; background: none; border: none; font-size: 20px; cursor: pointer; }

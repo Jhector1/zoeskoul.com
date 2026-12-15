@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
 import { sharedFullStackPreviews } from "../services/build/sharedPreviewRegistry.js";
+import { isZoebuildPreviewMaintenanceRequested } from "../services/build/zoebuildPreviewAdmission.js";
 import { openOwnedTanstackDevelopmentHmrRelay } from "../services/build/tanstackPreviewHmrDockerRelay.js";
 import {
   developmentHmrTickets, type DevelopmentHmrIdentity,
@@ -35,6 +36,7 @@ export function attachTanstackDevelopmentHmrWsServer() {
     if (process.env.RUNNER_EXECUTION_POOL !== "zoebuild") {
       deny(socket, 404); return true;
     }
+    if (isZoebuildPreviewMaintenanceRequested()) { deny(socket, 503); return true; }
     const origin = req.headers.origin;
     const allowedOrigins = [
       ...(process.env.ALLOWED_WEB_ORIGINS ?? "").split(","),

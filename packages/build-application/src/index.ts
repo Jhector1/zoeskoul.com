@@ -364,6 +364,8 @@ export type BuildProjectSummaryRecord = Readonly<{
   title: string;
   description: string | null;
   status: BuildProjectLifecycleStatus;
+  /** Committed publication metadata, not a public HTTP health assertion. */
+  publishedSourceVersion?: number | null;
   stackId: string | null;
   sourceVersion: number;
   language: WorkspaceStateV2["language"];

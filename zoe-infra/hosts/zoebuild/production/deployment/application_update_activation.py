@@ -614,9 +614,56 @@ def routine_state(d,s,role):
     safe(p);v=engine.read(p);need(v['schema']==1 and v['scope']==s and v['role']==role and isinstance(v['events'],list),'ROUTINE_JOURNAL_SCOPE');return v
 
 
+def public_maintenance_status(v,now):
+    events=v['events'];names={e['event'] for e in events};status=v['status']
+    if status=='passed' and 'technical-health-passed' in names:phase='completed'
+    elif status=='rolled-back' and 'rollback-health-passed' in names:phase='restored'
+    elif status=='aborted-before-maintenance':phase='cancelled'
+    elif status not in ('submitted','running'):phase='attention'
+    elif v.get('phase')=='rollback':phase='recovering'
+    elif any(e['event']=='infra-phase-verified' and e['details'].get('phase')=='open' for e in events):phase='verifying'
+    elif any(e['event']=='infra-phase-verified' and e['details'].get('phase')=='fence' for e in events):phase='updating'
+    elif 'maintenance-started' in names:phase='draining'
+    else:phase='preparing'
+    return {'schema':1,'updateId':sha(('public-maintenance-v1:'+v['scope']['run_id']).encode())[:16],'phase':phase,'updatedAt':now}
+
+
+def publish_public_maintenance(d,v,now):
+    # A separate root-owned directory, never mount the private run journal.
+    if v['role']!='web' or d!=BASE/'runs'/v['scope']['run_id']:return
+    directory=BASE/'public-maintenance';directory.mkdir(mode=0o755,exist_ok=True)
+    st=directory.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o755,'PUBLIC_MAINTENANCE_DIRECTORY')
+    fd,tmp=tempfile.mkstemp(prefix='.status-',dir=directory)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            os.fchmod(f.fileno(),0o644);f.write(canonical(public_maintenance_status(v,now))+b'\n');f.flush();os.fsync(f.fileno())
+        os.replace(tmp,directory/'status.json')
+        fd=os.open(directory,os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+
+
+def public_maintenance_selftest():
+    v={'scope':{'run_id':'a'*64},'status':'submitted','role':'web','events':[]}
+    def phase(expected):
+        p=public_maintenance_status(v,'fixture');assert p['phase']==expected and set(p)=={'schema','updateId','phase','updatedAt'} and len(p['updateId'])==16
+    phase('preparing');v['status']='running';v['events'].append({'event':'maintenance-started','details':{'secret':'not-public'}});phase('draining')
+    v['events'].append({'event':'infra-phase-verified','details':{'phase':'fence'}});phase('updating')
+    v['events'].append({'event':'infra-phase-verified','details':{'phase':'open'}});phase('verifying')
+    v['status']='passed';phase('attention');v['events'].append({'event':'technical-health-passed','details':{}});phase('completed')
+    v['status']='blocked';phase('attention');v['status']='running';v['phase']='rollback';phase('recovering')
+    v['status']='rolled-back';phase('attention');v['events'].append({'event':'rollback-health-passed','details':{}});phase('restored')
+    v['status']='aborted-before-maintenance';phase('cancelled')
+    print('PUBLIC_MAINTENANCE_PROJECTION_SELF_TEST=PASS (real journal phases, terminal proof and redacted schema)')
+
+
 def routine_save(d,v,**kw):
     import deploy as engine
     v.update(**kw);engine.atomic(d/'routine-journal.json',v)
+    try:publish_public_maintenance(d,v,engine.now())
+    except Exception:print('PUBLIC_MAINTENANCE_STATUS_UNAVAILABLE',flush=True)
 
 
 def routine_record(d,v):
@@ -849,7 +896,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             need(sample is not None,'ROUTINE_PREVIEW_DRAIN_UNSAFE')
             return sample['idle']
         try:
-            guard=admission.drain_old(c,row,unchanged,record,timeout=PREVIEW_DRAIN_TIMEOUT_SECONDS,preview_guard=preview_guard)
+            guard=admission.drain_old(c,row,unchanged,record,timeout=PREVIEW_DRAIN_TIMEOUT_SECONDS,preview_guard=preview_guard,retire_preview=lambda current:admission.request_preview_drain(c,current))
         except admission.PreviewDrainTimeout:
             # Exact original Runner, no replacement attempted. Only a proven
             # bounded drain timeout permits restoration of its existing gate.
@@ -1548,6 +1595,7 @@ def retained_workload_selftest():
 
 
 def routine_selftest():
+    public_maintenance_selftest()
     retained_workload_selftest()
     import contextlib,struct,socket,types
     from unittest.mock import patch,Mock

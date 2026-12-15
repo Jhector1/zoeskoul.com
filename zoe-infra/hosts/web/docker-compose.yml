@@ -10,6 +10,8 @@ services:
 
     volumes:
       - /opt/zoeskoul/secrets/google-tts-service-account.json:/run/secrets/google-tts-service-account.json:ro
+      # Read only the sanitized public projection, never the deployment journals.
+      - /var/lib/zoebuild-deploy/public-maintenance:/run/zoebuild-maintenance:ro
 
     expose:
       - "3000"

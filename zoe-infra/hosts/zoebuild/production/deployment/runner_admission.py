@@ -198,7 +198,23 @@ def preview_only_snapshot(v,opened):
 class PreviewDrainTimeout(RuntimeError):
     pass
 
-def drain_old(c,row_for,assert_idle,record,timeout=90,preview_guard=None):
+# A local-only service-authenticated request on the exact verified Runner.
+# A 404 is the single upgrade transition from the already-deployed Runner,
+# which still uses its existing passive drain. No cleanup is inferred from it.
+MAINTENANCE_DRAIN_REQUEST="""const http=require('http');const secret=process.env.RUNNER_SHARED_SECRET;
+if(!secret||process.env.RUNNER_EXECUTION_POOL!=='zoebuild')process.exit(1);
+const req=http.request({hostname:'127.0.0.1',port:4001,path:'/build/previews/maintenance-drain',method:'POST',headers:{'x-runner-secret':secret,'x-actor-key':'operator:zoebuild-deployment-v1','Content-Length':'0'}},res=>{let body='';res.on('data',b=>{body+=b;if(body.length>4096)req.destroy()});res.on('end',()=>{if(res.statusCode===404){console.log(JSON.stringify({state:'unsupported'}));return;}try{const v=JSON.parse(body);if(res.statusCode!==200||v.ok!==true||Object.keys(v).sort().join(',')!=='ok,remaining,state')process.exit(1);console.log(JSON.stringify({state:v.state,remaining:v.remaining}))}catch{process.exit(1)}})});req.on('error',()=>process.exit(1));req.setTimeout(90000,()=>req.destroy());req.end();"""
+
+def request_preview_drain(c,row):
+    path=old_path(row);need(old_marker(path) is None,'RUNNER_MAINTENANCE_FENCE_OPEN')
+    raw=subprocess.check_output(c.D+['exec',row['Id'],'node','-e',MAINTENANCE_DRAIN_REQUEST],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=100)
+    v=json.loads(raw)
+    if v!={'state':'unsupported'}:need(type(v) is dict and set(v)=={'state','remaining'} and v['state'] in ('drained','progress','busy') and type(v['remaining']) is int and v['remaining']>=0 and (v['state']!='drained' or v['remaining']==0) and (v['state']!='progress' or v['remaining']>0),'RUNNER_MAINTENANCE_DRAIN_RECEIPT')
+    after=c.inspect(c.D,'container',NAME)
+    need(after['Id']==row['Id'] and after['Image']==row['Image'] and after['State']['Running'] and after['State']['StartedAt']==row['State']['StartedAt'] and old_marker(path) is None,'RUNNER_MAINTENANCE_DRAIN_IDENTITY')
+    return v
+
+def drain_old(c,row_for,assert_idle,record,timeout=90,preview_guard=None,retire_preview=None):
     # Caller holds host deployment lock; all Web writers are fenced first.
     row=row_for();path=old_path(row);prior=old_marker(path)
     need(prior is not None,'RUNNER_OLD_GATE_NOT_OPEN')
@@ -208,7 +224,7 @@ def drain_old(c,row_for,assert_idle,record,timeout=90,preview_guard=None):
     record('old-runner-admission-close-intent',{'id':row['Id'],'path':str(path),'marker':prior})
     need(old_marker(path)==prior,'RUNNER_OLD_GATE_DRIFT');(path/MARKER).unlink();sync_dir(path)
     record('old-runner-admission-closed',{'id':row['Id'],'path':str(path)})
-    deadline=time.monotonic()+timeout;consecutive=0
+    deadline=time.monotonic()+timeout;consecutive=0;last_progress=None
     while True:
         current=row_for();need(current['Id']==row['Id'] and current['State']['StartedAt']==row['State']['StartedAt'],'RUNNER_OLD_PROCESS_CHANGED')
         # Require both executor inventories and hosted-control fence at each sample.
@@ -220,6 +236,11 @@ def drain_old(c,row_for,assert_idle,record,timeout=90,preview_guard=None):
         if time.monotonic()>=deadline:
             if preview_guard is not None:raise PreviewDrainTimeout('RUNNER_PREVIEW_DRAIN_TIMEOUT')
             raise RuntimeError('RUNNER_OLD_DRAIN_TIMEOUT')
+        if not idle and retire_preview is not None:
+            progress=retire_preview(current)
+            if progress!=last_progress:
+                record('preview-drain-progress',progress);last_progress=progress
+            if progress['state']=='unsupported':retire_preview=None
         time.sleep(2)
     record('old-runner-drain-verified',{'id':row['Id'],'zero_samples':consecutive})
     # The callback is deliberately invoked again immediately before stop.
@@ -316,6 +337,21 @@ def selftest():
             try:drain_old(None,lambda:r,lambda:None,lambda k,v:events.append(k),timeout=0,preview_guard=lambda *args:False)
             except PreviewDrainTimeout:assert not f.exists() and events[-1]=='old-runner-admission-closed'
             else:raise AssertionError('timeout not fenced')
+    with tempfile.TemporaryDirectory() as tmp:
+        p=P(tmp).resolve();f=p/MARKER;f.touch();events=[];remaining=[2];calls=[];r={'Id':'old','Image':'image','State':{'Running':True,'StartedAt':'fixed'}}
+        def marker(path):return {'uid':0,'gid':0,'mode':0o444} if (path/MARKER).exists() else None
+        def retire(row):
+            assert not f.exists();calls.append(row['Id']);remaining[0]-=1
+            return {'state':'progress' if remaining[0] else 'drained','remaining':remaining[0]}
+        with patch(__name__+'.old_path',return_value=p),patch(__name__+'.old_marker',side_effect=marker),patch(__name__+'.old_snapshot',return_value=True),patch('time.sleep'):
+            drain_old(None,lambda:r,lambda:None,lambda k,v:events.append((k,v)),preview_guard=lambda row,opened:remaining[0]==0,retire_preview=retire)
+            assert calls==['old','old'] and [v for k,v in events if k=='preview-drain-progress']==[{'state':'progress','remaining':1},{'state':'drained','remaining':0}]
+            host=SimpleNamespace(D=['docker'],inspect=lambda *args:r)
+            for response in ({'state':'unsupported'},{'state':'drained','remaining':0},{'state':'busy','remaining':1}):
+                with patch('subprocess.check_output',return_value=json.dumps(response)):assert request_preview_drain(host,r)==response
+            with patch('subprocess.check_output',return_value='{"state":"drained","remaining":1}'):reject(lambda:request_preview_drain(host,r))
+            f.touch();reject(lambda:request_preview_drain(host,r))
+    print('RUNNER_EXPLICIT_MAINTENANCE_DRAIN_SELF_TEST=PASS (closed fence, actual progress, legacy compatibility, malformed receipt denial; mocked Docker)')
     print('RUNNER_PREVIEW_DRAIN_SELF_TEST=PASS (real marker fixture, active preview drain, stable zero and timeout fence; no Docker access)')
     print('RUNNER_OLD_DRAIN_SELF_TEST=PASS (strict complete counter schema, marker guards, stable zero samples, re-open refusal; no Docker access)')
     print('RUNNER_ADMISSION_SELF_TEST=PASS (scoped overlay, live mount guards, marker transitions, failed-open recovery; no Docker access)')

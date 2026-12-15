@@ -40,7 +40,7 @@ describe(
           '{!settingsOpen &&\n        mode === "preview" ? (',
         );
         expect(shell).toContain(
-          "enabled: reactPreviewEnabled && !initialStarterPending,",
+          "enabled: reactPreviewEnabled && !initialStarterPending && !platformMaintenancePaused,",
         );
         expect(shell).not.toContain(
           "enabled: reactPreviewEnabled && mode",

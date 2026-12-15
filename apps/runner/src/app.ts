@@ -46,7 +46,8 @@ import { sharedFullStackPreviews } from "./services/build/sharedPreviewRegistry.
 import { sharedPreviewStartCoordinator } from "./services/build/sharedPreviewRuntimeState.js";
 import { previewDependencyLayerStore } from "./services/build/previewDependencyLayerStore.js";
 import { zoeBuildBootstrapQueueSnapshot, zoeBuildBuildCapacitySnapshot } from "./services/build/zoeBuildBuildCapacity.js";
-import { assertZoebuildPreviewAdmissionOpen } from "./services/build/zoebuildPreviewAdmission.js";
+import { assertZoebuildPreviewAdmissionOpen, isZoebuildPreviewMaintenanceRequested } from "./services/build/zoebuildPreviewAdmission.js";
+import { createPreviewMaintenanceDrainer } from "./services/build/previewMaintenanceDrain.js";
 
 function zoebuildDeploymentSnapshot() {
   let admissionOpen = false;
@@ -64,6 +65,18 @@ function zoebuildDeploymentSnapshot() {
     transportRequestsActive: lifecycle.transportRequests.active,
   };
 }
+
+const drainMaintenancePreview=createPreviewMaintenanceDrainer({
+  registry:sharedFullStackPreviews,
+  fenceClosed:()=>process.env.RUNNER_EXECUTION_POOL==="zoebuild"&&isZoebuildPreviewMaintenanceRequested(),
+  otherWorkIdle:()=>{
+    const d=zoebuildDeploymentSnapshot(),s=getSessionStats();
+    return !d.admissionOpen && d.build.active===0 && d.bootstrapQueue.activeMs===0 &&
+      d.bootstrapQueue.duplicateKeys===0 && d.bootstrapQueue.waiting===0 &&
+      d.previewStartQueue.admitted===0 && d.operationsActive===0 && d.nativeStartupActive===0 &&
+      d.dockerExecActive===0 && d.transportRequestsActive===0 && s.active===0 && s.pendingStartsGlobal===0;
+  },
+});
 
 export const app = express();
 
@@ -106,6 +119,30 @@ app.get("/healthz", (_req, res) => {
 
 app.use(executionPoolGuard);
 app.use(requireServiceAuth);
+
+// Only the existing deployment operator inside this Runner may request a
+// maintenance drain. Never trust forwarded IP, user identity, or body IDs.
+app.post("/build/previews/maintenance-drain", async (req,res)=>{
+  if(process.env.RUNNER_EXECUTION_POOL!=="zoebuild" ||
+      !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress??"") ||
+      req.header("x-actor-key")!=="operator:zoebuild-deployment-v1")
+    return res.status(403).json({ok:false});
+  res.setHeader("Cache-Control","no-store");
+  try{return res.status(200).json({ok:true,...await drainMaintenancePreview()});}
+  catch{return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE_CLEANUP_FAILED"});}
+});
+
+// Existing browser relays must not keep a closed gate busy. Cancellation,
+// operation status, and the project drain/release authority remain available.
+app.use("/build/previews",(req,res,next)=>{
+  if(process.env.RUNNER_EXECUTION_POOL==="zoebuild" &&
+      /^\/[^/]+\/(?:sync|development-update|development-native-fetch|thumbnail|development-hmr-ticket|fetch|proxy-fetch|resolve-capability)\/?$/i.test(req.path) &&
+      isZoebuildPreviewMaintenanceRequested()){
+    res.setHeader("Retry-After","5");
+    return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE"});
+  }
+  next();
+});
 
 // Authenticated healthcheck for Caddy/smoke tests.
 app.get("/health", (_req, res) => {

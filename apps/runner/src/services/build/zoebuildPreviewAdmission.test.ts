@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, symlinkSync, linkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertZoebuildPreviewAdmissionOpen as admit, ZoebuildPreviewMaintenanceError } from "./zoebuildPreviewAdmission.js";
+import { assertZoebuildPreviewAdmissionOpen as admit, isZoebuildPreviewMaintenanceRequested, ZoebuildPreviewMaintenanceError } from "./zoebuildPreviewAdmission.js";
 
 describe("ZoeBuild operator-managed preview admission", () => {
   it("observes marker creation/removal without restarting the process", () => {
@@ -33,4 +33,19 @@ describe("ZoeBuild operator-managed preview admission", () => {
       expect(() => admit(marker)).toThrow(ZoebuildPreviewMaintenanceError);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+// Use injected stat evidence so the tests run as non-root on developer Macs.
+it("distinguishes intentional closure from an unsafe or missing mount",()=>{
+  type Stat=typeof import("node:fs").lstatSync;
+  const fixture=(uid:number,mode:number,error:string,markerExists=false)=>((path:string)=>{
+    if(path==="/trusted")return {isDirectory:()=>true,uid,mode};
+    if(markerExists)return {isFile:()=>true};
+    throw Object.assign(new Error("fixture"),{code:error});
+  }) as unknown as Stat;
+  expect(isZoebuildPreviewMaintenanceRequested("/trusted/open",fixture(0,0o755,"ENOENT"))).toBe(true);
+  expect(isZoebuildPreviewMaintenanceRequested("/trusted/open",fixture(1000,0o755,"ENOENT"))).toBe(false);
+  expect(isZoebuildPreviewMaintenanceRequested("/trusted/open",fixture(0,0o777,"ENOENT"))).toBe(false);
+  expect(isZoebuildPreviewMaintenanceRequested("/trusted/open",fixture(0,0o755,"EACCES"))).toBe(false);
+  expect(isZoebuildPreviewMaintenanceRequested("/trusted/open",fixture(0,0o755,"ENOENT",true))).toBe(false);
 });

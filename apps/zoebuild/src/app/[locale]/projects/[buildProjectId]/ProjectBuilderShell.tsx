@@ -69,6 +69,7 @@ import {submitFreshZoeEditorCommand,ZoeFreshSubmissionError} from "@/lib/build/z
 import { ZOEBUILD_SESSION_EXPIRED_EVENT, ZOEBUILD_SESSION_RENEWED_EVENT } from "@/lib/auth/useBuilderSessionContinuity";
 import type { ZoeSemanticIntent } from "@/lib/build/zoeSemanticIntent";
 import { PublishProjectButton, ProjectPublishingProvider, type PublishedDeploymentView } from "@/components/builder/PublishProjectButton";
+import { useZoeBuildMaintenancePreviewPause } from "@/components/builder/ZoeBuildMaintenance";
 import { useProjectDevelopmentPreview } from "@/components/builder/useProjectDevelopmentPreview";
 import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReactPreviewHost";
 import { fetchAuthoritativeAppliedProject, fetchAuthoritativeCurrentBuildProject } from "@/lib/build/fetchAuthoritativeAppliedProject";
@@ -351,8 +352,9 @@ export default function ProjectBuilderShell(props: {
   const autoVerificationAttemptsRef = useRef(new Set<string>());
   const [autoRepairEnabled,setAutoRepairEnabled] = useState(false);
   const autoRepairEnabledRef = useRef(false);
+  const platformMaintenancePaused = useZoeBuildMaintenancePreviewPause();
   const reactPreview = useProjectDevelopmentPreview({
-    enabled: reactPreviewEnabled && !initialStarterPending,
+    enabled: reactPreviewEnabled && !initialStarterPending && !platformMaintenancePaused,
     buildProjectId: props.project.buildProjectId,
     sourceVersion: previewSourceVersion,
     workspace: previewWorkspace,

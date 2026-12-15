@@ -1,5 +1,7 @@
 "use client";
 
+import { ZoeBuildMaintenanceProvider } from "@/components/builder/ZoeBuildMaintenance";
+
 import type {
   ReactNode,
 } from "react";
@@ -35,7 +37,7 @@ export default function Providers(props: {
         <ZoeBuildLearnerWorkspaceRuntimeProvider
           apiOrigin={props.authApiOrigin}
         >
-          {props.children}
+          <ZoeBuildMaintenanceProvider apiOrigin={props.apiOrigin}>{props.children}</ZoeBuildMaintenanceProvider>
         </ZoeBuildLearnerWorkspaceRuntimeProvider>
       </AppThemeProvider>
     </AppPreferencesProvider>
