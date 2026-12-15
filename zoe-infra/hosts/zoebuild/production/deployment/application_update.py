@@ -475,7 +475,8 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     expected=a.migration_inventory(c,new['IMAGES']['app'])
     # Explicit read-only snapshot, bounded statement/lock time, no DDL or writes.
     pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
-    workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else co.WORKLOAD_SQL
+    retain=cfg is not None and not cfg.get('hosting_plan')
+    workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else act.retained_workload_sql(co.WORKLOAD_SQL) if retain else co.WORKLOAD_SQL
     sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+workload_sql+"; ROLLBACK;"
     lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
     ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
@@ -485,6 +486,8 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     sample=json.loads(lines[3]);extra={}
     if pending:
         counts,proof=act.pending_workload_evidence(sample,pending);extra['pending_publication_evidence']=proof
+    elif retain:
+        counts,proof=act.retained_workload_evidence(sample);extra['retained_publications']=proof
     else:counts=sample
     need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
     c.receiver_check()
@@ -493,7 +496,7 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
         commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
         policy=(cfg or {}).get('runtime_policy')
         c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
-    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(counts,proof) if retain else act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
 
 
 def prepare_infra(c,a,co,new,selected,plans,work):
@@ -550,7 +553,10 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' and (cfg.get('migration_plan') or cfg.get('runtime_policy') or cfg.get('hosting_plan',{}).get('pendingPublications')) else prepare_web(c,a,co,new,selected,configs,plans) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            if role=='infra' and not cfg.get('hosting_plan'):
+                import hosting_upgrade as hosting
+                evidence['retained_hosting']=hosting.retained_platform_snapshot(c,new,verify=True)
             if role=='web' and cfg.get('migration_plan'):
                 import rehearsal
                 # Rehearse before maintenance; never apply to the live database here.
@@ -662,6 +668,7 @@ def prepare_selftest():
             stack.enter_context(patch(__name__+'.schema_hash',return_value='4'*64))
             web=stack.enter_context(patch(__name__+'.prepare_web',return_value={'ledger':{'applied':2,'pending':[]}}))
             infra=stack.enter_context(patch(__name__+'.prepare_infra',return_value={'admission_open':True}))
+            stack.enter_context(patch('hosting_upgrade.retained_platform_snapshot',return_value={'active':{},'empty':True}))
             stage=stack.enter_context(patch.object(c,'stage',side_effect=AssertionError('must not pull')))
             run=stack.enter_context(patch('subprocess.run',side_effect=AssertionError('no host access')))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -685,6 +692,14 @@ def prepare_selftest():
         assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
         for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False))):
             query.return_value=value;reject(lambda:prepare_web(c,a,co,new,False,{},[]))
+        # Ordinary platform updates pin the exact committed selection instead
+        # of interpreting an active published app as a running deployment.
+        identity={'operationId':'operation-fixture','deploymentId':'deployment-fixture','fence':'1','sourceVersion':2,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T05:00:00.000000+00:00','hostname':'fixture.sites.zoebuild.test'}
+        retained={'workloads':dict(counts,active_hosted_selections=1),'retained':[{'project_id':'project-fixture','identity':identity,'fingerprint':'e'*64}]}
+        query.return_value=result(values=retained)
+        out=prepare_web(c,a,co,new,False,{},[],{});assert out['idle_sample'] is True and out['retained_publications']=={'project-fixture':{'identity':identity,'sha256':'e'*64}}
+        assert 'BuildHostedActivation' in query.call_args.args[0][-1] and 'BuildCustomDomain' in query.call_args.args[0][-1]
+        query.return_value=result(values=dict(retained,retained=[]));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
         # New Web preparation binds a reviewed dormant operation using the
         # same atomic snapshot as the migration ledger and all other counts.
         reviewed={'project-fixture':'operation-fixture'}

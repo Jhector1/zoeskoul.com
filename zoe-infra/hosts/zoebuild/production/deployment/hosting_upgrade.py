@@ -79,6 +79,115 @@ def assert_empty(c,m):
     projects=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects';need(not projects.is_symlink() and (not projects.exists() or (projects.is_dir() and not any(projects.iterdir()))),'HOSTING_UPGRADE_PROJECTS_OCCUPIED')
     return p,d
 
+
+# A routine platform update does not replace the hosting controller or its
+# runtime. Reuse the installed canonical parser, resource inventory and fenced
+# state reader. Renewable grants are deliberately NOT part of the stable pin.
+RETAINED_SNAPSHOT_SOURCE = r"""import sys,json,hashlib,os
+sys.path.insert(0,sys.argv[1])
+import production_runtime as r, publication_runtime as core, publication_state as state
+from fenced_state import require
+cfg,user=r.guard();d=r.docker(user.pw_uid);home=r.Path(user.pw_dir)
+parent=home/'.zoeskoul'/'production-publish-v1'/'projects'
+require(parent.is_dir() and not parent.is_symlink(),'RETAINED_PROJECT_ROOT')
+r.private_dir(parent)
+count,candidates=r.capacity_inventory(cfg,parent,d);r.resource_usage(d,candidates)
+# The current worker owns ten-second DB leases. A retained DB sidecar can
+# independently restart when they expire during maintenance. Do not admit
+# that unverified transition into a migration-bearing routine transaction.
+if any(allocation!=r.APP_RESOURCES for digest,allocation in candidates.values()) or any(e['databaseRequired'] for e in cfg['projects'].values()):
+    print(json.dumps({'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}));sys.exit(0)
+projects={};active={};containers={}
+for project,entry in sorted(cfg['projects'].items()):
+    _,_,root=r.roots(home,project);r.private_dir(root)
+    require(not os.path.lexists(root/'pending-admission.json'),'RETAINED_PENDING_ADMISSION')
+    selected=state.read_runtime(root,project)
+    require(selected['fence']!='0' and selected['intent']==entry['operation'],'RETAINED_UNCOMMITTED_ADMISSION')
+    releases={}
+    for path in sorted(root.iterdir()):
+        if not core.HEX.fullmatch(path.name):continue
+        r.private_dir(path);receipt=state.read_private(path/'receipt.json');life=r.read_lifecycle(path)
+        require(receipt.get('projectId')==project and receipt.get('objectSha256')==path.name,'RETAINED_RECEIPT_IDENTITY')
+        if 'databaseRuntime' in receipt:
+            print(json.dumps({'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}));sys.exit(0)
+        require(life is None or life['state'] in ('running','reclaimed'),'RETAINED_LIFECYCLE_IN_FLIGHT')
+        releases[path.name]={'receipt':receipt,'lifecycle':life}
+    projects[project]={'admission':entry,'state':selected,'releaseSha256':hashlib.sha256(json.dumps(releases,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+    if selected['activation'] is not None:
+        t=entry['operation']['target'];n=core.deployment_name(t['objectSha256']);require(n in candidates and t['objectSha256'] in releases,'RETAINED_ACTIVE_CONTAINER_MISSING')
+        rec=releases[t['objectSha256']]['receipt'];require(rec.get('artifactSha256')==t['artifactHash'] and rec.get('sourceVersion')==t['sourceVersion'] and rec.get('snapshotSha256')==entry['snapshotSha256'],'RETAINED_ACTIVE_RECEIPT_DRIFT')
+        if sys.argv[2]=='verify':r.verify_retained_runtime(cfg,project,root,d,committed_only=True)
+        active[project]={'operationId':entry['operation']['operationId'],'deploymentId':t['deploymentId'],'fence':selected['fence'],'sourceVersion':t['sourceVersion'],'artifactHash':t['artifactHash'],'objectSha256':t['objectSha256'],'activatedAt':selected['activation']['activatedAt'],'hostname':entry['host']}
+for name,(digest,allocation) in sorted(candidates.items()):
+    row=r.inspect_exact(d,name) if allocation==r.APP_RESOURCES else r.database_runtime.inspect(d,name)
+    require(row is not None,'RETAINED_CONTAINER_MISSING');st=row['State']
+    require(not any(st.get(k) for k in ('Paused','Restarting','OOMKilled')),'RETAINED_CONTAINER_UNSAFE')
+    if digest in {x['objectSha256'] for x in active.values()}:require(st['Running'],'RETAINED_ACTIVE_CONTAINER_STOPPED')
+    containers[row['Id']]=[row['Image'],st['StartedAt'],st['Running'],row['RestartCount'],row['HostConfig']['RestartPolicy']]
+require(len(containers)==len(candidates) and count>=len(active),'RETAINED_INVENTORY_SCOPE')
+require(r.read_config()==cfg,'RETAINED_POLICY_DRIFT')
+print(json.dumps({'active':active,'projectsSha256':hashlib.sha256(json.dumps(projects,sort_keys=True,separators=(',',':')).encode()).hexdigest(),'containers':containers},sort_keys=True,separators=(',',':')))
+"""
+
+def renewal_only(args,env,code):
+    # Forced-command invocation uses --ssh; the original command is a single
+    # environment value, never evaluated or logged. Permit only the existing
+    # grant renewal commands: fenced-ack can reconcile admission and is NOT read-only.
+    script=os.fsencode(str(code/'production_hosted_control.py'))
+    if script not in args:return False
+    rest=args[args.index(script)+1:]
+    if rest==[b'--ssh']:
+        prefix=b'SSH_ORIGINAL_COMMAND='
+        matches=[x[len(prefix):] for x in env.split(b'\0') if x.startswith(prefix)]
+        if len(matches)!=1:return False
+        command=matches[0]
+    elif len(rest)==2:command=b' '.join(rest)
+    else:return False
+    return re.fullmatch(rb'(renew-runtime-grant|renew-route-grant) [A-Za-z0-9_][A-Za-z0-9_-]{3,127}',command) is not None
+
+
+def no_publication_mutation_inflight(uid,code):
+    for proc in P('/proc').iterdir():
+        if not proc.name.isdigit():continue
+        try:
+            if proc.stat().st_uid!=uid:continue
+            args=(proc/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            if any(x.endswith(b'/production_hosted_control.py') for x in args):
+                env=(proc/'environ').read_bytes() if args[-1:]==[b'--ssh'] else b''
+                need(renewal_only(args,env,code),'HOSTING_RETAINED_MUTATION_IN_FLIGHT')
+        except (FileNotFoundError,ProcessLookupError):pass
+
+
+def retained_platform_snapshot(c,m,verify=False):
+    """Read-only stable hosting identity; never extend a grant or touch a runtime."""
+    p,d=activation.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'HOSTING_RETAINED_UID')
+    before=c.snapshot(d);parent=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects'
+    if not before and not parent.is_symlink() and (not parent.exists() or parent.is_dir() and not any(parent.iterdir())):
+        assert_empty(c,m);no_control_inflight(p.pw_uid);return {'active':{},'empty':True}
+    # Controller path is root-owned and content-addressed, not supplied by a
+    # project. Check the running gateway and exact controller closure.
+    code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']))
+    pins=old_controller_pins(code)
+    need(c.out(['systemctl','is-active',SERVICE])=='active' and c.out(['systemctl','show',SERVICE,'-p','FragmentPath','--value'])==str(UNIT),'HOSTING_RETAINED_GATEWAY_IDENTITY')
+    gateway=c.out(['systemctl','show',SERVICE,'-p','MainPID','-p','ExecMainStartTimestampMonotonic'])
+    need(re.search(r'^MainPID=[1-9][0-9]*$',gateway,re.M) and re.search(r'^ExecMainStartTimestampMonotonic=[1-9][0-9]*$',gateway,re.M),'HOSTING_RETAINED_GATEWAY_PROCESS')
+    auth=P(p.pw_dir)/'.ssh/authorized_keys'
+    for path,owners in ((POLICY,(0,)),(UNIT,(0,)),(auth,(0,p.pw_uid))):safe_file(path,owners)
+    files={str(path):sha(path.read_bytes()) for path in (POLICY,UNIT,auth)}
+    policy=json.loads(POLICY.read_bytes());need(policy['hostname']==m['HOSTS']['infra'][1] and policy['publicDomain']==m['HOSTING_DOMAIN'],'HOSTING_RETAINED_POLICY')
+    no_publication_mutation_inflight(p.pw_uid,code)
+    args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',RETAINED_SNAPSHOT_SOURCE,str(code),'verify' if verify else 'retain']
+    try:raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
+    except subprocess.CalledProcessError:raise RuntimeError('HOSTING_RETAINED_SNAPSHOT_BLOCKED') from None
+    need(len(raw)<=1048576,'HOSTING_RETAINED_SNAPSHOT_SIZE');value=json.loads(raw)
+    if value=={'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}:raise RuntimeError(value['blocked'])
+    need(set(value)=={'active','projectsSha256','containers'} and isinstance(value['active'],dict) and isinstance(value['containers'],dict),'HOSTING_RETAINED_SNAPSHOT_FORMAT')
+    need({k:tuple(v[:4]) for k,v in value['containers'].items()}==before and c.snapshot(d)==before,'HOSTING_RETAINED_CONTAINER_DRIFT')
+    no_publication_mutation_inflight(p.pw_uid,code)
+    need(old_controller_pins(code)==pins and all(sha(P(path).read_bytes())==h for path,h in files.items()) and c.out(['systemctl','is-active',SERVICE])=='active' and c.out(['systemctl','show',SERVICE,'-p','MainPID','-p','ExecMainStartTimestampMonotonic'])==gateway,'HOSTING_RETAINED_CONTROLLER_DRIFT')
+    return {**value,'controller':str(code),'controllerPins':pins,'configSha256':files,'gatewayProcessSha256':sha(gateway.encode())}
+
+
 def admission_only_snapshot(home,uid,expected_operations=None):
     """Exact first-publication namespace evidence for a controller-only
     replacement. Existing released containers (including retained DB relays
@@ -347,7 +456,59 @@ except Exception as e:
     need(len(cmd.encode())<120000,'HOSTING_PREFLIGHT_COMMAND_SIZE');engine.ssh(m,'infra',cmd)
 
 
+
+def retained_platform_selftest():
+    import contextlib,io,sys
+    from unittest.mock import patch
+    from types import SimpleNamespace as NS
+    code=P('/opt/zoebuild-hosting-'+'a'*16);script=os.fsencode(str(code/'production_hosted_control.py'))
+    args=[b'/usr/bin/python3',b'-B',script,b'--ssh']
+    assert renewal_only(args,b'X=private\0SSH_ORIGINAL_COMMAND=renew-route-grant project-fixture\0',code)
+    assert renewal_only(args[:-1]+[b'renew-runtime-grant',b'project-fixture'],b'',code)
+    for command in (b'fenced-ack project-fixture',b'commit-runtime project-fixture',b'renew-route-grant project-fixture extra',b'renew-route-grant -invalid',b'renew-route-grant project-fixture\0SSH_ORIGINAL_COMMAND=fenced-apply project-fixture'):
+        assert not renewal_only(args,b'SSH_ORIGINAL_COMMAND='+command+b'\0',code)
+    assert not renewal_only(args,b'',code)
+    assert not renewal_only(args,b'SSH_ORIGINAL_COMMAND=renew-route-grant project-fixture\0',P('/opt/other'))
+    # Actual fenced state, release receipt, canonical capacity inventory and
+    # verification helpers, with Docker calls replaced by the existing fixture.
+    control=P(__file__).resolve().parents[2]/'publish-control'
+    old_path=list(sys.path);sys.path.insert(0,str(control))
+    try:
+        import production_runtime as r,publication_runtime as core
+        from production_runtime_test import ProductionRuntime
+        t=ProductionRuntime();t.setUp()
+        try:
+            t.run_prepare();r.write_admission(t.root,t.cfg['projects'][t.project])
+            t.container.update(Id='a'*64,RestartCount=0);t.container['State']['StartedAt']='fixture-start';t.container['HostConfig']['RestartPolicy']['MaximumRetryCount']=0
+            with patch.object(r,'read_config',return_value=t.cfg),patch.object(core,'command',side_effect=t.command),patch.object(core,'verify_image',return_value=t.image_id),patch.object(core,'smoke'):
+                r.commit(t.cfg,t.project,t.base,t.root,t.d,io.BytesIO(json.dumps(t.op).encode()+b'\n'+t.raw))
+            def snapshot(mode='retain'):
+                output=io.StringIO()
+                with patch.object(r,'guard',return_value=(t.cfg,NS(pw_dir=str(t.home),pw_uid=os.getuid()))),patch.object(r,'docker',return_value=t.d),patch.object(r,'read_config',return_value=t.cfg),patch.object(core,'command',side_effect=t.command),patch.object(core,'verify_image',return_value=t.image_id),patch.object(sys,'argv',['-c',str(control),mode]),contextlib.redirect_stdout(output):
+                    try:exec(compile(RETAINED_SNAPSHOT_SOURCE,'retained-snapshot','exec'),{'__name__':'fixture'})
+                    except SystemExit as e:assert e.code==0
+                return json.loads(output.getvalue())
+            def reject(fn):
+                try:fn()
+                except (RuntimeError,ValueError,KeyError,OSError):return
+                raise AssertionError('retained snapshot accepted unsafe state')
+            first=snapshot('verify');assert first==snapshot() and set(first['active'])=={t.project} and set(first['containers'])=={'a'*64}
+            grant_dir=t.root/'runtime-grants';r.private_dir(grant_dir,True);(grant_dir/'fixture-grant.json').write_text('renewed');assert snapshot()==first
+            pending=t.root/'pending-admission.json';pending.write_text('{}');reject(snapshot);pending.unlink()
+            t.container['RestartCount']=1;assert snapshot()!=first;t.container['RestartCount']=0
+            t.container['State']['Running']=False;reject(snapshot);t.container['State']['Running']=True
+            t.container['State']['OOMKilled']=True;reject(snapshot);t.container['State'].pop('OOMKilled')
+            t.cfg['projects'][t.project]['databaseRequired']=True;assert snapshot()=={'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'};t.cfg['projects'][t.project]['databaseRequired']=False
+            unknown=t.root/'unexpected';unknown.mkdir();reject(snapshot);unknown.rmdir()
+            assert snapshot()==first
+            assert not any(x[1:3]==['rm','-f'] for x in t.commands) and sum(x[1]=='run' for x in t.commands)==1
+        finally:t.doCleanups()
+    finally:sys.path[:]=old_path
+    print('HOSTING_RETAINED_PLATFORM_SELF_TEST=PASS (real fenced receipt and canonical inventory, renewal tolerance, process/receipt drift and unsupported DB lease denial; mocked Docker)')
+
+
 def selftest():
+    retained_platform_selftest()
     old='/opt/zoebuild-hosting-'+'a'*16;new='/opt/zoebuild-hosting-'+'b'*16
     p={'hostname':'infra','image':'old','revision':'old','maxCandidates':3,'publicDomain':'example.site'};po=json.dumps(p).encode();u=(f'WorkingDirectory={old}\nExecStart=/usr/bin/python3 -B {old}/production_gateway.py\n').encode();a=(f'restrict,command="/usr/bin/python3 -B {old}/production_hosted_control.py --ssh" ssh-ed25519 public-key\n').encode()
     detail={'old_controller':old,'new_controller':new,'old_policy_sha256':sha(po),'gateway_unit_sha256':sha(u),'authorized_keys_sha256':sha(a),'old_runtime':'old','new_runtime':'new','candidate_policy':dict(p,image='new',revision='new'),'candidate_gateway_unit_sha256':sha(u.replace(old.encode(),new.encode())),'candidate_authorized_keys_sha256':sha(a.replace(old.encode(),new.encode()))}

@@ -81,11 +81,70 @@ def pending_workload_evidence(sample,reviewed):
     return counts,evidence
 
 
+
+def retained_workload_sql(workload_sql):
+    # Observe exact committed selection identities and the workload counters in
+    # the same MVCC snapshot. This is preservation evidence, never a route grant.
+    return """WITH retained AS (
+ SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) AS identity,
+ encode(sha256(convert_to(jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),to_jsonb(cd))::text,'UTF8')),'hex') AS fingerprint
+ FROM public."BuildHostedActivation" a
+ JOIN public."BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=a."buildProjectId"
+ JOIN public."BuildHostedPublicationOperation" o ON o."buildProjectId"=a."buildProjectId" AND o."expectedGeneration"=a.generation-1 AND o."completedAt" IS NOT NULL AND o.action IN ('publish','rollback') AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken"
+ JOIN public."BuildHostedHostname" h ON h."buildProjectId"=a."buildProjectId" AND h.hostname=d.hostname
+ JOIN public."BuildProject" p ON p.id=a."buildProjectId"
+ JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" AND cp."ownerId"=o."requestedByOwnerId"
+ LEFT JOIN public."BuildCustomDomain" cd ON cd."buildProjectId"=p.id
+ WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND (cd."operationStatus" IS NULL OR cd."operationStatus"<>'pending') AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
+ ORDER BY a."buildProjectId" LIMIT 129
+) SELECT json_build_object('workloads',("""+workload_sql+"""),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json))"""
+
+
+def retained_workload_evidence(sample):
+    need(isinstance(sample,dict) and set(sample)=={'workloads','retained'},'ROUTINE_RETAINED_WORKLOAD_FORMAT')
+    counts=sample['workloads'];rows=sample['retained'];evidence={}
+    need(isinstance(counts,dict) and set(counts)==COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'ROUTINE_RETAINED_WORKLOAD_COUNTERS')
+    need(isinstance(rows,list) and len(rows)==counts['active_hosted_selections']<=128,'ROUTINE_RETAINED_SELECTION_COUNT')
+    for row in rows:
+        need(isinstance(row,dict) and set(row)=={'project_id','identity','fingerprint'},'ROUTINE_RETAINED_SELECTION_FORMAT')
+        project=row['project_id'];identity=row['identity'];fingerprint=row['fingerprint']
+        need(isinstance(project,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',project) and project not in evidence and isinstance(fingerprint,str) and HEX.fullmatch(fingerprint),'ROUTINE_RETAINED_SELECTION_ID')
+        need(isinstance(identity,dict) and set(identity)=={'operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname'},'ROUTINE_RETAINED_IDENTITY_FORMAT')
+        need(all(isinstance(identity[k],str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',identity[k]) for k in ('operationId','deploymentId')) and all(isinstance(identity[k],str) and HEX.fullmatch(identity[k]) for k in ('artifactHash','objectSha256')) and isinstance(identity['fence'],str) and re.fullmatch(r'[1-9][0-9]{0,18}',identity['fence']) and type(identity['sourceVersion']) is int and identity['sourceVersion']>0 and isinstance(identity['activatedAt'],str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}\+00:00',identity['activatedAt']) and isinstance(identity['hostname'],str) and re.fullmatch(r'[a-z0-9.-]{1,253}',identity['hostname']),'ROUTINE_RETAINED_IDENTITY')
+        evidence[project]={'identity':identity,'sha256':fingerprint}
+    return counts,evidence
+
+
+def retained_aware_idle(counts,evidence):
+    return isinstance(evidence,dict) and type(counts.get('active_hosted_selections')) is int and counts['active_hosted_selections']==len(evidence) and idle(dict(counts,active_hosted_selections=0))
+
+
+def retained_active(evidence):return {k:v['identity'] for k,v in evidence.items()}
+
+def require_retained_peer(evidence,active):
+    need(isinstance(active,dict) and active==retained_active(evidence),'ROUTINE_RETAINED_CROSS_HOST_MISMATCH')
+
+
+def routine_retained_hosting(c,co,new,doc):
+    evidence=doc['evidence'];snapshot=routine_hosting_snapshot(doc)
+    if 'retained_hosting' in evidence:
+        import hosting_upgrade as hosting
+        need(snapshot is None and hosting.retained_platform_snapshot(c,new)==evidence['retained_hosting'],'ROUTINE_RETAINED_HOSTING_DRIFT')
+    elif snapshot is None:co.infra_hosted_idle(new)
+    else:co.infra_hosted_idle(new,snapshot)
+
+
 def reviewed_pending(doc):return doc.get('release',{}).get('hosting_plan',{}).get('pendingPublications')
 
 
 def routine_workload_idle(co,doc):
     reviewed=reviewed_pending(doc)
+    if 'retained_publications' in doc.get('evidence',{}):
+        need(not reviewed,'ROUTINE_RETAINED_AND_HOSTING_PLAN')
+        sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+retained_workload_sql(co.WORKLOAD_SQL)+"; ROLLBACK;"
+        counts,evidence=retained_workload_evidence(json.loads(co.admin(sql)))
+        need(evidence==doc['evidence']['retained_publications'],'ROUTINE_RETAINED_PUBLICATION_DRIFT')
+        return retained_aware_idle(counts,evidence)
     if not reviewed:return idle(co.workloads())
     sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+pending_workload_sql(co.WORKLOAD_SQL)+"; ROLLBACK;"
     sample=json.loads(co.admin(sql))
@@ -343,6 +402,7 @@ def routine_prepared(m,cfg,pins,role):
             proof=e['pending_publication_evidence'];need(isinstance(proof,dict) and set(proof)==set(reviewed) and all(isinstance(row,dict) and set(row)=={'operationId','sha256'} and row['operationId']==reviewed[k] and isinstance(row['sha256'],str) and HEX.fullmatch(row['sha256']) for k,row in proof.items()),'ROUTINE_PENDING_PUBLICATION_PREPARE_EVIDENCE')
     else:
         need(e['admission_open'] is True and type(e['rootless_uid']) is int and e['rootless_uid']>0 and e['rootless_uid']==doc['retained']['rootless_uid'] and e['isolated_admission_lifecycle_rehearsal']==('passed' if selected else 'not-selected'),'ROUTINE_PREPARE_INFRA_EVIDENCE')
+    need(('retained_publications' not in e or role=='web' and not cfg.get('hosting_plan')) and ('retained_hosting' not in e or role=='infra' and not cfg.get('hosting_plan')),'ROUTINE_RETAINED_PREPARE_SCOPE')
     need(('hosting_plan' in e)==(role=='infra' and bool(cfg.get('hosting_plan'))),'ROUTINE_HOSTING_PREPARE_SCOPE')
     if role=='infra' and cfg.get('hosting_plan'):
         h=e['hosting_plan'];need(h['upgrade_mode']=='admission-only-controller' and h['candidate_policy']['resourceBudget']==cfg['hosting_plan']['resourceBudget'] and sha(canonical(h['admission_snapshot']))==cfg['hosting_plan']['admission_snapshot_sha256'],'ROUTINE_HOSTING_PREPARE_EVIDENCE');routine_hosting_snapshot(doc)
@@ -380,8 +440,9 @@ def routine_live(m,cfg,role,doc):
             else:
                 h=doc['retained']['prisma_schema_and_migrations_sha256']
                 need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans)}),'ROUTINE_SCHEMA_DRIFT')
-                evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg) if reviewed_pending(doc) else app.prepare_web(c,a,co,new,False,configs,plans)
+                evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg) if reviewed_pending(doc) or 'retained_publications' in doc['evidence'] else app.prepare_web(c,a,co,new,False,configs,plans)
             if reviewed_pending(doc):need(evidence['pending_publication_evidence']==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
+            if 'retained_publications' in doc['evidence']:need(evidence['retained_publications']==doc['evidence']['retained_publications'],'ROUTINE_RETAINED_PUBLICATION_DRIFT')
             need(all(evidence[k]==doc['evidence'][k] for k in ('platform_system_id','migration_manifest_sha256','ledger','receiver_source_parity')),'ROUTINE_LEDGER_DRIFT')
             result={'idle':evidence['idle_sample'],'workloads':evidence['workloads_sample'],'ledger':evidence['ledger']}
         else:
@@ -391,6 +452,7 @@ def routine_live(m,cfg,role,doc):
                 import hosting_upgrade as hosting
                 need(hosting.prepare_admitted_plan(c,m,app.HERE/'hosting.tar.gz',cfg['hosting_plan'])==doc['evidence']['hosting_plan'],'ROUTINE_HOSTING_PLAN_DRIFT')
             result={'idle':evidence['runner_idle_sample'] and evidence['executor_container_count_sample']==0,'executor_container_count':evidence['executor_container_count_sample'],'admission_open':True,'maintenance_ready':routine_preview_readiness(c,co,a,app,new,doc)}
+            if 'retained_hosting' in doc['evidence']:result['retained_active']=doc['evidence']['retained_hosting']['active']
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
     return result
 
@@ -463,7 +525,8 @@ def routine_peer_entry(mode,extra=''):
         return {'protocol':'zoebuild-routine-peer-v1','scope':s,'host':m['HOSTS']['infra'][1],'release':cfg,'stage_pins':doc['stage_pins'],'prepare_tool_sha256':doc['tool_sha256'],'nonce':nonce,'readiness':live,'mutation_authorized':False}
     def validate_response(value,scope,manifest,nonce):
         need(scope==s and manifest==m and isinstance(value,dict),'ROUTINE_PEER_RESPONSE_SCOPE')
-        live=value.get('readiness');need(isinstance(live,dict) and set(live)=={'idle','executor_container_count','admission_open','maintenance_ready'} and type(live['maintenance_ready']) is bool and type(live['idle']) is bool and type(live['executor_container_count']) is int and live['executor_container_count']>=0 and live['admission_open'] is True,'ROUTINE_PEER_READINESS')
+        live=value.get('readiness');expected={'idle','executor_container_count','admission_open','maintenance_ready'}|({'retained_active'} if 'retained_publications' in doc['evidence'] else set());need(isinstance(live,dict) and set(live)==expected and type(live['maintenance_ready']) is bool and type(live['idle']) is bool and type(live['executor_container_count']) is int and live['executor_container_count']>=0 and live['admission_open'] is True,'ROUTINE_PEER_READINESS')
+        if 'retained_publications' in doc['evidence']:require_retained_peer(doc['evidence']['retained_publications'],live['retained_active'])
         need(value==response(nonce,live),'ROUTINE_PEER_RESPONSE_IDENTITY')
         print('ROUTINE_INFRA_READINESS='+json.dumps(live,sort_keys=True),flush=True)
     q=None
@@ -654,7 +717,7 @@ def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
     routine_ledger(c,co,a,new,doc,applied=True);co.rehearsal.routine_postconditions(co.admin,plan,True)
     co.rehearsal.routine_runtime_privileges(co.admin,plan,roles)
     need([co.admin(y) for x,y in pairs]==before,'ROUTINE_MIGRATION_PRESERVATION_CHANGED')
-    if reviewed_pending(doc):need(routine_workload_idle(co,doc),'ROUTINE_MIGRATION_PENDING_PUBLICATION_CHANGED')
+    if reviewed_pending(doc) or 'retained_publications' in doc.get('evidence',{}):need(routine_workload_idle(co,doc),'ROUTINE_MIGRATION_PUBLICATION_CHANGED')
     record('platform-migrations-applied',{'count':len(plan['pending']),'pending':plan['pending']})
 
 
@@ -669,7 +732,9 @@ def routine_wait_idle(co,doc,timeout=180):
 
 def routine_executor(c,co,a,m,doc):
     user,executor=a.rootless(c,'zoebuild-exec');need(user.pw_uid==doc['evidence']['rootless_uid'],'ROUTINE_EXECUTOR_UID');snapshot=routine_hosting_snapshot(doc)
-    if snapshot is None:co.infra_idle(m)
+    if 'retained_hosting' in doc['evidence']:
+        need(not c.snapshot(executor),'ROUTINE_RUNNER_EXECUTOR_OCCUPIED');routine_retained_hosting(c,co,m,doc)
+    elif snapshot is None:co.infra_idle(m)
     else:co.infra_idle(m,snapshot)
     need(not c.snapshot(executor),'ROUTINE_EXECUTOR_BUSY')
 
@@ -692,9 +757,7 @@ def routine_preview_inventory_sample(c,co,admission,a,app,new,doc,row,opened,all
     need(admission.old_path(row)==admission.HOST,'ROUTINE_PREVIEW_GATE_PATH')
     user,executor=a.rootless(c,'zoebuild-exec');app.verify_executor_socket(user)
     need(user.pw_uid==doc['evidence']['rootless_uid'],'ROUTINE_EXECUTOR_UID')
-    snapshot=routine_hosting_snapshot(doc)
-    if snapshot is None:co.infra_hosted_idle(new)
-    else:co.infra_hosted_idle(new,snapshot)
+    routine_retained_hosting(c,co,new,doc)
     before=c.snapshot(executor);v=admission.old_counters(c,row,opened)
     if not admission.preview_only_snapshot(v,opened):return None
     if c.snapshot(executor)!=before:raise PreviewInventoryChanged()
@@ -820,6 +883,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
         row=routine_row(c,co,doc,co.RUNNER,'candidate' if selected else 'old',v);need(routine_healthy(row),'ROUTINE_RUNNER_OPEN_HEALTH')
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,closed,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
+    if phase=='open' and 'retained_hosting' in doc.get('evidence',{}):routine_retained_hosting(c,co,new,doc);record('retained-hosting-preserved',{'snapshotSha256':sha(canonical(doc['evidence']['retained_hosting']))})
     routine_save(d,v,status=ROUTINE_PHASES[phase][1],finished=engine.now());routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
 
 
@@ -889,6 +953,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     routine_remote_phase(d,m,s,'open',record)
     def opened():fence('opened')
     opened()
+    if 'retained_publications' in doc.get('evidence',{}):need(routine_workload_idle(co,doc),'ROUTINE_RETAINED_BEFORE_REOPEN_DRIFT')
     for name in (co.WORKER,co.WEB):
         opened()
         if selected:co.ops.start_prepared(c,doc,co.service(doc,name),v['containers'][name],'candidate',opened,record)
@@ -1438,7 +1503,7 @@ def routine_preview_maintenance_selftest():
         with patch.object(c,'snapshot',return_value={}):
             v['previews'].update(active=0,totalReserved=0,closing=0);assert sample(False,initial['inventory'])['idle']
     # Exercise the real maintenance adapters with a pinned admission-only
-    # plan. A nonempty namespace remains forbidden for ordinary updates.
+    # plan. Its original admission-only scope remains strict.
     snapshot={'project-fixture':{'admission.json':'a'*64}}
     doc['release']={'hosting_plan':{'admission_snapshot_sha256':sha(canonical(snapshot)),'pendingPublications':{'project-fixture':'operation-fixture'}}}
     doc['evidence']['hosting_plan']={'upgrade_mode':'admission-only-controller','admission_snapshot':snapshot}
@@ -1452,7 +1517,38 @@ def routine_preview_maintenance_selftest():
     print('ROUTINE_PREVIEW_MAINTENANCE_SELF_TEST=PASS (preview-only readiness, busy/unknown/quarantine denial, stopped cleanup, exact drift, true zero; no host access)')
 
 
+
+def retained_workload_selftest():
+    from unittest.mock import Mock,patch
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,KeyError,TypeError):return
+        raise AssertionError('retained evidence unexpectedly admitted')
+    identity={'operationId':'operation-fixture','deploymentId':'deployment-fixture','fence':'1','sourceVersion':2,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T05:00:00.000000+00:00','hostname':'fixture.sites.zoebuild.test'}
+    counts={k:0 for k in COUNTS};counts.update(active_hosted_selections=1,checkpoints=6)
+    row={'project_id':'project-fixture','identity':identity,'fingerprint':'c'*64};sample={'workloads':counts,'retained':[row]}
+    _,proof=retained_workload_evidence(sample);doc={'evidence':{'retained_publications':proof}}
+    assert not idle(counts) and retained_aware_idle(counts,proof)
+    co=Mock();co.WORKLOAD_SQL='SELECT NULL';co.admin.return_value=json.dumps(sample)
+    assert routine_workload_idle(co,doc);assert 'READ ONLY' in co.admin.call_args.args[0] and 'ROLLBACK;' in co.admin.call_args.args[0]
+    require_retained_peer(proof,{'project-fixture':identity})
+    for field in COUNTS-{'active_hosted_selections','checkpoints'}:
+        co.admin.return_value=json.dumps(dict(sample,workloads=dict(counts,**{field:1})));assert not routine_workload_idle(co,doc)
+    for bad in (dict(sample,retained=[]),dict(sample,retained=[row,row]),dict(sample,retained=[dict(row,fingerprint='d'*64)]),dict(sample,retained=[dict(row,identity=dict(identity,fence='2'))]),dict(sample,workloads=dict(counts,active_hosted_selections=0))):
+        co.admin.return_value=json.dumps(bad);reject(lambda:routine_workload_idle(co,doc))
+    for bad in ({},{'other-project':identity},{'project-fixture':dict(identity,objectSha256='d'*64)}):reject(lambda:require_retained_peer(proof,bad))
+    co.workloads.return_value=counts;assert not routine_workload_idle(co,{})
+    import hosting_upgrade as h
+    snapshot={'active':retained_active(proof),'projectsSha256':'e'*64,'containers':{'f'*64:['image','start',True,0,{}]}}
+    doc={'evidence':{'retained_hosting':snapshot}}
+    with patch.object(h,'retained_platform_snapshot',return_value=snapshot) as inspect:
+        routine_retained_hosting(None,co,{},doc);inspect.assert_called_once_with(None,{})
+        inspect.return_value=dict(snapshot,projectsSha256='0'*64);reject(lambda:routine_retained_hosting(None,co,{},doc))
+    print('ROUTINE_RETAINED_WORKLOAD_SELF_TEST=PASS (exact committed DB evidence and peer identity, all busy counters and drift denied; mocked hosts)')
+
+
 def routine_selftest():
+    retained_workload_selftest()
     import contextlib,struct,socket,types
     from unittest.mock import patch,Mock
     import deploy as engine,activation as a,application_update as app,coordinator_peer as peer,checks as c
