@@ -168,6 +168,7 @@ else:raise AssertionError('UPDATE_OPERATION_SCOPE')
 assert hashlib.sha256(raw).hexdigest()==pin
 names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
 assert operation in ('stage','prepare','bind')
+if operation in ('prepare','bind') and json.loads(release_json).get('hosting_plan'):names.add('hosting.tar.gz')
 if operation in ('prepare','bind'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py'))
 with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  d=pathlib.Path(temp)
@@ -264,7 +265,16 @@ def runtime_database_roles(configs,plans):
 def pending_names(cfg):return [x['name'] for x in cfg.get('migration_plan',{}).get('pending',[])]
 
 
-def stage_arguments(revision,app,runner,migrations=None,policy=None):
+def reviewed_hosting_plan(value):
+    need(isinstance(value,dict) and set(value)=={'bundle_sha256','admission_snapshot_sha256','resourceBudget'},'HOSTING_ROUTINE_PLAN_SHAPE')
+    need(all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','admission_snapshot_sha256')),'HOSTING_ROUTINE_PLAN_PIN')
+    budget=value['resourceBudget'];need(isinstance(budget,dict) and set(budget)=={'memoryMiB','cpuMillis','pids','reserveMemoryMiB','reserveDiskMiB','reserveInodes'} and all(type(v) is int and 0<v<=2**31-1 for v in budget.values()),'HOSTING_ROUTINE_BUDGET_SHAPE')
+    need(budget['memoryMiB']>=512 and budget['cpuMillis']>=750 and budget['pids']>=96 and budget['reserveMemoryMiB']>=1024 and budget['reserveDiskMiB']>=5120 and budget['reserveInodes']>=1024,'HOSTING_ROUTINE_BUDGET_FLOOR')
+    return value
+
+
+
+def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None):
     need(isinstance(revision,str) and REV.fullmatch(revision),'UPDATE_RELEASE_SHA')
     need(app is not None or runner is not None,'UPDATE_IMAGE_REQUIRED')
     need(app is None or isinstance(app,str) and APP_REF.fullmatch(app),'UPDATE_APP_IMAGE_PIN')
@@ -275,11 +285,13 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None):
     if policy is not None:
         import activation
         need(app is not None and runner is None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
+    if hosting is not None:
+        need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     return result
 
-def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None):
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None):
     import io,zipfile
-    cfg=stage_arguments(revision,app,runner,migrations,policy)
+    cfg=stage_arguments(revision,app,runner,migrations,policy,hosting)
     preparing=stage_pins is not None
     binding=prepare_pins is not None
     need(not (preparing and binding),'UPDATE_PREPARE_OR_BIND')
@@ -300,16 +312,22 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
+            if hosting is not None and (preparing or binding):
+                with tempfile.TemporaryDirectory(prefix='zb-hosting-package-') as tmp:
+                    bundle=P(tmp)/'hosting.tar.gz';subprocess.run([sys.executable,'-B',str(HERE.parent/'package-hosting.py'),'--output',str(bundle)],check=True)
+                    data=bundle.read_bytes();need(sha(data)==hosting['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN');info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
             for name in (PREPARE_MODULES if preparing or binding else STAGE_MODULES):
                 info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(info,(HERE/name).read_bytes())
         raw=b.getvalue()
+    phase='bind' if binding else 'prepare' if preparing else 'stage'
     for role,key in (('infra','runner'),('web','app')):
         if not preparing and not binding and cfg[key] is None:continue
         def command(source):
             args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),'bind' if binding else 'prepare' if preparing else 'stage',json.dumps(prepare_pins if binding else stage_pins,separators=(',',':')))
             result='sudo /usr/bin/python3 -I -B -c '+shlex.quote(STAGE_BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args)
             need(len(result.encode())<120000,'UPDATE_TRANSPORT_PACKAGE_TOO_LARGE');return result
+        print('UPDATE_HOST_BEGIN='+phase+' '+role,flush=True)
         # Same strict host-key and staged SCP pattern as the canonical cutover
         # package transfer. Never execute from the operator's staging path.
         import contextlib
@@ -319,12 +337,20 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
             need(re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}',remote),'UPDATE_REMOTE_STAGING')
             target=remote+'/package.zip'
             try:
-                subprocess.run(['scp','-o','StrictHostKeyChecking=yes',str(package),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL)
-                engine.ssh(m,role,command(target))
+                from deploy import SSH_OPTIONS
+                print('UPDATE_PACKAGE_TRANSFER='+role,flush=True)
+                subprocess.run(['scp',*SSH_OPTIONS,str(package),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
+                print('UPDATE_REMOTE_CHECKS='+role+' (sudo authentication may be required)',flush=True)
+                markers=engine.ssh(m,role,command(target))
+                if not binding:
+                    prefix='UPDATE_PREPARE' if preparing else 'UPDATE_STAGE'
+                    need(isinstance(markers,dict) and markers.get(prefix+'_ROLE')==role and HEX.fullmatch(markers.get(prefix+'_SHA256','')),'UPDATE_REMOTE_RECEIPT_MISSING:'+role)
+                    engine.save_update_receipt(phase,role,cfg,sha(raw),markers[prefix+'_SHA256'],stage_pins)
             finally:
                 with contextlib.suppress(Exception):engine.ssh(m,role,'rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
     if binding:
-        act.routine_peer_local(engine,m,cfg,prepare_pins,sha(raw),'bind');return
+        act.routine_peer_local(engine,m,cfg,prepare_pins,sha(raw),'bind')
+        engine.save_update_receipt('bind','both',cfg,sha(raw),sha(raw),prepare_pins);return
     print('UPDATE_PREPARATION_COMPLETE=PASS' if preparing else 'UPDATE_STAGING_COMPLETE=PASS')
     print('ACTIVATION_AUTHORIZED=NO')
 
@@ -355,7 +381,7 @@ def stage_host(role,m,cfg,tool):
     import socket,stat
     import deploy as engine,checks as c,activation as a,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
-    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy')),'UPDATE_ARGUMENT_SCOPE')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'UPDATE_ARGUMENT_SCOPE')
     key='app' if role=='web' else 'runner';need(cfg[key] is not None,'UPDATE_ROLE_SCOPE')
     new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key]
     # Component/service mapping is structural, never user-supplied shell text.
@@ -472,7 +498,7 @@ def prepare_host(role,m,cfg,tool,pins):
     import socket
     import deploy as engine,checks as c,activation as a,cutover_coordinator as co,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
-    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
     names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
     a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
@@ -513,6 +539,9 @@ def prepare_host(role,m,cfg,tool,pins):
                 roles=runtime_database_roles(configs,plans);co.routine_migration_authority(new,cfg['migration_plan'],roles)
                 evidence['runtime_database_roles']=roles
                 evidence['migration_rehearsal']=rehearsal.routine_rehearse(engine,c,co,new,cfg,evidence,retained)
+            if role=='infra' and cfg.get('hosting_plan'):
+                import hosting_upgrade as hosting
+                evidence['hosting_plan']=hosting.prepare_admitted_plan(c,m,HERE/'hosting.tar.gz',cfg['hosting_plan'])
             need(all(c.file_digest(P(path))==h for path,h in hashes.items()) and c.snapshot(c.D)==before,'UPDATE_PREPARED_BASELINE_CHANGED')
         proof={'schema':1,'kind':'routine-update-preparation','role':role,'host':m['HOSTS'][role][1],'baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'stage_pins':pins,'tool_sha256':tool,'component_selected':selected,'services':plans,'config_sha256':hashes,'baseline':baseline,'retained':retained,'evidence':evidence,'activation_authorized':False}
         d=engine.BASE/'update-prepared'
@@ -652,16 +681,19 @@ def prepare_selftest():
     def ssh(m,role,command,tty=True):
         calls.append((role,command,tty))
         if command.startswith('umask'):return '/tmp/zb-update.ABCDEFGH'
+        if tty:return {'UPDATE_PREPARE_ROLE':role,'UPDATE_PREPARE_SHA256':'a'*64,'UPDATE_STAGE_ROLE':role,'UPDATE_STAGE_SHA256':'b'*64}
     def git(args,**kw):return rev if args[1]=='rev-parse' else ''
     calls=[];transport.ssh.side_effect=ssh
     with patch('subprocess.check_output',side_effect=git),patch('subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
         stage_local(transport,m,rev,app,runner,{'web':'1'*64,'infra':'2'*64})
         copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==2 and all('StrictHostKeyChecking=yes' in x for x in copies)
+        assert transport.save_update_receipt.call_count==2
         assert len(calls)==6 and [r for r,cmd,tty in calls if tty]==['infra','web'] and all(len(cmd.encode())<120000 for _,cmd,_ in calls)
         assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd for _,cmd,tty in calls if tty)
-        calls.clear();run.reset_mock()
+        calls.clear();run.reset_mock();transport.save_update_receipt.reset_mock()
         stage_local(transport,m,rev,app,None)
         copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==1 and 'StrictHostKeyChecking=yes' in copies[0]
+        assert transport.save_update_receipt.call_count==1
         assert len(calls)==3 and [r for r,cmd,tty in calls if tty]==['web']
         assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd and len(cmd.encode())<120000 for _,cmd,tty in calls if tty)
     print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')

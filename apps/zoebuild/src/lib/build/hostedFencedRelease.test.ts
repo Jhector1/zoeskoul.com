@@ -4,6 +4,10 @@ import { test, vi } from "vitest";
 vi.mock("server-only",()=>({}));
 vi.mock("./hostedProductionPolicy",()=>({productionHostedSelection:vi.fn((_projectId:string,env:Record<string,string|undefined>)=>env.NODE_ENV==="production"?{}:null),productionHostedScope:vi.fn((projectId:string,ownerId:string)=>({projectId,ownerId}))}));
 vi.mock("./privatePublishControl",()=>({invokeHostedFencedCommand:vi.fn()}));
+const recovery=vi.hoisted(()=>({feature:vi.fn(),evidence:vi.fn(),database:vi.fn(),admit:vi.fn(),dispatch:vi.fn(),dbDispatch:vi.fn(),commit:vi.fn()}));
+vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:recovery.feature}));
+vi.mock("./hostedRetainedReleaseAdmission",()=>({readHostedPreparationEvidence:recovery.evidence,readHostedDatabasePreparationEvidence:recovery.database}));
+vi.mock("./hostedProductionDatabasePreparation",()=>({commitPreparedHostedProductionRuntime:recovery.commit,admitPreparedHostedProductionRuntime:recovery.admit,dispatchPreparedHostedPrivateRuntime:recovery.dispatch,dispatchOwnedHostedDatabasePrivateRuntime:recovery.dbDispatch}));
 vi.mock("./hostedFencedPublication",()=>({executeOwnedFencedPublication:vi.fn(),recoverOwnedFencedPublication:vi.fn()}));
 import { fencedBundleKey, pendingIntent, selectsFencedRelease, verifyFencedCandidate } from "./hostedFencedRelease";
 const s={ownerId:"owner-one",projectId:"project-one",hostname:"alpha.sites.zoebuild.test"};
@@ -22,7 +26,7 @@ test("unpublish requires a null target",()=>{assert.throws(()=>pendingIntent(s,{
 // The actual journal executor has independent real-PostgreSQL acceptance.
 // These tests exercise the application dispatch boundary using controlled mocks.
 import type { PrismaClient } from "@zoeskoul/db";
-import { inspectFencedRelease } from "./hostedFencedRelease";
+import { inspectFencedRelease,recoverFailedFencedRelease } from "./hostedFencedRelease";
 import { executeOwnedFencedPublication, recoverOwnedFencedPublication } from "./hostedFencedPublication";
 function fakeClient(){
   const tx={buildProject:{findFirst:async()=>({hostedActivation:{generation:row.expectedGeneration}})},buildHostedPublicationOperation:{findFirst:async()=>row}};
@@ -53,3 +57,60 @@ test("explicit recovery never redispatches an uncertain provider mutation",async
   assert.deepEqual(result,{state:"pending",operationId:row.id});
   assert.equal(vi.mocked(executeOwnedFencedPublication).mock.calls.length,0);
 }));
+
+function recoveryFixture(){
+ const intentRow={...row,targetDeploymentId:verifyFencedCandidate(s,ref,bytes).deploymentId,completedAt:null,activationToken:null};
+ const expected={operationId:intentRow.id,sourceVersion:7,expectedGeneration:intentRow.expectedGeneration,snapshotSha256:ref.snapshotSha256};
+ const read=vi.fn(async()=>bytes);
+ const dep=vi.fn(async()=>({buildArtifact:{kind:ref.kind,provider:"zoebuild-hosted-runtime-v1",buildProjectId:s.projectId,sourceVersion:7,artifactHash:ref.artifactSha256,outputPath:ref.objectKey,fileCount:ref.artifactFiles,totalBytes:ref.artifactBytes}}));
+ const client={buildProject:{findFirst:async()=>({hostedHostname:{hostname:s.hostname}})},buildHostedPublicationOperation:{findFirst:async()=>intentRow},buildDeployment:{findFirst:dep}} as unknown as PrismaClient;
+ const intent=pendingIntent(s,intentRow);
+ recovery.feature.mockReset().mockResolvedValue(null);recovery.evidence.mockReset().mockResolvedValue({kind:"static",snapshotSha256:ref.snapshotSha256});
+ recovery.commit.mockReset().mockResolvedValue({state:"completed",operation:intent,generation:intent.expectedGeneration+1n,activationToken:"fixture"});
+ vi.mocked(recoverOwnedFencedPublication).mockReset().mockResolvedValue({state:"await-provider"});
+ return {client,expected,read,dep,intent};
+}
+test("failed publication commits only exact retained private runtime evidence and artifact",async()=>optedIn(async()=>{
+ const f=recoveryFixture();
+ assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),true);
+ assert.equal(f.read.mock.calls.length,1);assert.equal(recovery.commit.mock.calls.length,1);
+ assert.deepEqual(recovery.commit.mock.calls[0]?.[1],f.intent);assert.deepEqual(recovery.commit.mock.calls[0]?.[2],ref);
+}));
+test("failed publication missing proof or revoked access cannot dispatch a commit",async()=>optedIn(async()=>{
+ for(const invalid of ["missing","snapshot","access"]){
+  const f=recoveryFixture();
+  if(invalid==="missing")recovery.evidence.mockResolvedValue(null);
+  if(invalid==="snapshot")recovery.evidence.mockResolvedValue({snapshotSha256:"0".repeat(64)});
+  if(invalid==="access")recovery.feature.mockResolvedValue({code:"denied"});
+  assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),false);
+  assert.equal(recovery.commit.mock.calls.length,0);assert.equal(f.read.mock.calls.length,0);
+ }
+}));
+test("failed publication with mismatched artifact bytes cannot commit",async()=>optedIn(async()=>{
+ const f=recoveryFixture();f.read.mockResolvedValue(Buffer.from("tampered"));
+ await assert.rejects(recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),/FENCED_ARTIFACT_INVALID/);
+ assert.equal(recovery.commit.mock.calls.length,0);
+}));
+test("existing provider acknowledgement reconciles without reading the artifact or committing again",async()=>optedIn(async()=>{
+ const f=recoveryFixture();vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"completed",operation:f.intent,generation:f.intent.expectedGeneration+1n,activationToken:"fixture"});
+ assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),true);
+ assert.equal(f.read.mock.calls.length,0);assert.equal(recovery.commit.mock.calls.length,0);
+}));
+
+ test("missing runtime claim can continue the same operation once, without database preparation",async()=>optedIn(async()=>{
+  vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","1");vi.stubEnv("ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT","1");
+  const f=recoveryFixture();recovery.evidence.mockResolvedValue(null);recovery.database.mockResolvedValue({kind:"static",snapshotSha256:ref.snapshotSha256});
+  const claims=new Set<string>();const db={...f.client,buildRun:{findUnique:async({where}:any)=>claims.has(where.id)?{id:where.id}:null,create:async({data}:any)=>{claims.add(data.id);return data;},updateMany:async()=>({count:1})}} as unknown as PrismaClient;
+  recovery.admit.mockReset().mockResolvedValue(undefined);recovery.dispatch.mockReset().mockResolvedValue(undefined);recovery.dbDispatch.mockClear();
+  const dependencies=vi.fn(async()=>({}) as Response),renew=vi.fn(async()=>dependencies);
+  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),true);
+  assert.equal(renew.mock.calls.length,1);assert.equal(recovery.admit.mock.calls.length,1);assert.equal(recovery.dispatch.mock.calls.length,1);assert.equal(recovery.dbDispatch.mock.calls.length,0);
+  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,1);
+ }));
+ test("an existing runtime claim blocks a fresh dependency handoff even without a receipt",async()=>optedIn(async()=>{
+  vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","1");vi.stubEnv("ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT","1");
+  const f=recoveryFixture();recovery.evidence.mockResolvedValue(null);recovery.database.mockClear();
+  const db={...f.client,buildRun:{findUnique:async()=>({id:"existing"})}} as unknown as PrismaClient;
+  const renew=vi.fn();assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);
+  assert.equal(renew.mock.calls.length,0);assert.equal(recovery.database.mock.calls.length,0);
+ }));

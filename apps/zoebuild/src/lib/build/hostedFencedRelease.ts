@@ -113,3 +113,64 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
   // Existing executor persists the intent before invoking the provider.
   return executeOwnedFencedPublication(client,input);
 }
+
+/** Recover the exact failed publication. Existing runtime claims are never
+ * replayed. If no claim ever existed, a worker may obtain a fresh attestation
+ * for exactly the retained bundle and continue the original operation. */
+export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:string;projectId:string},expected:{operationId:string;sourceVersion:number;expectedGeneration:bigint;snapshotSha256:string},store:()=>Store,renewDependencies?:(ref:TanstackPublishArtifactReference)=>Promise<HostedDependencySource>){
+  const p=await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{hostedHostname:{select:{hostname:true}}}});
+  if(!p?.hostedHostname)return false;
+  const scope={...s,hostname:p.hostedHostname.hostname};scopeWhere(scope);
+  const row=await client.buildHostedPublicationOperation.findFirst({where:{id:expected.operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:expected.expectedGeneration,targetSourceVersion:expected.sourceVersion,completedAt:null,activationToken:null}});
+  if(!row)return false;
+  const input=pendingIntent(scope,row);
+  need(input.action==="publish"&&input.operationId===expected.operationId&&input.expectedGeneration===expected.expectedGeneration&&input.target.sourceVersion===expected.sourceVersion,"FENCED_RECOVERY_SCOPE_MISMATCH");
+  const recovered=await recoverOwnedFencedPublication(client,input);
+  if(recovered.state==="completed")return true;
+  if(recovered.state!=="await-provider")return false;
+  const {checkV1Feature}=await import("../billing/v1FeatureAccess");
+  if(await checkV1Feature(s.ownerId,"publish"))return false;
+  const {readHostedPreparationEvidence}=await import("./hostedRetainedReleaseAdmission");
+  const ready=await readHostedPreparationEvidence(client,s,input.target,input.operationId);
+  let evidence=ready;
+  if(!evidence&&renewDependencies&&process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"){
+    // A missing success receipt alone is NOT proof of absence of dispatch.
+    if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    const {readHostedDatabasePreparationEvidence}=await import("./hostedRetainedReleaseAdmission");
+    evidence=await readHostedDatabasePreparationEvidence(client,s,input.target,input.operationId);
+  }
+  if(!evidence||evidence.snapshotSha256!==expected.snapshotSha256)return false;
+  const t=input.target;
+  const key=fencedBundleKey(s.ownerId,s.projectId,t);
+  const d=await client.buildDeployment.findFirst({where:{id:t.deploymentId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,providerRef:t.objectSha256,hostname:scope.hostname,environment:"production",kind:HOSTED_RUNTIME_KIND,provider:HOSTED_RUNTIME_PROVIDER,status:"ready"},select:{buildArtifact:{select:{kind:true,provider:true,buildProjectId:true,sourceVersion:true,artifactHash:true,outputPath:true,fileCount:true,totalBytes:true}}}});
+  const a=d?.buildArtifact;
+  if(!a||a.kind!=="node-server-bundle-v1"||a.provider!==HOSTED_RUNTIME_PROVIDER||a.buildProjectId!==s.projectId||a.sourceVersion!==t.sourceVersion||a.artifactHash!==t.artifactHash||a.outputPath!==key)return false;
+  const ref:TanstackPublishArtifactReference={kind:"node-server-bundle-v1",ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,snapshotSha256:evidence.snapshotSha256,artifactSha256:t.artifactHash,objectSha256:t.objectSha256,objectKey:key,artifactFiles:a.fileCount,artifactBytes:a.totalBytes};
+  const bytes=await store().read(key);if(!bytes)return false;
+  need(verifyFencedCandidate(scope,ref,bytes).deploymentId===t.deploymentId,"FENCED_RECOVERY_ARTIFACT_MISMATCH");
+  // Reuse the production commit authority. It rechecks saved revision,
+  // plan, database identity, pending journal, runtime receipt and fresh grant.
+  const {commitPreparedHostedProductionRuntime,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime}=await import("./hostedProductionDatabasePreparation");
+  if(!ready){
+    if(!renewDependencies||await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    if(evidence.kind==="database"&&await checkV1Feature(s.ownerId,"database"))return false;
+    // A durable unique claim bounds expensive attestation recovery to one
+    // automatic attempt. It is separate from the canonical runtime claim.
+    const claim={id:`hosted-resume:${input.operationId}`,buildProjectId:s.projectId,operation:"deploy" as const,provider:"zoebuild-hosted-publication-resume-v1",sourceVersion:t.sourceVersion};
+    if(await client.buildRun.findUnique({where:{id:claim.id},select:{id:true}}))return false;
+    try{await client.buildRun.create({data:{...claim,status:"running",startedAt:new Date(),meta:{ownerId:s.ownerId,operationId:input.operationId,objectSha256:t.objectSha256},summary:"Renew exact hosted dependency evidence"}});}catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")return false;throw e;}
+    try{
+      const dependencies=await renewDependencies(ref);
+      if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))throw Error("FENCED_RUNTIME_ALREADY_CLAIMED");
+      await admitPreparedHostedProductionRuntime(client,input,ref,bytes,scope.hostname,evidence.kind==="database");
+      if(evidence.kind==="database")await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
+      else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
+      await client.buildRun.updateMany({where:{...claim,status:"running"},data:{status:"succeeded",completedAt:new Date(),summary:"Private runtime evidence renewed"}});
+    }catch{
+      await client.buildRun.updateMany({where:{...claim,status:"running"},data:{status:"failed",completedAt:new Date(),errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",summary:"Exact runtime continuation requires review"}});
+      return false;
+    }
+  }
+  const committed=await commitPreparedHostedProductionRuntime(client,input,ref,bytes);
+  return committed.state==="completed"&&committed.operation.operationId===input.operationId;
+}

@@ -698,7 +698,8 @@ def local(m,receipt,web,infra,action):
         for role in (('infra',) if action=='cutover-lifecycle-rehearsal' else ('web','infra') if action=='cutover-retry' else ('infra','web')):
             remote=engine.ssh(m,role,'umask 077; mktemp -d /tmp/zb-cutover.XXXXXXXX',False);need(re.fullmatch(r'/tmp/zb-cutover\.[a-zA-Z0-9]{8}',remote),'CUTOVER_REMOTE_STAGING')
             try:
-                subprocess.run(['scp','-o','StrictHostKeyChecking=yes',str(p),'deploy@'+m['HOSTS'][role][0]+':'+remote+'/'],check=True,stdin=subprocess.DEVNULL)
+                from deploy import SSH_OPTIONS
+                subprocess.run(['scp',*SSH_OPTIONS,str(p),'deploy@'+m['HOSTS'][role][0]+':'+remote+'/'],check=True,stdin=subprocess.DEVNULL,timeout=300)
                 cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in (role,*args,remote+'/cutover.zip',json.dumps(FILES),parent,'rehearse' if action=='cutover-lifecycle-rehearsal' else 'install'))
                 engine.ssh(m,role,cmd)
             finally:

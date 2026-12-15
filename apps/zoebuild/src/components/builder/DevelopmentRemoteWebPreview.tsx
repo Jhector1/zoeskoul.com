@@ -150,7 +150,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     !root ? (preview.message ?? "Preparing saved preview…") :
     delivery === "unavailable" ? "The development document could not be verified. Retry the preview." :
     delivery === "loading" ? "Loading saved development preview…" :
-    !hmrOff && applicationRuntime === "loading" ? "Development document delivered; waiting for client hydration…" :
+    !hmrOff && applicationRuntime === "loading" ? "Development document delivered. Client hydration has not yet been confirmed." :
     "Development document delivered.";
   const status = preview.state === "error" || delivery === "unavailable" ? "Preview error" :
     preview.hmrConnection === "disabled" ? "HMR off" :
@@ -163,7 +163,10 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   // Reveal only after the existing authenticated document check and native readiness.
   // This is a presentation transition, not evidence of React hydration.
   const revealReady=preview.state==="ready" && delivery==="delivered";
-  const interactionReady=revealReady&&(hmrOff||applicationRuntime==="hydrated"||applicationRuntime==="interactive");
+  // Hydration is diagnostic evidence, not a browser input permission.
+  // A verified document may scroll, navigate and use native controls before React hydrates.
+  // Keep the authentication/delivery gate, never freeze a verified frame waiting for telemetry.
+  const interactionReady=revealReady;
 
   return <div data-development-web-preview data-preview-state={preview.state}
     data-document-delivery={delivery} data-hmr-connection={preview.hmrConnection??"connecting"}

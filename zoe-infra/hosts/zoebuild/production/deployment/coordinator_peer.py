@@ -208,16 +208,8 @@ def host(mode,rid,mhash,web,infra,extra='',source=b''):
     finally:os.close(fd)
 
 def capture_public_key(m,command):
-    args=['ssh','-o','StrictHostKeyChecking=yes','-tt',USER+'@'+m['HOSTS']['web'][0],command]
-    output=bytearray()
-    with open('/dev/tty','rb') as tty:
-        proc=subprocess.Popen(args,stdin=tty,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-        while True:
-            data=os.read(proc.stdout.fileno(),4096)
-            if not data:break
-            sys.stdout.buffer.write(data);sys.stdout.buffer.flush();output.extend(data)
-            need(len(output)<=1048576,'PEER_ENROLLMENT_OUTPUT_LIMIT')
-        need(proc.wait()==0,'PEER_WEB_KEY_SUBMISSION')
+    import deploy
+    output=deploy.ssh(m,'web',command,capture=True)
     keys=[x.split('=',1)[1] for x in output.decode(errors='replace').splitlines() if x.startswith('PEER_PUBLIC_KEY=')]
     need(len(keys)==1,'PEER_PUBLIC_KEY_MARKER');return public_key(keys[0])
 

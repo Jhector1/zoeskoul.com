@@ -148,6 +148,7 @@ model BuildProject {
   secrets       BuildSecret[]
   deployments   BuildDeployment[]
   hostedHostname BuildHostedHostname?
+  customDomain BuildCustomDomain?
   hostedActivation BuildHostedActivation?
   hostedPublicationOperations BuildHostedPublicationOperation[]
   artifacts     BuildArtifact[]
@@ -764,6 +765,31 @@ model BuildHostedHostname {
   buildProjectId String?       @unique
   createdAt      DateTime      @default(now())
   buildProject   BuildProject? @relation(fields: [buildProjectId], references: [id], onDelete: SetNull)
+}
+
+// One customer hostname binding per project. The hostname row survives project
+// deletion/removal so ownership history and provider deletion evidence cannot
+// be silently reassigned to another tenant.
+model BuildCustomDomain {
+  hostname           String        @id @db.VarChar(253)
+  ownerId            String        @db.VarChar(128)
+  buildProjectId     String?       @unique
+  providerHostnameId String?       @unique @db.VarChar(64)
+  cnameTarget        String        @db.VarChar(253)
+  providerStatus     String        @db.VarChar(32)
+  sslStatus          String        @db.VarChar(32)
+  validation         Json?
+  operationId        String        @db.VarChar(128)
+  operationKind      String        @db.VarChar(16)
+  operationStatus    String        @db.VarChar(16)
+  errorCode          String?       @db.VarChar(64)
+  removedAt          DateTime?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  buildProject       BuildProject? @relation(fields: [buildProjectId], references: [id], onDelete: SetNull)
+
+  @@index([ownerId, updatedAt])
+  @@index([operationStatus, updatedAt])
 }
 
 model BuildDeployment {

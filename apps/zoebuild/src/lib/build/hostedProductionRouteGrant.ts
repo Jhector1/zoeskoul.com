@@ -8,15 +8,16 @@ import {isValidReservation} from "./hostedHostname";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const TOKEN=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/;
-type Row={projectId:string;ownerId:string;hostname:string;operationId:string;deploymentId:string;fence:string;sourceVersion:number;artifactHash:string;objectSha256:string;snapshotSha256:string;activatedAt:string;databaseRequired:boolean};
+type Row={projectId:string;ownerId:string;hostname:string;operationId:string;deploymentId:string;fence:string;sourceVersion:number;artifactHash:string;objectSha256:string;snapshotSha256:string;activatedAt:string;databaseRequired:boolean;customHostnames:readonly string[]};
 export type HostedProductionRouteGrant=Readonly<Row & {issuedAtMs:number;expiresAtMs:number}>;
 function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_ROUTE_GRANT_DENIED");}
 export function validateHostedRouteGrant(row:Row,issuedAtMs:number,now:number,env:HostedEnv):HostedProductionRouteGrant{
  need(row&&productionHostedScope(row.projectId,row.ownerId,env)&&[row.projectId,row.ownerId,row.operationId,row.deploymentId].every(v=>typeof v==="string"&&ID.test(v))&&typeof row.hostname==="string"&&isValidReservation(row.hostname));
  need(/^[1-9][0-9]{0,18}$/.test(row.fence)&&BigInt(row.fence)<9223372036854775807n&&Number.isSafeInteger(row.sourceVersion)&&row.sourceVersion>0&&[row.artifactHash,row.objectSha256,row.snapshotSha256].every(v=>typeof v==="string"&&SHA.test(v))&&typeof row.activatedAt==="string"&&TOKEN.test(row.activatedAt)&&Number.isFinite(Date.parse(row.activatedAt))&&typeof row.databaseRequired==="boolean");
+ need(Array.isArray(row.customHostnames)&&row.customHostnames.length<=1&&row.customHostnames.every(host=>typeof host==="string"&&host===host.toLowerCase()&&/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)&&!["zoebuild.site","zoeskoul.com","sites.zoebuild.test"].some(suffix=>host===suffix||host.endsWith("."+suffix))));
  need(Number.isSafeInteger(issuedAtMs)&&now>=issuedAtMs&&now<issuedAtMs+HOSTED_RUNTIME_GRANT_MS-2000);
- const {projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired}=row;
- return Object.freeze({projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired,issuedAtMs,expiresAtMs:issuedAtMs+HOSTED_RUNTIME_GRANT_MS});
+ const {projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired}=row,customHostnames=Object.freeze([...row.customHostnames]);
+ return Object.freeze({projectId,ownerId,hostname,operationId,deploymentId,fence,sourceVersion,artifactHash,objectSha256,snapshotSha256,activatedAt,databaseRequired,customHostnames,issuedAtMs,expiresAtMs:issuedAtMs+HOSTED_RUNTIME_GRANT_MS});
 }
 /** Exact committed deployment, not a route derived from a reservation. One
  * platform snapshot, followed by current paid access checks. No vault reads. */
@@ -24,9 +25,10 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  if(!productionHostedConfig(env))return [];
  const started=Date.now(),identity=resolveAuthorityPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(identity?.database==="zoeskoul"&&identity.role&&/^\d{1,20}$/.test(platform));
- const rows=await client.$queryRaw<Row[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired"
+ const rows=await client.$queryRaw<Row[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",CASE WHEN cd.hostname IS NULL THEN ARRAY[]::text[] ELSE ARRAY[cd.hostname] END AS "customHostnames"
  FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId"
  JOIN "BuildHostedHostname" h ON h."buildProjectId"=p.id
+ LEFT JOIN "BuildCustomDomain" cd ON cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded'
  JOIN "BuildHostedActivation" a ON a."buildProjectId"=p.id AND a.generation>0
  JOIN "BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=p.id
  JOIN "BuildHostedPublicationOperation" o ON o."buildProjectId"=p.id AND o."expectedGeneration"=a.generation-1 AND o.action IN ('publish','rollback') AND o."requestedByOwnerId"=c."ownerId" AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken" AND o."completedAt" IS NOT NULL
@@ -38,6 +40,7 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  AND NOT EXISTS(SELECT 1 FROM "BuildHostedPublicationOperation" pending WHERE pending."buildProjectId"=p.id AND pending."completedAt" IS NULL AND pending.action='unpublish')
  AND current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
  AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
+ AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261215010000_zoebuild_custom_domain_lifecycle' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
  AND m.meta->>'kind'='zoebuild-hosted-production-database-v1' AND m.meta->>'ownerId'=c."ownerId" AND m.meta->>'operationId'=source.id AND m.meta->>'deploymentId'=d.id AND m.meta->>'artifactHash'=d."artifactHash" AND m.meta->>'objectSha256'=d."providerRef" AND m.meta->>'runtime'='not-admitted' AND jsonb_typeof(m.meta->'databaseRequired')='boolean'
  AND q.meta->>'kind'='zoebuild-hosted-private-runtime-v1' AND q.meta->>'ownerId'=c."ownerId" AND q.meta->>'operationId'=source.id AND q.meta->>'deploymentId'=d.id AND q.meta->>'snapshotSha256'=m.meta->>'snapshotSha256' AND q.meta->>'artifactHash'=d."artifactHash" AND q.meta->>'objectSha256'=d."providerRef"
  AND q.meta->'receipt'=jsonb_build_object('state','private-runtime-ready','projectId',p.id,'operationId',source.id,'objectSha256',d."providerRef",'publicRouting',false,'databaseAdmitted',m.meta->'databaseRequired')
@@ -48,7 +51,8 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  const grants=await Promise.all(rows.map(async row=>{
   const checked=validateHostedRouteGrant(row,started,Date.now(),env);
   if(await checkV1Feature(checked.ownerId,"publish")||checked.databaseRequired&&await checkV1Feature(checked.ownerId,"database"))return null;
-  return validateHostedRouteGrant(row,started,Date.now(),env);
+  const customHostnames=checked.customHostnames.length&&!await checkV1Feature(checked.ownerId,"custom_domain")?[...checked.customHostnames]:[];
+  return validateHostedRouteGrant({...row,customHostnames},started,Date.now(),env);
  }));
  return grants.filter((g):g is HostedProductionRouteGrant=>g!==null);
 }

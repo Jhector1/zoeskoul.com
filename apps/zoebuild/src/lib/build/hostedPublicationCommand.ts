@@ -10,10 +10,10 @@ import {createPrismaBuildProjectReader} from "./readBuildProjects";
 import {hasUnpublishedZoeMediaReferences} from "./zoeMediaPreviewReference";
 import {executeTrustedProductionBuildAtRunner} from "./buildExecutorValidation";
 import {createZoeBuildPrivateR2PublishBundleStore} from "./cloudflareR2MediaServer";
-import {stageTanstackPublishArtifact} from "./tanstackPublishArtifact";
+import {stageTanstackPublishArtifact,type TanstackPublishArtifactReference} from "./tanstackPublishArtifact";
 import {productionHostedConfig,productionHostedScope} from "./hostedProductionPolicy";
 import {reserveHostedHostname} from "./hostedHostname";
-import {publishFencedRelease} from "./hostedFencedRelease";
+import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRelease";
 
 const PROVIDER="zoebuild-hosted-publication-command-v1";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
@@ -43,6 +43,19 @@ async function savedRequest(client:PrismaClient,s:Scope){
  if(p.specification.requirements.database)need(!await checkV1Feature(s.ownerId,"database"));
  const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion});
  return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}))};
+}
+function verifiedExecution(response:unknown){
+ need(response&&typeof response==="object"&&"ok" in response&&response.ok===true&&"result" in response);
+ const result=response.result;
+ need(result&&typeof result==="object"&&"artifact" in result);
+ const artifact=result.artifact;
+ need(artifact&&typeof artifact==="object"&&"type" in artifact&&artifact.type==="node-server-bundle");
+ return response as TanstackWorkerBuildExecutionResponseV1;
+}
+function dependencyTicket(execution:TanstackWorkerBuildExecutionResponseV1){
+ const receipt=execution.result.runtimeDependencies,ticket=execution.result.dependencyExportTicket;
+ need(receipt&&ticket&&Number.isSafeInteger(ticket.expiresAtMs)&&ticket.expiresAtMs>Date.now()&&typeof ticket.signature==="string"&&ticket.signature.length>0);
+ return {receipt,ticket};
 }
 const ownedWhere=(s:Scope,version:number)=>({id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId:s.ownerId,currentVersion:version,archivedAt:null}});
 /** Only one publication command per project. The serializable transaction
@@ -83,13 +96,14 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
  * dispatch. An interrupted running command is never automatically replayed. */
 export async function advanceHostedPublication(client:PrismaClient){
  need(process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1");
- if(!productionHostedConfig(process.env))return;
+ if(!productionHostedConfig(process.env)||process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT!=="1")return;
  const project={stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{archivedAt:null}};
  const include={buildProject:{select:{codeProject:{select:{ownerId:true}}}}} as const;
  const where={provider:PROVIDER,operation:"deploy" as const,buildProject:project};
  // A stalled first publication must not block the next customer's queued work.
  const row=await client.buildRun.findFirst({where:{...where,status:"queued",completedAt:null},include,orderBy:[{createdAt:"asc"},{id:"asc"}]})
-  ??await client.buildRun.findFirst({where:{...where,status:{in:["running","failed"]}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
+  ??await client.buildRun.findFirst({where:{...where,status:{in:["failed"]},updatedAt:{lt:new Date(Date.now()-30_000)}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]})
+  ??await client.buildRun.findFirst({where:{...where,status:{in:["running"]}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
  if(!row)return;
  const s={projectId:row.buildProjectId,ownerId:row.buildProject.codeProject.ownerId};
  need(selected(s));
@@ -99,7 +113,34 @@ export async function advanceHostedPublication(client:PrismaClient){
  // A worker crash after journal commit can be recovered without provider IO.
  if(row.status==="running"||row.status==="failed"){
   const committed=await client.buildHostedPublicationOperation.findFirst({where:{id:operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration,targetSourceVersion:sourceVersion,completedAt:{not:null},activationToken:{not:null}},select:{id:true}});
-  if(committed)await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:row.status,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),errorCode:null,summary:"Hosted deployment committed"}});
+  const exact={...commandWhere(s),sourceVersion,status:row.status,meta:{equals:meta}};
+  let recovered=!!committed;
+  if(!recovered&&row.status==="failed"){
+   // Rotate failed probes and bound their frequency without changing their
+   // terminal completion timestamp. Existing runtime claims are never redispatched.
+   const probe=await client.buildRun.updateMany({where:{...exact,updatedAt:{lt:new Date(Date.now()-30_000)}},data:{updatedAt:new Date()}});
+   if(probe.count!==1)return;
+   try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,async (expected:TanstackPublishArtifactReference)=>{
+    const authorize=async()=>{
+      need(await client.buildRun.findFirst({where:exact,select:{id:true}}));
+      const saved=await savedRequest(client,s);need(saved.sourceVersion===sourceVersion&&saved.snapshotSha256===meta.snapshotSha256);
+      return saved;
+    };
+    const saved=await authorize(),actorKey=await requireRunnerActorKey(s.ownerId);
+    // Reuse Runner's original request identity; an expired result may be
+    // rebuilt, but only a byte-identical, fully verified bundle can continue.
+    const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));
+    const {receipt,ticket}=dependencyTicket(execution);
+    const store=createZoeBuildPrivateR2PublishBundleStore();
+    const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store:{read:key=>store.read(key),putIfAbsent:async candidate=>{
+      need(candidate.key===expected.objectKey&&candidate.sha256===expected.objectSha256&&hash(candidate.bytes)===expected.objectSha256);
+      const retained=await store.read(candidate.key);need(retained&&hash(retained)===expected.objectSha256);return "already-exists" as const;
+    }}});
+    need(ref.objectKey===expected.objectKey&&ref.objectSha256===expected.objectSha256&&ref.artifactSha256===expected.artifactSha256&&ref.snapshotSha256===expected.snapshotSha256);
+    return async signal=>{await authorize();return openRunnerRuntimeDependencyStream(actorKey,{scope:{buildProjectId:s.projectId,sourceVersion,receipt},ticket},signal);};
+   });}catch{/* Unknown or missing proof remains pending. Never repeat preparation. */}
+  }
+  if(recovered)await client.buildRun.updateMany({where:exact,data:{status:"succeeded",completedAt:new Date(),errorCode:null,summary:"Hosted deployment committed"}});
   return;
  }
  if(row.status!=="queued")return;
@@ -110,10 +151,13 @@ export async function advanceHostedPublication(client:PrismaClient){
   const current=await client.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
   need(current&&(current.hostedActivation?.generation??0n)===expectedGeneration&&await client.buildRun.findFirst({where:running,select:{id:true}}));
  };
+ let phase="AUTHORIZATION";
  try{
   await authorize();
+  phase="SAVED_SOURCE";
   const saved=await savedRequest(client,s);
   need(saved.sourceVersion===sourceVersion&&saved.snapshotSha256===meta.snapshotSha256);
+  phase="HOSTNAME";
   const hostname=await reserveHostedHostname(client,{ownerId:s.ownerId,buildProjectId:s.projectId});
   await authorize();
   const store=createZoeBuildPrivateR2PublishBundleStore();
@@ -121,20 +165,16 @@ export async function advanceHostedPublication(client:PrismaClient){
   // The shared Runner transport still declares the static artifact response.
   // Inspect the actual wire discriminant, then use the canonical staging
   // validator for the full receipt before consuming the dependency handoff.
-  const response:unknown=await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId});
-  need(response&&typeof response==="object"&&"ok" in response&&response.ok===true&&"result" in response);
-  const result=response.result;
-  need(result&&typeof result==="object"&&"artifact" in result);
-  const artifact=result.artifact;
-  need(artifact&&typeof artifact==="object"&&"type" in artifact&&artifact.type==="node-server-bundle");
-  const execution=response as TanstackWorkerBuildExecutionResponseV1;
+  phase="PRODUCTION_BUILD";
+  const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));
+  const {receipt,ticket}=dependencyTicket(execution);
   await authorize();
+  phase="ARTIFACT_STORAGE";
   const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store});
-  const receipt=execution.result.runtimeDependencies,ticket=execution.result.dependencyExportTicket;
-  need(receipt&&ticket&&Number.isSafeInteger(ticket.expiresAtMs)&&typeof ticket.signature==="string"&&ticket.signature.length>0);
   need(ref.snapshotSha256===meta.snapshotSha256);
   const bytes=await store.read(ref.objectKey);need(bytes&&hash(bytes)===ref.objectSha256);
   await authorize();
+  phase="HOSTED_RUNTIME";
   const record=await publishFencedRelease(client,{...s,hostname},expectedGeneration,ref,bytes,async signal=>{
    await authorize();return openRunnerRuntimeDependencyStream(actorKey,{scope:{buildProjectId:s.projectId,sourceVersion,receipt},ticket},signal);
   },operationId);
@@ -143,7 +183,7 @@ export async function advanceHostedPublication(client:PrismaClient){
  }catch{
   // The exact journal survives any ambiguous outcome. No synthetic success,
   // credential redispatch or repeat DDL. An operator may recover an existing ack.
-  await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode:"HOSTED_PUBLICATION_RECONCILIATION_REQUIRED",summary:"Publication requires reconciliation; no automatic replay"}});
+  await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode:`HOSTED_PUBLICATION_${phase}_UNCONFIRMED`,summary:"Publication requires reconciliation; no preparation replay"}});
  }
 }
 export function startHostedPublicationSupervisor(client:PrismaClient){

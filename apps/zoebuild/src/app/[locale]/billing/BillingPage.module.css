@@ -5,7 +5,6 @@
   padding: 14px 0 24px;
 }
 .page :global(section[aria-labelledby="native-storage-heading"]),
-.page :global(section[aria-labelledby="zoebuild-credit-buy-heading"]),
 .page :global(section[aria-labelledby="zoebuild-ai-credit-heading"]),
 .page :global(section[aria-labelledby="builder-plan-heading"]) {
   min-width: 0;

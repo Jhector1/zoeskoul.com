@@ -26,6 +26,7 @@ const summaryCard="min-w-0 space-y-1";
 const actionButton="inline-flex min-h-9 items-center justify-center rounded-md px-2 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50";
 
 export default function BuilderBillingClient({locale,freeStatus:initialFreeStatus=null}:{locale:string;freeStatus?:FreeChatPresentation|null}){
+  const [creditPurchaseOpen,setCreditPurchaseOpen]=useState(false);
   const [plans,setPlans]=useState<Plans|null>(null);
   const [verification,setVerification]=useState<BuilderBillingEvidence|null>(null);
   const [verificationUnavailable,setVerificationUnavailable]=useState(false);
@@ -192,7 +193,7 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
     {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
     <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 
-    <AiCreditsPanel locale={locale}/>
+    <AiCreditsPanel locale={locale} onAddCredits={returnState!=="success"||subscribed?()=>setCreditPurchaseOpen(true):undefined}/>
     {!freeStatus&&<section aria-labelledby="builder-plan-heading" className={summaryCard}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -227,6 +228,6 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
           </div>
         </details>
     </section>}
-    {(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale}/>}
+    {(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale} open={creditPurchaseOpen} onOpen={()=>setCreditPurchaseOpen(true)} onDismiss={()=>setCreditPurchaseOpen(false)}/>}
   </div>;
 }

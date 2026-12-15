@@ -5,6 +5,7 @@ sandbox. Database access requires a separate scoped handoff and grant. Public
 routing remains fenced. A private smoke receipt is not an activation receipt.
 """
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -27,18 +28,36 @@ from fenced_state import private_file, require, intent
 
 CONFIG=Path('/etc/zoebuild-hosting/runtime.json')
 HOSTING_USER='zoebuild-publish'
+# Legacy policy is kept for already-installed controllers; reviewed resource
+# policies replace the count gate without silently changing old host budgets.
 MAX_CANDIDATES=3
+MIB=1024**2
+APP_RESOURCES={'memoryMiB':512,'cpuMillis':750,'pids':96}
+RELAY_RESOURCES={'memoryMiB':128,'cpuMillis':500,'pids':48}
+BUDGET_FIELDS={'memoryMiB','cpuMillis','pids','reserveMemoryMiB','reserveDiskMiB','reserveInodes'}
+POLICY_FIELDS={'hostname','image','revision','publicDomain','maxCandidates'}
+LIFECYCLE_FILE='lifecycle-v1.json'
+LIFECYCLE_STATES={'running','reclaiming','reclaimed','reactivating'}
+LIFECYCLE_REASONS={'prepared','reactivated','inactive-release','unpublished'}
+
+
+def validate_budget(budget):
+    require(isinstance(budget,dict) and set(budget)==BUDGET_FIELDS,'HOSTING_RESOURCE_POLICY_SHAPE')
+    require(all(type(v) is int and 0<v<=2**31-1 for v in budget.values()),'HOSTING_RESOURCE_POLICY_VALUE')
+    require(all(budget[k]>=APP_RESOURCES[k] for k in APP_RESOURCES) and budget['reserveMemoryMiB']>=1024 and budget['reserveDiskMiB']>=5120 and budget['reserveInodes']>=1024,'HOSTING_RESOURCE_POLICY_FLOOR')
+    return budget
 MAX_DEPENDENCY_BYTES=512*1024*1024
 MAX_DEPENDENCY_ENTRIES=100_000
 
 
 def parse_config(value):
-    require(isinstance(value,dict) and set(value)=={'hostname','image','revision','publicDomain','maxCandidates','projects'},'HOSTING_CONFIG_SHAPE')
+    require(isinstance(value,dict) and set(value) in (POLICY_FIELDS|{'projects'},POLICY_FIELDS|{'projects','resourceBudget'}),'HOSTING_CONFIG_SHAPE')
     require(isinstance(value['hostname'],str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}',value['hostname']),'HOSTING_HOSTNAME_INVALID')
     require(isinstance(value['image'],str) and runtime_core.IMAGE.fullmatch(value['image']) and isinstance(value['revision'],str) and re.fullmatch(r'[a-f0-9]{40}',value['revision']),'HOSTING_IMAGE_INVALID')
     app_http.validate_public_domain(value['publicDomain'])
     require(type(value['maxCandidates']) is int and 1<=value['maxCandidates']<=MAX_CANDIDATES,'HOSTING_CAPACITY_INVALID')
-    projects=value['projects'];require(isinstance(projects,dict) and len(projects)<=value['maxCandidates'],'HOSTING_PROJECTS_INVALID')
+    if 'resourceBudget' in value:validate_budget(value['resourceBudget'])
+    projects=value['projects'];require(isinstance(projects,dict) and ('resourceBudget' in value or len(projects)<=value['maxCandidates']),'HOSTING_PROJECTS_INVALID')
     hosts=set()
     for project,entry in projects.items():
         require(isinstance(project,str) and runtime_core.ID.fullmatch(project) and isinstance(entry,dict) and set(entry)=={'host','operation','snapshotSha256','databaseRequired'},'HOSTING_PROJECT_INVALID')
@@ -58,7 +77,7 @@ def read_config():
     with os.fdopen(fd,'rb') as f:
         s=os.fstat(f.fileno());require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not (s.st_mode&0o022) and s.st_nlink==1 and s.st_size<=65536,'HOSTING_CONFIG_FILE')
         policy=runtime_core.unique_json(f.read(65537))
-    require(isinstance(policy,dict) and set(policy)=={'hostname','image','revision','publicDomain','maxCandidates'},'HOSTING_POLICY_SHAPE')
+    require(isinstance(policy,dict) and set(policy) in (POLICY_FIELDS,POLICY_FIELDS|{'resourceBudget'}),'HOSTING_POLICY_SHAPE')
     return load_admissions(policy,Path(pwd.getpwnam(HOSTING_USER).pw_dir))
 
 
@@ -144,6 +163,31 @@ def write_admission(root,entry,name='admission.json'):
         if os.path.lexists(tmp):os.unlink(tmp)
 
 
+def read_lifecycle(directory):
+    path=directory/LIFECYCLE_FILE
+    if not os.path.lexists(path):return None
+    value=state_io.read_private(path)
+    require(isinstance(value,dict) and set(value)=={'version','objectSha256','container','state','sequence','operationId','fence','reason'},'HOSTING_LIFECYCLE_SHAPE')
+    require(value['version']==1 and value['objectSha256']==directory.name and runtime_core.HEX.fullmatch(value['objectSha256']) and value['container']==runtime_core.deployment_name(directory.name),'HOSTING_LIFECYCLE_IDENTITY')
+    require(value['state'] in LIFECYCLE_STATES and type(value['sequence']) is int and 0<=value['sequence']<2**63 and isinstance(value['operationId'],str) and runtime_core.ID.fullmatch(value['operationId']) and isinstance(value['fence'],str) and re.fullmatch(r'(?:0|[1-9][0-9]{0,18})',value['fence']) and value['reason'] in LIFECYCLE_REASONS,'HOSTING_LIFECYCLE_VALUE')
+    return value
+
+
+def write_lifecycle(directory,state,operation,reason):
+    require(state in LIFECYCLE_STATES and reason in LIFECYCLE_REASONS,'HOSTING_LIFECYCLE_TRANSITION')
+    previous=read_lifecycle(directory);sequence=0 if previous is None else previous['sequence']+1
+    require(previous is None or previous['objectSha256']==directory.name,'HOSTING_LIFECYCLE_IDENTITY')
+    value={'version':1,'objectSha256':directory.name,'container':runtime_core.deployment_name(directory.name),'state':state,'sequence':sequence,'operationId':operation['operationId'],'fence':operation['expectedGeneration'],'reason':reason}
+    fd,tmp=tempfile.mkstemp(prefix='.lifecycle-',dir=directory)
+    try:
+        with os.fdopen(fd,'w') as f:
+            os.fchmod(f.fileno(),0o600);json.dump(value,f,separators=(',',':'),allow_nan=False);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,directory/LIFECYCLE_FILE);runtime_core.sync_directory(directory)
+    finally:
+        if os.path.lexists(tmp):os.unlink(tmp)
+    return value
+
+
 def admit(cfg,home,project,d,stream):
     """Only the restricted backend SSH key can submit this operation. The
     operator policy fixes image, domain and capacity; callers cannot alter it.
@@ -171,14 +215,14 @@ def admit(cfg,home,project,d,stream):
                     receipt=state_io.read_private(directory/'receipt.json')
                     require(receipt.get('projectId')==project and receipt.get('sourceVersion')==target['sourceVersion'] and receipt.get('artifactSha256')==target['artifactHash'] and receipt.get('objectSha256')==target['objectSha256'] and receipt.get('snapshotSha256')==entry['snapshotSha256'] and 'databaseRuntime' in receipt,'HOSTING_RETAINED_IDENTITY')
                     grants.retained_binding(root,entry)
-                else:check_capacity(current,parent,d)
+                else:check_capacity(current,parent,d,admission_only=True)
                 pending=root/'pending-admission.json'
                 if os.path.lexists(pending):require(state_io.read_private(pending)==entry,'HOSTING_ADMISSION_PENDING')
                 else:write_admission(root,entry,'pending-admission.json')
         else:
             proposed=parse_config({**current,'projects':{**current['projects'],project:entry}})
             require(entry['operation']['action']=='publish' and not os.path.lexists(root),'HOSTING_PROJECT_ALREADY_EXISTS')
-            check_capacity(current,parent,d)
+            check_capacity(current,parent,d,admission_only=True)
             runtime_core.ROOT=private_dir(root,True)
             state_io.initialize({'projectId':project,'image':proposed['image'],'revision':proposed['revision']})
             write_admission(root,entry);runtime_core.sync_directory(parent)
@@ -228,21 +272,96 @@ def inspect_exact(d,name):
     return records[0]
 
 
-def check_capacity(cfg,parent,d):
-    candidates=set()
-    count=0
+def capacity_inventory(cfg,parent,d):
+    """Read the exact retained directory/container correspondence. Count
+    stopped containers too: their existing restart policy can consume compute
+    after a host restart. Never infer that absent state is reclaimable."""
+    candidates={};count=0
     for project in parent.iterdir():
         require(project.name in cfg['projects'],'HOSTING_UNKNOWN_PROJECT_RETAINED');private_dir(project)
         for entry in project.iterdir():
             if runtime_core.HEX.fullmatch(entry.name):
-                private_dir(entry);count+=1;candidates.add(runtime_core.deployment_name(entry.name))
-                if (entry/'database-runtime').exists():candidates.add(database_runtime.name(entry.name))
+                private_dir(entry);count+=1
+                receipt=state_io.read_private(entry/'receipt.json')
+                lifecycle=read_lifecycle(entry)
+                reclaimed=lifecycle is not None and lifecycle['state']=='reclaimed'
+                require(not reclaimed or receipt.get('objectSha256')==entry.name and 'databaseRuntime' not in receipt,'HOSTING_LIFECYCLE_RECLAIM_DENIED')
+                if reclaimed:continue
+                if lifecycle is not None and lifecycle['state'] in ('reclaiming','reactivating') and inspect_exact(d,receipt['container']) is None:
+                    require('databaseRuntime' not in receipt,'HOSTING_LIFECYCLE_RECOVERY_DENIED')
+                    continue
+                name=runtime_core.deployment_name(entry.name)
+                require(name not in candidates,'HOSTING_CONTAINER_ID_COLLISION')
+                candidates[name]=(entry.name,APP_RESOURCES)
+                if os.path.lexists(entry/'database-runtime'):
+                    private_dir(entry/'database-runtime')
+                    name=database_runtime.name(entry.name)
+                    require(name not in candidates,'HOSTING_CONTAINER_ID_COLLISION')
+                    candidates[name]=(entry.name,RELAY_RESOURCES)
             elif entry.name=='runtime-grants':private_dir(entry)
             else:require(entry.name in ('activation.lock','admission.json','pending-admission.json',state_io.FENCED_MARKER,state_io.FENCED_STATE),'HOSTING_UNRECONCILED_STATE')
     containers=runtime_core.command(d+['container','ls','-a','--format','{{.Names}}']).stdout.decode().splitlines()
-    require(len(containers)==len(set(containers)) and all(re.fullmatch(r'(?:zoebuild-publish-pilot|zoebuild-db-relay)-[a-f0-9]{24}',n) for n in containers),'HOSTING_UNRECONCILED_CONTAINERS')
-    require(set(containers)==candidates,'HOSTING_UNRECONCILED_CONTAINERS')
-    require(count<cfg['maxCandidates'],'HOSTING_CAPACITY_EXHAUSTED')
+    require(len(containers)==len(set(containers)) and set(containers)==set(candidates),'HOSTING_UNRECONCILED_CONTAINERS')
+    return count,candidates
+
+
+def resource_usage(d,candidates):
+    """Inspect only exact reconciled container names. No environment or
+    credentials enter the returned aggregate."""
+    used={k:0 for k in APP_RESOURCES}
+    for name,(digest,allocation) in candidates.items():
+        info=inspect_exact(d,name) if allocation==APP_RESOURCES else database_runtime.inspect(d,name)
+        require(info is not None,'HOSTING_UNRECONCILED_CONTAINERS')
+        h=info.get('HostConfig',{});labels=info.get('Config',{}).get('Labels',{})
+        label=runtime_core.LABEL+'.object' if allocation==APP_RESOURCES else database_runtime.SIDE_LABEL
+        require(labels.get(label)==digest and h.get('Memory')==allocation['memoryMiB']*MIB and h.get('MemorySwap')==h.get('Memory') and h.get('NanoCpus')==allocation['cpuMillis']*1000000 and h.get('PidsLimit')==allocation['pids'],'HOSTING_RESOURCE_CONTAINER_DRIFT')
+        for k in used:used[k]+=allocation[k]
+    return used
+
+
+def host_resources(parent,d):
+    # Host and filesystem headroom are additional to the reviewed hosting
+    # budget; do not assume the runner and PostgreSQL have no resource usage.
+    mem={}
+    with open('/proc/meminfo','r',encoding='ascii') as f:
+        for line in f:
+            m=re.fullmatch(r'(MemTotal|MemAvailable):\s+([0-9]+) kB\s*',line)
+            if m:mem[m[1]]=int(m[2])*1024
+    require(set(mem)=={'MemTotal','MemAvailable'} and 0<mem['MemAvailable']<=mem['MemTotal'],'HOSTING_RESOURCE_MEMORY_UNAVAILABLE')
+    cores=len(os.sched_getaffinity(0));require(cores>0,'HOSTING_RESOURCE_CPU_UNAVAILABLE')
+    info=runtime_core.unique_json(runtime_core.command(d+['info','--format','{{json .}}']).stdout)
+    verify_engine(info)
+    docker_root=Path(info['DockerRootDir']);require(docker_root.is_absolute() and docker_root.resolve(strict=True)==docker_root and docker_root.is_dir() and docker_root.stat().st_uid==os.getuid(),'HOSTING_RESOURCE_DOCKER_ROOT')
+    paths=(parent,docker_root)
+    disks=[]
+    for path in paths:
+        v=os.statvfs(path);require(v.f_frsize>0 and v.f_bavail>=0 and v.f_favail>=0,'HOSTING_RESOURCE_DISK_UNAVAILABLE')
+        disks.append({'bytes':v.f_bavail*v.f_frsize,'inodes':v.f_favail,'block':v.f_frsize})
+    return {'memoryTotalMiB':mem['MemTotal']//MIB,'memoryAvailableMiB':mem['MemAvailable']//MIB,'cpuMillis':cores*1000,'disks':disks}
+
+
+def require_resource_headroom(budget,used,host,requested,material_bytes=0,material_entries=0):
+    validate_budget(budget)
+    require(budget['memoryMiB']+budget['reserveMemoryMiB']<=host['memoryTotalMiB'] and budget['cpuMillis']<=host['cpuMillis'],'HOSTING_RESOURCE_BUDGET_EXCEEDS_HOST')
+    require(all(used[k]+requested[k]<=budget[k] for k in APP_RESOURCES),'HOSTING_RESOURCE_BUDGET_EXHAUSTED')
+    require(host['memoryAvailableMiB']>=budget['reserveMemoryMiB']+used['memoryMiB']+requested['memoryMiB'],'HOSTING_RESOURCE_MEMORY_HEADROOM')
+    # Conservative per-entry block overhead (including directory metadata),
+    # fixed staging/log headroom, and a reserve on both backing filesystems.
+    for disk in host['disks']:
+        need_bytes=material_bytes+material_entries*disk['block']*2+(64*MIB if any(requested.values()) else 0)
+        require(disk['bytes']>=budget['reserveDiskMiB']*MIB+need_bytes and disk['inodes']>=budget['reserveInodes']+material_entries,'HOSTING_RESOURCE_DISK_HEADROOM')
+
+
+def check_capacity(cfg,parent,d,*,admission_only=False,database_required=False,material_bytes=0,material_entries=0):
+    count,candidates=capacity_inventory(cfg,parent,d)
+    if 'resourceBudget' not in cfg:
+        require(count<cfg['maxCandidates'],'HOSTING_CAPACITY_EXHAUSTED')
+        return
+    used=resource_usage(d,candidates)
+    # Admission is a durable namespace reservation, not a compute allocation.
+    # Preparation holds the capacity lock from this check through Docker start.
+    requested={k:0 if admission_only else v+(RELAY_RESOURCES[k] if database_required else 0) for k,v in APP_RESOURCES.items()}
+    require_resource_headroom(cfg['resourceBudget'],used,host_resources(parent,d),requested,material_bytes,material_entries)
 
 
 def effective_admission(cfg,project,root):
@@ -282,7 +401,10 @@ def prepare(cfg,project,base,parent,root,d,stream):
         state=state_io.checked_runtime(pcfg)
         with state.locked() as directory:
             require(state._read(directory)['fence']==op['expectedGeneration'],'HOSTING_PUBLICATION_FENCE_CHANGED')
-            check_capacity(cfg,parent,d)
+            # Verified artifact paths may create additional directories; count
+            # path components conservatively rather than just regular files.
+            entries=deps['treeEntries']+sum(len(path.split('/')) for path in files)+64
+            check_capacity(cfg,parent,d,database_required=handoff is not None,material_bytes=deps['treeBytes']+sum(map(len,files.values())),material_entries=entries)
             # Recheck the exact host admission and root-owned policy before materialization.
             require_current_admission(committed,cfg,project,root)
             with contextlib.redirect_stdout(sys.stderr):
@@ -292,6 +414,7 @@ def prepare(cfg,project,base,parent,root,d,stream):
                     db=database_runtime.DatabaseRuntime(root,entry,handoff,d,cfg['image'],image_id)
                     db.wait_binding()
                     receipt=runtime_core._prepare_verified_release(d,cfg['image'],cfg['revision'],identity,files,stream,hosted_origin=origin,inspect_container=inspect_exact,database_runtime=db)
+            write_lifecycle(root/receipt['objectSha256'],'running',op,'prepared')
     # No active pointer, routing grant, credentials or DB publication receipt.
     return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':receipt['objectSha256'],'publicRouting':False,'databaseAdmitted':handoff is not None}
 
@@ -319,10 +442,70 @@ def commit(cfg,project,base,root,d,stream):
         runtime_core.sync_directory(directory);runtime_core.sync_directory(root)
         return expected
     with capacity_lock(base):
-        return state_io.checked_runtime(pcfg).apply(op,prepared)
+        result=state_io.checked_runtime(pcfg).apply(op,prepared)
+        reclaim_inactive_static_releases(cfg,project,root,d,target['objectSha256'],op)
+        return result
 
 
-def verify_retained_runtime(cfg,project,root,d,identity=None,files=None,committed_only=False,wait_retained=False):
+def verify_static_container(info,directory,receipt,image_id):
+    require(info is not None and 'databaseRuntime' not in receipt,'HOSTING_STATIC_RUNTIME_EXPECTED')
+    # Docker preserves the immutable configuration for a stopped container.
+    # Validate that exact configuration without treating liveness as identity.
+    checked=copy.deepcopy(info);checked.setdefault('State',{})['Running']=True
+    return runtime_core.verify_container(checked,directory/'dist',receipt['objectSha256'],image_id,True,directory/'node_modules',receipt['hostedOrigin'])
+
+
+def reactivate_static_runtime(cfg,entry,directory,d,receipt,files):
+    lifecycle=read_lifecycle(directory)
+    info=inspect_exact(d,receipt['container'])
+    require(lifecycle is not None and lifecycle['state'] in ('reclaimed','reactivating') and (lifecycle['state']=='reactivating' or info is None),'HOSTING_REACTIVATION_STATE')
+    if info is None and 'resourceBudget' in cfg:
+        _,candidates=capacity_inventory(cfg,directory.parent.parent,d)
+        used=resource_usage(d,candidates)
+        require_resource_headroom(cfg['resourceBudget'],used,host_resources(directory.parent.parent,d),APP_RESOURCES)
+    image_id=runtime_core.verify_image(d,cfg['image'],cfg['revision'],production=True)
+    if lifecycle['state']=='reclaimed':write_lifecycle(directory,'reactivating',entry['operation'],'reactivated')
+    try:
+        if info is None:
+            args=runtime_core.container_options(receipt['container'],cfg['image'],directory/'dist',receipt['objectSha256'],True,directory/'node_modules',receipt['hostedOrigin'])
+            runtime_core.command(d+args,timeout=60);info=inspect_exact(d,receipt['container'])
+        verify_static_container(info,directory,receipt,image_id)
+        write_lifecycle(directory,'running',entry['operation'],'reactivated')
+        return info
+    except BaseException:
+        info=inspect_exact(d,receipt['container'])
+        if info and info.get('Config',{}).get('Labels',{}).get(runtime_core.LABEL+'.object')==receipt['objectSha256'] and info.get('Image')==image_id:
+            runtime_core.command(d+['rm','-f',receipt['container']])
+            if inspect_exact(d,receipt['container']) is None:write_lifecycle(directory,'reclaimed',entry['operation'],'reactivated')
+        raise
+
+
+def reclaim_inactive_static_releases(cfg,project,root,d,active_digest,operation):
+    """Reclaim compute only after the durable fence no longer selects it.
+    Database releases retain their Docker-held runtime credential; active
+    releases are never selected by traffic or idle time for reclamation."""
+    reclaimed=[]
+    for directory in sorted(root.iterdir(),key=lambda p:p.name):
+        if not runtime_core.HEX.fullmatch(directory.name) or directory.name==active_digest:continue
+        private_dir(directory);receipt=state_io.read_private(directory/'receipt.json')
+        require(receipt.get('objectSha256')==directory.name and receipt.get('container')==runtime_core.deployment_name(directory.name),'HOSTING_RETAINED_IDENTITY')
+        if 'databaseRuntime' in receipt:continue
+        lifecycle=read_lifecycle(directory);info=inspect_exact(d,receipt['container'])
+        if info is None:
+            require(lifecycle is not None and lifecycle['state'] in ('reclaiming','reclaimed','reactivating'),'HOSTING_RECLAIMED_CONTAINER_MISSING')
+            if lifecycle['state']!='reclaimed':
+                if lifecycle['state']!='reclaiming':write_lifecycle(directory,'reclaiming',operation,'unpublished' if active_digest is None else 'inactive-release')
+                write_lifecycle(directory,'reclaimed',operation,'unpublished' if active_digest is None else 'inactive-release')
+            continue
+        image_id=runtime_core.verify_image(d,cfg['image'],cfg['revision'],production=True)
+        verify_static_container(info,directory,receipt,image_id)
+        if lifecycle is None or lifecycle['state']!='reclaiming':write_lifecycle(directory,'reclaiming',operation,'unpublished' if active_digest is None else 'inactive-release')
+        runtime_core.command(d+['rm','-f',receipt['container']]);require(inspect_exact(d,receipt['container']) is None,'HOSTING_RECLAIM_FAILED')
+        write_lifecycle(directory,'reclaimed',operation,'unpublished' if active_digest is None else 'inactive-release');reclaimed.append(directory.name)
+    return reclaimed
+
+
+def verify_retained_runtime(cfg,project,root,d,identity=None,files=None,committed_only=False,wait_retained=False,reactivate=False):
     """Shared commit and serving identity check. No process-global ROOT mutation."""
     entry=cfg['projects'][project];target=entry['operation']['target']
     directory=private_dir(root/target['objectSha256']);origin=app_http.application_origin(entry['host'],cfg['publicDomain'])
@@ -335,6 +518,10 @@ def verify_retained_runtime(cfg,project,root,d,identity=None,files=None,committe
     image_id=runtime_core.verify_image(d,cfg['image'],cfg['revision'],production=True)
     n=runtime_core.deployment_name(target['objectSha256']);require(receipt['image']==cfg['image'] and receipt['revision']==cfg['revision'] and receipt['imageId']==image_id and receipt['container']==n and receipt.get('hostedOrigin')==origin,'HOSTING_COMMIT_RECEIPT')
     info=inspect_exact(d,n)
+    if info is None and reactivate:
+        require(not entry['databaseRequired'],'HOSTING_DATABASE_REACTIVATION_REQUIRES_RETAINED_CONTAINER')
+        if files is None:files=retained_artifact_files(directory,receipt['artifactSha256'])
+        info=reactivate_static_runtime(cfg,entry,directory,d,receipt,files)
     db=None
     if entry['databaseRequired']:
         # Reconstruct only from the exact retained private candidate. No
@@ -403,7 +590,11 @@ def apply_management(cfg,project,base,root,d,stream):
         observed=state.read()
         require(observed['intent']==entry['operation'],'HOSTING_ADMISSION_RECONCILIATION_REQUIRED')
         # Read-only exact replay, including after an admission was reconciled.
-        if observed['intent']==op:return state.apply(op,lambda expected:expected)
+        if observed['intent']==op:
+            result=state.apply(op,lambda expected:expected)
+            active=op['target']['objectSha256'] if op['action']!='unpublish' else None
+            reclaim_inactive_static_releases(cfg,project,root,d,active,op)
+            return result
         pending_path=root/'pending-admission.json'
         database_rollback=op['action']=='rollback' and entry['databaseRequired']
         if database_rollback:
@@ -427,7 +618,7 @@ def apply_management(cfg,project,base,root,d,stream):
             identity={**expected,'artifactSha256':expected['artifactHash'],'snapshotSha256':receipt['snapshotSha256'],'runtimeDependencies':receipt['runtimeDependencies']}
             del identity['artifactHash']
             files=retained_artifact_files(directory,target['artifactHash'])
-            info,db=verify_retained_runtime(candidate,project,root,d,identity,files,wait_retained=database_rollback)
+            info,db=verify_retained_runtime(candidate,project,root,d,identity,files,wait_retained=database_rollback,reactivate=True)
             require((db is not None)==database_rollback,'HOSTING_ROLLBACK_DATABASE_GRANT_REQUIRED')
             origin=app_http.application_origin(entry['host'],cfg['publicDomain'])
             with contextlib.redirect_stdout(sys.stderr):runtime_core.smoke(d,info['Name'][1:],files,hosted_origin=origin)
@@ -436,4 +627,7 @@ def apply_management(cfg,project,base,root,d,stream):
             else:require(read_config()==cfg,'HOSTING_ADMISSION_CHANGED')
             runtime_core.sync_directory(directory);runtime_core.sync_directory(root)
             return expected
-        return state.apply(op,prepared)
+        result=state.apply(op,prepared)
+        active=op['target']['objectSha256'] if op['action']!='unpublish' else None
+        reclaim_inactive_static_releases(cfg,project,root,d,active,op)
+        return result

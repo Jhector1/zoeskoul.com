@@ -56,7 +56,7 @@ async function snapshot(s:Scope){
   const last=releases[0]?.evidence??null;
   const latestEvidence=last?.kind==="database"?await readLatestHostedEvidence(tx,s,true):last;
   const retained=releases.map(({evidence,...release})=>({...release,restoreAvailable:managementAvailable&&compatibleRetainedHostedEvidence(last,latestEvidence)&&compatibleRetainedHostedEvidence(evidence,latestEvidence)&&active?.deploymentId!==release.deploymentId}));
-  return {hostname,generation,pending,history:{active,releases:retained,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,command,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
+  return {hostname,generation,pending,history:{active,releases:retained,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
  },{isolationLevel:"RepeatableRead"});
 }
 export function parseFencedManagement(headers:Headers){

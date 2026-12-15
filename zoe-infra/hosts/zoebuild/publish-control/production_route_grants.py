@@ -1,11 +1,13 @@
 """Committed production HTTP authority; no pending or hostname-only grants."""
 import time
 import datetime
+import re
 import publication_state as state_io
 import production_runtime_grants as grants
 from fenced_state import require, matches, ID, HEX, TOKEN
 
-FIELDS={'projectId','ownerId','hostname','operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','snapshotSha256','activatedAt','databaseRequired','issuedAtMs','expiresAtMs'}
+FIELDS={'projectId','ownerId','hostname','operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','snapshotSha256','activatedAt','databaseRequired','customHostnames','issuedAtMs','expiresAtMs'}
+CUSTOM_HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z')
 
 def validate(g,entry,state,now=None):
     now=time.time_ns()//1000000 if now is None else now
@@ -15,6 +17,7 @@ def validate(g,entry,state,now=None):
     require(matches(ID,g['ownerId']) and matches(TOKEN,g['activatedAt']) and g['fence']==state['fence'] and state['intent']==op and state_io.match_runtime(g,state),'HOSTING_ROUTE_FENCE')
     datetime.datetime.fromisoformat(g['activatedAt'])
     require(g['projectId']==op['projectId'] and g['operationId']==op['operationId'] and g['hostname']==entry['host'] and type(g['databaseRequired']) is bool and g['databaseRequired']==entry['databaseRequired'] and matches(HEX,g['snapshotSha256']) and g['snapshotSha256']==entry['snapshotSha256'] and type(g['sourceVersion']) is int and all(g[k]==target[k] for k in ('deploymentId','sourceVersion','artifactHash','objectSha256')),'HOSTING_ROUTE_IDENTITY')
+    custom=g['customHostnames'];require(isinstance(custom,list) and len(custom)<=1 and all(isinstance(h,str) and CUSTOM_HOST.fullmatch(h) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in custom),'HOSTING_ROUTE_CUSTOM_HOST')
     return g
 
 def read(root,entry):
@@ -22,4 +25,7 @@ def read(root,entry):
     return validate(state_io.read_private(grants.directory(root,False)/'route.json'),entry,state_io.read_runtime(root,entry['operation']['projectId']))
 
 def install(root,entry,g):
-    return grants.install_record(root,entry,g,'route',validate,FIELDS-{'issuedAtMs','expiresAtMs'})
+    # Custom hostnames are renewable authorization, not release identity. A
+    # newer validated grant must be able to add or revoke one without changing
+    # the committed fence. The gateway includes the list in its in-flight guard.
+    return grants.install_record(root,entry,g,'route',validate,FIELDS-{'issuedAtMs','expiresAtMs','customHostnames'})

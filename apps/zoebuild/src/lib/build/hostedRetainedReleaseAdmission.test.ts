@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test,vi} from "vitest";
 import {deriveAppDatabaseNames,type PrismaClient} from "@zoeskoul/db";
 vi.mock("server-only",()=>({}));
-import {readRetainedHostedRuntimeKind,assertHostedRollbackEvidence} from "./hostedRetainedReleaseAdmission";
+import {readRetainedHostedRuntimeKind,assertHostedRollbackEvidence,readHostedPreparationEvidence,readHostedDatabasePreparationEvidence} from "./hostedRetainedReleaseAdmission";
 const scope={projectId:"project-one",ownerId:"owner-one"};
 const target={deploymentId:"deployment-one",sourceVersion:2,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64)};
 const prior={...target,deploymentId:"deployment-two",sourceVersion:3,artifactHash:"c".repeat(64),objectSha256:"d".repeat(64)};
@@ -29,3 +29,18 @@ test("missing, foreign and wrong retained receipts cannot masquerade as static",
 
 test("database rollback accepts an exact history prefix on the same allocation",async()=>{const {client,f}=fixture();f.targetDb=f.priorDb=true;const proof=await assertHostedRollbackEvidence(client,scope,target);assert.equal(proof.retained.kind,"database");assert.equal(proof.latest.kind,"database");});
 test("changed history, mismatched runtime binding and foreign allocation deny rollback",async()=>{for(const field of ["wrongBinding","changedHistory","foreignAllocation"] as const){const {client,f}=fixture();f.targetDb=f.priorDb=true;f[field]=true;await assert.rejects(assertHostedRollbackEvidence(client,scope,target),/BUILD_HOSTED_ROLLBACK_UNVERIFIED/);}});
+
+test("pending runtime proof is scoped to the original operation and does not imply a committed release",async()=>{
+ const {client,f,calls}=fixture();
+ assert.equal((await readHostedPreparationEvidence(client,scope,target,"publish-2"))?.kind,"static");
+ assert.equal(calls.length,0);
+ assert.equal(await readHostedPreparationEvidence(client,scope,target,"publish-3"),null);
+ f.wrongReceipt=true;assert.equal(await readHostedPreparationEvidence(client,scope,target,"publish-2"),null);
+});
+
+test("database-only proof does not imply runtime readiness",async()=>{
+ const {client,f}=fixture();f.wrongReceipt=true;
+ assert.equal((await readHostedDatabasePreparationEvidence(client,scope,target,"publish-2"))?.kind,"static");
+ assert.equal(await readHostedPreparationEvidence(client,scope,target,"publish-2"),null);
+ f.foreign=true;assert.equal(await readHostedDatabasePreparationEvidence(client,scope,target,"publish-2"),null);
+});

@@ -4,7 +4,7 @@ vi.mock("server-only", () => ({}));
 const policy=vi.hoisted(()=>({scope:vi.fn((projectId:string,ownerId:string):{projectId:string;ownerId:string}|null=>({projectId,ownerId}))}));
 vi.mock("./hostedProductionPolicy",()=>({productionHostedScope:policy.scope}));
 import type { PrismaClient } from "@zoeskoul/db";
-import { hostedTitleLabel, reserveHostedHostname, HOSTED_DEV_DOMAIN } from "./hostedHostname";
+import { hostedTitleLabel, isValidReservation, reserveHostedHostname, HOSTED_DEV_DOMAIN } from "./hostedHostname";
 
 function fixture() {
   const projects = new Map([ ["a", { owner: "alice", title: "Coffee Store", archived: false, stack: "tanstack-start-v1" }],
@@ -77,4 +77,15 @@ run("corrupt existing reservation fails closed", async f => {
 });
 run("unconfigured production hosting performs no database work", async f => {
   policy.scope.mockReturnValue(null);await assert.rejects(f.a(), /DISABLED/);assert.equal(f.state.calls, 0);
+});
+
+run("new shared edge reservations cannot collide with preview or origin labels", async f => {
+  for (const title of ["connect", "publish-origin", "preview-origin", "fallback", "p-project", "zb-origin-check-test"]) {
+    assert.equal(hostedTitleLabel(title), null);
+    assert.equal(isValidReservation(`${title}.${HOSTED_DEV_DOMAIN}`), true);
+  }
+  f.projects.get("a")!.title = "Connect";
+  assert.match(await f.a(), /^site-[a-f0-9]{24}\.sites\.zoebuild\.test$/);
+  f.rows.set(`publish-origin.${HOSTED_DEV_DOMAIN}`, "b");
+  assert.equal(await f.b(), `publish-origin.${HOSTED_DEV_DOMAIN}`);
 });

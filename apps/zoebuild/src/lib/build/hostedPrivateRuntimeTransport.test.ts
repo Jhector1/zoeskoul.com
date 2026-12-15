@@ -63,7 +63,7 @@ test("host admission uses the pinned command and exact immutable operation only"
 
 
 test("committed route grant is sent only to the restricted renewal command",async()=>configured(async()=>{
- const now=Date.now();const grant={projectId:input.projectId,ownerId:input.ownerId,hostname:"alpha.sites.zoebuild.test",operationId:input.operationId,deploymentId:input.target.deploymentId,fence:"1",sourceVersion:1,artifactHash:input.target.artifactHash,objectSha256,snapshotSha256:"c".repeat(64),activatedAt:"2026-12-11T00:00:00.000000+00:00",databaseRequired:false,issuedAtMs:now,expiresAtMs:now+10000};
+ const now=Date.now();const grant={projectId:input.projectId,ownerId:input.ownerId,hostname:"alpha.sites.zoebuild.test",operationId:input.operationId,deploymentId:input.target.deploymentId,fence:"1",sourceVersion:1,artifactHash:input.target.artifactHash,objectSha256,snapshotSha256:"c".repeat(64),activatedAt:"2026-12-11T00:00:00.000000+00:00",databaseRequired:false,customHostnames:[],issuedAtMs:now,expiresAtMs:now+10000};
  const chunks:Buffer[]=[];
  h.spawn.mockImplementation((file:string,args:string[])=>{
   assert.equal(file,"/usr/bin/ssh");assert.equal(args.at(-1),"renew-route-grant project-123");assert.ok(args.includes("StrictHostKeyChecking=yes"));

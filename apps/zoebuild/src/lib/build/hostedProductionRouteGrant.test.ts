@@ -5,18 +5,18 @@ const h=vi.hoisted(()=>({feature:vi.fn()}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 import {projectHostedProductionRouteGrants,validateHostedRouteGrant} from "./hostedProductionRouteGrant";
 const env={NODE_ENV:"production",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"987654",UPSTASH_REDIS_REST_URL:"https://fixture.example.com",UPSTASH_REDIS_REST_TOKEN:"fixture"};
-const row={projectId:"project-route",ownerId:"owner-route",hostname:"alpha.sites.zoebuild.test",operationId:"operation-route",deploymentId:"deployment-route",fence:"1",sourceVersion:1,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64),snapshotSha256:"c".repeat(64),activatedAt:"2026-12-11T00:00:00.000000+00:00",databaseRequired:false};
+const row={projectId:"project-route",ownerId:"owner-route",hostname:"alpha.sites.zoebuild.test",operationId:"operation-route",deploymentId:"deployment-route",fence:"1",sourceVersion:1,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64),snapshotSha256:"c".repeat(64),activatedAt:"2026-12-11T00:00:00.000000+00:00",databaseRequired:false,customHostnames:["www.customer.example"]};
 test("committed grant contains exact projected identity, no secret or extra fields",()=>{
  const now=Date.now();const g=validateHostedRouteGrant({...row,...{password:"secret"}},now,now,env);
- assert.equal(g.expiresAtMs,now+10000);assert.equal(Object.keys(g).length,14);assert.ok(!("password" in g));
- for(const bad of [{...row,fence:"0"},{...row,hostname:"evil.com"},{...row,activatedAt:""},{...row,sourceVersion:0}])assert.throws(()=>validateHostedRouteGrant(bad,now,now,env));
+ assert.equal(g.expiresAtMs,now+10000);assert.equal(Object.keys(g).length,15);assert.ok(!("password" in g));
+ for(const bad of [{...row,fence:"0"},{...row,hostname:"evil.com"},{...row,activatedAt:""},{...row,sourceVersion:0},{...row,customHostnames:["api.zoebuild.site"]},{...row,customHostnames:["a.example","b.example"]}])assert.throws(()=>validateHostedRouteGrant(bad,now,now,env));
  assert.throws(()=>validateHostedRouteGrant(row,now,now+8000,env));
 });
 test("projection rejects disabled policy, duplicate rows and denied entitlements",async()=>{
  let rows:unknown[]=[row],calls=0,sql="";h.feature.mockReset();h.feature.mockResolvedValue(null);
  const client={$queryRaw:async(strings:TemplateStringsArray)=>{sql=strings.join("?");calls++;return rows;}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
  assert.deepEqual(await projectHostedProductionRouteGrants(client,{}),[]);assert.equal(calls,0);
- assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.projectId,row.projectId);assert.ok(sql.includes("pending.action='unpublish'"));assert.ok(!sql.includes("pending.action<>'publish'"));
+ assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.projectId,row.projectId);assert.ok(sql.includes("BuildCustomDomain"));assert.ok(sql.includes("pending.action='unpublish'"));assert.ok(!sql.includes("pending.action<>'publish'"));
  rows=[row,row];await assert.rejects(projectHostedProductionRouteGrants(client,env));
  rows=[row];h.feature.mockResolvedValue({code:"denied"});assert.deepEqual(await projectHostedProductionRouteGrants(client,env),[]);
 });

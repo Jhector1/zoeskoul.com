@@ -2,18 +2,18 @@ import {describe,expect,it} from "vitest";
 import {readFileSync} from "node:fs";
 const read=(file:string)=>readFileSync(new URL(`./${file}`,import.meta.url),"utf8");
 describe("V12J.28E billing page hierarchy",()=>{
- it("positions balance and storage above one-time purchases",()=>{
+ it("uses one purchase trigger and keeps recovery mounted in the shared dialog",()=>{
   const page=read("BuilderBillingClient.tsx");
-  const purchase=page.indexOf("<AiCreditPacksPanel locale={locale}/>");
-  const wallet=page.indexOf("<AiCreditsPanel locale={locale}/>");
+  const purchase=page.indexOf("<AiCreditPacksPanel locale={locale} open={creditPurchaseOpen}");
+  const wallet=page.indexOf("<AiCreditsPanel locale={locale} onAddCredits=");
   const subscription=page.indexOf('<section aria-labelledby="builder-plan-heading"');
   expect(purchase).toBeGreaterThan(0);
   expect(wallet).toBeGreaterThan(0);
   expect(subscription).toBeGreaterThan(wallet);
   expect(purchase).toBeGreaterThan(subscription);
   expect(page).not.toContain("<NativeStoragePanel");
-  expect(read("AiCreditsPanel.tsx")).toContain('href="#zoebuild-credit-buy-heading"');
-  expect(page).toContain('{(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale}/>}');
+  expect(read("AiCreditsPanel.tsx")).toContain('aria-haspopup="dialog" onClick={onAddCredits}');
+  expect(page).toContain('{(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale} open={creditPurchaseOpen}');
  });
  it("uses a single full-width credit wallet",()=>{
   const page=read("BuilderBillingClient.tsx");
@@ -33,15 +33,15 @@ describe("V12J.28E billing page hierarchy",()=>{
   expect(read("BuilderBillingClient.tsx")).not.toContain("<header");
   expect(purchase).not.toContain("ui-page-surface");
   expect(custom).toContain('className="min-w-0 space-y-2.5"');
-  expect(custom).toContain("grid-cols-2 gap-2 sm:grid-cols-4");
+  expect(custom).toContain("grid-cols-2 gap-1.5");
  });
  it("keeps compact secondary actions and full-size payment controls",()=>{
   expect(read("page.tsx")).toContain("text-base font-semibold tracking-tight");
   expect(read("BuilderBillingClient.tsx")).toContain("min-h-9");
   expect(read("NativeStoragePanel.tsx")).toContain("min-h-7");
   expect(read("AiCreditsPanel.tsx")).toContain("min-h-7");
-  expect(read("CustomAiCreditTopUp.tsx")).toContain("min-h-8 rounded-md border");
-  expect(read("CustomAiCreditTopUp.tsx")).toContain("min-h-10");
+  expect(read("CustomAiCreditTopUp.tsx")).toContain("min-h-9 rounded-md border");
+  expect(read("CustomAiCreditTopUp.tsx")).toContain("min-h-9");
   for(const name of ["BuilderBillingClient.tsx","NativeStoragePanel.tsx","AiCreditsPanel.tsx","AiCreditPacksPanel.tsx","CustomAiCreditTopUp.tsx"]){
    expect(read(name)).not.toMatch(/\bshadow-(sm|md|lg|xl)\b/);
   }
@@ -170,11 +170,14 @@ describe("V1 subscription package presentation",()=>{
 });
 
 describe("V1 compact billing overview",()=>{
-  it("keeps only fresh purchase entry collapsible without hiding payment recovery",()=>{
+  it("keeps purchase form in a single modal without hiding payment recovery",()=>{
    const topup=read("CustomAiCreditTopUp.tsx");
-   expect(topup).toContain("if(buying&&!expanded&&!busy)return");
+   expect(topup).toContain("if(buying&&!enabled)return");
+   expect(read("AiCreditPacksPanel.tsx")).toContain('busy={busy||customBusy} keepMounted');
+   expect(read("AiCreditPacksPanel.tsx")).toContain('inspectPendingCustomCreditCheckout');
    expect(topup).toContain('const buying=recovery.kind==="buy"');
-   expect(topup).toContain('onClick={()=>setExpanded(true)}');
+   expect(topup).not.toContain('setExpanded');
+   expect(read("AiCreditPacksPanel.tsx")).toContain('onOpenRef.current()');
    for(const state of ["finish","checking","settling","problem"])expect(topup).toContain(`recovery.kind==="${state}"`);
   });
   it("keeps wallet restrictions and storage warnings outside collapsed details",()=>{
@@ -189,13 +192,13 @@ describe("V1 compact billing overview",()=>{
 
 describe("V1 subtle lower billing panels",()=>{
  it("uses normal-weight labels and quiet secondary controls",()=>{
-  for(const [file,id] of [["AiCreditsPanel.tsx","zoebuild-ai-credit-heading"],["NativeStoragePanel.tsx","native-storage-heading"],["AiCreditPacksPanel.tsx","zoebuild-credit-buy-heading"],["BuilderBillingClient.tsx","builder-plan-heading"]]){
+  for(const [file,id] of [["AiCreditsPanel.tsx","zoebuild-ai-credit-heading"],["NativeStoragePanel.tsx","native-storage-heading"],["BuilderBillingClient.tsx","builder-plan-heading"]]){
    expect(read(file)).toContain(`id="${id}" className="text-xs font-normal"`);
   }
   expect(read("AiCreditPacksPanel.tsx")).toContain("Stripe test mode · No real charge");
   expect(read("AiCreditPacksPanel.tsx")).toContain("Stripe live mode · A confirmed purchase initiates a real charge.");
   expect(read("NativeStoragePanel.tsx")).toContain('aria-label="Native storage used and reserved"');
-  expect(read("CustomAiCreditTopUp.tsx")).toContain("min-h-10 w-full rounded-md bg-slate-950");
+  expect(read("CustomAiCreditTopUp.tsx")).toContain("min-h-9 w-full rounded-md bg-slate-950");
  });
 });
 
@@ -214,5 +217,21 @@ describe("V1 subscription feature comparison",()=>{
   expect(cards).not.toContain("Draft features are not active entitlements");
   expect(cards).not.toMatch(/font-(bold|semibold)/);
   expect(cards).not.toMatch(/shadow-(sm|md|lg|xl)/);
+ });
+});
+
+ describe("Single purchase dialog",()=>{
+ it("preserves existing chat billing links and native focus/reduced motion",()=>{
+   const packs=read("AiCreditPacksPanel.tsx");
+   expect(packs).toContain('current.hash!=="#zoebuild-credit-buy-heading"');
+   expect(packs).toContain('window.addEventListener("hashchange",openFromHash)');
+   expect(packs).toContain('title="Add credits"');
+   const shell=read("../../../components/builder/ZoeProjectPopup.tsx");
+   expect(shell).toContain('open||keepMounted?children:null');
+   expect(shell).toContain('dialog.showModal()');
+   expect(shell).toContain('previous.focus()');
+   const css=read("../../../components/builder/ProjectMediaLibrary.module.css");
+   expect(css).toContain('prefers-reduced-motion: no-preference');
+   expect(css).toContain('140ms ease-out');
  });
 });

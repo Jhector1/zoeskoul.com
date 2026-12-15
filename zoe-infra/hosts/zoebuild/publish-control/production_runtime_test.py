@@ -228,6 +228,51 @@ class ProductionRuntime(unittest.TestCase):
         self.run_prepare();self.cfg['maxCandidates']=1
         with patch.object(pilot,'command',side_effect=self.command):
             with self.assertRaisesRegex(Exception,'HOSTING_CAPACITY_EXHAUSTED'):runtime.check_capacity(self.cfg,self.parent,self.d)
+    def resource_budget(self):
+        return {'memoryMiB':4096,'cpuMillis':6000,'pids':1000,'reserveMemoryMiB':1024,'reserveDiskMiB':5120,'reserveInodes':1024}
+    def resource_host(self):
+        return {'memoryTotalMiB':8192,'memoryAvailableMiB':7000,'cpuMillis':8000,'disks':[{'bytes':20*1024**3,'inodes':1000000,'block':4096},{'bytes':20*1024**3,'inodes':1000000,'block':4096}]}
+    def test_resource_admission_is_not_project_count(self):
+        home=self.home/'resource-dynamic';home.mkdir(mode=0o700)
+        policy={k:v for k,v in self.cfg.items() if k!='projects'};policy['resourceBudget']=self.resource_budget()
+        def current():return runtime.load_admissions(policy,home)
+        with patch.object(runtime,'read_config',side_effect=current),patch.object(pilot,'command',side_effect=self.command),patch.object(runtime,'host_resources',return_value=self.resource_host()):
+            for i in range(6):
+                project='resource-project-'+str(i);entry=copy.deepcopy(self.cfg['projects'][self.project]);entry['operation']['projectId']=project;entry['host']='resource-'+str(i)+'.sites.zoebuild.test'
+                self.assertEqual(runtime.admit(current(),home,project,self.d,io.BytesIO(json.dumps(entry).encode()))['projectId'],project)
+            self.assertEqual(len(current()['projects']),6)
+            self.assertIsNone(self.container)
+    def test_resource_prepare_reserves_app_and_relay(self):
+        self.cfg['resourceBudget']=self.resource_budget()
+        with patch.object(runtime,'host_resources',return_value=self.resource_host()):self.run_prepare()
+        with patch.object(pilot,'command',side_effect=self.command),patch.object(runtime,'host_resources',return_value=self.resource_host()):
+            _,candidates=runtime.capacity_inventory(self.cfg,self.parent,self.d)
+            self.assertEqual(runtime.resource_usage(self.d,candidates),runtime.APP_RESOURCES)
+            self.cfg['resourceBudget']['memoryMiB']=1100
+            runtime.check_capacity(self.cfg,self.parent,self.d)
+            with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_BUDGET_EXHAUSTED'):runtime.check_capacity(self.cfg,self.parent,self.d,database_required=True)
+            # A stopped container is still reserved until an explicit safe lifecycle policy exists.
+            self.container['State']['Running']=False
+            self.assertEqual(runtime.resource_usage(self.d,candidates),runtime.APP_RESOURCES)
+            self.container['HostConfig']['Memory']=1
+            with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_CONTAINER_DRIFT'):runtime.check_capacity(self.cfg,self.parent,self.d)
+    def test_resource_policy_and_headroom_fail_closed(self):
+        budget=self.resource_budget();host=self.resource_host();used={k:0 for k in runtime.APP_RESOURCES};request=runtime.APP_RESOURCES
+        runtime.require_resource_headroom(budget,used,host,request,1024,100)
+        for key,value in [('memoryMiB',True),('reserveMemoryMiB',1),('reserveDiskMiB',0),('cpuMillis',749),('pids',95),('reserveInodes',1)]:
+            with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_POLICY'):runtime.validate_budget(dict(budget,**{key:value}))
+        with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_POLICY_SHAPE'):runtime.validate_budget(dict(budget,unknown=1))
+        for change in ({'memoryTotalMiB':4000},{'cpuMillis':4000}):
+            with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_BUDGET_EXCEEDS_HOST'):runtime.require_resource_headroom(budget,used,dict(host,**change),request)
+        with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_MEMORY_HEADROOM'):runtime.require_resource_headroom(budget,used,dict(host,memoryAvailableMiB=1200),request)
+        for key,value in [('bytes',5120*1024**2),('inodes',1024)]:
+            bad=copy.deepcopy(host);bad['disks'][1][key]=value
+            with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_DISK_HEADROOM'):runtime.require_resource_headroom(budget,used,bad,request,1024,100)
+        self.cfg['resourceBudget']=dict(budget,memoryMiB=512)
+        self.cfg['projects'][self.project]['databaseRequired']=True
+        with patch.object(runtime,'host_resources',return_value=host),patch.object(pilot,'command',side_effect=self.command):
+            with self.assertRaisesRegex(Exception,'HOSTING_RESOURCE_BUDGET_EXHAUSTED'):runtime.check_capacity(self.cfg,self.parent,self.d,database_required=True)
+            self.assertFalse((self.root/self.digest).exists());self.assertIsNone(self.container)
     def test_dynamic_admission_persists_and_never_replaces(self):
         # A clean host has a global policy, no operator-supplied project map.
         home=self.home/'dynamic';home.mkdir(mode=0o700)
@@ -360,6 +405,8 @@ class ProductionRuntime(unittest.TestCase):
             unpublish={**self.op,'operationId':'unpublish-operation','expectedGeneration':'1','action':'unpublish','target':None}
             ack=runtime.apply_management(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(unpublish).encode()+b'\n'))
             self.assertEqual(ack['state'],'applied-inactive')
+            self.assertIsNone(self.container)
+            self.assertEqual(runtime.read_lifecycle(self.root/self.digest),{'version':1,'objectSha256':self.digest,'container':self.name,'state':'reclaimed','sequence':2,'operationId':unpublish['operationId'],'fence':'1','reason':'unpublished'})
             self.assertEqual(runtime.reconcile_admission(self.cfg,self.project,self.root)['fence'],'2')
             inactive=copy.deepcopy(self.cfg);inactive['projects'][self.project]['operation']=unpublish
             self.assertEqual(control.read_private(self.root/'admission.json'),inactive['projects'][self.project])
@@ -367,7 +414,27 @@ class ProductionRuntime(unittest.TestCase):
             with patch.object(runtime,'read_config',return_value=inactive):
                 ack=runtime.apply_management(inactive,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(rollback).encode()+b'\n'))
             self.assertEqual(ack['state'],'applied-active');self.assertEqual(ack['fence'],'3')
+            self.assertTrue(self.container['State']['Running'])
+            self.assertEqual(runtime.read_lifecycle(self.root/self.digest)['state'],'running')
+            self.assertEqual(runtime.read_lifecycle(self.root/self.digest)['sequence'],4)
             self.assertEqual(smoke.call_count,2)
-        self.assertEqual(sum(x[1]=='run' for x in self.commands),1)
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),2)
+
+    def test_reclamation_replay_finishes_after_container_removal_interruption(self):
+        self.run_prepare();original=runtime.write_lifecycle
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke'):
+            runtime.commit(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(self.op).encode()+b'\n'+self.raw))
+            unpublish={**self.op,'operationId':'unpublish-interrupted','expectedGeneration':'1','action':'unpublish','target':None};failed={'value':False}
+            def interrupt(directory,state,operation,reason):
+                if state=='reclaimed' and not failed['value']:
+                    failed['value']=True;raise RuntimeError('fixture interruption')
+                return original(directory,state,operation,reason)
+            with patch.object(runtime,'write_lifecycle',side_effect=interrupt),self.assertRaisesRegex(RuntimeError,'fixture interruption'):
+                runtime.apply_management(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(unpublish).encode()+b'\n'))
+            self.assertIsNone(self.container);self.assertEqual(runtime.read_lifecycle(self.root/self.digest)['state'],'reclaiming')
+            self.assertEqual(runtime.reconcile_admission(self.cfg,self.project,self.root)['fence'],'2')
+            inactive=copy.deepcopy(self.cfg);inactive['projects'][self.project]['operation']=unpublish
+            with patch.object(runtime,'read_config',return_value=inactive):ack=runtime.apply_management(inactive,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(unpublish).encode()+b'\n'))
+            self.assertEqual(ack['state'],'applied-inactive');self.assertEqual(runtime.read_lifecycle(self.root/self.digest)['state'],'reclaimed')
 
 if __name__=='__main__':unittest.main()

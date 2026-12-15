@@ -577,3 +577,341 @@ non-secret settings. Existing configuration, token scope, image identities,
 migration scope and unrelated services are retained. Policy is part of the
 immutable stage/preparation/coordinator identity; no policy change is applied
 until explicit activation. Rollback uses the previous Compose configuration.
+
+### Operator SSH transport and local receipt recovery
+
+Use the canonical `deploy.sh` directly from an interactive terminal. Sudo remains
+interactive; neither passwordless sudo nor credentials in environment variables
+are introduced. The transport streams partial output directly to the controlling
+terminal even when stdout is piped, while preserving stdout for existing receipt
+consumers (a tee to the same terminal can show duplicate output). Strict host-key
+verification remains mandatory. Connection establishment is bounded to 15 seconds,
+keepalive loss to roughly 45 seconds, noninteractive commands to 60 seconds, SCP
+to 300 seconds, and ordinary interactive commands to 1800 seconds. A recognized
+standard sudo password prompt has a 120-second response deadline; other prompt
+formats remain bounded by the command deadline. The routine monitor uses its own
+reviewed deadline plus 120 seconds. Silent operations report progress every 30
+seconds; Docker inspection and pulls are bounded to 60 and 1200 seconds respectively.
+These are operator/client deadlines, not guarantees of remote cancellation.
+On disconnect or timeout, inspect durable state before redispatch; never replay
+an uncertain activation or rollback.
+
+Successful stage and prepare calls automatically write a private local copy of
+each host pin to `~/.local/state/zoebuild-deploy/update-receipts/`; successful
+binding also records its coordinator pin and input preparation pins. These contain
+only non-secret identities and hashes and are not activation authorization. The
+remote receipt validation remains authoritative. No terminal input or arbitrary
+remote output is written into these receipts.
+
+Do not change a deployment package in the middle of a prepared or bound release:
+its tool hash is part of the remote authority. Finish that release using the
+original clean checkout, and use this transport for the next release.
+
+Test the local transport without contacting either host:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh transport-self-test
+```
+
+### Shared Cloudflare preview edge candidate
+
+`deploy.sh cloudflare-edge-self-test` exercises the Worker handler with a real
+local Node signer and upstream HTTP fixture; tests include exact project host,
+body bounds, no credential forwarding, native admission redirect and multiple
+Set-Cookie preservation, cache bypass, old ingress parity and fail-closed
+negative cases. HMR uses the existing separately authenticated Runner WSS
+route: the current Fly HTTP transport and this candidate both reject upgrades.
+No new WebSocket protocol is implemented in the Worker.
+
+`deploy.sh cloudflare-edge-preflight [--provider]` is a local read-only inventory.
+It reports exact PRIVATE PSL membership from the official current list and
+bundled snapshot, the existing hosted domain overlap, optional active zone /
+DNS / route / SaaS inventory. For `--provider`, use a scoped API token with read
+permissions for Zone, DNS, Workers Routes and SSL/custom hostname inventory for
+`zoebuild.site` and `zoeskoul.com`; never use a global key. The token is prompted
+without echo and not stored or printed. No API writes or SSH access occur.
+Unavailable permissions are not interpreted as absent resources.
+
+The candidate Wrangler config deliberately has no routes, workers.dev or preview
+URLs. Proposed origin `preview-origin.zoeskoul.com` is not an existing verified
+DNS name. Future Tunnel setup must preserve its Host at the internal signer and
+never expose the signer directly to the public internet. A new distinct random
+64-hex-character secret must be provided through protected Worker/host secret
+configuration (`PREVIEW_EDGE_SECRET` / `ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET`),
+with matching `PREVIEW_DOMAIN` / `ZOEBUILD_CLOUDFLARE_PREVIEW_DOMAIN` and
+`PREVIEW_ORIGIN_HOST` / `ZOEBUILD_CLOUDFLARE_PREVIEW_ORIGIN_HOST`. Do not reuse
+any existing signer or Fly secret. The signer is unchanged in behavior when
+all three new settings are absent. This patch does not deploy the Worker, build
+the signer, set the environment, create a tunnel, or switch the app provider.
+
+Do not attach a wildcard Worker route yet: release-v1.json already assigns
+`zoebuild.site` to production publication. A single domain requires explicit
+preview/published namespace separation, an inventory of existing reservations
+(including canonical p- project labels), non-preview routing and collision
+protection for future reservations. Alternatively review a distinct public
+publication domain and migrate only with existing hostname preservation. Never
+route arbitrary hostnames into the editor or private authority.
+
+Before switching the canonical provider from Fly to managed-domain: exact
+PRIVATE PSL admission in the official list and bundled snapshot, real browser
+site/cookie isolation tests, reviewed shared-domain policy, DNS/TLS and Tunnel
+origin authentication, no-cache and body/redirect acceptance, native grant
+and two-tenant negative tests, existing Runner HMR reconnect, production
+publication routing, receipt-bound release and rollback plan are all required.
+The Worker has no authority to publish applications or allocate custom domains.
+The existing publishing journal and committed hosted gateway must be extended
+for verified customer hostname routing; do not create provider mappings before
+durable ownership and published-release authority are established. Fly retirement
+is a separate verified post-cutover operation; no project or DB deletion.
+
+### Cloudflare connector-only enrollment
+
+Use `deploy.sh cloudflare-tunnel-install --tunnel-id <UUID> --confirm-connector` from the operator terminal. Paste the dashboard Docker command or raw tunnel token at the hidden prompt; it is parsed, not executed. The connector is installed on the manifest Web host using the existing verified SSH transport, sudo, and deployment lock. The official versioned cloudflared image is resolved to a digest, the exact identity is retained, and the nonroot container uses a read-only token-file mount from a root-protected directory. No host port or application network is attached; the dedicated bridge and connector are the only new Docker resources. This is an outbound connection candidate, not a routing cutover. Create a new tunnel with no published routes before enrollment.
+
+Use `deploy.sh cloudflare-tunnel-status --tunnel-id <UUID>` for read-only readiness and `deploy.sh cloudflare-tunnel-resume --tunnel-id <UUID> --confirm-connector` for the same retained identity after interruption. Neither command rotates a token or replaces an existing container. Drift or incomplete protected state is a fail-closed operator recovery case. An unknown remote outcome requires status before another action. Keep the existing development tunnel, Fly, production DNS, published routes, and fallback origin unchanged. Live `/ready` and the Cloudflare dashboard must both confirm connectivity; this does not establish authenticated preview or public hosting acceptance. `cloudflare-edge-self-test` includes connector fixtures.
+
+### Existing publication origin inventory
+
+Use `deploy.sh cloudflare-origin-inventory --tunnel-id <production-tunnel-id>` to inspect the existing loopback committed gateway and enrolled connector, plus the platform's latest publication command, database and private-runtime status. No publication replay, configuration changes or provider writes. The gateway stays on Infra; the connector stays on Web. Do not route a wildcard or set the SaaS fallback until a restricted inter-host origin path and committed-route live acceptance are verified. Existing hostname reservations remain authoritative; new reservations exclude shared edge labels and preview prefixes.
+
+
+### Private committed-site origin (Cloudflare connector)
+
+Use the canonical entrypoint from the operator checkout:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-edge-self-test
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-origin-transport-install \
+  --tunnel-id <existing-tunnel-uuid> --confirm
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-origin-transport-status \
+  --tunnel-id <existing-tunnel-uuid>
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-origin-inventory \
+  --tunnel-id <existing-tunnel-uuid>
+```
+
+The confirmed install uses the existing deployment host manifest, interactive
+SSH relay, existing trusted Infra host keys from the appdb transport and
+the existing connector network. It creates a separate forwarding-only
+identity for the existing Infra loopback HTTP gateway (33109); it does not
+expand the database key's authority. The Web listener is loopback plus the
+connector's exact bridge address/device. No public socket, Docker port
+publication, provider API write, DNS change, application restart, database
+migration, or runtime/runner image rebuild is performed.
+
+The command tests the gateway's unknown-host denial from Infra, Web
+loopback and the existing connector network namespace, then checks denial
+from the unrelated generation-worker network namespace. On Web transport
+acceptance failure the managed socket and SSH units are disabled/stopped;
+the exact configuration and key are retained for the same confirmed command.
+The Infra authorization is additive, source-restricted and restricted to
+one remote endpoint. SSH daemon configuration is checked before reload and
+the previous root-managed configuration is retained. The command refuses
+drift, including a changed bridge address or existing trusted host keys;
+do not remove unrelated services to bypass a refusal.
+
+`HOSTED_CONNECTOR_ORIGIN` is the actual connector-reachable private URL.
+It is not a public website, not evidence of Cloudflare wildcard routing or
+TLS, and not evidence of a successful customer publication. Preserve the
+original Host header in any later Cloudflare route configuration.
+
+The expanded inventory also reports operation ID, host admission/fence
+presence, retained release count and a bounded worker environment flag
+summary (no credentials). A missing private-runtime run after successful
+database preparation does not establish an absent remote admission; do not
+replay DDL or delete the pending publication. Use the existing fenced journal
+and the exact provider evidence to select the next recovery action.
+
+The existing three-candidate guard is unchanged. Retained artifact state,
+container/relay identity and live admission are coupled in the current
+runtime; resource-based admission and idle resume require a coordinated
+controller change rather than raising this limit or removing the check.
+
+Listener startup distinguishes missing expected endpoints (bounded readiness
+retry) from unexpected or duplicate listeners (immediate failure and managed
+unit shutdown). `ORIGIN_WEB_LISTENER_PENDING` reports the two expected
+endpoints' presence; `ORIGIN_WEB_LISTENER_EVIDENCE` identifies unsafe scope.
+Before cleanup, `ORIGIN_WEB_UNIT_STATE` reports only service state and exit
+status metadata. A retry never bypasses exact listener or namespace probes.
+
+### Hosted production dependency handoff
+
+Use `runtime_dependency_export: true` in the existing reviewed `--runtime-policy` JSON for an application-only update. Only the generation worker receives `ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT=1`; this does not authorize an unverified artifact, database mutation or public route. Retain any other intended reviewed policy settings. Missing configuration leaves queued publication work unclaimed.
+
+### Shared edge candidate (not an activation plan)
+
+The existing preview Worker supports opt-in canonical publication and Cloudflare
+for SaaS customer-hostname branches using a same-zone DNS override while
+retaining the original public Host. Both remain disabled in the candidate.
+`PUBLISHED_HTTP_MODE=streaming-v1` and `PUBLISHED_WEBSOCKET_MODE=bounded-v1`
+are separately reviewed gates; the bounded HTTP fallback remains available.
+Before any wildcard or SaaS fallback route, test exact provider ingress/Host
+behavior on an isolated hostname, ownership, TLS, browser isolation, application
+authentication, redirects, host-only cookies, upload/stream/WebSocket limits and
+rollback to the retained DNS/Worker deployment. Do not switch native previews or
+retire Fly until the separate PSL, browser and HMR gates pass.
+
+
+## Hosted resource admission candidate (source acceptance only)
+
+The existing hosting policy remains valid. If a reviewed `resourceBudget` is
+present, the canonical production runtime separates durable project admission
+from compute allocation: the legacy `maxCandidates` field is retained for
+configuration compatibility but does not impose a project or release count in
+resource mode. The schema is strictly bounded, root-owned and optional; absent
+a reviewed budget the existing live count policy is unchanged.
+
+The resource budget has six integer keys: `memoryMiB`, `cpuMillis`, `pids`,
+`reserveMemoryMiB`, `reserveDiskMiB`, `reserveInodes`. The reserves must be at
+least 1024 MiB of memory, 5120 MiB of disk and 1024 inodes. Actual budget values
+must come from reviewed host evidence, not a subscription tier or example file.
+Each application reserves its actual container limits (512 MiB, 750 millicores,
+96 pids); a database relay adds 128 MiB, 500 millicores and 48 pids. Existing
+allocated containers are counted until a durable lifecycle transition proves
+otherwise. Inactive database-free releases can now transition through
+`reclaiming` to `reclaimed`, remove only the exact verified application
+container, and later transition through `reactivating` during retained rollback.
+Crash replay finishes either transition under the existing capacity lock.
+Immutable artifacts, history, addresses and project state remain retained.
+Database-backed retained releases keep their app/relay containers because the
+runtime credential exists only in that retained Docker configuration; active
+applications and customer background jobs are never traffic-idle suspended.
+
+Admission validates exact directory/container correspondence and resource
+limits. Preparation holds the existing capacity lock through materialization
+and runtime creation, using the verified artifact/dependency byte and entry
+counts and both filesystems' free space/inodes. Memory headroom deliberately
+counts all existing reservations against MemAvailable again (conservative).
+CPU budget is an operator-set reservation bounded by visible CPU affinity,
+not a live CPU throughput guarantee or whole-host cgroup enforcement. External
+Runner/DB workloads are not controlled by this allocation ledger. There are no
+new destructive cleanup actions, database allocations, or credential exports.
+
+Canonical commands:
+
+```
+bash zoe-infra/hosts/zoebuild/deploy.sh hosting-resource-self-test
+bash zoe-infra/hosts/zoebuild/deploy.sh hosting-resource-preflight
+# Optional non-secret reviewed budget input; still read-only:
+bash zoe-infra/hosts/zoebuild/deploy.sh hosting-resource-preflight --budget-file /path/to/reviewed-budget.json
+```
+
+The preflight uses the canonical strict SSH transport and runs the exact
+candidate resource checks under the existing rootless hosting identity. The
+installed controller and actual policy remain unchanged. The fence-zero
+admission snapshot proves only the supported metadata shape, not a live fence
+or authorization to switch. It rejects pending replacement, grant or retained
+release state. A separate aggregate reports resource reservations and host
+headroom. No output includes Docker environment or database secrets.
+
+`hosting_upgrade.switch_admitted_only` is an internal controller-only switch
+primitive sharing the existing immutable installation, original retention,
+config replacement and gateway health checks. Its supported scope is an empty
+container engine with exact fence-zero admissions and no grant/release state.
+It preserves the existing image, revision and admissions, and allows only a
+reviewed budget delta. A caller must supply both deployment locks, exact
+bundle/config/snapshot pins and an external live publication fence. The
+primitive is intentionally NOT connected to a live command or routine update
+transaction yet. A future coordinator must bind those inputs, cover rollback
+and uncertain dispatch outcomes, and use a release-aware adapter when retained
+containers exist (database relays bind the immutable old controller `/code`).
+The old initial cutover command remains empty-executor-only; do not use it to
+bypass these checks. No live resource mode activation is authorized by this
+source package.
+
+
+### Routine admission-preserving hosting controller and streaming HTTP update
+
+`hosting-resource-self-test`, `cloudflare-edge-self-test` and `deployment-self-test`
+are local acceptance commands through the canonical `deploy.sh` entrypoint.
+An application-only routine release can optionally include `--hosting-plan FILE`.
+The JSON plan binds the deterministic `hosting.tar.gz` SHA-256, the exact
+`HOSTING_ADMISSION_ONLY_SNAPSHOT` SHA-256 and a reviewed `resourceBudget` (same
+six fields as `hosting-resource-preflight --budget-file FILE`). The same plan
+file must be provided to update-stage, update-prepare, update-bind, activation,
+status, wait, rollback and related routine operations. Runner image replacement
+is deliberately excluded from this controller-only adapter.
+
+The canonical prepare/bind packages carry the immutable controller archive.
+The Infra preparation receipt records the exact old controller/source pins,
+policy, service and restricted SSH command hashes, candidate policy and the
+admission-only snapshot. During routine replacement the existing coordinator
+holds the deployment locks, keeps Web/worker/authority callers stopped and
+Runner admission closed, and revalidates the entire plan. The original controller
+and config are retained. No database, release, or customer container is deleted.
+Explicit pre-public rollback restores the exact original config only while the
+admission snapshot remains unchanged. Any partially executed switch, unknown
+outcome, runtime container, retained release, runtime grant or nonzero fence
+blocks the admission-only adapter. Do not use it for a later occupied executor.
+
+The production gateway now accepts bounded HTTP/1.1 fixed-length and chunked
+requests and streams validated responses through the existing committed route
+and isolated Docker exec transport. Limits are 64 MiB upload, 128 MiB response,
+120 seconds overall, 20 seconds IPC/relay inactivity (existing client socket
+10 seconds), and four concurrent gateway workers. Response headers, cookies,
+origin and route authority remain validated; a revoked or interrupted response
+is closed without a clean terminal chunk. Bytes already delivered cannot be
+recalled. There is no request replay. Unsupported framing (including ambiguous
+length, chunk extensions, trailers and upgrades) is rejected. Unknown-length
+oversized requests can have already delivered a prefix to the app; this is not
+an atomic upload protocol. Applications requiring atomic uploads should use
+application-level validation/transactions or managed multipart storage.
+
+The optional Worker `PUBLISHED_HTTP_MODE=streaming-v1` must not be activated
+until the matching gateway, actual Tunnel framing and public canary are verified.
+The candidate remains disabled for public publication and retains bounded-v1
+mode by default. Preview routing is unchanged. Bounded WebSockets, verified
+single custom-hostname grants, and database-free retained-release reactivation
+are source-implemented; live Cloudflare routing, provider SaaS activation,
+indefinite SSE and suspension of active/background-task applications are not.
+Do not retire Fly.io without preview isolation/HMR proof.
+
+### Bounded publication WebSocket candidate
+
+The private production gateway supports plain HTTP/1.1 WebSocket upgrades via
+its existing verified-runtime Docker exec relay. No additional service or port.
+The original public origin, committed grant, exact runtime and selected
+subprotocol must match. The gateway rechecks the route on each I/O event and
+at least once per second during idle periods (subject to authority I/O latency).
+Cross-origin browser upgrades, other upgrade protocols, non-13 versions,
+invalid accept proofs, extension negotiation, duplicate handshake values and
+non-host-only/non-Secure response cookies are rejected or stripped. Application
+authentication is still the application's responsibility. An upstream denial
+returns the status without an upstream body. The gateway relays opaque bytes;
+WebSocket frame semantics are owned by the app and client.
+
+Initial transport budgets: 600 seconds absolute duration, 60 seconds idle,
+64 MiB each direction, at most two upgraded sessions among four gateway worker
+slots, and bounded relay queues. Sessions terminate on grant revocation, timeout,
+quota exhaustion, disconnect or relay failure; clients must reconnect. These are
+host safety limits, not plan allowances. Compression, indefinite sessions and
+high fanout are not implemented. HTTP and existing preview semantics are unchanged.
+
+The Worker candidate has a separate `PUBLISHED_WEBSOCKET_MODE=disabled` default.
+`bounded-v1` is opt-in only after installing the matching controller and proving
+actual Cloudflare Worker/Tunnel 101 upgrade, subprotocol, cookies, bidirectional
+messages and revocation on an isolated published hostname. Local Node fetch
+fixtures cannot establish Cloudflare's provider-specific WebSocket semantics.
+No DNS, Worker route, Tunnel ingress, app or hosting policy activation is implied.
+
+### Custom domains and Cloudflare for SaaS
+
+The additive `BuildCustomDomain` migration retains the customer hostname and
+owner after removal, enforces one active hostname per project and one project
+per hostname, and records provider operation/status/validation evidence. The
+application performs find-before-create recovery, exact provider-ID reads,
+separate read/write credential use, DNS instruction rendering, explicit
+reconciliation and removal. Only `providerStatus=active`, `sslStatus=active`, a
+successful operation and a current `custom_domain` entitlement enter a route
+grant. Missing provider state revokes the grant instead of serving stale traffic.
+
+The route grant carries at most one validated customer hostname. The private
+gateway resolves it back to the already committed canonical project host,
+preserves the customer HTTPS origin for application auth/CSRF, and rechecks the
+same grant before and during streaming/WebSocket transport. Response cookies
+must remain Secure and host-only. The Worker accepts an external hostname only
+with `CUSTOM_HOSTNAME_MODE=cloudflare-saas-v1`; the default is fail-closed.
+
+Cloudflare plan/payment availability, the fallback origin, `connect.zoebuild.site`,
+the Worker route, scoped tokens and a live custom-hostname TLS canary remain
+external activation prerequisites. Do not set the mode or application provider
+switches before those checks and the migration have completed.

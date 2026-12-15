@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ProjectMediaLibrary from "@/components/builder/ProjectMediaLibrary";
 import {DeleteBuildProjectButton} from "@/components/builder/DeleteBuildProjectButton";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
@@ -170,7 +170,7 @@ export default function SiteSettingsWorkspacePanel(props: {
             />
           </section>
         ) : section === "domains" ? (
-          <DomainsPublishingSettings locale={props.locale} />
+          <DomainsPublishingSettings locale={props.locale} projectId={props.project.buildProjectId} />
         ) : (
           <section className={styles.page}>
             <span className="zb-commerce-kicker">{selected.title}</span>
@@ -184,7 +184,7 @@ export default function SiteSettingsWorkspacePanel(props: {
   );
 }
 
-function DomainsPublishingSettings({locale}:{locale:string}) {
+function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:string}) {
   const {deployment, message, privateManagementAvailable, checking, publishing, managing, publishBlocked, publishBlockReason, publish, history} = useProjectPublishing();
   const busy = publishing || managing;
   return <section className={styles.page} aria-label="Domains and publishing">
@@ -205,7 +205,7 @@ function DomainsPublishingSettings({locale}:{locale:string}) {
       </section>
       <section className={styles.publishCard} aria-label="Domains">
         <h3>Domains</h3>
-        <p>Custom domains are not configured yet. No domain registration or DNS changes are available here.</p>
+        <CustomDomainSettings projectId={projectId} locale={locale}/>
       </section>
       <section className={styles.publishCard} aria-label="Deployment history">
         <h3>Deployment history</h3>
@@ -216,6 +216,45 @@ function DomainsPublishingSettings({locale}:{locale:string}) {
       </section>
     </div>
   </section>;
+}
+
+type CustomDomainView={hostname:string;state:"pending"|"ready"|"error";providerStatus:string;sslStatus:string;errorCode:string|null;updatedAt:string;dns:{cname:{type:"CNAME";name:string;value:string};ownership:{type:"TXT"|"CNAME";name:string;value:string}|null;certificateValidation:Array<{type:"TXT"|"CNAME";name:string;value:string}>}};
+type CustomDomainDnsRecord={type:"TXT"|"CNAME";name:string;value:string};
+function CustomDomainSettings({projectId,locale}:{projectId:string;locale:string}){
+ const [domain,setDomain]=useState<CustomDomainView|null>(null),[hostname,setHostname]=useState("");
+ const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
+ const [providerAvailable,setProviderAvailable]=useState(false),[connectAllowed,setConnectAllowed]=useState(false),[denialCode,setDenialCode]=useState<string|null>(null);
+ const endpoint=`/api/build/projects/${encodeURIComponent(projectId)}/custom-domain`;
+ async function load(){
+  setLoading(true);setError("");
+  try{const response=await fetch(endpoint,{credentials:"same-origin",cache:"no-store"}),data=await response.json().catch(()=>null);if(!response.ok||data?.ok!==true)throw Error("Custom domain status could not be loaded.");setDomain(data.domain??null);setProviderAvailable(data.providerAvailable===true);setConnectAllowed(data.connectAllowed===true);setDenialCode(typeof data.denialCode==="string"?data.denialCode:null);}catch(e){setError(e instanceof Error?e.message:"Custom domain status could not be loaded.");}
+  finally{setLoading(false);}
+ }
+ useEffect(()=>{void load();},[projectId]);
+ async function command(action:"connect"|"remove"|"reconcile"){
+  if(busy)return;if(action==="remove"&&!window.confirm(`Remove ${domain?.hostname??"this custom domain"}? Its DNS records will not be changed.`))return;
+  setBusy(true);setError("");setMessage("");
+  try{const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(action==="connect"?{action,hostname:hostname.trim().toLowerCase()}:{action})}),data=await response.json().catch(()=>null);if(!response.ok||data?.ok!==true)throw Error(typeof data?.code==="string"?data.code:"Custom domain operation was not confirmed.");if(action==="remove"){setDomain(null);setMessage("Custom domain removed. You can now remove its DNS records.");}else{setDomain(data.domain??null);setMessage(action==="connect"?"Domain saved. Add the DNS records below, then refresh status.":"Domain status refreshed.");}}
+  catch(e){setError(e instanceof Error?e.message:"Custom domain operation was not confirmed.");}
+  finally{setBusy(false);}
+ }
+ if(loading)return <p role="status">Checking custom domain status…</p>;
+ if(domain)return <div className={styles.settingsForm}>
+  <p role="status"><strong>{domain.hostname}</strong> · {domain.state==="ready"?"Connected with active SSL":domain.state==="error"?"Provider reconciliation required":"Waiting for DNS or SSL validation"}</p>
+  <dl className={styles.details}><div><dt>Hostname</dt><dd>{domain.providerStatus}</dd></div><div><dt>SSL</dt><dd>{domain.sslStatus}</dd></div></dl>
+  <p>Add or retain these records at your DNS provider:</p>
+  {[domain.dns.cname,domain.dns.ownership,...domain.dns.certificateValidation].filter((record):record is CustomDomainDnsRecord=>record!==null).map((record,index)=><code key={`${record.type}:${record.name}:${index}`}>{record.type} {record.name} → {record.value}</code>)}
+  {domain.errorCode?<p role="alert">{domain.errorCode}</p>:null}{error?<p role="alert">{error}</p>:null}{message?<p role="status">{message}</p>:null}
+  <div className={styles.publishActions}><button type="button" className={styles.control} disabled={busy||!providerAvailable} onClick={()=>void command("reconcile")}>Refresh status</button><button type="button" className={styles.control} disabled={busy||!providerAvailable} onClick={()=>void command("remove")}>Remove domain</button></div>
+ </div>;
+ return <form className={styles.settingsForm} onSubmit={event=>{event.preventDefault();void command("connect");}}>
+  <p>Connect a domain you already own. ZoeBuild does not register or transfer domains.</p>
+  <label>Domain name<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="www.example.com" value={hostname} disabled={busy||!providerAvailable||!connectAllowed} onChange={event=>setHostname(event.target.value)} /></label>
+  {!providerAvailable?<p role="status">Custom-domain provider activation is not available yet.</p>:null}
+  {denialCode? <p><a href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> to enable custom domains.</p>:null}
+  {error?<p role="alert">{error}</p>:null}{message?<p role="status">{message}</p>:null}
+  <button type="submit" className={styles.control} disabled={busy||!providerAvailable||!connectAllowed||!hostname.trim()}>{busy?"Connecting…":"Connect domain"}</button>
+ </form>;
 }
 
 function ProjectSettingsPanel({project,locale,autoApply,preferencesDisabled,onAutoApplyChange,projectActionsDisabled,onMetadataChange,onDomains}:{project:{buildProjectId:string;title:string;description:string|null};locale:string;autoApply:boolean;preferencesDisabled:boolean;onAutoApplyChange:(value:boolean)=>void;projectActionsDisabled:boolean;onMetadataChange:(value:{title:string;description:string|null})=>void;onDomains:()=>void}){

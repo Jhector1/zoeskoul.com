@@ -14,7 +14,7 @@ type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean};
   billingReviews:{modelProfilesRegistered:boolean;operationalApprovalsRegistered:boolean};};
 const number=(units:string)=>{try{return BigInt(units).toLocaleString("en-US");}catch{return "Unavailable";}};
-export default function AiCreditsPanel({locale}:{locale:string}){
+export default function AiCreditsPanel({locale,onAddCredits}:{locale:string;onAddCredits?:()=>void}){
   const [snapshot,setSnapshot]=useState<CreditLedgerSnapshot|null>(null);
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(true);
@@ -38,7 +38,7 @@ export default function AiCreditsPanel({locale}:{locale:string}){
       <div>
         <h2 id="zoebuild-ai-credit-heading" className="text-xs font-normal">AI credits</h2>
       </div>
-      <div className="flex items-center gap-2"><a className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal" href="#zoebuild-credit-buy-heading">Add credits</a><button type="button" onClick={()=>void reload()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal">Refresh</button></div>
+      <div className="flex items-center gap-2">{onAddCredits&&<button type="button" aria-haspopup="dialog" onClick={onAddCredits} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal transition-colors hover:bg-slate-500/5 motion-reduce:transition-none">Add credits</button>}<button type="button" onClick={()=>void reload()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal">Refresh</button></div>
     </div>
     {loading&&!snapshot&&<div role="status" aria-label="Loading credits"><ZoeBuildSkeleton/></div>}
     {error&&<p role="status" className="rounded-md border border-amber-500/30 p-2 text-sm">{error}</p>}

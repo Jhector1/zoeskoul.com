@@ -39,7 +39,9 @@ it("reveals native preview only after existing ready state and document delivery
   const preview=read("./DevelopmentRemoteWebPreview.tsx");
   const css=read("./DevelopmentRemoteWebPreview.module.css");
   expect(preview).toContain('const revealReady=preview.state==="ready" && delivery==="delivered"');
-  expect(preview).toContain('const interactionReady=revealReady&&(hmrOff||applicationRuntime==="hydrated"||applicationRuntime==="interactive")');
+  expect(preview).toContain('const interactionReady=revealReady;');
+  expect(preview).not.toContain('interactionReady=revealReady&&(');
+  expect(preview).toContain('applicationRuntime === "hydrated" ? "Hydrated"');
   expect(preview).toContain('data-preview-reveal-ready={revealReady?"true":"false"}');
   expect(preview).toContain('inert={!interactionReady}');
   expect(preview).toContain('aria-hidden={!revealReady}');

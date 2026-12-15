@@ -14,7 +14,8 @@ def need(ok, why):
     if not ok: raise RuntimeError(why)
 
 def out(args):
-    return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
+    try:return subprocess.check_output(args, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True,timeout=60).strip()
+    except subprocess.TimeoutExpired:raise RuntimeError('DEPLOYMENT_INSPECTION_TIMEOUT') from None
 
 def inspect(d,kind,ref):
     return json.loads(out(d+[kind,'inspect',ref]))[0]
@@ -44,7 +45,7 @@ def stage(d,key):
         free=shutil.disk_usage(root).free
         print('DOCKER_FREE_BYTES='+str(free),flush=True)
         need(free>=5*1024**3,'INSUFFICIENT_DOCKER_FREE_SPACE')
-        subprocess.run(d+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL)
+        subprocess.run(d+['pull','--platform','linux/amd64',ref],check=True,stdin=subprocess.DEVNULL,timeout=1200)
         row=inspect(d,'image',ref)
     need(valid_image(row,ref),'IMAGE_IDENTITY_MISMATCH:'+key)
     print(json.dumps({'component':key,'reference':ref,'local_image_id':row['Id'],'revision':SHA,'architecture':'linux/amd64'},sort_keys=True),flush=True)

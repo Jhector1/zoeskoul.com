@@ -24,3 +24,92 @@ Learning deployment entrypoints remain independent and unchanged.
 Use `deploy.sh cleanup --dry-run` for the shared image-retention preview.
 The target is current plus previous compatible healthy release per image family;
 cleanup remains blocked until the coordinated activation journal is implemented.
+
+## Cloudflare shared preview edge (candidate, not yet routed)
+
+The shared edge uses `cloudflare-edge/preview-worker.mjs` and the existing
+`ingress-signer/` adapter. It replaces only project-specific Fly HTTP transport.
+The existing native preview origin contract, challenge and durable grant, Runner
+HEAD verification, editor-origin HMR ticket/WebSocket, application DB and storage
+remain authoritative. No new per-project Worker or database is required.
+
+Run `deploy.sh cloudflare-edge-self-test` for offline HTTP contract and provider
+inventory fixtures. `deploy.sh cloudflare-edge-preflight` reads the public suffix
+list; add `--provider` to inspect the configured Cloudflare zones through a
+scoped read-only token entered in the local terminal. No account changes are
+authorized. See `production/deployment/README.md` for the remaining cutover gates.
+
+Published customer hostnames use the same Worker, Tunnel, committed gateway and
+route grant as canonical `*.zoebuild.site` sites. `CUSTOM_HOSTNAME_MODE` remains
+`disabled` in the candidate configuration. A reviewed activation may set it to
+`cloudflare-saas-v1` only after Cloudflare for SaaS fallback-origin, DNS, Worker
+route and live TLS acceptance. ZoeBuild's provider client is independently gated
+by `ZOEBUILD_CUSTOM_DOMAINS_ENABLED=1`, the dated provider-review marker, a fixed
+`connect.zoebuild.site` CNAME target, zone ID, and distinct read/write API tokens.
+None of those values are activated by this repository change.
+
+### Cloudflare connector-only enrollment
+
+Use `deploy.sh cloudflare-tunnel-install --tunnel-id <UUID> --confirm-connector` from the operator terminal. Paste the dashboard Docker command or raw tunnel token at the hidden prompt; it is parsed, not executed. The connector is installed on the manifest Web host using the existing verified SSH transport, sudo, and deployment lock. The official versioned cloudflared image is resolved to a digest, the exact identity is retained, and the nonroot container uses a read-only token-file mount from a root-protected directory. No host port or application network is attached; the dedicated bridge and connector are the only new Docker resources. This is an outbound connection candidate, not a routing cutover. Create a new tunnel with no published routes before enrollment.
+
+Use `deploy.sh cloudflare-tunnel-status --tunnel-id <UUID>` for read-only readiness and `deploy.sh cloudflare-tunnel-resume --tunnel-id <UUID> --confirm-connector` for the same retained identity after interruption. Neither command rotates a token or replaces an existing container. Drift or incomplete protected state is a fail-closed operator recovery case. An unknown remote outcome requires status before another action. Keep the existing development tunnel, Fly, production DNS, published routes, and fallback origin unchanged. Live `/ready` and the Cloudflare dashboard must both confirm connectivity; this does not establish authenticated preview or public hosting acceptance. `cloudflare-edge-self-test` includes connector fixtures.
+
+### Existing publication origin inventory
+
+Use `deploy.sh cloudflare-origin-inventory --tunnel-id <production-tunnel-id>` to inspect the existing loopback committed gateway and enrolled connector, plus the platform's latest publication command, database and private-runtime status. No publication replay, configuration changes or provider writes. The gateway stays on Infra; the connector stays on Web. Do not route a wildcard or set the SaaS fallback until a restricted inter-host origin path and committed-route live acceptance are verified. Existing hostname reservations remain authoritative; new reservations exclude shared edge labels and preview prefixes.
+
+### Authenticated publication origin (manual V1 continuation)
+
+The accepted production Tunnel and proxied CNAME for `publish-origin.zoebuild.site`
+are retained. Do not rewrite its ingress or wildcard DNS. The candidate shared
+Worker now sends publication traffic to that exact origin URL (not a DNS
+resolveOverride) and signs the original public hostname, method, exact request
+target, timestamp and upgrade marker with a dedicated HMAC-SHA256 key. The
+production gateway verifies the proof and uses the existing committed route
+grants. The key is not customer authentication; application authorization and
+CSRF remain in the existing application path. Bodies are transported over TLS,
+not independently signed. The short-lived proof must never be logged or
+forwarded to generated applications. Preview ingress remains separate.
+
+The candidate config remains disabled. The source change alone does not enable
+public routing. Canonical commands (from the repository root):
+
+```
+D=zoe-infra/hosts/zoebuild/deploy.sh
+bash "$D" hosting-resource-self-test
+bash "$D" cloudflare-edge-self-test
+bash "$D" deployment-self-test
+# Local-only, private 0600 file, refuses overwrite:
+mkdir -p "$HOME/.zoeskoul/secrets"
+chmod 700 "$HOME/.zoeskoul/secrets"
+KEY="$HOME/.zoeskoul/secrets/publication-edge.key"
+bash "$D" cloudflare-publication-key-generate "$KEY"
+# Separate reviewed live operation (admission-only Infra state required):
+bash "$D" cloudflare-publication-key-stage "$KEY" --confirm
+# AFTER the reviewed admission-preserving controller replacement:
+bash "$D" cloudflare-edge-preflight --publication-authenticated-check --publication-key-file "$KEY"
+# Render exact canary candidate (no provider writes):
+bash "$D" cloudflare-edge-preflight --publication-canary-config
+# AFTER separately reviewed Worker deployment with matching secret:
+bash "$D" cloudflare-edge-preflight --publication-canary-check
+```
+
+The protected Infra key is root-owned, group-readable (0440) by the existing
+hosting identity, outside the controller archive. The staging action never
+restarts the gateway or rotates an existing key; an identical staging replay
+is safe, a different key is refused. Keep the local key out of Git, archives,
+console output and chat. The Worker must receive the same value as a protected
+`PUBLICATION_EDGE_SECRET` binding, not a plain config variable. Do not reuse
+preview or Cloudflare API tokens. Provider secret upload and Worker deployment
+are not implemented by this source delta. Inventory and verify the script's
+existing version and routes before any provider update; do not replace a Worker
+with unrelated active routes. The generated canary config contains only the
+exact `zb-origin-check-publication.zoebuild.site/*` route, no wildcard, and
+serves only the synthetic nonce endpoint. Canary failure is not authorization
+to switch public routing. First remove the canary route/restore the prior
+Worker version before a controller rollback. A full production Worker rollout
+and provider rollback still require a reviewed provider transaction and live
+HTTP, upgrade, route-grant and custom hostname acceptance. Keep Fly and the
+existing preview route until independent PSL/browser isolation and HMR gates
+are accepted. Neither the controller switch with occupied runtimes nor DB-backed
+runtime reclamation is completed by this change.

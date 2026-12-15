@@ -84,3 +84,9 @@
 @container (max-width:280px) {.fileRow {grid-template-columns:minmax(0,1fr);}.filterRow {grid-template-columns:minmax(0,1fr);}.rowActions {justify-content:flex-end;}}
 
 .dropTarget {outline:2px solid var(--zb-text);outline-offset:-2px;background:color-mix(in srgb,var(--zb-text) 6%,var(--zb-bg));}
+
+/* Short, restrained motion on the canonical popup shell. */
+@media (prefers-reduced-motion: no-preference) {
+  .compactPopup[open], .widePopup[open] { animation: zb-popup-enter 140ms ease-out; }
+  @keyframes zb-popup-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+}

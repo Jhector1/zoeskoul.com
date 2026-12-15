@@ -203,7 +203,7 @@ describe("V12J.28D custom top-up presentation and retry safety",()=>{
  it("automatic recovery hides technical steps and keeps one primary checkout action",()=>{
   const ui=readFileSync(new URL("./CustomAiCreditTopUp.tsx",import.meta.url),"utf8");
   expect(ui).toContain('Finish your payment');
-  expect(ui).toContain('Buy credits');
+  expect(ui).toContain('Continue to payment');
   expect(ui).toContain('const reconcile=useCallback');
   expect(ui).toContain('void reconcile();');
   expect(ui).toContain('reconcile("finish")');
@@ -215,8 +215,8 @@ describe("V12J.28D custom top-up presentation and retry safety",()=>{
   expect(ui).toContain('window.location.assign(url)');
   expect(ui).toContain('!sameIdentity(identity,readAnyCheckoutRecoveryIdentity(sessionStorage))');
   expect(ui.match(/<button\b[^>]*onClick=\{primaryAction\}/g)??[]).toHaveLength(1);
-  expect(ui).toContain('aria-expanded={false} onClick={()=>setExpanded(true)}');
-  expect(ui).toContain('setExpanded(false)');
+  expect(ui).not.toContain('setExpanded');
+  expect(ui).toContain('if(buying&&!enabled)return');
   expect(ui).toContain('onClick={()=>void abandonCheckout("change")}');
   expect(ui).toContain('onClick={()=>void abandonCheckout("cancel")}');
   expect(ui).toContain('const outcome=await recoveryRequest("cancel",identity);');

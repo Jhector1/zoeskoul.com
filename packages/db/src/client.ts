@@ -70,6 +70,7 @@ export {
 export type { PrismaClient };
 
 export type {
+    BuildCustomDomain,
     User,
     LearnerProgress,
     DailyLearningStat,

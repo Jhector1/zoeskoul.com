@@ -8,9 +8,54 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/release_build.py" "$@"
     ;;
+  hosting-resource-preflight)
+    shift
+    exec python3 -B "$HERE/production/deployment/hosting_upgrade.py" resource-preflight "$@"
+    ;;
+  hosting-resource-self-test)
+    test "$#" -eq 1
+    (cd "$HERE/publish-control" && python3 -B -m unittest production_runtime_test production_gateway_test hosted_application_http_test)
+    python3 -B "$HERE/production/deployment/hosting_upgrade.py" self-test
+    exec python3 -B "$HERE/production/package-hosting.py" --self-test
+    ;;
+  cloudflare-edge-self-test)
+    test "$#" -eq 1
+    node --test "$HERE/ingress-signer/signer-core.test.mjs" "$HERE/cloudflare-edge/preview-worker.test.mjs"
+    python3 -B "$HERE/cloudflare-edge/preflight.py" --self-test
+    python3 -B "$HERE/cloudflare-edge/tunnel_connector.py" self-test
+    exec python3 -B "$HERE/cloudflare-edge/origin_integration.py" --self-test
+    ;;
+  cloudflare-tunnel-install|cloudflare-tunnel-status|cloudflare-tunnel-resume)
+    ACTION="${1#cloudflare-tunnel-}"
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/tunnel_connector.py" "$ACTION" "$@"
+    ;;
+  cloudflare-origin-transport-install|cloudflare-origin-transport-status)
+    ACTION="${1#cloudflare-origin-transport-}"
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/origin_integration.py" --transport "$ACTION" "$@"
+    ;;
+  cloudflare-publication-key-generate|cloudflare-publication-key-stage)
+    ACTION="${1#cloudflare-}"
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/origin_integration.py" "--$ACTION" "$@"
+    ;;
+  cloudflare-origin-inventory)
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/origin_integration.py" "$@"
+    ;;
+  cloudflare-edge-preflight)
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/preflight.py" "$@"
+    ;;
   self-test)
     test "$#" -eq 1
     python3 -B "$HERE/production/deployment/release_build_test.py"
+    bash "$HERE/deploy.sh" cloudflare-edge-self-test
+    ;;
+  deployment-self-test)
+    test "$#" -eq 1
+    exec python3 -B "$HERE/production/deployment/deploy.py" self-test
     ;;
   release-build-self-test)
     shift

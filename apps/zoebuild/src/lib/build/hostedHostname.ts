@@ -24,8 +24,8 @@ export class HostedHostnameError extends Error {
   }
 }
 
-/** A title is a suggestion, never a hostname or authority. */
-export function hostedTitleLabel(title: string): string | null {
+// Preserve validity of existing reservations, even if a new infrastructure label is reserved.
+function historicalHostedTitleLabel(title: string): string | null {
   if (/^\s*xn--/i.test(title)) return null;
   const label = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
@@ -34,11 +34,20 @@ export function hostedTitleLabel(title: string): string | null {
     && !label.startsWith("xn--") && !/^ns\d+$/.test(label) ? label : null;
 }
 
+const EDGE_RESERVED = new Set(["connect", "publish-origin", "preview-origin", "fallback"]);
+/** A title is a suggestion, never a hostname or authority. New reservations
+ * must not overlap the preview or shared Cloudflare infrastructure namespace. */
+export function hostedTitleLabel(title: string): string | null {
+  const label = historicalHostedTitleLabel(title);
+  return label && !EDGE_RESERVED.has(label) && !label.startsWith("p-")
+    && !label.startsWith("zb-origin-check-") ? label : null;
+}
+
 export function isValidReservation(hostname: string): boolean {
   const suffix = `.${HOSTED_DEV_DOMAIN}`;
   if (!hostname.endsWith(suffix)) return false;
   const label = hostname.slice(0, -suffix.length);
-  return /^site-[a-f0-9]{24}$/.test(label) || hostedTitleLabel(label) === label;
+  return /^site-[a-f0-9]{24}$/.test(label) || historicalHostedTitleLabel(label) === label;
 }
 
 function retryable(error: unknown): boolean {

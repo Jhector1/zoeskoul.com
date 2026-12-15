@@ -222,7 +222,7 @@ def selftest():
 # The binding is intentionally read-only: a prepared receipt is not a fence.
 def routine_scope(m,cfg,pins,tool):
     import coordinator_peer as peer,application_update as app
-    need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy')),'ROUTINE_RELEASE_SCOPE')
+    need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'ROUTINE_RELEASE_SCOPE')
     need(set(pins)=={'web','infra'} and all(isinstance(p,str) and HEX.fullmatch(p) for p in pins.values()) and isinstance(tool,str) and HEX.fullmatch(tool),'ROUTINE_PREPARE_PINS')
     mh=sha(canonical(m));identity={'kind':'routine-update-v1','manifest_sha256':mh,'release':cfg,'prepared':pins,'tool_sha256':tool}
     return peer.scope(sha(canonical(identity)),mh,pins['web'],pins['infra'])
@@ -256,6 +256,9 @@ def routine_prepared(m,cfg,pins,role):
             rehearsal.verify_routine_rehearsal(engine,a,m,cfg,doc['retained'],e['migration_rehearsal'])
     else:
         need(e['admission_open'] is True and type(e['rootless_uid']) is int and e['rootless_uid']>0 and e['rootless_uid']==doc['retained']['rootless_uid'] and e['isolated_admission_lifecycle_rehearsal']==('passed' if selected else 'not-selected'),'ROUTINE_PREPARE_INFRA_EVIDENCE')
+    need(('hosting_plan' in e)==(role=='infra' and bool(cfg.get('hosting_plan'))),'ROUTINE_HOSTING_PREPARE_SCOPE')
+    if role=='infra' and cfg.get('hosting_plan'):
+        h=e['hosting_plan'];need(h['upgrade_mode']=='admission-only-controller' and h['candidate_policy']['resourceBudget']==cfg['hosting_plan']['resourceBudget'] and sha(canonical(h['admission_snapshot']))==cfg['hosting_plan']['admission_snapshot_sha256'],'ROUTINE_HOSTING_PREPARE_EVIDENCE')
     return doc
 
 
@@ -296,6 +299,9 @@ def routine_live(m,cfg,role,doc):
         else:
             evidence=app.prepare_infra(c,a,co,new,False,plans,work)
             need(evidence['rootless_uid']==doc['evidence']['rootless_uid'] and evidence['admission_open'] is True,'ROUTINE_EXECUTOR_DRIFT')
+            if cfg.get('hosting_plan'):
+                import hosting_upgrade as hosting
+                need(hosting.prepare_admitted_plan(c,m,app.HERE/'hosting.tar.gz',cfg['hosting_plan'])==doc['evidence']['hosting_plan'],'ROUTINE_HOSTING_PLAN_DRIFT')
             result={'idle':evidence['runner_idle_sample'] and evidence['executor_container_count_sample']==0,'executor_container_count':evidence['executor_container_count_sample'],'admission_open':True,'maintenance_ready':routine_preview_readiness(c,co,a,app,new,doc)}
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
     return result
@@ -315,8 +321,10 @@ def routine_bind_host(role,m,cfg,tool,pins,raw):
             with tempfile.TemporaryDirectory(prefix='.routine-bind-',dir=root) as tmp:
                 target=P(tmp)/'run';target.mkdir(mode=0o700);code=target/('routine-code-'+tool);code.mkdir(mode=0o700)
                 with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                    need(len(z.namelist())==len(app.PREPARE_MODULES) and set(z.namelist())==set(app.PREPARE_MODULES),'ROUTINE_PACKAGE_INVENTORY')
-                    for n in app.PREPARE_MODULES:peer.install_exact(code/n,z.read(n))
+                    names=set(app.PREPARE_MODULES)|({'hosting.tar.gz'} if cfg.get('hosting_plan') else set())
+                    need(len(z.namelist())==len(names) and set(z.namelist())==names,'ROUTINE_PACKAGE_INVENTORY')
+                    if cfg.get('hosting_plan'):need(sha(z.read('hosting.tar.gz'))==cfg['hosting_plan']['bundle_sha256'],'ROUTINE_HOSTING_BUNDLE_DRIFT')
+                    for n in sorted(names):peer.install_exact(code/n,z.read(n))
                 peer.install_exact(code/'package.zip',raw);peer.install_exact(target/'routine.json',canonical(value)+b'\n');peer.sync_dir(code);peer.sync_dir(target)
                 os.rename(target,d);peer.sync_dir(root)
         a.safe_root(d,True);a.safe_root(d/'routine.json');need(engine.read(d/'routine.json')==value,'ROUTINE_BINDING_DRIFT')
@@ -332,6 +340,7 @@ def routine_verify_package(code,tool):
     # package before importing any of its modules at the restricted endpoint.
     names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py'}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         need(len(z.namelist())==len(names) and set(z.namelist())==names and set(p.name for p in code.iterdir())==names|{'package.zip'},'ROUTINE_PACKAGE_INVENTORY')
         for n in names:safe(code/n);need((code/n).read_bytes()==z.read(n),'ROUTINE_PACKAGE_MODULE_DRIFT:'+n)
 
@@ -346,6 +355,8 @@ def routine_context(read_prepared=True):
     safe(d/'routine.json');value=engine.read(d/'routine.json')
     need(set(value)=={'schema','scope','manifest','release','prepared','tool_sha256','role','mutation_authorized'} and value['schema']==1 and value['mutation_authorized'] is False and value['tool_sha256']==tool,'ROUTINE_CONTEXT_SCHEMA')
     m,cfg,pins,role=value['manifest'],value['release'],value['prepared'],value['role'];s=routine_scope(m,cfg,pins,tool)
+    bundle=code/'hosting.tar.gz';need(bundle.exists()==bool(cfg.get('hosting_plan')),'ROUTINE_HOSTING_BUNDLE_SCOPE')
+    if cfg.get('hosting_plan'):need(sha(bundle.read_bytes())==cfg['hosting_plan']['bundle_sha256'],'ROUTINE_HOSTING_BUNDLE_DRIFT')
     need(s==value['scope'] and d.name==s['run_id'] and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1],'ROUTINE_CONTEXT_IDENTITY')
     doc=routine_prepared(m,cfg,pins,role) if read_prepared else None
     return d,m,cfg,pins,role,s,doc
@@ -658,6 +669,9 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
         if not opened:
             routine_executor(c,co,a,new,doc)
             if row['State']['Running']:need(admission.old_snapshot(c,row,False),'ROUTINE_CLOSED_RUNNER_NOT_IDLE')
+        if cfg.get('hosting_plan'):
+            import hosting_upgrade as hosting
+            hosting.controller_proof(c,m,doc['evidence']['hosting_plan'],app.HERE/'hosting.tar.gz',cfg['hosting_plan'],status in ('ready','opened'),check_snapshot=not opened)
         return status,active,not opened
     return status,active,False
 
@@ -698,8 +712,19 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             co.command(c.D+['update','--restart=no',cid],30);co.ops.start_prepared(c,doc,svc,cid,'candidate',closed,record,timeout=300)
         else:need(routine_healthy(routine_row(c,co,doc,co.RUNNER)),'ROUTINE_RETAINED_RUNNER_HEALTH')
         closed()
+        if cfg.get('hosting_plan'):
+            import hosting_upgrade as hosting,coordinator_peer as peer
+            settings=cfg['hosting_plan'];bundle=app.HERE/'hosting.tar.gz';details=doc['evidence']['hosting_plan']
+            need(hosting.prepare_admitted_plan(c,m,bundle,settings)==details,'ROUTINE_HOSTING_PLAN_DRIFT')
+            peer.install_exact(d/'hosting.tar.gz',bundle.read_bytes());closed()
+            hosting.switch_admitted_only(c,{**m,'BUNDLE_SHA':settings['bundle_sha256']},details,d,closed,record)
+            hosting.controller_proof(c,m,details,bundle,settings,True,True);closed()
     elif phase=='open':
-        closed();row=routine_row(c,co,doc,co.RUNNER,'candidate' if selected else 'old',v);need(routine_healthy(row),'ROUTINE_RUNNER_OPEN_HEALTH')
+        closed()
+        if cfg.get('hosting_plan'):
+            import hosting_upgrade as hosting
+            hosting.controller_proof(c,m,doc['evidence']['hosting_plan'],app.HERE/'hosting.tar.gz',cfg['hosting_plan'],True,True)
+        row=routine_row(c,co,doc,co.RUNNER,'candidate' if selected else 'old',v);need(routine_healthy(row),'ROUTINE_RUNNER_OPEN_HEALTH')
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,closed,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
     routine_save(d,v,status=ROUTINE_PHASES[phase][1],finished=engine.now());routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
@@ -948,6 +973,11 @@ def routine_infra_restore(d,m,cfg,pins,role,s,doc,v,phase,record):
             v['restored_mode']='old';routine_save(d,v)
             if selected:routine_start_original(c,co,doc,name,record)
         closed();row=routine_row(c,co,doc,name,v['restored_mode'],v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],False)
+        if cfg.get('hosting_plan'):
+            import hosting_upgrade as hosting
+            settings=cfg['hosting_plan'];details=doc['evidence']['hosting_plan'];bundle=app.HERE/'hosting.tar.gz'
+            if v['prior'] in ('ready','opened'):hosting.restore_admitted_only(c,m,details,d,bundle,settings,closed,record)
+            else:hosting.controller_proof(c,m,details,bundle,settings,False,True)
     else:
         closed();row=routine_row(c,co,doc,co.RUNNER,v['restored_mode'],v);need(routine_healthy(row),'ROUTINE_RESTORE_RUNNER_HEALTH')
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,closed,record)
@@ -1192,7 +1222,7 @@ def routine_infra_transaction_selftest():
     from unittest.mock import patch
     import deploy as engine,checks as c,cutover_coordinator as co,runner_admission as admission,activation as a,application_update as app
     scope={'run_id':'a'*64};name=co.RUNNER
-    for selected,failure in ((True,None),(False,None),(True,'timeout'),(True,'unknown')):
+    for selected,failure,hosted in ((True,None,False),(False,None,False),(True,'timeout',False),(True,'unknown',False),(False,None,True),(False,'hosting-drift',True)):
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'infra','status':'running','events':[]};record=routine_record(d,v)
             row={'Id':'original','Image':'old','State':{'Running':True,'StartedAt':'fixed','Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}}};gate={'open':True};calls=[]
@@ -1213,7 +1243,24 @@ def routine_infra_transaction_selftest():
             for obj,key,value in ((co,'stop_old',stop),(co,'command',lambda *x:None),(co.ops,'start_prepared',start),(admission,'drain_old',drain),(admission,'change_gate',change),(admission,'check_dir',lambda p:gate['open']),(admission,'old_snapshot',lambda *x:True),(admission,'probe',lambda *x:None)):
                 stack.enter_context(patch.object(obj,key,value))
             for key,value in {'routine_current':lambda *x:{'SERVICES':{name:{}}},'routine_live':lambda *x:{'idle':True,'maintenance_ready':True,'admission_open':True},'routine_preview_inventory':lambda *x:{'inventory':{},'idle':True},'routine_row':lambda *x:row,'routine_plan_files':lambda *x:None,'routine_retained':lambda *x:None,'routine_executor':lambda *x:None,'routine_overlay':create,'routine_infra_proof':status,'routine_policy':lambda *x:None,'routine_start_original':orig}.items():stack.enter_context(patch(__name__+'.'+key,value))
+            cfg={};manifest={}
+            if hosted:
+                import hosting_upgrade as hosting,coordinator_peer as peer
+                settings={'bundle_sha256':'b'*64};details={'fixture':'hosting-plan'};cfg={'hosting_plan':settings};doc['evidence']={'hosting_plan':details}
+                bundle=d/'code';bundle.mkdir();(bundle/'hosting.tar.gz').write_bytes(b'fixture')
+                stack.enter_context(patch.object(app,'HERE',bundle));stack.enter_context(patch.object(peer,'install_exact',side_effect=lambda path,data:path.write_bytes(data)))
+                def switch(c,m,h,run_dir,fence,rec):
+                    fence();assert m['BUNDLE_SHA']==settings['bundle_sha256'] and h==details and (d/'hosting.tar.gz').read_bytes()==b'fixture';calls.append('hosting-switch')
+                def restore(c,m,h,run_dir,bundle,settings,fence,rec):
+                    fence();assert h==details;calls.append('hosting-restore')
+                stack.enter_context(patch.object(hosting,'prepare_admitted_plan',return_value={} if failure=='hosting-drift' else details))
+                stack.enter_context(patch.object(hosting,'switch_admitted_only',side_effect=switch));stack.enter_context(patch.object(hosting,'restore_admitted_only',side_effect=restore));stack.enter_context(patch.object(hosting,'controller_proof'))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            if failure=='hosting-drift':
+                v['prior']='new';routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'fence',record);v['prior']='fenced'
+                try:routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'replace',record)
+                except RuntimeError as e:assert str(e)=='ROUTINE_HOSTING_PLAN_DRIFT' and not gate['open'] and calls==['fence'];continue
+                raise AssertionError('hosting drift accepted')
             if failure:
                 v['prior']='new'
                 try:routine_infra_run(d,{}, {},{},'infra',scope,doc,v,'fence',record)
@@ -1221,11 +1268,12 @@ def routine_infra_transaction_selftest():
                     assert failure=='unknown' and not gate['open'] and calls==['fence'];continue
                 assert failure=='timeout' and v['status']=='drain-aborted' and gate['open'] and calls==['fence','open'] and row['Id']=='original';continue
             for phase in ('fence','replace','open'):
-                v['prior']=routine_transition(phase)[0][0];routine_infra_run(d,{}, {},{},'infra',scope,doc,v,phase,record);assert v['status']==routine_transition(phase)[1]
-            assert gate['open'] and row['State']['Running'];assert calls==(['fence','stop','create-candidate','start-candidate','open'] if selected else ['fence','open'])
+                v['prior']=routine_transition(phase)[0][0];routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,phase,record);assert v['status']==routine_transition(phase)[1]
+            assert gate['open'] and row['State']['Running'];assert calls==(['fence','stop','create-candidate','start-candidate','open'] if selected else ['fence','hosting-switch','open'] if hosted else ['fence','open'])
             for phase in ('restore','restore-open'):
-                v['prior']=v['status'];routine_infra_restore(d,{}, {},{},'infra',scope,doc,v,phase,record);assert v['status']==routine_transition(phase)[1]
-            assert gate['open'] and row['State']['Running'];assert calls[-5:]==['close','stop','create-rollback','start-rollback','open'] if selected else calls[-2:]==['close','open']
+                v['prior']=v['status'];routine_infra_restore(d,manifest,cfg,{},'infra',scope,doc,v,phase,record);assert v['status']==routine_transition(phase)[1]
+            assert gate['open'] and row['State']['Running'];assert calls[-5:]==['close','stop','create-rollback','start-rollback','open'] if selected else calls[-3:]==['close','hosting-restore','open'] if hosted else calls[-2:]==['close','open']
+    print('ROUTINE_HOSTING_TRANSACTION_SELF_TEST=PASS (retained Runner, admission-only controller switch, exact plan drift, explicit rollback ordering; mocked host operations)')
     print('ROUTINE_INFRA_TRANSACTION_SELF_TEST=PASS (selected and retained Runner fence, replace, open and verified rollback sequence; mocked operations)')
 
 
@@ -1350,6 +1398,27 @@ def routine_selftest():
         routine_bind_host('web',m,cfg,tool,pins,raw);routine_bind_host('web',m,cfg,tool,pins,raw)
         d=root/'runs'/s['run_id'];code=d/('routine-code-'+tool);assert engine.read(d/'routine.json')['mutation_authorized'] is False
         (code/'checks.py').write_text('tampered');reject(lambda:routine_bind_host('web',m,cfg,tool,pins,raw))
+    m,cfg,pins,doc=fixture('infra',False)
+    budget={'memoryMiB':2048,'cpuMillis':3000,'pids':512,'reserveMemoryMiB':3072,'reserveDiskMiB':10240,'reserveInodes':100000}
+    h={'bundle_sha256':sha(b'fixture-hosting-bundle'),'admission_snapshot_sha256':'b'*64,'resourceBudget':budget}
+    cfg=app.stage_arguments(cfg['release'],cfg['app'],None,hosting=h)
+    for bad in ({**h,'bundle_sha256':'wrong'},{**h,'resourceBudget':dict(budget,pids=True)},{**h,'resourceBudget':dict(budget,reserveMemoryMiB=1)}):reject(lambda:app.stage_arguments(cfg['release'],cfg['app'],None,hosting=bad))
+    reject(lambda:app.stage_arguments(cfg['release'],cfg['app'],'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64,hosting=h))
+    with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+        root=P(tmp).resolve();(root/'runs').mkdir()
+        for obj,name,value in ((engine,'BASE',root),(os,'geteuid',lambda:0),(socket,'gethostname',lambda:'infra-fixture'),(a,'safe_root',lambda *args:None),(sys.modules[__name__],'safe',lambda *args:None),(peer,'install_exact',lambda p,b,mode=0o600:p.write_bytes(b))):stack.enter_context(patch.object(obj,name,value))
+        stack.enter_context(patch(__name__+'.routine_prepared',return_value=doc));stack.enter_context(patch(__name__+'.routine_live',return_value={'maintenance_ready':True}));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        def package(data):
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,'w') as z:
+                for n in app.PREPARE_MODULES:z.writestr(n,(app.HERE/n).read_bytes())
+                if data is not None:z.writestr('hosting.tar.gz',data)
+            return buf.getvalue()
+        for data in (None,b'wrong'):
+            raw=package(data);reject(lambda:routine_bind_host('infra',m,cfg,sha(raw),pins,raw))
+        raw=package(b'fixture-hosting-bundle');tool=sha(raw);scope=routine_scope(m,cfg,pins,tool);routine_bind_host('infra',m,cfg,tool,pins,raw)
+        code=root/'runs'/scope['run_id']/('routine-code-'+tool);routine_verify_package(code,tool);(code/'hosting.tar.gz').write_bytes(b'tampered');reject(lambda:routine_verify_package(code,tool))
+    print('ROUTINE_HOSTING_PACKAGE_SELF_TEST=PASS (reviewed budget and snapshot scope, optional immutable bundle binding, missing/wrong/tampered bundle rejection)')
     # Verify exact live baseline, configuration, plan, ledger and executor
     # evidence. These fixtures do not call Docker or PostgreSQL.
     for role in ('web','infra'):

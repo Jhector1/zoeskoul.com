@@ -174,18 +174,182 @@ def package(mpath):
                 zi=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));zi.compress_type=zipfile.ZIP_DEFLATED;z.writestr(zi,src.read_bytes())
         return m,b.getvalue()
 def receipt_path(m):return P.home()/'.local/state/zoebuild-deploy'/ (m['SHA']+'.json')
-def ssh(m,role,cmd,tty=True):
-    target='deploy@'+m['HOSTS'][role][0];args=['ssh','-o','StrictHostKeyChecking=yes','-tt' if tty else '-nT',target,cmd]
+# Operator transport only. Remote execution remains governed by sudo and the
+# existing durable deployment journals; a disconnected client is not rollback.
+SSH_OPTIONS=['-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15',
+             '-o','ConnectionAttempts=1','-o','ServerAliveInterval=15',
+             '-o','ServerAliveCountMax=3','-o','NumberOfPasswordPrompts=1']
+SSH_COMMAND_TIMEOUT=1800
+SSH_SUDO_PROMPT_TIMEOUT=120
+_RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_SHA256)=([a-f0-9]{64})')
+_RECEIPT_ROLE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_ROLE)=PASS (web|infra)')
+_SUDO_PROMPT=re.compile(rb'(?:\[sudo\]|ZoeBuild sudo) password for [^\r\n:]{1,128}: ?$')
+
+class TransportOutput:
+    """Bounded marker extraction; never retain password prompts or arbitrary logs."""
+    def __init__(self):self.line=b'';self.overflow=False;self.markers={};self.duplicates=set()
+    def feed(self,data):
+        pieces=data.split(b'\n')
+        for i,piece in enumerate(pieces):
+            if len(self.line)+len(piece)>4096:self.overflow=True;self.line=b''
+            if not self.overflow:self.line+=piece
+            if i<len(pieces)-1:
+                if not self.overflow:
+                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line)
+                    if match:
+                        k,v=(x.decode('ascii') for x in match.groups())
+                        if k in self.markers:self.duplicates.add(k)
+                        self.markers[k]=v
+                self.line=b'';self.overflow=False
+    def pins(self):
+        require(not self.duplicates,'SSH_DUPLICATE_RECEIPT_MARKER');return dict(self.markers)
+
+
+def relay_ssh(args,role,terminal,output,mirror,timeout=SSH_COMMAND_TIMEOUT,capture=False,
+              prompt_timeout=SSH_SUDO_PROMPT_TIMEOUT,heartbeat=30):
+    import select
+    # No line buffering: sudo prompts do not end in a newline. Only the actual
+    # terminal receives interactive input. Do not log or read keystrokes.
+    terminal.write(('\nSSH_BEGIN='+role+' (authenticate in this terminal if prompted)\n').encode());terminal.flush()
+    parser=TransportOutput();captured=bytearray();last=time.monotonic();deadline=last+timeout;auth_deadline=None
+    proc=subprocess.Popen(args,stdin=terminal,stdout=subprocess.PIPE,stderr=terminal)
+    try:
+        while True:
+            now=time.monotonic()
+            if now>=deadline or auth_deadline is not None and now>=auth_deadline:
+                kind='SSH_SUDO_PROMPT_TIMEOUT' if auth_deadline is not None and now>=auth_deadline else 'SSH_COMMAND_TIMEOUT'
+                terminal.write(('\n'+kind+'='+role+' REMOTE_OUTCOME_UNCONFIRMED; inspect status before retry\n').encode());terminal.flush()
+                raise subprocess.CalledProcessError(124,['ssh',role])
+            ready,_,_=select.select([proc.stdout],[],[],min(1,deadline-now,auth_deadline-now if auth_deadline is not None else 1))
+            if not ready:
+                if auth_deadline is None and now-last>=heartbeat:
+                    terminal.write(('\nSSH_IN_PROGRESS='+role+' (no recent remote output)\n').encode());terminal.flush();last=now
+                continue
+            data=os.read(proc.stdout.fileno(),65536)
+            if not data:break
+            if mirror:terminal.write(data);terminal.flush()
+            output.write(data);output.flush();last=time.monotonic()
+            parser.feed(data)
+            if b'\n' in data:auth_deadline=None
+            if not parser.overflow and _SUDO_PROMPT.search(parser.line) and auth_deadline is None:auth_deadline=last+prompt_timeout
+            if capture:
+                captured.extend(data);require(len(captured)<=1048576,'PEER_ENROLLMENT_OUTPUT_LIMIT')
+        try:code=proc.wait(timeout=max(.01,deadline-time.monotonic()))
+        except subprocess.TimeoutExpired:raise subprocess.CalledProcessError(124,['ssh',role]) from None
+        if code:raise subprocess.CalledProcessError(code,['ssh',role])
+        terminal.write(('\nSSH_COMPLETE='+role+'\n').encode());terminal.flush()
+        return bytes(captured) if capture else parser.pins()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait()
+        proc.stdout.close()
+
+
+def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False):
+    target='deploy@'+m['HOSTS'][role][0];args=['ssh',*SSH_OPTIONS,'-tt' if tty else '-nT',target,cmd]
     if tty:
-        with open('/dev/tty','rb') as f:subprocess.run(args,stdin=f,check=True)
-    else:return subprocess.check_output(args,text=True).strip()
+        try:terminal=open('/dev/tty','r+b',buffering=0)
+        except OSError:raise RuntimeError('SSH_INTERACTIVE_TERMINAL_REQUIRED') from None
+        with terminal:
+            return relay_ssh(args,role,terminal,sys.stdout.buffer,not sys.stdout.isatty(),timeout,capture)
+    require(not capture,'SSH_CAPTURE_REQUIRES_INTERACTIVE_TERMINAL')
+    print('SSH_CONNECT='+role,file=sys.stderr,flush=True)
+    try:return subprocess.check_output(args,text=True,timeout=60).strip()
+    except subprocess.TimeoutExpired:raise RuntimeError('SSH_NONINTERACTIVE_TIMEOUT:'+role) from None
+
+
+def save_update_receipt(phase,role,cfg,tool,pin,pins=None,root=None):
+    # Local convenience copy, not an authorization or substitute for remote
+    # receipt validation. Each successful host can be recovered independently.
+    require(phase in ('stage','prepare','bind') and role in ('web','infra','both') and (phase=='bind')==(role=='both'),'LOCAL_UPDATE_RECEIPT_SCOPE')
+    run_id(tool);run_id(pin)
+    root=root or P.home()/'.local/state/zoebuild-deploy/update-receipts'
+    temp=None
+    try:
+        root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        require(not root.is_symlink() and root.is_dir() and root.stat().st_uid==os.getuid() and not root.stat().st_mode&0o077,'LOCAL_UPDATE_RECEIPT_DIRECTORY_UNSAFE')
+        fd,temp=tempfile.mkstemp(prefix='.receipt-',dir=root)
+        name=root/(phase+'-'+role+'-'+P(temp).name.removeprefix('.receipt-')+'.json')
+        with os.fdopen(fd,'w') as f:
+            json.dump({'schema':1,'phase':phase,'role':role,'release':cfg['release'],'app':cfg['app'],'runner':cfg['runner'],'configuration_sha256':sha(json.dumps(cfg,sort_keys=True,separators=(',',':')).encode()),'tool_sha256':tool,'pin':pin,'input_pins':pins,'activation_authorized':False},f,sort_keys=True,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
+        os.replace(temp,name);temp=None
+        fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+        print('LOCAL_UPDATE_RECEIPT='+str(name),flush=True);return name
+    except (OSError,RuntimeError):
+        print('LOCAL_UPDATE_RECEIPT_UNAVAILABLE: retain the verified remote pin; do not repeat solely for local logging',file=sys.stderr,flush=True)
+        return None
+    finally:
+        if temp is not None:
+            with contextlib.suppress(OSError):os.unlink(temp)
+
+
+def transport_selftest():
+    from unittest.mock import patch
+    p=TransportOutput();p.feed(b'[sudo] password for deploy: ');assert not p.markers and _SUDO_PROMPT.search(p.line)
+    p.feed(b'\r\n'+b'X'*8000+b'\nUPDATE_PREPARE_SHA256='+b'a'*20);p.feed(b'a'*44+b'\r\nUPDATE_PREPARE_ROLE=PASS infra\r\n');assert p.pins()=={'UPDATE_PREPARE_SHA256':'a'*64,'UPDATE_PREPARE_ROLE':'infra'}
+    p.feed(b'UPDATE_PREPARE_SHA256='+b'a'*64+b'\n')
+    try:p.pins()
+    except RuntimeError:pass
+    else:raise AssertionError('duplicate pin accepted')
+    with tempfile.TemporaryFile('w+b') as terminal:
+        output=io.BytesIO();cmd=[sys.executable,'-c',"import os,time;os.write(1,b'[sudo] password for deploy: ');time.sleep(.05);os.write(1,b'\\r\\nUPDATE_STAGE_SHA256='+b'b'*64+b'\\nUPDATE_STAGE_ROLE=PASS web\\n')"]
+        pins=relay_ssh(cmd,'web',terminal,output,True,timeout=3)
+        terminal.seek(0);shown=terminal.read();assert b'password for deploy:' in shown and b'password for deploy:' in output.getvalue() and pins['UPDATE_STAGE_SHA256']=='b'*64
+    # A fake remote authentication program reads the terminal, while the
+    # output destination is a separate buffer (as in a redirected invocation).
+    import pty,select,threading
+    master,slave=pty.openpty();seen=bytearray();accepted=[];fixture=b'fixture-only-not-a-secret'
+    def operator():
+        deadline=time.monotonic()+3
+        while time.monotonic()<deadline:
+            ready,_,_=select.select([master],[],[],.1)
+            if ready:
+                try:seen.extend(os.read(master,4096))
+                except OSError:return
+                if b'[sudo] password for deploy:' in seen:
+                    os.write(master,fixture+b'\n');accepted.append(True);return
+    worker=threading.Thread(target=operator);worker.start()
+    try:
+        with os.fdopen(slave,'r+b',buffering=0) as terminal:
+            child="import os,sys,termios;state=termios.tcgetattr(0);state[3]&=~termios.ECHO;termios.tcsetattr(0,termios.TCSANOW,state);os.write(1,b'[sudo] password for deploy: ');assert sys.stdin.buffer.readline().strip()==b'fixture-only-not-a-secret';os.write(1,b'\\nUPDATE_PREPARE_SHA256='+b'c'*64+b'\\nUPDATE_PREPARE_ROLE=PASS infra\\n')"
+            output=io.BytesIO();pins=relay_ssh([sys.executable,'-c',child],'infra',terminal,output,True,timeout=5)
+            assert pins['UPDATE_PREPARE_ROLE']=='infra' and fixture not in output.getvalue()
+        worker.join(4);assert accepted==[True] and not worker.is_alive() and fixture not in seen
+    finally:
+        worker.join(4);os.close(master)
+    with tempfile.TemporaryFile('w+b') as terminal:
+        try:relay_ssh([sys.executable,'-c',"import os,time;os.write(1,b'[sudo] password for deploy: ');time.sleep(10)"],'infra',terminal,io.BytesIO(),True,timeout=5,prompt_timeout=.1)
+        except subprocess.CalledProcessError as e:assert e.returncode==124
+        else:raise AssertionError('auth timeout not enforced')
+        terminal.seek(0);assert b'SSH_SUDO_PROMPT_TIMEOUT=infra' in terminal.read()
+    with tempfile.TemporaryFile('w+b') as terminal:
+        try:relay_ssh([sys.executable,'-c','import time;time.sleep(10)'],'web',terminal,io.BytesIO(),True,timeout=.1)
+        except subprocess.CalledProcessError as e:assert e.returncode==124
+        else:raise AssertionError('command timeout not enforced')
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp);cfg={'release':'a'*40,'app':'candidate','runner':None}
+        path=save_update_receipt('prepare','infra',cfg,'b'*64,'c'*64,{'web':'d'*64},root)
+        doc=read(path);assert doc['activation_authorized'] is False and doc['pin']=='c'*64 and path.stat().st_mode&0o777==0o600
+    m={'HOSTS':{'infra':['192.0.2.1','fixture']}}
+    with patch('subprocess.check_output',return_value='fixture\n') as call:
+        assert ssh(m,'infra','fixture',False)=='fixture';args=call.call_args.args[0];assert 'StrictHostKeyChecking=yes' in args and 'ConnectTimeout=15' in args and 'ServerAliveCountMax=3' in args and call.call_args.kwargs['timeout']==60
+    with patch('subprocess.check_output',side_effect=subprocess.TimeoutExpired(['fixture'],60)):
+        try:c.out(['fixture'])
+        except RuntimeError as e:assert str(e)=='DEPLOYMENT_INSPECTION_TIMEOUT'
+        else:raise AssertionError('inspection timeout not enforced')
+    print('DEPLOYMENT_TRANSPORT_SELF_TEST=PASS (real local PTY prompt/input, credential exclusion, auth and command deadlines, pin parsing, private receipt, inspection timeout, strict host key; no host access)')
+
 def submit(m,raw,role):
     id=sha(raw);target='deploy@'+m['HOSTS'][role][0];remote=ssh(m,role,'umask 077; mktemp -d /tmp/zb-deploy.XXXXXXXX',False)
     require(re.fullmatch(r'/tmp/zb-deploy\.[a-zA-Z0-9]{8}',remote),'REMOTE_STAGING_PATH')
     try:
         with tempfile.TemporaryDirectory() as td:
             archive=P(td)/'release.zip';archive.write_bytes(raw)
-            subprocess.run(['scp','-o','StrictHostKeyChecking=yes',str(archive),str(HERE/'deploy.py'),str(HERE/'checks.py'),str(HERE/'catalog.py'),target+':'+remote+'/'],check=True,stdin=subprocess.DEVNULL)
+            subprocess.run(['scp',*SSH_OPTIONS,str(archive),str(HERE/'deploy.py'),str(HERE/'checks.py'),str(HERE/'catalog.py'),target+':'+remote+'/'],check=True,stdin=subprocess.DEVNULL,timeout=300)
         q=shlex.quote;cmd='set -e; cd '+q(remote)+'; printf "%s  %s\\n" '+q(c.file_digest(HERE/'deploy.py'))+' deploy.py '+q(c.file_digest(HERE/'checks.py'))+' checks.py '+q(c.file_digest(HERE/'catalog.py'))+' catalog.py | sha256sum -c -; sudo /usr/bin/python3 -B '+q(remote+'/deploy.py')+' _install '+role+' '+id+' '+q(remote+'/release.zip')
         ssh(m,role,cmd)
     finally:
@@ -408,7 +572,7 @@ def routine_wait_local(m,cfg,pins,tool,timeout=3900,expected='auto'):
     color='1' if sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM')!='dumb' else '0'
     cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(ROUTINE_WATCH_SOURCE)+' '+ ' '.join(shlex.quote(x) for x in (json.dumps(scope,sort_keys=True),tool,str(timeout),expected,color))
     print('Monitoring durable deployment '+scope['run_id']+' (Ctrl-C detaches the monitor only)',flush=True)
-    try:ssh(m,'web',cmd)
+    try:ssh(m,'web',cmd,timeout=timeout+120)
     except KeyboardInterrupt:
         print('MONITOR_DETACHED: deployment job may still be running; use update-wait',file=sys.stderr,flush=True);raise SystemExit(130) from None
     except subprocess.CalledProcessError as e:
@@ -500,7 +664,7 @@ def media_provision_local(m,path,kind="r2"):
         with tempfile.TemporaryDirectory(prefix='zb-media-transfer-') as td:
             p=P(td)/'secret.json';fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             with os.fdopen(fd,'wb') as f:f.write(raw)
-            subprocess.run(['scp','-p','-o','StrictHostKeyChecking=yes',str(p),'deploy@'+m['HOSTS']['web'][0]+':'+target],check=True,stdin=subprocess.DEVNULL)
+            subprocess.run(['scp','-p',*SSH_OPTIONS,str(p),'deploy@'+m['HOSTS']['web'][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
         source=P(a.__file__).read_text()
         loader="import sys\nns={'__name__':'media_provision'}\nexec(compile("+repr(source)+",'media-provision','exec'),ns)\ntry:ns['install_media_secret'](*sys.argv[1:])\nexcept Exception as e:\n print('MEDIA_PROVISION_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)"
         ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+shlex.quote(m['HOSTS']['web'][1])+' '+shlex.quote(target)+' '+shlex.quote(kind))
@@ -518,7 +682,7 @@ def media_provision_selftest():
         def remote(m,role,cmd,tty=True):
             assert role=='web' and '3'*64 not in cmd;calls.append((cmd,tty));return '/tmp/zb-media.ABCDEFGH' if len(calls)==1 else ''
         def transfer(args,**kw):
-            assert args[:4]==['scp','-p','-o','StrictHostKeyChecking=yes'] and P(args[4]).read_bytes()==raw and P(args[4]).stat().st_mode&0o777==0o600 and '3'*64 not in ' '.join(args)
+            assert args[:2]==['scp','-p'] and 'StrictHostKeyChecking=yes' in args and kw['timeout']==300 and P(args[-2]).read_bytes()==raw and P(args[-2]).stat().st_mode&0o777==0o600 and '3'*64 not in ' '.join(args)
         with patch(__name__+'.ssh',side_effect=remote),patch('subprocess.run',side_effect=transfer):media_provision_local(m,p)
         assert len(calls)==3 and 'sudo /usr/bin/python3 -I -B -c ' in calls[1][0] and calls[1][1] is True and 'rm -f -- /tmp/zb-media.ABCDEFGH/secret.json' in calls[2][0]
         raw=a.canonical({'apiKey':'x'*39});p.write_bytes(raw);calls.clear()
@@ -970,7 +1134,7 @@ function fixture(negative){
 
 
 
-def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_plan_sha=None,infra_plan_sha=None,confirm_maintenance=False,accept_no_auto_rollback=False,release_sha=None,app_image=None,runner_image=None,web_stage_sha=None,infra_stage_sha=None,web_prepare_sha=None,infra_prepare_sha=None,coordinator_sha=None,detach=False,wait_timeout=3900,media_secret_file=None,runtime_run_id=None,media_secret_kind="r2",migration_plan=None,generation_project_id=None,runtime_policy=None):
+def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_plan_sha=None,infra_plan_sha=None,confirm_maintenance=False,accept_no_auto_rollback=False,release_sha=None,app_image=None,runner_image=None,web_stage_sha=None,infra_stage_sha=None,web_prepare_sha=None,infra_prepare_sha=None,coordinator_sha=None,detach=False,wait_timeout=3900,media_secret_file=None,runtime_run_id=None,media_secret_kind="r2",migration_plan=None,generation_project_id=None,runtime_policy=None,hosting_plan=None):
     m=manifest(mpath);r=receipt_path(m)
     if action=='update-media-provision':
         media_provision_local(m,media_secret_file,media_secret_kind);return
@@ -981,19 +1145,19 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         import application_update as app,application_update_activation as act
         pins={'web':web_prepare_sha,'infra':infra_prepare_sha}
         if action in ('update-activate','update-rollback'):require(confirm_maintenance and accept_no_auto_rollback,'ROUTINE_EXPLICIT_MAINTENANCE_REQUIRED')
-        if action=='update-runtime-reconcile':runtime_reconcile_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy),pins,coordinator_sha,runtime_run_id)
-        elif action=='update-generation-status':generation_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy),pins,coordinator_sha,generation_project_id)
-        elif action=='update-executor-status':executor_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy),pins,coordinator_sha)
-        elif action=='update-bind':app.stage_local(sys.modules[__name__],m,release_sha,app_image,runner_image,prepare_pins=pins,migrations=migration_plan,policy=runtime_policy)
-        elif action=='update-wait':routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy),pins,coordinator_sha,wait_timeout)
+        if action=='update-runtime-reconcile':runtime_reconcile_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,runtime_run_id)
+        elif action=='update-generation-status':generation_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,generation_project_id)
+        elif action=='update-executor-status':executor_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha)
+        elif action=='update-bind':app.stage_local(sys.modules[__name__],m,release_sha,app_image,runner_image,prepare_pins=pins,migrations=migration_plan,policy=runtime_policy,hosting=hosting_plan)
+        elif action=='update-wait':routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,wait_timeout)
         else:
-            act.routine_peer_local(sys.modules[__name__],m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy),pins,coordinator_sha,{'update-peer-status':'status','update-peer-revoke':'revoke','update-activate':'activate','update-status':'transaction-status','update-rollback':'rollback'}[action])
-            if action in ('update-activate','update-rollback') and not detach:routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy),pins,coordinator_sha,wait_timeout,'deploy' if action=='update-activate' else 'rollback')
+            act.routine_peer_local(sys.modules[__name__],m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,{'update-peer-status':'status','update-peer-revoke':'revoke','update-activate':'activate','update-status':'transaction-status','update-rollback':'rollback'}[action])
+            if action in ('update-activate','update-rollback') and not detach:routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,wait_timeout,'deploy' if action=='update-activate' else 'rollback')
         return
     if action in ('update-stage','update-prepare'):
         import application_update
         pins={'web':web_stage_sha,'infra':infra_stage_sha} if action=='update-prepare' else None
-        application_update.stage_local(sys.modules[__name__],m,release_sha,app_image,runner_image,pins,migrations=migration_plan,policy=runtime_policy);return
+        application_update.stage_local(sys.modules[__name__],m,release_sha,app_image,runner_image,pins,migrations=migration_plan,policy=runtime_policy,hosting=hosting_plan);return
     if action in ('initial-journal-apply','initial-journal-status'):
         import initial_journal_migration as j
         receipt=read(r);require(receipt['release']==m['SHA'] and receipt['manifest_sha256']==sha(mpath.read_bytes()),'PREPARED_RECEIPT_IDENTITY')
@@ -1086,7 +1250,7 @@ def selftest():
     import activation,rehearsal,migration_authority,cutover_operations,runner_admission,coordinator_peer,hosting_upgrade,cutover_coordinator
     import pre_migration_recovery, application_update, application_update_activation
     import migration_key_configuration, initial_journal_migration, baseline_inventory
-    baseline_inventory.selftest()
+    baseline_inventory.selftest();transport_selftest()
     initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
     m=manifest(HERE/'release-v1.json');c.configure(m);c.selftest();c.profile_self_test();catalog.selftest();subprocess.run([sys.executable,'-B',str(retention_source()),'--self-test'],check=True)
     with tempfile.TemporaryDirectory() as work:
@@ -1130,7 +1294,7 @@ def selftest():
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
 def main():
-    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
+    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
     migration_actions=('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile')
     require(n.migration_plan is None or n.action in migration_actions and n.app_image is not None and n.runner_image is None,'MIGRATION_PLAN_COMMAND_SCOPE')
     require(n.confirm_platform_migrations==(n.action=='update-activate' and n.migration_plan is not None),'EXPLICIT_PLATFORM_MIGRATION_CONFIRMATION_REQUIRED_FOR_ACTIVATION_ONLY')
@@ -1140,11 +1304,17 @@ def main():
         p=P(n.runtime_policy);require(p.is_file() and not p.is_symlink() and p.stat().st_size<=4096,'RUNTIME_POLICY_FILE')
         import activation
         runtime_policy=activation.runtime_policy(read(p))
+    hosting_plan=None
+    if n.hosting_plan is not None:
+        require(n.action in ('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile') and n.app_image is not None and n.runner_image is None,'HOSTING_PLAN_COMMAND_SCOPE')
+        p=P(n.hosting_plan);require(p.is_file() and not p.is_symlink() and p.stat().st_size<=4096,'HOSTING_PLAN_FILE')
+        import application_update as app
+        hosting_plan=app.reviewed_hosting_plan(read(p))
     migration_plan=None
     if n.migration_plan is not None:
         p=P(n.migration_plan);require(p.is_file() and not p.is_symlink() and p.stat().st_size<=65536,'MIGRATION_PLAN_FILE');migration_plan=read(p)
         import application_update as app
-        app.stage_arguments(n.release_sha,n.app_image,n.runner_image,migration_plan,runtime_policy)
+        app.stage_arguments(n.release_sha,n.app_image,n.runner_image,migration_plan,runtime_policy,hosting_plan)
     update_actions=('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','application-update-prepare','application-update-activate','application-update-status')
     if n.action in update_actions:
         require(len(n.args)==1 and n.release_sha is not None,'EXPLICIT_BASELINE_MANIFEST_AND_RELEASE_SHA_REQUIRED')
@@ -1154,14 +1324,16 @@ def main():
     else:require(n.release_sha is None and n.app_image is None and n.runner_image is None,'RELEASE_IMAGE_ARGUMENTS_ONLY_FOR_UPDATE')
     if n.action=='update-prepare':
         import application_update as update
-        update.validate_stage_pins(update.stage_arguments(n.release_sha,n.app_image,n.runner_image,migration_plan,runtime_policy),{'web':n.web_stage_sha,'infra':n.infra_stage_sha})
+        update.validate_stage_pins(update.stage_arguments(n.release_sha,n.app_image,n.runner_image,migration_plan,runtime_policy,hosting_plan),{'web':n.web_stage_sha,'infra':n.infra_stage_sha})
     else:require(n.web_stage_sha is None and n.infra_stage_sha is None,'STAGE_PINS_ONLY_FOR_UPDATE_PREPARE')
     if n.action in ('update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile'):
         import application_update as app,application_update_activation as act
-        act.routine_scope({},app.stage_arguments(n.release_sha,n.app_image,n.runner_image,migration_plan,runtime_policy),{'web':n.web_prepare_sha,'infra':n.infra_prepare_sha},'0'*64 if n.action=='update-bind' else n.coordinator_sha)
+        act.routine_scope({},app.stage_arguments(n.release_sha,n.app_image,n.runner_image,migration_plan,runtime_policy,hosting_plan),{'web':n.web_prepare_sha,'infra':n.infra_prepare_sha},'0'*64 if n.action=='update-bind' else n.coordinator_sha)
         require(n.coordinator_sha is None if n.action=='update-bind' else n.coordinator_sha is not None,'ROUTINE_COORDINATOR_PIN_SCOPE')
     else:require(n.web_prepare_sha is None and n.infra_prepare_sha is None and n.coordinator_sha is None,'PREPARE_PINS_ONLY_FOR_ROUTINE_BINDING')
-    if n.action=='baseline-status-self-test':
+    if n.action=='transport-self-test':
+        require(not n.args,'TRANSPORT_SELF_TEST_ARGUMENT_SCOPE');transport_selftest()
+    elif n.action=='baseline-status-self-test':
         require(not n.args,'BASELINE_SELF_TEST_ARGUMENT_SCOPE')
         import baseline_inventory;baseline_inventory.selftest()
     elif n.action=='baseline-status':
@@ -1171,8 +1343,8 @@ def main():
     elif n.action=='_install':install(*n.args)
     elif n.action=='_run':host_run(*n.args)
     elif n.action in ('_status','_logs'):status(*n.args,logs=n.action=='_logs')
-    else:local(n.action,P(n.args[0]).resolve() if n.args else HERE/'release-v1.json',n.dry_run,n.replace_unsubmitted,n.plan_sha,n.web_plan_sha,n.infra_plan_sha,n.confirm_maintenance,n.accept_no_auto_rollback,n.release_sha,n.app_image,n.runner_image,n.web_stage_sha,n.infra_stage_sha,n.web_prepare_sha,n.infra_prepare_sha,n.coordinator_sha,n.detach,n.wait_timeout if n.wait_timeout is not None else 3900,n.media_secret_file,n.runtime_run_id,n.media_secret_kind or "r2",migration_plan,n.generation_project_id,runtime_policy)
+    else:local(n.action,P(n.args[0]).resolve() if n.args else HERE/'release-v1.json',n.dry_run,n.replace_unsubmitted,n.plan_sha,n.web_plan_sha,n.infra_plan_sha,n.confirm_maintenance,n.accept_no_auto_rollback,n.release_sha,n.app_image,n.runner_image,n.web_stage_sha,n.infra_stage_sha,n.web_prepare_sha,n.infra_prepare_sha,n.coordinator_sha,n.detach,n.wait_timeout if n.wait_timeout is not None else 3900,n.media_secret_file,n.runtime_run_id,n.media_secret_kind or "r2",migration_plan,n.generation_project_id,runtime_policy,hosting_plan)
 if __name__=='__main__':
     try:main()
-    except (RuntimeError,subprocess.CalledProcessError,OSError,ValueError,KeyError,TypeError,IndexError) as e:
+    except (RuntimeError,subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError,IndexError) as e:
         print('DEPLOY_BLOCKED='+ (str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)

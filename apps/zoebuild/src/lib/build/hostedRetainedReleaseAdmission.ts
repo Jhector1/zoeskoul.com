@@ -25,23 +25,33 @@ function bindingFor(projectId:string,value:unknown):RetainedDatabaseBinding|null
 /** Exact original immutable receipts, not the current editor revision or a rollback's operation ID. */
 export async function readRetainedHostedEvidence(client:Reader,s:Scope,target:HostedPublicationTarget):Promise<RetainedHostedEvidence|null>{
  const source=await client.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",completedAt:{not:null},activationToken:{not:null},targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256},orderBy:{expectedGeneration:"desc"},select:{id:true}});
- if(!source||!ID.test(source.id))return null;
+ if(!source)return null;
+ return readHostedPreparationEvidence(client,s,target,source.id);
+}
+/** Exact successful database preparation; NOT runtime or activation proof. */
+export async function readHostedDatabasePreparationEvidence(client:Reader,s:Scope,target:HostedPublicationTarget,sourceId:string):Promise<RetainedHostedEvidence|null>{
+ if(!ID.test(sourceId))return null;
  const where={buildProjectId:s.projectId,sourceVersion:target.sourceVersion,status:"succeeded" as const,errorCode:null,completedAt:{not:null}};
- const [database,runtime]=await Promise.all([
-  client.buildRun.findFirst({where:{...where,id:`hosted-db:${source.id}`,provider:DATABASE,operation:"migrate"},select:{meta:true}}),
-  client.buildRun.findFirst({where:{...where,id:`hosted-runtime:${source.id}`,provider:RUNTIME,operation:"deploy"},select:{meta:true}}),
- ]);
- const m=database?.meta,q=runtime?.meta;
- if(!m||typeof m!=="object"||Array.isArray(m)||!q||typeof q!=="object"||Array.isArray(q)||typeof m.snapshotSha256!=="string"||!SHA.test(m.snapshotSha256)||typeof m.databaseRequired!=="boolean")return null;
- const identity={ownerId:s.ownerId,operationId:source.id,deploymentId:target.deploymentId,snapshotSha256:m.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
- const receipt={state:"private-runtime-ready",projectId:s.projectId,operationId:source.id,objectSha256:target.objectSha256,publicRouting:false,databaseAdmitted:m.databaseRequired};
- const base={sourceOperationId:source.id,snapshotSha256:m.snapshotSha256,target};
+ const database=await client.buildRun.findFirst({where:{...where,id:`hosted-db:${sourceId}`,provider:DATABASE,operation:"migrate"},select:{meta:true}});
+ const m=database?.meta;
+ if(!m||typeof m!=="object"||Array.isArray(m)||typeof m.snapshotSha256!=="string"||!SHA.test(m.snapshotSha256)||typeof m.databaseRequired!=="boolean")return null;
+ const identity={ownerId:s.ownerId,operationId:sourceId,deploymentId:target.deploymentId,snapshotSha256:m.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
+ const base={sourceOperationId:sourceId,snapshotSha256:m.snapshotSha256,target};
  if(m.databaseRequired){
   const history=parseExpectedMigrationHistory(m.history),binding=bindingFor(s.projectId,m.binding);
-  if(!history||!binding||!isDeepStrictEqual(m,{kind:DATABASE,...identity,databaseRequired:true,history,binding,runtime:"not-admitted"})||!isDeepStrictEqual(q,{kind:RUNTIME,...identity,databaseRequired:true,binding,receipt}))return null;
+  if(!history||!binding||!isDeepStrictEqual(m,{kind:DATABASE,...identity,databaseRequired:true,history,binding,runtime:"not-admitted"}))return null;
   return {...base,kind:"database",binding,history};
  }
- return isDeepStrictEqual(m,{kind:DATABASE,...identity,databaseRequired:false,history:[],binding:null,runtime:"not-admitted"})&&isDeepStrictEqual(q,{kind:RUNTIME,...identity,receipt})?{...base,kind:"static"}:null;
+ return isDeepStrictEqual(m,{kind:DATABASE,...identity,databaseRequired:false,history:[],binding:null,runtime:"not-admitted"})?{...base,kind:"static"}:null;
+}
+/** Private preparation proof only: both exact receipts are required. */
+export async function readHostedPreparationEvidence(client:Reader,s:Scope,target:HostedPublicationTarget,sourceId:string):Promise<RetainedHostedEvidence|null>{
+ const evidence=await readHostedDatabasePreparationEvidence(client,s,target,sourceId);if(!evidence)return null;
+ const runtime=await client.buildRun.findFirst({where:{buildProjectId:s.projectId,sourceVersion:target.sourceVersion,status:"succeeded",errorCode:null,completedAt:{not:null},id:`hosted-runtime:${sourceId}`,provider:RUNTIME,operation:"deploy"},select:{meta:true}});
+ const identity={ownerId:s.ownerId,operationId:sourceId,deploymentId:target.deploymentId,snapshotSha256:evidence.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
+ const receipt={state:"private-runtime-ready",projectId:s.projectId,operationId:sourceId,objectSha256:target.objectSha256,publicRouting:false,databaseAdmitted:evidence.kind==="database"};
+ const expected={kind:RUNTIME,...identity,...(evidence.kind==="database"?{databaseRequired:true,binding:evidence.binding}:{}),receipt};
+ return isDeepStrictEqual(runtime?.meta,expected)?evidence:null;
 }
 export async function readRetainedHostedRuntimeKind(client:Reader,s:Scope,target:HostedPublicationTarget):Promise<"static"|"database"|"unverified">{
  return (await readRetainedHostedEvidence(client,s,target))?.kind??"unverified";
