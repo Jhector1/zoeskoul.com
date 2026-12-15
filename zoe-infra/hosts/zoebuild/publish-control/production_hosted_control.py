@@ -17,17 +17,19 @@ import production_route_grants as route_grants
 from fenced_state import require
 
 
-def ssh_arguments(command):
+def ssh_arguments(command,renewal_only=False):
     # The operator's restricted authorized_keys command runs this exact adapter.
     # Never evaluate SSH_ORIGINAL_COMMAND as shell syntax or expose a public
     # activation command. Admission initializes only a genuinely empty root.
     match=re.fullmatch(r'(admit-runtime|fenced-ack|fenced-apply|prepare-runtime|renew-runtime-grant|renew-route-grant|commit-runtime) ([A-Za-z0-9_][A-Za-z0-9_-]{3,127})',command or '')
     require(match is not None,'PRODUCTION_SSH_COMMAND_DENIED')
+    require(not renewal_only or match.group(1) in ('renew-runtime-grant','renew-route-grant'),'PRODUCTION_SSH_COMMAND_DENIED')
     return list(match.groups())
 
 
 def main():
-    argv=ssh_arguments(os.environ.get('SSH_ORIGINAL_COMMAND')) if sys.argv[1:]==['--ssh'] else None
+    remote=sys.argv[1:]
+    argv=ssh_arguments(os.environ.get('SSH_ORIGINAL_COMMAND'),renewal_only=remote==['--ssh-renewal']) if remote in (['--ssh'],['--ssh-renewal']) else None
     a=argparse.ArgumentParser();a.add_argument('operation',choices=('admit-runtime','fenced-init','fenced-ack','prepare-runtime','renew-runtime-grant','renew-route-grant','commit-runtime','fenced-apply','install-grants','serve','worker'));a.add_argument('project');args=a.parse_args(argv)
     require(args.operation in ('admit-runtime','fenced-ack','fenced-apply','prepare-runtime','renew-runtime-grant','renew-route-grant','commit-runtime'),'PRODUCTION_PUBLIC_ACTIVATION_NOT_ADMITTED')
     cfg,p=runtime.guard();project=args.project

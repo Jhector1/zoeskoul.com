@@ -7,7 +7,7 @@ import {reserveBuilderUpgradeCommand,reserveBuilderDowngradeCommand,readBuilderD
 import type {PlanChangeReview} from "./v1PlanChangeReview";
 import {projectV1PlanChangeReview,projectV1UpgradeConfirmation,projectV1DowngradeConfirmation,builderDowngradeConfirmationAllowed,localPlanChangeAcceptanceAllowed,builderPlanChangeRevision,builderUpgradeConfirmationAllowed,paidDowngradeTarget,type PlanChangeTarget,type ScheduleStatus,type ScheduledPlanChange} from "./v1PlanChangeReview";
 import { authorizeBuilderV1TestCheckout,builderV1FreeCheckoutAcceptanceAllowed } from "./builderV1DraftCheckout";
-import {readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
+import {assertBuilderFreeCheckoutRecovery,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {matchesFreeCheckoutReservation,type BuilderFreeCheckoutOffer} from "./v1FreeCheckoutUiPolicy";
 import {projectLiveCheckoutOffers,retireVerifiedBuilderCheckout} from "./builderPendingCheckout";
 import { readReviewedBuilderCatalog } from "@zoeskoul/platform-server/billing/platformBuilderPaidPeriod";
@@ -446,8 +446,9 @@ async function readBuilderCheckoutOfferState(userId:string,livemode:boolean){
   let pending:{attemptId:string;customerId:string;sessionId:string}|null=null;
   if(owner.billingCheckoutAttemptId){
     if(!owner.stripeCustomerId)return null;
-    // Do not advertise a new subscription over paid or unclassified history.
-    if(await prisma.subscription.count({where:{userId,OR:[{billingProduct:null},{billingProduct:{not:"learning"}}]}})!==0)return null;
+    // The same ledger eligibility handles former paid accounts. This exact
+    // reservation bypass is read-only; provider session proof follows below.
+    await assertBuilderFreeCheckoutRecovery({client:prisma,userId,attemptId:owner.billingCheckoutAttemptId});
     const customerId=owner.stripeCustomerId;
     const sessions=await collectPlatformSubscriptionPages({listPage:cursor=>platformStripe().checkout.sessions.list({customer:customerId,limit:100,expand:["data.line_items"],...(cursor?{starting_after:cursor}:{})})});
     const matching=sessions.filter(s=>s.metadata?.checkoutAttemptId===owner.billingCheckoutAttemptId);

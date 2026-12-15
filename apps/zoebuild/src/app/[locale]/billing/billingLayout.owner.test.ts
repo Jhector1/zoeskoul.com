@@ -169,6 +169,10 @@ describe("V1 subscription package presentation",()=>{
   expect(cards).toContain('checkoutOffer&&onChoosePackage?');
   expect(cards).toContain('checkoutOffer.action==="resume"?"Resume checkout"');
   expect(page).toContain('fetch("/api/billing/portal"');
+  expect(page).toContain('onManageSubscription={manageSubscription}');
+  expect(cards).toContain('Switch to Free at renewal');
+  expect(cards).toContain('schedule?.kind==="none"&&!cancellationScheduled');
+  expect(cards).toContain('Free eligibility is checked after the paid period and unsettled funding end.');
  });
 });
 

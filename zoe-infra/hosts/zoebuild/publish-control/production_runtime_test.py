@@ -362,6 +362,10 @@ class ProductionRuntime(unittest.TestCase):
         self.assertEqual(ssh_arguments('prepare-runtime '+self.project),['prepare-runtime',self.project])
         self.assertEqual(ssh_arguments('fenced-ack '+self.project),['fenced-ack',self.project])
         self.assertEqual(ssh_arguments('fenced-apply '+self.project),['fenced-apply',self.project])
+        for op in ('renew-runtime-grant','renew-route-grant'):
+            self.assertEqual(ssh_arguments(op+' '+self.project,renewal_only=True),[op,self.project])
+        for op in ('fenced-ack','fenced-apply','admit-runtime','prepare-runtime','commit-runtime'):
+            with self.assertRaisesRegex(Exception,'PRODUCTION_SSH_COMMAND_DENIED'):ssh_arguments(op+' '+self.project,renewal_only=True)
         for command in (None,'','fenced-init '+self.project,'serve '+self.project,'prepare-runtime '+self.project+';id','prepare-runtime  '+self.project,'prepare-runtime '+self.project+'\n','prepare-runtime --help'):
             with self.assertRaisesRegex(Exception,'PRODUCTION_SSH_COMMAND_DENIED'):ssh_arguments(command)
 

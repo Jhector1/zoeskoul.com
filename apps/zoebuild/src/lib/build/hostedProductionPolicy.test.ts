@@ -19,3 +19,11 @@ test("denies missing, foreign or ambiguous ingress headers and mismatched server
  for(const changed of [{APP_ORIGIN:undefined},{APP_ORIGIN:"https://evil.example"},{ZOEBUILD_EDITOR_ORIGIN:undefined},{ZOEBUILD_EDITOR_ORIGIN:"https://other.example.com"}])assert.equal(productionHostedRequest(request(),"project-one",{...env,...changed}),null);
  assert.equal(productionHostedRequest(request({},"https://build.example.com/publish/manage"),"project-one",env),null);
 });
+
+test("renewal process uses only the separately enrolled renewal credential",()=>{
+ const previous=process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS;
+ try{process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS="1";
+  for(const op of ["renew-runtime-grant","renew-route-grant"] as const)assert.ok(productionControlArgs("project-123",op).includes("/run/secrets/zoebuild_hosting_renewal_key"));
+  for(const op of ["admit-runtime","fenced-ack","fenced-apply","prepare-runtime","commit-runtime"] as const)assert.throws(()=>productionControlArgs("project-123",op));
+ }finally{if(previous===undefined)delete process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS;else process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS=previous;}
+});

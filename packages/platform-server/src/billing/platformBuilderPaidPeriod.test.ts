@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { freezeAiCreditWalletForVerifiedStripeRisk, reserveAiCredits, reserveAiCreditsInTransaction, settleAiCredits, settleAiCreditsInTransaction, releaseUnusedAiReservation, fundBuilderFreeMonth, readBuilderFreeMonth, grantAiCreditLot } from "../ai-credits/aiCreditLedger";
+import { freezeAiCreditWalletForVerifiedStripeRisk, reserveAiCredits, reserveAiCreditsInTransaction, settleAiCredits, settleAiCreditsInTransaction, releaseUnusedAiReservation, fundBuilderFreeMonth, readBuilderFreeMonth, grantAiCreditLot, assertBuilderFreeCheckoutRecovery } from "../ai-credits/aiCreditLedger";
 import { readPlatformResourceCapacity, reservePlatformResource } from "./platformResourceLedger";
 import { recordVerifiedBuilderPaymentRisk } from "./platformBuilderPaymentRiskBarrier";
 import { readBuilderPaidAccess, builderPaidFeatureAllowed } from "./platformBuilderPaidAccess";
@@ -297,6 +297,51 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    await releaseUnusedAiReservation({client:db,userId,idempotencyKey:`paid-after-${nonce}`,pricingVersionId:"test",providerNotBilledConfirmed:true,now});
    expect(await db.aiCreditLot.findUnique({where:{id:paid.id}})).toMatchObject({availableUnits:500000n,reservedUnits:0n});
    expect(await db.aiCreditLot.count({where:{userId}})).toBe(2);
+  }finally{await db.$disconnect();}
+ },90000);
+
+ it("returns a verified former paid customer to Free without deleting retained usage or payment history",async()=>{
+  const db=await localClient(),nonce=randomBytes(12).toString("hex"),f=fixture(nonce),userId=`builder-paid-free-${nonce}`;
+  const now=new Date(),end=new Date(now.getTime()-60000),start=new Date(end.getTime()-30*86400000),paidNow=new Date(start.getTime()+1000);
+  const e={...evidence(nonce),billingReason:"subscription_create",periodStart:start,periodEnd:end,subscriptionPeriodStart:start,subscriptionPeriodEnd:end};
+  const scope={userId,resource:"build_managed_binary_bytes" as const},gib=1073741824n;
+  const reservation={client:db,userId,maximumUnits:"10",pricingVersionId:"test",conversion:{versionId:"test",creditUnitsPerCredit:"1000",creditValueUsdNano:"10000000",markupNumerator:"1",markupDenominator:"1"},now:paidNow};
+  try{
+   await db.user.create({data:{id:userId,email:`${nonce}@example.invalid`,stripeCustomerId:e.customerId}});
+   await db.platformBuilderCatalogRevision.create({data:{id:f.id,plans:f.plans.map(p=>({...p,features:[...p.features]}))}});
+   await bindReviewedBuilderPrices(db,f.id);
+   const sub=await db.subscription.create({data:{userId,stripeCustomerId:e.customerId,stripeSubscriptionId:e.subscriptionId,status:"active",billingProduct:"builder_ai",priceId:e.priceId,currentPeriodEnd:end,cancelAtPeriodEnd:true}});
+   const proof={evidence:e,invoicePaymentId:`inpay_${nonce}`,paymentIntentId:`pi_${nonce}`,chargeId:`ch_${nonce}`};
+   await fulfillVerifiedBuilderMonthlyCredits({client:db,proof,now:paidNow});
+   const paid=await db.aiCreditLot.findFirstOrThrow({where:{userId,kind:"subscription"}});
+   const payment=await db.platformBuilderPeriodPayment.findUniqueOrThrow({where:{lotId:paid.id}});
+   const grant=await db.platformResourceGrant.findUniqueOrThrow({where:{sourceKey:`builder-storage-period:${paid.id}`}});
+   await db.platformResourceAccount.update({where:{userId_resource:scope},data:{usedUnits:2n*gib}});
+   const holdKey=`paid-held-${nonce}`;
+   await reserveAiCredits({...reservation,idempotencyKey:holdKey});
+   await expect(readBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await db.subscription.update({where:{id:sub.id},data:{status:"canceled",cancelAtPeriodEnd:false,currentPeriodEnd:null}});
+   await expect(fundBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await db.subscription.update({where:{id:sub.id},data:{currentPeriodEnd:end,stripeCustomerId:`cus_other_${nonce}`}});
+   await expect(fundBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await db.subscription.update({where:{id:sub.id},data:{stripeCustomerId:e.customerId}});
+   await expect(fundBuilderFreeMonth({client:db,userId,now:paidNow})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await expect(fundBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_FUNDING_CONFLICT");
+   await releaseUnusedAiReservation({client:db,userId,idempotencyKey:holdKey,pricingVersionId:"test",providerNotBilledConfirmed:true,now});
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"eligible",storageBytes:String(gib)});
+   const results=await Promise.all([fundBuilderFreeMonth({client:db,userId,now}),fundBuilderFreeMonth({client:db,userId,now})]);
+   expect(results.filter(r=>r.created)).toHaveLength(1);
+   expect(results[0].id).toBe(results[1].id);
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",storageBytes:String(gib),availableUnits:"30000"});
+   expect(await db.platformBuilderPeriodPayment.findUnique({where:{lotId:paid.id}})).toEqual(payment);
+   expect(await db.platformResourceGrant.findUnique({where:{id:grant.id}})).toEqual(grant);
+   expect(await db.aiCreditLot.findUnique({where:{id:paid.id}})).toMatchObject({grantedUnits:500000n,availableUnits:0n,reservedUnits:0n,expiredUnits:500000n});
+   expect((await readPlatformResourceCapacity(db,scope,async()=>{throw Error("EXPECTED_ACCOUNT");})).capacity).toMatchObject({limit:String(gib),used:String(2n*gib),state:"over_limit"});
+   const attemptId=randomUUID();await db.user.update({where:{id:userId},data:{billingCheckoutAttemptId:attemptId,billingCheckoutReservedAt:now}});
+   await expect(readBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await expect(assertBuilderFreeCheckoutRecovery({client:db,userId,now,attemptId:randomUUID()})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await expect(assertBuilderFreeCheckoutRecovery({client:db,userId,now,attemptId})).resolves.toBeUndefined();
+   expect(await db.aiCreditLot.count({where:{userId,kind:"free_monthly"}})).toBe(1);
   }finally{await db.$disconnect();}
  },90000);
 

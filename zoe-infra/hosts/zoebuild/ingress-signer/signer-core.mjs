@@ -31,7 +31,7 @@ function soleHeader(req, name) {
   return values[0];
 }
 
-export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflarePreview, signingKey, upstreamHost, upstreamPort = 3004, now = Date.now }) {
+export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflarePreview, signingKey, upstreamHost, upstreamPort = 3004, now = Date.now, admission = null }) {
   if (typeof edgeSecret !== "string" || Buffer.byteLength(edgeSecret, "utf8") < 32) {
     throw new Error("Ingress edge authentication secret missing or too short");
   }
@@ -62,6 +62,11 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       res.writeHead(code, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", connection: "close" });
       res.end(message);
     };
+    if(req.url==="/_zoebuild_internal/admission"){
+      if(req.method!=="GET"||req.socket.remoteAddress!=="127.0.0.1"||!admission){reject(404,"Not found");return;}
+      res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
+      res.end(JSON.stringify(admission.snapshot()));return;
+    }
     const incomingHost=soleHeader(req,"host");
     const hasCloudflareHeaders=[EDGE_AUTH,EDGE_HOST,EDGE_IP].some(name=>req.headersDistinct?.[name]!==undefined);
     const viaCloudflare=!!shared && incomingHost===shared.originHost;
@@ -134,6 +139,8 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     forwarded["x-forwarded-host"] = host;
     forwarded["x-zoebuild-original-target"] = path;
 
+    const finish=admission?.begin();
+    if(admission&&!finish){res.setHeader("retry-after","10");reject(503,"Temporarily unavailable for maintenance");return;}
     const upstream = http.request({
       hostname: upstreamHost,
       port: upstreamPort,
@@ -149,15 +156,25 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
         for(const name of Object.keys(responseHeaders))if(name.startsWith("x-zoebuild-cloudflare-")||name==="x-zoebuild-edge-auth"||name==="x-zoebuild-edge-ip")delete responseHeaders[name];
         responseHeaders["cache-control"]="private, no-store";
       }
-      res.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
-      upstreamResponse.pipe(res);
+      if(!res.destroyed)res.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
+      upstreamResponse.once("end",()=>finish?.(upstreamResponse.complete&&req.complete));
+      upstreamResponse.once("aborted",()=>finish?.(false));
+      upstreamResponse.once("error",()=>finish?.(false));
+      upstreamResponse.once("close",()=>{if(!upstreamResponse.complete)finish?.(false);});
+      // A disconnected browser does not prove the upstream handler stopped.
+      // Drain its response rather than equate client close with completion.
+      res.once("close",()=>{if(!res.writableFinished){upstreamResponse.unpipe(res);upstreamResponse.resume();}});
+      if(res.destroyed)upstreamResponse.resume();else upstreamResponse.pipe(res);
     });
     upstream.on("timeout", () => upstream.destroy(new Error("Upstream timeout")));
     upstream.on("error", () => {
+      finish?.(false);
+      if(res.destroyed)return;
       if (!res.headersSent) reject(502, "Upstream unavailable");
       else res.destroy();
     });
     req.on("aborted", () => upstream.destroy());
+    upstream.on("close",()=>{if(!upstream.res)finish?.(false);});
     req.pipe(upstream);
   };
 }

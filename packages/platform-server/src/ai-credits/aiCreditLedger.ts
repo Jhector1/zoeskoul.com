@@ -131,28 +131,73 @@ async function writeAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput | F
   return { id: lot.id, created: true };
 }
 
-/** Owner and wallet are locked in canonical order; never infer Free eligibility from missing paid access. */
-async function assertEligibleFreeUser(tx:Tx,userId:string) {
-    const user=await tx.user.findUnique({where:{id:userId},select:{email:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
-    // Stripe customer identity is shared. Only explicitly classified Learning
-    // subscriptions are harmless here; null and unknown products fail closed.
-    // Subscription checkout locks still block Free admission. One-time credit
-    // purchase attempts confer no entitlement and do not change plan eligibility.
-    if(!user?.email?.trim() || user.billingCheckoutAttemptId || user.billingCheckoutReservedAt ||
-       await tx.subscription.count({where:{userId,OR:[{billingProduct:null},{billingProduct:{not:"learning"}}]}})!==0)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
- }
-async function assertFreeFunding(tx:Tx,userId:string) {
+/** The Stripe subscription projection is written only by verified Web billing.
+ * Terminal status alone is not sufficient: prove the canonical customer and
+ * immutable reviewed price, and wait for the entire reported paid period.
+ * Unknown subscriptions, missing end evidence and pending checkout fail closed. */
+async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemptId?:string) {
+    const user=await tx.user.findUnique({where:{id:userId},select:{email:true,stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
+    if(!user?.email?.trim() || (pendingAttemptId===undefined
+      ? Boolean(user.billingCheckoutAttemptId||user.billingCheckoutReservedAt)
+      : !pendingAttemptId||user.billingCheckoutAttemptId!==pendingAttemptId||!user.billingCheckoutReservedAt))
+      throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+    const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+      SELECT 1 FROM "Subscription" s WHERE s."userId"=${userId} AND s."billingProduct" IS DISTINCT FROM 'learning'
+      AND NOT COALESCE(s."billingProduct"='builder_ai' AND s."stripeCustomerId"=${user.stripeCustomerId}
+        AND s.status IN ('canceled','incomplete_expired') AND NOT s."cancelAtPeriodEnd"
+        AND (s."currentPeriodEnd"<=${now} OR (s.status='incomplete_expired' AND s."currentPeriodEnd" IS NULL))
+        AND EXISTS(SELECT 1 FROM "PlatformBuilderCatalogPriceBinding" b WHERE b."priceId"=s."priceId"),false)
+    ) AS blocked`;
+    if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+}
+async function assertFreeFunding(tx:Tx,userId:string,now:Date) {
     const wallet=await tx.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
-    if(wallet?.riskFrozenAt || await tx.aiCreditLot.count({where:{userId,kind:"subscription"}})!==0)
-      throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
- }
-
-async function lockEligibleFreeOwner(tx:Tx,userId:string) {
+    if(wallet?.riskFrozenAt)throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
+    // Preserve all paid lots, including consumed and expired units. A former
+    // paid owner may return only after each subscription lot has expired,
+    // has no unsettled hold, and belongs to a verified terminal subscription.
+    const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+      SELECT 1 FROM "AiCreditLot" l WHERE l."userId"=${userId} AND l.kind='subscription'
+      AND (l."expiresAt" IS NULL OR l."expiresAt">${now} OR l."reservedUnits"<>0 OR NOT EXISTS (
+        SELECT 1 FROM "PlatformBuilderPeriodPayment" p
+        JOIN "Subscription" s ON s."stripeSubscriptionId"=p."subscriptionId" AND s."userId"=l."userId" AND s."stripeCustomerId"=p."customerId"
+        WHERE s."billingProduct"='builder_ai' AND s.status='canceled' AND p."periodEnd"=l."expiresAt"
+        AND (p."lotId"=l.id OR EXISTS(SELECT 1 FROM "PlatformBuilderUpgradePayment" u WHERE u."originalInvoiceId"=p."invoiceId" AND u."lotId"=l.id))
+      ))
+    ) AS blocked`;
+    if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
+}
+async function assertFreeStorage(tx:Tx,userId:string,now:Date,account:{meteredAt:Date|null}|null) {
+    if(account&&!account.meteredAt)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    // Historical subscription grants are not deleted or counted as a new
+    // allowance. Every such grant must have an expired, same-owner paid lot.
+    // Unknown grant types retain the previous fail-closed behavior.
+    const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+      SELECT 1 FROM "PlatformResourceGrant" g WHERE g."userId"=${userId} AND g.resource='build_managed_binary_bytes'
+      AND NOT COALESCE(g."endsAt"<=${now} AND EXISTS (
+        SELECT 1 FROM "AiCreditLot" l WHERE l."userId"=g."userId" AND l.kind='subscription'
+        AND g."sourceKey"=('builder-storage-period:'||l.id) AND g."endsAt"=l."expiresAt"
+      ),false)
+    ) AS blocked`;
+    if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+}
+async function lockEligibleFreeOwner(tx:Tx,userId:string,now:Date) {
     const owners=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
     if(owners.length!==1)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
-    await assertEligibleFreeUser(tx,userId);
+    await assertEligibleFreeUser(tx,userId,now);
     await lockWallet(tx,userId);
-    await assertFreeFunding(tx,userId);
+    await assertFreeFunding(tx,userId,now);
+}
+/** Pending Checkout presentation only. Never funds or reserves Free credits.
+ * The provider adapter still verifies the exact remote Checkout session. */
+export async function assertBuilderFreeCheckoutRecovery(input:ClientInput & {attemptId:string}) {
+  const userId=required(input.userId,"USER"),now=atTime(input.now);
+  await input.client.$transaction(async tx=>{
+    await assertEligibleFreeUser(tx,userId,now,input.attemptId);
+    await assertFreeFunding(tx,userId,now);
+    const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    await assertFreeStorage(tx,userId,now,await tx.platformResourceAccount.findUnique({where:{userId_resource:key}}));
+  },{isolationLevel:"RepeatableRead"});
 }
 function freeMonthSourceKey(userId:string,periodKey:string) {
   return `builder-free-month:${createHash("sha256").update(userId).digest("hex")}:${periodKey}`;
@@ -163,12 +208,11 @@ export async function readBuilderFreeMonth(input:ClientInput) {
   const userId=required(input.userId,"USER"), now=atTime(input.now);
   const {periodKey,expiresAt}=builderFreeMonthlyWindow(now);
   return input.client.$transaction(async tx=>{
-    await assertEligibleFreeUser(tx,userId);
-    await assertFreeFunding(tx,userId);
+    await assertEligibleFreeUser(tx,userId,now);
+    await assertFreeFunding(tx,userId,now);
     const key={userId,resource:MANAGED_BINARY_RESOURCE};
     const account=await tx.platformResourceAccount.findUnique({where:{userId_resource:key}});
-    if((account&&!account.meteredAt)||await tx.platformResourceGrant.count({where:key})!==0)
-      throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    await assertFreeStorage(tx,userId,now,account);
     const lot=await tx.aiCreditLot.findUnique({where:{sourceKey:freeMonthSourceKey(userId,periodKey)}});
     if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:expiresAt}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     const revision=await readBuilderCommercialRevision(tx);
@@ -182,10 +226,9 @@ export async function readBuilderFreeMonth(input:ClientInput) {
 }
 
 /** Trusted internal funding only. V1 does not require email verification. Eligible accounts may have a shared Stripe
- * customer and Learning subscriptions, but no Builder or unclassified subscription
- * history, pending subscription checkout or subscription lots. Verified purchased
- * credits may supplement the monthly allowance.
- * Paid-to-Free transitions require a later, separately verified lifecycle.
+ * customer and Learning subscriptions, plus verified terminal Builder history.
+ * Pending checkout, unexpired paid funding and unclassified history remain blocked.
+ * Verified purchased credits may supplement the monthly allowance.
  * No provider dispatch or browser route is enabled by this function. */
 export async function fundBuilderFreeMonth(input: ClientInput) {
   const userId = required(input.userId,"USER");
@@ -195,16 +238,17 @@ export async function fundBuilderFreeMonth(input: ClientInput) {
   return input.client.$transaction(async tx=>{
     // Same owner-before-wallet lock ordering as paid fulfillment. Never use
     // a failed paid-access projection as evidence of Free eligibility.
-    await lockEligibleFreeOwner(tx,userId);
+    await lockEligibleFreeOwner(tx,userId,now);
     const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    const existing=await tx.aiCreditLot.findUnique({where:{sourceKey}});
+    // Never synthesize a missing account for an already issued Free lot.
+    if(existing&&!await tx.platformResourceAccount.findUnique({where:{userId_resource:key}}))throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     await ensureManagedBinaryResourceAccount(tx,userId);
     const account=await lockPlatformResourceAccount(tx,key);
-    if(!account.meteredAt || await tx.platformResourceGrant.count({where:key})!==0)
-      throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    await assertFreeStorage(tx,userId,now,account);
     // Only a new UTC month may change the storage baseline. Never delete
     // objects or clear existing usage/reservations when lowering capacity.
     // Preserve the account's already-issued monthly allowance on replay.
-    const existing=await tx.aiCreditLot.findUnique({where:{sourceKey}});
     if(existing&&(existing.userId!==userId||existing.kind!=="free_monthly"||existing.expiresAt?.getTime()!==end.getTime()||account.includedUnits<=0n))throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
     // An explicitly backdated request must not change a later month's allowance.
     if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:end}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
@@ -253,7 +297,7 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   const keyScope=idempotencyKey.startsWith("zb:free-chat:")?"free_chat":
     idempotencyKey.startsWith("zb:free-generation:")?"free_generation":undefined;
   if((scope!==undefined&&!free)||scope!==keyScope)throw new AiCreditError("RESERVATION_FUNDING_SCOPE_MISMATCH");
-  if(free) await lockEligibleFreeOwner(tx,userId);
+  if(free) await lockEligibleFreeOwner(tx,userId,now);
   else await lockWallet(tx, userId);
   if (input.agentStepOperationKey !== undefined) {
     const operation=input.agentStepOperationKey;

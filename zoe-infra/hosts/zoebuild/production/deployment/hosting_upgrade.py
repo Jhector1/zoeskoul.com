@@ -136,7 +136,7 @@ def renewal_only(args,env,code):
     script=os.fsencode(str(code/'production_hosted_control.py'))
     if script not in args:return False
     rest=args[args.index(script)+1:]
-    if rest==[b'--ssh']:
+    if rest in ([b'--ssh'],[b'--ssh-renewal']):
         prefix=b'SSH_ORIGINAL_COMMAND='
         matches=[x[len(prefix):] for x in env.split(b'\0') if x.startswith(prefix)]
         if len(matches)!=1:return False
@@ -153,7 +153,7 @@ def no_publication_mutation_inflight(uid,code):
             if proc.stat().st_uid!=uid:continue
             args=(proc/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             if any(x.endswith(b'/production_hosted_control.py') for x in args):
-                env=(proc/'environ').read_bytes() if args[-1:]==[b'--ssh'] else b''
+                env=(proc/'environ').read_bytes() if args[-1:] in ([b'--ssh'],[b'--ssh-renewal']) else b''
                 need(renewal_only(args,env,code),'HOSTING_RETAINED_MUTATION_IN_FLIGHT')
         except (FileNotFoundError,ProcessLookupError):pass
 

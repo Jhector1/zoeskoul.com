@@ -12,11 +12,20 @@ const mode=process.argv[2];
 const releaseChecking=mode==='--release-check';
 const checking=mode==='--check'||releaseChecking;
 const authorityMode=mode==='--authority';
+const renewalMode=mode==='--hosted-grants';
 function mark(s){console.log(s+'=PASS');}
 function ensure(v){if(!v)throw new Error('WORKER_RUNTIME_ASSERTION_FAILED');}
+async function observePlatformDatabase(db,production){
+  return db.$transaction(async tx=>{
+        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+        const rows=await tx.$queryRaw`SELECT current_database() AS db, current_setting('transaction_read_only') AS ro, to_regclass('public."BuildRun"') IS NOT NULL AS journal, to_regclass('public."ZoeBuildAgentCheckpoint"') IS NOT NULL AS checkpoint, (to_regclass('public."ZoeBuildGenerationSessionAuthority"') IS NOT NULL AND to_regclass('public."ZoeBuildGenerationAccountAuthority"') IS NOT NULL) AS authority, to_regclass('public."ZoeBuildCandidateCommerceGrant"') IS NOT NULL AS commerce_authority`;
+        const productionRows=production?await tx.$queryRaw`SELECT current_user::text AS role, current_schema()::text AS schema, inet_server_port()::integer AS port, current_setting('server_version_num')::integer AS version, NOT pg_is_in_recovery() AS primary, (SELECT system_identifier::text FROM pg_control_system()) AS system_id`:null;
+        return {rows,productionRows};
+      },{timeout:15000});
+}
 async function main(){
-  ensure((checking||authorityMode||mode==='--run')&&process.argv.length===3);
-  ensure(!process.env.NEXT_RUNTIME&&!process.env.NEXT_PHASE);
+  ensure((checking||authorityMode||renewalMode||mode==='--run')&&process.argv.length===3);
+  ensure(!process.env.NEXT_RUNTIME&&!process.env.NEXT_PHASE&&!process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS);
   ensure(appRequire('./package.json').name==='@zoeskoul/zoebuild');
   ensure(typeof registerHooks==='function');
   mark('WORKER_NODE_MODULE_HOOKS');
@@ -51,6 +60,28 @@ async function main(){
   const esm=await import(pathToFileURL(dbRequire.resolve('tsx/esm/api')).href);
   esm.register({tsconfig});
   mark('WORKER_TYPESCRIPT_RUNTIME');
+  // Standalone, renewal-only entrypoint. The deployer must first enroll the
+  // restricted SSH credential and transfer ownership; ordinary --run still
+  // renews until that handoff is implemented and verified.
+  if(renewalMode){
+    phase='hosted-grants';ensure(production);
+    const load=p=>appRequire(resolve(app,p));
+    ensure(load('src/lib/build/hostedProductionPolicy.ts').productionHostedConfig(process.env));
+    const {getPrismaClient}=appRequire('@zoeskoul/db');
+    const db=getPrismaClient();
+    let supervisor;
+    try{
+      const {rows,productionRows}=await observePlatformDatabase(db,production);
+      verifyWorkerPlatformObservation(identity,rows,productionRows);
+      // No other service imports, no provider dispatch, no publication commands.
+      process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS='1';
+      supervisor=load('src/lib/build/hostedRuntimeGrantSupervisor.ts').startHostedRuntimeGrantSupervisor(db);
+    }catch(error){await db.$disconnect();throw error;}
+    let closing=false;const shutdown=async()=>{if(closing)return;closing=true;try{await supervisor.stop();await db.$disconnect();process.exit(0);}catch{process.exit(1);}};
+    process.on('SIGTERM',()=>void shutdown());process.on('SIGINT',()=>void shutdown());
+    console.log('ZOEBUILD_HOSTED_GRANT_PROCESS=STARTED');return;
+  }
+
   // All service HTTP calls are forbidden in this import-only process.
   if(checking)globalThis.fetch=async()=>{throw new Error('WORKER_IMPORT_HTTP_FORBIDDEN');};
   {
@@ -105,12 +136,7 @@ async function main(){
     const {getPrismaClient}=appRequire('@zoeskoul/db');
     const db=getPrismaClient();
     try{
-      const {rows,productionRows}=await db.$transaction(async tx=>{
-        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-        const rows=await tx.$queryRaw`SELECT current_database() AS db, current_setting('transaction_read_only') AS ro, to_regclass('public."BuildRun"') IS NOT NULL AS journal, to_regclass('public."ZoeBuildAgentCheckpoint"') IS NOT NULL AS checkpoint, (to_regclass('public."ZoeBuildGenerationSessionAuthority"') IS NOT NULL AND to_regclass('public."ZoeBuildGenerationAccountAuthority"') IS NOT NULL) AS authority, to_regclass('public."ZoeBuildCandidateCommerceGrant"') IS NOT NULL AS commerce_authority`;
-        const productionRows=production?await tx.$queryRaw`SELECT current_user::text AS role, current_schema()::text AS schema, inet_server_port()::integer AS port, current_setting('server_version_num')::integer AS version, NOT pg_is_in_recovery() AS primary, (SELECT system_identifier::text FROM pg_control_system()) AS system_id`:null;
-        return {rows,productionRows};
-      },{timeout:15000});
+      const {rows,productionRows}=await observePlatformDatabase(db,production);
       verifyWorkerPlatformObservation(identity,rows,productionRows);
       if(production)mark('WORKER_PRODUCTION_PLATFORM_DATABASE_IDENTITY');
       mark('WORKER_DATABASE_READ_ONLY');

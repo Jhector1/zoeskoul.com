@@ -48,5 +48,8 @@ export function productionHostedRequest(request:Request,projectId:string,env:Hos
 }
 export function productionControlArgs(projectId:string,operation:"admit-runtime"|"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"){
   if(!ID.test(projectId)||projectId.startsWith("-")||!["admit-runtime","fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime"].includes(operation))throw new Error("PRODUCTION_CONTROL_INPUT_INVALID");
-  return ["-T","-F","/dev/null","-i","/run/secrets/zoebuild_hosting_control_key","-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile=/run/secrets/zoebuild_hosting_known_hosts","-o","GlobalKnownHostsFile=/dev/null","-o","ClearAllForwardings=yes","-o","ConnectTimeout=10","-o","ServerAliveInterval=15","-o","ServerAliveCountMax=2","zoebuild-publish@85.239.233.177",`${operation} ${projectId}`];
+  const renewalOnly=process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS==="1";
+  if(renewalOnly&&operation!=="renew-runtime-grant"&&operation!=="renew-route-grant")throw Error("PRODUCTION_RENEWAL_COMMAND_DENIED");
+  const key=renewalOnly?"/run/secrets/zoebuild_hosting_renewal_key":"/run/secrets/zoebuild_hosting_control_key";
+  return ["-T","-F","/dev/null","-i",key,"-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","UserKnownHostsFile=/run/secrets/zoebuild_hosting_known_hosts","-o","GlobalKnownHostsFile=/dev/null","-o","ClearAllForwardings=yes","-o","ConnectTimeout=10","-o","ServerAliveInterval=15","-o","ServerAliveCountMax=2","zoebuild-publish@85.239.233.177",`${operation} ${projectId}`];
 }
