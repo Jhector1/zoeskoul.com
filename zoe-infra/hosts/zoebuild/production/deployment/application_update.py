@@ -238,7 +238,7 @@ def git_migration_inventory(root,revision):
 
 def schema_contract(c,a,cfg,ref,plans):
     candidate=schema_hash(c,ref);need(HEX.fullmatch(candidate),'UPDATE_PRISMA_FINGERPRINT')
-    refs={x['rollback_image'] for x in plans};need(bool(refs),'UPDATE_PRISMA_BASELINE_IMAGES')
+    refs={x['rollback_image'] for x in plans if x.get('name')!='zoebuild-web-zoebuild-ingress-signer-1'};need(bool(refs),'UPDATE_PRISMA_BASELINE_IMAGES')
     old_hashes={schema_hash(c,r) for r in refs}
     if not cfg.get('migration_plan'):
         need(old_hashes=={candidate},'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED');return {'prisma_schema_and_migrations_sha256':candidate}
@@ -253,6 +253,7 @@ def runtime_database_roles(configs,plans):
     import urllib.parse
     roles=set()
     for svc in plans:
+        if svc['name']=='zoebuild-web-zoebuild-ingress-signer-1':continue
         row=configs[svc['name']][0];env=dict(v.split('=',1) for v in row['Config']['Env'] if '=' in v)
         try:
             url=urllib.parse.urlsplit(env.get('DATABASE_URL',''));role=urllib.parse.unquote(url.username or '')
@@ -379,15 +380,25 @@ def refresh_services(c,m,new,role,names,hashes):
             hashes[path]=h
         new['SERVICES'][name].update(id=row['Id'],image_id=row['Image'],compose_config_files=','.join(files))
 
+def planned_names(a,cfg,role):
+    key='app' if role=='web' else 'runner'
+    return tuple(n for n,k in a.COMPONENTS.items() if k==key or role=='web' and k=='signer' and a.ingress_ref(cfg.get('runtime_policy')))
+
+def configure_signer(a,new,cfg,role):
+    if role=='web' and a.ingress_ref(cfg.get('runtime_policy')):new['IMAGES']['signer']=a.ingress_ref(cfg['runtime_policy'])
+
+def plan_service(a,c,new,cfg,role,name,work,selected):
+    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {}))
+
 def stage_host(role,m,cfg,tool):
     import socket,stat
     import deploy as engine,checks as c,activation as a,runner_admission as admission
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
     need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'UPDATE_ARGUMENT_SCOPE')
     key='app' if role=='web' else 'runner';need(cfg[key] is not None,'UPDATE_ROLE_SCOPE')
-    new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key]
+    new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key];configure_signer(a,new,cfg,role)
     # Component/service mapping is structural, never user-supplied shell text.
-    names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+    names=planned_names(a,cfg,role)
     a.safe_root(engine.BASE,True)
     fd=engine.lock(engine.BASE/'deployment.lock')
     try:
@@ -398,8 +409,9 @@ def stage_host(role,m,cfg,tool):
         hashes=dict(m['CONFIGS'][role]);retained={}
         refresh_services(c,m,new,role,names,hashes)
         c.configure(new);c.stage(c.D,key)
+        if a.INGRESS_NAME in names:c.stage(c.D,'signer');a.ingress_image_probe(c,new['IMAGES']['signer'])
         with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
-            plans=[a.service_plan(c,new,name,P(temp),media=role=='web',**({'policy':cfg['runtime_policy']} if role=='web' and 'runtime_policy' in cfg else {})) for name in names]
+            plans=[plan_service(a,c,new,cfg,role,name,P(temp),True) for name in names]
             if role=='web':a.media_image_probe(c,cfg[key])
         if role=='web':
             retained.update(schema_contract(c,a,cfg,cfg[key],plans))
@@ -499,6 +511,14 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(counts,proof) if retain else act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
 
 
+def ingress_evidence(a,c,configs,baseline):
+    if a.INGRESS_NAME not in configs:return {} # historical self-test fixtures
+    row,_,service=configs[a.INGRESS_NAME];enrolled=a.ingress_enrollment(service,row)
+    if enrolled:
+        v=a.ingress_probe(c,a.ingress_identity(row));need(v['status']=='open' and not v['uncertain'],'UPDATE_INGRESS_NOT_OPEN')
+    return {'ingress_enrolled':enrolled}
+
+
 def prepare_infra(c,a,co,new,selected,plans,work):
     import runner_admission as admission
     svc=plans[0];row=c.inspect(c.D,'container',svc['name']);path=admission.old_path(row)
@@ -521,17 +541,17 @@ def prepare_host(role,m,cfg,tool,pins):
     need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
     need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
-    names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+    names=planned_names(a,cfg,role)
     a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
     try:
         staged=read_stage(engine,a,m,cfg,role,pins[role]) if selected else None
         new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else component_reference(c,names,key)
-        new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
+        new['SHA']=rev;new['IMAGES'][key]=ref;configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
         hashes=dict(m['CONFIGS'][role]);refresh_services(c,m,new,role,names,hashes);c.configure(new)
         # Preparation never pulls: staged and rollback images must already exist.
         need(c.valid_image(c.inspect(c.D,'image',ref),ref),'UPDATE_PREPARED_IMAGE_IDENTITY')
         with tempfile.TemporaryDirectory(prefix='zb-update-prepare-',dir=engine.BASE) as tmp:
-            work=P(tmp).resolve();plans=[a.service_plan(c,new,name,work,media=role=='web' and selected,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {})) for name in names]
+            work=P(tmp).resolve();plans=[plan_service(a,c,new,cfg,role,name,work,selected) for name in names]
             retained={}
             if role=='web':
                 retained.update(schema_contract(c,a,cfg,ref,plans))
@@ -554,6 +574,8 @@ def prepare_host(role,m,cfg,tool,pins):
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
             evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            if role=='web':
+                evidence.update(ingress_evidence(a,c,configs,baseline))
             if role=='infra' and not cfg.get('hosting_plan'):
                 import hosting_upgrade as hosting
                 evidence['retained_hosting']=hosting.retained_platform_snapshot(c,new,verify=True)

@@ -379,18 +379,19 @@ def routine_prepared(m,cfg,pins,role):
     need(set(doc)==keys and sha(canonical(doc))==pin and doc['schema']==1 and doc['kind']=='routine-update-preparation' and doc['role']==role and doc['host']==m['HOSTS'][role][1] and doc['baseline_manifest_sha256']==sha(canonical(m)) and doc['release']==cfg and isinstance(doc['tool_sha256'],str) and HEX.fullmatch(doc['tool_sha256']) and doc['activation_authorized'] is False,'ROUTINE_PREPARE_RECEIPT_IDENTITY')
     app.validate_stage_pins(cfg,doc['stage_pins'])
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
-    names=[n for n,k in a.COMPONENTS.items() if k==key]
+    names=list(app.planned_names(a,cfg,role))
     all_names=m['WEB_NAMES' if role=='web' else 'INFRA_NAMES']
     need(doc['component_selected'] is selected and [v['name'] for v in doc['services']]==names and set(doc['baseline'])==set(all_names),'ROUTINE_PREPARE_SERVICE_SCOPE')
     need(isinstance(doc['config_sha256'],dict) and all(isinstance(h,str) and HEX.fullmatch(h) for h in doc['config_sha256'].values()),'ROUTINE_PREPARE_CONFIG_HASHES')
     for svc in doc['services']:
         baseline=doc['baseline'][svc['name']]
-        need(svc['old_container_id']==baseline['id'] and svc['old_image_id']==baseline['image_id'] and (not selected or svc['candidate_image']==cfg[key]),'ROUTINE_PREPARE_IMAGE_SCOPE')
+        need(svc['old_container_id']==baseline['id'] and svc['old_image_id']==baseline['image_id'] and (not selected or svc['candidate_image']==(a.ingress_ref(cfg.get('runtime_policy')) if svc['name']==a.INGRESS_NAME else cfg[key])),'ROUTINE_PREPARE_IMAGE_SCOPE')
     if selected:
         stage=app.read_stage(engine,a,m,cfg,role,doc['stage_pins'][role])
         need(stage['services']==doc['services'] and stage['retained']==doc['retained'] and all(doc['config_sha256'].get(p)==h for p,h in stage['config_sha256'].items()),'ROUTINE_STAGE_PREPARE_DRIFT')
     e=doc['evidence']
     if role=='web':
+        if a.ingress_ref(cfg.get('runtime_policy')):need(type(e.get('ingress_enrolled')) is bool,'ROUTINE_INGRESS_PREPARE_EVIDENCE')
         need(e['platform_system_id']==m['PLATFORM_SYSTEM_ID'] and e['receiver_source_parity'] is True and e['candidate_worker_release_check']==('passed' if selected else 'not-selected') and set(e['ledger'])=={'applied','pending'} and type(e['ledger']['applied']) is int and e['ledger']['applied']>0 and e['ledger']['pending']==cfg.get('migration_plan',{}).get('pending',[]) and HEX.fullmatch(e['migration_manifest_sha256']),'ROUTINE_PREPARE_WEB_EVIDENCE')
         if cfg.get('migration_plan'):
             import rehearsal
@@ -412,10 +413,10 @@ def routine_prepared(m,cfg,pins,role):
 def routine_live(m,cfg,role,doc):
     import deploy as engine,activation as a,application_update as app,cutover_coordinator as co,checks as c
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
-    names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+    names=app.planned_names(a,cfg,role)
     all_names=m['WEB_NAMES' if role=='web' else 'INFRA_NAMES']
     new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else app.component_reference(c,names,key)
-    new['SHA']=rev;new['IMAGES'][key]=ref;c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role)
+    new['SHA']=rev;new['IMAGES'][key]=ref;app.configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role)
     hashes=dict(m['CONFIGS'][role]);compose_names=[n for n in all_names if n in m['SERVICES']]
     app.refresh_services(c,m,new,role,compose_names,hashes);c.configure(new)
     need(hashes==doc['config_sha256'],'ROUTINE_CONFIG_DRIFT')
@@ -428,10 +429,13 @@ def routine_live(m,cfg,role,doc):
         return out
     need(baseline()==doc['baseline'],'ROUTINE_BASELINE_DRIFT')
     with tempfile.TemporaryDirectory(prefix='zb-routine-review-',dir=engine.BASE) as tmp:
-        work=P(tmp).resolve();plans=[a.service_plan(c,new,n,work,media=role=='web' and selected,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {})) for n in names]
+        work=P(tmp).resolve();plans=[app.plan_service(a,c,new,cfg,role,n,work,selected) for n in names]
         need(plans==doc['services'],'ROUTINE_SERVICE_PLAN_DRIFT')
         configs={n:c.checked_config(n) for n in compose_names}
         if role=='web':
+            if a.INGRESS_NAME in configs:
+                observed=app.ingress_evidence(a,c,configs,doc['baseline'])['ingress_enrolled']
+                need(observed==doc['evidence'].get('ingress_enrolled',False),'ROUTINE_INGRESS_ENROLLMENT_DRIFT')
             if cfg.get('migration_plan'):
                 contract=app.schema_contract(c,a,cfg,ref,plans);need(all(doc['retained'][k]==v for k,v in contract.items()),'ROUTINE_SCHEMA_DRIFT')
                 roles=app.runtime_database_roles(configs,plans);need(roles==doc['evidence']['runtime_database_roles'],'ROUTINE_RUNTIME_DB_ROLE_DRIFT')
@@ -439,7 +443,7 @@ def routine_live(m,cfg,role,doc):
                 evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg)
             else:
                 h=doc['retained']['prisma_schema_and_migrations_sha256']
-                need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans)}),'ROUTINE_SCHEMA_DRIFT')
+                need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans if x.get('name')!=a.INGRESS_NAME)}),'ROUTINE_SCHEMA_DRIFT')
                 evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg) if reviewed_pending(doc) or 'retained_publications' in doc['evidence'] else app.prepare_web(c,a,co,new,False,configs,plans)
             if reviewed_pending(doc):need(evidence['pending_publication_evidence']==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
             if 'retained_publications' in doc['evidence']:need(evidence['retained_publications']==doc['evidence']['retained_publications'],'ROUTINE_RETAINED_PUBLICATION_DRIFT')
@@ -602,6 +606,7 @@ def routine_current(d,m,cfg,pins,role,s,doc):
     if cfg[key]:new['IMAGES'][key]=cfg[key];new['SHA']=cfg['release']
     else:
         new['IMAGES'][key],new['SHA']=app.component_reference(c,[x['name'] for x in doc['services']],key)
+    app.configure_signer(a,new,cfg,role)
     for name,entry in doc['baseline'].items():
         if entry['compose'] is not None:new['SERVICES'][name]=copy.deepcopy(entry['compose'])
     c.configure(new);return new
@@ -983,21 +988,38 @@ def routine_remote_phase(d,m,s,phase,record):
 
 def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);selected=doc['component_selected']
-    targets=(co.AUTH,co.WORKER,co.WEB);stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)
+    signer_selected=bool(a.ingress_ref(cfg.get('runtime_policy')))
+    enrolled=doc.get('evidence',{}).get('ingress_enrolled',False)
+    targets=(co.AUTH,co.WORKER,co.WEB)+((co.SIGNER,) if signer_selected else ());stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)+((co.SIGNER,) if signer_selected else ())
+    gate_identity=None
     need(routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY');r=routine_rpc(d,m,s);need(r['status']=='new' and r['phase_ready'] and not r['active'],'ROUTINE_INFRA_BUSY')
     co.cli_preflight();w=routine_row(c,co,doc,co.WORKER)
     need(w['Config'].get('Entrypoint')==['node','scripts/zoebuild-generation-worker.cjs'] and w['Config'].get('Cmd')==['--run'],'ROUTINE_WORKER_ENTRYPOINT')
     js="const s=require('fs').readFileSync('scripts/zoebuild-generation-worker.cjs','utf8');if(!s.includes('SIGTERM')||!s.includes('ZOEBUILD_GENERATION_WORKER=STOPPED')||!s.includes('await worker.stop()'))process.exit(1)"
     co.command(c.D+['exec',w['Id'],'node','-e',js],20)
     # The Web stays fenced until compatible private dependencies and Runner are healthy.
-    record('maintenance-started');co.stop_old(new,co.WEB,record);routine_wait_idle(co,doc);co.stop_old(new,co.WORKER,record)
+    record('maintenance-started')
+    if enrolled:
+        row=routine_row(c,co,doc,co.SIGNER);gate_identity=a.ingress_identity(row)
+        b=doc['baseline'][co.SIGNER];need(gate_identity==(b['id'],b['image_id'],b['started_at'],b['restart_count']),'ROUTINE_INGRESS_ORIGINAL_PROCESS_DRIFT')
+        need(a.ingress_probe(c,gate_identity)['status']=='open','ROUTINE_INGRESS_NOT_OPEN')
+        a.ingress_close(record);a.ingress_drain(c,gate_identity,record)
+    co.stop_old(new,co.WEB,record);routine_wait_idle(co,doc);co.stop_old(new,co.WORKER,record)
     co.stop_old(new,co.RECEIVER,record);co.stop_old(new,co.AUTH,record)
+    if signer_selected:
+        if not enrolled:a.ingress_close(record,create=True)
+        else:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_DRAIN_LOST')
+        co.stop_old(new,co.SIGNER,record);gate_identity=None
+        record('ingress-signer-stopped',{'first_enrollment':not enrolled})
     need(all(co.stopped(routine_row(c,co,doc,n)) for n in stopped_names) and routine_workload_idle(co,doc),'ROUTINE_WEB_NOT_FENCED')
     retained=checkpoint(co);routine_save(d,v,checkpoint=retained);record('checkpoint-before',retained);routine_ledger(c,co,a,new,doc)
     routine_remote_phase(d,m,s,'fence',record)
     def fence(expected='fenced'):
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names)
         r=c.inspect(c.D,'container',co.WEB);need(not r['State']['Running'] and not r['State'].get('Restarting'),'ROUTINE_PUBLIC_NOT_FENCED')
+        if enrolled or signer_selected:
+            need(a.ingress_dir(),'ROUTINE_INGRESS_FENCE_LOST')
+            if gate_identity is not None:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_DRAIN_LOST')
         remote=routine_rpc(d,m,s);need(remote['status']==expected and not remote['active'],'ROUTINE_LIVE_INFRA_FENCE_LOST')
     fence();record('fresh-backup-intent');backup=engine.verify_backup('web',c.backup('web'));record('fresh-backup-verified',{'backup':backup})
     if cfg.get('migration_plan'):
@@ -1011,6 +1033,9 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
             # Disable auto-restart until the coordinated health checks finish.
             co.command(c.D+['update','--restart=no',cid],30)
             if name==co.AUTH:co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
+            if signer_selected and name==co.SIGNER:
+                co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
+                gate_identity=a.ingress_identity(routine_row(c,co,doc,name,'candidate',v));need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_CANDIDATE_NOT_DRAINED')
         elif name==co.AUTH:routine_start_original(c,co,doc,name,record)
     routine_start_original(c,co,doc,co.RECEIVER,record);ready()
     need(routine_workload_idle(co,doc) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
@@ -1029,15 +1054,29 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     if selected:
         for name in targets:
             row=routine_row(c,co,doc,name,'candidate',v);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
+    if enrolled or signer_selected:
+        def reopen_guard():
+            routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names);engine.health('web')
+            need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_INGRESS_REOPEN_INFRA')
+            need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_REOPEN_DRAIN')
+        a.ingress_open(c,gate_identity,reopen_guard,record)
     record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False});routine_save(d,v,status='passed',finished=engine.now())
 
+
+def routine_early_stop_events(v,doc):
+    events=v['events']
+    if doc.get('evidence',{}).get('ingress_enrolled') is True:
+        b=doc['baseline']['zoebuild-web-zoebuild-ingress-signer-1']
+        need(len(events)>=3 and events[1]['event']=='ingress-close-intent' and events[1]['details']=={'previously_closed':False} and events[2]['event']=='ingress-drained' and events[2]['details']=={'id':b['id']},'EARLY_STOP_INGRESS_PREFIX')
+        return events[:1]+events[3:]
+    return events
 
 # This recovery intentionally accepts only the exact early-stop journal prefix
 # (no checkpoint, infra dispatch, backup, replacement or public start).
 def routine_early_stop_history(v,doc,names):
     need(v['status']=='blocked' and v.get('phase')=='deploy' and v.get('prior')=='new' and v.get('error')=='TimeoutExpired','EARLY_STOP_HISTORY_STATE')
     need(not any(k in v for k in ('checkpoint','containers','overlays','overlay_hashes','restored')),'EARLY_STOP_LATER_MUTATION')
-    events=v['events'];need(len(events)==8 and events[0]['event']=='maintenance-started' and events[0]['details']=={},'EARLY_STOP_HISTORY_PREFIX')
+    events=routine_early_stop_events(v,doc);need(len(events)==8 and events[0]['event']=='maintenance-started' and events[0]['details']=={},'EARLY_STOP_HISTORY_PREFIX')
     for i,n in enumerate(names):
         b=doc['baseline'][n];intent=events[1+2*i];need(intent['event']=='stop-intent' and intent['details']=={'name':n,'id':b['id'],'restart_policy':b['restart_policy']},'EARLY_STOP_INTENT_DRIFT')
         if i<3:
@@ -1054,7 +1093,7 @@ def routine_early_stop_rows(c,co,doc,names,v):
             label='com.docker.compose.'+('project.' if k in ('working_dir','config_files') else '')+k
             need(labels.get(label)==b['compose']['compose_'+k],'EARLY_STOP_COMPOSE_DRIFT:'+n)
         need(policy['Name'] in ('','no') and policy['MaximumRetryCount']==0,'EARLY_STOP_RESTART_POLICY:'+n)
-        if i<3:need(co.stopped(r) and st['Status']=='exited' and st['ExitCode']==v['events'][2+2*i]['details']['exit_code'],'EARLY_STOP_STOPPED_DRIFT:'+n)
+        if i<3:need(co.stopped(r) and st['Status']=='exited' and st['ExitCode']==routine_early_stop_events(v,doc)[2+2*i]['details']['exit_code'],'EARLY_STOP_STOPPED_DRIFT:'+n)
         else:
             need(st['Status'] in ('running','exited') and (st['Status']=='running')==st['Running'],'EARLY_STOP_AUTHORITY_UNKNOWN')
             if not st['Running']:need(st['ExitCode']==0,'EARLY_STOP_AUTHORITY_UNCLEAN')
@@ -1107,6 +1146,30 @@ def routine_recheck_early_stop(d,c,co,doc,v,remote):
     need(not rows[-1]['running'] and rows==details['original_services'],'EARLY_STOP_RESTORE_ORIGINAL_DRIFT')
 
 
+def routine_ingress_only_history(v,doc):
+    # The only eligible recovery is a closed, original, never-replaced signer
+    # with no stop, backup, migration or remote dispatch anywhere in history.
+    if doc.get('evidence',{}).get('ingress_enrolled') is not True:return False
+    if any(k in v for k in ('checkpoint','containers','overlays','overlay_hashes','restored')):return False
+    events=v['events'];names=[e['event'] for e in events]
+    if names not in (['maintenance-started','ingress-close-intent'],['maintenance-started','ingress-close-intent','ingress-drained']):return False
+    if events[0]['details']!={} or events[1]['details']!={'previously_closed':False}:return False
+    return len(events)==2 or events[2]['details']=={'id':doc['baseline']['zoebuild-web-zoebuild-ingress-signer-1']['id']}
+
+
+def routine_ingress_only_restore(d,m,cfg,pins,role,s,doc,v,record):
+    engine,c,co,admission,a,app=routine_modules()
+    need(role=='web' and v['prior'] in ('blocked','interrupted-or-inactive') and routine_ingress_only_history(v,doc),'ROUTINE_INGRESS_ONLY_ROLLBACK_SCOPE')
+    new=routine_current(d,m,cfg,pins,role,s,doc)
+    row=routine_row(c,co,doc,co.SIGNER);identity=a.ingress_identity(row)
+    def guard():
+        routine_plan_files(c,co,doc);routine_retained(c,doc);engine.health('web');co.db_identity(new)
+        remote=routine_rpc(d,m,s);need(remote['status']=='new' and not remote['active'],'ROUTINE_INGRESS_ONLY_REMOTE_DRIFT')
+        need(a.ingress_probe(c,identity)['drained'],'ROUTINE_INGRESS_ONLY_NOT_DRAINED')
+    guard();a.ingress_open(c,identity,guard,record)
+    record('rollback-health-passed',{'migrations_applied':0,'images_removed':False,'customer_acceptance':False});routine_save(d,v,status='rolled-back',finished=engine.now())
+
+
 def routine_transaction_entry(mode,extra=''):
     d,m,cfg,pins,role,s,doc=routine_context();engine,c,co,admission,a,app=routine_modules()
     import coordinator_peer as peer,fcntl
@@ -1128,8 +1191,9 @@ def routine_transaction_entry(mode,extra=''):
             routine_rollback_migration_guard(v)
             need(role=='web' and not extra and v['status'] in ('blocked',*ROUTINE_ACTIVE,'interrupted-or-inactive') and v.get('phase')!='rollback' and not co.unit_active(routine_unit(s,role,v.get('phase','deploy'))),'ROUTINE_ROLLBACK_STATE')
             if v['status'] in ROUTINE_ACTIVE:routine_save(d,v,status='interrupted-or-inactive')
-            if 'checkpoint' not in v:routine_capture_early_checkpoint(d,m,cfg,pins,role,s,doc,v)
-            need('checkpoint' in v and not any(e['event'] in ('start-requested','original-start-intent') and (e['details'].get('service') or e['details'].get('name'))==co.WEB for e in v['events']),'ROUTINE_ROLLBACK_PUBLIC_OUTCOME_REVIEW')
+            ingress_only=routine_ingress_only_history(v,doc)
+            if 'checkpoint' not in v and not ingress_only:routine_capture_early_checkpoint(d,m,cfg,pins,role,s,doc,v)
+            need(('checkpoint' in v or ingress_only) and not any(e['event'] in ('start-requested','original-start-intent') and (e['details'].get('service') or e['details'].get('name'))==co.WEB for e in v['events']),'ROUTINE_ROLLBACK_PUBLIC_OUTCOME_REVIEW')
             print('DURABLE_ROUTINE_ROLLBACK_SUBMITTED='+routine_submit(d,s,role,'rollback',v),flush=True);return
         if mode=='transaction-submit':
             need(role=='web' and not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_SUBMIT_STATE');need(routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY')
@@ -1140,7 +1204,9 @@ def routine_transaction_entry(mode,extra=''):
         need(mode=='transaction-run' and v['status']=='submitted' and v['phase']==extra,'ROUTINE_RUN_STATE');routine_save(d,v,status='running');record=routine_record(d,v)
         try:
             if role=='web':
-                if extra=='rollback':routine_web_restore(d,m,cfg,pins,role,s,doc,v,record)
+                if extra=='rollback':
+                    if routine_ingress_only_history(v,doc):routine_ingress_only_restore(d,m,cfg,pins,role,s,doc,v,record)
+                    else:routine_web_restore(d,m,cfg,pins,role,s,doc,v,record)
                 else:need(extra=='deploy' and v['prior']=='new','ROUTINE_WEB_PHASE');routine_web_run(d,m,cfg,pins,role,s,doc,v,record)
             elif extra in ROUTINE_RESTORE:routine_infra_restore(d,m,cfg,pins,role,s,doc,v,extra,record)
             else:routine_infra_run(d,m,cfg,pins,role,s,doc,v,extra,record)
@@ -1210,12 +1276,14 @@ def routine_infra_restore(d,m,cfg,pins,role,s,doc,v,phase,record):
 
 def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
     routine_rollback_migration_guard(v)
-    engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);selected=doc['component_selected'];targets=(co.AUTH,co.WORKER,co.WEB);stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)
+    engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);selected=doc['component_selected'];signer_selected=bool(a.ingress_ref(cfg.get('runtime_policy')));enrolled=doc.get('evidence',{}).get('ingress_enrolled',False);targets=(co.AUTH,co.WORKER,co.WEB)+((co.SIGNER,) if signer_selected else ());stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)+((co.SIGNER,) if signer_selected else ())
     need(v['prior'] in ('blocked','interrupted-or-inactive') and 'checkpoint' in v and not any(e['event'] in ('start-requested','original-start-intent') and (e['details'].get('service') or e['details'].get('name'))==co.WEB for e in v['events']),'ROUTINE_RESTORE_PUBLIC_OUTCOME_REVIEW')
     def current(name):
         return routine_row(c,co,doc,name,'candidate' if name in v.get('containers',{}) else 'old',v)
     def public_fence():
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names);need(co.stopped(current(co.WEB)),'ROUTINE_RESTORE_PUBLIC_NOT_FENCED')
+        if enrolled or signer_selected and any(e['event']=='ingress-close-intent' for e in v['events']):need(a.ingress_dir(),'ROUTINE_RESTORE_INGRESS_NOT_FENCED')
+        if enrolled and not signer_selected:need(a.ingress_probe(c,a.ingress_identity(current(co.SIGNER)))['drained'],'ROUTINE_RESTORE_INGRESS_DRAIN_LOST')
     public_fence();need(routine_workload_idle(co,doc) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_CHECKPOINT_OR_WORKLOAD_CHANGED');routine_ledger(c,co,a,new,doc)
     remote=routine_rpc(d,m,s);need(remote['status'] in ('new','fenced','ready','opened','drain-aborted') and not remote['active'],'ROUTINE_RESTORE_REMOTE_OUTCOME_REVIEW')
     routine_recheck_early_stop(d,c,co,doc,v,remote)
@@ -1224,7 +1292,7 @@ def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
     for name in stopped_names:
         row=current(name);need(co.stopped(row) or routine_healthy(row),'ROUTINE_RESTORE_UNKNOWN_SERVICE_STATE:'+name)
     record('rollback-reconciliation-passed',{'remote_status':remote['status']})
-    for name in (co.WORKER,co.RECEIVER,co.AUTH):
+    for name in (co.WORKER,co.RECEIVER,co.AUTH)+((co.SIGNER,) if signer_selected else ()):
         row=current(name)
         if row['State']['Running']:
             current_manifest=copy.deepcopy(new);current_manifest['SERVICES'][name].update(id=row['Id'],image_id=row['Image']);co.stop_old(current_manifest,name,record)
@@ -1243,6 +1311,7 @@ def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
     def restored_row(name):return routine_row(c,co,doc,name,'rollback' if name in v.get('restored',[]) else 'old',v)
     def restored_fence(expected):
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names);need(co.stopped(restored_row(co.WEB)),'ROUTINE_RESTORE_PUBLIC_NOT_FENCED');r=routine_rpc(d,m,s);need(r['status']==expected and not r['active'],'ROUTINE_RESTORE_REMOTE_FENCE')
+        if enrolled:need(a.ingress_dir(),'ROUTINE_RESTORE_INGRESS_NOT_FENCED')
     expected=remote['status'] if original_remote else 'restored'
     def start(name,guard):
         guard()
@@ -1250,11 +1319,19 @@ def routine_web_restore(d,m,cfg,pins,role,s,doc,v,record):
             row=restored_row(name);co.ops.start_prepared(c,doc,co.service(doc,name),row['Id'],'rollback',guard,record);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
         else:routine_start_original(c,co,doc,name,record)
     start(co.AUTH,lambda:restored_fence(expected));routine_start_original(c,co,doc,co.RECEIVER,record)
+    if signer_selected:start(co.SIGNER,lambda:restored_fence(expected))
+    if enrolled:need(a.ingress_probe(c,a.ingress_identity(restored_row(co.SIGNER)))['drained'],'ROUTINE_RESTORE_INGRESS_NOT_DRAINED')
     need(routine_workload_idle(co,doc) and checkpoint(co)==v['checkpoint'],'ROUTINE_RESTORE_CHECKPOINT_CHANGED');routine_ledger(c,co,a,new,doc)
     if expected=='restored':routine_remote_phase(d,m,s,'restore-open',record);expected='rolled-back'
     start(co.WORKER,lambda:restored_fence(expected));start(co.WEB,lambda:restored_fence(expected))
     engine.health('web');routine_retained(c,doc,stopped_names);routine_ledger(c,co,a,new,doc);need(routine_rpc(d,m,s)['status']==expected,'ROUTINE_RESTORE_FINAL_INFRA')
     for name in (*targets,co.RECEIVER):routine_live_config(c,co,new,doc,name,'rollback' if name in v.get('restored',[]) else 'old',v)
+    if enrolled:
+        identity=a.ingress_identity(restored_row(co.SIGNER))
+        def reopen_guard():
+            routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names);engine.health('web');need(routine_rpc(d,m,s)['status']==expected,'ROUTINE_RESTORE_INGRESS_INFRA')
+        a.ingress_open(c,identity,reopen_guard,record)
+    if signer_selected and not enrolled:need(not a.ingress_enrolled(restored_row(co.SIGNER)),'ROUTINE_RESTORE_LEGACY_SIGNER_DRIFT')
     record('rollback-health-passed',{'migrations_applied':0,'images_removed':False,'customer_acceptance':False});routine_save(d,v,status='rolled-back',finished=engine.now())
 
 def routine_early_stop_selftest():
@@ -1299,6 +1376,17 @@ def routine_early_stop_selftest():
             except RuntimeError as e:need(str(e)=='EARLY_STOP_ARCHIVE_DRIFT','EARLY_STOP_RECHECK_WRONG_ERROR')
             else:raise AssertionError('EARLY_STOP_RECHECK_ACCEPTED_ARCHIVE_DRIFT')
     run()
+    gated=copy.deepcopy(doc);gated['evidence']={'ingress_enrolled':True};gated['baseline'][co.SIGNER]={'id':'signer-fixture'}
+    prefix=[events[0],{'event':'ingress-close-intent','details':{'previously_closed':False}},{'event':'ingress-drained','details':{'id':'signer-fixture'}}]
+    assert routine_ingress_only_history({'events':prefix},gated)
+    assert not routine_ingress_only_history({'events':prefix+[events[1]]},gated)
+    assert not routine_ingress_only_history({'events':prefix,'checkpoint':{}},gated)
+    assert not routine_ingress_only_history({'events':prefix},doc)
+    routine_early_stop_history(dict(original,events=prefix+events[1:]),gated,names)
+    try:routine_early_stop_history(original,gated,names)
+    except RuntimeError:pass
+    else:raise AssertionError('EARLY_STOP_ACCEPTED_MISSING_GATE_HISTORY')
+    print('INGRESS_RECOVERY_HISTORY_SELF_TEST=PASS (legacy prefix retained, exact gated prefix and drain-only scope, mixed history denied)')
     run(lambda v,r,d,p,w:v.update(containers={}), 'EARLY_STOP_LATER_MUTATION')
     run(lambda v,r,d,p,w:v['events'].append({'event':'infra-phase-submit','details':{}}),'EARLY_STOP_HISTORY_PREFIX')
     run(lambda v,r,d,p,w:v['events'][7]['details'].update(id='f'*64),'EARLY_STOP_INTENT_DRIFT')
@@ -1335,12 +1423,23 @@ def routine_transaction_selftest():
         with patch.object(co,'unit_active',return_value=False),patch.object(co,'command',side_effect=RuntimeError('FIXTURE_SUBMISSION')):reject(lambda:routine_submit(d,scope,'web','deploy',v));assert routine_state(d,scope,'web')['status']=='blocked'
     # Web transaction uses real sequence logic and durable JSON journals;
     # Docker, PostgreSQL, SSH and backup operations are replaced by fixtures.
-    def simulate(selected,fail=None,migrating=False):
+    def simulate(selected,fail=None,migrating=False,enrolled=False,signer_selected=False):
         cfg={'migration_plan':{'pending':[{}]}} if migrating else {}
+        if signer_selected:cfg['runtime_policy']={'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'c'*64}
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
-            d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'web','status':'running','events':[]};record=routine_record(d,v);names=(co.AUTH,co.WORKER,co.WEB,co.RECEIVER);calls=[];remote={'status':'new','active':False,'phase_ready':True};rows={}
+            d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'web','status':'running','events':[]};record=routine_record(d,v);names=(co.AUTH,co.WORKER,co.WEB,co.RECEIVER)+((co.SIGNER,) if enrolled or signer_selected else ());calls=[];remote={'status':'new','active':False,'phase_ready':True};rows={}
             for n in names:rows[n]={'Id':'old-'+n,'Image':'old','State':{'Running':True,'Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}},'Config':{'Entrypoint':['node','scripts/zoebuild-generation-worker.cjs'],'Cmd':['--run']}}
-            doc={'component_selected':selected,'services':[{'name':n} for n in (co.AUTH,co.WORKER,co.WEB)],'baseline':{n:{'restart_policy':rows[n]['HostConfig']['RestartPolicy']} for n in names}}
+            doc={'component_selected':selected,'services':[{'name':n} for n in (co.AUTH,co.WORKER,co.WEB)+((co.SIGNER,) if signer_selected else ())],'baseline':{n:{'restart_policy':rows[n]['HostConfig']['RestartPolicy'],'id':rows[n]['Id'],'image_id':rows[n]['Image'],'started_at':'fixture','restart_count':0} for n in names},'evidence':{'ingress_enrolled':enrolled}}
+            gate={'closed':False};gate_id=lambda row:(row['Id'],row['Image'],'fixture',0)
+            def close(rec,**kw):gate['closed']=True;calls.append(('gate','close'));rec('ingress-close-intent',{'previously_closed':False})
+            def probe(*args):return {'status':'closed' if gate['closed'] else 'open','drained':gate['closed'],'uncertain':False,'inFlight':0}
+            def drain(c,identity,rec):
+                calls.append(('gate','drain'))
+                if fail=='ingress-drain':raise RuntimeError('INGRESS_DRAIN_UNCERTAIN')
+                assert gate['closed'];rec('ingress-drained',{'id':identity[0]})
+            def open_gate(c,identity,guard,rec):
+                guard();assert rows[co.WEB]['State']['Running'] and rows[co.WORKER]['State']['Running'];calls.append(('gate','open'));gate['closed']=False
+            for k,value in {'ingress_identity':gate_id,'ingress_probe':probe,'ingress_close':close,'ingress_drain':drain,'ingress_open':open_gate,'ingress_dir':lambda:gate['closed']}.items():stack.enter_context(patch.object(a,k,value))
             def stop(m,n,rec):calls.append(('stop',n));rows[n]['State']['Running']=False;rows[n]['HostConfig']['RestartPolicy']={'Name':'no','MaximumRetryCount':0};rec('stopped',{'name':n})
             def create(d,c,co,doc,svc,mode,fence,rec,state):
                 fence();n=svc['name'];calls.append(('create',n));assert not rows[n]['State']['Running'];rows[n]['Id']='new-'+n;state.setdefault('containers',{})[n]=rows[n]['Id'];return rows[n]['Id']
@@ -1364,15 +1463,21 @@ def routine_transaction_selftest():
             if fail:
                 reject(lambda:routine_web_run(d,{},cfg,{},'web',scope,doc,v,record))
                 if fail=='busy':assert not calls
+                elif fail=='ingress-drain':assert rows[co.WEB]['State']['Running'] and gate['closed'] and calls==[('gate','close'),('gate','drain')]
                 else:assert not rows[co.WEB]['State']['Running'] and not any(x==('start',co.WEB) for x in calls)
                 if fail in ('checkpoint','migration'):assert ('remote','open') not in calls
                 if fail=='migration':assert ('remote','replace') not in calls;reject(lambda:routine_rollback_migration_guard(v))
             else:
-                routine_web_run(d,{},cfg,{},'web',scope,doc,v,record);assert v['status']=='passed';assert [x[1] for x in calls if x[0]=='stop']==[co.WEB,co.WORKER,co.RECEIVER,co.AUTH];assert [x[1] for x in calls if x[0]=='remote']==['fence','replace','open'];assert calls[-1][1]==co.WEB
-                assert len([x for x in calls if x[0]=='create'])==(3 if selected else 0)
+                routine_web_run(d,{},cfg,{},'web',scope,doc,v,record);assert v['status']=='passed';assert [x[1] for x in calls if x[0]=='stop']==[co.WEB,co.WORKER,co.RECEIVER,co.AUTH]+([co.SIGNER] if signer_selected else []);assert [x[1] for x in calls if x[0]=='remote']==['fence','replace','open'];assert calls[-1][1]==('open' if enrolled or signer_selected else co.WEB)
+                if enrolled:assert calls.index(('gate','drain'))<calls.index(('stop',co.WEB))
+                if signer_selected and not enrolled:assert calls.index(('stop',co.WEB))<calls.index(('gate','close'))
+                if signer_selected:assert calls.index(('stop',co.SIGNER))<calls.index(('create',co.SIGNER))<calls.index(('start',co.SIGNER))<calls.index(('gate','open'))
+                assert len([x for x in calls if x[0]=='create'])==((3 if selected else 0)+int(signer_selected))
                 assert calls.index(('remote','open'))<calls.index(('start' if selected else 'start-original',co.WORKER))
                 if migrating:assert calls.index(('remote','fence'))<calls.index(('migration','dispatch'))<calls.index(('remote','replace'))
     simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker');simulate(True,migrating=True);simulate(True,'migration',True)
+    simulate(True,enrolled=True);simulate(True,signer_selected=True);simulate(True,enrolled=True,signer_selected=True);simulate(True,'ingress-drain',enrolled=True);simulate(True,'worker',enrolled=True)
+    print('ROUTINE_INGRESS_SEQUENCE_SELF_TEST=PASS (first enrollment, retained gate, selected gate, drain failure and worker failure; mocked host operations)')
     # Rollback is never admitted from a successful update, active detached job,
     # or a public-start intent. Test the actual host dispatcher.
     with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:

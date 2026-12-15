@@ -976,3 +976,41 @@ Cloudflare plan/payment availability, the fallback origin, `connect.zoebuild.sit
 the Worker route, scoped tokens and a live custom-hostname TLS canary remain
 external activation prerequisites. Do not set the mode or application provider
 switches before those checks and the migration have completed.
+
+### Reviewed ingress admission enrollment
+
+The existing `release-build --with-signer` receipt identifies the application
+and signer images at one source revision. To select the signer in the ordinary
+routine application update, add `ingress_signer_image` with that exact immutable
+signer reference to the reviewed `--runtime-policy` JSON, preserving the other
+intended policy settings. The reference is an image selection, never an app
+runtime environment variable. Stage verifies the digest and revision and runs
+an isolated closed-gate HTTP rehearsal inside the selected signer image, using
+only fixture credentials, loopback networking and a read-only fixture mount.
+Prepare, bind and activate retain the same reviewed policy and Compose delta.
+
+The coordinator enrolls the existing signer with `ZOEBUILD_INGRESS_ADMISSION_REQUIRED=1`
+and `/var/lib/zoebuild-deploy/ingress-admission` mounted read-only at
+`/run/zoebuild-admission`. The host directory and marker are root-owned and have
+exact modes 0755 and 0644. The marker contains exactly `closed\n`. Do not create,
+edit or remove these files manually; the existing durable coordinator manages
+and journals them. Initial enrollment deliberately uses the existing stop-first
+Web sequence because the old signer does not implement the gate. Later routine
+updates drain admitted signer requests before stopping Web, even when the signer
+image is retained. The signer is started closed and admission only reopens after
+health, retained-service identity, checkpoint/ledger and peer checks.
+
+The in-flight proof is scoped to the enrolled signer process; a restart, unknown
+completion, malformed marker or timeout cannot establish a drain. This does not
+replace the existing durable work, direct-path, Runner or database fences. The
+ordinary rollback can recover the exact legacy or gated early-stop prefix and
+an exact drain-only attempt when the original signer and services are intact.
+Unknown histories, public-start intent or migration dispatch remain subject to
+the existing refusal/reconciliation rules. Initial enrollment can still incur
+editor downtime. Live Docker/Compose parity, isolated candidate image rehearsal,
+all ingress paths and actual host recovery must pass the staged/live checks.
+
+Independent hosting grant renewal is not enrolled by this change. Do not launch
+the separate hosted-grants entrypoint alongside the ordinary worker until a
+reviewed exclusive handoff and read-only database authority are implemented and
+validated. This change alone does not guarantee uninterrupted published serving.

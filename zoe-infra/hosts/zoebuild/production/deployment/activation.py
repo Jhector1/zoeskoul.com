@@ -143,11 +143,12 @@ def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
-        need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
+        if k=='ingress_signer_image':need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
+        else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     return value
 
 def runtime_environment(policy,service):
@@ -159,7 +160,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     return {names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k!='ingress_signer_image' and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
 
 def media_overlay(service,ref,policy=None):
@@ -219,6 +220,125 @@ def media_live_probe(c,row):
         subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
 
 
+# Editor ingress admission uses the existing signer gate. This is not Runner
+# admission and does not assert that private authority/background work drained.
+INGRESS_NAME='zoebuild-web-zoebuild-ingress-signer-1'
+INGRESS_SERVICE='zoebuild-ingress-signer'
+INGRESS_HOST=P('/var/lib/zoebuild-deploy/ingress-admission')
+INGRESS_TARGET='/run/zoebuild-admission'
+INGRESS_FLAG='ZOEBUILD_INGRESS_ADMISSION_REQUIRED'
+
+def ingress_ref(policy):return (policy or {}).get('ingress_signer_image')
+
+def ingress_mount(path=INGRESS_HOST):
+    return {'type':'bind','source':str(path),'target':INGRESS_TARGET,'read_only':True,'bind':{'create_host_path':False}}
+
+def ingress_overlay(ref):
+    doc=overlay(INGRESS_SERVICE,ref);doc['services'][INGRESS_SERVICE].update(environment={INGRESS_FLAG:'1'},volumes=[ingress_mount()]);return doc
+
+def ingress_volumes(service):
+    rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) and P(v['target']).is_absolute() for v in rows),'INGRESS_VOLUME_FORMAT')
+    target=P(INGRESS_TARGET)
+    for v in rows:
+        p=P(v['target']);need(p==target or (p not in target.parents and target not in p.parents),'INGRESS_CONFLICTING_MOUNT')
+    return rows
+
+def ingress_enrolled(row):
+    flags=[v for v in row.get('Config',{}).get('Env',[]) if v.startswith(INGRESS_FLAG+'=')]
+    mounts=[v for v in row.get('Mounts',[]) if v.get('Destination')==INGRESS_TARGET]
+    if not flags and not mounts:return False
+    need(flags==[INGRESS_FLAG+'=1'] and len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(INGRESS_HOST) and mounts[0].get('RW') is False,'INGRESS_LIVE_ENROLLMENT_DRIFT')
+    return True
+
+def ingress_enrollment(service,row):
+    mounts=[normalize_media_mount(v) for v in ingress_volumes(service) if v['target']==INGRESS_TARGET]
+    flag=(service.get('environment') or {}).get(INGRESS_FLAG)
+    enrolled=ingress_enrolled(row)
+    need((flag=='1' and mounts==[ingress_mount()]) if enrolled else (flag is None and not mounts),'INGRESS_BASE_ENROLLMENT_DRIFT')
+    return enrolled
+
+def check_ingress_overlay(base,actual,ref):
+    wanted=copy.deepcopy(base);before=wanted['services'][INGRESS_SERVICE];after=actual['services'][INGRESS_SERVICE]
+    old=ingress_volumes(before);new=ingress_volumes(after)
+    need([normalize_media_mount(v) for v in new if v['target']==INGRESS_TARGET]==[ingress_mount()],'INGRESS_CANDIDATE_MOUNT')
+    need(all(normalize_media_mount(v)==ingress_mount() for v in old if v['target']==INGRESS_TARGET),'INGRESS_BASE_MOUNT')
+    need([v for v in old if v['target']!=INGRESS_TARGET]==[v for v in new if v['target']!=INGRESS_TARGET],'INGRESS_UNRELATED_MOUNTS')
+    before.update(image=ref,pull_policy='never',volumes=new,environment={**(before.get('environment') or {}),INGRESS_FLAG:'1'})
+    need(wanted==actual,'INGRESS_UNRELATED_CONFIGURATION')
+
+def ingress_dir(path=INGRESS_HOST):
+    s=path.lstat();need(path.resolve()==path and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o755,'INGRESS_DIRECTORY_UNSAFE')
+    need({p.name for p in path.iterdir()}<={'closed'},'INGRESS_DIRECTORY_CONTENTS')
+    marker=path/'closed'
+    if not os.path.lexists(marker):return False
+    fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        s=os.fstat(fd);need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o644 and s.st_nlink==1 and s.st_size==7 and os.read(fd,8)==b'closed\n','INGRESS_MARKER_UNSAFE')
+    finally:os.close(fd)
+    return True
+
+def ingress_sync(path):
+    fd=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def ingress_close(record,path=INGRESS_HOST,create=False):
+    safe_root(path.parent,True)
+    if not os.path.lexists(path):
+        need(create,'INGRESS_DIRECTORY_MISSING');record('ingress-directory-create-intent');path.mkdir(mode=0o755);os.chmod(path,0o755);ingress_sync(path.parent)
+    prior=ingress_dir(path)
+    record('ingress-close-intent',{'previously_closed':prior})
+    if not prior:
+        fd=os.open(path/'closed',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
+        try:os.fchmod(fd,0o644);need(os.write(fd,b'closed\n')==7,'INGRESS_MARKER_WRITE');os.fsync(fd)
+        finally:os.close(fd)
+        ingress_sync(path)
+    need(ingress_dir(path),'INGRESS_CLOSE_POSTCONDITION')
+
+INGRESS_PROBE="""const h=require('node:http');const q=h.get({hostname:'127.0.0.1',port:8090,path:'/_zoebuild_internal/admission'},r=>{let b='';r.on('data',x=>{b+=x;if(b.length>1024)q.destroy()});r.on('end',()=>{if(r.statusCode!==200)process.exit(1);try{console.log(JSON.stringify(JSON.parse(b)))}catch{process.exit(1)}})});q.on('error',()=>process.exit(1));q.setTimeout(4000,()=>q.destroy());"""
+
+def ingress_identity(row):
+    return (row['Id'],row['Image'],row['State']['StartedAt'],row['RestartCount'])
+
+def ingress_probe(c,identity,path=INGRESS_HOST):
+    def check():
+        row=c.inspect(c.D,'container',INGRESS_NAME)
+        need(ingress_identity(row)==identity and row['State']['Running'] and not row['State'].get('Restarting') and ingress_enrolled(row),'INGRESS_PROCESS_DRIFT')
+    check();closed=ingress_dir(path)
+    raw=subprocess.check_output(c.D+['exec',identity[0],'node','-e',INGRESS_PROBE],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=10)
+    v=json.loads(raw);check();need(ingress_dir(path)==closed,'INGRESS_MARKER_CHANGED')
+    need(isinstance(v,dict) and set(v)=={'status','inFlight','uncertain','drained'} and v['status']==('closed' if closed else 'open') and type(v['inFlight']) is int and v['inFlight']>=0 and type(v['uncertain']) is bool and type(v['drained']) is bool and v['drained']==(closed and v['inFlight']==0 and not v['uncertain']),'INGRESS_PROBE_INVALID')
+    return v
+
+def ingress_drain(c,identity,record,timeout=180):
+    import time
+    deadline=time.monotonic()+timeout
+    while True:
+        v=ingress_probe(c,identity);need(v['status']=='closed' and not v['uncertain'],'INGRESS_DRAIN_UNCERTAIN')
+        if v['drained']:record('ingress-drained',{'id':identity[0]});return
+        need(time.monotonic()<deadline,'INGRESS_DRAIN_TIMEOUT');time.sleep(1)
+
+def ingress_open(c,identity,guard,record,path=INGRESS_HOST):
+    guard();v=ingress_probe(c,identity,path);need(v['drained'],'INGRESS_REOPEN_NOT_DRAINED')
+    record('ingress-open-intent',{'id':identity[0]});guard()
+    try:
+        (path/'closed').unlink();ingress_sync(path)
+        need(ingress_probe(c,identity,path)['status']=='open','INGRESS_REOPEN_POSTCONDITION')
+        record('ingress-open-verified',{'id':identity[0]})
+    except BaseException:
+        # An uncertain open is not success. Re-close if the canonical marker
+        # is absent; the durable journal still demands operator reconciliation.
+        ingress_close(record,path);raise
+
+def ingress_image_probe(c,ref):
+    # Run the real candidate entrypoint using only dummy credentials and an
+    # isolated closed marker. Never join a live Docker network or mount secrets.
+    js="""const {spawn}=require('node:child_process');const assert=require('node:assert/strict');const child=spawn(process.execPath,['/app/server.mjs'],{stdio:'ignore',env:{NODE_ENV:'production',ZOEBUILD_INGRESS_ADMISSION_REQUIRED:'1',ZOEBUILD_EDGE_SHARED_SECRET:'a'.repeat(32),ZOEBUILD_BUYER_IP_SIGNING_KEY:'b'.repeat(32)}});const base='http://127.0.0.1:8090';const signal=()=>AbortSignal.timeout(1500);(async()=>{let ready=false;for(let i=0;i<30;i++){try{const r=await fetch(base+'/_zoebuild_internal/health',{signal:signal()});if(r.status===204){ready=true;break}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,250))}assert(ready);const check=async()=>{const r=await fetch(base+'/_zoebuild_internal/admission',{signal:signal()});assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'closed',inFlight:0,uncertain:false,drained:true})};await check();for(const method of ['GET','POST']){const r=await fetch(base+'/fixture',{method,headers:{'x-zoebuild-edge-auth':'a'.repeat(32),'x-zoebuild-edge-ip':'192.0.2.1'},signal:signal()});assert.equal(r.status,503);await r.text()}await check()})().then(()=>{child.kill();process.exit(0)},()=>{child.kill();process.exit(1)});"""
+    with tempfile.TemporaryDirectory(prefix='zb-ingress-image-check-') as tmp:
+        path=P(tmp).resolve()/'admission';ingress_close(lambda *args:None,path,create=True)
+        subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,source='+str(path)+',target='+INGRESS_TARGET+',readonly','--entrypoint','node',ref,'-e',js],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+    print('INGRESS_CANDIDATE_GATE=PASS',flush=True)
+
 def service_plan(c,m,name,work,media=False,policy=None):
     row,cmd,service=c.checked_config(name);e=m['SERVICES'][name];target=e['compose_service'];ref=m['IMAGES'][COMPONENTS[name]]
     image=c.inspect(c.D,'image',ref);need(c.valid_image(image,ref),'CANDIDATE_IMAGE_IDENTITY')
@@ -237,9 +357,12 @@ def service_plan(c,m,name,work,media=False,policy=None):
                 configured=[v.split('=',1)[1].strip() for v in row['Config'].get('Env',[]) if v.startswith('GEMINI_API_KEY=')]
                 key=media_config(read_media_secret(GEMINI_HOST,MEDIA_UID,'gemini'),'gemini')['apiKey']
                 need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
-        doc=media_overlay(target,im,policy) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
+        gated=name==INGRESS_NAME and mode=='candidate' and ingress_ref(policy)==im
+        if gated:ingress_enrollment(service,row)
+        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         resolved=compose_json(c,cmd+['-f',str(p)])
-        if with_media:check_media_overlay(before,resolved,target,im,policy)
+        if gated:check_ingress_overlay(before,resolved,im)
+        elif with_media:check_media_overlay(before,resolved,target,im,policy)
         else:check_overlay(before,resolved,target,im)
         overlays[mode]=doc
     print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
@@ -476,8 +599,59 @@ def runtime_policy_selftest():
     print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
 
 
+def ingress_selftest():
+    from unittest.mock import patch
+    from types import SimpleNamespace as NS
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError,ValueError):return
+        raise AssertionError('INGRESS_EXPECTED_REJECTION')
+    ref='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'b'*64
+    policy={'ingress_signer_image':ref};assert runtime_policy(policy)==policy and runtime_environment(policy,'zoebuild')=={}
+    reject(lambda:runtime_policy({'ingress_signer_image':ref.split('@')[0]+':latest'}))
+    base={'services':{INGRESS_SERVICE:{'image':'old','environment':{'KEY':'fixture'},'volumes':[]},'other':{'image':'retained'}}}
+    candidate=copy.deepcopy(base);candidate['services'][INGRESS_SERVICE].update(image=ref,pull_policy='never',environment={'KEY':'fixture',INGRESS_FLAG:'1'},volumes=[ingress_mount()]);check_ingress_overlay(base,candidate,ref)
+    for mutate in (lambda x:x['services'][INGRESS_SERVICE]['volumes'][0].update(read_only=False),lambda x:x['services'][INGRESS_SERVICE]['volumes'].append(ingress_mount()),lambda x:x['services'][INGRESS_SERVICE]['volumes'].append(dict(ingress_mount(),target=INGRESS_TARGET+'/nested')),lambda x:x['services'][INGRESS_SERVICE]['environment'].update(KEY='changed'),lambda x:x['services']['other'].update(image='wrong')):
+        bad=copy.deepcopy(candidate);mutate(bad);reject(lambda:check_ingress_overlay(base,bad,ref))
+    row={'Id':'signer-fixture','Image':'sha256:fixture','State':{'Running':True,'StartedAt':'fixture'},'RestartCount':0,'Config':{'Env':[INGRESS_FLAG+'=1']},'Mounts':[{'Type':'bind','Source':str(INGRESS_HOST),'Destination':INGRESS_TARGET,'RW':False}]}
+    assert ingress_enrollment(candidate['services'][INGRESS_SERVICE],row)
+    assert not ingress_enrollment(base['services'][INGRESS_SERVICE],{'Config':{'Env':[]},'Mounts':[]})
+    bad=copy.deepcopy(row);bad['Mounts'][0]['RW']=True;reject(lambda:ingress_enrolled(bad))
+    bad=copy.deepcopy(row);bad['Config']['Env']=[];reject(lambda:ingress_enrolled(bad))
+    # Actual filesystem modes, bytes, symlink and link counts; substitute only
+    # uid for portability when the developer runs the self-test unprivileged.
+    with tempfile.TemporaryDirectory() as tmp:
+        parent=P(tmp).resolve();parent.chmod(0o700);path=parent/'admission';events=[]
+        original_lstat=P.lstat;original_fstat=os.fstat
+        def root_stat(s):
+            v=list(s);v[4]=0;return os.stat_result(v)
+        def lstat(p,*args,**kwargs):return root_stat(original_lstat(p,*args,**kwargs))
+        with patch.object(P,'lstat',lstat),patch.object(os,'fstat',lambda fd:root_stat(original_fstat(fd))):
+            record=lambda name,details=None:events.append((name,details))
+            reject(lambda:ingress_close(record,path));ingress_close(record,path,create=True);assert ingress_dir(path)
+            marker=path/'closed';marker.chmod(0o600);reject(lambda:ingress_dir(path));marker.chmod(0o644)
+            marker.write_bytes(b'broken\n');reject(lambda:ingress_dir(path));marker.write_bytes(b'closed\n')
+            os.link(marker,path/'extra');reject(lambda:ingress_dir(path));(path/'extra').unlink()
+            marker.unlink();marker.symlink_to(parent/'absent');reject(lambda:ingress_dir(path));marker.unlink();ingress_close(record,path)
+            c=NS(D=['docker'],inspect=lambda *args:row);identity=ingress_identity(row)
+            def response(*args,**kwargs):
+                closed=ingress_dir(path);return json.dumps({'status':'closed' if closed else 'open','inFlight':0,'uncertain':False,'drained':closed})
+            with patch.object(subprocess,'check_output',side_effect=response):
+                assert ingress_probe(c,identity,path)['drained'];row['RestartCount']=1;reject(lambda:ingress_probe(c,identity,path));row['RestartCount']=0
+                ingress_open(c,identity,lambda:None,record,path);assert not ingress_dir(path)
+                ingress_close(record,path)
+            with patch.object(subprocess,'check_output',return_value=json.dumps({'status':'closed','inFlight':False,'uncertain':False,'drained':True})):
+                reject(lambda:ingress_probe(c,identity,path))
+            with patch(__name__+'.ingress_probe',side_effect=[{'drained':True},RuntimeError('fixture failed open')]):
+                reject(lambda:ingress_open(c,identity,lambda:None,record,path));assert ingress_dir(path)
+            with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':True,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
+            with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':False,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
+    print('INGRESS_ENROLLMENT_SELF_TEST=PASS (reviewed image and overlay, marker tampering, process drift, bounded drain and failed reopen; local filesystem, mocked Docker)')
+
+
 def selftest():
     runtime_policy_selftest()
+    ingress_selftest()
     def reject(f):
         try:f()
         except RuntimeError:return
