@@ -33,14 +33,11 @@ export default function ZoeThinkingPanel({ busy, phase, summary, commentary }: R
           {busy ? <span className={styles.orbit} /> : "✓"}
         </span>
         <div className={styles.content}>
-          <span className={`${styles.eyebrow}${busy ? ` ${activityStyles.shimmer}` : ""}`}>{activity.eyebrow}</span>
           <span className={styles.phase} role="status" aria-live="polite" aria-atomic="true">
             <span key={phaseMessage} className={`${styles.phaseText}${busy ? ` ${activityStyles.shimmer}` : ""}`}>{phaseMessage}</span>
-            {busy ? <span className={styles.dots} aria-hidden="true"><i /><i /><i /></span> : null}
           </span>
         </div>
       </div>
-      {busy ? <div className={styles.progress} aria-hidden="true"><span /></div> : null}
       {busy && activity.commentary ? (
         <div className={`${activityStyles.historyCommentary} ${activityStyles.liveCommentary} ${activityStyles.iconRow}`} aria-label="Model-supplied public commentary">
           <ZoeActivityIcon name="commentary" />
@@ -55,7 +52,7 @@ export default function ZoeThinkingPanel({ busy, phase, summary, commentary }: R
       ) : null}
       {!busy && cleaned ? (
         <details className={styles.details}>
-          <summary>View activity summary</summary>
+          <summary>Activity details</summary>
           <div className={`${styles.richSummary} ${activityStyles.iconRow}`}><ZoeActivityIcon name="commentary" /><div className={activityStyles.iconContent}><MathMarkdown content={cleaned} allowImages={false} /></div></div>
           <small>Model-supplied summary, not private reasoning.</small>
         </details>

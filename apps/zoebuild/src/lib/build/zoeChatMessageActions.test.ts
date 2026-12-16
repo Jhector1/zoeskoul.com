@@ -46,7 +46,8 @@ describe("UI4 message actions", () => {
     expect(actions).toContain("navigator.clipboard.writeText(message)");
     expect(actions).not.toContain("fetch(");
     expect(history).toContain("setExpanded(true)");
-    expect(history).toContain("confirmVersion");
+    expect(history).toContain("pendingAction.pageKey!==pageKey");
+    expect(history).toContain('if (kind === "switch") void restoreVersion(version)');
     expect(history).toContain("restoreVersion:version");
   });
 });

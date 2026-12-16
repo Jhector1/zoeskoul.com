@@ -40,6 +40,6 @@ describe("V12K12K1 restored preview and compact scrollable history",()=>{
     expect(css).toContain("max-height:min(30dvh,320px)");
     expect(css).toContain("overflow-y:auto");
     expect(css).toContain("scrollbar-width:thin");
-    expect(css).toContain("grid-template-columns:repeat(2,minmax(0,1fr))");
+    expect(css).toContain(".actions{display:flex;");
   });
 });

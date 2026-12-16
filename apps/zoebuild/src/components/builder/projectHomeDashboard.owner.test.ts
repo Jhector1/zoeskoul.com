@@ -19,11 +19,14 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(composer).toContain('props.variant === "home" ? 40 : 36');
     expect(composer).toContain("submitInFlightRef.current");
   });
-  it("uses a single shared row with attachment, text, and trailing actions in order", () => {
+  it("uses one adaptive shared composer with attachment, text, and trailing actions in order", () => {
     const css = read("./ZoeBuildPromptComposer.module.css");
     expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{recordVoice}[^]*?{buildButton}/);
     expect(composer).toContain('{mediaInput}');
-    expect(composer).toContain('<div className={composerStyles.leadingAction}>{addMedia}</div>');
+    expect(composer).toContain('<div ref={leadingActionRef} className={composerStyles.leadingAction}>{addMedia}</div>');
+    expect(composer).toMatch(/composerRow}[^]*?{attachedMedia}[^]*?{promptInput}/);
+    expect(css).toContain('grid-template-areas: "prompt prompt prompt" "leading . trailing"');
+    expect(css).toContain("prefers-reduced-motion: reduce");
     expect(composer).toContain('{recordVoice}');
     expect(composer).not.toContain("textOnly");
     expect(composer).toContain('props.variant === "home" ? 200 : 144');

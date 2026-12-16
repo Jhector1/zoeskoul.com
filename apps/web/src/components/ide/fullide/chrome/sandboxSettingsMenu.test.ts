@@ -24,6 +24,8 @@ const sharedHeader = readRelative(
   "../../../../../../../packages/learner-ui/src/LearnerHeaderSlick.tsx",
 );
 
+const platformSettings=readRelative("../../../../../../../packages/platform-ui/src/SettingsMenuChrome.tsx");
+
 const sandbox = readRelative(
   "../../../sandbox/ProgrammingSandbox.tsx",
 );
@@ -31,7 +33,8 @@ const sandbox = readRelative(
 describe("sandbox settings menu ownership", () => {
   it("reuses the canonical learner settings menu through the Web adapter and hides sound", () => {
     expect(sharedHeader).toContain("function SettingsMenu(");
-    expect(sharedHeader).toContain("{showSound ? (");
+    expect(sharedHeader).toContain("soundControl={showSound ?");
+    expect(platformSettings).toContain("{soundControl ? (");
     expect(appHeaderAdapter).toContain(
       "export const SettingsMenu = learnerHeader.SettingsMenu;",
     );
@@ -50,8 +53,8 @@ describe("sandbox settings menu ownership", () => {
     expect(packageIdeHeader).toContain(
       "<FullIDESettingsMenu showSound={false} />",
     );
-    expect(sharedHeader).toContain("createPortal(");
-    expect(sharedHeader).toContain("document.body");
+    expect(platformSettings).toContain("createPortal(");
+    expect(platformSettings).toContain("document.body");
     expect(appHeaderAdapter).toContain("createPortal,");
   });
 

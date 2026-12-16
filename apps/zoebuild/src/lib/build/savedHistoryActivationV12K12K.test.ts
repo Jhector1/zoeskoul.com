@@ -39,6 +39,7 @@ describe("V12K12K saved version switching and dated history", () => {
     expect(view).toContain("Load older revisions");
     expect(view).toContain("groupRevisionsByDate(revisions)");
     expect(view).toContain("<details key={group.key}");
-    expect(view).toContain("Switch to revision");
+    expect(view).toContain('onClick={()=>requestAction("switch",revision.version)}');
+    expect(view).toContain('"Restoring…":"Restore"');
   });
 });

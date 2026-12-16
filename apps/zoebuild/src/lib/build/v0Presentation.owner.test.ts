@@ -12,9 +12,10 @@ describe("GEN13B.4 private zero-version presentation boundaries",()=>{
     expect(cards).toContain("const hasSavedVersion=project.sourceVersion>0");
     expect(messages).toContain("savedVersion>0");
     expect(history).toContain("revision.version>0");
-    expect(publish).toContain("disabled={initialRevisionPending || publishing || managing || (publishBlocked && !recovering)}");
+    expect(publish).toContain("const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering)");
+    expect(publish).toContain("disabled={blocked}");
     // Recovery can bypass the pending-publication block, never the first saved revision guard.
-    expect(publish).toContain('onClick={()=>{if(!initialRevisionPending){if(recovering)void manage("recover",null);else void publish();}}}');
+    expect(publish).toContain('onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}');
   });
   it("uses lifecycle copy and an explicit pre-save preview placeholder",()=>{
     const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");

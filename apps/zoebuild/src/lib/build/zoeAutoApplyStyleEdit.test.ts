@@ -34,8 +34,8 @@ describe("opt-in automatic stylesheet edits",()=>{
     expect(shell).toContain('assistantRequestInFlight.current !== (origin === "fresh-auto")');
     expect(shell).toContain('await prepareReviewedSourceApply(pendingFileEdit.baseVersion)');
     expect(shell).toContain('const defaultAutoApply=props.project.stackId === "tanstack-start-v1";');
-    expect(shell).toContain("const autoApplyStyles=preferencesReady?generationPreferences!.value.autoApply:defaultAutoApply;");
-    expect(shell).toContain("readZoeGenerationPreferences(proposalStorage(),projectId,defaultAutoApply)");
+    expect(shell).toContain("const autoApplyStyles=defaultAutoApply;");
+    expect(shell).toContain("setGenerationProject(props.project.buildProjectId)");
     expect(shell).toContain('onClick={() => void applyPendingFileEdit()}');
     const recovery=shell.slice(shell.indexOf("const restored = recoverReviewedProposal"),shell.indexOf("function discardReviewedProposal"));
     expect(recovery).not.toContain("applyPendingFileEdit(");

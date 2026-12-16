@@ -11,7 +11,6 @@ import {
 
 import {
   HeaderChrome,
-  ThemeToggle,
   UserMenuChrome,
   ZoeSkoulLogoMark,
 } from "@zoeskoul/platform-ui";
@@ -19,9 +18,7 @@ import {
   useAppPreferences,
 } from "@zoeskoul/preferences/react";
 
-import {
-  ZoeBuildLocaleSwitcher,
-} from "./ZoeBuildLocaleSwitcher";
+import {ZoeBuildSettingsMenu} from "./ZoeBuildSettingsMenu";
 
 const COPY = {
   en: {
@@ -82,11 +79,7 @@ export function ZoeBuildHeader(props: {
   signInUrl.searchParams.set("locale", locale);
   const signInHref = signInUrl.toString();
 
-  const profileHref =
-    new URL(
-      `/${locale}/profile`,
-      props.websiteOrigin,
-    ).toString();
+  const profileHref = `/${locale}/profile`;
 
   const logoutUrl = new URL("/api/auth/handoff/logout", props.zoebuildOrigin);
   logoutUrl.searchParams.set("locale", locale);
@@ -169,9 +162,7 @@ export function ZoeBuildHeader(props: {
 
       {user && <Link href={billingHref} className="ui-btn-ide-ghost h-8">{t.billing}</Link>}
 
-      <ZoeBuildLocaleSwitcher compact className="zb-header-locale" />
-
-      <ThemeToggle compact />
+      <ZoeBuildSettingsMenu />
 
       {account}
     </div>

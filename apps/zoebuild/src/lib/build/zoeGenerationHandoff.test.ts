@@ -54,6 +54,6 @@ describe("generation refresh and intent handoff",()=>{
     const intent=readFileSync(new URL("./zoeAssistantIntentService.ts",import.meta.url),"utf8");
     expect(intent).toContain('if(!durableGenerationBinding(req))');
     expect(intent).toContain('GENERATION_SUBMISSION_COMMAND_REQUIRED');
-    expect(shell).toContain("readZoeGenerationPreferences(proposalStorage(),projectId,defaultAutoApply)");expect(shell).toContain("executionChanged||tasks.some");expect(shell).toContain("savedExecutionState===undefined");
+    expect(shell).toContain("setGenerationProject(props.project.buildProjectId)");expect(shell).toContain("executionChanged||tasks.some");expect(shell).toContain("savedExecutionState===undefined");
   });
 });

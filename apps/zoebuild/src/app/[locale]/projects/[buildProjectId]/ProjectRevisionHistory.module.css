@@ -1,51 +1,56 @@
-.history{border:0;border-bottom:1px solid var(--zb-border,#dfe3e8);background:transparent;border-radius:0;overflow:hidden;margin:0;min-width:0;}
-.headingButton{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;border:0;background:transparent;color:inherit;padding:5px 10px;text-align:left;cursor:pointer;font:inherit;line-height:1.25;}
-.headingButton:hover{background:rgba(120,130,150,.07)}
-.headingText{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px;row-gap:3px;font-size:11px;font-weight:650;}
-.headingSubtitle{color:var(--zb-muted,#78818d);font-size:9px;font-weight:450;}
-.chevron{color:var(--zb-muted,#64748b);font-size:13px}
-.body{border-top:1px solid var(--zb-border,#e5e7eb);padding:7px;max-height:min(30dvh,320px);min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#8793a5 transparent;}
-.description{font-size:10px;line-height:1.35;color:var(--zb-muted,#64748b);margin:0 0 8px;}
-.notice,.error{font-size:10px;border-radius:var(--zb-radius);padding:6px;margin:5px 0;}
-.notice{background:rgba(239,186,73,.12)}.error{background:rgba(210,63,63,.12);color:#bd4141}
-.dateList{display:flex;flex-direction:column;gap:5px;overflow:visible;min-height:0;padding-right:2px;}
-.dateGroup{border:1px solid var(--zb-border,#e3e7eb);border-radius:var(--zb-radius);overflow:hidden;background:var(--zb-surface,#fff)}
-.dateSummary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;padding:7px 6px;font-size:10px;font-weight:650;background:rgba(125,137,150,.055)}
+/* A quiet, independently scrolling history inside the fixed chat header. */
+.history{border-bottom:1px solid var(--zb-border,#dfe3e8);min-width:0;overflow:hidden;}
+.headingButton{display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;padding:7px 10px;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit;line-height:1.3;transition:background-color 140ms ease;}
+.headingButton:hover,.dateSummary:hover{background:color-mix(in srgb,currentColor 4%,transparent)}
+.headingText{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;min-width:0;}
+.headingText svg{flex:none;color:var(--zb-muted,#64748b)}
+.headingSubtitle{color:var(--zb-muted,#64748b);font-size:10px;font-weight:400;}
+.chevron{display:flex;color:var(--zb-muted,#64748b);transition:transform 140ms ease;}
+.chevron[data-expanded="true"]{transform:rotate(180deg)}
+.body{box-sizing:border-box;max-height:min(30dvh,320px);min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,currentColor 18%,transparent) transparent;scrollbar-gutter:stable;padding:2px 8px 6px;}
+.dateList{display:flex;flex-direction:column;gap:4px;min-height:0;}
+.dateGroup{border:0;background:transparent;min-width:0;}
+.dateSummary{display:flex;align-items:center;gap:5px;cursor:pointer;list-style:none;padding:6px 3px;font-size:10px;font-weight:550;color:var(--zb-muted,#64748b);border-radius:5px;}
 .dateSummary::-webkit-details-marker{display:none}
-.dateSummary:before{content:"▸";font-size:11px;opacity:.65;transition:transform .15s ease}
-.dateGroup[open] .dateSummary:before{transform:rotate(90deg)}
-.dateTitle{flex:1;min-width:0}.dateCount{font-size:9px;font-weight:500;opacity:.65;white-space:nowrap}
- .versionList{padding:2px 5px}.versionRow{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:6px 1px;border-bottom:1px solid var(--zb-border,#e8ebed)}
-.versionRow:last-child{border-bottom:0}
-.versionInfo{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
-.versionHeading{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:10px}
- .currentBadge{font-size:9px;font-weight:650;background:rgba(36,160,90,.12);color:#228a57;padding:1px 4px;border-radius:999px}
- .time,.note,.muted{font-size:9px;color:var(--zb-muted,#78818d);line-height:1.4}
-.note{overflow-wrap:anywhere}.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;min-width:0}
-.actions button,.moreButton,.previewHeading button{font:inherit;font-size:9px;font-weight:600;line-height:1.15;border-radius:5px;padding:4px 3px;cursor:pointer;white-space:normal;min-width:0}
-.actions button:disabled,.moreButton:disabled{cursor:not-allowed;opacity:.45}
-.viewButton,.moreButton,.previewHeading button{border:1px solid var(--zb-border,#dbe0e5);background:transparent;color:inherit}
-.restoreButton{border:1px solid #202b37;background:#202b37;color:#fff}
-.restoreButton:hover:not(:disabled){background:#344252}
-.moreButton{width:100%;margin-top:6px}
-.preview{border-top:1px solid var(--zb-border,#ddd);margin-top:7px;padding-top:7px}
-.previewHeading{display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:10px}
-.file{border:1px solid var(--zb-border,#ddd);border-radius:5px;margin:4px 0;padding:4px;font-size:9px}
-.file summary{cursor:pointer;overflow-wrap:anywhere}
-.file pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:9px;padding:5px;margin:4px 0 0;background:rgba(115,125,140,.07);border-radius:5px}
-@media(prefers-color-scheme:dark){.restoreButton{background:#e0e7ef;color:#111827;border-color:#e0e7ef}.restoreButton:hover:not(:disabled){background:#c9d4e1}.currentBadge{color:#64d89c}}
-
-.body::-webkit-scrollbar{width:5px}.body::-webkit-scrollbar-thumb{background:rgba(125,137,150,.5);border-radius:4px}
-.actions button:focus-visible,.headingButton:focus-visible,.dateSummary:focus-visible{outline:2px solid #2563eb;outline-offset:1px}
-
-.actions{grid-template-columns:repeat(2,minmax(0,1fr))}
-.deleteButton{grid-column:1/-1;border:1px solid rgba(185,55,55,.4);background:transparent;color:#b54747;padding:3px;font-size:9px}
-.deleteButton:hover:not(:disabled){background:rgba(185,55,55,.09)}
+.dateSummary::before{content:"";width:6px;height:6px;flex:none;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:rotate(-45deg);transition:transform 140ms ease;}
+.dateGroup[open] .dateSummary::before{transform:rotate(45deg)}
+.dateTitle{min-width:0;overflow-wrap:anywhere;}
+.versionList{padding:0 0 1px 7px;}
+.versionRow{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;padding:5px 3px 5px 5px;border-bottom:1px solid color-mix(in srgb,currentColor 7%,transparent);}
+.versionRow:last-child{border-bottom:0;}
+.versionInfo{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;}
+.versionHeading{display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:11px;line-height:1.3;}
+.versionHeading strong{font-weight:600;}
+.currentBadge{font-size:10px;font-weight:500;color:#228a57;}
+:global(.dark) .currentBadge{color:#64d89c;}
+.time,.muted{font-size:10px;color:var(--zb-muted,#64748b);line-height:1.4;}
+.actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:3px;min-width:0;}
+.actions button,.restoreButton,.moreButton,.previewHeading button{display:inline-flex;align-items:center;justify-content:center;min-height:26px;border:0;border-radius:5px;padding:4px 7px;background:transparent;color:inherit;font:inherit;font-size:10px;font-weight:550;cursor:pointer;transition:background-color 140ms ease,color 140ms ease;}
+.actions button:hover:not(:disabled),.restoreButton:hover:not(:disabled),.moreButton:hover:not(:disabled),.previewHeading button:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent);}
+.actions .iconButton{width:26px;padding:0;color:var(--zb-muted,#64748b);}
+.actions .restoreButton{color:#176442;}
+:global(.dark) .actions .restoreButton{color:#8ed6ab;}
+.actions .deleteButton{color:#b54747;}
+.actions button:disabled,.restoreButton:disabled,.moreButton:disabled,.previewHeading button:disabled{cursor:not-allowed;opacity:.45;}
+.readOnly{display:inline-flex;align-items:center;color:var(--zb-muted,#64748b);padding:4px;}
+.moreButton{width:100%;margin-top:4px;color:var(--zb-muted,#64748b);}
+.notice,.error{font-size:11px;border-radius:5px;padding:6px;margin:4px 0;line-height:1.4;}
+.notice{background:rgba(239,186,73,.10)}.error{background:rgba(210,63,63,.10);color:#bd4141;}
+.preview{border-top:1px solid var(--zb-border,#ddd);margin-top:5px;padding-top:6px;min-width:0;}
+.previewHeading{display:flex;justify-content:space-between;align-items:center;gap:5px;font-size:11px;}
+.file{border:1px solid var(--zb-border,#ddd);border-radius:5px;margin:4px 0;padding:5px;font-size:10px;}
+.file summary{cursor:pointer;overflow-wrap:anywhere;}
+.file pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;font-size:10px;padding:5px;margin:4px 0 0;background:color-mix(in srgb,currentColor 4%,transparent);border-radius:5px;}
+.body::-webkit-scrollbar{width:4px}.body::-webkit-scrollbar-thumb{background:color-mix(in srgb,currentColor 18%,transparent);border-radius:4px;}
+.history button:focus-visible,.dateSummary:focus-visible,.body:focus-visible{outline:2px solid currentColor;outline-offset:-1px;}
+@media(prefers-reduced-motion:no-preference){.body{animation:historyReveal 140ms ease-out;}@keyframes historyReveal{from{opacity:.45;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}}
+@media(prefers-reduced-motion:reduce){.history *{transition:none!important;animation:none!important;}}
+@media(max-width:760px){.body{max-height:min(25dvh,220px)}}
 
 /* Accessible, shared confirmation surface. Native <dialog> uses the top layer
    so the scrollable history sidebar cannot clip it. */
 .confirmDialog{box-sizing:border-box;width:min(440px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;border:1px solid var(--zb-border,#dfe3e8);border-radius:var(--zb-radius);background:var(--zb-surface,#fff);color:inherit;padding:0;box-shadow:var(--zb-shadow-dialog)}
-.confirmDialog::backdrop{background:rgba(15,23,42,.52);backdrop-filter:blur(3px)}
+.confirmDialog::backdrop{background:rgba(15,23,42,.28);}
 .confirmContent{padding:14px;display:flex;flex-direction:column;gap:8px}
 .confirmEyebrow{color:var(--zb-muted,#64748b);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
 .confirmContent h3{font-size:16px;line-height:1.3;margin:0;font-weight:700}
@@ -55,14 +60,8 @@
 .confirmActions{display:flex;justify-content:flex-end;gap:9px;margin-top:8px;flex-wrap:wrap}
 .confirmActions button{border-radius:var(--zb-radius);padding:7px 10px;font-size:12px;font-weight:650;cursor:pointer}
 .confirmCancel{border:1px solid var(--zb-border,#cbd5e1);color:inherit;background:transparent}
-.confirmPrimary{background:#243247;color:white;border:1px solid #243247}
+.confirmPrimary{background:#204a3b;color:white;border:1px solid #204a3b}
 .confirmDanger{background:#b42332;color:white;border:1px solid #b42332}
 .confirmActions button:disabled{opacity:.45;cursor:not-allowed}
 .confirmActions button:focus-visible,.confirmInput:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
 @media(prefers-reduced-motion:no-preference){.confirmDialog[open]{animation:versionDialogAppear .16s ease-out}@keyframes versionDialogAppear{from{opacity:.55;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}}
-
-.comparisonList{list-style:none;margin:8px 0;padding:0;display:grid;gap:5px;max-height:220px;overflow:auto}
-.comparisonList li{font-size:10px;overflow-wrap:anywhere;background:rgba(125,137,150,.06);border-radius:6px;padding:6px}
-.comparisonList span{opacity:.65}
-
-@media(max-width:760px){.body{max-height:min(20dvh,180px)}}

@@ -146,7 +146,7 @@ describe(
 
         expect(
           header.match(
-            /<ZoeBuildLocaleSwitcher\b[^>]*\/\s*>/g,
+            /<ZoeBuildSettingsMenu\b[^>]*\/\s*>/g,
           )?.length,
         ).toBe(1);
         expect(header).not.toContain(

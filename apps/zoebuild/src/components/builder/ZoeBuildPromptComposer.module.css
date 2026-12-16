@@ -1,4 +1,4 @@
-/* One shared row for homepage and editor. The editor only changes density. */
+/* One shared composer: compact row, full-width draft, bottom action bar. */
 .rowComposer:global(.zb-prompt-composer) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -10,9 +10,12 @@
   box-shadow: none;
 }
 .composerRow {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "leading prompt trailing";
+  align-items: end;
+  gap: 3px 8px;
   min-width: 0;
   min-height: 52px;
   padding: 5px 7px;
@@ -21,26 +24,45 @@
   border-radius: 16px;
   background: rgb(var(--ui-surface));
   box-shadow: var(--zb-shadow-raised);
+  transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+}
+.composerRow[data-expanded="true"] {
+  grid-template-areas: "prompt prompt prompt" "leading . trailing";
+}
+.composerRow[data-has-attachments="true"] {
+  grid-template-areas: "attachments attachments attachments" "prompt prompt prompt" "leading . trailing";
 }
 .composerRow:focus-within {
   border-color: var(--zb-home-accent, #15803d);
   box-shadow: 0 0 0 2px rgb(21 128 61 / .09);
 }
 .rowComposer :global(.zb-prompt-textarea) {
-  flex: 1 1 0;
-  width: 0;
+  grid-area: prompt;
+  width: 100%;
   min-width: 0;
   height: 40px;
   min-height: 40px !important;
   max-height: 200px !important;
   box-sizing: border-box;
-  padding: 9px 2px;
+  padding: 9px 5px;
   resize: none;
   overflow-y: auto;
   font-size: 14px;
   line-height: 22px;
   overflow-wrap: anywhere;
+  transition: height 140ms ease-out;
 }
+.rowComposer .measureTextarea {
+  position: absolute;
+  grid-area: auto;
+  inset: 0 auto auto 0;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+  transition: none;
+}
+.leadingAction { grid-area: leading; }
+.trailingActions { grid-area: trailing; }
 .leadingAction, .trailingActions {
   flex: 0 0 auto;
   display: flex;
@@ -87,7 +109,7 @@
 :global(.dark) .rowComposer :global(.zb-build-button) { background: #86efac; color: #052e16; }
 .rowComposer :global(.zb-build-button:focus-visible) { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 480px) {
-  .composerRow { padding: 7px; gap: 4px; }
+  .composerRow { padding: 7px; gap: 3px 4px; }
   .rowComposer .trailingActions { gap: 2px; }
   .rowComposer :global(.zb-build-button) { padding: 0 12px !important; }
   .rowComposer :global(.zb-prompt-textarea) { font-size: 16px; }
@@ -97,7 +119,7 @@
 /* Compact rail, including when the user drags its separator. */
 .editorComposer .composerRow {
   min-height: 48px;
-  gap: 4px;
+  gap: 2px 4px;
   padding: 5px 6px;
   border-radius: 14px;
   box-shadow: var(--zb-shadow-raised);
@@ -106,7 +128,7 @@
   height: 36px;
   min-height: 36px !important;
   max-height: 144px !important;
-  padding: 8px 2px;
+  padding: 8px 5px;
   font-size: 13px;
   line-height: 20px;
 }
@@ -120,27 +142,45 @@
   .editorComposer :global(.zb-prompt-textarea) { font-size: 16px; }
 }
 
-/* The desktop rail can be resized down to 72px. Keep every control reachable. */
-@container zoe-editor-composer (max-width: 240px) {
-  .editorComposer .composerRow { flex-wrap: wrap; }
-  .editorComposer .trailingActions { flex: 1 1 100%; flex-wrap: wrap; }
-}
-@container zoe-editor-composer (max-width: 120px) {
-  .editorComposer .composerRow { flex-direction: column; align-items: stretch; padding: 4px; }
-  .editorComposer :global(.zb-prompt-textarea) { flex: 0 0 auto; width: 100%; }
-  .editorComposer .leadingAction, .editorComposer .trailingActions { flex: 0 0 auto; justify-content: center; }
-  .editorComposer :global(.zb-build-button) { max-width: 100%; height: auto !important; padding: 4px !important; white-space: normal; overflow-wrap: anywhere; }
+/* Even a deliberately collapsed 72px editor rail keeps every action reachable. */
+@container zoe-editor-composer (max-width: 144px) {
+  .editorComposer .composerRow,
+  .editorComposer .composerRow[data-expanded="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "prompt" "leading" "trailing";
+    padding: 4px;
+  }
+  .editorComposer .composerRow[data-has-attachments="true"] {
+    grid-template-areas: "attachments" "prompt" "leading" "trailing";
+  }
+  .editorComposer .leadingAction, .editorComposer .trailingActions {
+    justify-content: center;
+    flex-wrap: wrap;
+  }
 }
 
 /* Draft attachments share the chat image viewer, at compact composer density.
    Only its inline thumbnail is resized; the modal keeps its normal dimensions. */
 .attachmentGrid {
+  grid-area: attachments;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 4px 2px;
+  padding: 4px 5px 0;
+}
+.attachmentGrid > * { animation: attachmentSettle 140ms ease-out both; }
+.attachmentGrid :global(.zb-media-chip) { box-sizing: border-box; min-width: 0; max-width: 100%; border-radius: 8px; }
+.attachmentGrid :global(.zb-media-chip-name) { min-width: 0; }
+.attachmentGrid :global(.zb-media-chip) > button { flex-shrink: 0; }
+@keyframes attachmentSettle {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composerRow, .rowComposer :global(.zb-prompt-textarea) { transition: none; }
+  .attachmentGrid > * { animation: none; }
 }
 .imageAttachment {
   position: relative;

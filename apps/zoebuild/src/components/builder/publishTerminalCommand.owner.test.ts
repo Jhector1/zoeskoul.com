@@ -8,13 +8,15 @@ test("only an active command blocks another publication, with separate pending o
  expect(source).toContain('from "./publicationCommandState"');expect(source).toContain("publicationCommandInProgress(history.command?.status)");
  expect(source).toContain("history.pending ?");expect(source).toContain("if (operation.current || publishBlocked)");
  const settings=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx",import.meta.url),"utf8");
- expect(settings).toContain("disabled={busy || checking || publishBlocked}");
+ expect(settings).toContain("<PublishProjectButton locale={locale}/>");
+ expect(source).toContain("disabled={blocked}");
 });
 
 test("pending publication stays visible and can recover from the modebar without a second publish",()=>{
  const source=readFileSync(new URL("./PublishProjectButton.tsx",import.meta.url),"utf8");
  expect(source).toContain('if(recovering)void manage("recover",null);else void publish()');
- expect(source).toContain('(publishBlocked && !recovering)');
+ expect(source).toContain('(publishBlocked&&!recovering)');
+ expect(source).toContain('onClick={()=>dialog.current?.showModal()}');
  expect(source).toContain('history?.pending?.operationId,publishing,managing');
  expect(source).toContain('if(!state.pending&&!publicationCommandInProgress(state.command?.status))return;');
 });

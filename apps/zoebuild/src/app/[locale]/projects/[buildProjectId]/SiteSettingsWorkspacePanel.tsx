@@ -9,7 +9,7 @@ import CommerceWorkspacePanel from "./CommerceWorkspacePanel";
 import {ShopifySettingsConnection} from "./ShopifySettingsConnection";
 import ProviderDirectory, { type ProviderDirectoryEntry } from "@/components/builder/ProviderDirectory";
 import { PROVIDER_PRESENTATIONS, type ProviderDirectoryCategory } from "@/lib/integrations/providerDirectoryCatalog";
-import { PrivateDeploymentHistory, useProjectPublishing } from "@/components/builder/PublishProjectButton";
+import { PrivateDeploymentHistory, PublishProjectButton, useProjectPublishing } from "@/components/builder/PublishProjectButton";
 import styles from "./SiteSettingsWorkspacePanel.module.css";
 
 export type Section =
@@ -46,9 +46,6 @@ const CATEGORY_TITLES: Readonly<Record<ProviderDirectoryCategory, string>> = {
 export default function SiteSettingsWorkspacePanel(props: {
   project: Readonly<{ buildProjectId: string; title: string; description: string|null; stackId: string | null }>;
   locale:string;
-  autoApply:boolean;
-  preferencesDisabled:boolean;
-  onAutoApplyChange:(value:boolean)=>void;
   projectActionsDisabled:boolean;
   onMetadataChange:(value:{title:string;description:string|null})=>void;
   commerceEnabled: boolean;
@@ -110,7 +107,7 @@ export default function SiteSettingsWorkspacePanel(props: {
             <ProjectMediaLibrary key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} context="manage" replacementBlocked={props.projectActionsDisabled}/>
           </section>
         ) : section === "settings" ? (
-          <ProjectSettingsPanel key={props.project.buildProjectId} project={props.project} locale={props.locale} autoApply={props.autoApply} preferencesDisabled={props.preferencesDisabled} onAutoApplyChange={props.onAutoApplyChange} projectActionsDisabled={props.projectActionsDisabled} onMetadataChange={props.onMetadataChange} onDomains={()=>navigate("domains")}/>
+          <ProjectSettingsPanel key={props.project.buildProjectId} project={props.project} locale={props.locale} projectActionsDisabled={props.projectActionsDisabled} onMetadataChange={props.onMetadataChange} onDomains={()=>navigate("domains")}/>
         ) : section === "commerce" || section === "payments" ? (
           props.commerceEnabled ? (
             <CommerceWorkspacePanel
@@ -185,8 +182,7 @@ export default function SiteSettingsWorkspacePanel(props: {
 }
 
 function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:string}) {
-  const {deployment, message, privateManagementAvailable, checking, publishing, managing, publishBlocked, publishBlockReason, publish, history} = useProjectPublishing();
-  const busy = publishing || managing;
+  const {deployment, message, privateManagementAvailable, checking, publishing, publishBlockReason, history} = useProjectPublishing();
   return <section className={styles.page} aria-label="Domains and publishing">
     <span className="zb-commerce-kicker">Domains &amp; publishing</span>
     <h2>Domains &amp; publishing</h2>
@@ -201,7 +197,7 @@ function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:s
         <div className={styles.publishActions}>
           {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
           {deployment?.publicUrl ? <a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noreferrer">View site</a> : null}
-          {privateManagementAvailable ? <button type="button" className="zb-project-publish-button" disabled={busy || checking || publishBlocked} title={publishBlockReason??undefined} onClick={()=>void publish()}>{publishing ? "Publishing…" : history?.nextPublishedVersion ? `Publish v${history.nextPublishedVersion}` : "Publish"}</button> : null}
+          {privateManagementAvailable ? <PublishProjectButton locale={locale}/> : null}
         </div>
       </section>
       <section className={styles.publishCard} aria-label="Domains">
@@ -277,7 +273,7 @@ function CustomDomainSettings({projectId,locale}:{projectId:string;locale:string
  </div>;
 }
 
-function ProjectSettingsPanel({project,locale,autoApply,preferencesDisabled,onAutoApplyChange,projectActionsDisabled,onMetadataChange,onDomains}:{project:{buildProjectId:string;title:string;description:string|null};locale:string;autoApply:boolean;preferencesDisabled:boolean;onAutoApplyChange:(value:boolean)=>void;projectActionsDisabled:boolean;onMetadataChange:(value:{title:string;description:string|null})=>void;onDomains:()=>void}){
+function ProjectSettingsPanel({project,locale,projectActionsDisabled,onMetadataChange,onDomains}:{project:{buildProjectId:string;title:string;description:string|null};locale:string;projectActionsDisabled:boolean;onMetadataChange:(value:{title:string;description:string|null})=>void;onDomains:()=>void}){
   const [expected,setExpected]=useState({title:project.title,description:project.description});
   const [title,setTitle]=useState(project.title);
   const [description,setDescription]=useState(project.description??"");
@@ -322,11 +318,6 @@ function ProjectSettingsPanel({project,locale,autoApply,preferencesDisabled,onAu
         {error?<p role="alert">{error}</p>:null}{notice?<p role="status">{notice}</p>:null}
         <div className={styles.settingsRow}><button type="submit" className={styles.control} disabled={busy||projectActionsDisabled||stale||!changed||!title.trim()}>Save changes</button><button type="button" className={styles.control} disabled={busy} onClick={()=>{if(!changed||window.confirm("Discard unsaved project settings?"))void reload();}}>{stale?"Load current details":"Refresh details"}</button></div>
       </form>
-    </section>
-    <section className={styles.settingsGroup}>
-      <h3>Development</h3>
-      <label className={styles.settingsRow}><span>Auto-apply verified changes</span><input type="checkbox" checked={autoApply} disabled={preferencesDisabled} onChange={e=>onAutoApplyChange(e.target.checked)}/></label>
-      <p>Uses the same generation preference as the editor. Applies only to future authorized requests.</p>
     </section>
     <section className={styles.settingsGroup} aria-label="Danger zone">
       <h3 className={styles.danger}>Danger zone</h3>

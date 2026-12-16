@@ -71,7 +71,7 @@ describe(
         expect(
           header,
         ).toContain(
-          "ThemeToggle",
+          "ZoeBuildSettingsMenu",
         );
 
         expect(

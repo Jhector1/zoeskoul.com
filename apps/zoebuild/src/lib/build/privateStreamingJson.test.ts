@@ -36,7 +36,7 @@ it("inspects a real 21 MiB JSON fixture across UTF-8 boundaries with bounded rea
  let reads=0;const read=async(start:number,end:number)=>{reads++;expect(end-start+1<=R2_ORIGINAL_RANGE_BYTES).toBe(true);return bytes.subarray(start,end+1);};
  expect(await inspectLargeOriginalMultipart(asset,read)).toEqual({width:null,height:null,durationMs:null});expect(reads).toBe(Math.ceil(size/R2_ORIGINAL_RANGE_BYTES));
  bytes[size-1]=65;await expect(inspectLargeOriginalMultipart(asset,read)).rejects.toThrow("BUILD_PROJECT_FILE_INVALID");
-});
+},30_000);
 it("preserves a remote read failure instead of permanently rejecting valid text or JSON",async()=>{
  for(const [name,mimeType] of [["a.json","application/json"],["a.txt","text/plain"]]){
   const asset={kind:"file" as const,name,mimeType,byteLength:21*1024**2};

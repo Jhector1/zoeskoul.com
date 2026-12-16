@@ -33,12 +33,12 @@ describe("ZoeBuild settings workspace owners", () => {
   });
 });
 
-it("mounts the shared private file library and reuses durable project deletion and generation preferences",()=>{
+it("mounts the shared private file library and reuses durable project deletion without exposing generation preferences",()=>{
  expect(settings).toContain('context="manage"');
  expect(settings).toContain('<DeleteBuildProjectButton');
  expect(settings).toContain('<NativeStoragePanel projectId={props.project.buildProjectId}');
  expect(file("apps/zoebuild/src/app/[locale]/billing/NativeStoragePanel.tsx")).toContain('useNativeStorageCapacity()');
- expect(settings).toContain('onAutoApplyChange(e.target.checked)');
- expect(shell).toContain('changeGenerationPreferences({autoApply:value})');
+ expect(settings).not.toContain('onAutoApplyChange(e.target.checked)');
+ expect(shell).not.toContain('changeGenerationPreferences({autoApply:value})');
  expect(settings).toContain('method:"PATCH"');
 });

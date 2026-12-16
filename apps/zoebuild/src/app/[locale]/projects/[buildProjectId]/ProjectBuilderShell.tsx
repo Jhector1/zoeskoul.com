@@ -5,6 +5,7 @@ import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageRepl
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
 
 import Link from "next/link";
+import {ZoeBuildSettingsMenu} from "@/components/chrome/ZoeBuildSettingsMenu";
 
 import {
   ProjectCodeIcon,
@@ -104,7 +105,6 @@ import {canPrepareZoeRepair, hasZoeScopedCompilerEvidence, matchesZoeAppliedRevi
 import { createZoeRevisionDiagnosticFence, readZoeSavedRevisionDiagnostic, describeZoeSavedRevisionDiagnostic, describeZoeSavedRevisionHttpFailure, type ZoeSavedRevisionDiagnostic } from "@/lib/build/zoeSavedRevisionDiagnostic";
 
 type ZoeMediaSourceEditProposal=ZoeSourceEditProposal & {placementAssetId?:string;placementUsage?:ZoeSemanticIntent["placementUsage"]};
-import {readZoeGenerationPreferences,writeZoeGenerationPreferences,type ZoeGenerationPreferences} from "@/lib/build/zoeGenerationPreferences";
 import {readRetainedGenerationTarget,type RetainedGenerationTarget} from "@/lib/build/zoeRetainedGenerationCommand";
 import {RetainedGenerationReauthorization} from "./RetainedGenerationReauthorization";
 import {groupSavedGenerationTasks,preferredSavedGenerationTaskId,nextZoeTaskStatusPoll,savedGenerationResumeOptions,readSavedProviderRecovery,initialApplicationPresentation,type SavedGenerationTask} from "@/lib/build/zoeSavedGenerationTasks";
@@ -1004,24 +1004,15 @@ export default function ProjectBuilderShell(props: {
     setReviewRecoveryNotice(kept ? null :
       "This proposal is only in memory: browser storage is unavailable or the edit is too large. Keep this tab open; restarting may lose it.");
   }
-  // Default on for canonical TanStack projects; restore explicit per-project opt-outs.
-  // Preferences authorize only an explicitly submitted request. Never replay on mount.
+  // New explicit TanStack requests always request verified promotion. The
+  // server retains admission, funding, exact-source and verification gates.
+  // Hydration never submits work or changes an already admitted grant.
   const defaultAutoApply=props.project.stackId === "tanstack-start-v1";
-  const [generationPreferences,setGenerationPreferences]=useState<{projectId:string;value:ZoeGenerationPreferences}|null>(null);
-  const preferencesReady=generationPreferences?.projectId===props.project.buildProjectId;
-  const autoContinueGeneration=preferencesReady&&generationPreferences!.value.autoContinue;
-  const autoApplyStyles=preferencesReady?generationPreferences!.value.autoApply:defaultAutoApply;
+  const [generationProject,setGenerationProject]=useState<string|null>(null);
+  const preferencesReady=generationProject===props.project.buildProjectId;
+  const autoApplyStyles=defaultAutoApply;
   const backgroundActive=savedExecutionState==="running"||savedExecutionState==="stopping";
-  useEffect(()=>{
-    const projectId=props.project.buildProjectId;
-    setGenerationPreferences({projectId,value:readZoeGenerationPreferences(proposalStorage(),projectId,defaultAutoApply)});
-  },[props.project.buildProjectId,defaultAutoApply]);
-  function changeGenerationPreferences(patch:Partial<ZoeGenerationPreferences>){
-    if(!preferencesReady||backgroundActive||pendingWatchHandoff||assistantRequestInFlight.current)return;
-    const projectId=props.project.buildProjectId,value={autoContinue:autoContinueGeneration,autoApply:autoApplyStyles,...patch};
-    writeZoeGenerationPreferences(proposalStorage(),projectId,value);
-    setGenerationPreferences({projectId,value});
-  }
+  useEffect(()=>{setGenerationProject(props.project.buildProjectId);},[props.project.buildProjectId]);
   // Synchronous lock: React state does not fence two clicks in the same tick.
   const sourceApplyInFlightRef = useRef(false);
   const [targetedApplyStage, setTargetedApplyStage] = useState<ZoeApplyStage | null>(null);
@@ -1778,26 +1769,6 @@ export default function ProjectBuilderShell(props: {
               openRequest={historyOpenRequest}
               focusVersion={historyFocusVersion}
               undoRequest={historyUndoRequest}
-              buildVerification={previewSourceVersion>0&&!pendingFileEdit ? (
-                <section className="zb-project-history-verification" aria-label="Verify saved build">
-                  <button type="button" className={`zb-project-assistant-apply ${actionStyles.primary}`}
-                    onClick={() => void verifySavedReactBuild()} aria-describedby="zoe-build-verification-help"
-                    disabled={verifyingSavedBuild || assistantChecking || applyingFileEdit || applyingPlan || codeDirty || Boolean(historySwitch) || Boolean(pendingPlan)}>
-                    {verifyingSavedBuild ? "Verifying saved build…" : "Verify saved build (no AI)"}
-                  </button>
-                  <p id="zoe-build-verification-help">Check saved source v{previewSourceVersion} without AI, publishing or restarting Preview.</p>
-                  {savedBuildError ? <p role="alert">{savedBuildError}</p> : null}
-                  {savedBuildResult?.projectId === props.project.buildProjectId &&
-                    savedBuildResult.version === previewSourceVersion && !codeDirty ? (
-                    <p role="status" data-testid="zoe-saved-build-verification">
-                      <strong>Saved build: {savedBuildResult.state === "passed" ? "Passed" :
-                        savedBuildResult.state === "failed" ? "Failed" : "Not verified"}.</strong>{" "}
-                      {savedBuildResult.message} ({savedBuildResult.reason})
-                      {props.project.stackId === "tanstack-start-v1" ? ` Runtime checks: ${savedBuildResult.browserState ? "Passed (HTTP)" : savedBuildResult.runtimeState === "passed" ? "Passed" : savedBuildResult.runtimeState === "failed" ? "Failed" : "Not verified"}. Browser smoke: ${savedBuildResult.browserState === "smoke-passed" ? "Passed" : savedBuildResult.browserState === "smoke-failed" ? "Page exception" : "Not verified"}.` : ""}
-                    </p>
-                  ) : null}
-                </section>
-              ) : null}
               disabled={hasDeferredAssistantSubmission || historySwitch?.sourceVersion === null || codeDirty || assistantChecking || applyingFileEdit || applyingPlan || verifyingSavedBuild || Boolean(pendingFileEdit) || Boolean(pendingPlan)}
               onBeforeSwitch={async () => {
                 if (historyRestoreInFlightRef.current || assistantRequestInFlight.current || sourceApplyInFlightRef.current || codeDirtyRef.current || diagnosticFenceRef.current.busy() || deferredAssistantSubmission.current) throw new Error("Finish or cancel Zoé's current request and save code before switching versions.");
@@ -1840,6 +1811,33 @@ export default function ProjectBuilderShell(props: {
                 historyRestoreInFlightRef.current = false;
               }}
             />
+          ) : null}
+          {process.env.NODE_ENV === "development" && mode === "code" && !settingsOpen && previewSourceVersion>0&&!pendingFileEdit && (props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") ? (
+            <details className="zb-project-history-verification" aria-label="Developer diagnostics"><summary>Developer diagnostics</summary>
+                  <button type="button" className="zb-project-assistant-apply"
+                    onClick={() => void verifySavedReactBuild()} aria-describedby="zoe-build-verification-help"
+                    disabled={verifyingSavedBuild || assistantChecking || applyingFileEdit || applyingPlan || codeDirty || Boolean(historySwitch) || Boolean(pendingPlan)}>
+                    {verifyingSavedBuild ? "Verifying saved build…" : "Verify saved build (no AI)"}
+                  </button>
+                  <p id="zoe-build-verification-help">Check saved source v{previewSourceVersion} without AI, publishing or restarting Preview.</p>
+                  {savedBuildError ? <p role="alert">{savedBuildError}</p> : null}
+                  {savedBuildResult?.projectId === props.project.buildProjectId &&
+                    savedBuildResult.version === previewSourceVersion && !codeDirty ? (
+                    <p role="status" data-testid="zoe-saved-build-verification">
+                      <strong>Saved build: {savedBuildResult.state === "passed" ? "Passed" :
+                        savedBuildResult.state === "failed" ? "Failed" : "Not verified"}.</strong>{" "}
+                      {savedBuildResult.message} ({savedBuildResult.reason})
+                      {props.project.stackId === "tanstack-start-v1" ? ` Runtime checks: ${savedBuildResult.browserState ? "Passed (HTTP)" : savedBuildResult.runtimeState === "passed" ? "Passed" : savedBuildResult.runtimeState === "failed" ? "Failed" : "Not verified"}. Browser smoke: ${savedBuildResult.browserState === "smoke-passed" ? "Passed" : savedBuildResult.browserState === "smoke-failed" ? "Page exception" : "Not verified"}.` : ""}
+                    </p>
+                  ) : null}
+                {props.project.stackId === "tanstack-start-v1" ? (
+                  <label style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"0 4px 5px"}} title="One automatic repair for a verified compiler error in the last AI edit. Uses AI credits; the repaired candidate must pass the Worker build before saving.">
+              <input type="checkbox" checked={autoRepairEnabled} disabled={assistantChecking||backgroundActive||!!pendingWatchHandoff}
+                onChange={event=>{autoRepairEnabledRef.current=event.target.checked;setAutoRepairEnabled(event.target.checked);}}/>
+              Auto-repair verified AI errors (uses credits)
+            </label>
+          ) : null}
+                </details>
           ) : null}
         </div>
 
@@ -2162,7 +2160,7 @@ export default function ProjectBuilderShell(props: {
           {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
           {previewSourceVersion===0&&initialPresentation.recoveryNotice?<p role="status" className={activityStyles.shimmer}>{initialPresentation.recoveryNotice}</p>:null}
           {backgroundActive && savedTaskList?.executionId && !assistantChecking && !pendingWatchHandoff ?
-            <div role="status" className={activityStyles.shimmer}>{watchUnavailable?"Reconnecting to generation status…":(savedExecutionState==="stopping"||stopRequested)?"Stopping generation on the server…":retainedAuthorization?"Waiting for generation authorization…":savedTaskList.stage==="waiting-authorization"?"Waiting for connector authorization…":previewSourceVersion===0?initialPresentation.activity:savedTaskList.stage==="saving"?"Saving verified changes…":savedTaskList.stage==="recovering-verification"?"Recovering verification…":savedTaskList.stage==="queued"?"Queued on the independent worker…":watchHandoff?.projectId===props.project.buildProjectId&&watchHandoff.executionId===savedTaskList.executionId&&watchHandoff.kind!=="generation"?"Verification is continuing on the server.":"Generation is continuing on the server."} </div> : null}
+            <div role="status" className={activityStyles.shimmer}>{watchUnavailable?"Reconnecting…":(savedExecutionState==="stopping"||stopRequested)?"Stopping…":retainedAuthorization?"Waiting for generation authorization…":savedTaskList.stage==="waiting-authorization"?"Waiting for connector authorization…":previewSourceVersion===0?initialPresentation.activity:savedTaskList.stage==="saving"?"Saving verified changes…":savedTaskList.stage==="recovering-verification"?"Recovering verification…":savedTaskList.stage==="queued"?"Queued…":watchHandoff?.projectId===props.project.buildProjectId&&watchHandoff.executionId===savedTaskList.executionId&&watchHandoff.kind!=="generation"?"Verifying…":"Working…"} </div> : null}
           {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
           {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit ? <section aria-label="Saved generation work" style={{fontSize:11,margin:"0 4px 6px",display:"grid",gap:4}}>
             <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6}}>
@@ -2197,24 +2195,8 @@ export default function ProjectBuilderShell(props: {
               </div>)}
             </details>:null}
           </section>:null}
-          {props.project.stackId==="tanstack-start-v1"?<p style={{fontSize:11,margin:"0 4px 5px"}}>Chat is free. Submitted generation uses credits and continues on the server, even after closing this tab.</p>:null}
           {assistantStopNotice ? <p role="status" className="zb-project-assistant-plan-error">{assistantStopNotice}</p> : null}
           {backgroundActive&&recoveredStop?.projectId===props.project.buildProjectId&&recoveredStop.executionId===recoveredExecutionId&&recoveredStop.notice?<p role="status" className="zb-project-assistant-plan-error">{recoveredStop.notice}</p>:null}
-          {props.project.stackId === "tanstack-start-v1" ? (
-            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"0 4px 5px"}}>
-              <input type="checkbox" checked={backgroundActive?savedTaskList?.autoApplyRequested===true:autoApplyStyles}
-                disabled={Boolean(pendingWatchHandoff)||!preferencesReady||backgroundActive||assistantChecking || applyingFileEdit || applyingPlan || Boolean(pendingFileEdit) || Boolean(pendingPlan)}
-                onChange={event => {if(!sourceApplyInFlightRef.current)changeGenerationPreferences({autoApply:event.target.checked});}}/>
-              Auto-apply verified changes (including after closing this tab)
-            </label>
-          ) : null}
-          {props.project.stackId === "tanstack-start-v1" && process.env.NODE_ENV === "development" ? (
-            <label style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"0 4px 5px"}} title="One automatic repair for a verified compiler error in the last AI edit. Uses AI credits; the repaired candidate must pass the Worker build before saving.">
-              <input type="checkbox" checked={autoRepairEnabled} disabled={assistantChecking||backgroundActive||!!pendingWatchHandoff}
-                onChange={event=>{autoRepairEnabledRef.current=event.target.checked;setAutoRepairEnabled(event.target.checked);}}/>
-              Auto-repair verified AI errors (uses credits)
-            </label>
-          ) : null}
           <ZoeBuildPromptComposer
                     acceptanceManaged
                     promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending||Boolean(retainedInitial&&previewSourceVersion===0)||(props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))}
@@ -2352,7 +2334,7 @@ export default function ProjectBuilderShell(props: {
             </button>
           </div>
 
-          <PublishProjectButton locale={props.locale} initialRevisionPending={previewSourceVersion===0} />
+          <PublishProjectButton leadingControl={<ZoeBuildSettingsMenu />} locale={props.locale} initialRevisionPending={previewSourceVersion===0} onDomains={()=>{setAssistantSettingsSection("domains");setAssistantNavigationVersion(v=>v+1);setSettingsOpen(true);}} />
           {commerceEnabled && !settingsOpen && mode === "preview" ? (
             <StripeCheckoutReturnNotice buildProjectId={props.project.buildProjectId} />
           ) : null}
@@ -2460,9 +2442,6 @@ export default function ProjectBuilderShell(props: {
             key={`assistant-settings:${assistantNavigationVersion}`}
             initialSection={assistantSettingsSection}
             locale={props.locale}
-            autoApply={autoApplyStyles}
-            preferencesDisabled={Boolean(pendingWatchHandoff)||!preferencesReady||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingFileEdit)||Boolean(pendingPlan)}
-            onAutoApplyChange={value=>{if(!sourceApplyInFlightRef.current)changeGenerationPreferences({autoApply:value});}}
             projectActionsDisabled={codeDirty||backgroundActive||assistantChecking||applyingFileEdit||applyingPlan||Boolean(pendingWatchHandoff||pendingFileEdit||pendingPlan||historySwitch)}
             onMetadataChange={value=>setEditorProject(current=>({...current,...value}))}
             project={editorProject}

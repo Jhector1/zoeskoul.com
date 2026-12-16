@@ -49,14 +49,19 @@ describe("E17J real chat roles and readable right-side user bubbles", () => {
     const user = source.match(/\.bubble\.userBubble\s*\{([^}]+)\}/)?.[1];
     const darkUser = source.match(/:global\(\.dark\)\s*\.bubble\.userBubble\s*\{([^}]+)\}/)?.[1];
     const assistant = source.match(/\.bubble\.assistantBubble\s*\{([^}]+)\}/)?.[1];
-    expect(user).toContain('margin: 5px 0 3px auto');
+    // Right alignment is the invariant; compact vertical spacing may change.
+    expect(user).toMatch(/margin:\s*\d+px\s+0\s+\d+px\s+auto\s*;/);
+    expect(user).toContain('width: fit-content');
+    expect(user).toContain('min-width: 0');
     expect(user).toContain('max-width: min(84%, 32rem)');
     expect(user).toContain('background: #e0eee4');
-    expect(user).toContain('border: 1px solid #c2d8c8');
+    expect(user).toContain('border: 0');
+    expect(user).toContain('box-shadow: none');
     expect(user).toContain('overflow-wrap: anywhere');
     expect(darkUser).toContain('background: #233a2c');
     expect(darkUser).toContain('border-color: #365640');
-    expect(assistant).toContain('margin: 5px auto 3px 0');
+    expect(assistant).toMatch(/margin:\s*\d+px\s+auto\s+\d+px\s+0\s*;/);
+    expect(assistant).toContain('box-shadow: none');
     expect(assistant).toContain('background: transparent');
     expect(assistant).toContain('border: 0');
     expect(source.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/(?:^|[,}])\s*iframe\s*[{,.#:>]/m);

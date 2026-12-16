@@ -62,7 +62,10 @@ describe("E17D1 quiet and truthful Zoé activity", () => {
     expect(tsx).toContain("deriveZoeThinkingActivity({ busy, phase, summary, commentary })");
     expect(tsx).toContain("data-state={activity.state}");
     expect(tsx).toContain("Model-supplied activity summary");
-    expect(tsx).toContain("View activity summary");
+    expect(tsx).toContain("!busy && cleaned ? (");
+    expect(tsx).toContain('<details className={styles.details}>');
+    expect(tsx).toContain('<summary>Activity details</summary>');
+    expect(tsx).toContain("Model-supplied summary, not private reasoning.");
     expect(tsx).toContain("const phaseMessage = message");
     expect(tsx).toContain("key={phaseMessage}");
     expect(tsx).toContain("busy && cleaned && !activity.commentary");
@@ -94,7 +97,10 @@ it("hands confirmed commands to the existing watcher and preserves explicit erro
   expect(shell).toContain('[props.project.buildProjectId,props.project.stackId,watchHandoff]');
   expect(shell).toContain('setObservedWatchHandoff(watchHandoff)');
   expect(shell).toContain('promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending');
-  expect(shell).toContain('Reconnecting to generation status');
+  expect(shell).toContain('pendingWatchHandoff&&!assistantChecking');
+  expect(shell).toContain('watchUnavailable?"Request receipt confirmed. Reconnecting to server status…"');
+  expect(shell).toContain('pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…"');
+  expect(shell).toContain('Verification command confirmed. Synchronizing status; no new AI generation was authorized.');
   expect(shell).toContain('result.status==="failed"||result.status==="canceled"');
   expect(shell).toContain('Verification receipt not confirmed');
   expect(shell).not.toContain('Instruction accepted by the independent worker. Progress updates automatically.');

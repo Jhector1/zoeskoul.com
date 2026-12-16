@@ -21,6 +21,7 @@ import {zoeBillingUrl,zoeCreditShortageBillingAction} from "@/lib/build/zoeAiBil
 import ZoeBillingActionLinks from "./ZoeBillingActionLinks";
 import MediaCreditReservationGuide,{type MediaCreditGuide} from "../../app/[locale]/billing/MediaCreditReservationGuide";
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
+import { syncZoeComposerLayout } from "./zoeComposerLayout";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
 import type { ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 
@@ -129,7 +130,8 @@ export function ZoeBuildPromptComposer(props: {
           : data.meteringStatus === "activation_incomplete"
             ? "AI spending setup incomplete"
             : data.billingReviews?.operationalApprovalsRegistered ? "metered generation" : "AI spending setup incomplete";
-        setCreditStatus({label:`${props.variant === "home" ? "" : "Free chat · "}${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
+        const creditWarning=data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel === "metered generation" || meteringLabel === "local text setup ready" ? null : meteringLabel;
+        setCreditStatus({label:`${credits} AI credits${creditWarning ? ` · ${creditWarning}` : ""}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
@@ -141,6 +143,10 @@ export function ZoeBuildPromptComposer(props: {
     useState<string | null>(null);
 
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRowRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLTextAreaElement | null>(null);
+  const leadingActionRef = useRef<HTMLDivElement | null>(null);
+  const trailingActionsRef = useRef<HTMLDivElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const consumedMessageDraft = useRef<typeof props.messageDraft>(undefined);
   useEffect(() => {
@@ -156,31 +162,38 @@ export function ZoeBuildPromptComposer(props: {
     setPromptError(draft.reattachMedia ? "Original attachments are not included. Reattach the original media if needed." : null);
     promptInputRef.current?.focus();
   }, [props.messageDraft, requestActive, recording, files.length, value]);
-  // The prompt starts as one quiet line, then grows only with actual text.
-  // Read scrollHeight after React applies either typed or restored draft text.
+  // Measure before paint, at the compact width even when already expanded.
+  // Preserve the actual input node, caret, selection and durable draft contract.
   useLayoutEffect(() => {
-    const input = promptInputRef.current;
-    if (!input) return;
+    const row = composerRowRef.current;
+    const textarea = promptInputRef.current;
+    const measure = measureRef.current;
+    const leading = leadingActionRef.current;
+    const trailing = trailingActionsRef.current;
+    if (!row || !textarea || !measure || !leading || !trailing) return;
     const minimum = props.variant === "home" ? 40 : 36;
     const maximum = props.variant === "home" ? 200 : 144;
-    const resize = () => {
-      input.style.height = `${minimum}px`;
-      // A wrapped placeholder is not user content. Keep the empty composer compact.
-      if (input.value.length === 0) return;
-      input.style.height = `${Math.min(maximum, Math.max(minimum, input.scrollHeight))}px`;
-    };
+    const resize = () => syncZoeComposerLayout({
+      row, textarea, measure, leading, trailing,
+      hasAttachments: files.length > 0, minimum, maximum,
+    });
     resize();
-    // Reflow wrapped text when the viewport or resizable editor rail changes.
-    if (typeof ResizeObserver === "undefined") return;
-    let width = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
+    // Observe width changes, not the height animation itself.
+    let width = row.clientWidth;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (row.clientWidth === width) return;
+      width = row.clientWidth;
       resize();
     });
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [value, props.variant]);
+    observer?.observe(row);
+    window.addEventListener("resize", resize);
+    document.fonts?.addEventListener("loadingdone", resize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", resize);
+      document.fonts?.removeEventListener("loadingdone", resize);
+    };
+  }, [value, files.length, props.variant]);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
@@ -495,13 +508,21 @@ export function ZoeBuildPromptComposer(props: {
         className={`zb-prompt-composer ${composerStyles.rowComposer}${isHome ? "" : ` ${composerStyles.editorComposer}`}`}
         onSubmit={submitPrompt}
       >
-        {attachedMedia}
         {feedback}
-        <div className={composerStyles.composerRow}>
+        <div ref={composerRowRef} className={composerStyles.composerRow}>
           {mediaInput}
-          <div className={composerStyles.leadingAction}>{addMedia}</div>
+          {attachedMedia}
+          <div ref={leadingActionRef} className={composerStyles.leadingAction}>{addMedia}</div>
           {promptInput}
-          <div className={`zb-composer-actions zb-prompt-actions ${composerStyles.trailingActions}`}>
+          <textarea
+            ref={measureRef}
+            className={`zb-prompt-textarea ${composerStyles.measureTextarea}`}
+            aria-hidden="true"
+            tabIndex={-1}
+            readOnly
+            rows={1}
+          />
+          <div ref={trailingActionsRef} className={`zb-composer-actions zb-prompt-actions ${composerStyles.trailingActions}`}>
             {recordVoice}
             {buildButton}
           </div>

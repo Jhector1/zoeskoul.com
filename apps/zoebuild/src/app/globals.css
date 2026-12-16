@@ -695,30 +695,15 @@ a {
   min-height: 0;
 }
 
-.zb-project-history-verification {
-  display: grid;
-  gap: 4px;
-  padding: 5px 0 8px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid var(--zb-border);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-.zb-project-history-verification button {
-  justify-self: start;
-  min-height: 28px;
-  padding: 4px 8px;
-  border: 1px solid var(--zb-border);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.zb-project-history-verification button:disabled { opacity: .55; cursor: not-allowed; }
-.zb-project-history-verification button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
-.zb-project-history-verification p { margin: 0; line-height: 1.4; }
-.zb-project-history-verification p[id] { color: var(--zb-muted); }
+/* Local developer diagnostics only; no ordinary chat verification panel. */
+.zb-project-history-verification { padding:5px 10px; border-bottom:1px solid var(--zb-border); font-size:11px; overflow-wrap:anywhere; }
+.zb-project-history-verification summary { cursor:pointer; color:var(--zb-muted); }
+.zb-project-history-verification[open] { max-height: min(25dvh, 220px); overflow:auto; }
+.zb-project-history-verification button { margin-block:6px; min-height:28px; padding:4px 8px; border:1px solid var(--zb-border); border-radius:5px; background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.zb-project-history-verification button:disabled { opacity:.55; cursor:not-allowed; }
+.zb-project-history-verification button:focus-visible { outline:2px solid currentColor; outline-offset:1px; }
+.zb-project-history-verification p { margin:0 0 4px; line-height:1.4; }
+.zb-project-history-verification p[id] { color:var(--zb-muted); }
 
 .zb-project-assistant-header {
   display: flex;
@@ -776,9 +761,9 @@ a {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-
-  padding:
-    8px 8px 10px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb,currentColor 18%,transparent) transparent;
+  padding: 10px 10px 12px;
 }
 
 .zb-project-assistant-empty {

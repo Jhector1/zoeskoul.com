@@ -17,7 +17,7 @@ describe("V12K5C3 saved-source build verification boundary",()=>{
     expect(route).not.toContain("saveBuildProjectSourceCommand(");
     expect(route).not.toContain("publishOwnedProject(");
   });
-  it("keeps an explicit manual retry separate from the proposed edit apply",()=>{
+  it("keeps manual verification in local Code diagnostics, not normal history",()=>{
     expect(shell).toContain('Verify saved build (no AI)');
     expect(shell).toContain('zoe-saved-build-verification');
     expect(shell).toContain('JSON.stringify({sourceVersion})');
@@ -28,10 +28,11 @@ describe("V12K5C3 saved-source build verification boundary",()=>{
     expect(shell.indexOf("<ProjectRevisionHistory")).toBeGreaterThan(0);
     expect(shell.indexOf("<ProjectRevisionHistory")).toBeLessThan(threadStart);
     expect(shell.indexOf('Verify saved build (no AI)')).toBeLessThan(threadStart);
-    expect(shell).toContain("buildVerification={previewSourceVersion>0&&!pendingFileEdit ? (");
-    expect(history).toContain("{expanded ? <div className={styles.body}>");
-    expect(history).toContain("{props.buildVerification}");
-    expect(history.indexOf("{props.buildVerification}")).toBeGreaterThan(history.indexOf("{expanded ? <div className={styles.body}>"));
+    expect(shell).toContain('process.env.NODE_ENV === "development" && mode === "code" && !settingsOpen && previewSourceVersion>0&&!pendingFileEdit');
+    expect(history).toContain("{expanded ? <div ref={bodyRef} className={styles.body}");
+    expect(history).not.toContain("{props.buildVerification}");
+    expect(shell).toContain('onClick={() => void verifySavedReactBuild()}');
+    expect(history).not.toContain("Verify saved build");
   });
 });
 

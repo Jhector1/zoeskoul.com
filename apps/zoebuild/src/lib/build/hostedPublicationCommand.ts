@@ -1,4 +1,5 @@
 import "server-only";
+import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase} from "./publicationProgress";
 import {createHash,randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
@@ -22,7 +23,7 @@ const SHA=/^[a-f0-9]{64}$/;
 const hash=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");
 type Scope=Readonly<{ownerId:string;projectId:string}>;
 type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string;expectedGeneration:string;supersedes?:string};
-type Row={id:string;buildProjectId:string;provider:string|null;operation:string;sourceVersion:number|null;status:"queued"|"running"|"succeeded"|"failed"|"canceled";meta:unknown;errorCode:string|null};
+type Row={id:string;buildProjectId:string;provider:string|null;operation:string;sourceVersion:number|null;status:"queued"|"running"|"succeeded"|"failed"|"canceled";meta:unknown;errorCode:string|null;summary?:string|null};
 type CommandReader=Pick<PrismaClient,"buildRun">;
 function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_PUBLICATION_COMMAND_DENIED");}
 const commandId=(s:Scope)=>`hosted-command:${hash(s.projectId)}`;
@@ -33,7 +34,7 @@ function decode(s:Scope,row:Row):Meta{
  need(m.supersedes===undefined||typeof m.supersedes==="string"&&ID.test(m.supersedes)&&m.supersedes!==m.operationId&&m.expectedGeneration==="0");
  return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId,expectedGeneration:m.expectedGeneration,...(m.supersedes?{supersedes:m.supersedes}:{})};
 }
-function view(s:Scope,row:Row){const m=decode(s,row);return {id:row.id,sourceVersion:m.sourceVersion,status:row.status,errorCode:row.errorCode};}
+function view(s:Scope,row:Row){const m=decode(s,row);return {id:row.id,sourceVersion:m.sourceVersion,status:row.status,errorCode:row.errorCode,phase:row.status==="running"?readPublicationPhase(row.summary):null};}
 export async function readHostedPublicationCommand(client:CommandReader,s:Scope){
  const row=await client.buildRun.findFirst({where:commandWhere(s)});return row?view(s,row):null;
 }
@@ -158,20 +159,25 @@ export async function advanceHostedPublication(client:PrismaClient){
   return;
  }
  if(row.status!=="queued")return;
- const claim=await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:"queued",completedAt:null,meta:{equals:meta}},data:{status:"running",startedAt:new Date(),summary:"Independent worker claimed publication"}});
+ const claim=await client.buildRun.updateMany({where:{...commandWhere(s),sourceVersion,status:"queued",completedAt:null,meta:{equals:meta}},data:{status:"running",startedAt:new Date(),summary:publicationPhaseSummary("AUTHORIZATION")}});
  if(claim.count!==1)return;
  const authorize=async()=>{
   need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
   const current=await client.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
   need(current&&(current.hostedActivation?.generation??0n)===expectedGeneration&&await client.buildRun.findFirst({where:running,select:{id:true}}));
  };
- let phase="AUTHORIZATION";
+ let phase:PublicationPhase="AUTHORIZATION";
+ const enterPhase=async(next:PublicationPhase)=>{
+  phase=next;
+  const changed=await client.buildRun.updateMany({where:running,data:{summary:publicationPhaseSummary(next)}});
+  need(changed.count===1);
+ };
  try{
   await authorize();
-  phase="SAVED_SOURCE";
+  await enterPhase("SAVED_SOURCE");
   const saved=await savedRequest(client,s);
   need(saved.sourceVersion===sourceVersion&&saved.snapshotSha256===meta.snapshotSha256);
-  phase="HOSTNAME";
+  await enterPhase("HOSTNAME");
   const hostname=await reserveHostedHostname(client,{ownerId:s.ownerId,buildProjectId:s.projectId});
   await authorize();
   const store=createZoeBuildPrivateR2PublishBundleStore();
@@ -179,16 +185,16 @@ export async function advanceHostedPublication(client:PrismaClient){
   // The shared Runner transport still declares the static artifact response.
   // Inspect the actual wire discriminant, then use the canonical staging
   // validator for the full receipt before consuming the dependency handoff.
-  phase="PRODUCTION_BUILD";
+  await enterPhase("PRODUCTION_BUILD");
   const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));
   const {receipt,ticket}=dependencyTicket(execution);
   await authorize();
-  phase="ARTIFACT_STORAGE";
+  await enterPhase("ARTIFACT_STORAGE");
   const ref=await stageTanstackPublishArtifact({ownerId:s.ownerId,request:saved.request,execution,store});
   need(ref.snapshotSha256===meta.snapshotSha256);
   const bytes=await store.read(ref.objectKey);need(bytes&&hash(bytes)===ref.objectSha256);
   await authorize();
-  phase="HOSTED_RUNTIME";
+  await enterPhase("HOSTED_RUNTIME");
   const record=await publishFencedRelease(client,{...s,hostname},expectedGeneration,ref,bytes,async signal=>{
    await authorize();return openRunnerRuntimeDependencyStream(actorKey,{scope:{buildProjectId:s.projectId,sourceVersion,receipt},ticket},signal);
   },operationId,...(meta.supersedes?[meta.supersedes] as const:[]));

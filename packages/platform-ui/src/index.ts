@@ -18,3 +18,5 @@ export {
 
 export { ZoeSkoulLogoMark } from "./ZoeSkoulLogoMark";
 export { AppThemeProvider } from "./AppThemeProvider";
+
+export { SettingsMenuChrome } from "./SettingsMenuChrome";

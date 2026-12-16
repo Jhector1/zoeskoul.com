@@ -11,7 +11,8 @@ describe("V12K12K7 version selection, dependency review, and delete policy",()=>
  });
  it("switches existing saved versions rather than adding history",()=>{
   const view=read("../../app/[locale]/projects/[buildProjectId]/ProjectRevisionHistory.tsx");
-  expect(view).toContain("Switch to revision");
+  expect(view).toContain('onClick={()=>requestAction("switch",revision.version)}');
+    expect(view).toContain('"Restoring…":"Restore"');
   expect(view).toContain("deleteVersion(version:number)");
   // K19 moved the typed deletion confirmation into a React dialog. Assert both
   // the visible prompt and the exact-match gate, not the retired prompt string.

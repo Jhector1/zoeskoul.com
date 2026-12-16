@@ -1,5 +1,7 @@
 "use client";
 
+import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,type PublicationPhase} from "@/lib/build/publicationProgress";
+import styles from "./PublishProjectDialog.module.css";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import {publicationCommandInProgress, type PublicationCommandStatus} from "./publicationCommandState";
 
@@ -28,7 +30,7 @@ export type PublishedDeploymentView =
     hostname?: string;
   }>;
 
-type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null};
+type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null;phase?:PublicationPhase|null};
 type HistoryView={nextPublishedVersion?:string;publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;publishedVersion?:string;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;supersessionAvailable?:boolean;pending?:{operationId:string;action:string}|null};
 export function publishedDeploymentLabel(deployment:Pick<PublishedDeploymentView,"sourceVersion"|"publishedVersion">){
   return deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Published source revision ${deployment.sourceVersion}`;
@@ -393,50 +395,45 @@ export function PrivateDeploymentHistory() {
   </>;
 }
 
-export function PublishProjectButton({initialRevisionPending=false,locale="en"}:Readonly<{initialRevisionPending?:boolean;locale?:string}>={}) {
-  const {publishError, deployment, publishing, managing, publishBlocked, publishBlockReason, publish, history, manage} = useProjectPublishing();
-  const recovering=!!history?.pending && !history.supersessionAvailable && !publicationCommandInProgress(history?.command?.status);
+export function PublishProjectButton({initialRevisionPending=false,locale="en",onDomains,leadingControl}:Readonly<{initialRevisionPending?:boolean;locale?:string;onDomains?:()=>void;leadingControl?:ReactNode}>={}) {
+  const {publishError,deployment,publishing,managing,checking,message,managementMessage,publishBlocked,publishBlockReason,publish,history,manage,refreshHistory,privateManagementAvailable}=useProjectPublishing();
+  const dialog=useRef<HTMLDialogElement>(null);
+  const trigger=useRef<HTMLButtonElement>(null);
+  const recovering=!!history?.pending&&!history.supersessionAvailable&&!publicationCommandInProgress(history?.command?.status);
   const inProgress=publicationCommandInProgress(history?.command?.status);
-  const siteLabel = "View site";
-  return (
-    <div
-      className="zb-project-modebar-actions"
-      aria-live="polite"
-    >
-      {publishError || history?.publishDenialCode ? (
-        <span className="zb-project-publish-status" role="alert" title={publishError??publishBlockReason??undefined}>
-          {publishError??publishBlockReason}{(history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"||publishError===privatePublishMessage("BUILDER_V1_FEATURE_NOT_INCLUDED"))&&<> {" "}<a className="underline" href={zoeBillingUrl(locale,"billing")}>View plans</a></>}
-        </span>
-      ) : null}
-
-      {history?.pending && !inProgress && !publishing && !managing ? <span className="zb-project-publish-status" role="status">Publication pending</span> : null}
-      {deployment?.publicUrl ? (
-        <a
-          className="zb-project-published-link"
-          href={deployment.publicUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={siteLabel}
-          title={siteLabel}
-          style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-            <circle cx="12" cy="12" r="9.5" />
-            <ellipse cx="12" cy="12" rx="4.5" ry="9.5" />
-            <path d="M2.5 12h19" />
-          </svg>
-        </a>
-      ) : null}
-      <button
-        type="button"
-        className="zb-project-publish-button"
-        disabled={initialRevisionPending || publishing || managing || (publishBlocked && !recovering)}
-        title={initialRevisionPending?"Publish is available after the first verified revision is saved.":recovering?"Recover the original publication without starting another.":publishBlockReason??undefined}
-        onClick={()=>{if(!initialRevisionPending){if(recovering)void manage("recover",null);else void publish();}}}
-      >
-          <ProjectPublishIcon className="zb-project-publish-icon" />
-        {recovering ? (managing ? "Recovering…" : "Recover") : publishing || inProgress ? "Publishing…" : history?.supersessionAvailable ? "Publish latest" : history?.nextPublishedVersion ? `Publish v${history.nextPublishedVersion}` : "Publish"}
-      </button>
-    </div>
-  );
+  const busy=publishing||managing||inProgress;
+  const command=history?.command;
+  const phase=command?.status==="running"&&command.phase&&PUBLICATION_PHASES.includes(command.phase)?command.phase:null;
+  const label=recovering?"Recover publication":history?.supersessionAvailable?"Publish latest":history?.nextPublishedVersion?`Publish v${history.nextPublishedVersion}`:"Publish";
+  const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering);
+  const reason=initialRevisionPending?"Save the first verified revision before publishing.":publishBlockReason;
+  function close(){dialog.current?.close();}
+  return <div className="zb-project-modebar-actions">
+    {leadingControl}
+    {deployment?.publicUrl?<a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noopener noreferrer" aria-label="View site" title="View site" style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.5" ry="9.5"/><path d="M2.5 12h19"/></svg></a>:null}
+    <button ref={trigger} type="button" className="zb-project-publish-button" aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}><ProjectPublishIcon className="zb-project-publish-icon" />{busy?"Publishing…": "Publish"}</button>
+    <dialog ref={dialog} className={styles.dialog} aria-label="Publish project" onClose={()=>trigger.current?.focus()}>
+      <header className={styles.header}><div><h2>Publish project</h2><p>Manage your live website and releases.</p></div><button type="button" className="ui-btn-ide-ghost" aria-label="Close publishing" onClick={close}>×</button></header>
+      <div className={styles.body}>
+        <section className={styles.section}>
+          <div className={styles.row}><strong>Website</strong><span>{deployment?.publicUrl?"Published":deployment?"Committed":"Not confirmed published"}</span></div>
+          {deployment?<p>{publishedDeploymentLabel(deployment)} · Source revision {deployment.sourceVersion}</p>:null}
+          {deployment?.publicUrl?<a className={styles.address} href={deployment.publicUrl} target="_blank" rel="noopener noreferrer">{deployment.publicUrl}</a>:history?.publicHostname?<p className={styles.address}>{history.publicHostname} · Reserved address</p>:<p>A website address will be assigned during publication.</p>}
+          {onDomains?<button type="button" className="ui-btn-ide-border" onClick={()=>{close();onDomains();}}>Custom domains &amp; deployments</button>:null}
+        </section>
+        <section className={styles.section} aria-label="Publication progress" aria-live="polite">
+          <strong>Publication progress</strong>
+          {publishing?<p role="status">Submitting publication request…</p>:managing?<p role="status">Checking or recovering deployment…</p>:checking?<p role="status">Checking deployment status…</p>:command?.status==="queued"?<p role="status">Queued · waiting for the generation worker</p>:command?.status==="running"?<><p role="status">{phase?PUBLICATION_PHASE_LABELS[phase]:"Worker is running · detailed stage not reported"}</p>{phase?<ol className={styles.steps}>{PUBLICATION_PHASES.map((item,index)=>{const current=PUBLICATION_PHASES.indexOf(phase);return <li key={item} data-state={index<current?"complete":index===current?"current":"pending"} aria-current={index===current?"step":undefined}><span aria-hidden="true">{index<current?"✓":index===current?"●":"○"}</span>{PUBLICATION_PHASE_LABELS[item]}</li>;})}</ol>:null}</>:command?.status==="succeeded"?<p role="status">Deployment committed. {deployment?.publicUrl?"Open the site to verify public access.":"Public HTTPS not confirmed."}</p>:command?.status==="failed"?<p role="alert">Publication failed or needs reconciliation. {command.errorCode??""}</p>:command?.status==="canceled"?<p role="status">Publication canceled.</p>:<p>No active publication command reported.</p>}
+          {history?.pending&&!inProgress?<p role="status">An existing publication operation needs recovery.</p>:null}
+          {message?<p>{message}</p>:null}
+          {managementMessage?<p>{managementMessage}</p>:null}
+          {publishError?<p role="alert">{publishError}</p>:null}
+          {reason&&!inProgress?<p role="status">{reason}</p>:null}
+          {(history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"||publishError?.includes("BUILDER_V1_FEATURE_NOT_INCLUDED"))?<a className="underline" href={zoeBillingUrl(locale,"billing")}>View plans</a>:null}
+          {command?<p>Requested revision {command.sourceVersion}</p>:null}
+        </section>
+      </div>
+      <footer className={styles.footer}><button type="button" className="ui-btn-ide-ghost" disabled={!privateManagementAvailable||publishing||managing||checking||inProgress} onClick={()=>void refreshHistory()}>Refresh status</button><button type="button" className="zb-project-publish-button" disabled={blocked} onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}>{busy?"Publishing…":label}</button></footer>
+    </dialog>
+  </div>;
 }

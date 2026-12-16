@@ -78,19 +78,19 @@ describe("AI5E fresh verified creation approval",()=>{
 });
 
 describe("default local UI approval",()=>{
-  it("defaults on only for local TanStack editing and preserves opt-out and fresh-request fences",()=>{
+  it("defaults on for new TanStack editing and preserves fresh-request fences",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
     expect(shell).toContain('const defaultAutoApply=props.project.stackId === "tanstack-start-v1";');
-    expect(shell).toContain("const autoApplyStyles=preferencesReady?generationPreferences!.value.autoApply:defaultAutoApply;");
-    expect(shell).toContain("readZoeGenerationPreferences(proposalStorage(),projectId,defaultAutoApply)");
-    expect(shell).toContain('checked={backgroundActive?savedTaskList?.autoApplyRequested===true:autoApplyStyles}');
-    expect(shell).toContain('changeGenerationPreferences({autoApply:event.target.checked})');
+    expect(shell).toContain("const autoApplyStyles=defaultAutoApply;");
+    expect(shell).toContain("setGenerationProject(props.project.buildProjectId)");
+    expect(shell).not.toContain('checked={backgroundActive?savedTaskList?.autoApplyRequested===true:autoApplyStyles}');
+    expect(shell).not.toContain('changeGenerationPreferences({autoApply:event.target.checked})');
     expect(shell).toContain("autoApplyVerified:repair?automaticRepair&&autoRepairEnabledRef.current:autoApplyStyles");
     const submit=readFileSync(new URL("./zoeFreshEditorSubmission.ts",import.meta.url),"utf8");
     expect(submit).toContain("autoApplyVerified:attempt.durableAutoApplyVerified");
     expect(submit).toContain("GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED");
-    expect(shell).toContain("if(!preferencesReady||backgroundActive||pendingWatchHandoff||assistantRequestInFlight.current)return;");
-    expect(shell).toContain("if(!sourceApplyInFlightRef.current)changeGenerationPreferences({autoApply:event.target.checked})");
+    expect(shell).toContain('if (pendingWatchHandoff || savedHeadSyncPending || (props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))');
+    expect(shell).toContain("const preferencesReady=generationProject===props.project.buildProjectId;");
     expect(shell).toContain('if(error.status===401)setAssistantAuthNeeded(true)');
     expect(mayAutoApplyPresentationEdit({...input,enabled:false})).toBe(false);
   });

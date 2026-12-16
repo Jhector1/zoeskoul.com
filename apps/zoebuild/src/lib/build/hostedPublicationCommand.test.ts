@@ -186,3 +186,13 @@ test("a newer saved revision queues an exact eligible replacement and archives t
  assert.equal(h.publish.mock.calls.length,1);
  await advanceHostedPublication(client);assert.equal(h.publish.mock.calls[1]?.[7],previous);assert.equal(row?.status,"succeeded");
 });
+
+test("reads the actual persisted production stages while work is running",async()=>{
+ await enqueueHostedPublication(client,s);
+ assert.equal((await readHostedPublicationCommand(client,s))?.phase,null);
+ h.compile.mockImplementationOnce(async()=>{assert.equal((await readHostedPublicationCommand(client,s))?.phase,"PRODUCTION_BUILD");return execution;});
+ h.stage.mockImplementationOnce(async()=>{assert.equal((await readHostedPublicationCommand(client,s))?.phase,"ARTIFACT_STORAGE");return ref;});
+ h.publish.mockImplementationOnce(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{assert.equal((await readHostedPublicationCommand(client,s))?.phase,"HOSTED_RUNTIME");await dependencies(new AbortController().signal);return {state:"completed",operation:{operationId},generation:_generation+1n};});
+ await advanceHostedPublication(client);
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"succeeded");assert.equal((await readHostedPublicationCommand(client,s))?.phase,null);
+});
