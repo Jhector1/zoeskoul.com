@@ -1528,7 +1528,8 @@ def selftest():
     import activation,rehearsal,migration_authority,cutover_operations,runner_admission,coordinator_peer,hosting_upgrade,cutover_coordinator
     import pre_migration_recovery, application_update, application_update_activation
     import migration_key_configuration, initial_journal_migration, baseline_inventory
-    baseline_inventory.selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
+    import v1_release_plan
+    v1_release_plan.selftest();baseline_inventory.selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
     initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
     m=manifest(HERE/'release-v1.json');c.configure(m);c.selftest();c.profile_self_test();catalog.selftest();subprocess.run([sys.executable,'-B',str(retention_source()),'--self-test'],check=True)
     with tempfile.TemporaryDirectory() as work:
@@ -1572,6 +1573,9 @@ def selftest():
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
 def main():
+    if sys.argv[1:2]==['v1-release-plan']:
+        import v1_release_plan
+        v1_release_plan.main(sys.modules[__name__],sys.argv[2:]);return
     if sys.argv[1:2]==['credit-price-review']:
         parser=argparse.ArgumentParser(prog='deploy.sh credit-price-review')
         parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')

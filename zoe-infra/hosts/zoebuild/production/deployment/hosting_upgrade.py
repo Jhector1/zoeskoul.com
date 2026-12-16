@@ -21,6 +21,9 @@ def sync_dir(p):
 def safe_file(p,owners):
     s=p.lstat();need(stat.S_ISREG(s.st_mode) and not p.is_symlink() and s.st_uid in owners and not s.st_mode&0o022 and s.st_nlink==1,'HOSTING_UPGRADE_FILE_SCOPE:'+p.name);return s
 
+rewrite_control_keys=activation.rewrite_control_keys
+
+
 def changes(details,policy,unit,auth):
     """Exact old hashes and exactly the intended text substitutions."""
     need(sha(policy)==details['old_policy_sha256'] and sha(unit)==details['gateway_unit_sha256'] and sha(auth)==details['authorized_keys_sha256'],'HOSTING_UPGRADE_CONFIG_DRIFT')
@@ -29,8 +32,7 @@ def changes(details,policy,unit,auth):
     oldp=json.loads(policy);newp=details['candidate_policy'];need(set(oldp)==set(newp) and oldp['image']==details['old_runtime'] and newp['image']==details['new_runtime'] and {k:v for k,v in oldp.items() if k not in ('image','revision')}=={k:v for k,v in newp.items() if k not in ('image','revision')},'HOSTING_UPGRADE_POLICY_SCOPE')
     u=unit.decode('utf-8');w='WorkingDirectory='+old+'\n';x='ExecStart=/usr/bin/python3 -B '+old+'/production_gateway.py\n';need(u.count(w)==1 and u.count(x)==1,'HOSTING_UPGRADE_UNIT_SCOPE')
     u=u.replace(w,'WorkingDirectory='+new+'\n').replace(x,x.replace(old,new)).encode()
-    a=auth.decode('utf-8');cmd=f'command="/usr/bin/python3 -B {old}/production_hosted_control.py --ssh"';lines=[v for v in a.splitlines() if v.strip() and not v.lstrip().startswith('#')];need(len(lines)==1 and a.count(cmd)==1 and cmd in lines[0] and bool(re.search(r'(?:^|,)restrict(?:,|\s)',lines[0])),'HOSTING_UPGRADE_SSH_SCOPE')
-    a=a.replace(cmd,cmd.replace(old,new)).encode()
+    a=rewrite_control_keys(auth,old,new)
     need(sha(u)==details['candidate_gateway_unit_sha256'] and sha(a)==details['candidate_authorized_keys_sha256'],'HOSTING_UPGRADE_CANDIDATE_HASH')
     return {'policy':(json.dumps(newp,sort_keys=True,indent=2)+'\n').encode(),'unit':u,'authorized_keys':a}
 
@@ -288,7 +290,7 @@ def prepare_admitted_plan(c,m,bundle,settings):
     for path,owners in ((POLICY,(0,)),(UNIT,(0,)),(auth,(0,p.pw_uid))):safe_file(path,owners)
     policy,unit,keys=POLICY.read_bytes(),UNIT.read_bytes(),auth.read_bytes();original=json.loads(policy)
     need(original['hostname']==m['HOSTS']['infra'][1] and original['publicDomain']==m['HOSTING_DOMAIN'],'HOSTING_ROUTINE_POLICY_IDENTITY')
-    details={'upgrade_mode':'admission-only-controller','old_controller':old,'new_controller':new,'old_controller_pins':old_pins,'controller_pins':pins,'old_runtime':original['image'],'new_runtime':original['image'],'candidate_policy':dict(original,resourceBudget=settings['resourceBudget']),'old_policy_sha256':sha(policy),'gateway_unit_sha256':sha(unit),'authorized_keys_sha256':sha(keys),'candidate_gateway_unit_sha256':sha(unit.replace(old.encode(),new.encode())),'candidate_authorized_keys_sha256':sha(keys.replace(old.encode(),new.encode())),'admission_snapshot':snapshot}
+    details={'upgrade_mode':'admission-only-controller','old_controller':old,'new_controller':new,'old_controller_pins':old_pins,'controller_pins':pins,'old_runtime':original['image'],'new_runtime':original['image'],'candidate_policy':dict(original,resourceBudget=settings['resourceBudget']),'old_policy_sha256':sha(policy),'gateway_unit_sha256':sha(unit),'authorized_keys_sha256':sha(keys),'candidate_gateway_unit_sha256':sha(unit.replace(old.encode(),new.encode())),'candidate_authorized_keys_sha256':sha(rewrite_control_keys(keys,old,new)),'admission_snapshot':snapshot}
     admitted_only_changes(details,policy,unit,keys);bundle_files(bundle,{**m,'BUNDLE_SHA':settings['bundle_sha256']},details)
     gateway_ready(c,m,{**details,'new_controller':old});assert_admitted_only(c,m,snapshot)
     return details
@@ -523,6 +525,14 @@ def selftest():
         raise AssertionError('HOSTING_EXPECTED_REJECTION')
     for d in (dict(detail,new_controller='/tmp/evil'),dict(detail,candidate_policy=dict(detail['candidate_policy'],maxCandidates=999)),dict(detail,candidate_authorized_keys_sha256='f'*64),dict(detail,candidate_gateway_unit_sha256='f'*64),dict(detail,old_policy_sha256='f'*64)):reject(lambda:changes(d,po,u,a))
     reject(lambda:changes(detail,po,u,a+b'changed'))
+    renewal=(f'restrict,command="/usr/bin/python3 -B {old}/production_hosted_control.py --ssh-renewal" ssh-ed25519 renewal-fixture\n').encode()
+    both=a+renewal;want=both.replace(old.encode(),new.encode())
+    assert rewrite_control_keys(both,old,new)==want
+    dual=dict(detail,authorized_keys_sha256=sha(both),candidate_authorized_keys_sha256=sha(want))
+    assert changes(dual,po,u,both)['authorized_keys']==want
+    for invalid in (renewal,a+a,a+renewal.replace(b'renewal-fixture',b'public-key'),a+renewal.replace(b'--ssh-renewal',b'--ssh-other'),a+renewal.replace(b'restrict,',b''),a+renewal.replace(old.encode(),new.encode())):
+        reject(lambda:rewrite_control_keys(invalid,old,new))
+    print('HOSTING_DUAL_FORCED_KEY_SELF_TEST=PASS (2 valid scopes, 6 negative cases; no host access)')
     from unittest.mock import patch
     with patch('subprocess.run') as run:reject(lambda:switch(None,{}, {},P('/unused'),lambda:need(False,'FENCE_REQUIRED'),lambda *_:None));assert not run.called
     budget={'memoryMiB':4096,'cpuMillis':6000,'pids':1000,'reserveMemoryMiB':1024,'reserveDiskMiB':5120,'reserveInodes':1024}

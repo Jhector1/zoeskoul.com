@@ -18,6 +18,23 @@ def check_state(s,role,id,revision):
     need(s.get('role')==role and s.get('run_id')==id and s.get('release')==revision and s.get('status')=='prepared' and s.get('current')=='activation-not-authorized','PREPARED_JOURNAL_IDENTITY')
     need(set(s.get('phases',{}))==expected and all(v.get('status')=='passed' for v in s['phases'].values()),'PREPARED_PHASES_INCOMPLETE')
     need(isinstance(s['phases']['backup'].get('evidence'),str),'PREPARED_BACKUP_MISSING')
+def rewrite_control_keys(auth,old,new):
+    need(all(isinstance(x,str) and re.fullmatch(r'/opt/zoebuild-hosting-[a-f0-9]{16}',x) for x in (old,new)) and old!=new,'HOSTING_UPGRADE_CONTROLLER_SCOPE')
+    text=auth.decode('utf-8');seen=set();keys=set();result=[]
+    for line in text.splitlines(keepends=True):
+        if not line.strip() or line.lstrip().startswith('#'):
+            result.append(line);continue
+        # No extra permissions/options, unknown commands, duplicate roles or
+        # shared keys. Preserve byte-for-byte comments and newline formatting.
+        pattern=r'(restrict,command="/usr/bin/python3 -B '+re.escape(old)+r'/production_hosted_control[.]py (--ssh(?:-renewal)?)"|command="/usr/bin/python3 -B '+re.escape(old)+r'/production_hosted_control[.]py (--ssh(?:-renewal)?)",restrict)([ \t]+ssh-ed25519[ \t]+([A-Za-z0-9+/=_-]+)(?:[ \t]+[^\r\n]*)?)(\r?\n)?'
+        match=re.fullmatch(pattern,line);need(match is not None,'HOSTING_UPGRADE_SSH_SCOPE')
+        role=match.group(2) or match.group(3);key=match.group(5)
+        need(role not in seen and key not in keys,'HOSTING_UPGRADE_SSH_DUPLICATE')
+        seen.add(role);keys.add(key);result.append(line.replace(old,new,1))
+    need('--ssh' in seen and seen<= {'--ssh','--ssh-renewal'},'HOSTING_UPGRADE_SSH_SCOPE')
+    return ''.join(result).encode('utf-8')
+
+
 def overlay(service,ref):return {'services':{service:{'image':ref,'pull_policy':'never'}}}
 def check_overlay(base,actual,service,ref):
     wanted=copy.deepcopy(base);wanted['services'][service].update(image=ref,pull_policy='never')
@@ -457,8 +474,7 @@ def hosting_plan(c,m,d):
         need(all(c.file_digest(targetpath/P(n).name)==h for n,h in pins.items()),'CONTROLLER_TARGET_DRIFT')
     # Preserve the original key and all options; do not output or store key material.
     auth=P(p.pw_dir)/'.ssh/authorized_keys';s=auth.lstat();need(stat.S_ISREG(s.st_mode) and not auth.is_symlink() and s.st_uid in (0,p.pw_uid) and not s.st_mode&0o022,'HOSTING_AUTHORIZED_KEYS_UNSAFE')
-    text=auth.read_bytes().decode('utf-8');lines=[x for x in text.splitlines() if x.strip() and not x.lstrip().startswith('#')];cmd=f'command="/usr/bin/python3 -B {wd}/production_hosted_control.py --ssh"';need(len(lines)==1 and cmd in lines[0] and bool(re.search(r'(?:^|,)restrict(?:,|\s)',lines[0])) and text.count(cmd)==1,'HOSTING_FORCED_COMMAND_SCOPE')
-    updated=text.replace(cmd,cmd.replace(wd,target));u=unit.read_bytes().decode('utf-8');w='WorkingDirectory='+wd;x='ExecStart=/usr/bin/python3 -B '+wd+'/production_gateway.py';need(u.count(w+'\n')==1 and u.count(x+'\n')==1,'GATEWAY_UNIT_COMMAND_SCOPE')
+    text=auth.read_bytes().decode('utf-8');updated=rewrite_control_keys(text.encode(),wd,target).decode('utf-8');u=unit.read_bytes().decode('utf-8');w='WorkingDirectory='+wd;x='ExecStart=/usr/bin/python3 -B '+wd+'/production_gateway.py';need(u.count(w+'\n')==1 and u.count(x+'\n')==1,'GATEWAY_UNIT_COMMAND_SCOPE')
     new_unit=u.replace(w+'\n','WorkingDirectory='+target+'\n').replace(x+'\n',x.replace(wd,target)+'\n');new_policy=dict(old,image=m['IMAGES']['runtime'],revision=m['SHA'])
     ex,ed=rootless(c,'zoebuild-exec');need(ex.pw_uid!=p.pw_uid,'EXECUTOR_UID_COLLISION');snap=c.snapshot(ed)
     print('HOSTING_CONTROLLER_SWITCH_PLAN=PASS',flush=True)

@@ -114,11 +114,15 @@ def routine_sql(plan,roles):
     need(isinstance(roles,list) and bool(roles) and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in roles),'ROUTINE_RUNTIME_ROLE_FORMAT')
     base=SQL.split(" has_language_privilege",1)[0]
     predicates=["has_schema_privilege(current_user,'public','USAGE')", "has_schema_privilege(current_user,'public','CREATE')"]
-    for table,cols in plan['added_columns'].items():
+    added=app.migration_added_column_names(plan)
+    for table,cols in added.items():
         rel='public."'+table+'"'
         predicates.append("COALESCE((SELECT pg_has_role(current_user,relowner,'USAGE') FROM pg_class WHERE oid=to_regclass('"+rel+"') AND relkind='r'),false)")
         for col in cols:
             predicates.append("NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('"+rel+"') AND attname='"+col+"' AND NOT attisdropped)")
+    for table in plan.get('altered_tables',[]):
+        rel='public."'+table+'"'
+        predicates.append("COALESCE((SELECT pg_has_role(current_user,relowner,'USAGE') FROM pg_class WHERE oid=to_regclass('"+rel+"') AND relkind='r'),false)")
     for table in plan['reference_tables']:
         predicates.append("COALESCE(has_table_privilege(current_user,to_regclass('public.\""+table+"\"'),'REFERENCES'),false)")
     for table in plan.get('widened_columns',{}):
@@ -134,7 +138,7 @@ def routine_sql(plan,roles):
     # broad grants, credential disclosure or test DDL on the live database.
     for role in roles:
         predicates.append("to_regrole('"+role+"') IS NOT NULL")
-        for table in plan['added_columns']:
+        for table in added:
             for priv in ('SELECT','INSERT','UPDATE','DELETE'):
                 predicates.append("COALESCE(has_table_privilege('"+role+"',to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")
         if plan['created_tables']:

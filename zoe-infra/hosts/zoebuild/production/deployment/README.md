@@ -1110,3 +1110,43 @@ environment fields. Mount presence does not prove the provider can create or
 remove a hostname. Do not enable the policy until the remaining renewal and
 canonical activation prerequisites are complete. Finish with an entitled
 owned test domain, real DNS ownership, TLS, route/redirect, and removal tests.
+
+### Reviewed V1 release plan and live preflight
+
+Use `deploy.sh v1-release-plan` before the consolidated application build or
+staging, with the actual running ZoeBuild application revision and the exact
+clean candidate commit. The adapter reviews only the pinned Dec 14–15 V1
+migration tail; the existing stage/prepare coordinator still verifies Git,
+image SQL bytes, the live ledger, migration authority and isolated backup
+rehearsal independently. No migration SQL, grant writes or service changes
+are performed by this command. The plan file is created exclusively, not
+replaced, and is not an approval receipt.
+
+```bash
+deploy.sh v1-release-plan "$BASELINE_MANIFEST" \
+  --baseline-revision "$RUNNING_APP_REVISION" \
+  --release-sha "$RELEASE_SHA" --output "$PLAN_FILE"
+```
+
+It prints exact workload counts without customer identifiers, the applied
+migration count and the pending SQL name/checksum list. A database ahead of
+its running application image is a distinct blocked condition; do not edit the
+plan or try a direct Prisma deploy to make that check pass. The schema-3 plan
+extends the existing typed schema-2 gate with reviewed NOT NULL boolean
+columns and literal default values, and existing tables needing DDL ownership
+for index or constraint changes. Both migration paths verify pre-existing row
+fingerprints and the new boolean schema/default/backfill independently.
+Existing schema-1 and schema-2 plans retain their contract. Newly created
+tables are pinned by their migration bytes and must be empty after rehearsal.
+
+Controller-only upgrade planning and replay share one strict forced-command
+rewriter for the existing `--ssh` key and optional `--ssh-renewal` key. It
+preserves comments and key material, rejects unrecognized options, duplicate
+roles/keys and extra commands, and changes only the immutable controller path.
+It does not enroll keys or change the renewal owner. The current routine
+retained-publication activation prohibition remains authoritative.
+
+A successful preflight and image build permits staging only. Live independent
+renewal enrollment/handoff, Shared Web replacement, real provider acceptance
+and reviewed commercial activation remain separate gates. No command here
+can authorize them or bypass retained publications.

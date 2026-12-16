@@ -147,9 +147,10 @@ def routine_preservation_sql(plan):
     # Compare pre-existing values only; new nullable fields are verified separately.
     import application_update as app
     app.migration_plan(plan,plan['release'])
-    tables=sorted(set(plan['added_columns'])|set(plan['reference_tables'])|set(plan.get('widened_columns',{}))|set(plan.get('preserve_tables',[]))| (set(plan.get('created_triggers',{}))-set(plan['created_tables'])))
+    added=app.migration_added_column_names(plan)
+    tables=sorted(set(added)|set(plan.get('altered_tables',[]))|set(plan['reference_tables'])|set(plan.get('widened_columns',{}))|set(plan.get('preserve_tables',[]))| (set(plan.get('created_triggers',{}))-set(plan['created_tables'])))
     def fingerprint(table,after):
-        cols=plan['added_columns'].get(table,[]);expr='to_jsonb(x)'
+        cols=added.get(table,[]);expr='to_jsonb(x)'
         if after and cols:expr+=' - ARRAY['+','.join("'"+x+"'" for x in cols)+']::text[]'
         return f"""SELECT json_build_object('count',count(*),'hash',md5(COALESCE(string_agg(h,'' ORDER BY h),''))) FROM (SELECT md5(({expr})::text) AS h FROM public."{table}" x) q"""
     pairs=[(fingerprint(t,False),fingerprint(t,True)) for t in tables]
@@ -203,6 +204,13 @@ def trigger_sql(table,name,fn=None):
 
 
 def routine_postconditions(query_fn,plan,require_empty):
+    for table,cols in plan.get('defaulted_boolean_columns',{}).items():
+        for col,value in cols.items():
+            literal='true' if value else 'false'
+            sql="SELECT count(*) FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid=to_regclass('public.\""+table+"\"') AND a.attname='"+col+"' AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull AND a.atttypid='pg_catalog.bool'::regtype AND pg_get_expr(d.adbin,d.adrelid)='"+literal+"'"
+            need(query_fn(sql)=='1','ROUTINE_MIGRATION_BOOLEAN_DEFAULT_SCHEMA')
+            if require_empty:
+                need(query_fn('SELECT count(*) FROM public."'+table+'" WHERE "'+col+'" IS DISTINCT FROM '+literal)=='0','ROUTINE_MIGRATION_BOOLEAN_DEFAULT_VALUES')
     for table,cols in plan.get('widened_columns',{}).items():
         for col in cols:need(query_fn(column_type_sql(table,col,'int8'))=='1','ROUTINE_MIGRATION_WIDENED_COLUMN')
     for table,triggers in plan.get('created_triggers',{}).items():
@@ -220,8 +228,9 @@ def routine_postconditions(query_fn,plan,require_empty):
 
 def routine_runtime_privileges(query_fn,plan,roles):
     need(isinstance(roles,list) and bool(roles) and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in roles),'ROUTINE_RUNTIME_ROLE_FORMAT')
+    import application_update as app
     for role in roles:
-        for table in sorted(set(plan['added_columns'])|set(plan['created_tables'])):
+        for table in sorted(set(app.migration_added_column_names(plan))|set(plan['created_tables'])):
             for priv in ('SELECT','INSERT','UPDATE','DELETE'):
                 need(query_fn("SELECT COALESCE(has_table_privilege('"+role+"',to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")=='t','ROUTINE_MIGRATION_RUNTIME_ACL')
 

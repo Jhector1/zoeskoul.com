@@ -189,21 +189,26 @@ def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode
 
 def migration_plan(value,revision):
     keys={'schema','baseline_revision','release','baseline_inventory_sha256','candidate_inventory_sha256','pending','added_columns','created_tables','reference_tables'}
-    need(isinstance(value,dict) and type(value.get('schema')) is int and value['schema'] in (1,2) and set(value)==(keys if value['schema']==1 else keys|{'widened_columns','created_triggers','policy_transitions','preserve_tables'}) and value['release']==revision and isinstance(value['baseline_revision'],str) and REV.fullmatch(value['baseline_revision']) and value['baseline_revision']!=revision,'UPDATE_MIGRATION_PLAN_SCOPE')
+    need(isinstance(value,dict) and type(value.get('schema')) is int and value['schema'] in (1,2,3) and set(value)==(keys if value['schema']==1 else keys|{'widened_columns','created_triggers','policy_transitions','preserve_tables'}|({'defaulted_boolean_columns','altered_tables'} if value['schema']==3 else set())) and value['release']==revision and isinstance(value['baseline_revision'],str) and REV.fullmatch(value['baseline_revision']) and value['baseline_revision']!=revision,'UPDATE_MIGRATION_PLAN_SCOPE')
     need(all(isinstance(value[k],str) and HEX.fullmatch(value[k]) for k in ('baseline_inventory_sha256','candidate_inventory_sha256')) and value['baseline_inventory_sha256']!=value['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PINS')
     pending=value['pending'];need(isinstance(pending,list) and 0<len(pending)<=32 and all(isinstance(x,dict) and set(x)=={'name','sha256'} and isinstance(x['name'],str) and re.fullmatch(r'[0-9]{14}_[A-Za-z0-9_]+',x['name']) and isinstance(x['sha256'],str) and HEX.fullmatch(x['sha256']) for x in pending),'UPDATE_MIGRATION_PENDING_FORMAT')
     names=[x['name'] for x in pending];need(names==sorted(set(names)),'UPDATE_MIGRATION_PENDING_ORDER')
     def identifiers(xs):return isinstance(xs,list) and len(xs)<=64 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in xs) and xs==sorted(set(xs))
     cols=value['added_columns'];need(isinstance(cols,dict) and identifiers(sorted(cols)) and all(identifiers(xs) and xs for xs in cols.values()),'UPDATE_MIGRATION_COLUMN_SCOPE')
-    need(identifiers(value['created_tables']) and identifiers(value['reference_tables']) and not set(value['created_tables'])&(set(cols)|set(value['reference_tables'])) and bool(cols or value['created_tables']),'UPDATE_MIGRATION_TABLE_SCOPE')
-    if value['schema']==2:
+    need(identifiers(value['created_tables']) and identifiers(value['reference_tables']) and not set(value['created_tables'])&(set(cols)|set(value['reference_tables'])) and bool(cols or value['created_tables'] or value.get('defaulted_boolean_columns') or value.get('altered_tables')),'UPDATE_MIGRATION_TABLE_SCOPE')
+    if value['schema']==3:
+        defaults=value['defaulted_boolean_columns']
+        need(isinstance(defaults,dict) and identifiers(sorted(defaults)) and all(isinstance(v,dict) and v and identifiers(sorted(v)) and all(type(x) is bool for x in v.values()) for v in defaults.values()),'UPDATE_MIGRATION_BOOLEAN_DEFAULT_SCOPE')
+        need(identifiers(value['altered_tables']) and not set(value['altered_tables'])&set(value['created_tables']),'UPDATE_MIGRATION_ALTERED_TABLE_SCOPE')
+        need(not set(defaults)&set(value['created_tables']) and all(not set(v)&set(cols.get(t,[])) for t,v in defaults.items()),'UPDATE_MIGRATION_BOOLEAN_DEFAULT_OVERLAP')
+    if value['schema'] in (2,3):
         widened=value['widened_columns'];triggers=value['created_triggers'];transitions=value['policy_transitions'];preserve=value['preserve_tables']
         need(identifiers(preserve) and not set(preserve)&set(value['created_tables']),'UPDATE_MIGRATION_PRESERVE_SCOPE')
         need(isinstance(widened,dict) and identifiers(sorted(widened)) and all(isinstance(v,list) and identifiers(v) and v for v in widened.values()),'UPDATE_MIGRATION_WIDENED_SCOPE')
-        need(not set(widened)&set(value['created_tables']) and all(not set(v)&set(cols.get(t,[])) for t,v in widened.items()),'UPDATE_MIGRATION_WIDENED_OVERLAP')
+        need(not set(widened)&set(value['created_tables']) and all(not set(v)&(set(cols.get(t,[]))|set(value.get('defaulted_boolean_columns',{}).get(t,{}))) for t,v in widened.items()),'UPDATE_MIGRATION_WIDENED_OVERLAP')
         need(isinstance(triggers,dict) and identifiers(sorted(triggers)) and all(isinstance(v,dict) and identifiers(sorted(v)) and v and all(isinstance(fn,str) and identifiers([fn]) for fn in v.values()) for v in triggers.values()),'UPDATE_MIGRATION_TRIGGER_SCOPE')
         need(isinstance(transitions,list) and len(transitions)<=16,'UPDATE_MIGRATION_POLICY_SCOPE')
-        if transitions:need(not {'PlatformCapabilityPolicyRevision','PlatformCapabilityPolicyHead'}&(set(preserve)|set(cols)|set(value['reference_tables'])|set(widened)|set(triggers)|set(value['created_tables'])),'UPDATE_MIGRATION_POLICY_PRESERVATION_OVERLAP')
+        if transitions:need(not {'PlatformCapabilityPolicyRevision','PlatformCapabilityPolicyHead'}&(set(preserve)|set(cols)|set(value.get('defaulted_boolean_columns',{}))|set(value.get('altered_tables',[]))|set(value['reference_tables'])|set(widened)|set(triggers)|set(value['created_tables'])),'UPDATE_MIGRATION_POLICY_PRESERVATION_OVERLAP')
         seen=set();products=set()
         for row in transitions:
             need(isinstance(row,dict) and set(row) in ({'product','id','published_by','patch'},{'product','id','published_by','configuration'}),'UPDATE_MIGRATION_POLICY_FIELDS')
@@ -215,6 +220,15 @@ def migration_plan(value,revision):
                 patch=row['patch'];need(isinstance(patch,list) and 0<len(patch)<=32 and all(isinstance(v,dict) and set(v)=={'path','value'} and isinstance(v['path'],list) and 0<len(v['path'])<=8 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',k) for k in v['path']) and type(v['value']) is bool for v in patch),'UPDATE_MIGRATION_POLICY_PATCH')
             products.add(row['product'])
     return value
+
+
+def migration_added_column_names(plan):
+    # Both nullable and reviewed NOT NULL boolean defaults are new fields,
+    # excluded from the existing-row fingerprint and checked independently.
+    result={t:list(cols) for t,cols in plan['added_columns'].items()}
+    for table,cols in plan.get('defaulted_boolean_columns',{}).items():
+        result[table]=sorted(set(result.get(table,[]))|set(cols))
+    return result
 
 
 def validate_migration_inventories(plan,old,new):
