@@ -140,6 +140,13 @@ def listener(c,p,processes):
         same(c,p);yield s
 
 
+def unknown_host_request(domain):
+    # The production streaming handler requires HTTP/1.1 even for a missing
+    # canonical route. HTTP/1.0 would return 505 before checking admission.
+    host='zb-origin-check-'+secrets.token_hex(12)+'.'+domain
+    return ('GET / HTTP/1.1\r\nHost: '+host+'\r\nConnection: close\r\n\r\n').encode('ascii')
+
+
 def probe(c,p,processes,domain):
     # Prove which process accepted the real TCP connection, then issue only a
     # random unallocated Host request. Never invoke customer application code.
@@ -150,8 +157,7 @@ def probe(c,p,processes,domain):
             same(c,p);fds=fd_map(p['pid'])
             if any(r['state']=='01' and r['remote']=='0100007F' and r['remote_port']==remote and r['inode'] in fds for r in tcp_rows()):break
             need(time.monotonic()<deadline,'GATEWAY_SELECTED_PROCESS_NOT_ACCEPTING');time.sleep(.02)
-        host='zb-origin-check-'+secrets.token_hex(12)+'.'+domain
-        s.sendall(('GET / HTTP/1.0\r\nHost: '+host+'\r\nConnection: close\r\n\r\n').encode('ascii'))
+        s.sendall(unknown_host_request(domain))
         response=s.makefile('rb');status=response.readline(256);response.close()
         need(re.fullmatch(rb'HTTP/1\.[01] 404 [^\r\n]*\r\n',status),'GATEWAY_UNKNOWN_HOST_NOT_DENIED')
     group(c,processes)

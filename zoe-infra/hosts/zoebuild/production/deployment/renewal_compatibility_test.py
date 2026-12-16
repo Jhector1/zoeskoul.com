@@ -99,12 +99,33 @@ def run(archive,output):
                         try:
                             get();self.dispatch(new_control,self.grant());get();self.owner='independent';self.dispatch(new_control,self.grant(),True);get();self.owner='worker';self.dispatch(new_control,self.grant());get()
                         finally:server.shutdown();t.join(2)
-        result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Compatibility));need(result.wasSuccessful() and result.testsRun==5,'COMPATIBILITY_TEST_FAILED')
+            def test_streaming_gateway_unknown_host_probe(self):
+                import socket,threading
+                from renewal_gateway_transition import unknown_host_request
+                from unittest.mock import Mock
+                for http,routes in ((old_http,self.old_routes),(new_http,self.new_routes)):
+                    with self.subTest(gateway=http.__name__):
+                        fetch=Mock(side_effect=AssertionError('unallocated host must never reach application'))
+                        stream=Mock(side_effect=AssertionError('unallocated host must never reach relay'))
+                        with http.Gateway(('127.0.0.1',0),{},fetch=fetch,lookup=routes.lookup,guard=routes.guard,application_http=True,public_domain=self.f.domain,host_parser=routes.resolve,stream_fetch=stream,request_host_parser=routes.resolve_request) as server:
+                            t=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);t.start()
+                            try:
+                                request=unknown_host_request(self.f.domain)
+                                def status(raw):
+                                    with socket.create_connection(('127.0.0.1',server.server_port),timeout=3) as client:
+                                        client.sendall(raw)
+                                        with client.makefile('rb') as response:
+                                            line=response.readline(256);response.read();return line
+                                self.assertRegex(status(request.replace(b'HTTP/1.1',b'HTTP/1.0',1)),rb'^HTTP/1\.[01] 505 ')
+                                self.assertRegex(status(request),rb'^HTTP/1\.[01] 404 ')
+                                fetch.assert_not_called();stream.assert_not_called()
+                            finally:server.shutdown();t.join(2)
+        result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Compatibility));need(result.wasSuccessful() and result.testsRun==6,'COMPATIBILITY_TEST_FAILED')
     receipt={'schema':1,'predecessor':predecessor,'candidate':candidate,'canonical_transition':'passed','old_controller_revocation_required':True,'paired_domains_require_gateway_upgrade':True}
     if output is not None:
         fd=os.open(output,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
         with os.fdopen(fd,'w') as f:json.dump(receipt,f,sort_keys=True,indent=2);f.write('\n')
-    print('OCCUPIED_RENEWAL_COMPATIBILITY=PASS TESTS=5 NO_HOST_ACCESS=YES')
+    print('OCCUPIED_RENEWAL_COMPATIBILITY=PASS TESTS=6 NO_HOST_ACCESS=YES')
     print('PREDECESSOR_CLOSURE_SHA256='+sha(json.dumps(predecessor,sort_keys=True,separators=(',',':')).encode()))
     print('CANDIDATE_CLOSURE_SHA256='+sha(json.dumps(candidate,sort_keys=True,separators=(',',':')).encode()))
 
