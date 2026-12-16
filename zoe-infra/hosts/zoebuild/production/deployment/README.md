@@ -1074,3 +1074,39 @@ Compose, install the controller, enroll keys, change ownership, or bypass
 The canonical deployment still needs reviewed DB/SSH credential enrollment,
 controller installation, verified cross-host coverage, transfer/rollback
 transactions and retained-service verification across normal updates.
+
+### V1 custom-domain protected enrollment
+
+Reuse `update-media-provision` with `--media-secret-kind custom-domain`. The
+private local mode-0600 JSON contains exactly `zoneId` and `apiToken`. Use
+one dedicated zone-scoped SSL and Certificates Edit credential; do not grant
+account-wide permissions. The existing canonical Cloudflare SaaS adapter
+reviews that token's inventory access in
+the pinned zone and the active `connect.zoebuild.site` fallback before SCP.
+The private JSON is installed with the same no-rotation, deployment-lock,
+protected-parent and atomic no-overwrite rules as R2 credentials. No secret
+values are passed in argv or emitted in reports. This is read-only provider
+evidence; it does not establish mutation privileges, Worker routing or TLS.
+
+```bash
+deploy.sh update-media-provision "$BASELINE_MANIFEST" \
+  --media-secret-kind custom-domain --media-secret-file "$PRIVATE_FILE"
+```
+
+After the reviewed Cloudflare routing and live canary prerequisites have
+been checked, a reviewed application runtime policy may include
+`"custom_domains": true`. The canonical update adds a read-only bind to
+editor Web only, sets the provider review/target there, and sets the non-secret
+route projection flag in the generation worker. The independent renewal
+service must receive the same flag separately through its eventual reviewed
+enrollment. No Cloudflare token is passed to the worker, private authority,
+Runner or independent renewal. The production provider reads the protected
+file; a nonempty environment credential (including the single-token env
+name or the old pair) is rejected, not silently preferred. Read-only provider
+instances cannot create or delete hostnames even though the token is shared. Existing live Compose drift is still refused.
+
+Inventory reports `custom_domain_protected_mount` separately from legacy
+environment fields. Mount presence does not prove the provider can create or
+remove a hostname. Do not enable the policy until the remaining renewal and
+canonical activation prerequisites are complete. Finish with an entitled
+owned test domain, real DNS ownership, TLS, route/redirect, and removal tests.

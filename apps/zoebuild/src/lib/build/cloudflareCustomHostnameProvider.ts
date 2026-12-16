@@ -1,6 +1,9 @@
 import "server-only";
 
 import {isIP} from "node:net";
+import {closeSync,constants,fstatSync,openSync,readSync} from "node:fs";
+import {homedir} from "node:os";
+import {join} from "node:path";
 
 const API="https://api.cloudflare.com/client/v4";
 const ZONE=/^[a-f0-9]{32}$/;
@@ -16,7 +19,7 @@ export type CloudflareCustomHostname=Readonly<{
   ownership:CustomHostnameValidationRecord|null;
   certificateValidation:readonly CustomHostnameValidationRecord[];
 }>;
-export type CloudflareCustomHostnameConfig=Readonly<{zoneId:string;readToken:string;writeToken?:string;cnameTarget:string}>;
+export type CloudflareCustomHostnameConfig=Readonly<{zoneId:string;apiToken:string;allowWrites:boolean;cnameTarget:string}>;
 
 function hostname(value:string){
   if(value.length<4||value.length>253||value!==value.toLowerCase()||value.endsWith(".")||isIP(value)!==0)return false;
@@ -49,17 +52,43 @@ function parseResult(value:unknown,expected?:string):CloudflareCustomHostname{
   return Object.freeze({id:v.id,hostname:v.hostname,status:v.status,sslStatus:s.status,ownership,certificateValidation:Object.freeze(certificateValidation)});
 }
 function token(name:string,value:string|undefined){if(!value||!TOKEN.test(value))throw Error(name);return value;}
+/** Production credentials are provisioned once by canonical ZoeInfra and
+ * mounted read-only into the editor only. A malformed file never falls back
+ * to process environment. Injected environments remain a pure test seam. */
+export function readCustomHostnameCredentialFile(path:string):{zoneId:string;apiToken:string}{
+  let fd:number|undefined;
+  try{
+    fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const st=fstatSync(fd);
+    if(!st.isFile()||(st.mode&0o777)!==0o600||st.nlink!==1||st.size<1||st.size>4096||typeof process.getuid!=="function"||st.uid!==process.getuid())throw Error("invalid");
+    const bytes=Buffer.alloc(4097);let length=0;
+    while(length<bytes.length){const n=readSync(fd,bytes,length,bytes.length-length,null);if(!n)break;length+=n;}
+    if(length!==st.size||length>4096)throw Error("invalid");
+    const v:unknown=JSON.parse(bytes.subarray(0,length).toString("utf8"));
+    if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).sort().join(",")!=="apiToken,zoneId")throw Error("invalid");
+    const {zoneId,apiToken}=v as Record<string,unknown>;
+    if(typeof zoneId!=="string"||!ZONE.test(zoneId)||typeof apiToken!=="string"||!TOKEN.test(apiToken))throw Error("invalid");
+    return {zoneId,apiToken};
+  }catch{throw Error("CUSTOM_DOMAIN_SECRET_FILE_INVALID");}
+  finally{if(fd!==undefined)closeSync(fd);}
+}
 export function cloudflareCustomHostnameConfig(env:Readonly<Record<string,string|undefined>>=process.env,write=false):CloudflareCustomHostnameConfig{
-  if(env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED!=="1"||env.ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW!==REVIEW||!ZONE.test(env.CLOUDFLARE_ZONE_ID??"")||env.ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET!=="connect.zoebuild.site")throw Error("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
-  const readToken=token("CUSTOM_DOMAIN_READ_TOKEN_UNAVAILABLE",env.CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN);
-  const writeToken=write?token("CUSTOM_DOMAIN_WRITE_TOKEN_UNAVAILABLE",env.CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN):undefined;
-  if(writeToken&&writeToken===readToken)throw Error("CUSTOM_DOMAIN_TOKEN_SCOPE_NOT_SEPARATED");
-  return {zoneId:env.CLOUDFLARE_ZONE_ID!,readToken,...(writeToken?{writeToken}:{}),cnameTarget:env.ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET};
+  if(env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED!=="1"||env.ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW!==REVIEW||env.ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET!=="connect.zoebuild.site")throw Error("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
+  if(env===process.env&&env.NODE_ENV==="production"){
+    if([env.CLOUDFLARE_ZONE_ID,env.CLOUDFLARE_CUSTOM_HOSTNAME_API_TOKEN,env.CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN,env.CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN].some(Boolean))throw Error("CUSTOM_DOMAIN_LEGACY_ENV_CONFLICT");
+    const c=readCustomHostnameCredentialFile(join(homedir(),".zoeskoul","secrets","zoebuild-custom-domain.json"));
+    return {...c,allowWrites:write,cnameTarget:env.ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET};
+  }
+  if(!ZONE.test(env.CLOUDFLARE_ZONE_ID??""))throw Error("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
+  if(env.CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN||env.CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN)throw Error("CUSTOM_DOMAIN_LEGACY_ENV_CONFLICT");
+  const apiToken=token("CUSTOM_DOMAIN_API_TOKEN_UNAVAILABLE",env.CLOUDFLARE_CUSTOM_HOSTNAME_API_TOKEN);
+  return {zoneId:env.CLOUDFLARE_ZONE_ID!,apiToken,allowWrites:write,cnameTarget:env.ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET};
 }
 async function call(config:CloudflareCustomHostnameConfig,path:string,init:RequestInit,fetchImpl:typeof fetch){
   if(!path.startsWith(`/zones/${config.zoneId}/custom_hostnames`)||path.includes(".."))throw Error("CUSTOM_DOMAIN_PROVIDER_PATH_INVALID");
-  const write=init.method!==undefined&&init.method!=="GET",credential=write?config.writeToken:config.readToken;
-  if(!credential)throw Error("CUSTOM_DOMAIN_WRITE_TOKEN_UNAVAILABLE");
+  const write=init.method!==undefined&&init.method!=="GET";
+  if(write&&!config.allowWrites)throw Error("CUSTOM_DOMAIN_WRITE_NOT_AUTHORIZED");
+  const credential=token("CUSTOM_DOMAIN_API_TOKEN_UNAVAILABLE",config.apiToken);
   const response=await fetchImpl(API+path,{...init,headers:{Authorization:`Bearer ${credential}`,Accept:"application/json",...(init.body?{"Content-Type":"application/json"}:{})},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)});
   const text=await response.text();if(text.length>262144)throw Error("CUSTOM_DOMAIN_PROVIDER_RESPONSE_INVALID");
   let body:unknown;try{body=JSON.parse(text);}catch{throw Error("CUSTOM_DOMAIN_PROVIDER_RESPONSE_INVALID");}
@@ -79,12 +108,12 @@ export function createCloudflareCustomHostnameProvider(config:CloudflareCustomHo
     },
     async read(id:string,host:string){if(!PROVIDER_ID.test(id))throw Error("CUSTOM_DOMAIN_PROVIDER_ID_INVALID");return parseResult(await call(config,`${base}/${id}`,{method:"GET"},fetchImpl),host);},
     async create(host:string){
-      if(!hostname(host)||!config.writeToken)throw Error("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
+      if(!hostname(host)||!config.allowWrites)throw Error("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
       const body=JSON.stringify({hostname:host,ssl:{method:"txt",type:"dv",settings:{min_tls_version:"1.2"}}});
       return parseResult(await call(config,base,{method:"POST",body},fetchImpl),host);
     },
     async remove(id:string){
-      if(!PROVIDER_ID.test(id)||!config.writeToken)throw Error("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
+      if(!PROVIDER_ID.test(id)||!config.allowWrites)throw Error("CUSTOM_DOMAIN_PROVIDER_INPUT_INVALID");
       try{await call(config,`${base}/${id}`,{method:"DELETE"},fetchImpl);}catch(error){if(!(error instanceof Error)||error.message!=="CUSTOM_DOMAIN_PROVIDER_NOT_FOUND")throw error;}
     },
   });

@@ -41,10 +41,15 @@ PUBLISH_FILE='zoebuild-publish-r2.json'
 PUBLISH_HOST=MEDIA_ROOT/PUBLISH_FILE
 PUBLISH_TARGET='/home/node/.zoeskoul/secrets/'+PUBLISH_FILE
 PUBLISH_SERVICES=('zoebuild-generation-worker',)
-SECRET_KINDS=('r2','gemini','publish')
+DOMAIN_FILE='zoebuild-custom-domain.json'
+DOMAIN_HOST=MEDIA_ROOT/DOMAIN_FILE
+DOMAIN_TARGET='/home/node/.zoeskoul/secrets/'+DOMAIN_FILE
+DOMAIN_SERVICES=('zoebuild',)
+SECRET_KINDS=('r2','gemini','publish','custom-domain')
 
 def secret_fields(kind):
     need(kind in SECRET_KINDS,'MEDIA_SECRET_KIND')
+    if kind=='custom-domain':return {'zoneId':r'[a-f0-9]{32}','apiToken':r'[A-Za-z0-9._-]{20,512}'}
     return MEDIA_FIELDS if kind in ('r2','publish') else {'apiKey':r'[A-Za-z0-9_.-]{20,512}'}
 MEDIA_FIELDS={'accountId':r'[0-9a-f]{32}','bucket':r'[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])','accessKeyId':r'[A-Za-z0-9]{16,128}','secretAccessKey':r'[A-Za-z0-9+/=_-]{16,256}'}
 
@@ -90,6 +95,7 @@ def media_host_ready():
     media=read_media_secret(MEDIA_HOST,MEDIA_UID)
     if os.path.lexists(GEMINI_HOST):read_media_secret(GEMINI_HOST,MEDIA_UID,"gemini")
     if os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(media,read_media_secret(PUBLISH_HOST,MEDIA_UID,"publish"))
+    if os.path.lexists(DOMAIN_HOST):read_media_secret(DOMAIN_HOST,MEDIA_UID,"custom-domain")
 
 def install_media_secret(host,staging,kind="r2"):
     secret_fields(kind)
@@ -114,10 +120,11 @@ def install_media_secret(host,staging,kind="r2"):
         if kind=='r2' and os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(raw,read_media_secret(PUBLISH_HOST,MEDIA_UID,'publish'))
         if not os.path.lexists(MEDIA_ROOT):MEDIA_ROOT.mkdir(mode=0o700)
         media_parent(MEDIA_ROOT);safe_root(MEDIA_ROOT,True)
-        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
+        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST,'custom-domain':DOMAIN_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
         media_host_ready();print('MEDIA_SECRET_PROVISIONED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
         if kind=='gemini':print('VIDEO_PROVIDER_SECRET_PROVISIONED=PASS',flush=True)
         if kind=='publish':print('PUBLISH_R2_SECRET_PROVISIONED=PASS',flush=True)
+        if kind=='custom-domain':print('CUSTOM_DOMAIN_SECRET_PROVISIONED=PASS PROVIDER_REVIEW_REQUIRED=YES',flush=True)
     finally:os.close(fd)
 
 def write_media_secret(path,raw,uid,gid,kind="r2"):
@@ -140,10 +147,11 @@ def secret_mount(host,target):return {'type':'bind','source':str(host),'target':
 def media_mount():return secret_mount(MEDIA_HOST,MEDIA_TARGET)
 def gemini_mount():return secret_mount(GEMINI_HOST,GEMINI_TARGET)
 def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
+def domain_mount():return secret_mount(DOMAIN_HOST,DOMAIN_TARGET)
 def media_mounts(service):
-    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])
+    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission','custom_domains'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -155,17 +163,22 @@ def runtime_environment(policy,service):
     if policy is None:return {}
     runtime_policy(policy)
     if service not in GEMINI_SERVICES:return {}
-    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION'}
+    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED'}
     # The server thumbnail gate compares against the literal string 'true'.
     # Only editor Web serves thumbnails or admits a capture request.
-    return {names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
+    result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
             if k!='ingress_signer_image' and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
+    if service in DOMAIN_SERVICES and policy.get('custom_domains'):
+        result.update(ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW='cloudflare-saas-2026-12-14',ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET='connect.zoebuild.site')
+    return result
 
 def media_overlay(service,ref,policy=None):
     doc=overlay(service,ref);target=doc['services'][service];target['volumes']=media_mounts(service)
     env=runtime_environment(policy,service)
+    if service in DOMAIN_SERVICES and (policy or {}).get('custom_domains'):
+        need(os.path.lexists(DOMAIN_HOST),'CUSTOM_DOMAIN_SECRET_REQUIRED')
     if env:target['environment']=env
     return doc
 
@@ -173,7 +186,7 @@ def media_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) for v in rows),'MEDIA_VOLUME_FORMAT')
     for v in rows:
         target=P(v['target']);need(target.is_absolute(),'MEDIA_VOLUME_FORMAT')
-        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET)):
+        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET),P(DOMAIN_TARGET)):
             need(target==wanted or (target not in wanted.parents and wanted not in target.parents),'MEDIA_CONFLICTING_MOUNT')
     return rows
 
@@ -184,7 +197,7 @@ def normalize_media_mount(v):
 
 def check_media_overlay(base,actual,service,ref,policy=None):
     wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service)}
-    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET}
+    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET}
     for target in targets:
         old=[v for v in before if v['target']==target];new=[v for v in after if v['target']==target];mount=expected.get(target)
         need(len(old)<=1 and all(normalize_media_mount(v)==mount for v in old),'MEDIA_EXISTING_MOUNT_SCOPE')
@@ -197,7 +210,7 @@ def check_media_overlay(base,actual,service,ref,policy=None):
 
 def verify_media_mount(row):
     service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service)}
-    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET):
+    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET):
         matches=[v for v in row.get('Mounts',[]) if v.get('Destination')==target];mount=expected.get(target)
         need(len(matches)==(1 if mount else 0) and all(v.get('Type')=='bind' and v.get('Source')==mount['source'] and v.get('RW') is False for v in matches),'MEDIA_LIVE_MOUNT_SCOPE')
 
@@ -206,17 +219,18 @@ MEDIA_RUNTIME_PROBE="""const fs=require('node:fs'),os=require('node:os'),p=requi
 GEMINI_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secrets/zoebuild-video-gemini.json';if(process.getuid()!==1000||require('node:os').homedir()!=='/home/node')process.exit(1);const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(!v||Object.keys(v).join(',')!=='apiKey'||typeof v.apiKey!=='string'||!/^[A-Za-z0-9_.-]{20,512}$/.test(v.apiKey))process.exit(1);if(process.env.GEMINI_API_KEY?.trim()&&process.env.GEMINI_API_KEY.trim()!==v.apiKey)process.exit(1)}finally{fs.closeSync(fd)}"""
 
 PUBLISH_RUNTIME_PROBE=MEDIA_RUNTIME_PROBE.replace(MEDIA_FILE,PUBLISH_FILE)
+DOMAIN_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json';if(process.getuid()!==1000||require('node:os').homedir()!=='/home/node')process.exit(1);const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(!v||Object.keys(v).sort().join(',')!=='apiToken,zoneId'||typeof v.zoneId!=='string'||!/^[a-f0-9]{32}$/.test(v.zoneId)||typeof v.apiToken!=='string'||!/^[A-Za-z0-9._-]{20,512}$/.test(v.apiToken))process.exit(1)}finally{fs.closeSync(fd)}"""
 
 def media_image_probe(c,ref):
     media_host_ready()
-    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else []):
+    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else [])+([(DOMAIN_HOST,DOMAIN_TARGET,DOMAIN_RUNTIME_PROBE)] if os.path.lexists(DOMAIN_HOST) else []):
         subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,src='+str(host)+',dst='+target+',readonly','--entrypoint','node',ref,'-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
     print('MEDIA_CANDIDATE_SECRET_READ=PASS NO_PROVIDER_WRITES=YES',flush=True)
 
 def media_live_probe(c,row):
     media_host_ready();verify_media_mount(row)
     service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service')
-    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else []):
+    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([DOMAIN_RUNTIME_PROBE] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else []):
         subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
 
 
@@ -353,6 +367,8 @@ def service_plan(c,m,name,work,media=False,policy=None):
             need(COMPONENTS[name]=='app','MEDIA_SERVICE_SCOPE');media_host_ready()
             live_uid_home=subprocess.check_output(c.D+['exec',row['Id'],'node','-e',"console.log(JSON.stringify([process.getuid(),require('node:os').homedir()]))"],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=20)
             need(json.loads(live_uid_home)==[MEDIA_UID,'/home/node'],'MEDIA_RUNTIME_IDENTITY')
+            if target in DOMAIN_SERVICES and (policy or {}).get('custom_domains'):
+                need(not any(v.split('=',1)[0] in ('CLOUDFLARE_ZONE_ID','CLOUDFLARE_CUSTOM_HOSTNAME_API_TOKEN','CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN','CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN') and '=' in v and v.split('=',1)[1] for v in row['Config'].get('Env',[])),'CUSTOM_DOMAIN_LEGACY_ENV_CONFLICT')
             if target in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST):
                 configured=[v.split('=',1)[1].strip() for v in row['Config'].get('Env',[]) if v.startswith('GEMINI_API_KEY=')]
                 key=media_config(read_media_secret(GEMINI_HOST,MEDIA_UID,'gemini'),'gemini')['apiKey']
@@ -557,6 +573,23 @@ def media_selftest():
                 a['services'][service]['volumes'].append(publish_mount());reject(lambda:check_media_overlay(b,a,service,'new'))
         with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
             media_image_probe(c,ref);assert run.call_count==3 and PUBLISH_TARGET in str(run.call_args_list)
+    domain={'zoneId':'1'*32,'apiToken':'a'*32};d_raw=canonical(domain)
+    assert media_config(d_raw,'custom-domain')==domain
+    for bad in (dict(domain,apiToken='short'),dict(domain,readToken='a'*32,writeToken='b'*32),dict(domain,zoneId='bad'),dict(domain,extra='bad')):reject(lambda:media_config(canonical(bad),'custom-domain'))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'domain.json';write_media_secret(f,d_raw,os.getuid(),os.getgid(),'custom-domain');assert read_media_secret(f,os.getuid(),'custom-domain')==d_raw
+        reject(lambda:write_media_secret(f,canonical(dict(domain,apiToken='c'*32)),os.getuid(),os.getgid(),'custom-domain'))
+    with patch('os.path.lexists',return_value=False):reject(lambda:media_overlay('zoebuild','new',{'custom_domains':True}))
+    with patch('os.path.lexists',side_effect=lambda p:p==DOMAIN_HOST):
+        for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+            assert (domain_mount() in media_mounts(service))==(service=='zoebuild')
+            b={'services':{service:{'image':'old','environment':{}}}};a=copy.deepcopy(b);a['services'][service].update(image='new',pull_policy='never',volumes=media_mounts(service),environment=runtime_environment({'custom_domains':True},service));check_media_overlay(b,a,service,'new',{'custom_domains':True})
+            row={'Config':{'Labels':{'com.docker.compose.service':service}},'Mounts':[{'Type':'bind','Source':v['source'],'Destination':v['target'],'RW':False} for v in media_mounts(service)]};verify_media_mount(row)
+            if service!='zoebuild':
+                row['Mounts'].append({'Type':'bind','Source':str(DOMAIN_HOST),'Destination':DOMAIN_TARGET,'RW':False});reject(lambda:verify_media_mount(row))
+        with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
+            media_image_probe(c,ref);assert run.call_count==2 and DOMAIN_TARGET in str(run.call_args_list) and domain['apiToken'] not in str(run.call_args_list)
+    print('CUSTOM_DOMAIN_SECRET_CONFIGURATION_SELF_TEST=PASS (editor-only read-only mount, scoped policy, no rotation, no provider access)')
     print('PUBLISH_SECRET_CONFIGURATION_SELF_TEST=PASS (separate bucket and credentials, worker-only bind, no rotation; no host access)')
     print('VIDEO_SECRET_CONFIGURATION_SELF_TEST=PASS (shared secret transport, scoped mounts, no rotation; no host access)')
     print('ROUTINE_MEDIA_CONFIGURATION_SELF_TEST=PASS (strict secret schema and permissions, atomic no-overwrite, exact read-only mount, same-image delta, redacted probes; no host access)')
