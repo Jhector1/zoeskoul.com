@@ -1227,3 +1227,31 @@ may be issued before the new gateway is safely serving. Do not manually
 chmod old code, edit authorized keys, start the service, change the owner, or
 remove the existing activation guard. Local tests do not prove network/lease
 continuity on the production hosts.
+
+### Occupied renewal owner proof (private coordinator primitives)
+
+`renewal_owner_transition.py` uses the existing publisher-owned
+`.zoebuild-renewal-owner.lock` inode with a bounded exclusive lock. It accepts
+only the completed occupied-control enrollment journal, retained gateway and
+container identities, and a pinned Web standby proof. It journals the exact
+original marker (including absence), observes fresh canonical grants, and
+changes the protected marker atomically without stopping the worker or gateway.
+The candidate Web proof must acknowledge the exact retained coverage digest
+from the same standby container, and Infra must independently observe fresh
+grants issued after selection. A failure is not activation authorization.
+Explicit restoration of the original owner requires the same live worker and
+publication fence, followed by fresh canonical grant evidence. No automatic
+retry or rollback of an uncertain mutation. The short lease budget is an
+admission check, not a guarantee that a failing network cannot interrupt
+serving.
+
+`renewal_web_proof.py` checks the pinned renewal Compose service, exact
+credential environment and private mounts, network, sandbox, entrypoint and
+container identity. It invokes the existing renewal health/coverage commands
+without disclosing credentials. Standby health is not active grant coverage.
+The reviewed private modules are included in the canonical prepare/bind
+package's exact inventory; they are not exposed as arbitrary remote commands.
+The existing routine activation guard remains closed. The durable two-host
+coordinator must still implement profile startup, scoped peer sequencing,
+publication fencing, owner compensation, gateway cutover and migration-aware
+renewal privileges before these primitives may be dispatched in production.
