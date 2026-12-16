@@ -168,13 +168,65 @@ def domain_mount():return secret_mount(DOMAIN_HOST,DOMAIN_TARGET)
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission','custom_domains'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission','custom_domains','shared_web'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
         if k=='ingress_signer_image':need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
+        elif k=='shared_web':shared_web_policy(v)
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
+    need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
     return value
+
+SHARED_WEB_NAME='zoeskoul-web'
+SHARED_WEB_TARGET='/run/zoebuild-maintenance'
+SHARED_WEB_HOST=P('/var/lib/zoebuild-deploy/public-maintenance')
+
+def shared_web_policy(value):
+    # Only first credit-product configuration; funding is deliberately off.
+    # Commercial enrollment, provider review and paid catalog approval remain
+    # separate from an application-image replacement.
+    need(isinstance(value,dict) and set(value)=={'image','catalog_revision','credit_product_id'},'SHARED_WEB_POLICY_SCOPE')
+    need(isinstance(value['image'],str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',value['image']),'SHARED_WEB_IMAGE_PIN')
+    need(isinstance(value['catalog_revision'],str) and re.fullmatch('[a-f0-9]{64}',value['catalog_revision']),'SHARED_WEB_CATALOG_PIN')
+    need(isinstance(value['credit_product_id'],str) and re.fullmatch(r'prod_[A-Za-z0-9]{6,64}',value['credit_product_id']),'SHARED_WEB_PRODUCT_PIN')
+    return value
+
+def shared_web_settings(policy):
+    return shared_web_policy(policy['shared_web']) if policy and 'shared_web' in policy else None
+
+def shared_web_environment(settings):
+    shared_web_policy(settings)
+    return {'ZOEBUILD_V1_LIVE_REVISION_ID':settings['catalog_revision'],'ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID':settings['credit_product_id'],'ZOEBUILD_AI_CREDIT_FUNDING_MODE':'off'}
+
+def shared_web_mount():return secret_mount(SHARED_WEB_HOST,SHARED_WEB_TARGET)
+
+def shared_web_overlay(settings):
+    doc=overlay('web',settings['image']);doc['services']['web'].update(environment=shared_web_environment(settings),volumes=[shared_web_mount()]);return doc
+
+def check_shared_web_overlay(base,actual,settings):
+    # Match all unrelated Compose configuration (including secrets without
+    # emitting their values). Only the one image, three public policy values
+    # and exact sanitized maintenance bind may differ.
+    wanted=copy.deepcopy(base);before=wanted['services']['web'];after=actual['services']['web']
+    def volumes(service):
+        v=service.get('volumes',[]);need(isinstance(v,list) and all(isinstance(x,dict) and isinstance(x.get('target'),str) for x in v),'SHARED_WEB_VOLUME_FORMAT')
+        target=P(SHARED_WEB_TARGET)
+        need(all(P(x['target'])==target or target not in P(x['target']).parents and P(x['target']) not in target.parents for x in v),'SHARED_WEB_CONFLICTING_MOUNT')
+        return v
+    old=volumes(before);new=volumes(after)
+    prior=[x for x in old if x['target']==SHARED_WEB_TARGET]
+    need(len(prior)<=1 and all(x.get('source')==str(SHARED_WEB_HOST) and x.get('type')=='bind' and x.get('read_only') is True for x in prior),'SHARED_WEB_EXISTING_MOUNT_SCOPE')
+    need([normalize_media_mount(x) for x in new if x['target']==SHARED_WEB_TARGET]==[shared_web_mount()],'SHARED_WEB_CANDIDATE_MOUNT')
+    need([x for x in old if x['target']!=SHARED_WEB_TARGET]==[x for x in new if x['target']!=SHARED_WEB_TARGET],'SHARED_WEB_UNRELATED_MOUNTS')
+    before.update(image=settings['image'],pull_policy='never',volumes=new,environment={**(before.get('environment') or {}),**shared_web_environment(settings)})
+    need(wanted==actual,'SHARED_WEB_UNRELATED_CONFIGURATION')
+
+def verify_shared_web_runtime(row,settings):
+    actual=row.get('Config',{}).get('Env',[])
+    need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in shared_web_environment(settings).items()),'SHARED_WEB_ENVIRONMENT_DRIFT')
+    mounts=[x for x in row.get('Mounts',[]) if x.get('Destination')==SHARED_WEB_TARGET]
+    need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'SHARED_WEB_MAINTENANCE_MOUNT_DRIFT')
 
 def runtime_environment(policy,service):
     if policy is None:return {}
@@ -185,7 +237,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k!='ingress_signer_image' and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','shared_web') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
         result.update(ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW='cloudflare-saas-2026-12-14',ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET='connect.zoebuild.site')
@@ -647,6 +699,20 @@ def runtime_policy_selftest():
             assert ops.has_media(svc,'candidate',plan)
             ops.verify_runtime_env({'Config':{'Env':[k+'='+v for k,v in env.items()]}},svc,'candidate',plan)
             if env:reject(lambda:ops.verify_runtime_env({'Config':{'Env':[]}},svc,'candidate',plan))
+    settings={'image':'ghcr.io/jhector1/zoeskoul-web@sha256:'+'e'*64,'catalog_revision':'c'*64,'credit_product_id':'prod_fixture123'}
+    combined={'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'f'*64,'shared_web':settings}
+    assert runtime_policy(combined)==combined and runtime_environment(combined,'zoebuild')=={} and runtime_environment(combined,'zoebuild-generation-worker')=={}
+    for bad in ({'shared_web':settings},dict(combined,shared_web={**settings,'funding_mode':'live'}),dict(combined,shared_web={**settings,'image':settings['image'].replace('@sha256:',':')}),dict(combined,shared_web={**settings,'catalog_revision':'bad'}),dict(combined,shared_web={**settings,'credit_product_id':'sk_live_secret'})):reject(lambda:runtime_policy(bad))
+    old={'services':{'web':{'image':'old','environment':{'STRIPE_WEBHOOK_SECRET':'fixture'},'volumes':[secret_mount('/other','/other')]},'redis':{'image':'retained'}}}
+    candidate=copy.deepcopy(old);delta=shared_web_overlay(settings)['services']['web'];candidate['services']['web'].update(image=delta['image'],pull_policy='never',volumes=old['services']['web']['volumes']+delta['volumes'],environment={**old['services']['web']['environment'],**delta['environment']})
+    check_shared_web_overlay(old,candidate,settings)
+    for mutate in (lambda x:x['services']['redis'].update(image='other'),lambda x:x['services']['web']['environment'].update(STRIPE_WEBHOOK_SECRET='other'),lambda x:x['services']['web']['environment'].update(ZOEBUILD_AI_CREDIT_FUNDING_MODE='live'),lambda x:x['services']['web']['volumes'][-1].update(read_only=False),lambda x:x['services']['web']['volumes'].append(secret_mount('/private','/run'))):
+        bad=copy.deepcopy(candidate);mutate(bad);reject(lambda:check_shared_web_overlay(old,bad,settings))
+    row={'Config':{'Env':[k+'='+v for k,v in shared_web_environment(settings).items()]},'Mounts':[{'Type':'bind','Destination':SHARED_WEB_TARGET,'Source':str(SHARED_WEB_HOST),'RW':False}]}
+    verify_shared_web_runtime(row,settings)
+    for mutate in (lambda r:r['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live'),lambda r:r['Mounts'][0].update(RW=True),lambda r:r['Mounts'][0].update(Source='/var/lib/zoebuild-deploy/runs')):
+        bad=copy.deepcopy(row);mutate(bad);reject(lambda:verify_shared_web_runtime(bad,settings))
+    print('SHARED_WEB_RUNTIME_POLICY_SELF_TEST=PASS (exact scope, overlay, preserved secrets and denied funding activation; no host access)')
     print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
 
 

@@ -29,6 +29,7 @@ def exact_service(c, plan, svc, mode):
     need(image['Id']==expected and ref in image.get('RepoDigests',[]), 'CUTOVER_IMAGE_IDENTITY')
     if mode=='candidate':need(c.valid_image(image,ref),'CUTOVER_CANDIDATE_REVISION')
     expected_overlay=activation.overlay(svc['service'],ref)
+    if shared_web_selected(svc,mode,plan):expected_overlay=activation.shared_web_overlay(activation.shared_web_settings(planned_policy(plan)))
     if mode=='candidate' and activation.runtime_environment(planned_policy(plan),svc['service']):
         need(has_media(svc,mode,plan),'CUTOVER_RUNTIME_POLICY_OVERLAY_REQUIRED')
     if has_media(svc,mode,plan):activation.media_host_ready();expected_overlay=activation.media_overlay(svc['service'],ref,planned_policy(plan))
@@ -41,6 +42,9 @@ def planned_policy(plan):
     release=plan.get('release')
     return release.get('runtime_policy') if isinstance(release,dict) else None
 
+def shared_web_selected(svc,mode,plan):
+    return mode=='candidate' and svc['name']==activation.SHARED_WEB_NAME and activation.shared_web_settings(planned_policy(plan)) is not None
+
 def gated_ingress(svc,mode,plan):
     return mode=='candidate' and svc['name']==activation.INGRESS_NAME and activation.ingress_ref(planned_policy(plan))==svc['candidate_image']
 
@@ -48,6 +52,7 @@ def has_media(svc,mode,plan):
     return mode=='candidate' and activation.COMPONENTS.get(svc['name'])=='app' and svc['overlays'][mode]==activation.media_overlay(svc['service'],svc['candidate_image'],planned_policy(plan))
 
 def verify_runtime_env(row,svc,mode,plan):
+    if shared_web_selected(svc,mode,plan):activation.verify_shared_web_runtime(row,activation.shared_web_settings(planned_policy(plan)))
     env=activation.runtime_environment(planned_policy(plan),svc['service']) if mode=='candidate' else {}
     actual=row.get('Config',{}).get('Env',[])
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in env.items()),'CUTOVER_RUNTIME_POLICY_DRIFT')
@@ -99,7 +104,10 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
     path=put_overlay(overlay_dir/(svc['name']+'-'+mode+'.json'),doc)
     cmd=compose_command(c,svc)
     before=activation.compose_json(c,cmd);resolved=activation.compose_json(c,cmd+['-f',str(path)])
-    if gated_runner:admission.check_resolved(before,resolved,svc)
+    if shared_web_selected(svc,mode,plan):
+        need(activation.sha(activation.canonical(before))==svc['base_config_sha256'],'SHARED_WEB_BASE_CONFIGURATION_DRIFT')
+        activation.check_shared_web_overlay(before,resolved,activation.shared_web_settings(planned_policy(plan)))
+    elif gated_runner:admission.check_resolved(before,resolved,svc)
     elif gated_ingress(svc,mode,plan):activation.check_ingress_overlay(before,resolved,ref)
     elif has_media(svc,mode,plan):activation.check_media_overlay(before,resolved,svc['service'],ref,planned_policy(plan))
     else:activation.check_overlay(before,resolved,svc['service'],ref)

@@ -389,6 +389,12 @@ def routine_prepared(m,cfg,pins,role):
     if selected:
         stage=app.read_stage(engine,a,m,cfg,role,doc['stage_pins'][role])
         need(stage['services']==doc['services'] and stage['retained']==doc['retained'] and all(doc['config_sha256'].get(p)==h for p,h in stage['config_sha256'].items()),'ROUTINE_STAGE_PREPARE_DRIFT')
+    shared=a.shared_web_settings(cfg.get('runtime_policy')) if role=='web' else None
+    candidate=doc['retained'].get('shared_web_candidate')
+    need(bool(candidate)==bool(shared),'ROUTINE_SHARED_WEB_PLAN_SCOPE')
+    if shared:
+        b=doc['baseline'][a.SHARED_WEB_NAME]
+        need(candidate['name']==a.SHARED_WEB_NAME and candidate['old_container_id']==b['id'] and candidate['old_image_id']==b['image_id'] and candidate['candidate_image']==shared['image'] and candidate['overlays']['candidate']==a.shared_web_overlay(shared),'ROUTINE_SHARED_WEB_PLAN_IDENTITY')
     e=doc['evidence']
     if role=='web':
         if a.ingress_ref(cfg.get('runtime_policy')):need(type(e.get('ingress_enrolled')) is bool,'ROUTINE_INGRESS_PREPARE_EVIDENCE')
@@ -419,7 +425,7 @@ def routine_live(m,cfg,role,doc):
     new['SHA']=rev;new['IMAGES'][key]=ref;app.configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role)
     hashes=dict(m['CONFIGS'][role]);compose_names=[n for n in all_names if n in m['SERVICES']]
     app.refresh_services(c,m,new,role,compose_names,hashes);c.configure(new)
-    need(hashes==doc['config_sha256'],'ROUTINE_CONFIG_DRIFT')
+    if not (role=='web' and a.shared_web_settings(cfg.get('runtime_policy'))):need(hashes==doc['config_sha256'],'ROUTINE_CONFIG_DRIFT')
     def baseline():
         out={}
         for n in all_names:
@@ -431,6 +437,8 @@ def routine_live(m,cfg,role,doc):
     with tempfile.TemporaryDirectory(prefix='zb-routine-review-',dir=engine.BASE) as tmp:
         work=P(tmp).resolve();plans=[app.plan_service(a,c,new,cfg,role,n,work,selected) for n in names]
         need(plans==doc['services'],'ROUTINE_SERVICE_PLAN_DRIFT')
+        if role=='web' and a.shared_web_settings(cfg.get('runtime_policy')):
+            need(app.shared_web_plan(c,a,new,cfg,work,hashes)==doc['retained']['shared_web_candidate'] and hashes==doc['config_sha256'],'ROUTINE_SHARED_WEB_PLAN_DRIFT')
         configs={n:c.checked_config(n) for n in compose_names}
         if role=='web':
             if a.INGRESS_NAME in configs:
@@ -986,6 +994,50 @@ def routine_remote_phase(d,m,s,phase,record):
         need((r['status'] in ROUTINE_ACTIVE or r['status']==target) and time.monotonic()<deadline,'ROUTINE_INFRA_PHASE_BLOCKED:'+phase);time.sleep(3)
 
 
+def routine_shared_web_proof(c,co,a,cfg,doc,v):
+    settings=a.shared_web_settings(cfg.get('runtime_policy'))
+    if settings is None:return
+    svc=doc['retained']['shared_web_candidate'];name=a.SHARED_WEB_NAME
+    row=routine_row(c,co,{**doc,'services':[svc]},name,'candidate',v)
+    need(routine_healthy(row) and row['HostConfig']['RestartPolicy']==doc['baseline'][name]['restart_policy'] and v.get('shared_web_process')=={'id':row['Id'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount']},'ROUTINE_SHARED_WEB_FINAL_IDENTITY')
+    a.verify_shared_web_runtime(row,settings)
+    import catalog
+    env=lambda r:dict(e.split('=',1) for e in r['Config']['Env'] if '=' in e)
+    current=env(row);editor=env(c.inspect(c.D,'container',co.WEB))
+    need(all(current.get(k) and current[k]==editor.get(k) for k in (*catalog.CHECKOUT_KEYS,'ZOEBUILD_V1_LIVE_REVISION_ID')) and catalog.customer_readiness(current)['stripe_webhook_configured'],'ROUTINE_SHARED_WEB_FINAL_CHECKOUT_PARITY')
+
+def routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard):
+    settings=a.shared_web_settings(cfg.get('runtime_policy'))
+    if settings is None:return False
+    svc=doc['retained']['shared_web_candidate'];name=a.SHARED_WEB_NAME;b=doc['baseline'][name]
+    need(svc['name']==name and svc['candidate_image']==settings['image'] and svc['old_container_id']==b['id'] and svc['old_image_id']==b['image_id'],'ROUTINE_SHARED_WEB_SCOPE')
+    guard();row=routine_row(c,co,doc,name);need(routine_healthy(row) and row['State']['StartedAt']==b['started_at'] and row['RestartCount']==b['restart_count'] and row['HostConfig']['RestartPolicy']==b['restart_policy'],'ROUTINE_SHARED_WEB_ORIGINAL_DRIFT')
+    # The public maintenance projection is created by routine_save. Its
+    # sanitized contents are the only newly exposed bind; never the run dir.
+    p=a.SHARED_WEB_HOST;st=p.lstat();need(p.resolve()==p and stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o755,'ROUTINE_SHARED_WEB_MAINTENANCE_DIRECTORY')
+    plan={**doc,'services':[svc]}
+    # Recheck resolved configuration before stopping the service, not only
+    # inside the subsequent stopped-create operation.
+    before=a.compose_json(c,co.ops.compose_command(c,svc));need(sha(canonical(before))==svc['base_config_sha256'],'ROUTINE_SHARED_WEB_CONFIG_DRIFT')
+    co.ops.exact_service(c,plan,svc,'candidate');co.ops.exact_service(c,plan,svc,'rollback');guard()
+    record('shared-web-stop-intent',{'id':row['Id'],'image_id':row['Image'],'restart_policy':b['restart_policy']})
+    co.command(c.D+['update','--restart=no',row['Id']],30)
+    # No forced kill and no replay on an unknown stop outcome. The existing
+    # durable routine journal captures every phase and refuses unsafe rollback.
+    co.command(c.D+['stop','--signal','SIGTERM','--timeout','-1',row['Id']],180)
+    stopped=routine_row(c,co,doc,name);need(co.stopped(stopped) and not stopped['State'].get('OOMKilled'),'ROUTINE_SHARED_WEB_STOP_NOT_PROVED')
+    record('shared-web-stopped',{'id':row['Id']});guard()
+    cid=routine_overlay(d,c,co,plan,svc,'candidate',guard,record,v)
+    co.command(c.D+['update','--restart=no',cid],30);co.ops.start_prepared(c,plan,svc,cid,'candidate',guard,record)
+    actual=routine_row(c,co,plan,name,'candidate',v);need(routine_healthy(actual),'ROUTINE_SHARED_WEB_CANDIDATE_HEALTH');a.verify_shared_web_runtime(actual,settings)
+    # Reuse exact Compose/live environment verification with the new overlay.
+    verify=copy.deepcopy(new);verify['SERVICES'][name]={'id':actual['Id'],'image_id':actual['Image'],'compose_project':svc['project'],'compose_service':svc['service'],'compose_working_dir':svc['working_directory'],'compose_config_files':','.join(svc['compose_files']+[v['overlays'][name]])}
+    c.configure(verify)
+    try:c.checked_config(name)
+    finally:c.configure(new)
+    routine_policy(co,c,actual,b['restart_policy'],record);v['shared_web_process']={'id':actual['Id'],'started_at':actual['State']['StartedAt'],'restart_count':actual['RestartCount']};routine_save(d,v);guard();routine_shared_web_proof(c,co,a,cfg,doc,v)
+    record('shared-web-candidate-verified',{'id':cid,'image':svc['candidate_image_id'],'credit_funding':'off','provider_writes':False});return True
+
 def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     # Until the independent renewal service owns all active grants, stopping
     # the generation worker can expire public routes within seconds. Retained
@@ -1058,13 +1110,24 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     if selected:
         for name in targets:
             row=routine_row(c,co,doc,name,'candidate',v);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
+    final_retained_exceptions=stopped_names
+    if a.shared_web_settings(cfg.get('runtime_policy')):
+        final_retained_exceptions=stopped_names+(a.SHARED_WEB_NAME,)
+        def shared_guard():
+            routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
+            need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_SHARED_WEB_INFRA_NOT_OPEN')
+            for n in (*targets,co.RECEIVER):
+                need(routine_healthy(routine_row(c,co,doc,n,'candidate' if selected and n in targets else 'old',v)),'ROUTINE_SHARED_WEB_DEPENDENCY_HEALTH')
+            if enrolled or signer_selected:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_SHARED_WEB_INGRESS_FENCE')
+        need(routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,shared_guard),'ROUTINE_SHARED_WEB_REPLACEMENT_REQUIRED');engine.health('web')
     if enrolled or signer_selected:
         def reopen_guard():
-            routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names);engine.health('web')
+            routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);engine.health('web');routine_shared_web_proof(c,co,a,cfg,doc,v)
             need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_INGRESS_REOPEN_INFRA')
             need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_REOPEN_DRAIN')
         a.ingress_open(c,gate_identity,reopen_guard,record)
-    record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False});routine_save(d,v,status='passed',finished=engine.now())
+    if a.shared_web_settings(cfg.get('runtime_policy')):routine_shared_web_proof(c,co,a,cfg,doc,v)
+    record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False,**({'shared_web_replaced':True} if a.shared_web_settings(cfg.get('runtime_policy')) else {})});routine_save(d,v,status='passed',finished=engine.now())
 
 
 def routine_early_stop_events(v,doc):
@@ -1406,6 +1469,60 @@ def routine_early_stop_selftest():
     print('EARLY_STOP_RECOVERY_SELF_TEST=PASS (normal rollback dispatcher, exact original identity, archived journal, post-stop fingerprint, 12 admission and 2 detached recheck denials; mocked host)')
 
 
+def shared_web_transaction_selftest():
+    from unittest.mock import patch
+    import contextlib,types
+    import activation as a,cutover_coordinator as co,checks as c
+    settings={'image':'ghcr.io/jhector1/zoeskoul-web@sha256:'+'a'*64,'catalog_revision':'b'*64,'credit_product_id':'prod_fixture123'}
+    cfg={'runtime_policy':{'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'c'*64,'shared_web':settings}}
+    name=a.SHARED_WEB_NAME;policy={'Name':'unless-stopped','MaximumRetryCount':0};original={'Id':'old','Image':'old-image','State':{'Running':True,'StartedAt':'fixture','Health':{'Status':'healthy'}},'RestartCount':0,'HostConfig':{'RestartPolicy':policy}}
+    before={'services':{'web':{'image':'old'}}};svc={'name':name,'candidate_image':settings['image'],'old_container_id':'old','old_image_id':'old-image','candidate_image_id':'new-image','project':'web','service':'web','working_directory':'/fixture','compose_files':['/fixture/compose.yml'],'base_config_sha256':sha(canonical(before))}
+    doc={'retained':{'shared_web_candidate':svc},'baseline':{name:{'id':'old','image_id':'old-image','started_at':'fixture','restart_count':0,'restart_policy':policy}}}
+    def run(failure=None):
+        calls=[];row=copy.deepcopy(original);v={};new={'SERVICES':{}};record=lambda key,details:calls.append(('record',key))
+        def guard():calls.append(('guard',None))
+        def command(args,timeout):
+            calls.append(('command',args[len(c.D)]))
+            if args[len(c.D)]=='stop':
+                if failure=='stop':raise subprocess.TimeoutExpired('fixture',1)
+                row['State']['Running']=False;row['HostConfig']['RestartPolicy']={'Name':'no','MaximumRetryCount':0}
+        def create(d,c,co,plan,s,mode,fence,rec,state):
+            fence();assert not row['State']['Running'];calls.append(('create',mode));row.update(Id='new',Image='new-image');state['overlays']={name:'/fixture/candidate.json'};return 'new'
+        def start(c,plan,s,cid,mode,fence,rec):
+            fence();calls.append(('start',cid));row['State']['Running']=True
+            if failure=='start':raise RuntimeError('FIXTURE_START')
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            # macOS TMPDIR can begin with /var, a symlink to /private/var.
+            # Resolve the fixture root, not the production mount validation.
+            d=P(tmp).resolve();mount=d/'public';mount.mkdir(mode=0o755);mount.chmod(0o755)
+            if failure=='directory':
+                alias=d/'alias';alias.symlink_to(mount,target_is_directory=True);mount=alias
+            # Local tests need not run as root; retain actual file type and mode.
+            original_lstat=P.lstat
+            def ls(path):
+                st=original_lstat(path)
+                return types.SimpleNamespace(st_mode=st.st_mode,st_uid=0) if path==mount else st
+            stack.enter_context(patch.object(a,'SHARED_WEB_HOST',mount));stack.enter_context(patch.object(P,'lstat',ls))
+            for obj,key,value in ((a,'compose_json',lambda *args: {'wrong':True} if failure=='drift' else before),(co.ops,'compose_command',lambda *x:[]),(co.ops,'exact_service',lambda *x:None),(co,'command',command),(co.ops,'start_prepared',start),(a,'verify_shared_web_runtime',lambda *x:None),(c,'configure',lambda *x:None),(c,'checked_config',lambda *x:None)):
+                stack.enter_context(patch.object(obj,key,value))
+            for key,value in {'routine_row':lambda *x:row,'routine_overlay':create,'routine_policy':lambda *x:calls.append(('policy',None)),'routine_shared_web_proof':lambda *x:calls.append(('proof',None)),'routine_save':lambda *x:None}.items():stack.enter_context(patch(__name__+'.'+key,value))
+            if failure:
+                try:routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard)
+                except (RuntimeError,subprocess.TimeoutExpired) as exc:
+                    if failure=='stop':assert isinstance(exc,subprocess.TimeoutExpired)
+                    else:assert isinstance(exc,RuntimeError) and str(exc)=={'directory':'ROUTINE_SHARED_WEB_MAINTENANCE_DIRECTORY','drift':'ROUTINE_SHARED_WEB_CONFIG_DRIFT','start':'FIXTURE_START'}[failure],str(exc)
+                else:raise AssertionError('SHARED_WEB_FAILURE_ACCEPTED')
+                assert ('record','shared-web-candidate-verified') not in calls
+                if failure in ('directory','drift'):assert not any(x[0]=='command' for x in calls)
+                elif failure=='stop':assert not any(x[0]=='create' for x in calls)
+                else:assert not any(x[0]=='policy' for x in calls)
+            else:
+                assert routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard)
+                assert calls.index(('record','shared-web-stop-intent'))<calls.index(('command','stop'))<calls.index(('create','candidate'))<calls.index(('start','new'))<calls.index(('policy',None))<calls.index(('proof',None))<calls.index(('record','shared-web-candidate-verified'))
+    for failure in (None,'directory','drift','stop','start'):run(failure)
+    print('SHARED_WEB_REPLACEMENT_SELF_TEST=PASS (one success, symlink mount denial, config drift, uncertain stop and candidate start failure; mocked host operations)')
+
+
 def routine_transaction_selftest():
     import contextlib,io,types
     from unittest.mock import patch
@@ -1425,11 +1542,13 @@ def routine_transaction_selftest():
         engine.atomic(d/'routine-approval.json',routine_approval(scope));routine_require_approval(d,scope)
         engine.atomic(d/'routine-approval.json',dict(routine_approval(scope),migration_authorized=True));reject(lambda:routine_require_approval(d,scope))
         with patch.object(co,'unit_active',return_value=False),patch.object(co,'command',side_effect=RuntimeError('FIXTURE_SUBMISSION')):reject(lambda:routine_submit(d,scope,'web','deploy',v));assert routine_state(d,scope,'web')['status']=='blocked'
+    shared_web_transaction_selftest()
     # Web transaction uses real sequence logic and durable JSON journals;
     # Docker, PostgreSQL, SSH and backup operations are replaced by fixtures.
-    def simulate(selected,fail=None,migrating=False,enrolled=False,signer_selected=False):
+    def simulate(selected,fail=None,migrating=False,enrolled=False,signer_selected=False,shared=False):
         cfg={'migration_plan':{'pending':[{}]}} if migrating else {}
         if signer_selected:cfg['runtime_policy']={'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'c'*64}
+        if shared:cfg['runtime_policy']['shared_web']={'image':'ghcr.io/jhector1/zoeskoul-web@sha256:'+'d'*64,'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'}
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'web','status':'running','events':[]};record=routine_record(d,v);names=(co.AUTH,co.WORKER,co.WEB,co.RECEIVER)+((co.SIGNER,) if enrolled or signer_selected else ());calls=[];remote={'status':'new','active':False,'phase_ready':True};rows={}
             for n in names:rows[n]={'Id':'old-'+n,'Image':'old','State':{'Running':True,'Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}},'Config':{'Entrypoint':['node','scripts/zoebuild-generation-worker.cjs'],'Cmd':['--run']}}
@@ -1460,6 +1579,10 @@ def routine_transaction_selftest():
                 if fail=='migration':raise RuntimeError('FIXTURE_MIGRATION_FAILURE')
                 rec('platform-migrations-applied')
             stack.enter_context(patch(__name__+'.routine_apply_migrations',side_effect=migrate))
+            if shared:
+                def replace_shared(*args):
+                    args[-1]();assert remote['status']=='opened' and gate['closed'] and rows[co.WORKER]['State']['Running'];calls.append(('shared','replace'));return True
+                stack.enter_context(patch(__name__+'.routine_shared_web_replace',side_effect=replace_shared));stack.enter_context(patch(__name__+'.routine_shared_web_proof'))
             for obj,name,value in ((co,'command',lambda *x:None),(co,'cli_preflight',lambda:None),(co,'stop_old',stop),(co,'workloads',lambda:{k:(2 if k=='checkpoints' else 0) for k in COUNTS}),(co.ops,'start_prepared',start),(c,'inspect',lambda d,k,n:rows[n]),(c,'backup',lambda r:'fixture'),(engine,'verify_backup',lambda *x:'fixture'),(engine,'health',lambda r:None)):
                 stack.enter_context(patch.object(obj,name,value))
             for n,value in {'routine_current':lambda *x:{},'routine_live':lambda *x:{'idle':fail!='busy'},'routine_rpc':lambda *x:dict(remote),'routine_row':lambda c,co,doc,n,*x:rows[n],'routine_retained':lambda *x:None,'routine_live_config':lambda *x:None,'routine_plan_files':lambda *x:None,'routine_ledger':lambda *x:None,'routine_policy':lambda *x:None,'routine_overlay':create,'routine_remote_phase':remote_phase,'routine_start_original':start_original,'checkpoint':cp}.items():stack.enter_context(patch(__name__+'.'+n,value))
@@ -1479,11 +1602,12 @@ def routine_transaction_selftest():
                 assert len([x for x in calls if x[0]=='create'])==((3 if selected else 0)+int(signer_selected))
                 assert calls.index(('remote','open'))<calls.index(('start' if selected else 'start-original',co.WORKER))
                 if migrating:assert calls.index(('remote','fence'))<calls.index(('migration','dispatch'))<calls.index(('remote','replace'))
+                if shared:assert calls.index(('start',co.WEB))<calls.index(('shared','replace'))<calls.index(('gate','open'))
     # A retained customer selection must be denied before even loading host modules.
     with patch(__name__+'.routine_modules',side_effect=AssertionError('HOST_ACCESS_BEFORE_RENEWAL_GATE')):
         reject(lambda:routine_web_run(None,{}, {},{},'web',{}, {'evidence':{'retained_publications':{'project_fixture':{}}}}, {},lambda *x:None))
     simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker');simulate(True,migrating=True);simulate(True,'migration',True)
-    simulate(True,enrolled=True);simulate(True,signer_selected=True);simulate(True,enrolled=True,signer_selected=True);simulate(True,'ingress-drain',enrolled=True);simulate(True,'worker',enrolled=True)
+    simulate(True,migrating=True,signer_selected=True,shared=True);simulate(True,enrolled=True);simulate(True,signer_selected=True);simulate(True,enrolled=True,signer_selected=True);simulate(True,'ingress-drain',enrolled=True);simulate(True,'worker',enrolled=True)
     print('ROUTINE_INGRESS_SEQUENCE_SELF_TEST=PASS (first enrollment, retained gate, selected gate, drain failure and worker failure; mocked host operations)')
     # Rollback is never admitted from a successful update, active detached job,
     # or a public-start intent. Test the actual host dispatcher.

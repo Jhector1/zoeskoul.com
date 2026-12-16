@@ -1255,3 +1255,31 @@ The existing routine activation guard remains closed. The durable two-host
 coordinator must still implement profile startup, scoped peer sequencing,
 publication fencing, owner compensation, gateway cutover and migration-aware
 renewal privileges before these primitives may be dispatched in production.
+
+### Coordinated Shared Web candidate (V1)
+
+The optional `runtime_policy.shared_web` object has exactly three fields:
+`image` (immutable `ghcr.io/jhector1/zoeskoul-web@sha256:...`),
+`catalog_revision` (the reviewed live subscription catalog revision from the
+baseline manifest), and `credit_product_id` (the reviewed Stripe product ID).
+It requires the application candidate and ingress signer in the same policy.
+Stage and prepare pin the existing Web Compose topology, resolved configuration,
+image identities and candidate schema/migration parity with the Builder image.
+Only the candidate image is pulled at stage. No live funding or provider writes
+are authorized by this setting. Existing enabled funding is rejected rather
+than silently disabled. The candidate overlay preserves unrelated environment
+and Compose settings, sets funding to `off`, and mounts the sanitized maintenance
+projection read-only.
+
+The existing durable Web routine replaces the selected Shared Web service after
+migration and candidate dependency checks, before ingress reopening. It records
+stop intent, requires a confirmed graceful stop, checks the candidate process,
+configuration, checkout parity and restart policy, and rechecks its identity
+at final acceptance. Redis, scheduler, PostgreSQL and other unrelated containers
+are not replaced by this step. A brief Shared Web service interruption is
+possible. Uncertain stop/start outcomes block further activation; there is no
+automatic rollback of an uncertain Shared Web replacement. The original image
+and durable evidence are retained. The independent-renewal guard is unchanged:
+this option does not authorize activation with retained publications until the
+renewal handoff is integrated and proven. Local fixtures mock host operations;
+actual deployment topology and live checkout still require host acceptance.

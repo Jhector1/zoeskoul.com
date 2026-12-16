@@ -404,6 +404,53 @@ def configure_signer(a,new,cfg,role):
 def plan_service(a,c,new,cfg,role,name,work,selected):
     return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {}))
 
+def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
+    settings=a.shared_web_settings(cfg.get('runtime_policy'))
+    if settings is None:return None
+    need(cfg['app'] is not None and settings['catalog_revision']==new['LIVE_CATALOG_REVISION'],'SHARED_WEB_RELEASE_CATALOG_SCOPE')
+    name=a.SHARED_WEB_NAME;row=c.inspect(c.D,'container',name);labels=row['Config']['Labels'];base=P(c.SHARED_WEB_COMPOSE)
+    need(row['Name']=='/'+name and row['State']['Running'] and row['State'].get('Health',{}).get('Status')=='healthy' and labels.get('com.docker.compose.project')=='web' and labels.get('com.docker.compose.service')=='web' and labels.get('com.docker.compose.project.working_dir')==str(base.parent),'SHARED_WEB_COMPOSE_IDENTITY')
+    paths=labels['com.docker.compose.project.config_files'].split(',');need(paths[0]==str(base) and len(paths)==len(set(paths)),'SHARED_WEB_COMPOSE_LAYERS')
+    for path in paths:
+        p=P(path);need(p.is_absolute() and p.resolve()==p and p.is_file() and not p.is_symlink(),'SHARED_WEB_COMPOSE_PATH')
+        h=c.file_digest(p);need(isinstance(h,str) and HEX.fullmatch(h),'SHARED_WEB_COMPOSE_HASH')
+        if path in hashes:need(hashes[path]==h,'SHARED_WEB_COMPOSE_DRIFT')
+        else:
+            # Future updates may include our own previous immutable overlay,
+            # never an arbitrary unreviewed Compose file.
+            need(re.fullmatch(r'/var/lib/zoebuild-deploy/runs/[a-f0-9]{64}/routine-overlays/zoeskoul-web-candidate[.]json',path),'SHARED_WEB_UNREVIEWED_LAYER');a.safe_root(p)
+        hashes[path]=h
+    expected={**new,'SERVICES':{**new['SERVICES'],name:{'id':row['Id'],'image_id':row['Image'],'compose_project':'web','compose_service':'web','compose_working_dir':str(base.parent),'compose_config_files':','.join(paths)}}}
+    c.configure(expected)
+    try:old,cmd,service=c.checked_config(name)
+    finally:c.configure(new)
+    need(old['Id']==row['Id'] and old['Image']==row['Image'],'SHARED_WEB_ORIGINAL_DRIFT')
+    import catalog
+    def env(r):
+        raw=r['Config']['Env'];values=dict(v.split('=',1) for v in raw if '=' in v);need(len(values)==len(raw),'SHARED_WEB_ENVIRONMENT_FORMAT');return values
+    current=env(row);editor=env(c.inspect(c.D,'container','zoebuild-web-zoebuild-1'))
+    need(all(current.get(k) and current[k]==editor.get(k) for k in catalog.CHECKOUT_KEYS) and catalog.classify(current)['stripe_key_mode']=='live-format' and catalog.customer_readiness(current)['stripe_webhook_configured'],'SHARED_WEB_EXISTING_CHECKOUT_SCOPE')
+    # Never disable previously active funding or silently replace a product.
+    need(current.get('ZOEBUILD_AI_CREDIT_FUNDING_MODE','') in ('','off') and current.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID','') in ('',settings['credit_product_id']) and current.get('ZOEBUILD_V1_LIVE_REVISION_ID','') in ('',settings['catalog_revision']),'SHARED_WEB_COMMERCIAL_CONFIGURATION_CONFLICT')
+    ref=settings['image'];need(ref!=row['Image'],'SHARED_WEB_CANDIDATE_SCOPE')
+    if stage:
+        c.IMAGES['shared_web']=ref
+        try:c.stage(c.D,'shared_web')
+        finally:c.IMAGES.pop('shared_web')
+    image=c.inspect(c.D,'image',ref);need(c.valid_image(image,ref) and image['Id']!=row['Image'],'SHARED_WEB_CANDIDATE_IMAGE')
+    previous=c.inspect(c.D,'image',row['Image']);refs=[r for r in previous.get('RepoDigests',[]) if re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',r)]
+    need(len(refs)==1 and c.inspect(c.D,'image',refs[0])['Id']==row['Image'],'SHARED_WEB_ROLLBACK_IMAGE')
+    fingerprint=schema_hash(c,ref);need(HEX.fullmatch(fingerprint) and fingerprint==schema_hash(c,cfg['app']),'SHARED_WEB_PLATFORM_SCHEMA_PARITY')
+    before=a.compose_json(c,cmd);need(before['services']['web']==service,'SHARED_WEB_RESOLVED_CONFIG_DRIFT')
+    overlays={'candidate':a.shared_web_overlay(settings),'rollback':a.overlay('web',refs[0])}
+    for mode,doc in overlays.items():
+        path=work/('shared-web-'+mode+'.json');path.write_bytes(a.canonical(doc)+b'\n');os.chmod(path,0o600)
+        resolved=a.compose_json(c,cmd+['-f',str(path)])
+        if mode=='candidate':a.check_shared_web_overlay(before,resolved,settings)
+        else:a.check_overlay(before,resolved,'web',refs[0])
+    print('SHARED_WEB_CANDIDATE_PLAN=PASS FUNDING_MODE=OFF NO_PROVIDER_WRITES=YES',flush=True)
+    return {'name':name,'project':'web','service':'web','working_directory':str(base.parent),'compose_files':paths,'old_container_id':row['Id'],'old_image_id':row['Image'],'rollback_image':refs[0],'candidate_image':ref,'candidate_image_id':image['Id'],'overlays':overlays,'base_config_sha256':sha(a.canonical(before)),'schema_sha256':fingerprint}
+
 def stage_host(role,m,cfg,tool):
     import socket,stat
     import deploy as engine,checks as c,activation as a,runner_admission as admission
@@ -426,7 +473,9 @@ def stage_host(role,m,cfg,tool):
         if a.INGRESS_NAME in names:c.stage(c.D,'signer');a.ingress_image_probe(c,new['IMAGES']['signer'])
         with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
             plans=[plan_service(a,c,new,cfg,role,name,P(temp),True) for name in names]
-            if role=='web':a.media_image_probe(c,cfg[key])
+            if role=='web':
+                a.media_image_probe(c,cfg[key]);shared=shared_web_plan(c,a,new,cfg,P(temp),hashes,stage=True)
+                if shared is not None:retained['shared_web_candidate']=shared
         if role=='web':
             retained.update(schema_contract(c,a,cfg,cfg[key],plans))
             # Receiver/signer identity is recorded, not silently promoted.
@@ -569,6 +618,8 @@ def prepare_host(role,m,cfg,tool,pins):
             retained={}
             if role=='web':
                 retained.update(schema_contract(c,a,cfg,ref,plans))
+                shared=shared_web_plan(c,a,new,cfg,work,hashes)
+                if shared is not None:retained['shared_web_candidate']=shared
                 for name in m['WEB_NAMES']:
                     if name not in names:
                         row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
@@ -781,7 +832,55 @@ def prepare_selftest():
     print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')
 
 
+def shared_web_plan_selftest():
+    from unittest.mock import patch
+    import contextlib,types
+    import activation as a,checks as c,catalog
+    ref='ghcr.io/jhector1/zoeskoul-web@sha256:'+'a'*64;oldref='ghcr.io/jhector1/zoeskoul-web@sha256:'+'b'*64;appref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'c'*64
+    rev='d'*40;settings={'image':ref,'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'};cfg={'app':appref,'release':rev,'runtime_policy':{'shared_web':settings,'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'f'*64}}
+    with tempfile.TemporaryDirectory() as tmp:
+        work=P(tmp).resolve();base=work/'compose.yml';base.write_text('fixture');hashes={str(base):sha(base.read_bytes())}
+        new={'SHA':rev,'SERVICES':{},'IMAGES':{'app':appref},'LIVE_CATALOG_REVISION':settings['catalog_revision']}
+        env={k:'fixture-'+k for k in catalog.CHECKOUT_KEYS};env['LEARNOIR_STRIPE_SECRET_KEY']='sk_live_fixture';env.update(NODE_ENV='production',STRIPE_WEBHOOK_SECRET='whsec_fixture_test_secret')
+        labels={'com.docker.compose.project':'web','com.docker.compose.service':'web','com.docker.compose.project.working_dir':str(work),'com.docker.compose.project.config_files':str(base)}
+        original={'Name':'/zoeskoul-web','Id':'original','Image':'old-image','State':{'Running':True,'Health':{'Status':'healthy'}},'Config':{'Labels':labels,'Env':[k+'='+v for k,v in env.items()]}}
+        old_image={'Id':'old-image','RepoDigests':[oldref]};image={'Id':'new-image','RepoDigests':[ref],'Architecture':'amd64','Os':'linux','Config':{'Labels':{'org.opencontainers.image.revision':rev}}}
+        before={'services':{'web':{'image':'old','environment':env,'volumes':[]},'redis':{'image':'retained'}}}
+        def run(failure=None):
+            row=copy.deepcopy(original);editor=copy.deepcopy(original);calls=[];m=copy.deepcopy(new)
+            if failure=='funding':row['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live')
+            if failure=='parity':editor['Config']['Env']=[x for x in editor['Config']['Env'] if not x.startswith('LEARNOIR_STRIPE_SECRET_KEY=')]
+            if failure=='catalog':m['LIVE_CATALOG_REVISION']='0'*64
+            if failure=='layer':row['Config']['Labels']['com.docker.compose.project.config_files']+=',/unknown'
+            def inspect(d,k,n):
+                if k=='container':return row if n==a.SHARED_WEB_NAME else editor
+                if n==ref:return image
+                if n in (oldref,'old-image'):return old_image
+                raise AssertionError(n)
+            def compose(c,cmd):
+                if '-f' not in cmd:return before
+                delta=json.loads(P(cmd[-1]).read_text())['services']['web'];result=copy.deepcopy(before);target=result['services']['web'];target.update(image=delta['image'],pull_policy='never')
+                if 'environment' in delta:target['environment'].update(delta['environment']);target['volumes']+=delta['volumes']
+                if failure=='overlay':result['services']['redis']['image']='wrong'
+                return result
+            with contextlib.ExitStack() as stack:
+                for obj,key,value in ((c,'SHARED_WEB_COMPOSE',str(base)),(c,'IMAGES',m['IMAGES']),(c,'inspect',inspect),(c,'configure',lambda *x:None),(c,'checked_config',lambda name:(row,[],before['services']['web'])),(c,'stage',lambda d,k:calls.append(k)),(c,'valid_image',lambda r,ref:ref in r['RepoDigests']),(a,'compose_json',compose)):
+                    stack.enter_context(patch.object(obj,key,value,create=True))
+                stack.enter_context(patch(__name__+'.schema_hash',side_effect=lambda c,r:'1'*64 if r==appref or failure!='schema' else '2'*64))
+                if failure:
+                    try:shared_web_plan(c,a,m,cfg,work,dict(hashes))
+                    except RuntimeError:pass
+                    else:raise AssertionError('SHARED_WEB_PLAN_FAILURE_ACCEPTED:'+failure)
+                    assert not calls
+                else:
+                    staged=shared_web_plan(c,a,m,cfg,work,dict(hashes),stage=True);prepared=shared_web_plan(c,a,m,cfg,work,dict(hashes))
+                    assert staged==prepared and calls==['shared_web'] and staged['base_config_sha256']==sha(a.canonical(before)) and staged['overlays']['candidate']==a.shared_web_overlay(settings)
+        for failure in (None,'funding','parity','catalog','layer','schema','overlay'):run(failure)
+    print('SHARED_WEB_STAGE_PREPARE_SELF_TEST=PASS (one stage/prepare parity case and six negative cases; mocked Docker)')
+
+
 def selftest():
+    shared_web_plan_selftest()
     compile(BOOTSTRAP,'app-update-bootstrap','exec');compile(STAGE_BOOTSTRAP,'update-stage-bootstrap','exec')
     parent='a'*40;revision='b'*40;baseline_code='c'*64
     reference='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'d'*64
