@@ -150,7 +150,8 @@ def renewal_only(args,env,code):
     return command==b'renewal-owner-status renewal-service' or re.fullmatch(rb'(renew-runtime-grant|renew-route-grant) [A-Za-z0-9_][A-Za-z0-9_-]{3,127}',command) is not None
 
 
-def no_publication_mutation_inflight(uid,code):
+def no_publication_mutation_inflight(uid,code,additional_control=None):
+    allowed=(code,) if additional_control is None else (code,additional_control)
     for proc in P('/proc').iterdir():
         if not proc.name.isdigit():continue
         try:
@@ -158,11 +159,11 @@ def no_publication_mutation_inflight(uid,code):
             args=(proc/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
             if any(x.endswith(b'/production_hosted_control.py') for x in args):
                 env=(proc/'environ').read_bytes() if args[-1:] in ([b'--ssh'],[b'--ssh-renewal']) else b''
-                need(renewal_only(args,env,code),'HOSTING_RETAINED_MUTATION_IN_FLIGHT')
+                need(any(renewal_only(args,env,selected) for selected in allowed),'HOSTING_RETAINED_MUTATION_IN_FLIGHT')
         except (FileNotFoundError,ProcessLookupError):pass
 
 
-def retained_platform_snapshot(c,m,verify=False):
+def retained_platform_snapshot(c,m,verify=False,additional_control=None):
     """Read-only stable hosting identity; never extend a grant or touch a runtime."""
     p,d=activation.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'HOSTING_RETAINED_UID')
     before=c.snapshot(d);parent=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects'
@@ -172,6 +173,11 @@ def retained_platform_snapshot(c,m,verify=False):
     # project. Check the running gateway and exact controller closure.
     code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']))
     pins=old_controller_pins(code)
+    # A reviewed control-only transition may use a second immutable forced
+    # command directory while the exact old gateway continues serving. The
+    # additional path is never inferred from an untrusted project or SSH input.
+    extra_pins=None if additional_control is None else old_controller_pins(additional_control)
+    if extra_pins is not None:need(additional_control!=code and set(extra_pins)==set(pins),'HOSTING_RETAINED_CONTROL_CLOSURE')
     need(c.out(['systemctl','is-active',SERVICE])=='active' and c.out(['systemctl','show',SERVICE,'-p','FragmentPath','--value'])==str(UNIT),'HOSTING_RETAINED_GATEWAY_IDENTITY')
     gateway=c.out(['systemctl','show',SERVICE,'-p','MainPID','-p','ExecMainStartTimestampMonotonic'])
     need(re.search(r'^MainPID=[1-9][0-9]*$',gateway,re.M) and re.search(r'^ExecMainStartTimestampMonotonic=[1-9][0-9]*$',gateway,re.M),'HOSTING_RETAINED_GATEWAY_PROCESS')
@@ -179,7 +185,7 @@ def retained_platform_snapshot(c,m,verify=False):
     for path,owners in ((POLICY,(0,)),(UNIT,(0,)),(auth,(0,p.pw_uid))):safe_file(path,owners)
     files={str(path):sha(path.read_bytes()) for path in (POLICY,UNIT,auth)}
     policy=json.loads(POLICY.read_bytes());need(policy['hostname']==m['HOSTS']['infra'][1] and policy['publicDomain']==m['HOSTING_DOMAIN'],'HOSTING_RETAINED_POLICY')
-    no_publication_mutation_inflight(p.pw_uid,code)
+    no_publication_mutation_inflight(p.pw_uid,code,additional_control)
     args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',RETAINED_SNAPSHOT_SOURCE,str(code),'verify' if verify else 'retain']
     try:raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
     except subprocess.CalledProcessError:raise RuntimeError('HOSTING_RETAINED_SNAPSHOT_BLOCKED') from None
@@ -187,8 +193,9 @@ def retained_platform_snapshot(c,m,verify=False):
     if value=={'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}:raise RuntimeError(value['blocked'])
     need(set(value)=={'active','projectsSha256','containers'} and isinstance(value['active'],dict) and isinstance(value['containers'],dict),'HOSTING_RETAINED_SNAPSHOT_FORMAT')
     need({k:tuple(v[:4]) for k,v in value['containers'].items()}==before and c.snapshot(d)==before,'HOSTING_RETAINED_CONTAINER_DRIFT')
-    no_publication_mutation_inflight(p.pw_uid,code)
+    no_publication_mutation_inflight(p.pw_uid,code,additional_control)
     need(old_controller_pins(code)==pins and all(sha(P(path).read_bytes())==h for path,h in files.items()) and c.out(['systemctl','is-active',SERVICE])=='active' and c.out(['systemctl','show',SERVICE,'-p','MainPID','-p','ExecMainStartTimestampMonotonic'])==gateway,'HOSTING_RETAINED_CONTROLLER_DRIFT')
+    if extra_pins is not None:need(old_controller_pins(additional_control)==extra_pins,'HOSTING_RETAINED_CONTROL_DRIFT')
     return {**value,'controller':str(code),'controllerPins':pins,'configSha256':files,'gatewayProcessSha256':sha(gateway.encode())}
 
 

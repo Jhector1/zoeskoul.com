@@ -1189,3 +1189,41 @@ A successful preflight and image build permits staging only. Live independent
 renewal enrollment/handoff, Shared Web replacement, real provider acceptance
 and reviewed commercial activation remain separate gates. No command here
 can authorize them or bypass retained publications.
+
+### Occupied controller transition (source-only, before renewal ownership)
+
+`deploy.sh hosted-renewal-compatibility PREDECESSOR.zip --output REVIEW.json`
+executes the reviewed historical gateway, route parser, SSH controller and
+HTTP handler against the candidate closure. It exercises real fenced state,
+route file writes, and the historical HTTP listener with a mocked container
+relay. The four exported historical files must match the live controller pins;
+the other ten files are taken from the candidate only when the full reviewed
+closure matches the live Infra receipt. The output is a local compatibility
+review, not a host authorization. Historical code is test input only, never a
+second deployed implementation.
+
+`renewal_control_transition.py` supplies a private coordinator subtransaction:
+verify an occupied retained snapshot; stage a content-addressed controller;
+retain original forced-key bytes; select the exact general key and dedicated
+renewal key; prove that the old worker key reaches the new status RPC; revoke
+publisher read access to the old controller entrypoint (root-only mode 0600,
+unchanged bytes); drain already-running predecessor interpreters; observe
+fresh canonical grants through the old gateway's actual parser; and compare
+the complete retained runtime, gateway process, policy and unit inventory.
+The sole reviewed configuration hash change is the authorized-keys file.
+The original owner remains `worker`. The old gateway is not restarted.
+The helper retains a write-ahead journal and a separate explicitly fenced
+rollback that restores the original key bytes and predecessor mode. Failed
+or unknown writes require reconciliation; a partially applied transition is
+not a handoff receipt. The helper has no production CLI entry point and is
+not yet dispatched by the durable two-host coordinator.
+
+The actual historical controller can still write a grant even when the new
+owner marker selects `independent` if its old entrypoint is reachable. The
+actual historical gateway rejects paired-domain grant shapes, including the
+new redirect field, even for canonical routes. Therefore no ownership switch
+may precede predecessor revocation and drainage, and no paired-domain grants
+may be issued before the new gateway is safely serving. Do not manually
+chmod old code, edit authorized keys, start the service, change the owner, or
+remove the existing activation guard. Local tests do not prove network/lease
+continuity on the production hosts.
