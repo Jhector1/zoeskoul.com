@@ -96,9 +96,13 @@ class Coordinator(unittest.TestCase):
             expected={'active':{'fixture':{}},'configSha256':{str(auth):r.sha(raw)},'controller':OLD}
             def pins(path):return predecessor if path==Path(OLD) else candidate
             def safe(path,*args):return NS(st_mode=0o600 if path==Path(OLD)/r.control.CONTROL else 0o644)
-            with patch.object(r,'settings',return_value=policy),patch.object(r.owner,'marker',return_value=b'independent\n') as marker,patch.object(r.hosting,'old_controller_pins',side_effect=pins),patch.object(r.hosting,'safe_file',side_effect=safe),patch.object(r.a,'rootless',return_value=(NS(pw_dir=str(home),pw_uid=123),[])),patch.object(r.hosting,'retained_platform_snapshot',return_value=expected) as snap,patch.object(r.control,'fresh_grants') as fresh:
+            with patch.object(r,'settings',return_value=policy),patch.object(r,'predecessor_control',return_value=Path(OLD)),patch.object(r.owner,'marker',return_value=b'independent\n') as marker,patch.object(r.hosting,'old_controller_pins',side_effect=pins),patch.object(r.hosting,'safe_file',side_effect=safe),patch.object(r.a,'rootless',return_value=(NS(pw_dir=str(home),pw_uid=123),[])),patch.object(r.hosting,'retained_platform_snapshot',return_value=expected) as snap,patch.object(r.control,'fresh_grants') as fresh:
                 m={'HOSTING_UID':123};self.assertEqual(r.existing_infra(c,m,{},expected,PUBLIC),expected)
                 self.assertEqual(snap.call_args.kwargs['additional_control'],new);fresh.assert_called_once()
+                c.out.return_value=str(new);updated={**expected,'controller':str(new)};snap.return_value=updated
+                self.assertEqual(r.existing_infra(c,m,{},updated,PUBLIC),updated);self.assertIsNone(snap.call_args.kwargs['additional_control'])
+                self.assertEqual(fresh.call_args.args[1],new)
+                c.out.return_value=OLD;snap.return_value=expected
                 with self.assertRaisesRegex(RuntimeError,'KEY_MISMATCH'):r.existing_infra(c,m,{},expected,PUBLIC.replace(key(b'b'),key(b'c')))
                 for bad in (raw.replace(b'--ssh-renewal',b'--ssh'),ORIGINAL,raw+raw):
                     auth.write_bytes(bad)

@@ -429,7 +429,14 @@ def routine_prepared(m,cfg,pins,role):
             if 'renewal_retained_web' in e:
                 import renewal_coordinator as rc
                 rc.check_retained_web_receipt(e['renewal_retained_web'])
-        else:need(bool(e.get('retained_hosting',{}).get('active')) and e['retained_hosting']['controllerPins']==renewal['compatibility']['predecessor'],'ROUTINE_RENEWAL_PREDECESSOR_DRIFT')
+        else:
+            from renewal_coordinator import predecessor_control,candidate_control
+            h=e['retained_hosting'];need(bool(h.get('active')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')
+            prior=h['controller']==str(predecessor_control(renewal))
+            need(h['controllerPins']==renewal['compatibility']['predecessor' if prior else 'candidate'] and (prior or h['controller']==str(candidate_control(renewal)) and e.get('renewal_retained_infra') is True),'ROUTINE_RENEWAL_PREDECESSOR_DRIFT')
+            need(prior==('gateway_transition_preflight' in e),'ROUTINE_GATEWAY_PREPARATION_SCOPE')
+            if prior:
+                g=e['gateway_transition_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==h['controller'],'ROUTINE_GATEWAY_PREPARATION_PROOF')
     return doc
 
 
@@ -489,7 +496,11 @@ def routine_live(m,cfg,role,doc):
             if 'retained_hosting' in doc['evidence']:
                 if doc['evidence'].get('renewal_retained_infra') is True:routine_retained_hosting(c,co,new,doc)
                 result['retained_active']=doc['evidence']['retained_hosting']['active']
-                if a.renewal_handoff_settings(cfg.get('runtime_policy')):result['renewal_mode']='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
+                if a.renewal_handoff_settings(cfg.get('runtime_policy')):
+                    import renewal_coordinator as rc
+                    evidence=rc.infra_preparation(c,new,cfg)
+                    need(all(evidence.get(k)==doc['evidence'].get(k) for k in ('retained_hosting','renewal_retained_infra','gateway_transition_preflight')),'ROUTINE_GATEWAY_PREPARATION_DRIFT')
+                    result['renewal_mode']='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
     return result
 
@@ -527,7 +538,7 @@ def routine_verify_package(code,tool):
     safe(code,True);safe(code/'package.zip');raw=(code/'package.zip').read_bytes();need(sha(raw)==tool and len(raw)<=2097152,'ROUTINE_PACKAGE_DIGEST')
     # Inventory is independently fixed at bootstrap; verify the entire stored
     # package before importing any of its modules at the restricted endpoint.
-    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py'}
+    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():names.add('renewal-compose.yml')
@@ -995,6 +1006,16 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             peer.install_exact(d/'hosting.tar.gz',bundle.read_bytes());closed()
             hosting.switch_admitted_only(c,{**m,'BUNDLE_SHA':settings['bundle_sha256']},details,d,closed,record)
             hosting.controller_proof(c,m,details,bundle,settings,True,True);closed()
+        if v.get('renewal_handoff') and 'gateway_transition_preflight' in doc['evidence']:
+            import renewal_coordinator as renewal
+            # The old gateway is deliberately replaced during this scoped
+            # subtransaction. Keep every other fence and identity check live.
+            def gateway_fence():
+                routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,));need(not admission.check_dir(admission.HOST),'ROUTINE_GATE_NOT_CLOSED')
+                row=routine_row(c,co,doc,co.RUNNER,'candidate' if selected else 'old',v);need(routine_healthy(row),'ROUTINE_GATEWAY_RUNNER_HEALTH')
+                user,executor=a.rootless(c,'zoebuild-exec');need(user.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_GATEWAY_EXECUTOR_BUSY')
+                admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],False)
+            closed();receipt=renewal.upgrade_gateway(c,new,doc,v['renewal_handoff'],d,gateway_fence,record);routine_save(d,v,renewal_handoff=receipt);closed()
     elif phase=='open':
         closed()
         if cfg.get('hosting_plan'):
@@ -1055,7 +1076,7 @@ def routine_rpc(d,m,s,operation='routine-status',phase=None):
 def routine_remote_phase(d,m,s,phase,record):
     allowed,target=routine_transition(phase);before=routine_rpc(d,m,s);need(before['status'] in allowed and not before['active'],'ROUTINE_REMOTE_PHASE_ORDER')
     record('infra-phase-submit',{'phase':phase});routine_rpc(d,m,s,'routine-submit',phase)
-    deadline=time.monotonic()+900
+    deadline=time.monotonic()+(1800 if phase=='replace' else 900)
     while True:
         r=routine_rpc(d,m,s)
         if r['status']==target and not r['active']:record('infra-phase-verified',{'phase':phase});return
@@ -1795,7 +1816,7 @@ def routine_infra_transaction_selftest():
     from unittest.mock import patch
     import deploy as engine,checks as c,cutover_coordinator as co,runner_admission as admission,activation as a,application_update as app
     scope={'run_id':'a'*64};name=co.RUNNER
-    for selected,failure,hosted in ((True,None,False),(False,None,False),(True,'timeout',False),(True,'unknown',False),(False,None,True),(False,'hosting-drift',True)):
+    for selected,failure,hosted in ((True,None,False),(False,None,False),(True,'timeout',False),(True,'unknown',False),(False,None,True),(False,'hosting-drift',True),(False,None,'gateway'),(False,'gateway-drain','gateway')):
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'infra','status':'running','events':[]};record=routine_record(d,v)
             row={'Id':'original','Image':'old','State':{'Running':True,'StartedAt':'fixed','Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}}};gate={'open':True};calls=[]
@@ -1817,7 +1838,7 @@ def routine_infra_transaction_selftest():
                 stack.enter_context(patch.object(obj,key,value))
             for key,value in {'routine_current':lambda *x:{'SERVICES':{name:{}}},'routine_live':lambda *x:{'idle':True,'maintenance_ready':True,'admission_open':True},'routine_preview_inventory':lambda *x:{'inventory':{},'idle':True},'routine_row':lambda *x:row,'routine_plan_files':lambda *x:None,'routine_retained':lambda *x:None,'routine_executor':lambda *x:None,'routine_overlay':create,'routine_infra_proof':status,'routine_policy':lambda *x:None,'routine_start_original':orig}.items():stack.enter_context(patch(__name__+'.'+key,value))
             cfg={};manifest={}
-            if hosted:
+            if hosted is True:
                 import hosting_upgrade as hosting,coordinator_peer as peer
                 settings={'bundle_sha256':'b'*64};details={'fixture':'hosting-plan'};cfg={'hosting_plan':settings};doc['evidence']={'hosting_plan':details}
                 bundle=d/'code';bundle.mkdir();(bundle/'hosting.tar.gz').write_bytes(b'fixture')
@@ -1828,6 +1849,25 @@ def routine_infra_transaction_selftest():
                     fence();assert h==details;calls.append('hosting-restore')
                 stack.enter_context(patch.object(hosting,'prepare_admitted_plan',return_value={} if failure=='hosting-drift' else details))
                 stack.enter_context(patch.object(hosting,'switch_admitted_only',side_effect=switch));stack.enter_context(patch.object(hosting,'restore_admitted_only',side_effect=restore));stack.enter_context(patch.object(hosting,'controller_proof'))
+            if hosted=='gateway':
+                import renewal_coordinator as renewal
+                from types import SimpleNamespace as NS
+                doc['evidence']={'gateway_transition_preflight':{'fixture':True},'retained_hosting':{'fixture':True},'rootless_uid':123}
+                initial={'phase':'independent-proved'};updated={**initial,'gateway':{'schema':1}}
+                stack.enter_context(patch.object(a,'rootless',return_value=(NS(pw_uid=123),[])));stack.enter_context(patch.object(c,'snapshot',return_value={}))
+                stack.enter_context(patch(__name__+'.routine_retained_hosting'))
+                def gateway_switch(c,new,doc,receipt,run_dir,fence,rec):
+                    assert receipt==initial;fence();calls.append('gateway-switch')
+                    if failure:raise RuntimeError('GATEWAY_DRAIN_TIMEOUT_REVIEW')
+                    return updated
+                stack.enter_context(patch.object(renewal,'upgrade_gateway',side_effect=gateway_switch))
+                v['prior']='new';routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'fence',record);v['prior']='fenced';v['renewal_handoff']=initial
+                if failure:
+                    try:routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'replace',record)
+                    except RuntimeError as e:assert str(e)=='GATEWAY_DRAIN_TIMEOUT_REVIEW' and not gate['open'] and calls==['fence','gateway-switch'] and v['renewal_handoff']==initial;continue
+                    raise AssertionError('gateway drain failure accepted')
+                routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'replace',record);assert v['renewal_handoff']==updated;v['prior']='ready'
+                routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'open',record);assert gate['open'] and calls==['fence','gateway-switch','open'];continue
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             if failure=='hosting-drift':
                 v['prior']='new';routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'fence',record);v['prior']='fenced'
@@ -1846,6 +1886,7 @@ def routine_infra_transaction_selftest():
             for phase in ('restore','restore-open'):
                 v['prior']=v['status'];routine_infra_restore(d,manifest,cfg,{},'infra',scope,doc,v,phase,record);assert v['status']==routine_transition(phase)[1]
             assert gate['open'] and row['State']['Running'];assert calls[-5:]==['close','stop','create-rollback','start-rollback','open'] if selected else calls[-3:]==['close','hosting-restore','open'] if hosted else calls[-2:]==['close','open']
+    print('ROUTINE_GATEWAY_TRANSACTION_SELF_TEST=PASS (retained Runner, exact handoff receipt, gateway cutover before open, drain failure retains fence; mocked hosts)')
     print('ROUTINE_HOSTING_TRANSACTION_SELF_TEST=PASS (retained Runner, admission-only controller switch, exact plan drift, explicit rollback ordering; mocked host operations)')
     print('ROUTINE_INFRA_TRANSACTION_SELF_TEST=PASS (selected and retained Runner fence, replace, open and verified rollback sequence; mocked operations)')
 

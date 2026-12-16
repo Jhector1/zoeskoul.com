@@ -179,11 +179,17 @@ class Routes:
         return gateway.WebSocketProcess(d+['exec','-i',cid,'node','-e',app_http.WS_RELAY_PROGRAM,frame['origin']])
 
 
+class CommittedGateway(gateway.Gateway):
+    # Private loopback only. The reviewed deployment coordinator can steer
+    # new connections to a replacement and drain the previous listener.
+    allow_reuse_port = True
+
+
 def serve():
     cfg,p=runtime.guard();routes=Routes(cfg['publicDomain'],p.pw_dir,p.pw_uid,read_edge_key())
     # Only the operator can launch this listener, never the restricted SSH key.
     # The existing handler bounds request/response bytes and concurrent workers.
-    with gateway.Gateway(('127.0.0.1',PORT),{},fetch=routes.fetch,lookup=routes.lookup,guard=routes.guard,application_http=True,public_domain=routes.domain,host_parser=routes.resolve,stream_fetch=routes.stream_fetch,websocket_fetch=routes.websocket_fetch,request_host_parser=routes.resolve_request) as server:
+    with CommittedGateway(('127.0.0.1',PORT),{},fetch=routes.fetch,lookup=routes.lookup,guard=routes.guard,application_http=True,public_domain=routes.domain,host_parser=routes.resolve,stream_fetch=routes.stream_fetch,websocket_fetch=routes.websocket_fetch,request_host_parser=routes.resolve_request) as server:
         print('PRODUCTION_COMMITTED_GATEWAY_READY=127.0.0.1:'+str(PORT),flush=True)
         server.serve_forever()
 

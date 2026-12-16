@@ -35,6 +35,7 @@ case "${1:-}" in
     python3 -B "$HERE/production/deployment/renewal_owner_transition_test.py"
     python3 -B "$HERE/production/deployment/renewal_web_proof_test.py"
     python3 -B "$HERE/production/deployment/renewal_coordinator_test.py"
+    python3 -B "$HERE/production/deployment/renewal_gateway_transition_test.py"
     exec python3 -B "$HERE/production/package-hosting.py" --self-test
     ;;
   hosting-resource-self-test)

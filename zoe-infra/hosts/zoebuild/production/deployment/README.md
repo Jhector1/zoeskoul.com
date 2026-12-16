@@ -1310,9 +1310,10 @@ activation and require journal reconciliation; no automatic replay or generic
 rollback after handoff intent is permitted. The new worker is configured to
 respect the coordinated owner protocol.
 
-The installed gateway still has a single listener and rejects paired-domain
-route grants. No gateway replacement, post-migration ACL expansion or full
-custom-domain enablement is authorized here.
+The original gateway has a single listener and rejects paired-domain route
+grants. The occupied gateway transition below now covers listener replacement
+for canonical routes. Post-migration ACL expansion and full custom-domain
+enablement are not authorized by this policy.
 Do not execute this partial policy as the final V1 production release. The
 transport tests use real local sockets and the sequencing tests mock the two
 hosts. They prove neither the production Compose topology nor uninterrupted
@@ -1357,7 +1358,57 @@ retained through the application, migration and Shared Web steps.
 This mode is limited to the reviewed occupied canonical-route controller
 closure (one through sixteen active routes, no retained database lease, no
 paired domains), and it does not upgrade the renewal service itself. Empty
-retained-owner inventories, changed controller/ACL contracts, gateway listener
-replacement and domain activation still need a reviewed transition. The local
+retained-owner inventories, changed controller/ACL contracts and domain
+activation still need a reviewed transition. The reviewed occupied gateway
+transition below covers the exact predecessor-to-candidate listener change. The local
 fixtures exercise the mode binding, forced-key parser, retained-image proof and
 non-replay path; they do not constitute live host acceptance.
+
+
+### Occupied gateway transition on the existing private endpoint
+
+The `hosted_renewal` routine now prepares an explicit gateway transition when
+Infra serves the reviewed predecessor. This uses the existing loopback port
+33109, SSH origin forwarding and Web socket bridge; it creates no firewall
+rule, public listener, DNS change or persistent second ingress service.
+The committed gateway subclass opts into Linux TCP `SO_REUSEPORT`.
+The read-only Infra preparation/bind checks require Linux x86_64, an exact
+single gateway process and listener, working `pidfd_getfd` under the actual
+operator authority, no systemd drop-ins, and a real ephemeral two-transfer
+reuse-port selector fixture. The listener duplicate is closed without changing
+live socket options during preparation. Failure blocks the release.
+
+After independent renewal is acknowledged, the old worker is stopped and the
+platform migration is complete, the existing durable Infra `replace` phase
+installs a temporary systemd service with the exact candidate controller and
+unchanged account, environment and private endpoint. The operator changes the
+original listener's reuse-port option and installs a constant classic BPF
+selector. New connections are directed to the temporary gateway; existing
+accepted TCP connections remain owned by the original process. The selected
+process is proven through the real loopback socket and an unallocated-host
+404 check. The original may stop only after its accept queue, owned TCP
+connections and pending handshakes have drained for three samples. The
+canonical unit is then updated and started, the same selector transfer and
+drain are performed, and the temporary service and unit are removed. The
+existing Runner fence, original publication inventory, independent grants,
+controller closure, key scope and runtime policy are checked; customer
+containers are neither restarted nor replaced. The final gateway process and
+unit identity are journalled and verified before Runner admission opens.
+
+Each drain has a bounded 660-second budget; the Infra replacement monitor has
+an expanded budget for both drains. No explicit forced termination of live
+customer connections is used. An unknown outcome or drain timeout halts the
+routine; the journal and any temporary unit remain for reconciliation. The
+routine does not automatically replay the switch, reverse a completed
+migration, or clean up an uncertain listener topology. A successful local
+socket test or unallocated-host probe is not an end-to-end public availability
+measurement. Production must verify the kernel capability, active grants,
+real SSH/edge serving and customer HTTP/WebSocket continuity.
+
+The existing canonical-only `custom_domains=false` restriction remains.
+Paired custom-domain grants, migration-aware privilege expansion, updating
+the renewal service itself and generalizing beyond the reviewed retained route
+scope remain separate gates. Rebuild the reviewed controller archive and
+compatibility report for the final release; do not reuse a stale closure pin.
+Linux-specific kernel tests are skipped on other platforms; transaction and
+scope tests use mocked host operations and run without production access.

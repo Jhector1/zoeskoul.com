@@ -13,6 +13,7 @@ import renewal_control_transition as control
 import renewal_owner_transition as owner
 import renewal_web_proof as web
 import hosting_upgrade as hosting
+import renewal_gateway_transition as gateway
 import deploy as engine
 P=pathlib.Path
 HERE=P(__file__).resolve().parent
@@ -110,10 +111,13 @@ def validate_request(q,scope,expected,mode='initial'):
 def worker_identity(doc):
     b=doc['baseline'][enrollment.WORKER];return {k:b[k] for k in ('id','image_id','started_at','restart_count')}
 
-def candidate_control(policy):
-    pins=policy['compatibility']['candidate']
+def controller_path(pins):
     manifest=''.join(f'{pin}  {name}\n' for name,pin in sorted(pins.items())).encode()
     return P('/opt/zoebuild-hosting-'+sha(manifest)[:16])
+
+def candidate_control(policy):return controller_path(policy['compatibility']['candidate'])
+
+def predecessor_control(policy):return controller_path(policy['compatibility']['predecessor'])
 
 
 def existing_infra(c,m,cfg,expected=None,public=None):
@@ -125,8 +129,9 @@ def existing_infra(c,m,cfg,expected=None,public=None):
     """
     policy=settings(cfg);need(policy is not None,'RENEWAL_RETAINED_POLICY')
     need(owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
-    new=candidate_control(policy);old=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
-    need(old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
+    new=candidate_control(policy);old=predecessor_control(policy);current=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
+    need(current in (old,new) and old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
+    need(not os.path.lexists(gateway.TEMP_UNIT),'GATEWAY_TRANSITION_PRIOR_ATTEMPT_REVIEW')
     need(stat.S_IMODE(hosting.safe_file(old/control.CONTROL,(0,)).st_mode)==0o600 and stat.S_IMODE(hosting.safe_file(new/control.CONTROL,(0,)).st_mode)==0o644,'RENEWAL_RETAINED_CONTROL_MODE')
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID')
     auth=P(p.pw_dir)/'.ssh/authorized_keys';hosting.safe_file(auth,(0,p.pw_uid));raw=auth.read_bytes()
@@ -138,10 +143,10 @@ def existing_infra(c,m,cfg,expected=None,public=None):
     value='ssh-ed25519 '+key[1];control.renewal_key(value)
     need(dedicated[0]==f'restrict,command="/usr/bin/python3 -B {new}/{control.CONTROL} --ssh-renewal" {value}','RENEWAL_RETAINED_KEY_SCOPE')
     if public is not None:need(value==public,'RENEWAL_RETAINED_KEY_MISMATCH')
-    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new)
+    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new if current==old else None)
     need(bool(observed.get('active')) and observed['configSha256'][str(auth)]==sha(raw),'RENEWAL_RETAINED_SNAPSHOT')
     if expected is not None:need(observed==expected,'RENEWAL_RETAINED_DRIFT')
-    control.fresh_grants(p,old,observed['active'],min_remaining=1000,timeout=6)
+    control.fresh_grants(p,current,observed['active'],min_remaining=1000,timeout=6)
     need(owner.marker()==b'independent\n' and auth.read_bytes()==raw,'RENEWAL_RETAINED_CONTROL_DRIFT')
     return observed
 
@@ -150,8 +155,15 @@ def infra_preparation(c,m,cfg):
     policy=settings(cfg)
     if owner.marker()==b'independent\n':
         need(policy is not None,'RENEWAL_RETAINED_POLICY_REQUIRED')
-        return {'retained_hosting':existing_infra(c,m,cfg),'renewal_retained_infra':True}
-    return {'retained_hosting':hosting.retained_platform_snapshot(c,m,verify=True)}
+        result={'retained_hosting':existing_infra(c,m,cfg),'renewal_retained_infra':True}
+    else:result={'retained_hosting':hosting.retained_platform_snapshot(c,m,verify=True)}
+    expected=result['retained_hosting']
+    if policy:
+        need(bool(expected.get('active')),'GATEWAY_OCCUPIED_SCOPE')
+        if expected['controller']==str(predecessor_control(policy)):
+            result['gateway_transition_preflight']=gateway.preflight(c,m,expected)
+        else:need(expected['controller']==str(candidate_control(policy)) and result.get('renewal_retained_infra') is True,'GATEWAY_PREPARED_CONTROLLER')
+    return result
 
 
 def existing_web(m,cfg,doc,expected):
@@ -310,18 +322,41 @@ def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     final={'owner':'independent','coverage':q['coverage'],'container':result['standby_container'],'gateway_replaced':False};server.finish(final)
     return evidence
 
+def gateway_transition_required(doc):return 'gateway_transition_preflight' in doc.get('evidence',{})
+
+def gateway_auth_sha(expected):
+    keys=[v for k,v in expected['configSha256'].items() if k.endswith('/authorized_keys')];need(len(keys)==1,'GATEWAY_AUTH_SCOPE');return keys[0]
+
+def upgrade_gateway(c,m,doc,handoff,run_dir,assert_fenced,record):
+    need(gateway_transition_required(doc) and 'gateway' not in handoff,'GATEWAY_RELEASE_SCOPE')
+    retained_proof(c,m,doc,handoff)
+    policy=settings(doc['release']);expected=doc['evidence']['retained_hosting'];new=candidate_control(policy);pins=policy['compatibility']['candidate']
+    auth_sha=gateway_auth_sha(expected) if handoff.get('retained_existing') else handoff['plan']['new_auth_sha256']
+    receipt=gateway.switch(c,m,expected,new,pins,auth_sha,run_dir,assert_fenced,record)
+    value={**handoff,'gateway':receipt};retained_proof(c,m,doc,value);return value
+
+
 def retained_proof(c,m,doc,handoff):
     # Never accept a generic 'healthy' flag. Match the original customer
-    # identity, the exact journalled key-only delta and a fresh grant cycle.
+    # identity, exact key and gateway delta and a fresh grant cycle.
     need(handoff['phase']=='independent-proved' and handoff['owner']['owner']=='independent' and owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
-    expected=doc['evidence']['retained_hosting']
+    expected=doc['evidence']['retained_hosting'];base={k:v for k,v in handoff.items() if k!='gateway'}
     if handoff.get('retained_existing') is True:
-        need(doc['evidence'].get('renewal_retained_infra') is True and handoff=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))},'RENEWAL_RETAINED_EXISTING_SCOPE')
-        existing_infra(c,m,doc['release'],expected);return
-    plan=handoff['plan'];receipt=handoff['control'];need(plan['expected']==expected,'RENEWAL_RETAINED_SCOPE')
-    observed=hosting.retained_platform_snapshot(c,m,additional_control=P(plan['new_controller']))
-    control.retained_equal(expected,observed,P(plan['authorized_keys']),plan['new_auth_sha256']);need(observed==receipt['retained'],'RENEWAL_RETAINED_DRIFT')
-    p,_=a.rootless(c,'zoebuild-publish');control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)
+        need(doc['evidence'].get('renewal_retained_infra') is True and base=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))},'RENEWAL_RETAINED_EXISTING_SCOPE')
+        if 'gateway' not in handoff:existing_infra(c,m,doc['release'],expected);return
+        auth_sha=gateway_auth_sha(expected)
+    else:
+        plan=handoff['plan'];receipt=handoff['control'];need(plan['expected']==expected,'RENEWAL_RETAINED_SCOPE');auth_sha=plan['new_auth_sha256']
+        if 'gateway' not in handoff:
+            observed=hosting.retained_platform_snapshot(c,m,additional_control=P(plan['new_controller']))
+            control.retained_equal(expected,observed,P(plan['authorized_keys']),auth_sha);need(observed==receipt['retained'],'RENEWAL_RETAINED_DRIFT')
+    p,_=a.rootless(c,'zoebuild-publish')
+    if 'gateway' in handoff:
+        need(gateway_transition_required(doc),'GATEWAY_RECEIPT_UNREVIEWED')
+        policy=settings(doc['release']);current=candidate_control(policy)
+        observed=gateway.proof(c,m,expected,handoff['gateway'],policy['compatibility']['candidate'],current,auth_sha)
+        existing_infra(c,m,doc['release'],observed)
+    else:control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)
 
 if __name__=='__main__':
     import argparse
