@@ -99,15 +99,88 @@ def public_key():
     derived=enrollment.out(['/usr/bin/ssh-keygen','-y','-f',str(enrollment.ROOT/'ssh_key')],timeout=5).decode().strip()
     need(derived.split()[:2]==value.split()[:2],'RENEWAL_KEY_PAIR_MISMATCH');return value
 
-def initial_request(scope,nonce,public,coverage,count):
+def initial_request(scope,nonce,public,coverage,count,mode='initial'):
     control.renewal_key(public);need(re.fullmatch('[a-f0-9]{64}',nonce) and re.fullmatch('[a-f0-9]{64}',coverage) and type(count) is int and 1<=count<=16,'RENEWAL_PEER_REQUEST_SCOPE')
-    return {'operation':'renewal-handoff','scope':scope,'nonce':nonce,'public_key':public,'coverage':coverage,'count':count}
+    need(mode in ('initial','retained'),'RENEWAL_PEER_MODE')
+    return {'operation':'renewal-handoff','scope':scope,'nonce':nonce,'public_key':public,'coverage':coverage,'count':count,'mode':mode}
 
-def validate_request(q,scope,expected):
-    need(set(q)=={'operation','scope','nonce','public_key','coverage','count'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],owner.route_coverage(expected),len(expected)),'RENEWAL_PEER_REQUEST_SCOPE')
+def validate_request(q,scope,expected,mode='initial'):
+    need(set(q)=={'operation','scope','nonce','public_key','coverage','count','mode'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],owner.route_coverage(expected),len(expected),mode),'RENEWAL_PEER_REQUEST_SCOPE')
 
 def worker_identity(doc):
     b=doc['baseline'][enrollment.WORKER];return {k:b[k] for k in ('id','image_id','started_at','restart_count')}
+
+def candidate_control(policy):
+    pins=policy['compatibility']['candidate']
+    manifest=''.join(f'{pin}  {name}\n' for name,pin in sorted(pins.items())).encode()
+    return P('/opt/zoebuild-hosting-'+sha(manifest)[:16])
+
+
+def existing_infra(c,m,cfg,expected=None,public=None):
+    """Read-only retention of the enrolled canonical controller and owner.
+
+    No authority can be reconstructed from an arbitrary SSH path. Derive
+    both content-addressed closures from the reviewed release policy; require
+    the exact two forced commands and the disabled predecessor entrypoint.
+    """
+    policy=settings(cfg);need(policy is not None,'RENEWAL_RETAINED_POLICY')
+    need(owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
+    new=candidate_control(policy);old=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
+    need(old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
+    need(stat.S_IMODE(hosting.safe_file(old/control.CONTROL,(0,)).st_mode)==0o600 and stat.S_IMODE(hosting.safe_file(new/control.CONTROL,(0,)).st_mode)==0o644,'RENEWAL_RETAINED_CONTROL_MODE')
+    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID')
+    auth=P(p.pw_dir)/'.ssh/authorized_keys';hosting.safe_file(auth,(0,p.pw_uid));raw=auth.read_bytes()
+    hosting.rewrite_control_keys(raw,str(new),str(old))
+    entries=[x for x in raw.decode().splitlines() if x.strip() and not x.lstrip().startswith('#')]
+    dedicated=[x for x in entries if '--ssh-renewal"' in x]
+    need(len(entries)==2 and len(dedicated)==1,'RENEWAL_RETAINED_KEY_SCOPE')
+    key=dedicated[0].split(' ssh-ed25519 ',1);need(len(key)==2,'RENEWAL_RETAINED_KEY_SCOPE')
+    value='ssh-ed25519 '+key[1];control.renewal_key(value)
+    need(dedicated[0]==f'restrict,command="/usr/bin/python3 -B {new}/{control.CONTROL} --ssh-renewal" {value}','RENEWAL_RETAINED_KEY_SCOPE')
+    if public is not None:need(value==public,'RENEWAL_RETAINED_KEY_MISMATCH')
+    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new)
+    need(bool(observed.get('active')) and observed['configSha256'][str(auth)]==sha(raw),'RENEWAL_RETAINED_SNAPSHOT')
+    if expected is not None:need(observed==expected,'RENEWAL_RETAINED_DRIFT')
+    control.fresh_grants(p,old,observed['active'],min_remaining=1000,timeout=6)
+    need(owner.marker()==b'independent\n' and auth.read_bytes()==raw,'RENEWAL_RETAINED_CONTROL_DRIFT')
+    return observed
+
+
+def infra_preparation(c,m,cfg):
+    policy=settings(cfg)
+    if owner.marker()==b'independent\n':
+        need(policy is not None,'RENEWAL_RETAINED_POLICY_REQUIRED')
+        return {'retained_hosting':existing_infra(c,m,cfg),'renewal_retained_infra':True}
+    return {'retained_hosting':hosting.retained_platform_snapshot(c,m,verify=True)}
+
+
+def existing_web(m,cfg,doc,expected):
+    """Pin the running independent service, not the new Builder candidate."""
+    rows=enrollment.out(enrollment.D+['ps','-a','--filter','name=^/'+web.SERVICE+'$','--format','{{.ID}}']).decode().splitlines()
+    worker=web.original_worker(worker_identity(doc))
+    coordinated=[x for x in worker['Config']['Env'] if x.startswith('ZOEBUILD_HOSTED_RENEWAL_COORDINATED=')]
+    if not rows:
+        need(coordinated!=['ZOEBUILD_HOSTED_RENEWAL_COORDINATED=1'],'RENEWAL_RETAINED_SERVICE_MISSING');return None
+    need(settings(cfg) is not None and bool(expected) and len(rows)==1 and coordinated==['ZOEBUILD_HOSTED_RENEWAL_COORDINATED=1'],'RENEWAL_RETAINED_WEB_SCOPE')
+    row=enrollment.inspect('container',web.SERVICE);identity=web.identity(row)
+    ref=row['Config']['Image'];need(re.fullmatch(enrollment.REF,ref),'RENEWAL_RETAINED_IMAGE_REFERENCE')
+    image=enrollment.inspect('image',ref);revision=image['Config']['Labels']['org.opencontainers.image.revision']
+    env=enrollment.env_from_worker(worker,m['PLATFORM_SYSTEM_ID']);coverage=owner.route_coverage(expected)
+    proof=web.retained_probe(ref,revision,env,identity,len(expected),coverage)
+    owner.web_proof(proof,'active',expected,identity);web.original_worker(worker_identity(doc))
+    return {'image':ref,'revision':revision,'container':identity,'key_sha256':sha(public_key().encode())}
+
+
+def retained_web_preparation(m,cfg,doc,expected):
+    proof=existing_web(m,cfg,doc,expected)
+    return {'renewal_retained_web':proof} if proof is not None else {}
+
+
+def check_retained_web_receipt(value):
+    need(isinstance(value,dict) and set(value)=={'image','revision','container','key_sha256'} and re.fullmatch(enrollment.REF,value['image']) and re.fullmatch('[a-f0-9]{40}',value['revision']) and re.fullmatch('[a-f0-9]{64}',value['key_sha256']),'RENEWAL_RETAINED_WEB_RECEIPT')
+    owner.web_proof({'schema':1,'container':value['container'],'mode':'standby','routes':None,'coverage_sha256':None},'standby')
+    return value
+
 
 def worker_protocol(m,identity):
     row=web.original_worker(identity)
@@ -136,11 +209,18 @@ def start_standby(d,m,cfg,doc,record,deadline):
 
 def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record):
     """Called by the detached Web routine after editor/Runner fencing."""
-    identity=worker_identity(doc);nonce=secrets.token_hex(32);request=initial_request(s,nonce,public_key(),owner.route_coverage(expected),len(expected));standby=None
+    identity=worker_identity(doc);nonce=secrets.token_hex(32);public=public_key();prior=doc['evidence'].get('renewal_retained_web');mode='retained' if prior else 'initial'
+    if prior:
+        check_retained_web_receipt(prior);need(prior['key_sha256']==sha(public.encode()) and existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
+    request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode);standby=None
     def handle(action,data,deadline):
         nonlocal standby
         if action=='fenced':need(data is None,'RENEWAL_CALLBACK_DATA');assert_fenced();return True
         if action=='worker':need(data is None,'RENEWAL_CALLBACK_DATA');web.original_worker(identity);return True
+        if mode=='retained':
+            need(action=='active' and data=={'routes':len(expected),'coverage':owner.route_coverage(expected)},'RENEWAL_RETAINED_CALLBACK_SCOPE')
+            env=enrollment.env_from_worker(web.original_worker(identity),m['PLATFORM_SYSTEM_ID'])
+            return web.retained_probe(prior['image'],prior['revision'],env,prior['container'],len(expected),data['coverage'],timeout=min(5,max(.001,deadline-time.monotonic())))
         if action=='worker-protocol':need(data is None,'RENEWAL_CALLBACK_DATA');return worker_protocol(m,identity)
         if action=='standby':
             need(data is None,'RENEWAL_CALLBACK_DATA')
@@ -157,8 +237,11 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record):
     try:
         ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+300);ch.send(request,10);value=client(ch,nonce,handle)
         proc.stdin.close();need(proc.wait(timeout=5)==0,'RENEWAL_PEER_EXIT')
-        need(standby is not None and value=={'owner':'independent','coverage':request['coverage'],'container':standby['container'],'gateway_replaced':False},'RENEWAL_HANDOFF_RESULT')
-        assert_fenced();web.original_worker(identity);web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=len(expected),coverage=request['coverage'])
+        selected=prior if mode=='retained' else standby
+        need(selected is not None and value=={'owner':'independent','coverage':request['coverage'],'container':selected['container'],'gateway_replaced':False},'RENEWAL_HANDOFF_RESULT')
+        assert_fenced();web.original_worker(identity)
+        if prior:need(existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
+        else:web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=len(expected),coverage=request['coverage'])
         record('renewal-handoff-proved',value);return value
     finally:
         if proc.poll() is None:
@@ -173,13 +256,17 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
     need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is False,'RENEWAL_RETAINED_WEB_HANDOFF')
     identity=worker_identity(doc);original=web.original_worker(identity)
     env=enrollment.env_from_worker(original,m['PLATFORM_SYSTEM_ID']);container=dict(handoff['container'])
-    ref,revision=cfg['app'],cfg['release']
+    prior=doc.get('evidence',{}).get('renewal_retained_web')
+    if prior:
+        check_retained_web_receipt(prior);need(prior['container']==container,'RENEWAL_RETAINED_WEB_HANDOFF')
+    ref,revision=(prior['image'],prior['revision']) if prior else (cfg['app'],cfg['release'])
     def check():
         # A cycle may be in progress near its expiry; tolerate only a bounded
         # retry, never a generic healthy result or different container.
         deadline=time.monotonic()+6
         while True:
             try:
+                if prior:need(sha(public_key().encode())==prior['key_sha256'],'RENEWAL_RETAINED_KEY_DRIFT')
                 proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())))
                 need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF');return True
             except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):
@@ -189,11 +276,18 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
 
 def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     """Actual controller + owner transitions under the existing Infra lock."""
-    expected=doc['evidence']['retained_hosting'];validate_request(q,q['scope'],expected['active']);policy=settings(cfg)
+    expected=doc['evidence']['retained_hosting'];mode='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial';validate_request(q,q['scope'],expected['active'],mode);policy=settings(cfg)
     need(policy is not None,'RENEWAL_HANDOFF_POLICY_REQUIRED')
     def fenced():assert_fenced();need(server.ask('fenced') is True,'RENEWAL_WEB_FENCE')
     def worker():need(server.ask('worker') is True,'RENEWAL_ORIGINAL_WORKER')
-    fenced();worker();bundle=HERE/'hosting.tar.gz'
+    fenced();worker()
+    if mode=='retained':
+        c=__import__('checks');existing_infra(c,m,cfg,expected,q['public_key'])
+        proof=server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=10);container=owner.web_proof(proof,'active',expected['active'])
+        fenced();existing_infra(c,m,cfg,expected,q['public_key'])
+        evidence={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))};save(evidence);record('renewal-existing-owner-proved',{'coverage':q['coverage']})
+        server.finish({'owner':'independent','coverage':q['coverage'],'container':container,'gateway_replaced':False});return evidence
+    bundle=HERE/'hosting.tar.gz'
     plan=control.prepare(__import__('checks'),m,expected,bundle,policy['bundle_sha256'],q['public_key'],policy['compatibility'])
     # The control transaction journals each write. Do not replay an uncertain
     # mutation. Worker stays running until the final active proof is returned.
@@ -220,7 +314,11 @@ def retained_proof(c,m,doc,handoff):
     # Never accept a generic 'healthy' flag. Match the original customer
     # identity, the exact journalled key-only delta and a fresh grant cycle.
     need(handoff['phase']=='independent-proved' and handoff['owner']['owner']=='independent' and owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
-    plan=handoff['plan'];receipt=handoff['control'];expected=doc['evidence']['retained_hosting'];need(plan['expected']==expected,'RENEWAL_RETAINED_SCOPE')
+    expected=doc['evidence']['retained_hosting']
+    if handoff.get('retained_existing') is True:
+        need(doc['evidence'].get('renewal_retained_infra') is True and handoff=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))},'RENEWAL_RETAINED_EXISTING_SCOPE')
+        existing_infra(c,m,doc['release'],expected);return
+    plan=handoff['plan'];receipt=handoff['control'];need(plan['expected']==expected,'RENEWAL_RETAINED_SCOPE')
     observed=hosting.retained_platform_snapshot(c,m,additional_control=P(plan['new_controller']))
     control.retained_equal(expected,observed,P(plan['authorized_keys']),plan['new_auth_sha256']);need(observed==receipt['retained'],'RENEWAL_RETAINED_DRIFT')
     p,_=a.rootless(c,'zoebuild-publish');control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)

@@ -1284,7 +1284,7 @@ this option does not authorize activation with retained publications until the
 renewal handoff is integrated and proven. Local fixtures mock host operations;
 actual deployment topology and live checkout still require host acceptance.
 
-### Occupied canonical-route renewal orchestration (initial enrollment only)
+### Occupied canonical-route renewal orchestration
 
 The existing detached Web routine can now select a reviewed
 `runtime_policy.hosted_renewal` object, bound to the exact candidate hosting
@@ -1311,8 +1311,8 @@ rollback after handoff intent is permitted. The new worker is configured to
 respect the coordinated owner protocol.
 
 The installed gateway still has a single listener and rejects paired-domain
-route grants. No gateway replacement, post-migration ACL expansion, future
-retained-owner adoption, or full custom-domain enablement is authorized here.
+route grants. No gateway replacement, post-migration ACL expansion or full
+custom-domain enablement is authorized here.
 Do not execute this partial policy as the final V1 production release. The
 transport tests use real local sockets and the sequencing tests mock the two
 hosts. They prove neither the production Compose topology nor uninterrupted
@@ -1328,6 +1328,36 @@ the original worker. The durable Web routine rechecks before migration,
 Infra replacement and reopening, Shared Web replacement and public ingress
 reopening. A failed bounded proof stops further deployment progression; it
 does not stop the renewal service, restore the old owner or authorize an
-unknown-outcome rollback. This protects the current initial canonical-route
-handoff only; later owner adoption and gateway/custom-domain cutover remain
-separate implementation requirements.
+unknown-outcome rollback. This also protects later canonical-route upgrades
+with an existing enrolled independent owner. Gateway/custom-domain cutover
+remains a separate implementation requirement.
+
+
+### Retain an already enrolled canonical renewal service
+
+For a later occupied canonical-route application update, reuse the same
+reviewed `hosted_renewal` policy. Preparation captures the prior independent
+container identity, immutable application image and revision, and public-key
+fingerprint. The prior generation worker must have the coordinated owner flag.
+The Infra preparation checks the independently selected owner marker, exact
+predecessor and candidate controller source pins, both restricted forced
+commands, predecessor entrypoint revocation, and fresh canonical grants.
+The exact retained hosting snapshot includes the authorized-key file hash.
+Cross-host binding and the duplex handoff request must agree whether this is
+initial enrollment or retention of an existing owner.
+
+For retention, the coordinator performs only read-only controller and grant
+checks and exact Web acknowledgement; it does not reinstall keys, restart the
+renewal service, move ownership, or select the new application image for the
+retained renewal container. The live proof after worker shutdown continues to
+use the previously pinned renewal image, service and key. Drift or lost
+coverage blocks further progression. The existing restricted service is
+retained through the application, migration and Shared Web steps.
+
+This mode is limited to the reviewed occupied canonical-route controller
+closure (one through sixteen active routes, no retained database lease, no
+paired domains), and it does not upgrade the renewal service itself. Empty
+retained-owner inventories, changed controller/ACL contracts, gateway listener
+replacement and domain activation still need a reviewed transition. The local
+fixtures exercise the mode binding, forced-key parser, retained-image proof and
+non-replay path; they do not constitute live host acceptance.

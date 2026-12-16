@@ -648,9 +648,12 @@ def prepare_host(role,m,cfg,tool,pins):
             evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
             if role=='web':
                 evidence.update(ingress_evidence(a,c,configs,baseline))
+                if 'retained_publications' in evidence and a.renewal_handoff_settings(cfg.get('runtime_policy')):
+                    import renewal_coordinator as renewal,application_update_activation as act
+                    evidence.update(renewal.retained_web_preparation(new,cfg,{'baseline':baseline},act.retained_active(evidence['retained_publications'])))
             if role=='infra' and not cfg.get('hosting_plan'):
-                import hosting_upgrade as hosting
-                evidence['retained_hosting']=hosting.retained_platform_snapshot(c,new,verify=True)
+                import renewal_coordinator as renewal
+                evidence.update(renewal.infra_preparation(c,new,cfg))
             if role=='web' and cfg.get('migration_plan'):
                 import rehearsal
                 # Rehearse before maintenance; never apply to the live database here.
@@ -765,6 +768,7 @@ def prepare_selftest():
             web=stack.enter_context(patch(__name__+'.prepare_web',return_value={'ledger':{'applied':2,'pending':[]}}))
             infra=stack.enter_context(patch(__name__+'.prepare_infra',return_value={'admission_open':True}))
             stack.enter_context(patch('hosting_upgrade.retained_platform_snapshot',return_value={'active':{},'empty':True}))
+            stack.enter_context(patch('renewal_owner_transition.marker',return_value=None))
             stage=stack.enter_context(patch.object(c,'stage',side_effect=AssertionError('must not pull')))
             run=stack.enter_context(patch('subprocess.run',side_effect=AssertionError('no host access')))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))

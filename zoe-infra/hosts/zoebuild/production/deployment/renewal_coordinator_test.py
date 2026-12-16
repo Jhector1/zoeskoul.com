@@ -76,6 +76,71 @@ class Coordinator(unittest.TestCase):
             probe.return_value={**proof,'container':{'id':'different'}}
             with patch.object(r.time,'monotonic',side_effect=[0,0,7]):
                 with self.assertRaisesRegex(RuntimeError,'COVERAGE_LOST'):guard()
+    def test_retained_request_mode_binding(self):
+        expected={'fixture':{}};scope={'release':'fixture'}
+        with patch.object(r.owner,'route_coverage',return_value='b'*64):
+            q=r.initial_request(scope,'a'*64,PUBLIC,'b'*64,1,'retained')
+            r.validate_request(q,scope,expected,'retained')
+            with self.assertRaisesRegex(RuntimeError,'REQUEST_SCOPE'):r.validate_request(q,scope,expected,'initial')
+            with self.assertRaisesRegex(RuntimeError,'REQUEST_SCOPE'):r.validate_request({**q,'mode':'initial'},scope,expected,'retained')
+            with self.assertRaisesRegex(RuntimeError,'PEER_MODE'):r.initial_request(scope,'a'*64,PUBLIC,'b'*64,1,'invalid')
+
+    def test_retained_infra_is_exact_and_read_only(self):
+        from types import SimpleNamespace as NS
+        from renewal_control_transition_test import ORIGINAL,OLD,key
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp).resolve();(home/'.ssh').mkdir();auth=home/'.ssh/authorized_keys';c=Mock();c.out.return_value=OLD
+            predecessor={'controller/production_hosted_control.py':'a'*64};candidate={'controller/production_hosted_control.py':'b'*64}
+            policy={'compatibility':{'predecessor':predecessor,'candidate':candidate}};new=r.candidate_control(policy)
+            raw=r.control.candidate_keys(ORIGINAL,OLD,str(new),PUBLIC);auth.write_bytes(raw)
+            expected={'active':{'fixture':{}},'configSha256':{str(auth):r.sha(raw)},'controller':OLD}
+            def pins(path):return predecessor if path==Path(OLD) else candidate
+            def safe(path,*args):return NS(st_mode=0o600 if path==Path(OLD)/r.control.CONTROL else 0o644)
+            with patch.object(r,'settings',return_value=policy),patch.object(r.owner,'marker',return_value=b'independent\n') as marker,patch.object(r.hosting,'old_controller_pins',side_effect=pins),patch.object(r.hosting,'safe_file',side_effect=safe),patch.object(r.a,'rootless',return_value=(NS(pw_dir=str(home),pw_uid=123),[])),patch.object(r.hosting,'retained_platform_snapshot',return_value=expected) as snap,patch.object(r.control,'fresh_grants') as fresh:
+                m={'HOSTING_UID':123};self.assertEqual(r.existing_infra(c,m,{},expected,PUBLIC),expected)
+                self.assertEqual(snap.call_args.kwargs['additional_control'],new);fresh.assert_called_once()
+                with self.assertRaisesRegex(RuntimeError,'KEY_MISMATCH'):r.existing_infra(c,m,{},expected,PUBLIC.replace(key(b'b'),key(b'c')))
+                for bad in (raw.replace(b'--ssh-renewal',b'--ssh'),ORIGINAL,raw+raw):
+                    auth.write_bytes(bad)
+                    with self.assertRaises(RuntimeError):r.existing_infra(c,m,{},expected)
+                auth.write_bytes(raw);marker.return_value=b'worker\n'
+                with self.assertRaisesRegex(RuntimeError,'RETAINED_OWNER'):r.existing_infra(c,m,{},expected)
+                self.assertEqual(auth.read_bytes(),raw)
+
+    def test_existing_web_pins_previous_image(self):
+        ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64;rev='b'*40;ident={'id':'c'*64,'image_id':'sha256:'+'a'*64,'started_at':'fixture','restart_count':0};coverage='d'*64
+        worker={'Config':{'Env':['ZOEBUILD_HOSTED_RENEWAL_COORDINATED=1']}};row={'Config':{'Image':ref}};image={'Config':{'Labels':{'org.opencontainers.image.revision':rev}}};expected={'fixture':{}};doc={};m={'PLATFORM_SYSTEM_ID':'123'};proof={'schema':1,'container':ident,'mode':'active','routes':1,'coverage_sha256':coverage}
+        with patch.object(r.enrollment,'out',return_value=b'fixture\n') as listed,patch.object(r,'worker_identity',return_value={}),patch.object(r.web,'original_worker',return_value=worker),patch.object(r,'settings',return_value={}),patch.object(r.enrollment,'inspect',side_effect=[row,image]),patch.object(r.web,'identity',return_value=ident),patch.object(r.enrollment,'env_from_worker',return_value={'env':'fixture'}),patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r.web,'retained_probe',return_value=proof) as probe,patch.object(r,'public_key',return_value=PUBLIC):
+            result=r.existing_web(m,{'app':'unrelated-new-image'},doc,expected)
+            self.assertEqual(result,{'image':ref,'revision':rev,'container':ident,'key_sha256':r.sha(PUBLIC.encode())});r.check_retained_web_receipt(result)
+            probe.assert_called_once_with(ref,rev,{'env':'fixture'},ident,1,coverage)
+            listed.return_value=b''
+            with self.assertRaisesRegex(RuntimeError,'SERVICE_MISSING'):r.existing_web(m,{},doc,expected)
+            worker['Config']['Env']=[];self.assertIsNone(r.existing_web(m,{},doc,expected))
+            listed.return_value=b'fixture\n'
+            with self.assertRaisesRegex(RuntimeError,'WEB_SCOPE'):r.existing_web(m,{},doc,expected)
+
+    def test_retained_handoff_never_reenrolls_or_transfers(self):
+        expected={'active':{'fixture':{}}};doc={'evidence':{'retained_hosting':expected,'renewal_retained_infra':True},'release':{}};coverage='b'*64;ident={'id':'c'*64,'image_id':'sha256:'+'a'*64,'started_at':'fixture','restart_count':0};server=Mock();proof={'schema':1,'container':ident,'mode':'active','routes':1,'coverage_sha256':coverage}
+        server.ask.side_effect=lambda action,*args,**kw:proof if action=='active' else True
+        with patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r,'settings',return_value={}),patch.object(r,'existing_infra',return_value=expected) as retained,patch.object(r.control,'prepare') as prepare,patch.object(r.control,'apply') as apply,patch.object(r.owner,'transfer') as transfer,patch.object(r.owner,'restore') as restore,patch.object(r.owner,'marker',return_value=b'independent\n'):
+            q=r.initial_request({},'a'*64,PUBLIC,coverage,1,'retained');saved=[]
+            evidence=r.infra_handoff(None,{}, {},doc,q,server,lambda:None,lambda *args:None,saved.append)
+            self.assertTrue(evidence['retained_existing']);self.assertEqual(saved,[evidence]);self.assertEqual(retained.call_count,2)
+            r.retained_proof(None,{},doc,evidence)
+            self.assertEqual(retained.call_count,3);server.finish.assert_called_once_with({'owner':'independent','coverage':coverage,'container':ident,'gateway_replaced':False})
+            for fn in (prepare,apply,transfer,restore):fn.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'REQUEST_SCOPE'):r.infra_handoff(None,{}, {},doc,{**q,'mode':'initial'},server,lambda:None,lambda *args:None,saved.append)
+            server.ask.side_effect=lambda action,*args,**kw:{**proof,'coverage_sha256':'e'*64} if action=='active' else True
+            with self.assertRaisesRegex(RuntimeError,'WEB_COVERAGE'):r.infra_handoff(None,{}, {},doc,q,server,lambda:None,lambda *args:None,saved.append)
+            self.assertEqual(len(saved),1)
+
+    def test_retained_guard_uses_previous_release_after_worker_shutdown(self):
+        ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64;rev='b'*40;ident={'id':'c'*64,'image_id':'sha256:'+'a'*64,'started_at':'fixture','restart_count':0};coverage='d'*64;expected={'fixture':{}};receipt={'image':ref,'revision':rev,'container':ident,'key_sha256':r.sha(PUBLIC.encode())};doc={'evidence':{'renewal_retained_web':receipt}};proof={'schema':1,'container':ident,'mode':'active','routes':1,'coverage_sha256':coverage};handoff={'owner':'independent','coverage':coverage,'container':ident,'gateway_replaced':False}
+        with patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r,'worker_identity',return_value={}),patch.object(r.web,'original_worker',return_value={}) as worker,patch.object(r.enrollment,'env_from_worker',return_value={}),patch.object(r.web,'retained_probe',return_value=proof) as probe,patch.object(r,'public_key',return_value=PUBLIC):
+            guard=r.retained_web_guard({'PLATFORM_SYSTEM_ID':'123'},{'app':'new','release':'new'},doc,expected,handoff)
+            worker.side_effect=AssertionError('old worker already stopped');self.assertTrue(guard());worker.assert_called_once();self.assertEqual(probe.call_count,2);self.assertEqual(probe.call_args.args,(ref,rev,{},ident,1,coverage))
+
     def test_profile(self):
         data=r.source_profile();self.assertIn(b'zoebuild-hosted-renewal:',data);self.assertNotIn(b'zoebuild-generation-worker:',data);self.assertEqual(data.count(b'external: true'),2);self.assertEqual(data,r.source_profile())
 

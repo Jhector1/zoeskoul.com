@@ -129,7 +129,11 @@ def routine_retained_hosting(c,co,new,doc,handoff=None):
     evidence=doc['evidence'];snapshot=routine_hosting_snapshot(doc)
     if 'retained_hosting' in evidence:
         import hosting_upgrade as hosting
-        if handoff is None:need(snapshot is None and hosting.retained_platform_snapshot(c,new)==evidence['retained_hosting'],'ROUTINE_RETAINED_HOSTING_DRIFT')
+        if handoff is None:
+            if evidence.get('renewal_retained_infra') is True:
+                import renewal_coordinator as renewal
+                need(snapshot is None,'ROUTINE_RENEWAL_HOSTING_SCOPE');renewal.existing_infra(c,new,doc['release'],evidence['retained_hosting'])
+            else:need(snapshot is None and hosting.retained_platform_snapshot(c,new)==evidence['retained_hosting'],'ROUTINE_RETAINED_HOSTING_DRIFT')
         else:
             import renewal_coordinator as renewal
             need(snapshot is None,'ROUTINE_RENEWAL_HOSTING_SCOPE');renewal.retained_proof(c,new,doc,handoff)
@@ -417,8 +421,14 @@ def routine_prepared(m,cfg,pins,role):
     if role=='infra' and cfg.get('hosting_plan'):
         h=e['hosting_plan'];need(h['upgrade_mode']=='admission-only-controller' and h['candidate_policy']['resourceBudget']==cfg['hosting_plan']['resourceBudget'] and sha(canonical(h['admission_snapshot']))==cfg['hosting_plan']['admission_snapshot_sha256'],'ROUTINE_HOSTING_PREPARE_EVIDENCE');routine_hosting_snapshot(doc)
     renewal=a.renewal_handoff_settings(cfg.get('runtime_policy'))
+    need('renewal_retained_web' not in e or role=='web' and renewal is not None,'ROUTINE_RENEWAL_RETAINED_WEB_SCOPE')
+    need('renewal_retained_infra' not in e or role=='infra' and renewal is not None and e['renewal_retained_infra'] is True,'ROUTINE_RENEWAL_RETAINED_INFRA_SCOPE')
     if renewal:
-        if role=='web':need(bool(e.get('retained_publications')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')
+        if role=='web':
+            need(bool(e.get('retained_publications')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')
+            if 'renewal_retained_web' in e:
+                import renewal_coordinator as rc
+                rc.check_retained_web_receipt(e['renewal_retained_web'])
         else:need(bool(e.get('retained_hosting',{}).get('active')) and e['retained_hosting']['controllerPins']==renewal['compatibility']['predecessor'],'ROUTINE_RENEWAL_PREDECESSOR_DRIFT')
     return doc
 
@@ -461,7 +471,12 @@ def routine_live(m,cfg,role,doc):
                 need(HEX.fullmatch(h) and all(app.schema_hash(c,r)==h for r in {ref,*(x['rollback_image'] for x in plans if x.get('name')!=a.INGRESS_NAME)}),'ROUTINE_SCHEMA_DRIFT')
                 evidence=app.prepare_web(c,a,co,new,False,configs,plans,cfg) if reviewed_pending(doc) or 'retained_publications' in doc['evidence'] else app.prepare_web(c,a,co,new,False,configs,plans)
             if reviewed_pending(doc):need(evidence['pending_publication_evidence']==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
-            if 'retained_publications' in doc['evidence']:need(evidence['retained_publications']==doc['evidence']['retained_publications'],'ROUTINE_RETAINED_PUBLICATION_DRIFT')
+            if 'retained_publications' in doc['evidence']:
+                need(evidence['retained_publications']==doc['evidence']['retained_publications'],'ROUTINE_RETAINED_PUBLICATION_DRIFT')
+                if a.renewal_handoff_settings(cfg.get('runtime_policy')):
+                    import renewal_coordinator as rc
+                    prior=rc.retained_web_preparation(new,cfg,doc,retained_active(evidence['retained_publications']))
+                    need(prior.get('renewal_retained_web')==doc['evidence'].get('renewal_retained_web'),'ROUTINE_RENEWAL_RETAINED_WEB_DRIFT')
             need(all(evidence[k]==doc['evidence'][k] for k in ('platform_system_id','migration_manifest_sha256','ledger','receiver_source_parity')),'ROUTINE_LEDGER_DRIFT')
             result={'idle':evidence['idle_sample'],'workloads':evidence['workloads_sample'],'ledger':evidence['ledger']}
         else:
@@ -471,7 +486,10 @@ def routine_live(m,cfg,role,doc):
                 import hosting_upgrade as hosting
                 need(hosting.prepare_admitted_plan(c,m,app.HERE/'hosting.tar.gz',cfg['hosting_plan'])==doc['evidence']['hosting_plan'],'ROUTINE_HOSTING_PLAN_DRIFT')
             result={'idle':evidence['runner_idle_sample'] and evidence['executor_container_count_sample']==0,'executor_container_count':evidence['executor_container_count_sample'],'admission_open':True,'maintenance_ready':routine_preview_readiness(c,co,a,app,new,doc)}
-            if 'retained_hosting' in doc['evidence']:result['retained_active']=doc['evidence']['retained_hosting']['active']
+            if 'retained_hosting' in doc['evidence']:
+                if doc['evidence'].get('renewal_retained_infra') is True:routine_retained_hosting(c,co,new,doc)
+                result['retained_active']=doc['evidence']['retained_hosting']['active']
+                if a.renewal_handoff_settings(cfg.get('runtime_policy')):result['renewal_mode']='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
     return result
 
@@ -549,7 +567,10 @@ def routine_peer_entry(mode,extra=''):
         return {'protocol':'zoebuild-routine-peer-v1','scope':s,'host':m['HOSTS']['infra'][1],'release':cfg,'stage_pins':doc['stage_pins'],'prepare_tool_sha256':doc['tool_sha256'],'nonce':nonce,'readiness':live,'mutation_authorized':False}
     def validate_response(value,scope,manifest,nonce):
         need(scope==s and manifest==m and isinstance(value,dict),'ROUTINE_PEER_RESPONSE_SCOPE')
-        live=value.get('readiness');expected={'idle','executor_container_count','admission_open','maintenance_ready'}|({'retained_active'} if 'retained_publications' in doc['evidence'] else set());need(isinstance(live,dict) and set(live)==expected and type(live['maintenance_ready']) is bool and type(live['idle']) is bool and type(live['executor_container_count']) is int and live['executor_container_count']>=0 and live['admission_open'] is True,'ROUTINE_PEER_READINESS')
+        live=value.get('readiness');expected={'idle','executor_container_count','admission_open','maintenance_ready'}|({'retained_active'} if 'retained_publications' in doc['evidence'] else set())
+        if cfg.get('runtime_policy',{}).get('hosted_renewal'):expected.add('renewal_mode')
+        need(isinstance(live,dict) and set(live)==expected and type(live['maintenance_ready']) is bool and type(live['idle']) is bool and type(live['executor_container_count']) is int and live['executor_container_count']>=0 and live['admission_open'] is True,'ROUTINE_PEER_READINESS')
+        if 'renewal_mode' in expected:need(live['renewal_mode']==('retained' if doc['evidence'].get('renewal_retained_web') else 'initial'),'ROUTINE_RENEWAL_CROSS_HOST_MODE')
         if 'retained_publications' in doc['evidence']:require_retained_peer(doc['evidence']['retained_publications'],live['retained_active'])
         need(value==response(nonce,live),'ROUTINE_PEER_RESPONSE_IDENTITY')
         print('ROUTINE_INFRA_READINESS='+json.dumps(live,sort_keys=True),flush=True)
@@ -992,7 +1013,8 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
 def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q):
     import contextlib,renewal_coordinator as renewal
     engine,c,co,admission,a,app=routine_modules();need(role=='infra' and renewal.settings(cfg) is not None,'ROUTINE_RENEWAL_ENDPOINT_SCOPE')
-    renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active']);routine_require_approval(d,s,cfg)
+    mode='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
+    renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active'],mode);routine_require_approval(d,s,cfg)
     fd=engine.lock(engine.BASE/'deployment.lock')
     try:
         v=routine_state(d,s,role);routine_assert_no_other(engine,d);need(v['status']=='fenced' and not v.get('renewal_handoff') and not co.unit_active(routine_unit(s,role,'fence')),'ROUTINE_RENEWAL_PHASE_ORDER')
