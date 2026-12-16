@@ -158,6 +158,17 @@ def existing_infra(c,m,cfg,expected=None,public=None):
     return observed
 
 
+def initial_key_preflight(c,m,expected,policy):
+    # This is the same rewriter used by the actual control handoff. Run it
+    # against the live pinned authorized_keys before closing the editor.
+    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_CONTROL_UID')
+    auth=P(p.pw_dir)/'.ssh/authorized_keys';hosting.safe_file(auth,(0,p.pw_uid))
+    raw=auth.read_bytes();need(sha(raw)==expected['configSha256'][str(auth)],'RENEWAL_CONTROL_KEY_DRIFT')
+    control.initial_key_rewrite(raw,expected['controller'],str(candidate_control(policy)))
+    need(auth.read_bytes()==raw,'RENEWAL_CONTROL_KEY_DRIFT')
+    print('RENEWAL_INITIAL_SSH_SCOPE_PREFLIGHT=PASS NO_KEY_WRITES=YES',flush=True)
+
+
 def infra_preparation(c,m,cfg):
     policy=settings(cfg)
     if owner.marker()==b'independent\n':
@@ -168,6 +179,7 @@ def infra_preparation(c,m,cfg):
     if policy:
         need(bool(expected.get('active')),'GATEWAY_OCCUPIED_SCOPE')
         if expected['controller']==str(predecessor_control(policy)):
+            if not result.get('renewal_retained_infra'):initial_key_preflight(c,m,expected,policy)
             result['gateway_transition_preflight']=gateway.preflight(c,m,expected)
         else:need(expected['controller']==str(candidate_control(policy)) and result.get('renewal_retained_infra') is True,'GATEWAY_PREPARED_CONTROLLER')
     return result

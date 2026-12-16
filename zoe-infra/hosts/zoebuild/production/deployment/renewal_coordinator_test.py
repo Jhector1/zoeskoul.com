@@ -111,6 +111,24 @@ class Coordinator(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'RETAINED_OWNER'):r.existing_infra(c,m,{},expected)
                 self.assertEqual(auth.read_bytes(),raw)
 
+    def test_initial_key_preflight_checks_live_bytes_without_writes(self):
+        from types import SimpleNamespace as NS
+        from renewal_control_transition_test import ORIGINAL,OLD
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp).resolve();(home/'.ssh').mkdir();auth=home/'.ssh/authorized_keys'
+            raw=ORIGINAL.replace(b'restrict,',b'from="45.137.194.202",restrict,',1);auth.write_bytes(raw)
+            policy={'compatibility':{'candidate':{'controller/production_hosted_control.py':'b'*64}}}
+            expected={'controller':OLD,'configSha256':{str(auth):r.sha(raw)}}
+            with patch.object(r.a,'rootless',return_value=(NS(pw_dir=str(home),pw_uid=123),[])),patch.object(r.hosting,'safe_file'):
+                r.initial_key_preflight(Mock(),{'HOSTING_UID':123},expected,policy)
+                self.assertEqual(auth.read_bytes(),raw)
+                bad=raw.replace(b'restrict,',b'agent-forwarding,restrict,');auth.write_bytes(bad)
+                with self.assertRaisesRegex(RuntimeError,'RENEWAL_CONTROL_KEY_DRIFT'):
+                    r.initial_key_preflight(Mock(),{'HOSTING_UID':123},expected,policy)
+                expected['configSha256'][str(auth)]=r.sha(bad)
+                with self.assertRaisesRegex(RuntimeError,'HOSTING_UPGRADE_SSH_SCOPE'):
+                    r.initial_key_preflight(Mock(),{'HOSTING_UID':123},expected,policy)
+                self.assertEqual(auth.read_bytes(),bad)
     def test_existing_web_pins_previous_image(self):
         ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64;rev='b'*40;ident={'id':'c'*64,'image_id':'sha256:'+'a'*64,'started_at':'fixture','restart_count':0};coverage='d'*64
         worker={'Config':{'Env':['ZOEBUILD_HOSTED_RENEWAL_COORDINATED=1']}};row={'Config':{'Image':ref}};image={'Config':{'Labels':{'org.opencontainers.image.revision':rev}}};expected={'fixture':{}};doc={};m={'PLATFORM_SYSTEM_ID':'123'};proof={'schema':1,'container':ident,'mode':'active','routes':1,'coverage_sha256':coverage}

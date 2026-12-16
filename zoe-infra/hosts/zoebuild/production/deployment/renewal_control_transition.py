@@ -26,14 +26,20 @@ def renewal_key(raw):
     need(len(blob)==51 and blob[:19]==struct.pack('>I',11)+b'ssh-ed25519'+struct.pack('>I',32) and base64.b64encode(blob).decode()==token,'RENEWAL_CONTROL_PUBLIC_KEY_BLOB')
     return token
 
-def candidate_keys(original,old,new,public):
-    token=renewal_key(public)
-    # The existing canonical rewriter validates every original key and option.
-    # Only the initial one-key enrollment is accepted here; retries reconcile
-    # the original transaction, never append another key.
+def initial_key_rewrite(original,old,new):
+    # Also used before maintenance, when the new renewal key is not yet sent
+    # to Infra. Validate the exact existing one-key forced-command scope.
     rewritten=h.rewrite_control_keys(original,old,new)
     entries=[x for x in rewritten.decode().splitlines() if x.strip() and not x.lstrip().startswith('#')]
-    need(len(entries)==1 and '--ssh-renewal"' not in entries[0] and token not in entries[0].split(),'RENEWAL_CONTROL_EXISTING_KEY_SCOPE')
+    need(len(entries)==1 and '--ssh-renewal"' not in entries[0],'RENEWAL_CONTROL_EXISTING_KEY_SCOPE')
+    need(h.rewrite_control_keys(rewritten,new,old)==original,'RENEWAL_CONTROL_KEY_ROUNDTRIP')
+    return rewritten
+
+
+def candidate_keys(original,old,new,public):
+    token=renewal_key(public)
+    rewritten=initial_key_rewrite(original,old,new)
+    need(token not in rewritten.decode().split(),'RENEWAL_CONTROL_EXISTING_KEY_SCOPE')
     line=f'restrict,command="/usr/bin/python3 -B {new}/{CONTROL} --ssh-renewal" {public}\n'.encode()
     result=rewritten+(b'\n' if not rewritten.endswith(b'\n') else b'')+line
     # Prove both resulting keys have exactly the canonical forced-command scope.

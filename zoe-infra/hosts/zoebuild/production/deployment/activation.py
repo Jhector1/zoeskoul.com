@@ -1,7 +1,7 @@
 """Prepare a non-secret, immutable activation plan from a completed host run.
 No migration, service replacement, SSH change, or image removal is performed.
 """
-import collections, copy, hashlib, json, os, pathlib, pwd, re, socket, stat, subprocess, sys, tarfile, tempfile, urllib.parse
+import collections, copy, hashlib, ipaddress, json, os, pathlib, pwd, re, socket, stat, subprocess, sys, tarfile, tempfile, urllib.parse
 P=pathlib.Path
 WEB_PHASES={'stage-images','configuration','receiver-parity','catalog-status','candidate-commercial-configuration','worker-release-check','backup','health'}
 INFRA_PHASES={'stage-images','configuration','hosting-runtime-check','backup','health'}
@@ -27,8 +27,18 @@ def rewrite_control_keys(auth,old,new):
         # No extra permissions/options, unknown commands, duplicate roles or
         # shared keys. Preserve byte-for-byte comments and newline formatting.
         pattern=r'(restrict,command="/usr/bin/python3 -B '+re.escape(old)+r'/production_hosted_control[.]py (--ssh(?:-renewal)?)"|command="/usr/bin/python3 -B '+re.escape(old)+r'/production_hosted_control[.]py (--ssh(?:-renewal)?)",restrict)([ \t]+ssh-ed25519[ \t]+([A-Za-z0-9+/=_-]+)(?:[ \t]+[^\r\n]*)?)(\r?\n)?'
-        match=re.fullmatch(pattern,line);need(match is not None,'HOSTING_UPGRADE_SSH_SCOPE')
+        # Existing deployments may additionally restrict the worker key to
+        # one IPv4 source. Preserve that exact prefix; never accept a wildcard,
+        # address list, CIDR, arbitrary option, or remove the source restriction.
+        source=re.match(r'^from="([0-9.]+)",',line)
+        body=line
+        if source:
+            try:valid=str(ipaddress.IPv4Address(source.group(1)))==source.group(1)
+            except ValueError:valid=False
+            need(valid,'HOSTING_UPGRADE_SSH_SCOPE');body=line[source.end():]
+        match=re.fullmatch(pattern,body);need(match is not None,'HOSTING_UPGRADE_SSH_SCOPE')
         role=match.group(2) or match.group(3);key=match.group(5)
+        need(source is None or role=='--ssh','HOSTING_UPGRADE_SSH_SCOPE')
         need(role not in seen and key not in keys,'HOSTING_UPGRADE_SSH_DUPLICATE')
         seen.add(role);keys.add(key);result.append(line.replace(old,new,1))
     need('--ssh' in seen and seen<= {'--ssh','--ssh-renewal'},'HOSTING_UPGRADE_SSH_SCOPE')

@@ -17,6 +17,21 @@ class Transition(unittest.TestCase):
         self.assertEqual(out.count(b'--ssh-renewal"'),1);self.assertEqual(out.count(b'--ssh"'),1);self.assertNotIn(OLD.encode(),out);self.assertTrue(out.startswith(b'# retained\n'));self.assertIn(GENERAL.encode(),out)
         for original,public in ((ORIGINAL,PUBLIC.replace(key(b'b'),GENERAL)),(ORIGINAL,PUBLIC+' extra'),(ORIGINAL,b'bad'),(ORIGINAL.replace(b'restrict,',b''),PUBLIC),(ORIGINAL+ORIGINAL,PUBLIC),(ORIGINAL,PUBLIC.replace(key(b'b'),'AAAA'))):
             with self.assertRaises((RuntimeError,ValueError)):t.candidate_keys(original,OLD,NEW,public)
+    def test_live_source_restriction_preserved(self):
+        prefix=b'from="45.137.194.202",'
+        original=ORIGINAL.replace(b'restrict,',prefix+b'restrict,',1)
+        expected=original.replace(OLD.encode(),NEW.encode(),1)
+        self.assertEqual(t.initial_key_rewrite(original,OLD,NEW),expected)
+        out=t.candidate_keys(original,OLD,NEW,PUBLIC)
+        self.assertTrue(out.startswith(expected));self.assertEqual(out.count(prefix),1)
+        self.assertEqual(t.h.rewrite_control_keys(out,NEW,OLD).splitlines(keepends=True)[:2],original.splitlines(keepends=True))
+        for invalid in (b'from="*",',b'from="45.137.194.202/24",',b'from="45.137.194.202,1.2.3.4",',b'from="999.137.194.202",',b'from="45.137.194.202",agent-forwarding,',b'from="45.137.194.202",from="1.2.3.4",'):
+            with self.assertRaisesRegex(RuntimeError,'HOSTING_UPGRADE_SSH_SCOPE'):
+                t.initial_key_rewrite(original.replace(prefix,invalid),OLD,NEW)
+        with self.assertRaisesRegex(RuntimeError,'HOSTING_UPGRADE_SSH_SCOPE'):
+            t.h.rewrite_control_keys(out.replace(b'\nrestrict,',b'\n'+prefix+b'restrict,'),NEW,OLD)
+        with self.assertRaisesRegex(RuntimeError,'RENEWAL_CONTROL_EXISTING_KEY_SCOPE'):
+            t.initial_key_rewrite(out,NEW,OLD)
     def test_snapshot_only_authorized_key_changes(self):
         auth=pathlib.Path('/home/fixture/.ssh/authorized_keys');expected={'active':{'p':{}},'containers':{'c':['image','start',True,0,{}]},'configSha256':{str(auth):'old','unit':'unit'},'gatewayProcessSha256':'same'}
         candidate=copy.deepcopy(expected);candidate['configSha256'][str(auth)]='new';t.retained_equal(expected,candidate,auth,'new')
