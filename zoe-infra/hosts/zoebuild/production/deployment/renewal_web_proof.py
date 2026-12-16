@@ -44,6 +44,7 @@ def verify(row,image,ref,revision,expected_env,expected_container=None):
         k,sep,value=raw.partition('=');need(sep and k not in env,'RENEWAL_WEB_ENV_DUPLICATE');env[k]=value
     need(set(env)-BASE_ENV==set(expected_env) and all(env[k]==value for k,value in expected_env.items()),'RENEWAL_WEB_ENV_SCOPE')
     need(host.get('ReadonlyRootfs') is True and host.get('Privileged') is False and host.get('Init') is True and set(host.get('CapDrop') or [])=={'ALL'} and not host.get('CapAdd') and host.get('SecurityOpt') in (['no-new-privileges:true'],['no-new-privileges']) and not host.get('PortBindings') and not host.get('PublishAllPorts') and host.get('PidMode','')!='host' and host.get('IpcMode','')!='host' and not host.get('Devices') and not host.get('DeviceRequests') and not host.get('VolumesFrom') and host.get('PidsLimit')==128 and host.get('Memory')==536870912 and host.get('NanoCpus')==500000000,'RENEWAL_WEB_SANDBOX')
+    need(host.get('RestartPolicy')=={'Name':'unless-stopped','MaximumRetryCount':0},'RENEWAL_WEB_RESTART_POLICY')
     tmp=host.get('Tmpfs') or {};need(set(tmp)=={'/tmp'} and set(tmp['/tmp'].split(',')) in ({'rw','noexec','nosuid','size=64m'},{'rw','noexec','nosuid','size=67108864'}),'RENEWAL_WEB_TMPFS')
     need(set(row['NetworkSettings']['Networks'])=={'zoeskoul_db_private',OUTBOUND},'RENEWAL_WEB_NETWORK_SCOPE')
     expected={str(enrollment.ROOT/'ssh_key'):'/run/secrets/zoebuild_hosting_renewal_key',str(KNOWN):'/run/secrets/zoebuild_hosting_known_hosts'}
@@ -51,20 +52,42 @@ def verify(row,image,ref,revision,expected_env,expected_container=None):
     need(all(x['Destination']=='/tmp' for x in row['Mounts'] if x['Type']=='tmpfs'),'RENEWAL_WEB_MOUNT_SCOPE')
     return v
 
-def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3):
-    need(mode in ('standby','active') and re.fullmatch(enrollment.REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and 0<timeout<=5,'RENEWAL_WEB_PROBE_ARGUMENTS')
-    need((mode=='standby' and routes is None and coverage is None) or (mode=='active' and type(routes) is int and 1<=routes<=16 and isinstance(coverage,str) and HEX.fullmatch(coverage) and expected_container is not None),'RENEWAL_WEB_PROBE_SCOPE')
-    deadline=time.monotonic()+timeout
-    def remaining():
-        left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left
-    original=original_worker(worker,remaining());expected=enrollment.env_from_worker(original,cluster)
+def protected_environment(expected):
     enrollment.safe_directory(enrollment.ROOT);need(stat.S_IMODE(enrollment.ROOT.stat().st_mode)==0o700,'RENEWAL_WEB_SECRET_ROOT')
     raw=enrollment.read_private(enrollment.ROOT/'application.env');password=enrollment.load_password(raw,expected)
     env={**expected,'DATABASE_URL':f'postgresql://{enrollment.ROLE}:{password}@{enrollment.PG}:5432/zoeskoul?schema=public'};del password
     enrollment.read_private(enrollment.ROOT/'ssh_key',1000);hosting.safe_file(KNOWN,(0,1000))
+    return env
+
+def _probe(ref,revision,mode,expected,expected_container,routes,coverage,remaining):
+    env=protected_environment(expected)
     image=enrollment.inspect('image',ref,timeout=remaining());row=enrollment.inspect('container',SERVICE,timeout=remaining());v=verify(row,image,ref,revision,env,expected_container)
     args=['health'] if mode=='standby' else ['coverage',str(routes),coverage]
     output=enrollment.out(enrollment.D+['exec','--user','node',v['id'],'node',HEALTH_SCRIPT,*args],timeout=remaining()).decode().strip()
     need(output==('HOSTED_RENEWAL_HEALTH=standby' if mode=='standby' else 'HOSTED_RENEWAL_RETAINED_COVERAGE=PASS'),'RENEWAL_WEB_ACKNOWLEDGEMENT')
-    need(verify(enrollment.inspect('container',SERVICE,timeout=remaining()),image,ref,revision,env,v)==v,'RENEWAL_WEB_SERVICE_DRIFT');original_worker(worker,remaining());remaining()
+    need(verify(enrollment.inspect('container',SERVICE,timeout=remaining()),image,ref,revision,env,v)==v,'RENEWAL_WEB_SERVICE_DRIFT')
+    need(protected_environment(expected)==env,'RENEWAL_WEB_SECRET_DRIFT');remaining()
     return {'schema':1,'container':v,'mode':mode,'routes':routes,'coverage_sha256':coverage}
+
+def arguments(ref,revision,mode,expected_container,routes,coverage,timeout):
+    need(mode in ('standby','active') and re.fullmatch(enrollment.REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and 0<timeout<=5,'RENEWAL_WEB_PROBE_ARGUMENTS')
+    need((mode=='standby' and routes is None and coverage is None) or (mode=='active' and type(routes) is int and 1<=routes<=16 and isinstance(coverage,str) and HEX.fullmatch(coverage) and expected_container is not None),'RENEWAL_WEB_PROBE_SCOPE')
+
+def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3):
+    arguments(ref,revision,mode,expected_container,routes,coverage,timeout);deadline=time.monotonic()+timeout
+    def remaining():
+        left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left
+    original=original_worker(worker,remaining());expected=enrollment.env_from_worker(original,cluster)
+    value=_probe(ref,revision,mode,expected,expected_container,routes,coverage,remaining)
+    original_worker(worker,remaining());remaining();return value
+
+def retained_probe(ref,revision,expected,expected_container,routes,coverage,timeout=5):
+    # The expected nonsecret environment is captured from the exact original
+    # worker before shutdown, not reconstructed from an arbitrary replacement.
+    # No dependency on that process remains after the verified handoff.
+    arguments(ref,revision,'active',expected_container,routes,coverage,timeout)
+    need(set(expected)==set(enrollment.CANDIDATE_ENV)|{'NODE_ENV','TSX_DISABLE_CACHE','ZOEBUILD_HOSTED_RENEWAL_SERVICE','ZOEBUILD_CUSTOM_DOMAINS_ENABLED'} and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='0','RENEWAL_WEB_RETAINED_ENV_SCOPE')
+    deadline=time.monotonic()+timeout
+    def remaining():
+        left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left
+    return _probe(ref,revision,'active',expected,expected_container,routes,coverage,remaining)

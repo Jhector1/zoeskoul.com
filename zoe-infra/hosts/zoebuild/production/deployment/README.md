@@ -1317,3 +1317,17 @@ Do not execute this partial policy as the final V1 production release. The
 transport tests use real local sockets and the sequencing tests mock the two
 hosts. They prove neither the production Compose topology nor uninterrupted
 lease coverage across the real inter-host connection.
+
+### Retained renewal coverage after worker shutdown
+
+The initial handoff captures the original worker's reviewed nonsecret
+configuration before it stops. The same independent container, image,
+restart policy, restricted environment, protected credential files, mounts
+and exact fresh route acknowledgements are then checked without consulting
+the original worker. The durable Web routine rechecks before migration,
+Infra replacement and reopening, Shared Web replacement and public ingress
+reopening. A failed bounded proof stops further deployment progression; it
+does not stop the renewal service, restore the old owner or authorize an
+unknown-outcome rollback. This protects the current initial canonical-route
+handoff only; later owner adoption and gateway/custom-domain cutover remain
+separate implementation requirements.

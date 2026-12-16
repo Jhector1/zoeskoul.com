@@ -1095,6 +1095,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     enrolled=doc.get('evidence',{}).get('ingress_enrolled',False)
     targets=(co.AUTH,co.WORKER,co.WEB)+((co.SIGNER,) if signer_selected else ());stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)+((co.SIGNER,) if signer_selected else ())
     gate_identity=None
+    renewal_guard=lambda:None
     need(routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY');r=routine_rpc(d,m,s);need(r['status']=='new' and r['phase_ready'] and not r['active'],'ROUTINE_INFRA_BUSY')
     co.cli_preflight();w=routine_row(c,co,doc,co.WORKER)
     need(w['Config'].get('Entrypoint')==['node','scripts/zoebuild-generation-worker.cjs'] and w['Config'].get('Cmd')==['--run'],'ROUTINE_WORKER_ENTRYPOINT')
@@ -1119,6 +1120,8 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
             if enrolled:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_RENEWAL_INGRESS_FENCE')
         evidence=renewal.web_handoff(d,m,cfg,s,doc,retained_active(retained_routes),web_fence,record);routine_save(d,v,renewal_handoff=evidence)
         web_fence();r=routine_rpc(d,m,s);need(r['status']=='fenced' and r['phase_ready'] and not r['active'],'ROUTINE_RENEWAL_INFRA_PROOF')
+        renewal_guard=renewal.retained_web_guard(m,cfg,doc,retained_active(retained_routes),evidence);renewal_guard()
+        record('renewal-retained-before-worker-stop')
     co.stop_old(new,co.WORKER,record)
     co.stop_old(new,co.RECEIVER,record);co.stop_old(new,co.AUTH,record)
     if signer_selected:
@@ -1130,6 +1133,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     retained=checkpoint(co);routine_save(d,v,checkpoint=retained);record('checkpoint-before',retained);routine_ledger(c,co,a,new,doc)
     if not retained_routes:routine_remote_phase(d,m,s,'fence',record)
     def fence(expected='fenced'):
+        renewal_guard()
         routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names)
         r=c.inspect(c.D,'container',co.WEB);need(not r['State']['Running'] and not r['State'].get('Restarting'),'ROUTINE_PUBLIC_NOT_FENCED')
         if enrolled or signer_selected:
@@ -1139,6 +1143,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     fence();record('fresh-backup-intent');backup=engine.verify_backup('web',c.backup('web'));record('fresh-backup-verified',{'backup':backup})
     if cfg.get('migration_plan'):
         routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record)
+    renewal_guard()
     routine_remote_phase(d,m,s,'replace',record)
     def ready():fence('ready')
     for name in targets:
@@ -1155,6 +1160,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     routine_start_original(c,co,doc,co.RECEIVER,record);ready()
     need(routine_workload_idle(co,doc) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
     need(routine_healthy(routine_row(c,co,doc,co.AUTH,'candidate' if selected else 'old',v)),'ROUTINE_DEPENDENCY_HEALTH')
+    renewal_guard()
     routine_remote_phase(d,m,s,'open',record)
     def opened():fence('opened')
     opened()
@@ -1173,14 +1179,18 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     if a.shared_web_settings(cfg.get('runtime_policy')):
         final_retained_exceptions=stopped_names+(a.SHARED_WEB_NAME,)
         def shared_guard():
+            renewal_guard()
             routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
             need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_SHARED_WEB_INFRA_NOT_OPEN')
             for n in (*targets,co.RECEIVER):
                 need(routine_healthy(routine_row(c,co,doc,n,'candidate' if selected and n in targets else 'old',v)),'ROUTINE_SHARED_WEB_DEPENDENCY_HEALTH')
             if enrolled or signer_selected:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_SHARED_WEB_INGRESS_FENCE')
         need(routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,shared_guard),'ROUTINE_SHARED_WEB_REPLACEMENT_REQUIRED');engine.health('web')
+    renewal_guard()
+    if retained_routes:record('renewal-retained-before-public-reopen')
     if enrolled or signer_selected:
         def reopen_guard():
+            renewal_guard()
             routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);engine.health('web');routine_shared_web_proof(c,co,a,cfg,doc,v)
             need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_INGRESS_REOPEN_INFRA')
             need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_REOPEN_DRAIN')
@@ -1624,6 +1634,12 @@ def routine_transaction_selftest():
                     if fail=='handoff':raise RuntimeError('FIXTURE_RENEWAL_FAILURE')
                     return {'owner':'independent'}
                 stack.enter_context(patch.object(renewal,'web_handoff',side_effect=handoff))
+                def active_guard(*args):
+                    def check():
+                        running=rows[co.WORKER]['State']['Running'];calls.append(('renewal-proof','worker-running' if running else 'worker-stopped'))
+                        if fail=='renewal-lost' and not running:raise RuntimeError('FIXTURE_RENEWAL_LOST')
+                    check();return check
+                stack.enter_context(patch.object(renewal,'retained_web_guard',side_effect=active_guard))
             gate={'closed':False};gate_id=lambda row:(row['Id'],row['Image'],'fixture',0)
             def close(rec,**kw):gate['closed']=True;calls.append(('gate','close'));rec('ingress-close-intent',{'previously_closed':False})
             def probe(*args):return {'status':'closed' if gate['closed'] else 'open','drained':gate['closed'],'uncertain':False,'inFlight':0}
@@ -1665,9 +1681,10 @@ def routine_transaction_selftest():
                 else:assert not rows[co.WEB]['State']['Running'] and not any(x==('start',co.WEB) for x in calls)
                 if fail in ('checkpoint','migration'):assert ('remote','open') not in calls
                 if fail=='migration':assert ('remote','replace') not in calls;reject(lambda:routine_rollback_migration_guard(v))
+                if fail=='renewal-lost':assert not rows[co.WORKER]['State']['Running'] and ('migration','dispatch') not in calls and ('remote','replace') not in calls
                 if fail=='handoff':assert rows[co.WORKER]['State']['Running'] and ('stop',co.WORKER) not in calls and ('migration','dispatch') not in calls and ('remote','replace') not in calls
             else:
-                routine_web_run(d,{},cfg,{},'web',scope,doc,v,record);assert v['status']=='passed';assert [x[1] for x in calls if x[0]=='stop']==[co.WEB,co.WORKER,co.RECEIVER,co.AUTH]+([co.SIGNER] if signer_selected else []);assert [x[1] for x in calls if x[0]=='remote']==['fence','replace','open'];assert calls[-1][1]==('open' if enrolled or signer_selected else co.WEB)
+                routine_web_run(d,{},cfg,{},'web',scope,doc,v,record);assert v['status']=='passed';assert [x[1] for x in calls if x[0]=='stop']==[co.WEB,co.WORKER,co.RECEIVER,co.AUTH]+([co.SIGNER] if signer_selected else []);assert [x[1] for x in calls if x[0]=='remote']==['fence','replace','open'];assert [x for x in calls if x[0]!='renewal-proof'][-1][1]==('open' if enrolled or signer_selected else co.WEB)
                 if enrolled:assert calls.index(('gate','drain'))<calls.index(('stop',co.WEB))
                 if signer_selected and not enrolled:assert calls.index(('stop',co.WEB))<calls.index(('gate','close'))
                 if signer_selected:assert calls.index(('stop',co.SIGNER))<calls.index(('create',co.SIGNER))<calls.index(('start',co.SIGNER))<calls.index(('gate','open'))
@@ -1675,14 +1692,14 @@ def routine_transaction_selftest():
                 assert calls.index(('remote','open'))<calls.index(('start' if selected else 'start-original',co.WORKER))
                 if migrating:assert calls.index(('remote','fence'))<calls.index(('migration','dispatch'))<calls.index(('remote','replace'))
                 if shared:assert calls.index(('start',co.WEB))<calls.index(('shared','replace'))<calls.index(('gate','open'))
-                if renewal_selected:assert calls.index(('remote','fence'))<calls.index(('renewal','handoff'))<calls.index(('stop',co.WORKER))<calls.index(('migration','dispatch'))
+                if renewal_selected:assert calls.index(('remote','fence'))<calls.index(('renewal','handoff'))<calls.index(('stop',co.WORKER))<calls.index(('renewal-proof','worker-stopped'))<calls.index(('migration','dispatch'))
     # A retained customer selection must be denied before even loading host modules.
     with patch(__name__+'.routine_modules',side_effect=AssertionError('HOST_ACCESS_BEFORE_RENEWAL_GATE')):
         reject(lambda:routine_web_run(None,{}, {},{},'web',{}, {'evidence':{'retained_publications':{'project_fixture':{}}}}, {},lambda *x:None))
     simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker');simulate(True,migrating=True);simulate(True,'migration',True)
     simulate(True,migrating=True,signer_selected=True,shared=True);simulate(True,enrolled=True);simulate(True,signer_selected=True);simulate(True,enrolled=True,signer_selected=True);simulate(True,'ingress-drain',enrolled=True);simulate(True,'worker',enrolled=True)
-    simulate(True,migrating=True,renewal_selected=True);simulate(True,'handoff',migrating=True,renewal_selected=True)
-    print('ROUTINE_RENEWAL_ORDER_SELF_TEST=PASS (handoff before worker stop, failed handoff denies migration; mocked hosts)')
+    simulate(True,migrating=True,renewal_selected=True);simulate(True,'handoff',migrating=True,renewal_selected=True);simulate(True,'renewal-lost',migrating=True,renewal_selected=True)
+    print('ROUTINE_RENEWAL_ORDER_SELF_TEST=PASS (handoff before worker stop, retained proof after shutdown, failed handoff or lost coverage denies migration; mocked hosts)')
     print('ROUTINE_INGRESS_SEQUENCE_SELF_TEST=PASS (first enrollment, retained gate, selected gate, drain failure and worker failure; mocked host operations)')
     # Rollback is never admitted from a successful update, active detached job,
     # or a public-start intent. Test the actual host dispatcher.

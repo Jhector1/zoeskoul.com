@@ -65,6 +65,17 @@ class Coordinator(unittest.TestCase):
                         self.assertEqual(events,['control','control-enrolled','transfer','restore','worker-restored']);server.finish.assert_not_called()
                     else:
                         self.assertEqual(invoke()['phase'],'independent-proved');self.assertEqual(events,['control','control-enrolled','transfer','independent-proved']);server.finish.assert_called_once()
+    def test_retained_guard_capture_and_exact_proof(self):
+        coverage='b'*64;identity={'id':'fixture'};expected={'project':{}};cfg={'app':'fixture-image','release':'fixture-release'};m={'PLATFORM_SYSTEM_ID':'123'};env={'nonsecret':'fixture'};proof={'schema':1,'container':identity,'mode':'active','routes':1,'coverage_sha256':coverage};handoff={'owner':'independent','coverage':coverage,'container':identity,'gateway_replaced':False}
+        with patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r,'worker_identity',return_value={'worker':1}),patch.object(r.web,'original_worker',return_value={'old':1}) as original,patch.object(r.enrollment,'env_from_worker',return_value=env),patch.object(r.web,'retained_probe',return_value=proof) as probe:
+            guard=r.retained_web_guard(m,cfg,{},expected,handoff);self.assertTrue(guard());original.assert_called_once();self.assertEqual(probe.call_count,2)
+            self.assertEqual(probe.call_args.args,('fixture-image','fixture-release',env,identity,1,coverage))
+            with self.assertRaisesRegex(RuntimeError,'HANDOFF'):r.retained_web_guard(m,cfg,{},expected,{**handoff,'coverage':'c'*64})
+            # Force deterministic deadline expiration without waiting or
+            # permitting a mismatched identity to count as an acknowledgement.
+            probe.return_value={**proof,'container':{'id':'different'}}
+            with patch.object(r.time,'monotonic',side_effect=[0,0,7]):
+                with self.assertRaisesRegex(RuntimeError,'COVERAGE_LOST'):guard()
     def test_profile(self):
         data=r.source_profile();self.assertIn(b'zoebuild-hosted-renewal:',data);self.assertNotIn(b'zoebuild-generation-worker:',data);self.assertEqual(data.count(b'external: true'),2);self.assertEqual(data,r.source_profile())
 

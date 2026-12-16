@@ -166,6 +166,27 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record):
             try:proc.wait(timeout=5)
             except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
 
+def retained_web_guard(m,cfg,doc,expected,handoff):
+    # Capture only nonsecret configuration while the original worker is
+    # still alive. The returned proof is valid after that worker is stopped.
+    coverage=owner.route_coverage(expected);count=len(expected)
+    need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is False,'RENEWAL_RETAINED_WEB_HANDOFF')
+    identity=worker_identity(doc);original=web.original_worker(identity)
+    env=enrollment.env_from_worker(original,m['PLATFORM_SYSTEM_ID']);container=dict(handoff['container'])
+    ref,revision=cfg['app'],cfg['release']
+    def check():
+        # A cycle may be in progress near its expiry; tolerate only a bounded
+        # retry, never a generic healthy result or different container.
+        deadline=time.monotonic()+6
+        while True:
+            try:
+                proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())))
+                need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF');return True
+            except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):
+                if time.monotonic()>=deadline:raise RuntimeError('RENEWAL_RETAINED_WEB_COVERAGE_LOST') from None
+                time.sleep(.1)
+    check();return check
+
 def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     """Actual controller + owner transitions under the existing Infra lock."""
     expected=doc['evidence']['retained_hosting'];validate_request(q,q['scope'],expected['active']);policy=settings(cfg)
