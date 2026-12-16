@@ -1097,6 +1097,14 @@ use a general application credential. It checks the existing deployment lock
 and live worker identity. A failed or unknown result requires inspection and
 reconciliation using the same stored credential; it is not permission to
 switch the owner. The command emits only a public key and redacted status.
+The canonical production preparer stores the new credentials under
+`/var/lib/zoebuild-deploy/hosted-renewal`, not the operator-writable `/opt`
+tree. The coordinator binds the same two paths when extracting the existing
+Compose service. The strict root-owned ancestor and file guards remain in
+force; existing legacy credentials require explicit review rather than
+implicit rotation or relocation. The resulting runtime policy is compact JSON
+within the existing 4096-byte admission limit. The changed profile requires
+fresh staging/preparation/binding receipts, but no application image rebuild.
 
 The retained coverage digest uses UTF-8 compact JSON, one positional array per
 project sorted by project ID: `[projectId, operationId, deploymentId, fence,

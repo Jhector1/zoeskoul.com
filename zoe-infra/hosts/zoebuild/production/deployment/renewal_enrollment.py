@@ -7,8 +7,9 @@ with the same protected credential. This is NOT transfer authorization.
 import argparse,base64,fcntl,hashlib,hmac,json,os,pathlib,pwd,re,secrets,shlex,socket,stat,subprocess,sys,tempfile
 P=pathlib.Path
 ROLE='zoebuild_hosted_renewal'
-ROOT=P('/opt/zoeskoul/secrets/zoebuild-hosted-renewal')
 STATE=P('/var/lib/zoebuild-deploy')
+ROOT=STATE/'hosted-renewal'
+LEGACY_ROOT=P('/opt/zoeskoul/secrets/zoebuild-hosted-renewal')
 D=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
 PG='zoeskoul-postgres17'
 WORKER='zoebuild-web-zoebuild-generation-worker-1'
@@ -25,7 +26,7 @@ def digest(raw):return hashlib.sha256(raw).hexdigest()
 def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
 def safe_directory(path):
     for q in reversed((path,*path.parents)):
-        s=q.lstat();need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,'RENEWAL_UNSAFE_DIRECTORY')
+        s=q.lstat();need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,'RENEWAL_UNSAFE_DIRECTORY:'+str(q))
 def sync(path):
     fd=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW)
     try:os.fsync(fd)
@@ -139,7 +140,9 @@ def remote(host,cluster,revision,ref,baseline,contract_hash,count,coverage):
         need(digest(canonical(reviewed))==contract_hash,'RENEWAL_CANDIDATE_CONTRACT_DRIFT')
         identity=psql("SELECT json_build_object('cluster',(SELECT system_identifier::text FROM pg_control_system()),'db',current_database(),'major',current_setting('server_version_num')::int/10000,'primary',NOT pg_is_in_recovery(),'role_exists',EXISTS(SELECT FROM pg_roles WHERE rolname='zoebuild_hosted_renewal'));\n")
         state=json.loads(identity);need(state=={'cluster':cluster,'db':'zoeskoul','major':17,'primary':True,'role_exists':state.get('role_exists')} and type(state['role_exists']) is bool,'RENEWAL_DB_IDENTITY')
-        if not os.path.lexists(ROOT):ROOT.mkdir(mode=0o700)
+        if not os.path.lexists(ROOT):
+            need(not os.path.lexists(LEGACY_ROOT),'RENEWAL_LEGACY_CREDENTIAL_REVIEW_REQUIRED')
+            ROOT.mkdir(mode=0o700);sync(ROOT.parent)
         safe_directory(ROOT);need(stat.S_IMODE(ROOT.stat().st_mode)==0o700,'RENEWAL_ROOT_MODE')
         env=ROOT/'application.env'
         if os.path.lexists(env):password=load_password(read_private(env),expected)

@@ -147,5 +147,12 @@ class Coordinator(unittest.TestCase):
 
     def test_profile(self):
         data=r.source_profile();self.assertIn(b'zoebuild-hosted-renewal:',data);self.assertNotIn(b'zoebuild-generation-worker:',data);self.assertEqual(data.count(b'external: true'),2);self.assertEqual(data,r.source_profile())
+        self.assertEqual(r.enrollment.ROOT,r.enrollment.STATE/'hosted-renewal')
+        self.assertIn(b'path: /var/lib/zoebuild-deploy/hosted-renewal/application.env\n',data)
+        self.assertIn(b'source: /var/lib/zoebuild-deploy/hosted-renewal/ssh_key\n',data)
+        self.assertNotIn(str(r.enrollment.LEGACY_ROOT).encode(),data)
+        source=(r.HERE.parents[2]/'web/docker-compose.zoebuild.yml').read_bytes()
+        with self.assertRaisesRegex(RuntimeError,'RENEWAL_COMPOSE_CREDENTIAL_PATH_SCOPE'):
+            r.profile_bytes(source.replace(str(r.enrollment.LEGACY_ROOT/'ssh_key').encode(),b'/tmp/unknown-key'))
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -37,6 +37,13 @@ def profile_bytes(source):
     need(match is not None and block.count('    logging: *zoebuild_logging\n')==1,'RENEWAL_COMPOSE_LOGGING_SCOPE')
     block=block.replace('    logging: *zoebuild_logging\n','    logging:\n'+match.group(1))
     need('    profiles: [hosted-renewal]\n' in block and '    image: ${ZOEBUILD_RENEWAL_IMAGE:-zoebuild-renewal-not-configured:invalid}\n' in block,'RENEWAL_COMPOSE_PROFILE_SCOPE')
+    # The production deployment root is already protected on both hosts.
+    # Rebind only the two new credential paths in the canonical service
+    # template; the shared existing SSH host-trust mount is unchanged.
+    for field,name in (('      - path: ','application.env'),('        source: ','ssh_key')):
+        old=field+str(enrollment.LEGACY_ROOT/name)+'\n';new=field+str(enrollment.ROOT/name)+'\n'
+        need(block.count(old)==1,'RENEWAL_COMPOSE_CREDENTIAL_PATH_SCOPE');block=block.replace(old,new)
+    need(str(enrollment.LEGACY_ROOT) not in block,'RENEWAL_COMPOSE_LEGACY_CREDENTIAL_PATH')
     return ('services:\n'+start+block+'networks:\n  database_private:\n    external: true\n    name: zoeskoul_db_private\n  zoebuild_outbound:\n    external: true\n    name: zoebuild-web_zoebuild_outbound\n').encode()
 
 def source_profile():return profile_bytes((HERE.parents[2]/'web/docker-compose.zoebuild.yml').read_bytes())
@@ -365,5 +372,6 @@ if __name__=='__main__':
     # Initial handoff only serves canonical routes. Never silently enable
     # paired domains against the predecessor gateway.
     need(value.get('custom_domains') is False,'RENEWAL_GATEWAY_CUTOVER_REQUIRED_BEFORE_CUSTOM_DOMAINS');a.runtime_policy(value)
-    with P(n.output).open('x') as f:json.dump(value,f,indent=2);f.write('\n')
+    raw=canonical(value)+b'\n';need(len(raw)<=4096,'RENEWAL_RUNTIME_POLICY_SIZE')
+    with P(n.output).open('xb') as f:f.write(raw)
     print('HOSTED_RENEWAL_POLICY=PASS CUSTOM_DOMAINS_DISABLED=YES')
