@@ -170,6 +170,9 @@ class Coordinator(unittest.TestCase):
         self.assertIn(b'source: /var/lib/zoebuild-deploy/hosted-renewal/ssh_key\n',data)
         self.assertNotIn(str(r.enrollment.LEGACY_ROOT).encode(),data)
         source=(r.HERE.parents[2]/'web/docker-compose.zoebuild.yml').read_bytes()
+        self.assertIn(b'    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]\n',data)
+        with self.assertRaisesRegex(RuntimeError,'RENEWAL_COMPOSE_TMPFS_SCOPE'):
+            r.profile_bytes(source.replace(b'tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]',b'tmpfs: [/tmp:rw,noexec,nosuid,size=64m]'))
         with self.assertRaisesRegex(RuntimeError,'RENEWAL_COMPOSE_CREDENTIAL_PATH_SCOPE'):
             r.profile_bytes(source.replace(str(r.enrollment.LEGACY_ROOT/'ssh_key').encode(),b'/tmp/unknown-key'))
 

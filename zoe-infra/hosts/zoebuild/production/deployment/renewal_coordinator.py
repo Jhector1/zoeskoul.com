@@ -37,6 +37,7 @@ def profile_bytes(source):
     need(match is not None and block.count('    logging: *zoebuild_logging\n')==1,'RENEWAL_COMPOSE_LOGGING_SCOPE')
     block=block.replace('    logging: *zoebuild_logging\n','    logging:\n'+match.group(1))
     need('    profiles: [hosted-renewal]\n' in block and '    image: ${ZOEBUILD_RENEWAL_IMAGE:-zoebuild-renewal-not-configured:invalid}\n' in block,'RENEWAL_COMPOSE_PROFILE_SCOPE')
+    need(block.count('    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]\n')==1,'RENEWAL_COMPOSE_TMPFS_SCOPE')
     # The production deployment root is already protected on both hosts.
     # Rebind only the two new credential paths in the canonical service
     # template; the shared existing SSH host-trust mount is unchanged.

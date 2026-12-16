@@ -309,6 +309,34 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
     if policy and policy.get('hosted_renewal'):need(app is not None and runner is None and hosting is None,'UPDATE_OCCUPIED_RENEWAL_SCOPE')
     return result
 
+RENEWAL_COMPOSE_SOURCE='zoe-infra/hosts/web/docker-compose.zoebuild.yml'
+RENEWAL_TMPFS_OLD=b'    tmpfs: [/tmp:rw,noexec,nosuid,size=64m]\n'
+RENEWAL_TMPFS_NEW=b'    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]\n'
+
+def verify_renewal_compose_delta(before,after,policy):
+    # Permit only the reviewed syntax correction to the deployment-only
+    # renewal profile after the immutable app image was built. Never allow
+    # arbitrary Compose changes, even if a new profile digest is supplied.
+    import renewal_coordinator as renewal
+    reviewed=(policy or {}).get('hosted_renewal')
+    need(isinstance(reviewed,dict) and before.count(RENEWAL_TMPFS_OLD)==1 and RENEWAL_TMPFS_NEW not in before and after==before.replace(RENEWAL_TMPFS_OLD,RENEWAL_TMPFS_NEW),'UPDATE_RENEWAL_COMPOSE_SOURCE_DELTA')
+    need(sha(renewal.profile_bytes(after))==reviewed.get('compose_sha256'),'UPDATE_RENEWAL_COMPOSE_PIN')
+
+
+def renewal_compose_delta_selftest():
+    import renewal_coordinator as renewal
+    after=(HERE.parents[4]/RENEWAL_COMPOSE_SOURCE).read_bytes()
+    need(after.count(RENEWAL_TMPFS_NEW)==1,'UPDATE_RENEWAL_COMPOSE_TEST_FIXTURE')
+    before=after.replace(RENEWAL_TMPFS_NEW,RENEWAL_TMPFS_OLD)
+    policy={'hosted_renewal':{'compose_sha256':sha(renewal.profile_bytes(after))}}
+    verify_renewal_compose_delta(before,after,policy)
+    for old,new,review in ((before,after+b'\n',policy),(before,after,None),(before,after,{'hosted_renewal':{'compose_sha256':'0'*64}}),(before+RENEWAL_TMPFS_OLD,after,policy),(after,after,policy),(before,after.replace(b'--hosted-grants',b'--hosted-grants-check'),policy)):
+        try:verify_renewal_compose_delta(old,new,review)
+        except RuntimeError:pass
+        else:raise AssertionError('unreviewed Compose change accepted')
+    print('RENEWAL_COMPOSE_SOURCE_DELTA_SELF_TEST=PASS positive=1 negative=6 NO_HOST_ACCESS=YES')
+
+
 def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None):
     import io,zipfile
     cfg=stage_arguments(revision,app,runner,migrations,policy,hosting)
@@ -329,6 +357,12 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         validate_migration_inventories(migrations,git_migration_inventory(root,migrations['baseline_revision']),git_migration_inventory(root,revision))
     changed=git('diff','--name-only','--no-renames',revision,'--').splitlines()+git('ls-files','--full-name','--others','--exclude-standard').splitlines()
     allowed={'zoe-infra/hosts/zoebuild/deploy.sh','zoe-infra/hosts/zoebuild/README.md','zoe-infra/production/image_retention.py'}
+    if RENEWAL_COMPOSE_SOURCE in changed:
+        original=subprocess.check_output(['git','show',revision+':'+RENEWAL_COMPOSE_SOURCE],cwd=root)
+        current=(root/RENEWAL_COMPOSE_SOURCE).read_bytes()
+        verify_renewal_compose_delta(original,current,policy)
+        allowed.add(RENEWAL_COMPOSE_SOURCE)
+        print('RENEWAL_COMPOSE_SOURCE_DELTA=PASS IMAGE_REBUILD_REQUIRED=NO',flush=True)
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
@@ -927,5 +961,5 @@ def selftest():
     reject(lambda:stage_arguments(revision,reference,runner,migrations={}))
     reject(lambda:stage_arguments(revision,reference,runner,hosting={}))
     print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
-    stage_selftest();prepare_selftest()
+    renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
     print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')

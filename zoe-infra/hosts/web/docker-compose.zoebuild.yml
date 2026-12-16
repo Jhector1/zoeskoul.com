@@ -189,7 +189,7 @@ services:
       - database_private
       - zoebuild_outbound
     read_only: true
-    tmpfs: [/tmp:rw,noexec,nosuid,size=64m]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     volumes:
       - type: bind
         source: /opt/zoeskoul/secrets/zoebuild-hosted-renewal/ssh_key

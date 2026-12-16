@@ -16,6 +16,10 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/renewal_prewrite_recovery.py" "$@"
     ;;
+  hosted-renewal-startup-rehearsal)
+    shift
+    exec python3 -B "$HERE/production/deployment/renewal_startup_rehearsal.py" "$@"
+    ;;
   hosted-renewal-credentials)
     shift
     exec python3 -B "$HERE/production/deployment/renewal_enrollment.py" "$@"
