@@ -94,8 +94,9 @@ SELECT 1/0;
 \\endif
 '''
 
-def env_from_worker(row,cluster):
-    labels=row['Config']['Labels'];need(row['Name']=='/'+WORKER and row['State']['Running'] and labels['com.docker.compose.project']=='zoebuild-web' and labels['com.docker.compose.service']=='zoebuild-generation-worker','RENEWAL_WORKER_SCOPE')
+def _env_from_worker(row,cluster,running):
+    labels=row['Config']['Labels'];state=row['State']
+    need(row['Name']=='/'+WORKER and state['Running'] is running and not state.get('Restarting') and not state.get('Paused') and not state.get('OOMKilled') and labels['com.docker.compose.project']=='zoebuild-web' and labels['com.docker.compose.service']=='zoebuild-generation-worker','RENEWAL_WORKER_SCOPE')
     e={}
     for line in row['Config']['Env']:
         key,sep,value=line.partition('=');need(sep and key not in e,'RENEWAL_WORKER_ENV_DUPLICATE');e[key]=value
@@ -105,6 +106,16 @@ def env_from_worker(row,cluster):
     need(e.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0')=='0','RENEWAL_EXISTING_CUSTOM_DOMAIN_MODE')
     need('zoeskoul_db_private' in row['NetworkSettings']['Networks'],'RENEWAL_PLATFORM_NETWORK')
     return {**v,'NODE_ENV':'production','TSX_DISABLE_CACHE':'1','ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'}
+
+def env_from_worker(row,cluster):return _env_from_worker(row,cluster,True)
+
+def env_from_retained_worker(row,cluster):
+    """Recover the already-reviewed nonsecret renewal environment.
+
+    This accepts only the exact stopped original worker. The caller still
+    pins its immutable container identity to the prepared deployment plan.
+    """
+    return _env_from_worker(row,cluster,False)
 
 def env_bytes(expected,password):
     need(re.fullmatch(r'[a-f0-9]{64}',password),'RENEWAL_PASSWORD_FORMAT')

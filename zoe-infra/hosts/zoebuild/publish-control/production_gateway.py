@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import os
 import re
+import socket
 import stat
 import time
 import hosted_application_http as app_http
@@ -180,9 +181,13 @@ class Routes:
 
 
 class CommittedGateway(gateway.Gateway):
-    # Private loopback only. The reviewed deployment coordinator can steer
-    # new connections to a replacement and drain the previous listener.
-    allow_reuse_port = True
+    def server_bind(self):
+        # Python 3.10 ignores TCPServer.allow_reuse_port. Set the option on
+        # this private listener before bind so a replacement can join it.
+        require(self.address_family == socket.AF_INET and self.server_address[0] == '127.0.0.1',
+                'HOSTING_COMMITTED_GATEWAY_LOOPBACK_REQUIRED')
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        super().server_bind()
 
 
 def serve():

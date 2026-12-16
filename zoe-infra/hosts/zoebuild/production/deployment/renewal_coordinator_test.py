@@ -76,6 +76,12 @@ class Coordinator(unittest.TestCase):
             probe.return_value={**proof,'container':{'id':'different'}}
             with patch.object(r.time,'monotonic',side_effect=[0,0,7]):
                 with self.assertRaisesRegex(RuntimeError,'COVERAGE_LOST'):guard()
+    def test_retained_recovery_guard_uses_exact_stopped_worker(self):
+        coverage='b'*64;container={'id':'fixture'};worker={'id':'c'*64,'image_id':'sha256:'+'d'*64,'started_at':'start','restart_count':0};expected={'project':{}};cfg={'app':'fixture-image','release':'fixture-release'};m={'PLATFORM_SYSTEM_ID':'123'};env={'nonsecret':'fixture'};proof={'schema':1,'container':container,'mode':'active','routes':1,'coverage_sha256':coverage};handoff={'owner':'independent','coverage':coverage,'container':container,'gateway_replaced':False};row={'State':{'Running':False}}
+        with patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r,'worker_identity',return_value=worker),patch.object(r.enrollment,'inspect',return_value=row) as inspect,patch.object(r.web,'identity',return_value=worker),patch.object(r.enrollment,'env_from_retained_worker',return_value=env) as recovered,patch.object(r.web,'original_worker') as live_worker,patch.object(r.web,'retained_probe',return_value=proof) as probe:
+            guard=r.retained_web_recovery_guard(m,cfg,{},expected,handoff);self.assertTrue(guard());inspect.assert_called_once_with('container',r.enrollment.WORKER);recovered.assert_called_once_with(row,'123');live_worker.assert_not_called();self.assertEqual(probe.call_count,2)
+            with self.assertRaisesRegex(RuntimeError,'WORKER_DRIFT'):
+                with patch.object(r.web,'identity',return_value={**worker,'restart_count':1}):r.retained_web_recovery_guard(m,cfg,{},expected,handoff)
     def test_retained_request_mode_binding(self):
         expected={'fixture':{}};scope={'release':'fixture'}
         with patch.object(r.owner,'route_coverage',return_value='b'*64):

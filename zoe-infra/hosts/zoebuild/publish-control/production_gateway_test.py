@@ -6,6 +6,8 @@ from email.message import Message
 import io
 import json
 import os
+import socket
+import socketserver
 from pathlib import Path
 import tempfile
 import threading
@@ -39,6 +41,27 @@ class ProductionGateway(unittest.TestCase):
         p=patch.object(runtime,'read_config',return_value=self.cfg);p.start();self.addCleanup(p.stop)
         self.now=time.time_ns()//1000000
         self.grant={**self.op['target'],'projectId':self.project,'ownerId':'owner-route','hostname':self.host,'operationId':self.op['operationId'],'fence':'1','snapshotSha256':self.entry['snapshotSha256'],'activatedAt':'2026-12-11T00:00:00.000000+00:00','databaseRequired':False,'customHostnames':[],'issuedAtMs':self.now,'expiresAtMs':self.now+10000}
+
+    @unittest.skipUnless(hasattr(socket, 'SO_REUSEPORT'), 'needs SO_REUSEPORT')
+    def test_committed_gateway_can_share_listener_on_python310(self):
+        def python310_bind(server):
+            if server.allow_reuse_address:
+                server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.socket.bind(server.server_address)
+            server.server_address = server.socket.getsockname()
+
+        def gateway_at(address):
+            return prod.CommittedGateway(address, {}, fetch=self.routes.fetch, lookup=self.routes.lookup,
+                                         guard=self.routes.guard, application_http=True, public_domain=self.domain)
+
+        with patch.object(socketserver.TCPServer, 'server_bind', python310_bind):
+            with gateway_at(('127.0.0.1', 0)) as old:
+                with gateway_at(old.server_address) as candidate:
+                    self.assertEqual(candidate.server_address, old.server_address)
+                    for server in (old, candidate):
+                        self.assertTrue(server.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT))
+            with self.assertRaisesRegex(RuntimeError, 'LOOPBACK_REQUIRED'):
+                prod.CommittedGateway(('0.0.0.0', 0), {}, fetch=self.routes.fetch, host_parser=self.routes.resolve)
     def commit(self):
         self.state.apply(self.op,lambda expected:expected)
         self.grant['activatedAt']=committed.read_runtime(self.root,self.project)['activation']['activatedAt']

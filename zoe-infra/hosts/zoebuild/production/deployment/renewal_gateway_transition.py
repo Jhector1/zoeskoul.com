@@ -7,7 +7,7 @@ listener; the old process keeps its accepted sockets until they drain.
 The temporary systemd service is never enabled. A failed/unknown mutation
 retains both services where possible and requires journal reconciliation.
 """
-import contextlib,ctypes as C,os,pathlib,platform,re,secrets,socket,subprocess,sys,time
+import contextlib,ctypes as C,errno,os,pathlib,platform,re,secrets,socket,subprocess,sys,time
 import activation as a
 import deploy as engine
 import hosting_upgrade as h
@@ -38,8 +38,9 @@ def linux():
 def select_index(sock,index):
     linux();need(type(index) is int and index in (0,1),'GATEWAY_REUSEPORT_INDEX')
     f=Filter(0x06,0,0,index);p=Program(1,C.pointer(f))
-    lib=C.CDLL(None,use_errno=True)
-    need(lib.setsockopt(sock.fileno(),socket.SOL_SOCKET,SO_ATTACH_REUSEPORT_CBPF,C.byref(p),C.sizeof(p))==0,'GATEWAY_REUSEPORT_SELECTOR_UNAVAILABLE')
+    lib=C.CDLL(None,use_errno=True);C.set_errno(0)
+    if lib.setsockopt(sock.fileno(),socket.SOL_SOCKET,SO_ATTACH_REUSEPORT_CBPF,C.byref(p),C.sizeof(p))!=0:
+        value=C.get_errno();raise RuntimeError('GATEWAY_REUSEPORT_SELECTOR_UNAVAILABLE:'+errno.errorcode.get(value,'ERRNO_'+str(value)))
 
 
 def duplicate(pid,fd):
@@ -219,24 +220,20 @@ def wait_process(c,service,path,uid,unit,other):
         except (RuntimeError,OSError,ValueError,subprocess.SubprocessError):need(time.monotonic()<deadline,'GATEWAY_CANDIDATE_NOT_READY');time.sleep(.2)
 
 
-def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record):
-    """Canonical durable Infra replace phase, independent grants already active."""
-    assert_fenced();a.safe_root(run_dir,True);old=P(expected['controller']);new=P(selected);need(old!=new and owner.marker()==b'independent\n','GATEWAY_SWITCH_OWNER')
-    p,d=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';need(h.old_controller_pins(new)==pins,'GATEWAY_CANDIDATE_CLOSURE')
-    before=h.retained_platform_snapshot(c,m,additional_control=new);control.retained_equal(expected,before,auth,auth_sha)
-    check=preflight(c,m,expected);original=h.UNIT.read_bytes();candidate,temporary=unit_bytes(original,old,new)
-    work=run_dir/'occupied-gateway-transition';need(not os.path.lexists(work),'GATEWAY_PRIOR_TRANSITION_REVIEW');work.mkdir(mode=0o700);h.sync_dir(run_dir)
-    write_exclusive(work/'original.service',original,0o600);write_exclusive(work/'candidate.service',candidate,0o600);write_exclusive(work/'temporary.service',temporary,0o600)
-    journal={'schema':1,'phase':'prepared','before':before,'candidate_unit_sha256':h.sha(candidate),'temporary_unit_sha256':h.sha(temporary),'old_process':check['process'],'activation_authorized':False}
+def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,old_process,assert_fenced,record,renewal_control=None,renewal_control_pins=None):
+    """Finish the one gateway switch after the old listener is reuse-port ready."""
+    old=P(expected['controller']);before=journal['before'];p,d=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';work=run_dir/'occupied-gateway-transition'
     def phase(name,**details):journal.update(phase=name,**details);engine.atomic(work/'journal.json',journal);record('occupied-gateway-'+name,{})
     def guard():
         assert_fenced();h.safe_file(auth,(0,p.pw_uid));h.safe_file(h.POLICY,(0,));h.safe_file(h.UNIT,(0,));
         need(h.UNIT.read_bytes() in (original,candidate) and h.old_controller_pins(old)==expected['controllerPins'] and h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_PREDECESSOR_SCOPE_DRIFT')
         if os.path.lexists(TEMP_UNIT):h.safe_file(TEMP_UNIT,(0,));need(TEMP_UNIT.read_bytes()==temporary,'GATEWAY_TEMPORARY_UNIT_DRIFT')
-        h.no_publication_mutation_inflight(p.pw_uid,old,new)
+        h.no_publication_mutation_inflight(p.pw_uid,old,renewal_control or new)
+        if renewal_control is not None:
+            need(h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600 and h.old_controller_pins(renewal_control)==renewal_control_pins and h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644,'GATEWAY_RECOVERY_CONTROL_SCOPE')
         need(owner.marker()==b'independent\n' and h.sha(auth.read_bytes())==auth_sha and h.sha(h.POLICY.read_bytes())==expected['configSha256'][str(h.POLICY)] and h.old_controller_pins(new)==pins,'GATEWAY_SWITCH_SCOPE_DRIFT')
         need(c.snapshot(d)=={k:tuple(v[:4]) for k,v in expected['containers'].items()},'GATEWAY_CUSTOMER_CONTAINER_DRIFT')
-        control.fresh_grants(p,new,expected['active'],min_remaining=1000,timeout=6)
+        control.fresh_grants(p,renewal_control or new,expected['active'],min_remaining=1000,timeout=6)
     def steer(source,target):
         guard()
         with listener(c,source,[source,target]) as s:select_index(s,1)
@@ -244,10 +241,7 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record):
     def alone(current):
         with listener(c,current,[current]) as s:select_index(s,0)
         probe(c,current,[current],m['HOSTING_DOMAIN'])
-    phase('prepared');guard();old_process=check['process']
-    phase('reuseport-intent')
-    with listener(c,old_process,[old_process]) as s:s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1);need(s.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)==1,'GATEWAY_REUSEPORT_NOT_ENABLED');select_index(s,0)
-    phase('old-listener-ready');guard();phase('temporary-unit-intent');write_exclusive(TEMP_UNIT,temporary,0o644);command('/usr/bin/systemd-analyze','verify',str(TEMP_UNIT));command('/usr/bin/systemctl','daemon-reload');command('/usr/bin/systemctl','start',TEMP_SERVICE)
+    guard();phase('temporary-unit-intent');write_exclusive(TEMP_UNIT,temporary,0o644);command('/usr/bin/systemd-analyze','verify',str(TEMP_UNIT));command('/usr/bin/systemctl','daemon-reload');command('/usr/bin/systemctl','start',TEMP_SERVICE)
     tmp=wait_process(c,TEMP_SERVICE,new,p.pw_uid,TEMP_UNIT,old_process);phase('temporary-started',temporary_process=tmp)
     phase('temporary-steer-intent');steer(old_process,tmp);phase('temporary-selected')
     wait_drain(c,old_process,tmp,m['HOSTING_DOMAIN'],guard);phase('original-drained');guard();need(draining(c,old_process,tmp),'GATEWAY_ORIGINAL_DRAIN_LOST')
@@ -256,11 +250,64 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record):
     final=wait_process(c,h.SERVICE,new,p.pw_uid,h.UNIT,tmp);phase('canonical-started',canonical_process=final)
     phase('canonical-steer-intent');steer(tmp,final);phase('canonical-selected');wait_drain(c,tmp,final,m['HOSTING_DOMAIN'],guard);phase('temporary-drained');guard();need(draining(c,tmp,final),'GATEWAY_TEMPORARY_DRAIN_LOST')
     phase('temporary-stop-intent');command('/usr/bin/systemctl','stop',TEMP_SERVICE);alone(final);phase('temporary-stopped');need(TEMP_UNIT.read_bytes()==temporary,'GATEWAY_TEMPORARY_UNIT_DRIFT');h.safe_file(TEMP_UNIT,(0,));TEMP_UNIT.unlink();h.sync_dir(TEMP_UNIT.parent);command('/usr/bin/systemctl','daemon-reload')
-    guard();observed=h.retained_platform_snapshot(c,m,verify=True);stable(expected,observed,auth_sha,h.sha(candidate),pins,new);same(c,final);phase('passed',after=observed)
+    guard();observed=h.retained_platform_snapshot(c,m,verify=True,additional_control=renewal_control) if renewal_control is not None else h.retained_platform_snapshot(c,m,verify=True);stable(expected,observed,auth_sha,h.sha(candidate),pins,new);same(c,final);phase('passed',after=observed)
     return {'schema':1,'before':before,'after':observed,'process':final,'candidate_unit_sha256':h.sha(candidate),'customer_containers_replaced':False}
 
 
-def proof(c,m,expected,receipt,pins,selected,auth_sha):
+def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record):
+    """Canonical durable Infra replace phase, independent grants already active."""
+    assert_fenced();a.safe_root(run_dir,True);old=P(expected['controller']);new=P(selected);need(old!=new and owner.marker()==b'independent\n','GATEWAY_SWITCH_OWNER')
+    p,_=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';need(h.old_controller_pins(new)==pins,'GATEWAY_CANDIDATE_CLOSURE')
+    before=h.retained_platform_snapshot(c,m,additional_control=new);control.retained_equal(expected,before,auth,auth_sha)
+    check=preflight(c,m,expected);original=h.UNIT.read_bytes();candidate,temporary=unit_bytes(original,old,new)
+    work=run_dir/'occupied-gateway-transition';need(not os.path.lexists(work),'GATEWAY_PRIOR_TRANSITION_REVIEW');work.mkdir(mode=0o700);h.sync_dir(run_dir)
+    write_exclusive(work/'original.service',original,0o600);write_exclusive(work/'candidate.service',candidate,0o600);write_exclusive(work/'temporary.service',temporary,0o600)
+    journal={'schema':1,'phase':'prepared','before':before,'candidate_unit_sha256':h.sha(candidate),'temporary_unit_sha256':h.sha(temporary),'old_process':check['process'],'activation_authorized':False}
+    def phase(name):journal.update(phase=name);engine.atomic(work/'journal.json',journal);record('occupied-gateway-'+name,{})
+    phase('prepared');assert_fenced();phase('reuseport-intent')
+    # A listener which enabled SO_REUSEPORT only after listen(2) is not yet a
+    # selectable reuse-port group. Linux returns EINVAL if CBPF is attached
+    # before the candidate listener joins. Keep the old process serving, start
+    # the exact compatible candidate, then transaction() installs the selector
+    # before the first process can be stopped.
+    with listener(c,check['process'],[check['process']]) as s:
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1);need(s.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)==1,'GATEWAY_REUSEPORT_NOT_ENABLED')
+    phase('old-listener-ready')
+    return transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,check['process'],assert_fenced,record)
+
+
+def reuseport_recovery_preflight(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,original_journal_sha256):
+    """Read-only reconciliation of the observed single-listener interruption."""
+    assert_fenced();a.safe_root(run_dir,True);need(re.fullmatch(r'[a-f0-9]{64}',original_journal_sha256),'GATEWAY_RECOVERY_JOURNAL_PIN')
+    old=P(expected['controller']);new=P(selected);need(old!=new and owner.marker()==b'independent\n','GATEWAY_SWITCH_OWNER')
+    p,_=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';need(h.old_controller_pins(new)==pins,'GATEWAY_CANDIDATE_CLOSURE')
+    before=h.retained_platform_snapshot(c,m,additional_control=new);control.retained_equal(expected,before,auth,auth_sha)
+    work=run_dir/'occupied-gateway-transition';a.safe_root(work,True)
+    for name in ('original.service','candidate.service','temporary.service','journal.json'):a.safe_root(work/name)
+    original=(work/'original.service').read_bytes();candidate=(work/'candidate.service').read_bytes();temporary=(work/'temporary.service').read_bytes();journal_raw=(work/'journal.json').read_bytes();need(h.sha(journal_raw)==original_journal_sha256,'GATEWAY_RECOVERY_JOURNAL_DRIFT');journal=engine.read(work/'journal.json')
+    expected_candidate,expected_temporary=unit_bytes(original,old,new)
+    need(candidate==expected_candidate and temporary==expected_temporary and journal=={'schema':1,'phase':'reuseport-intent','before':before,'candidate_unit_sha256':h.sha(candidate),'temporary_unit_sha256':h.sha(temporary),'old_process':journal.get('old_process'),'activation_authorized':False},'GATEWAY_RECOVERY_ARTIFACT_DRIFT')
+    need(h.UNIT.read_bytes()==original and not os.path.lexists(TEMP_UNIT),'GATEWAY_RECOVERY_LATER_MUTATION')
+    old_process=journal['old_process'];same(c,old_process)
+    with listener(c,old_process,[old_process]) as s:need(s.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)==1,'GATEWAY_RECOVERY_REUSEPORT_STATE')
+    return original,candidate,temporary,journal,old_process
+
+
+def resume_reuseport_intent(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,original_journal_sha256):
+    """Resume only the reconciled single-listener EINVAL interruption.
+
+    The caller archives both failed journals first. No migration, owner
+    transfer, Runner replacement, unit replacement or temporary service may
+    have followed the recorded reuse-port intent.
+    """
+    original,candidate,temporary,journal,old_process=reuseport_recovery_preflight(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,original_journal_sha256)
+    work=run_dir/'occupied-gateway-transition'
+    journal.update(phase='reuseport-reconciled',recovery_of_sha256=original_journal_sha256);engine.atomic(work/'journal.json',journal);record('occupied-gateway-reuseport-reconciled',{})
+    new=P(selected)
+    return transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,old_process,assert_fenced,record)
+
+
+def proof(c,m,expected,receipt,pins,selected,auth_sha,renewal_control=None):
     need(receipt['schema']==1 and receipt['customer_containers_replaced'] is False and not os.path.lexists(TEMP_UNIT),'GATEWAY_RECEIPT_SCOPE')
-    observed=h.retained_platform_snapshot(c,m);stable(expected,observed,auth_sha,receipt['candidate_unit_sha256'],pins,P(selected));need(observed==receipt['after'],'GATEWAY_RECEIPT_DRIFT')
+    observed=h.retained_platform_snapshot(c,m,additional_control=renewal_control) if renewal_control is not None else h.retained_platform_snapshot(c,m);stable(expected,observed,auth_sha,receipt['candidate_unit_sha256'],pins,P(selected));need(observed==receipt['after'],'GATEWAY_RECEIPT_DRIFT')
     same(c,receipt['process']);probe(c,receipt['process'],[receipt['process']],m['HOSTING_DOMAIN']);return observed

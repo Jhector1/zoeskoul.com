@@ -128,7 +128,7 @@ def candidate_control(policy):return controller_path(policy['compatibility']['ca
 def predecessor_control(policy):return controller_path(policy['compatibility']['predecessor'])
 
 
-def existing_infra(c,m,cfg,expected=None,public=None):
+def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None):
     """Read-only retention of the enrolled canonical controller and owner.
 
     No authority can be reconstructed from an arbitrary SSH path. Derive
@@ -138,7 +138,10 @@ def existing_infra(c,m,cfg,expected=None,public=None):
     policy=settings(cfg);need(policy is not None,'RENEWAL_RETAINED_POLICY')
     need(owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
     new=candidate_control(policy);old=predecessor_control(policy);current=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
-    need(current in (old,new) and old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
+    need(old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
+    if reviewed_gateway is None:need(current in (old,new),'RENEWAL_RETAINED_GATEWAY_PATH')
+    else:
+        pins=reviewed_gateway;pin=globals().get('RECOVERY_GATEWAY_SHA256');need(pin is not None and pins=={**policy['compatibility']['candidate'],'controller/production_gateway.py':pin},'RENEWAL_RECOVERED_GATEWAY_AUTHORITY');need(current==controller_path(pins) and current not in (old,new) and hosting.old_controller_pins(current)==pins and stat.S_IMODE(hosting.safe_file(current/control.CONTROL,(0,)).st_mode)==0o600,'RENEWAL_RECOVERED_GATEWAY_PINS')
     need(not os.path.lexists(gateway.TEMP_UNIT),'GATEWAY_TRANSITION_PRIOR_ATTEMPT_REVIEW')
     need(stat.S_IMODE(hosting.safe_file(old/control.CONTROL,(0,)).st_mode)==0o600 and stat.S_IMODE(hosting.safe_file(new/control.CONTROL,(0,)).st_mode)==0o644,'RENEWAL_RETAINED_CONTROL_MODE')
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID')
@@ -151,10 +154,10 @@ def existing_infra(c,m,cfg,expected=None,public=None):
     value='ssh-ed25519 '+key[1];control.renewal_key(value)
     need(dedicated[0]==f'restrict,command="/usr/bin/python3 -B {new}/{control.CONTROL} --ssh-renewal" {value}','RENEWAL_RETAINED_KEY_SCOPE')
     if public is not None:need(value==public,'RENEWAL_RETAINED_KEY_MISMATCH')
-    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new if current==old else None)
+    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new if current!=new else None)
     need(bool(observed.get('active')) and observed['configSha256'][str(auth)]==sha(raw),'RENEWAL_RETAINED_SNAPSHOT')
     if expected is not None:need(observed==expected,'RENEWAL_RETAINED_DRIFT')
-    control.fresh_grants(p,current,observed['active'],min_remaining=1000,timeout=6)
+    control.fresh_grants(p,current if reviewed_gateway is None else new,observed['active'],min_remaining=1000,timeout=6)
     need(owner.marker()==b'independent\n' and auth.read_bytes()==raw,'RENEWAL_RETAINED_CONTROL_DRIFT')
     return observed
 
@@ -306,6 +309,35 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
                 time.sleep(.1)
     check();return check
 
+def retained_web_recovery_guard(m,cfg,doc,expected,handoff):
+    """Rebuild the retained proof after the original worker was fenced.
+
+    The normal handoff deliberately captures this environment in memory
+    before shutdown. A durable forward recovery instead derives the same
+    nonsecret values from the exact stopped original container in the bound
+    plan, then proves the already-running independent service and coverage.
+    """
+    coverage=owner.route_coverage(expected);count=len(expected)
+    need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is False,'RENEWAL_RETAINED_WEB_HANDOFF')
+    identity=worker_identity(doc);original=enrollment.inspect('container',enrollment.WORKER)
+    need(web.identity(original)==identity,'RENEWAL_WEB_ORIGINAL_WORKER_DRIFT')
+    env=enrollment.env_from_retained_worker(original,m['PLATFORM_SYSTEM_ID']);container=dict(handoff['container'])
+    prior=doc.get('evidence',{}).get('renewal_retained_web')
+    if prior:
+        check_retained_web_receipt(prior);need(prior['container']==container,'RENEWAL_RETAINED_WEB_HANDOFF')
+    ref,revision=(prior['image'],prior['revision']) if prior else (cfg['app'],cfg['release'])
+    def check():
+        deadline=time.monotonic()+6
+        while True:
+            try:
+                if prior:need(sha(public_key().encode())==prior['key_sha256'],'RENEWAL_RETAINED_KEY_DRIFT')
+                proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())))
+                need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF');return True
+            except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):
+                if time.monotonic()>=deadline:raise RuntimeError('RENEWAL_RETAINED_WEB_COVERAGE_LOST') from None
+                time.sleep(.1)
+    check();return check
+
 def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     """Actual controller + owner transitions under the existing Infra lock."""
     expected=doc['evidence']['retained_hosting'];mode='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial';validate_request(q,q['scope'],expected['active'],mode);policy=settings(cfg)
@@ -374,8 +406,20 @@ def retained_proof(c,m,doc,handoff):
     if 'gateway' in handoff:
         need(gateway_transition_required(doc),'GATEWAY_RECEIPT_UNREVIEWED')
         policy=settings(doc['release']);current=candidate_control(policy)
-        observed=gateway.proof(c,m,expected,handoff['gateway'],policy['compatibility']['candidate'],current,auth_sha)
-        existing_infra(c,m,doc['release'],observed)
+        receipt=handoff['gateway']
+        if 'recovery_gateway_sha256' in receipt:
+            # Only a separately authenticated recovery package may select this
+            # exact gateway-only delta. Never trust a journal-provided path.
+            pin=globals().get('RECOVERY_GATEWAY_SHA256')
+            need(pin is not None and receipt['recovery_gateway_sha256']==pin and not handoff.get('retained_existing') and plan['new_controller']==str(current) and plan['controller_pins']==policy['compatibility']['candidate'] and receipt['before']==handoff['control']['retained'],'RENEWAL_RECOVERED_GATEWAY_AUTHORITY')
+            pins={**policy['compatibility']['candidate'],'controller/production_gateway.py':pin}
+            need(set(receipt)=={'schema','before','after','process','candidate_unit_sha256','customer_containers_replaced','recovery_gateway_sha256'},'RENEWAL_RECOVERED_GATEWAY_RECEIPT')
+            selected=controller_path(pins)
+            observed=gateway.proof(c,m,expected,receipt,pins,selected,auth_sha,renewal_control=current)
+            existing_infra(c,m,doc['release'],observed,reviewed_gateway=pins)
+        else:
+            observed=gateway.proof(c,m,expected,receipt,policy['compatibility']['candidate'],current,auth_sha)
+            existing_infra(c,m,doc['release'],observed)
     else:control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)
 
 if __name__=='__main__':

@@ -960,6 +960,20 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
     return status,active,False
 
 
+def routine_gateway_fence(c,co,admission,a,doc,svc,mode,v):
+    # The gateway transaction owns its changing listener and hosting proofs.
+    # Keep the independent Runner and executor fences in force throughout.
+    routine_plan_files(c,co,doc)
+    routine_retained(c,doc,(co.RUNNER,))
+    need(not admission.check_dir(admission.HOST),'ROUTINE_GATE_NOT_CLOSED')
+    row=routine_row(c,co,doc,co.RUNNER,mode,v)
+    need(routine_healthy(row),'ROUTINE_GATEWAY_RUNNER_HEALTH')
+    user,executor=a.rootless(c,'zoebuild-exec')
+    need(user.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_GATEWAY_EXECUTOR_BUSY')
+    admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],False)
+    return row
+
+
 def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);svc=co.service(doc,co.RUNNER)
     selected=doc['component_selected'];prior=v['prior'];need(phase in ROUTINE_PHASES and prior==ROUTINE_PHASES[phase][0],'ROUTINE_INFRA_PHASE_ORDER')
@@ -1011,10 +1025,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             # The old gateway is deliberately replaced during this scoped
             # subtransaction. Keep every other fence and identity check live.
             def gateway_fence():
-                routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,));need(not admission.check_dir(admission.HOST),'ROUTINE_GATE_NOT_CLOSED')
-                row=routine_row(c,co,doc,co.RUNNER,'candidate' if selected else 'old',v);need(routine_healthy(row),'ROUTINE_GATEWAY_RUNNER_HEALTH')
-                user,executor=a.rootless(c,'zoebuild-exec');need(user.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_GATEWAY_EXECUTOR_BUSY')
-                admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],False)
+                routine_gateway_fence(c,co,admission,a,doc,svc,'candidate' if selected else 'old',v)
             closed();receipt=renewal.upgrade_gateway(c,new,doc,v['renewal_handoff'],d,gateway_fence,record);routine_save(d,v,renewal_handoff=receipt);closed()
     elif phase=='open':
         closed()
@@ -1127,6 +1138,76 @@ def routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard):
     routine_policy(co,c,actual,b['restart_policy'],record);v['shared_web_process']={'id':actual['Id'],'started_at':actual['State']['StartedAt'],'restart_count':actual['RestartCount']};routine_save(d,v);guard();routine_shared_web_proof(c,co,a,cfg,doc,v)
     record('shared-web-candidate-verified',{'id':cid,'image':svc['candidate_image_id'],'credit_funding':'off','provider_writes':False});return True
 
+
+def routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_selected,enrolled,targets,stopped_names,retained,gate_identity,renewal_guard):
+    """Complete the ordinary Web tail after Infra has reached exact `ready`.
+
+    This is shared by the uninterrupted transaction and the separately
+    authorized post-migration forward-recovery operation. It never dispatches
+    migrations or repeats the renewal owner handoff.
+    """
+    engine,c,co,admission,a,app=routine_modules();retained_routes=doc.get('evidence',{}).get('retained_publications')
+    def fence(expected='ready'):
+        renewal_guard()
+        routine_plan_files(c,co,doc);routine_retained(c,doc,stopped_names)
+        r=c.inspect(c.D,'container',co.WEB);need(not r['State']['Running'] and not r['State'].get('Restarting'),'ROUTINE_PUBLIC_NOT_FENCED')
+        if enrolled or signer_selected:
+            need(a.ingress_dir(),'ROUTINE_INGRESS_FENCE_LOST')
+            if gate_identity is not None:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_DRAIN_LOST')
+        remote=routine_rpc(d,m,s);need(remote['status']==expected and not remote['active'],'ROUTINE_LIVE_INFRA_FENCE_LOST')
+    def ready():fence('ready')
+    for name in targets:
+        ready()
+        if selected:
+            svc=co.service(doc,name);cid=routine_overlay(d,c,co,doc,svc,'candidate',ready,record,v)
+            # Disable auto-restart until the coordinated health checks finish.
+            co.command(c.D+['update','--restart=no',cid],30)
+            if name==co.AUTH:co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
+            if signer_selected and name==co.SIGNER:
+                co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
+                gate_identity=a.ingress_identity(routine_row(c,co,doc,name,'candidate',v));need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_CANDIDATE_NOT_DRAINED')
+        elif name==co.AUTH:routine_start_original(c,co,doc,name,record)
+    routine_start_original(c,co,doc,co.RECEIVER,record);ready()
+    need(routine_workload_idle(co,doc) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
+    need(routine_healthy(routine_row(c,co,doc,co.AUTH,'candidate' if selected else 'old',v)),'ROUTINE_DEPENDENCY_HEALTH')
+    renewal_guard()
+    routine_remote_phase(d,m,s,'open',record)
+    def opened():fence('opened')
+    opened()
+    if 'retained_publications' in doc.get('evidence',{}):need(routine_workload_idle(co,doc),'ROUTINE_RETAINED_BEFORE_REOPEN_DRIFT')
+    for name in (co.WORKER,co.WEB):
+        opened()
+        if selected:co.ops.start_prepared(c,doc,co.service(doc,name),v['containers'][name],'candidate',opened,record)
+        else:routine_start_original(c,co,doc,name,record)
+    engine.health('web');routine_retained(c,doc,stopped_names);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
+    need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_FINAL_INFRA_HEALTH')
+    for name in (*targets,co.RECEIVER):routine_live_config(c,co,new,doc,name,'candidate' if selected and name in targets else 'old',v)
+    if selected:
+        for name in targets:
+            row=routine_row(c,co,doc,name,'candidate',v);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
+    final_retained_exceptions=stopped_names
+    if a.shared_web_settings(cfg.get('runtime_policy')):
+        final_retained_exceptions=stopped_names+(a.SHARED_WEB_NAME,)
+        def shared_guard():
+            renewal_guard()
+            routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
+            need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_SHARED_WEB_INFRA_NOT_OPEN')
+            for n in (*targets,co.RECEIVER):
+                need(routine_healthy(routine_row(c,co,doc,n,'candidate' if selected and n in targets else 'old',v)),'ROUTINE_SHARED_WEB_DEPENDENCY_HEALTH')
+            if enrolled or signer_selected:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_SHARED_WEB_INGRESS_FENCE')
+        need(routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,shared_guard),'ROUTINE_SHARED_WEB_REPLACEMENT_REQUIRED');engine.health('web')
+    renewal_guard()
+    if retained_routes:record('renewal-retained-before-public-reopen')
+    if enrolled or signer_selected:
+        def reopen_guard():
+            renewal_guard()
+            routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);engine.health('web');routine_shared_web_proof(c,co,a,cfg,doc,v)
+            need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_INGRESS_REOPEN_INFRA')
+            need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_REOPEN_DRAIN')
+        a.ingress_open(c,gate_identity,reopen_guard,record)
+    if a.shared_web_settings(cfg.get('runtime_policy')):routine_shared_web_proof(c,co,a,cfg,doc,v)
+    record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False,**({'shared_web_replaced':True} if a.shared_web_settings(cfg.get('runtime_policy')) else {})});routine_save(d,v,status='passed',finished=engine.now())
+
 def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     # Until the independent renewal service owns all active grants, stopping
     # the generation worker can expire public routes within seconds. Retained
@@ -1188,58 +1269,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
         routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record)
     renewal_guard()
     routine_remote_phase(d,m,s,'replace',record)
-    def ready():fence('ready')
-    for name in targets:
-        ready()
-        if selected:
-            svc=co.service(doc,name);cid=routine_overlay(d,c,co,doc,svc,'candidate',ready,record,v)
-            # Disable auto-restart until the coordinated health checks finish.
-            co.command(c.D+['update','--restart=no',cid],30)
-            if name==co.AUTH:co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
-            if signer_selected and name==co.SIGNER:
-                co.ops.start_prepared(c,doc,svc,cid,'candidate',ready,record)
-                gate_identity=a.ingress_identity(routine_row(c,co,doc,name,'candidate',v));need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_CANDIDATE_NOT_DRAINED')
-        elif name==co.AUTH:routine_start_original(c,co,doc,name,record)
-    routine_start_original(c,co,doc,co.RECEIVER,record);ready()
-    need(routine_workload_idle(co,doc) and checkpoint(co)==retained,'ROUTINE_CHECKPOINT_OR_WORKLOAD_CHANGED');record('checkpoint-preserved',retained);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
-    need(routine_healthy(routine_row(c,co,doc,co.AUTH,'candidate' if selected else 'old',v)),'ROUTINE_DEPENDENCY_HEALTH')
-    renewal_guard()
-    routine_remote_phase(d,m,s,'open',record)
-    def opened():fence('opened')
-    opened()
-    if 'retained_publications' in doc.get('evidence',{}):need(routine_workload_idle(co,doc),'ROUTINE_RETAINED_BEFORE_REOPEN_DRIFT')
-    for name in (co.WORKER,co.WEB):
-        opened()
-        if selected:co.ops.start_prepared(c,doc,co.service(doc,name),v['containers'][name],'candidate',opened,record)
-        else:routine_start_original(c,co,doc,name,record)
-    engine.health('web');routine_retained(c,doc,stopped_names);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
-    need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_FINAL_INFRA_HEALTH')
-    for name in (*targets,co.RECEIVER):routine_live_config(c,co,new,doc,name,'candidate' if selected and name in targets else 'old',v)
-    if selected:
-        for name in targets:
-            row=routine_row(c,co,doc,name,'candidate',v);routine_policy(co,c,row,doc['baseline'][name]['restart_policy'],record)
-    final_retained_exceptions=stopped_names
-    if a.shared_web_settings(cfg.get('runtime_policy')):
-        final_retained_exceptions=stopped_names+(a.SHARED_WEB_NAME,)
-        def shared_guard():
-            renewal_guard()
-            routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);routine_ledger(c,co,a,new,doc,bool(cfg.get('migration_plan')))
-            need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_SHARED_WEB_INFRA_NOT_OPEN')
-            for n in (*targets,co.RECEIVER):
-                need(routine_healthy(routine_row(c,co,doc,n,'candidate' if selected and n in targets else 'old',v)),'ROUTINE_SHARED_WEB_DEPENDENCY_HEALTH')
-            if enrolled or signer_selected:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_SHARED_WEB_INGRESS_FENCE')
-        need(routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,shared_guard),'ROUTINE_SHARED_WEB_REPLACEMENT_REQUIRED');engine.health('web')
-    renewal_guard()
-    if retained_routes:record('renewal-retained-before-public-reopen')
-    if enrolled or signer_selected:
-        def reopen_guard():
-            renewal_guard()
-            routine_plan_files(c,co,doc);routine_retained(c,doc,final_retained_exceptions);engine.health('web');routine_shared_web_proof(c,co,a,cfg,doc,v)
-            need(routine_rpc(d,m,s)['status']=='opened','ROUTINE_INGRESS_REOPEN_INFRA')
-            need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_INGRESS_REOPEN_DRAIN')
-        a.ingress_open(c,gate_identity,reopen_guard,record)
-    if a.shared_web_settings(cfg.get('runtime_policy')):routine_shared_web_proof(c,co,a,cfg,doc,v)
-    record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False,**({'shared_web_replaced':True} if a.shared_web_settings(cfg.get('runtime_policy')) else {})});routine_save(d,v,status='passed',finished=engine.now())
+    routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_selected,enrolled,targets,stopped_names,retained,gate_identity,renewal_guard)
 
 
 def routine_early_stop_events(v,doc):
