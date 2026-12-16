@@ -4,7 +4,7 @@ No service is created here; the coordinator must start the existing reviewed
 profile and pin its container identity. Never log inspect environments or
 credential bytes. Health alone cannot authorize a handoff.
 """
-import pathlib,re,stat
+import pathlib,re,stat,time
 import renewal_enrollment as enrollment
 import hosting_upgrade as hosting
 
@@ -29,8 +29,8 @@ def identity(row):
 def live(row):
     s=row['State'];need(s['Running'] and not s.get('Restarting') and not s.get('Paused') and not s.get('OOMKilled') and s.get('Health',{}).get('Status')=='healthy','RENEWAL_WEB_NOT_HEALTHY')
 
-def original_worker(expected):
-    row=enrollment.inspect('container',enrollment.WORKER);live(row)
+def original_worker(expected,timeout=45):
+    row=enrollment.inspect('container',enrollment.WORKER,timeout=timeout);live(row)
     need(row['Name']=='/'+enrollment.WORKER and identity(row)==expected,'RENEWAL_WEB_ORIGINAL_WORKER_DRIFT');return row
 
 def verify(row,image,ref,revision,expected_env,expected_container=None):
@@ -54,14 +54,17 @@ def verify(row,image,ref,revision,expected_env,expected_container=None):
 def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3):
     need(mode in ('standby','active') and re.fullmatch(enrollment.REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and 0<timeout<=5,'RENEWAL_WEB_PROBE_ARGUMENTS')
     need((mode=='standby' and routes is None and coverage is None) or (mode=='active' and type(routes) is int and 1<=routes<=16 and isinstance(coverage,str) and HEX.fullmatch(coverage) and expected_container is not None),'RENEWAL_WEB_PROBE_SCOPE')
-    original=original_worker(worker);expected=enrollment.env_from_worker(original,cluster)
+    deadline=time.monotonic()+timeout
+    def remaining():
+        left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left
+    original=original_worker(worker,remaining());expected=enrollment.env_from_worker(original,cluster)
     enrollment.safe_directory(enrollment.ROOT);need(stat.S_IMODE(enrollment.ROOT.stat().st_mode)==0o700,'RENEWAL_WEB_SECRET_ROOT')
     raw=enrollment.read_private(enrollment.ROOT/'application.env');password=enrollment.load_password(raw,expected)
     env={**expected,'DATABASE_URL':f'postgresql://{enrollment.ROLE}:{password}@{enrollment.PG}:5432/zoeskoul?schema=public'};del password
     enrollment.read_private(enrollment.ROOT/'ssh_key',1000);hosting.safe_file(KNOWN,(0,1000))
-    image=enrollment.inspect('image',ref);row=enrollment.inspect('container',SERVICE);v=verify(row,image,ref,revision,env,expected_container)
+    image=enrollment.inspect('image',ref,timeout=remaining());row=enrollment.inspect('container',SERVICE,timeout=remaining());v=verify(row,image,ref,revision,env,expected_container)
     args=['health'] if mode=='standby' else ['coverage',str(routes),coverage]
-    output=enrollment.out(enrollment.D+['exec','--user','node',v['id'],'node',HEALTH_SCRIPT,*args],timeout=timeout).decode().strip()
+    output=enrollment.out(enrollment.D+['exec','--user','node',v['id'],'node',HEALTH_SCRIPT,*args],timeout=remaining()).decode().strip()
     need(output==('HOSTED_RENEWAL_HEALTH=standby' if mode=='standby' else 'HOSTED_RENEWAL_RETAINED_COVERAGE=PASS'),'RENEWAL_WEB_ACKNOWLEDGEMENT')
-    need(verify(enrollment.inspect('container',SERVICE),image,ref,revision,env,v)==v,'RENEWAL_WEB_SERVICE_DRIFT');original_worker(worker)
+    need(verify(enrollment.inspect('container',SERVICE,timeout=remaining()),image,ref,revision,env,v)==v,'RENEWAL_WEB_SERVICE_DRIFT');original_worker(worker,remaining());remaining()
     return {'schema':1,'container':v,'mode':mode,'routes':routes,'coverage_sha256':coverage}

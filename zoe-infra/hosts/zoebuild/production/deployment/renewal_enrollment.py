@@ -48,8 +48,8 @@ def out(args,stdin=None,timeout=45):
     result=subprocess.run(args,input=stdin,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
     need(result.returncode==0,'RENEWAL_COMMAND_FAILED');return result.stdout
 
-def inspect(kind,name):
-    rows=json.loads(out(D+[kind,'inspect',name]));need(isinstance(rows,list) and len(rows)==1,'RENEWAL_INSPECT_IDENTITY');return rows[0]
+def inspect(kind,name,timeout=45):
+    rows=json.loads(out(D+[kind,'inspect',name],timeout=timeout));need(isinstance(rows,list) and len(rows)==1,'RENEWAL_INSPECT_IDENTITY');return rows[0]
 def psql(sql):return out(D+['exec','-i','-u','postgres',PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul'],sql.encode(),45).decode().strip()
 def contract_check(v):
     need(isinstance(v,dict) and set(v)=={'columns','sql','flags'} and v['flags']==list(FLAGS),'RENEWAL_CONTRACT_SHAPE')

@@ -1283,3 +1283,37 @@ and durable evidence are retained. The independent-renewal guard is unchanged:
 this option does not authorize activation with retained publications until the
 renewal handoff is integrated and proven. Local fixtures mock host operations;
 actual deployment topology and live checkout still require host acceptance.
+
+### Occupied canonical-route renewal orchestration (initial enrollment only)
+
+The existing detached Web routine can now select a reviewed
+`runtime_policy.hosted_renewal` object, bound to the exact candidate hosting
+archive, extracted canonical renewal Compose service, and predecessor/candidate
+compatibility closure. Generate the object locally with the canonical
+`hosted-renewal-policy` command (`--policy`, `--compatibility`, `--bundle`,
+`--output`). It requires an explicitly disabled `custom_domains` setting and
+the reviewed ingress signer. This is not a complete V1 activation policy.
+Preparation and binding pin the bundle and Compose profile on both hosts.
+
+The Web routine fences editor and Runner admission while retaining the live
+original worker. It uses the existing release-bound forced SSH peer as a
+bounded duplex transport, accepting only five fixed callbacks. Infra installs
+the reviewed control-only candidate, replaces the scoped key set, confirms
+original-worker protocol compatibility, and revokes the predecessor entrypoint.
+Web starts the pinned restricted standby using the already prepared credentials
+and canonical profile, never adopting an unrecognized service. Only the exact
+independent owner and acknowledged retained route coverage allow the original
+worker to stop. The original customer containers and gateway remain retained.
+A known failed owner acknowledgement may attempt explicit restoration under the
+same verified fence and worker identity. Unknown/disconnected outcomes block
+activation and require journal reconciliation; no automatic replay or generic
+rollback after handoff intent is permitted. The new worker is configured to
+respect the coordinated owner protocol.
+
+The installed gateway still has a single listener and rejects paired-domain
+route grants. No gateway replacement, post-migration ACL expansion, future
+retained-owner adoption, or full custom-domain enablement is authorized here.
+Do not execute this partial policy as the final V1 production release. The
+transport tests use real local sockets and the sequencing tests mock the two
+hosts. They prove neither the production Compose topology nor uninterrupted
+lease coverage across the real inter-host connection.

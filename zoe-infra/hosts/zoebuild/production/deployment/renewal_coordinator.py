@@ -1,0 +1,215 @@
+"""Release-bound, Web-initiated renewal handoff using the existing forced SSH peer.
+
+The only callbacks are fixed proofs on the originating Web coordinator. No
+reverse SSH key, shell command, forwarding, or untrusted command is accepted.
+The detached Web deployment owns its existing lock; the Infra endpoint owns
+its existing lock. An uncertain handoff never permits worker shutdown.
+"""
+import contextlib, hashlib, json, os, pathlib, re, secrets, select, stat, subprocess, sys, time
+import activation as a
+import coordinator_peer as peer
+import renewal_enrollment as enrollment
+import renewal_control_transition as control
+import renewal_owner_transition as owner
+import renewal_web_proof as web
+import hosting_upgrade as hosting
+import deploy as engine
+P=pathlib.Path
+HERE=P(__file__).resolve().parent
+MAX_FRAME=131072
+CALLS=frozenset(('fenced','worker','worker-protocol','standby','active'))
+PROFILE='renewal-compose.yml'
+
+def need(ok,msg):
+    if not ok:raise RuntimeError(msg)
+def sha(raw):return hashlib.sha256(raw).hexdigest()
+def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
+
+def profile_bytes(source):
+    # Reuse the existing Compose service, not another sandbox definition.
+    # Extract the exact service and its canonical logging anchor, then bind
+    # the already existing networks as external (never create a network).
+    text=source.decode('utf-8');start='  zoebuild-hosted-renewal:\n';end='\n  zoebuild-private-authority:\n'
+    need(text.count(start)==text.count(end)==1,'RENEWAL_COMPOSE_SOURCE_SCOPE')
+    block=text.split(start,1)[1].split(end,1)[0].rstrip()+'\n'
+    match=re.search(r'^    logging: &zoebuild_logging\n((?:      .+\n)+)',text,re.M)
+    need(match is not None and block.count('    logging: *zoebuild_logging\n')==1,'RENEWAL_COMPOSE_LOGGING_SCOPE')
+    block=block.replace('    logging: *zoebuild_logging\n','    logging:\n'+match.group(1))
+    need('    profiles: [hosted-renewal]\n' in block and '    image: ${ZOEBUILD_RENEWAL_IMAGE:-zoebuild-renewal-not-configured:invalid}\n' in block,'RENEWAL_COMPOSE_PROFILE_SCOPE')
+    return ('services:\n'+start+block+'networks:\n  database_private:\n    external: true\n    name: zoeskoul_db_private\n  zoebuild_outbound:\n    external: true\n    name: zoebuild-web_zoebuild_outbound\n').encode()
+
+def source_profile():return profile_bytes((HERE.parents[2]/'web/docker-compose.zoebuild.yml').read_bytes())
+
+def settings(cfg):return a.renewal_handoff_settings(cfg.get('runtime_policy'))
+
+class Channel:
+    """Bounded newline framing over one authenticated SSH session.
+
+    Both sides use monotonic deadlines; no remote clock synchronization or
+    polling a second SSH connection within the 10-second grant lifetime.
+    """
+    def __init__(self,r,w,deadline):self.r=r;self.w=w;self.deadline=deadline;self.buf=b''
+    def limit(self,timeout):return min(self.deadline,time.monotonic()+timeout)
+    def wait(self,fd,write,deadline):
+        left=deadline-time.monotonic();need(left>0,'RENEWAL_PEER_DEADLINE')
+        ready=select.select([] if write else [fd],[fd] if write else [],[],left)
+        need(bool(ready[1 if write else 0]),'RENEWAL_PEER_DEADLINE')
+    def send(self,value,timeout):
+        data=canonical(value)+b'\n';need(len(data)<=MAX_FRAME,'RENEWAL_PEER_FRAME_SIZE');deadline=self.limit(timeout)
+        while data:
+            self.wait(self.w,True,deadline);n=os.write(self.w,data[:4096]);need(n>0,'RENEWAL_PEER_CLOSED');data=data[n:]
+    def recv(self,timeout):
+        deadline=self.limit(timeout)
+        while b'\n' not in self.buf:
+            self.wait(self.r,False,deadline);raw=os.read(self.r,4096);need(raw,'RENEWAL_PEER_CLOSED');self.buf+=raw;need(len(self.buf)<=MAX_FRAME,'RENEWAL_PEER_FRAME_SIZE')
+        line,self.buf=self.buf.split(b'\n',1);need(bool(line) and len(line)<MAX_FRAME,'RENEWAL_PEER_FRAME_SIZE')
+        value=json.loads(line);need(type(value) is dict,'RENEWAL_PEER_FRAME');return value
+
+class Server:
+    def __init__(self,channel,nonce):self.ch=channel;self.nonce=nonce;self.seq=0
+    def ask(self,action,data=None,timeout=30):
+        need(action in CALLS and 0<timeout<=120,'RENEWAL_PEER_CALLBACK_SCOPE');self.seq+=1
+        deadline=time.monotonic()+timeout
+        self.ch.send({'kind':'call','nonce':self.nonce,'seq':self.seq,'action':action,'data':data,'budget_ms':int(timeout*1000)},min(timeout,2))
+        v=self.ch.recv(max(.001,deadline-time.monotonic()))
+        need(set(v)=={'kind','nonce','seq','ok','value'} and v['kind']=='reply' and v['nonce']==self.nonce and v['seq']==self.seq and v['ok'] is True,'RENEWAL_PEER_CALLBACK_FAILED')
+        return v['value']
+    def finish(self,value):self.ch.send({'kind':'done','nonce':self.nonce,'seq':self.seq,'value':value},5)
+
+def client(channel,nonce,handle):
+    seq=0
+    while True:
+        v=channel.recv(240)
+        need(v.get('nonce')==nonce,'RENEWAL_PEER_NONCE')
+        if v.get('kind')=='done':
+            need(set(v)=={'kind','nonce','seq','value'} and v['seq']==seq,'RENEWAL_PEER_DONE');return v['value']
+        need(set(v)=={'kind','nonce','seq','action','data','budget_ms'} and v['kind']=='call' and type(v['seq']) is int and v['seq']==seq+1 and v['action'] in CALLS and type(v['budget_ms']) is int and 0<v['budget_ms']<=120000,'RENEWAL_PEER_CALLBACK_SCOPE');seq+=1
+        deadline=min(channel.deadline,time.monotonic()+v['budget_ms']/1000)
+        try:
+            value=handle(v['action'],v['data'],deadline);need(time.monotonic()<deadline,'RENEWAL_PEER_CALLBACK_DEADLINE')
+        except Exception:
+            # Continue accepting a bounded compensation callback. No exception
+            # text or subprocess output crosses this privilege boundary.
+            channel.send({'kind':'reply','nonce':nonce,'seq':seq,'ok':False,'value':None},1);continue
+        channel.send({'kind':'reply','nonce':nonce,'seq':seq,'ok':True,'value':value},min(2,max(.001,deadline-time.monotonic())))
+
+def public_key():
+    enrollment.safe_directory(enrollment.ROOT);raw=enrollment.read_private(enrollment.ROOT/'ssh_key.pub');value=raw.decode().strip();control.renewal_key(value)
+    enrollment.read_private(enrollment.ROOT/'ssh_key',1000)
+    derived=enrollment.out(['/usr/bin/ssh-keygen','-y','-f',str(enrollment.ROOT/'ssh_key')],timeout=5).decode().strip()
+    need(derived.split()[:2]==value.split()[:2],'RENEWAL_KEY_PAIR_MISMATCH');return value
+
+def initial_request(scope,nonce,public,coverage,count):
+    control.renewal_key(public);need(re.fullmatch('[a-f0-9]{64}',nonce) and re.fullmatch('[a-f0-9]{64}',coverage) and type(count) is int and 1<=count<=16,'RENEWAL_PEER_REQUEST_SCOPE')
+    return {'operation':'renewal-handoff','scope':scope,'nonce':nonce,'public_key':public,'coverage':coverage,'count':count}
+
+def validate_request(q,scope,expected):
+    need(set(q)=={'operation','scope','nonce','public_key','coverage','count'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],owner.route_coverage(expected),len(expected)),'RENEWAL_PEER_REQUEST_SCOPE')
+
+def worker_identity(doc):
+    b=doc['baseline'][enrollment.WORKER];return {k:b[k] for k in ('id','image_id','started_at','restart_count')}
+
+def worker_protocol(m,identity):
+    row=web.original_worker(identity)
+    # Use the original worker's existing pinned general control key, not a
+    # root SSH credential or a new arbitrary command from the remote host.
+    args=['/usr/bin/ssh','-T','-F','/dev/null','-i','/run/secrets/zoebuild_hosting_control_key','-o','IdentitiesOnly=yes','-o','IdentityAgent=none','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/run/secrets/zoebuild_hosting_known_hosts','-o','GlobalKnownHostsFile=/dev/null','-o','ClearAllForwardings=yes','-o','ConnectTimeout=3','zoebuild-publish@'+m['HOSTS']['infra'][0],'renewal-owner-status renewal-service']
+    observed=json.loads(enrollment.out(enrollment.D+['exec','--user','node',row['Id'],*args],timeout=7))
+    need(observed=={'protocol':1,'owner':'worker'},'RENEWAL_WORKER_PROTOCOL');return True
+
+def start_standby(d,m,cfg,doc,record,deadline):
+    ref=cfg['app'];revision=cfg['release'];identity=worker_identity(doc);web.original_worker(identity)
+    profile=HERE/PROFILE;need(sha(profile.read_bytes())==settings(cfg)['compose_sha256'],'RENEWAL_COMPOSE_PIN')
+    enrollment.safe_directory(enrollment.ROOT);expected=enrollment.env_from_worker(web.original_worker(identity),m['PLATFORM_SYSTEM_ID']);enrollment.load_password(enrollment.read_private(enrollment.ROOT/'application.env'),expected);public_key()
+    # Never silently adopt an unrelated or previously started service. The
+    # release journal owns the only initial start; unknown outcomes halt.
+    raw=enrollment.out(enrollment.D+['ps','-a','--filter','name=^/'+web.SERVICE+'$','--format','{{.ID}}']).strip();need(not raw,'RENEWAL_STANDBY_ALREADY_EXISTS')
+    record('renewal-standby-start-intent',{'image':ref});env={'PATH':'/usr/bin:/bin','HOME':'/root','ZOEBUILD_RENEWAL_IMAGE':ref,'COMPOSE_IGNORE_ORPHANS':'true'}
+    args=enrollment.D+['compose','--project-name','zoebuild-web','--project-directory',str(d),'--env-file','/dev/null','-f',str(profile),'--profile','hosted-renewal','up','-d','--no-deps','--no-build','--pull','never','--no-recreate','zoebuild-hosted-renewal']
+    result=subprocess.run(args,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=min(45,max(.001,deadline-time.monotonic())))
+    need(result.returncode==0,'RENEWAL_STANDBY_START_FAILED')
+    while time.monotonic()<deadline:
+        try:
+            value=web.probe(m['PLATFORM_SYSTEM_ID'],ref,revision,identity,'standby');record('renewal-standby-proved',{'container':value['container']});return value
+        except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):time.sleep(.25)
+    raise RuntimeError('RENEWAL_STANDBY_HEALTH_TIMEOUT')
+
+def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record):
+    """Called by the detached Web routine after editor/Runner fencing."""
+    identity=worker_identity(doc);nonce=secrets.token_hex(32);request=initial_request(s,nonce,public_key(),owner.route_coverage(expected),len(expected));standby=None
+    def handle(action,data,deadline):
+        nonlocal standby
+        if action=='fenced':need(data is None,'RENEWAL_CALLBACK_DATA');assert_fenced();return True
+        if action=='worker':need(data is None,'RENEWAL_CALLBACK_DATA');web.original_worker(identity);return True
+        if action=='worker-protocol':need(data is None,'RENEWAL_CALLBACK_DATA');return worker_protocol(m,identity)
+        if action=='standby':
+            need(data is None,'RENEWAL_CALLBACK_DATA')
+            if standby is None:standby=start_standby(d,m,cfg,doc,record,deadline)
+            return web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'standby',expected_container=standby['container'])
+        need(action=='active' and data=={'routes':len(expected),'coverage':owner.route_coverage(expected)} and standby is not None,'RENEWAL_CALLBACK_ACTIVE_SCOPE')
+        while time.monotonic()<deadline:
+            try:return web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=data['routes'],coverage=data['coverage'],timeout=min(2,max(.001,deadline-time.monotonic())))
+            except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):time.sleep(.1)
+        raise RuntimeError('RENEWAL_ACTIVE_ACK_TIMEOUT')
+    assert_fenced();web.original_worker(identity);record('renewal-handoff-requested',{'coverage':request['coverage']})
+    cmd=peer.transport_command(s,lambda scope,role,create=False:(d/'coordinator-peer',m))
+    proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+    try:
+        ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+300);ch.send(request,10);value=client(ch,nonce,handle)
+        proc.stdin.close();need(proc.wait(timeout=5)==0,'RENEWAL_PEER_EXIT')
+        need(standby is not None and value=={'owner':'independent','coverage':request['coverage'],'container':standby['container'],'gateway_replaced':False},'RENEWAL_HANDOFF_RESULT')
+        assert_fenced();web.original_worker(identity);web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=len(expected),coverage=request['coverage'])
+        record('renewal-handoff-proved',value);return value
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
+
+def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
+    """Actual controller + owner transitions under the existing Infra lock."""
+    expected=doc['evidence']['retained_hosting'];validate_request(q,q['scope'],expected['active']);policy=settings(cfg)
+    need(policy is not None,'RENEWAL_HANDOFF_POLICY_REQUIRED')
+    def fenced():assert_fenced();need(server.ask('fenced') is True,'RENEWAL_WEB_FENCE')
+    def worker():need(server.ask('worker') is True,'RENEWAL_ORIGINAL_WORKER')
+    fenced();worker();bundle=HERE/'hosting.tar.gz'
+    plan=control.prepare(__import__('checks'),m,expected,bundle,policy['bundle_sha256'],q['public_key'],policy['compatibility'])
+    # The control transaction journals each write. Do not replay an uncertain
+    # mutation. Worker stays running until the final active proof is returned.
+    c=__import__('checks');receipt=control.apply(c,m,plan,bundle,policy['compatibility'],d,fenced,lambda:need(server.ask('worker-protocol') is True,'RENEWAL_WORKER_PROTOCOL'),record)
+    save({'plan':plan,'control':receipt,'phase':'control-enrolled'})
+    def standby():return server.ask('standby',timeout=75)
+    def active(deadline):return server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=max(.001,deadline-time.monotonic()))
+    try:
+        result=owner.transfer(c,m,plan,receipt,d,fenced,worker,standby,active,record)
+    except Exception:
+        # Bounded explicit compensation only while the exact original worker
+        # and fence can still be proved. A disconnected/unknown peer cannot
+        # authorize another mutation. Both Web processes remain alive.
+        work=d/'renewal-owner-transition'/'journal.json'
+        if work.is_file() and engine.read(work).get('phase')=='recovery-required':
+            try:owner.restore(c,m,plan,receipt,d,fenced,worker,record);save({'plan':plan,'control':receipt,'phase':'worker-restored'})
+            except Exception:record('renewal-owner-compensation-unconfirmed')
+        raise
+    evidence={'plan':plan,'control':receipt,'owner':result,'phase':'independent-proved'};save(evidence)
+    final={'owner':'independent','coverage':q['coverage'],'container':result['standby_container'],'gateway_replaced':False};server.finish(final)
+    return evidence
+
+def retained_proof(c,m,doc,handoff):
+    # Never accept a generic 'healthy' flag. Match the original customer
+    # identity, the exact journalled key-only delta and a fresh grant cycle.
+    need(handoff['phase']=='independent-proved' and handoff['owner']['owner']=='independent' and owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
+    plan=handoff['plan'];receipt=handoff['control'];expected=doc['evidence']['retained_hosting'];need(plan['expected']==expected,'RENEWAL_RETAINED_SCOPE')
+    observed=hosting.retained_platform_snapshot(c,m,additional_control=P(plan['new_controller']))
+    control.retained_equal(expected,observed,P(plan['authorized_keys']),plan['new_auth_sha256']);need(observed==receipt['retained'],'RENEWAL_RETAINED_DRIFT')
+    p,_=a.rootless(c,'zoebuild-publish');control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)
+
+if __name__=='__main__':
+    import argparse
+    p=argparse.ArgumentParser();p.add_argument('--policy',required=True);p.add_argument('--compatibility',required=True);p.add_argument('--bundle',required=True);p.add_argument('--output',required=True);n=p.parse_args()
+    value=json.loads(P(n.policy).read_text());review=json.loads(P(n.compatibility).read_text());value['hosted_renewal']={'bundle_sha256':sha(P(n.bundle).read_bytes()),'compose_sha256':sha(source_profile()),'compatibility':review}
+    # Initial handoff only serves canonical routes. Never silently enable
+    # paired domains against the predecessor gateway.
+    need(value.get('custom_domains') is False,'RENEWAL_GATEWAY_CUTOVER_REQUIRED_BEFORE_CUSTOM_DOMAINS');a.runtime_policy(value)
+    with P(n.output).open('x') as f:json.dump(value,f,indent=2);f.write('\n')
+    print('HOSTED_RENEWAL_POLICY=PASS CUSTOM_DOMAINS_DISABLED=YES')

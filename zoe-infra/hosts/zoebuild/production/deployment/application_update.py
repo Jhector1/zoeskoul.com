@@ -151,7 +151,7 @@ def local(engine,m,receipt,web,infra,revision,reference):
 # Routine staging uses the same engine, checks and overlay planner. It is
 # deliberately separate from activation authorization, not a second deployer.
 STAGE_MODULES=('application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py')
-PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py')
+PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py')
 STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
 role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
 assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
@@ -168,8 +168,10 @@ else:raise AssertionError('UPDATE_OPERATION_SCOPE')
 assert hashlib.sha256(raw).hexdigest()==pin
 names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
 assert operation in ('stage','prepare','bind')
-if operation in ('prepare','bind') and json.loads(release_json).get('hosting_plan'):names.add('hosting.tar.gz')
-if operation in ('prepare','bind'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py'))
+cfg=json.loads(release_json);renewal=cfg.get('runtime_policy',{}).get('hosted_renewal')
+if operation in ('prepare','bind') and (cfg.get('hosting_plan') or renewal):names.add('hosting.tar.gz')
+if operation in ('prepare','bind') and renewal:names.add('renewal-compose.yml')
+if operation in ('prepare','bind'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py'))
 with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  d=pathlib.Path(temp)
  with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -304,6 +306,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
+    if policy and policy.get('hosted_renewal'):need(app is not None and runner is None and hosting is None,'UPDATE_OCCUPIED_RENEWAL_SCOPE')
     return result
 
 def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None):
@@ -329,10 +332,14 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
-            if hosting is not None and (preparing or binding):
+            renewal=(policy or {}).get('hosted_renewal')
+            if (hosting is not None or renewal is not None) and (preparing or binding):
                 with tempfile.TemporaryDirectory(prefix='zb-hosting-package-') as tmp:
                     bundle=P(tmp)/'hosting.tar.gz';subprocess.run([sys.executable,'-B',str(HERE.parent/'package-hosting.py'),'--output',str(bundle)],check=True)
-                    data=bundle.read_bytes();need(sha(data)==hosting['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN');info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+                    data=bundle.read_bytes();need(sha(data)==(hosting or renewal)['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN');info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+            if renewal is not None and (preparing or binding):
+                import renewal_coordinator
+                data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
             for name in (PREPARE_MODULES if preparing or binding else STAGE_MODULES):
                 info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(info,(HERE/name).read_bytes())

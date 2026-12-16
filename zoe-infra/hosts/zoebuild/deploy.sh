@@ -20,6 +20,10 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/renewal_compatibility_test.py" "$@"
     ;;
+  hosted-renewal-policy)
+    shift
+    exec python3 -B "$HERE/production/deployment/renewal_coordinator.py" "$@"
+    ;;
   hosted-renewal-self-test)
     test "$#" -eq 1
     REPO="$(cd -- "$HERE/../../.." && pwd -P)"
@@ -30,6 +34,7 @@ case "${1:-}" in
     python3 -B "$HERE/production/deployment/renewal_control_transition_test.py"
     python3 -B "$HERE/production/deployment/renewal_owner_transition_test.py"
     python3 -B "$HERE/production/deployment/renewal_web_proof_test.py"
+    python3 -B "$HERE/production/deployment/renewal_coordinator_test.py"
     exec python3 -B "$HERE/production/package-hosting.py" --self-test
     ;;
   hosting-resource-self-test)
