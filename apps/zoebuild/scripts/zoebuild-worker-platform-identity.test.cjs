@@ -43,17 +43,22 @@ test('dedicated grant projection role is denied by generation and ordinary autho
 });
 
 test('dedicated renewal check reads exact role ACLs and does not enroll or dispatch a grant writer',async()=>{
- const {columns,SQL,flags,verifyHostedRenewalObservation,verifyHostedRenewalPrivileges}=require(path.join(scripts,'zoebuild-hosted-renewal-privileges.cjs'));
+ const {columns,hostedRenewalColumns,SQL,flags,verifyHostedRenewalObservation,verifyHostedRenewalPrivileges}=require(path.join(scripts,'zoebuild-hosted-renewal-privileges.cjs'));
  const row={role:'zoebuild_hosted_renewal',session_role:'zoebuild_hosted_renewal',...Object.fromEntries(flags.map(k=>[k,true]))};
  a.equal(verifyHostedRenewalObservation([row]),true);
  for(const key of flags)for(const bad of [false,null,undefined,'true'])a.throws(()=>verifyHostedRenewalObservation([{...row,[key]:bad}]));
  for(const bad of [[],[row,row],[{...row,role:'zoeskoul_app'}],[{...row,session_role:'zoeskoul_app'}]])a.throws(()=>verifyHostedRenewalObservation(bad));
  a.deepEqual(columns.User,['id','email','stripeCustomerId','billingCheckoutAttemptId','billingCheckoutReservedAt']);
  a.deepEqual(columns.CodeProjectRevision,['projectId','version']);
- a.ok(Object.isFrozen(columns.User));a.ok(!Object.hasOwn(columns,'BuildResourceSecret'));
+ a.ok(Object.isFrozen(columns.User));
+ a.deepEqual(hostedRenewalColumns(false).BuildProject,['id','codeProjectId','status','stackId']);
+ a.ok(!Object.hasOwn(hostedRenewalColumns(false),'BuildCustomDomain'));
+ a.equal(hostedRenewalColumns(true),columns);a.throws(()=>hostedRenewalColumns(undefined));a.ok(!Object.hasOwn(columns,'BuildResourceSecret'));
  a.match(SQL,/has_any_column_privilege/);a.match(SQL,/pg_auth_members/);a.match(SQL,/p\.prosecdef/);a.match(SQL,/has_sequence_privilege/);
  const calls=[];const db={$transaction:async(fn,options)=>{a.equal(options.timeout,15000);return fn({$executeRawUnsafe:async(sql)=>calls.push(sql),$queryRawUnsafe:async(sql,param)=>{a.equal(sql,SQL);a.deepEqual(JSON.parse(param),columns);calls.push('read');return [row];}})}};
  a.equal(await verifyHostedRenewalPrivileges(db),true);a.deepEqual(calls,['SET TRANSACTION READ ONLY','read']);
+ const disabled={$transaction:async fn=>fn({$executeRawUnsafe:async()=>{},$queryRawUnsafe:async(sql,param)=>{a.equal(sql,SQL);a.deepEqual(JSON.parse(param),hostedRenewalColumns(false));return [row];}})};
+ a.equal(await verifyHostedRenewalPrivileges(disabled,{customDomainsEnabled:false}),true);
  const s=fs.readFileSync(path.join(scripts,'zoebuild-generation-worker.cjs'),'utf8');const branch=s.slice(s.indexOf('  if(renewalMode){'),s.indexOf('  // All service HTTP calls'));
- a.match(s,/if\(renewalMode&&!renewalChecking\)renewalService.assertRenewalServiceEnvironment/);a.match(branch,/verifyHostedRenewalPrivileges\(db\)/);a.match(branch,/projectHostedProductionRouteGrants\(db/);a.match(branch,/projectHostedProductionRuntimeGrant\(db/);a.match(branch,/await db\.\$disconnect\(\)/);a.match(branch,/if\(!renewalChecking\)\{[\s\S]*readHostedRenewalOwner[\s\S]*startHostedRenewalService/);a.doesNotMatch(branch,/startZoeGenerationSupervisor|startHostedPublicationSupervisor|invokeHosted.*Grant/);
+ a.match(s,/if\(renewalMode&&!renewalChecking\)renewalService.assertRenewalServiceEnvironment/);a.match(branch,/verifyHostedRenewalPrivileges\(db,\{/);a.match(branch,/projectHostedProductionRouteGrants\(db/);a.match(branch,/projectHostedProductionRuntimeGrant\(db/);a.match(branch,/await db\.\$disconnect\(\)/);a.match(branch,/if\(!renewalChecking\)\{[\s\S]*readHostedRenewalOwner[\s\S]*startHostedRenewalService/);a.doesNotMatch(branch,/startZoeGenerationSupervisor|startHostedPublicationSupervisor|invokeHosted.*Grant/);
 });

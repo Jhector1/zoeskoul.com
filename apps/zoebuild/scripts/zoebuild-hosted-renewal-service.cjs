@@ -33,9 +33,20 @@ function checkRenewalObservation(v,now=Date.now()){
  }
  return 'active';
 }
-function checkRenewalHealth(){
+function checkRetainedCoverage(v,expected,now=Date.now()){
+ // This is deliberately separate from ordinary service liveness: entitlement
+ // changes can legitimately omit a selection, but cannot authorize maintenance
+ // against a retained inventory that has not been acknowledged in full.
+ need(expected&&Number.isSafeInteger(expected.routes)&&expected.routes>0&&expected.routes<=16&&/^[a-f0-9]{64}$/.test(expected.sha256),'HOSTED_RENEWAL_EXPECTED_COVERAGE_INVALID');
+ need(checkRenewalObservation(v,now)==='active','HOSTED_RENEWAL_NOT_ACTIVE');
+ const db=v.supervisor.database.lastCycle,route=v.supervisor.routes.lastCycle;
+ need(db.selected===0&&db.projected===0&&db.acknowledged===0,'HOSTED_RENEWAL_DATABASE_SCOPE_UNSUPPORTED');
+ need(route.selected===expected.routes&&route.projected===expected.routes&&route.acknowledged===expected.routes&&route.routeCoverageSha256===expected.sha256&&route.minimumExpiryMs>now+2000,'HOSTED_RENEWAL_RETAINED_COVERAGE_DENIED');
+ return true;
+}
+function checkRenewalHealth(expected){
  const fd=fs.openSync(STATUS,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
- try{const s=fs.fstatSync(fd);need(s.isFile()&&s.uid===process.getuid()&&(s.mode&0o777)===0o600&&s.nlink===1&&s.size<=4096,'HOSTED_RENEWAL_STATUS_FILE_INVALID');return checkRenewalObservation(JSON.parse(fs.readFileSync(fd,'utf8')));}finally{fs.closeSync(fd);}
+ try{const s=fs.fstatSync(fd);need(s.isFile()&&s.uid===process.getuid()&&(s.mode&0o777)===0o600&&s.nlink===1&&s.size<=4096,'HOSTED_RENEWAL_STATUS_FILE_INVALID');const value=JSON.parse(fs.readFileSync(fd,'utf8'));return expected?checkRetainedCoverage(value,expected):checkRenewalObservation(value);}finally{fs.closeSync(fd);}
 }
 async function startHostedRenewalService({expectedOwner,readOwner,startSupervisor,observe=()=>{},intervalMs=1000,warning=()=>console.warn('HOSTED_RENEWAL_OWNER_UNAVAILABLE')}){
  need(OWNERS.has(expectedOwner)&&typeof readOwner==='function'&&typeof startSupervisor==='function'&&Number.isSafeInteger(intervalMs)&&intervalMs>0);
@@ -55,5 +66,10 @@ async function startHostedRenewalService({expectedOwner,readOwner,startSuperviso
  timer=setTimeout(tick,intervalMs);
  return {async stop(){if(stopped)return;stopped=true;clearTimeout(timer);await flight;await supervisor?.stop();supervisor=undefined;observe({schema:1,checkedAt:Date.now(),owner:'stopped',supervisor:null});}};
 }
-module.exports={assertRenewalServiceEnvironment,startHostedRenewalService,writeRenewalObservation,checkRenewalObservation,checkRenewalHealth};
-if(require.main===module){try{need(process.argv.length===3&&process.argv[2]==='health');console.log('HOSTED_RENEWAL_HEALTH='+checkRenewalHealth());}catch{process.exitCode=1;}}
+module.exports={assertRenewalServiceEnvironment,startHostedRenewalService,writeRenewalObservation,checkRenewalObservation,checkRetainedCoverage,checkRenewalHealth};
+if(require.main===module){try{
+ if(process.argv.length===3&&process.argv[2]==='health')console.log('HOSTED_RENEWAL_HEALTH='+checkRenewalHealth());
+ else if(process.argv.length===5&&process.argv[2]==='coverage'&&/^[1-9][0-9]?$/.test(process.argv[3])){
+  need(checkRenewalHealth({routes:Number(process.argv[3]),sha256:process.argv[4]}));console.log('HOSTED_RENEWAL_RETAINED_COVERAGE=PASS');
+ }else need(false);
+}catch{process.exitCode=1;}}

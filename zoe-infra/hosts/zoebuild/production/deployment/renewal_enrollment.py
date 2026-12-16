@@ -1,0 +1,197 @@
+"""Prepare dedicated Web-host renewal credentials; no owner, service or Infra changes.
+
+Only a candidate image with the reviewed read contract may be used. Existing
+credentials are never rotated, and a failed/unknown commit can be reconciled
+with the same protected credential. This is NOT transfer authorization.
+"""
+import argparse,base64,fcntl,hashlib,hmac,json,os,pathlib,pwd,re,secrets,shlex,socket,stat,subprocess,sys,tempfile
+P=pathlib.Path
+ROLE='zoebuild_hosted_renewal'
+ROOT=P('/opt/zoeskoul/secrets/zoebuild-hosted-renewal')
+STATE=P('/var/lib/zoebuild-deploy')
+D=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+PG='zoeskoul-postgres17'
+WORKER='zoebuild-web-zoebuild-generation-worker-1'
+REF=r'ghcr\.io/jhector1/zoeskoul-zoebuild@sha256:[a-f0-9]{64}'
+IDENT=r'[A-Za-z_][A-Za-z0-9_]{0,62}'
+HEX=r'[a-f0-9]{64}'
+CANDIDATE_ENV=('ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID','ZOEBUILD_APP_DB_SYSTEM_ID','ZOEBUILD_HOSTED_FENCED_PRODUCTION','ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY','ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN','ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN')
+CONTRACT="const m=require('./scripts/zoebuild-hosted-renewal-privileges.cjs');console.log(JSON.stringify({columns:m.hostedRenewalColumns(false),sql:m.SQL,flags:m.flags}));"
+FLAGS=('default_read_only','transaction_read_only','restricted_role','no_memberships','no_database_ownership','restricted_schemas','required_reads','no_extra_reads','no_object_ownership','no_relation_writes','no_custom_definer_execution','cluster_identity_read')
+
+def need(v,code):
+    if not v:raise RuntimeError(code)
+def digest(raw):return hashlib.sha256(raw).hexdigest()
+def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
+def safe_directory(path):
+    for q in reversed((path,*path.parents)):
+        s=q.lstat();need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,'RENEWAL_UNSAFE_DIRECTORY')
+def sync(path):
+    fd=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+def read_private(path,uid=0,mode=0o600,limit=8192):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==mode and st.st_nlink==1 and 0<st.st_size<=limit,'RENEWAL_UNSAFE_SECRET_FILE')
+        raw=f.read(limit+1);need(len(raw)==st.st_size,'RENEWAL_SECRET_DRIFT');return raw
+def put_private(path,raw,uid=0,gid=0):
+    fd,tmp=tempfile.mkstemp(prefix='.renewal-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(raw);f.flush();os.fchown(f.fileno(),uid,gid);os.fchmod(f.fileno(),0o600);os.fsync(f.fileno())
+        os.link(tmp,path,follow_symlinks=False)
+    finally:os.unlink(tmp)
+    sync(path.parent)
+def out(args,stdin=None,timeout=45):
+    # Neither PostgreSQL failures nor Docker inspect output can echo secrets.
+    result=subprocess.run(args,input=stdin,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=timeout)
+    need(result.returncode==0,'RENEWAL_COMMAND_FAILED');return result.stdout
+
+def inspect(kind,name):
+    rows=json.loads(out(D+[kind,'inspect',name]));need(isinstance(rows,list) and len(rows)==1,'RENEWAL_INSPECT_IDENTITY');return rows[0]
+def psql(sql):return out(D+['exec','-i','-u','postgres',PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul'],sql.encode(),45).decode().strip()
+def contract_check(v):
+    need(isinstance(v,dict) and set(v)=={'columns','sql','flags'} and v['flags']==list(FLAGS),'RENEWAL_CONTRACT_SHAPE')
+    cols=v['columns'];need(isinstance(cols,dict) and 10<=len(cols)<=32 and 'BuildCustomDomain' not in cols and cols.get('BuildProject')==['id','codeProjectId','status','stackId'],'RENEWAL_CONTRACT_MODE')
+    need(all(re.fullmatch(IDENT,t) and isinstance(cs,list) and cs and len(cs)==len(set(cs)) and all(re.fullmatch(IDENT,c) for c in cs) for t,cs in cols.items()),'RENEWAL_CONTRACT_COLUMNS')
+    need(isinstance(v['sql'],str) and v['sql'].count('$1')==1 and len(v['sql'])<16000 and v['sql'].startswith('WITH required AS (') and ';' not in v['sql'],'RENEWAL_CONTRACT_QUERY')
+    return v
+
+def scram(password,salt=None):
+    salt=salt if salt is not None else secrets.token_bytes(16);iterations=4096
+    salted=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,iterations)
+    client=hmac.new(salted,b'Client Key','sha256').digest();stored=hashlib.sha256(client).digest()
+    server=hmac.new(salted,b'Server Key','sha256').digest();b64=lambda x:base64.b64encode(x).decode('ascii')
+    return f'SCRAM-SHA-256${iterations}:{b64(salt)}${b64(stored)}:{b64(server)}'
+def role_sql(contract,password,cluster):
+    v=contract_check(contract);need(re.fullmatch(r'[a-f0-9]{64}',password) and re.fullmatch(r'[1-9][0-9]{0,19}',cluster),'RENEWAL_ROLE_INPUT')
+    grants='\n'.join('GRANT SELECT ('+', '.join('"'+c+'"' for c in cols)+') ON TABLE public."'+t+'" TO '+ROLE+';' for t,cols in sorted(v['columns'].items()))
+    check=v['sql'].replace('$1',"'"+json.dumps(v['columns'],separators=(',',':'))+"'")
+    flags=[k for k in FLAGS if k not in ('default_read_only','transaction_read_only')]
+    acl=" AND ".join([f"role='{ROLE}'",*flags])
+    # Set role inside the write transaction to prove effective ACLs before
+    # commit. Session-role and read-only defaults are independently verified
+    # by the real candidate login below. No broad table or role grants.
+    return f'''BEGIN;
+SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='20s';
+DO $$BEGIN IF current_database()<>'zoeskoul' OR current_user<>'postgres' OR pg_is_in_recovery() OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 OR (SELECT system_identifier::text FROM pg_control_system())<>'{cluster}' OR EXISTS(SELECT FROM pg_roles WHERE rolname='{ROLE}') THEN RAISE EXCEPTION 'renewal identity or role already exists'; END IF; END$$;
+CREATE ROLE {ROLE} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '{scram(password)}';
+ALTER ROLE {ROLE} SET default_transaction_read_only = on;
+GRANT CONNECT ON DATABASE zoeskoul TO {ROLE};
+GRANT USAGE ON SCHEMA public TO {ROLE};
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {ROLE};
+{grants}
+SET LOCAL ROLE {ROLE};
+SELECT ({acl}) IS TRUE AS acl_ok FROM ({check}) reviewed
+\\gset
+\\if :acl_ok
+RESET ROLE;
+COMMIT;
+\\else
+SELECT 1/0;
+\\endif
+'''
+
+def env_from_worker(row,cluster):
+    labels=row['Config']['Labels'];need(row['Name']=='/'+WORKER and row['State']['Running'] and labels['com.docker.compose.project']=='zoebuild-web' and labels['com.docker.compose.service']=='zoebuild-generation-worker','RENEWAL_WORKER_SCOPE')
+    e={}
+    for line in row['Config']['Env']:
+        key,sep,value=line.partition('=');need(sep and key not in e,'RENEWAL_WORKER_ENV_DUPLICATE');e[key]=value
+    v={k:e.get(k) for k in CANDIDATE_ENV}
+    need(v['ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID']==cluster and re.fullmatch(r'[1-9][0-9]{0,19}',v['ZOEBUILD_APP_DB_SYSTEM_ID'] or '') and v['ZOEBUILD_APP_DB_SYSTEM_ID']!=cluster,'RENEWAL_PLATFORM_IDENTITY')
+    need(v['ZOEBUILD_HOSTED_FENCED_PRODUCTION']==v['ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY']=='1' and v['ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN']=='https://zoebuild.site' and v['ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN']=='https://build.zoeskoul.com','RENEWAL_HOSTED_ORIGIN')
+    need(e.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0')=='0','RENEWAL_EXISTING_CUSTOM_DOMAIN_MODE')
+    need('zoeskoul_db_private' in row['NetworkSettings']['Networks'],'RENEWAL_PLATFORM_NETWORK')
+    return {**v,'NODE_ENV':'production','TSX_DISABLE_CACHE':'1','ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'}
+
+def env_bytes(expected,password):
+    need(re.fullmatch(r'[a-f0-9]{64}',password),'RENEWAL_PASSWORD_FORMAT')
+    values={**expected,'DATABASE_URL':f'postgresql://{ROLE}:{password}@{PG}:5432/zoeskoul?schema=public'}
+    return ''.join(f'{k}={v}\n' for k,v in sorted(values.items())).encode()
+def load_password(raw,expected):
+    match=re.search(rb'^DATABASE_URL=postgresql://zoebuild_hosted_renewal:([a-f0-9]{64})@zoeskoul-postgres17:5432/zoeskoul\?schema=public$',raw,re.M)
+    need(match is not None,'RENEWAL_EXISTING_CREDENTIAL_FORMAT');password=match.group(1).decode()
+    need(hmac.compare_digest(raw,env_bytes(expected,password)),'RENEWAL_EXISTING_CREDENTIAL_DRIFT');return password
+
+def projection(lines,count,coverage):
+    prefix='HOSTED_RENEWAL_READ_ONLY_PROJECTION='
+    values=[json.loads(line[len(prefix):]) for line in lines.splitlines() if line.startswith(prefix)]
+    need(len(values)==1 and values[0]=={'runtimeScopes':0,'runtimeProjected':0,'routeSelected':count,'routeProjected':count,'routeCoverageSha256':coverage},'RENEWAL_PROJECTION_COVERAGE_MISMATCH')
+    need('HOSTED_RENEWAL_RESTRICTED_ROLE=PASS' in lines.splitlines() and 'HOSTED_RENEWAL_PROJECTION_CHECK=PASS' in lines.splitlines(),'RENEWAL_CANDIDATE_CHECK_MISSING')
+    return values[0]
+
+def remote(host,cluster,revision,ref,baseline,contract_hash,count,coverage):
+    need(os.geteuid()==0 and socket.gethostname()==host,'RENEWAL_WEB_HOST_IDENTITY')
+    need(re.fullmatch(REF,ref) and all(re.fullmatch('[a-f0-9]{40}',v) for v in (revision,baseline)) and re.fullmatch(HEX,contract_hash) and re.fullmatch(HEX,coverage) and 1<=int(count)<=16,'RENEWAL_ENROLLMENT_INPUT')
+    count=int(count);safe_directory(STATE);safe_directory(ROOT.parent)
+    fd=os.open(STATE/'deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        for journal in (STATE/'runs').glob('*/routine-journal.json'):
+            # Root-only coordinator journals are the same scope as media provisioning.
+            safe_directory(journal.parent);need(json.loads(read_private(journal,limit=2097152))['status'] in ('passed','opened','rolled-back','aborted-before-maintenance','drain-aborted'),'RENEWAL_ACTIVE_DEPLOYMENT')
+        old=inspect('container',WORKER);image=inspect('image',ref);old_image=inspect('image',old['Image'])
+        need(old_image['Config']['Labels']['org.opencontainers.image.revision']==baseline and ref in image['RepoDigests'] and image['Config']['Labels']['org.opencontainers.image.revision']==revision and image['Architecture']=='amd64' and image['Os']=='linux','RENEWAL_IMAGE_PIN')
+        expected=env_from_worker(old,cluster)
+        base=D+['run','--rm','--pull=never','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges:true','--pids-limit','128','--memory','512m','--user','node','--workdir','/app/apps/zoebuild','--entrypoint','node']
+        reviewed=contract_check(json.loads(out(base+['--network','none',ref,'-e',CONTRACT])))
+        need(digest(canonical(reviewed))==contract_hash,'RENEWAL_CANDIDATE_CONTRACT_DRIFT')
+        identity=psql("SELECT json_build_object('cluster',(SELECT system_identifier::text FROM pg_control_system()),'db',current_database(),'major',current_setting('server_version_num')::int/10000,'primary',NOT pg_is_in_recovery(),'role_exists',EXISTS(SELECT FROM pg_roles WHERE rolname='zoebuild_hosted_renewal'));\n")
+        state=json.loads(identity);need(state=={'cluster':cluster,'db':'zoeskoul','major':17,'primary':True,'role_exists':state.get('role_exists')} and type(state['role_exists']) is bool,'RENEWAL_DB_IDENTITY')
+        if not os.path.lexists(ROOT):ROOT.mkdir(mode=0o700)
+        safe_directory(ROOT);need(stat.S_IMODE(ROOT.stat().st_mode)==0o700,'RENEWAL_ROOT_MODE')
+        env=ROOT/'application.env'
+        if os.path.lexists(env):password=load_password(read_private(env),expected)
+        else:
+            need(not state['role_exists'],'RENEWAL_EXISTING_ROLE_NO_CREDENTIAL');password=secrets.token_hex(32);put_private(env,env_bytes(expected,password))
+        if not state['role_exists']:psql(role_sql(reviewed,password,cluster))
+        del password
+        # The candidate login verifies effective ACLs, actual DB identity and
+        # exact current route coverage, not merely successful GRANT statements.
+        lines=out(base+['--network','zoeskoul_db_private','--env-file',str(env),ref,'scripts/zoebuild-generation-worker.cjs','--hosted-grants-check'],timeout=90).decode()
+        projection(lines,count,coverage)
+        # Generate key only after the DB candidate proof. No Infra SSH key
+        # enrollment, owner marker, application restart, or service start here.
+        key=ROOT/'ssh_key';pub=ROOT/'ssh_key.pub'
+        if not os.path.lexists(key):
+            need(not os.path.lexists(pub),'RENEWAL_PUBLIC_KEY_WITHOUT_PRIVATE_KEY')
+            with tempfile.TemporaryDirectory(prefix='.key-',dir=ROOT) as td:
+                p=P(td)/'key';out(['/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-C','zoebuild-hosted-renewal','-f',str(p)])
+                put_private(key,read_private(p),1000,1000)
+        read_private(key,1000)
+        public=out(['/usr/bin/ssh-keygen','-y','-f',str(key)]).strip().split()
+        need(len(public)>=2 and public[0]==b'ssh-ed25519' and re.fullmatch(rb'[A-Za-z0-9+/]+={0,2}',public[1]),'RENEWAL_PUBLIC_KEY_FORMAT')
+        raw=b' '.join(public[:2])+b' zoebuild-hosted-renewal\n'
+        if os.path.lexists(pub):need(hmac.compare_digest(read_private(pub),raw),'RENEWAL_PUBLIC_KEY_DRIFT')
+        else:put_private(pub,raw)
+        new=inspect('container',WORKER);need((old['Id'],old['Image'],old['State']['StartedAt'],old['RestartCount'])==(new['Id'],new['Image'],new['State']['StartedAt'],new['RestartCount']) and new['State']['Running'],'RENEWAL_WORKER_DRIFT')
+        print('HOSTED_RENEWAL_PUBLIC_KEY='+raw.decode().strip(),flush=True)
+        print('HOSTED_RENEWAL_CREDENTIALS=PASS PROJECTION_COVERAGE=PASS OWNER_CHANGED=NO SERVICE_STARTED=NO',flush=True)
+    finally:os.close(fd)
+
+def selftest():
+    fixture={'columns':{'BuildProject':['id','codeProjectId','status','stackId'],**{f'Fixture{i}':['id'] for i in range(9)}},'sql':'WITH required AS (SELECT $1::jsonb) SELECT 1','flags':list(FLAGS)}
+    s=role_sql(fixture,'a'*64,'123');assert 'a'*64 not in s and 'NOINHERIT NOSUPERUSER' in s and 'GRANT SELECT ("id", "codeProjectId", "status", "stackId")' in s and 'SET LOCAL ROLE zoebuild_hosted_renewal' in s and 'GRANT ALL' not in s
+    assert scram('a'*64,b'1'*16)==scram('a'*64,b'1'*16) and scram('a'*64,b'1'*16)!=scram('b'*64,b'1'*16)
+    e={'NODE_ENV':'production'};raw=env_bytes(e,'a'*64);assert load_password(raw,e)=='a'*64
+    expected='b'*64;lines='HOSTED_RENEWAL_READ_ONLY_PROJECTION='+json.dumps({'runtimeScopes':0,'runtimeProjected':0,'routeSelected':1,'routeProjected':1,'routeCoverageSha256':expected})+'\nHOSTED_RENEWAL_RESTRICTED_ROLE=PASS\nHOSTED_RENEWAL_PROJECTION_CHECK=PASS\n'
+    assert projection(lines,1,expected)['routeSelected']==1
+    for fn in (lambda:load_password(raw+b'OTHER=x\n',e),lambda:role_sql(fixture,'bad','123'),lambda:contract_check({**fixture,'columns':{**fixture['columns'],'Bad;SQL':['id']}}),lambda:projection(lines,2,expected),lambda:projection(lines,1,'a'*64),lambda:projection(lines+lines,1,expected)):
+        try:fn()
+        except RuntimeError:pass
+        else:raise AssertionError('negative accepted')
+    print('HOSTED_RENEWAL_CREDENTIAL_PREPARATION_SELF_TEST=PASS (SQL scope, SCRAM, exact credential and projection checks; no PostgreSQL, Docker or SSH)')
+
+def local():
+    import deploy
+    n=argparse.ArgumentParser();n.add_argument('manifest');n.add_argument('--release-sha',required=True);n.add_argument('--app-image',required=True);n.add_argument('--baseline-revision',required=True);n.add_argument('--retained-count',type=int,required=True);n.add_argument('--retained-coverage-sha',required=True);a=n.parse_args()
+    m=deploy.manifest(P(a.manifest));app=P(__file__).resolve().parents[5]/'apps/zoebuild'
+    # The source and immutable candidate must agree on the exact ACL contract.
+    expected=contract_check(json.loads(subprocess.check_output(['node','-e',CONTRACT],cwd=app)))
+    source=P(__file__).read_text();loader="import sys\nns={'__name__':'renewal_remote'}\nexec(compile("+repr(source)+",'renewal-enrollment','exec'),ns)\ntry:ns['remote'](*sys.argv[1:])\nexcept Exception as e:\n print('HOSTED_RENEWAL_CREDENTIALS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)"
+    args=(m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],a.release_sha,a.app_image,a.baseline_revision,digest(canonical(expected)),str(a.retained_count),a.retained_coverage_sha)
+    deploy.ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+' '.join(shlex.quote(x) for x in args))
+if __name__=='__main__':
+    if sys.argv[1:]==['self-test']:selftest()
+    else:local()

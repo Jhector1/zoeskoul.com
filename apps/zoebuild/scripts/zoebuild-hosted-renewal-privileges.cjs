@@ -29,6 +29,15 @@ const columns=Object.freeze(Object.fromEntries(Object.entries({
  PlatformCapabilityPolicyHead:'product revisionId',
  PlatformCapabilityPolicyRevision:'id product configuration',
 }).map(([table,names])=>[table,Object.freeze(names.split(' '))])));
+// During the pre-migration handoff, domains are explicitly disabled. No
+// missing-column probes, broad table reads or silent privilege fallback.
+function hostedRenewalColumns(customDomainsEnabled){
+ if(typeof customDomainsEnabled!=="boolean")throw Error('HOSTED_RENEWAL_DOMAIN_MODE_INVALID');
+ if(customDomainsEnabled)return columns;
+ const result={...columns,BuildProject:Object.freeze(columns.BuildProject.filter(c=>c!=="primaryCustomHostname"&&c!=="redirectCustomDomains"))};
+ delete result.BuildCustomDomain;
+ return Object.freeze(result);
+}
 // PostgreSQL 17 effective ACLs, including inherited PUBLIC rights. A read-only
 // transaction by itself is not a privilege boundary. Check every ordinary
 // application relation, schema and custom security-definer function, not just
@@ -67,11 +76,11 @@ function verifyHostedRenewalObservation(rows){
  }
  return true;
 }
-async function verifyHostedRenewalPrivileges(db){
+async function verifyHostedRenewalPrivileges(db,{customDomainsEnabled=true}={}){
  const rows=await db.$transaction(async tx=>{
   await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-  return tx.$queryRawUnsafe(SQL,JSON.stringify(columns));
+  return tx.$queryRawUnsafe(SQL,JSON.stringify(hostedRenewalColumns(customDomainsEnabled)));
  },{timeout:15000});
  return verifyHostedRenewalObservation(rows);
 }
-module.exports={columns,SQL,flags,verifyHostedRenewalObservation,verifyHostedRenewalPrivileges};
+module.exports={columns,hostedRenewalColumns,SQL,flags,verifyHostedRenewalObservation,verifyHostedRenewalPrivileges};

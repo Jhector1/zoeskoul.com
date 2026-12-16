@@ -1075,6 +1075,45 @@ The canonical deployment still needs reviewed DB/SSH credential enrollment,
 controller installation, verified cross-host coverage, transfer/rollback
 transactions and retained-service verification across normal updates.
 
+### Renewal credential preparation (pre-migration, canonical routes only)
+
+The route projection uses a fixed, parameterized SQL projection when custom
+hostnames are disabled: no future custom-domain columns or unrelated table
+privileges are required. The enabled path requires the applied pair migration;
+it never falls back on SQL errors. The exact role ACL checker and credential
+preparer derive the same reduced column set. The route supervisor reports a
+stable SHA-256 of actually acknowledged deployment identities. The `coverage`
+probe requires exact expected count, digest, zero database scopes, and fresh
+acknowledgements; ordinary service liveness is not maintenance authorization.
+
+`deploy.sh hosted-renewal-credentials MANIFEST --release-sha REVISION --app-image
+DIGEST --baseline-revision LIVE_REVISION --retained-count COUNT
+--retained-coverage-sha SHA` prepares the dedicated Web-host role, root-only
+application environment and node-owned key without starting a service or
+changing the owner. The candidate must already be staged, match its reviewed
+source and provide an actual restricted-role, read-only projection of the
+reviewed retained routes. The preparer does not rotate an existing secret or
+use a general application credential. It checks the existing deployment lock
+and live worker identity. A failed or unknown result requires inspection and
+reconciliation using the same stored credential; it is not permission to
+switch the owner. The command emits only a public key and redacted status.
+
+The retained coverage digest uses UTF-8 compact JSON, one positional array per
+project sorted by project ID: `[projectId, operationId, deploymentId, fence,
+sourceVersion, artifactHash, objectSha256, activatedAt, hostname, databaseRequired]`.
+The existing retained-host adapter supports only non-database-backed retained
+applications. Compare independent live Web and Infra evidence before any
+future handoff; an operator-supplied digest or a healthy standby alone does
+not establish that the active customer runtime remains served.
+
+This is still credential preparation, not a production ownership transaction.
+The occupied-controller installation, key enrollment on Infra, continuous
+handoff/rollback, post-migration domain-role expansion and safe gateway
+replacement must be integrated before enabling custom domains or removing the
+existing routine activation guard. The current role uses only the explicitly
+disabled domain projection, and must not be treated as the final enabled-mode
+credential. No manual owner marker changes or unreviewed privilege expansions.
+
 ### V1 custom-domain protected enrollment
 
 Reuse `update-media-provision` with `--media-secret-kind custom-domain`. The

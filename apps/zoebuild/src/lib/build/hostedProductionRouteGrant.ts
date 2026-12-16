@@ -1,5 +1,5 @@
 import "server-only";
-import type {PrismaClient} from "@zoeskoul/db";
+import {Prisma,type PrismaClient} from "@zoeskoul/db";
 import {resolveHostedGrantPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {productionHostedConfig,productionHostedScope,type HostedEnv} from "./hostedProductionPolicy";
@@ -29,7 +29,12 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  if(!productionHostedConfig(env)){observeSelected?.(0);return [];}
  const started=Date.now(),identity=resolveHostedGrantPlatformIdentity(env),platform=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
  need(identity?.database==="zoeskoul"&&identity.role&&/^\d{1,20}$/.test(platform));
- const rows=await client.$queryRaw<ProjectedRow[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",ARRAY(SELECT cd.hostname::text FROM "BuildCustomDomain" cd WHERE cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile') ORDER BY cd.hostname) AS "customHostnames",p."primaryCustomHostname",p."redirectCustomDomains"
+ // Disabled custom domains must not depend on a future schema or on grants
+ // for unrelated data. The enabled path remains strict and never retries a
+ // failed SQL query with weaker authorization.
+ const domainsEnabled=env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1";
+ const domainProjection=domainsEnabled?Prisma.sql`ARRAY(SELECT cd.hostname::text FROM "BuildCustomDomain" cd WHERE cd."buildProjectId"=p.id AND cd."ownerId"=c."ownerId" AND cd."removedAt" IS NULL AND cd."providerStatus"='active' AND cd."sslStatus"='active' AND cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile') ORDER BY cd.hostname) AS "customHostnames",p."primaryCustomHostname",p."redirectCustomDomains"`:Prisma.sql`ARRAY[]::text[] AS "customHostnames",NULL::text AS "primaryCustomHostname",false AS "redirectCustomDomains"`;
+ const rows=await client.$queryRaw<ProjectedRow[]>`SELECT p.id AS "projectId",c."ownerId",h.hostname,o.id AS "operationId",d.id AS "deploymentId",a.generation::text AS fence,d."sourceVersion",d."artifactHash",d."providerRef" AS "objectSha256",m.meta->>'snapshotSha256' AS "snapshotSha256",a."activationToken" AS "activatedAt",(m.meta->>'databaseRequired')::boolean AS "databaseRequired",${domainProjection}
  FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId"
  JOIN "BuildHostedHostname" h ON h."buildProjectId"=p.id
  JOIN "BuildHostedActivation" a ON a."buildProjectId"=p.id AND a.generation>0
@@ -44,7 +49,8 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
  AND current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${platform} FROM pg_control_system())
  AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
  AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261215010000_zoebuild_custom_domain_lifecycle' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)
- AND m.meta->>'kind'='zoebuild-hosted-production-database-v1' AND m.meta->>'ownerId'=c."ownerId" AND m.meta->>'operationId'=source.id AND m.meta->>'deploymentId'=d.id AND m.meta->>'artifactHash'=d."artifactHash" AND m.meta->>'objectSha256'=d."providerRef" AND m.meta->>'runtime'='not-admitted' AND jsonb_typeof(m.meta->'databaseRequired')='boolean'
+ ${domainsEnabled?Prisma.sql`AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261215150000_zoebuild_custom_domain_pairs' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)`:Prisma.empty}
+ AND m.meta->>'kind'='zoebuild-hosted-production-database-v1'  AND m.meta->>'ownerId'=c."ownerId" AND m.meta->>'operationId'=source.id AND m.meta->>'deploymentId'=d.id AND m.meta->>'artifactHash'=d."artifactHash" AND m.meta->>'objectSha256'=d."providerRef" AND m.meta->>'runtime'='not-admitted' AND jsonb_typeof(m.meta->'databaseRequired')='boolean'
  AND q.meta->>'kind'='zoebuild-hosted-private-runtime-v1' AND q.meta->>'ownerId'=c."ownerId" AND q.meta->>'operationId'=source.id AND q.meta->>'deploymentId'=d.id AND q.meta->>'snapshotSha256'=m.meta->>'snapshotSha256' AND q.meta->>'artifactHash'=d."artifactHash" AND q.meta->>'objectSha256'=d."providerRef"
  AND q.meta->'receipt'=jsonb_build_object('state','private-runtime-ready','projectId',p.id,'operationId',source.id,'objectSha256',d."providerRef",'publicRouting',false,'databaseAdmitted',m.meta->'databaseRequired')
  AND ((m.meta->'databaseRequired'='false'::jsonb AND q.meta->'databaseRequired' IS NULL AND q.meta->'binding' IS NULL AND m.meta->'binding'='null'::jsonb AND m.meta->'history'='[]'::jsonb) OR (m.meta->'databaseRequired'='true'::jsonb AND q.meta->'databaseRequired'='true'::jsonb AND q.meta->'binding'=m.meta->'binding'))
@@ -59,7 +65,7 @@ export async function projectHostedProductionRouteGrants(client:PrismaClient,env
   };
   const checked=validateHostedRouteGrant(row,started,Date.now(),env);
   if(await denied("publish")||checked.databaseRequired&&await denied("database"))return null;
-  const customHostnames=env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1"&&checked.customHostnames.length&&!await denied("custom_domain")?[...checked.customHostnames]:[];
+  const customHostnames=domainsEnabled&&checked.customHostnames.length&&!await denied("custom_domain")?[...checked.customHostnames]:[];
   const redirectCustomHostname=customDomainRedirectTarget(customHostnames,row.primaryCustomHostname,row.redirectCustomDomains);
   return validateHostedRouteGrant({...row,customHostnames,redirectCustomHostname},started,Date.now(),env);
  }));

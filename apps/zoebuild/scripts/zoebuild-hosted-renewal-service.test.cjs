@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {assertRenewalServiceEnvironment,startHostedRenewalService,checkRenewalObservation}=require('./zoebuild-hosted-renewal-service.cjs');
+const {assertRenewalServiceEnvironment,startHostedRenewalService,checkRenewalObservation,checkRetainedCoverage}=require('./zoebuild-hosted-renewal-service.cjs');
 const env={NODE_ENV:'production',ZOEBUILD_HOSTED_RENEWAL_SERVICE:'1',ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:'123',ZOEBUILD_APP_DB_SYSTEM_ID:'456',ZOEBUILD_CUSTOM_DOMAINS_ENABLED:'0',DATABASE_URL:'fixture'};
 test('renewal environment refuses shared app credentials and mismatched cluster identity',()=>{
  a.doesNotThrow(()=>assertRenewalServiceEnvironment(env));
@@ -43,4 +43,15 @@ test('missing or unrecognized owner protocol blocks startup; initial reporting f
 test('stop waits for in-flight ownership read and cannot start another supervisor',async()=>{
  let reads=0,release,started=0;const lifecycle=await startHostedRenewalService({expectedOwner:'independent',readOwner:()=>++reads===1?Promise.resolve('worker'):new Promise(r=>release=r),startSupervisor:()=>{started++;return {observation:()=>({}),stop:async()=>{}};},intervalMs:5});
  await until(()=>typeof release==='function');const closing=lifecycle.stop();release('independent');await closing;a.equal(started,0);
+});
+
+test('retained coverage requires exact acknowledged route identity, not merely healthy counts',()=>{
+ const now=Date.now(),sha256='a'.repeat(64),expected={routes:1,sha256};
+ const routes=cycle(now);routes.lastCycle={...routes.lastCycle,minimumExpiryMs:now+5000,routeCoverageSha256:sha256};
+ const active={schema:1,checkedAt:now,owner:'independent',supervisor:{stopped:false,database:cycle(now,0),routes}};
+ a.equal(checkRetainedCoverage(active,expected,now),true);
+ for(const wrong of [{...expected,sha256:'b'.repeat(64)},{...expected,routes:2},{...expected,routes:0}])a.throws(()=>checkRetainedCoverage(active,wrong,now));
+ for(const delta of [{selected:2},{projected:0,acknowledged:0,minimumExpiryMs:null},{minimumExpiryMs:now+2000},{routeCoverageSha256:undefined}])a.throws(()=>checkRetainedCoverage({...active,supervisor:{...active.supervisor,routes:{...routes,lastCycle:{...routes.lastCycle,...delta}}}},expected,now));
+ a.throws(()=>checkRetainedCoverage({...active,owner:'worker',supervisor:null},expected,now));
+ a.throws(()=>checkRetainedCoverage({...active,supervisor:{...active.supervisor,database:cycle(now)}},expected,now));
 });

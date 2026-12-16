@@ -78,7 +78,8 @@ async function main(){
       const {rows,productionRows}=await observePlatformDatabase(db,production);
       verifyWorkerPlatformObservation(identity,rows,productionRows);
       const {verifyHostedRenewalPrivileges}=appRequire(resolve(app,'scripts/zoebuild-hosted-renewal-privileges.cjs'));
-      await verifyHostedRenewalPrivileges(db);
+      ensure(["0","1"].includes(process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED));
+      await verifyHostedRenewalPrivileges(db,{customDomainsEnabled:process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1"});
       process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS='1';
       // Read-only rehearsal: use the very same production grant projections,
       // including current billing and custom domain entitlements. No SSH,
@@ -89,7 +90,8 @@ async function main(){
       let routeSelected=null;
       const [runtime,routes]=await Promise.all([Promise.all(scopes.map(scope=>projectHostedProductionRuntimeGrant(db,scope))),projectHostedProductionRouteGrants(db,process.env,count=>{routeSelected=count;})]);
       ensure(Number.isSafeInteger(routeSelected)&&routeSelected>=routes.length);
-      console.log('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+JSON.stringify({runtimeScopes:scopes.length,runtimeProjected:runtime.filter(Boolean).length,routeSelected,routeProjected:routes.length}));
+      const {hostedRouteCoverage}=load('src/lib/build/hostedRenewalCoverage.ts');
+      console.log('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+JSON.stringify({runtimeScopes:scopes.length,runtimeProjected:runtime.filter(Boolean).length,routeSelected,routeProjected:routes.length,routeCoverageSha256:hostedRouteCoverage(routes)}));
       mark('HOSTED_RENEWAL_RESTRICTED_ROLE');
       mark('HOSTED_RENEWAL_PROJECTION_CHECK');
       if(!renewalChecking){

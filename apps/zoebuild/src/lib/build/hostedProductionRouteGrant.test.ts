@@ -14,9 +14,12 @@ test("committed grant contains exact projected identity, no secret or extra fiel
 });
 test("projection rejects disabled policy, duplicate rows and denied entitlements",async()=>{
  let rows:unknown[]=[row],calls=0,sql="";h.feature.mockReset();h.feature.mockResolvedValue(null);
- const client={$queryRaw:async(strings:TemplateStringsArray)=>{sql=strings.join("?");calls++;return rows;}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ const client={$queryRaw:async(strings:TemplateStringsArray,...values:unknown[])=>{sql=strings.join("?")+values.map(v=>v&&typeof v==="object"&&"sql" in v?String(v.sql):"").join(" ");calls++;return rows;}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
  assert.deepEqual(await projectHostedProductionRouteGrants(client,{}),[]);assert.equal(calls,0);
  assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.projectId,row.projectId);assert.ok(sql.includes("BuildCustomDomain"));assert.ok(sql.includes("pending.action='unpublish'"));assert.ok(!sql.includes("pending.action<>'publish'"));
+ assert.ok(sql.includes("primaryCustomHostname")&&sql.includes("20261215150000_zoebuild_custom_domain_pairs"));
+ const without=await projectHostedProductionRouteGrants(client,{...env,ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"0"});
+ assert.deepEqual(without[0]?.customHostnames,[]);assert.ok(!sql.includes('p."primaryCustomHostname"')&&!sql.includes('p."redirectCustomDomains"')&&!sql.includes('"BuildCustomDomain"')&&!sql.includes("20261215150000_zoebuild_custom_domain_pairs"));
  rows=[row,row];await assert.rejects(projectHostedProductionRouteGrants(client,env));
  rows=[row];h.feature.mockResolvedValue({code:"denied"});assert.deepEqual(await projectHostedProductionRouteGrants(client,env),[]);
 });

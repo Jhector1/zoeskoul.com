@@ -3,8 +3,10 @@ import type {PrismaClient} from "@zoeskoul/db";
 import {projectHostedProductionRuntimeGrant,readHostedRuntimeGrantScopes} from "./hostedProductionRuntimeGrant";
 import {projectHostedProductionRouteGrants} from "./hostedProductionRouteGrant";
 import {invokeHostedRouteGrant,invokeHostedRuntimeGrant} from "./privatePublishControl";
+import {hostedRouteCoverage} from "./hostedRenewalCoverage";
+import type {HostedProductionRouteGrant} from "./hostedProductionRouteGrant";
 
-type Cycle=Readonly<{selected:number|null;projected:number;acknowledged:number;minimumExpiryMs:number|null}>;
+type Cycle=Readonly<{selected:number|null;projected:number;acknowledged:number;minimumExpiryMs:number|null;routeCoverageSha256?:string}>;
 type Health={lastSuccess:number;lastFailure:number;lastCycle:Cycle|null};
 /** Independent renewal loops share the worker lifetime, not each other's
  * failure or delay. No replay or extension of an old lease on error. */
@@ -35,9 +37,10 @@ export function startHostedRuntimeGrantSupervisor(client:PrismaClient){
  const routes=loop(async()=>{
   let selected:number|null=null,acknowledged=0,minimumExpiryMs:number|null=null;
   const grants=await projectHostedProductionRouteGrants(client,process.env,count=>{selected=count;});
-  const results=await Promise.allSettled(grants.map(async grant=>{if(!stopped){await invokeHostedRouteGrant(grant);acknowledged++;minimumExpiryMs=minimumExpiryMs===null?grant.expiresAtMs:Math.min(minimumExpiryMs,grant.expiresAtMs);}}));
+  const acknowledgedRoutes:HostedProductionRouteGrant[]=[];
+  const results=await Promise.allSettled(grants.map(async grant=>{if(!stopped){await invokeHostedRouteGrant(grant);acknowledgedRoutes.push(grant);acknowledged++;minimumExpiryMs=minimumExpiryMs===null?grant.expiresAtMs:Math.min(minimumExpiryMs,grant.expiresAtMs);}}));
   if(results.some(r=>r.status==="rejected"))throw Error("HOSTED_ROUTE_GRANT_RENEWAL_UNAVAILABLE");
-  return {selected,projected:grants.length,acknowledged,minimumExpiryMs};
+  return {selected,projected:grants.length,acknowledged,minimumExpiryMs,routeCoverageSha256:hostedRouteCoverage(acknowledgedRoutes)};
  },"HOSTED_ROUTE_GRANT_RENEWAL_UNAVAILABLE","routes");
  return {observation(){return {stopped,database:{...health.database},routes:{...health.routes}};},async stop(){stopped=true;await Promise.all([database(),routes()]);}};
 }
