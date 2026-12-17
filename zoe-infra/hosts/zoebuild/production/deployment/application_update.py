@@ -449,6 +449,8 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         allowed.add(RENEWAL_COMPOSE_SOURCE)
         print('RENEWAL_COMPOSE_SOURCE_DELTA=PASS IMAGE_REBUILD_REQUIRED=NO',flush=True)
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
+    if not (preparing or binding or retiring):
+        engine.retention_local(m,'apply',cfg,tuple(role for role,key in (('web','app'),('infra','runner')) if cfg[key]),strict=False)
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
             renewal=(policy or {}).get('hosted_renewal')

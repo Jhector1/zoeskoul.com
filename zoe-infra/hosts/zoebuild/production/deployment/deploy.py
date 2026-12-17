@@ -183,6 +183,7 @@ SSH_COMMAND_TIMEOUT=1800
 SSH_SUDO_PROMPT_TIMEOUT=120
 _RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_SHA256|INGRESS_RETIREMENT_SHA256)=([a-f0-9]{64})')
 _RETIREMENT_RESULT=re.compile(rb'(INGRESS_RETIREMENT)=(PASS)')
+_MONITOR_OUTCOME=re.compile(rb'(ROUTINE_MONITOR_OUTCOME)=(deployed|rolled-back)')
 _RECEIPT_ROLE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_ROLE)=PASS (web|infra)')
 _SUDO_PROMPT=re.compile(rb'(?:\[sudo\]|ZoeBuild sudo) password for [^\r\n:]{1,128}: ?$')
 
@@ -196,7 +197,7 @@ class TransportOutput:
             if not self.overflow:self.line+=piece
             if i<len(pieces)-1:
                 if not self.overflow:
-                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line) or _RETIREMENT_RESULT.fullmatch(line)
+                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line) or _RETIREMENT_RESULT.fullmatch(line) or _MONITOR_OUTCOME.fullmatch(line)
                     if match:
                         k,v=(x.decode('ascii') for x in match.groups())
                         if k in self.markers:self.duplicates.add(k)
@@ -840,8 +841,9 @@ def monitor(sample,peer,scope,timeout,expected=None,colored=False,clock=time.mon
                 r=peer();need(r.get('scope')==scope and type(r.get('active')) is bool,'WATCH_PEER_SCOPE')
                 allowed=('opened',) if status=='passed' else ('rolled-back','new','drain-aborted')
                 need(r.get('status') in allowed and not r['active'],'WATCH_PEER_TERMINAL_UNVERIFIED')
-                if status=='passed':return finish('DEPLOYMENT SUCCESSFUL | web=passed infra=opened',0)
-                return finish('ROLLBACK SUCCESSFUL | web=rolled-back infra='+r['status'],0)
+                if status=='passed':
+                    code=finish('DEPLOYMENT SUCCESSFUL | web=passed infra=opened',0);print('ROUTINE_MONITOR_OUTCOME=deployed',flush=True);return code
+                code=finish('ROLLBACK SUCCESSFUL | web=rolled-back infra='+r['status'],0);print('ROUTINE_MONITOR_OUTCOME=rolled-back',flush=True);return code
             if status in ('blocked','aborted-before-maintenance'):
                 error=v.get('error','UNSPECIFIED');error=error if isinstance(error,str) and re.fullmatch('[A-Za-z0-9_:.-]{1,160}',error) else 'UNSPECIFIED'
                 return finish('DEPLOYMENT FAILED | '+status+' | '+error+' | inspect update-status; no automatic retry or rollback',20)
@@ -880,7 +882,11 @@ def routine_wait_local(m,cfg,pins,tool,timeout=3900,expected='auto'):
     color='1' if sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM')!='dumb' else '0'
     cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(ROUTINE_WATCH_SOURCE)+' '+ ' '.join(shlex.quote(x) for x in (json.dumps(scope,sort_keys=True),tool,str(timeout),expected,color))
     print('Monitoring durable deployment '+scope['run_id']+' (Ctrl-C detaches the monitor only)',flush=True)
-    try:ssh(m,'web',cmd,timeout=timeout+120)
+    try:
+        markers=ssh(m,'web',cmd,timeout=timeout+120)
+        outcome=markers.get('ROUTINE_MONITOR_OUTCOME') if isinstance(markers,dict) else None
+        require(outcome in ('deployed','rolled-back') and (expected=='auto' or outcome==('deployed' if expected=='deploy' else 'rolled-back')),'WATCH_TERMINAL_OUTCOME_UNVERIFIED')
+        return outcome
     except KeyboardInterrupt:
         print('MONITOR_DETACHED: deployment job may still be running; use update-wait',file=sys.stderr,flush=True);raise SystemExit(130) from None
     except subprocess.CalledProcessError as e:
@@ -911,7 +917,7 @@ def routine_wait_selftest():
         else:raise RuntimeError('WATCH_UNSAFE_SUCCESS')
     m=manifest(HERE/'release-v1.json');import application_update as app
     cfg=app.stage_arguments('a'*40,None,'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64)
-    with patch(__name__+'.ssh') as remote:
+    with patch(__name__+'.ssh',return_value={'ROUTINE_MONITOR_OUTCOME':'deployed'}) as remote:
         routine_wait_local(m,cfg,{'web':'c'*64,'infra':'d'*64},'e'*64,42,'auto');args=remote.call_args.args
         require(args[1]=='web' and args[2].startswith('sudo /usr/bin/python3 -I -B -c ') and '42 auto' in args[2],'WATCH_DISPATCH')
         for rc,want in ((20,1),(21,2),(255,2)):
@@ -921,11 +927,18 @@ def routine_wait_selftest():
             else:raise RuntimeError('WATCH_EXIT_REQUIRED')
     import application_update_activation as act
     common=dict(release_sha=cfg['release'],runner_image=cfg['runner'],web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64)
-    with patch.object(act,'routine_peer_local') as mutate,patch(__name__+'.routine_wait_local') as observe:
-        local('update-wait',HERE/'release-v1.json',**common);require(not mutate.called and observe.called,'WATCH_ATTACH_NO_SUBMIT')
-        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==1 and observe.call_args.args[-1]=='deploy','WATCH_DEFAULT_ACTIVATE')
-        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,detach=True,**common);require(mutate.call_count==2 and not observe.called,'WATCH_DETACH')
-        local('update-rollback',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==3 and observe.call_args.args[-1]=='rollback','WATCH_DEFAULT_ROLLBACK')
+    with patch.object(act,'routine_peer_local') as mutate,patch(__name__+'.routine_wait_local',return_value='deployed') as observe,patch(__name__+'.retention_local') as retention:
+        local('update-wait',HERE/'release-v1.json',**common);require(not mutate.called and observe.called and retention.call_count==1,'WATCH_ATTACH_NO_SUBMIT')
+        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==1 and observe.call_args.args[-1]=='deploy' and retention.call_count==2,'WATCH_DEFAULT_ACTIVATE')
+        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,detach=True,**common);require(mutate.call_count==2 and not observe.called and retention.call_count==2,'WATCH_DETACH')
+        local('update-rollback',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==3 and observe.call_args.args[-1]=='rollback' and retention.call_count==2,'WATCH_DEFAULT_ROLLBACK')
+        observe.return_value='rolled-back'
+        local('update-wait',HERE/'release-v1.json',**common);require(retention.call_count==2,'WATCH_RESTORED_NO_RETENTION')
+        observe.side_effect=SystemExit(1)
+        try:local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common)
+        except SystemExit:pass
+        else:raise RuntimeError('WATCH_FAILURE_EXPECTED')
+        require(retention.call_count==2,'WATCH_FAILED_NO_RETENTION')
     print('ROUTINE_FOREGROUND_WATCH_SELF_TEST=PASS (terminal proof, progress, rollback, failure/unknown, journal drift, timeout, attach/default/detach and read-only dispatch; no host access)')
 
 
@@ -1705,6 +1718,27 @@ def live_credit_confirmation_selftest():
     print('LIVE_CREDIT_CONFIRMATION_SELF_TEST=PASS (explicit activation, stage/rollback scope, no host access)')
 
 
+def retention_local(m, mode, extra=None, roles=('web','infra'), *, strict=True):
+    # Web's terminal journal independently authorizes the matching Infra run.
+    # Do not accept Infra's local "opened" as a complete cross-host release.
+    web_accepted=[]
+    for role in ('web','infra'):
+        if role not in roles and not (role=='web' and 'infra' in roles):continue
+        payload={'release':extra or {},'web_accepted':web_accepted}
+        args=(role,json.dumps(m,separators=(',',':')),mode if role in roles else 'proof',json.dumps(payload,separators=(',',':')))
+        cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(retention_source().read_text())+' '+' '.join(shlex.quote(x) for x in args)
+        try:
+            raw=ssh(m,role,cmd,capture=role=='web')
+            if role=='web':
+                markers=[line.split('=',1)[1] for line in raw.decode().splitlines() if line.startswith('RETENTION_WEB_ACCEPTED_RUNS=')]
+                require(len(markers)==1,'RETENTION_WEB_ACCEPTED_RECEIPT')
+                web_accepted=json.loads(markers[0]);require(isinstance(web_accepted,list) and all(isinstance(i,str) and re.fullmatch('[a-f0-9]{64}',i) for i in web_accepted),'RETENTION_WEB_ACCEPTED_SCOPE')
+        except (RuntimeError,OSError,ValueError,subprocess.SubprocessError) as e:
+            if strict:raise
+            print('IMAGE_RETENTION_DEFERRED='+role+':'+type(e).__name__,flush=True)
+            if role=='web':break
+
+
 def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_plan_sha=None,infra_plan_sha=None,confirm_maintenance=False,accept_no_auto_rollback=False,release_sha=None,app_image=None,runner_image=None,web_stage_sha=None,infra_stage_sha=None,web_prepare_sha=None,infra_prepare_sha=None,coordinator_sha=None,detach=False,wait_timeout=3900,media_secret_file=None,runtime_run_id=None,media_secret_kind="r2",migration_plan=None,generation_project_id=None,runtime_policy=None,hosting_plan=None,confirm_live_credit_funding=False,confirm_custom_domains=False):
     require_live_credit_confirmation(action,runtime_policy,confirm_live_credit_funding)
     require_custom_domain_confirmation(action,runtime_policy,confirm_custom_domains)
@@ -1722,10 +1756,15 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         elif action=='update-generation-status':generation_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,generation_project_id)
         elif action=='update-executor-status':executor_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha)
         elif action=='update-bind':app.stage_local(sys.modules[__name__],m,release_sha,app_image,runner_image,prepare_pins=pins,migrations=migration_plan,policy=runtime_policy,hosting=hosting_plan)
-        elif action=='update-wait':routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,wait_timeout)
+        elif action=='update-wait':
+            cfg=app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan)
+            if routine_wait_local(m,cfg,pins,coordinator_sha,wait_timeout)=='deployed':retention_local(m,'apply',cfg,strict=False)
         else:
             act.routine_peer_local(sys.modules[__name__],m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,{'update-peer-status':'status','update-peer-revoke':'revoke','update-activate':'activate','update-status':'transaction-status','update-rollback':'rollback'}[action])
-            if action in ('update-activate','update-rollback') and not detach:routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,wait_timeout,'deploy' if action=='update-activate' else 'rollback')
+            if action in ('update-activate','update-rollback') and not detach:
+                cfg=app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan)
+                outcome=routine_wait_local(m,cfg,pins,coordinator_sha,wait_timeout,'deploy' if action=='update-activate' else 'rollback')
+                if action=='update-activate' and outcome=='deployed':retention_local(m,'apply',cfg,strict=False)
         return
     if action in ('update-stage','update-prepare'):
         import application_update
@@ -1761,9 +1800,7 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         receipt=read(r);require(receipt['release']==m['SHA'] and receipt['manifest_sha256']==sha(mpath.read_bytes()),'PREPARED_RECEIPT_IDENTITY')
         coordinator_peer.local(sys.modules[__name__],m,receipt,run_id(web_plan_sha or ''),run_id(infra_plan_sha or ''),action);return
     if action=='cleanup':
-        require(dry_run,'IMAGE_CLEANUP_BLOCKED_UNTIL_ACCEPTED_ACTIVATION_JOURNAL')
-        for role in ('web','infra'):
-            ssh(m,role,'sudo /usr/bin/python3 -B -c '+shlex.quote(retention_source().read_text())+' '+role+' '+shlex.quote(json.dumps(m)))
+        retention_local(m,'plan' if dry_run else 'apply',m['IMAGES'])
         return
     if action=='ingress-status':
         ingress_status_local(m);return
