@@ -4,7 +4,7 @@ import "./builderBillingPlans.css";
 import {BillingDisplayInput} from "./BillingDisplayInput";
 import {USD_CENTS,GIB_BYTES,formatDisplayUnits} from "./billingDisplayUnits";
 import {BuilderCreditTopUpManager} from "./BuilderCreditTopUpManager";
-import { BuilderCapabilityManager } from "./BuilderCapabilityManager";
+import { AdminLink } from "@/app/navigation";
 import {BuilderCommercialManager} from "./BuilderCommercialManager";
 import {BuilderLiveCatalogManager} from "./BuilderLiveCatalogManager";
 
@@ -46,7 +46,7 @@ export function BuilderBillingPlansPage({apiOrigin}:{apiOrigin:string}) {
    <button className="button button-secondary" type="submit" disabled={busy||ids.length<3}>{busy?"Working…":"Verify and save draft"}</button>
   </form><p role="status">{message}</p>
   <BuilderCommercialManager apiOrigin={apiOrigin}/>
-  <BuilderCapabilityManager apiOrigin={apiOrigin}/>
+  <p>Manage publishing, custom domains and other plan capabilities in <AdminLink className="inline-link" href="/zoebuild/capabilities">Capabilities &amp; Policies</AdminLink>.</p>
   <BuilderCreditTopUpManager apiOrigin={apiOrigin}/>
   <BuilderLiveCatalogManager apiOrigin={apiOrigin} revisions={revisions}/>
   <h2>Reviewed revisions</h2>{revisions.length===0?<p>No saved revisions.</p>:revisions.map(r=><div className="builder-plan-revision" key={r.id}><small>{new Date(r.createdAt).toLocaleString()} · Draft</small>{r.plans.map(p=><div key={p.key}><strong>{p.label}</strong> · {p.currency.toUpperCase()} {formatDisplayUnits(String(p.unitAmountMinor),USD_CENTS)} / month · {p.monthlyCredits} credits · {storageLabel(p.nativeStorageBytes)} <small>{p.features.join(", ")}</small></div>)}</div>)}
