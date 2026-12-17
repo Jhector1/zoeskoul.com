@@ -52,9 +52,14 @@ def out(args,stdin=None,timeout=45):
 def inspect(kind,name,timeout=45):
     rows=json.loads(out(D+[kind,'inspect',name],timeout=timeout));need(isinstance(rows,list) and len(rows)==1,'RENEWAL_INSPECT_IDENTITY');return rows[0]
 def psql(sql):return out(D+['exec','-i','-u','postgres',PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul'],sql.encode(),45).decode().strip()
-def contract_check(v):
+PAIRED_PROJECT_COLUMNS=['id','codeProjectId','status','stackId','primaryCustomHostname','redirectCustomDomains']
+PAIRED_DOMAIN_COLUMNS=['hostname','buildProjectId','ownerId','removedAt','providerStatus','sslStatus','operationStatus','operationKind']
+
+
+def contract_check(v,paired=False):
     need(isinstance(v,dict) and set(v)=={'columns','sql','flags'} and v['flags']==list(FLAGS),'RENEWAL_CONTRACT_SHAPE')
-    cols=v['columns'];need(isinstance(cols,dict) and 10<=len(cols)<=32 and 'BuildCustomDomain' not in cols and cols.get('BuildProject')==['id','codeProjectId','status','stackId'],'RENEWAL_CONTRACT_MODE')
+    cols=v['columns'];need(type(paired) is bool and isinstance(cols,dict) and 10<=len(cols)<=32,'RENEWAL_CONTRACT_MODE')
+    need(cols.get('BuildProject')==(PAIRED_PROJECT_COLUMNS if paired else PAIRED_PROJECT_COLUMNS[:4]) and (cols.get('BuildCustomDomain')==PAIRED_DOMAIN_COLUMNS if paired else 'BuildCustomDomain' not in cols),'RENEWAL_CONTRACT_MODE')
     need(all(re.fullmatch(IDENT,t) and isinstance(cs,list) and cs and len(cs)==len(set(cs)) and all(re.fullmatch(IDENT,c) for c in cs) for t,cs in cols.items()),'RENEWAL_CONTRACT_COLUMNS')
     need(isinstance(v['sql'],str) and v['sql'].count('$1')==1 and len(v['sql'])<16000 and v['sql'].startswith('WITH required AS (') and ';' not in v['sql'],'RENEWAL_CONTRACT_QUERY')
     return v
@@ -93,6 +98,50 @@ COMMIT;
 SELECT 1/0;
 \\endif
 '''
+
+def paired_contract_delta(before,after):
+    old=contract_check(before);new=contract_check(after,paired=True)
+    need(old['sql']==new['sql'] and old['flags']==new['flags'],'RENEWAL_PAIRED_CONTRACT_QUERY_DRIFT')
+    expected={**old['columns'],'BuildProject':PAIRED_PROJECT_COLUMNS,'BuildCustomDomain':PAIRED_DOMAIN_COLUMNS}
+    need(new['columns']==expected,'RENEWAL_PAIRED_CONTRACT_DELTA')
+    return {'BuildProject':PAIRED_PROJECT_COLUMNS[4:],'BuildCustomDomain':PAIRED_DOMAIN_COLUMNS}
+
+
+def paired_upgrade_sql(before,after,cluster):
+    # The caller must prove exclusive worker ownership, the public fence,
+    # exact image/source contracts and prior canonical ACLs before dispatch.
+    # No secret rotation or grants outside the reviewed two-table delta.
+    delta=paired_contract_delta(before,after)
+    need(re.fullmatch(r'[1-9][0-9]{0,19}',cluster),'RENEWAL_ROLE_INPUT')
+    grants='\n'.join('GRANT SELECT ('+', '.join('"'+c+'"' for c in cols)+') ON TABLE public."'+t+'" TO '+ROLE+';' for t,cols in sorted(delta.items()))
+    flags=[k for k in FLAGS if k not in ('default_read_only','transaction_read_only')]
+    acl=' AND '.join([f"role='{ROLE}'",*flags])
+    def proof(contract):return contract['sql'].replace('$1',"'"+json.dumps(contract['columns'],separators=(',',':'))+"'")
+    return fr'''BEGIN;
+SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='20s';
+DO $$BEGIN IF current_database()<>'zoeskoul' OR current_user<>'postgres' OR pg_is_in_recovery() OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 OR (SELECT system_identifier::text FROM pg_control_system())<>'{cluster}' OR NOT EXISTS(SELECT FROM pg_roles WHERE rolname='{ROLE}') OR NOT EXISTS(SELECT 1 FROM public."_prisma_migrations" WHERE migration_name='20261215150000_zoebuild_custom_domain_pairs' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) THEN RAISE EXCEPTION 'paired renewal database identity'; END IF; END$$;
+LOCK TABLE public."BuildCustomDomain" IN SHARE MODE;
+DO $$BEGIN IF EXISTS(SELECT FROM public."BuildCustomDomain" WHERE "removedAt" IS NULL OR "operationStatus"='pending') THEN RAISE EXCEPTION 'paired renewal existing domain review required'; END IF; END$$;
+SET LOCAL ROLE {ROLE};
+SELECT ({acl}) IS TRUE AS old_acl_ok FROM ({proof(before)}) reviewed
+\gset
+\if :old_acl_ok
+RESET ROLE;
+{grants}
+SET LOCAL ROLE {ROLE};
+SELECT ({acl}) IS TRUE AS new_acl_ok FROM ({proof(after)}) reviewed
+\gset
+\if :new_acl_ok
+RESET ROLE;
+COMMIT;
+\else
+SELECT 1/0;
+\endif
+\else
+SELECT 1/0;
+\endif
+'''
+
 
 def _env_from_worker(row,cluster,running):
     labels=row['Config']['Labels'];state=row['State']
@@ -195,6 +244,22 @@ def selftest():
         try:fn()
         except RuntimeError:pass
         else:raise AssertionError('negative accepted')
+    from copy import deepcopy
+    paired=deepcopy(fixture);paired['columns'].update(BuildProject=PAIRED_PROJECT_COLUMNS,BuildCustomDomain=PAIRED_DOMAIN_COLUMNS)
+    assert paired_contract_delta(fixture,paired)=={'BuildProject':PAIRED_PROJECT_COLUMNS[4:],'BuildCustomDomain':PAIRED_DOMAIN_COLUMNS}
+    sql=paired_upgrade_sql(fixture,paired,'123');assert sql.count('GRANT SELECT (')==2 and 'GRANT ALL' not in sql and 'ALTER ROLE' not in sql and 'CREATE ROLE' not in sql and sql.index('old_acl_ok')<sql.index('GRANT SELECT (')<sql.index('new_acl_ok')<sql.index('COMMIT;')
+    for bad in ({**paired,'sql':paired['sql']+' '},{**paired,'columns':{**paired['columns'],'User':['id','password']}},{**paired,'columns':{**paired['columns'],'BuildCustomDomain':PAIRED_DOMAIN_COLUMNS+['secret']}}):
+        try:paired_contract_delta(fixture,bad)
+        except RuntimeError:pass
+        else:raise AssertionError('unreviewed paired ACL accepted')
+    # Match the actual application read contract, including every existing
+    # canonical permission. A fixture-only list is not enough for this check.
+    app=P(__file__).resolve().parents[5]/'apps/zoebuild'
+    script="const m=require('./scripts/zoebuild-hosted-renewal-privileges.cjs');console.log(JSON.stringify([false,true].map(mode=>({columns:m.hostedRenewalColumns(mode),sql:m.SQL,flags:m.flags}))))"
+    actual=json.loads(subprocess.check_output(['node','-e',script],cwd=app,timeout=20))
+    assert paired_contract_delta(*actual)=={'BuildProject':PAIRED_PROJECT_COLUMNS[4:],'BuildCustomDomain':PAIRED_DOMAIN_COLUMNS}
+    generated=paired_upgrade_sql(*actual,'123');assert 'no_extra_reads' in generated and 'no_relation_writes' in generated and generated.count('GRANT SELECT (')==2
+    print('HOSTED_RENEWAL_PAIRED_ACL_CONTRACT_SELF_TEST=PASS (actual application contract, exact two-table delta, pre/post ACL guard, existing domain denial; generated SQL only)')
     print('HOSTED_RENEWAL_CREDENTIAL_PREPARATION_SELF_TEST=PASS (SQL scope, SCRAM, exact credential and projection checks; no PostgreSQL, Docker or SSH)')
 
 def local():

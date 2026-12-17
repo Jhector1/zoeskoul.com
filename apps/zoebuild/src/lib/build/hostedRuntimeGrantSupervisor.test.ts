@@ -6,7 +6,7 @@ vi.mock("./hostedProductionRuntimeGrant",()=>({readHostedRuntimeGrantScopes:m.sc
 vi.mock("./hostedProductionRouteGrant",()=>({projectHostedProductionRouteGrants:m.routes}));
 vi.mock("./privatePublishControl",()=>({invokeHostedRuntimeGrant:m.runtimeAck,invokeHostedRouteGrant:m.routeAck}));
 import {startHostedRuntimeGrantSupervisor} from "./hostedRuntimeGrantSupervisor";
-const routeFixture={projectId:"project-route",operationId:"route",deploymentId:"deployment-route",fence:"2",sourceVersion:4,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64),activatedAt:"2026-12-15T12:00:00.000000+00:00",hostname:"route.sites.zoebuild.test",databaseRequired:false};
+const routeFixture={projectId:"project-route",operationId:"route",deploymentId:"deployment-route",fence:"2",sourceVersion:4,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64),activatedAt:"2026-12-15T12:00:00.000000+00:00",hostname:"route.sites.zoebuild.test",databaseRequired:false,customHostnames:[] as string[]};
 afterEach(()=>{vi.useRealTimers();vi.resetAllMocks();});
 it("keeps route and database grant refresh independent and observes only completed acknowledgements",async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
@@ -48,5 +48,21 @@ it("distinguishes partial or empty cycles from acknowledged coverage and retains
   expect(supervisor.observation().database.lastCycle).toEqual({selected:0,projected:0,acknowledged:0,minimumExpiryMs:null});
   expect(supervisor.observation().routes.lastCycle).toBe(cycle);
   expect(supervisor.observation().routes.lastFailure).toBeGreaterThan(supervisor.observation().routes.lastSuccess);
+ }finally{await supervisor.stop();}
+});
+
+it("binds a renewal acknowledgement to the exact custom hostname pair and redirect",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+ m.scopes.mockResolvedValue([]);m.routeAck.mockResolvedValue(undefined);
+ let redirect="www.example.net";
+ m.routes.mockImplementation(async (_db,_env,selected)=>{selected(1);return [{...routeFixture,customHostnames:["example.net","www.example.net"],redirectCustomHostname:redirect,expiresAtMs:Date.now()+10000}];});
+ const supervisor=startHostedRuntimeGrantSupervisor({} as PrismaClient);
+ try{
+  await vi.advanceTimersByTimeAsync(1);
+  const first=supervisor.observation().routes.lastCycle?.routeCoverageSha256;
+  expect(first).toMatch(/^[a-f0-9]{64}$/);
+  redirect="example.net";await vi.advanceTimersByTimeAsync(2000);
+  expect(supervisor.observation().routes.lastCycle?.routeCoverageSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(supervisor.observation().routes.lastCycle?.routeCoverageSha256).not.toBe(first);
  }finally{await supervisor.stop();}
 });

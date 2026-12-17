@@ -87,7 +87,7 @@ def assert_empty(c,m):
 # state reader. Renewable grants are deliberately NOT part of the stable pin.
 RETAINED_SNAPSHOT_SOURCE = r"""import sys,json,hashlib,os
 sys.path.insert(0,sys.argv[1])
-import production_runtime as r, publication_runtime as core, publication_state as state
+import production_runtime as r, publication_runtime as core, publication_state as state, production_route_grants as routes
 from fenced_state import require
 cfg,user=r.guard();d=r.docker(user.pw_uid);home=r.Path(user.pw_dir)
 parent=home/'.zoeskoul'/'production-publish-v1'/'projects'
@@ -120,6 +120,16 @@ for project,entry in sorted(cfg['projects'].items()):
         rec=releases[t['objectSha256']]['receipt'];require(rec.get('artifactSha256')==t['artifactHash'] and rec.get('sourceVersion')==t['sourceVersion'] and rec.get('snapshotSha256')==entry['snapshotSha256'],'RETAINED_ACTIVE_RECEIPT_DRIFT')
         if sys.argv[2]=='verify':r.verify_retained_runtime(cfg,project,root,d,committed_only=True)
         active[project]={'operationId':entry['operation']['operationId'],'deploymentId':t['deploymentId'],'fence':selected['fence'],'sourceVersion':t['sourceVersion'],'artifactHash':t['artifactHash'],'objectSha256':t['objectSha256'],'activatedAt':selected['activation']['activatedAt'],'hostname':entry['host']}
+        # Canonical-only snapshots remain byte-compatible with old receipts.
+        # For a custom route, require the actual fresh grant from the retained
+        # gateway's parser, not a hostname reservation or a stale grant file.
+        grant_path=root/'runtime-grants'/'route.json'
+        if os.path.lexists(grant_path):
+            raw=state.read_private(routes.grants.directory(root,False)/'route.json')
+            if raw.get('customHostnames') or 'redirectCustomHostname' in raw:
+                g=routes.read(root,entry)
+                require(bool(g['customHostnames']),'RETAINED_CUSTOM_ROUTE_SCOPE')
+                active[project].update(customHostnames=sorted(g['customHostnames']),redirectCustomHostname=g.get('redirectCustomHostname'))
 for name,(digest,allocation) in sorted(candidates.items()):
     row=r.inspect_exact(d,name) if allocation==r.APP_RESOURCES else r.database_runtime.inspect(d,name)
     require(row is not None,'RETAINED_CONTAINER_MISSING');st=row['State']
@@ -507,6 +517,12 @@ def retained_platform_selftest():
                 raise AssertionError('retained snapshot accepted unsafe state')
             first=snapshot('verify');assert first==snapshot() and set(first['active'])=={t.project} and set(first['containers'])=={'a'*64}
             grant_dir=t.root/'runtime-grants';r.private_dir(grant_dir,True);(grant_dir/'fixture-grant.json').write_text('renewed');assert snapshot()==first
+            import production_route_grants as routes
+            now=time.time_ns()//1000000;identity=first['active'][t.project];entry=t.cfg['projects'][t.project]
+            grant={**identity,'projectId':t.project,'ownerId':'owner-fixture','snapshotSha256':entry['snapshotSha256'],'databaseRequired':False,'customHostnames':['example.net','www.example.net'],'redirectCustomHostname':'www.example.net','issuedAtMs':now,'expiresAtMs':now+10000}
+            routes.install(t.root,entry,grant);paired=snapshot();assert paired['active'][t.project]=={**identity,'customHostnames':grant['customHostnames'],'redirectCustomHostname':'www.example.net'} and paired['containers']==first['containers'] and paired['projectsSha256']==first['projectsSha256']
+            routes.install(t.root,entry,{**grant,'redirectCustomHostname':'example.net','issuedAtMs':now+1,'expiresAtMs':now+10001});assert snapshot()['active'][t.project]['redirectCustomHostname']=='example.net'
+            revoked={k:v for k,v in grant.items() if k!='redirectCustomHostname'};routes.install(t.root,entry,{**revoked,'customHostnames':[],'issuedAtMs':now+2,'expiresAtMs':now+10002});assert snapshot()==first
             pending=t.root/'pending-admission.json';pending.write_text('{}');reject(snapshot);pending.unlink()
             t.container['RestartCount']=1;assert snapshot()!=first;t.container['RestartCount']=0
             t.container['State']['Running']=False;reject(snapshot);t.container['State']['Running']=True

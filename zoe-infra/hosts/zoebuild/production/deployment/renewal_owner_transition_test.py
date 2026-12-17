@@ -1,5 +1,5 @@
 """Owner marker and lock fixtures; production paths are never opened."""
-import fcntl,os,pathlib,tempfile,time,unittest
+import fcntl,json,os,pathlib,subprocess,tempfile,time,unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 import renewal_owner_transition as t
@@ -48,6 +48,21 @@ class OwnerTransition(unittest.TestCase):
         self.assertEqual(t.grant_window(times,{'project':{}},1000,7000,99),10100)
         for args in ((times,{},1000,7000,99),(times,{'project':{}},5000,7000,99),(times,{'project':{}},1000,7000,100),({'project':{'issuedAtMs':100,'expiresAtMs':10001}},{'project':{}},1000,7000,99)):
             with self.assertRaisesRegex(RuntimeError,'GRANT_'):t.grant_window(*args)
+    def test_cross_language_route_coverage(self):
+        # Run the actual TypeScript function with Node's native type stripping.
+        # The fixture intentionally varies alias order, redirects and revocation.
+        identity={'operationId':'operation-fixture','deploymentId':'deployment-fixture','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'fixture.sites.zoebuild.test'}
+        expected={'project-fixture':identity};legacy=t.control.sha(t.control.canonical([['project-fixture',*identity.values(),False]]))
+        self.assertEqual(t.route_coverage(expected),legacy)
+        cases=[identity,{**identity,'customHostnames':['example.net'],'redirectCustomHostname':None},{**identity,'customHostnames':['example.net','www.example.net'],'redirectCustomHostname':'www.example.net'},{**identity,'customHostnames':['example.net','www.example.net'],'redirectCustomHostname':'example.net'},{**identity,'customHostnames':['example.net','www.example.net'],'redirectCustomHostname':None}]
+        rows=[{**v,'projectId':'project-fixture','databaseRequired':False,'customHostnames':list(reversed(v.get('customHostnames',[])))} for v in cases]
+        root=pathlib.Path(__file__).resolve().parents[5];source=root/'apps/zoebuild/src/lib/build/hostedRenewalCoverage.ts'
+        js="import {hostedRouteCoverage} from "+json.dumps(source.as_uri())+";console.log(JSON.stringify(JSON.parse(process.argv[1]).map(g=>hostedRouteCoverage([g]))));"
+        result=json.loads(subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e',js,json.dumps(rows)],stderr=subprocess.DEVNULL,timeout=20))
+        self.assertEqual(result,[t.route_coverage({'project-fixture':v}) for v in cases]);self.assertEqual(len(set(result)),len(cases))
+        for domains,redirect in (([],'example.net'),(['example.net','other.net'],None),(['example.net','example.net'],None),(['zoebuild.site'],None),(['example.net'],'example.net'),(['www.example.net','example.net'],None),(['example.net','www.example.net'],'other.net')):
+            with self.subTest(domains=domains,redirect=redirect),self.assertRaises(RuntimeError):t.route_coverage({'project-fixture':{**identity,'customHostnames':domains,'redirectCustomHostname':redirect}})
+
     def transaction(self,fail=False):
         # Real local marker/lock; all production checks and clocks are fixtures.
         p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)

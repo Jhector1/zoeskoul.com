@@ -86,7 +86,7 @@ def retained_workload_sql(workload_sql):
     # Observe exact committed selection identities and the workload counters in
     # the same MVCC snapshot. This is preservation evidence, never a route grant.
     return """WITH retained AS (
- SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) AS identity,
+ SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) || CASE WHEN ready.n=0 THEN '{}'::jsonb ELSE jsonb_build_object('customHostnames',ready.names,'redirectCustomHostname',CASE WHEN ready.n=2 AND COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' THEN CASE WHEN to_jsonb(p)->>'primaryCustomHostname' IS NULL THEN ready.default_primary WHEN ready.names ? (to_jsonb(p)->>'primaryCustomHostname') THEN to_jsonb(p)->>'primaryCustomHostname' ELSE NULL END ELSE NULL END) END AS identity,
  encode(sha256(convert_to(jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),CASE WHEN COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' AND to_jsonb(p)->>'primaryCustomHostname' IS NULL AND cd.n<=1 THEN cd.domains->0 ELSE jsonb_build_object('domains',cd.domains,'primary',to_jsonb(p)->>'primaryCustomHostname','redirect',COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')) END)::text,'UTF8')),'hex') AS fingerprint
  FROM public."BuildHostedActivation" a
  JOIN public."BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=a."buildProjectId"
@@ -95,6 +95,7 @@ def retained_workload_sql(workload_sql):
  JOIN public."BuildProject" p ON p.id=a."buildProjectId"
  JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" AND cp."ownerId"=o."requestedByOwnerId"
  LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.hostname),'[]'::jsonb) domains,COALESCE(bool_or(r."operationStatus"='pending'),false) pending FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id) cd ON true
+ LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(r.hostname ORDER BY r.hostname COLLATE "C"),'[]'::jsonb) names,COALESCE(min(r.hostname) FILTER (WHERE r.hostname LIKE 'www.%'),min(r.hostname)) default_primary FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id AND r."ownerId"=cp."ownerId" AND r."removedAt" IS NULL AND r."providerStatus"='active' AND r."sslStatus"='active' AND r."operationStatus"='succeeded' AND r."operationKind" IN ('create','reconcile')) ready ON true
  WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND NOT cd.pending AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
  ORDER BY a."buildProjectId" LIMIT 129
 ) SELECT json_build_object('workloads',("""+workload_sql+"""),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json))"""
@@ -109,7 +110,8 @@ def retained_workload_evidence(sample):
         need(isinstance(row,dict) and set(row)=={'project_id','identity','fingerprint'},'ROUTINE_RETAINED_SELECTION_FORMAT')
         project=row['project_id'];identity=row['identity'];fingerprint=row['fingerprint']
         need(isinstance(project,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',project) and project not in evidence and isinstance(fingerprint,str) and HEX.fullmatch(fingerprint),'ROUTINE_RETAINED_SELECTION_ID')
-        need(isinstance(identity,dict) and set(identity)=={'operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname'},'ROUTINE_RETAINED_IDENTITY_FORMAT')
+        from renewal_control_transition import route_identity_fields
+        route_identity_fields(identity)
         need(all(isinstance(identity[k],str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',identity[k]) for k in ('operationId','deploymentId')) and all(isinstance(identity[k],str) and HEX.fullmatch(identity[k]) for k in ('artifactHash','objectSha256')) and isinstance(identity['fence'],str) and re.fullmatch(r'[1-9][0-9]{0,18}',identity['fence']) and type(identity['sourceVersion']) is int and identity['sourceVersion']>0 and isinstance(identity['activatedAt'],str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}\+00:00',identity['activatedAt']) and isinstance(identity['hostname'],str) and re.fullmatch(r'[a-z0-9.-]{1,253}',identity['hostname']),'ROUTINE_RETAINED_IDENTITY')
         evidence[project]={'identity':identity,'sha256':fingerprint}
     return counts,evidence
@@ -2052,6 +2054,10 @@ def retained_workload_selftest():
     co=Mock();co.WORKLOAD_SQL='SELECT NULL';co.admin.return_value=json.dumps(sample)
     assert routine_workload_idle(co,doc);assert 'READ ONLY' in co.admin.call_args.args[0] and 'ROLLBACK;' in co.admin.call_args.args[0]
     require_retained_peer(proof,{'project-fixture':identity})
+    paired_identity={**identity,'customHostnames':['example.net','www.example.net'],'redirectCustomHostname':'www.example.net'}
+    _,paired=retained_workload_evidence({**sample,'retained':[dict(row,identity=paired_identity)]});require_retained_peer(paired,{'project-fixture':paired_identity})
+    reject(lambda:require_retained_peer(paired,{'project-fixture':identity}));reject(lambda:require_retained_peer(paired,{'project-fixture':{**paired_identity,'redirectCustomHostname':'example.net'}}))
+    assert 'ready.names' in retained_workload_sql('SELECT NULL') and 'r."ownerId"=cp."ownerId"' in retained_workload_sql('SELECT NULL')
     for field in COUNTS-{'active_hosted_selections','checkpoints'}:
         co.admin.return_value=json.dumps(dict(sample,workloads=dict(counts,**{field:1})));assert not routine_workload_idle(co,doc)
     for bad in (dict(sample,retained=[]),dict(sample,retained=[row,row]),dict(sample,retained=[dict(row,fingerprint='d'*64)]),dict(sample,retained=[dict(row,identity=dict(identity,fence='2'))]),dict(sample,workloads=dict(counts,active_hosted_selections=0))):

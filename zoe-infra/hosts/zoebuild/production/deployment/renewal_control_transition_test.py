@@ -1,5 +1,5 @@
 """Local transaction sequencing fixtures; no SSH, Docker or production writes."""
-import base64,copy,pathlib,struct,tempfile,unittest
+import base64,contextlib,copy,io,json,os,pathlib,struct,sys,tempfile,unittest
 from types import SimpleNamespace
 from unittest.mock import patch,Mock
 import renewal_control_transition as t
@@ -32,6 +32,32 @@ class Transition(unittest.TestCase):
             t.h.rewrite_control_keys(out.replace(b'\nrestrict,',b'\n'+prefix+b'restrict,'),NEW,OLD)
         with self.assertRaisesRegex(RuntimeError,'RENEWAL_CONTROL_EXISTING_KEY_SCOPE'):
             t.initial_key_rewrite(out,NEW,OLD)
+    def test_actual_gateway_grant_binding_includes_custom_domains(self):
+        # Execute the real read-only proof against a real committed grant fixture.
+        directory=pathlib.Path(__file__).resolve().parents[2]/'publish-control';old=list(sys.path);sys.path.insert(0,str(directory))
+        try:
+            import production_runtime as runtime,production_route_grants as grants
+            from production_gateway_test import ProductionGateway
+            f=ProductionGateway();f.setUp()
+            try:
+                f.commit();identity={k:f.grant[k] for k in t.ROUTE_IDENTITY_FIELDS};expected={f.project:identity}
+                def observe(expected):
+                    output=io.StringIO()
+                    with patch.object(runtime,'guard',return_value=(f.cfg,SimpleNamespace(pw_dir=f.home,pw_uid=os.getuid()))),patch.object(sys,'argv',['-c',str(directory),json.dumps(expected)]),contextlib.redirect_stdout(output):
+                        exec(compile(t.GRANT_READ,'grant-read','exec'),{'__name__':'fixture'})
+                    return json.loads(output.getvalue())
+                grants.install(f.root,f.entry,f.grant);self.assertIn(f.project,observe(expected))
+                pair=['example.net','www.example.net'];paired={**f.grant,'customHostnames':pair,'redirectCustomHostname':pair[1],'issuedAtMs':f.now+1,'expiresAtMs':f.now+10001};grants.install(f.root,f.entry,paired)
+                full={f.project:{**identity,'customHostnames':pair,'redirectCustomHostname':pair[1]}}
+                self.assertIn(f.project,observe(full))
+                for wrong in (expected,{f.project:{**identity,'customHostnames':pair,'redirectCustomHostname':pair[0]}},{f.project:{**identity,'customHostnames':pair,'redirectCustomHostname':None}},{f.project:{**identity,'customHostnames':[pair[0]],'redirectCustomHostname':None}}):
+                    with self.assertRaisesRegex(Exception,'RENEWAL_CONTROL_GRANT_IDENTITY'):observe(wrong)
+                revoked={**f.grant,'issuedAtMs':f.now+2,'expiresAtMs':f.now+10002};grants.install(f.root,f.entry,revoked)
+                self.assertIn(f.project,observe(expected))
+                with self.assertRaisesRegex(Exception,'RENEWAL_CONTROL_GRANT_IDENTITY'):observe(full)
+            finally:f.doCleanups()
+        finally:sys.path[:]=old
+
     def test_snapshot_only_authorized_key_changes(self):
         auth=pathlib.Path('/home/fixture/.ssh/authorized_keys');expected={'active':{'p':{}},'containers':{'c':['image','start',True,0,{}]},'configSha256':{str(auth):'old','unit':'unit'},'gatewayProcessSha256':'same'}
         candidate=copy.deepcopy(expected);candidate['configSha256'][str(auth)]='new';t.retained_equal(expected,candidate,auth,'new')

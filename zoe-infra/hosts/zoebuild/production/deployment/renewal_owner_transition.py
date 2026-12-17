@@ -80,8 +80,8 @@ def grant_window(times,expected,now,minimum,after=None):
 
 def route_coverage(expected):
     fields=('operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname')
-    need(0<len(expected)<=16 and all(set(v)==set(fields) for v in expected.values()),'RENEWAL_OWNER_COVERAGE_SCOPE')
-    rows=[[project,*(identity[k] for k in fields),False] for project,identity in sorted(expected.items())]
+    need(0<len(expected)<=16,'RENEWAL_OWNER_COVERAGE_SCOPE')
+    rows=[[project,*(identity[k] for k in fields),False,*control.route_identity_fields(identity)] for project,identity in sorted(expected.items())]
     return control.sha(control.canonical(rows))
 
 def web_proof(value,mode,expected=None,container=None):

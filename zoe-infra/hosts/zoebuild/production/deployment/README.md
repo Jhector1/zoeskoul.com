@@ -1467,3 +1467,20 @@ scope remain separate gates. Rebuild the reviewed controller archive and
 compatibility report for the final release; do not reuse a stale closure pin.
 Linux-specific kernel tests are skipped on other platforms; transaction and
 scope tests use mocked host operations and run without production access.
+
+### Paired-domain preservation contract
+
+Retained coverage now binds the exact custom hostname set and redirect target
+in both the application acknowledgment and the gateway read proof. The
+canonical-only digest remains unchanged. A mismatched pair or revoked grant
+cannot satisfy retained coverage. The privilege preparation helper validates
+an exact two-table, column-only expansion of the existing renewal role and
+constructs a transaction guarded by database identity, migration, empty active
+custom-domain inventory and before/after effective ACL checks.
+
+This helper is not an authorized production operation: it is not dispatched by
+the coordinator. Real PostgreSQL rehearsal, the worker/independent owner
+handoff, candidate login and fresh grant proof must precede enabling paired
+renewal. Keep the existing custom-domain activation gate and retained database
+lease maintenance restriction until those operations are implemented and
+accepted. The existing enrolled historical controller archive is unchanged.

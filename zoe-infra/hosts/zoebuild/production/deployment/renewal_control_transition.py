@@ -56,6 +56,21 @@ def retained_equal(expected,observed,auth,auth_sha):
     value={**expected,'configSha256':{**expected['configSha256'],str(auth):auth_sha}}
     need(value==observed,'RENEWAL_CONTROL_RETAINED_DRIFT')
 
+ROUTE_IDENTITY_FIELDS=frozenset(('operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname'))
+CUSTOM_IDENTITY_FIELDS=frozenset(('customHostnames','redirectCustomHostname'))
+CUSTOM_HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z')
+
+
+def route_identity_fields(identity):
+    need(isinstance(identity,dict) and set(identity) in (ROUTE_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS),'ROUTINE_RETAINED_IDENTITY_FORMAT')
+    if 'customHostnames' not in identity:return []
+    hosts=identity['customHostnames'];redirect=identity['redirectCustomHostname']
+    need(isinstance(hosts,list) and 1<=len(hosts)<=2 and all(isinstance(h,str) and len(h)<=253 and CUSTOM_HOST.fullmatch(h) and not any(x.startswith('xn--') for x in h.split('.')) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in hosts) and hosts==sorted(set(hosts)),'RENEWAL_CUSTOM_HOSTS')
+    if len(hosts)==2:
+        a,b=hosts;need((a=='www.'+b and not b.startswith('www.')) or (b=='www.'+a and not a.startswith('www.')),'RENEWAL_CUSTOM_PAIR')
+    need(redirect is None or len(hosts)==2 and redirect in hosts,'RENEWAL_CUSTOM_REDIRECT')
+    return [hosts,redirect]
+
 # Read the *actual* canonical route grant with the retained gateway's parser.
 # No Docker operation, no writes, no lease extension, no credential output.
 GRANT_READ=r'''import json,sys,time
@@ -67,12 +82,13 @@ result={}
 for project,identity in sorted(expected.items()):
  entry=cfg['projects'][project];require(not entry['databaseRequired'],'RENEWAL_CONTROL_DATABASE_SCOPE')
  _,_,root=r.roots(p.pw_dir,project);grant=g.read(root,entry)
- require(all(grant[k]==v for k,v in identity.items()) and grant['projectId']==project and not grant['customHostnames'] and 'redirectCustomHostname' not in grant,'RENEWAL_CONTROL_GRANT_IDENTITY')
+ require(all(grant[k]==v for k,v in identity.items() if k not in ('customHostnames','redirectCustomHostname')) and grant['projectId']==project and sorted(grant['customHostnames'])==identity.get('customHostnames',[]) and grant.get('redirectCustomHostname')==identity.get('redirectCustomHostname'),'RENEWAL_CONTROL_GRANT_IDENTITY')
  result[project]={'issuedAtMs':grant['issuedAtMs'],'expiresAtMs':grant['expiresAtMs']}
 print(json.dumps(result,separators=(',',':')))
 '''
 
 def grant_times(p,code,expected):
+    for identity in expected.values():route_identity_fields(identity)
     args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',GRANT_READ,str(code),json.dumps(expected,separators=(',',':'))]
     raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
     value=json.loads(raw);need(set(value)==set(expected),'RENEWAL_CONTROL_GRANT_SET')
