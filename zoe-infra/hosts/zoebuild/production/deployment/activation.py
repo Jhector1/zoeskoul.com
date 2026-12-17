@@ -551,6 +551,21 @@ def ingress_status_snapshot(c):
     return result
 
 
+def ingress_retirement_history(parent):
+    if not os.path.lexists(parent):return []
+    safe_root(parent,True);rows=[]
+    for d in sorted(parent.iterdir()):
+        safe_root(d,True);need(re.fullmatch('[a-f0-9]{64}',d.name),'INGRESS_RETIREMENT_JOURNAL_DIRECTORY')
+        path=d/'journal.json';safe_root(path);v=read(path)
+        need(v.get('schema')==1 and v.get('historical_outcome')=='unknown' and v.get('status') in ('running','blocked','passed') and v.get('old_identity',[None])[0]==d.name,'INGRESS_RETIREMENT_JOURNAL_SCOPE')
+        rows.append({'container_id':d.name,'status':v['status'],'historical_outcome':'unknown','journal_sha256':sha(canonical(v))})
+    return rows
+
+
+def ingress_retirement_history_guard(parent):
+    need(all(v['status']=='passed' for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
+
+
 def ingress_status_host(host):
     from types import SimpleNamespace
     need(os.geteuid()==0 and socket.gethostname()==host,'INGRESS_STATUS_HOST_IDENTITY')
@@ -560,6 +575,8 @@ def ingress_status_host(host):
         need(isinstance(rows,list) and len(rows)==1,'INGRESS_STATUS_INSPECT_CARDINALITY')
         return rows[0]
     result=ingress_status_snapshot(SimpleNamespace(D=docker,inspect=inspect))
+    history=ingress_retirement_history(P('/var/lib/zoebuild-deploy/ingress-retirement'));result['prepare_gate_ready']=result['prepare_gate_ready'] and all(v['status']=='passed' for v in history)
+    print('INGRESS_HISTORICAL_RETIREMENTS='+json.dumps(history,sort_keys=True),flush=True)
     print('INGRESS_ADMISSION_STATUS='+json.dumps(result,sort_keys=True),flush=True)
     print('INGRESS_PREPARE_GATE_READY='+('YES' if result['prepare_gate_ready'] else 'NO'),flush=True)
     print('INGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO',flush=True)

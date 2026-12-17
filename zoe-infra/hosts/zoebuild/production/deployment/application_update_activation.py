@@ -452,6 +452,7 @@ def routine_prepared(m,cfg,pins,role):
 
 def routine_live(m,cfg,role,doc):
     import deploy as engine,activation as a,application_update as app,cutover_coordinator as co,checks as c
+    if role=='web':a.ingress_retirement_history_guard(engine.BASE/'ingress-retirement')
     key='app' if role=='web' else 'runner';selected=cfg[key] is not None
     names=app.planned_names(a,cfg,role)
     all_names=m['WEB_NAMES' if role=='web' else 'INFRA_NAMES']

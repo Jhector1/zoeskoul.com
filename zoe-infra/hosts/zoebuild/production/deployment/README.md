@@ -1509,3 +1509,52 @@ also exercises the exact column expansion and effective-role verification on
 17 or later. Provider write permission and an actual custom-domain lifecycle
 canary remain independent acceptance requirements. The historical controller
 bundle is unchanged. Do not use the paired policy to bypass these requirements.
+
+### Reviewed retirement of a historically uncertain ingress transport
+
+An enrolled legacy signer with `open`, `inFlight: 0`, `uncertain: true` is not
+normally drained. The legacy process has no durable per-request identity. A
+retirement must never imply that the historical upstream outcome succeeded,
+failed or was reconciled automatically. Do not restart it to reset the latch.
+
+The exceptional `ingress-retire` operation replaces only the signer, under the
+existing deployment lock. It does not stop the application, generation worker,
+renewal service or Runner, dispatch a migration, replay a request, or select
+custom domains or live funding. New admissions are closed, exact old identity
+and three zero-in-flight samples are required, and the historical uncertainty
+is journaled before the proxy is stopped. The candidate must start closed,
+pass the normal admission and service checks, and retain all other container
+identities before reopening. There may be a short public ingress interruption.
+The old outcome remains `unknown` permanently in the root-owned journal under
+`/var/lib/zoebuild-deploy/ingress-retirement/<old-container-id>/journal.json`.
+
+Build the accepted release with `release-build --with-signer --with-web` first.
+Stage using `update-stage` with the exact app digest and a separate runtime
+policy containing **only** `ingress_signer_image`, and include the reviewed
+migration plan if the candidate schema differs. Use the same arguments for
+retirement with the resulting exact Web stage receipt:
+
+```bash
+deploy.sh ingress-retire "$BASELINE_MANIFEST" \
+  --release-sha "$RELEASE_SHA" --app-image "$APP_IMAGE" \
+  --runtime-policy "$SIGNER_ONLY_POLICY" --migration-plan "$MIGRATION_PLAN" \
+  --web-stage-sha "$WEB_STAGE_SHA" --review-file "$REVIEW_FILE" \
+  --confirm-historical-transport-retirement --accept-no-auto-rollback
+```
+
+The review document has exact keys `schema` (1), `container_id`, `image_id`,
+`restart_count`, `incident_reference`, `reviewed_by`, `historical_outcome`
+(`unknown`), `disposition` (`retire-transport-only-preserve-unknown-no-replay`),
+and `authority_evidence` (an object with `upstream`, `generation`, `payments`,
+`uploads`, `database`, `provider`, `publication` reference strings). The
+reviewer must review real evidence and record the unresolved scope and the
+safe transport-only disposition. The CLI validates shape and current identity,
+not the authenticity or sufficiency of external review references. Never
+invent references or assert historical success. An unavailable review blocks
+retirement. This operation is synchronous; interruption or uncertain execution
+requires review of the root-owned journal, not repetition or deletion. No
+automatic rollback or partial-retirement continuation is authorized. Normal
+preparation and activation refuse incomplete retirement journals. A successful
+retirement allows a fresh normal ingress preparation check; it does not prove
+all upstream operations have completed or waive other deployment fences. Stage
+again with the complete reviewed runtime policy for the full application update.

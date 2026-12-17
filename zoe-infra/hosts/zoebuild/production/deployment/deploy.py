@@ -181,7 +181,8 @@ SSH_OPTIONS=['-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15',
              '-o','ServerAliveCountMax=3','-o','NumberOfPasswordPrompts=1']
 SSH_COMMAND_TIMEOUT=1800
 SSH_SUDO_PROMPT_TIMEOUT=120
-_RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_SHA256)=([a-f0-9]{64})')
+_RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_SHA256|INGRESS_RETIREMENT_SHA256)=([a-f0-9]{64})')
+_RETIREMENT_RESULT=re.compile(rb'(INGRESS_RETIREMENT)=(PASS)')
 _RECEIPT_ROLE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_ROLE)=PASS (web|infra)')
 _SUDO_PROMPT=re.compile(rb'(?:\[sudo\]|ZoeBuild sudo) password for [^\r\n:]{1,128}: ?$')
 
@@ -195,7 +196,7 @@ class TransportOutput:
             if not self.overflow:self.line+=piece
             if i<len(pieces)-1:
                 if not self.overflow:
-                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line)
+                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line) or _RETIREMENT_RESULT.fullmatch(line)
                     if match:
                         k,v=(x.decode('ascii') for x in match.groups())
                         if k in self.markers:self.duplicates.add(k)
@@ -412,7 +413,7 @@ def operator_auth(m,action,remote=None):
 def save_update_receipt(phase,role,cfg,tool,pin,pins=None,root=None):
     # Local convenience copy, not an authorization or substitute for remote
     # receipt validation. Each successful host can be recovered independently.
-    require(phase in ('stage','prepare','bind') and role in ('web','infra','both') and (phase=='bind')==(role=='both'),'LOCAL_UPDATE_RECEIPT_SCOPE')
+    require(phase in ('stage','prepare','bind','ingress-retirement') and role in ('web','infra','both') and (phase=='bind')==(role=='both') and (phase!='ingress-retirement' or role=='web'),'LOCAL_UPDATE_RECEIPT_SCOPE')
     run_id(tool);run_id(pin)
     root=root or P.home()/'.local/state/zoebuild-deploy/update-receipts'
     temp=None
@@ -440,6 +441,7 @@ def transport_selftest():
     from unittest.mock import patch
     p=TransportOutput();p.feed(b'[sudo] password for deploy: ');assert not p.markers and _SUDO_PROMPT.search(p.line)
     p.feed(b'\r\n'+b'X'*8000+b'\nUPDATE_PREPARE_SHA256='+b'a'*20);p.feed(b'a'*44+b'\r\nUPDATE_PREPARE_ROLE=PASS infra\r\n');assert p.pins()=={'UPDATE_PREPARE_SHA256':'a'*64,'UPDATE_PREPARE_ROLE':'infra'}
+    q=TransportOutput();q.feed(b'INGRESS_RETIREMENT_SHA256='+b'f'*64+b'\r\nINGRESS_RETIREMENT=PASS\n');assert q.pins()=={'INGRESS_RETIREMENT_SHA256':'f'*64,'INGRESS_RETIREMENT':'PASS'}
     p.feed(b'UPDATE_PREPARE_SHA256='+b'a'*64+b'\n')
     try:p.pins()
     except RuntimeError:pass
@@ -1722,6 +1724,16 @@ def selftest():
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
 def main():
+    if sys.argv[1:2]==['ingress-retire']:
+        import application_update as app
+        parser=argparse.ArgumentParser(prog='deploy.sh ingress-retire')
+        parser.add_argument('manifest',type=P);parser.add_argument('--release-sha',required=True);parser.add_argument('--app-image',required=True);parser.add_argument('--runtime-policy',required=True,type=P);parser.add_argument('--migration-plan',type=P);parser.add_argument('--web-stage-sha',required=True);parser.add_argument('--review-file',required=True,type=P);parser.add_argument('--confirm-historical-transport-retirement',action='store_true');parser.add_argument('--accept-no-auto-rollback',action='store_true')
+        n=parser.parse_args(sys.argv[2:]);require(n.confirm_historical_transport_retirement and n.accept_no_auto_rollback,'INGRESS_RETIREMENT_EXPLICIT_APPROVAL_REQUIRED')
+        def document(path,limit):
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size<=limit,'INGRESS_RETIREMENT_INPUT_FILE');return read(path)
+        policy=document(n.runtime_policy,4096);migration=document(n.migration_plan,65536) if n.migration_plan else None
+        cfg=app.stage_arguments(n.release_sha,n.app_image,None,migration,policy);request={'stage_sha256':n.web_stage_sha,'review':document(n.review_file,8192)};app.validate_ingress_retirement(cfg,request)
+        app.stage_local(sys.modules[__name__],manifest(n.manifest.resolve()),n.release_sha,n.app_image,None,migrations=migration,policy=policy,retirement=request);return
     if sys.argv[1:2]==['v1-release-plan']:
         import v1_release_plan
         v1_release_plan.main(sys.modules[__name__],sys.argv[2:]);return

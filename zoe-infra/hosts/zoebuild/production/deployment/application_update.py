@@ -1,5 +1,6 @@
 """Prepare an application-only update against the accepted deployed V1 baseline.
-No service stop/start, admission mutation, migration, image deletion or activation.
+Ordinary staging/preparation never stops services or mutates admission.
+The explicitly approved historical transport retirement only replaces the signer.
 The historical coordinator package and its receipts are not rewritten.
 """
 import base64, copy, hashlib, json, os, pathlib, shlex, subprocess, sys, tempfile
@@ -155,7 +156,7 @@ PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','c
 STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
 role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
 assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
-if operation in ('stage','prepare','bind'):
+if operation in ('stage','prepare','bind','retire-ingress'):
  assert re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}/package[.]zip',encoded)
  q=pathlib.Path(encoded);u=pwd.getpwnam('deploy').pw_uid;d=q.parent.lstat()
  assert stat.S_ISDIR(d.st_mode) and d.st_uid==u and not d.st_mode&0o077
@@ -167,11 +168,11 @@ if operation in ('stage','prepare','bind'):
 else:raise AssertionError('UPDATE_OPERATION_SCOPE')
 assert hashlib.sha256(raw).hexdigest()==pin
 names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
-assert operation in ('stage','prepare','bind')
+assert operation in ('stage','prepare','bind','retire-ingress')
 cfg=json.loads(release_json);renewal=cfg.get('runtime_policy',{}).get('hosted_renewal')
 if operation in ('prepare','bind') and (cfg.get('hosting_plan') or renewal):names.add('hosting.tar.gz')
 if operation in ('prepare','bind') and renewal:names.add('renewal-compose.yml')
-if operation in ('prepare','bind'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
+if operation in ('prepare','bind','retire-ingress'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
 with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  d=pathlib.Path(temp)
  with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -181,6 +182,7 @@ with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  import application_update as app
  if operation=='stage':app.stage_host(role,json.loads(manifest_json),json.loads(release_json),pin)
  elif operation=='prepare':app.prepare_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
+ elif operation=='retire-ingress':app.retire_ingress_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
  else:
   import application_update_activation as act
   act.routine_bind_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json),raw)
@@ -410,12 +412,14 @@ def retained_bundle_selftest():
     print('RETAINED_HOSTING_BUNDLE_SELF_TEST=PASS (exact archive, normal source packaging, six negative cases; no host access)')
 
 
-def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None):
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None,retirement=None):
     import io,zipfile
     cfg=stage_arguments(revision,app,runner,migrations,policy,hosting)
+    retiring=retirement is not None
     preparing=stage_pins is not None
     binding=prepare_pins is not None
-    need(not (preparing and binding),'UPDATE_PREPARE_OR_BIND')
+    need(sum((preparing,binding,retiring))<=1,'UPDATE_PREPARE_OR_BIND')
+    if retiring:validate_ingress_retirement(cfg,retirement)
     if preparing:validate_stage_pins(cfg,stage_pins)
     if binding:
         import application_update_activation as act
@@ -445,15 +449,15 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
             if renewal is not None and (preparing or binding):
                 import renewal_coordinator
                 data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
-            for name in (PREPARE_MODULES if preparing or binding else STAGE_MODULES):
+            for name in (PREPARE_MODULES if preparing or binding or retiring else STAGE_MODULES):
                 info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(info,(HERE/name).read_bytes())
         raw=b.getvalue()
-    phase='bind' if binding else 'prepare' if preparing else 'stage'
+    phase='retire-ingress' if retiring else 'bind' if binding else 'prepare' if preparing else 'stage'
     for role,key in (('infra','runner'),('web','app')):
         if not preparing and not binding and cfg[key] is None:continue
         def command(source):
-            args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),'bind' if binding else 'prepare' if preparing else 'stage',json.dumps(prepare_pins if binding else stage_pins,separators=(',',':')))
+            args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),phase,json.dumps(retirement if retiring else prepare_pins if binding else stage_pins,separators=(',',':')))
             result='sudo /usr/bin/python3 -I -B -c '+shlex.quote(STAGE_BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args)
             need(len(result.encode())<120000,'UPDATE_TRANSPORT_PACKAGE_TOO_LARGE');return result
         print('UPDATE_HOST_BEGIN='+phase+' '+role,flush=True)
@@ -471,12 +475,17 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
                 subprocess.run(['scp',*SSH_OPTIONS,str(package),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
                 print('UPDATE_REMOTE_CHECKS='+role+' (sudo authentication may be required)',flush=True)
                 markers=engine.ssh(m,role,command(target))
-                if not binding:
+                if retiring:
+                    need(isinstance(markers,dict) and markers.get('INGRESS_RETIREMENT')=='PASS' and HEX.fullmatch(markers.get('INGRESS_RETIREMENT_SHA256','')),'INGRESS_RETIREMENT_OUTCOME_REVIEW_REQUIRED')
+                    engine.save_update_receipt('ingress-retirement','web',cfg,sha(raw),markers['INGRESS_RETIREMENT_SHA256'],None)
+                elif not binding:
                     prefix='UPDATE_PREPARE' if preparing else 'UPDATE_STAGE'
                     need(isinstance(markers,dict) and markers.get(prefix+'_ROLE')==role and HEX.fullmatch(markers.get(prefix+'_SHA256','')),'UPDATE_REMOTE_RECEIPT_MISSING:'+role)
                     engine.save_update_receipt(phase,role,cfg,sha(raw),markers[prefix+'_SHA256'],stage_pins)
             finally:
                 with contextlib.suppress(Exception):engine.ssh(m,role,'rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
+    if retiring:
+        print('INGRESS_RETIREMENT_COMPLETE=PASS HISTORICAL_OUTCOME=UNKNOWN NO_PLATFORM_UPGRADE=YES',flush=True);return
     if binding:
         act.routine_peer_local(engine,m,cfg,prepare_pins,sha(raw),'bind')
         engine.save_update_receipt('bind','both',cfg,sha(raw),sha(raw),prepare_pins);return
@@ -697,6 +706,116 @@ def ingress_evidence(a,c,configs,baseline):
     return {'ingress_enrolled':enrolled}
 
 
+def validate_ingress_retirement(cfg,request):
+    import activation as a
+    need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{}))=={'ingress_signer_image'},'INGRESS_RETIREMENT_COMPONENT_SCOPE')
+    need(isinstance(request,dict) and set(request)=={'stage_sha256','review'} and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
+    r=request['review'];keys={'schema','container_id','image_id','restart_count','incident_reference','reviewed_by','disposition','historical_outcome','authority_evidence'}
+    need(isinstance(r,dict) and set(r)==keys and type(r['schema']) is int and r['schema']==1 and isinstance(r['container_id'],str) and HEX.fullmatch(r['container_id']) and isinstance(r['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',r['image_id']) and type(r['restart_count']) is int and r['restart_count']>=0,'INGRESS_RETIREMENT_REVIEW_IDENTITY')
+    need(r['historical_outcome']=='unknown' and r['disposition']=='retire-transport-only-preserve-unknown-no-replay','INGRESS_RETIREMENT_DISPOSITION')
+    ref=lambda v:isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{4,160}',v) and v.lower() not in ('none','unknown','pending','placeholder','pass','reviewed','todo')
+    need(ref(r['incident_reference']) and ref(r['reviewed_by']),'INGRESS_RETIREMENT_REVIEW_REFERENCE')
+    e=r['authority_evidence'];need(isinstance(e,dict) and set(e)=={'upstream','generation','payments','uploads','database','provider','publication'} and all(ref(v) for v in e.values()),'INGRESS_RETIREMENT_AUTHORITY_REVIEW_REQUIRED')
+    # The references are a human review, NOT cryptographic proof of an old
+    # HTTP outcome. The actual operation below never stops an upstream service.
+    return r
+
+
+def ingress_retirement_zero(a,c,identity,closed):
+    v=a.ingress_probe(c,identity)
+    need(v=={'status':'closed' if closed else 'open','inFlight':0,'uncertain':True,'drained':False},'INGRESS_RETIREMENT_EXACT_UNCERTAIN_ZERO_REQUIRED')
+    return v
+
+
+def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d):
+    import time,application_update_activation as act
+    svc=co.service(doc,a.INGRESS_NAME);name=a.INGRESS_NAME
+    old=c.inspect(c.D,'container',name);identity=a.ingress_identity(old)
+    need((identity[0],identity[1],identity[3])==(review['container_id'],review['image_id'],review['restart_count']) and svc['old_container_id']==identity[0] and svc['old_image_id']==identity[1] and svc['candidate_image_id']!=identity[1],'INGRESS_RETIREMENT_PREDECESSOR_DRIFT')
+    need(a.ingress_enrolled(old) and act.routine_healthy(old),'INGRESS_RETIREMENT_PREDECESSOR_HEALTH')
+    policy=old['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int,'INGRESS_RETIREMENT_RESTART_POLICY')
+    ingress_retirement_zero(a,c,identity,False)
+    co.ops.verify_files(c,doc);co.ops.exact_service(c,doc,svc,'candidate')
+    inventory=c.snapshot(c.D);others={k:v for k,v in inventory.items() if k!=identity[0]}
+    # A unique, write-once attempt directory retains the actual unknown
+    # historical result even after Docker removes the old stateless proxy.
+    need(not os.path.lexists(d),'INGRESS_RETIREMENT_EXISTING_ATTEMPT_REVIEW_REQUIRED');d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
+    overlays=d/'overlays';overlays.mkdir(mode=0o700);a.ingress_sync(d)
+    state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown'}
+    path=d/'journal.json';engine.atomic(path,state)
+    def record(event,details=None):
+        state['events'].append({'time':engine.now(),'event':event,'details':details or {}});engine.atomic(path,state)
+        print('INGRESS_RETIREMENT_EVENT='+event,flush=True)
+    def guard():
+        co.ops.verify_files(c,doc)
+        row=c.inspect(c.D,'container',name)
+        need({k:v for k,v in c.snapshot(c.D).items() if k!=row['Id']}==others,'INGRESS_RETIREMENT_UNRELATED_PROCESS_CHANGED')
+        need(a.ingress_dir(),'INGRESS_RETIREMENT_MARKER_OPEN')
+        if row['Id']==identity[0] and row['State']['Running']:ingress_retirement_zero(a,c,identity,True)
+        elif row['Id']==identity[0]:need(a.ingress_identity(row)==identity and co.stopped(row) and not row['State'].get('OOMKilled',False),'INGRESS_RETIREMENT_OLD_STOP_UNPROVED')
+        else:need(row['Image']==svc['candidate_image_id'] and co.ops.service_labels(row,svc),'INGRESS_RETIREMENT_CANDIDATE_DRIFT')
+    opening=False
+    try:
+        record('historical-review-recorded',{'outcome':'unknown','review_sha256':sha(canonical(review))})
+        a.ingress_close(record)
+        # Not drained: the old uncertainty must remain true. This is only
+        # transport quiescence after admission closure, not application drain.
+        for i in range(3):
+            guard();ingress_retirement_zero(a,c,identity,True)
+            if i<2:time.sleep(1)
+        record('historical-transport-quiescent',{'id':identity[0],'samples':3,'drained':False,'historical_outcome':'unknown'})
+        guard();co.stop_old(new,name,record);guard()
+        record('historical-proxy-stopped',{'id':identity[0],'historical_outcome':'unknown'})
+        cid=co.ops.recreate_stopped(c,doc,svc,overlays,'candidate',guard,record)
+        co.ops.start_prepared(c,doc,svc,cid,'candidate',guard,record)
+        row=c.inspect(c.D,'container',name);candidate=a.ingress_identity(row)
+        need(row['Id']==cid and cid!=identity[0] and row['Image']==svc['candidate_image_id'] and act.routine_healthy(row) and a.ingress_probe(c,candidate)['drained'],'INGRESS_RETIREMENT_CANDIDATE_HEALTH')
+        act.routine_policy(co,c,row,policy,record)
+        def reopen_guard():
+            guard();engine.health('web')
+            r=c.inspect(c.D,'container',name)
+            need(a.ingress_identity(r)==candidate and r['HostConfig']['RestartPolicy']==policy and a.ingress_probe(c,candidate)['drained'],'INGRESS_RETIREMENT_CANDIDATE_FENCE')
+            verified=copy.deepcopy(new);verified['SERVICES'][name].update(id=cid,image_id=r['Image'],compose_config_files=','.join(svc['compose_files']+[str(overlays/(name+'-candidate.json'))]))
+            c.configure(verified)
+            try:c.checked_config(name)
+            finally:c.configure(new)
+        opening=True;a.ingress_open(c,candidate,reopen_guard,record)
+        # Never use a historical uncertain process for a normal drain receipt.
+        state.update(status='passed',candidate_identity=list(candidate),finished=engine.now());engine.atomic(path,state)
+        print('INGRESS_RETIREMENT_SHA256='+sha(canonical(state)),flush=True)
+        print('INGRESS_RETIREMENT=PASS',flush=True)
+    except BaseException as e:
+        if opening:
+            try:
+                need(a.ingress_identity(c.inspect(c.D,'container',name))==candidate,'INGRESS_RETIREMENT_CANDIDATE_DRIFT')
+                if not a.ingress_dir():a.ingress_close(record)
+            except BaseException:
+                print('INGRESS_RETIREMENT_FENCE_OUTCOME_REVIEW_REQUIRED',flush=True)
+        state.update(status='blocked',error=str(e) if isinstance(e,RuntimeError) and re.fullmatch('[A-Z0-9_:.-]+',str(e)) else type(e).__name__,finished=engine.now());engine.atomic(path,state);raise
+
+
+def retire_ingress_host(role,m,cfg,tool,request):
+    import socket
+    import deploy as engine,checks as c,activation as a,cutover_coordinator as co,application_update_activation as act
+    need(os.geteuid()==0 and role=='web' and socket.gethostname()==m['HOSTS']['web'][1] and HEX.fullmatch(tool),'INGRESS_RETIREMENT_HOST_IDENTITY')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'INGRESS_RETIREMENT_ARGUMENT_SCOPE')
+    review=validate_ingress_retirement(cfg,request);a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        stage=read_stage(engine,a,m,cfg,'web',request['stage_sha256']);new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES']['app']=cfg['app'];configure_signer(a,new,cfg,'web');c.configure(new);engine.health('web')
+        hashes=dict(m['CONFIGS']['web']);refresh_services(c,m,new,'web',[a.INGRESS_NAME],hashes);c.configure(new)
+        for file,pin in stage['config_sha256'].items():need(c.file_digest(P(file))==pin,'INGRESS_RETIREMENT_STAGE_CONFIGURATION_DRIFT')
+        with tempfile.TemporaryDirectory(prefix='zb-ingress-retirement-') as tmp:
+            signer=plan_service(a,c,new,cfg,'web',a.INGRESS_NAME,P(tmp),True)
+        need(signer==co.service(stage,a.INGRESS_NAME),'INGRESS_RETIREMENT_STAGE_SERVICE_DRIFT')
+        a.ingress_image_probe(c,signer['candidate_image']);act.routine_assert_no_other(engine,engine.BASE/'ingress-retirement')
+        parent=engine.BASE/'ingress-retirement';parent.mkdir(mode=0o700,exist_ok=True);a.safe_root(parent,True)
+        # Refuse a second attempt after an interrupted/ambiguous operation,
+        # even when the operator supplies a different review or stage pin.
+        a.ingress_retirement_history_guard(parent)
+        doc={**stage,'services':[signer]};retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id'])
+    finally:os.close(fd)
+
+
 def prepare_infra(c,a,co,new,selected,plans,work):
     import runner_admission as admission
     svc=plans[0];row=c.inspect(c.D,'container',svc['name']);path=admission.old_path(row)
@@ -722,6 +841,7 @@ def prepare_host(role,m,cfg,tool,pins):
     names=planned_names(a,cfg,role)
     a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
     try:
+        if role=='web':a.ingress_retirement_history_guard(engine.BASE/'ingress-retirement')
         staged=read_stage(engine,a,m,cfg,role,pins[role]) if selected else None
         new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else component_reference(c,names,key)
         new['SHA']=rev;new['IMAGES'][key]=ref;configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
@@ -781,6 +901,90 @@ def prepare_host(role,m,cfg,tool,pins):
         print('UPDATE_PREPARE_EVIDENCE='+json.dumps(evidence,sort_keys=True),flush=True)
         print('UPDATE_PREPARE_SHA256='+pin,flush=True);print('UPDATE_PREPARE_ROLE=PASS '+role,flush=True)
     finally:os.close(fd)
+
+
+def ingress_retirement_selftest():
+    import contextlib,io,stat,types
+    from unittest.mock import patch
+    import activation as a,deploy as engine,application_update_activation as act
+    signer='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'c'*64
+    cfg=stage_arguments('a'*40,'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,None,policy={'ingress_signer_image':signer})
+    name=a.INGRESS_NAME;old_id='d'*64;old_image='sha256:'+'e'*64;candidate_id='f'*64;candidate_image='sha256:'+'c'*64
+    review={'schema':1,'container_id':old_id,'image_id':old_image,'restart_count':0,'incident_reference':'fixture-incident-1','reviewed_by':'fixture-owner','disposition':'retire-transport-only-preserve-unknown-no-replay','historical_outcome':'unknown','authority_evidence':{k:'fixture-review-'+k for k in ('upstream','generation','payments','uploads','database','provider','publication')}}
+    req={'stage_sha256':'a'*64,'review':review};assert validate_ingress_retirement(cfg,req)==review
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError):return
+        raise AssertionError('INGRESS_RETIREMENT_EXPECTED_REJECTION')
+    for bad in (dict(review,historical_outcome='completed'),dict(review,container_id='wrong'),dict(review,restart_count=True),dict(review,authority_evidence={}),dict(review,authority_evidence={**review['authority_evidence'],'payments':'pending'}),dict(review,disposition='reset')):
+        reject(lambda:validate_ingress_retirement(cfg,dict(req,review=bad)))
+    reject(lambda:validate_ingress_retirement(dict(cfg,runner='bad'),req))
+    reject(lambda:validate_ingress_retirement(dict(cfg,runtime_policy={**cfg['runtime_policy'],'custom_domains':True}),req))
+    svc={'name':name,'old_container_id':old_id,'old_image_id':old_image,'candidate_image_id':candidate_image,'candidate_image':signer,'compose_files':['/fixture/base.json']}
+    doc={'services':[svc]};new={'SERVICES':{name:{}}}
+    for fail in (None,'inflight','uncertainty-lost','unrelated','stop','create','start','candidate-drift','reopen'):
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            parent=P(tmp);d=parent/old_id;gate={'closed':False};calls=[];other={'other':('image','start',True,0)};policy={'Name':'unless-stopped','MaximumRetryCount':0}
+            # The production validator requires uid 0. Local self-tests also run
+            # as the unprivileged Mac/Linux operator, never with sudo. Adapt
+            # only the mocked host's private fixture tree, keeping type, mode,
+            # symlink and owner checks and the real production guard unchanged.
+            real_safe_root=a.safe_root;fixture_uid=os.geteuid()
+            def fixture_safe_root(path,directory=False):
+                path=P(path)
+                need(path==parent or parent in path.parents,'INGRESS_RETIREMENT_FIXTURE_PATH_SCOPE')
+                st=path.lstat()
+                need(not path.is_symlink() and (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)) and st.st_uid==fixture_uid and not st.st_mode&0o077,'UNSAFE_PREPARED_RUN_PATH')
+                if fixture_uid==0:real_safe_root(path,directory)
+            if fixture_uid!=0:reject(lambda:real_safe_root(parent,True))
+            fixture_safe_root(parent,True)
+            bad=parent/'unsafe-fixture';bad.mkdir(mode=0o755);bad.chmod(0o755)
+            reject(lambda:fixture_safe_root(bad,True));bad.rmdir()
+            bad.symlink_to(parent,target_is_directory=True)
+            reject(lambda:fixture_safe_root(bad,True));bad.unlink()
+            stack.enter_context(patch.object(a,'safe_root',fixture_safe_root))
+            row={'Id':old_id,'Image':old_image,'RestartCount':0,'State':{'Running':True,'StartedAt':'original','Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':policy}}
+            def snapshot(*args):return {**other,row['Id']:(row['Image'],row['State']['StartedAt'],row['State']['Running'],0)}
+            c=types.SimpleNamespace(D=['docker'],inspect=lambda *args:row,snapshot=snapshot,configure=lambda *args:None,checked_config=lambda *args:None)
+            def probe(c,identity):
+                assert a.ingress_identity(row)==identity
+                uncertain=row['Id']==old_id and not (fail=='uncertainty-lost' and gate['closed'])
+                inflight=int(fail=='inflight' and gate['closed'])
+                return {'status':'closed' if gate['closed'] else 'open','uncertain':uncertain,'inFlight':inflight,'drained':gate['closed'] and not uncertain and not inflight}
+            def close(rec):
+                rec('ingress-close-intent',{'previously_closed':gate['closed']});gate['closed']=True
+                if fail=='unrelated':other['other']=('image','changed',True,0)
+            def stop(m,n,rec):
+                assert n==name and gate['closed'];calls.append('stop')
+                if fail=='stop':raise RuntimeError('FIXTURE_STOP_UNKNOWN')
+                row['State']['Running']=False;row['HostConfig']['RestartPolicy']={'Name':'no','MaximumRetryCount':0}
+            def recreate(c,doc,svc,overlays,mode,guard,rec):
+                guard();calls.append('create')
+                if fail=='create':raise RuntimeError('FIXTURE_CREATE_UNKNOWN')
+                row.update(Id=candidate_id,Image=candidate_image);return candidate_id
+            def start(c,doc,svc,cid,mode,guard,rec):
+                guard();calls.append('start')
+                if fail=='start':raise RuntimeError('FIXTURE_START_UNKNOWN')
+                row['State'].update(Running=True,StartedAt='candidate')
+                if fail=='candidate-drift':row['Image']='other'
+            def open_gate(c,identity,guard,rec):
+                guard();calls.append('open')
+                if fail=='reopen':raise RuntimeError('FIXTURE_REOPEN_UNKNOWN')
+                gate['closed']=False
+            ops=types.SimpleNamespace(verify_files=lambda *args:None,exact_service=lambda *args:None,service_labels=lambda *args:True,recreate_stopped=recreate,start_prepared=start)
+            co=types.SimpleNamespace(service=lambda doc,n:svc,ops=ops,stop_old=stop,stopped=lambda r:not r['State']['Running'])
+            for k,v in {'ingress_enrolled':lambda *args:True,'ingress_probe':probe,'ingress_dir':lambda:gate['closed'],'ingress_close':close,'ingress_open':open_gate}.items():stack.enter_context(patch.object(a,k,v))
+            stack.enter_context(patch.object(act,'routine_policy',side_effect=lambda co,c,r,p,record:r['HostConfig'].update(RestartPolicy=p)))
+            stack.enter_context(patch.object(engine,'health'));stack.enter_context(patch('time.sleep'));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            run=lambda:retire_ingress_transaction(a,c,co,engine,new,doc,review,req['stage_sha256'],'b'*64,d)
+            if fail:
+                reject(run);assert gate['closed'] and engine.read(d/'journal.json')['status']=='blocked'
+                reject(lambda:a.ingress_retirement_history_guard(parent))
+                if fail in ('inflight','uncertainty-lost','unrelated'):assert not calls
+                if fail!='reopen':assert 'open' not in calls
+            else:
+                run();result=engine.read(d/'journal.json');assert result['status']=='passed' and result['historical_outcome']=='unknown' and not gate['closed'] and calls==['stop','create','start','open'];assert not any(e['event']=='ingress-drained' for e in result['events']);a.ingress_retirement_history_guard(parent);reject(run)
+    print('HISTORICAL_INGRESS_RETIREMENT_SELF_TEST=PASS (exact review scope, zero-only transport retirement, upstream identity preserved, eight fault paths, no historical drain claim; mocked hosts)')
 
 
 def stage_selftest():
@@ -1042,5 +1246,5 @@ def selftest():
     reject(lambda:stage_arguments(revision,reference,runner,migrations={}))
     reject(lambda:stage_arguments(revision,reference,runner,hosting={}))
     print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
-    retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
+    ingress_retirement_selftest();retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
     print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')
