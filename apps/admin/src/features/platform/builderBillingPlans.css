@@ -20,3 +20,27 @@
 .builder-capability-actions { justify-content: flex-end; }
 .builder-capability-actions label { display: flex; align-items: center; gap: 5px; }
 .builder-capability-history strong, .builder-capability-admin code { overflow-wrap: anywhere; }
+
+/* Shared Admin form primitives; do not depend on the billing page being visited first. */
+.builder-plan-admin input:not([type="checkbox"]), .builder-plan-admin select {
+  min-width:0; width:100%; min-height:34px; padding:7px 9px;
+  border:1px solid var(--border-strong); border-radius:5px; background:var(--surface); color:var(--text);
+}
+.builder-plan-admin input:disabled, .builder-plan-admin select:disabled { opacity:.65; }
+.builder-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 210px),1fr)); gap:12px; margin:12px 0; }
+.builder-form-grid label, .builder-live-catalog-form > label:not(.builder-confirm-row) { display:grid; align-content:start; gap:5px; min-width:0; font-weight:500; }
+.builder-form-grid small, .builder-field-hint { font-weight:400; color:var(--muted-strong); font-size:12px; }
+.builder-field-wide { grid-column:1/-1; }
+.builder-credit-offer { min-width:0; margin:14px 0; padding:12px; border:1px solid var(--border); border-radius:6px; background:var(--surface); }
+.builder-credit-offer legend { padding:0 6px; font-weight:600; }
+.builder-credit-offer h3 { font-size:13px; font-weight:600; margin-top:14px; }
+.builder-credit-status { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding:8px 10px; background:var(--surface); border:1px solid var(--border); border-radius:5px; }
+.builder-state-good { color:var(--good); }.builder-state-warn { color:var(--warn); }
+.builder-domain-row { background:var(--surface-soft); }
+.builder-domain-row th { font-weight:600; }
+.builder-capability-admin code, .builder-plan-admin code { overflow-wrap:anywhere; }
+.builder-live-catalog-form { display:grid; gap:10px; margin:12px 0; }
+.builder-live-catalog-form .button { justify-self:start; }
+.builder-confirm-row { display:flex; align-items:center; gap:6px; }
+
+.builder-plan-table table { min-width: 540px; }

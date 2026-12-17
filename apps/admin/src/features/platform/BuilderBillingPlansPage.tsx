@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { createApiClient } from "@zoeskoul/api-client";
 import "./builderBillingPlans.css";
+import {BillingDisplayInput} from "./BillingDisplayInput";
+import {USD_CENTS,GIB_BYTES,formatDisplayUnits} from "./billingDisplayUnits";
 import {BuilderCreditTopUpManager} from "./BuilderCreditTopUpManager";
 import { BuilderCapabilityManager } from "./BuilderCapabilityManager";
 import {BuilderCommercialManager} from "./BuilderCommercialManager";
@@ -38,8 +40,8 @@ export function BuilderBillingPlansPage({apiOrigin}:{apiOrigin:string}) {
  return <section className="builder-plan-admin">
   <h1>Billing plans</h1><p>Review three monthly packages. Prices come from registered Stripe prices. Drafts do not activate checkout, features or grants.</p>
   <form onSubmit={e=>{e.preventDefault();void save();}}>
-   <div className="builder-plan-table"><table><thead><tr><th>Package</th><th>Stripe price</th><th>Monthly credits</th><th>Native storage (bytes)</th></tr></thead><tbody>
-    {drafts.map((row,i)=><tr key={row.key}><th scope="row">{row.key}</th><td><select aria-label={`${row.key} Stripe price`} required disabled={busy} value={row.priceId} onChange={e=>update(i,"priceId",e.target.value)}><option value="">Select price</option>{ids.map(id=><option key={id} value={id}>{id}</option>)}</select></td><td><input aria-label={`${row.key} monthly credits`} required disabled={busy} inputMode="numeric" pattern="[1-9][0-9]{0,18}" value={row.monthlyCredits} onChange={e=>update(i,"monthlyCredits",e.target.value)}/></td><td><input aria-label={`${row.key} native storage bytes`} required disabled={busy} inputMode="numeric" pattern="[1-9][0-9]{0,18}" value={row.nativeStorageBytes} onChange={e=>update(i,"nativeStorageBytes",e.target.value)}/></td></tr>)}
+   <div className="builder-plan-table"><table><thead><tr><th>Package</th><th>Stripe price</th><th>Monthly credits</th><th>Native storage (GiB)</th></tr></thead><tbody>
+    {drafts.map((row,i)=><tr key={row.key}><th scope="row">{row.key}</th><td><select aria-label={`${row.key} Stripe price`} required disabled={busy} value={row.priceId} onChange={e=>update(i,"priceId",e.target.value)}><option value="">Select price</option>{ids.map(id=><option key={id} value={id}>{id}</option>)}</select></td><td><input aria-label={`${row.key} monthly credits`} required disabled={busy} inputMode="numeric" pattern="[1-9][0-9]{0,18}" value={row.monthlyCredits} onChange={e=>update(i,"monthlyCredits",e.target.value)}/></td><td><BillingDisplayInput label={`${row.key} native storage in GiB`} disabled={busy} units={row.nativeStorageBytes} scale={GIB_BYTES} onChange={v=>update(i,"nativeStorageBytes",v)}/></td></tr>)}
    </tbody></table></div>
    <button className="button button-secondary" type="submit" disabled={busy||ids.length<3}>{busy?"Working…":"Verify and save draft"}</button>
   </form><p role="status">{message}</p>
@@ -47,6 +49,6 @@ export function BuilderBillingPlansPage({apiOrigin}:{apiOrigin:string}) {
   <BuilderCapabilityManager apiOrigin={apiOrigin}/>
   <BuilderCreditTopUpManager apiOrigin={apiOrigin}/>
   <BuilderLiveCatalogManager apiOrigin={apiOrigin} revisions={revisions}/>
-  <h2>Reviewed revisions</h2>{revisions.length===0?<p>No saved revisions.</p>:revisions.map(r=><div className="builder-plan-revision" key={r.id}><small>{new Date(r.createdAt).toLocaleString()} · Draft</small>{r.plans.map(p=><div key={p.key}><strong>{p.label}</strong> · {p.unitAmountMinor} minor units {p.currency.toUpperCase()} / month · {p.monthlyCredits} credits · {storageLabel(p.nativeStorageBytes)} <small>{p.features.join(", ")}</small></div>)}</div>)}
+  <h2>Reviewed revisions</h2>{revisions.length===0?<p>No saved revisions.</p>:revisions.map(r=><div className="builder-plan-revision" key={r.id}><small>{new Date(r.createdAt).toLocaleString()} · Draft</small>{r.plans.map(p=><div key={p.key}><strong>{p.label}</strong> · {p.currency.toUpperCase()} {formatDisplayUnits(String(p.unitAmountMinor),USD_CENTS)} / month · {p.monthlyCredits} credits · {storageLabel(p.nativeStorageBytes)} <small>{p.features.join(", ")}</small></div>)}</div>)}
  </section>;
 }
