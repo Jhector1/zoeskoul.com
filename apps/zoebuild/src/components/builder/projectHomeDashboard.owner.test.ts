@@ -49,7 +49,7 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(landingCss).toContain(":global(.dark) .home");
     expect(composer).toContain("isHome ? composerStyles.homeComposer : composerStyles.editorComposer");
     expect(composerCss).toContain(".homeComposer .composerRow");
-    expect(composerCss).toContain("--zb-prompt-action-size: 52px");
+    expect(composerCss).toContain("--zb-prompt-action-size: 40px");
   });
   it("retires standalone chat but preserves Free account activation", () => {
     expect(page).not.toContain("ZoeBuildFreeChat");

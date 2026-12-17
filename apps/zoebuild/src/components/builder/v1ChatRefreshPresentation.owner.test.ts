@@ -19,7 +19,7 @@ describe("V1 chat refresh presentation", () => {
     expect(message).toContain('data-chat-role="assistant"');
   });
   it("shares a skeleton and uses restrained elevation in the editor", () => {
-    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain("waitingForPreview ? <ZoeBuildSkeleton />");
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain("waitingForPreview ? <span className={revealStyles.spinner}");
     expect(read("./ZoeBuildPromptComposer.module.css")).toMatch(/\.editorComposer \.composerRow\s*\{[^}]*box-shadow: var\(--zb-shadow-raised\)/);
     expect(read("../../app/globals.css")).toContain(".zb-project-chat-loading");
   });

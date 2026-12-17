@@ -189,7 +189,9 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
     const retained=renderSmoke&&compiledKey?takeStandaloneCompiledCandidate(compiledKey):null;
     if(renderSmoke)console.info("[ZOE-WORKER-COMPILED-CANDIDATE]",{runId,mode:retained?"hit":"miss"});
     if(!retained){
-    if(verificationRuntime||compilerScope){
+    // Ordinary signed saved builds need the same ephemeral client as verification.
+    // Unsigned fixtures and migration-only execution cannot enter this lane.
+    if(verificationRuntime||compilerScope||(general&&dependencyContext&&request.sourceVersion>0&&request.browserChecks===undefined)){
       const commands=standalonePrismaClientCommands(request);
       if(commands){
         await timed("prisma-client-generate",async()=>{

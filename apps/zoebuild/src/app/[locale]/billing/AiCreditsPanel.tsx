@@ -5,10 +5,12 @@ import MediaCreditReservationGuide,{type MediaCreditGuide} from "./MediaCreditRe
 import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
 import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 
+import {ZoeFileGlyph} from "@/components/builder/ZoeFileAction";
+
 type LedgerActivity={kind:string;consumedDeltaUnits?:string;at:string};
 type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   purchasedAvailableUnits:string;reservedUnits:string;walletFrozen:boolean;
-  freeAccount?:FreeChatPresentation;freeTextAccess?:{chat:boolean;website:boolean;edit:boolean}|null;
+  freeAccountIssue?:"eligibility"|"funding"|"storage";freeAccount?:FreeChatPresentation;freeTextAccess?:{chat:boolean;website:boolean;edit:boolean}|null;
   creditTopUpsAvailable:false;activity:LedgerActivity[];mediaCreditGuide?:MediaCreditGuide|null;
   aiAccess:{canGenerateWithAi:boolean;canEditWithAi:boolean};
 };
@@ -31,6 +33,7 @@ export default function AiCreditsPanel({locale,onAddCredits,onFreeAccount}:{loca
     return ()=>{window.clearInterval(timer);window.removeEventListener("focus",onFocus);window.removeEventListener("zoebuild:credits-funded",onFocus);};},[reload]);
   const paidUnits=snapshot ? BigInt(snapshot.subscriptionAvailableUnits)+BigInt(snapshot.purchasedAvailableUnits) : 0n;
   const showFree=Boolean(snapshot?.freeAccount);
+  const freeUnconfirmed=Boolean(snapshot?.freeAccountIssue);
   const access=snapshot?customerPlanAccess(snapshot):null;
   const usage=(snapshot?.activity??[]).flatMap(entry=>{
     const units=customerUsageUnits(entry);
@@ -39,19 +42,20 @@ export default function AiCreditsPanel({locale,onAddCredits,onFreeAccount}:{loca
   return <section aria-labelledby="zoebuild-ai-credit-heading" className="min-w-0 space-y-1 border-t border-current/15">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 id="zoebuild-ai-credit-heading" className="text-xs font-normal">AI credits</h2>
+        <h2 id="zoebuild-ai-credit-heading" className="flex items-center gap-1.5 text-sm font-medium"><ZoeFileGlyph name="coin"/> AI credits</h2>
       </div>
-      <div className="flex items-center gap-2">{onAddCredits&&<button type="button" aria-haspopup="dialog" onClick={onAddCredits} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal transition-colors hover:bg-slate-500/5 motion-reduce:transition-none">Add credits</button>}<button type="button" onClick={()=>void reload()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal">Refresh</button></div>
+      <div className="flex items-center gap-2">{onAddCredits&&<button type="button" aria-haspopup="dialog" onClick={onAddCredits} className="inline-flex items-center gap-1 min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal transition-colors hover:bg-slate-500/5 motion-reduce:transition-none"><ZoeFileGlyph name="plus"/> Add credits</button>}<button type="button" onClick={()=>void reload()} className="inline-flex items-center gap-1 min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal"><ZoeFileGlyph name="refresh"/> Refresh</button></div>
     </div>
     {loading&&!snapshot&&<div role="status" aria-label="Loading credits"><ZoeBuildSkeleton/></div>}
     {error&&<p role="status" className="rounded-md border border-amber-500/30 p-2 text-sm">{error}</p>}
     {snapshot&&<>
       <div>
         <div className="flex flex-wrap items-baseline gap-1">
-          <span className="text-base font-normal tabular-nums">{showFree ? (snapshot.freeAccount?.availableUnits==null?"Unavailable":formatCustomerCredits(snapshot.freeAccount!.availableUnits!,locale)) : formatCustomerCredits(paidUnits.toString(),locale)}</span>
-          <span className="text-xs opacity-70">credits available</span>
+          <span className="text-base font-normal tabular-nums">{showFree ? (snapshot.freeAccount?.availableUnits==null?"Unavailable":formatCustomerCredits(snapshot.freeAccount!.availableUnits!,locale)) : freeUnconfirmed&&paidUnits===0n?"Not confirmed":formatCustomerCredits(paidUnits.toString(),locale)}</span>
+          <span className="text-xs opacity-70">{freeUnconfirmed?(paidUnits===0n?"Free allowance":"paid credits available"):"credits available"}</span>
         </div>
       </div>
+      {freeUnconfirmed&&<div role="status" className="rounded-md border border-amber-500/30 p-2 text-xs">Free allowance not confirmed ({snapshot.freeAccountIssue} check). Your existing paid credits are preserved. <button type="button" className="underline" onClick={()=>window.location.reload()}>Retry account check</button></div>}
       {showFree&&snapshot.freeAccount?.expiresAt&&<p className="text-xs opacity-75">Monthly allowance renews {new Date(snapshot.freeAccount.expiresAt).toLocaleDateString(locale,{timeZone:"UTC"})}.</p>}
       <div className="grid gap-2 sm:grid-cols-2 text-sm">
         {!showFree&&<div className="border-t border-current/10 pt-2"><p className="opacity-65">Subscription credits</p><p className="mt-1 font-normal tabular-nums">{formatCustomerCredits(snapshot.subscriptionAvailableUnits,locale)} credits</p></div>}

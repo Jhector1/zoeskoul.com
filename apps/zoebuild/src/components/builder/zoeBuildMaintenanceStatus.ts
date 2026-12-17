@@ -8,12 +8,12 @@ export const maintenanceMessages = {
   completed: "ZoeBuild has been updated.",
   restored: "The previous platform version has been restored.",
   cancelled: "The platform update was cancelled before maintenance.",
-  attention: "The platform update needs attention. Keep this tab open.",
+  attention: "The platform update is temporarily interrupted.",
   recovering: "Restoring platform services.",
 } as const;
 export type MaintenancePhase=keyof typeof maintenanceMessages;
 export type MaintenanceStatus=Readonly<{schema:1;updateId:string;phase:MaintenancePhase;updatedAt:string}>;
-export type MaintenanceObservation=Readonly<{status:MaintenanceStatus|null;uncertainUpdateId:string|null}>;
+export type MaintenanceObservation=Readonly<{status:MaintenanceStatus|null;uncertainUpdateId:string|null;uncertainPaused?:boolean}>;
 export const emptyMaintenanceObservation:MaintenanceObservation={status:null,uncertainUpdateId:null};
 export const maintenanceActive=(p:MaintenancePhase)=>["preparing","draining","updating","verifying","recovering","attention"].includes(p);
 export function readMaintenanceStatus(value:unknown,now=Date.now()):MaintenanceStatus|null {
@@ -29,9 +29,9 @@ export function maintenancePresentation(observation:MaintenanceObservation,dismi
   const active=!!status&&maintenanceActive(status.phase);
   // The server remains the admission authority. Unknown/stale status must not
   // permanently disable the editor, nor can it be interpreted as completion.
-  const pause=active&&status.phase!=="preparing";
+  const pause=(active&&status.phase!=="preparing")||(!status&&!!uncertainUpdateId&&observation.uncertainPaused===true);
   const key=status?`${status.updateId}:${status.phase}`:uncertainUpdateId?`${uncertainUpdateId}:unknown`:null;
-  return {active,pause,key,visible:key!==null&&(active||dismissed!==key),dismissible:!active};
+  return {active,pause,key,visible:key!==null&&(active||pause||dismissed!==key),dismissible:!active&&!pause};
 }
 
 type ObserverClock={now:()=>number;random:()=>number;schedule:(fn:()=>void,ms:number)=>ReturnType<typeof setTimeout>;cancel:(timer:ReturnType<typeof setTimeout>)=>void};
@@ -61,7 +61,8 @@ export function observeMaintenanceStatus(apiOrigin:string,publish:(value:Mainten
     if(next){last=next;failures=0;}else{failures=Math.min(failures+1,4);}
     const activeUpdateId=last&&maintenanceActive(last.phase)?last.updateId:null;
     const lastActive=activeUpdateId!==null;
-    publish({status:next,uncertainUpdateId:!next?activeUpdateId:null});
+    const uncertainPaused=!next&&last!==null&&maintenanceActive(last.phase)&&last.phase!=="preparing"&&clock.now()-Date.parse(last.updatedAt)<=30*60_000;
+    publish({status:next,uncertainUpdateId:!next?activeUpdateId:null,...(uncertainPaused?{uncertainPaused:true}:{})});
     if(disposed)return;
     const nextDelay=next?(lastActive?delay(4000,2000):delay(15000,10000)):
       lastActive?delay(Math.min(25000,4000*2**(failures-1)),5000):delay(15000,10000);

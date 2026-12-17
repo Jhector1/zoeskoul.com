@@ -163,3 +163,14 @@
 .dbEditPanel {display:grid;gap:8px;margin:10px 0;padding:12px;border:1px solid var(--zb-border);border-radius:6px;}
 .dbEditNull {display:flex;gap:6px;align-items:center;font-size:12px;}
 .dbEditValue {width:100%;padding:8px;border:1px solid var(--zb-border);border-radius:4px;background:var(--zb-surface);color:var(--zb-text);font:inherit;resize:vertical;}
+
+.integrationBack { display:inline-flex; align-items:center; gap:6px; margin-bottom:14px; }
+.dbLabel { display:inline-flex; align-items:center; gap:6px; }
+.databaseTable th,.databaseTable td { padding:6px 9px; }
+.databaseTable tbody tr:hover { background:color-mix(in srgb,var(--zb-muted) 5%,transparent); }
+.dbEditButton { display:inline-flex; vertical-align:middle; align-items:center; justify-content:center; margin:0 0 0 5px; padding:3px; border:0; background:transparent; }
+.dbEditButton:hover,.dbEditButton:focus-visible { background:var(--zb-border); }
+.dbCell { display:inline-block; vertical-align:middle; }
+.dbCellEditor { max-width:360px; padding:10px; gap:6px; }
+.dbCellEditor p { margin:0; font-size:12px; }
+.dbCellEditor .dbEditValue { min-height:32px; box-sizing:border-box; padding:6px 8px; }

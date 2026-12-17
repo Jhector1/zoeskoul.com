@@ -108,3 +108,11 @@ describe("user credit ledger read only",()=>{
     expect((await response.json()).subscriptionAvailableUnits).toBeUndefined();
   });
 });
+
+it("reports the bounded Free account conflict without claiming an exhausted allowance",async()=>{
+ for(const [code,issue] of [["V1_FREE_ELIGIBILITY_REQUIRED","eligibility"],["V1_FREE_FUNDING_CONFLICT","funding"],["V1_FREE_STORAGE_CONFLICT","storage"]]){
+  m.free.mockRejectedValue(Object.assign(Error("private detail"),{code}));
+  const body=await (await GET(request())).json();
+  expect(body.freeAccountIssue).toBe(issue);expect(body.freeAccount).toBeUndefined();expect(JSON.stringify(body)).not.toContain("private detail");
+ }
+});

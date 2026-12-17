@@ -5,10 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 
 const m=vi.hoisted(()=>({
-  migrate:vi.fn(),authorize:vi.fn(),identity:vi.fn(),key:vi.fn(),prepare:vi.fn(),execute:vi.fn(),smoke:vi.fn(),registered:vi.fn(),
+  generateClient:vi.fn(),migrate:vi.fn(),authorize:vi.fn(),identity:vi.fn(),key:vi.fn(),prepare:vi.fn(),execute:vi.fn(),smoke:vi.fn(),registered:vi.fn(),
   cleanup:vi.fn(),release:vi.fn(),journal:vi.fn(),workspace:vi.fn(),artifact:vi.fn(),
   store:{lookup:vi.fn()},current:{workspaceDir:null as string|null,containerId:null as string|null,browserContainerId:null as string|null},
 }));
+vi.mock("./standalonePrismaClientGeneration.js",async importOriginal=>{
+ const actual=await importOriginal<typeof import("./standalonePrismaClientGeneration.js")>();
+ return {...actual,runStandalonePrismaClientGeneration:m.generateClient};
+});
 vi.mock("./registeredStarterDependencyLayer.js",()=>({registeredStarterDependencyLayer:m.registered}));
 vi.mock("./tanstackPreviewSourceAuthorization.js",()=>({authorizeTanstackBuildDependencies:m.authorize}));
 vi.mock("./tanstackPreviewIdentity.js",()=>({resolveTanstackPreviewIdentity:m.identity}));
@@ -91,6 +95,17 @@ describe("Worker verified dependency reuse orchestration",()=>{
     m.execute.mockClear();m.prepare.mockResolvedValue({mode:"hit",lease});
     await executeTanstackWorkerBuild(prismaRequest,true,actor);
     expect(m.execute).toHaveBeenCalledTimes(2);
+  });
+  it("generates a canonical Prisma client before compiling a signed saved production build",async()=>{
+    const prismaRequest={...request,files:[...request.files.map(f=>f.path==="package.json"?{...f,content:JSON.stringify({...JSON.parse(f.content),dependencies:{"@prisma/client":"7.8.0"},devDependencies:{prisma:"7.8.0"}})}:f),{path:"prisma.config.ts",content:"export default {}"},{path:"prisma/schema.prisma",content:"generator client { provider = \"prisma-client\" }"}]};
+    m.generateClient.mockImplementation(async (_request,_dir,execute)=>{await execute(["fixture-client-generation"]);});
+    await executeTanstackWorkerBuild(prismaRequest,true,actor);
+    expect(m.generateClient).toHaveBeenCalledOnce();
+    expect(m.execute.mock.calls.map(([a])=>a.command)).toEqual([["fixture-client-generation"],["pnpm","exec","vite","build"],["pnpm","exec","tsc","--noEmit"]]);
+    for(const [a] of m.execute.mock.calls)expect(a).toMatchObject({dependencyLease:lease,immutableImageId:image,strictCleanup:true});
+    m.generateClient.mockClear();
+    await executeTanstackWorkerBuild({...prismaRequest,files:prismaRequest.files.filter(f=>f.path!=="zoebuild-dependency-approval.json")},true,actor);
+    expect(m.generateClient).not.toHaveBeenCalled();
   });
   it("does not share unsigned fixtures or admit a bad signed identity",async()=>{
     const unsigned={...request,files:request.files.filter(f=>f.path!=="zoebuild-dependency-approval.json")};

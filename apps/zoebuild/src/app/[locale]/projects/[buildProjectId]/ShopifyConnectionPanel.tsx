@@ -135,8 +135,8 @@ function ShopifyConnectionPanelBody(props:Props) {
     <section className={styles.card} aria-label="Shopify connection">
       <div className={styles.topline}>
         <div>
-          <h3>Shopify</h3>
-          <p>Authorize your Shopify store. ZoeBuild configures secure Storefront access automatically—no API keys to copy.</p>
+          <h3 className={styles.providerHeading}><span className={styles.providerMark} aria-hidden="true">{/* eslint-disable-next-line @next/next/no-img-element */}<img src="https://cdn.simpleicons.org/shopify" alt="" width="17" height="17" referrerPolicy="no-referrer"/></span>Shopify</h3>
+          <p>Connect your store securely. No API keys to copy.</p>
         </div>
         {ready ? (
           <span className={styles.ready} title="Shopify is authorized and Storefront access is configured">

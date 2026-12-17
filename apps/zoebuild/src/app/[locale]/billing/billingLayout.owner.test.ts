@@ -26,8 +26,8 @@ describe("V12J.28E billing page hierarchy",()=>{
   const custom=read("CustomAiCreditTopUp.tsx");
   expect(page).toContain("className={styles.page}");
   const css=read("BillingPage.module.css");
-  expect(css).toContain("820px");
-  expect(css).toContain("border-radius: 10px");
+  expect(css).toContain("1040px");
+  expect(css).toContain("border-radius: 6px");
   expect(css).toContain("padding: 8px");
   expect(css).toContain("box-shadow: none");
   expect(read("BuilderBillingClient.tsx")).not.toContain("<header");
@@ -80,7 +80,7 @@ describe("V1 subscription package presentation",()=>{
   expect(page).not.toContain("<NativeStoragePanel");
   expect(read("../projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx")).toContain("<NativeStoragePanel projectId=");
   for(const name of ["Free","Basic","Intermediate","Advanced"])expect(cards).toContain(`label:"${name}"`);
-  expect(cards).toContain("sm:grid-cols-2 lg:grid-cols-4");expect(cards).toContain("rounded-xl");expect(cards).toContain("p-2.5");
+  expect(cards).toContain("sm:grid-cols-2 lg:grid-cols-4");expect(cards).toContain("rounded-md");expect(cards).toContain("p-3");
  });
  it("shows Free alongside the paid catalog without implying unverified active entitlements or checkout",()=>{
   const cards=read("BuilderPackageCards.tsx");
@@ -92,7 +92,7 @@ describe("V1 subscription package presentation",()=>{
   expect(cards).not.toContain("BUILDER_FREE_MONTHLY_UNITS");
   expect(cards).toContain("Monthly allowance unavailable");
   expect(cards).toContain('AI chat · Fast model only');
-  expect(cards).toContain('Free activates automatically when you sign in.');
+  expect(cards).toContain('Free activates automatically on sign-in.');
   expect(cards).not.toContain('Free chat is not available yet.');
   expect(cards).toContain('isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"');
   expect(cards).toContain('<button type="button" disabled');
@@ -207,7 +207,8 @@ describe("V1 compact billing overview",()=>{
 
 describe("V1 subtle lower billing panels",()=>{
  it("uses normal-weight labels and quiet secondary controls",()=>{
-  for(const [file,id] of [["AiCreditsPanel.tsx","zoebuild-ai-credit-heading"],["NativeStoragePanel.tsx","native-storage-heading"],["BuilderBillingClient.tsx","builder-plan-heading"]]){
+  expect(read("AiCreditsPanel.tsx")).toContain('id="zoebuild-ai-credit-heading" className="flex items-center gap-1.5 text-sm font-medium"');
+  for(const [file,id] of [["NativeStoragePanel.tsx","native-storage-heading"],["BuilderBillingClient.tsx","builder-plan-heading"]]){
    expect(read(file)).toContain(`id="${id}" className="text-xs font-normal"`);
   }
   expect(read("AiCreditPacksPanel.tsx")).toContain("Stripe test mode · No real charge");

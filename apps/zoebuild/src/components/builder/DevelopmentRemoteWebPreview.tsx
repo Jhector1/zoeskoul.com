@@ -3,7 +3,7 @@
 import {DEVELOPMENT_PREVIEW_SANDBOX} from "@/lib/build/reactPreviewDevelopmentSandboxPolicy";
 import {attachPreviewExternalNavigation} from "@/lib/build/reactPreviewExternalNavigation";
 import {useCallback, useEffect, useId, useRef, useState} from "react";
-import { ZoeBuildSkeleton } from "./ZoeBuildSkeleton";
+
 import revealStyles from "./DevelopmentRemoteWebPreview.module.css";
 import {isDevelopmentPreviewDeliveryAck} from "@/lib/build/reactDevelopmentPreviewDocumentVerification";
 import type {ThumbnailStatus} from "@/lib/build/projectThumbnailRetry";
@@ -124,7 +124,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     if(!sendDevelopmentNavigation(root,{action}))setNavigationError(true);
   }
   function reload() {
-    if (preview.state === "error") { preview.onRetry?.(); return; }
+    if (!root || preview.state === "error") { preview.onRetry?.(); return; }
     cancelProbe();
     setDelivery("loading");
     setNavigationError(false);
@@ -159,7 +159,8 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     preview.hmrConnection === "live" && delivery === "delivered" && applicationRuntime === "hydrated" ? "Hydrated" :
     preview.hmrConnection === "live" && delivery === "delivered" ? "HMR connected" : "Connecting";
 
-  const waitingForPreview = !documentUrl && !preview.src && (preview.state === "starting" || preview.state === "syncing");
+  const retryReady = preview.state === "error" || delivery === "unavailable" || Boolean(preview.src && !root);
+  const waitingForPreview = !retryReady && ((!documentUrl && !preview.src && (preview.state === "starting" || preview.state === "syncing")) || Boolean(documentUrl && delivery === "loading"));
   // Reveal only after the existing authenticated document check and native readiness.
   // This is a presentation transition, not evidence of React hydration.
   const revealReady=preview.state==="ready" && delivery==="delivered";
@@ -177,7 +178,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
       <button type="button" className={buttonClass} aria-label="Preview forward"
         disabled={!root || (hmrOff?staticHistory.index>=staticHistory.routes.length-1:!navigation?.canGoForward)} onClick={()=>step("forward")}>→</button>
       <button type="button" className={buttonClass} aria-label="Refresh development preview"
-        disabled={!root && !preview.onRetry} onClick={reload}>↻</button>
+        disabled={!root && (!preview.onRetry || !retryReady)} onClick={reload}>↻</button>
       <PreviewAddressBar routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
       <span role="status" title={message}
         data-preview-runtime-status={status}
@@ -207,18 +208,16 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         onLoad={verifyDocumentLoaded}
         onError={() => {cancelProbe();setDelivery("unavailable");}}
       /> : null}
-      {(!documentUrl || preview.state === "error" || delivery === "unavailable") ? <div
+      {(!documentUrl || waitingForPreview || retryReady) ? <div
         role="status" className="absolute inset-0 grid place-items-center bg-white/95 p-3 text-center text-xs text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">
-        <div className="w-full max-w-[240px] space-y-2 rounded-xl border border-neutral-200 bg-white p-3 shadow-sm dark:border-white/10 dark:bg-neutral-900" aria-busy={waitingForPreview}>{waitingForPreview ? <ZoeBuildSkeleton /> : null}<p>{message}</p>{preview.onRetry ? <button type="button"
-          className="rounded-md border border-neutral-300 px-2 py-1.5 dark:border-white/20"
-          onClick={() => preview.onRetry?.()}>{preview.retryLabel ?? "Retry preview"}</button> : null}</div>
+        <div className={revealStyles.loadingState} aria-busy={waitingForPreview}>
+          {waitingForPreview ? <span className={revealStyles.spinner} aria-hidden="true"/> : retryReady ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
+          <strong>{waitingForPreview?"Preparing preview":retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p>
+          {retryReady && preview.onRetry ? <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={() => preview.onRetry?.()}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"/></svg>{preview.retryLabel ?? "Retry preview"}</button> : null}
+        </div>
       </div> : null}
       {thumbnailMessage && delivery === "delivered" ? <div role="status" className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-neutral-950/80 px-2 py-1 text-xs text-white">{thumbnailMessage}</div> : null}
       {navigationError && delivery === "delivered" ? <div role="status" className="absolute bottom-2 left-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">Navigation unavailable. Retry or refresh.</div> : null}
-      {documentUrl && delivery === "loading" ? <div role="status"
-        className="pointer-events-none absolute bottom-2 left-2 rounded-md bg-neutral-950/85 px-2 py-1 text-xs text-white">
-        {message}
-      </div> : null}
     </div>
   </div>;
 }

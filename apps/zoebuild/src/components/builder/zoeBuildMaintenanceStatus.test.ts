@@ -42,6 +42,7 @@ describe("global maintenance status",()=>{
   const done={status:decode("completed"),uncertainUpdateId:null};assert.equal(maintenancePresentation(done,null).visible,true);assert.equal(maintenancePresentation(done,`${a}:completed`).visible,false);
   assert.equal(maintenancePresentation({status:decode("completed",now,b),uncertainUpdateId:null},`${a}:completed`).visible,true);
   const unknown={status:null,uncertainUpdateId:a};assert.equal(maintenancePresentation(unknown,null).pause,false);assert.equal(maintenancePresentation(unknown,`${a}:unknown`).visible,false);assert.equal(maintenancePresentation(emptyMaintenanceObservation,null).visible,false);
+  const holding=maintenancePresentation({...unknown,uncertainPaused:true},`${a}:unknown`);assert.equal(holding.pause,true);assert.equal(holding.dismissible,false);assert.equal(holding.visible,true);
  });
  it("staggers the first credential-free GET and never overlaps requests",async()=>{
   const f=fixture();try{assert.equal(f.requests.length,0);assert.equal(f.run(),1000);assert.equal(f.requests.length,1);assert.equal(f.timers.size,1);
@@ -52,7 +53,7 @@ describe("global maintenance status",()=>{
  });
  it("reports uncertainty, backs off on failure, and resumes only on fresh evidence",async()=>{
   const f=fixture();try{f.run();await f.respond(status("updating"));f.run();await f.respond({},503);
-   assert.deepEqual(f.states.at(-1),{status:null,uncertainUpdateId:a});assert.equal(f.run(),6500);await f.respond({},503);assert.equal(f.run(),10500);
+   assert.deepEqual(f.states.at(-1),{status:null,uncertainUpdateId:a,uncertainPaused:true});assert.equal(f.run(),6500);await f.respond({},503);assert.equal(f.run(),10500);
    await f.respond(status("preparing",now-1000));assert.equal(f.states.at(-1)?.status,null);assert.equal(f.run(),18500);
    await f.respond(status("completed"));assert.deepEqual(f.states.at(-1),{status:decode("completed"),uncertainUpdateId:null});assert.equal(f.run(),20000);
   }finally{f.stop();}
@@ -61,6 +62,6 @@ describe("global maintenance status",()=>{
   const f=fixture();f.run();await f.respond({},503);assert.deepEqual(f.states[0],emptyMaintenanceObservation);assert.equal(f.run(),20000);const signal=f.requests.at(-1)?.init?.signal;f.stop();assert.equal(signal?.aborted,true);assert.equal(f.timers.size,0);await f.respond(status("updating"));assert.equal(f.states.length,1);assert.equal(f.timers.size,0);
  });
  it("does not treat a timed-out response as confirmed completion",async()=>{
-  const f=fixture();try{f.run();await f.respond(status("updating"));f.run();assert.equal(f.run(),5000);assert.equal(f.requests.at(-1)?.init?.signal?.aborted,true);await f.respond(status("completed"));assert.deepEqual(f.states.at(-1),{status:null,uncertainUpdateId:a});}finally{f.stop();}
+  const f=fixture();try{f.run();await f.respond(status("updating"));f.run();assert.equal(f.run(),5000);assert.equal(f.requests.at(-1)?.init?.signal?.aborted,true);await f.respond(status("completed"));assert.deepEqual(f.states.at(-1),{status:null,uncertainUpdateId:a,uncertainPaused:true});}finally{f.stop();}
  });
 });

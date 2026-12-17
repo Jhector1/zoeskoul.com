@@ -61,7 +61,7 @@
   line-height: 1.5;
   text-wrap: balance;
 }
-.center :global(.zb-composer-wrap) { width: 100%; }
+.center :global(.zb-composer-wrap) { width: min(100%, 720px); justify-self:center; }
 .capabilities {
   margin: 0;
   padding: 0;

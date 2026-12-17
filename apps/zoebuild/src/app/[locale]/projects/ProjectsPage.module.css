@@ -10,12 +10,12 @@
 .title { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 650; letter-spacing: -.025em; }
 .heading :global(.zb-create-project-trigger) { background: #166534; color: #fff; box-shadow: none; border-radius: 10px; font-size: 12px; padding: 6px 10px; min-height: 32px; }
 :global(.dark) .heading :global(.zb-create-project-trigger) { background: #86efac; color: #052e16; }
-.grid { --zb-project-card-radius: 7px; --zb-project-card-inset: 4px; --zb-project-thumbnail-radius: 4px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 220px)); gap: 10px; align-items: stretch; }
+.grid { --zb-project-card-radius: 7px; --zb-project-card-inset: 4px; --zb-project-thumbnail-radius: 4px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 196px)); gap: 10px; align-items: stretch; }
 .card {
   position: relative;
   min-width: 0;
   width: 100%;
-  max-width: 220px;
+  max-width: 196px;
   border: 1px solid var(--zb-border);
   border-radius: var(--zb-project-card-radius);
   background: rgb(var(--ui-surface));
@@ -38,6 +38,10 @@
   .page { width: calc(100% - 24px); padding-top: 12px; }
   .title { font-size: 18px; }
   .heading { flex-wrap: wrap; }
-  .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 220px)); gap: 8px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 196px)); gap: 8px; }
 }
 @media (pointer: coarse) { .heading :global(.zb-create-project-trigger) { min-height: 44px; } }
+
+.publicationStatus { display:inline-flex; align-items:center; gap:4px; }
+.publicationStatus > span { width:6px; height:6px; border-radius:50%; background:currentColor; }
+.publicationStatus[data-published="true"] { color:var(--zb-accent,#15803d); }

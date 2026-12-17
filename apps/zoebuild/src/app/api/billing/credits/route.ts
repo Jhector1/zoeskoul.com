@@ -32,6 +32,7 @@ export async function GET(request:Request){
       prisma.aiCreditWallet.findUnique({where:{userId:access.userId},select:{riskFrozenAt:true}}),
       readLocalTextStatus(access),
     ]);
+    let freeAccountIssue:"eligibility"|"funding"|"storage"|null=null;
     let freeAccount:Awaited<ReturnType<typeof readBuilderFreeMonth>>|null=null;
     let freeTextAccess:{chat:boolean;website:boolean;edit:boolean}|null=null;
     if(access.entitlements.length===0){
@@ -39,6 +40,7 @@ export async function GET(request:Request){
       catch(error){
         const code=error instanceof Error&&"code" in error?error.code:null;
         if(code!=="V1_FREE_ELIGIBILITY_REQUIRED"&&code!=="V1_FREE_FUNDING_CONFLICT"&&code!=="V1_FREE_STORAGE_CONFLICT")throw error;
+        freeAccountIssue=code==="V1_FREE_ELIGIBILITY_REQUIRED"?"eligibility":code==="V1_FREE_FUNDING_CONFLICT"?"funding":"storage";
       }
       if(freeAccount){
         const [website,edit]=freeAccount.kind==="active"?await Promise.all([
@@ -56,6 +58,7 @@ export async function GET(request:Request){
       walletFrozen:Boolean(wallet?.riskFrozenAt),
       aiAccess:{canGenerateWithAi:decision.canGenerateWithAi,canEditWithAi:decision.canEditWithAi},
       ...(freeAccount?{freeAccount,freeTextAccess}:{}),
+      ...(freeAccountIssue?{freeAccountIssue}:{}),
       ...(localTextAcceptance?{localTextAcceptance}:{}),
       billingReviews:{
         modelProfilesRegistered:productionReviewed,
