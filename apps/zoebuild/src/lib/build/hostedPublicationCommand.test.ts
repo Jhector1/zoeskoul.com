@@ -200,3 +200,19 @@ test("reads the actual persisted production stages while work is running",async(
 });
 
 test("unresolved production mutation prevents publication enqueue",async()=>{mutationBusy=true;await assert.rejects(enqueueHostedPublication(client,s),/HOSTED_PUBLICATION_COMMAND_DENIED/);assert.equal(row,null);mutationBusy=false;assert.equal((await enqueueHostedPublication(client,s)).status,"queued");});
+
+test("records bounded production build diagnostics without replay or raw error prose",async()=>{
+ await enqueueHostedPublication(client,s);
+ h.compile.mockRejectedValue(Object.assign(Error("secret fixture"),{buildDiagnostic:{stage:"build",category:"out-of-memory"}}));
+ await advanceHostedPublication(client);
+ assert.equal(row?.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_BUILD_OUT_OF_MEMORY");
+ assert.equal(h.publish.mock.calls.length,0);
+ assert.equal(JSON.stringify(row).includes("secret fixture"),false);
+});
+test("identifies a failed smoke stage before dependency export",async()=>{
+ await enqueueHostedPublication(client,s);
+ h.compile.mockResolvedValue({...execution,result:{...execution.result,runtimeSmoke:{state:"failed",stage:"ssr"}}});
+ await advanceHostedPublication(client);
+ assert.equal(row?.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_SSR");
+ assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});

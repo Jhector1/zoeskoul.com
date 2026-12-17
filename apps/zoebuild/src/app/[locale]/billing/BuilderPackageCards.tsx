@@ -1,4 +1,5 @@
 "use client";
+import {ZoeFileGlyph} from "@/components/builder/ZoeFileAction";
 import {useEffect,useRef,useState} from "react";
 import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
 import type {PlanChangeReview,PlanChangeTarget,ScheduleStatus} from "@/lib/billing/v1PlanChangeReview";
@@ -120,17 +121,17 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
     const canCancelToFree=isFree&&checkoutMode==="live"&&reviewEnabled&&Boolean(currentPackageKey)&&!loading&&!unavailable&&schedule?.kind==="none"&&!cancellationScheduled&&!!onManageSubscription;
     const canReview=!isFree&&reviewEnabled&&Boolean(currentPackageKey)&&!isCurrent&&!loading&&Boolean(reviewed)&&schedule?.kind==="none";
     const upgrade=!isFree&&packages.findIndex(p=>p.key===key)>packages.findIndex(p=>p.key===currentPackageKey);
-    return <article key={key} data-current-plan={isCurrent} className={`flex min-w-0 flex-col gap-2 rounded-xl border p-2.5 ${isCurrent?"border-emerald-500/50 bg-emerald-500/10 dark:bg-emerald-500/15":"border-current/15 bg-[rgb(var(--ui-surface))]"}`}>
-     <h3 className="text-sm font-medium">{label}</h3>
+    return <article key={key} data-current-plan={isCurrent} className={`flex min-w-0 flex-col gap-2 rounded-md border p-3 ${isCurrent?"border-emerald-500/50 bg-emerald-500/10 dark:bg-emerald-500/15":"border-current/15 bg-[rgb(var(--ui-surface))]"}`}>
+     <h3 className="flex items-center gap-1.5 text-sm font-medium">{label}{isCurrent&&<span className="ml-auto text-emerald-600 dark:text-emerald-300"><ZoeFileGlyph name="check"/></span>}</h3>
      {isFree?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,"usd",0)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
-      <div className="space-y-1 text-xs font-normal">{freeMonthlyUnits?<p>{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month</p>:loading?<ZoeBuildSkeleton/>:<p className="opacity-70">Monthly allowance unavailable</p>}{freeStorage?<p>{formatNativeStorageBytes(freeStorage)} storage</p>:<p className="opacity-70">Storage allowance unavailable</p>}<p>No payment required</p></div>
+      <div className="space-y-1 text-xs font-normal">{freeMonthlyUnits?<p className="flex items-center gap-1.5"><ZoeFileGlyph name="coin"/>{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month</p>:loading?<ZoeBuildSkeleton/>:<p className="opacity-70">Monthly allowance unavailable</p>}{freeStorage?<p>{formatNativeStorageBytes(freeStorage)} storage</p>:<p className="opacity-70">Storage allowance unavailable</p>}<p>No payment required</p></div>
       {freeStatus?.kind==="active"&&freeMonthlyUnits!==null&&freeStatus.monthlyUnits!==freeMonthlyUnits&&<p className="text-xs opacity-70">Your existing {formatCustomerCredits(freeStatus.monthlyUnits,locale)}-credit allowance remains active until renewal.</p>}
       {issuedStorage&&freeStorage&&issuedStorage!==freeStorage&&<p className="text-xs opacity-70">Your existing {formatNativeStorageBytes(issuedStorage)} storage allowance remains active until renewal.</p>}
-      <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":currentPackageKey?"Free eligibility is checked after verified paid funding ends.":"Free activates automatically when you sign in. Your allowance could not be confirmed; refresh billing or contact support if this continues."}</p>
+      <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":currentPackageKey?"Free eligibility is checked after verified paid funding ends.":"Free activates automatically on sign-in. Allowance not confirmed."}</p>
      </>:loading?<div aria-label="Loading pricing" role="status"><ZoeBuildSkeleton/></div>:plan?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
-      <div className="space-y-1 text-xs font-normal"><p>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} storage</p></div>
+      <div className="space-y-1 text-xs font-normal"><p className="flex items-center gap-1.5"><ZoeFileGlyph name="coin"/>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} storage</p></div>
      </>:<p className="text-xs opacity-70">Pricing pending</p>}
      <ul aria-label={`${label} plan features`} aria-busy={loading&&!capabilityPolicy} className="space-y-1 border-t border-current/10 pt-2 text-xs font-normal">
       {featureRows.map(({key:feature,label:featureLabel})=>{
@@ -144,27 +145,27 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
        </li>;
       })}
      </ul>
-     {checkoutOffer&&onChoosePackage?<button type="button" disabled={checkoutBusy||Boolean(checkoutAttemptPrice&&checkoutAttemptPrice!==checkoutOffer.priceId&&!checkoutOffer.pendingAttemptId)} onClick={()=>void onChoosePackage(checkoutOffer)} className="mt-auto min-h-9 rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">{checkoutBusy&&checkoutAttemptPrice===checkoutOffer.priceId?"Opening…":checkoutOffer.action==="resume"?"Resume checkout":checkoutOffer.action==="replace"?"Retry checkout":checkoutOffer.action==="switch"?"Switch plan":"Choose plan"}</button>:
-     canCancelToFree?<div className="mt-auto space-y-1"><button type="button" disabled={checkoutBusy||confirming||pending!==null} onClick={()=>void onManageSubscription?.()} className="min-h-9 w-full rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">Switch to Free at renewal</button><p className="text-xs opacity-70">Cancel in the billing portal. Existing files are retained; paid features and additional capacity can end with the subscription.</p></div>:
+     {checkoutOffer&&onChoosePackage?<button type="button" disabled={checkoutBusy||Boolean(checkoutAttemptPrice&&checkoutAttemptPrice!==checkoutOffer.priceId&&!checkoutOffer.pendingAttemptId)} onClick={()=>void onChoosePackage(checkoutOffer)} className="mt-auto min-h-9 rounded-md border border-current/15 px-2 text-xs disabled:opacity-60">{checkoutBusy&&checkoutAttemptPrice===checkoutOffer.priceId?"Opening…":checkoutOffer.action==="resume"?"Resume checkout":checkoutOffer.action==="replace"?"Retry checkout":checkoutOffer.action==="switch"?"Switch plan":"Choose plan"}</button>:
+     canCancelToFree?<div className="mt-auto space-y-1"><button type="button" disabled={checkoutBusy||confirming||pending!==null} onClick={()=>void onManageSubscription?.()} className="min-h-9 w-full rounded-md border border-current/15 px-2 text-xs disabled:opacity-60">Switch to Free at renewal</button><p className="text-xs opacity-70">Cancel in the billing portal. Existing files are retained; paid features and additional capacity can end with the subscription.</p></div>:
      isFree&&cancellationScheduled&&currentPackageKey?<p role="status" className="mt-auto text-xs opacity-70">Cancellation scheduled. Free eligibility is checked after the paid period and unsettled funding end.</p>:
-     canReview?<button type="button" disabled={pending!==null||confirming||Boolean(confirmationStatus)} aria-haspopup="dialog" onClick={event=>void openReview(key,event.currentTarget)} className="mt-auto min-h-9 rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">{pending===key?"Checking…":upgrade?"Review upgrade":"Review downgrade"}</button>:
-     <button type="button" disabled className={`mt-auto min-h-9 rounded-lg border px-2 text-xs ${isCurrent?"border-emerald-700 bg-emerald-700 text-white":"border-current/15 opacity-60"}`}>{isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"}</button>}
+     canReview?<button type="button" disabled={pending!==null||confirming||Boolean(confirmationStatus)} aria-haspopup="dialog" onClick={event=>void openReview(key,event.currentTarget)} className="mt-auto min-h-9 rounded-md border border-current/15 px-2 text-xs disabled:opacity-60">{pending===key?"Checking…":upgrade?"Review upgrade":"Review downgrade"}</button>:
+     <button type="button" disabled className={`mt-auto min-h-9 rounded-md border px-2 text-xs ${isCurrent?"border-emerald-700 bg-emerald-700 text-white":"border-current/15 opacity-60"}`}>{isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"}</button>}
     </article>;
    })}
   </div>
   {reviewEnabled&&reviewed&&!loading&&<p className="text-xs opacity-70">{checkoutMode==="live"?"Live mode · eligible upgrades only":"Test mode · eligible plan changes only"}.</p>}
-  {reviewEnabled&&schedule?.kind==="scheduled"&&<div role="status" className="space-y-1 rounded-lg border border-current/15 p-2 text-xs"><p className="font-medium">Scheduled change to {displayPackages.find(p=>p.key===schedule.target)?.label}</p><p>Effective {new Date(schedule.effectiveAt).toLocaleDateString(locale)} · {formatBuilderBillingAmount(locale,schedule.currency,schedule.nextAmountMinor)} /mo</p><p className="opacity-70">Current benefits remain until period end. Existing files are not deleted.</p></div>}
+  {reviewEnabled&&schedule?.kind==="scheduled"&&<div role="status" className="space-y-1 rounded-md border border-current/15 p-2 text-xs"><p className="font-medium">Scheduled change to {displayPackages.find(p=>p.key===schedule.target)?.label}</p><p>Effective {new Date(schedule.effectiveAt).toLocaleDateString(locale)} · {formatBuilderBillingAmount(locale,schedule.currency,schedule.nextAmountMinor)} /mo</p><p className="opacity-70">Current benefits remain until period end. Existing files are not deleted.</p></div>}
   {reviewEnabled&&scheduleUnavailable&&<p role="alert" className="text-xs">Plan change status unavailable. Refresh billing before making changes.</p>}
   {reviewEnabled&&!schedule&&!scheduleUnavailable&&<p role="status" className="text-xs opacity-70">Checking scheduled changes…</p>}
   {reviewEnabled&&reviewError&&<p role="alert" className="text-xs">{reviewError}</p>}
-  {confirmationStatus&&<div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-current/15 p-2 text-xs"><span>{confirmationStatus}</span><button type="button" onClick={()=>window.location.reload()} className="rounded-md border border-current/15 px-2 py-1">Refresh billing</button></div>}
+  {confirmationStatus&&<div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-current/15 p-2 text-xs"><span>{confirmationStatus}</span><button type="button" onClick={()=>window.location.reload()} className="rounded-md border border-current/15 px-2 py-1">Refresh billing</button></div>}
   {showReview&&review&&<dialog ref={reviewDialogRef} aria-labelledby="builder-plan-change-title" aria-describedby="builder-plan-change-timing" onCancel={event=>{event.preventDefault();if(!confirmationLock.current)setReview(null);}} className="fixed inset-0 m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-sm overflow-y-auto rounded-xl border border-current/15 bg-[rgb(var(--ui-surface))] p-4 text-inherit backdrop:bg-black/45">
    <div className="space-y-3 text-xs leading-relaxed">
     <div className="flex items-center justify-between gap-2">
      <h3 id="builder-plan-change-title" className="text-sm font-medium">{review.direction==="upgrade"?"Upgrade":"Downgrade"} to {displayPackages.find(p=>p.key===review.target)?.label}</h3>
      <button type="button" aria-label="Close plan review" disabled={confirming} className="min-h-8 rounded-md px-2 text-xs opacity-70 hover:opacity-100" onClick={()=>setReview(null)}>Close</button>
     </div>
-    <div className="flex items-center gap-3 rounded-lg border border-current/10 p-2.5" aria-label="Monthly price comparison">
+    <div className="flex items-center gap-3 rounded-md border border-current/10 p-2.5" aria-label="Monthly price comparison">
      <div className="min-w-0 flex-1">
       <p className="opacity-70">Current · {displayPackages.find(p=>p.key===review.current)?.label}</p>
       <p className="text-sm font-medium tabular-nums">{formatBuilderBillingAmount(locale,review.currency,review.currentMonthlyAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
@@ -183,14 +184,14 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
       <div className="flex justify-between gap-2"><dt className="opacity-70">Native storage</dt><dd className="tabular-nums">{formatNativeStorageBytes(review.targetStorageBytes)}</dd></div>
      </>}
     </dl>
-    <div className="space-y-1 rounded-lg border border-current/10 p-2.5">
+    <div className="space-y-1 rounded-md border border-current/10 p-2.5">
      <p className="font-medium">{review.confirmationEnabled?(review.direction==="upgrade"?(checkoutMode==="live"?"Real payment · confirm upgrade":"Test payment · confirm upgrade"):"Schedule downgrade · no immediate charge"):review.blocker==="UPGRADE_EXECUTABLE_QUOTE_UNAVAILABLE"?"Upgrade not available for this billing period":review.blocker==="FREE_ENTITLEMENT_NOT_ACTIVE"?"Free access not active yet":review.blocker==="UPGRADE_PRORATION_SETTLEMENT_REQUIRED"?"Upgrade confirmation not enabled yet":"Scheduled changes not enabled yet"}</p>
      {review.direction==="upgrade"&&review.upgradeProration&&<p className="opacity-70">Stripe estimate, not a final charge.</p>}
      <p className="opacity-70">{confirming?"Submitting the authorized change…":"No payment, plan, credits or files have been changed."}</p>
     </div>
     <div className="flex flex-wrap justify-end gap-2 border-t border-current/10 pt-3">
-     <button type="button" disabled={confirming} onClick={()=>setReview(null)} className="min-h-9 rounded-lg border border-current/15 px-3 text-xs">Cancel</button>
-     <button type="button" disabled={!review.confirmationEnabled||(review.direction==="upgrade"&&!review.upgradeProration)||confirming} onClick={()=>void confirmChange()} className="min-h-9 rounded-lg border border-current/15 px-3 text-xs disabled:opacity-60">{confirming?"Submitting…":"Confirm change"}</button>
+     <button type="button" disabled={confirming} onClick={()=>setReview(null)} className="min-h-9 rounded-md border border-current/15 px-3 text-xs">Cancel</button>
+     <button type="button" disabled={!review.confirmationEnabled||(review.direction==="upgrade"&&!review.upgradeProration)||confirming} onClick={()=>void confirmChange()} className="min-h-9 rounded-md border border-current/15 px-3 text-xs disabled:opacity-60">{confirming?"Submitting…":"Confirm change"}</button>
     </div>
    </div>
   </dialog>}

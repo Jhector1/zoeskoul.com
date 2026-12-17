@@ -48,17 +48,47 @@ async function savedRequest(client:PrismaClient,s:Scope){
  const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion});
  return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}))};
 }
+// Only closed diagnostic categories may enter a customer-visible journal.
+const buildPrefix="HOSTED_PUBLICATION_PRODUCTION_BUILD_";
+const buildCategories=["timeout","out-of-memory","container-terminated","filesystem-permission","disk-space","registry-network","package-resolution","dependency-state","package-integrity","nonzero-exit","container-error"] as const;
+const smokeStages=["configuration","startup","ssr","health","client-assets","browser"] as const;
+class PublicationBuildEvidenceError extends Error {
+ constructor(readonly reason:string){super("Publication build evidence unavailable");}
+}
+function buildFailureCode(error:unknown){
+ if(error instanceof PublicationBuildEvidenceError)return buildPrefix+error.reason;
+ if(error&&typeof error==="object"&&"buildDiagnostic" in error){
+  const d=error.buildDiagnostic;
+  if(d&&typeof d==="object"&&"stage" in d&&"category" in d){
+   const stage=d.stage,category=buildCategories.find(c=>c===d.category);
+   if((stage==="install"||stage==="build")&&category)return buildPrefix+stage.toUpperCase()+"_"+category.toUpperCase().replaceAll("-","_");
+  }
+ }
+ if(error&&typeof error==="object"&&"code" in error){
+  const code=["BUILD_COMPILATION_REJECTED","BUILD_DEPENDENCY_INSTALL_FAILED","BUILD_RUNNER_STEP_TIMEOUT","RUNNER_VERIFICATION_IDENTITY_CONFLICT","RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED","PREVIEW_MAINTENANCE","RUNNER_RECOVERY_BUSY","RUNNER_RECOVERY_UNCONFIRMED"].find(c=>c===error.code);
+  if(code)return buildPrefix+code;
+ }
+ if(error&&typeof error==="object"&&"status" in error&&error.status===429)return buildPrefix+"RUNNER_RATE_LIMITED";
+ return buildPrefix+"UNCONFIRMED";
+}
 function verifiedExecution(response:unknown){
- need(response&&typeof response==="object"&&"ok" in response&&response.ok===true&&"result" in response);
+ if(!response||typeof response!=="object"||!("ok" in response)||response.ok!==true||!("result" in response))throw new PublicationBuildEvidenceError("RECEIPT_INVALID");
  const result=response.result;
- need(result&&typeof result==="object"&&"artifact" in result);
+ if(!result||typeof result!=="object"||!("artifact" in result))throw new PublicationBuildEvidenceError("RECEIPT_INVALID");
  const artifact=result.artifact;
- need(artifact&&typeof artifact==="object"&&"type" in artifact&&artifact.type==="node-server-bundle");
+ if(!artifact||typeof artifact!=="object"||!("type" in artifact)||artifact.type!=="node-server-bundle")throw new PublicationBuildEvidenceError("ARTIFACT_INVALID");
+ if("runtimeSmoke" in result&&result.runtimeSmoke&&typeof result.runtimeSmoke==="object"&&"state" in result.runtimeSmoke&&result.runtimeSmoke.state==="failed"){
+  const smoke=result.runtimeSmoke;
+  const stage="stage" in smoke?smokeStages.find(s=>s===smoke.stage):undefined;
+  throw new PublicationBuildEvidenceError(stage?"RUNTIME_SMOKE_"+stage.toUpperCase().replaceAll("-","_"):"RUNTIME_SMOKE_UNCONFIRMED");
+ }
  return response as TanstackWorkerBuildExecutionResponseV1;
 }
 function dependencyTicket(execution:TanstackWorkerBuildExecutionResponseV1){
  const receipt=execution.result.runtimeDependencies,ticket=execution.result.dependencyExportTicket;
- need(receipt&&ticket&&Number.isSafeInteger(ticket.expiresAtMs)&&ticket.expiresAtMs>Date.now()&&typeof ticket.signature==="string"&&ticket.signature.length>0);
+ if(!receipt)throw new PublicationBuildEvidenceError("DEPENDENCY_RECEIPT_MISSING");
+ if(!ticket||!Number.isSafeInteger(ticket.expiresAtMs)||typeof ticket.signature!=="string"||ticket.signature.length===0)throw new PublicationBuildEvidenceError("DEPENDENCY_TICKET_INVALID");
+ if(ticket.expiresAtMs<=Date.now())throw new PublicationBuildEvidenceError("DEPENDENCY_TICKET_EXPIRED");
  return {receipt,ticket};
 }
 const ownedWhere=(s:Scope,version:number)=>({id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId:s.ownerId,currentVersion:version,archivedAt:null}});
@@ -168,9 +198,9 @@ export async function advanceHostedPublication(client:PrismaClient){
   const current=await client.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
   need(current&&(current.hostedActivation?.generation??0n)===expectedGeneration&&await client.buildRun.findFirst({where:running,select:{id:true}}));
  };
- let phase:PublicationPhase="AUTHORIZATION";
+ const progress:{phase:PublicationPhase}={phase:"AUTHORIZATION"};
  const enterPhase=async(next:PublicationPhase)=>{
-  phase=next;
+  progress.phase=next;
   const changed=await client.buildRun.updateMany({where:running,data:{summary:publicationPhaseSummary(next)}});
   need(changed.count===1);
  };
@@ -202,10 +232,10 @@ export async function advanceHostedPublication(client:PrismaClient){
   },operationId,...(meta.supersedes?[meta.supersedes] as const:[]));
   need(record.state==="completed"&&record.operation.operationId===operationId&&record.generation===expectedGeneration+1n);
   const done=await client.buildRun.updateMany({where:running,data:{status:"succeeded",completedAt:new Date(),summary:"Hosted deployment committed"}});need(done.count===1);
- }catch{
+ }catch(error){
   // The exact journal survives any ambiguous outcome. No synthetic success,
   // credential redispatch or repeat DDL. An operator may recover an existing ack.
-  await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode:`HOSTED_PUBLICATION_${phase}_UNCONFIRMED`,summary:"Publication requires reconciliation; no preparation replay"}});
+  await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode:progress.phase==="PRODUCTION_BUILD"?buildFailureCode(error):`HOSTED_PUBLICATION_${progress.phase}_UNCONFIRMED`,summary:"Publication requires reconciliation; no preparation replay"}});
  }
 }
 export function startHostedPublicationSupervisor(client:PrismaClient){

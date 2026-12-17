@@ -308,7 +308,14 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
-    if policy and policy.get('hosted_renewal'):need(app is not None and runner is None and hosting is None,'UPDATE_OCCUPIED_RENEWAL_SCOPE')
+    if policy and policy.get('hosted_renewal'):
+        # Combined upgrades may only retain the enrolled paired renewal and
+        # ingress signer. Host preparation and binding must still prove both
+        # retained identities and the independent renewal owner before fencing.
+        retained_combined=(activation.retained_ingress_ref(policy) is not None
+                           and policy['hosted_renewal'].get('paired_domains') is True
+                           and migrations is None and hosting is None)
+        need(app is not None and hosting is None and (runner is None or retained_combined),'UPDATE_OCCUPIED_RENEWAL_SCOPE')
     return result
 
 RENEWAL_COMPOSE_SOURCE='zoe-infra/hosts/web/docker-compose.zoebuild.yml'
@@ -606,6 +613,8 @@ def stage_host(role,m,cfg,tool):
             for name in m['WEB_NAMES']:
                 if name not in names:
                     row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+                    if name==a.INGRESS_NAME:a.verify_retained_ingress(c,cfg.get('runtime_policy'),row)
+            if a.retained_ingress_ref(cfg.get('runtime_policy')):need(a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_MISSING')
         else:
             svc=plans[0];row=c.inspect(c.D,'container',svc['name'])
             admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
@@ -858,6 +867,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 for name in m['WEB_NAMES']:
                     if name not in names:
                         row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+                        if name==a.INGRESS_NAME:a.verify_retained_ingress(c,cfg.get('runtime_policy'),row)
             else:
                 user,_=a.rootless(c,'zoebuild-exec');retained['rootless_uid']=user.pw_uid
             if staged:compare_stage(staged,plans,hashes,retained)
@@ -876,12 +886,18 @@ def prepare_host(role,m,cfg,tool,pins):
             evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
             if role=='web':
                 evidence.update(ingress_evidence(a,c,configs,baseline))
+                if a.retained_ingress_ref(cfg.get('runtime_policy')):need(evidence.get('ingress_enrolled') is True and a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_NOT_ENROLLED')
                 if 'retained_publications' in evidence and a.renewal_handoff_settings(cfg.get('runtime_policy')):
                     import renewal_coordinator as renewal,application_update_activation as act
                     evidence.update(renewal.retained_web_preparation(new,cfg,{'baseline':baseline},act.retained_active(evidence['retained_publications'])))
             if role=='infra' and not cfg.get('hosting_plan'):
                 import renewal_coordinator as renewal
                 evidence.update(renewal.infra_preparation(c,new,cfg))
+            if cfg.get('runtime_policy',{}).get('hosted_renewal') and cfg.get('runner'):
+                # This combined upgrade is limited to already independent
+                # paired renewal; no first enrollment or owner/ACL migration.
+                if role=='infra':need(evidence.get('renewal_retained_infra') is True and 'gateway_transition_preflight' not in evidence,'UPDATE_COMBINED_RENEWAL_NOT_RETAINED')
+                else:need(evidence.get('renewal_retained_web',{}).get('domain_mode')=='paired','UPDATE_COMBINED_RENEWAL_NOT_PAIRED')
             if role=='web' and cfg.get('migration_plan'):
                 import rehearsal
                 # Rehearse before maintenance; never apply to the live database here.
@@ -1245,6 +1261,30 @@ def selftest():
     reject(lambda:stage_arguments(revision,reference,runner,policy={'secret':'value'}))
     reject(lambda:stage_arguments(revision,reference,runner,migrations={}))
     reject(lambda:stage_arguments(revision,reference,runner,hosting={}))
+    # Exercise the actual common stage/prepare/bind argument validator, not
+    # only the downstream host-phase mocks. Keep legacy app-only scopes valid.
+    import application_update_activation as act
+    names=['controller/'+n for n in ('production_gateway.py','production_hosted_control.py','production_route_grants.py','publication_http.py')]+['controller/fixture'+str(i)+'.py' for i in range(10)]
+    predecessor={n:'1'*64 for n in names};candidate={n:('2'*64 if i<4 else '1'*64) for i,n in enumerate(names)}
+    renewal={'bundle_sha256':'3'*64,'compose_sha256':'4'*64,'compatibility':{'schema':1,'predecessor':predecessor,'candidate':candidate,'canonical_transition':'passed','old_controller_revocation_required':True,'paired_domains_require_gateway_upgrade':True},'retained_gateway_sha256':activation.RECOVERED_GATEWAY_SHA256,'paired_domains':True}
+    signer='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'5'*64
+    retained={'hosted_renewal':renewal,'custom_domains':True,'retained_ingress_signer_image':signer}
+    combined=stage_arguments(revision,reference,runner,policy=retained)
+    assert combined=={'release':revision,'app':reference,'runner':runner,'runtime_policy':retained}
+    assert stage_arguments(combined['release'],combined['app'],combined['runner'],policy=combined['runtime_policy'])==combined
+    pins={'web':'6'*64,'infra':'7'*64};validate_stage_pins(combined,pins);act.routine_scope({},combined,pins,'8'*64)
+    selected={'hosted_renewal':renewal,'custom_domains':True,'ingress_signer_image':signer}
+    canonical=copy.deepcopy(selected);canonical['custom_domains']=False;del canonical['hosted_renewal']['paired_domains']
+    initial=copy.deepcopy(canonical);del initial['hosted_renewal']['retained_gateway_sha256']
+    for old_policy in (selected,canonical,initial):
+        assert stage_arguments(revision,reference,None,policy=old_policy)['runtime_policy']==old_policy
+        reject(lambda:stage_arguments(revision,reference,runner,policy=old_policy))
+    for bad in (dict(retained,ingress_signer_image=signer),dict(retained,custom_domains=False),dict(retained,retained_ingress_signer_image=signer.split('@')[0]+':latest')):
+        reject(lambda:stage_arguments(revision,reference,runner,policy=bad))
+    reject(lambda:stage_arguments(revision,None,runner,policy=retained))
+    reject(lambda:stage_arguments(revision,reference,runner,policy=retained,migrations={}))
+    reject(lambda:stage_arguments(revision,reference,runner,policy=retained,hosting={}))
+    print('COMBINED_RETAINED_RENEWAL_ARGUMENT_SELF_TEST=PASS (stage/prepare/bind scope, three legacy app-only scopes, nine unsafe combinations denied; no host access)')
     print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
     ingress_retirement_selftest();retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
     print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')

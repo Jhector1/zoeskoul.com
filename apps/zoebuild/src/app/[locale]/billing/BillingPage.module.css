@@ -1,6 +1,6 @@
 /* Billing presentation only: preserve checkout and verification boundaries. */
 .page {
-  width: min(calc(100% - 24px), 820px);
+  width: min(calc(100% - 24px), 1040px);
   margin-inline: auto;
   padding: 14px 0 24px;
 }
@@ -10,7 +10,7 @@
   min-width: 0;
   padding: 8px;
   border: 1px solid var(--zb-border);
-  border-radius: 10px;
+  border-radius: 6px;
   background: rgb(var(--ui-surface));
   box-shadow: none;
 }

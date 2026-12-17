@@ -35,3 +35,10 @@
 .permissions summary {cursor:pointer;}
 .permissions label {display:flex;align-items:flex-start;gap:7px;margin:8px 0;}
 .permissions input {flex-shrink:0;margin-top:3px;}
+
+.providerHeading {display:flex;align-items:center;gap:8px;}
+.providerMark {display:grid;place-items:center;width:27px;height:27px;border:1px solid var(--zb-border);border-radius:5px;background:#f4f6f1;}
+.providerMark img {object-fit:contain;}
+.card .ready,.card .inactive {border-radius:5px;padding:3px 6px;font-weight:500;}
+.card .connectButton {padding:5px 9px;font-size:12px;}
+.card .permissions {margin:8px 0;}

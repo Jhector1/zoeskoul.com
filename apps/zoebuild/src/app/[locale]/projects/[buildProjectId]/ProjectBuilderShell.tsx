@@ -71,6 +71,7 @@ import { ZOEBUILD_SESSION_EXPIRED_EVENT, ZOEBUILD_SESSION_RENEWED_EVENT } from "
 import type { ZoeSemanticIntent } from "@/lib/build/zoeSemanticIntent";
 import { PublishProjectButton, ProjectPublishingProvider, type PublishedDeploymentView } from "@/components/builder/PublishProjectButton";
 import { useZoeBuildMaintenancePreviewPause } from "@/components/builder/ZoeBuildMaintenance";
+import { ZoeFileGlyph } from "@/components/builder/ZoeFileAction";
 import { useProjectDevelopmentPreview } from "@/components/builder/useProjectDevelopmentPreview";
 import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReactPreviewHost";
 import { fetchAuthoritativeAppliedProject, fetchAuthoritativeCurrentBuildProject } from "@/lib/build/fetchAuthoritativeAppliedProject";
@@ -2172,8 +2173,8 @@ export default function ProjectBuilderShell(props: {
           {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
           {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit ? <section aria-label="Saved generation work" className={actionStyles.savedDraft}>
             <div className={actionStyles.savedDraftHeading}>
-              <strong>{savedTasks.length?"Saved draft":"Older drafts"}</strong>
-              <button type="button" onClick={()=>setSavedTaskRefresh(value=>value+1)} disabled={assistantChecking||applyingFileEdit||applyingPlan}>Refresh</button>
+              <strong><ZoeFileGlyph name="file"/>{savedTasks.length?"Saved draft":"Older drafts"}</strong>
+              <button type="button" onClick={()=>setSavedTaskRefresh(value=>value+1)} disabled={assistantChecking||applyingFileEdit||applyingPlan} aria-label="Refresh saved drafts" title="Refresh saved drafts"><ZoeFileGlyph name="refresh"/></button>
             </div>
             {savedTasks.length>0?<select aria-label="Saved generation task" value={savedTaskId} onChange={event=>{setSavedTaskId(event.target.value);setSavedTaskNotice(null);}} disabled={assistantChecking||applyingFileEdit||applyingPlan}>
               {savedTasks.map(task=><option key={task.id} value={task.id}>{task.stagedFileCount} files · {task.sourceVersion===0?"Initial draft":`Revision ${task.sourceVersion}`} · {task.phase==="proposal-ready"?"Proposal ready":task.phase==="verification-pending"?"Build pending":task.phase==="media-pending"?"Media pending":"Incomplete"} · {new Date(task.updatedAt).toLocaleString()}</option>)}
@@ -2182,12 +2183,12 @@ export default function ProjectBuilderShell(props: {
               {shopifyConnectable&&selectedSavedTask.phase==="working"?<ShopifyAgentApproval key={`${props.project.buildProjectId}:${selectedSavedTask.id}:${selectedSavedTask.nextStep}:${selectedSavedTask.updatedAt}`} projectId={props.project.buildProjectId} taskId={selectedSavedTask.id} disabled={savedExecutionState!=="idle"||codeDirty||assistantChecking||applyingFileEdit||applyingPlan}/>:null}
               <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
                 <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!selectedSavedTask.resumable||selectedSavedTask.sourceVersion!==previewSourceVersion||codeDirty||assistantChecking||applyingFileEdit||applyingPlan||Boolean(historySwitch||pendingPlan||hasDeferredAssistantSubmission)}
-                  onClick={()=>void resumeSavedGeneration(selectedSavedTask)}>{selectedSavedTask.phase==="verification-pending"?"Resume verification":selectedSavedTask.sourceVersion===0?"Resume generation and save V1":selectedSavedTask.phase==="proposal-ready"?(autoApplyStyles?"Resume save":"Review saved proposal"):selectedSavedTask.phase==="media-pending"?"Resume media":"Resume generation"}</button>
+                  onClick={()=>void resumeSavedGeneration(selectedSavedTask)}><ZoeFileGlyph name="play"/>{selectedSavedTask.phase==="verification-pending"?"Resume verification":selectedSavedTask.sourceVersion===0?"Resume generation and save V1":selectedSavedTask.phase==="proposal-ready"?(autoApplyStyles?"Resume save":"Review saved proposal"):selectedSavedTask.phase==="media-pending"?"Resume media":"Resume generation"}</button>
                 {process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<button type="button"
                   title="Resume with existing project images and local optimization. Uses normal AI text credits and storage; does not authorize new image generation."
                   disabled={Boolean(pendingWatchHandoff)||!preferencesReady||savedExecutionState===undefined||savedExecutionState==="running"||savedExecutionState==="stopping"||!selectedSavedTask.resumable||selectedSavedTask.sourceVersion!==previewSourceVersion||codeDirty||assistantChecking||applyingFileEdit||applyingPlan||Boolean(historySwitch||pendingPlan||hasDeferredAssistantSubmission)}
                   onClick={()=>void resumeSavedGeneration(selectedSavedTask,true)}>Resume with existing images</button>:null}
-                {selectedSavedTask.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(selectedSavedTask.id)}`} download>Download draft</a>:null}
+                {selectedSavedTask.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(selectedSavedTask.id)}`} download aria-label="Download draft" title="Download draft"><ZoeFileGlyph name="download"/></a>:null}
               </div>
               {process.env.NODE_ENV==="development" && (selectedSavedTask.phase==="working"||selectedSavedTask.phase==="verification-pending")?<span>Existing images: uses normal AI text credits and storage, without new image generation.</span>:null}
               {!selectedSavedTask.resumable?<span>{selectedSavedTask.sourceVersion!==previewSourceVersion?"An older source revision. Download the preserved draft.":"This task cannot continue from the current state. Download the preserved draft."}</span>:null}
@@ -2199,7 +2200,7 @@ export default function ProjectBuilderShell(props: {
               <span>From another source revision. Kept for download only.</span>
               {olderSavedTasks.map(task=><div key={task.id} style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
                 <span>{task.stagedFileCount} file(s) · {task.sourceVersion===0?"Initial draft":`v${task.sourceVersion}`}</span>
-                {task.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(task.id)}`} download>Download draft</a>:null}
+                {task.stagedFileCount>0?<a href={`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/assistant/tasks?operationId=${encodeURIComponent(task.id)}`} download aria-label="Download draft" title="Download draft"><ZoeFileGlyph name="download"/></a>:null}
               </div>)}
             </details>:null}
           </section>:null}

@@ -276,18 +276,20 @@ def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
-        if k=='ingress_signer_image':need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
+        if k in ('ingress_signer_image','retained_ingress_signer_image'):need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
         elif k=='shared_web':shared_web_policy(v)
         elif k=='hosted_renewal':renewal_handoff_policy(v)
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
+    if 'retained_ingress_signer_image' in value:
+        need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and value['hosted_renewal'].get('paired_domains') is True,'RETAINED_INGRESS_POLICY_SCOPE')
     if 'hosted_renewal' in value:
         renewal=value['hosted_renewal'];paired=renewal.get('paired_domains') is True
-        need('ingress_signer_image' in value and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
+        need(('ingress_signer_image' in value or 'retained_ingress_signer_image' in value) and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
         if paired:need(renewal.get('retained_gateway_sha256')==RECOVERED_GATEWAY_SHA256,'RENEWAL_PAIRED_REQUIRES_REVIEWED_RETAINED_GATEWAY')
     return value
 
@@ -372,7 +374,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','shared_web','hosted_renewal') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
@@ -450,6 +452,19 @@ INGRESS_TARGET='/run/zoebuild-admission'
 INGRESS_FLAG='ZOEBUILD_INGRESS_ADMISSION_REQUIRED'
 
 def ingress_ref(policy):return (policy or {}).get('ingress_signer_image')
+def retained_ingress_ref(policy):return (policy or {}).get('retained_ingress_signer_image')
+
+def verify_retained_ingress(c,policy,row):
+    # The already-enrolled signer is NOT a candidate image. Its own immutable
+    # digest, running identity and admission evidence are authoritative; never
+    # pretend its OCI revision is the newly built application revision.
+    ref=retained_ingress_ref(policy)
+    if ref is None:return
+    image=c.inspect(c.D,'image',ref)
+    labels=image.get('Config',{}).get('Labels') or {}
+    need(ref in (image.get('RepoDigests') or []) and image['Id']==row['Image'] and image.get('Os')=='linux' and image.get('Architecture')=='amd64' and re.fullmatch('[a-f0-9]{40}',labels.get('org.opencontainers.image.revision','')),'RETAINED_INGRESS_IMAGE_IDENTITY')
+    need(row['State']['Running'] is True and row['State'].get('Health',{}).get('Status')=='healthy' and ingress_enrolled(row),'RETAINED_INGRESS_NOT_ENROLLED_HEALTHY')
+    proof=ingress_probe(c,ingress_identity(row));need(proof['status']=='open' and not proof['uncertain'],'RETAINED_INGRESS_NOT_READY')
 
 def ingress_mount(path=INGRESS_HOST):
     return {'type':'bind','source':str(path),'target':INGRESS_TARGET,'read_only':True,'bind':{'create_host_path':False}}
@@ -975,6 +990,27 @@ def runtime_policy_selftest():
     verify_shared_web_runtime(row,settings)
     for mutate in (lambda r:r['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live'),lambda r:r['Mounts'][0].update(RW=True),lambda r:r['Mounts'][0].update(Source='/var/lib/zoebuild-deploy/runs')):
         bad=copy.deepcopy(row);mutate(bad);reject(lambda:verify_shared_web_runtime(bad,settings))
+    # Existing paired renewal may retain the already-enrolled signer without
+    # falsely relabeling its immutable image as the new application revision.
+    from types import SimpleNamespace as NS
+    names=['controller/'+x for x in ('production_gateway.py','production_hosted_control.py','production_route_grants.py','publication_http.py')]+['controller/fixture'+str(i)+'.py' for i in range(10)]
+    predecessor={n:'a'*64 for n in names};candidate={n:('b'*64 if i<4 else 'a'*64) for i,n in enumerate(names)}
+    renewal={'bundle_sha256':'c'*64,'compose_sha256':'d'*64,'compatibility':{'schema':1,'predecessor':predecessor,'candidate':candidate,'canonical_transition':'passed','old_controller_revocation_required':True,'paired_domains_require_gateway_upgrade':True},'retained_gateway_sha256':RECOVERED_GATEWAY_SHA256,'paired_domains':True}
+    signer=combined['ingress_signer_image'];retention={'retained_ingress_signer_image':signer,'custom_domains':True,'hosted_renewal':renewal}
+    assert runtime_policy(retention)==retention and ingress_ref(retention) is None and retained_ingress_ref(retention)==signer
+    assert INGRESS_NAME not in app.planned_names(__import__(__name__),{'runtime_policy':retention},'web')
+    assert runtime_environment(retention,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']=='1'
+    for bad in ({'retained_ingress_signer_image':signer},dict(retention,ingress_signer_image=signer),dict(retention,shared_web=settings),dict(retention,custom_domains=False),dict(retention,retained_ingress_signer_image=signer.split('@')[0]+':latest')):reject(lambda:runtime_policy(bad))
+    image={'Id':'sha256:'+'e'*64,'RepoDigests':[signer],'Os':'linux','Architecture':'amd64','Config':{'Labels':{'org.opencontainers.image.revision':'f'*40}}}
+    row={'Id':'1'*64,'Image':image['Id'],'State':{'Running':True,'StartedAt':'start','Health':{'Status':'healthy'}},'RestartCount':0,'Config':{'Env':[INGRESS_FLAG+'=1']},'Mounts':[{'Type':'bind','Source':str(INGRESS_HOST),'Destination':INGRESS_TARGET,'RW':False}]}
+    c=NS(D=[],inspect=lambda *args:image)
+    with patch(__name__+'.ingress_probe',return_value={'status':'open','uncertain':False}) as probe:
+        verify_retained_ingress(c,retention,row);probe.assert_called_once()
+        for bad in (dict(row,Image='other'),dict(row,State={**row['State'],'Running':False}),dict(row,Mounts=[])):reject(lambda:verify_retained_ingress(c,retention,bad))
+        probe.return_value={'status':'closed','uncertain':False};reject(lambda:verify_retained_ingress(c,retention,row))
+        probe.return_value={'status':'open','uncertain':True};reject(lambda:verify_retained_ingress(c,retention,row))
+        image['RepoDigests']=[];reject(lambda:verify_retained_ingress(c,retention,row))
+    print('RETAINED_INGRESS_POLICY_SELF_TEST=PASS (exact image identity, enrolled healthy open gate, no replacement selection, unsafe combinations denied; mocked hosts)')
     print('SHARED_WEB_RUNTIME_POLICY_SELF_TEST=PASS (exact scope, off default, explicit reviewed live mode, overlay, preserved secrets; no host access)')
     print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
 

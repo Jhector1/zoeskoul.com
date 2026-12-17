@@ -12,6 +12,8 @@ export function ProjectCards({projects,locale}:{projects:readonly BuildProjectSu
           {projects.map((project) => {
             const href = `/${locale}/projects/${encodeURIComponent(project.buildProjectId)}`;
             const hasSavedVersion=project.sourceVersion>0;
+            const published=project.publishedSourceVersion;
+            const publicationLabel=published===undefined?"Status unavailable":published===null?"Draft":published===project.sourceVersion?"Published":"Published · changes";
             return (
               <article key={project.buildProjectId} className={styles.card}>
                 <Link href={href} className={styles.cardLink} prefetch={false}>
@@ -27,7 +29,8 @@ export function ProjectCards({projects,locale}:{projects:readonly BuildProjectSu
                       <h2 title={project.title}>{project.title}</h2>
                     </div>
                     <div className={styles.details}>
-                      <span>{hasSavedVersion?`Revision ${project.sourceVersion}`:"No saved revision"}</span>
+                      <span className={styles.publicationStatus} data-published={typeof published==="number"} title={typeof published==="number"?`Committed publication · revision ${published}`:"No confirmed publication"}><span aria-hidden="true"/>{publicationLabel}</span>
+                      <span>{hasSavedVersion?`R${project.sourceVersion}`:"No saved revision"}</span>
                       <time dateTime={project.updatedAt}>{new Date(project.updatedAt).toLocaleDateString(locale === "fr" ? "fr-FR" : locale === "ht" ? "ht-HT" : "en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}</time>
                     </div>
                   </div>

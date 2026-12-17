@@ -4,3 +4,10 @@
 .backdrop { transition: filter 320ms ease-out; }
 .backdrop[data-preview-backdrop="true"] { filter: blur(5px); }
 @media (prefers-reduced-motion: reduce) { .document, .backdrop { transition: none; } }
+
+.loadingState { display:grid; justify-items:center; gap:8px; max-width:340px; padding:12px; color:var(--zb-muted); }
+.loadingState strong { color:var(--zb-text); font-size:13px; font-weight:600; }
+.loadingState p { margin:0; line-height:1.5; overflow-wrap:anywhere; }
+.spinner { display:block; width:26px; height:26px; border:2px solid var(--zb-border); border-top-color:var(--zb-accent, #15803d); border-radius:50%; animation:previewSpin .9s linear infinite; }
+@keyframes previewSpin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .spinner { animation:none; } }

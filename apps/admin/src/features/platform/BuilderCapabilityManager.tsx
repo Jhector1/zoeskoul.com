@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import "./builderBillingPlans.css";
 import { adminApi } from "@/lib/adminApi";
 
 type Switches=Record<string,boolean>;
@@ -43,7 +44,8 @@ export function BuilderCapabilityManager({apiOrigin}:{apiOrigin:string}) {
     <p role="status">{loading?"Loading capability policy…":message}</p>
     {report&&draft&&<>
       <p><small>Active revision: <code>{report.active.id}</code>{!report.publicationAllowed&&" · Read only"}</small></p>
-      <div className="builder-plan-table builder-capability-table"><table><thead><tr><th scope="col">Feature</th><th scope="col">Global</th>{report.plans.map(p=><th scope="col" key={p}>{p}</th>)}</tr></thead><tbody>{report.features.map(f=><tr key={f}><th scope="row">{label(f)}</th><td><input type="checkbox" aria-label={`Global ${label(f)}`} checked={draft.global[f]} disabled={!canEdit} onChange={e=>toggle(null,f,e.target.checked)}/></td>{report.plans.map(p=><td key={p}><input type="checkbox" aria-label={`${p} ${label(f)}`} checked={draft.plans[p][f]} disabled={!canEdit||!draft.global[f]} onChange={e=>toggle(p,f,e.target.checked)}/>{!draft.global[f]&&<small className="builder-capability-off">Blocked</small>}</td>)}</tr>)}</tbody></table></div>
+      <p className="builder-field-hint">For custom domains, enable the global Custom domains switch and the intended plan. Publish the policy to apply it. Provider configuration, a published project and domain verification are still required.</p>
+      <div className="builder-plan-table builder-capability-table"><table><thead><tr><th scope="col">Feature</th><th scope="col">Global</th>{report.plans.map(p=><th scope="col" key={p}>{p}</th>)}</tr></thead><tbody>{report.features.map(f=><tr key={f} className={f==="custom_domain"?"builder-domain-row":undefined}><th scope="row">{label(f)}</th><td><input type="checkbox" aria-label={`Global ${label(f)}`} checked={draft.global[f]} disabled={!canEdit} onChange={e=>toggle(null,f,e.target.checked)}/></td>{report.plans.map(p=><td key={p}><input type="checkbox" aria-label={`${p} ${label(f)}`} checked={draft.plans[p][f]} disabled={!canEdit||!draft.global[f]} onChange={e=>toggle(p,f,e.target.checked)}/>{!draft.global[f]&&<small className="builder-capability-off">Blocked</small>}</td>)}</tr>)}</tbody></table></div>
       <div className="builder-capability-actions">
         <button type="button" className="button button-secondary" disabled={!canEdit||!dirty} onClick={()=>{setDraft(report.active.configuration);setConfirm(false);}}>Discard changes</button>
         <label><input type="checkbox" checked={confirm} disabled={!canEdit||!dirty} onChange={e=>setConfirm(e.target.checked)}/> Confirm publication</label>
