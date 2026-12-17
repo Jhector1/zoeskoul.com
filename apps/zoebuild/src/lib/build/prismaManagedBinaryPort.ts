@@ -24,7 +24,7 @@ import type { ManagedBinaryStoredSnapshot } from "./managedBinaryWorkspace";
 import {assertCommittedManagedBinaryIntents,generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
 import {managedVariantIdentity,assertManagedVariantCatalog,assertManagedVariantPins} from "./managedBinaryVariantPins";
 import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome,type ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
-import {initialWorkspaceOperationId,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
+import {initialOperationAuthorized,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
 import {activeSavedHistoryVersion} from "./activeSavedHistoryVersion";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 import {initialGeneratedProjectTitle} from "./initialGeneratedProjectTitle";
@@ -129,7 +129,7 @@ export function createPrismaManagedBinaryPort(
           // invent or overwrite an existing saved revision for this first commit.
           const initial = await tx.codeProject.findFirst({where:initialWorkspaceWhere({...scope,codeProjectId:project.codeProject.id}),
             select:{creationRequestKey:true}});
-          if (!initial || !initialWorkspaceOperationId(initial.creationRequestKey) || options.agentCommit?.operationId!==`zb:edit:${scope.buildProjectId}:${initialWorkspaceOperationId(initial.creationRequestKey)}`)
+          if (!initial || !options.agentCommit || !await initialOperationAuthorized(tx,{...scope,operationId:options.agentCommit.operationId},initial.creationRequestKey))
             return fail("MANAGED_DB_INITIAL_PROMOTION_SCOPE_INVALID");
         }
         if (workspace.language !== project.codeProject.language) {

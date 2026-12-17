@@ -4,6 +4,7 @@ import {enqueueZoeGenerationSubmission,prepareGenerationSubmission} from "./zoeG
 import {consumeGenerationSubmission,GENERATION_SUBMISSION_KIND} from "./zoeGenerationSubmissionJournal";
 import {openGenerationGrant,sealGenerationGrant} from "./zoeDurableGenerationGrant";
 import {claimZoeAgentExecution} from "./zoeAgentExecution";
+import {initialRetryBody} from "./initialBuildGenerationAuthority";
 const operationUuid="12345678-1234-4234-8234-123456789abc",clientTurnId="12345678-1234-4234-8234-123456789abd";
 const input={userId:"owner",projectId:"project",operationUuid,clientTurnId,sourceVersion:5,sessionHash:"a".repeat(64),funding:"paid" as const,body:{prompt:" build a shop ",baseVersion:5,conversation:[],autoContinue:false}};
 const key=Buffer.alloc(32,7);
@@ -84,4 +85,28 @@ it("refuses missing, closed or widened saved-repair provenance before writes",as
   await expect(enqueueZoeGenerationSubmission(f.client,{...input,body:{...input.body,savedRepair:{savedVersion:5,paths}}})).rejects.toThrow("GENERATION_SUBMISSION_STALE");
   expect(f.chat).not.toHaveBeenCalled();expect(f.create).not.toHaveBeenCalled();
  }
+});
+
+
+it("admits an initial build follow-up and preserves its frozen context without replacing the homepage receipt",async()=>{
+ const first={...input,sourceVersion:0,clientTurnId:operationUuid,funding:"free_generation" as const,body:{prompt:"Build an inventory app",baseVersion:0,conversation:['hello','What would you like to build?'],previousInstructions:["hello"],autoApplyVerified:false}};
+ const f=fixture();
+ const initial=prepareGenerationSubmission(first);
+ const oldKey="zb:initial:v1:12345678-1234-4234-8234-123456789abe";
+ const tx={...f.tx,$queryRaw:vi.fn(async()=>[{currentVersion:0,meta:{}}]),codeProject:{findFirst:vi.fn(async()=>({creationRequestKey:oldKey}))},buildRun:{...f.tx.buildRun,findMany:vi.fn(async()=>[])}};
+ const client={$transaction:async(fn:(v:typeof tx)=>Promise<unknown>)=>fn(tx)} as unknown as PrismaClient;
+ expect(initial.grant.body).toMatchObject({initialGeneration:true,autoContinue:true,autoApplyVerified:true});
+ expect(await enqueueZoeGenerationSubmission(client,first)).toEqual({executionId:operationUuid,submissionStatus:"queued"});
+ const row=f.rows.get(initial.scope.rowId)!;expect(row.provider).toBe("zoebuild-initial-generation-v1");
+ const m=row.meta as Record<string,unknown>;expect(openGenerationGrant(initial.scope,m.retryContextGrant,{activeKeyId:"v1",keys:{v1:key}}).body).toEqual(initial.grant.body);
+ const retryScope={ownerId:first.userId,buildProjectId:first.projectId,operationId:first.operationUuid};
+ const request={operationId:first.operationUuid,prompt:first.body.prompt};
+ expect(initialRetryBody(retryScope,request,m,"free_generation")).toEqual(initial.grant.body);
+ expect(()=>initialRetryBody(retryScope,request,m,"paid")).toThrow("INITIAL_RETRY_CONTEXT_INVALID");
+ expect(()=>initialRetryBody(retryScope,{...request,prompt:"Changed request"},m,"free_generation")).toThrow("INITIAL_RETRY_CONTEXT_INVALID");
+ expect(initialRetryBody(retryScope,request,{},"free_generation")).toMatchObject({conversation:[],previousInstructions:[],autoApplyVerified:true,initialGeneration:true});
+ expect(await enqueueZoeGenerationSubmission(client,first)).toEqual({executionId:operationUuid,submissionStatus:"queued"});
+ expect(f.create).toHaveBeenCalledOnce();expect(f.chat).toHaveBeenCalledOnce();
+ await expect(enqueueZoeGenerationSubmission(client,{...first,body:{...first.body,prompt:"different"}})).rejects.toThrow("GENERATION_SUBMISSION_CONFLICT");
+ expect(()=>prepareGenerationSubmission({...first,clientTurnId})).toThrow("GENERATION_SUBMISSION_INVALID");
 });

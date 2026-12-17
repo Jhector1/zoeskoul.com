@@ -50,7 +50,7 @@ describe("durable generation status polling",()=>{
 describe("private initial application presentation",()=>{
   it("never presents the internal zero head as a saved version",()=>{
     expect(initialApplicationPresentation({sourceVersion:0,executionState:"idle"})).toEqual({
-      header:"Creating your application",activity:"Preparing application…",recoveryNotice:null,
+      header:"New project",activity:"Ready when you are",recoveryNotice:null,
     });
     expect(JSON.stringify(initialApplicationPresentation({sourceVersion:0,executionState:"idle"}))).not.toMatch(/Version 0|V0/);
     expect(initialApplicationPresentation({sourceVersion:1,executionState:"idle"}).header).toBe("Revision 1");
@@ -99,7 +99,7 @@ it("does not claim automatic recovery when the retained task is idle",()=>{
   });
   it("does not conceal Stop or claim an idle operation is waiting",()=>{
     expect(initialApplicationPresentation({sourceVersion:0,executionState:"stopping",executionStage:"waiting-authorization"}).activity).toBe("Stopping generation…");
-    expect(initialApplicationPresentation({sourceVersion:0,executionState:"idle",executionStage:"waiting-authorization"}).activity).toBe("Preparing application…");
+    expect(initialApplicationPresentation({sourceVersion:0,executionState:"idle",executionStage:"waiting-authorization"}).activity).toBe("Ready when you are");
   });
   it("preserves the positive saved revision presentation",()=>{
     expect(initialApplicationPresentation({sourceVersion:1,executionState:"running",executionStage:"waiting-authorization"}).header).toBe("Revision 1");

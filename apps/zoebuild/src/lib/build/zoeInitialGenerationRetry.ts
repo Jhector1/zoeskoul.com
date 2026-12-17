@@ -3,7 +3,7 @@ import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {acquireZoeGenerationOwnership} from "@zoeskoul/db/zoe-generation-ownership";
 import {readGenerationAuthority} from "@zoeskoul/db/zoe-generation-authority";
 import {isZoeOperationUuid,requireZoeAiBillingOperationId} from "./aiBillingOperationIdentity";
-import {INITIAL_GENERATION_KIND,initialGenerationIdentity,readInitialGenerationRequest,readRecoverableInitialBuildGeneration} from "./initialBuildGenerationAuthority";
+import {INITIAL_GENERATION_KIND,initialGenerationIdentity,initialRetryBody,readInitialGenerationRequest,readRecoverableInitialBuildGeneration} from "./initialBuildGenerationAuthority";
 import {GENERATION_GRANT_TTL,sealGenerationGrant,type GenerationGrant} from "./zoeDurableGenerationGrant";
 import {ZoeGenerationSubmissionError} from "./zoeGenerationSubmission";
 
@@ -23,7 +23,7 @@ export async function retryInitialGeneration(client:PrismaClient,input:Input){
   try{
     await ownership.check();
     return await client.$transaction(async tx=>{
-      const owner=await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${input.projectId} AND c."ownerId"=${input.userId} AND c."archivedAt" IS NULL AND b.status='draft' AND b."stackId"='tanstack-start-v1' AND c."currentVersion"=0 AND c."creationRequestKey"=${`zb:initial:v1:${input.operationUuid}`} FOR UPDATE OF b FOR SHARE OF c`;
+      const owner=await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${input.projectId} AND c."ownerId"=${input.userId} AND c."archivedAt" IS NULL AND b.status='draft' AND b."stackId"='tanstack-start-v1' AND c."currentVersion"=0 AND starts_with(c."creationRequestKey",'zb:initial:v1:') FOR UPDATE OF b FOR SHARE OF c`;
       if(owner.length!==1)throw new ZoeGenerationSubmissionError("GENERATION_SUBMISSION_STALE");
       if(await readGenerationAuthority(tx,{userId:input.userId,sessionHash:input.sessionHash})!=="active")throw conflict();
       // A retransmission of the same command cannot enqueue a second attempt
@@ -37,6 +37,8 @@ export async function retryInitialGeneration(client:PrismaClient,input:Input){
       if(active)throw new ZoeGenerationSubmissionError("GENERATION_SUBMISSION_ACTIVE");
       const checkpoint=await tx.zoeBuildAgentCheckpoint.findFirst({where:{buildProjectId:input.projectId,userId:input.userId,operationId},select:{operationId:true}});
       if(checkpoint)throw conflict();
+      const otherQueue=await tx.buildRun.findFirst({where:{buildProjectId:input.projectId,operation:"generate",status:"queued",provider:INITIAL_GENERATION_KIND,id:{not:initialGenerationIdentity(input.userId,{operationId:input.operationUuid,prompt:""}).runId}},select:{id:true}});
+      if(otherQueue)throw new ZoeGenerationSubmissionError("GENERATION_SUBMISSION_ACTIVE");
       const queued=await readInitialGenerationRequest(tx,scope,"queued");
       const consumed=queued?null:await readInitialGenerationRequest(tx,scope,"succeeded");
       const retained=queued??consumed;
@@ -53,9 +55,9 @@ export async function retryInitialGeneration(client:PrismaClient,input:Input){
       // fresh explicit command may queue a new execution epoch for it.
       if(consumed&&!(await readRecoverableInitialBuildGeneration(tx,{...scope,funding:input.funding})))throw conflict();
       const identity=initialGenerationIdentity(input.userId,retained.request);
-      const grant=sealGenerationGrant({rowId:identity.runId,userId:input.userId,projectId:input.projectId,operationId,sourceVersion:0},{sessionHash:input.sessionHash,funding:input.funding,expiresAt:Date.now()+GENERATION_GRANT_TTL,recoveries:0,route:"intent",body:{prompt:retained.request.prompt,baseVersion:0,previousInstructions:[],conversation:[],autoContinue:true,autoApplyVerified:true,initialGeneration:true}});
+      const grant=sealGenerationGrant({rowId:identity.runId,userId:input.userId,projectId:input.projectId,operationId,sourceVersion:0},{sessionHash:input.sessionHash,funding:input.funding,expiresAt:Date.now()+GENERATION_GRANT_TTL,recoveries:0,route:"intent",body:initialRetryBody(scope,retained.request,retained.meta,input.funding)});
       await ownership.check();
-      const changed=await tx.buildRun.updateMany({where:{id:identity.runId,buildProjectId:input.projectId,provider:INITIAL_GENERATION_KIND,operation:"generate",status:queued?"queued":"succeeded",errorCode:null,meta:{equals:retained.meta}},data:{status:"queued",completedAt:null,summary:null,meta:{...identity.meta,queueExecutionId:input.executionId,continuationGrant:grant} as Prisma.InputJsonValue}});
+      const changed=await tx.buildRun.updateMany({where:{id:identity.runId,buildProjectId:input.projectId,provider:INITIAL_GENERATION_KIND,operation:"generate",status:queued?"queued":"succeeded",errorCode:null,meta:{equals:retained.meta}},data:{status:"queued",completedAt:null,summary:null,meta:{...identity.meta,...(typeof retainedMeta.submissionSha256==="string"?{submissionSha256:retainedMeta.submissionSha256,retryContextGrant:retainedMeta.retryContextGrant}:{}),queueExecutionId:input.executionId,continuationGrant:grant} as Prisma.InputJsonValue}});
       if(changed.count!==1)throw conflict();
       await ownership.check();
       return {executionId:input.executionId,submissionStatus:"queued" as const};

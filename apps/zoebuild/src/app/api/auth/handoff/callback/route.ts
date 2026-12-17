@@ -35,6 +35,15 @@ export async function GET(request: NextRequest) {
         const session = await readBuilderSession(candidate);
         if (session.authenticated && session.user?.id) {
           sessionToken = candidate;
+          // A successfully authenticated login is enough to request Free.
+          // A billing outage must not invalidate a valid session: the existing
+          // authenticated page-entry path retries the same idempotent grant.
+          try {
+            const {activateV1FreeAccountForVerifiedLogin}=await import("@/lib/billing/v1FreeChatPresentation");
+            await activateV1FreeAccountForVerifiedLogin(session.user.id);
+          } catch {
+            console.warn("[zoebuild-auth] Free allowance confirmation deferred");
+          }
         } else {
           failure = "session_unavailable";
           await revokeBuilderSession(candidate);

@@ -41,7 +41,7 @@ function canonicalAttempt(scope:Scope,snapshotSha256:string,purpose:"verificatio
 /** Re-read the exact authenticated private project and saved revision at every
  * asynchronous boundary. Attempt IDs, signed tickets and journals separately
  * authorize compiler, database and runtime operations. */
-export async function readStandaloneDraftProject(client:Pick<PrismaClient,"buildProject"|"codeProject"|"buildRun">,scope:Scope,env:Env=process.env):Promise<boolean>{
+export async function readStandaloneDraftProject(client:Pick<PrismaClient,"buildProject"|"codeProject"|"buildRun"|"zoeBuildChatMessage">,scope:Scope,env:Env=process.env):Promise<boolean>{
  if(!standaloneDraftEnabled(scope,env))return false;
  if(scope.sourceVersion===0&&!await (await import("./initialWorkspaceAuthority")).readActiveInitialWorkspaceExecution(client,{ownerId:scope.ownerId,buildProjectId:scope.projectId}))return false;
  const row=await client.buildProject.findFirst({where:{id:scope.projectId,stackId:"tanstack-start-v1",status:"draft",codeProject:{ownerId:scope.ownerId,visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:scope.sourceVersion}},select:{id:true}});

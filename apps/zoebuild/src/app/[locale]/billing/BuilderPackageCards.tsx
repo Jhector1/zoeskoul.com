@@ -88,8 +88,9 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
   }catch{setConfirmationStatus(review.direction==="downgrade"?"Downgrade outcome not confirmed. Refresh billing; do not submit another schedule.":"Upgrade outcome not confirmed. Check billing status; do not submit another payment.");}
   finally{setConfirming(false);setReview(null);}
  };
- const freeMonthlyUnits=freeOffer&&/^[1-9][0-9]{0,18}$/.test(freeOffer.monthlyUnits)&&BigInt(freeOffer.monthlyUnits)<=9223372036854775807n?freeOffer.monthlyUnits:null;
- const storageOffer=freeOffer?.storageBytes;
+ const freeOfferUnits=freeOffer?.monthlyUnits??freeStatus?.monthlyUnits;
+ const freeMonthlyUnits=freeOfferUnits&&/^[1-9][0-9]{0,18}$/.test(freeOfferUnits)&&BigInt(freeOfferUnits)<=9223372036854775807n?freeOfferUnits:null;
+ const storageOffer=freeOffer?.storageBytes??freeStatus?.storageBytes;
  const validFreeStorage=(value:string|undefined)=>!!value&&/^[1-9][0-9]{0,18}$/.test(value)&&BigInt(value)<=9223372036854775807n;
  const freeStorage=validFreeStorage(storageOffer)?storageOffer:null;
  const issuedStorage=freeStatus?.kind==="active"&&validFreeStorage(freeStatus.storageBytes)?freeStatus.storageBytes:null;
@@ -126,7 +127,7 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
       <div className="space-y-1 text-xs font-normal">{freeMonthlyUnits?<p>{formatCustomerCredits(freeMonthlyUnits,locale)} AI credits / month</p>:loading?<ZoeBuildSkeleton/>:<p className="opacity-70">Monthly allowance unavailable</p>}{freeStorage?<p>{formatNativeStorageBytes(freeStorage)} storage</p>:<p className="opacity-70">Storage allowance unavailable</p>}<p>No payment required</p></div>
       {freeStatus?.kind==="active"&&freeMonthlyUnits!==null&&freeStatus.monthlyUnits!==freeMonthlyUnits&&<p className="text-xs opacity-70">Your existing {formatCustomerCredits(freeStatus.monthlyUnits,locale)}-credit allowance remains active until renewal.</p>}
       {issuedStorage&&freeStorage&&issuedStorage!==freeStorage&&<p className="text-xs opacity-70">Your existing {formatNativeStorageBytes(issuedStorage)} storage allowance remains active until renewal.</p>}
-      <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":currentPackageKey?"Free eligibility is checked after verified paid funding ends.":"Free chat is not available yet."}</p>
+      <p className="text-xs opacity-70">{freeStatus?.kind==="active"?"Free allowance active":freeStatus?.kind==="eligible"?"Monthly allowance activation pending":currentPackageKey?"Free eligibility is checked after verified paid funding ends.":"Free activates automatically when you sign in. Your allowance could not be confirmed; refresh billing or contact support if this continues."}</p>
      </>:loading?<div aria-label="Loading pricing" role="status"><ZoeBuildSkeleton/></div>:plan?<>
       <p className="text-lg font-medium tabular-nums">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}<span className="text-xs font-normal opacity-70"> /mo</span></p>
       <div className="space-y-1 text-xs font-normal"><p>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} storage</p></div>
@@ -147,7 +148,7 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
      canCancelToFree?<div className="mt-auto space-y-1"><button type="button" disabled={checkoutBusy||confirming||pending!==null} onClick={()=>void onManageSubscription?.()} className="min-h-9 w-full rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">Switch to Free at renewal</button><p className="text-xs opacity-70">Cancel in the billing portal. Existing files are retained; paid features and additional capacity can end with the subscription.</p></div>:
      isFree&&cancellationScheduled&&currentPackageKey?<p role="status" className="mt-auto text-xs opacity-70">Cancellation scheduled. Free eligibility is checked after the paid period and unsettled funding end.</p>:
      canReview?<button type="button" disabled={pending!==null||confirming||Boolean(confirmationStatus)} aria-haspopup="dialog" onClick={event=>void openReview(key,event.currentTarget)} className="mt-auto min-h-9 rounded-lg border border-current/15 px-2 text-xs disabled:opacity-60">{pending===key?"Checking…":upgrade?"Review upgrade":"Review downgrade"}</button>:
-     <button type="button" disabled className={`mt-auto min-h-9 rounded-lg border px-2 text-xs ${isCurrent?"border-emerald-700 bg-emerald-700 text-white":"border-current/15 opacity-60"}`}>{isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(freeStatus?"Start in chat":"Coming soon"):"Choose plan"}</button>}
+     <button type="button" disabled className={`mt-auto min-h-9 rounded-lg border px-2 text-xs ${isCurrent?"border-emerald-700 bg-emerald-700 text-white":"border-current/15 opacity-60"}`}>{isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"}</button>}
     </article>;
    })}
   </div>

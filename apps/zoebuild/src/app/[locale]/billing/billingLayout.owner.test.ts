@@ -92,10 +92,18 @@ describe("V1 subscription package presentation",()=>{
   expect(cards).not.toContain("BUILDER_FREE_MONTHLY_UNITS");
   expect(cards).toContain("Monthly allowance unavailable");
   expect(cards).toContain('AI chat · Fast model only');
-  expect(cards).toContain('Free chat is not available yet.');
-  expect(cards).toContain('isFree?(freeStatus?"Start in chat":"Coming soon"):"Choose plan"');
+  expect(cards).toContain('Free activates automatically when you sign in.');
+  expect(cards).not.toContain('Free chat is not available yet.');
+  expect(cards).toContain('isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"');
   expect(cards).toContain('<button type="button" disabled');
   expect(cards).not.toContain('/api/billing/checkout');
+ });
+ it("uses the independent credit ledger to confirm Free without Stripe verification",()=>{
+  const page=read("BuilderBillingClient.tsx"),wallet=read("AiCreditsPanel.tsx");
+  expect(page).toContain('const freeStatus=verification?.subscriptionActive===true||returnState==="success"?null:ledgerFreeStatus;');
+  expect(page).toContain("onFreeAccount={setLedgerFreeStatus}");
+  expect(wallet).toContain("onFreeAccount?.(data.freeAccount??null)");
+  expect(wallet).toContain("onFreeAccount?.(null)");
  });
  it("highlights only a verified current Free or paid package in green",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");
@@ -104,7 +112,7 @@ describe("V1 subscription package presentation",()=>{
   expect(cards).toContain("data-current-plan={isCurrent}");
   expect(cards).toContain("border-emerald-500/50 bg-emerald-500/10");
   expect(cards).toContain("bg-emerald-700 text-white");
-  expect(cards).toContain('isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(freeStatus?"Start in chat":"Coming soon"):"Choose plan"');
+  expect(cards).toContain('isCurrent?"Current plan":isScheduled?"Scheduled plan":isFree?(currentPackageKey?"Available after paid period":freeStatus?.kind==="eligible"?"Activating automatically":"Account check required"):"Choose plan"');
  });
  it("allows a mode-matched verified upgrade confirmation, never a new checkout",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");

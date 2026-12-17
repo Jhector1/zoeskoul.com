@@ -1,14 +1,28 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),read:vi.fn(),fund:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),loginAccess:vi.fn(),read:vi.fn(),fund:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
+vi.mock("@/lib/build/buildAccessSnapshot",()=>({loadBuildAccessSnapshot:m.loginAccess}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.read,fundBuilderFreeMonth:m.fund}));
-import {loadOrActivateV1FreeAccount} from "./v1FreeChatPresentation";
+import {loadOrActivateV1FreeAccount,activateV1FreeAccountForVerifiedLogin} from "./v1FreeChatPresentation";
 beforeEach(()=>{vi.resetAllMocks();m.access.mockResolvedValue({userId:"free",entitlements:[]});m.read.mockResolvedValue({kind:"active",availableUnits:"49995",monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00.000Z"});});
 const eligible={kind:"eligible",availableUnits:null,monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00.000Z"};
 const active={...eligible,kind:"active",availableUnits:"50000"};
 describe("Free dashboard presentation and automatic activation",()=>{
+ it("uses the same monthly funding at verified login, before the browser has its cookie",async()=>{
+  m.loginAccess.mockResolvedValue({userId:"free",entitlements:[]});
+  m.read.mockResolvedValueOnce(eligible).mockResolvedValueOnce(active);
+  expect(await activateV1FreeAccountForVerifiedLogin("free")).toEqual(active);
+  expect(m.loginAccess).toHaveBeenCalledWith("free");expect(m.access).not.toHaveBeenCalled();expect(m.fund).toHaveBeenCalledTimes(1);
+  expect(await activateV1FreeAccountForVerifiedLogin("free")).toMatchObject({kind:"active"});expect(m.fund).toHaveBeenCalledTimes(1);
+ });
+ it("does not fund a missing, different, or paid login owner",async()=>{
+  expect(await activateV1FreeAccountForVerifiedLogin("")).toBeNull();
+  m.loginAccess.mockResolvedValue({userId:"other",entitlements:[]});expect(await activateV1FreeAccountForVerifiedLogin("free")).toBeNull();
+  m.loginAccess.mockResolvedValue({userId:"free",entitlements:["build_ai_generate"]});expect(await activateV1FreeAccountForVerifiedLogin("free")).toBeNull();
+  expect(m.read).not.toHaveBeenCalled();expect(m.fund).not.toHaveBeenCalled();
+ });
  it("allocates through the shared ledger on authenticated first entry and rereads the grant",async()=>{
   m.read.mockResolvedValueOnce(eligible).mockResolvedValueOnce(active);
   expect(await loadOrActivateV1FreeAccount("free")).toEqual(active);

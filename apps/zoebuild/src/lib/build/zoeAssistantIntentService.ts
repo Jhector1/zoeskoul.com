@@ -3,6 +3,7 @@ import {observeOwnedDevelopmentDatabaseBinding} from "./zoeDatabaseAllocationBin
 import {requestProjectDatabaseBrowser} from "./projectDatabaseBrowserClient";
 import {DATABASE_RECORD_CANCEL,databaseRecordProposalReply} from "./zoeDatabaseRecordProposal";
 import {createZoeConversationTransport} from "./zoeConversationTransport";
+import {initialBuildHasPriorWork} from "./initialWorkspaceAuthority";
 import {isExplicitDatabaseRecordRequest,isExplicitDatabaseRecordConfirmation,parseExplicitDatabaseRecord,parseExplicitDatabaseRecordConfirmation,databaseRecordOutcomeText} from "./zoeDatabaseRecordCommand";
 import {checkV1DatabaseAuthoring} from "@/lib/billing/v1DatabaseAuthoringAccess";
 import {generalNativeMediaPlacementEnabled} from "./creditMediaDeploymentPolicy";
@@ -81,7 +82,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
   if (!access.userId) return result(requestId, {ok:false, code:"BUILD_AUTH_REQUIRED"}, 401);
   const freeFunding = access.entitlements.length===0;
   const {buildProjectId} = await ctx.params;
-  const limit = await rateLimit(`zoebuild-intent:${access.userId}:${buildProjectId}`,
+  const limit = await rateLimit(`zoebuild-intent:${access.userId}`,
     {bucket:"zoebuild-intent", limit:12, window:"1 m"}).catch(() => null);
   if (!limit) return result(requestId, {ok:false, code:"BUILD_SERVICE_UNAVAILABLE"}, 503);
   if (!limit.ok) return result(requestId, {ok:false, code:"BUILD_RATE_LIMITED"}, 429);
@@ -118,12 +119,13 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
   if((body?.initialGeneration!==undefined&&body.initialGeneration!==true)||
     ((baseVersion===0)!==initialLaunch)||
     (initialLaunch&&(!continueRequested||baseVersion!==0||!isZoeOperationUuid(initialOperation)||
-      initialOperation!==initialOperation.toLowerCase()||previous.length!==0||suppliedConversation.length!==0)))
+      initialOperation!==initialOperation.toLowerCase())))
     return result(requestId,{ok:false,code:"BUILD_INITIAL_GENERATION_INVALID"},400);
   if(!continueRequested)return result(requestId,{ok:false,code:"GENERATION_SUBMISSION_COMMAND_REQUIRED"},409);
   let execution:Awaited<ReturnType<typeof claimZoeAgentExecution>>|undefined;
   let retained:Promise<unknown>|undefined;
   let handedToEdit=false;
+  let initialConversationCompleted=false;
   let waitingForAuthorization=false;
   let authorityUnavailable=false;
   let phase:ZoeIntentFailurePhase="project";
@@ -145,6 +147,10 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       const admission=await acquireGenerationAdmission(req,{rowId:executionId,userId,projectId:buildProjectId,operationId:editOperationId,sourceVersion:project.sourceVersion,route:"intent",body:body!,funding:freeFunding?"free_generation":"paid"});
       execution=await claimZoeAgentExecution({client:prisma,userId:userId,buildProjectId,executionId,sourceVersion:project.sourceVersion,operationId:editOperationId,continuationRequested:true,autoApplyRequested:applyRequested,...admission,...(connectorResume?{connectorHandoff:connectorResume}:{}),...(initialLaunch&&initialOperation?{initialGeneration:{operationId:initialOperation,prompt,funding:freeFunding?"free_generation":"paid"}}:{})});
       await execution.check();
+      if(initialLaunch){
+        const settled=await execution.readInitialAnswer();
+        if(settled){initialConversationCompleted=true;return result(requestId,{ok:true,intent:{action:"answer",pagePath:"none",provider:"",reply:""},storedReply:settled});}
+      }
     }
     const standaloneScope={ownerId:userId,projectId:buildProjectId,sourceVersion:project.sourceVersion};
     const existingStandaloneApplication=await readStandaloneApplicationIdentity(prisma,standaloneScope);
@@ -152,6 +158,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       await execution?.check();
       const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true}).catch(error=>{authorityUnavailable=true;throw error;});
       if(fresh.userId!==userId||(fresh.entitlements.length===0)!==freeFunding)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+      if(initialLaunch&&editOperationId&&await initialBuildHasPriorWork(prisma,{ownerId:userId,buildProjectId,operationId:editOperationId}))return result(requestId,{ok:false,code:"BUILD_INITIAL_WORK_RETAINED",message:"Your earlier build is preserved. Resume it from Saved generation work before starting a different build. You can still chat with Zoé without credits."},409);
       const permission=freeFunding?await authorizeV1FreeTextOperation(fresh,"edit"):null;
       const denial=freeFunding?(permission?.kind==="denied"?permission:null):(await checkV1Feature(userId,"ai_edit")??(!resolveBuildAccess(fresh).canEditWithAi?{code:"BUILD_AI_EDIT_NOT_ENTITLED",status:403}:null));
       if(denial)return result(requestId,{ok:false,code:denial.code,message:"Your current plan does not authorize this edit. You can still chat without credits. No source was changed."},denial.status);
@@ -195,7 +202,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       return receipt.ok?result(requestId,{ok:true,storedReply}):result(requestId,{ok:false,code:receipt.code,message:receipt.text,storedReply},409);
     };
     const finishReadOnlyAnswer=async(intent:Pick<ZoeSemanticIntent,"action"|"pagePath"|"provider"|"reply">)=>{
-      if(!execution||!binding||initialLaunch)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+      if(!execution||!binding)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
       const url=new URL(req.url);url.pathname=url.pathname.replace(/\/intent$/,"/answer");
       const headers=new Headers(req.headers);headers.delete("content-length");headers.set("Content-Type","application/json");headers.set("Accept","text/event-stream");
       const answerRequest=new Request(url,{method:"POST",headers,body:JSON.stringify({prompt,baseVersion,conversation:suppliedConversation})});
@@ -211,6 +218,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       const fresh=await loadCurrentBuildAccessSnapshot(answerRequest,{requireAuthority:true}).catch(error=>{authorityUnavailable=true;throw error;});
       if(fresh.userId!==userId)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
       const storedReply=await execution!.appendAnswer(text);
+      if(initialLaunch)initialConversationCompleted=true;
       return result(requestId,{ok:true,intent,storedReply});
     };
     if(mediaScope){
@@ -270,13 +278,13 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       }
     }
 
-    const paths = project.workspace.nodes.filter(node => node.kind === "file")
+    const paths = project.sourceVersion===0?[]:project.workspace.nodes.filter(node => node.kind === "file")
       .map(node => pathOf(project.workspace.nodes, node.id)).slice(0, 75);
-    const sourceEvidence = selectZoeAssistantSourceEvidence(project.workspace, project.activePath);
-    const aiEditAllowed=freeFunding ? (await authorizeV1FreeTextOperation(access,"edit")).kind !== "denied" : resolveBuildAccess(access).canEditWithAi;
+    const sourceEvidence = project.sourceVersion===0?null:selectZoeAssistantSourceEvidence(project.workspace, project.activePath);
+    const aiEditAllowed=freeFunding ? await authorizeV1FreeTextOperation(access,"edit").then(v=>v.kind!=="denied").catch(()=>false) : resolveBuildAccess(access).canEditWithAi;
     const standaloneDraftAvailable=project.stackId==="tanstack-start-v1"&&project.status==="draft"&&await readStandaloneDraftProject(prisma,standaloneScope);
     const capabilityEvidence = {...await resolveZoeCapabilityReality({ownerId:userId,buildProjectId,project,aiEditAllowed}),
-      managedPostgresqlDraft:standaloneDraftAvailable?"supported-private-source-draft; subscription authorization checked before execution":"unavailable",existingStandaloneApplication,databaseAuthoringAllowed:!(await checkV1DatabaseAuthoring(access))};
+      managedPostgresqlDraft:standaloneDraftAvailable?"supported-private-source-draft; subscription authorization checked before execution":"unavailable",existingStandaloneApplication,databaseAuthoringAllowed:await checkV1DatabaseAuthoring(access).then(v=>!v).catch(()=>false)};
     const databaseProposalAvailable=Boolean(mediaScope&&existingStandaloneApplication&&aiEditAllowed&&capabilityEvidence.databaseAuthoringAllowed);
     phase="transport_setup";
     const transport=createZoeConversationTransport();
@@ -334,6 +342,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       schemaName: "ZoeSemanticIntentV1", responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable),
       system: [
         "You are Zoé, an assistant working in the authorized active ZoeBuild project.",
+        "Before the first saved application, greetings, general questions, brainstorming, and discussions are answer or clarify actions. Only an explicit implementation request starts a build. Use earlier conversation to understand the request; no saved application exists at sourceVersion zero.",
         ZOE_CAPABILITY_CONVERSATION_POLICY,
         ZOE_NATURAL_CONVERSATION_POLICY,
         "Distinguish an application's visual content requirements from a separate media provider operation. A request to build a store, website or application with product images, photos, illustrations, icons or hero imagery is an ordinary source edit when the user does not require a standalone media deliverable. For a complete application select edit with pagePath=none and conversationMode=act. The authorized project agent may use its metered image-generation tool as part of the requested application when appropriate; do not infer a separate billable image request from the application's visual requirements or ask for unnecessary clarification. Respect instructions to avoid paid images.",
@@ -471,7 +480,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       const storedReply=await execution.appendAnswer(formatOwnedProjectFileInventory(page));
       return result(requestId,{ok:true,intent,storedReply});
     }
-    if(execution&&binding&&intent.action==="answer"&&!initialLaunch)return finishReadOnlyAnswer(intent);
+    if(execution&&binding&&intent.action==="answer")return finishReadOnlyAnswer(intent);
     if(mediaScope&&videoPlacementEnabled&&intent.action==="place_video"&&intent.placementAssetId&&(intent.placementUsage==="video-inline"||intent.placementUsage==="video-background")){
       await checkMediaExecution();
       try{
@@ -514,16 +523,21 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     if(execution&&(req.signal.aborted||durableGenerationBinding(req))){
       // A supervisor has no browser to consume a semantic response. Preserve
       // the existing presentation-only Shopify/clarification interaction.
-      let message="This operation does not yet have an independent execution handler. No follow-on action was dispatched; your saved application is unchanged.";
+      let message=initialLaunch?"There is no saved application yet. Tell Zoé what you want to build, or ask a question.":"This action is not available in the current project. Your saved application has not changed.";
+      if(intent.action==="generate_image"||intent.action==="edit_image"||intent.action==="generate_video")message=initialLaunch?"Standalone media generation in a new project is not available before the first application is saved. We can discuss the media or start building the application first.":"This media request could not be started. No new media was created.";
+      if(intent.action==="place_image"||intent.action==="place_video")message="Media placement needs a saved application and an available asset. No source was changed.";
+      if(intent.action==="file_inventory")message="There is no saved application file inventory yet.";
         if(intent.action==="full_rebuild")message="Full replacement is not yet available through verified generation. Your saved application and its data are unchanged. You can request a non-destructive edit instead.";
       if(intent.action==="clarify"){
         const question=intent.reply.trim();message=question||"Please clarify the application requirements.";
-        if(!initialLaunch&&question&&intent.clarificationChoices?.length){try{message=makeZoeChatInteraction({type:"clarification",projectId:buildProjectId,question,choices:intent.clarificationChoices});}catch{/* retain plain question */}}
+        if(question&&intent.clarificationChoices?.length){try{message=makeZoeChatInteraction({type:"clarification",projectId:buildProjectId,question,choices:intent.clarificationChoices});}catch{/* retain plain question */}}
       }else if(intent.action==="provider_settings"){
         const known=resolveZoeSelectedProvider(intent.provider);
         if(known?.kind==="provider"&&connectorAuthorizationRegistry.get(known.providerId))message=makeZoeChatInteraction({type:"connector",projectId:buildProjectId,connectorIds:[known.providerId],executionId:null});
       }
-      await execution.appendReply(message);
+      const storedReply=initialLaunch?await execution.appendAnswer(message):await execution.appendReply(message);
+      if(initialLaunch)initialConversationCompleted=true;
+      return result(requestId,{ok:true,intent,storedReply});
     }
     return result(requestId, {ok:true, intent});
     }finally{if(!classificationSucceeded)await persistStep("failed");}
@@ -554,7 +568,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
   const work=(async()=>{
     let succeeded=false;
     try{
-      const response=await classify();succeeded=response.ok&&(!initialLaunch||handedToEdit);
+      const response=await classify();succeeded=response.ok&&(!initialLaunch||handedToEdit||initialConversationCompleted);
       if(execution&&!response.ok&&!retained){
         const payload=await response.clone().json().catch(()=>null) as {message?:string;code?:string;storedReply?:unknown}|null;
         if(!payload?.storedReply){

@@ -66,10 +66,9 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
     if(sourceVersion===0&&!scope.initialGeneration){
       // A resumed initial task must be the original consumed request AND have
       // a retained checkpoint. Never grant a new paid edit against a zero head.
-      const {initialWorkspaceOperationId,initialWorkspaceWhere}=await import("./initialWorkspaceAuthority");
+      const {initialOperationAuthorized,initialWorkspaceWhere}=await import("./initialWorkspaceAuthority");
       const row=await tx.codeProject.findFirst({where:initialWorkspaceWhere({ownerId:userId,buildProjectId}),select:{creationRequestKey:true}});
-      const id=initialWorkspaceOperationId(row?.creationRequestKey);
-      if(!id||requireZoeAiBillingOperationId({supplied:id,purpose:"edit",projectId:buildProjectId})!==operationId)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+      if(!await initialOperationAuthorized(tx,{ownerId:userId,buildProjectId,operationId},row?.creationRequestKey))throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
       const checkpoint=await tx.zoeBuildAgentCheckpoint.findFirst({where:{buildProjectId,userId,operationId,sourceVersion:0,commitOutcome:{equals:Prisma.DbNull}},select:{operationId:true}});
       if(!checkpoint)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
     }
@@ -134,7 +133,18 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
         throw Error("AGENT_ACTIVITY_CONFLICT");
       },{isolationLevel:"ReadCommitted"});
   }
+  const answerTurnId=()=>{
+    const hash=createHash("sha256").update(JSON.stringify(["agent-answer-v1",buildProjectId,userId,operationId])).digest("hex");
+    return `${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+  };
   return {
+    async readInitialAnswer(){
+      if(sourceVersion!==0||!scope.initialGeneration)return null;
+      await scope.ownership?.check();
+      await checkZoeAgentExecution({client,userId,buildProjectId,executionId,sourceVersion,operationId});
+      const row=await client.zoeBuildChatMessage.findUnique({where:{buildProjectId_clientTurnId:{buildProjectId,clientTurnId:answerTurnId()}},select:{clientTurnId:true,role:true,text:true,savedVersion:true}});
+      return row?.savedVersion===0?readZoeStoredAssistantReply(row):null;
+    },
     /** Short owner/execution/source-bound append to the existing chat table.
      * IDs are retry-stable; only this server path can write the activity role. */
     async appendActivity(key:string,activity:ZoeChatActivity) {
@@ -159,8 +169,7 @@ export async function claimZoeAgentExecution(scope:Scope & {sourceVersion:number
      * its reconstructed worker epoch. Replaying an identical answer cannot
      * insert a second chat row after a worker crash. */
     async appendAnswer(text:string){
-      const hash=createHash("sha256").update(JSON.stringify(["agent-answer-v1",buildProjectId,userId,operationId])).digest("hex");
-      const clientTurnId=`${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+      const clientTurnId=answerTurnId();
       if(!parseZoeChatSubmission({clientTurnId,role:"assistant",text}))throw Error("AGENT_REPLY_INVALID");
       const row=readZoeStoredAssistantReply(await appendChatRow(clientTurnId,"assistant",text));
       if(!row)throw Error("AGENT_REPLY_INVALID");
@@ -299,10 +308,9 @@ export async function stopZoeAgentExecution(scope:Scope):Promise<"stopping"|"sto
     if(meta.sourceVersion===0&&meta.initialCheckpointFence===1&&
       (meta.initialFunding==="paid"||meta.initialFunding==="free_generation")&&
       (meta.initialHandoffStarted===true||meta.initialHandoffStarted===false)){
-      const {initialWorkspaceWhere,initialWorkspaceOperationId}=await import("./initialWorkspaceAuthority");
+      const {initialWorkspaceWhere,initialOperationAuthorized}=await import("./initialWorkspaceAuthority");
       const initial=await tx.codeProject.findFirst({where:initialWorkspaceWhere({ownerId:userId,buildProjectId}),select:{creationRequestKey:true}});
-      const operation=initialWorkspaceOperationId(initial?.creationRequestKey);
-      if(operation&&meta.operationId===requireZoeAiBillingOperationId({supplied:operation,purpose:"edit",projectId:buildProjectId})){
+      if(typeof meta.operationId==="string"&&await initialOperationAuthorized(tx,{ownerId:userId,buildProjectId,operationId:meta.operationId},initial?.creationRequestKey)){
         const checkpoint=await tx.zoeBuildAgentCheckpoint.findFirst({where:{buildProjectId,userId,operationId:meta.operationId},select:{operationId:true}});
         if(!checkpoint){
           const changed=await tx.buildRun.updateMany({where:{id:executionId,buildProjectId,operation:"ai_edit",status:"running"},data:{status:"canceled",errorCode:STOP,completedAt:new Date(),meta:Object.fromEntries(Object.entries(meta).filter(([k])=>!["continuationGrant","recoveryNextAt","recoveryProbes"].includes(k))) as Prisma.InputJsonValue}});

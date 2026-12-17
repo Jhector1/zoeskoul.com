@@ -136,7 +136,6 @@ export default function ProjectBuilderShell(props: {
     void fetch(`/api/build/projects/${encodeURIComponent(props.project.buildProjectId)}/view`,{method:"POST",credentials:"same-origin",cache:"no-store",signal:controller.signal}).catch(()=>{});
     return ()=>controller.abort();
   },[props.project.buildProjectId]);
-  const [initialLaunchStarted,setInitialLaunchStarted]=useState(false);
   const initialRetryRef=useRef<{operationId:string;executionId:string;projectId:string}|null>(null);
   const [mode, setMode] =
     useState<ZoeBuildMode>("preview");
@@ -1152,7 +1151,7 @@ export default function ProjectBuilderShell(props: {
 
   async function submitFreshEditorCommand(submission:ZoeBuildPromptSubmission,resumed:boolean,onAccepted?:()=>void,repair?:ZoeAppliedRevision,automaticRepair=false){
     const projectId=props.project.buildProjectId,sourceVersion=previewSourceTokenRef.current;
-    if(props.project.stackId!=="tanstack-start-v1"||sourceVersion<1)throw Error("Finish initial generation before submitting an editor instruction.");
+    if(props.project.stackId!=="tanstack-start-v1"||sourceVersion<0)throw Error("This project cannot accept an instruction.");
     if(codeDirty||codeDirtyRef.current)throw Error("Save your current source in Code before submitting this instruction. Your composer draft is preserved.");
     if(historySwitch||pendingPlan||pendingFileEdit)throw Error("Finish or discard the current review before submitting another instruction.");
     const control=createZoeAssistantRequestControl();
@@ -1160,7 +1159,7 @@ export default function ProjectBuilderShell(props: {
     const stillCurrent=()=>currentChatProjectRef.current===projectId&&previewSourceTokenRef.current===sourceVersion&&chatScopeRef.current?.sourceVersion===sourceVersion&&!codeDirtyRef.current&&!sourceApplyInFlightRef.current&&!historyRestoreInFlightRef.current&&(!repair||(matchesZoeAppliedRevision(repair,projectId,sourceVersion,chatScopeRef.current?.savedVersion)&&(!automaticRepair||autoRepairEnabledRef.current)));
     assistantRequestInFlight.current=true;assistantControlRef.current=control;
     setAssistantRequestPhase("generating");setAssistantChecking(true);setThinkingPhase("checking");
-    setThinkingSummary("Submitting to the independent worker…");setThinkingCommentary(null);setAssistantStopNotice(null);setAssistantAuthNeeded(false);setSavedTaskNotice(null);
+    setThinkingSummary("Sending your message…");setThinkingCommentary(null);setAssistantStopNotice(null);setAssistantAuthNeeded(false);setSavedTaskNotice(null);
     try{
       await ensureChatHistoryLoaded();await historyWritesRef.current;control.check();
       if(!stillCurrent())throw Error("Project changed before submission. No new AI request was admitted.");
@@ -1197,9 +1196,9 @@ export default function ProjectBuilderShell(props: {
         if(isAiCreditShortageCode(error.code))throw new ZoeAiCreditShortageError();
         if(error.code==="GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED")throw Error("An earlier request needs review. No new AI request was dispatched. Check Saved generation work before retrying.");
         if(error.code==="GENERATION_SUBMISSION_STALE")throw Error("The saved source changed. Synchronize the editor before submitting again.");
-        if(error.code==="GENERATION_SUBMISSION_ACTIVE")throw Error("Another generation is already active. Review its progress before submitting again.");
+        if(error.code==="GENERATION_SUBMISSION_ACTIVE")throw Error("Another request is already in progress. Wait for it to finish or stop it before sending a new message.");
         if(error.status===401)throw Error("Reconnect your Zoéskoul session before submitting.");
-        throw Error(`Submission not confirmed (${error.code}). Your composer draft is preserved. Retrying the same instruction retains its operation identity.`);
+        throw Error(error.status===429?"You are sending messages too quickly. Try again shortly. Your message is preserved.":"Zoé could not confirm your request. Your message is preserved; retrying it will not create a second request.");
       }
       throw error;
     }finally{
@@ -1223,7 +1222,6 @@ export default function ProjectBuilderShell(props: {
       url.searchParams.delete("initialGeneration");
       window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);
     } catch {setChatHistoryError("Could not reconcile the initial launch URL. No AI request was sent.");return;}
-    setInitialLaunchStarted(true);
     const projectId=props.project.buildProjectId;
     const prior=initialRetryRef.current;
     const attempt=prior?.operationId===initial.operationId&&prior.projectId===projectId?prior:{operationId:initial.operationId,executionId:crypto.randomUUID(),projectId};
@@ -2165,10 +2163,10 @@ export default function ProjectBuilderShell(props: {
         <div className="zb-project-assistant-composer">
           {savedHeadSyncPending?<p role="status" className="zb-project-assistant-plan-error">{savedHeadSyncNotice??"A newer revision is saved. Synchronizing the editor automatically…"}</p>:null}
           {savedTaskNotice&&!selectedSavedTask?<div role="status" className="zb-project-assistant-plan-error"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
-          {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking&&!pendingWatchHandoff?<div role="status">
-            <p>Your initial instruction is saved and ready for generation.</p>
-            <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||!chatSnapshotReady||savedExecutionState!=="idle"||assistantChecking||codeDirty||applyingPlan||applyingFileEdit||Boolean(historySwitch)} onClick={()=>void launchRetainedInitial()}>{initialLaunchStarted?"Retry retained request":"Start retained request"}</button>
-          </div>:null}
+          {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking&&!pendingWatchHandoff?<details><summary>Previous request</summary><div role="status">
+            <p>Your previous request is saved. You can retry it if you want to continue.</p>
+            <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||!chatSnapshotReady||savedExecutionState!=="idle"||assistantChecking||codeDirty||applyingPlan||applyingFileEdit||Boolean(historySwitch)} onClick={()=>void launchRetainedInitial()}>Retry request</button>
+          </div></details>:null}
           {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking&&!pendingWatchHandoff?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
           {previewSourceVersion===0&&initialPresentation.recoveryNotice?<p role="status" className={activityStyles.shimmer}>{initialPresentation.recoveryNotice}</p>:null}
           {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
@@ -2209,7 +2207,7 @@ export default function ProjectBuilderShell(props: {
           {backgroundActive&&recoveredStop?.projectId===props.project.buildProjectId&&recoveredStop.executionId===recoveredExecutionId&&recoveredStop.notice?<p role="status" className="zb-project-assistant-plan-error">{recoveredStop.notice}</p>:null}
           <ZoeBuildPromptComposer
                     acceptanceManaged
-                    promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending||Boolean(retainedInitial&&previewSourceVersion===0)||(props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))}
+                    promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||savedHeadSyncPending||(props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))}
                     requestPhase={composerRequestPhase}
                     onCancel={stopComposerRequest}
                     onPrompt={(submission, accept) => planChange(submission, false, accept)}

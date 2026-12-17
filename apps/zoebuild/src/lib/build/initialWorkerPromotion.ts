@@ -9,7 +9,7 @@ import {candidateCommitPolicyDigest,candidateCommitRequestDigest,hasRetainableCa
 import type {TanstackCandidateBuildVerification} from "./zoeTanstackWorkerCandidate";
 import type {ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
 import {ZoeAgentCheckpointError} from "./zoeAgentCheckpointStore";
-import {initialWorkspaceWhere,initialWorkspaceOperationId} from "./initialWorkspaceAuthority";
+import {initialWorkspaceWhere,initialOperationAuthorized} from "./initialWorkspaceAuthority";
 import {parseBuildWorkspaceMutation} from "./buildWorkspaceMutation";
 
 type Specification=Parameters<typeof createRegisteredWorkerVerificationJob>[0]["specification"];
@@ -46,7 +46,7 @@ export function assertInitialWorkerPromotionWorkspace(commit:ZoeAgentCommitScope
 export async function lockInitialWorkerPromotionEvidence(tx:Prisma.TransactionClient,commit:ZoeAgentCommitScope){
  const {proof,e}=read(commit),s=e.scope,v=e.verification;need(hasRetainableCandidateEvidence(v));
  const initial=await tx.codeProject.findFirst({where:initialWorkspaceWhere(s),select:{creationRequestKey:true}});
- const operation=initialWorkspaceOperationId(initial?.creationRequestKey);need(operation&&s.operationId===`zb:edit:${s.buildProjectId}:${operation}`);
+ need(await initialOperationAuthorized(tx,s,initial?.creationRequestKey));
  const rows=await tx.$queryRaw<Array<{specification:unknown;nowMs:string}>>`SELECT b.specification,(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint::text AS "nowMs" FROM "ZoeBuildAgentCheckpoint" d JOIN "BuildProject" b ON b.id=d."buildProjectId" WHERE b.id=${s.buildProjectId} AND d."userId"=${s.ownerId} AND d."operationId"=${s.operationId} AND d."sourceVersion"=0 AND d.phase='proposal-ready' AND d."contentSha256"=${s.checkpointContentSha256} AND d."commitOutcome" IS NULL FOR UPDATE OF d`;
  const row=rows[0],now=Number(row?.nowMs),age=now-v.commitBinding.verifiedAt,max=v.commitBinding.commerce?120_000:ZOE_COMMIT_EVIDENCE_MAX_AGE_MS;
  need(rows.length===1&&row&&isDeepStrictEqual(parseProjectSpecification(row.specification),e.specification)&&Number.isSafeInteger(now)&&age>=0&&age<max&&!locked.has(tx));

@@ -27,6 +27,7 @@ const actionButton="inline-flex min-h-9 items-center justify-center rounded-md p
 
 export default function BuilderBillingClient({locale,freeStatus:initialFreeStatus=null}:{locale:string;freeStatus?:FreeChatPresentation|null}){
   const [creditPurchaseOpen,setCreditPurchaseOpen]=useState(false);
+  const [ledgerFreeStatus,setLedgerFreeStatus]=useState<FreeChatPresentation|null>(initialFreeStatus);
   const [plans,setPlans]=useState<Plans|null>(null);
   const [verification,setVerification]=useState<BuilderBillingEvidence|null>(null);
   const [verificationUnavailable,setVerificationUnavailable]=useState(false);
@@ -121,8 +122,10 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
 
   const passed=!verificationUnavailable&&verification?builderFlowPassed(verification,verification.mode==="live"?"live":"test")&&Boolean(verification.currentPackageKey):false;
   const subscribed=!verificationUnavailable&&verification?.subscriptionActive===true;
-  // A Free snapshot captured before checkout must not override verified paid access.
-  const freeStatus=subscribed||returnState==="success"||verificationUnavailable?null:initialFreeStatus;
+  // Free is confirmed by the independently authenticated platform ledger,
+  // not by Stripe availability. Known paid access or a checkout return still
+  // supersedes Free presentation until reconciliation.
+  const freeStatus=verification?.subscriptionActive===true||returnState==="success"?null:ledgerFreeStatus;
   const isLoading=!verification&&!verificationUnavailable;
   const offerFor=(key:BuilderFreeCheckoutOffer["key"])=>freeCheckoutOfferFor({offers:plans?.freeCheckoutOffers,key,
     verifiedMode:verification?.mode,offerMode:plans?.checkoutMode,subscriptionActive:subscribed,returnPending:returnState==="success",
@@ -193,7 +196,7 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
     {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
     <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} onManageSubscription={manageSubscription} cancellationScheduled={Boolean(verification?.cancelAtPeriodEnd||verification?.cancellationDate)} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 
-    <AiCreditsPanel locale={locale} onAddCredits={returnState!=="success"||subscribed?()=>setCreditPurchaseOpen(true):undefined}/>
+    <AiCreditsPanel locale={locale} onAddCredits={returnState!=="success"||subscribed?()=>setCreditPurchaseOpen(true):undefined} onFreeAccount={setLedgerFreeStatus}/>
     {!freeStatus&&<section aria-labelledby="builder-plan-heading" className={summaryCard}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>

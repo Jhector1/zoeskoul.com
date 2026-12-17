@@ -70,10 +70,9 @@ type EvidenceRow=Readonly<{migration:unknown;runtime:unknown;resource:unknown;pr
 export async function lockStandalonePromotionEvidence(tx:Prisma.TransactionClient,commit:ZoeAgentCommitScope){
  const p=requireProof(commit);
  if(p.baseVersion===0){
-  const {initialWorkspaceWhere,initialWorkspaceOperationId}=await import("./initialWorkspaceAuthority");
+  const {initialWorkspaceWhere,initialOperationAuthorized}=await import("./initialWorkspaceAuthority");
   const initial=await tx.codeProject.findFirst({where:initialWorkspaceWhere({ownerId:p.ownerId,buildProjectId:p.buildProjectId}),select:{creationRequestKey:true}});
-  const operation=initialWorkspaceOperationId(initial?.creationRequestKey);
-  need(operation&&p.operationId===`zb:edit:${p.buildProjectId}:${operation}`);
+  need(await initialOperationAuthorized(tx,p,initial?.creationRequestKey));
  }
  const platform=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID,app=process.env.ZOEBUILD_APP_DB_SYSTEM_ID;
  need(platform&&app&&/^[0-9]{1,20}$/.test(platform)&&/^[0-9]{1,20}$/.test(app)&&platform!==app);

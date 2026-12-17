@@ -48,7 +48,12 @@ describe("E17K conversational follow-up and frozen billing context", () => {
     const creation=read('./createBuildProject.ts');
     const retry=read('./zoeInitialGenerationRetry.ts');
     expect(creation).toContain('body:{prompt:initialRequest.prompt,baseVersion:0,previousInstructions:[],conversation:[]');
-    expect(retry).toContain('body:{prompt:retained.request.prompt,baseVersion:0,previousInstructions:[],conversation:[]');
+    // New zero-head follow-ups preserve the original encrypted context; only
+    // the original homepage request has an empty initial conversation.
+    expect(retry).toContain('body:initialRetryBody(scope,retained.request,retained.meta,input.funding)');
+    const authority=read('./initialBuildGenerationAuthority.ts');
+    expect(authority).toContain('return grant.body');
+    expect(authority).toContain('return {prompt:request.prompt,baseVersion:0,previousInstructions:[],conversation:[]');
     expect(shell).toContain('previousInstructions:previousAssistantInstructions.current.slice(-6)');
     expect(submit).toContain('previousInstructions:attempt.previousInstructions');
     expect(submit).toContain('attempt.conversation===null');

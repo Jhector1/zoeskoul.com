@@ -185,6 +185,20 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    finally{await db.$disconnect();}
   }
  });
+ it("automatically funds a new account with no email or Stripe identity",async()=>{
+  const db=await localClient(),userId=`builder-free-no-email-${randomBytes(12).toString("hex")}`,now=new Date();
+  try{
+   await db.user.create({data:{id:userId,email:null,emailVerified:null,stripeCustomerId:null}});
+   const before=await readBuilderFreeMonth({client:db,userId,now});
+   expect(before.kind).toBe("eligible");
+   const grants=await Promise.all([fundBuilderFreeMonth({client:db,userId,now}),fundBuilderFreeMonth({client:db,userId,now})]);
+   expect(grants.filter(g=>g.created)).toHaveLength(1);
+   expect(grants[0].id).toBe(grants[1].id);
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active",monthlyUnits:before.monthlyUnits,availableUnits:before.monthlyUnits,storageBytes:before.storageBytes});
+   expect(await db.aiCreditLot.count({where:{userId,kind:"free_monthly"}})).toBe(1);
+   await expect(fundBuilderFreeMonth({client:db,userId:`${userId}-missing`,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+  }finally{await db.$disconnect();}
+ },30000);
  it("funds an email-unverified Free account once per UTC month, enforces 1 GiB, and excludes Free funding from paid reservations",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`builder-free-${nonce}`;
   const scope={userId,resource:"build_managed_binary_bytes" as const};
@@ -273,7 +287,8 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    }
    await db.subscription.update({where:{id:learning.id},data:{billingProduct:"learning"}});
    await db.user.update({where:{id:userId},data:{email:null}});
-   await expect(fundBuilderFreeMonth({client:db,userId,now:third.expiresAt})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   expect((await fundBuilderFreeMonth({client:db,userId,now:next.expiresAt})).created).toBe(false);
+   expect(await readBuilderFreeMonth({client:db,userId,now:next.expiresAt})).toMatchObject({kind:"active",availableUnits:"30000"});
    await db.user.update({where:{id:userId},data:{email:`${nonce}@example.invalid`,billingCheckoutAttemptId:`pending-${nonce}`,billingCheckoutReservedAt:now}});
    await expect(fundBuilderFreeMonth({client:db,userId,now:third.expiresAt})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
    await db.user.update({where:{id:userId},data:{billingCheckoutAttemptId:null,billingCheckoutReservedAt:null}});

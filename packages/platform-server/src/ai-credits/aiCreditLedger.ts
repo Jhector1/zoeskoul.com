@@ -136,8 +136,9 @@ async function writeAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput | F
  * immutable reviewed price, and wait for the entire reported paid period.
  * Unknown subscriptions, missing end evidence and pending checkout fail closed. */
 async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemptId?:string) {
-    const user=await tx.user.findUnique({where:{id:userId},select:{email:true,stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
-    if(!user?.email?.trim() || (pendingAttemptId===undefined
+    const user=await tx.user.findUnique({where:{id:userId},select:{stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
+    // The authenticated platform owner ID is sufficient; email is not an entitlement.
+    if(!user || (pendingAttemptId===undefined
       ? Boolean(user.billingCheckoutAttemptId||user.billingCheckoutReservedAt)
       : !pendingAttemptId||user.billingCheckoutAttemptId!==pendingAttemptId||!user.billingCheckoutReservedAt))
       throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
@@ -225,7 +226,7 @@ export async function readBuilderFreeMonth(input:ClientInput) {
   },{isolationLevel:"RepeatableRead"});
 }
 
-/** Trusted internal funding only. V1 does not require email verification. Eligible accounts may have a shared Stripe
+/** Trusted internal funding only. V1 does not require an email address or email verification. Eligible accounts may have a shared Stripe
  * customer and Learning subscriptions, plus verified terminal Builder history.
  * Pending checkout, unexpired paid funding and unclassified history remain blocked.
  * Verified purchased credits may supplement the monthly allowance.

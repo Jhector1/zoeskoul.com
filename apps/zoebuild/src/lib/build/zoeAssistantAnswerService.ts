@@ -49,7 +49,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
   if (!access.userId) return result(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
   const freeFunding = access.entitlements.length===0;
   const {buildProjectId}=await ctx.params;
-  const limit=await rateLimit(`zoebuild-answer:${access.userId}:${buildProjectId}`,
+  const limit=await rateLimit(`zoebuild-answer:${access.userId}`,
     {bucket:"zoebuild-answer",limit:12,window:"1 m"}).catch(()=>null);
   if (!limit) return result(requestId,{ok:false,code:"BUILD_SERVICE_UNAVAILABLE"},503);
   if (!limit.ok) return result(requestId,{ok:false,code:"BUILD_RATE_LIMITED"},429);
@@ -61,12 +61,14 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
   const prompt=typeof body?.prompt==="string"?body.prompt.trim():"";
   const baseVersion=body?.baseVersion;
   const prior=body?.conversation;
-  if (!prompt||prompt.length>8_000||!Number.isInteger(baseVersion)||Number(baseVersion)<1||
+  if (!prompt||prompt.length>8_000||!Number.isInteger(baseVersion)||Number(baseVersion)<0||
       !Array.isArray(prior)||prior.length>6||prior.some(s=>typeof s!=="string"||s.length>1_000))
     return result(requestId,{ok:false,code:"BUILD_ANSWER_INPUT_INVALID"},400);
   const conversation=deserializeZoeConversationHistory(prior as string[]);
   try {
-    const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma)});
+    const bound=durableGenerationBinding(req);
+    if(bound?.scope.userId!==access.userId||bound.scope.projectId!==buildProjectId||bound.scope.sourceVersion!==baseVersion||typeof bound.grant.body.prompt!=="string"||bound.grant.body.prompt.trim()!==prompt)return result(requestId,{ok:false,code:"BUILD_ANSWER_EXECUTION_SCOPE_INVALID"},403);
+    const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,baseVersion===0?{allowUncommitted:true}:undefined)});
     if (!project) return result(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     if (project.status==="archived") return result(requestId,{ok:false,code:"BUILD_PROJECT_ARCHIVED"},409);
     if (project.sourceVersion!==baseVersion) return result(requestId,{ok:false,code:"BUILD_EDIT_STALE"},409);
@@ -76,6 +78,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       if(fresh.userId!==access.userId)throw new ZoeAnswerAuthorityUnavailable();
       await executionFence();
     };
+    // No starter template is presented as an existing customer application.
     const fileRead=readZoeComposerFileAttachments("user",prompt)||parseExplicitProjectFileRead(prompt);
     let projectFileEvidence:Awaited<ReturnType<typeof import("./projectFileReadEvidence").readProjectFileEvidence>>=null;
     if(fileRead){
@@ -95,16 +98,16 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       }
     }
     const transport=createZoeConversationTransport();
-    const paths=project.workspace.nodes.filter(n=>n.kind==="file")
+    const paths=project.sourceVersion===0?[]:project.workspace.nodes.filter(n=>n.kind==="file")
       .map(n=>pathOf(project.workspace.nodes,n.id)).slice(0,75);
-    const evidence=selectZoeAssistantSourceEvidence(project.workspace,project.activePath);
+    const evidence=project.sourceVersion===0?null:selectZoeAssistantSourceEvidence(project.workspace,project.activePath);
     const {creditMediaIntentAvailable,creditMediaIntentReadiness}=await import("@/lib/build/v1LocalCreditMediaAdmission");
     const mediaReady=async(kind:"image"|"video")=>creditMediaIntentAvailable({access,userId:access.userId!},kind).catch(()=>false);
     const [imageReady,videoReadiness]=await Promise.all([mediaReady("image"),creditMediaIntentReadiness({access,userId:access.userId!},"video").catch(()=>"access-unavailable" as const)]);
     const videoReady=videoReadiness==="available";
     const capabilityEvidence={...await resolveZoeCapabilityReality({ownerId:access.userId??"",buildProjectId,project,
-      aiEditAllowed:freeFunding ? (await authorizeV1FreeTextOperation(access,"edit")).kind !== "denied" : resolveBuildAccess(access).canEditWithAi}),
-      databaseAuthoringAllowed:!(await checkV1DatabaseAuthoring(access)),
+      aiEditAllowed:freeFunding ? await authorizeV1FreeTextOperation(access,"edit").then(v=>v.kind!=="denied").catch(()=>false) : resolveBuildAccess(access).canEditWithAi}),
+      databaseAuthoringAllowed:await checkV1DatabaseAuthoring(access).then(v=>!v).catch(()=>false),
       conversation:{included:true,metered:false},
       media:{imageGeneration:imageReady?"available-through-authorized-generation-action":"currently-unavailable",imageEditing:imageReady?"available-for-owned-reference-assets":"currently-unavailable",videoGeneration:videoReady?"available-through-authorized-generation-action":"currently-unavailable",videoGenerationReadiness:videoReadiness}};
     const deploymentEvidence=await resolveZoeDeploymentReality({
@@ -115,6 +118,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       responseJsonSchema:schema,
       system:[
         "You are Zoé, a knowledgeable professional software-development assistant.",
+        "If sourceVersion is zero, no customer application has been saved yet. Help the user explore and specify their idea; do not pretend starter source is their application.",
         "Answer the user's latest informational question naturally and completely, with correct, fenced code examples when useful.",
         "Use recent user AND assistant turns to interpret short follow-ups, pronouns, corrections and selections.",
         "Do not constrain answer length to an arbitrary number of characters; use the model's available output-token capacity appropriately.",

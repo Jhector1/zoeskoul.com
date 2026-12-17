@@ -18,7 +18,7 @@ export function initialApplicationPresentation(input:Readonly<{
 }>):InitialApplicationPresentation {
   if(input.sourceVersion>0)return {header:`Revision ${input.sourceVersion}`,activity:"Application ready",recoveryNotice:null};
   const base={header:"Creating your application",recoveryNotice:null};
-  if(input.executionStage==="queued")return {...base,activity:"Queued for generation…"};
+  if(input.executionStage==="queued")return {header:"New project",activity:"Request queued…",recoveryNotice:null};
   if(input.executionState==="stopping")return {...base,activity:"Stopping generation…"};
   if(input.executionStage==="waiting-authorization"&&input.executionState==="running")return {...base,activity:"Waiting for connector authorization…"};
   if(input.executionStage==="recovering-verification"&&input.executionState==="running")return {...base,activity:"Recovering verification…",
@@ -27,8 +27,9 @@ export function initialApplicationPresentation(input:Readonly<{
   if(input.taskPhase==="proposal-ready")return {...base,activity:"Verified draft ready",recoveryNotice:"Your verified draft is preserved and has not been saved yet."};
   if(input.taskPhase==="verification-pending")return input.executionState==="running"||input.assistantBusy?{...base,activity:"Verifying application…"}:{...base,activity:"Verification paused",recoveryNotice:"Your generated work is preserved. Resume the saved task when you are ready."};
   if(input.taskPhase==="media-pending")return {...base,activity:"Preparing application…"};
-  if(input.assistantBusy||input.executionState==="running")return {...base,activity:"Generating application…"};
-  return {...base,activity:"Preparing application…"};
+  if(input.taskPhase==="working"&&input.executionState==="running")return {...base,activity:"Generating application…"};
+  if(input.assistantBusy||input.executionState==="running")return {header:"New project",activity:"Zoé is working…",recoveryNotice:null};
+  return {header:"New project",activity:"Ready when you are",recoveryNotice:null};
 }
 
 /** Owner-scoped API results are newest-first. A different revision is export-only. */

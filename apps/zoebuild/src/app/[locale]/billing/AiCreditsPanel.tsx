@@ -2,16 +2,17 @@
 import {useCallback,useEffect,useState} from "react";
 import {formatCustomerCredits,customerPlanAccess,customerUsageUnits} from "./customerCreditDisplay";
 import MediaCreditReservationGuide,{type MediaCreditGuide} from "./MediaCreditReservationGuide";
+import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
 import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 
 type LedgerActivity={kind:string;consumedDeltaUnits?:string;at:string};
 type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   purchasedAvailableUnits:string;reservedUnits:string;walletFrozen:boolean;
-  freeAccount?:{kind:"active"|"eligible";availableUnits:string|null;expiresAt?:string};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean}|null;
+  freeAccount?:FreeChatPresentation;freeTextAccess?:{chat:boolean;website:boolean;edit:boolean}|null;
   creditTopUpsAvailable:false;activity:LedgerActivity[];mediaCreditGuide?:MediaCreditGuide|null;
   aiAccess:{canGenerateWithAi:boolean;canEditWithAi:boolean};
 };
-export default function AiCreditsPanel({locale,onAddCredits}:{locale:string;onAddCredits?:()=>void}){
+export default function AiCreditsPanel({locale,onAddCredits,onFreeAccount}:{locale:string;onAddCredits?:()=>void;onFreeAccount?:(value:FreeChatPresentation|null)=>void}){
   const [snapshot,setSnapshot]=useState<CreditLedgerSnapshot|null>(null);
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(true);
@@ -21,10 +22,10 @@ export default function AiCreditsPanel({locale,onAddCredits}:{locale:string;onAd
       if(!response.ok)throw new Error("Credit information is temporarily unavailable.");
       const data=await response.json() as CreditLedgerSnapshot;
       if(data.unit!=="ledger_unit")throw new Error("Credit units were not verified.");
-      setSnapshot(data);setError("");
-    }catch(cause){setSnapshot(null);setError(cause instanceof Error?cause.message:"Credit information unavailable.");}
+      setSnapshot(data);onFreeAccount?.(data.freeAccount??null);setError("");
+    }catch(cause){setSnapshot(null);onFreeAccount?.(null);setError(cause instanceof Error?cause.message:"Credit information unavailable.");}
     finally{setLoading(false);}
-  },[]);
+  },[onFreeAccount]);
   useEffect(()=>{void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
     const timer=window.setInterval(onFocus,60000);window.addEventListener("focus",onFocus);window.addEventListener("zoebuild:credits-funded",onFocus);
     return ()=>{window.clearInterval(timer);window.removeEventListener("focus",onFocus);window.removeEventListener("zoebuild:credits-funded",onFocus);};},[reload]);

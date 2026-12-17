@@ -53,7 +53,8 @@ describe("GEN13B initial dispatch authority",()=>{
  it("routes only validated initial input through the existing authenticated intent path",()=>{
   const source=readFileSync(new URL("./zoeAssistantIntentService.ts",import.meta.url),"utf8");
   expect(source).toContain("initialLaunch&&(!continueRequested||baseVersion!==0");
-  expect(source).toContain("previous.length!==0||suppliedConversation.length!==0");
+  expect(source).not.toContain("previous.length!==0||suppliedConversation.length!==0");
+  expect(source).toContain("suppliedConversation.length > 6");
   expect(source).toContain("initialGeneration:{operationId:initialOperation,prompt,funding:");
   expect(source.indexOf("claimZoeAgentExecution({client:")).toBeLessThan(source.indexOf("createZoeConversationTransport()"));
  });
@@ -100,7 +101,7 @@ it("discovers the exact owned receipt and never treats a consumed launch as queu
   const lookup={ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,codeProjectId:"source"};
   expect(await readOwnedInitialBuildGeneration(client,lookup)).toEqual({operationId:scope.operationId,queued:request});
   expect(codeFind).toHaveBeenCalledWith({where:{id:"source",ownerId:scope.ownerId,archivedAt:null,buildProject:{is:{id:scope.buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1"}}},select:{creationRequestKey:true,currentVersion:true}});
-  find.mockResolvedValueOnce(null);expect(await readOwnedInitialBuildGeneration(client,lookup)).toEqual({operationId:scope.operationId,queued:null});
+  find.mockResolvedValueOnce({meta:identity.meta}).mockResolvedValueOnce(null).mockResolvedValueOnce(null);expect(await readOwnedInitialBuildGeneration(client,lookup)).toEqual({operationId:scope.operationId,queued:null});
   codeFind.mockResolvedValueOnce({creationRequestKey:identity.creationKey,currentVersion:3});
   expect(await readOwnedInitialBuildGeneration(client,lookup)).toEqual({operationId:scope.operationId,queued:null});
   codeFind.mockResolvedValueOnce(null);expect(await readOwnedInitialBuildGeneration(client,lookup)).toBeNull();

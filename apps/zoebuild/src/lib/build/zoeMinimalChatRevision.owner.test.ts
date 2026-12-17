@@ -12,7 +12,9 @@ describe("minimal V1 customer chat and revision chrome",()=>{
   expect(shell).not.toContain('Auto-apply verified changes (including');
   expect(settings).not.toContain('onAutoApplyChange');
   expect(shell).not.toContain('Chat is free. Submitted generation');
-  expect(read("./zoeGenerationSubmission.ts")).toContain('autoContinue:true,autoApplyVerified:b.autoApplyVerified===true');
+  // Initial generation must save the first verified revision. Saved-source
+  // requests still honor the admitted auto-apply preference.
+  expect(read("./zoeGenerationSubmission.ts")).toContain('autoContinue:true,autoApplyVerified:initial?true:b.autoApplyVerified===true');
   expect(shell).toContain('command:"resume_saved",confirmed:true');
   expect(shell).toContain('command:"retry_verification",confirmed:true');
  });
@@ -44,6 +46,7 @@ describe("minimal V1 customer chat and revision chrome",()=>{
   expect(composer).toContain('generation access inactive');
   expect(composer).toContain('AI spending setup incomplete');
   expect(composer).toContain('creditStatus.accessInactive ? "access" : "wallet"');
-  expect(composer).not.toContain('Free chat · ');
+  expect(composer).toContain('Free chat · ${credits} build credits');
+  expect(composer).toContain('creditWarning ? ` · ${creditWarning}`');
  });
 });

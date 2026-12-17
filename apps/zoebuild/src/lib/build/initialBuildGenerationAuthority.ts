@@ -2,6 +2,7 @@ import "server-only";
 import {createHash} from "node:crypto";
 import type {Prisma} from "@zoeskoul/db";
 import {isZoeOperationUuid} from "./aiBillingOperationIdentity";
+import {openGenerationGrant,type GenerationGrant} from "./zoeDurableGenerationGrant";
 import {parseInitialBuildGeneration,type InitialBuildGeneration} from "./initialBuildGenerationContract";
 
 export const INITIAL_GENERATION_KIND="zoebuild-initial-generation-v1";
@@ -16,7 +17,7 @@ type Reader=Pick<Prisma.TransactionClient,"buildRun"|"zoeBuildChatMessage">;
 export function matchesInitialGenerationMeta(meta:unknown,expected:ReturnType<typeof initialGenerationIdentity>["meta"]):boolean{
   if(!meta||typeof meta!=="object"||Array.isArray(meta))return false;
   const v=meta as Record<string,unknown>;
-  return Object.keys(v).every(k=>Object.prototype.hasOwnProperty.call(expected,k)||["continuationGrant","recoveryNextAt","recoveryProbes","queueExecutionId"].includes(k))&&Object.entries(expected).every(([k,x])=>v[k]===x)&&(v.queueExecutionId===undefined||(isZoeOperationUuid(v.queueExecutionId)&&v.queueExecutionId===v.queueExecutionId.toLowerCase()));
+  return Object.keys(v).every(k=>Object.prototype.hasOwnProperty.call(expected,k)||["continuationGrant","recoveryNextAt","recoveryProbes","queueExecutionId","submissionSha256","retryContextGrant"].includes(k))&&Object.entries(expected).every(([k,x])=>v[k]===x)&&(v.submissionSha256===undefined?v.retryContextGrant===undefined:typeof v.submissionSha256==="string"&&/^[a-f0-9]{64}$/.test(v.submissionSha256)&&!!v.retryContextGrant)&&(v.queueExecutionId===undefined||(isZoeOperationUuid(v.queueExecutionId)&&v.queueExecutionId===v.queueExecutionId.toLowerCase()));
 }
 type Scope=Readonly<{ownerId:string;buildProjectId:string;operationId:string}>;
 /** Read-only owner/revision-bound launch. A receipt alone never authorizes AI. */
@@ -26,10 +27,11 @@ export async function readQueuedInitialBuildGeneration(client:Reader,scope:Scope
 export async function readInitialGenerationRequest(client:Reader,scope:Scope,status:"queued"|"succeeded"):Promise<{request:InitialBuildGeneration;meta:Prisma.InputJsonValue}|null>{
   const {ownerId,buildProjectId,operationId}=scope;
   if(!ownerId||!buildProjectId||!isZoeOperationUuid(operationId)||operationId!==operationId.toLowerCase())return null;
-  const run=await client.buildRun.findFirst({where:{id:runId(ownerId,operationId),buildProjectId,
-    provider:INITIAL_GENERATION_KIND,operation:"generate",status,errorCode:null,
-    buildProject:{is:{status:"draft",stackId:"tanstack-start-v1",codeProject:{is:{ownerId,archivedAt:null,currentVersion:0,visibility:"private",shareToken:null,scopeKind:"personal",revisions:{none:{}},creationRequestKey:`zb:initial:v1:${operationId}`}}}}},select:{meta:true}});
-  if(!run)return null;
+  const workspace={ownerId,archivedAt:null,currentVersion:0,visibility:"private" as const,shareToken:null,scopeKind:"personal" as const,revisions:{none:{}}};
+  const where={id:runId(ownerId,operationId),buildProjectId,provider:INITIAL_GENERATION_KIND,operation:"generate" as const,status,errorCode:null};
+  const original=await client.buildRun.findFirst({where:{...where,buildProject:{is:{status:"draft",stackId:"tanstack-start-v1",codeProject:{is:{...workspace,creationRequestKey:`zb:initial:v1:${operationId}`}}}}},select:{meta:true}});
+  const run=original??await client.buildRun.findFirst({where:{...where,buildProject:{is:{status:"draft",stackId:"tanstack-start-v1",codeProject:{is:{...workspace,creationRequestKey:{startsWith:"zb:initial:v1:"}}}}}},select:{meta:true}});
+  if(!run||(!original&&typeof (run.meta as Record<string,unknown>|null)?.submissionSha256!=="string"))return null;
   const message=await client.zoeBuildChatMessage.findUnique({where:{buildProjectId_clientTurnId:{buildProjectId,clientTurnId:operationId}},select:{role:true,text:true,savedVersion:true}});
   if(message?.role!=="user"||message.savedVersion!==0)return null;
   const request=parseInitialBuildGeneration({operationId,prompt:message.text});
@@ -50,10 +52,22 @@ export async function consumeQueuedInitialBuildGeneration(tx:Reader,scope:Scope 
   const identity=initialGenerationIdentity(scope.ownerId,retained.request);
   const changed=await tx.buildRun.updateMany({where:{id:identity.runId,buildProjectId:scope.buildProjectId,
     provider:INITIAL_GENERATION_KIND,operation:"generate",status:"queued",errorCode:null,meta:{equals:retained.meta}},
-    data:{status:"succeeded",completedAt:new Date(),meta:identity.meta,summary:"Initial request admitted to the metered execution journal"}});
+    data:{status:"succeeded",completedAt:new Date(),meta:{...identity.meta,...(typeof meta.submissionSha256==="string"?{submissionSha256:meta.submissionSha256,retryContextGrant:meta.retryContextGrant as Prisma.InputJsonValue}:{})},summary:"Initial request admitted to the execution journal"}});
   return changed.count===1;
 }
 
+/** The existing encrypted grant preserves follow-up context for exact retries.
+ * It is NOT an active scheduling grant after queue consumption. */
+export function initialRetryBody(scope:Scope,request:InitialBuildGeneration,meta:unknown,funding:GenerationGrant["funding"]):Record<string,unknown>{
+ const m=meta as Record<string,unknown>;
+ if(m.submissionSha256!==undefined){
+  const identity=initialGenerationIdentity(scope.ownerId,request);
+  const grant=openGenerationGrant({rowId:identity.runId,userId:scope.ownerId,projectId:scope.buildProjectId,operationId:`zb:edit:${scope.buildProjectId}:${scope.operationId}`,sourceVersion:0},m.retryContextGrant);
+  if(grant.funding!==funding||grant.route!=="intent"||grant.body.prompt!==request.prompt||grant.body.initialGeneration!==true)throw Error("INITIAL_RETRY_CONTEXT_INVALID");
+  return grant.body;
+ }
+ return {prompt:request.prompt,baseVersion:0,previousInstructions:[],conversation:[],autoContinue:true,autoApplyVerified:true,initialGeneration:true};
+}
 /** An explicit retry of the exact original request is safe before the first
  * durable edit checkpoint, including after intent handoff, ONLY for executions
  * admitted with the checkpoint-before-edit fence. The intent metering journal
@@ -88,8 +102,22 @@ export async function readOwnedInitialBuildGeneration(client:Reader & Pick<Prism
   if(typeof key!=="string"||!key.startsWith("zb:initial:v1:"))return null;
   const operationId=key.slice("zb:initial:v1:".length);
   if(!isZoeOperationUuid(operationId)||operationId!==operationId.toLowerCase())return null;
-  const queued=row?.currentVersion===0?await readQueuedInitialBuildGeneration(client,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,operationId}):null;
-  const retry=!queued&&row?.currentVersion===0&&recoveryClient?await readRecoverableInitialBuildGeneration(recoveryClient,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,operationId}):null;
+  // The creation receipt stays anchored to the original homepage UUID. A
+  // later conversation/build turn has its own initial journal identity.
+  const query={where:{buildProjectId:scope.buildProjectId,provider:INITIAL_GENERATION_KIND,operation:"generate" as const,meta:{path:["userId"],equals:scope.ownerId}},orderBy:[{createdAt:"desc" as const},{id:"desc" as const}],select:{meta:true as const}};
+  const latest=row?.currentVersion===0?(await client.buildRun.findFirst({...query,where:{...query.where,status:"queued"}})??await client.buildRun.findFirst(query)):null;
+  const latestMeta=latest?.meta as Record<string,unknown>|null|undefined;
+  const latestId=latestMeta?.operationId;
+  const newest=isZoeOperationUuid(latestId)&&latestId===latestId.toLowerCase()?latestId:operationId;
+  // A prior actual edit handoff retains recovery priority even after later
+  // free chat. Do not silently mint a replacement paid operation.
+  const handedOff=row?.currentVersion===0&&recoveryClient?await recoveryClient.buildRun.findFirst({where:{buildProjectId:scope.buildProjectId,operation:"ai_edit",AND:[{meta:{path:["userId"],equals:scope.ownerId}},{meta:{path:["sourceVersion"],equals:0}},{meta:{path:["initialHandoffStarted"],equals:true}}]},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{meta:true}}):null;
+  const priorOperation=(handedOff?.meta as Record<string,unknown>|null|undefined)?.operationId;
+  const prefix=`zb:edit:${scope.buildProjectId}:`;
+  const priorId=typeof priorOperation==="string"&&priorOperation.startsWith(prefix)?priorOperation.slice(prefix.length):null;
+  const target=isZoeOperationUuid(priorId)&&priorId===priorId.toLowerCase()?priorId:newest;
+  const queued=row?.currentVersion===0?await readQueuedInitialBuildGeneration(client,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,operationId:newest}):null;
+  const retry=!queued&&row?.currentVersion===0&&recoveryClient?await readRecoverableInitialBuildGeneration(recoveryClient,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,operationId:target}):null;
   return {operationId,queued,...(retry?{retry}:{})};
 }
 

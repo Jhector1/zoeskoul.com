@@ -131,7 +131,7 @@ export function ZoeBuildPromptComposer(props: {
             ? "AI spending setup incomplete"
             : data.billingReviews?.operationalApprovalsRegistered ? "metered generation" : "AI spending setup incomplete";
         const creditWarning=data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel === "metered generation" || meteringLabel === "local text setup ready" ? null : meteringLabel;
-        setCreditStatus({label:`${credits} AI credits${creditWarning ? ` · ${creditWarning}` : ""}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
+        setCreditStatus({label:`Free chat · ${credits} build credits${creditWarning ? ` · ${creditWarning}` : ""}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};

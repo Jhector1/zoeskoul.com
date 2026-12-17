@@ -13,6 +13,7 @@ import {resolveBuildAccess} from "@zoeskoul/build-application";
 import {isZoeOperationUuid,requireZoeAiBillingOperationId} from "./aiBillingOperationIdentity";
 import {readRetainedResumeCommand,resumeSavedGenerationCommand} from "./zoeRetainedResumeCommand";
 import {generationSubmissionRowId,GENERATION_SUBMISSION_KIND} from "./zoeGenerationSubmissionJournal";
+import {initialGenerationIdentity,INITIAL_GENERATION_KIND} from "./initialBuildGenerationAuthority";
 import {enqueueZoeGenerationSubmission,ZoeGenerationSubmissionError} from "./zoeGenerationSubmission";
 import {reauthorizeRetainedGeneration,ZoeRetainedGenerationError} from "./zoeRetainedGenerationAuthority";
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Array.isArray(v);
@@ -32,7 +33,7 @@ export async function submitZoeGenerationCommand(req:Request,ctx:{params:Promise
     let body:unknown;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{return response(400,{ok:false,code:"GENERATION_SUBMISSION_INVALID"});}
     if(!record(body)||!uuid(body.operationId)||!version(body.sourceVersion))return response(400,{ok:false,code:"GENERATION_SUBMISSION_INVALID"});
     if(body.command==="submit"){
-      if(Object.keys(body).sort().join(",")!=="body,clientTurnId,command,operationId,sourceVersion"||!uuid(body.clientTurnId)||body.sourceVersion===0||!record(body.body))return response(400,{ok:false,code:"GENERATION_SUBMISSION_INVALID"});
+      if(Object.keys(body).sort().join(",")!=="body,clientTurnId,command,operationId,sourceVersion"||!uuid(body.clientTurnId)||!record(body.body))return response(400,{ok:false,code:"GENERATION_SUBMISSION_INVALID"});
     }else if(body.command==="resume_saved"){
       if(Object.keys(body).sort().join(",")!==(body.approvalOnly===true?"approvalOnly,autoApplyVerified,checkpointSha256,command,confirmed,executionId,operationId,sourceVersion,upgradeExistingMedia":"autoApplyVerified,checkpointSha256,command,confirmed,executionId,operationId,sourceVersion,upgradeExistingMedia")||(body.approvalOnly===true&&(body.autoApplyVerified!==true||body.upgradeExistingMedia!==false||body.sourceVersion===0))||body.confirmed!==true||!uuid(body.executionId)||body.executionId===body.operationId||typeof body.autoApplyVerified!=="boolean"||typeof body.upgradeExistingMedia!=="boolean"||typeof body.checkpointSha256!=="string"||!/^[a-f0-9]{64}$/.test(body.checkpointSha256))return response(400,{ok:false,code:"GENERATION_SUBMISSION_INVALID"});
     }else if(body.command==="retry_verification"){
@@ -50,7 +51,7 @@ export async function submitZoeGenerationCommand(req:Request,ctx:{params:Promise
     if(!userId||!sessionHash)return response(401,{ok:false,code:"BUILD_AUTH_REQUIRED"});
     const authority=await readGenerationAuthority(prisma,{userId,sessionHash});
     if(authority!=="active")return response(authority==="revoked"?403:409,{ok:false,code:authority==="revoked"?"GENERATION_REAUTHORIZATION_REVOKED":"GENERATION_REAUTHORIZATION_REQUIRED"});
-    const limited=await rateLimit(`zoebuild-generation-command:${userId}:${buildProjectId}`,{bucket:"zoebuild-generation-command",limit:12,window:"1 m"});
+    const limited=await rateLimit(`zoebuild-generation-command:${userId}`,{bucket:"zoebuild-generation-command",limit:12,window:"1 m"});
     if(!limited.ok){const r=response(429,{ok:false,code:"BUILD_RATE_LIMITED"});r.headers.set("Retry-After",String(Math.max(1,Math.ceil((limited.resetMs-Date.now())/1000))));return r;}
     const editCommand=body.command==="reauthorize"||body.command==="recover_provider"||body.command==="retry_verification"||body.command==="resume_saved"||(body.command==="submit"&&record(body.body)&&body.body.savedRepair!==undefined);
     const funding=access.entitlements.length===0?"free_generation" as const:"paid" as const;
@@ -105,8 +106,11 @@ export async function readZoeGenerationCommandReceipt(req:Request,ctx:{params:Pr
     const receipt=await readRetainedResumeCommand(prisma,{rowId:executionId,userId,projectId:buildProjectId,operationId,sourceVersion});
     return receipt?response(200,{ok:true,receipt:{executionId,state:"accepted",admissionStatus:receipt.status}}):response(404,{ok:false,code:"GENERATION_RECEIPT_NOT_FOUND"});
   }
-  const rowId=generationSubmissionRowId(userId,buildProjectId,operationId);
-  const rows=await prisma.$queryRaw<Array<{status:string}>>`SELECT r.status::text AS status FROM "BuildRun" r JOIN "BuildProject" b ON b.id=r."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE r.id=${rowId} AND b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND r.operation='generate' AND r.provider=${GENERATION_SUBMISSION_KIND} AND r.meta->>'kind'=${GENERATION_SUBMISSION_KIND} AND r.meta->>'userId'=${userId} AND r.meta->>'operationId'=${operationId} AND r.meta->>'sourceVersion'=${String(sourceVersion)}`;
+  const initial=sourceVersion===0;
+  const rowId=initial?initialGenerationIdentity(userId,{operationId:operationUuid,prompt:""}).runId:generationSubmissionRowId(userId,buildProjectId,operationId);
+  const kind=initial?INITIAL_GENERATION_KIND:GENERATION_SUBMISSION_KIND;
+  const metaOperation=initial?operationUuid:operationId;
+  const rows=await prisma.$queryRaw<Array<{status:string}>>`SELECT r.status::text AS status FROM "BuildRun" r JOIN "BuildProject" b ON b.id=r."buildProjectId" JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE r.id=${rowId} AND b.id=${buildProjectId} AND c."ownerId"=${userId} AND c."archivedAt" IS NULL AND b.status<>'archived' AND r.operation='generate' AND r.provider=${kind} AND r.meta->>'kind'=${kind} AND r.meta->>'userId'=${userId} AND r.meta->>'operationId'=${metaOperation} AND r.meta->>'sourceVersion'=${String(sourceVersion)} AND (${!initial} OR r.meta ? 'submissionSha256')`;
   if(rows.length!==1)return response(404,{ok:false,code:"GENERATION_RECEIPT_NOT_FOUND"});
   const status=rows[0]!.status;
   return response(200,{ok:true,receipt:{executionId,submissionStatus:status==="succeeded"?"admitted":status}});
