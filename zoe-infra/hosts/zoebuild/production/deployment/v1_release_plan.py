@@ -148,7 +148,7 @@ def live_review(engine,m,baseline,expected,pending):
     args=(m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],baseline,json.dumps(baseline_inventory.project_services(m)),json.dumps(expected,separators=(',',':')),json.dumps(pending),sql)
     command='sudo /usr/bin/python3 -I -B -c '+shlex.quote(source)+' '+' '.join(shlex.quote(v) for v in args)
     a.need(len(command.encode())<120000,'V1_PLAN_TRANSPORT_SIZE')
-    raw=engine.ssh(m,'web',command,capture=True)
+    raw=engine.status_ssh(m,'web',command,capture=True)
     rows=[line[len('V1_RELEASE_LIVE_READINESS='):] for line in raw.decode().splitlines() if line.startswith('V1_RELEASE_LIVE_READINESS=')]
     a.need(len(rows)==1,'V1_PLAN_LIVE_PROOF_MISSING');report=json.loads(rows[0])
     a.need(set(report)=={'baseline','ledger','workloads'} and report['baseline']==baseline and report['ledger']=={'applied':len(expected)-len(pending),'pending':[{'name':n,'sha256':expected[n]} for n in pending]} and set(report['workloads'])==act.COUNTS and all(type(v) is int and v>=0 for v in report['workloads'].values()),'V1_PLAN_LIVE_PROOF_INVALID')
@@ -157,14 +157,21 @@ def live_review(engine,m,baseline,expected,pending):
 
 def main(engine,argv):
     parser=argparse.ArgumentParser(prog='deploy.sh v1-release-plan')
-    parser.add_argument('manifest',type=P);parser.add_argument('--baseline-revision',required=True);parser.add_argument('--release-sha',required=True);parser.add_argument('--output',type=P,required=True)
+    parser.add_argument('manifest',type=P);parser.add_argument('--baseline-revision',required=True);parser.add_argument('--release-sha',required=True);parser.add_argument('--output',type=P)
+    parser.add_argument('--status-only',action='store_true',help='read the live ledger and workloads against the committed revision; do not create a migration plan')
     n=parser.parse_args(argv);root=HERE.parents[4]
+    a.need(n.status_only==(n.output is None),'V1_PLAN_OUTPUT_SCOPE')
     a.need(app.REV.fullmatch(n.baseline_revision) and app.REV.fullmatch(n.release_sha),'V1_PLAN_SOURCE_FORMAT')
-    a.need(subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()==n.release_sha and not subprocess.check_output(['git','status','--porcelain'],cwd=root),'V1_PLAN_SOURCE_NOT_CLEAN')
+    a.need(subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()==n.release_sha,'V1_PLAN_SOURCE_REVISION')
+    a.need(n.status_only or not subprocess.check_output(['git','status','--porcelain'],cwd=root),'V1_PLAN_SOURCE_NOT_CLEAN')
     subprocess.run(['git','merge-base','--is-ancestor',n.baseline_revision,n.release_sha],cwd=root,check=True)
     old=app.git_migration_inventory(root,n.baseline_revision);new=app.git_migration_inventory(root,n.release_sha);plan=plan_for(old,new,n.baseline_revision,n.release_sha)
     pending=[p['name'] for p in plan['pending']] if plan else []
     report=live_review(engine,engine.manifest(n.manifest.resolve()),n.baseline_revision,new,pending)
+    if n.status_only:
+        print('V1_RELEASE_STATUS_COMMITTED_SOURCE='+n.release_sha,flush=True)
+        print('V1_RELEASE_STATUS=PASS MIGRATION_PLAN_CREATED=NO WORKING_TREE_ACCEPTED=NO ACTIVATION_AUTHORIZED=NO',flush=True)
+        return
     if plan:
         # Never overwrite an operator-reviewed plan. This file is not a receipt
         # or authorization; staging independently validates every identity.
@@ -252,4 +259,18 @@ def selftest():
         assert 'V1_RELEASE_LIVE_READ_ONLY=PASS' in output.getvalue() and '"state":"applied"' not in output.getvalue()
         g['read'].return_value='\n'.join((json.dumps(identity),'off',json.dumps(rows),json.dumps(counts)));reject(lambda:g['main'](*args))
         g['read'].return_value='\n'.join((json.dumps(identity),'on',json.dumps(rows+[{ 'name':names[0],'sha':PINS[names[0]],'state':'applied'}]),json.dumps(counts)));reject(lambda:g['main'](*args))
-    print('V1_RELEASE_PLAN_SELF_TEST=PASS (18 migration suffixes, no-change, typed defaults, exact pins and mocked live ledger; no host access)',flush=True)
+    # A dirty checkout is usable only for committed-source status. It must
+    # never produce a migration plan or be represented as release acceptance.
+    from types import SimpleNamespace
+    engine=SimpleNamespace(manifest=Mock(return_value={}))
+    cli=['fixture.json','--baseline-revision','a'*40,'--release-sha','b'*40]
+    def git_output(args,**kwargs):
+        return 'b'*40 if args[1]=='rev-parse' else b' M fixture\n'
+    with patch('subprocess.check_output',side_effect=git_output),patch('subprocess.run'),patch.object(app,'git_migration_inventory',side_effect=lambda root,rev:old if rev=='a'*40 else new),patch(__name__+'.live_review',return_value={'workloads':counts}) as review,contextlib.redirect_stdout(io.StringIO()) as output:
+        main(engine,cli+['--status-only'])
+        assert review.call_count==1 and 'WORKING_TREE_ACCEPTED=NO' in output.getvalue()
+        reject(lambda:main(engine,cli+['--output','never-created.json']))
+        reject(lambda:main(engine,cli+['--status-only','--output','never-created.json']))
+        reject(lambda:main(engine,cli))
+        assert review.call_count==1
+    print('V1_RELEASE_PLAN_SELF_TEST=PASS (18 migration suffixes, no-change, typed defaults, exact pins, status-only scope and mocked live ledger; no host access)',flush=True)

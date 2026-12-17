@@ -282,7 +282,7 @@ def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False,auth_only=
     require(not prefix or direct and tty,'SSH_PRIVILEGED_PREFIX_SCOPE')
     require(not auth_only or tty and not capture and not prefix,'SSH_AUTH_ONLY_SCOPE')
     require(not (direct and mode=='auto') or tty,'SSH_AUTO_AUTH_TERMINAL_REQUIRED')
-    target='deploy@'+m['HOSTS'][role][0];base=['ssh',*SSH_OPTIONS,'-tt' if tty else '-nT',target]
+    target='deploy@'+m['HOSTS'][role][0];base=['ssh',*SSH_OPTIONS,*(['-o','BatchMode=yes'] if not tty else []),'-tt' if tty else '-nT',target]
     args=base+[prefix+operator_transport_command(cmd,mode)]
     if tty:
         try:terminal=open('/dev/tty','r+b',buffering=0)
@@ -302,6 +302,19 @@ def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False,auth_only=
     print('SSH_CONNECT='+role,file=sys.stderr,flush=True)
     try:return subprocess.check_output(args,text=True,timeout=60).strip()
     except subprocess.TimeoutExpired:raise RuntimeError('SSH_NONINTERACTIVE_TIMEOUT:'+role) from None
+
+
+def status_ssh(m,role,cmd,capture=False):
+    # Explicit cached mode uses the existing noninteractive transport. This
+    # never renews sudo, prompts for a password, retries, or changes grants.
+    # Only read-only status dispatchers use this helper; mutation dispatch and
+    # the default operator authentication flow keep their terminal contract.
+    if operator_sudo_mode()=='cached':
+        raw=ssh(m,role,cmd,tty=False)
+        require(len(raw.encode())<=1048576,'STATUS_OUTPUT_LIMIT')
+        print(raw,flush=True)
+        if capture:return raw.encode()
+    else:return ssh(m,role,cmd,**({'capture':True} if capture else {}))
 
 
 OPERATOR_POLICY_SOURCE=r'''
@@ -1483,7 +1496,7 @@ def ingress_status_local(m):
     payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
     bootstrap="import base64,zlib,hashlib,sys;raw=zlib.decompress(base64.b64decode(sys.argv[1]));assert hashlib.sha256(raw).hexdigest()==sys.argv[2];g={'__name__':'ingress_status'};exec(compile(raw,'activation.py','exec'),g);g['ingress_status_host'](sys.argv[3])"
     args=(bootstrap,payload,sha(raw),m['HOSTS']['web'][1])
-    ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args))
+    status_ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args))
 
 
 def ingress_status_dispatch_selftest():
@@ -1498,6 +1511,15 @@ def ingress_status_dispatch_selftest():
         words=shlex.split(got[2]);require(words[:5]==['sudo','/usr/bin/python3','-I','-B','-c'] and len(words)==9,'INGRESS_STATUS_DISPATCH_FORMAT')
         raw=zlib.decompress(base64.b64decode(words[6]));require(raw==(HERE/'activation.py').read_bytes() and sha(raw)==words[7] and words[8]==m['HOSTS']['web'][1],'INGRESS_STATUS_DISPATCH_SOURCE')
         compile(words[5],'<bootstrap>','exec');compile(raw,'activation.py','exec')
+    import contextlib
+    with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'cached'}),patch(__name__+'.ssh',return_value='INGRESS_STATUS_COLLECTED=PASS') as transport,contextlib.redirect_stdout(io.StringIO()) as output:
+        ingress_status_local(m)
+        require(transport.call_count==1 and transport.call_args.kwargs=={'tty':False} and output.getvalue()=='INGRESS_STATUS_COLLECTED=PASS\n','INGRESS_STATUS_CACHED_TRANSPORT')
+    with patch.dict(os.environ,{'ZOEBUILD_DEPLOY_SUDO':'cached'}),patch(__name__+'.ssh',side_effect=subprocess.CalledProcessError(1,['ssh'])) as transport:
+        try:ingress_status_local(m)
+        except subprocess.CalledProcessError:pass
+        else:raise AssertionError('cached status failure accepted')
+        require(transport.call_count==1,'INGRESS_STATUS_NO_RETRY')
     print('INGRESS_STATUS_DISPATCH_SELF_TEST=PASS (canonical SSH transport and source binding; no host access)')
 
 
@@ -1564,12 +1586,12 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
     if action=='baseline-status':
         import baseline_inventory as inventory
         args=(m['HOSTS']['web'][1],json.dumps(inventory.project_services(m)))
-        ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'baseline_inventory.py').read_text())+' '+' '.join(shlex.quote(v) for v in args))
+        status_ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'baseline_inventory.py').read_text())+' '+' '.join(shlex.quote(v) for v in args))
         return
     if action=='catalog-status':
         source=shlex.quote((HERE/'catalog.py').read_text())
-        ssh(m,'web','sudo /usr/bin/python3 -B -c '+source+' '+shlex.quote(m['HOSTS']['web'][1])+' '+shlex.quote(m['PLATFORM_SYSTEM_ID']))
-        ssh(m,'infra','sudo /usr/bin/python3 -B -c '+source+' runner-thumbnails '+shlex.quote(m['HOSTS']['infra'][1]));return
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+source+' '+shlex.quote(m['HOSTS']['web'][1])+' '+shlex.quote(m['PLATFORM_SYSTEM_ID']))
+        status_ssh(m,'infra','sudo /usr/bin/python3 -B -c '+source+' runner-thumbnails '+shlex.quote(m['HOSTS']['infra'][1]));return
     if action in ('migration-authority','repair-migration-guard-owner'):
         receipt=read(r);require(receipt['release']==m['SHA'] and receipt['manifest_sha256']==sha(mpath.read_bytes()),'PREPARED_RECEIPT_IDENTITY');id=run_id(receipt['run_id']);plan=run_id(plan_sha or '')
         args=(m['HOSTS']['web'][1],id,receipt['manifest_sha256'],plan,'repair-guard-owner' if action=='repair-migration-guard-owner' else 'read-only')

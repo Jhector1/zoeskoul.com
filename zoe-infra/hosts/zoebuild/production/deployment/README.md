@@ -1023,6 +1023,13 @@ readiness separately. A successful observation is not permission to reopen,
 restart, drain or activate anything. An unenrolled signer has no gate proof.
 Run `deploy.sh ingress-status-self-test` for local fixtures; no host is contacted.
 
+Explicit `ZOEBUILD_DEPLOY_SUDO=cached` permits the read-only `ingress-status`,
+`baseline-status`, `catalog-status` and `v1-release-plan` dispatchers to use
+SSH BatchMode without a terminal or password prompt. It requires an already
+valid operator sudo timestamp and SSH credentials. A failure is not retried;
+no new privilege or maintenance authorization is granted. The normal
+interactive authorization flow is unchanged for production mutations.
+
 ### Customer commercial closure (source-only candidate)
 
 `deploy.sh credit-price-review --product prod_... --price price_... --amount-cents 500`
@@ -1170,7 +1177,7 @@ owned test domain, real DNS ownership, TLS, route/redirect, and removal tests.
 
 Use `deploy.sh v1-release-plan` before the consolidated application build or
 staging, with the actual running ZoeBuild application revision and the exact
-clean candidate commit. The adapter reviews only the pinned Dec 14–15 V1
+clean candidate commit. The adapter reviews only the pinned Dec 14–16 V1
 migration tail; the existing stage/prepare coordinator still verifies Git,
 image SQL bytes, the live ledger, migration authority and isolated backup
 rehearsal independently. No migration SQL, grant writes or service changes
@@ -1182,6 +1189,13 @@ deploy.sh v1-release-plan "$BASELINE_MANIFEST" \
   --baseline-revision "$RUNNING_APP_REVISION" \
   --release-sha "$RELEASE_SHA" --output "$PLAN_FILE"
 ```
+
+For read-only evidence against the committed HEAD while implementation is
+in progress, use `--status-only` instead of `--output`. The two options are
+mutually exclusive. This mode does not create a migration plan, accept the
+working tree, or authorize activation. It compares the live ledger with the
+committed migration inventory; a dirty checkout is permitted only for this
+status mode.
 
 It prints exact workload counts without customer identifiers, the applied
 migration count and the pending SQL name/checksum list. A database ahead of
