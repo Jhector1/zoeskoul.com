@@ -90,8 +90,12 @@ async function main(){
       let routeSelected=null;
       const [runtime,routes]=await Promise.all([Promise.all(scopes.map(scope=>projectHostedProductionRuntimeGrant(db,scope))),projectHostedProductionRouteGrants(db,process.env,count=>{routeSelected=count;})]);
       ensure(Number.isSafeInteger(routeSelected)&&routeSelected>=routes.length);
-      const {hostedRouteCoverage}=load('src/lib/build/hostedRenewalCoverage.ts');
-      console.log('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+JSON.stringify({runtimeScopes:scopes.length,runtimeProjected:runtime.filter(Boolean).length,routeSelected,routeProjected:routes.length,routeCoverageSha256:hostedRouteCoverage(routes)}));
+      const {hostedRouteCoverage,hostedDatabaseCoverage}=load('src/lib/build/hostedRenewalCoverage.ts');
+      const projectedRuntime=runtime.filter(Boolean);
+      // Preserve the historical zero-database receipt. A pending or omitted
+      // database selection cannot produce the committed maintenance digest.
+      const databaseProof=scopes.length?{databaseCoverageSha256:projectedRuntime.length===scopes.length?hostedDatabaseCoverage(projectedRuntime):null}:{};
+      console.log('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+JSON.stringify({runtimeScopes:scopes.length,runtimeProjected:projectedRuntime.length,routeSelected,routeProjected:routes.length,routeCoverageSha256:hostedRouteCoverage(routes),...databaseProof}));
       mark('HOSTED_RENEWAL_RESTRICTED_ROLE');
       mark('HOSTED_RENEWAL_PROJECTION_CHECK');
       if(!renewalChecking){

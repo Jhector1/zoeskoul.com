@@ -65,6 +65,24 @@ class OwnerTransition(unittest.TestCase):
         for domains,redirect in (([],'example.net'),(['example.net','other.net'],None),(['example.net','example.net'],None),(['zoebuild.site'],None),(['example.net'],'example.net'),(['www.example.net','example.net'],None),(['example.net','www.example.net'],'other.net')):
             with self.subTest(domains=domains,redirect=redirect),self.assertRaises(RuntimeError):t.route_coverage({'project-fixture':{**identity,'customHostnames':domains,'redirectCustomHostname':redirect}})
 
+    def test_mixed_database_route_and_web_proof(self):
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'now','hostname':'fixture.sites.zoebuild.test'}
+        routes={'project-app':identity,'project-db':{**identity,'customHostnames':[],'redirectCustomHostname':None,'showZoeBuildBranding':False,'socialImagePath':'/share.webp'}}
+        rows=[{**v,'projectId':k,'databaseRequired':k=='project-db','customHostnames':v.get('customHostnames',[])} for k,v in routes.items()]
+        source=pathlib.Path(__file__).resolve().parents[5]/'apps/zoebuild/src/lib/build/hostedRenewalCoverage.ts'
+        js='import {hostedRouteCoverage} from '+json.dumps(source.as_uri())+';console.log(hostedRouteCoverage(JSON.parse(process.argv[1])));'
+        actual=subprocess.check_output(['node','--experimental-strip-types','--input-type=module','-e',js,json.dumps(rows)],stderr=subprocess.DEVNULL,timeout=20).decode().strip()
+        digest=t.route_coverage(routes,database_projects=['project-db']);self.assertEqual(digest,actual);self.assertNotEqual(digest,t.route_coverage(routes));self.assertNotEqual(digest,t.route_coverage(routes,database_projects=['project-app']))
+        for bad in (['missing-project'],['project-db','project-db'],'project-db',[True]):
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_SCOPE'):t.route_coverage(routes,database_projects=bad)
+        ident={'id':'d'*64,'image_id':'sha256:'+'e'*64,'started_at':'fixture','restart_count':0}
+        proof={'schema':1,'container':ident,'mode':'active','routes':2,'coverage_sha256':digest,'database_count':1,'database_coverage_sha256':'f'*64}
+        args=dict(database_projects=['project-db'],database_coverage='f'*64)
+        self.assertEqual(t.web_proof(proof,'active',routes,ident,**args),ident)
+        for bad in ({k:v for k,v in proof.items() if k!='database_count'},{**proof,'database_count':True},{**proof,'database_count':2},{**proof,'database_coverage_sha256':'c'*64},{**proof,'coverage_sha256':t.route_coverage(routes)}):
+            with self.assertRaises(RuntimeError):t.web_proof(bad,'active',routes,ident,**args)
+        with self.assertRaises(RuntimeError):t.web_proof(proof,'active',routes,ident)
+
     def test_branding_coverage_requires_exact_shape(self):
         identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'now','hostname':'fixture.sites.zoebuild.test'}
         for delta in ({'showZoeBuildBranding':True},{'customHostnames':[],'redirectCustomHostname':None,'showZoeBuildBranding':0},{'customHostnames':[],'redirectCustomHostname':'example.net','showZoeBuildBranding':True},{'customHostnames':[],'redirectCustomHostname':None}):

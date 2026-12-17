@@ -78,18 +78,27 @@ def grant_window(times,expected,now,minimum,after=None):
         need(set(t)=={'issuedAtMs','expiresAtMs'} and type(t['issuedAtMs']) is int and type(t['expiresAtMs']) is int and t['expiresAtMs']-t['issuedAtMs']==10000 and t['expiresAtMs']>now+minimum and (after is None or t['issuedAtMs']>after),'RENEWAL_OWNER_GRANT_WINDOW')
     return min(t['expiresAtMs'] for t in times.values())
 
-def route_coverage(expected):
+def route_coverage(expected,*,database_projects=()):
     fields=('operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname')
     need(0<len(expected)<=16,'RENEWAL_OWNER_COVERAGE_SCOPE')
-    rows=[[project,*(identity[k] for k in fields),False,*control.route_identity_fields(identity)] for project,identity in sorted(expected.items())]
+    # The caller must derive this exact set from independent retained inventory.
+    # Never infer database membership from the Web service health reply.
+    need(isinstance(database_projects,(list,tuple)) and all(isinstance(k,str) for k in database_projects) and len(set(database_projects))==len(database_projects) and set(database_projects)<=set(expected),'RENEWAL_OWNER_DATABASE_SCOPE')
+    selected=set(database_projects)
+    rows=[[project,*(identity[k] for k in fields),project in selected,*control.route_identity_fields(identity)] for project,identity in sorted(expected.items())]
     return control.sha(control.canonical(rows))
 
-def web_proof(value,mode,expected=None,container=None):
-    need(isinstance(value,dict) and set(value)=={'schema','container','mode','routes','coverage_sha256'} and value['schema']==1 and value['mode']==mode,'RENEWAL_OWNER_WEB_PROOF')
+def web_proof(value,mode,expected=None,container=None,*,database_projects=(),database_coverage=None):
+    need(isinstance(database_projects,(list,tuple)) and ((not database_projects and database_coverage is None) or (mode=='active' and bool(database_projects) and isinstance(database_coverage,str) and re.fullmatch('[a-f0-9]{64}',database_coverage))),'RENEWAL_OWNER_DATABASE_SCOPE')
+    fields={'schema','container','mode','routes','coverage_sha256'}|({'database_count','database_coverage_sha256'} if database_projects else set())
+    need(isinstance(value,dict) and set(value)==fields and value['schema']==1 and value['mode']==mode,'RENEWAL_OWNER_WEB_PROOF')
     identity=value['container'];need(isinstance(identity,dict) and set(identity)=={'id','image_id','started_at','restart_count'} and re.fullmatch('[a-f0-9]{64}',identity['id']) and re.fullmatch('sha256:[a-f0-9]{64}',identity['image_id']) and isinstance(identity['started_at'],str) and bool(identity['started_at']) and type(identity['restart_count']) is int and identity['restart_count']>=0,'RENEWAL_OWNER_WEB_IDENTITY')
     if container is not None:need(identity==container,'RENEWAL_OWNER_WEB_RESTART')
     if mode=='standby':need(value['routes'] is None and value['coverage_sha256'] is None,'RENEWAL_OWNER_STANDBY_PROOF')
-    else:need(value['routes']==len(expected) and value['coverage_sha256']==route_coverage(expected),'RENEWAL_OWNER_WEB_COVERAGE')
+    else:
+        coverage=route_coverage(expected,database_projects=database_projects) if database_projects else route_coverage(expected)
+        need(type(value['routes']) is int and value['routes']==len(expected) and value['coverage_sha256']==coverage,'RENEWAL_OWNER_WEB_COVERAGE')
+        if database_projects:need(type(value['database_count']) is int and value['database_count']==len(database_projects) and value['database_coverage_sha256']==database_coverage,'RENEWAL_OWNER_WEB_DATABASE_COVERAGE')
     return identity
 
 @contextlib.contextmanager

@@ -33,4 +33,35 @@ class Proof(unittest.TestCase):
             expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']='1';self.env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']='1';self.row['Config']['Env']=[f'{k}={v}' for k,v in self.env.items()]+['PATH=/bin']
             self.assertEqual(p.retained_probe(self.ref,self.rev,expected,identity,1,coverage)['container'],identity)
 
+    def test_database_proof_exact_command_and_no_fallback(self):
+        expected={k:'fixture' for k in p.enrollment.CANDIDATE_ENV};expected.update(NODE_ENV='production',TSX_DISABLE_CACHE='1',ZOEBUILD_HOSTED_RENEWAL_SERVICE='1',ZOEBUILD_CUSTOM_DOMAINS_ENABLED='0')
+        self.env={**expected,'DATABASE_URL':'fixture'};self.row['Config']['Env']=[f'{k}={v}' for k,v in self.env.items()]+['PATH=/bin'];identity=self.verify(self.row)
+        with patch.object(p,'original_worker',side_effect=AssertionError('worker must not be queried')),patch.object(p,'protected_environment',return_value=self.env),patch.object(p.enrollment,'inspect',side_effect=lambda kind,*args,**kwargs:self.image if kind=='image' else self.row),patch.object(p.enrollment,'out',return_value=b'HOSTED_RENEWAL_RETAINED_DATABASE_COVERAGE=PASS') as out:
+            kwargs=dict(database_count=1,database_coverage='b'*64)
+            receipt=p.retained_probe(self.ref,self.rev,expected,identity,2,'a'*64,**kwargs)
+            self.assertEqual(receipt,{'schema':1,'container':identity,'mode':'active','routes':2,'coverage_sha256':'a'*64,'database_count':1,'database_coverage_sha256':'b'*64})
+            self.assertEqual(out.call_args.args[0][-5:],['coverage-database','2','a'*64,'1','b'*64])
+            for bad in (dict(database_count=1),dict(database_coverage='b'*64),dict(database_count=0,database_coverage='b'*64),dict(database_count=True,database_coverage='b'*64),dict(database_count=3,database_coverage='b'*64),dict(database_count=1,database_coverage='bad')):
+                out.reset_mock()
+                with self.assertRaisesRegex(RuntimeError,'DATABASE_PROBE_SCOPE'):p.retained_probe(self.ref,self.rev,expected,identity,2,'a'*64,**bad)
+                out.assert_not_called()
+            out.return_value=b'HOSTED_RENEWAL_RETAINED_COVERAGE=PASS'
+            with self.assertRaisesRegex(RuntimeError,'ACKNOWLEDGEMENT'):p.retained_probe(self.ref,self.rev,expected,identity,2,'a'*64,**kwargs)
+            out.return_value=b'HOSTED_RENEWAL_RETAINED_DATABASE_COVERAGE=PASS'
+            with self.assertRaisesRegex(RuntimeError,'ACKNOWLEDGEMENT'):p.retained_probe(self.ref,self.rev,expected,identity,2,'a'*64)
+            self.row['RestartCount']=1
+            with self.assertRaisesRegex(RuntimeError,'REPLACED'):p.retained_probe(self.ref,self.rev,expected,identity,2,'a'*64,**kwargs)
+
+    def test_database_projection_requires_exact_counts_and_digest(self):
+        import json
+        from renewal_enrollment import projection
+        sample={'runtimeScopes':1,'runtimeProjected':1,'routeSelected':2,'routeProjected':2,'routeCoverageSha256':'a'*64,'databaseCoverageSha256':'b'*64}
+        def lines(v):return 'HOSTED_RENEWAL_READ_ONLY_PROJECTION='+json.dumps(v)+'\nHOSTED_RENEWAL_RESTRICTED_ROLE=PASS\nHOSTED_RENEWAL_PROJECTION_CHECK=PASS\n'
+        self.assertEqual(projection(lines(sample),2,'a'*64,database_count=1,database_coverage='b'*64),sample)
+        with self.assertRaisesRegex(RuntimeError,'COVERAGE_MISMATCH'):projection(lines(sample),2,'a'*64)
+        for change in ({'runtimeScopes':2},{'runtimeProjected':0},{'runtimeProjected':True},{'databaseCoverageSha256':None},{'databaseCoverageSha256':'c'*64},{'routeCoverageSha256':'c'*64},{'routeProjected':1}):
+            with self.subTest(change=change),self.assertRaisesRegex(RuntimeError,'COVERAGE_MISMATCH'):projection(lines({**sample,**change}),2,'a'*64,database_count=1,database_coverage='b'*64)
+        for count,digest in ((None,'b'*64),(0,'b'*64),(3,'b'*64),(True,'b'*64),(1,None)):
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_SCOPE'):projection(lines(sample),2,'a'*64,database_count=count,database_coverage=digest)
+
 if __name__=='__main__':unittest.main(verbosity=2)
