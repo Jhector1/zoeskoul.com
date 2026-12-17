@@ -640,6 +640,58 @@ def ingress_retirement_history_guard(parent):
     need(all(v['status']=='passed' for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
 
 
+def ingress_tcp_summary(tables, owned):
+    """Count signer-owned TCP sockets only; never emit endpoints or inodes."""
+    states={'01':'established','02':'syn_sent','03':'syn_recv','04':'fin_wait1','05':'fin_wait2','06':'time_wait','07':'closed','08':'close_wait','09':'last_ack','0A':'listen','0B':'closing','0C':'new_syn_recv'}
+    out={k:{} for k in ('upstream_3004','ingress_8090','other')};seen=set()
+    for table in tables:
+        for line in table.splitlines()[1:]:
+            fields=line.split();need(len(fields)>=10,'INGRESS_TCP_TABLE_INVALID')
+            inode=fields[9]
+            if inode not in owned or inode in seen:continue
+            seen.add(inode)
+            local=int(fields[1].rsplit(':',1)[1],16);remote=int(fields[2].rsplit(':',1)[1],16)
+            state=states.get(fields[3].upper(),'unknown')
+            group='ingress_8090' if local==8090 else 'upstream_3004' if remote==3004 else 'other'
+            out[group][state]=out[group].get(state,0)+1
+    return out
+
+
+def ingress_socket_sample(c,identity,proc=P('/proc')):
+    def check():
+        row=c.inspect(c.D,'container',INGRESS_NAME)
+        need(ingress_identity(row)==identity and row['State']['Running'] is True and not row['State'].get('Restarting') and ingress_enrolled(row),'INGRESS_SOCKET_PROCESS_DRIFT')
+        pid=row['State']['Pid'];need(type(pid) is int and pid>1,'INGRESS_SOCKET_PID_INVALID');return pid
+    pid=check();base=proc/str(pid)
+    argv=(base/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+    need(len(argv)==2 and argv[0].rsplit(b'/',1)[-1]==b'node' and argv[1]==b'/app/server.mjs','INGRESS_SOCKET_PROCESS_COMMAND')
+    def fds():
+        out=set()
+        for fd in (base/'fd').iterdir():
+            try:target=os.readlink(fd)
+            except FileNotFoundError:continue # concurrent request close
+            m=re.fullmatch(r'socket:\[([0-9]+)\]',target)
+            if m:out.add(m.group(1))
+        return out
+    # Check both sides of the socket inventory. A changing sample is evidence
+    # of activity, not evidence of zero or of an application's outcome.
+    before=fds();tables=[(base/'net'/name).read_text() for name in ('tcp','tcp6')];after=fds()
+    need(check()==pid,'INGRESS_SOCKET_PID_DRIFT')
+    return {'socket_counts':ingress_tcp_summary(tables,before&after),'fd_set_stable':before==after}
+
+
+def ingress_transport_diagnostics(c,result):
+    import time
+    row=c.inspect(c.D,'container',INGRESS_NAME);identity=ingress_identity(row)
+    need((identity[0],identity[1],identity[3])==(result['container_id'],result['image_id'],result['restart_count']),'INGRESS_SOCKET_PROCESS_DRIFT')
+    samples=[]
+    for i in range(3):
+        before=ingress_probe(c,identity);tcp=ingress_socket_sample(c,identity);after=ingress_probe(c,identity)
+        samples.append({'admission_before':before,'admission_after':after,**tcp})
+        if i<2:time.sleep(2)
+    return {'schema':1,'container_id':identity[0],'image_id':identity[1],'samples':samples,'historical_outcome':'unknown','retirement_authorized':False}
+
+
 def ingress_status_host(host):
     from types import SimpleNamespace
     need(os.geteuid()==0 and socket.gethostname()==host,'INGRESS_STATUS_HOST_IDENTITY')
@@ -653,6 +705,12 @@ def ingress_status_host(host):
     print('INGRESS_HISTORICAL_RETIREMENTS='+json.dumps(history,sort_keys=True),flush=True)
     print('INGRESS_ADMISSION_STATUS='+json.dumps(result,sort_keys=True),flush=True)
     print('INGRESS_PREPARE_GATE_READY='+('YES' if result['prepare_gate_ready'] else 'NO'),flush=True)
+    if result['enrolled'] and (result['admission']['uncertain'] or result['admission']['inFlight']):
+        try:
+            diagnostic=ingress_transport_diagnostics(SimpleNamespace(D=docker,inspect=inspect),result)
+            print('INGRESS_TRANSPORT_DIAGNOSTICS='+json.dumps(diagnostic,sort_keys=True),flush=True)
+        except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            print('INGRESS_TRANSPORT_DIAGNOSTICS=UNAVAILABLE',flush=True)
     print('INGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO',flush=True)
 
 
@@ -1190,6 +1248,22 @@ def ingress_status_selftest():
     try:ingress_status_snapshot(c)
     except RuntimeError as e:assert str(e)=='INGRESS_STATUS_SERVICE_SCOPE'
     else:raise AssertionError('INGRESS_SCOPE_NOT_REJECTED')
+    table='header\n 0: 00000000:1F9A 00000000:0000 0A 0 0 0 0 0 11\n 1: 0100007F:8888 0200007F:0BBC 01 0 0 0 0 0 12\n 2: 0100007F:1F9A 0200007F:8888 08 0 0 0 0 0 13\n 3: 0100007F:9999 0200007F:0BBC 01 0 0 0 0 0 99\n'
+    summary=ingress_tcp_summary([table,table],{'11','12','13'})
+    assert summary=={'upstream_3004':{'established':1},'ingress_8090':{'listen':1,'close_wait':1},'other':{}}
+    assert '0100007F' not in json.dumps(summary)
+    row['Config']['Labels']['com.docker.compose.project']='zoebuild-web';row['Config']['Env']=[INGRESS_FLAG+'=1'];row['Mounts']=[{'Destination':INGRESS_TARGET,'Type':'bind','Source':str(INGRESS_HOST),'RW':False}];row['State']['Pid']=123
+    with tempfile.TemporaryDirectory() as tmp:
+        base=P(tmp)/'123';(base/'fd').mkdir(parents=True);(base/'net').mkdir()
+        (base/'cmdline').write_bytes(b'node\0/app/server.mjs\0')
+        (base/'fd'/'1').symlink_to('socket:[12]');(base/'fd'/'2').symlink_to('pipe:[99]')
+        (base/'net'/'tcp').write_text(table);(base/'net'/'tcp6').write_text('header\n')
+        sample=ingress_socket_sample(c,ingress_identity(row),P(tmp))
+        assert sample=={'socket_counts':{'upstream_3004':{'established':1},'ingress_8090':{},'other':{}},'fd_set_stable':True}
+        with patch(__name__+'.ingress_probe',return_value={'status':'open','inFlight':1,'uncertain':True,'drained':False}),patch(__name__+'.ingress_socket_sample',return_value=sample),patch('time.sleep'):
+            r=ingress_transport_diagnostics(c,{'container_id':row['Id'],'image_id':row['Image'],'restart_count':0})
+            assert len(r['samples'])==3 and r['retirement_authorized'] is False and r['historical_outcome']=='unknown'
+    print('INGRESS_TRANSPORT_DIAGNOSTICS_SELF_TEST=PASS (owned socket counts, state classification, redaction, three samples; no host access)')
     print('INGRESS_STATUS_SELF_TEST=PASS (open, closed, uncertainty, legacy, drift, scope and redaction; mocked Docker)')
 
 
