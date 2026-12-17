@@ -1,3 +1,4 @@
+import {ZOE_EDIT_MAX_FILES} from "./zoeSourceEditLimits";
 import type { ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
 
 /** A per-tab recovery copy of an already reviewed but unapplied proposal.
@@ -21,7 +22,7 @@ function validProposal(value: unknown): value is ZoeSourceEditProposal {
   const p = value as Record<string, unknown>;
   if (!Number.isSafeInteger(p.baseVersion) || Number(p.baseVersion) < 1 ||
       typeof p.summary !== "string" || p.summary.length > 2_000 ||
-      !Array.isArray(p.edits) || !p.edits.length || p.edits.length > 300) return false;
+      !Array.isArray(p.edits) || !p.edits.length || p.edits.length > ZOE_EDIT_MAX_FILES) return false;
   const seen = new Set<string>();
   for (const item of p.edits) {
     if (typeof item !== "object" || item === null || Array.isArray(item)) return false;

@@ -1,5 +1,12 @@
 {
     email {$CADDY_EMAIL}
+    servers {
+        # Resolve {client_ip} only through Cloudflare's published proxy ranges.
+        # Direct origin clients retain their actual remote address.
+        trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+        client_ip_headers CF-Connecting-IP
+        trusted_proxies_strict
+    }
 }
 
 (common_headers) {
@@ -19,6 +26,17 @@
 
     # Intentionally no access log on this site.
     # PTY websocket URLs can contain short-lived ?token=... attach tokens.
+
+    # Select only the existing authenticated ZoeBuild Admin flag monitor.
+    # The backend still requires the runner secret; the actor is not a credential.
+    @zoebuild_admin_flags {
+        method GET
+        path /health
+        header X-Actor-Key operator:zoebuild-admin-flags-v1
+    }
+    handle @zoebuild_admin_flags {
+        import zoebuild-route.caddy
+    }
 
     @zoebuild path /build /build/*
     handle @zoebuild {
@@ -50,3 +68,6 @@
 
     respond "Forbidden" 403
 }
+
+# Optional production customer sites; absent in a non-hosting gateway.
+import /etc/caddy/zoebuild-public/*.caddy

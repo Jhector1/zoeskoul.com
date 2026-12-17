@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
@@ -9,7 +9,17 @@ import FullIDE from "@zoeskoul/learner-workspace/fullide/FullIDE";
 import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReactPreviewHost";
 import { hasUnsavedZoeWorkspaceSource } from "@/lib/build/zoeWorkspaceSourceDirty";
 import {useZoeProjectMediaExplorer} from "@/components/builder/useZoeProjectMediaExplorer";
+import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
+import {nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 import actionStyles from "./ZoeAssistantActions.module.css";
+import ProjectImageReplacementPopup from "@/components/builder/ProjectImageReplacementPopup";
+import {ZoeFileAction} from "@/components/builder/ZoeFileAction";
+import {resolveWorkspaceFileCapability} from "@zoeskoul/code-contracts";
+
+function selectedTextFile(workspace:WorkspaceStateV2){
+  const node=workspace.nodes.find(n=>n.id===workspace.activeFileId);
+  return node?.kind==="file"&&!node.binary&&resolveWorkspaceFileCapability(node.name)?.storage==="text"?node.id:null;
+}
 
 export type BuildWorkspaceShellProject = Readonly<{
   buildProjectId: string;
@@ -27,24 +37,30 @@ type SaveState =
   | { kind: "idle"; message: string | null }
   | { kind: "saving"; message: string | null }
   | { kind: "saved"; message: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; capacityRequired?: boolean };
 
 export default function BuildWorkspaceClient({
   project,
+  locale,
   onWorkspaceSnapshot,
   onWorkspaceViewChange,
   onSourceVersionChange,
   onDirtyChange,
   remoteWebPreview,
   remotePreviewActive,
+  replacementBlocked=false,
+  onManageStorage,
 }: {
   project: BuildWorkspaceShellProject;
+  locale: string;
   onWorkspaceSnapshot?: (workspace: WorkspaceStateV2) => void;
   onWorkspaceViewChange?: (workspace: WorkspaceStateV2) => void;
   onSourceVersionChange?: (sourceVersion: number) => void;
   onDirtyChange?: (dirty: boolean) => void;
   remoteWebPreview: RemoteWebPreviewDescriptor;
   remotePreviewActive: boolean;
+  replacementBlocked?: boolean;
+  onManageStorage?:()=>void;
 }) {
   const latestWorkspaceRef = useRef<WorkspaceStateV2>(project.workspace);
   const savedWorkspaceRef = useRef<WorkspaceStateV2>(project.workspace);
@@ -53,10 +69,23 @@ export default function BuildWorkspaceClient({
 
   const [sourceVersion, setSourceVersion] = useState(project.sourceVersion);
   const [dirty, setDirty] = useState(false);
+  const [selectedImageNode,setSelectedImageNode]=useState<string|null>(()=>{const node=project.workspace.nodes.find(n=>n.id===project.workspace.activeFileId);return node?.kind==="file"&&node.binary?.mimeType.startsWith("image/")?node.id:null;});
+  const [replacementNode,setReplacementNode]=useState<string|null>(null);
+  const [selectedTextNode,setSelectedTextNode]=useState(()=>selectedTextFile(project.workspace));
+  const selectedTextNodeRef=useRef(selectedTextNode);
+  const replaceInputRef=useRef<HTMLInputElement>(null);
+  const replacementSelectionRef=useRef<{nodeId:string;workspace:WorkspaceStateV2}|null>(null);
   const [saveState, setSaveState] = useState<SaveState>({
     kind: "idle",
     message: null,
   });
+
+  const textReplacementBlockedRef=useRef(replacementBlocked||dirty||saveState.kind==="saving");
+  useLayoutEffect(()=>{textReplacementBlockedRef.current=replacementBlocked||dirty||saveState.kind==="saving";},[replacementBlocked,dirty,saveState.kind]);
+
+  const capacityBlocked = saveState.kind === "error" && saveState.capacityRequired === true;
+  const {snapshot:storageCapacity}=useNativeStorageCapacity(`${sourceVersion}:${capacityBlocked}`);
+  const storageWarning=nativeStorageWarning(storageCapacity);
 
   useEffect(() => {
     onSourceVersionChange?.(sourceVersion);
@@ -73,6 +102,10 @@ export default function BuildWorkspaceClient({
     ) => {
       if (!workspace) return;
       onWorkspaceViewChange?.(workspace);
+      const active=workspace.nodes.find(node=>node.id===workspace.activeFileId);
+      setSelectedImageNode(active?.kind==="file"&&active.binary?.mimeType.startsWith("image/")?active.id:null);
+      selectedTextNodeRef.current=selectedTextFile(workspace);
+      setSelectedTextNode(selectedTextNodeRef.current);
       if (meta?.origin !== "user") return;
 
       const previous = latestWorkspaceRef.current;
@@ -129,6 +162,7 @@ export default function BuildWorkspaceClient({
             ok?: boolean;
             code?: string;
             message?: string;
+            shortfall?: string;
             source?: {
               sourceVersion?: number;
             };
@@ -137,6 +171,14 @@ export default function BuildWorkspaceClient({
             };
           }
         | null;
+
+      if (payload?.code === "RESOURCE_CAPACITY_REQUIRED") {
+        const missing = typeof payload.shortfall === "string" && /^[1-9][0-9]*$/.test(payload.shortfall)
+          ? ` At least ${BigInt(payload.shortfall).toLocaleString("en-US")} more bytes are required.` : "";
+        setSaveState({kind:"error",capacityRequired:true,
+          message:`Native file storage capacity reached.${missing} Your unsaved edits remain in the editor. Review account storage in Manage before retrying.`});
+        return;
+      }
 
       if (response.status === 409) {
         const serverVersion = payload?.conflict?.serverVersion;
@@ -192,12 +234,23 @@ export default function BuildWorkspaceClient({
     <div className="zb-code-workspace">
       <div className="zb-code-savebar">
         <span className="zb-code-savebar-status">
-          {dirty
+          {sourceVersion===0?"Initial workspace — no saved revision":dirty
             ? `Unsaved changes · source v${sourceVersion}`
             : `Source v${sourceVersion}`}
         </span>
 
 
+        {selectedImageNode&&sourceVersion>0?<ZoeFileAction label="Replace selected image" icon="replace" disabled={replacementBlocked||dirty||saveState.kind==="saving"} onClick={()=>setReplacementNode(selectedImageNode)}>Replace</ZoeFileAction>:null}
+        {selectedTextNode&&sourceVersion>0?<ZoeFileAction label="Replace selected source file" icon="replace" disabled={replacementBlocked||dirty||saveState.kind==="saving"} onClick={()=>{
+          if(textReplacementBlockedRef.current||selectedTextNodeRef.current!==selectedTextNode)return;
+          replacementSelectionRef.current={nodeId:selectedTextNode,workspace:latestWorkspaceRef.current};
+          replaceInputRef.current?.click();
+        }}>Replace</ZoeFileAction>:null}
+        <input ref={replaceInputRef} type="file" hidden aria-label="Choose replacement source file" onChange={event=>{
+          const file=event.currentTarget.files?.[0],selection=replacementSelectionRef.current;
+          event.currentTarget.value="";replacementSelectionRef.current=null;
+          if(file&&selection)void mediaExplorer.replaceTextFile(file,selection.nodeId,selection.workspace,()=>!textReplacementBlockedRef.current&&selectedTextNodeRef.current===selection.nodeId);
+        }}/>
         <button
           type="button"
           onClick={() => void saveSource()}
@@ -213,8 +266,15 @@ export default function BuildWorkspaceClient({
       </div>
 
 
+      {replacementNode?<ProjectImageReplacementPopup key={replacementNode} projectId={project.buildProjectId} selection={{nodeId:replacementNode,baseVersion:sourceVersion}} blocked={replacementBlocked||dirty||saveState.kind==="saving"} onDismiss={()=>setReplacementNode(null)}/>:null}
       {mediaExplorer.status ? (
         <div role="status" className="zb-code-save-message">{mediaExplorer.status}</div>
+      ) : null}
+
+      {storageWarning && !capacityBlocked ? (
+        <div role="status" className="zb-code-save-message">
+          {storageWarning}{" "}<button type="button" className="underline" onClick={onManageStorage}>Manage storage</button>
+        </div>
       ) : null}
 
       {saveState.message ? (
@@ -223,6 +283,9 @@ export default function BuildWorkspaceClient({
           className="zb-code-save-message"
         >
           {saveState.message}
+          {saveState.kind === "error" && saveState.capacityRequired && <>
+            {" "}<button type="button" className="underline" onClick={onManageStorage}>Manage storage</button>
+          </>}
         </div>
       ) : null}
 

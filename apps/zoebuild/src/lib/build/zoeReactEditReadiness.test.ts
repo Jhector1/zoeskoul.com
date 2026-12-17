@@ -66,9 +66,9 @@ describe("Zoé React edit readiness is not a fabricated build",()=>{
     expect(valid.checkedLocalImports).toBe(0);
   });
   it("checks readiness before proposing, and compiles exactly once at Apply before saving",()=>{
-    const route=readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
-    const postStart=route.indexOf('export async function POST(');
-    const patchStart=route.indexOf('export async function PATCH(');
+    const route=readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
+    const postStart=route.indexOf('export async function executeZoeEdit(');
+    const patchStart=route.indexOf('export async function applyZoeEdit(');
     expect(postStart).toBeGreaterThan(-1);
     expect(patchStart).toBeGreaterThan(postStart);
     const propose=route.slice(postStart,patchStart);

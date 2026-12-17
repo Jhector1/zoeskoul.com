@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PUB3A4A: loopback-only development hostname router, GET/HEAD only.
+"""Loopback-only development hostname router. Fenced application HTTP is explicit.
 
 The private operator route map is a fixture, NOT a database ownership proof.
 Never expose this listener publicly. Each request runs in a separate process
@@ -23,7 +23,8 @@ import fcntl
 import control
 import hosted_control as hosted
 import hosted_committed_authority as authority
-import pilot
+import publication_runtime as pilot
+import hosted_application_http as app_http
 
 PORT = 33108
 DOMAIN = 'sites.zoebuild.test'
@@ -119,8 +120,9 @@ def install_snapshot(raw):
         os.close(fd)
 
 
-def worker(host, project, method, path, database_routes=False):
-    pilot.require(valid_hostname(host) and pilot.ID.fullmatch(project) and method in ('GET', 'HEAD') and pilot.safe_path(path), 'Invalid worker request')
+def worker(host, project, method, path, database_routes=False, application_fetch=None):
+    methods = app_http.METHODS if application_fetch is not None and database_routes else ('GET', 'HEAD')
+    pilot.require(valid_hostname(host) and pilot.ID.fullmatch(project) and method in methods and pilot.safe_path(path), 'Invalid worker request')
     cfg, routes = configured(True) if database_routes else configured()
     pilot.require(routes.get(host) == project, 'Route authorization changed')
     parent = private_existing(pilot.ROOT.parent / 'hosted-publish-dev')
@@ -140,7 +142,7 @@ def worker(host, project, method, path, database_routes=False):
         active = {**a, 'artifactSha256': a['artifactHash']}
         del active['artifactHash']
         d, name, _ = control.resolve(cfg, active)
-        result = pilot.fetch(d, name, path, method)
+        result = application_fetch(d, name, path, method) if application_fetch is not None else pilot.fetch(d, name, path, method)
         # Revalidate exact grant identity and runtime after a slow fetch.
         if authority.selected(host, project, cfg) != grant or authority.read_runtime(pilot.ROOT, project) != state:
             return None
@@ -148,6 +150,8 @@ def worker(host, project, method, path, database_routes=False):
         if authority.selected(host, project, cfg) != grant:
             return None
         return result
+    if application_fetch is not None:
+        return None  # application HTTP is committed/fenced only
     active = control.pointer(cfg)
     if active is None:
         return None
@@ -203,152 +207,13 @@ def fetch_worker(host, project, method, path, database_routes=False):
     return decode(result.stdout)
 
 
-class Gateway(http.server.ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-    def __init__(self, address, routes, fetch=fetch_worker, lookup=None, guard=None):
-        self.routes = dict(routes)
-        self.fetch = fetch
-        self.lookup = lookup if lookup is not None else self.routes.get
-        self.guard = guard
-        self.slots = threading.BoundedSemaphore(MAX_WORKERS)
-        super().__init__(address, Handler)
-
-    def process_request(self, request, client_address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self.slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self.slots.release()
 
 
-class Handler(http.server.BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.0'
-    server_version = 'ZoeBuildDevGateway'
-    sys_version = ''
-
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(10)
-
-    def log_message(self, *_):
-        pass
-
-    def do_GET(self):
-        self.forward('GET')
-
-    def do_HEAD(self):
-        self.forward('HEAD')
-
-    def do_POST(self):
-        self.send_error(405)
-
-    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_CONNECT = do_TRACE = do_POST
-
-    def forward(self, method):
-        try:
-            host = host_name(self.headers.get_all('Host', []), self.server.server_port)
-            pilot.require(pilot.safe_path(self.path) and self.requestline.split()[1] == self.path, 'Invalid request target')
-            pilot.require(not self.headers.get_all('Transfer-Encoding') and self.headers.get_all('Content-Length', []) in ([], ['0']), 'Request body unsupported')
-        except (ValueError, IndexError):
-            self.send_error(400)
-            return
-        try:
-            project = self.server.lookup(host)
-        except Exception:
-            self.send_error(503)
-            return
-        if project is None:
-            self.send_error(404)
-            return
-        try:
-            before = self.server.guard(host, project) if self.server.guard else (project,)
-            if before is None:
-                self.send_error(404)
-                return
-            result = self.server.fetch(host, project, method, self.path)
-        except Exception:
-            self.send_error(502)
-            return
-        # Recheck after a potentially slow runtime fetch. A removed route or
-        # expired lease must not deliver an old response from an in-flight worker.
-        try:
-            still_authorized = self.server.lookup(host) == project and (not self.server.guard or self.server.guard(host, project) == before)
-        except Exception:
-            self.send_error(503)
-            return
-        if not still_authorized or result is None:
-            self.send_error(404)
-            return
-        status, mime, location, body = result
-        self.send_response(status)
-        self.send_header('Content-Type', mime)
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        if location:
-            self.send_header('Location', location)
-        if method == 'GET':
-            self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        if method == 'GET':
-            self.wfile.write(body)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--serve', action='store_true')
-    mode.add_argument('--worker', nargs=4, metavar=('HOST', 'PROJECT', 'METHOD', 'PATH'))
-    mode.add_argument('--install-database-routes', action='store_true')
-    mode.add_argument('--install-committed-grants', action='store_true')
-    parser.add_argument('--database-routes', action='store_true')
-    args = parser.parse_args()
-    if args.install_committed_grants:
-        pilot.require(not args.database_routes, 'Unexpected route mode')
-        raw = sys.stdin.buffer.read(65537)
-        pilot.require(0 < len(raw) <= 65536, 'Grant snapshot too large')
-        authority.install(pilot.unique_json(raw))
-        print('COMMITTED_GRANTS_INSTALLED=YES')
-        return
-    if args.install_database_routes:
-        pilot.require(not args.database_routes, 'Unexpected route mode')
-        raw = sys.stdin.buffer.read(65537)
-        pilot.require(len(raw) <= 65536, 'Route snapshot too large')
-        install_snapshot(pilot.unique_json(raw))
-        print('DATABASE_ROUTE_SNAPSHOT_INSTALLED=YES')
-        return
-    if args.worker:
-        sys.stdout.buffer.write(encode(worker(*args.worker, database_routes=args.database_routes)))
-        return
-    if args.database_routes:
-        # No static-map fallback. A missing/expired snapshot is 503, an
-        # unreserved hostname in a fresh snapshot is 404. Read on every request.
-        control.configuration()
-        gateway = Gateway(('127.0.0.1', PORT), {},
-                          fetch=lambda *request: fetch_worker(*request, database_routes=True),
-                          lookup=lambda host: configured(True)[1].get(host), guard=serving_guard)
-    else:
-        _, routes = configured()
-        gateway = Gateway(('127.0.0.1', PORT), routes)
-    with gateway as server:
-        print(f'HOSTED_DEV_GATEWAY_READY=127.0.0.1:{PORT}', flush=True)
-        server.serve_forever()
+from publication_http import Gateway as SharedGateway, Handler
 
-
-if __name__ == '__main__':
-    try:
-        main()
-    except (ValueError, RuntimeError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        print('HOSTED_GATEWAY_FAILED=' + type(exc).__name__, file=sys.stderr)
-        raise SystemExit(1)
+class Gateway(SharedGateway):
+    """Local development fixture adapter; not included in production bundle."""
+    def __init__(self,address,routes,fetch=fetch_worker,lookup=None,guard=None,application_http=False,public_domain=None):
+        super().__init__(address,routes,fetch,lookup,guard,application_http,public_domain,host_parser=host_name)

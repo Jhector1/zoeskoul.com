@@ -41,13 +41,10 @@ describe("platform UI ownership", () => {
   });
 
   it("shares preference-driven theme behavior", () => {
-    const value =
-      source("packages/platform-ui/src/AppThemeProvider.tsx");
-
-    expect(value).toContain(
-      'from "@zoeskoul/preferences/react"',
-    );
-    expect(value).toContain("forcedTheme={theme}");
-    expect(value).toContain("enableSystem={false}");
+    const value=source("packages/platform-ui/src/ThemeToggle.tsx");
+    expect(value).toContain('from "@zoeskoul/preferences/react"');
+    expect(value).toContain("useResolvedAppTheme()");
+    expect(value).not.toContain('from "next-themes"');
+    expect(value).not.toContain("setTheme(");
   });
 });

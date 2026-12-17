@@ -682,3 +682,17 @@ export function persistLocale(nextLocale: string) {
     `NEXT_LOCALE=${locale}; Path=/; Max-Age=31536000; SameSite=Lax`;
   requestAppPreferencesUpdate({ locale });
 }
+
+/** Before CSS/React paints, apply the same non-sensitive shared preference snapshot. */
+export function preferenceAppearanceScript(): string {
+  const cookie=JSON.stringify(APP_PREFERENCES_COOKIE_NAME);
+  const storage=JSON.stringify(LEGACY_PREFERENCE_KEYS.theme);
+  return `(()=>{try{const root=document.documentElement;let theme=null;const part=document.cookie.split(';').map(v=>v.trim()).find(v=>v.startsWith(${cookie}+'='));if(part){try{const value=decodeURIComponent(part.slice(${cookie}.length+1));const match=/^(?:v1\\.(?:en|fr|ht)\\.([lds])\\.(?:14|16|20|24)\\.[01]|v2\\.(?:en|fr|ht)\\.([lds])\\.(?:14|16|20|24)\\.[01]\\.[01])$/.exec(value);if(match)theme={l:'light',d:'dark',s:'system'}[match[1]||match[2]];}catch{}}if(!theme){try{const saved=localStorage.getItem(${storage});if(saved==='light'||saved==='dark'||saved==='system')theme=saved;}catch{}}theme=theme||root.dataset.theme||'system';const dark=theme==='dark'||(theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);root.classList.toggle('dark',dark);root.classList.toggle('light',!dark);root.dataset.theme=dark?'dark':'light';root.style.colorScheme=root.dataset.theme;}catch{}})();`;
+}
+
+/** Mirror only explicit local intent, using exactly the API cookie scope. */
+export function writePreferenceSnapshotCookie(preferences:AppPreferences, doc:Document=document, location:Location=window.location):void {
+  const shared=location.hostname==="zoeskoul.com"||location.hostname.endsWith(".zoeskoul.com");
+  const attributes=`Path=/; Max-Age=31536000; SameSite=Lax${shared?"; Domain=zoeskoul.com; Secure":""}`;
+  try { doc.cookie=`${APP_PREFERENCES_COOKIE_NAME}=${serializePreferencesCookieValue(preferences)}; ${attributes}`; } catch { /* Restricted cookie access must not prevent local appearance changes. */ }
+}

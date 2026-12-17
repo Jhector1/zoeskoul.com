@@ -16,3 +16,8 @@ export function hasReactCommerceCapability(project: ReactCommerceProject): boole
     project.specification?.requirements?.commerce === true &&
     project.specification.commerce?.storefrontRuntime === "tanstack-start";
 }
+
+/** Shopify onboarding is not a source edit or an execution grant. */
+export function canConnectShopify(project: Readonly<{stackId:string|null; status?:string; specification?:Readonly<{stackId?:string|null}>|null}>):boolean {
+  return project.stackId === "tanstack-start-v1" && project.specification?.stackId === "tanstack-start-v1" && project.status !== "archived";
+}

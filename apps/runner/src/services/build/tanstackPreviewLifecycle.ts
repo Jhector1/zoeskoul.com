@@ -1,3 +1,4 @@
+import {StandaloneDatabasePreviewUnavailable} from "./standaloneDatabasePreviewBinding.js";
 import { isTanstackSsrReady, TANSTACK_PREVIEW_READY_TIMEOUT_MS, TANSTACK_PREVIEW_PROBE_INTERVAL_MS } from "./tanstackPreviewRuntimePolicy.js";
 import { previewObservability, type PreviewOperationTelemetry } from "./previewObservability.js";
 import type { TanstackStartupEvidence } from "./tanstackPreviewStartupDiagnostics.js";
@@ -47,7 +48,7 @@ export type TanstackReadinessDiagnostic = Readonly<{
   result: "transport_error" | "http_status" | "invalid_html" | "no_probe";
   attempts: number;
   lastHttpStatus: number | null;
-  transportStage: TanstackPreviewTransportFailureStage | "unclassified" | null;
+  transportStage: TanstackPreviewTransportFailureStage | "database_readiness" | "unclassified" | null;
   elapsedMs: number;
 }>;
 
@@ -127,10 +128,10 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
           endFirstSsr = opts.telemetry?.begin("first_ssr") ?? null;
         }
         if (opts.signal?.aborted || driver.now() - startedAt >= timeoutMs) break;
-        const response = await driver.probe(containerId, driver.probeListener
-          ? Math.max(1, Math.floor(timeoutMs - (driver.now() - startedAt))) : undefined);
+        const response = await driver.probe(containerId,
+          Math.max(1, Math.floor(timeoutMs - (driver.now() - startedAt))));
         if (opts.signal?.aborted) throw new Error("Preview cancelled.");
-        if (driver.probeListener && driver.now() - startedAt >= timeoutMs) {
+        if (driver.now() - startedAt >= timeoutMs) {
           result = "transport_error"; transportStage = "deadline"; lastHttpStatus = null;
           break;
         }
@@ -148,7 +149,7 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
         result = "transport_error";
         lastHttpStatus = null;
         transportStage = error instanceof TanstackPreviewTransportError
-          ? error.stage : "unclassified";
+          ? error.stage : error instanceof StandaloneDatabasePreviewUnavailable ? "database_readiness" : "unclassified";
       }
       if (opts.signal?.aborted) throw new Error("Preview cancelled.");
       await driver.sleep(Math.min(TANSTACK_PREVIEW_PROBE_INTERVAL_MS,

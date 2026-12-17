@@ -131,3 +131,15 @@ describe("lesson renderer contracts", () => {
     expect(html).not.toContain("<script>");
   });
 });
+
+it("renders public commentary Markdown without automatically loading images", () => {
+  const content = "**Inspecting staged sources**\n\n- Check `package.json`\n- Review the schema\n\n![tracking](https://example.com/pixel.png)\n\n$x^2$";
+  const html = renderToStaticMarkup(createElement(LessonMarkdown, {content, allowImages: false}));
+  expect(html).toContain("<strong>Inspecting staged sources</strong>");
+  expect(html).toContain("<ul>");
+  expect(html).toContain('class="zoe-inline-code"');
+  expect(html).toContain("katex");
+  expect(html).not.toContain("<img");
+  expect(html).not.toContain("pixel.png");
+  expect(renderToStaticMarkup(createElement(LessonMarkdown, {content}))).toContain("<img");
+});

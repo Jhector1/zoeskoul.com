@@ -1,6 +1,9 @@
 "use client";
 
-import type {PrivateReleaseHistory} from "@/lib/build/privatePublishControl";
+import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,type PublicationPhase} from "@/lib/build/publicationProgress";
+import styles from "./PublishProjectDialog.module.css";
+import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
+import {publicationAttemptMessage, publicationCommandInProgress, type PublicationCommandStatus} from "./publicationCommandState";
 
 import {
   ProjectPublishIcon,
@@ -19,22 +22,27 @@ export type PublishedDeploymentView =
   Readonly<{
     deploymentId: string;
     sourceVersion: number;
+    publishedVersion?: string;
     artifactHash: string;
     deployedAt: string;
     publicUrl: string;
-    privatePilot?: true;
     fenced?: true;
     hostname?: string;
   }>;
 
-type HistoryView=Omit<PrivateReleaseHistory,"active"> & {active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;hostname?:string|null;pending?:{operationId:string;action:string}|null};
+type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null;phase?:PublicationPhase|null};
+type HistoryView={nextPublishedVersion?:string;publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;publishedVersion?:string;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;supersessionAvailable?:boolean;pending?:{operationId:string;action:string}|null};
+export function publishedDeploymentLabel(deployment:Pick<PublishedDeploymentView,"sourceVersion"|"publishedVersion">){
+  return deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Published source revision ${deployment.sourceVersion}`;
+}
 function historyMessage(state:HistoryView) {
-  if(state.pending) return "Publication pending. Recover the exact operation before starting another.";
-  if(state.fenced) return state.active ? `Committed ${state.publicHosting?"public":"private"} deployment v${state.active.sourceVersion}` : state.publicHosting?"Site unpublished":"Private site unpublished";
-  return state.active ? `Private deployment v${state.active.sourceVersion}` : "Private site unpublished";
+  return publicationAttemptMessage({status:state.command?.status,pending:!!state.pending,
+    supersessionAvailable:!!state.supersessionAvailable,hasActive:!!state.active})??
+    (state.active ? publishedDeploymentLabel(state.active) : "Site unpublished");
 }
 type PublishPayload =
   | {ok:true;state:"committed";deployment:unknown}
+  | {ok:true;state:PublicationCommandStatus;command:HostedCommandView}
   | {
       ok: true;
 
@@ -52,21 +60,21 @@ type PublishPayload =
 
 function privatePublishMessage(code?: string): string {
   switch (code) {
-    case "BUILD_PILOT_NOT_ENTITLED_OR_NOT_SELECTED": return "Private publishing is not authorized for this project revision.";
-    case "BUILD_PILOT_SOURCE_OR_STACK_INVALID":
-    case "BUILD_PILOT_SOURCE_CHANGED": return "The saved revision changed during publishing. Save your project and retry.";
+    case "BUILDER_V1_FEATURE_NOT_INCLUDED": return "Your current plan does not include publishing. Review your plan in Billing.";
+    case "BUILDER_V1_ACCESS_UNAVAILABLE": return "Publishing eligibility could not be verified. Refresh deployments.";
+    case "BUILD_PROJECT_NOT_FOUND": return "Project could not be found for this account. Reopen it from your project list.";
+    case "BUILD_PUBLISH_NOT_FOUND": return "The saved application could not be found for publication. Refresh its saved revision.";
+    case "BUILD_FORBIDDEN": return "Publishing is not authorized for this project revision.";
+    case "BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH": return "Publishing could not verify the editor connection. Refresh deployments; if this persists, contact support.";
+    case "BUILD_HOSTING_UNAVAILABLE":
+    case "BUILD_STANDALONE_HOSTING_NOT_READY": return "Production hosting is unavailable.";
     case "BUILD_FENCED_OPERATION_PENDING": return "Publication pending. Open Deployments to recover the existing operation.";
-    case "BUILD_PILOT_MUTATION_BUSY": return "Another publishing operation is running. Try again after it finishes.";
     case "BUILD_RATE_LIMITED": return "Too many publish attempts. Try again later.";
-    case "BUILD_PILOT_STORAGE_CONFIG_FAILED":
-    case "BUILD_PILOT_STAGE_ARTIFACT_FAILED":
-    case "BUILD_PILOT_READBACK_FAILED": return "Publishing storage verification failed. The previous deployment is unchanged.";
-    case "BUILD_PILOT_COMPILE_FAILED": return "The production build failed. The previous deployment is unchanged.";
-    case "BUILD_PILOT_DEPLOYMENT_STATUS_FAILED": return "The private publishing host is unavailable. Check the deployment connection.";
-    case "BUILD_PILOT_ACTIVATE_FAILED": return "The new website did not confirm activation. Check the current private deployment before retrying.";
     default: return "Project could not be published.";
   }
 }
+
+class PublishingHistoryUnavailable extends Error {}
 
 function usePublishingController(
   props: {
@@ -104,7 +112,7 @@ function usePublishingController(
       string | null
     >(
       props.initialDeployment
-        ? `Published v${props.initialDeployment.sourceVersion}`
+        ? publishedDeploymentLabel(props.initialDeployment)
         : null,
     );
 
@@ -116,14 +124,22 @@ function usePublishingController(
   const [managementMessage,setManagementMessage]=useState<string|null>(null);
   const operation=useRef(false);
   const [checking,setChecking]=useState(props.privateHydrationAllowed===true);
-  const canReadPrivate=()=>props.privateHydrationAllowed===true && (process.env.NODE_ENV==="production" || (process.env.NODE_ENV==="development" && window.location.origin==="http://localhost:3004"));
-  const fencedProject=props.privateHydrationAllowed===true && (process.env.NODE_ENV==="production" || (process.env.NODE_ENV==="development" && props.buildProjectId==="cmwvhcusk0002u0dlwhxh9uh2"));
+  const canReadPrivate=()=>props.privateHydrationAllowed===true;
+  const fencedProject=props.privateHydrationAllowed===true;
   const managementUrl=`/api/build/projects/${encodeURIComponent(props.buildProjectId)}/publish/manage`;
 
   async function fetchHistory(signal?:AbortSignal):Promise<HistoryView|null> {
     if (!canReadPrivate()) return null;
     const response=await fetch(managementUrl,{credentials:"same-origin",cache:"no-store",signal});
-    if (!response.ok) return null;
+    if ([400,401,403,404,405,410].includes(response.status)) {
+      const error=await response.json().catch(()=>null);
+      throw new PublishingHistoryUnavailable(error?.code==="BUILD_HOSTED_CONTROL_ORIGIN_MISMATCH"?privatePublishMessage(error.code):"Publishing management is unavailable.");
+    }
+    if (!response.ok) {
+      const error=await response.json().catch(()=>null);
+      if(error?.code==="BUILD_HOSTING_UNAVAILABLE")throw new PublishingHistoryUnavailable("Production hosting is unavailable.");
+      return null;
+    }
     const payload=await response.json();
     return payload?.ok && Array.isArray(payload.history?.releases) ? payload.history as HistoryView : null;
   }
@@ -134,8 +150,7 @@ function usePublishingController(
     setDeployment(state.active);
   }
 
-  // History is the primary hydration source. The existing private status endpoint
-  // is a fallback capability signal, even when the site is unpublished.
+  // Committed history is the sole hosted hydration source.
   useEffect(()=>{
     if (!canReadPrivate()) {
       setChecking(false);setHistory(null);setPrivateManagementAvailable(false);setManagementMessage(null);
@@ -151,7 +166,13 @@ function usePublishingController(
     setManagementMessage(null);
     async function hydrate(retries:number) {
       if (!current()) return;
-      const state=await fetchHistory(controller.signal).catch(()=>null);
+      let state:HistoryView|null;
+      try{state=await fetchHistory(controller.signal);}
+      catch(error){
+        if(!current())return;
+        if(error instanceof PublishingHistoryUnavailable){setChecking(false);setManagementMessage(error.message);setMessage(error.message);return;}
+        state=null;
+      }
       if (!current()) return;
       if (state) {
         setChecking(false);
@@ -159,32 +180,37 @@ function usePublishingController(
         setMessage(historyMessage(state));
         return;
       }
-      if(fencedProject) {
-        if(retries>0) retry=setTimeout(()=>void hydrate(retries-1),1000);
-        else {setChecking(false);setDeployment(null);setMessage("Committed deployment status unavailable. Refresh deployments.");}
-        return;
-      }
-      // Authentication/authority or host readiness can be transient at mount.
-      // A successful owner-scoped status response keeps the entry point usable.
-      const response=await fetch(`/api/build/projects/${encodeURIComponent(props.buildProjectId)}/publish`, {
-        credentials:"same-origin",cache:"no-store",signal:controller.signal,
-      }).catch(()=>null);
-      const payload=response?.ok ? await response.json().catch(()=>null) : null;
-      if (!current()) return;
-      if (payload?.ok && (payload.deployment===null || (payload.deployment?.privatePilot===true && payload.deployment.publicUrl==="http://127.0.0.1:33105/"))) {
-        setChecking(false);
-        setPrivateManagementAvailable(true);
-        setDeployment(payload.deployment);
-        setMessage(payload.deployment ? `Private deployment v${payload.deployment.sourceVersion}` : "Private site unpublished");
-        return;
-      }
-      if (retries>0 && response?.status!==403 && response?.status!==404) {
-        retry=setTimeout(()=>void hydrate(retries-1),1000);
-      } else setChecking(false);
+      if(retries>0) retry=setTimeout(()=>void hydrate(retries-1),1000);
+      else {setChecking(false);setMessage("Committed deployment status unavailable. Refresh deployments.");}
     }
     void hydrate(2);
     return ()=>{controller.abort();if(retry!==undefined) clearTimeout(retry);};
   },[props.buildProjectId,props.privateHydrationAllowed]);
+
+  // Poll only the durable read model; closing the editor never stops a job.
+  useEffect(()=>{
+    if(!canReadPrivate() || publishing || managing || (!history?.pending && !publicationCommandInProgress(history?.command?.status)))return;
+    const controller=new AbortController();
+    const attempt=publishAttempt.current;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const poll=async()=>{
+      if(controller.signal.aborted||attempt!==publishAttempt.current)return;
+      if(!operation.current){
+        let state:HistoryView|null;
+        try{state=await fetchHistory(controller.signal);}
+        catch(error){
+          if(controller.signal.aborted||attempt!==publishAttempt.current)return;
+          if(error instanceof PublishingHistoryUnavailable){setHistory(null);setPrivateManagementAvailable(false);setManagementMessage(error.message);setMessage(error.message);return;}
+          state=null;
+        }
+        if(controller.signal.aborted||attempt!==publishAttempt.current)return;
+        if(state){applyHistory(state);setMessage(historyMessage(state));if(!state.pending&&!publicationCommandInProgress(state.command?.status))return;}
+      }
+      timer=setTimeout(()=>void poll(),history?.command?.status==="failed"?10000:2000);
+    };
+    timer=setTimeout(()=>void poll(),history?.command?.status==="failed"?10000:2000);
+    return ()=>{controller.abort();if(timer!==undefined)clearTimeout(timer);};
+  },[props.buildProjectId,props.privateHydrationAllowed,history?.command?.status,history?.pending?.operationId,publishing,managing]);
 
   async function refreshHistory() {
     if (!canReadPrivate() || operation.current) return;
@@ -207,8 +233,8 @@ function usePublishingController(
     if (!canReadPrivate() || !history || operation.current) return;
     if (history.pending && action!=="recover" && action!=="retry") return;
     if ((action==="recover"||action==="retry") && (!history.fenced||!history.pending)) return;
-    if (action==="restore" && !history.releases.some(release=>release.deploymentId===target && history.active?.deploymentId!==target)) return;
-    if (action==="unpublish" && !history.active) return;
+    if (action==="restore" && !history.releases.some(release=>release.deploymentId===target && release.restoreAvailable===true && history.active?.deploymentId!==target)) return;
+    if (action==="unpublish" && (!history.active||history.unpublishAvailable!==true)) return;
     if (action!=="recover" && !window.confirm(action==="retry" ? "Retry the exact pending operation? No new build or operation will be created." : action==="unpublish" ? "Unpublish this site? Retained releases will remain available." : "Activate this retained deployment instead of the current website?")) return;
     operation.current=true;
     setPublishError(null);
@@ -223,6 +249,11 @@ function usePublishingController(
     try {
       const response=await fetch(managementUrl,{method:"POST",credentials:"same-origin",headers});
       const payload=await response.json().catch(()=>null);
+      if(payload?.code==="BUILD_HOSTED_ROLLBACK_UNVERIFIED")throw new Error(action==="retry"?"The pending rollback could not be reverified. The original operation was retained.":"The retained runtime or its database compatibility could not be verified. No rollback was started.");
+      if(action==="recover"&&response.status===409&&payload?.code==="BUILD_FENCED_OPERATION_PENDING"&&payload.history){
+        applyHistory(payload.history);setMessage(historyMessage(payload.history));
+        setManagementMessage("The original publication is still pending. No duplicate release was started.");return;
+      }
       if (!response.ok || !payload?.ok || !payload.history) throw new Error("Release operation not confirmed. Refresh the deployment list before retrying.");
       applyHistory(payload.history);
       setMessage(historyMessage(payload.history));
@@ -235,8 +266,10 @@ function usePublishingController(
     } finally {operation.current=false;setManaging(false);}
   }
 
+  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending && !history.supersessionAvailable ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : history.publishDenialCode ? privatePublishMessage(history.publishDenialCode) : null) : null;
+  const publishBlocked=publishBlockReason!==null;
   async function publish() {
-    if (operation.current || (fencedProject && (!history || history.pending))) {
+    if (operation.current || publishBlocked) {
       return;
     }
 
@@ -278,29 +311,22 @@ function usePublishingController(
         !payload ||
         !payload.ok
       ) {
-        throw new Error(
-          payload &&
-          !payload.ok &&
-          payload.message
-            ? payload.message
-            : privatePublishMessage(payload && !payload.ok ? payload.code : undefined),
-        );
+        const code=payload&&!payload.ok&&typeof payload.code==="string"&&/^[A-Z][A-Z0-9_]{0,95}$/.test(payload.code)?payload.code:undefined;
+        const rawRequestId=response.headers.get("x-request-id");
+        const requestId=rawRequestId&&/^[a-f0-9-]{36}$/i.test(rawRequestId)?rawRequestId:undefined;
+        const failure=code?privatePublishMessage(code):response.status===404?"Publishing endpoint or project was not found. Reload the editor before retrying.":payload&&!payload.ok&&payload.message?payload.message:privatePublishMessage();
+        throw new Error(`${failure} (HTTP ${response.status}${code?` · ${code}`:""}${requestId?` · request ${requestId}`:""})`);
       }
 
       if ("state" in payload) {
-        setMessage("Publication committed. Refreshing deployment status…");
+        setMessage(payload.state==="committed"||payload.state==="succeeded"?"Deployment committed. Public HTTPS is not confirmed.":"Publication command recorded. Refresh Deployments for status.");
         return;
       }
       setDeployment(
         payload.deployment,
       );
-      if (payload.deployment.privatePilot) setPrivateManagementAvailable(true);
 
-      setMessage(
-        payload.deployment.privatePilot
-          ? `Private deployment v${payload.deployment.sourceVersion}`
-          : `Published v${payload.deployment.sourceVersion}`,
-      );
+      setMessage(publishedDeploymentLabel(payload.deployment));
     } catch (error) {
       const failure = error instanceof Error
         ? error.message
@@ -317,8 +343,8 @@ function usePublishingController(
   }
 
   return { publishing, deployment, message, publishError, history, managing, managementMessage, checking,
-    privateManagementAvailable: props.privateHydrationAllowed===true && (fencedProject || privateManagementAvailable || deployment?.privatePilot === true || history !== null),
-    publishBlocked: fencedProject && (checking || !history || !!history.pending),
+    privateManagementAvailable: props.privateHydrationAllowed===true && (fencedProject || privateManagementAvailable || history !== null),
+    publishBlocked, publishBlockReason,
     refreshHistory, manage, publish };
 }
 
@@ -349,66 +375,64 @@ export function PrivateDeploymentHistory() {
       {history ? "Refresh deployments" : "Load deployments"}
     </button>
     {history ? <>
-      {history.fenced ? <p style={{fontSize:12,margin:"8px 0"}}>Committed generation {history.generation} · {history.publicHosting?"Public hosting":"Private hosting"}{history.hostname ? ` · ${history.hostname}` : ""}{history.publicHosting?"":". Public HTTPS is not configured."}</p>:null}
-      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>Publication pending. Serving authorization may be unavailable.<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
-      <p style={{fontSize:12,margin:"8px 0"}}>{history.active?`Active revision v${history.active.sourceVersion}`:"Site unpublished"} · {history.releases.length}/{history.retentionLimit??5} retained releases</p>
+      {history.fenced ? <p style={{fontSize:12,margin:"8px 0"}}>{history.publicHosting?"Public hosting":"Private hosting"}{history.publicHostname ? ` · ${history.active ? "Website" : "Reserved address"}: ${history.publicHostname}` : ""}{history.publicHosting?"":". Public HTTPS is not configured."}</p>:null}
+      {history.command ? <p role="status" style={{fontSize:12}}>Latest attempt: {history.command.status} · R{history.command.sourceVersion}</p>:null}
+      {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>{history.supersessionAvailable?"A newer saved revision is eligible to replace the failed publication.":"Publication pending. Serving authorization may be unavailable."}<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy||history.pending.action!=="rollback"} title="Retry the exact retained deployment operation" onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
+      <p style={{fontSize:12,margin:"8px 0"}}>{history.active?publishedDeploymentLabel(history.active):"Site unpublished"} · {history.releases.length} retained {history.releases.length===1?"deployment":"deployments"}</p>
       {history.releases.length===0 ? <p>No retained deployments yet.</p> : null}
       {history.releases.map(release=>{
         const active=history.active?.deploymentId===release.deploymentId;
         return <div key={release.deploymentId} style={{display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12,borderTop:"1px solid var(--zb-border, GrayText)",padding:"10px 0",fontSize:13}}>
-          <div><strong>Version {release.sourceVersion}</strong><div style={{fontSize:11,opacity:.8}}>{new Date(release.createdAt).toLocaleString()} · {release.deploymentId.slice(0,8)}</div></div>
-          {active?<span>{history.pending?"Last committed":"Active"}</span>:<button type="button" className="zb-project-published-link" disabled={busy || !!history.pending} onClick={()=>void manage("restore",release.deploymentId)}>{history.active?"Rollback":"Republish"}</button>}
+          <div><strong>{release.publishedVersion?`Version ${release.publishedVersion}`:`Source revision ${release.sourceVersion}`}</strong><div style={{fontSize:11,opacity:.8}}>Source revision {release.sourceVersion} · {new Date(release.createdAt).toLocaleString()}</div></div>
+          {active?<span>{history.pending?"Last committed":"Active"}</span>:<button type="button" className="zb-project-published-link" disabled={busy||release.restoreAvailable!==true} title={release.restoreAvailable?undefined:"Retained runtime is not eligible for rollback"} onClick={()=>void manage("restore",release.deploymentId)}>{history.active?"Rollback":"Republish"}</button>}
         </div>;
       })}
-      {history.active ? <button type="button" className="zb-project-published-link" style={{marginTop:12}} disabled={busy || !!history.pending} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
+      {history.active ? <button type="button" className="zb-project-published-link" style={{marginTop:12}} disabled={busy||history.unpublishAvailable!==true} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
     </> : null}
     {managing?<p role="status">{history?"Updating deployment…":"Loading deployments…"}</p>:null}
     {managementMessage?<p role="status" style={{fontSize:12}}>{managementMessage}</p>:null}
   </>;
 }
 
-export function PublishProjectButton() {
-  const {publishError, deployment, publishing, managing, publishBlocked, publish} = useProjectPublishing();
-  const siteLabel = deployment?.privatePilot ? "View private site" : "View site";
-  return (
-    <div
-      className="zb-project-modebar-actions"
-      aria-live="polite"
-    >
-      {publishError ? (
-        <span className="zb-project-publish-status" role="alert" title={publishError}>
-          {publishError}
-        </span>
-      ) : null}
-
-      {deployment?.publicUrl ? (
-        <a
-          className="zb-project-published-link"
-          href={deployment.publicUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={siteLabel}
-          title={siteLabel}
-          style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-            <circle cx="12" cy="12" r="9.5" />
-            <ellipse cx="12" cy="12" rx="4.5" ry="9.5" />
-            <path d="M2.5 12h19" />
-          </svg>
-        </a>
-      ) : null}
-      <button
-        type="button"
-        className="zb-project-publish-button"
-        disabled={publishing || managing || publishBlocked}
-        onClick={publish}
-      >
-          <ProjectPublishIcon className="zb-project-publish-icon" />
-        {publishing
-          ? "Publishing…"
-          : "Publish"}
-      </button>
-    </div>
-  );
+export function PublishProjectButton({initialRevisionPending=false,locale="en",onDomains,leadingControl}:Readonly<{initialRevisionPending?:boolean;locale?:string;onDomains?:()=>void;leadingControl?:ReactNode}>={}) {
+  const {publishError,deployment,publishing,managing,checking,message,managementMessage,publishBlocked,publishBlockReason,publish,history,manage,refreshHistory,privateManagementAvailable}=useProjectPublishing();
+  const dialog=useRef<HTMLDialogElement>(null);
+  const trigger=useRef<HTMLButtonElement>(null);
+  const recovering=!!history?.pending&&!history.supersessionAvailable&&!publicationCommandInProgress(history?.command?.status);
+  const inProgress=publicationCommandInProgress(history?.command?.status);
+  const busy=publishing||managing||inProgress;
+  const command=history?.command;
+  const attemptMessage=history?publicationAttemptMessage({status:command?.status,pending:!!history.pending,supersessionAvailable:!!history.supersessionAvailable,hasActive:!!history.active}):null;
+  const phase=command?.status==="running"&&command.phase&&PUBLICATION_PHASES.includes(command.phase)?command.phase:null;
+  const label=recovering?"Recover publication":history?.supersessionAvailable?"Publish latest":history?.nextPublishedVersion?`Publish v${history.nextPublishedVersion}`:"Publish";
+  const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering);
+  const reason=initialRevisionPending?"Save the first verified revision before publishing.":publishBlockReason;
+  function close(){dialog.current?.close();}
+  return <div className="zb-project-modebar-actions">
+    {leadingControl}
+    {deployment?.publicUrl?<a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noopener noreferrer" aria-label="View site" title="View site" style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.5" ry="9.5"/><path d="M2.5 12h19"/></svg></a>:null}
+    <button ref={trigger} type="button" className="zb-project-publish-button" aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}><ProjectPublishIcon className="zb-project-publish-icon" />{busy?"Publishing…": "Publish"}</button>
+    <dialog ref={dialog} className={styles.dialog} aria-label="Publish project" onClose={()=>trigger.current?.focus()}>
+      <header className={styles.header}><div><h2>Publish project</h2></div><button type="button" className="ui-btn-ide-ghost" aria-label="Close publishing" onClick={close}>×</button></header>
+      <div className={styles.body}>
+        <section className={styles.section}>
+          <div className={styles.row}><strong>Website</strong><span>{deployment?(history?.pending?"Last committed":"Committed"):checking?"Checking…":"No confirmed release"}</span></div>
+          {deployment?<p>{publishedDeploymentLabel(deployment)} · Source revision {deployment.sourceVersion}</p>:null}
+          {deployment?.publicUrl?<a className={styles.address} href={deployment.publicUrl} target="_blank" rel="noopener noreferrer">{deployment.publicUrl}</a>:history?.publicHostname?<p className={styles.address}>{history.publicHostname} · Reserved address</p>:<p>A website address will be assigned during publication.</p>}
+          {onDomains?<button type="button" className="ui-btn-ide-border" onClick={()=>{close();onDomains();}}>Custom domains &amp; deployments</button>:null}
+        </section>
+        <section className={styles.section} aria-label="Publication progress" aria-live="polite">
+          <strong>{busy?"Publication progress":"Latest publication"}</strong>
+          {publishing?<p role="status">Submitting publication request…</p>:managing?<p role="status">Checking or recovering deployment…</p>:checking?<p role="status">Checking deployment status…</p>:command?.status==="queued"?<p role="status">Queued · waiting for the generation worker</p>:command?.status==="running"?<><p role="status">{phase?PUBLICATION_PHASE_LABELS[phase]:"Worker is running · detailed stage not reported"}</p>{phase?<ol className={styles.steps}>{PUBLICATION_PHASES.map((item,index)=>{const current=PUBLICATION_PHASES.indexOf(phase);return <li key={item} data-state={index<current?"complete":index===current?"current":"pending"} aria-current={index===current?"step":undefined}><span aria-hidden="true">{index<current?"✓":index===current?"●":"○"}</span>{PUBLICATION_PHASE_LABELS[item]}</li>;})}</ol>:null}</>:attemptMessage?<p role={command?.status==="failed"?"alert":"status"}>{attemptMessage}</p>:message?<p role="status">{message}</p>:<p>No publication attempt reported.</p>}
+          {managementMessage?<p>{managementMessage}</p>:null}
+          {publishError?<p role="alert">{publishError}</p>:null}
+          {reason&&!inProgress&&!checking&&!history?.pending?<p role="status">{reason}</p>:null}
+          {(history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"||publishError?.includes("BUILDER_V1_FEATURE_NOT_INCLUDED"))?<a className="underline" href={zoeBillingUrl(locale,"billing")}>View plans</a>:null}
+          {command?<p className={styles.attemptRevision}>Source revision {command.sourceVersion}</p>:null}
+          {command?.status==="failed"&&command.errorCode&&/^[A-Z][A-Z0-9_]{0,95}$/.test(command.errorCode)?<details className={styles.diagnostics}><summary>Technical details</summary><code>{command.errorCode}</code></details>:null}
+        </section>
+      </div>
+      <footer className={styles.footer}><button type="button" className="ui-btn-ide-ghost" disabled={!privateManagementAvailable||publishing||managing||checking||inProgress} onClick={()=>void refreshHistory()}>Refresh status</button><button type="button" className="zb-project-publish-button" disabled={blocked} onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}>{busy?"Publishing…":label}</button></footer>
+    </dialog>
+  </div>;
 }

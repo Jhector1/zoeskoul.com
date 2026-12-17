@@ -1,3 +1,4 @@
+import { generationReservationKey, type GenerationFundingScope } from "./generationFundingIdentity";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { BuildAiPlanner } from "@zoeskoul/build-ai";
 import { createBuildAiPlannerFromJsonTransport } from "@zoeskoul/build-ai";
@@ -25,6 +26,10 @@ export type ZoeBuildMeteredPlanningContext = Readonly<{
   client: PrismaClient;
   userId: string;
   operationId: string;
+  /** Set only by trusted server-side admission. */
+  fundingScope?: GenerationFundingScope;
+  /** Trusted local acceptance model; never supplied by an HTTP request. */
+  pinnedCandidate?: BuildModelCandidate;
   /**
    * Inspect the COMPLETE generated system/user/schema envelope before any paid
    * transport is constructed, and return a server-reviewed model cost profile.
@@ -73,7 +78,8 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
       metering.operationId.length > 100) {
     throw new Error("BUILD_AI_METERING_IDENTITY_INVALID");
   }
-  const idempotencyKey = `${metering.operationId}:attempt:${attemptIndex}`;
+  const fundingScope = metering.fundingScope;
+  const idempotencyKey = generationReservationKey(metering.userId, `${metering.operationId}:attempt:${attemptIndex}`, fundingScope);
 
   return {
     async generateProjectSpecification(request) {
@@ -117,6 +123,7 @@ export function createMeteredZoeBuildAttemptPlanner(input: Readonly<{
             client: metering.client,
             userId: metering.userId,
             idempotencyKey,
+            ...(fundingScope ? { fundingScope } : {}),
             pricingCatalog: policy.pricingCatalog,
             pricingVersionId: policy.pricingVersionId,
             conversion: policy.conversion,

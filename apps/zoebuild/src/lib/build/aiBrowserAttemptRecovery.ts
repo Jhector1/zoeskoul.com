@@ -22,6 +22,9 @@ type Pending = Readonly<{
   /** Exact pre-request conversation needed for byte-identical retry after reload.
    * Older pending records do not have this field and remain review-required. */
   conversation?:readonly string[];
+  /** Exact save preference for a durable submission, frozen before dispatch. */
+  durableAutoApplyVerified?:boolean;
+  durableRepairScopeSha256?:string;
 }>;
 type Envelope = {version:1; attempts:Pending[]};
 export class AiBrowserAttemptError extends Error {
@@ -60,6 +63,8 @@ function parse(raw:string|null): Envelope {
         throw Error("bad record");
       validatedHistory(item.previousInstructions);
       if(item.conversation!==undefined) validatedConversation(item.conversation);
+      if(item.durableAutoApplyVerified!==undefined&&typeof item.durableAutoApplyVerified!=="boolean")throw Error("bad durable submission preference");
+      if(item.durableRepairScopeSha256!==undefined&&(typeof item.durableRepairScopeSha256!=="string"||!HEX64.test(item.durableRepairScopeSha256)||item.durableAutoApplyVerified===undefined))throw Error("bad durable repair scope");
     }
     const ids=(e as Envelope).attempts.map(x=>x.id);
     if(new Set(ids).size!==ids.length) throw Error("duplicate id");
@@ -93,9 +98,15 @@ export async function getOrCreateAiBrowserAttempt(input:Readonly<{
   previousInstructions:readonly string[];
   conversation:readonly string[];
   now?:number; uuid?:()=>string;
-}>):Promise<{id:string;previousInstructions:string[];conversation:string[]|null;recovered:boolean}>{
+  /** Server-retained identity: never adopt an unrelated matching browser record. */
+  exactOperationId?:string;
+  durableAutoApplyVerified?:boolean;
+  durableRepairScopeSha256?:string;
+}>):Promise<{id:string;previousInstructions:string[];conversation:string[]|null;recovered:boolean;durableAutoApplyVerified?:boolean;durableRepairScopeSha256?:string}>{
   const now=input.now??Date.now();
   if(!Number.isSafeInteger(now)||!Number.isSafeInteger(input.sourceVersion)||input.sourceVersion<0 ||
+     (input.durableAutoApplyVerified!==undefined&&typeof input.durableAutoApplyVerified!=="boolean")||
+     (input.durableRepairScopeSha256!==undefined&&(typeof input.durableRepairScopeSha256!=="string"||!HEX64.test(input.durableRepairScopeSha256)||input.durableAutoApplyVerified===undefined))||
      typeof input.prompt!=="string"||!Array.isArray(input.files) || input.files.length>12 ||
      input.files.some(f=>!f||typeof f.name!=="string"||f.name.length>255 ||
        !Number.isSafeInteger(f.size)||f.size<0||!Number.isSafeInteger(f.lastModified)||
@@ -106,26 +117,36 @@ export async function getOrCreateAiBrowserAttempt(input:Readonly<{
     input.files.map(f=>[f.name,f.size,f.lastModified,f.type]),
   ]));
   const state=read(input.storage,input.projectId);
+  const exact=input.exactOperationId;
+  if(exact!==undefined&&(!UUID_V4.test(exact)||exact!==exact.toLowerCase()))throw new AiBrowserAttemptError("AI_ATTEMPT_UUID_INVALID");
   const same=state.attempts.find(x=>x.fingerprint===fingerprint);
+  if(exact!==undefined&&((same&&same.id!==exact)||state.attempts.some(x=>x.id===exact&&x.fingerprint!==fingerprint)))
+    throw new AiBrowserAttemptError("AI_ATTEMPT_IDENTITY_CONFLICT");
   if(same){
     if(now<same.createdAt || now-same.createdAt>=AI_ATTEMPT_TTL_MS)
       throw new AiBrowserAttemptError("AI_ATTEMPT_EXPIRED_REVIEW_REQUIRED");
     // DO NOT use the in-memory history: intent input must stay byte-identical.
     return {id:same.id,previousInstructions:validatedHistory(same.previousInstructions),
-      conversation:same.conversation===undefined?null:validatedConversation(same.conversation),recovered:true};
+      conversation:same.conversation===undefined?null:validatedConversation(same.conversation),recovered:true,
+      ...(same.durableAutoApplyVerified===undefined?{}:{durableAutoApplyVerified:same.durableAutoApplyVerified}),
+      ...(same.durableRepairScopeSha256===undefined?{}:{durableRepairScopeSha256:same.durableRepairScopeSha256})};
   }
   const fresh=state.attempts.filter(x=>now>=x.createdAt && now-x.createdAt<AI_ATTEMPT_TTL_MS);
   if(fresh.length>=CAPACITY)
     throw new AiBrowserAttemptError("AI_ATTEMPT_CAPACITY_REVIEW_REQUIRED");
-  const id=(input.uuid??(()=>globalThis.crypto.randomUUID()))().toLowerCase();
+  const id=exact??(input.uuid??(()=>globalThis.crypto.randomUUID()))().toLowerCase();
   if(!UUID_V4.test(id))throw new AiBrowserAttemptError("AI_ATTEMPT_UUID_INVALID");
   const previousInstructions=validatedHistory(input.previousInstructions);
   const conversation=validatedConversation(input.conversation);
   write(input.storage,input.projectId,{version:1,attempts:[...fresh,{
     version:1,id,fingerprint,createdAt:now,sourceVersion:input.sourceVersion,
     previousInstructions,conversation,
+    ...(input.durableAutoApplyVerified===undefined?{}:{durableAutoApplyVerified:input.durableAutoApplyVerified}),
+    ...(input.durableRepairScopeSha256===undefined?{}:{durableRepairScopeSha256:input.durableRepairScopeSha256}),
   }]});
-  return {id,previousInstructions,conversation,recovered:false};
+  return {id,previousInstructions,conversation,recovered:false,
+    ...(input.durableAutoApplyVerified===undefined?{}:{durableAutoApplyVerified:input.durableAutoApplyVerified}),
+    ...(input.durableRepairScopeSha256===undefined?{}:{durableRepairScopeSha256:input.durableRepairScopeSha256})};
 }
 export function completeAiBrowserAttempt(input:Readonly<{
   storage:AiBrowserStorage;projectId:string;id:string;
@@ -133,4 +154,15 @@ export function completeAiBrowserAttempt(input:Readonly<{
   const state=read(input.storage,input.projectId);
   write(input.storage,input.projectId,{version:1,
     attempts:state.attempts.filter(x=>x.id!==input.id)});
+}
+
+/** A recorded uncertain hold without a journal cannot currently be replayed.
+ * This is UI evidence only; it never authorizes release or a new request. */
+export function hasUnrecoverableAiHold(audit:unknown):boolean {
+  if (!audit || typeof audit !== "object") return false;
+  const value = audit as {ok?:unknown;state?:unknown;operations?:unknown};
+  return value.ok === true && value.state === "held" && Array.isArray(value.operations) &&
+    value.operations.some(row => row && typeof row === "object" &&
+      row.status === "reserved" && row.reconciliationCase === true &&
+      (row.result === "missing" || row.result === "expired"));
 }

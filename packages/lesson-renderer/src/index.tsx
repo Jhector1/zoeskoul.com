@@ -11,6 +11,8 @@ export type LessonMarkdownProps = {
   content: string;
   className?: string;
   inline?: boolean;
+  /** Disable automatic image loads in passive model activity summaries. */
+  allowImages?: boolean;
 };
 
 export type TerminalExampleLine = {
@@ -483,6 +485,7 @@ export function LessonMarkdown(
           ],
         ]}
         skipHtml
+        disallowedElements={props.allowImages === false ? ["img"] : undefined}
         urlTransform={safeMarkdownUrl}
         components={{
           p: ({ children }) =>

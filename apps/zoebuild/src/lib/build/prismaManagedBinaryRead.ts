@@ -4,15 +4,17 @@ import type {PrismaClient} from "@zoeskoul/db";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
-import {managedBinaryReadsEnabled,resolveOwnedBuildWorkspace} from "./managedBinaryReadPolicy";
+import {initialWorkspaceOperationId,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
+import {parseBuildWorkspaceMutation} from "./buildWorkspaceMutation";
+import {resolveOwnedBuildWorkspace} from "./managedBinaryReadPolicy";
 
 export function isManagedBinaryReadCutoverEnabled(): boolean {
-  return managedBinaryReadsEnabled(process.env.ZOEBUILD_MANAGED_R2_READS);
+  return true;
 }
 
 /**
- * For legacy projects with the gate off, this is exactly the old validator.
- * When enabled, the current owner and exact version are rechecked by the
+ * Legacy projects still use the existing workspace when no managed revision
+ * exists. The current owner and exact version are rechecked by the
  * transaction port; immutable R2 bytes are verified before returning.
  * The private R2 secret file is NOT opened until a managed binding needs bytes.
  */
@@ -24,13 +26,25 @@ export async function readCanonicalOwnedBuildWorkspace(input: Readonly<{
   legacyWorkspace: unknown;
   readObject?: typeof readManagedBinaryR2Object;
 }>): Promise<WorkspaceStateV2> {
-  const enabled = isManagedBinaryReadCutoverEnabled();
   return resolveOwnedBuildWorkspace({
-    enabled,
+    enabled: true,
     scope: {ownerId:input.ownerId,buildProjectId:input.buildProjectId},
     sourceVersion:input.sourceVersion,
     legacyWorkspace:input.legacyWorkspace,
     port: createPrismaManagedBinaryPort(input.client),
     readObject: input.readObject ?? readManagedBinaryR2Object,
   });
+}
+
+/** Only the initial-generation/editor authority may select this private head.
+ * Never use it for a saved preview, publication, history restore or source
+ * attestation. Version zero has no saved revision or managed manifest. */
+export async function readOwnedUncommittedBuildWorkspace(input: Readonly<{
+  client: PrismaClient; ownerId: string; buildProjectId: string;
+}>): Promise<WorkspaceStateV2 | null> {
+  if (!input.ownerId || !input.buildProjectId) return null;
+  const row = await input.client.codeProject.findFirst({where:initialWorkspaceWhere(input),
+    select:{workspace:true,creationRequestKey:true}});
+  if (!row || !initialWorkspaceOperationId(row.creationRequestKey)) return null;
+  return parseBuildWorkspaceMutation(row.workspace);
 }

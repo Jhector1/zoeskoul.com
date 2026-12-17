@@ -1,5 +1,6 @@
 import {describe,it,expect,vi} from "vitest";
 import {prepareReservedPlatformCheckout} from "./platformReservedCheckoutGate";
+import {reservePlatformBillingCheckout,BILLING_CHECKOUT_RESERVATION_TTL_MS} from "./platformCheckoutReservation";
 const attempt="11111111-1111-4111-8111-111111111111";
 const oldAttempt="22222222-2222-4222-8222-222222222222";
 function deps(){return {userId:"me",attemptId:attempt,priceId:"price_builder",useTrial:false,
@@ -17,4 +18,18 @@ describe("canonical Checkout reservation gate",()=>{
  it("never retries a stale same attempt with a second POST",async()=>{const d=deps();d.reserve.mockResolvedValue({kind:"stale_attempt",reservedAt:new Date()});expect((await prepareReservedPlatformCheckout(d)).kind).toBe("stale")});
  it("refuses missing account",async()=>{const d=deps();d.reserve.mockResolvedValue({kind:"missing_user"});expect((await prepareReservedPlatformCheckout(d)).kind).toBe("missing_user")});
  it("propagates provider outages instead of releasing a reservation",async()=>{const d=deps();conflicting(d);d.findSession.mockRejectedValue(new Error("offline"));await expect(prepareReservedPlatformCheckout(d)).rejects.toThrow("offline");expect(d.release).not.toHaveBeenCalled()});
+});
+
+describe("provider-confirmed reservation retirement",()=>{
+ it("keeps an aged conflicting reservation for Stripe verification",async()=>{
+  const now=new Date(),reservedAt=new Date(now.getTime()-BILLING_CHECKOUT_RESERVATION_TTL_MS-1);
+  const client={user:{findUnique:vi.fn().mockResolvedValue({billingCheckoutAttemptId:oldAttempt,billingCheckoutReservedAt:reservedAt}),updateMany:vi.fn()}};
+  await expect(reservePlatformBillingCheckout("me",attempt,{client,now,requireVerifiedRetirement:true})).resolves.toEqual({kind:"conflict",checkoutAttemptId:oldAttempt,reservedAt});
+  expect(client.user.updateMany).not.toHaveBeenCalled();
+ });
+ it("fails closed for inconsistent reservation evidence",async()=>{
+  const client={user:{findUnique:vi.fn().mockResolvedValue({billingCheckoutAttemptId:oldAttempt,billingCheckoutReservedAt:null}),updateMany:vi.fn()}};
+  await expect(reservePlatformBillingCheckout("me",attempt,{client,requireVerifiedRetirement:true})).rejects.toThrow("Inconsistent billing Checkout reservation");
+  expect(client.user.updateMany).not.toHaveBeenCalled();
+ });
 });

@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import {beforeEach,test,vi} from "vitest";
+import type {PrismaClient} from "@zoeskoul/db";
+vi.mock("server-only",()=>({}));
+vi.mock("./hostedProductionPolicy",()=>({productionHostedScope:vi.fn((projectId:string,ownerId:string)=>({projectId,ownerId}))}));
+vi.mock("./privatePublishControl",()=>({invokeHostedFencedCommand:vi.fn(),invokeHostedRuntimeAdmission:vi.fn()}));
+vi.mock("./hostedDatabaseRollbackProof",()=>({prepareHostedRollbackProof:vi.fn()}));
+vi.mock("./hostedPublicationExecutor",()=>({beginHostedPublication:vi.fn(),completeHostedPublication:vi.fn()}));
+import {executeOwnedFencedPublication,recoverOwnedFencedPublication} from "./hostedFencedPublication";
+import {beginHostedPublication,completeHostedPublication} from "./hostedPublicationExecutor";
+import {prepareHostedRollbackProof} from "./hostedDatabaseRollbackProof";
+import {invokeHostedFencedCommand,invokeHostedRuntimeAdmission} from "./privatePublishControl";
+const target={deploymentId:"release-one",sourceVersion:7,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64)};
+const input={ownerId:"owner-one",projectId:"project-one",operationId:"operation-one",expectedGeneration:4n,action:"rollback" as const,target};
+const sourceId="source-operation";
+const identity={ownerId:input.ownerId,operationId:sourceId,deploymentId:target.deploymentId,snapshotSha256:"c".repeat(64),artifactHash:target.artifactHash,objectSha256:target.objectSha256};
+const databaseMeta={kind:"zoebuild-hosted-production-database-v1",...identity,databaseRequired:false,history:[],binding:null,runtime:"not-admitted"};
+const runtimeMeta={kind:"zoebuild-hosted-private-runtime-v1",...identity,receipt:{state:"private-runtime-ready",projectId:input.projectId,operationId:sourceId,objectSha256:target.objectSha256,publicRouting:false,databaseAdmitted:false}};
+const client={buildRun:{findFirst:async({where}:{where:{provider:string}})=>where.provider===databaseMeta.kind?{meta:databaseMeta}:where.provider===runtimeMeta.kind?{meta:runtimeMeta}:null},buildProject:{findFirst:async()=>({id:input.projectId})},buildHostedPublicationOperation:{findFirst:async()=>({id:sourceId,...input,buildProjectId:input.projectId,requestedByOwnerId:input.ownerId,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null})}} as unknown as PrismaClient;
+const activatedAt="2026-11-25T17:40:00.123456+00:00";
+const ack={operationId:input.operationId,projectId:input.projectId,fence:"5",state:"applied-active",activation:{projectId:input.projectId,sourceVersion:7,artifactHash:target.artifactHash,objectSha256:target.objectSha256,activatedAt}};
+const completed={state:"completed" as const,operation:input,generation:5n,activationToken:activatedAt};
+beforeEach(()=>{vi.clearAllMocks();vi.mocked(prepareHostedRollbackProof).mockReset().mockResolvedValue(null);vi.mocked(invokeHostedFencedCommand).mockResolvedValueOnce(JSON.stringify({fence:"4",acknowledgement:{...ack,operationId:"previous-operation",fence:"4"}})).mockResolvedValueOnce(JSON.stringify(ack));vi.mocked(beginHostedPublication).mockResolvedValue({state:"pending",operation:input});vi.mocked(completeHostedPublication).mockResolvedValue(completed);});
+test("production rollback journals before one exact provider mutation",async()=>{assert.deepEqual(await executeOwnedFencedPublication(client,input),completed);assert.deepEqual(vi.mocked(beginHostedPublication).mock.calls[0],[client,input]);const calls=vi.mocked(invokeHostedFencedCommand).mock.calls;assert.equal(calls.length,2);assert.equal(calls[1]?.[2],"fenced-apply");assert.ok(calls[1]?.[3]);});
+test("new publish cannot bypass the verified artifact pipeline",async()=>{await assert.rejects(executeOwnedFencedPublication(client,{...input,action:"publish"}),/VERIFIED_ARTIFACT_PIPELINE/);assert.equal(vi.mocked(beginHostedPublication).mock.calls.length,0);assert.equal(vi.mocked(invokeHostedFencedCommand).mock.calls.length,0);});
+test("missing journal blocks completion recovery",async()=>{const denied={...client,buildHostedPublicationOperation:{findFirst:async()=>null}} as unknown as PrismaClient;await assert.rejects(recoverOwnedFencedPublication(denied,input),/FENCED_INTENT_NOT_FOUND/);assert.equal(vi.mocked(completeHostedPublication).mock.calls.length,0);});
+
+test("database rollback proof denial prevents provider contact and journal creation",async()=>{
+ vi.mocked(prepareHostedRollbackProof).mockRejectedValueOnce(Error("BUILD_HOSTED_ROLLBACK_UNVERIFIED"));
+ await assert.rejects(executeOwnedFencedPublication(client,input),/BUILD_HOSTED_ROLLBACK_UNVERIFIED/);assert.equal(vi.mocked(beginHostedPublication).mock.calls.length,0);assert.equal(vi.mocked(invokeHostedFencedCommand).mock.calls.length,0);
+});
+test("database rollback journals exact proof before admitting retained runtime",async()=>{
+ const proof={hostname:"fixture.sites.zoebuild.test",snapshotSha256:"c".repeat(64),meta:{}} as NonNullable<Awaited<ReturnType<typeof prepareHostedRollbackProof>>>;
+ vi.mocked(prepareHostedRollbackProof).mockResolvedValueOnce(proof);
+ assert.deepEqual(await executeOwnedFencedPublication(client,input),completed);
+ assert.deepEqual(vi.mocked(beginHostedPublication).mock.calls[0],[client,input,{databaseRollbackProof:proof}]);
+ assert.deepEqual(vi.mocked(invokeHostedRuntimeAdmission).mock.calls[0],[input.ownerId,input,undefined,proof.hostname,proof.snapshotSha256,true]);
+ assert.ok(vi.mocked(beginHostedPublication).mock.invocationCallOrder[0]!<vi.mocked(invokeHostedRuntimeAdmission).mock.invocationCallOrder[0]!);
+ assert.ok(vi.mocked(invokeHostedRuntimeAdmission).mock.invocationCallOrder[0]!<vi.mocked(invokeHostedFencedCommand).mock.invocationCallOrder[1]!);
+});

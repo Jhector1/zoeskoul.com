@@ -5,6 +5,7 @@ import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {privateMediaPath,readPrivateMediaPage,type PrivateProjectImage} from "./projectMediaClient";
 import {hasRetiredPrivateMediaProjection} from "./projectMediaWorkspace";
 import {copyPrivatePngIntoApplication,MAX_APPLICATION_IMAGE_BYTES} from "./projectMediaApplicationImport";
+import {BUILD_SOURCE_WORKSPACE_POLICY,replaceSelectedApplicationTextFile} from "@/lib/build/buildWorkspaceMutation";
 
 export const ZOE_MEDIA_UPDATED = "zoebuild:project-media-updated";
 export const ZOE_MEDIA_IMPORT = "zoebuild:project-media-use-in-application";
@@ -90,6 +91,29 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
     }
   },[buildProjectId,emitCanonicalChange,sourceWorkspaceRef]);
 
+  const replaceTextFile=useCallback(async(file:File,nodeId:string,before:WorkspaceStateV2,stillAllowed:()=>boolean)=>{
+    if(pendingApplicationImportRef.current){setStatus("Another application file operation is running.");return;}
+    if(hasRetiredPrivateMediaProjection(before)||sourceWorkspaceRef.current!==before||!stillAllowed()){
+      setStatus("Source or selection changed. Choose the replacement again.");return;
+    }
+    const controller=new AbortController();
+    pendingApplicationImportRef.current=controller;
+    try{
+      if(file.size>BUILD_SOURCE_WORKSPACE_POLICY.maxFileContentBytes)throw Error("Replacement exceeds the source text-file size limit.");
+      const bytes=new Uint8Array(await file.arrayBuffer());
+      if(!componentAliveRef.current||controller.signal.aborted)return;
+      if(sourceWorkspaceRef.current!==before||!stillAllowed())throw Error("Source or selection changed. Choose the replacement again.");
+      const next=replaceSelectedApplicationTextFile(before,nodeId,bytes,Date.now());
+      emitCanonicalChange(next,{origin:"user"});
+      setOverlay({workspace:next,revision:++revisionRef.current});
+      setStatus("Selected source file replaced. Save to update the live preview.");
+    }catch(error){
+      if(componentAliveRef.current&&!controller.signal.aborted)setStatus(error instanceof Error?error.message:"File replacement failed.");
+    }finally{
+      if(pendingApplicationImportRef.current===controller)pendingApplicationImportRef.current=null;
+    }
+  },[emitCanonicalChange,sourceWorkspaceRef]);
+
   useEffect(()=>{
     componentAliveRef.current=true;
     const importRequested=(event:Event)=>{
@@ -116,5 +140,5 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
     emitCanonicalChange(workspace,meta);
   },[emitCanonicalChange]);
 
-  return {externalWorkspace:overlay?.workspace,externalWorkspaceRevision:overlay?.revision,onWorkspaceChange,status};
+  return {externalWorkspace:overlay?.workspace,externalWorkspaceRevision:overlay?.revision,onWorkspaceChange,replaceTextFile,status};
 }

@@ -11,15 +11,15 @@
   overflow: visible !important;
   margin: 1.25rem 0;
   border: 1px solid var(--zb-border);
-  border-radius: 16px;
+  border-radius: var(--zb-radius);
   background: var(--zb-surface);
   color: var(--zb-text);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.08);
+  box-shadow: none;
 }
 .panel :global([hidden]) { display: none !important; }
 .panel :global(.zb-stripe-heading) {
-  padding: 1.25rem clamp(1.1rem, 2.2vw, 1.65rem);
-  gap: 1rem;
+  padding: 12px;
+  gap: 8px;
   border-bottom: 0;
 }
 .panel :global(.zb-stripe-heading h3) { font-size: 1.15rem; letter-spacing: -.025em; }
@@ -35,7 +35,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: .5rem;
-  padding: .55rem clamp(1.1rem, 2.2vw, 1.65rem) .95rem;
+  padding: 6px 12px 10px;
   border-bottom: 1px solid var(--zb-border);
 }
 .environmentTab {
@@ -48,9 +48,9 @@
   width: 100%;
   min-width: 0;
   margin: 0 !important;
-  padding: .68rem .9rem !important;
+  padding: 6px 9px !important;
   border: 1px solid var(--zb-border) !important;
-  border-radius: 10px !important;
+  border-radius: var(--zb-radius) !important;
   background: var(--zb-bg) !important;
   color: var(--zb-text) !important;
   text-align: left;
@@ -93,11 +93,11 @@
 .panel :global(.zb-stripe-environment) {
   display: grid;
   box-sizing: border-box;
-  gap: .9rem;
+  gap: 8px;
   width: 100%;
   min-width: 0;
   height: auto;
-  padding: 1.35rem clamp(1.1rem, 2.2vw, 1.65rem);
+  padding: 12px;
   border: 0;
   background: transparent;
 }
@@ -111,7 +111,7 @@
 .panel :global(.zb-stripe-field > span) { color: var(--zb-muted); opacity: 1; }
 .panel :global(.zb-stripe-field input) {
   border: 1px solid var(--zb-border);
-  border-radius: 9px;
+  border-radius: var(--zb-radius);
   background: var(--zb-bg);
   color: var(--zb-text);
 }
@@ -122,7 +122,7 @@
 }
 .panel :global(.zb-stripe-actions button) {
   border: 1px solid var(--zb-border);
-  border-radius: 9px;
+  border-radius: var(--zb-radius);
   background: color-mix(in srgb, var(--zb-text) 6%, transparent);
 }
 .panel :global(.zb-stripe-actions button:hover:not(:disabled)) {
@@ -138,7 +138,7 @@
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--zb-border);
-  border-radius: 9px;
+  border-radius: var(--zb-radius);
   background: var(--zb-bg);
   color: var(--zb-muted);
   overflow-wrap: anywhere;
@@ -148,9 +148,9 @@
 .panel :global(.zb-stripe-webhook-url small) { color: var(--zb-muted); opacity: 1; }
 .panel :global(.zb-stripe-routing) {
   align-items: flex-start;
-  padding: 1.2rem clamp(1.1rem, 2.2vw, 1.65rem);
+  padding: 12px;
   border-top: 1px solid var(--zb-border);
-  gap: 1.3rem;
+  gap: 8px;
 }
 .panel :global(.zb-stripe-routing span) { color: var(--zb-muted); opacity: 1; }
 .panel :global(.zb-stripe-message) {

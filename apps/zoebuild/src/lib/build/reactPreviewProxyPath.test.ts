@@ -96,7 +96,7 @@ describe("React preview browser capability path", () => {
       'if (documentGateway && parseReactPreviewDocumentRequest(url) === null)',
     );
     expect(routeSource).toContain(
-      'path: documentGateway ? basePath : `${normalizedPathname}${url.search}`',
+      'path: documentGateway ? basePath : `${normalizedPathname}${restoreViteCssUrlFlags(relativePath, url.search)}`',
     );
     expect(routeSource).not.toContain(
       'path: `${url.pathname}${url.search}`',

@@ -20,6 +20,8 @@ export function browserError(requestId:string,error:unknown) {
     const capacity = error.status === 503 ? developmentCapacityFailure(error.code) : null;
     if (capacity) return response(requestId,{ok:false,...capacity},503);
     const status=error.status===404?404:error.status===409?409:503;
+    if (status===503 && (error.code==="PREVIEW_PROJECT_DRAINING" || error.code==="PREVIEW_MAINTENANCE"))
+      return response(requestId,{ok:false,code:"BUILD_PREVIEW_PROJECT_DRAINING",message:"Preview temporarily unavailable while project maintenance completes."},503);
     if (status===503 && error.code==="DEVELOPMENT_START_UNAVAILABLE")
       return response(requestId,{ok:false,code:"BUILD_PREVIEW_START_UNAVAILABLE",
         message:"Saved development preview could not start. Check the saved revision or retry manually."},503);

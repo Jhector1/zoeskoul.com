@@ -19,8 +19,7 @@ export function requireConfiguredDevelopmentHmrOrigin(requestOrigin: string | nu
   try { parsed = new URL(configured); }
   catch { throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE", "HMR is unavailable.", 503); }
   if (parsed.origin !== configured || parsed.username || parsed.password || parsed.pathname !== "/" ||
-      parsed.search || parsed.hash || (parsed.protocol !== "https:" &&
-      !(parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"))))
+      parsed.search || parsed.hash || parsed.protocol !== "https:")
     throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE", "HMR is unavailable.", 503);
   return configured;
 }
@@ -44,8 +43,6 @@ export async function issueOwnedDevelopmentPreviewHmrTicket(input: Readonly<{
   actorKey: requireRunnerActorKey,
   runnerTicket: issueTrustedReactDevelopmentHmrTicketAtRunner,
 }): Promise<Readonly<{ ticket: string; expiresInMs: number }>> {
-  if (process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_TICKET_ENABLED !== "true")
-    throw new ReactPreviewRequestError("BUILD_PREVIEW_NOT_FOUND", "HMR is unavailable.", 404);
   if (!input.access.userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED", "Unauthorized.", 401);
   const origin = requireConfiguredDevelopmentHmrOrigin(input.requestOrigin);

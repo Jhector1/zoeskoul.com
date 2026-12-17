@@ -2,7 +2,7 @@ import {ZOE_CUSTOM_TOPUP_MARKER, ZOE_TOP_UP_POLICY, quoteZoeTopUpUsdMinor}
   from "@zoeskoul/platform-server/ai-credits/customCreditTopUp";
 
 /** Checkout verification is read-only by default. Explicit customer cancellation
- * may expire only a fully authenticated, owner-bound, open unpaid TEST session. */
+ * may expire only a fully authenticated, owner-bound, open unpaid mode-bound session. */
 export type RecoveryAttempt = Readonly<{
   userId:string; priceId:string; customerId:string; amountUsdMinor:number|null;
   creditUnits:bigint|null; pricingVersion:string|null; stripeSessionId:string|null;
@@ -45,7 +45,7 @@ async function expireVerifiedSession(deps:RecoveryDeps,session:RecoverySession):
   try{
     await deps.expireSession(session.id);
     const after=await deps.retrieveSession(session.id);
-    if(after.id===session.id && after.livemode===false && after.mode==="payment" &&
+    if(after.id===session.id && after.livemode===session.livemode && after.mode==="payment" &&
        after.customer===session.customer && after.status==="expired" &&
        after.paymentStatus==="unpaid") return {state:"expired_unpaid"};
   }catch{
@@ -134,11 +134,13 @@ export async function verifyCustomCreditCheckout(input:Readonly<{
 
 
 /** Read-only legacy FIXED-pack recovery. Historical priceIds are not offered
- * for new purchases, and only a TEST-mode Stripe session tied to the immutable
+ * for new purchases, and only a mode-bound Stripe session tied to the immutable
  * owner-bound attempt may be resumed or retired after verified completion. */
 export async function verifyFixedCreditCheckout(input:Readonly<{
-  deps:RecoveryDeps;authenticatedUserId:string;checkoutAttemptId:string;priceId:string;cancel?:boolean;
+  deps:RecoveryDeps;authenticatedUserId:string;checkoutAttemptId:string;priceId:string;cancel?:boolean;live?:boolean;
 }>):Promise<RecoveryResult>{
+  const live=input.live===true;
+  const expectedSession=live?/^cs_live_[A-Za-z0-9_]+$/:SESSION;
   if(!USER.test(input.authenticatedUserId)||!ATTEMPT.test(input.checkoutAttemptId)||
      !/^price_[A-Za-z0-9_]+$/.test(input.priceId))return unresolved();
   const saved=await input.deps.findAttempt(input.checkoutAttemptId);
@@ -149,7 +151,7 @@ export async function verifyFixedCreditCheckout(input:Readonly<{
   if(currentCustomer!==saved.customerId)return unresolved();
   let stripeSession:RecoverySession;
   if(saved.stripeSessionId){
-    if(!SESSION.test(saved.stripeSessionId))return unresolved();
+    if(!expectedSession.test(saved.stripeSessionId))return unresolved();
     stripeSession=await input.deps.retrieveSession(saved.stripeSessionId);
     if(stripeSession.id!==saved.stripeSessionId)return unresolved();
   }else{
@@ -160,7 +162,7 @@ export async function verifyFixedCreditCheckout(input:Readonly<{
     if(matching.length!==1)return unresolved();
     stripeSession=matching[0]!;
   }
-  if(!SESSION.test(stripeSession.id)||stripeSession.livemode!==false||
+  if(!expectedSession.test(stripeSession.id)||stripeSession.livemode!==live||
      stripeSession.mode!=="payment"||stripeSession.customer!==saved.customerId||
      stripeSession.currency!=="usd"||!Number.isSafeInteger(stripeSession.amountTotal)||
      (stripeSession.amountTotal??0)<500||(stripeSession.amountTotal??0)>50000||

@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Real disposable Git repository, mocked GitHub/registry and remote push."""
+import argparse
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import release_build as rb
+
+BRANCH = 'release/test'
+DIGEST = 'a'*64
+RID = '12345'
+
+
+class Fake(rb.Commands):
+    def __init__(self, root):
+        super().__init__(root)
+        self.remote = ''
+        self.rows = []
+        self.calls = []
+        self.dispatches = 0
+        self.pushes = 0
+        self.digest = DIGEST
+        self.lose_dispatch = False
+        self.bad_jobs = False
+        self.with_signer = False
+        self.signer_digest = 'c'*64
+        self.with_web = False
+        self.web_digest = 'd'*64
+
+    def run(self, args, *, capture=False, data=None):
+        self.calls.append(tuple(args))
+        if args[:2] == ['git', 'ls-remote']:
+            return (self.remote+'\trefs/heads/'+BRANCH+'\n').encode()
+        if args[:2] == ['git', 'push']:
+            self.pushes += 1
+            self.remote = args[-1].split(':', 1)[0]
+            return None
+        if args[0] == 'gh':
+            assert args[-2:] == ['--repo', rb.REPO]
+            if args[1:3] == ['run', 'list']:
+                return json.dumps(self.rows).encode()
+            if args[1:3] == ['workflow', 'run']:
+                self.dispatches += 1
+                assert 'application_only=true' in args and 'runner_only=false' in args and 'native_hmr=true' in args
+                self.with_signer = 'include_signer=true' in args
+                self.with_web = 'include_web=true' in args
+                if self.lose_dispatch:
+                    raise RuntimeError('fake lost response')
+                self.rows = [self.row(self.remote)]
+                return None
+            if args[1:3] == ['run', 'watch']:
+                return None
+            if args[1:3] == ['run', 'view']:
+                row = dict(self.rows[0], jobs=[
+                    {'name':'images','conclusion':'success','steps':[
+                        {'name':rb.APP_STEP,'conclusion':'success'},
+                        {'name':rb.SIGNER_STEP,'conclusion':'success' if self.with_signer else 'skipped'},
+                        {'name':rb.WEB_STEP,'conclusion':'success' if self.with_web else 'skipped'}]},
+                    {'name':'runner','conclusion':'success' if self.bad_jobs else 'skipped'},
+                    {'name':'hosted-runtime','conclusion':'skipped'}])
+                return json.dumps(row).encode()
+            raise AssertionError(args)
+        if args[0] == 'docker':
+            assert args[:4] == ['docker','buildx','imagetools','inspect']
+            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.web_digest if args[4].startswith(rb.WEB_IMAGE+':') else self.digest
+            return ('Name: '+args[4]+'\nDigest: sha256:'+digest+'\n').encode()
+        return super().run(args, capture=capture, data=data)
+
+    def row(self, revision):
+        return dict(databaseId=int(RID),headSha=revision,headBranch=BRANCH,event='workflow_dispatch',
+                    status='completed',conclusion='success',url=f'https://github.com/{rb.REPO}/actions/runs/{RID}')
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()/'repo'
+        self.root.mkdir()
+        self.state = Path(self.tmp.name)/'receipts'
+        self.c = Fake(self.root)
+        for cmd in (['init','-q'], ['checkout','-qb',BRANCH], ['config','user.name','Fixture'],
+                    ['config','user.email','fixture@example.invalid'], ['config','commit.gpgsign','false'],
+                    ['remote','add','origin','https://github.com/'+rb.REPO+'.git']):
+            self.c.run(['git',*cmd])
+        (self.root/'file.txt').write_text('old\n')
+        self.c.run(['git','add','file.txt']); self.c.run(['git','commit','-qm','base'])
+        self.base = self.c.git('rev-parse','HEAD'); self.c.remote = self.base
+        self.manifest = Path(self.tmp.name)/'manifest.sha256'
+
+    def args(self, *, manifest=False, run_id=None, with_signer=False, with_web=False, commit_only=False):
+        return argparse.Namespace(branch=BRANCH,manifest=str(self.manifest) if manifest else None,
+            manifest_sha=rb.sha(self.manifest.read_bytes()) if manifest else None,base=self.base if manifest else None,
+            message='accepted release' if manifest else None,revision=None if manifest else self.c.git('rev-parse','HEAD'),run_id=run_id,
+            with_signer=with_signer,with_web=with_web,commit_only=commit_only)
+
+    def prepare(self):
+        (self.root/'file.txt').write_text('new\n')
+        (self.root/'new file.txt').write_text('new file\n')
+        self.manifest.write_text(''.join(rb.sha((self.root/n).read_bytes())+'  '+n+'\n' for n in ['file.txt','new file.txt']))
+        return self.args(manifest=True)
+
+    def build(self, n):
+        return rb.build(self.c,n,self.state,sleep=lambda _:None)
+
+    def test_full_and_resume(self):
+        self.assertEqual(self.build(self.prepare()),rb.IMAGE+'@sha256:'+DIGEST)
+        revision=self.c.git('rev-parse','HEAD')
+        self.assertEqual(self.c.git('rev-parse','HEAD^'),self.base)
+        self.assertEqual(self.build(self.args()),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+        self.assertEqual(json.loads((self.state/(revision+'.json')).read_text())['phase'],'built')
+
+    def test_adopt_existing_with_dirty_tooling(self):
+        self.c.rows=[self.c.row(self.base)]
+        (self.root/'uncommitted.txt').write_text('tooling')
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_unreviewed_changes(self):
+        n=self.prepare(); (self.root/'unreviewed').write_text('not in manifest')
+        with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATHS'): self.build(n)
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+        self.assertEqual(self.c.pushes,0)
+
+    def test_manifest_drift(self):
+        n=self.prepare(); (self.root/'file.txt').write_text('changed')
+        with self.assertRaisesRegex(RuntimeError,'SOURCE_DRIFT'): self.build(n)
+        self.assertEqual(self.c.dispatches,0)
+
+    def test_manifest_traversal_and_duplicate(self):
+        for names in ('../file','a/../b','.git/config','a\n'+'a'*64+'  a'):
+            raw=('a'*64+'  '+names+'\n').encode()
+            with self.assertRaises(RuntimeError):rb.parse_manifest(raw,rb.sha(raw))
+
+    def deletion_manifest(self, name='file.txt', digest=None):
+        self.manifest.write_text('DELETE '+(digest or rb.sha(b'old\n'))+'  '+name+'\n')
+        return self.args(manifest=True)
+
+    def test_reviewed_deletion_and_addition(self):
+        (self.root/'file.txt').unlink()
+        (self.root/'new.txt').write_text('replacement\n')
+        self.deletion_manifest()
+        with self.manifest.open('a') as f:
+            f.write(rb.sha(b'replacement\n')+'  new.txt\n')
+        self.assertEqual(self.build(self.args(manifest=True)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual(self.c.git('ls-tree','--name-only','HEAD'),'new.txt')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_reviewed_already_staged_deletion(self):
+        self.c.run(['git','rm','file.txt'])
+        n=self.deletion_manifest();n.commit_only=True
+        self.assertEqual(self.build(n),self.c.git('rev-parse','HEAD'))
+        self.assertEqual(self.c.git('ls-tree','--name-only','HEAD'),'')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,0))
+
+    def test_deletion_requires_original_bytes(self):
+        (self.root/'file.txt').unlink()
+        with self.assertRaisesRegex(RuntimeError,'DELETION_BASE_DRIFT'):
+            self.build(self.deletion_manifest(digest='b'*64))
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+
+    def test_deletion_requires_absence(self):
+        with self.assertRaisesRegex(RuntimeError,'DELETION_NOT_ABSENT'):
+            self.build(self.deletion_manifest())
+        (self.root/'file.txt').unlink()
+        (self.root/'file.txt').symlink_to('missing.txt')
+        with self.assertRaisesRegex(RuntimeError,'DELETION_NOT_ABSENT'):
+            self.build(self.deletion_manifest())
+        self.assertEqual(self.c.pushes,0)
+
+    def test_deletion_manifest_cannot_name_absent_untracked_path(self):
+        (self.root/'file.txt').write_text('new\n')
+        self.deletion_manifest('absent.txt')
+        with self.manifest.open('a') as f:
+            f.write(rb.sha(b'new\n')+'  file.txt\n')
+        with self.assertRaisesRegex(RuntimeError,'DELETION_NOT_CHANGED'):
+            self.build(self.args(manifest=True))
+        self.assertEqual(self.c.pushes,0)
+
+    def test_unreviewed_deletion_denied(self):
+        n=self.prepare()
+        (self.root/'file.txt').unlink()
+        self.manifest.write_text(rb.sha(b'new file\n')+'  new file.txt\n')
+        with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATHS'):
+            self.build(self.args(manifest=True))
+        self.assertEqual(self.c.pushes,0)
+
+    def test_symlink_base_deletion_denied(self):
+        (self.root/'link.txt').symlink_to('file.txt')
+        self.c.run(['git','add','link.txt']); self.c.run(['git','commit','-qm','link base'])
+        self.base=self.c.git('rev-parse','HEAD');self.c.remote=self.base
+        (self.root/'link.txt').unlink()
+        with self.assertRaisesRegex(RuntimeError,'DELETION_BASE_NOT_REGULAR_FILE'):
+            self.build(self.deletion_manifest('link.txt',rb.sha(b'file.txt')))
+        self.assertEqual(self.c.pushes,0)
+
+    def test_commit_hook_cannot_replace_reviewed_deletion(self):
+        (self.root/'file.txt').unlink()
+        hook=self.root/'.git/hooks/pre-commit'
+        hook.write_text('#!/bin/sh\nprintf "replaced\\n" > file.txt\ngit add file.txt\n')
+        hook.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError,'COMMITTED_DELETION_DRIFT'):
+            self.build(self.deletion_manifest())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_deletion_manifest_duplicate_and_traversal(self):
+        for raw in (b'DELETE '+b'a'*64+b'  ../file.txt\n',
+                    b'DELETE '+b'a'*64+b'  file.txt\n'+b'a'*64+b'  file.txt\n'):
+            with self.assertRaises(RuntimeError):rb.parse_manifest(raw,rb.sha(raw))
+
+    def test_remote_drift(self):
+        self.c.remote='b'*40
+        with self.assertRaisesRegex(RuntimeError,'REMOTE_BASE_MISMATCH'):self.build(self.prepare())
+        self.assertEqual(self.c.pushes,0)
+
+    def test_dispatch_unknown_not_replayed(self):
+        self.c.lose_dispatch=True
+        with self.assertRaisesRegex(RuntimeError,'lost response'):self.build(self.prepare())
+        with self.assertRaisesRegex(RuntimeError,'DISPATCH_OUTCOME_UNKNOWN'):self.build(self.args())
+        self.assertEqual(self.c.dispatches,1)
+        self.c.rows=[self.c.row(self.c.remote)]
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_wrong_run_revision(self):
+        self.c.rows=[self.c.row('b'*40)]
+        with self.assertRaisesRegex(RuntimeError,'WORKFLOW_IDENTITY'):self.build(self.args(run_id=RID))
+
+    def test_wrong_job_selection(self):
+        self.c.rows=[self.c.row(self.base)];self.c.bad_jobs=True
+        with self.assertRaisesRegex(RuntimeError,'APPLICATION_ONLY_JOBS'):self.build(self.args(run_id=RID))
+
+    def test_receipt_digest_drift_preserved(self):
+        self.c.rows=[self.c.row(self.base)]
+        self.build(self.args(run_id=RID));self.c.digest='b'*64
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT'):self.build(self.args(run_id=RID))
+        self.assertEqual(json.loads((self.state/(self.base+'.json')).read_text())['app_image'],rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_app_and_signer_build_and_resume(self):
+        n=self.prepare();n.with_signer=True
+        self.assertEqual(self.build(n),rb.IMAGE+'@sha256:'+DIGEST)
+        revision=self.c.git('rev-parse','HEAD')
+        receipt=self.state/(revision+'.json')
+        self.assertEqual(json.loads(receipt.read_text())['signer_image'],rb.SIGNER_IMAGE+'@sha256:'+'c'*64)
+        self.assertIn(('docker','buildx','imagetools','inspect',rb.SIGNER_IMAGE+':'+revision),self.c.calls)
+        self.assertEqual(self.build(self.args(with_signer=True)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args())
+        self.c.signer_digest='d'*64
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT:signer_image'):self.build(self.args(with_signer=True))
+        self.assertEqual(json.loads(receipt.read_text())['signer_image'],rb.SIGNER_IMAGE+'@sha256:'+'c'*64)
+
+    def test_wrong_signer_step_cannot_be_accepted(self):
+        self.c.rows=[self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError,'IMAGE_SELECTION_STEPS'):self.build(self.args(run_id=RID,with_signer=True))
+        self.assertFalse(any(x[0]=='docker' for x in self.c.calls))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_unrequested_signer_cannot_be_accepted(self):
+        self.c.rows=[self.c.row(self.base)];self.c.with_signer=True
+        with self.assertRaisesRegex(RuntimeError,'IMAGE_SELECTION_STEPS'):self.build(self.args(run_id=RID))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.assertEqual(self.build(self.args(run_id=RID,with_signer=True)),rb.IMAGE+'@sha256:'+DIGEST)
+
+    def test_commit_only_reuses_reviewed_commit_and_never_builds(self):
+        n=self.prepare();n.commit_only=True
+        revision=self.build(n)
+        self.assertEqual(self.c.git('rev-parse','HEAD'),revision)
+        self.assertEqual(self.c.remote,revision)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,0))
+        self.assertFalse(any(x[0] in ('gh','docker') for x in self.c.calls))
+        self.assertFalse((self.state/(revision+'.json')).exists())
+        self.assertEqual(self.build(self.args(with_signer=True)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_commit_only_rejects_revision_and_build_flags(self):
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(self.args(commit_only=True))
+        n=self.prepare();n.commit_only=True;n.with_signer=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_old_application_only_receipt_remains_compatible(self):
+        self.c.rows=[self.c.row(self.base)]
+        self.build(self.args(run_id=RID))
+        path=self.state/(self.base+'.json');old=json.loads(path.read_text());del old['with_signer'];path.write_text(json.dumps(old))
+        self.assertEqual(self.build(self.args(run_id=RID)),rb.IMAGE+'@sha256:'+DIGEST)
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args(run_id=RID,with_signer=True))
+
+    def test_shared_web_scope_and_digest_retained(self):
+        self.build(self.args(with_signer=True,with_web=True))
+        receipt=json.loads((self.state/(self.base+'.json')).read_text())
+        self.assertEqual(receipt['web_image'],rb.WEB_IMAGE+'@sha256:'+self.c.web_digest)
+        self.assertTrue(receipt['with_web'])
+        self.assertEqual(self.c.dispatches,1)
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args(with_signer=True))
+        self.c.web_digest='e'*64
+        with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT:web_image'):self.build(self.args(with_signer=True,with_web=True))
+        self.assertEqual(self.c.dispatches,1)
+
+    def test_shared_web_adoption_wrong_scope(self):
+        self.c.rows=[self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError,'SHARED_WEB_SELECTION_STEP'):self.build(self.args(run_id=RID,with_web=True))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+
+    def test_shared_web_commit_only_exclusion(self):
+        n=self.prepare();n.commit_only=True;n.with_web=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_multiple_runs_require_id(self):
+        self.c.rows=[self.c.row(self.base),dict(self.c.row(self.base),databaseId=23456,url=f'https://github.com/{rb.REPO}/actions/runs/23456')]
+        with self.assertRaisesRegex(RuntimeError,'MULTIPLE_RUNS'):self.build(self.args())
+        self.assertEqual(self.c.dispatches,0)
+
+
+if __name__=='__main__':
+    result=unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.loadTestsFromTestCase(Tests))
+    if not result.wasSuccessful(): raise SystemExit(1)
+    print(f'RELEASE_BUILD_SELF_TEST=PASS ({result.testsRun} tests; disposable Git, mocked remote/CI/registry; no host access)')

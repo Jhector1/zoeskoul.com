@@ -15,7 +15,7 @@ export const VIDEO_POLL_RETRY_MS=30_000;
 export const VIDEO_JOB_MAX_AGE_MS=24*60*60*1000;
 export type VideoJobState="dispatching"|"pending"|"completed"|"failed"|"uncertain";
 export type VideoJob=Readonly<{id:string;assetId:string;state:string;providerJobId:string|null;
-  videoAspectRatio:string|null;videoDurationSeconds:number|null;pollAttempts:number;failureCode?:string|null;videoImportStage?:string|null;videoImportAttempts?:number}>;
+  videoAspectRatio:string|null;videoDurationSeconds:number|null;videoResolution:string|null;pollAttempts:number;failureCode?:string|null;videoImportStage?:string|null;videoImportAttempts?:number}>;
 export type VideoDispatchOutcome=Readonly<{state:"pending";providerJobId:string}>|Readonly<{state:"failed";failureCode:VideoFailureCode;providerJobId?:string}>|Readonly<{state:"uncertain"}>;
 export type VideoPollOutcome="pending"|"retry"|"completed"|"failed"|"uncertain";
 export type VideoPollLease=Readonly<{job:VideoJob;leaseId:string}>;
@@ -25,6 +25,7 @@ export interface VideoJobPort {
   acquirePoll(id:string):Promise<VideoPollLease|null>;
   read(id:string):Promise<VideoJob>;
   markImportStage?(lease:VideoPollLease,stage:VideoImportStage):Promise<void>;
+  completeWithEvidence?(lease:VideoPollLease,result:Extract<ZoeMediaProviderResult,{state:"completed"}>):Promise<VideoJob>;
   finishPoll(lease:VideoPollLease,outcome:VideoPollOutcome,failureCode?:VideoFailureCode):Promise<VideoJob>;
 }
 const validProviderId=(id:unknown):id is string=>typeof id==="string" && /^v1_[A-Za-z0-9_-]{1,197}$/.test(id);
@@ -46,7 +47,7 @@ export async function startDurableVideoJob(port:Pick<VideoJobPort,"claim"|"saveD
 }
 /** Polls are safe to repeat under a new durable lease. Ingest MUST validate
  * the actual video, use the exact asset ID and be immutable/idempotent. */
-export async function advanceDurableVideoJob(port:Pick<VideoJobPort,"acquirePoll"|"read"|"finishPoll"|"markImportStage">,
+export async function advanceDurableVideoJob(port:Pick<VideoJobPort,"acquirePoll"|"read"|"finishPoll"|"markImportStage"|"completeWithEvidence">,
   id:string, poll:(providerJobId:string,onCompleted?:()=>Promise<void>)=>Promise<ZoeMediaProviderResult>,
   ingest:(lease:VideoPollLease,bytes:Uint8Array,onValidated?:()=>Promise<void>)=>Promise<void>):Promise<VideoJob> {
   const lease=await port.acquirePoll(id);
@@ -54,6 +55,7 @@ export async function advanceDurableVideoJob(port:Pick<VideoJobPort,"acquirePoll
   const {job}=lease;
   let outcome:VideoPollOutcome="retry";
   let failureCode:VideoFailureCode|undefined;
+  let completed:Extract<ZoeMediaProviderResult,{state:"completed"}>|undefined;
   let stage:VideoImportStage|undefined;
   const mark=async(next:VideoImportStage)=>{await port.markImportStage?.(lease,next);stage=next;};
   if(!validProviderId(job.providerJobId))outcome="uncertain";
@@ -70,7 +72,7 @@ export async function advanceDurableVideoJob(port:Pick<VideoJobPort,"acquirePoll
       await mark("validating");
       if(port.markImportStage)await ingest(lease,result.media.bytes,()=>mark("saving"));
       else await ingest(lease,result.media.bytes);
-      outcome="completed";
+      completed=result;outcome="completed";
     }
   }catch(error){
     // Deterministic media rejection needs a correction, not repeated downloads.
@@ -82,5 +84,11 @@ export async function advanceDurableVideoJob(port:Pick<VideoJobPort,"acquirePoll
   }
   if((outcome==="retry"||outcome==="pending") && (job.pollAttempts>=VIDEO_POLL_LIMIT ||
     (job.videoImportAttempts??0)>=VIDEO_IMPORT_ATTEMPT_LIMIT))outcome="uncertain";
+  // A credit-funded port completes through its atomic settlement boundary.
+  // On a lost acknowledgement, retry only a poll after the lease expires.
+  if(outcome==="completed"&&port.completeWithEvidence){
+    if(!completed)throw Error("MEDIA_CREDIT_COMPLETION_EVIDENCE_INVALID");
+    return port.completeWithEvidence(lease,completed);
+  }
   return outcome==="failed"?port.finishPoll(lease,outcome,failureCode):port.finishPoll(lease,outcome);
 }

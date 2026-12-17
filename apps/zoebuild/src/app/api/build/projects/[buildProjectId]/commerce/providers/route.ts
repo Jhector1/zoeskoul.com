@@ -5,6 +5,7 @@ import {
 import {
   BuildAccessError,
   getBuildProjectCommand,
+  parseProjectSpecification,
 } from "@zoeskoul/build-application";
 
 import {
@@ -21,7 +22,13 @@ import {
 import {
   loadCurrentBuildAccessSnapshot,
 } from "@/lib/build/currentBuildAccess";
-import { shopifyOAuthRoutesConfigured } from "@/lib/commerce/shopifyOAuthRouteFlow";
+import {resolveZoeBuildOrigins} from "@/lib/appOrigins";
+import {hasReactCommerceCapability,canConnectShopify} from "@/lib/build/reactCommerceCapability";
+import {requireSharedShopifyCommerceBinding,shopifyApplicationId} from "@/lib/commerce/shopifySharedCommerceBinding";
+import {getShopifyCommerceAccessScopes} from "@zoeskoul/build-imports";
+import {SHOPIFY_PREVIEW_CAPABILITIES} from "@/lib/commerce/shopifyPreviewRouting";
+import {configuredShopifyInstallationUrl} from "@/lib/commerce/shopifyInstallationContext";
+import { trustedShopifyOAuthOrigin, canonicalShopifyOAuthRequestUrl } from "@/lib/commerce/shopifyOAuthRouteFlow";
 import {
   createPrismaBuildProjectReader,
 } from "@/lib/build/readBuildProjects";
@@ -196,6 +203,7 @@ async function authorizeProject(
       reader:
         createPrismaBuildProjectReader(
           prisma,
+          { allowUncommitted: true },
         ),
     });
 
@@ -275,6 +283,8 @@ async function readStoreSnapshot(
             webhookSecretRef:
               true,
             storefrontSecretRef: true,
+            externalAccountRef:true,
+            credentialsSecretRef:true,
           },
         },
       },
@@ -315,7 +325,7 @@ function publicProviderDirectory() {
   );
 }
 
-function publicStoreSnapshot(
+async function publicStoreSnapshot(
   store:
     NonNullable<
       Awaited<
@@ -324,7 +334,10 @@ function publicStoreSnapshot(
         >
       >
     >,
+  buildProjectId:string,
 ) {
+  const ready=new Set<string>();
+  for(const connection of store.providerConnections){if(connection.provider!=="shopify"||connection.status!=="active")continue;try{const b=await requireSharedShopifyCommerceBinding(prisma,{buildProjectId,storeId:store.id,environment:connection.environment,required:[]});if(b.bindingId===connection.externalAccountRef)ready.add(connection.environment);}catch{/* fail closed */}}
   return {
     id:
       store.id,
@@ -343,7 +356,7 @@ function publicStoreSnapshot(
             route.provider,
           connected:
             route.connection?.status ===
-              "active",
+              "active" && (route.provider!=="shopify"||ready.has(route.environment)),
         }),
       ),
     connections:
@@ -354,11 +367,11 @@ function publicStoreSnapshot(
           environment:
             connection.environment,
           status:
-            connection.status,
+            connection.provider==="shopify"&&connection.status==="active"&&!ready.has(connection.environment)?"disconnected":connection.status,
           // This is a derived readiness boolean, never a secret or vault ref.
           storefrontConfigured:
             connection.provider === "shopify" && connection.status === "active" &&
-            Boolean(connection.storefrontSecretRef),
+            ready.has(connection.environment),
           webhookConfigured:
             connection.provider ===
               "stripe" &&
@@ -436,7 +449,7 @@ export async function GET(
         buildProjectId,
       );
 
-    if (!store) {
+    if (!store && (!authorization.project || !canConnectShopify(authorization.project))) {
       return json(
         requestId,
         {
@@ -462,15 +475,9 @@ export async function GET(
           DEFAULT_COMMERCE_PAYMENT_PROVIDER,
         providers:
           publicProviderDirectory(),
-        shopifyOAuthConfigured: shopifyOAuthRoutesConfigured({
-          enabled: process.env.ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED,
-          clientId: process.env.ZOEBUILD_SHOPIFY_CLIENT_ID,
-          clientSecret: process.env.ZOEBUILD_SHOPIFY_CLIENT_SECRET,
-        }),
+        shopifyOAuthConfigured: !!configuredShopifyInstallationUrl(resolveZoeBuildOrigins().zoebuildOrigin,"test") && !!authorization.project && canConnectShopify(authorization.project),
         store:
-          publicStoreSnapshot(
-            store,
-          ),
+          store ? await publicStoreSnapshot(store,buildProjectId) : null,
       },
     );
   } catch (
@@ -764,6 +771,19 @@ export async function PATCH(
       );
     }
 
+    if(definition.id==="shopify"){
+      const origin=trustedShopifyOAuthOrigin(resolveZoeBuildOrigins().zoebuildOrigin);
+      if(request.headers.get("origin")!==origin)return json(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+      try{canonicalShopifyOAuthRequestUrl(request,origin);}catch{return json(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);}
+      if((await loadCurrentBuildAccessSnapshot(request,{requireAuthority:true})).userId!==userId)return json(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+    }
+    const nativeCommerce=!!authorization.project&&authorization.project.sourceVersion>0&&hasReactCommerceCapability(authorization.project);
+    if(!nativeCommerce&&!(definition.id==="shopify"&&environment==="test"&&authorization.project&&canConnectShopify(authorization.project)))return json(requestId,{ok:false,code:"COMMERCE_PROJECT_REQUIRED",message:"Only explicit Shopify preview setup is available before native commerce is enabled."},409);
+    if(definition.id==="shopify"&&(!authorization.project||!canConnectShopify(authorization.project)||
+        !environment||capabilities.length!==SHOPIFY_PREVIEW_CAPABILITIES.length||
+        !SHOPIFY_PREVIEW_CAPABILITIES.every(capability=>capabilities.includes(capability)))){
+      return json(requestId,{ok:false,code:"SHOPIFY_COMPLETE_ROUTING_REQUIRED",message:"Select all Shopify commerce capabilities in one explicit environment."},409);
+    }
     for (
       const capability of
       capabilities
@@ -873,6 +893,9 @@ export async function PATCH(
               true,
             webhookSecretRef:
               true,
+            storefrontSecretRef: true,
+            credentialsSecretRef: true,
+            externalAccountRef:true,
           },
         });
 
@@ -912,6 +935,9 @@ export async function PATCH(
       }
     }
 
+    if(definition.id==="shopify"&&targetEnvironments.some(env=>!connections.some(connection=>connection.environment===env&&Boolean(connection.externalAccountRef)&&!connection.credentialsSecretRef&&!connection.storefrontSecretRef))){
+      return json(requestId,{ok:false,code:"SHOPIFY_STOREFRONT_SETUP_REQUIRED",message:"Complete authorized Shopify Storefront setup before choosing commerce routing."},409);
+    }
     const stripePaymentRouting =
       definition.id === "stripe" &&
       capabilities.includes("payments");
@@ -958,6 +984,15 @@ export async function PATCH(
               );
             }
 
+            if(definition.id==="shopify"){
+              const owned=await tx.buildProject.findFirst({where:{id:buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:userId,archivedAt:null}},select:{id:true,stackId:true,status:true,specification:true,codeProject:{select:{currentVersion:true}},commerceStore:{select:{id:true,status:true}}}});
+              if(!owned||owned.commerceStore?.id!==store.id||!(owned.commerceStore.status==="draft"||owned.commerceStore.status==="active"))throw new Error("SHOPIFY_ROUTING_PROJECT_CHANGED");
+              const saved={...owned,specification:parseProjectSpecification(owned.specification)};
+              if(!canConnectShopify(saved)||(environment==="live"&&(owned.codeProject.currentVersion<=0||!hasReactCommerceCapability(saved))))throw new Error("SHOPIFY_ROUTING_PROJECT_CHANGED");
+              const current=await tx.commerceProviderConnection.findUnique({where:{id:connectionId},select:{storeId:true,provider:true,environment:true,status:true,externalAccountRef:true,credentialsSecretRef:true,storefrontSecretRef:true}});
+              if(!current||current.storeId!==store.id||current.provider!=="shopify"||current.environment!==environment||current.status!=="active"||!current.externalAccountRef||current.credentialsSecretRef||current.storefrontSecretRef)throw new Error("SHOPIFY_ROUTING_CONNECTION_CHANGED");
+              const grant=await tx.connectorProjectBinding.findFirst({where:{id:current.externalAccountRef,buildProjectId,ownerId:userId,connectorId:"shopify",environment,capabilities:{hasEvery:[...getShopifyCommerceAccessScopes()]},installation:{ownerId:userId,applicationId:shopifyApplicationId(),status:"active",capabilities:{hasEvery:[...getShopifyCommerceAccessScopes()]}}},select:{id:true}});if(!grant)throw Error("SHOPIFY_ROUTING_CONNECTION_CHANGED");
+            }
             for (
               const capability of
               capabilities
@@ -1024,8 +1059,8 @@ export async function PATCH(
         environments:
           targetEnvironments,
         store:
-          publicStoreSnapshot(
-            updated,
+          await publicStoreSnapshot(
+            updated,buildProjectId,
           ),
       },
     );

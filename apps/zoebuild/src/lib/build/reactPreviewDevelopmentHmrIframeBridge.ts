@@ -1,9 +1,9 @@
 /** Browser-only transport bridge. The trusted editor owns a ticketed WebSocket;
- * the sandboxed iframe receives Vite protocol payloads and, when enabled, a
- * scoped JSON GET application relay. No platform credentials or Runner secrets
- * cross the port.
+ * the sandboxed iframe receives only Vite protocol payloads and navigation
+ * commands. No application HTTP, platform credentials, or Runner secrets cross
+ * the port.
  */
-import { applicationRpcIdentity, applicationRpcPath, applicationRpcStatus, APPLICATION_RPC_MAX_BODY_BYTES, applicationMutationBody, applicationMutationPath } from "./reactPreviewDevelopmentApplicationProtocol";
+import {DEVELOPMENT_PREVIEW_SANDBOX} from "./reactPreviewDevelopmentSandboxPolicy";
 
 const FRAME_LIMIT = 65_536;
 const NAV_ROUTE = /^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/;
@@ -34,7 +34,7 @@ export function sendDevelopmentNavigation(root:string,command:DevelopmentNavigat
   return navigationBinding(root)?.send(command)??false;
 }
 const NONCE = /^[0-9a-f]{32}$/;
-const PUBLIC_DOC = /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/preview\/preview_[a-f0-9-]{36}\/development\/content\/dpg1\.[A-Za-z0-9_-]{43}\/$/i;
+const PUBLIC_DOC = /^https:\/\/p-[a-z2-7]{2,50}-[a-f0-9]{10}\.[a-z0-9.-]+\/$/;
 const VITE_KINDS = new Set(["connected", "update", "full-reload", "prune", "error", "custom"]);
 export const PUBLIC_BASE_MARKER = "/__zoebuild_dev_preview_public_base__/";
 
@@ -45,26 +45,36 @@ export function safeViteIframeFrame(raw: unknown, publicBase: string): string | 
   if (!value || typeof value!=="object" || Array.isArray(value) ||
       !VITE_KINDS.has((value as {type?:unknown}).type as string)) return null;
   if (/\/api\/build\/projects\/[A-Za-z0-9_-]+\/preview\/preview_[a-f0-9-]+\/content\/[A-Za-z0-9_-]{32}\//i.test(raw)) return null;
-  const normalized=raw.split(PUBLIC_BASE_MARKER).join(publicBase);
+  const normalized=raw.split(PUBLIC_BASE_MARKER).join("/");
   return normalized.length <= FRAME_LIMIT ? normalized : null;
 }
 
 // Only the trusted React renderer may register the precise document it created.
 // A same-origin URL prefix alone is NOT proof of iframe ownership.
-type RegisteredDocument = Readonly<{frame:HTMLIFrameElement; url:string}>;
+type DocumentNavigation = "src" | "admission-post";
+type RegisteredDocument = Readonly<{frame:HTMLIFrameElement; url:string; navigation:DocumentNavigation}>;
+function matchesRegisteredNavigation(frame:HTMLIFrameElement,url:string,navigation:DocumentNavigation):boolean {
+  if(frame.getAttribute("sandbox")!==DEVELOPMENT_PREVIEW_SANDBOX || frame.getAttribute("srcdoc")!==null)return false;
+  // A trusted form POST targets a blank frame; its subsequent 303 navigation
+  // does not mutate the iframe's src attribute. Actual document identity is
+  // still proved by the exact-origin, WindowProxy and nonce handshake below.
+  return navigation==="admission-post" ? frame.getAttribute("src")===null : frame.src===url;
+}
 const documents=new Map<string, Map<RegisteredDocument,symbol>>();
 const documentIdentity=new WeakMap<HTMLIFrameElement,RegisteredDocument>();
+const exactReloads=new WeakSet<RegisteredDocument>();
 const documentObservers=new Map<string,Set<()=>void>>();
 function notifyDocuments(root:string) {for(const notify of documentObservers.get(root)??[])notify();}
-export function registerDevelopmentHmrDocument(root:string, documentUrl:string, frame:HTMLIFrameElement):()=>void {
+export function registerDevelopmentHmrDocument(root:string, documentUrl:string, frame:HTMLIFrameElement,navigation:DocumentNavigation="src"):()=>void {
   if (!PUBLIC_DOC.test(root)) return ()=>undefined;
   const base=new URL(root,window.location.href);
   const url=new URL(documentUrl,window.location.href);
-  if (url.origin!==base.origin || url.username || url.password ||
-      !url.pathname.startsWith(base.pathname) || frame.src!==url.href ||
-      frame.getAttribute("sandbox")!=="allow-scripts") return ()=>undefined;
   const previous=documentIdentity.get(frame);
-  const entry=previous?.url===url.href?previous:{frame,url:url.href};
+  const entry=previous?.url===url.href&&previous.navigation===navigation?previous:{frame,url:url.href,navigation};
+  if (url.origin!==base.origin || url.username || url.password ||
+      !url.pathname.startsWith(base.pathname) ||
+      (navigation==="admission-post" && url.href!==base.href) ||
+      !matchesRegisteredNavigation(frame,url.href,exactReloads.has(entry)?"src":navigation)) return ()=>undefined;
   documentIdentity.set(frame,entry);
   const entries=documents.get(root)??new Map<RegisteredDocument,symbol>();
   const generation=Symbol();entries.set(entry,generation);documents.set(root,entries);notifyDocuments(root);
@@ -77,19 +87,19 @@ function uniqueDocument(root:string):RegisteredDocument|null {
   const entries=documents.get(root);
   if(!entries || entries.size!==1)return null;
   const entry=entries.keys().next().value;
-  return entry && entry.frame.isConnected && entry.frame.src===entry.url &&
-    entry.frame.getAttribute("sandbox")==="allow-scripts" ? entry : null;
+  return entry && entry.frame.isConnected && matchesRegisteredNavigation(entry.frame,entry.url,exactReloads.has(entry)?"src":entry.navigation) ? entry : null;
 }
 
 export function createDevelopmentHmrIframeBridge(input: Readonly<{
   documentUrl:string;
   onBound?:()=>void;
+  onActivity?:()=>void;
   onClientReady?:()=>void;
+  onApplicationState?:(state:"loading"|"hydrated"|"interactive")=>void;
   onConnectionState?:(state:"connecting"|"live"|"reconnecting")=>void;
-  onDeliveryFailure?:()=>void;
+  onDeliveryFailure?:(reason:"document_rebind_timeout"|"document_reload_failed"|"frame_buffer_overflow")=>void;
   onResync?:(reason:"transport_gap"|"document_boot_revision")=>void;
   getReadySourceVersion?:()=>number|null;
-  getApplicationRpcVersion?:()=>number|null;
   canDeliverFrames?:()=>boolean;
 }>) {
   if (!PUBLIC_DOC.test(input.documentUrl)) throw new Error("Invalid HMR document grant.");
@@ -97,6 +107,19 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   let connected=false;
   let connectionGeneration=0;
   let port: MessagePort | null=null;
+  let probeSequence=0;
+  let probe: {id:number;version:number;finish:(ok:boolean|null)=>void}|null=null;
+  function finishProbe(ok:boolean|null){const pending=probe;probe=null;pending?.finish(ok);}
+  // Same registered document and owner controller, even when Vite is disconnected.
+  function probeHealth(version:number):Promise<boolean|null>|null{
+    if(closed||probe||!port||!boundDocument||uniqueDocument(input.documentUrl)!==boundDocument||boundDocument.frame.closest?.("[inert]")||input.getReadySourceVersion?.()!==version)return null;
+    const current=port,id=++probeSequence;
+    return new Promise<boolean|null>(resolve=>{
+      const timer=setTimeout(()=>{if(probe?.id===id)finishProbe(false);},10000);
+      probe={id,version,finish:ok=>{clearTimeout(timer);resolve(ok);}};
+      try{current.postMessage({kind:"health-probe",id,sourceVersion:version});}catch{finishProbe(false);}
+    });
+  }
   const buffered: string[]=[];
   let clientReady=false;
   let connectedFrame:string|null=null;
@@ -113,6 +136,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   let bootLoadSeen=false;
   let bootSettled=false;
   let bootRevisionChanged=false;
+  let applicationState:"loading"|"hydrated"|"interactive"="loading";
   // The load signal is a continuity hint, not proof of React hydration or
   // authority. Only the trusted editor's exact ready lease controls recovery.
   function checkDocumentBoot() {
@@ -123,49 +147,6 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     else if(bootLoadSeen)bootSettled=true;
   }
   let resyncTimer:ReturnType<typeof setTimeout>|null=null;
-  const rpcInflight=new Set<AbortController>();
-  let lastRpcId=0;
-  async function relayApplicationRpc(current:MessagePort, value:unknown, document:RegisteredDocument) {
-    if(!value||typeof value!=="object"||Array.isArray(value))return;
-    const command=value as Record<string,unknown>;
-    const id=command.id;
-    if(typeof id!=="number"||!Number.isSafeInteger(id)||id<=lastRpcId)return;
-    lastRpcId=id;
-    const reply=(data:Record<string,unknown>)=>{
-      if(!closed&&port===current&&uniqueDocument(input.documentUrl)===document)
-        try{current.postMessage({kind:"application-rpc-result",id,...data});}catch{/* retired port */}
-    };
-    const identity=applicationRpcIdentity(input.documentUrl);
-    const version=input.getApplicationRpcVersion?.();
-    const keys=Object.keys(command).sort().join(",");
-    const mutation=keys==="base,body,id,kind,method,path"&&command.method==="POST";
-    const operation=mutation&&applicationMutationPath(command.path)&&applicationMutationBody(command.body)
-      ? {method:"POST",body:command.body} : null;
-    checkDocumentBoot();
-    if(needsResync||(bootRevision!==null&&!bootSettled&&version!==bootRevision)||!identity||!input.getApplicationRpcVersion||typeof version!=="number"||!Number.isSafeInteger(version)||version<1||
-      (mutation?!operation:keys!=="base,id,kind,path")||command.base!==input.documentUrl||
-      !applicationRpcPath(command.path)||rpcInflight.size>=4){reply({error:true});return;}
-    const abort=new AbortController();rpcInflight.add(abort);
-    const timer=window.setTimeout(()=>abort.abort(),25000);
-    try {
-      // Fixed relative endpoint derived from the editor's current lease, never
-      // a URL or actor selected by the iframe. Exactly one dispatch, no retries.
-      const endpoint=`/api/build/projects/${identity.buildProjectId}/preview/${identity.previewId}/development/application-rpc`;
-      const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",redirect:"error",cache:"no-store",
-        signal:abort.signal,headers:{"content-type":"application/json"},
-        body:JSON.stringify({grantToken:identity.grantToken,path:command.path,sourceVersion:version,...(operation??{})})});
-      if(!applicationRpcStatus(response.status)||response.headers.get("x-tss-serialized")!=="true"||
-          response.headers.get("content-type")!=="application/json"||!response.body)throw new Error("Invalid RPC response.");
-      const reader=response.body.getReader();const decoder=new TextDecoder("utf-8",{fatal:true});
-      let bytes=0,body="";
-      try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;
-          if(bytes>APPLICATION_RPC_MAX_BODY_BYTES)throw new Error("RPC response too large.");body+=decoder.decode(value,{stream:true});}
-        body+=decoder.decode();JSON.parse(body);
-      }catch(error){void reader.cancel().catch(()=>undefined);throw error;}finally{reader.releaseLock();}
-      if(abort.signal.aborted||input.getApplicationRpcVersion()!==version)throw new Error("Stale RPC response.");
-      reply({status:response.status,body});
-    }catch{reply({error:true});}finally{window.clearTimeout(timer);rpcInflight.delete(abort);}
-  }
   let lastConnectionState:"connecting"|"live"|"reconnecting"|undefined;
   let everLive=false;
   let navigationState:DevelopmentNavigationState|null=null;
@@ -191,15 +172,18 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   const observers=documentObservers.get(input.documentUrl)??new Set<()=>void>();
   observers.add(reportConnectionState);documentObservers.set(input.documentUrl,observers);
   function discard() {
+    finishProbe(null);
     // Settle old iframe promises explicitly; never replay a sent operation.
     try {port?.postMessage({kind:"retired"});port?.close();} catch { /* iframe may have navigated */ }
     port=null;boundDocument=null;boundNonce=null;navigationState=null;
     notifyNavigation(input.documentUrl);
-    for(const controller of rpcInflight)controller.abort();
-    rpcInflight.clear();lastRpcId=0;
     clientReady=false;
     connectedDelivered=false;
     bootRevision=null;bootLoadSeen=false;bootSettled=false;bootRevisionChanged=false;
+    if(applicationState!=="loading"){
+      applicationState="loading";
+      input.onApplicationState?.("loading");
+    }
     reportConnectionState();
   }
   function flush() {
@@ -226,10 +210,13 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
       for(const nonce of [...candidates.keys()])retireCandidate(nonce);
       input.onResync?.(reason);
       if(resyncTimer===null)resyncTimer=setTimeout(()=>{
-        resyncTimer=null;close();input.onDeliveryFailure?.();
+        resyncTimer=null;close();input.onDeliveryFailure?.("document_rebind_timeout");
       },15_000);
+      // The bridge alone can turn a confirmed form navigation into an exact
+      // src navigation. A replaced frame or different URL cannot inherit it.
+      exactReloads.add(document);
       try { frame.src=target; }
-      catch { close();input.onDeliveryFailure?.(); }
+      catch { exactReloads.delete(document);close();input.onDeliveryFailure?.("document_reload_failed"); }
       return;
     }
     if (!clientReady) return;
@@ -241,7 +228,6 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     // frames into a document still loading its initial module graph.
     if(input.getReadySourceVersion && !bootSettled)return;
     for (const text of buffered.splice(0)) port.postMessage({kind:"frame",text});
-    if(resyncTimer!==null){clearTimeout(resyncTimer);resyncTimer=null;}
   }
   function retireCandidate(nonce:string) {
     const candidate=candidates.get(nonce);if(!candidate)return;
@@ -249,7 +235,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     try{candidate.port.postMessage({kind:"retired"});candidate.port.close();}catch{/* unbound */}
   }
   function onMessage(event:MessageEvent) {
-    if (closed || event.origin!=="null" || !event.data || typeof event.data!=="object" ||
+    if (closed || event.origin!==new URL(input.documentUrl).origin || !event.data || typeof event.data!=="object" ||
         event.data.kind!=="zoebuild-hmr-iframe-ready" || typeof event.data.nonce!=="string" || !NONCE.test(event.data.nonce)) return;
     const document=uniqueDocument(input.documentUrl);
     const frame=document?.frame;
@@ -279,6 +265,9 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
         // An older handshake must not retire a newer confirmed document.
         discard();
         port=current;boundDocument=document;boundNonce=nonce;confirmedOffer=offer;
+        // Rebind is complete. Let the exact document finish its module graph
+        // before independently reporting Vite readiness and hydration.
+        if(resyncTimer!==null){clearTimeout(resyncTimer);resyncTimer=null;}
         bootRevision=input.getReadySourceVersion?version:null;
         for(const [other,candidate] of candidates)if(candidate.offer<offer)retireCandidate(other);
         input.onBound?.();
@@ -295,17 +284,27 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
       } else if(message.data?.kind==="document-loaded" && bootRevision!==null) {
         bootLoadSeen=true;
         flush();
+      } else if(message.data?.kind==="application-hydrated" && applicationState==="loading") {
+        applicationState="hydrated";
+        input.onApplicationState?.("hydrated");
+      } else if(message.data?.kind==="application-interactive" && applicationState!=="loading") {
+        if(applicationState!=="interactive"){
+          applicationState="interactive";
+          input.onApplicationState?.("interactive");
+        }
+      } else if(message.data?.kind==="application-activity"){
+        input.onActivity?.();
+      } else if(message.data?.kind==="health-result"){
+        if(probe&&message.data.id===probe.id&&message.data.sourceVersion===probe.version&&typeof message.data.ok==="boolean")finishProbe(message.data.ok);
       } else if(message.data?.kind==="navigation-state") {
         const value=message.data;
         if(!validNavigationRoute(value.route)||typeof value.canGoBack!=="boolean"||typeof value.canGoForward!=="boolean"||typeof value.failed!=="boolean")return;
         navigationState={route:value.route,canGoBack:value.canGoBack,canGoForward:value.canGoForward,failed:value.failed};
         notifyNavigation(input.documentUrl);
-      } else if (message.data?.kind==="application-rpc" && input.getApplicationRpcVersion) {
-        void relayApplicationRpc(current,message.data,document);
       }
     };
     current.start();
-    try{frame.contentWindow.postMessage({kind:"zoebuild-hmr-port",nonce},"*",[channel.port2]);}
+    try{frame.contentWindow.postMessage({kind:"zoebuild-hmr-port",nonce},new URL(input.documentUrl).origin,[channel.port2]);}
     catch{retireCandidate(nonce);}
   }
   window.addEventListener("message",onMessage);
@@ -343,7 +342,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     if (buffered.length>=16) {
       // Never silently discard an update and claim the client is current.
       close();
-      input.onDeliveryFailure?.();
+      input.onDeliveryFailure?.("frame_buffer_overflow");
       return;
     }
     buffered.push(text);
@@ -365,5 +364,5 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     port?.postMessage({kind:"disconnect"});
     discard();
   }
-  return {setConnected,push,close,flushReady:flush};
+  return {setConnected,push,close,flushReady:flush,probeHealth};
 }

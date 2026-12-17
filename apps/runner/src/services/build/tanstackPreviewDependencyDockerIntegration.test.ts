@@ -58,6 +58,11 @@ vi.mock("./executeProductionBuild.js", async importOriginal => {
   return { ...actual, executeBuildStep: vi.fn(async () => undefined) };
 });
 
+vi.mock("./tanstackPreviewDockerTransport.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("./tanstackPreviewDockerTransport.js")>();
+  return {...actual, probeTanstackListenerInsideSandbox:vi.fn(async()=>true)};
+});
+import { probeTanstackListenerInsideSandbox } from "./tanstackPreviewDockerTransport.js";
 import { executeBuildStep } from "./executeProductionBuild.js";
 import { PreviewDependencyLayerStore } from "./previewDependencyLayerStore.js";
 import {
@@ -87,7 +92,7 @@ function request(): ProductionBuildJobRequestV1 {
       }) },
       { path: "pnpm-lock.yaml", content: "lockfileVersion: '9.0'" },
       { path: "vite.config.ts", content: "export default {}" },
-      { path: "wrangler.jsonc", content: "{}" },
+      { path: "tsconfig.json", content: "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"lib\": [\n      \"ES2022\",\n      \"DOM\",\n      \"DOM.Iterable\"\n    ],\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"Bundler\",\n    \"jsx\": \"react-jsx\",\n    \"strict\": true,\n    \"noEmit\": true,\n    \"skipLibCheck\": true,\n    \"esModuleInterop\": true,\n    \"allowSyntheticDefaultImports\": true,\n    \"resolveJsonModule\": true,\n    \"isolatedModules\": true,\n    \"types\": [\n      \"vite/client\",\n      \"node\"\n    ]\n  },\n  \"include\": [\n    \"src/**/*.ts\",\n    \"src/**/*.tsx\",\n    \"vite.config.ts\"\n  ]\n}\n" },
       { path: "src/router.tsx", content: "export {}" },
       { path: "src/routes/__root.tsx", content: "export {}" },
       { path: "zoebuild-dependency-approval.json", content: "approval" },
@@ -122,6 +127,20 @@ async function cachedDriver() {
 }
 
 describe("Wave 3 Docker dependency mount ownership", () => {
+  it("wires the bounded native listener probe without changing immutable drivers", async()=>{
+    const {store,driver}=await cachedDriver();
+    expect(driver.probeListener).toBeUndefined();
+    const source=request();
+    const identity=createTanstackPreviewIdentity(source,`sha256:${"a".repeat(64)}`);
+    vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_DOMAIN","preview.test");
+    try {
+      const native=makeTanstackPreviewDockerDriver("owner-a",source,"/",identity,undefined,store,undefined,
+        {mode:"development",websocketGatewayReady:false});
+      expect(native.probeListener).toBe(probeTanstackListenerInsideSandbox);
+      await expect(native.probeListener!("exact-container",500,2500)).resolves.toBe(true);
+      expect(probeTanstackListenerInsideSandbox).toHaveBeenCalledWith("exact-container",500,2500);
+    } finally {vi.unstubAllEnvs();}
+  });
   it("launches a cache hit without an install container and mounts only private writable Vite caches", async () => {
     const { store, driver } = await cachedDriver();
     const workspace = await driver.prepare();

@@ -1,3 +1,5 @@
+import {ZoeAiCreditShortageError} from "../billing/creditShortage";
+import {AI_IMAGE_PLAN_MESSAGE} from "./zoeAiBillingAction";
 import type {ZoeImageIntent} from "./zoeSemanticIntent";
 import {privateMediaPath} from "../../components/builder/projectMediaClient";
 
@@ -18,8 +20,10 @@ export async function requestZoeChatImage(input:{projectId:string;requestId:stri
   } catch {signal.throwIfAborted();throw Error(uncertain);}
   const data=await response.json().catch(()=>null) as {ok?:boolean;code?:string;job?:{id?:string;state?:string;assetId?:string}}|null;
   signal.throwIfAborted();
-  if(response.status===404 && data?.code==="MEDIA_PILOT_DISABLED")throw Error("Image generation is not enabled for this account.");
-  if(response.status===429 && data?.code==="MEDIA_PILOT_DAILY_LIMIT")throw Error("The local image pilot has reached its daily limit. No new image generation was started.");
+  if(response.status===403&&data?.ok===false&&data.code==="BUILDER_V1_FEATURE_NOT_INCLUDED")throw Error(AI_IMAGE_PLAN_MESSAGE);
+  if(response.status===402&&data?.ok===false&&data.code==="INSUFFICIENT_CREDITS")throw new ZoeAiCreditShortageError();
+  if(response.status===503&&data?.ok===false&&data.code==="MEDIA_BILLING_PRICE_NOT_REVIEWED")throw Error("Image generation is awaiting reviewed pricing. No new image generation was started.");
+  if(response.status===404 && data?.code==="MEDIA_GENERATION_DISABLED")throw Error("Image generation is not enabled for this account.");
   const expectedAssetId=`asset_${requestId.replaceAll("-","")}`;
   if(response.status!==200 || data?.ok!==true || data.job?.id!==requestId || data.job.state!=="completed" || data.job.assetId!==expectedAssetId)throw Error(uncertain);
   return expectedAssetId;

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { BuildSecretStore } from "@zoeskoul/platform-server/security/buildSecretStore";
 import type { CommerceProviderExecutionContext } from "./commerceRuntimeRegistry";
@@ -13,9 +13,10 @@ const mock = vi.hoisted(() => ({
   resolveCart: vi.fn(),
 }));
 vi.mock("./commerceProviderResolver", () => ({ resolveCommerceProvider: mock.resolveProvider }));
-vi.mock("./shopifyStorefrontCredentialVault", () => ({
-  resolveShopifyStorefrontGraphqlConnection: mock.resolveStorefront,
+vi.mock("./shopifyStorefrontGraphql", () => ({
+  createShopifyStorefrontGraphql: mock.resolveStorefront,
 }));
+import {sharedShopifyTestFixture} from "./sharedShopifyTestFixture";
 vi.mock("./externalCommerceCartHandle", () => ({
   resolveExternalCommerceCartHandle: mock.resolveCart,
 }));
@@ -42,26 +43,16 @@ const cart = {
   items: [{ merchandiseId: "gid://shopify/ProductVariant/1", quantity: 1 }],
 };
 function fixture(): { client: PrismaClient; context: CommerceProviderExecutionContext } {
-  const client = {
-    commerceStore: { findUnique: vi.fn(async () => ({ id: "store-1", status: "active" })) },
-    commerceProviderConnection: { findUnique: vi.fn(async () => ({
-      id: "connection-1", status: "active", credentialsSecretRef: "admin-ref",
-      storefrontSecretRef: "storefront-ref",
-    })) },
-  } as unknown as PrismaClient;
-  const secretStore = { read: vi.fn(async () => ({
-    kind: "shopify-offline-oauth", version: 1,
-    buildProjectId: "project-1", storeId: "store-1", environment: "test",
-    shopHostname: "demo-shop.myshopify.com",
-    refreshTokenExpiresAt: "2999-01-01T00:00:00.000Z",
-  })) } as unknown as BuildSecretStore;
+  const f=sharedShopifyTestFixture({projectId:"project-1",storeId:"store-1",connectionId:"connection-1",hostname:"demo-shop.myshopify.com"});
+  const client=Object.assign(f.client,{commerceStore:{findUnique:vi.fn(async()=>({id:"store-1",status:"active"}))}}) as unknown as PrismaClient;
+  const secretStore={read:vi.fn()} as unknown as BuildSecretStore;
   return {
     client,
     context: {
       buildProjectId: "project-1", provider: "shopify", environment: "test",
       verifiedBuyerIp: IP, secretStore,
-      connection: { id: "connection-1", credentialsSecretRef: "admin-ref",
-        externalAccountRef: null, webhookSecretRef: null, config: null },
+      connection: { id: "connection-1", credentialsSecretRef: null,
+        externalAccountRef: "binding-1", webhookSecretRef: null, config: null },
     },
   };
 }
@@ -72,7 +63,7 @@ beforeEach(() => {
     provider: "shopify", environment: "test", storeId: "store-1",
     connection: { id: "connection-1" },
   });
-  mock.resolveStorefront.mockResolvedValue({ execute: mock.graph });
+  mock.resolveStorefront.mockReturnValue({ execute: mock.graph });
   mock.graph.mockResolvedValue({ shop: { primaryDomain: {
     host: "store.example.org", sslEnabled: true,
   } } });
@@ -80,7 +71,9 @@ beforeEach(() => {
   mock.getCart.mockResolvedValue(cart);
 });
 
-describe("Shopify hosted checkout (detached; no registered execution)", () => {
+afterEach(()=>vi.unstubAllEnvs());
+
+describe("Shopify hosted checkout (shared installation)", () => {
   it("requires matching cart, order and payment owners before a Storefront request", async () => {
     const { client, context } = fixture();
     const result = await beginShopifyCommerceHostedCheckout(client, input, context);

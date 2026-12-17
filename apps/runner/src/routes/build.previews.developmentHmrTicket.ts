@@ -16,8 +16,7 @@ type TicketDependencies = Readonly<{
 }>;
 
 const productionDeps: TicketDependencies = {
-  enabled: () => process.env.RUNNER_EXECUTION_POOL === "zoebuild" &&
-    process.env.ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED === "true",
+  enabled: () => process.env.RUNNER_EXECUTION_POOL === "zoebuild",
   actorKey: getRequiredActorKey,
   assertLease: (identity: DevelopmentHmrIdentity) =>
     sharedFullStackPreviews.assertDevelopmentReadOpen(identity),

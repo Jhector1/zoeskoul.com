@@ -40,7 +40,7 @@
     "validate:e2e": "pnpm validate && pnpm test:e2e:harness   && pnpm test:e2e:practice-review && pnpm test:e2e:review-module-clone && pnpm test:e2e:review-regression",
     "validate:full": "sh -c 'lsof -ti tcp:3000 | xargs kill -9 2>/dev/null || true; pnpm validate && pnpm test:e2e:stable'",
     "user:roles": "NODE_ENV=development tsx scripts/set-user-roles.ts",
-    "postinstall": "prisma generate --schema ../../packages/db/prisma/schema.prisma",
+    "postinstall": "node scripts/generate-prisma-client.mjs",
     "cleanup:onboarding": "tsx scripts/cleanup-guest-onboarding.ts",
     "test:e2e:all:raw": "playwright test --workers=1",
     "validate:full:e2e": "lsof -ti tcp:3000 | xargs kill -9 2>/dev/null || true; pnpm validate && pnpm test:e2e:all",

@@ -18,11 +18,11 @@ const exceeded=()=> (limits.maxBytes!==undefined && bytes>limits.maxBytes) ||
   (limits.maxEntries!==undefined && entries>limits.maxEntries);
 const same=(a,b)=>a.dev===b.dev && a.ino===b.ino;
 const linux=process.platform==='linux';
-function walk(current,depth) {
+function walk(current,depth,expected) {
   if (exceeded()) return;
   if (depth>=128) throw Error('depth');
   const original=fs.lstatSync(current,{bigint:true});
-  if (!original.isDirectory() || original.isSymbolicLink()) throw Error('directory');
+  if (!original.isDirectory() || original.isSymbolicLink() || (expected && !same(original,expected))) throw Error('directory');
   const fd=fs.openSync(current,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);
   try {
     const opened=fs.fstatSync(fd,{bigint:true});
@@ -38,7 +38,7 @@ function walk(current,depth) {
         if (exceeded()) break;
         const target=path.join(anchored,child.name);
         const stat=fs.lstatSync(target,{bigint:true});
-        if (stat.isDirectory()) walk(target,depth+1);
+        if (stat.isDirectory()) walk(target,depth+1,stat);
         else if (stat.isFile()) {
           const size=Number(stat.size);
           if (!Number.isSafeInteger(size) || size<0 || !Number.isSafeInteger(bytes+size)) throw Error('size');
@@ -120,15 +120,28 @@ except Exception:
 
 // Global bound, not a worker per directory or per file. Keep the slot until
 // exit (including termination), so timeouts cannot oversubscribe the Runner.
-const MAX_WORKERS = 2;
-let active = 0;
+const MAX_WAITING = 16;
+const QUEUE_TIMEOUT_MS = 30_000;
+let active = false;
 const waiters: Array<() => void> = [];
+const incomplete = () => new Error("Runner workspace accounting incomplete.");
+
 async function reserveWorker(): Promise<() => void> {
-  if (active < MAX_WORKERS) active++;
-  else await new Promise<void>(resolve => waiters.push(resolve));
+  if (active) {
+    if (waiters.length >= MAX_WAITING) throw incomplete();
+    await new Promise<void>((resolve, reject) => {
+      const ready = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        const index = waiters.indexOf(ready);
+        if (index >= 0) waiters.splice(index, 1);
+        reject(incomplete());
+      }, QUEUE_TIMEOUT_MS);
+      waiters.push(ready);
+    });
+  } else active = true;
   return () => {
     const next = waiters.shift();
-    if (next) next(); else active--;
+    if (next) next(); else active = false;
   };
 }
 
@@ -160,25 +173,33 @@ function scanLinuxUsage(root: string, limits: Limits): Promise<Usage> {
 }
 
 export async function scanStrictWorkspaceUsage(dir: string, limits: Limits = {}): Promise<Usage> {
+  const safeLimits = { maxBytes: limits.maxBytes, maxEntries: limits.maxEntries };
+  for (const value of Object.values(safeLimits)) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw incomplete();
+  }
   const release = await reserveWorker();
   try {
     if (process.platform === "linux" && process.env.RUNNER_EXECUTION_POOL === "zoebuild") {
       // Never retry a failed scan with another provider or accept partial totals.
-      return await scanLinuxUsage(path.resolve(dir), limits);
+      return await scanLinuxUsage(path.resolve(dir), safeLimits);
     }
     return await new Promise<Usage>((resolve, reject) => {
       let result: Usage | null = null;
       let failed = false;
       const worker = new Worker(STRICT_USAGE_WORKER_SOURCE, {
         eval: true, execArgv: [], env: {},
-        workerData: { root: path.resolve(dir), limits },
+        workerData: { root: path.resolve(dir), limits: safeLimits },
         resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8, stackSizeMb: 4 },
       });
       const timeout = setTimeout(() => {
         failed = true;
         void worker.terminate().catch(() => undefined);
       }, 120_000);
-      worker.once("message", (value: unknown) => { result = parseUsage(value); });
+      worker.on("message", (value: unknown) => {
+        const parsed = parseUsage(value);
+        if (!parsed || result !== null) { failed = true; return; }
+        result = parsed;
+      });
       worker.once("error", () => { failed = true; });
       worker.once("exit", code => {
         clearTimeout(timeout);

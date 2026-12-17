@@ -13,13 +13,14 @@ const workspace={version:2,language:"web",nodes,activeFileId:"page",entryFileId:
 type Input=Parameters<typeof verifyTanstackWorkerEditCandidate>[0];
 type Deps=NonNullable<Input["dependencies"]>;
 const input:Input={userId:"owner-1",buildProjectId:"project-1",sourceVersion:7,verificationId:"placement-1",workspace,edits:[{path:"src/routes/index.tsx",content:updated,beforeSha256:hash(old)}],specification:{} as Input["specification"],requiredPublicAsset:{path,checksum:asset.checksum}};
-const request={protocolVersion:1 as const,operation:"production-build" as const,stackId:"tanstack-start-v1" as const,templateId:"tanstack-start-v1" as const,buildProjectId:"project-1",sourceVersion:7,files:[{path:"src/routes/index.tsx",content:updated}],binaryFiles:[asset]};
+const request={protocolVersion:1 as const,operation:"production-build" as const,stackId:"tanstack-start-v1" as const,templateId:"tanstack-start-v1" as const,buildProjectId:"project-1",sourceVersion:7,files:[{path:"src/routes/index.tsx",content:updated},{path:"package.json",content:"{}"},{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'\n"}],binaryFiles:[asset]};
 const snapshotSha256=hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles}));
 function execution(mode:"ok"|"no-snapshot"|"no-image"|"wrong-snapshot"|"wrong-path"){
-  const files=[...(mode==="no-image"?[]:[{path:mode==="wrong-path"?"client/elsewhere.png":`client/${path.slice(7)}`,bytes:png}]),{path:"client/main.js",bytes:Buffer.from("console.log(1)")},{path:"server/index.js",bytes:Buffer.from("export default {}")},{path:"server/wrangler.json",bytes:Buffer.from("{}") }];
+  const files=[...(mode==="no-image"?[]:[{path:mode==="wrong-path"?"client/elsewhere.png":`client/${path.slice(7)}`,bytes:png}]),{path:"client/main.js",bytes:Buffer.from("console.log(1)")},{path:"server/server.js",bytes:Buffer.from("export default {}")},{path:"server/z-chunk.js",bytes:Buffer.from("{}") }];
   const digest=createHash("sha256");let totalBytes=0;
   const encoded=files.map(f=>{digest.update(f.path).update("\0").update(f.bytes).update("\0");totalBytes+=f.bytes.length;return {path:f.path,encoding:"base64",data:f.bytes.toString("base64")};});
-  return {ok:true,result:{protocolVersion:1,operation:"production-build",buildProjectId:request.buildProjectId,sourceVersion:7,...(mode==="no-snapshot"?{}:{snapshotSha256:mode==="wrong-snapshot"?"0".repeat(64):snapshotSha256}),artifact:{type:"worker-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"index.js",sha256:digest.digest("hex"),totalBytes,files:encoded}}};
+  const artifactSha256=digest.digest("hex");
+  return {ok:true,result:{protocolVersion:1,operation:"production-build",buildProjectId:request.buildProjectId,sourceVersion:7,...(mode==="no-snapshot"?{}:{snapshotSha256:mode==="wrong-snapshot"?"0".repeat(64):snapshotSha256}),artifact:{type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:artifactSha256,totalBytes,files:encoded},runtimeSmoke:{state:"passed",artifactSha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}}};
 }
 function deps(mode:Parameters<typeof execution>[0]){
   return {prepare:vi.fn(()=>request),limit:vi.fn(async()=>({ok:true})),actorKey:vi.fn(async()=>"actor"),build:vi.fn(async()=>execution(mode))} as unknown as Deps;
@@ -29,7 +30,7 @@ describe("image placement Worker verification",()=>{
     expect(prepareTanstackWorkerEditCandidate(input,deps("ok").prepare).snapshotSha256).toBe(snapshotSha256);
   });
   it("accepts a matching candidate and artifact image",async()=>{
-    expect(await verifyTanstackWorkerEditCandidate({...input,dependencies:deps("ok")})).toMatchObject({state:"passed",snapshotSha256});
+    const value=await verifyTanstackWorkerEditCandidate({...input,dependencies:deps("ok")});expect(value).toMatchObject({state:"passed",snapshotSha256});
   });
   it("rejects missing or mismatching snapshot and missing emitted image",async()=>{
     for(const mode of ["no-snapshot","wrong-snapshot","no-image","wrong-path"] as const)

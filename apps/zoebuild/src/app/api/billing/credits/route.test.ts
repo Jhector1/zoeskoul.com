@@ -1,7 +1,9 @@
 import {beforeEach,describe,it,expect,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),balance:vi.fn(),activity:vi.fn(),wallet:vi.fn(),localText:vi.fn(),free:vi.fn(),admit:vi.fn()}));
+vi.mock("@/lib/billing/v1FreeWebsitePlanningAdmission",()=>({admitV1FreeTextOperation:m.admit}));
+vi.mock("@/lib/billing/v1LocalTextStatus",()=>({readLocalTextStatus:m.localText}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
-vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({getAiCreditBalance:m.balance}));
+vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({getAiCreditBalance:m.balance,readBuilderFreeMonth:m.free}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{
   aiCreditLedgerEntry:{findMany:m.activity},aiCreditWallet:{findUnique:m.wallet},
 }}));
@@ -11,8 +13,11 @@ beforeEach(()=>{
   vi.clearAllMocks();delete process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT;
   m.access.mockResolvedValue({userId:"self",entitlements:[]});
   m.balance.mockResolvedValue({subscriptionAvailableUnits:"1500",purchasedAvailableUnits:"200",reservedUnits:"50"});
-  m.activity.mockResolvedValue([{kind:"consume",availableDelta:-30n,reservedDelta:-30n,createdAt:new Date("2026-10-22T12:00:00Z")}]);
+  m.activity.mockResolvedValue([{kind:"consume",availableDelta:0n,reservedDelta:-30n,consumedDelta:30n,createdAt:new Date("2026-10-22T12:00:00Z")}]);
   m.wallet.mockResolvedValue({riskFrozenAt:null});
+  m.localText.mockResolvedValue(null);
+  m.free.mockRejectedValue(Object.assign(new Error("ineligible"),{code:"V1_FREE_ELIGIBILITY_REQUIRED"}));
+  m.admit.mockResolvedValue({kind:"denied"});
 });
 describe("user credit ledger read only",()=>{
   it("rejects unauthenticated access before any wallet query",async()=>{
@@ -23,14 +28,14 @@ describe("user credit ledger read only",()=>{
     const response=await GET(request());expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toContain("no-store");
     expect(m.balance).toHaveBeenCalledWith(expect.objectContaining({userId:"self"}));
-    expect(m.activity).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"self"},take:12}));
+    expect(m.activity).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"self",kind:"consume",consumedDelta:{gt:0n}},take:12}));
     expect(m.wallet).toHaveBeenCalledWith(expect.objectContaining({where:{userId:"self"}}));
   });
   it("returns exact ledger units as strings without inventing top-up prices",async()=>{
     const body=await (await GET(request())).json();
     expect(body).toMatchObject({unit:"ledger_unit",creditDomain:"zoebuild_ai_units",subscriptionAvailableUnits:"1500",
-      purchasedAvailableUnits:"200",reservedUnits:"50",creditTopUpsAvailable:false,meteringStatus:"not_activated"});
-    expect(body.activity[0]).toMatchObject({availableDeltaUnits:"-30",reservedDeltaUnits:"-30"});
+      purchasedAvailableUnits:"200",reservedUnits:"50",creditTopUpsAvailable:false,meteringStatus:"required"});
+    expect(body.activity[0]).toMatchObject({availableDeltaUnits:"0",reservedDeltaUnits:"-30",consumedDeltaUnits:"30"});
     expect(JSON.stringify(body)).not.toContain("self");
   });
   it("reports canonical separate editing and generation grants, never a paid status",async()=>{
@@ -44,18 +49,54 @@ describe("user credit ledger read only",()=>{
     const generateOnly=await (await GET(request())).json();
     expect(generateOnly.aiAccess).toEqual({canGenerateWithAi:true,canEditWithAi:false});
   });
-  it("does not imply route activation from an existing grant",async()=>{
+  it("reports canonical metering independently from an existing grant",async()=>{
     m.access.mockResolvedValue({userId:"self",entitlements:["build_ai_generate","build_ai_edit"]});
     process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT="required";
     const body=await (await GET(request())).json();
     expect(body.aiAccess).toEqual({canGenerateWithAi:true,canEditWithAi:true});
-    expect(body.meteringStatus).toBe("activation_incomplete");
+    expect(body.meteringStatus).toBe("required");
     expect(body.billingReviews.operationalApprovalsRegistered).toBe(false);
     expect(body.creditTopUpsAvailable).toBe(false);
   });
-  it("does not claim production-ready metering if enforcement requested",async()=>{
+  it("reports canonical metering without a rollout flag",async()=>{
     process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT="required";
-    expect((await (await GET(request())).json()).meteringStatus).toBe("activation_incomplete");
+    expect((await (await GET(request())).json()).meteringStatus).toBe("required");
+  });
+  it("reports local text separately without granting canonical permissions or production approvals",async()=>{
+    m.localText.mockResolvedValue({state:"ready",funding:"free",freeAvailableUnits:"49995",chat:true,website:true,edit:false});
+    process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT="required";
+    const body=await (await GET(request())).json();
+    expect(body.localTextAcceptance).toEqual({state:"ready",funding:"free",freeAvailableUnits:"49995",chat:true,website:true,edit:false});
+    expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});
+    expect(body.billingReviews.operationalApprovalsRegistered).toBe(false);
+    expect(body.meteringStatus).toBe("required");
+    expect(m.localText).toHaveBeenCalledWith({userId:"self",entitlements:[]});
+  });
+  it("reports the real Free allowance independently of paid grants and without funding or dispatch",async()=>{
+    m.free.mockResolvedValue({kind:"active",availableUnits:"49995",monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00Z"});
+    m.balance.mockResolvedValue({subscriptionAvailableUnits:"0",purchasedAvailableUnits:"0",reservedUnits:"0"});
+    m.admit.mockImplementation(async(_access,operation)=>({kind:operation==="plan"?"metered":"denied"}));
+    const body=await (await GET(request())).json();
+    expect(body.freeAccount.availableUnits).toBe("49995");
+    expect(body.freeTextAccess).toEqual({chat:true,website:true,edit:false});
+    expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});
+    expect(m.free).toHaveBeenCalledWith(expect.objectContaining({userId:"self"}));
+  });
+  it("does not infer Free eligibility from a paid account or report provider access on a pending grant",async()=>{
+    m.access.mockResolvedValue({userId:"self",entitlements:["build_ai_edit"]});
+    expect((await (await GET(request())).json()).freeAccount).toBeUndefined();
+    expect(m.free).not.toHaveBeenCalled();
+    m.access.mockResolvedValue({userId:"self",entitlements:[]});
+    m.free.mockResolvedValue({kind:"eligible",availableUnits:null});
+    expect((await (await GET(request())).json()).freeTextAccess).toEqual({chat:true,website:false,edit:false});
+    expect(m.admit).not.toHaveBeenCalled();
+  });
+  it("reports chat-only Free access without inventing editing or planning permissions",async()=>{
+    m.free.mockResolvedValue({kind:"active",availableUnits:"49995"});
+    m.admit.mockResolvedValue({kind:"denied"});
+    const body=await (await GET(request())).json();
+    expect(body.freeTextAccess).toEqual({chat:true,website:false,edit:false});
+    expect(body.aiAccess).toEqual({canGenerateWithAi:false,canEditWithAi:false});
   });
   it("reports wallet freeze but does not expose personal identifiers",async()=>{
     m.wallet.mockResolvedValue({riskFrozenAt:new Date()});

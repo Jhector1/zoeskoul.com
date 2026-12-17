@@ -9,9 +9,9 @@ const commerce = file("apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/
 const stripe = file("apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/StripeConnectionPanel.tsx");
 const css = file("apps/zoebuild/src/app/globals.css");
 describe("ZoeBuild settings workspace owners", () => {
-  it("routes every project to Site Settings while gating commercial controls by stack", () => {
+  it("routes every project to Manage while gating commercial controls by stack", () => {
     expect(shell).toContain("<SiteSettingsWorkspacePanel");
-    expect(shell).toContain("Site Settings");
+    expect(shell).toContain("Manage");
     expect(settings).toContain('props.commerceEnabled ? (');
     expect(settings).toContain("Commerce is not enabled");
   });
@@ -22,6 +22,8 @@ describe("ZoeBuild settings workspace owners", () => {
     expect(commerce).toContain('props.section === "payments"');
     expect(commerce).toContain("<StripeConnectionPanel");
     expect(settings).toContain("Not configured — no connection");
+    expect(settings).toContain("<ProjectDatabaseOverview");
+    expect(settings).toContain("onIntegrations=");
   });
   it("contains webhook endpoints and masks credentials within bounded layout", () => {
     expect(stripe).toContain("webhookPath(environment");
@@ -31,4 +33,14 @@ describe("ZoeBuild settings workspace owners", () => {
     expect(css).toContain("ZOEBUILD_SITE_SETTINGS_E2");
     expect(css).toContain("overflow-wrap: anywhere");
   });
+});
+
+it("mounts the shared private file library and reuses durable project deletion without exposing generation preferences",()=>{
+ expect(settings).toContain('context="manage"');
+ expect(settings).toContain('<DeleteBuildProjectButton');
+ expect(settings).toContain('<NativeStoragePanel projectId={props.project.buildProjectId}');
+ expect(file("apps/zoebuild/src/app/[locale]/billing/NativeStoragePanel.tsx")).toContain('useNativeStorageCapacity()');
+ expect(settings).not.toContain('onAutoApplyChange(e.target.checked)');
+ expect(shell).not.toContain('changeGenerationPreferences({autoApply:value})');
+ expect(settings).toContain('method:"PATCH"');
 });

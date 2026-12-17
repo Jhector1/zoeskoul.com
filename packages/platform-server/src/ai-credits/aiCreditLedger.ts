@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
+import {builderFreeStorageBytes,builderMonthlyCreditUnits,readBuilderCommercialRevision} from "../billing/platformBuilderCommercialPolicy";
+import { builderFreeMonthlyWindow, existingBuilderFreeMonthlyUnits } from "../billing/platformBuilderFreePolicy";
 import { Prisma, type PrismaClient } from "@zoeskoul/db";
+import { revokeBuilderStoragePeriodInTransaction, ensureManagedBinaryResourceAccount, lockPlatformResourceAccount, MANAGED_BINARY_RESOURCE } from "../billing/platformResourceLedger";
 import {
   AiCreditError, allocateAiCreditUnits, nonnegativeInteger, positiveInteger,
   providerNanoUsdToCreditUnits, validateCreditConversion,
-  type AiCreditConversion,
+  type AiCreditConversion, LOCAL_IMAGE_RISK_BUDGET, isLocalImageRiskBudgetPrice, assertZoeCommercialConversion,
 } from "./creditMath";
 import {projectBuilderCreditLotBalance} from "../credits/creditLedgerCore";
 import {splitCreditReservationAllocation,assertCreditSettlementCovered} from "../credits/creditTransactionCore";
@@ -74,237 +78,449 @@ async function expireLocked(tx: Tx, userId: string, now: Date) {
 }
 
 /** Funding must follow verified recurring billing or a confirmed Stripe payment. */
-export async function grantAiCreditLot(input: ClientInput & Readonly<{
+type CreditGrantInput = Omit<ClientInput, "client"> & Readonly<{
   sourceKey: string; kind: "subscription" | "purchased";
   origin: "verified-subscription-period" | "verified-stripe-payment";
   units: string; expiresAt: Date | null;
-}>) {
+}>;
+
+export function grantAiCreditLot(input: CreditGrantInput & {client: PrismaClient}) {
+  return input.client.$transaction(tx => grantAiCreditLotInTransaction(tx, input));
+}
+
+/** Internal only: callers can atomically persist verified funding evidence. */
+export async function grantAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput) {
+  if (input.kind !== "subscription" && input.kind !== "purchased") throw new AiCreditError("SOURCE_KIND_MISMATCH");
+  return writeAiCreditLotInTransaction(tx, input);
+}
+
+type FreeGrantInput = Omit<CreditGrantInput, "kind" | "origin"> & {kind:"free_monthly";origin:"verified-free-month"};
+async function writeAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput | FreeGrantInput) {
   const userId = required(input.userId, "USER");
   const sourceKey = required(input.sourceKey, "SOURCE");
-  if ((input.kind === "subscription") !== (input.origin === "verified-subscription-period")) {
+  if ((input.kind === "subscription" && input.origin !== "verified-subscription-period") ||
+      (input.kind === "purchased" && input.origin !== "verified-stripe-payment") ||
+      (input.kind === "free_monthly" && input.origin !== "verified-free-month")) {
     throw new AiCreditError("SOURCE_KIND_MISMATCH");
   }
   const units = positiveInteger(input.units, "GRANT");
   const now = atTime(input.now);
-  if (input.kind === "subscription" && (!input.expiresAt || input.expiresAt <= now)) {
+  if (input.kind !== "purchased" && (!input.expiresAt || input.expiresAt <= now)) {
     throw new AiCreditError("INVALID_SUBSCRIPTION_EXPIRY");
   }
   if (input.expiresAt && !Number.isFinite(input.expiresAt.getTime())) {
     throw new AiCreditError("INVALID_EXPIRY");
   }
-  return input.client.$transaction(async (tx) => {
-    await lockWallet(tx, userId);
-    const existing = await tx.aiCreditLot.findUnique({ where: { sourceKey } });
-    if (existing) {
-      if (existing.userId !== userId || existing.kind !== input.kind || existing.grantedUnits !== units ||
-          existing.expiresAt?.getTime() !== input.expiresAt?.getTime()) {
-        throw new AiCreditError("GRANT_KEY_CONFLICT");
-      }
-      return { id: existing.id, created: false };
+  await lockWallet(tx, userId);
+  const existing = await tx.aiCreditLot.findUnique({ where: { sourceKey } });
+  if (existing) {
+    if (existing.userId !== userId || existing.kind !== input.kind || existing.grantedUnits !== units ||
+        existing.expiresAt?.getTime() !== input.expiresAt?.getTime()) {
+      throw new AiCreditError("GRANT_KEY_CONFLICT");
     }
-    const wallet = await tx.aiCreditWallet.findUnique({where: {userId}, select: {riskFrozenAt: true}});
-    if (wallet?.riskFrozenAt) throw new AiCreditError("AI_CREDIT_WALLET_RISK_FROZEN");
-    const lot = await tx.aiCreditLot.create({
-      data: { userId, sourceKey, kind: input.kind, grantedUnits: units,
-        availableUnits: units, expiresAt: input.expiresAt },
-    });
-    await ledger(tx, { userId, lotId: lot.id, kind: "grant",
-      eventKey: eventKey("grant", sourceKey), availableDelta: units });
-    return { id: lot.id, created: true };
+    return { id: existing.id, created: false };
+  }
+  const wallet = await tx.aiCreditWallet.findUnique({where: {userId}, select: {riskFrozenAt: true}});
+  if (wallet?.riskFrozenAt) throw new AiCreditError("AI_CREDIT_WALLET_RISK_FROZEN");
+  const lot = await tx.aiCreditLot.create({
+    data: { userId, sourceKey, kind: input.kind, grantedUnits: units,
+      availableUnits: units, expiresAt: input.expiresAt },
   });
+  await ledger(tx, { userId, lotId: lot.id, kind: "grant",
+    eventKey: eventKey("grant", sourceKey), availableDelta: units });
+  return { id: lot.id, created: true };
 }
 
-export async function reserveAiCredits(input: ClientInput & Readonly<{
+/** The Stripe subscription projection is written only by verified Web billing.
+ * Terminal status alone is not sufficient: prove the canonical customer and
+ * immutable reviewed price, and wait for the entire reported paid period.
+ * Unknown subscriptions, missing end evidence and pending checkout fail closed. */
+async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemptId?:string) {
+    const user=await tx.user.findUnique({where:{id:userId},select:{stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
+    // The authenticated platform owner ID is sufficient; email is not an entitlement.
+    if(!user || (pendingAttemptId===undefined
+      ? Boolean(user.billingCheckoutAttemptId||user.billingCheckoutReservedAt)
+      : !pendingAttemptId||user.billingCheckoutAttemptId!==pendingAttemptId||!user.billingCheckoutReservedAt))
+      throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+    const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+      SELECT 1 FROM "Subscription" s WHERE s."userId"=${userId} AND s."billingProduct" IS DISTINCT FROM 'learning'
+      AND NOT COALESCE(s."billingProduct"='builder_ai' AND s."stripeCustomerId"=${user.stripeCustomerId}
+        AND s.status IN ('canceled','incomplete_expired') AND NOT s."cancelAtPeriodEnd"
+        AND (s."currentPeriodEnd"<=${now} OR (s.status='incomplete_expired' AND s."currentPeriodEnd" IS NULL))
+        AND EXISTS(SELECT 1 FROM "PlatformBuilderCatalogPriceBinding" b WHERE b."priceId"=s."priceId"),false)
+    ) AS blocked`;
+    if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+}
+async function assertFreeFunding(tx:Tx,userId:string,now:Date) {
+    const wallet=await tx.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}});
+    if(wallet?.riskFrozenAt)throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
+    // Preserve all paid lots, including consumed and expired units. A former
+    // paid owner may return only after each subscription lot has expired,
+    // has no unsettled hold, and belongs to a verified terminal subscription.
+    const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+      SELECT 1 FROM "AiCreditLot" l WHERE l."userId"=${userId} AND l.kind='subscription'
+      AND (l."expiresAt" IS NULL OR l."expiresAt">${now} OR l."reservedUnits"<>0 OR NOT EXISTS (
+        SELECT 1 FROM "PlatformBuilderPeriodPayment" p
+        JOIN "Subscription" s ON s."stripeSubscriptionId"=p."subscriptionId" AND s."userId"=l."userId" AND s."stripeCustomerId"=p."customerId"
+        WHERE s."billingProduct"='builder_ai' AND s.status='canceled' AND p."periodEnd"=l."expiresAt"
+        AND (p."lotId"=l.id OR EXISTS(SELECT 1 FROM "PlatformBuilderUpgradePayment" u WHERE u."originalInvoiceId"=p."invoiceId" AND u."lotId"=l.id))
+      ))
+    ) AS blocked`;
+    if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_FUNDING_CONFLICT");
+}
+async function assertFreeStorage(tx:Tx,userId:string,now:Date,account:{meteredAt:Date|null}|null) {
+    if(account&&!account.meteredAt)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    // Historical subscription grants are not deleted or counted as a new
+    // allowance. Every such grant must have an expired, same-owner paid lot.
+    // Unknown grant types retain the previous fail-closed behavior.
+    const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
+      SELECT 1 FROM "PlatformResourceGrant" g WHERE g."userId"=${userId} AND g.resource='build_managed_binary_bytes'
+      AND NOT COALESCE(g."endsAt"<=${now} AND EXISTS (
+        SELECT 1 FROM "AiCreditLot" l WHERE l."userId"=g."userId" AND l.kind='subscription'
+        AND g."sourceKey"=('builder-storage-period:'||l.id) AND g."endsAt"=l."expiresAt"
+      ),false)
+    ) AS blocked`;
+    if(rows.length!==1||rows[0]?.blocked!==false)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+}
+async function lockEligibleFreeOwner(tx:Tx,userId:string,now:Date) {
+    const owners=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
+    if(owners.length!==1)throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+    await assertEligibleFreeUser(tx,userId,now);
+    await lockWallet(tx,userId);
+    await assertFreeFunding(tx,userId,now);
+}
+/** Pending Checkout presentation only. Never funds or reserves Free credits.
+ * The provider adapter still verifies the exact remote Checkout session. */
+export async function assertBuilderFreeCheckoutRecovery(input:ClientInput & {attemptId:string}) {
+  const userId=required(input.userId,"USER"),now=atTime(input.now);
+  await input.client.$transaction(async tx=>{
+    await assertEligibleFreeUser(tx,userId,now,input.attemptId);
+    await assertFreeFunding(tx,userId,now);
+    const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    await assertFreeStorage(tx,userId,now,await tx.platformResourceAccount.findUnique({where:{userId_resource:key}}));
+  },{isolationLevel:"RepeatableRead"});
+}
+function freeMonthSourceKey(userId:string,periodKey:string) {
+  return `builder-free-month:${createHash("sha256").update(userId).digest("hex")}:${periodKey}`;
+}
+/** Read-only presentation, never a grant or permission to dispatch. Funding
+ * and reservations recheck admission under canonical locks. */
+export async function readBuilderFreeMonth(input:ClientInput) {
+  const userId=required(input.userId,"USER"), now=atTime(input.now);
+  const {periodKey,expiresAt}=builderFreeMonthlyWindow(now);
+  return input.client.$transaction(async tx=>{
+    await assertEligibleFreeUser(tx,userId,now);
+    await assertFreeFunding(tx,userId,now);
+    const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    const account=await tx.platformResourceAccount.findUnique({where:{userId_resource:key},select:{meteredAt:true,includedUnits:true}});
+    await assertFreeStorage(tx,userId,now,account);
+    const lot=await tx.aiCreditLot.findUnique({where:{sourceKey:freeMonthSourceKey(userId,periodKey)},select:{userId:true,kind:true,expiresAt:true,availableUnits:true,grantedUnits:true}});
+    if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:expiresAt}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    const revision=await readBuilderCommercialRevision(tx);
+    const allowance={monthlyUnits:builderMonthlyCreditUnits(revision.configuration.freeMonthlyCredits).toString(),storageBytes:builderFreeStorageBytes(revision.configuration).toString(),expiresAt:expiresAt.toISOString()};
+    if(!lot)return {...allowance,kind:"eligible" as const,availableUnits:null};
+    if(lot.userId!==userId||lot.kind!=="free_monthly"||lot.expiresAt?.getTime()!==expiresAt.getTime()||!account?.meteredAt||account.includedUnits<=0n||lot.availableUnits<0n||lot.availableUnits>lot.grantedUnits)
+      throw new AiCreditError("V1_FREE_PRESENTATION_CONFLICT");
+    const purchased=await tx.aiCreditLot.aggregate({where:{userId,kind:"purchased",availableUnits:{gt:0n},OR:[{expiresAt:null},{expiresAt:{gt:now}}]},_sum:{availableUnits:true}});
+    return {...allowance,storageBytes:account.includedUnits.toString(),monthlyUnits:existingBuilderFreeMonthlyUnits(lot.grantedUnits).toString(),kind:"active" as const,availableUnits:(lot.availableUnits+(purchased._sum.availableUnits??0n)).toString()};
+  },{isolationLevel:"RepeatableRead"});
+}
+
+/** Trusted internal funding only. V1 does not require an email address or email verification. Eligible accounts may have a shared Stripe
+ * customer and Learning subscriptions, plus verified terminal Builder history.
+ * Pending checkout, unexpired paid funding and unclassified history remain blocked.
+ * Verified purchased credits may supplement the monthly allowance.
+ * No provider dispatch or browser route is enabled by this function. */
+export async function fundBuilderFreeMonth(input: ClientInput) {
+  const userId = required(input.userId,"USER");
+  const now = atTime(input.now);
+  const {periodKey,expiresAt:end}=builderFreeMonthlyWindow(now);
+  const sourceKey = freeMonthSourceKey(userId,periodKey);
+  return input.client.$transaction(async tx=>{
+    // Same owner-before-wallet lock ordering as paid fulfillment. Never use
+    // a failed paid-access projection as evidence of Free eligibility.
+    await lockEligibleFreeOwner(tx,userId,now);
+    const key={userId,resource:MANAGED_BINARY_RESOURCE};
+    const existing=await tx.aiCreditLot.findUnique({where:{sourceKey}});
+    // Never synthesize a missing account for an already issued Free lot.
+    if(existing&&!await tx.platformResourceAccount.findUnique({where:{userId_resource:key}}))throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    await ensureManagedBinaryResourceAccount(tx,userId);
+    const account=await lockPlatformResourceAccount(tx,key);
+    await assertFreeStorage(tx,userId,now,account);
+    // Only a new UTC month may change the storage baseline. Never delete
+    // objects or clear existing usage/reservations when lowering capacity.
+    // Preserve the account's already-issued monthly allowance on replay.
+    if(existing&&(existing.userId!==userId||existing.kind!=="free_monthly"||existing.expiresAt?.getTime()!==end.getTime()||account.includedUnits<=0n))throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    // An explicitly backdated request must not change a later month's allowance.
+    if(await tx.aiCreditLot.count({where:{userId,kind:"free_monthly",expiresAt:{gt:end}}})!==0)throw new AiCreditError("V1_FREE_STORAGE_CONFLICT");
+    const configuration=existing?null:(await readBuilderCommercialRevision(tx)).configuration;
+    const storageBytes=configuration?builderFreeStorageBytes(configuration):account.includedUnits;
+    if(configuration&&account.includedUnits!==storageBytes)
+      await tx.platformResourceAccount.update({where:{userId_resource:key},data:{includedUnits:storageBytes}});
+    await expireLocked(tx,userId,now);
+    const units=existing?existingBuilderFreeMonthlyUnits(existing.grantedUnits):builderMonthlyCreditUnits(configuration!.freeMonthlyCredits);
+    const grant=await writeAiCreditLotInTransaction(tx,{userId,sourceKey,kind:"free_monthly",origin:"verified-free-month",units:units.toString(),expiresAt:end,now});
+    const lot=await tx.aiCreditLot.findUniqueOrThrow({where:{id:grant.id}});
+    return {...grant,periodKey,expiresAt:end,availableUnits:lot.availableUnits.toString(),storageBytes:storageBytes.toString()};
+  },{isolationLevel:"ReadCommitted"});
+}
+
+type CreditReservationInput = Omit<ClientInput, "client"> & Readonly<{
   idempotencyKey: string;
   maximumUnits: string;
   pricingVersionId: string;
   conversion: AiCreditConversion;
-}>) {
+  /** Trusted server-side scope only. Default paid path cannot consume Free lots. */
+  fundingScope?: "free_chat" | "free_generation";
+  /** Trusted logical edit ordinal; mutually exclusive across funding lanes. */
+  agentStepOperationKey?: string;
+}>;
+
+export async function reserveAiCredits(input: CreditReservationInput & {client: PrismaClient}) {
+  return input.client.$transaction(tx => reserveAiCreditsInTransaction(tx, input));
+}
+
+/** Trusted server-only composition. The caller must commit the durable job and
+ * this hold in the same transaction before dispatch, and abort on any failure.
+ * Never invoke from a browser-facing grant/reservation API. */
+export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReservationInput) {
   const userId = required(input.userId, "USER");
   const idempotencyKey = required(input.idempotencyKey, "RESERVATION_KEY");
   const maximumUnits = positiveInteger(input.maximumUnits, "RESERVATION");
   const pricingVersionId = required(input.pricingVersionId, "PRICE_VERSION");
   const conversion = validateCreditConversion(input.conversion);
   const now = atTime(input.now);
-  return input.client.$transaction(async (tx) => {
-    await lockWallet(tx, userId);
-    const prior = await tx.aiCreditReservation.findUnique({ where: { idempotencyKey } });
-    if (prior) {
-      if (prior.userId !== userId || prior.maximumUnits !== maximumUnits ||
-          prior.pricingVersionId !== pricingVersionId ||
-          prior.conversionVersionId !== input.conversion.versionId ||
-          prior.creditUnitsPerCredit !== conversion.creditUnitsPerCredit ||
-          prior.creditValueUsdNano !== conversion.creditValueUsdNano ||
-          prior.markupNumerator !== conversion.markupNumerator ||
-          prior.markupDenominator !== conversion.markupDenominator) {
-        throw new AiCreditError("RESERVATION_KEY_CONFLICT");
-      }
-      return { id: prior.id, status: prior.status, created: false };
+  // Explicit server-only scope. Preserve existing chat operation identities
+  // until their route is retired; generic generation gets its own namespace.
+  // No default paid reservation may spend Free lots or claim either namespace.
+  const scope=input.fundingScope;
+  const free=scope==="free_chat"||scope==="free_generation";
+  const keyScope=idempotencyKey.startsWith("zb:free-chat:")?"free_chat":
+    idempotencyKey.startsWith("zb:free-generation:")?"free_generation":undefined;
+  if((scope!==undefined&&!free)||scope!==keyScope)throw new AiCreditError("RESERVATION_FUNDING_SCOPE_MISMATCH");
+  if(free) await lockEligibleFreeOwner(tx,userId,now);
+  else await lockWallet(tx, userId);
+  if (input.agentStepOperationKey !== undefined) {
+    const operation=input.agentStepOperationKey;
+    if (scope==="free_chat" || !/^zb:edit:[A-Za-z0-9_-]{1,48}:[0-9a-f-]{36}:edit:step:(0|[1-9][0-9]{0,9})$/.test(operation))
+      throw new AiCreditError("RESERVATION_AGENT_STEP_INVALID");
+    const freeKey=`zb:free-generation:${createHash("sha256").update(JSON.stringify([userId,operation])).digest("hex")}`;
+    if (idempotencyKey !== (free ? freeKey : operation)) throw new AiCreditError("RESERVATION_AGENT_STEP_INVALID");
+    const alternate=await tx.aiCreditReservation.findUnique({where:{idempotencyKey:free?operation:freeKey}});
+    // Wallet lock is shared by both lanes. An existing old-lane reservation
+    // (including uncertain outcomes) must be recovered, never redispatched.
+    if(alternate) throw new AiCreditError("RESERVATION_AGENT_STEP_FUNDING_CONFLICT");
+  }
+  const prior = await tx.aiCreditReservation.findUnique({ where: { idempotencyKey } });
+  if (prior) {
+    if (prior.userId !== userId || prior.maximumUnits !== maximumUnits ||
+        prior.pricingVersionId !== pricingVersionId ||
+        prior.conversionVersionId !== input.conversion.versionId ||
+        prior.creditUnitsPerCredit !== conversion.creditUnitsPerCredit ||
+        prior.creditValueUsdNano !== conversion.creditValueUsdNano ||
+        prior.markupNumerator !== conversion.markupNumerator ||
+        prior.markupDenominator !== conversion.markupDenominator) {
+      throw new AiCreditError("RESERVATION_KEY_CONFLICT");
     }
-    const wallet = await tx.aiCreditWallet.findUnique({where: {userId}, select: {riskFrozenAt: true}});
-    if (wallet?.riskFrozenAt) throw new AiCreditError("AI_CREDIT_WALLET_RISK_FROZEN");
-    await expireLocked(tx, userId, now);
-    const lots = await tx.aiCreditLot.findMany({
-      where: { userId, availableUnits: { gt: 0n }, OR: [ { expiresAt: null }, { expiresAt: { gt: now } } ] },
-    });
-    const allocations = allocateAiCreditUnits(lots, maximumUnits, now);
-    const reservation = await tx.aiCreditReservation.create({
-      data: {
-        userId, idempotencyKey, maximumUnits, pricingVersionId,
-        conversionVersionId: input.conversion.versionId,
-        ...conversion,
-      },
-    });
-    for (const allocation of allocations) {
-      await tx.aiCreditLot.update({ where: { id: allocation.lotId },
-        data: { availableUnits: { decrement: allocation.units }, reservedUnits: { increment: allocation.units } } });
-      await tx.aiCreditReservationAllocation.create({
-        data: { reservationId: reservation.id, lotId: allocation.lotId, reservedUnits: allocation.units },
-      });
-      await ledger(tx, { userId, lotId: allocation.lotId, reservationId: reservation.id,
-        eventKey: eventKey("reserve", reservation.id, allocation.lotId), kind: "reserve",
-        availableDelta: -allocation.units, reservedDelta: allocation.units,
-        pricingVersionId });
-    }
-    return { id: reservation.id, status: "reserved" as const, created: true };
+    return { id: prior.id, status: prior.status, created: false };
+  }
+  // Under the same owner wallet lock as admission: one unresolved risk-budget
+  // request at a time, and a durable circuit breaker on any observed overrun.
+  // Existing reservations above remain replayable. No effect on other prices.
+  if (isLocalImageRiskBudgetPrice(pricingVersionId)) {
+    assertZoeCommercialConversion(input.conversion);
+    if (maximumUnits.toString() !== LOCAL_IMAGE_RISK_BUDGET.maximumUnits)
+      throw new AiCreditError("MEDIA_RISK_BUDGET_INVALID");
+    const previous = await tx.aiCreditReservation.findMany({where:{userId,
+      pricingVersionId:{in:[...LOCAL_IMAGE_RISK_BUDGET.priceVersions]}},
+      select:{status:true,actualCostUsdNano:true}});
+    if (previous.some(row=>row.status === "settled" &&
+      (row.actualCostUsdNano === null || !/^(0|[1-9]\d*)$/.test(row.actualCostUsdNano) ||
+        BigInt(row.actualCostUsdNano)>BigInt(LOCAL_IMAGE_RISK_BUDGET.providerBudgetUsdNano))))
+      throw new AiCreditError("MEDIA_RISK_BUDGET_OVERRUN_REVIEW_REQUIRED");
+    if (previous.some(row=>row.status === "reserved"))
+      throw new AiCreditError("MEDIA_RISK_BUDGET_PENDING_REVIEW");
+  }
+  const wallet = await tx.aiCreditWallet.findUnique({where: {userId}, select: {riskFrozenAt: true}});
+  if (wallet?.riskFrozenAt) throw new AiCreditError("AI_CREDIT_WALLET_RISK_FROZEN");
+  await expireLocked(tx, userId, now);
+  const lots = await tx.aiCreditLot.findMany({
+    where: { userId, kind: { in: free ? ["free_monthly", "purchased"] : ["subscription", "purchased"] }, availableUnits: { gt: 0n }, OR: [ { expiresAt: null }, { expiresAt: { gt: now } } ] },
   });
+  const scopedLots=lots.filter(lot=>free?(lot.kind==="free_monthly"||lot.kind==="purchased"):lot.kind==="subscription"||lot.kind==="purchased");
+  const allocations = allocateAiCreditUnits(scopedLots, maximumUnits, now);
+  const reservation = await tx.aiCreditReservation.create({
+    data: {
+      userId, idempotencyKey, maximumUnits, pricingVersionId,
+      conversionVersionId: input.conversion.versionId,
+      ...conversion,
+    },
+  });
+  for (const allocation of allocations) {
+    await tx.aiCreditLot.update({ where: { id: allocation.lotId },
+      data: { availableUnits: { decrement: allocation.units }, reservedUnits: { increment: allocation.units } } });
+    await tx.aiCreditReservationAllocation.create({
+      data: { reservationId: reservation.id, lotId: allocation.lotId, reservedUnits: allocation.units },
+    });
+    await ledger(tx, { userId, lotId: allocation.lotId, reservationId: reservation.id,
+      eventKey: eventKey("reserve", reservation.id, allocation.lotId), kind: "reserve",
+      availableDelta: -allocation.units, reservedDelta: allocation.units,
+      pricingVersionId });
+  }
+  return { id: reservation.id, status: "reserved" as const, created: true };
 }
 
-async function finalize(input: ClientInput & Readonly<{
+type FinalizeInput = Omit<ClientInput, "client"> & Readonly<{
   idempotencyKey: string; status: "settled" | "released";
   costUsdNano?: string; pricingVersionId?: string;
   /** Only the internal recovery entrypoint may enable this trusted-receipt branch. */
   recoverRecordedReceipt?: true;
-}>) {
+  /** Only the verified local image completion adapter may request this policy. */
+  absorbLocalImageOverrun?: true;
+}>;
+
+function finalize(input: FinalizeInput & {client: PrismaClient}) {
+  return input.client.$transaction(tx => finalizeInTransaction(tx, input));
+}
+
+async function finalizeInTransaction(tx: Tx, input: FinalizeInput) {
   const userId = required(input.userId, "USER");
   const idempotencyKey = required(input.idempotencyKey, "RESERVATION_KEY");
   const now = atTime(input.now);
   const fromReceipt = input.recoverRecordedReceipt === true;
   const requestedPrice = fromReceipt ? null : required(input.pricingVersionId!, "PRICE_VERSION");
   const requestedCost = fromReceipt ? null : nonnegativeInteger(input.costUsdNano!, "COST").toString();
-  return input.client.$transaction(async (tx) => {
-    await lockWallet(tx, userId);
-    const reservation = await tx.aiCreditReservation.findUnique({
-      where: { idempotencyKey }, include: { allocations: { include: { lot: true } } },
-    });
-    if (!reservation || reservation.userId !== userId) throw new AiCreditError("RESERVATION_NOT_FOUND");
-    let pricingVersionId = requestedPrice;
-    let costUsdNano = requestedCost;
-    if (fromReceipt) {
-      // The user supplies NO price, amount, or claimed evidence to this path.
-      // Values are retrieved under the SAME wallet lock as the finalization.
-      const receipt = await tx.aiCreditProviderRequest.findUnique({
-        where: { reservationId: reservation.id },
-        select: { provider: true, providerResponseId: true, clientRequestId: true,
-          requestSha256: true, receiptPricingVersionId: true,
-          receiptCostUsdNano: true, receiptUsageSha256: true },
-      });
-      if (!receipt || receipt.provider !== "openai" ||
-          !receipt.providerResponseId || !receipt.clientRequestId ||
-          !/^[a-f0-9]{64}$/.test(receipt.requestSha256) ||
-          !receipt.receiptUsageSha256 || !/^[a-f0-9]{64}$/.test(receipt.receiptUsageSha256) ||
-          !receipt.receiptPricingVersionId || receipt.receiptCostUsdNano === null) {
-        throw new AiCreditError("TRUSTED_PROVIDER_RECEIPT_MISSING");
-      }
-      pricingVersionId = required(receipt.receiptPricingVersionId, "PRICE_VERSION");
-      costUsdNano = nonnegativeInteger(receipt.receiptCostUsdNano, "COST").toString();
-    }
-    if (pricingVersionId === null || costUsdNano === null)
-      throw new AiCreditError("SETTLEMENT_RECEIPT_REQUIRED");
-    if (reservation.pricingVersionId !== pricingVersionId) throw new AiCreditError("PRICING_VERSION_MISMATCH");
-    if (reservation.status !== "reserved") {
-      if (reservation.status === input.status && reservation.actualCostUsdNano === costUsdNano)
-        return { id: reservation.id, settledUnits: reservation.settledUnits.toString(), created: false };
-      throw new AiCreditError("ALREADY_FINALIZED");
-    }
-    const conversion: AiCreditConversion = {
-      versionId: reservation.conversionVersionId,
-      creditUnitsPerCredit: reservation.creditUnitsPerCredit.toString(),
-      creditValueUsdNano: reservation.creditValueUsdNano.toString(),
-      markupNumerator: reservation.markupNumerator.toString(),
-      markupDenominator: reservation.markupDenominator.toString(),
-    };
-    const charge = providerNanoUsdToCreditUnits(costUsdNano, conversion);
-    if (charge > reservation.maximumUnits) {
-      // Keep the entire original reservation held for financial reconciliation.
-      throw new AiCreditError("SETTLEMENT_EXCEEDS_RESERVED");
-    }
-    if (input.status === "released" && (charge !== 0n || costUsdNano !== "0"))
-      throw new AiCreditError("NONZERO_RELEASE");
-    let remaining = charge;
-    const allocations = [...reservation.allocations].sort((a, b) => {
-      if (a.lot.kind !== b.lot.kind) return a.lot.kind === "subscription" ? -1 : 1;
-      const expiry = (a.lot.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -
-        (b.lot.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER);
-      return expiry || a.lot.createdAt.getTime() - b.lot.createdAt.getTime() || a.lotId.localeCompare(b.lotId);
-    });
-    for (const allocation of allocations) {
-      const split=splitCreditReservationAllocation({reservedUnits:allocation.reservedUnits,remainingCharge:remaining});
-      const {consumed,released}=split;
-      remaining=split.remainingCharge;
-      const expired = allocation.lot.expiresAt !== null && allocation.lot.expiresAt <= now;
-      // A payment frozen by a verified refund may have a pending clawback.
-      // Newly released held units are reversed in THIS transaction, before
-      // becoming spendable. Already consumed units are never altered.
-      const shortfall = allocation.lot.kind === "purchased"
-        ? allocation.lot.reversalShortfallUnits : 0n;
-      const reverseOnRelease = !expired && released > 0n && shortfall > 0n
-        ? (released < shortfall ? released : shortfall) : 0n;
-      await tx.aiCreditLot.update({ where: { id: allocation.lotId }, data: {
-        reservedUnits: { decrement: allocation.reservedUnits },
-        ...(consumed > 0n ? { consumedUnits: { increment: consumed } } : {}),
-        ...(released > 0n ? expired
-          ? { expiredUnits: { increment: released } }
-          : { availableUnits: { increment: released - reverseOnRelease } } : {}),
-        ...(reverseOnRelease > 0n ? {
-          reversedUnits: { increment: reverseOnRelease },
-          reversalShortfallUnits: { decrement: reverseOnRelease },
-        } : {}),
-      } });
-      await tx.aiCreditReservationAllocation.update({
-        where: { reservationId_lotId: { reservationId: reservation.id, lotId: allocation.lotId } },
-        data: { consumedUnits: consumed, releasedUnits: released },
-      });
-      if (consumed > 0n) await ledger(tx, {
-        userId, lotId: allocation.lotId, reservationId: reservation.id,
-        eventKey: eventKey("consume", reservation.id, allocation.lotId), kind: "consume",
-        reservedDelta: -consumed, consumedDelta: consumed,
-        costUsdNano, pricingVersionId,
-      });
-      if (released > 0n) await ledger(tx, {
-        userId, lotId: allocation.lotId, reservationId: reservation.id,
-        eventKey: eventKey("release", reservation.id, allocation.lotId), kind: "release",
-        reservedDelta: -released,
-        ...(expired ? { expiredDelta: released } : { availableDelta: released - reverseOnRelease }),
-        ...(reverseOnRelease > 0n ? { reversedDelta: reverseOnRelease } : {}),
-        pricingVersionId,
-      });
-    }
-    // Corrupt/incomplete allocations cannot charge unreserved units; roll back
-    // the same transaction, including all prior lot and ledger mutations.
-    assertCreditSettlementCovered(remaining);
-    if (fromReceipt) {
-      // The audit and wallet deltas commit or roll back together, never apart.
-      await tx.aiCreditReconciliationCase.createMany({
-        data: [{ reservationId: reservation.id, userId }], skipDuplicates: true,
-      });
-      const heldCase = await tx.aiCreditReconciliationCase.findUnique({
-        where: { reservationId: reservation.id }, select: { id: true, userId: true },
-      });
-      if (!heldCase || heldCase.userId !== userId)
-        throw new AiCreditError("RECONCILIATION_CASE_CONFLICT");
-      const audit = await tx.aiCreditReconciliationEvent.createMany({
-        data: [{ caseId: heldCase.id,
-          eventKey: `resolved:original-response:${reservation.id}`,
-          reasonCode: "AI_RECONCILIATION_ORIGINAL_RESPONSE_SETTLED" }], skipDuplicates: true,
-      });
-      if (audit.count !== 1) throw new AiCreditError("RECONCILIATION_AUDIT_CONFLICT");
-    }
-    await tx.aiCreditReservation.update({ where: { id: reservation.id }, data: {
-      status: input.status, settledUnits: charge, actualCostUsdNano: costUsdNano, settledAt: now,
-    } });
-    return { id: reservation.id, settledUnits: charge.toString(), created: true };
+  await lockWallet(tx, userId);
+  const reservation = await tx.aiCreditReservation.findUnique({
+    where: { idempotencyKey }, include: { allocations: { include: { lot: true } } },
   });
+  if (!reservation || reservation.userId !== userId) throw new AiCreditError("RESERVATION_NOT_FOUND");
+  let pricingVersionId = requestedPrice;
+  let costUsdNano = requestedCost;
+  if (fromReceipt) {
+    // The user supplies NO price, amount, or claimed evidence to this path.
+    // Values are retrieved under the SAME wallet lock as the finalization.
+    const receipt = await tx.aiCreditProviderRequest.findUnique({
+      where: { reservationId: reservation.id },
+      select: { provider: true, providerResponseId: true, clientRequestId: true,
+        requestSha256: true, receiptPricingVersionId: true,
+        receiptCostUsdNano: true, receiptUsageSha256: true },
+    });
+    if (!receipt || receipt.provider !== "openai" ||
+        !receipt.providerResponseId || !receipt.clientRequestId ||
+        !/^[a-f0-9]{64}$/.test(receipt.requestSha256) ||
+        !receipt.receiptUsageSha256 || !/^[a-f0-9]{64}$/.test(receipt.receiptUsageSha256) ||
+        !receipt.receiptPricingVersionId || receipt.receiptCostUsdNano === null) {
+      throw new AiCreditError("TRUSTED_PROVIDER_RECEIPT_MISSING");
+    }
+    pricingVersionId = required(receipt.receiptPricingVersionId, "PRICE_VERSION");
+    costUsdNano = nonnegativeInteger(receipt.receiptCostUsdNano, "COST").toString();
+  }
+  if (pricingVersionId === null || costUsdNano === null)
+    throw new AiCreditError("SETTLEMENT_RECEIPT_REQUIRED");
+  if (reservation.pricingVersionId !== pricingVersionId) throw new AiCreditError("PRICING_VERSION_MISMATCH");
+  if (reservation.status !== "reserved") {
+    if (reservation.status === input.status && reservation.actualCostUsdNano === costUsdNano)
+      return { id: reservation.id, settledUnits: reservation.settledUnits.toString(), created: false };
+    throw new AiCreditError("ALREADY_FINALIZED");
+  }
+  const conversion: AiCreditConversion = {
+    versionId: reservation.conversionVersionId,
+    creditUnitsPerCredit: reservation.creditUnitsPerCredit.toString(),
+    creditValueUsdNano: reservation.creditValueUsdNano.toString(),
+    markupNumerator: reservation.markupNumerator.toString(),
+    markupDenominator: reservation.markupDenominator.toString(),
+  };
+  const policy = input.absorbLocalImageOverrun === true;
+  if (policy) {
+    if (input.status !== "settled" || fromReceipt || !isLocalImageRiskBudgetPrice(pricingVersionId) ||
+      reservation.maximumUnits.toString() !== LOCAL_IMAGE_RISK_BUDGET.maximumUnits)
+      throw new AiCreditError("MEDIA_RISK_BUDGET_INVALID");
+    assertZoeCommercialConversion(conversion);
+  }
+  const measuredCharge = providerNanoUsdToCreditUnits(costUsdNano, conversion);
+  if (measuredCharge > reservation.maximumUnits && !policy) {
+    // Ordinary prices keep the original hold for financial reconciliation.
+    throw new AiCreditError("SETTLEMENT_EXCEEDS_RESERVED");
+  }
+  // Preserve actualCostUsdNano and existing consume entries' actual cost.
+  // Only customer credit consumption is capped for this approved policy.
+  const charge = measuredCharge > reservation.maximumUnits ? reservation.maximumUnits : measuredCharge;
+  if (input.status === "released" && (charge !== 0n || costUsdNano !== "0"))
+    throw new AiCreditError("NONZERO_RELEASE");
+  let remaining = charge;
+  const allocations = [...reservation.allocations].sort((a, b) => {
+    if (a.lot.kind !== b.lot.kind) return a.lot.kind === "subscription" ? -1 : 1;
+    const expiry = (a.lot.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -
+      (b.lot.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER);
+    return expiry || a.lot.createdAt.getTime() - b.lot.createdAt.getTime() || a.lotId.localeCompare(b.lotId);
+  });
+  for (const allocation of allocations) {
+    const split=splitCreditReservationAllocation({reservedUnits:allocation.reservedUnits,remainingCharge:remaining});
+    const {consumed,released}=split;
+    remaining=split.remainingCharge;
+    const expired = allocation.lot.expiresAt !== null && allocation.lot.expiresAt <= now;
+    // A payment frozen by a verified refund may have a pending clawback.
+    // Newly released held units are reversed in THIS transaction, before
+    // becoming spendable. Already consumed units are never altered.
+    const shortfall = allocation.lot.kind === "purchased"
+      ? allocation.lot.reversalShortfallUnits : 0n;
+    const reverseOnRelease = !expired && released > 0n && shortfall > 0n
+      ? (released < shortfall ? released : shortfall) : 0n;
+    await tx.aiCreditLot.update({ where: { id: allocation.lotId }, data: {
+      reservedUnits: { decrement: allocation.reservedUnits },
+      ...(consumed > 0n ? { consumedUnits: { increment: consumed } } : {}),
+      ...(released > 0n ? expired
+        ? { expiredUnits: { increment: released } }
+        : { availableUnits: { increment: released - reverseOnRelease } } : {}),
+      ...(reverseOnRelease > 0n ? {
+        reversedUnits: { increment: reverseOnRelease },
+        reversalShortfallUnits: { decrement: reverseOnRelease },
+      } : {}),
+    } });
+    await tx.aiCreditReservationAllocation.update({
+      where: { reservationId_lotId: { reservationId: reservation.id, lotId: allocation.lotId } },
+      data: { consumedUnits: consumed, releasedUnits: released },
+    });
+    if (consumed > 0n) await ledger(tx, {
+      userId, lotId: allocation.lotId, reservationId: reservation.id,
+      eventKey: eventKey("consume", reservation.id, allocation.lotId), kind: "consume",
+      reservedDelta: -consumed, consumedDelta: consumed,
+      costUsdNano, pricingVersionId,
+    });
+    if (released > 0n) await ledger(tx, {
+      userId, lotId: allocation.lotId, reservationId: reservation.id,
+      eventKey: eventKey("release", reservation.id, allocation.lotId), kind: "release",
+      reservedDelta: -released,
+      ...(expired ? { expiredDelta: released } : { availableDelta: released - reverseOnRelease }),
+      ...(reverseOnRelease > 0n ? { reversedDelta: reverseOnRelease } : {}),
+      pricingVersionId,
+    });
+  }
+  // Corrupt/incomplete allocations cannot charge unreserved units; roll back
+  // the same transaction, including all prior lot and ledger mutations.
+  assertCreditSettlementCovered(remaining);
+  if (fromReceipt) {
+    // The audit and wallet deltas commit or roll back together, never apart.
+    await tx.aiCreditReconciliationCase.createMany({
+      data: [{ reservationId: reservation.id, userId }], skipDuplicates: true,
+    });
+    const heldCase = await tx.aiCreditReconciliationCase.findUnique({
+      where: { reservationId: reservation.id }, select: { id: true, userId: true },
+    });
+    if (!heldCase || heldCase.userId !== userId)
+      throw new AiCreditError("RECONCILIATION_CASE_CONFLICT");
+    const audit = await tx.aiCreditReconciliationEvent.createMany({
+      data: [{ caseId: heldCase.id,
+        eventKey: `resolved:original-response:${reservation.id}`,
+        reasonCode: "AI_RECONCILIATION_ORIGINAL_RESPONSE_SETTLED" }], skipDuplicates: true,
+    });
+    if (audit.count !== 1) throw new AiCreditError("RECONCILIATION_AUDIT_CONFLICT");
+  }
+  await tx.aiCreditReservation.update({ where: { id: reservation.id }, data: {
+    status: input.status, settledUnits: charge, actualCostUsdNano: costUsdNano, settledAt: now,
+  } });
+  return { id: reservation.id, settledUnits: charge.toString(), created: true };
 }
 
 /**
@@ -345,13 +561,25 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
   }
   const now = atTime(input.now);
   // Use the original ledger-granted source identity, never Stripe metadata.
-  const knownLot = await input.client.aiCreditLot.findUnique({where: {sourceKey}, select: {id: true, userId: true, kind: true}});
+  async function originalFunding(db: Pick<Tx,"aiCreditLot"|"platformBuilderPeriodPayment"|"platformBuilderUpgradePayment">) {
+    const purchased = await db.aiCreditLot.findUnique({where:{sourceKey},select:{id:true,userId:true,kind:true}});
+    const payment = await db.platformBuilderPeriodPayment.findUnique({where:{paymentIntentId},include:{lot:{select:{id:true,userId:true,kind:true}}}});
+    const upgrade = await db.platformBuilderUpgradePayment.findUnique({where:{paymentIntentId},include:{lot:{select:{id:true,userId:true,kind:true}}}});
+    if (payment && upgrade) throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
+    if (purchased && (payment || upgrade || purchased.kind!=="purchased"))
+      throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
+    if (payment && (payment.lot.kind!=="subscription" || payment.chargeId!==chargeId || payment.amountMinor!==BigInt(input.chargedAmountUsdMinor)))
+      throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
+    if (upgrade && (upgrade.lot.kind!=="subscription" || upgrade.chargeId!==chargeId || upgrade.amountMinor!==BigInt(input.chargedAmountUsdMinor)))
+      throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
+    return purchased ?? payment?.lot ?? upgrade?.lot ?? null;
+  }
+  const knownLot = await originalFunding(input.client);
   if (!knownLot) return {kind: "not_funded"};
-  if (knownLot.kind !== "purchased") throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
   return input.client.$transaction(async tx => {
     await lockWallet(tx, knownLot.userId);
-    const lot = await tx.aiCreditLot.findUnique({where: {sourceKey}, select: {id: true, userId: true, kind: true}});
-    if (!lot || lot.id !== knownLot.id || lot.userId !== knownLot.userId || lot.kind !== "purchased")
+    const lot = await originalFunding(tx);
+    if (!lot || lot.id !== knownLot.id || lot.userId !== knownLot.userId || lot.kind !== knownLot.kind)
       throw new AiCreditError("STRIPE_RISK_FUNDING_CONFLICT");
     const eventKey = `stripe:zoebuild:risk:${eventId}`;
     const inserted = await tx.aiCreditPaymentRiskEvent.createMany({
@@ -368,7 +596,10 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
     }
     // A Stripe Charge's cumulative amount_refunded is the billing evidence.
     // Disputes remain frozen, but an open dispute is NOT a completed refund.
-    if (input.kind === "refund" && input.refundedAmountUsdMinor > 0) {
+    // Subscription credits expire and have a different reversal policy. For V1
+    // quarantine the wallet and retain the immutable risk event for review.
+    // Do not apply the purchased-credit proportional reversal to subscriptions.
+    if (lot.kind === "purchased" && input.kind === "refund" && input.refundedAmountUsdMinor > 0) {
       const current = await tx.aiCreditLot.findUnique({where: {id: lot.id}});
       if (!current || current.kind !== "purchased" || current.userId !== lot.userId)
         throw new AiCreditError("STRIPE_REVERSAL_LOT_CONFLICT");
@@ -411,6 +642,13 @@ export async function freezeAiCreditWalletForVerifiedStripeRisk(input: Readonly<
         }
       }
     }
+    if (lot.kind === "subscription") {
+      await revokeBuilderStoragePeriodInTransaction(tx,{userId:lot.userId,lotId:lot.id,now});
+      // A differential upgrade depends on its original paid period. A refund
+      // or dispute of that period also revokes the dependent storage ceiling.
+      const original = await tx.platformBuilderPeriodPayment.findUnique({where:{paymentIntentId},select:{upgrade:{select:{lotId:true}}}});
+      if(original?.upgrade)await revokeBuilderStoragePeriodInTransaction(tx,{userId:lot.userId,lotId:original.upgrade.lotId,now});
+    }
     // Never clear this freeze due to a later won dispute or failed refund.
     await tx.aiCreditWallet.updateMany({where: {userId: lot.userId, riskFrozenAt: null},
       data: {riskFrozenAt: now}});
@@ -427,6 +665,19 @@ export function settleAiCredits(input: ClientInput & Readonly<{
     idempotencyKey: input.idempotencyKey, status: "settled",
     pricingVersionId: input.pricedUsage.pricingVersionId,
     costUsdNano: input.pricedUsage.costUsdNano });
+}
+
+/** Trusted server-side composition: settle a validated provider charge and
+ * its durable operation in the same caller-owned transaction. Never accept
+ * browser-supplied cost or commit a partial operation on error. */
+export function settleAiCreditsInTransaction(tx: Tx, input: Omit<ClientInput,"client"> & Readonly<{
+  idempotencyKey: string;
+  pricedUsage: Readonly<{pricingVersionId:string;costUsdNano:string}>;
+  absorbLocalImageOverrun?: true;
+}>) {
+  return finalizeInTransaction(tx,{userId:input.userId,now:input.now,idempotencyKey:input.idempotencyKey,
+    status:"settled",pricingVersionId:input.pricedUsage.pricingVersionId,costUsdNano:input.pricedUsage.costUsdNano,
+    absorbLocalImageOverrun:input.absorbLocalImageOverrun});
 }
 
 /**
@@ -458,5 +709,6 @@ export async function getAiCreditBalance(input: ClientInput) {
   const userId = required(input.userId, "USER");
   const now = atTime(input.now);
   const lots = await input.client.aiCreditLot.findMany({ where: { userId } });
-  return projectBuilderCreditLotBalance(lots, now);
+  // Paid balance is deliberately separate from the Free-only allowance.
+  return projectBuilderCreditLotBalance(lots.filter((lot): lot is typeof lot & {kind:"subscription"|"purchased"} => lot.kind === "subscription" || lot.kind === "purchased"), now);
 }

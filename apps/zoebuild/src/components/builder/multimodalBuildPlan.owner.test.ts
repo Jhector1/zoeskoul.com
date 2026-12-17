@@ -26,14 +26,15 @@ describe("ZoeBuild multimodal AI planning boundary", () => {
     );
 
     expect(composer).toContain(
-      'accept="image/*,video/*,audio/*"',
+      'accept={props.variant==="home"?"image/*,video/*,audio/*":PROJECT_UPLOAD_ACCEPT}',
     );
+    expect(composer).toContain("projectUploadKind(file)!==null");
     expect(composer).toContain("MediaRecorder");
     expect(composer).toContain("navigator.mediaDevices");
     expect(composer).toContain("files.length > 0");
   });
 
-  it("uses one shared multipart plan client in both composer owners", () => {
+  it("uses durable homepage and editor generation without browser rebuild dispatch", () => {
     const landing = source(
       "apps/zoebuild/src/components/builder/ZoeBuildLanding.tsx",
     );
@@ -41,11 +42,11 @@ describe("ZoeBuild multimodal AI planning boundary", () => {
       "apps/zoebuild/src/app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",
     );
 
-    expect(landing).toContain("requestZoeBuildPlan");
-    expect(shell).toContain("requestZoeBuildPlan");
-    expect(shell).toContain(
-      "has not been applied to project source yet",
-    );
+    expect(landing).toContain('fetch("/api/build/projects"');
+    expect(landing).toContain("if(submission.files.length)throw Error");
+    expect(landing).not.toContain("requestZoeBuildPlan");
+    expect(shell).toContain("submitFreshZoeEditorCommand");
+    expect(shell).not.toContain("const plan = await requestZoeBuildPlan");
   });
 
   it("authorizes and rate limits before provider planning with no persistence", () => {
@@ -55,7 +56,9 @@ describe("ZoeBuild multimodal AI planning boundary", () => {
 
     expect(route).toContain("enforceSameOriginPost(req)");
     expect(route).toContain("exceedsContentLength(");
-    expect(route).toContain("loadCurrentBuildAccessSnapshot()");
+    const authority = route.indexOf("loadCurrentBuildAccessSnapshot(req, {requireAuthority:true})");
+    expect(authority).toBeGreaterThan(0);
+    expect(route.indexOf("await planCostAwareZoeBuildProject({")).toBeGreaterThan(authority);
     expect(route).toContain("assertCanGenerateBuildWithAi(");
     expect(route).toContain('"zoebuild-ai-plan"');
     expect(route).toContain("await req.formData()");

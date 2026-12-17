@@ -77,3 +77,22 @@ describe("P3B7D5 canonical TanStack project drain", () => {
     expect(releaseTanstackProjectPreviewDrain({ownerKey:owner,buildProjectId:project,drainId:result.drainId})).toBe(true);
   });
 });
+
+it("reconciles a failed deletion teardown through the same durable operation without releasing the fence",async()=>{
+  const deletionOperationId="11111111-1111-4111-8111-111111111111";
+  const input={ownerKey:owner,buildProjectId:project,deletionOperationId};
+  let failing=true, attempts=0;
+  register("retry-delete",owner,project,async()=>{attempts++;if(failing)throw Error("cleanup unavailable");});
+  await expect(drainTanstackProjectPreviews(input)).rejects.toThrow("cleanup unavailable");
+  expect(sharedFullStackPreviews.get("retry-delete")).not.toBeNull();
+  await expect(drainTanstackProjectPreviews({...input,deletionOperationId:"22222222-2222-4222-8222-222222222222"})).rejects.toThrow("already in progress");
+  failing=false;
+  const receipt=await drainTanstackProjectPreviews(input);
+  const replay=await drainTanstackProjectPreviews(input);
+  expect(replay.drainId).toBe(receipt.drainId);
+  expect(replay.stoppedCount).toBe(0);
+  expect(attempts).toBe(2);
+  expect(sharedFullStackPreviews.get("retry-delete")).toBeNull();
+  expect(releaseTanstackProjectPreviewDrain({...input,drainId:receipt.drainId})).toBe(false);
+  expect(()=>sharedPreviewProjectDrains.beginStart(owner,project)).toThrow("in progress");
+});

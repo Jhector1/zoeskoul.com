@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Assemble a reviewed hosting bundle from canonical repo files, without duplicate source."""
+import argparse
+import gzip
+import hashlib
+import io
+import pathlib
+import re
+import tarfile
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parents[3]
+CONTROL = HERE.parent / 'publish-control'
+# Exact installed import closure. No development controller, fixture, smoke CLI
+# or source fallback can enter the production release archive.
+CONTROLLER_FILES = frozenset((
+    'dependency_transfer.py', 'fenced_state.py', 'hosted_application_http.py',
+    'hosted_database_relay.mjs', 'publication_runtime.py', 'publication_state.py',
+    'publication_http.py', 'production_database_runtime.py', 'production_gateway.py',
+    'production_hosted_control.py', 'production_route_grants.py', 'production_runtime.py',
+    'production_runtime_grants.py', 'standalonePostgresRelay.ts',
+))
+
+
+def contents():
+    manifest = (HERE / 'CONTROLLER.sha256').read_bytes()
+    result = {'CONTROLLER.sha256': manifest,
+              'install-hosting.sh': (HERE / 'install-hosting.sh').read_bytes()}
+    for line in manifest.decode('ascii').splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64})  controller/([A-Za-z0-9_]+\.(?:py|mjs|ts))', line)
+        if not match:
+            raise ValueError('Invalid controller manifest entry')
+        expected, name = match.groups()
+        relative = 'controller/' + name
+        if relative in result:
+            raise ValueError('Duplicate controller manifest entry')
+        if name not in CONTROLLER_FILES:
+            raise ValueError('Unexpected controller file: ' + name)
+        if name == 'standalonePostgresRelay.ts':
+            source = REPO / 'apps/runner/src/services/build' / name
+        else:
+            source = CONTROL / name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('Missing or linked canonical file: ' + str(source))
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError('Unreviewed controller change: ' + str(source))
+        result[relative] = data
+    if set(result) != {'CONTROLLER.sha256', 'install-hosting.sh'} | {'controller/' + n for n in CONTROLLER_FILES}:
+        raise ValueError('Incomplete production controller inventory')
+    return result
+
+
+def retained_contents(files, gateway_source):
+    """Reconstruct an *offline* historical bundle, never a serving fallback.
+
+    The enrolled renewal control and recovered listener intentionally have
+    different immutable identities. Only the exact reviewed gateway delta is
+    reversible here, and the caller must separately pin the whole archive.
+    """
+    from deployment.forward_gateway_reconcile import (
+        PREVIOUS_GATEWAY_SHA, CORRECTED_GATEWAY_SHA, corrected_pins,
+    )
+    name = 'controller/production_gateway.py'
+    pins = {n: hashlib.sha256(raw).hexdigest() for n, raw in files.items()
+            if n.startswith('controller/')}
+    if pins.get(name) != CORRECTED_GATEWAY_SHA:
+        raise ValueError('Retained bundle requires the exact recovered gateway closure')
+    if hashlib.sha256(gateway_source).hexdigest() != PREVIOUS_GATEWAY_SHA:
+        raise ValueError('Retained gateway source is not the reviewed predecessor')
+    previous = {**pins, name: PREVIOUS_GATEWAY_SHA}
+    if corrected_pins(previous, files[name]) != pins:
+        raise ValueError('Retained gateway delta mismatch')
+    current_manifest = ''.join(f'{h}  {n}\n' for n, h in sorted(pins.items())).encode('ascii')
+    if files['CONTROLLER.sha256'] != current_manifest:
+        raise ValueError('Retained gateway requires canonical sorted manifest')
+    prior_manifest = ''.join(f'{h}  {n}\n' for n, h in sorted(previous.items())).encode('ascii')
+    return {**files, name: gateway_source, 'CONTROLLER.sha256': prior_manifest}
+
+
+def archive(files):
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode='wb', mtime=0, filename='') as gz:
+        with tarfile.open(fileobj=gz, mode='w', format=tarfile.USTAR_FORMAT) as tar:
+            for name, data in sorted(files.items()):
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                entry.mode = 0o755 if name == 'install-hosting.sh' else 0o644
+                entry.mtime = 0
+                tar.addfile(entry, io.BytesIO(data))
+    return out.getvalue()
+
+
+
+def self_test(files, data):
+    if archive(files) != data:
+        raise ValueError('Non-deterministic production archive')
+    with tempfile.TemporaryDirectory(prefix='zoebuild-hosting-package-') as tmp:
+        root = pathlib.Path(tmp)
+        # Only exact, internally produced names from the validated inventory.
+        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+            if set(tar.getnames()) != set(files):
+                raise ValueError('Unexpected archive inventory')
+            for item in tar.getmembers():
+                if not item.isfile() or tar.extractfile(item).read() != files[item.name]:
+                    raise ValueError('Archive content mismatch')
+        for name, content in files.items():
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        code = r"""
+import ast, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root))
+for path in root.glob('*.py'):
+    ast.parse(path.read_text(), filename=str(path))
+import production_runtime, production_gateway, production_hosted_control, publication_runtime
+from fenced_state import FenceError
+assert publication_runtime.ROOT is None, 'Unexpected default runtime root'
+for name in ('pilot', 'control', 'hosted_control', 'hosted_gateway', 'hosted_fast_gateway', 'hosted_fenced_provider', 'hosted_committed_authority', 'publication_development', 'publication_image_smoke'):
+    assert name not in sys.modules, 'Development dependency loaded: ' + name
+for command in ('serve project-test', 'fenced-init project-test', 'install-grants project-test', 'worker project-test'):
+    try: production_hosted_control.ssh_arguments(command)
+    except FenceError: pass
+    else: raise AssertionError('Forbidden SSH command admitted: ' + command)
+assert production_gateway.PORT == 33109
+print('ISOLATED_PRODUCTION_IMPORT_CLOSURE=PASS')
+print('DEVELOPMENT_ENTRYPOINTS_EXCLUDED=PASS')
+"""
+        subprocess.run([sys.executable, '-I', '-B', '-c', code, str(root/'controller')], cwd=tmp, check=True)
+    print('DETERMINISTIC_HOSTING_ARCHIVE=PASS')
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=pathlib.Path)
+    parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--retained-gateway-source', type=pathlib.Path,
+                        help='Exact historical reviewed source, offline reconstruction only')
+    parser.add_argument('--expected-bundle-sha256',
+                        help='Previously reviewed retained archive digest (not a newly derived pin)')
+    args = parser.parse_args()
+    if bool(args.retained_gateway_source) != bool(args.expected_bundle_sha256):
+        parser.error('retained source and reviewed archive digest must be supplied together')
+    files = contents()
+    if args.retained_gateway_source is not None:
+        source = args.retained_gateway_source
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > 131072:
+            raise ValueError('Invalid retained gateway source file')
+        if not re.fullmatch(r'[0-9a-f]{64}', args.expected_bundle_sha256):
+            raise ValueError('Invalid reviewed retained archive digest')
+        files = retained_contents(files, source.read_bytes())
+    data = archive(files)
+    if args.retained_gateway_source is not None:
+        if hashlib.sha256(data).hexdigest() != args.expected_bundle_sha256:
+            raise ValueError('Retained archive does not match reviewed bundle digest')
+        print('HISTORICAL_RETAINED_BUNDLE=PASS OFFLINE_ONLY=YES')
+    else:
+        print('CANONICAL_HOSTING_SOURCE_BUNDLE=YES')
+    if args.self_test:
+        self_test(files, data)
+    print(f'HOSTING_CONTROLLER_SOURCE={len(CONTROLLER_FILES)}/{len(CONTROLLER_FILES)}_PASS')
+    print('HOSTING_BUNDLE_SHA256=' + hashlib.sha256(data).hexdigest())
+    if args.output is not None:
+        with args.output.open('xb') as f:
+            f.write(data)
+        print('HOSTING_BUNDLE=' + str(args.output))
+    print('HOSTING_SOURCE_PACKAGE=PASS')
+
+
+if __name__ == '__main__':
+    main()

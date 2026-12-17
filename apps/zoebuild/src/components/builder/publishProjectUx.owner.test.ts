@@ -98,7 +98,7 @@ describe(
     );
 
     it(
-      "rehydrates Published vN and View site from persisted server state",
+      "rehydrates published identity and View site from persisted server state",
       () => {
         const shell =
           readFileSync(
@@ -121,7 +121,7 @@ describe(
         );
 
         expect(source).toContain(
-          "`Published v${props.initialDeployment.sourceVersion}`",
+          "publishedDeploymentLabel(props.initialDeployment)",
         );
 
         expect(source).toContain(
@@ -131,3 +131,5 @@ describe(
     );
   },
 );
+
+it("uses server-owned management eligibility instead of globally disabled controls",()=>{const source=readFileSync(buttonPath,"utf8");expect(source).toContain("release.restoreAvailable===true");expect(source).toContain("disabled={busy||release.restoreAvailable!==true}");expect(source).toContain("disabled={busy||history.unpublishAvailable!==true}");expect(source).not.toContain('disabled title="Verified hosting unpublish is not available"');});

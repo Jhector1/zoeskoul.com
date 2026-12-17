@@ -166,3 +166,46 @@ describe("AI3B staged candidate editing",()=>{
     expect(result.fullyReadPaths).toEqual(["src/App.tsx"]);
   });
 });
+
+
+describe("V1 bounded application generation guidance",()=>{
+  it("uses the existing staged workflow without changing the snapshot or adding a hidden retry",async()=>{
+    const source="export default function App(){return null}";
+    const ws=workspace({"src/App.tsx":source});
+    const requests:string[]=[];
+    const edits=[{path:"src/components/Catalog.tsx",create:true,content:"export default function Catalog(){return <main>Catalog</main>}"},
+      {path:"src/App.tsx",create:false,content:"import Catalog from './components/Catalog'; export default function App(){return <Catalog/>}"}];
+    const responses=[action("inspect",{prefix:"src/"}),action("stage",{edits:[edits[0]]}),action("stage",{edits:[edits[1]]}),action("propose",{summary:"Complete catalog"})];
+    const result=await runZoeProjectAgent({workspace:ws,userRequest:"Implement a complete application",conversation:[],system:"Preserve architecture",
+      project:{title:"Store",stackId:"react-vite-v1",sourceVersion:2,activePath:"src/App.tsx"},maxSteps:4,
+      generate:async(request,index)=>{requests.push(request.system);return {text:responses[index]!};}});
+    expect(requests).toHaveLength(4);
+    expect(requests.every(system=>system.includes("small coherent batches per step") && system.includes("Return exactly one syntactically valid JSON object"))).toBe(true);
+    expect(JSON.parse(result.text).edits).toEqual(edits);
+    const originalFile = ws.nodes.find(n=>n.kind==="file" && n.name==="App.tsx");
+    expect(originalFile?.kind === "file" ? originalFile.content : undefined).toBe(source);
+  });
+});
+
+
+describe("V1 TanStack staged source policy feedback",()=>{
+  it("reports a broken anchor before the final step and lets the agent repair the draft",async()=>{
+    const path="src/routes/cart.tsx";
+    const broken=`export const Route=createFileRoute('/cart')({component:()=> <a href="/checkout">Checkout</a>})`;
+    const fixed=broken.replace('<a href="/checkout">Checkout</a>','<Link to="/checkout">Checkout</Link>');
+    const ws=workspace({"src/routes/index.tsx":"export const Route=createFileRoute('/')({component:()=>null})"});
+    const responses=[action("read",{path:"src/routes/index.tsx"}),action("stage",{edits:[{path,content:broken,create:true}]}),
+      action("patch",{patches:[{path,before:'<a href="/checkout">Checkout</a>',after:'<Link to="/checkout">Checkout</Link>'}]}),
+      action("propose",{summary:"Cart"})];
+    const prompts:string[]=[];
+    const result=await runZoeProjectAgent({workspace:ws,userRequest:"Add cart",conversation:[],system:"Preserve routes",
+      project:{title:"Store",stackId:"tanstack-start-v1",sourceVersion:2,activePath:null},maxSteps:4,
+      generate:async(request,index)=>{prompts.push(request.user);return {text:responses[index]!};},
+      validateCandidate:({edits})=>edits[0]?.content===fixed?null:"BUILD_TANSTACK_SOURCE_UNSAFE"});
+    expect(JSON.parse(prompts[2]!).observations.at(-1).response.sourcePolicyIssues).toEqual({code:"BUILD_TANSTACK_SOURCE_UNSAFE",paths:[path]});
+    expect(JSON.parse(prompts[3]!).observations.at(-1).response.sourcePolicyIssues).toBeUndefined();
+    expect(JSON.parse(result.text).edits).toEqual([{path,content:fixed,create:true}]);
+    expect(prompts).toHaveLength(4);
+    expect(ws.nodes.some(n=>n.name==="cart.tsx")).toBe(false);
+  });
+});

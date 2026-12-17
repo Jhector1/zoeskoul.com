@@ -6,9 +6,12 @@ services:
 
     env_file:
       - .env
+      - .env.build-handoff
 
     volumes:
       - /opt/zoeskoul/secrets/google-tts-service-account.json:/run/secrets/google-tts-service-account.json:ro
+      # Read only the sanitized public projection, never the deployment journals.
+      - /var/lib/zoebuild-deploy/public-maintenance:/run/zoebuild-maintenance:ro
 
     expose:
       - "3000"
@@ -21,6 +24,7 @@ services:
       - webnet
       - public
       - database_private
+      - build_handoff_private
 
     logging: &default_logging
       driver: json-file
@@ -139,6 +143,10 @@ services:
       - no-new-privileges:true
 
 networks:
+  build_handoff_private:
+    external: true
+    name: zoeskoul-build-handoff-private
+
   database_private:
     external: true
     name: zoeskoul_db_private

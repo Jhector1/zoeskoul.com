@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { warmRegisteredFullStackAtStartup } from "./services/build/registeredFullStackStartupWarmup.js";
 import { startAdminEgressRenewal } from "./services/execution/adminEgressRenewal.js";
 import { startAdminEgressRotation } from "./services/execution/adminEgressProxy.js";
 import { app } from "./app.js";
@@ -29,6 +30,10 @@ async function main() {
   // have Docker containers, workspaces or unreconciled recovery journals.
   await cleanupRunnerOrphansOnStartup();
 
+  const warmupStarted = Date.now();
+  const warmup = await warmRegisteredFullStackAtStartup();
+  if (warmup !== "not-applicable") console.info("RUNNER registered full-stack startup warmup", {mode:warmup,elapsedMs:Date.now()-warmupStarted});
+
   // Own the renewal lifecycle in the trusted Runner, never in a student request.
   startAdminEgressRenewal();
   startAdminEgressRotation();
@@ -52,7 +57,7 @@ async function main() {
 }
 
 void main().catch((error) => {
-  console.error("RUNNER startup refused: orphan reconciliation failed", {
+  console.error("RUNNER startup refused: initialization failed", {
     message: error instanceof Error ? error.message : "unknown",
   });
   process.exit(1);

@@ -14,6 +14,7 @@ services:
       JUDGE0_DOMAIN: ${JUDGE0_DOMAIN:?required}
       JUDGE0_SITE_ADDRESS: ${GATEWAY_SCHEME:-https}://${JUDGE0_DOMAIN:?required}
       JUDGE0_AUTHN_TOKEN: ${JUDGE0_AUTHN_TOKEN:?required}
+      ZOEBUILD_NATIVE_PREVIEW_EDGE_SHARED_SECRET: ${ZOEBUILD_NATIVE_PREVIEW_EDGE_SHARED_SECRET:-native-preview-not-configured}
     volumes:
     - ./Caddyfile:/etc/caddy/Caddyfile:ro
     - ./${ZOEBUILD_ROUTE_FILE:-routes/zoebuild-enabled.caddy}:/etc/caddy/zoebuild-route.caddy:ro

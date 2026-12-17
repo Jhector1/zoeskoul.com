@@ -38,9 +38,10 @@ describe("K11 preview document integrity", () => {
     const viewer=read("src/components/builder/DevelopmentRemoteWebPreview.tsx");
     const verify=read("src/lib/build/reactDevelopmentPreviewDocumentVerification.ts");
     expect(viewer).toContain("isTrustedDevelopmentPreviewRoot(preview.src)");
-    expect(viewer).toContain("verifyDevelopmentPreviewDocument({url:documentUrl,signal:controller.signal})");
-    expect(viewer).toContain('sandbox="allow-scripts"');
-    expect(verify).toContain('method: "HEAD", credentials: "omit", cache: "no-store"');
-    expect(verify).toContain("response.status === 200");
+    expect(viewer).toContain("isDevelopmentPreviewDeliveryAck(event,probe)");
+    expect(viewer).toContain('source.postMessage({kind:"zoebuild-preview-delivery-probe",nonce},origin)');
+    expect(viewer).toContain('sandbox={DEVELOPMENT_PREVIEW_SANDBOX}');
+    expect(verify).toContain("event.source===expected.source&&event.origin===expected.origin");
+    expect(verify).toContain("event.data.nonce===expected.nonce");
   });
 });

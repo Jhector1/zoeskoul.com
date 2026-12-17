@@ -38,7 +38,37 @@ describe("unified image editing and placement",()=>{
     expect(()=>parse({imageReferenceAssetId:assetId})).toThrow();
   });
   it("discussion never dispatches or places media",()=>{
-    for(const action of ["generate_image","edit_image","place_image","generate_video"])expect(parse({action,conversationMode:"discuss",imagePlacement:"website"}).action).toBe("answer");
+    for(const action of ["generate_image","edit_image","place_image"])
+      expect(parse({action,conversationMode:"discuss",imagePlacement:"website"}).action).toBe("answer");
+
+    const video = {
+      ...context,
+      action:"generate_video",
+      conversationMode:"discuss",
+      videoPrompt:"A house",
+      videoAspectRatio:"16:9",
+      videoDurationSeconds:5,
+      videoReferenceAssetId:"",
+      videoPlacement:"none"
+    };
+
+    expect(parseZoeSemanticIntent(
+      video,true,[assetId],true
+    )).toEqual({
+      action:"answer",pagePath:"none",provider:"",reply:""
+    });
+
+    expect(parseZoeSemanticIntent(
+      {...video,conversationMode:"act"},true,[assetId],true
+    ).action).toBe("generate_video");
+
+    expect(()=>parseZoeSemanticIntent(
+      video,true,[assetId],false
+    )).toThrow("BUILD_INTENT_INVALID");
+
+    expect(()=>parseZoeSemanticIntent(
+      {...video,conversationMode:"act"},true,[assetId],false
+    )).toThrow("BUILD_INTENT_INVALID");
   });
   it("sends one scoped edit dispatch using the original receipt and a new operation ID",async()=>{
     const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:true,job:{id:requestId,state:"completed",assetId:generatedId}}));

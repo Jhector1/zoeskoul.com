@@ -1,3 +1,6 @@
+import {parseStandalonePrivateApiChecks,standalonePrivateApiPlanSha256,type StandalonePrivateApiCheck,type StandalonePrivateApiEvidence} from "./standalonePrivateApiChecks.js";
+import {parseStandaloneBrowserRequest,parseStandaloneBrowserReply,type StandaloneBrowserRequest} from "./standaloneBrowserTransport.js";
+import {parseNativeApplicationHttpReply,parseNativeApplicationHttpRequest,type NativeApplicationHttpRequest} from "./tanstackNativeApplicationHttp.js";
 import { PassThrough } from "node:stream";
 import { performance } from "node:perf_hooks";
 import { docker } from "../docker/dockerClient.js";
@@ -12,6 +15,7 @@ import { boundedPreviewDuration, previewObservability } from "./previewObservabi
 export type TanstackPreviewTransportFailureStage =
   | "docker_exec_create"
   | "docker_exec_attach"
+  | "queue_capacity"
   | "worker_protocol"
   | "loopback_connection"
   | "vite_request"
@@ -55,6 +59,20 @@ type PendingReply = {
   timer: ReturnType<typeof setTimeout>;
   expired: boolean;
 };
+type WorkerRequest =
+  | TanstackPreviewTransportRequest
+  | ListenerProbeRequest
+  | Readonly<{operation:"probe-application-database";deadlineMs:number}>
+  | PrivateApiRequest
+  | StatefulBrowserWorkerRequest
+  | NativeApplicationWorkerRequest;
+type QueuedRequest = {
+  request: WorkerRequest;
+  resolve: (reply: object) => void;
+  reject: (error: TanstackPreviewTransportError) => void;
+  timer: ReturnType<typeof setTimeout>;
+  expiresAt: number;
+};
 type WorkerRegistration = Readonly<{
   result: Promise<PreviewHttpWorker>;
   cancel: () => void;
@@ -65,13 +83,19 @@ type PreviewHttpWorker = {
   stdout: PassThrough;
   stderr: PassThrough;
   pending: Map<number,PendingReply>;
+  queued: QueuedRequest[];
   buffer: Buffer;
   nextId: number;
   closed: boolean;
   registration?: WorkerRegistration;
 };
 const MAX_REPLY = 9 * 1024 * 1024;
-const MAX_PENDING = 32;
+// The Python worker has six request threads. Keep only that many operations in
+// its executor and absorb a bounded browser module-graph burst in Node. This
+// avoids both the Python executor's unbounded internal queue and false
+// worker-protocol failures when a cold Vite graph fans out concurrently.
+const MAX_ACTIVE = 6;
+const MAX_QUEUED = 96;
 const REQUEST_DEADLINE_MS = 24_000;
 // A timed-out operation may still produce a reply. Keep its slot occupied
 // until that reply arrives, or retire the entire stuck worker after a bounded
@@ -88,6 +112,11 @@ function failWorker(worker:PreviewHttpWorker,error:TanstackPreviewTransportError
     if(!pending.expired)pending.reject(error);
   }
   worker.pending.clear();
+  for(const queued of worker.queued){
+    clearTimeout(queued.timer);
+    queued.reject(error);
+  }
+  worker.queued.length=0;
   if(worker.registration && workers.get(worker.containerId)===worker.registration)
     workers.delete(worker.containerId);
 }
@@ -114,7 +143,7 @@ async function createWorker(containerId:string, signal:AbortSignal,
     throw new TanstackPreviewTransportError("docker_exec_attach");
   }
   const worker:PreviewHttpWorker={containerId,stream,stdout:new PassThrough(),stderr:new PassThrough(),
-    pending:new Map(),buffer:Buffer.alloc(0),nextId:1,closed:false};
+    pending:new Map(),queued:[],buffer:Buffer.alloc(0),nextId:1,closed:false};
   docker.modem.demuxStream(stream,worker.stdout,worker.stderr);
   worker.stdout.on("data",(raw:Buffer|string)=>{
     if(worker.closed)return;
@@ -143,6 +172,7 @@ async function createWorker(containerId:string, signal:AbortSignal,
       const pending=worker.pending.get(id);
       if(!pending){failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));return;}
       worker.pending.delete(id);clearTimeout(pending.timer);
+      pumpWorker(worker);
       if(pending.expired)continue; // Known late reply; never delivered or replayed.
       try{pending.resolve(validateTanstackPreviewWorkerReply(rawReply,id));}
       catch(error){pending.reject(error instanceof TanstackPreviewTransportError
@@ -226,42 +256,68 @@ export async function retireTanstackHttpWorker(containerId:string):Promise<void>
   if(worker)failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));
 }
 
+type StatefulBrowserWorkerRequest=Readonly<{operation:"verify-stateful-browser";request:StandaloneBrowserRequest;deadlineMs:number}>;
+type NativeApplicationWorkerRequest=NativeApplicationHttpRequest&Readonly<{deadlineMs:number}>;
+type PrivateApiRequest = Readonly<{operation:"verify-private-api";checks:readonly StandalonePrivateApiCheck[];deadlineMs:number}>;
+
 type ListenerProbeRequest = Readonly<{operation:"probe-listener";timeoutMs:number}>;
 
-// Separate private operation, not part of the development request grammar.
-const REFERENCE_RPC_PATH = "/_serverFn/d7d1301c09c53b5497b047b58498a2306f5c4674e7c042aed9674da299432ebb";
-const REFERENCE_RPC_PROTOCOL = "tanstack-worker-reference-get-v1";
-type ReferenceRpcRequest = Readonly<{
-  method:"GET"; path:typeof REFERENCE_RPC_PATH; headers:Readonly<{accept:"*/*"}>;
-  bodyBase64:""; applicationRpc:typeof REFERENCE_RPC_PROTOCOL;
-}>;
-
-async function requestWorker(worker:PreviewHttpWorker,
-  request:TanstackPreviewTransportRequest | ListenerProbeRequest | ReferenceRpcRequest,
-  deadlineMs = REQUEST_DEADLINE_MS,
-) {
-  if(worker.closed || worker.pending.size>=MAX_PENDING)
-    throw new TanstackPreviewTransportError("worker_protocol");
+function dispatchQueuedRequest(worker:PreviewHttpWorker,queued:QueuedRequest) {
+  const remaining=Math.floor(queued.expiresAt-Date.now());
+  if(remaining<1){
+    queued.reject(new TanstackPreviewTransportError("deadline"));
+    return;
+  }
   const id=worker.nextId++;
   if(!Number.isSafeInteger(id) || id<1){
+    queued.reject(new TanstackPreviewTransportError("worker_protocol"));
     failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));
-    throw new TanstackPreviewTransportError("worker_protocol");
+    return;
   }
+  const timer=setTimeout(()=>{
+    const pending=worker.pending.get(id);
+    if(worker.closed || !pending || pending.expired)return;
+    pending.expired=true;
+    // Reject only this caller, retain its correlated slot and bound memory.
+    pending.timer=setTimeout(()=>{
+      if(worker.pending.get(id)===pending)
+        failWorker(worker,new TanstackPreviewTransportError("deadline"));
+    },EXPIRED_REPLY_GRACE_MS);
+    pending.reject(new TanstackPreviewTransportError("deadline"));
+  },remaining);
+  worker.pending.set(id,{resolve:queued.resolve,reject:queued.reject,timer,expired:false});
+  try{worker.stream.write(JSON.stringify({id,...queued.request})+"\n");}
+  catch{failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));}
+}
+
+function pumpWorker(worker:PreviewHttpWorker) {
+  while(!worker.closed&&worker.pending.size<MAX_ACTIVE&&worker.queued.length){
+    const queued=worker.queued.shift();
+    if(!queued)break;
+    clearTimeout(queued.timer);
+    dispatchQueuedRequest(worker,queued);
+  }
+}
+
+async function requestWorker(worker:PreviewHttpWorker,
+  request:WorkerRequest,
+  deadlineMs = REQUEST_DEADLINE_MS,
+) {
+  if(worker.closed)throw new TanstackPreviewTransportError("worker_protocol");
+  if(!Number.isFinite(deadlineMs)||deadlineMs<1)
+    throw new TanstackPreviewTransportError("deadline");
+  if(worker.pending.size>=MAX_ACTIVE&&worker.queued.length>=MAX_QUEUED)
+    throw new TanstackPreviewTransportError("queue_capacity");
   return new Promise<object>((resolve,reject)=>{
-    const timer=setTimeout(()=>{
-      const pending=worker.pending.get(id);
-      if(worker.closed || !pending || pending.expired)return;
-      pending.expired=true;
-      // Reject only this caller, retain its correlated slot and bound memory.
-      pending.timer=setTimeout(()=>{
-        if(worker.pending.get(id)===pending)
-          failWorker(worker,new TanstackPreviewTransportError("deadline"));
-      },EXPIRED_REPLY_GRACE_MS);
-      pending.reject(new TanstackPreviewTransportError("deadline"));
-    },deadlineMs);
-    worker.pending.set(id,{resolve,reject,timer,expired:false});
-    try{worker.stream.write(JSON.stringify({id,...request})+"\n");}
-    catch{failWorker(worker,new TanstackPreviewTransportError("worker_protocol"));}
+    const queued:QueuedRequest={request,resolve,reject,expiresAt:Date.now()+deadlineMs,
+      timer:setTimeout(()=>{
+        const index=worker.queued.indexOf(queued);
+        if(index<0)return;
+        worker.queued.splice(index,1);
+        queued.reject(new TanstackPreviewTransportError("deadline"));
+      },deadlineMs)};
+    worker.queued.push(queued);
+    pumpWorker(worker);
   });
 }
 
@@ -281,6 +337,18 @@ export async function probeTanstackListenerInsideSandbox(containerId:string, tim
   return reply.listening;
 }
 
+/** Authenticated query using only the runtime-bound URL and the existing
+ * sandbox transport; no caller-supplied database, query or credentials. */
+export async function probeStandaloneDatabaseInsideSandbox(containerId:string,budgetMs=7000):Promise<boolean>{
+  const deadline=performance.now()+Math.min(budgetMs,7000);
+  const worker=await acquireReadinessWorker(containerId,deadline);
+  const remaining=remainingTransportMs(deadline,7000);
+  const reply=await requestWorker(worker,{operation:"probe-application-database",deadlineMs:Date.now()+remaining},remaining);
+  if(Object.keys(reply).length!==2||!("databaseReady" in reply)||typeof reply.databaseReady!=="boolean")
+    throw new TanstackPreviewTransportError("worker_protocol");
+  return reply.databaseReady;
+}
+
 /** One bounded multiplexed worker per exact container. No socket or host port
  * is exposed; workers are never shared across containers or tenant leases.
  * This is deliberately not the HMR/WebSocket bridge. */
@@ -298,8 +366,10 @@ export async function fetchTanstackHttpInsideSandbox(containerId: string,
   try {
   // Reject unknown internal protocols before any Docker I/O, even if a caller
   // bypasses the TypeScript development-request type at runtime.
-  if(request.applicationRpc!==undefined && request.applicationRpc!==TANSTACK_JSON_GET_RPC &&
-    request.applicationRpc!=="tanstack-json-post-v1")
+  if("operation" in request || (request.applicationRpc!==undefined && request.applicationRpc!==TANSTACK_JSON_GET_RPC &&
+    request.applicationRpc!=="tanstack-json-post-v1"))
+    throw new TanstackPreviewTransportError("worker_protocol");
+  if(request.applicationRpc!==undefined ? typeof request.applicationSessionScope!=="string" || !/^[a-f0-9]{64}$/.test(request.applicationSessionScope) : request.applicationSessionScope!==undefined)
     throw new TanstackPreviewTransportError("worker_protocol");
   const deadline = options.purpose === "readiness" && options.readinessBudgetMs !== undefined
     ? startedAt + options.readinessBudgetMs : undefined;
@@ -307,7 +377,11 @@ export async function fetchTanstackHttpInsideSandbox(containerId: string,
   if(request.applicationRpc==="tanstack-json-post-v1" &&
     (typeof request.mutationDeadlineMs!=="number" || Date.now()>=request.mutationDeadlineMs))
     throw new TanstackPreviewTransportError("deadline");
-  const reply=await requestWorker(worker,request,remainingTransportMs(deadline, REQUEST_DEADLINE_MS));
+  // Only the trusted native RPC command carries a scope. The worker checks
+  // the absolute deadline before queue/lock admission and loopback dispatch.
+  const wireRequest=request.applicationRpc===undefined?request:{...request,
+    applicationSessionDeadlineMs:Math.min(Date.now()+20_000,request.mutationDeadlineMs??Infinity)};
+  const reply=await requestWorker(worker,wireRequest,remainingTransportMs(deadline, REQUEST_DEADLINE_MS));
   // No Set-Cookie, Location, or caller-supplied authentication can emerge.
   let normalized: ReturnType<typeof normalizeTanstackPreviewHttpResponse>;
   try { normalized = normalizeTanstackPreviewHttpResponse(reply,request.applicationRpc); }
@@ -332,31 +406,47 @@ export async function fetchTanstackHttpInsideSandbox(containerId: string,
   }
 }
 
-/** Internal reference-fixture primitive. No path, headers, body or protocol
- * supplied by the caller. Not wired to any route or active runtime pilot.
- * A future caller must establish the exact trusted fixture and live container
- * identity before invoking this function; this function is not authorization. */
-export async function fetchTanstackWorkerReferenceRpcInsideSandbox(containerId:string) {
-  if(!/^[a-f0-9]{64}$/.test(containerId))
-    throw new TanstackPreviewTransportError("worker_protocol");
-  const worker=await acquireWorker(containerId);
-  const request:ReferenceRpcRequest={method:"GET",path:REFERENCE_RPC_PATH,
-    headers:{accept:"*/*"},bodyBase64:"",applicationRpc:REFERENCE_RPC_PROTOCOL};
-  const reply=await requestWorker(worker,request);
+/** Private browser relay, only callable from the fenced disposable runtime. */
+export async function fetchStandaloneBrowserInsideSandbox(containerId:string,raw:unknown){
+ const request=parseStandaloneBrowserRequest(raw);
+ if(!/^[a-f0-9]{64}$/.test(containerId))throw new TanstackPreviewTransportError("worker_protocol");
+ const worker=await acquireWorker(containerId);
+ return parseStandaloneBrowserReply(await requestWorker(worker,{operation:"verify-stateful-browser",request,deadlineMs:Date.now()+15_000},17_000));
+}
+
+/** Owner/lease authorization happens before this call. This reuses the one
+ * isolated per-container HTTP worker and never exposes a container port. */
+export async function fetchNativeApplicationHttpInsideSandbox(containerId:string,raw:unknown,
+  options:Readonly<{purpose?:"readiness"|"application";readinessBudgetMs?:number}>={}){
+  const startedAt=performance.now();
+  const finish=previewObservability.beginTransportRequest(options.purpose??"application");
   try {
-    const raw=reply as Record<string,unknown>;
-    const headers=raw.headers;
-    if(raw.status!==200 || typeof raw.bodyBase64!=="string" ||
-      raw.bodyBase64.length>Math.ceil(16384/3)*4 ||
-      !headers || typeof headers!=="object" || Array.isArray(headers) ||
-      Object.keys(headers).sort().join(",")!=="content-type,x-tss-serialized")
-      throw new Error();
-    // The serialized JSON format is shared, but the request grammar is not.
-    const normalized=normalizeTanstackPreviewHttpResponse(reply,TANSTACK_JSON_GET_RPC);
-    const bytes=Buffer.from(normalized.bodyBase64,"base64");
-    if(bytes.length>16384)throw new Error();
-    const value:unknown=JSON.parse(bytes.toString("utf8"));
-    if(!value || typeof value!=="object" || Array.isArray(value))throw new Error();
-    return normalized;
-  } catch { throw new TanstackPreviewTransportError("worker_protocol"); }
+    const request=parseNativeApplicationHttpRequest(raw);
+    const deadline=options.readinessBudgetMs===undefined?undefined:startedAt+options.readinessBudgetMs;
+    const worker=await acquireReadinessWorker(containerId,deadline);
+    const remaining=remainingTransportMs(deadline,20_000);
+    const deadlineMs=Date.now()+remaining;
+    const reply=await requestWorker(worker,{...request,deadlineMs},remainingTransportMs(deadline,22_000));
+    const response=parseNativeApplicationHttpReply(reply);
+    finish(null);
+    return response;
+  } catch(error) {
+    const safe=error instanceof TanstackPreviewTransportError?error:new TanstackPreviewTransportError("worker_protocol");
+    finish(safe.stage);
+    throw safe;
+  }
+}
+
+/** Internal only. The runtime owner must establish the exact private database
+ * scope and operator plan authorization before calling. No response contents. */
+export async function verifyStandalonePrivateApiInsideSandbox(containerId:string,rawChecks:unknown):Promise<StandalonePrivateApiEvidence>{
+  const checks=parseStandalonePrivateApiChecks(rawChecks);
+  if(!/^[a-f0-9]{64}$/.test(containerId))throw new TanstackPreviewTransportError("worker_protocol");
+  const worker=await acquireWorker(containerId);
+  const reply=await requestWorker(worker,{operation:"verify-private-api",checks,deadlineMs:Date.now()+18_000},20_000);
+  const r=reply as Record<string,unknown>;
+  if(Object.keys(r).sort().join(",")==="failedStep,id"&&typeof r.failedStep==="number"&&Number.isSafeInteger(r.failedStep)&&r.failedStep>=0&&r.failedStep<checks.length)
+    throw Error("APP_DATABASE_API_CHECK_FAILED_STEP_"+r.failedStep);
+  if(Object.keys(r).sort().join(",")!=="id,stepsPassed"||r.stepsPassed!==checks.length)throw new TanstackPreviewTransportError("worker_protocol");
+  return Object.freeze({planSha256:standalonePrivateApiPlanSha256(checks),stepsPassed:checks.length});
 }

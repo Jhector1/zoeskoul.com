@@ -7,7 +7,9 @@ set -a
 . ./.env
 set +a
 : "${RUNNER_DOMAIN:?required}" "${JUDGE0_DOMAIN:?required}" "${JUDGE0_AUTHN_TOKEN:?required}"
-docker compose --env-file .env -f compose.yml config --quiet
+. ./gateway-compose.sh
+gateway_compose
+"${GATEWAY_COMPOSE[@]}" config --quiet
 [ "${1:-}" = '--check' ] && { echo 'GATEWAY_CONFIG_PASS';exit 0; }
 [ "$#" -eq 0 ] || { echo 'Usage: deploy.sh [--check]' >&2;exit 2; }
 docker network inspect "${RUNNER_INGRESS_NETWORK:-zoeskoul-runner-ingress}" >/dev/null
@@ -23,7 +25,7 @@ for name in $backend_names;do
     echo "ERROR: missing backend for gateway: $name" >&2;exit 1;
   }
 done
-docker compose --env-file .env -f compose.yml pull
-docker compose --env-file .env -f compose.yml up -d --wait --wait-timeout 180
+"${GATEWAY_COMPOSE[@]}" pull
+"${GATEWAY_COMPOSE[@]}" up -d --wait --wait-timeout 180
 ./smoke-test.sh
 echo 'GATEWAY_DEPLOY_PASS'

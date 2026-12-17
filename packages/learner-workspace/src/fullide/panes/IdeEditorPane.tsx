@@ -28,6 +28,7 @@ import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
 type Props = {
     panelRef: React.RefObject<HTMLDivElement | null>;
     unifiedTerminalOutput?: React.ReactNode;
+    linuxControlHost?: HTMLDivElement | null;
     unifiedRun?: import("../../runner/components/unifiedLinuxClient").UnifiedRunControls;
     nodes: import("@zoeskoul/learner-workspace/ide/types").FSNode[];
     tabFiles: FileNode[];
@@ -105,6 +106,7 @@ type Props = {
 export default function IdeEditorPane({
     panelRef,
     unifiedTerminalOutput,
+    linuxControlHost,
     unifiedRun,
     nodes,
     tabFiles,
@@ -291,6 +293,7 @@ export default function IdeEditorPane({
                         <CodeRunner
                             frame="plain"
                             unifiedTerminalOutput={unifiedTerminalOutput}
+                            linuxControlHost={linuxControlHost}
                             unifiedRun={unifiedRun}
                             initialTerminalSize={unifiedTerminalOutput ? 320 : undefined}
                             title={

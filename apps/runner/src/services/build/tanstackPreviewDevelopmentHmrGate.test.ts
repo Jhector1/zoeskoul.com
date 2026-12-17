@@ -24,10 +24,9 @@ describe("Phase 4E3C1 HMR activation is gated by lease mode and transport readin
     expect(TANSTACK_PREVIEW_HMR_SANDBOX_ENV).toBe("ZOEBUILD_PREVIEW_HMR_ENABLED=true");
   });
   it("rejects unexpected HMR env injection in an otherwise valid sandbox", () => {
-    const basePath = `/api/build/projects/project_a/preview/preview_12345678-1234-4234-8234-123456789abc/content/${"a".repeat(32)}/`;
     const ordinary = {
-      Cmd: tanstackPreviewDevCommand(basePath),
-      Env: [`ZOEBUILD_PREVIEW_BASE_PATH=${basePath}`, TANSTACK_PREVIEW_OFFLINE_ENV],
+      Cmd: tanstackPreviewDevCommand(),
+      Env: [TANSTACK_PREVIEW_OFFLINE_ENV],
       User: "1000:1000",
       HostConfig: {
         NetworkMode: "none", Privileged: false, ReadonlyRootfs: true,

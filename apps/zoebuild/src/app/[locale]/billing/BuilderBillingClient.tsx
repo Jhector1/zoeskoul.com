@@ -2,43 +2,32 @@
 
 import {useCallback,useEffect,useRef,useState} from "react";
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
+import { ZoeBuildSkeleton } from "@/components/builder/ZoeBuildSkeleton";
 import AiCreditsPanel from "./AiCreditsPanel";
 import AiCreditPacksPanel from "./AiCreditPacksPanel";
 import {
   builderFlowPassed,type BuilderBillingEvidence,
 } from "@/lib/billing/platformBillingFlowEvidence";
 
-type Plan={priceId:string;label:string;interval:string;intervalCount:number;currency:string;unitAmountMinor:number};
-type Plans={configured:boolean;plans:Plan[]};
-type CheckoutAttempt={priceId:string;id:string;created:number};
-const ATTEMPT_KEY="zoebuild.platform.checkoutAttempt.v1";
-const ATTEMPT_TTL_MS=80*60*1000;
-const ATTEMPT_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function safeStripeDestination(raw:string,expectedHost:"checkout.stripe.com"|"billing.stripe.com"){
+import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
+import BuilderPackageCards, {type PackagePreview} from "./BuilderPackageCards";
+import {freeCheckoutOfferFor,type BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
+import {trustedStripeCheckoutUrl} from "./customAiCreditTopUpPolicy";
+import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+type Plans={freeOffer?:{monthlyUnits:string;storageBytes:string}|null;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
+function safeStripeDestination(raw:string,expectedHost:"billing.stripe.com"){
   const link=new URL(raw);
   if(link.protocol!=="https:"||link.hostname!==expectedHost||link.username||link.password)
     throw new Error("Untrusted Stripe billing destination.");
   return link.href;
 }
 
-function readCheckoutAttempt(priceId:string):CheckoutAttempt{
-  try{
-    const prior=JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)??"null") as Partial<CheckoutAttempt>|null;
-    if(prior?.priceId===priceId&&typeof prior.id==="string"&&ATTEMPT_ID.test(prior.id)&&
-      typeof prior.created==="number"&&Date.now()>=prior.created&&Date.now()-prior.created<ATTEMPT_TTL_MS){
-      return prior as CheckoutAttempt;
-    }
-  }catch{/* Private browsing may disallow session storage. */}
-  const fresh={priceId,id:crypto.randomUUID(),created:Date.now()};
-  try{sessionStorage.setItem(ATTEMPT_KEY,JSON.stringify(fresh));}catch{/* User can still safely retry within this tab. */}
-  return fresh;
-}
+const summaryCard="min-w-0 space-y-1";
+const actionButton="inline-flex min-h-9 items-center justify-center rounded-md px-2 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50";
 
-const summaryCard="border-t border-current/15 pt-3";
-const actionButton="inline-flex min-h-9 items-center justify-center rounded-md px-3 py-1.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50";
-
-export default function BuilderBillingClient({locale}:{locale:string}){
+export default function BuilderBillingClient({locale,freeStatus:initialFreeStatus=null}:{locale:string;freeStatus?:FreeChatPresentation|null}){
+  const [creditPurchaseOpen,setCreditPurchaseOpen]=useState(false);
+  const [ledgerFreeStatus,setLedgerFreeStatus]=useState<FreeChatPresentation|null>(initialFreeStatus);
   const [plans,setPlans]=useState<Plans|null>(null);
   const [verification,setVerification]=useState<BuilderBillingEvidence|null>(null);
   const [verificationUnavailable,setVerificationUnavailable]=useState(false);
@@ -49,10 +38,16 @@ export default function BuilderBillingClient({locale}:{locale:string}){
   const [error,setError]=useState("");
   const [returnState,setReturnState]=useState<"success"|"cancelled"|null>(null);
   const [returnedSession,setReturnedSession]=useState<string|null>(null);
-  const attempt=useRef<CheckoutAttempt|null>(null);
   const flowCompleteRef=useRef(false);
+  const refreshLock=useRef(false);
+  const checkoutLock=useRef(false);
+  const checkoutAttempt=useRef<{priceId:string;id:string}|null>(null);
+  const [attemptPrice,setAttemptPrice]=useState<string|null>(null);
+  const [checkoutMessage,setCheckoutMessage]=useState("");
 
   const refresh=useCallback(async(sessionId:string|null,reloadPlans=true)=>{
+    if(refreshLock.current||checkoutLock.current)return;
+    refreshLock.current=true;
     setRefreshing(true);
     try{
       const verificationUrl=new URL("/api/billing/verification",window.location.origin);
@@ -61,15 +56,15 @@ export default function BuilderBillingClient({locale}:{locale:string}){
         fetch(verificationUrl.href,{cache:"no-store",credentials:"same-origin"}),
         reloadPlans?fetch("/api/billing/plans",{cache:"no-store",credentials:"same-origin"}):Promise.resolve(null),
       ]);
-      if(!verificationResponse.ok)throw new Error("Cannot verify your subscription right now. Check the server configuration and try again.");
+      if(!verificationResponse.ok)throw new Error("Could not verify your subscription. Refresh billing to try again.");
       const evidence=await verificationResponse.json() as BuilderBillingEvidence;
       setVerification(evidence);
       setVerificationUnavailable(false);
       nextAutomaticRetryAt.current=0;
-      flowCompleteRef.current=builderFlowPassed(evidence);
+      flowCompleteRef.current=builderFlowPassed(evidence,evidence.mode==="live"?"live":"test")&&Boolean(evidence.currentPackageKey);
       if(planResponse){
         if(planResponse.ok){setPlans(await planResponse.json() as Plans);setPlansError(false);}
-        else {setPlans({configured:false,plans:[]});setPlansError(true);}
+        else {setPlans({configured:false,packagePreview:null});setPlansError(true);}
       }
       setError("");
     }catch(cause){
@@ -78,7 +73,7 @@ export default function BuilderBillingClient({locale}:{locale:string}){
       nextAutomaticRetryAt.current=Date.now()+120_000;
       setError(cause instanceof Error?cause.message:"Billing verification unavailable.");
     }
-    finally{setRefreshing(false);}
+    finally{refreshLock.current=false;setRefreshing(false);}
   },[]);
 
   useEffect(()=>{
@@ -106,39 +101,12 @@ export default function BuilderBillingClient({locale}:{locale:string}){
   useEffect(()=>{
     const update=()=>{
       if(document.visibilityState==="visible"&&!busy&&Date.now()>=nextAutomaticRetryAt.current)
-        void refresh(returnedSession,false);
+        void refresh(returnedSession,returnState!=="success"&&verification?.subscriptionActive!==true);
     };
     const timer=window.setInterval(update,30000);
     window.addEventListener("focus",update);
     return ()=>{window.clearInterval(timer);window.removeEventListener("focus",update);};
-  },[refresh,returnedSession,busy]);
-
-  const startCheckout=async(priceId:string)=>{
-    if(busy)return;
-    setBusy(true);setError("");
-    try{
-      if(attempt.current?.priceId!==priceId)attempt.current=readCheckoutAttempt(priceId);
-      // A hung network request must not keep "Opening Stripe…" indefinitely.
-      const controller=new AbortController();
-      const timeout=window.setTimeout(()=>controller.abort(),20000);
-      let response:Response;
-      try{
-        response=await fetch("/api/billing/checkout",{method:"POST",
-          credentials:"same-origin",headers:{"Content-Type":"application/json"},signal:controller.signal,
-          body:JSON.stringify({priceId,checkoutAttemptId:attempt.current.id,locale}),
-        });
-      }finally{window.clearTimeout(timeout);}
-      const result=await response.json() as {url?:string;error?:string;code?:string};
-      if(result.code==="CHECKOUT_ATTEMPT_EXPIRED"){
-        attempt.current=null;
-        try{sessionStorage.removeItem(ATTEMPT_KEY);}catch{/* no-op */}
-      }
-      if(!response.ok||!result.url)throw new Error(result.error??"Checkout is unavailable.");
-      window.location.assign(safeStripeDestination(result.url,"checkout.stripe.com"));
-    }catch(cause){setError(cause instanceof Error && cause.name==="AbortError"
-      ?"Stripe Checkout request timed out. Recheck subscription status before retrying this attempt."
-      :cause instanceof Error?cause.message:"Checkout unavailable.");setBusy(false);}
-  };
+  },[refresh,returnedSession,busy,returnState,verification?.subscriptionActive]);
 
   const manageSubscription=async()=>{
     if(busy)return;
@@ -152,85 +120,117 @@ export default function BuilderBillingClient({locale}:{locale:string}){
     }catch(cause){setError(cause instanceof Error?cause.message:"Billing management unavailable.");setBusy(false);}
   };
 
-  const passed=!verificationUnavailable&&verification?builderFlowPassed(verification):false;
+  const passed=!verificationUnavailable&&verification?builderFlowPassed(verification,verification.mode==="live"?"live":"test")&&Boolean(verification.currentPackageKey):false;
   const subscribed=!verificationUnavailable&&verification?.subscriptionActive===true;
+  // Free is confirmed by the independently authenticated platform ledger,
+  // not by Stripe availability. Known paid access or a checkout return still
+  // supersedes Free presentation until reconciliation.
+  const freeStatus=verification?.subscriptionActive===true||returnState==="success"?null:ledgerFreeStatus;
   const isLoading=!verification&&!verificationUnavailable;
+  const offerFor=(key:BuilderFreeCheckoutOffer["key"])=>freeCheckoutOfferFor({offers:plans?.freeCheckoutOffers,key,
+    verifiedMode:verification?.mode,offerMode:plans?.checkoutMode,subscriptionActive:subscribed,returnPending:returnState==="success",
+    loading:isLoading||refreshing||!plans,unavailable:verificationUnavailable||plansError});
+  const freeCheckoutOffers=(["basic","intermediate","advanced"] as const).map(offerFor).filter((offer):offer is BuilderFreeCheckoutOffer=>offer!==null);
+  const choosePackage=async(offer:BuilderFreeCheckoutOffer)=>{
+    const authorized=offerFor(offer.key);
+    if(!authorized||authorized.priceId!==offer.priceId||authorized.action!==offer.action||checkoutLock.current||refreshLock.current||busy)return;
+    if(checkoutAttempt.current&&checkoutAttempt.current.priceId!==offer.priceId&&!offer.pendingAttemptId)return;
+    if(authorized.pendingAttemptId!==offer.pendingAttemptId)return;
+    checkoutLock.current=true;setBusy(true);setCheckoutMessage("");
+    try{
+      // One stable identity per attempted selection in this mounted page. The
+      // shared server reservation gate owns cross-tab and reload recovery.
+      if(checkoutAttempt.current&&(checkoutAttempt.current.priceId!==offer.priceId||
+        (offer.action==="replace"&&checkoutAttempt.current.id===offer.pendingAttemptId)))checkoutAttempt.current=null;
+      checkoutAttempt.current??={priceId:offer.priceId,id:crypto.randomUUID()};
+      setAttemptPrice(offer.priceId);
+      const response=await fetch("/api/billing/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({priceId:offer.priceId,checkoutAttemptId:checkoutAttempt.current.id,locale,
+          ...(offer.action==="switch"?{replacePendingAttemptId:offer.pendingAttemptId}:{})})});
+      const data=await response.json() as {url?:unknown;code?:string};
+      if(!response.ok){
+        if(response.status===409){setCheckoutMessage("Checkout needs verification. Refresh billing before retrying; do not pay again if payment was completed.");return;}
+        throw Error("CHECKOUT_OUTCOME_UNCONFIRMED");
+      }
+      const destination=trustedStripeCheckoutUrl(data.url);
+      if(!destination)throw Error("UNTRUSTED_CHECKOUT_URL");
+      window.location.assign(destination);
+      return;
+    }catch{setCheckoutMessage("Checkout outcome not confirmed. Retry this same selection or refresh billing to check the existing attempt. Do not start another payment.");}
+    finally{checkoutLock.current=false;setBusy(false);}
+  };
 
-  return <div className="mt-2 space-y-2.5 pb-4">
-    <p className="text-xs opacity-70">Purchases are separate from subscriptions.</p>
+  const pendingAttemptId=freeCheckoutOffers.find(o=>o.pendingAttemptId)?.pendingAttemptId;
+  const cancelCheckout=async()=>{
+    if(!pendingAttemptId||checkoutLock.current||refreshLock.current||busy)return;
+    checkoutLock.current=true;setBusy(true);setCheckoutMessage("");
+    try{
+      const response=await fetch("/api/billing/checkout",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"cancel",checkoutAttemptId:pendingAttemptId})});
+      const data=await response.json() as {cancelled?:boolean};
+      if(!response.ok||data.cancelled!==true)throw Error("CHECKOUT_CANCEL_UNCONFIRMED");
+      checkoutAttempt.current=null;setAttemptPrice(null);
+      // Re-enter the billing page so the canonical Free activation can run.
+      window.location.replace(window.location.pathname);
+    }catch{setCheckoutMessage("Cancellation could not be confirmed. Refresh billing; do not pay again if payment was completed.");}
+    finally{checkoutLock.current=false;setBusy(false);}
+  };
 
-    {error&&<div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm">{error}</div>}
+  return <div className="mt-3 space-y-2 pb-4">
 
-    {returnState==="success"&&<div role="status" className={`rounded-md border px-3 py-2 text-sm ${passed?"border-emerald-500/40 bg-emerald-500/10":"border-amber-500/40 bg-amber-500/10"}`}>
+    {error&&<div role="alert" className="rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-sm">{error}</div>}
+
+    {returnState==="success"&&<div role="status" className={`rounded-md border px-2 py-1.5 text-sm ${passed?"border-emerald-500/40 bg-emerald-500/10":"border-amber-500/40 bg-amber-500/10"}`}>
       <strong>{passed?"Stripe confirmed this subscription and its access.":"Returned from Stripe — verifying on the server."}</strong>
       <p className="mt-1 opacity-80">{passed?"The payment session, webhook, owned subscription, and subscription-backed AI grants all agree.":
-        verification?.checkoutReturn==="paid_unreconciled"?"Stripe confirms this payment. The webhook or subscription record has not finished reconciling. Do not pay again; recheck or inspect webhook delivery.":"A success redirect alone is not payment confirmation. We are checking the signed webhook and entitlement records."}</p>
+        verification?.checkoutReturn==="paid_unreconciled"?"Your payment is confirmed. We are updating your subscription. Please do not pay again.":"A success redirect alone is not payment confirmation. We are checking the signed webhook and entitlement records."}</p>
     </div>}
-    {returnState==="cancelled"&&<div role="status" className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
-      Checkout was cancelled. This page has not verified a new payment. You can safely check your status before retrying.
+    {returnState==="cancelled"&&<div role="status" className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-sm">
+      Checkout was not completed here. Resume it, switch plans, or cancel the pending checkout when available.
     </div>}
 
-    <AiCreditPacksPanel locale={locale}/>
+    {pendingAttemptId&&<div role="status" className="rounded-md border border-current/15 p-2 text-xs flex flex-wrap gap-2 items-center">
+      <span className="flex-1">An unpaid checkout is pending. You can resume, switch plans, or cancel it without a charge.</span>
+      <button type="button" disabled={busy||refreshing} onClick={()=>void cancelCheckout()} className={`${actionButton} border border-current/20`}>Cancel checkout</button>
+    </div>}
+    {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
+    <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} onManageSubscription={manageSubscription} cancellationScheduled={Boolean(verification?.cancelAtPeriodEnd||verification?.cancellationDate)} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 
-    <div className="grid items-start gap-4 md:grid-cols-2">
-      <AiCreditsPanel locale={locale}/>
-      <section aria-labelledby="builder-plan-heading" className={`${summaryCard} space-y-3 min-w-0`}>
+    <AiCreditsPanel locale={locale} onAddCredits={returnState!=="success"||subscribed?()=>setCreditPurchaseOpen(true):undefined} onFreeAccount={setLedgerFreeStatus}/>
+    {!freeStatus&&<section aria-labelledby="builder-plan-heading" className={summaryCard}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wide opacity-60">Your subscription</div>
-            <h2 id="builder-plan-heading" className="mt-1 text-base font-bold">Builder AI access</h2>
+            <h2 id="builder-plan-heading" className="text-xs font-normal">Your subscription</h2>
           </div>
-          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${subscribed?"bg-emerald-500/15 text-emerald-600 dark:text-emerald-300":"bg-slate-500/10"}`}>
+          <span className={`rounded px-1.5 py-0.5 text-xs font-normal ${subscribed?"bg-emerald-500/15 text-emerald-600 dark:text-emerald-300":"bg-slate-500/10"}`}>
             {verificationUnavailable?"Verification unavailable":isLoading?"Checking":subscribed?"Subscription active":"Not subscribed"}
           </span>
         </div>
-        {verificationUnavailable?<div role="status" className="rounded-md border border-amber-500/30 p-3 text-sm">
-          Current subscription status cannot be verified while the session authority is unavailable. No payment or cancellation is implied. Do not subscribe again; use Refresh or reconnect after the server recovers.
-        </div>:isLoading?<div role="status" className="animate-pulse rounded-md bg-slate-500/10 p-3 text-sm opacity-70">Loading verified billing information…</div>:
+        {verificationUnavailable?<div role="status" className="rounded-md border border-amber-500/30 p-2 text-xs">
+          Subscription status unavailable. Do not subscribe again until verified.
+          <button type="button" disabled={refreshing} onClick={()=>void refresh(returnedSession)} className={`${actionButton} ml-2 border border-current/20`}>Retry</button>
+        </div>:isLoading?<div role="status" className="grid gap-2 border border-current/10 rounded-md p-2 text-xs"><ZoeBuildSkeleton /><span>Loading billing…</span></div>:
           subscribed?<div className="space-y-2.5">
-            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3">
-              <div className="font-semibold">Your Builder subscription is active</div>
-              <p className="mt-2 text-sm opacity-75">Stripe status: {verification.subscriptionStatus??"active"}</p>
-              {verification.currentPeriodEnd&&<p className="mt-1 text-sm opacity-75">Current Stripe period ends: {new Date(verification.currentPeriodEnd).toLocaleDateString(locale)}</p>}
+            <div className="space-y-1 text-xs">
+              <p className="opacity-75">Stripe status: {verification.subscriptionStatus??"active"}</p>
+              {verification.currentPeriodEnd&&<p className="mt-1 text-sm opacity-75">Period ends: {new Date(verification.currentPeriodEnd).toLocaleDateString(locale)}</p>}
               {(verification.cancelAtPeriodEnd||verification.cancellationDate)&&<p className="mt-2 text-sm font-semibold text-amber-700 dark:text-amber-300">Cancellation scheduled by Stripe{verification.cancellationDate?` for ${new Date(verification.cancellationDate).toLocaleDateString(locale)}`:" at period end"}. No future renewal is shown.</p>}
-              {verification.nextBillingDate&&verification.nextBillingAmountMinor!==null&&verification.nextBillingAmountMinor!==undefined&&verification.nextBillingCurrency&&<p className="mt-1 text-sm opacity-75">Stripe upcoming invoice estimate: {formatBuilderBillingAmount(locale,verification.nextBillingCurrency,verification.nextBillingAmountMinor)} on {new Date(verification.nextBillingDate).toLocaleDateString(locale)}</p>}
-              {!verification.cancelAtPeriodEnd&&!verification.nextBillingDate&&<p className="mt-1 text-xs opacity-65">Upcoming invoice not available from Stripe. Check the billing portal for the latest billing schedule.</p>}
+              {verification.nextBillingDate&&verification.nextBillingAmountMinor!==null&&verification.nextBillingAmountMinor!==undefined&&verification.nextBillingCurrency&&<p className="mt-1 text-sm opacity-75">Estimated next payment: {formatBuilderBillingAmount(locale,verification.nextBillingCurrency,verification.nextBillingAmountMinor)} on {new Date(verification.nextBillingDate).toLocaleDateString(locale)}</p>}
+              {!verification.cancelAtPeriodEnd&&!verification.nextBillingDate&&<p className="mt-1 text-xs opacity-65">Next invoice unavailable. Check the billing portal.</p>}
             </div>
-            <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} w-full bg-slate-950 text-white dark:bg-white dark:text-slate-950`}>
-              Manage subscription <span aria-hidden="true" className="ml-2">↗</span>
+            <button type="button" disabled={busy} onClick={manageSubscription} className={`${actionButton} border border-current/20`}>
+              Manage billing <span aria-hidden="true" className="ml-2">↗</span>
             </button>
-          </div>:<div className="space-y-2.5">
-            {plansError&&<div role="status" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">
-              Stripe plans could not be loaded. Check the server's Stripe key and approved Builder price IDs; no purchase was started.
-            </div>}
-            {verification?.mode==="missing"&&<div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">
-              The platform Stripe key is missing or invalid on this server. Checkout is unavailable until it is configured.
-            </div>}
-            {verification?.mode==="live"&&<div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm font-medium">
-              Live Stripe mode: subscribing here would initiate a real payment, not a sandbox test.
-            </div>}
-            {(!plans?.plans.length)?<p className="rounded-md border border-dashed border-current/20 p-3 text-sm opacity-70">No verified Builder subscription plans are available.</p>:
-              <div className="grid gap-2">{plans.plans.map(plan=><article key={plan.priceId} className="rounded-lg border border-current/15 p-3">
-                <div className="text-sm font-semibold">{plan.label}</div>
-                <div className="mt-2 text-lg font-bold">{formatBuilderBillingAmount(locale,plan.currency,plan.unitAmountMinor)}</div>
-                <p className="mt-1 text-xs opacity-65">Every {plan.intervalCount>1?`${plan.intervalCount} `:""}{plan.interval}{plan.intervalCount>1?"s":""}</p>
-                <button type="button" disabled={busy||!verification||verificationUnavailable||verification.mode==="missing"} onClick={()=>startCheckout(plan.priceId)}
-                  className={`${actionButton} mt-3 w-full bg-slate-950 text-white dark:bg-white dark:text-slate-950`}>
-                  {busy?"Opening Stripe…":verification?.mode==="live"?"Subscribe · Live payment":"Continue to Stripe test Checkout"}
-                  {!busy&&<span aria-hidden="true" className="ml-2">↗</span>}
-                </button>
-              </article>)}</div>}
-          </div>}
-        <details className="rounded-md border border-current/10 p-2.5 text-xs leading-relaxed opacity-75" aria-label="Builder plan benefits and limitations">
-          <summary className="cursor-pointer text-sm font-semibold opacity-100">What's included in the subscription?</summary>
+          </div>:null}
+        <details className="text-xs leading-relaxed opacity-75" aria-label="Builder plan benefits and limitations">
+          <summary className="cursor-pointer text-xs font-normal opacity-100">Subscription details</summary>
           <div className="mt-2 space-y-2">
-            <p>Your verified Builder AI subscription controls generation and source-editing access. Each entitlement can be revoked independently.</p>
-            <p>AI usage credits are separate. This plan does not promise included credits, unlimited generation, custom domains, databases, or advanced publishing features.</p>
-            <p>Pro capabilities appear only after they are implemented and authorized. Platform billing is separate from payments accepted by sites you build.</p>
+            <p>Your subscription determines which features and monthly allowances are included.</p>
+            <p>AI usage consumes credits. Additional credits can be purchased when available.</p>
+            <p>Payments accepted by your published websites are separate from your ZoeBuild subscription.</p>
           </div>
         </details>
-      </section>
-
-    </div>
+    </section>}
+    {(returnState!=="success"||subscribed)&&<AiCreditPacksPanel locale={locale} open={creditPurchaseOpen} onOpen={()=>setCreditPurchaseOpen(true)} onDismiss={()=>setCreditPurchaseOpen(false)}/>}
   </div>;
 }

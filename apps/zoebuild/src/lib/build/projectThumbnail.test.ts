@@ -1,6 +1,7 @@
 import { beforeEach,describe,expect,it,vi } from "vitest";
 const mocks=vi.hoisted(()=>({owner:vi.fn(),find:vi.fn(),read:vi.fn(),put:vi.fn(),replace:vi.fn(),runner:vi.fn()}));
 vi.mock("server-only",()=>({}));
+vi.mock("./projectThumbnailWrite",()=>({withOwnedThumbnailWrite:async(_client:unknown,_scope:unknown,_sha:string,write:()=>Promise<void>)=>write()}));
 vi.mock("./currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:mocks.owner}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildProject:{findFirst:mocks.find}}}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ThumbnailStore:()=>({read:mocks.read,putIfAbsent:mocks.put,replace:mocks.replace})}));
@@ -61,6 +62,12 @@ describe("thumbnail lifecycle",()=>{
     expect(display).toMatchObject({version:2,bytes:jpeg,capturing:false});
     expect(mocks.read.mock.calls.map(call=>call[0])).toEqual([3,2].map(sourceVersion=>thumbnailKey({userId:"owner_a",buildProjectId:project,sourceVersion})));
     expect(mocks.runner).not.toHaveBeenCalled();
+  });
+  it("skips a corrupt JPEG without masking store errors",async()=>{
+    mocks.read.mockResolvedValueOnce(Buffer.from("not a jpeg")).mockResolvedValueOnce(jpeg);
+    expect(await readProjectThumbnailDisplay(req,project,3)).toMatchObject({version:2,bytes:jpeg});
+    mocks.read.mockRejectedValueOnce(new Error("store unavailable"));
+    await expect(readProjectThumbnailDisplay(req,project,3)).rejects.toThrow("store unavailable");
   });
   it("bounds a missing-image search to four keys and refuses direct historical access",async()=>{
     mocks.find.mockResolvedValue({codeProject:{currentVersion:9}});

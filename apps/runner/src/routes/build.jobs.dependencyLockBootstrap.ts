@@ -20,7 +20,8 @@ export const executeBuildDependencyLockBootstrapRoute: RequestHandler = async (
   res,
 ) => {
   try {
-    const request = parseTrustedBuildJobRequest(req.body);
+    const actorKey = getRequiredActorKey(req);
+    const request = parseTrustedBuildJobRequest(req.body, process.env.RUNNER_EXECUTION_POOL === "zoebuild" && /^u:[a-f0-9]{64}$/.test(actorKey));
 
     if (request.operation !== "dependency-lock-bootstrap") {
       return res.status(409).json({
@@ -31,7 +32,6 @@ export const executeBuildDependencyLockBootstrapRoute: RequestHandler = async (
 
     // Actor + the complete validated job define the in-flight identity. Never
     // coalesce different owners, source revisions, or dependency manifests.
-    const actorKey = getRequiredActorKey(req);
     const requestKey = createHash("sha256")
       .update(actorKey).update("\0").update(JSON.stringify(request))
       .digest("hex");

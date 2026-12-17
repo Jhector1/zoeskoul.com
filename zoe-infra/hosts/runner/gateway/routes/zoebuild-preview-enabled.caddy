@@ -1,0 +1,16 @@
+@zoebuild_native_preview header_regexp native_preview_host Host ^p-[a-z2-7]{2,50}-[a-f0-9]{10}\.zoebuild\.site$
+handle @zoebuild_native_preview {
+    request_body {
+        max_size 256KB
+    }
+    reverse_proxy 10.203.1.1:33005 {
+        header_up -X-ZoeBuild-Edge-Auth
+        header_up -X-ZoeBuild-Edge-IP
+        header_up -X-ZoeBuild-Buyer-IP
+        header_up -X-ZoeBuild-Buyer-IP-Timestamp
+        header_up -X-ZoeBuild-Buyer-IP-Signature
+        header_up X-ZoeBuild-Edge-Auth {$ZOEBUILD_NATIVE_PREVIEW_EDGE_SHARED_SECRET}
+        header_up X-ZoeBuild-Edge-IP {client_ip}
+        header_up Host {http.request.host}
+    }
+}

@@ -4,12 +4,15 @@
 export type BuilderSandboxMode = "test" | "live" | "missing";
 export type BuilderCheckoutReturnState = "not_checked" | "verified" | "paid_unreconciled" | "pending" | "invalid" | "unavailable";
 
+export type BuilderCurrentPackageKey = "basic" | "intermediate" | "advanced";
+
 export type BuilderBillingEvidence = Readonly<{
   mode: BuilderSandboxMode;
   planConfigured: boolean;
   customerLinked: boolean;
   subscriptionRecorded: boolean;
   subscriptionActive: boolean;
+  currentPackageKey?: BuilderCurrentPackageKey | null;
   subscriptionStatus: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
@@ -39,21 +42,21 @@ export function builderSandboxMode(secret: string | null | undefined): BuilderSa
   return "missing";
 }
 
-export function builderBillingFlowChecks(e: BuilderBillingEvidence): readonly BuilderFlowCheck[] {
+export function builderBillingFlowChecks(e: BuilderBillingEvidence, expectedMode: "test"|"live" = "test"): readonly BuilderFlowCheck[] {
   return [
-    {id:"setup",label:"Test environment",state:e.mode !== "test" || !e.planConfigured ? "blocked" : "passed",
-      detail:e.mode === "live" ? "Live Stripe key detected. Use a separate test environment for acceptance." :
+    {id:"setup",label:expectedMode==="live"?"Production environment":"Test environment",state:e.mode !== expectedMode || !e.planConfigured ? "blocked" : "passed",
+      detail:e.mode === "live" ? (expectedMode==="live"?"Live Stripe mode and Builder price mapping must agree.":"Live Stripe key detected. Use a separate test environment for acceptance.") :
         e.mode === "missing" ? "Platform Stripe key is missing or invalid." :
         e.planConfigured ? "Stripe test mode and Builder price mapping are present." : "No Builder subscription prices configured."},
     {id:"checkout",label:"Checkout payment",state:e.checkoutReturn === "verified" || e.checkoutReturn === "paid_unreconciled" ? "passed" : e.checkoutReturn === "invalid" ? "blocked" : "pending",
       detail:e.checkoutReturn === "verified" ? "Stripe confirms payment and the matching Builder subscription is recorded." :
         e.checkoutReturn === "paid_unreconciled" ? (e.webhookProcessed && e.subscriptionActive && e.customerLinked
-          ? "Stripe confirms the historical test payment. Its customer-owned Builder subscription and signed webhook are now reconciled."
+          ? "Stripe confirms the historical payment. Its customer-owned Builder subscription and signed webhook are now reconciled."
           : "Stripe confirms payment for this account; webhook or subscription reconciliation is still pending. Do not pay again.") :
         e.checkoutReturn === "invalid" ? "Stripe Checkout session did not match your account, product, or payment." :
         e.checkoutReturn === "unavailable" ? "Stripe verification is unavailable. Recheck without retrying payment." :
         e.checkoutReturn === "pending" ? "Stripe returned, but the Checkout/session record is still settling." :
-        "Complete a test Checkout to verify the exact payment session."},
+        expectedMode==="live"?"Complete Checkout to verify the exact payment session.":"Complete a test Checkout to verify the exact payment session."},
     {id:"webhook",label:"Webhook reconciliation",state:e.webhookProcessed ? "passed" : "pending",
       detail:e.webhookProcessed ? "A subscription event was processed in the canonical webhook ledger." : "No processed webhook evidence for this Builder subscription yet."},
     {id:"subscription",label:"Subscription in platform DB",state:e.subscriptionActive && e.customerLinked ? "passed" : "pending",
@@ -65,8 +68,8 @@ export function builderBillingFlowChecks(e: BuilderBillingEvidence): readonly Bu
   ];
 }
 
-export function builderFlowPassed(e: BuilderBillingEvidence): boolean {
-  return builderBillingFlowChecks(e).every(c => c.state === "passed");
+export function builderFlowPassed(e: BuilderBillingEvidence, expectedMode: "test"|"live" = "test"): boolean {
+  return builderBillingFlowChecks(e,expectedMode).every(c => c.state === "passed");
 }
 
 /** Correlates a Stripe Checkout return with this authenticated user and

@@ -1,6 +1,7 @@
 "use client";
 
 import styles from "./HistoryPreviewTransition.module.css";
+import { ZoeBuildSkeleton } from "@/components/builder/ZoeBuildSkeleton";
 import { historyPreviewTransitionCopy } from "@/lib/build/historyPreviewTransitionCopy";
 
 export default function HistoryPreviewTransition(props: Readonly<{
@@ -20,7 +21,7 @@ export default function HistoryPreviewTransition(props: Readonly<{
   return <div className={styles.overlay} role="status" aria-live="polite"
     aria-busy={!actionableFailure} data-testid="zoebuild-history-switch-overlay">
     <div className={styles.content}>
-      {!actionableFailure ? <span className={styles.spinner} aria-hidden="true" /> : null}
+      {!actionableFailure ? <ZoeBuildSkeleton /> : null}
       <h3>{copy.title}</h3>
       <p>{copy.description}</p>
       {actionableFailure ? <div className={styles.actions}>

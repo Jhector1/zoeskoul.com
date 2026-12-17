@@ -52,13 +52,13 @@ describe(
         expect(
           composer,
         ).toContain(
-          'tip="Add media"',
+          'tip="Add files"',
         );
 
         expect(
           composer,
         ).toContain(
-          'tip="Record voice"',
+          'tip={isHome?"Record voice":"Voice attachments are not supported in the editor yet"}',
         );
 
         expect(
@@ -75,7 +75,7 @@ describe(
         expect(
           composer,
         ).toContain(
-          'aria-label="Add media"',
+          'aria-label="Add files"',
         );
 
         expect(

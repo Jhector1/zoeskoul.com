@@ -17,6 +17,7 @@ export type DurableTanstackResource = Readonly<{
   runId: string;
   workspaceDir: string | null;
   containerId: string | null;
+  browserContainerId?: string | null;
   updatedAt: number;
 }>;
 
@@ -32,7 +33,9 @@ function safeWorkspace(workspaceRoot: string, candidate: string | null) {
 function validate(workspaceRoot: string, record: DurableTanstackResource) {
   if (record.version !== 1 || !RUN_ID.test(record.runId) ||
       !Number.isSafeInteger(record.updatedAt) || record.updatedAt < 1 ||
-      (record.containerId !== null && !DOCKER_ID.test(record.containerId))) {
+      (record.containerId !== null && (typeof record.containerId !== "string" || !DOCKER_ID.test(record.containerId))) ||
+      (record.browserContainerId != null && (typeof record.browserContainerId !== "string" ||
+        !DOCKER_ID.test(record.browserContainerId) || record.browserContainerId === record.containerId))) {
     throw new Error("Invalid TanStack recovery journal record.");
   }
   safeWorkspace(workspaceRoot, record.workspaceDir);
@@ -68,7 +71,7 @@ export function createTanstackRecoveryJournal(workspaceRoot: string) {
   return {
     runId,
     get current() { return record; },
-    async write(update: Partial<Pick<DurableTanstackResource,"workspaceDir" | "containerId">> = {}) {
+    async write(update: Partial<Pick<DurableTanstackResource,"workspaceDir" | "containerId" | "browserContainerId">> = {}) {
       const next: DurableTanstackResource = { ...record, ...update, updatedAt: Date.now() };
       validate(workspaceRoot, next);
       const root = await privateRoot(workspaceRoot, true);
@@ -87,7 +90,7 @@ export function createTanstackRecoveryJournal(workspaceRoot: string) {
       }
     },
     async clear() {
-      if (record.workspaceDir || record.containerId)
+      if (record.workspaceDir || record.containerId || record.browserContainerId)
         throw new Error("Cannot discard live TanStack recovery identity.");
       const root = await privateRoot(workspaceRoot, false);
       if (!root) return;

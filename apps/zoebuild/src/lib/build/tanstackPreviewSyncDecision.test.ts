@@ -27,7 +27,8 @@ describe("TanStack immutable preview decision", () => {
   });
   it("does not serialize workspace data for native start or update",()=>{
     const browser=readFileSync(new URL("./reactPreviewDevelopmentBrowserSession.ts",import.meta.url),"utf8");
-    expect(browser).toContain("body: JSON.stringify({ sourceVersion, ...extra })");
+    expect(browser).toContain("body: JSON.stringify({ sourceVersion })");
+    expect(browser).not.toContain("body: JSON.stringify({ sourceVersion, ...extra })");
     expect(browser).toContain("/development/start");
     expect(browser).toContain("/development/update");
     expect(browser).not.toContain("startingWorkspace");
@@ -38,7 +39,7 @@ describe("TanStack immutable preview decision", () => {
     // Legacy React/Vite UI gating must not be reintroduced to appease a
     // source-string test after the TanStack-only cutover.
     expect(shell).not.toContain('props.project.stackId === "react-vite-v1" ? (');
-    expect(shell).toContain('const fullStackPreview: RemoteWebPreviewDescriptor = reactPreviewEnabled');
+    expect(shell).toContain('const fullStackPreview: RemoteWebPreviewDescriptor = initialStarterPending');
     expect(shell).toContain("confirmedSourceVersion !== previewSourceVersion");
   });
 });

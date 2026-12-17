@@ -41,6 +41,7 @@ const STARTUP_DETAIL_STAGES = [
   "dependency_copy", "detached_attestation", "staging_cleanup",
   "transport_retire", "container_remove", "workspace_reclaim", "cleanup_journal",
   "native_source_authority", "native_runtime_identity", "native_source_recheck", "native_prior_lease_retire",
+  "native_prisma_client_prepare", "native_database_readiness",
 ] as const;
 type StartupDetailStage = typeof STARTUP_DETAIL_STAGES[number];
 
@@ -82,6 +83,7 @@ export class PreviewObservability {
   private transportRequestsFailed=0;
   private readinessTransportFailures=0;
   private readonly transportFailureStages:Record<string,number>={};
+  private readonly developmentRouteFailures={stale:0,database:0,transport:0};
   private cleanupAttempts = 0;
   private cleanupFailures = 0;
   private readonly dependencyLayerLookups: Record<DependencyLayerLookupOutcome, number> = {
@@ -247,6 +249,10 @@ export class PreviewObservability {
     };
   }
 
+  recordDevelopmentRouteFailure(kind:"stale"|"database"|"transport") {
+    this.developmentRouteFailures[kind]++;
+  }
+
   observeViteUpstream(durationMs: number) {
     this.observe("vite_upstream", durationMs);
   }
@@ -292,6 +298,7 @@ export class PreviewObservability {
         readinessFailures:this.readinessTransportFailures,
         failureStages:{...this.transportFailureStages},
       },
+      developmentRouteFailures:{...this.developmentRouteFailures},
       cleanup: { attempts: this.cleanupAttempts, failures: this.cleanupFailures },
       dependencyLayers: {
         lookups: { ...this.dependencyLayerLookups },

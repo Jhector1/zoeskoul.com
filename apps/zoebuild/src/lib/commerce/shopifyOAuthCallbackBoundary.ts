@@ -16,24 +16,29 @@ export type ShopifyOAuthScope = Readonly<{
   environment: "test" | "live";
   shopHostname: string;
   redirectUri: string;
+  ownerId: string;
+  applicationId: string;
+  requestedScopes: readonly string[];
 }>;
+
+export type ShopifyOAuthCallbackFailure = "invalid-input" | "duplicate-parameters" | "missing-parameter" | "invalid-hmac" | "invalid-fields" | "timestamp-window" | "browser-or-scope" | "state-consume";
 
 export class ShopifyOAuthCallbackError extends Error {
   readonly code = "SHOPIFY_OAUTH_CALLBACK_REJECTED" as const;
-  constructor() {
+  constructor(readonly reason: ShopifyOAuthCallbackFailure = "invalid-input") {
     super("Shopify authorization callback could not be verified.");
     this.name = "ShopifyOAuthCallbackError";
   }
 }
 
-function reject(): never { throw new ShopifyOAuthCallbackError(); }
+function reject(reason: ShopifyOAuthCallbackFailure = "invalid-input"): never { throw new ShopifyOAuthCallbackError(reason); }
 function digest(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 function validatedScope(scope: ShopifyOAuthScope): ShopifyOAuthScope {
   if (!scope.buildProjectId.trim() || !scope.storeId.trim() ||
       (scope.environment !== "test" && scope.environment !== "live") ||
-      !HOST.test(scope.shopHostname)) reject();
+      !HOST.test(scope.shopHostname) || !scope.ownerId?.trim() || !scope.applicationId?.trim() || !Array.isArray(scope.requestedScopes) || !scope.requestedScopes.length || new Set(scope.requestedScopes).size!==scope.requestedScopes.length) reject();
   let url: URL;
   try { url = new URL(scope.redirectUri); } catch { return reject(); }
   if (url.protocol !== "https:" || url.username || url.password ||
@@ -76,6 +81,7 @@ export async function beginShopifyOAuthState(
       environment: scope.environment,
       shopHostname: scope.shopHostname,
       redirectUri: scope.redirectUri,
+      ownerId:scope.ownerId, applicationId:scope.applicationId, requestedScopes:[...scope.requestedScopes],
       expiresAt: new Date(now.getTime() + COOKIE_MAX_AGE_SECONDS * 1000),
     },
   });
@@ -84,20 +90,20 @@ export async function beginShopifyOAuthState(
 
 function singleton(params: URLSearchParams, name: string): string {
   const all = params.getAll(name);
-  if (all.length !== 1 || !all[0]) reject();
+  if (all.length !== 1 || !all[0]) reject("missing-parameter");
   return all[0];
 }
 
 /** Verifies Shopify's OAuth query HMAC (not its separate webhook/app-proxy signatures). */
-function verifiedCallbackParams(callbackUrl: string, clientSecret: string, now: Date) {
+function verifiedShopifyQuery(callbackUrl: string, clientSecret: string, now: Date) {
   if (callbackUrl.length > 8192 || !clientSecret || !Number.isFinite(now.getTime())) reject();
   let url: URL;
   try { url = new URL(callbackUrl); } catch { return reject(); }
   const params = url.searchParams;
   const names = [...params.keys()];
-  if (new Set(names).size !== names.length || names.includes("signature")) reject();
+  if (new Set(names).size !== names.length || names.includes("signature")) reject("duplicate-parameters");
   const supplied = singleton(params, "hmac");
-  if (!/^[a-fA-F0-9]{64}$/.test(supplied)) reject();
+  if (!/^[a-fA-F0-9]{64}$/.test(supplied)) reject("invalid-hmac");
   const signed = [...params.entries()]
     .filter(([name]) => name !== "hmac")
     .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
@@ -105,16 +111,25 @@ function verifiedCallbackParams(callbackUrl: string, clientSecret: string, now: 
     .join("&");
   const expected = createHmac("sha256", clientSecret).update(signed).digest();
   const actual = Buffer.from(supplied, "hex");
-  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) reject();
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) reject("invalid-hmac");
   const shop = singleton(params, "shop");
-  const state = singleton(params, "state");
-  const code = singleton(params, "code");
   const timestamp = singleton(params, "timestamp");
-  if (!HOST.test(shop) || !NONCE.test(state) || code.length > 4096 ||
-      !/^\d{10,11}$/.test(timestamp)) reject();
+  if (!HOST.test(shop) ||
+      !/^\d{10,11}$/.test(timestamp)) reject("invalid-fields");
   const timestampMs = Number(timestamp) * 1000;
-  if (!Number.isSafeInteger(timestampMs) || Math.abs(now.getTime() - timestampMs) > MAX_AGE_MS) reject();
-  return { url, shop, state, code };
+  if (!Number.isSafeInteger(timestampMs) || Math.abs(now.getTime() - timestampMs) > MAX_AGE_MS) reject("timestamp-window");
+  return { url, shop };
+}
+export function verifyShopifyInstallationRequest(url: string, secret: string, now = new Date()): string {
+  const verified=verifiedShopifyQuery(url,secret,now);
+  if(verified.url.searchParams.has("code")||verified.url.searchParams.has("state"))reject("invalid-fields");
+  return verified.shop;
+}
+function verifiedCallbackParams(callbackUrl:string,clientSecret:string,now:Date){
+  const verified=verifiedShopifyQuery(callbackUrl,clientSecret,now);
+  const state=singleton(verified.url.searchParams,"state"),code=singleton(verified.url.searchParams,"code");
+  if(!NONCE.test(state)||code.length>4096)reject("invalid-fields");
+  return {...verified,state,code};
 }
 
 /** Consumes the nonce exactly once using a conditional SQL update. */
@@ -133,7 +148,7 @@ export async function verifyAndConsumeShopifyOAuthCallback(
   const verified = verifiedCallbackParams(input.callbackUrl, input.clientSecret, now);
   if (verified.url.origin + verified.url.pathname !== scope.redirectUri ||
       verified.shop !== scope.shopHostname ||
-      !input.browserBinding || !NONCE.test(input.browserBinding)) reject();
+      !input.browserBinding || !NONCE.test(input.browserBinding)) reject("browser-or-scope");
   const updated = await client.commerceProviderOAuthState.updateMany({
     where: {
       stateHash: digest(verified.state),
@@ -144,12 +159,13 @@ export async function verifyAndConsumeShopifyOAuthCallback(
       environment: scope.environment,
       shopHostname: scope.shopHostname,
       redirectUri: scope.redirectUri,
+      ownerId:scope.ownerId, applicationId:scope.applicationId, requestedScopes:{equals:[...scope.requestedScopes]},
       consumedAt: null,
       expiresAt: { gt: now },
     },
     data: { consumedAt: now },
   });
-  if (updated.count !== 1) reject();
+  if (updated.count !== 1) reject("state-consume");
   return {
     store: { hostname: verified.shop, origin: `https://${verified.shop}/` },
     code: verified.code,

@@ -1,5 +1,7 @@
 "use client";
 
+import { ZoeBuildMaintenanceProvider } from "@/components/builder/ZoeBuildMaintenance";
+
 import type {
   ReactNode,
 } from "react";
@@ -10,9 +12,6 @@ import type {
 import {
   AppPreferencesProvider,
 } from "@zoeskoul/preferences/react";
-import {
-  AppThemeProvider,
-} from "@zoeskoul/platform-ui";
 
 import {
   ZoeBuildLearnerWorkspaceRuntimeProvider,
@@ -31,13 +30,11 @@ export default function Providers(props: {
         props.initialPreferences
       }
     >
-      <AppThemeProvider>
         <ZoeBuildLearnerWorkspaceRuntimeProvider
           apiOrigin={props.authApiOrigin}
         >
-          {props.children}
+          <ZoeBuildMaintenanceProvider apiOrigin={props.apiOrigin}>{props.children}</ZoeBuildMaintenanceProvider>
         </ZoeBuildLearnerWorkspaceRuntimeProvider>
-      </AppThemeProvider>
     </AppPreferencesProvider>
   );
 }

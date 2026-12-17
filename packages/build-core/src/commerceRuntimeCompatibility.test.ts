@@ -15,7 +15,7 @@ const TANSTACK_START_STACK_V1: BuildStackDefinition = {
   commands: { build: ["pnpm", "build"] },
   preview: { type: "server", port: 5173 },
   supportedCapabilities: ["backend", "payments", "commerce"],
-  deploymentAdapterId: "cloudflare-workers-v1",
+  deploymentAdapterId: "zoebuild-node-server-v1",
 };
 
 function specification(stackId = "tanstack-start-v1"): ProjectSpecification {

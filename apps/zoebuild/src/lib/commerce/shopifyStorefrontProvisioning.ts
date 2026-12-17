@@ -4,6 +4,7 @@ import type { PrismaClient } from "@zoeskoul/db";
 import { getShopifyCommerceAccessScopes } from "@zoeskoul/build-imports";
 import type { BuildSecretStore } from "@zoeskoul/platform-server/security/buildSecretStore";
 import { createShopifyStorefrontGraphql } from "./shopifyStorefrontGraphql";
+import { shopifyEffectiveAccessScopes } from "./shopifyEffectiveAccessScopes";
 
 const SHOP = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$/;
 const MAX_BYTES = 512_000;
@@ -120,7 +121,7 @@ export async function provisionShopifyStorefrontAfterOAuth(client: PrismaClient,
   if (typeof accessToken !== "string" || !accessToken.trim() ||
       accessToken.length > 4096 || /[\r\n\x00-\x1f\x7f]/.test(accessToken) ||
       !Array.isArray(scopes)) reject();
-  const handles = scopes.map((entry) => obj(entry).handle);
+  const handles = shopifyEffectiveAccessScopes(scopes.map((entry) => obj(entry).handle));
   if (!getShopifyCommerceAccessScopes().every((required) => handles.includes(required))) reject();
 
   // Verify Shopify itself accepts the issued Storefront token before saving it.

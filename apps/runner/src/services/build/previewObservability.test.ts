@@ -145,6 +145,18 @@ describe("ZoeBuild preview observability", () => {
     expect(JSON.stringify(metrics.snapshot())).not.toContain("private path");
   });
 
+  it("attributes private Prisma preparation and database readiness without leaking errors", async()=>{
+    let now=0; const metrics=new PreviewObservability(()=>now);
+    await metrics.measureStartupDetail("native_prisma_client_prepare",async()=>{now=21;});
+    const failure=new Error("private database credential");
+    await expect(metrics.measureStartupDetail("native_database_readiness",async()=>{now=28;throw failure;})).rejects.toBe(failure);
+    expect(metrics.snapshot().durations).toMatchObject({
+      "startup_detail.native_prisma_client_prepare.ok":{count:1,totalMs:21,maxMs:21},
+      "startup_detail.native_database_readiness.error":{count:1,totalMs:7,maxMs:7},
+    });
+    expect(JSON.stringify(metrics.snapshot())).not.toContain("private database credential");
+  });
+
   it("separates actual Docker exec creation from multiplexed transport requests",()=>{
     let now=0;const metrics=new PreviewObservability(()=>now);
     const endExec=metrics.beginDockerExec();now=2;endExec("ok");
@@ -156,5 +168,13 @@ describe("ZoeBuild preview observability", () => {
       transportRequests:{active:0,started:2,failed:1,readinessFailures:1,
         failureStages:{loopback_connection:1}},
     });
+  });
+  it("counts fixed development route failure categories without identity labels",()=>{
+    const metrics=new PreviewObservability();
+    metrics.recordDevelopmentRouteFailure("stale");
+    metrics.recordDevelopmentRouteFailure("stale");
+    metrics.recordDevelopmentRouteFailure("database");
+    metrics.recordDevelopmentRouteFailure("transport");
+    expect(metrics.snapshot().developmentRouteFailures).toEqual({stale:2,database:1,transport:1});
   });
 });

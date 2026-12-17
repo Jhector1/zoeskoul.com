@@ -8,7 +8,7 @@ const id = "preview_11111111-1111-4111-8111-111111111111";
 const document = (version:number) => ({
   previewId:id,sourceVersion:version,documentUrl:`/development/scope/${version}/`,grantIssuedAt:0,
 });
-function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEditorLifecycle>[0]["recoverAdmission"]) {
+function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEditorLifecycle>[0]["recoverAdmission"],maintenancePaused?:()=>boolean) {
   let snapshot:ReturnType<Session["snapshot"]>=null;
   let due=false;
   const controller={
@@ -22,7 +22,7 @@ function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEdito
   } satisfies Session;
   const onDocument=vi.fn(),onFailure=vi.fn(),onWaiting=vi.fn();
   const lifecycle=createDevelopmentPreviewEditorLifecycle({controller,onDocument,onFailure,onWaiting,
-    recoveryDelay:async()=>undefined,recoverAdmission});
+    recoveryDelay:async()=>undefined,recoverAdmission,maintenancePaused});
   return {controller,lifecycle,onDocument,onFailure,onWaiting,setDue:(v:boolean)=>{due=v;},setSnapshot:(v:ReturnType<typeof document>)=>{snapshot=v;}};
 }
 const flush=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
@@ -231,3 +231,18 @@ describe("Phase 4E3B saved-revision editor integration",()=>{
     expect(f.controller.close).toHaveBeenCalledOnce();
   });
 });
+
+ describe("current-head recovery during authenticated generation",()=>{
+  it("keeps healthy admission and renewal, defers a failed old-head restart, then admits only the new saved head",async()=>{
+    let paused=true;const f=make(undefined,()=>paused);f.lifecycle.savedRevision(7,true);await flush();
+    expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(7);f.setDue(true);await f.lifecycle.renewIfDue();expect(f.controller.renew).toHaveBeenCalledOnce();
+    f.controller.renew.mockRejectedValueOnce(new Error("old lease lost"));await f.lifecycle.renewIfDue();await flush();
+    expect(f.controller.restart).not.toHaveBeenCalled();expect(f.lifecycle.readyDocument()).toBeNull();await f.lifecycle.renewIfDue();expect(f.controller.restart).not.toHaveBeenCalled();
+    f.lifecycle.savedRevision(8,true);await flush();await flush();expect(f.controller.restart.mock.calls).toEqual([[8]]);expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(8);f.lifecycle.dispose();
+  });
+  it("resumes the same saved head only after the generation settles without a commit",async()=>{
+    let paused=true;const f=make(undefined,()=>paused);f.lifecycle.savedRevision(7,true);await flush();f.setDue(true);
+    f.controller.renew.mockRejectedValueOnce(new Error("old lease lost"));await f.lifecycle.renewIfDue();await flush();expect(f.controller.restart).not.toHaveBeenCalled();
+    paused=false;await f.lifecycle.renewIfDue();await flush();expect(f.controller.restart.mock.calls).toEqual([[7]]);expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(7);f.lifecycle.dispose();
+  });
+ });

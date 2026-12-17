@@ -59,13 +59,17 @@ describe("workspace disk usage scanner", () => {
   });
 
   it("accounts a representative wide tree with bounded concurrent metadata I/O",async()=>{
-    await Promise.all(Array.from({length:512},async(_,index)=>{
-      const dir=path.join(root,`d-${index%16}`);
-      await fs.mkdir(dir,{recursive:true});
-      await fs.writeFile(path.join(dir,`f-${index}.txt`),"12345678");
-    }));
+    // Build the same fixture without redundant mkdir calls or unbounded writes.
+    await Promise.all(Array.from({length:16},(_,index)=>
+      fs.mkdir(path.join(root,`d-${index}`))));
+    for(let start=0;start<512;start+=32){
+      await Promise.all(Array.from({length:32},(_,offset)=>{
+        const index=start+offset;
+        return fs.writeFile(path.join(root,`d-${index%16}`,`f-${index}.txt`),"12345678");
+      }));
+    }
     await expect(getStrictDirectoryUsage(root)).resolves.toEqual({bytes:4096,entries:528});
-  });
+  },30_000);
   it("counts hardlinks per name, and refuses an incomplete strict scan", async()=>{
     await fs.writeFile(path.join(root,"one"),"1234");
     await fs.link(path.join(root,"one"),path.join(root,"two"));

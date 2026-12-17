@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./zoe-generation-authority": {
+      "types": "./dist/zoeGenerationAuthority.d.ts",
+      "default": "./dist/zoeGenerationAuthority.js"
+    },
+    "./zoe-generation-ownership": {
+      "types": "./dist/zoeGenerationOwnership.d.ts",
+      "default": "./dist/zoeGenerationOwnership.js"
     }
   },
   "scripts": {

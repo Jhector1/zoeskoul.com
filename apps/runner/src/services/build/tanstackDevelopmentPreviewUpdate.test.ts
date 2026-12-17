@@ -25,12 +25,12 @@ function request(version: number, text: string, extra: readonly {path:string;con
 }
 const old = request(7,"old");
 const next = request(8,"next");
-function fixture(opts: {close?: () => Promise<void>;mode?:"immutable"|"development"} = {}) {
+function fixture(opts: {close?: () => Promise<void>;mode?:"immutable"|"development";source?:ProductionBuildJobRequestV1} = {}) {
   const registry = new SharedFullStackPreviewRegistry();
   const observability = new PreviewObservability();
   const close = vi.fn(opts.close ?? (async () => undefined));
   registry.register({id:"preview_a",mode:opts.mode ?? "development",ownerKey:"actor",
-    buildProjectId:"p",sourceVersion:7,identity:createTanstackPreviewIdentity(old,image),
+    buildProjectId:"p",sourceVersion:7,identity:createTanstackPreviewIdentity(opts.source??old,image),
     containerId:"container",basePath,createdAt:Date.now(),lastActivityAt:Date.now(),close});
   const authorize = vi.fn(async () => undefined);
   const healthy = vi.fn(async () => true);
@@ -216,4 +216,23 @@ describe("H10Q2 bounded update stage evidence", () => {
     expect(d["development_update.snapshot_publish.error"].count).toBe(1);
     expect(f.registry.get("preview_a")).toBeNull();
   });
+});
+
+
+describe("database-aware source update transaction",()=>{
+ const previous=request(7,"old",[{path:"prisma/schema.prisma",content:"unchanged"}]);
+ const subsequent=request(8,"next",[{path:"prisma/schema.prisma",content:"unchanged"}]);
+ it("prepares before writing and resumes only after exact lease and snapshot commit",async()=>{
+  const f=fixture({source:previous});const events:string[]=[];
+  const prepare=vi.fn(async()=>{events.push("suspend");return async()=>{expect(f.registry.get("preview_a")?.sourceVersion).toBe(8);expect(f.registry.developmentUpdatePending("preview_a")).toBe(true);events.push("resume");};});
+  f.authorize.mockImplementation(async()=>{events.push("authority");});
+  const result=await f.update(previous,subsequent,{databaseHandoverAvailable:()=>true,prepareDatabaseRevision:prepare,applyApprovedSource:async()=>{events.push("write");},afterCommittedLease:()=>{events.push("snapshot");}});
+  expect(result.action).toBe("updated");expect(events).toEqual(["authority","suspend","write","authority","snapshot","resume"]);
+ });
+ it("requires restart without a write if the rebind cannot be prepared",async()=>{
+  const f=fixture({source:previous});expect(await f.update(previous,subsequent,{databaseHandoverAvailable:()=>true,prepareDatabaseRevision:async()=>null})).toMatchObject({action:"restart_required",reason:"database_revision_changed"});expect(f.apply).not.toHaveBeenCalled();
+ });
+ it("quarantines and closes on post-commit resume failure",async()=>{
+  const f=fixture({source:previous});await expect(f.update(previous,subsequent,{databaseHandoverAvailable:()=>true,prepareDatabaseRevision:async()=>async()=>{throw Error("denied");}})).rejects.toMatchObject({category:"quarantined"});expect(f.close).toHaveBeenCalledOnce();expect(f.registry.get("preview_a")).toBeNull();
+ });
 });

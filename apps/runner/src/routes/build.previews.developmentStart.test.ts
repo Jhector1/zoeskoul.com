@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response, NextFunction } from "express";
 import * as admission from "../services/build/zoebuildPreviewAdmission.js";
+import { PreviewProjectDrainingError } from "../services/build/previewProjectDrainPolicy.js";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { makeTanstackDevelopmentStartRoute, parseTanstackDevelopmentStartSource } from "./build.previews.developmentStart.js";
 import type { startAdmittedTanstackDevelopmentPreview } from
@@ -30,7 +31,7 @@ function setup(overrides: Record<string, unknown> = {}) {
       await input.authorize(input.ownerKey,input.request); // after readiness
       return preview;
   });
-  const deps = {enabled:()=>true,startupEnabled:()=>{},actorKey:()=>actorKey,
+  const deps = {enabled:()=>true,actorKey:()=>actorKey,
     parse:()=>request,verifySignedLock:check,assertSavedSource:authority,
     resolveIdentity:resolve,start,...overrides};
   const handler = makeTanstackDevelopmentStartRoute(deps);
@@ -46,17 +47,22 @@ function setup(overrides: Record<string, unknown> = {}) {
   return {call,check,authority,resolve,start};
 }
 
-describe("Phase 4D private development lease startup gate",()=>{
-  it("is off by default, including when general startup is disabled",async()=>{
+// Route unit tests simulate the operator-open state, not the host filesystem.
+// The real marker implementation is independently exercised by zoebuildPreviewAdmission.test.ts.
+beforeEach(()=>{vi.spyOn(admission,"assertZoebuildPreviewAdmissionOpen").mockImplementation(()=>{});});
+afterEach(()=>{vi.restoreAllMocks();});
+
+describe("Canonical V1 private development lease startup gate",()=>{
+  it("denies startup outside the admitted execution pool",async()=>{
     const a=setup({enabled:()=>false});
     expect(await a.call()).toEqual({status:404,payload:{ok:false,code:"NOT_FOUND"}});
-    const b=setup({startupEnabled:()=>{throw Error("disabled")}});
-    expect((await b.call()).status).toBe(404);
+    expect(a.check).not.toHaveBeenCalled();
+    expect(a.authority).not.toHaveBeenCalled();
+    expect(a.resolve).not.toHaveBeenCalled();
     expect(a.start).not.toHaveBeenCalled();
-    expect(b.start).not.toHaveBeenCalled();
   });
   it("refuses managed closure before source authority and rechecks after identity resolution",async()=>{
-    const gate=vi.spyOn(admission,"assertZoebuildPreviewAdmissionOpen");
+    const gate=vi.mocked(admission.assertZoebuildPreviewAdmissionOpen);
     const closed=()=>{throw new admission.ZoebuildPreviewMaintenanceError();};
     try {
       gate.mockImplementation(closed);
@@ -88,17 +94,12 @@ describe("Phase 4D private development lease startup gate",()=>{
     expect(h.authority).not.toHaveBeenCalled();
     expect(h.start).not.toHaveBeenCalled();
   });
-  it("parses detached startup only under the separate opt-in",()=>{
+  it("parses canonical detached startup without the retired opt-in",()=>{
     const manifest=splitDetachedTanstackBuildRequest(request).request;
-    try {
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
-      expect(()=>parseTanstackDevelopmentStartSource(manifest)).toThrow("disabled");
-      expect(parseTanstackDevelopmentStartSource(request)).toEqual(request);
-      expect(()=>parseTanstackDevelopmentStartSource({...request,files:request.files.filter(file=>file.path!=="pnpm-lock.yaml")})).toThrow("non-empty pnpm-lock.yaml");
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
-      expect(parseTanstackDevelopmentStartSource(manifest)).toEqual(manifest);
-      expect(()=>parseTanstackDevelopmentStartSource({...manifest,extra:true})).toThrow();
-    } finally {vi.unstubAllEnvs();}
+    expect(parseTanstackDevelopmentStartSource(manifest)).toEqual(manifest);
+    expect(parseTanstackDevelopmentStartSource(request)).toEqual(request);
+    expect(()=>parseTanstackDevelopmentStartSource({...request,files:request.files.filter(file=>file.path!=="pnpm-lock.yaml")})).toThrow("non-empty pnpm-lock.yaml");
+    expect(()=>parseTanstackDevelopmentStartSource({...manifest,extra:true})).toThrow();
   });
   it("uses the authoritative detached read and keeps both fresh lifecycle checks",async()=>{
     const manifest=splitDetachedTanstackBuildRequest(request).request;
@@ -227,4 +228,11 @@ describe("Phase 4D private development lease startup gate",()=>{
       expect(JSON.stringify(warning.mock.calls)).not.toContain("private failure detail");
     } finally { warning.mockRestore(); }
   });
+});
+
+it("reports a project barrier as a pre-allocation retryable admission denial", async()=>{
+ const h=setup({start:async()=>{throw new PreviewProjectDrainingError(false);}});
+ expect(await h.call()).toEqual({status:503,payload:{ok:false,code:"PREVIEW_PROJECT_DRAINING"}});
+ const spoof=setup({start:async()=>{throw Object.assign(Error("private"),{code:"PREVIEW_PROJECT_DRAINING"});}});
+ expect(await spoof.call()).toEqual({status:503,payload:{ok:false,code:"DEVELOPMENT_START_UNAVAILABLE"}});
 });

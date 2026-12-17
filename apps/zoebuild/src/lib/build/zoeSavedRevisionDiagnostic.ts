@@ -27,6 +27,7 @@ export type ZoeCompilerLocation = Readonly<{code:string;path:string;line:number;
 export type ZoeSavedRevisionDiagnostic = Readonly<{
   projectId:string; version:number; state:"passed"|"failed"|"not-run";
   reason:string; message:string; runtimeState?:"passed"|"failed";
+  browserState?:"smoke-passed"|"smoke-failed"|"smoke-unavailable";
   compilerLocations?:readonly ZoeCompilerLocation[];
 }>;
 
@@ -43,7 +44,12 @@ export function readZoeSavedRevisionDiagnostic(raw: unknown, scope: ZoeDiagnosti
       (v.state !== "passed" && v.state !== "failed" && v.state !== "not-run") ||
       typeof v.reason !== "string" || !v.reason || v.reason.length > 128) return null;
   if (requireTanstackReceipt) {
-    if (typeof body.requestId !== "string" || !body.requestId || body.requestId !== v.verificationId || v.browser !== "not-run") return null;
+    if (typeof body.requestId !== "string" || !body.requestId || body.requestId !== v.verificationId) return null;
+    const runtime=v.runtimeSmoke && typeof v.runtimeSmoke==="object" ? v.runtimeSmoke as Record<string,unknown> : null;
+    if(v.browser!=="not-run" && !(runtime && runtime.artifactSha256===v.artifactSha256 && (
+      (v.browser==="smoke-passed" && runtime.state==="passed" && runtime.browserSmoke==="passed") ||
+      (v.browser==="smoke-failed" && runtime.state==="failed" && runtime.stage==="browser" && (runtime.browserDiagnostic==="BROWSER_PAGE_EXCEPTION" || runtime.browserDiagnostic==="BROWSER_HYDRATION_MISMATCH"))
+    )))return null;
     if (v.state !== "not-run" && (typeof v.snapshotSha256 !== "string" || !/^[a-f0-9]{64}$/.test(v.snapshotSha256))) return null;
     if (v.state === "passed" && (v.reason !== "runner-passed" || typeof v.artifactSha256 !== "string" || !/^[a-f0-9]{64}$/.test(v.artifactSha256))) return null;
     if (v.state === "failed" && v.reason !== "runner-build-rejected") return null;
@@ -73,12 +79,17 @@ export function readZoeSavedRevisionDiagnostic(raw: unknown, scope: ZoeDiagnosti
   return {projectId:scope.projectId,version:scope.sourceVersion,state:v.state,reason:v.reason,
     message:typeof v.message === "string" ? v.message.slice(0,2000) : "",
     ...(smoke === "passed" || smoke === "failed" ? {runtimeState:smoke} : {}),
+    ...(requireTanstackReceipt && (v.browser==="smoke-passed" || v.browser==="smoke-failed") ? {browserState:v.browser} :
+      requireTanstackReceipt && smoke==="failed" && (v.runtimeSmoke as {stage?:unknown})?.stage==="browser" ? {browserState:"smoke-unavailable" as const} : {}),
     ...(compilerLocations ? {compilerLocations} : {})};
 }
 
 export function describeZoeSavedRevisionDiagnostic(result: ZoeSavedRevisionDiagnostic): string {
   if (result.state === "not-run") return "Saved build check unavailable. A source error has not been confirmed.";
   if (result.state === "failed") return "The isolated saved build was rejected. Review the exact saved revision before repairing it.";
+  if(result.browserState==="smoke-failed")return "The saved build compiled, but an isolated home-page browser exception was observed.";
+  if(result.browserState==="smoke-unavailable")return "The saved build compiled, but isolated home-page browser verification could not finish. No browser source defect was confirmed.";
+  if(result.browserState==="smoke-passed")return "The saved build and home-page browser smoke passed. Functional interactions are not verified.";
   if (result.runtimeState === "failed") return "The saved build compiled, but its runtime HTTP check failed. Browser behavior is not verified.";
   return "The saved build passed. This does not rule out a development or browser-only error.";
 }

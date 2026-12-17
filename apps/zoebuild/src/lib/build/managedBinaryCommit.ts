@@ -16,6 +16,7 @@
 import {
   ManagedBinaryRevisionError,
   validateManagedBinaryRevision,
+  validateManagedBinaryPrevious,
   type ManagedBinaryRevision,
   type ManagedBinaryScope,
   type ServerVerifiedBinaryAsset,
@@ -69,8 +70,8 @@ export interface ManagedBinaryAtomicSourcePort<W extends ManagedWorkspace> {
   }>): Promise<ManagedBinaryCommittedRead<W> | ManagedBinaryLegacyRead<W> | null>;
 }
 
-function ensureVersion(baseVersion: number): number {
-  if (!Number.isSafeInteger(baseVersion) || baseVersion < 1 || baseVersion >= Number.MAX_SAFE_INTEGER) {
+function ensureVersion(baseVersion: number, initialBase = false): number {
+  if (!Number.isSafeInteger(baseVersion) || baseVersion < (initialBase ? 0 : 1) || baseVersion >= Number.MAX_SAFE_INTEGER) {
     throw new ManagedBinaryRevisionError("MANAGED_ATOMIC_VERSION_INVALID");
   }
   return baseVersion + 1;
@@ -92,8 +93,8 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
   port: ManagedBinaryAtomicSourcePort<W>;
 }>): Promise<Readonly<{sourceVersion: number; stagedAssets: number}>> {
-  const nextVersion = ensureVersion(input.baseVersion);
-  validateManagedBinaryRevision(input.previous, input.scope, input.baseVersion);
+  const nextVersion = ensureVersion(input.baseVersion, true);
+  validateManagedBinaryPrevious(input.previous, input.scope, input.baseVersion);
   const staged = await stageCanonicalFullIDEImages({
     scope: input.scope,
     previous: input.previous,

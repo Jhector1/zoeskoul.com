@@ -3,6 +3,7 @@ import path from "node:path";
 import { env } from "../../lib/env.js";
 import { docker } from "./dockerClient.js";
 import { clearReconciledTanstackJournals } from "../build/tanstackPreviewDurableRecovery.js";
+import { cleanupReconciledStandaloneDatabaseSockets } from "../build/standaloneDatabaseSandbox.js";
 import { removeRunnerWorkspaceWithRecovery } from "./runnerWorkspaceReclamation.js";
 import { cleanupOrphanedAdminWorkspaceVolumes } from "../execution/adminWorkspaceVolume.js";
 import { cleanupOrphanedAdminSessionNetworks } from "../execution/adminSessionNetwork.js";
@@ -148,5 +149,6 @@ export async function cleanupRunnerOrphansOnStartup() {
   await cleanupOrphanedAdminSessionNetworks();
   await cleanupOrphanedAdminWorkspaceVolumes();
   await cleanupAllRunnerWorkspaceDirs();
+  await cleanupReconciledStandaloneDatabaseSockets(env.workspaceRoot);
   await clearReconciledTanstackJournals(env.workspaceRoot);
 }

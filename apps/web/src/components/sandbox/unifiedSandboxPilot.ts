@@ -1,8 +1,10 @@
 /** Explicit, local-only opt-in. The private POST bridge is still the authority
  * on every request; this preflight never opens or transfers an environment. */
+const persistentBrowser = process.env.NEXT_PUBLIC_ZOESKOUL_LEARNING_PERSISTENT_BROWSER === "1";
 export const unifiedSandboxConfig = Object.freeze({
     apiPath: "/api/run/pty/sessions/unified", wsPrefix: "/sessions",
-    wsOrigin: "http://127.0.0.1:4317", workspaceRead: true,
+    wsOrigin: "http://127.0.0.1:4317", workspaceRead: !persistentBrowser,
+    ...(persistentBrowser ? {persistentProfile: "standard" as const} : {}),
 } as const);
 
 export function selectUnifiedSandbox(args: {values: string[]; nodeEnv?: string; kind: string;
@@ -22,7 +24,7 @@ export async function admitUnifiedSandbox(origin: string, signal: AbortSignal,
         const response = await request(unifiedSandboxConfig.apiPath, {
             method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
             headers: {"Content-Type": "application/json"}, signal,
-            body: JSON.stringify({action: "status", windowId}),
+            body: JSON.stringify({action: "status", windowId, ...(persistentBrowser?{profile:"standard"}:{})}),
         });
         if (!response.ok || signal.aborted) return false;
         const result: unknown = await response.json();
@@ -30,6 +32,6 @@ export async function admitUnifiedSandbox(origin: string, signal: AbortSignal,
         const record = result as Record<string, unknown>;
         // Only a successful status response grants UI admission. A conflict
         // remains a conflict: the terminal panel must request explicit transfer.
-        return record.ok === true && (record.status === "absent" || record.status === "current" || record.status === "conflict");
+        return (!persistentBrowser || (record.protocol === "persistent-terminal-v1" && record.profile === "standard")) && record.ok === true && (record.status === "absent" || record.status === "current" || record.status === "conflict");
     } catch { return false; }
 }

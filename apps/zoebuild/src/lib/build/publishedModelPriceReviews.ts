@@ -10,13 +10,15 @@ import type { ZoeBuildVerifiedAttemptPolicy } from "./verifiedAiCreditReservatio
  *
  * Every snapshot expires after 7 days, must be independently reverified,
  * and must match an explicit server-owned price schedule byte-for-byte in value.
- * Future price changes require a reviewed source/code change, not an env var.
+ * Production price changes require a reviewed operator publication, not an env var.
  */
 export type ZoeBuildPublishedPriceReview = Readonly<{
   provider: "openai";
   model: string;
   sourceUrl: string;
   observedAt: string;
+  /** Initial observation for the unchanged immutable price revision. */
+  initialObservedAt?: string;
   processingTier: "default";
   region: "global";
   longContextStartsAboveInputTokens: number;
@@ -24,7 +26,7 @@ export type ZoeBuildPublishedPriceReview = Readonly<{
   rates: Readonly<Record<AiPriceCategory, string>>;
 }>;
 
-// Independently checked against the individual provider model pages on 2026-10-24.
+// Independently checked against the individual provider model pages on 2026-12-07 (UTC; December 6 in Chicago).
 // Snapshot of provider-published Standard/global rates, NOT a billing approval.
 // Other processing tiers, data-residency premiums, tools and >272K input excluded.
 // Listed rates are per 1,000,000 billed tokens, USD. No fee is guessed.
@@ -32,14 +34,14 @@ export const ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS: readonly ZoeBuildPublish
   Object.freeze({
     provider: "openai", model: "gpt-6-luna",
     sourceUrl: "https://developers.openai.com/api/docs/models/gpt-6-luna",
-    observedAt: "2026-10-24T00:00:00Z", processingTier: "default", region: "global",
+    observedAt: "2026-12-07T02:03:00Z", processingTier: "default", region: "global",
     longContextStartsAboveInputTokens: 272_000, maximumModelOutputTokens: 128_000,
     rates: Object.freeze({input: "0.10", cached_input: "0.01", cache_write: "0.125", output: "0.50"}),
   }),
   Object.freeze({
     provider: "openai", model: "gpt-6.1-sol",
     sourceUrl: "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-    observedAt: "2026-10-24T00:00:00Z", processingTier: "default", region: "global",
+    observedAt: "2026-12-07T02:03:00Z", processingTier: "default", region: "global",
     longContextStartsAboveInputTokens: 272_000, maximumModelOutputTokens: 128_000,
     rates: Object.freeze({input: "2.00", cached_input: "0.10", cache_write: "2.50", output: "10.00"}),
   }),
@@ -70,8 +72,8 @@ function normalizedRate(rate: string): bigint {
  * certify residency, cached-write mechanics, conversion, Stripe or route wiring.
  *
  * Production-only entry point calls this AFTER the independent D2/D3 checks.
- * Tests may supply an explicit review array; production always uses compiled
- * ZOEBUILD_PUBLISHED_STANDARD_PRICE_REVIEWS rather than user/environment data.
+ * Production supplies the trusted operator registry reviews; local review tools
+ * and tests may use the compiled observations. Never use browser data.
  */
 export function assertPublishedZoeBuildStandardPrice(input: Readonly<{
   candidate: BuildModelCandidate;
@@ -120,8 +122,12 @@ export function assertPublishedZoeBuildStandardPrice(input: Readonly<{
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_PRICE_VERSION_MISMATCH");
   }
   const price = active[0]!;
-  // Never assert that the observed 2026-10-24 rate applied historically.
-  if (price.currency !== "USD" || Date.parse(price.effectiveFrom) < observed ||
+  // Renewal re-observes an existing price; never backdate before its first
+  // reviewed observation. Compiled/local fixtures without a first observation
+  // retain the original date check.
+  const firstObserved = Date.parse(review.initialObservedAt ?? review.observedAt);
+  if (price.currency !== "USD" || !Number.isFinite(firstObserved) || firstObserved > observed ||
+      Date.parse(price.effectiveFrom) < firstObserved ||
       !Number.isFinite(Date.parse(price.effectiveFrom))) {
     throw new ZoeBuildPublishedPriceError("AI_BILLING_REVIEW_PRICE_DATE_INVALID");
   }

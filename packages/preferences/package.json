@@ -10,7 +10,8 @@
   },
   "scripts": {
     "lint": "eslint src",
-    "test": "vitest run --root ../.. packages/preferences/src",
+    "test:native": "node --test tests/native-loader.test.mjs",
+    "test": "pnpm test:native && vitest run --root ../.. packages/preferences/src",
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

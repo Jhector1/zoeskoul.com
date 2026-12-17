@@ -26,7 +26,7 @@ describe("Student canonical preference locale route convergence", () => {
 
   it("keeps theme ownership outside the locale convergence boundary", () => {
     const theme =
-      app.indexOf("<StudentThemeProvider>");
+      app.indexOf("<AppPreferencesProvider");
     const locale =
       app.indexOf("<StudentLocalePreferenceBoundary>");
     const access =

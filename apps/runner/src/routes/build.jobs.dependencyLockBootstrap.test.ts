@@ -12,7 +12,19 @@ describe("restricted Build bootstrap route ownership", () => {
   it("parses the shared contract before calling the one trusted executor", () => {
     const source = read("src/routes/build.jobs.dependencyLockBootstrap.ts");
 
-    expect(source).toContain("parseTrustedBuildJobRequest(req.body)");
+    // Uncommitted revision zero is admitted only in the ZoeBuild pool
+    // for a service-authenticated user actor. All other callers stay strict.
+    const actor = source.indexOf("getRequiredActorKey(req)");
+    const parse = source.indexOf("parseTrustedBuildJobRequest(req.body,");
+    const execute = source.indexOf("executeDependencyLockBootstrap(request)");
+    expect(actor).toBeGreaterThan(-1);
+    expect(parse).toBeGreaterThan(actor);
+    expect(execute).toBeGreaterThan(parse);
+    expect(source).toContain(
+      'parseTrustedBuildJobRequest(req.body, process.env.RUNNER_EXECUTION_POOL === "zoebuild" && /^u:[a-f0-9]{64}$/.test(actorKey))',
+    );
+    expect(source).toContain('request.operation !== "dependency-lock-bootstrap"');
+    expect(source).toContain('.update(actorKey).update("\\0").update(JSON.stringify(request))');
     expect(source).toContain("executeDependencyLockBootstrap(request)");
     expect(source).toContain('createHash("sha256")');
     expect(source).toContain('getRequiredActorKey(req)');

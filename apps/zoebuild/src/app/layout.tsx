@@ -12,6 +12,7 @@ import {
   APP_PREFERENCES_COOKIE_NAME,
   DEFAULT_APP_PREFERENCES,
   parsePreferencesCookieValue,
+  preferenceAppearanceScript,
 } from "@zoeskoul/preferences";
 
 import {
@@ -24,6 +25,7 @@ import {
   resolveZoeBuildOrigins,
 } from "@/lib/appOrigins";
 
+import {ZOE_BUILD_LOGO_PATH} from "@/components/chrome/zoeBuildBrand";
 import Providers from "./providers";
 import "./globals.css";
 
@@ -34,6 +36,7 @@ export const metadata: Metadata = {
   },
   description:
     "Build websites and web applications with Zoé.",
+  icons: {icon: [{url: ZOE_BUILD_LOGO_PATH, type: "image/png", sizes: "202x202"}], apple: [{url: ZOE_BUILD_LOGO_PATH, type: "image/png", sizes: "202x202"}]},
 };
 
 export default async function RootLayout({
@@ -61,8 +64,12 @@ export default async function RootLayout({
   return (
     <html
       lang={initialPreferences.locale}
+      className={initialPreferences.theme === "dark" ? "dark" : "light"}
+      data-theme={initialPreferences.theme}
+      style={{colorScheme:initialPreferences.theme === "dark" ? "dark" : "light"}}
       suppressHydrationWarning
     >
+      <head><script dangerouslySetInnerHTML={{__html:preferenceAppearanceScript()}} /></head>
       <body>
         <Providers
           apiOrigin={websiteOrigin}

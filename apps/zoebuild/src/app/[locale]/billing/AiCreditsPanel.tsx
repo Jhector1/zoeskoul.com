@@ -1,16 +1,18 @@
 "use client";
 import {useCallback,useEffect,useState} from "react";
-import {formatCustomerCredits} from "./customerCreditDisplay";
+import {formatCustomerCredits,customerPlanAccess,customerUsageUnits} from "./customerCreditDisplay";
+import MediaCreditReservationGuide,{type MediaCreditGuide} from "./MediaCreditReservationGuide";
+import type {FreeChatPresentation} from "@/lib/billing/v1FreeChatPresentation";
+import {ZoeBuildSkeleton} from "@/components/builder/ZoeBuildSkeleton";
 
-type LedgerActivity={kind:string;availableDeltaUnits:string;reservedDeltaUnits:string;at:string};
+type LedgerActivity={kind:string;consumedDeltaUnits?:string;at:string};
 type CreditLedgerSnapshot={unit:"ledger_unit";subscriptionAvailableUnits:string;
   purchasedAvailableUnits:string;reservedUnits:string;walletFrozen:boolean;
-  meteringStatus:"not_activated"|"activation_incomplete";
-  creditTopUpsAvailable:false;activity:LedgerActivity[];
+  freeAccount?:FreeChatPresentation;freeTextAccess?:{chat:boolean;website:boolean;edit:boolean}|null;
+  creditTopUpsAvailable:false;activity:LedgerActivity[];mediaCreditGuide?:MediaCreditGuide|null;
   aiAccess:{canGenerateWithAi:boolean;canEditWithAi:boolean};
-  billingReviews:{modelProfilesRegistered:boolean;operationalApprovalsRegistered:boolean};};
-const number=(units:string)=>{try{return BigInt(units).toLocaleString("en-US");}catch{return "Unavailable";}};
-export default function AiCreditsPanel({locale}:{locale:string}){
+};
+export default function AiCreditsPanel({locale,onAddCredits,onFreeAccount}:{locale:string;onAddCredits?:()=>void;onFreeAccount?:(value:FreeChatPresentation|null)=>void}){
   const [snapshot,setSnapshot]=useState<CreditLedgerSnapshot|null>(null);
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(true);
@@ -20,62 +22,55 @@ export default function AiCreditsPanel({locale}:{locale:string}){
       if(!response.ok)throw new Error("Credit information is temporarily unavailable.");
       const data=await response.json() as CreditLedgerSnapshot;
       if(data.unit!=="ledger_unit")throw new Error("Credit units were not verified.");
-      setSnapshot(data);setError("");
-    }catch(cause){setSnapshot(null);setError(cause instanceof Error?cause.message:"Credit information unavailable.");}
+      setSnapshot(data);onFreeAccount?.(data.freeAccount??null);setError("");
+    }catch(cause){setSnapshot(null);onFreeAccount?.(null);setError(cause instanceof Error?cause.message:"Credit information unavailable.");}
     finally{setLoading(false);}
-  },[]);
+  },[onFreeAccount]);
   useEffect(()=>{void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
-    const timer=window.setInterval(onFocus,60000);window.addEventListener("focus",onFocus);
-    return ()=>{window.clearInterval(timer);window.removeEventListener("focus",onFocus);};},[reload]);
-  return <section aria-labelledby="zoebuild-ai-credit-heading" className="min-w-0 space-y-2.5 border-t border-current/15 pt-3">
+    const timer=window.setInterval(onFocus,60000);window.addEventListener("focus",onFocus);window.addEventListener("zoebuild:credits-funded",onFocus);
+    return ()=>{window.clearInterval(timer);window.removeEventListener("focus",onFocus);window.removeEventListener("zoebuild:credits-funded",onFocus);};},[reload]);
+  const paidUnits=snapshot ? BigInt(snapshot.subscriptionAvailableUnits)+BigInt(snapshot.purchasedAvailableUnits) : 0n;
+  const showFree=Boolean(snapshot?.freeAccount);
+  const access=snapshot?customerPlanAccess(snapshot):null;
+  const usage=(snapshot?.activity??[]).flatMap(entry=>{
+    const units=customerUsageUnits(entry);
+    return units===null?[]:[{at:entry.at,units}];
+  });
+  return <section aria-labelledby="zoebuild-ai-credit-heading" className="min-w-0 space-y-1 border-t border-current/15">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
-        <p className="text-xs font-semibold uppercase tracking-wide opacity-60">Your wallet</p>
-        <h2 id="zoebuild-ai-credit-heading" className="mt-1 text-base font-bold">AI credit balance</h2>
+        <h2 id="zoebuild-ai-credit-heading" className="text-xs font-normal">AI credits</h2>
       </div>
-      <button type="button" onClick={()=>void reload()} className="min-h-9 rounded-lg border border-current/20 px-3 py-2 text-xs font-semibold">Refresh balance</button>
+      <div className="flex items-center gap-2">{onAddCredits&&<button type="button" aria-haspopup="dialog" onClick={onAddCredits} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal transition-colors hover:bg-slate-500/5 motion-reduce:transition-none">Add credits</button>}<button type="button" onClick={()=>void reload()} className="min-h-7 rounded-md border border-current/15 px-2 py-0.5 text-xs font-normal">Refresh</button></div>
     </div>
-    {loading&&!snapshot&&<p role="status" className="text-sm opacity-70">Reading your credit ledger…</p>}
-    {error&&<p role="status" className="rounded-md border border-amber-500/30 p-2.5 text-sm">{error}</p>}
+    {loading&&!snapshot&&<div role="status" aria-label="Loading credits"><ZoeBuildSkeleton/></div>}
+    {error&&<p role="status" className="rounded-md border border-amber-500/30 p-2 text-sm">{error}</p>}
     {snapshot&&<>
-      <div className="border-b border-current/10 pb-3">
-        <p className="text-xs font-semibold uppercase tracking-wide opacity-65">Available customer credits</p>
-        <div className="mt-2 flex flex-wrap items-baseline gap-2">
-          <strong className="text-xl font-bold tabular-nums sm:text-2xl">{formatCustomerCredits((BigInt(snapshot.subscriptionAvailableUnits)+BigInt(snapshot.purchasedAvailableUnits)).toString(),locale)}</strong>
-          <span className="text-sm font-medium opacity-70">credits</span>
+      <div>
+        <div className="flex flex-wrap items-baseline gap-1">
+          <span className="text-base font-normal tabular-nums">{showFree ? (snapshot.freeAccount?.availableUnits==null?"Unavailable":formatCustomerCredits(snapshot.freeAccount!.availableUnits!,locale)) : formatCustomerCredits(paidUnits.toString(),locale)}</span>
+          <span className="text-xs opacity-70">credits available</span>
         </div>
-        <details className="mt-2 text-xs opacity-70">
-          <summary className="cursor-pointer">View exact ledger units</summary>
-          <p className="mt-1">{number((BigInt(snapshot.subscriptionAvailableUnits)+BigInt(snapshot.purchasedAvailableUnits)).toString())} internal ledger units. This is not a cash balance or a promise of a fixed number of AI requests.</p>
-        </details>
       </div>
+      {showFree&&snapshot.freeAccount?.expiresAt&&<p className="text-xs opacity-75">Monthly allowance renews {new Date(snapshot.freeAccount.expiresAt).toLocaleDateString(locale,{timeZone:"UTC"})}.</p>}
       <div className="grid gap-2 sm:grid-cols-2 text-sm">
-        <div className="border-t border-current/10 pt-2"><p className="opacity-65">Purchased</p><p className="mt-1 text-base font-semibold tabular-nums">{formatCustomerCredits(snapshot.purchasedAvailableUnits,locale)} <span className="text-xs font-normal opacity-60">credits</span></p></div>
-        <div className="border-t border-current/10 pt-2"><p className="opacity-65">Subscription allocation</p><p className="mt-1 text-base font-semibold tabular-nums">{formatCustomerCredits(snapshot.subscriptionAvailableUnits,locale)} <span className="text-xs font-normal opacity-60">credits</span></p></div>
+        {!showFree&&<div className="border-t border-current/10 pt-2"><p className="opacity-65">Subscription credits</p><p className="mt-1 font-normal tabular-nums">{formatCustomerCredits(snapshot.subscriptionAvailableUnits,locale)} credits</p></div>}
+        <div className="border-t border-current/10 pt-2"><p className="opacity-65">Purchased credits remaining</p><p className="mt-1 font-normal tabular-nums">{formatCustomerCredits(snapshot.purchasedAvailableUnits,locale)} credits</p></div>
       </div>
-      {snapshot.walletFrozen&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-sm">AI credit spending is temporarily restricted. Contact support before trying again.</p>}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs opacity-70">
-        <span>Reserved for unfinished AI work</span>
-        <strong className="tabular-nums">{formatCustomerCredits(snapshot.reservedUnits,locale)} credits</strong>
-      </div>
-      <details className="border-t border-current/10 pt-2 text-sm" aria-label="Credit activity and account details">
-        <summary className="cursor-pointer font-semibold">Activity & access details</summary>
-        <div className="mt-2 space-y-2.5">
-          <div>
-            <h4 className="font-medium">Recent credit activity</h4>
-            {!snapshot.activity.length?<p className="mt-1 text-sm opacity-65">No recorded credit activity yet.</p>:
-              <ul className="mt-2 space-y-2">{snapshot.activity.map((entry,index)=><li key={`${entry.at}-${index}`} className="flex justify-between gap-2 text-xs">
-                <span className="opacity-75">{entry.kind} · {new Date(entry.at).toLocaleDateString(locale)}</span>
-                <span className="font-semibold tabular-nums">{number(entry.availableDeltaUnits)} ledger units</span>
-              </li>)}</ul>}
-          </div>
-          <div className="border-t border-current/10 pt-3 text-xs leading-relaxed opacity-75">
-            <p>AI editing access: <strong>{snapshot.aiAccess.canEditWithAi?"Active":"Not active"}</strong> · Project generation: <strong>{snapshot.aiAccess.canGenerateWithAi?"Active":"Not active"}</strong></p>
-            <p className="mt-2">Reviewed model billing profiles: {snapshot.billingReviews.modelProfilesRegistered?"Registered":"Not registered"} · Operational approvals: {snapshot.billingReviews.operationalApprovalsRegistered?"Registered":"Not registered"}</p>
-            <p className="mt-2">{snapshot.meteringStatus==="not_activated"?"AI credit spending is not yet activated; editing access does not require purchasing credits.":"AI credit enforcement is configured, but live AI execution approval is incomplete."}</p>
-            <p className="mt-2">Subscriptions grant feature access; credits pay for approved metered AI usage. Credits do not unlock Pro features, and available credits do not authorize an unapproved paid AI operation.</p>
-          </div>
-        </div>
+      {snapshot.walletFrozen&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-sm">AI credit spending is temporarily restricted. Contact support before trying again.</p>}
+      {access&&<div className="border-t border-current/10 pt-2 text-xs space-y-1" aria-label="Plan access">
+        <div className="flex justify-between gap-2"><span>AI editing</span><span>{access.edit?"Included":"Unavailable"}</span></div>
+        <div className="flex justify-between gap-2"><span>Project generation</span><span>{access.generate?"Included":"Unavailable"}</span></div>
+        <p className="opacity-70">AI tasks require available credits.</p>
+      </div>}
+      {snapshot.mediaCreditGuide&&<MediaCreditReservationGuide guide={snapshot.mediaCreditGuide} locale={locale}/>}
+      <details className="border-t border-current/10 pt-1 text-xs" aria-label="Recent credit usage">
+        <summary className="cursor-pointer font-normal">Recent usage</summary>
+        {!usage.length?<p className="mt-2 opacity-65">No recorded credit usage yet.</p>:
+          <ul className="mt-2 space-y-2">{usage.map((entry,index)=><li key={`${entry.at}-${index}`} className="flex justify-between gap-2">
+            <span className="opacity-75">AI usage · {new Date(entry.at).toLocaleDateString(locale)}</span>
+            <span className="font-normal tabular-nums">{formatCustomerCredits(entry.units,locale)} credits</span>
+          </li>)}</ul>}
       </details>
     </>}
   </section>;

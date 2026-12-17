@@ -7,16 +7,17 @@ import { createWorkspace, completeRegisteredStarterWorkspace } from "../workspac
 import { env } from "../../lib/env.js";
 import { createTanstackRecoveryJournal, removeTanstackWorkspaceStrict } from "./tanstackPreviewDurableRecovery.js";
 import { ensureWorkspaceWritableForShellUser } from "../workspace/workspacePermissions.js";
-import { buildProductionBuildContainerOptions, executeBuildStep } from "./executeProductionBuild.js";
+import { buildProductionBuildContainerOptions, executeBuildStep, type TrustedBuildResourceContext } from "./executeProductionBuild.js";
 import { assertTanstackWorkerBuildRequest } from "./tanstackWorkerBuildPolicy.js";
 import {
   TANSTACK_PREVIEW_INSTALL_COMMAND, tanstackPreviewDevCommand,
   TANSTACK_PREVIEW_OFFLINE_ENV, TANSTACK_PREVIEW_HMR_SANDBOX_ENV,
   shouldActivateTanstackPreviewHmr, assertTanstackPreviewHmrSourceCompatible,
-  assertTanstackSandboxOptions,
+  assertTanstackSandboxOptions, tanstackNativePreviewAllowedHost,
 } from "./tanstackPreviewRuntimePolicy.js";
 import { TanstackPreviewCleanupError, type TanstackPreviewDriver } from "./tanstackPreviewLifecycle.js";
-import { fetchTanstackHttpInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
+import { fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox, probeTanstackListenerInsideSandbox, retireTanstackHttpWorker } from "./tanstackPreviewDockerTransport.js";
+import { probeNativeApplicationReadiness } from "./tanstackNativeApplicationReadiness.js";
 import { previewObservability, type PreviewOperationTelemetry } from "./previewObservability.js";
 import type { TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 import {
@@ -26,21 +27,27 @@ import {
   type DependencyLayerLease,
   type DependencyLayerLookup,
 } from "./previewDependencyLayerStore.js";
-import { resolveSandboxProfile } from "../execution/sandboxProfile.js";
+import { trustedDependencyLayerMounts } from "./trustedDependencyLayerMount.js";
+import { trustedPrismaNativeToolCommand } from "./trustedBuildOperations.js";
+import { standalonePrismaClientCommands, runStandalonePrismaClientGeneration } from "./standalonePrismaClientGeneration.js";
 import { registeredStarterDependencyLayer } from "./registeredStarterDependencyLayer.js";
 import { captureTanstackStartupEvidence } from "./tanstackPreviewStartupDiagnostics.js";
+import { StandaloneDatabasePreviewUnavailable, trackStandaloneDatabasePreview, forgetStandaloneDatabasePreview } from "./standaloneDatabasePreviewBinding.js";
+import { attachStandaloneDatabaseSandbox, type StandaloneDatabaseSandbox } from "./standaloneDatabaseSandbox.js";
 
 export function tanstackPreviewDependencyKey(
   ownerKey: string,
   request: ProductionBuildJobRequestV1,
   identity: TanstackPreviewIdentity,
+  resourceContext: TrustedBuildResourceContext = "tanstack-preview-install",
 ) {
   const installOptions = buildProductionBuildContainerOptions({
     workspaceDir: "/dependency-identity",
     command: TANSTACK_PREVIEW_INSTALL_COMMAND,
     step: "install",
-    resourceContext: "tanstack-preview-install",
+    resourceContext,
   });
+  const nativeTool = trustedPrismaNativeToolCommand(request, "prepare");
   const installPolicyFingerprint = createHash("sha256").update(JSON.stringify([
     "tanstack-preview-install-policy-v1",
     "linux-container",
@@ -53,6 +60,8 @@ export function tanstackPreviewDependencyKey(
     installOptions.HostConfig.ReadonlyRootfs,
     installOptions.HostConfig.CapDrop,
     installOptions.HostConfig.SecurityOpt,
+    // Only Prisma dependency identities change; ordinary Vite layers stay warm.
+    ...(nativeTool ? [nativeTool] : []),
   ])).digest("hex");
   return previewDependencyLayerKey({
     actorKey: ownerKey,
@@ -102,10 +111,19 @@ export async function prepareTanstackPreviewDependencies(input: Readonly<{
   install: () => Promise<void>;
   telemetry?: PreviewOperationTelemetry;
   lookup?: () => Promise<DependencyLayerLookup>;
+  publishDetached?: boolean;
+  /** Release-capable builds compile against the same newly verified tree. */
+  pinPublishedForRuntime?: boolean;
+  /** Only registry-owned package/lock exist in this workspace. Add private
+   * source after the cache boundary, never before shared publication. */
+  registeredSource?: Pick<Parameters<typeof completeRegisteredStarterWorkspace>[0], "files" | "trustedFiles">;
 }>): Promise<Readonly<{ mode: "hit" | "private-install"; lease: DependencyLayerLease | null }>> {
   const cached = await (input.lookup ? input.lookup() : input.store.lookup(input.key));
   if (cached.lease) {
     try {
+      if(input.registeredSource)await completeRegisteredStarterWorkspace({
+        workspaceDir:input.workspaceDir,...input.registeredSource,mountedDependencies:true,beforeSource:async()=>{},
+      });
       input.telemetry?.skipped("dependency_install", "cache_hit");
       return { mode: "hit", lease: cached.lease };
     } catch (error) {
@@ -124,9 +142,28 @@ export async function prepareTanstackPreviewDependencies(input: Readonly<{
     endInstallMetric("error");
     throw error;
   }
-  const published = await input.store.publish(input.key, input.workspaceDir);
-  published?.release();
-  return { mode: "private-install", lease: null };
+  let lease:DependencyLayerLease|null=null;
+  const publish=async()=>{
+    if(input.pinPublishedForRuntime)lease=await input.store.publish(input.key,input.workspaceDir);
+    else if(input.publishDetached){
+      const staged=await input.store.stageForPublication(input.key,input.workspaceDir);
+      if(input.registeredSource)void staged.completion.then(outcome=>{
+        console.info("RUNNER registered starter dependency layer",{mode:outcome==="published"?"published":"private-fallback"});
+      });
+    }
+    else (await input.store.publish(input.key,input.workspaceDir))?.release();
+  };
+  try {
+    if(input.registeredSource)await completeRegisteredStarterWorkspace({
+      workspaceDir:input.workspaceDir,...input.registeredSource,beforeSource:publish,
+    });
+    else await publish();
+    return {mode:"private-install",lease};
+  } catch(error) {
+    // A source write failure occurs before any compiler can mount the lease.
+    (lease as DependencyLayerLease|null)?.release();
+    throw error;
+  }
 }
 
 /** Internal-only SSR driver. Not registered as a customer preview route.
@@ -146,22 +183,31 @@ export function makeTanstackPreviewDockerDriver(
     mode: "immutable" | "development";
     websocketGatewayReady: boolean;
   }> = {mode:"immutable",websocketGatewayReady:false},
+  /** Private future control-plane handoff, never derived from request fields. */
+  databaseBindingFactory?: () => Promise<StandaloneDatabaseSandbox>,
 ): TanstackPreviewDriver {
   if (!ownerKey) throw new Error("TanStack preview owner identity required.");
+  if(databaseBindingFactory && (hmrOptions.mode!=="development" || env.workspaceFilesystemPolicy!=="shared-group-v1"))throw new Error("Standalone database preview admission refused.");
   if (diagnosticCorrelation &&
       (!/^[a-f0-9]{16}$/.test(diagnosticCorrelation.operation) ||
        !/^[a-f0-9]{16}$/.test(diagnosticCorrelation.preview))) {
     throw new Error("Invalid preview diagnostic correlation.");
   }
   assertTanstackWorkerBuildRequest(request);
+  // Database-bearing source requires the reviewed offline Prisma preparation.
+  const clientGeneration = databaseBindingFactory ? standalonePrismaClientCommands(request) : null;
+  if(databaseBindingFactory&&!clientGeneration)throw Error("APP_DATABASE_CLIENT_GENERATION_DENIED");
   const hmrEnabled = shouldActivateTanstackPreviewHmr({
     mode:hmrOptions.mode,
-    featureEnabled:process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_HMR_ENABLED === "true",
+    featureEnabled:true,
     websocketGatewayReady:hmrOptions.websocketGatewayReady,
   });
   assertTanstackPreviewHmrSourceCompatible(request, hmrEnabled);
   // Validate before preparing a workspace or invoking Docker.
-  const command = tanstackPreviewDevCommand(basePath);
+  const command = tanstackPreviewDevCommand();
+  const nativeHost=hmrOptions.mode==="development"
+    ?tanstackNativePreviewAllowedHost(request.buildProjectId,process.env.ZOEBUILD_APPLICATION_PREVIEW_DOMAIN)
+    :null;
   // Journal identity exists BEFORE a workspace is created. Docker labels make
   // create/start crashes discoverable even between container creation and the
   // next journal fsync. The runner must have a single active pool process.
@@ -169,6 +215,11 @@ export function makeTanstackPreviewDockerDriver(
   const dependencyKey = tanstackPreviewDependencyKey(ownerKey, request, identity);
   let dependencyLease: DependencyLayerLease | null = null;
   let mountedContainerId: string | null = null;
+  let databaseBinding: StandaloneDatabaseSandbox | null = null;
+  let databaseReady = false;
+  async function closeDatabaseBinding(){
+    if(databaseBinding){await databaseBinding.close();databaseBinding=null;}
+  }
   function releaseDependencyLease() {
     dependencyLease?.release();
     dependencyLease = null;
@@ -209,19 +260,35 @@ export function makeTanstackPreviewDockerDriver(
     });
   }
   async function removePreviewContainer(id: string) {
-    await removeContainer(id);
+    // Revoke data access even when Docker teardown fails.
+    try { await closeDatabaseBinding(); } finally { await removeContainer(id); forgetStandaloneDatabasePreview(id); }
     if (mountedContainerId === id) mountedContainerId = null;
     releaseDependencyLease();
   }
   async function installWorkspace(workspaceDir: string) {
     await ensureWorkspaceWritableForShellUser(workspaceDir);
-    await executeBuildStep({
-      workspaceDir, command:TANSTACK_PREVIEW_INSTALL_COMMAND,
-      step:"install", resourceContext:"tanstack-preview-install",
+    const options = {
+      workspaceDir, step:"install" as const, resourceContext:"tanstack-preview-install" as const,
       strictCleanup:true, tanstackRunId:journal.runId,
-      onContainerCreated:async id => journal.write({containerId:id}),
+      onContainerCreated:async (id:string) => journal.write({containerId:id}),
       onContainerRemoved:async () => journal.write({containerId:null}),
       immutableImageId:identity.runtimeImageId,
+    };
+    await executeBuildStep({...options,command:TANSTACK_PREVIEW_INSTALL_COMMAND});
+    const nativeTool = trustedPrismaNativeToolCommand(request,"prepare");
+    if (nativeTool) await executeBuildStep({...options,command:nativeTool});
+  }
+  async function prepareClient(workspaceDir: string) {
+    if (!clientGeneration) return;
+    await previewObservability.measureStartupDetail("native_prisma_client_prepare", async () => {
+      await ensureWorkspaceWritableForShellUser(workspaceDir);
+      await runStandalonePrismaClientGeneration(request, workspaceDir, command => executeBuildStep({
+      workspaceDir, command, step: "build", strictCleanup: true, tanstackRunId: journal.runId,
+      onContainerCreated: async id => journal.write({containerId:id}),
+      onContainerRemoved: async () => journal.write({containerId:null}),
+      immutableImageId: identity.runtimeImageId,
+      ...(dependencyLease ? {dependencyLease} : {}),
+      }),dependencyLease ? {ownerKey,imageId:identity.runtimeImageId,lease:dependencyLease} : undefined);
     });
   }
   return {
@@ -236,19 +303,25 @@ export function makeTanstackPreviewDockerDriver(
         if (hmrOptions.mode === "development") {
           const starter = await registeredStarterDependencyLayer(request, identity);
           if (starter) {
-            // Preserve the private warm path. Only an eligible, approved
-            // starter may acquire a public registry-only dependency layer.
-            const existing = await dependencyStore.lookup(dependencyKey);
-            privateLookupDone = true;
-            dependencyLease = existing.lease;
-            if (!dependencyLease) {
-              const publicLookup = await dependencyStore.lookup(starter.key);
-              dependencyLease = publicLookup.lease;
-              if (publicLookup.outcome === "miss" && !dependencyLease) {
-                normalizeWorkspaceEntries([...request.files], {dropRunnerManaged:true});
-                starterMiss = starter;
+            // A release profile is preferred so opening an existing approved
+            // application can warm the shared compiler layer without AI calls.
+            // Preserve private-first behavior for the original frontend starter.
+            if(!starter.releaseProfile){
+              dependencyLease=(await dependencyStore.lookup(dependencyKey)).lease;
+              privateLookupDone=true;
+            }
+            if(!dependencyLease){
+              const publicLookup=await dependencyStore.lookup(starter.key);
+              dependencyLease=publicLookup.lease;
+              if(publicLookup.outcome==="miss"&&!dependencyLease){
+                normalizeWorkspaceEntries([...request.files],{dropRunnerManaged:true});
+                starterMiss=starter;
               }
-              if (dependencyLease) console.info("RUNNER registered starter dependency layer", {mode:"hit"});
+              if(dependencyLease)console.info("RUNNER registered starter dependency layer",{mode:"hit"});
+              if(!dependencyLease&&!starterMiss&&!privateLookupDone){
+                dependencyLease=(await dependencyStore.lookup(dependencyKey)).lease;
+              }
+              privateLookupDone=true;
             }
           }
         }
@@ -264,8 +337,8 @@ export function makeTanstackPreviewDockerDriver(
       try {
         onPhase?.("workspace");
         // The cold public lane writes ONLY the registry manifest and proven
-        // lock before installing. Project source is materialized after the
-        // detached layer publication and before any preview code executes.
+        // lock before installing. Project source is materialized only after the
+        // cache publisher releases its source boundary, before preview code executes.
         workspaceDir = await createWorkspace(starterMiss ? starterMiss.files : [...request.files, ...(request.binaryFiles ?? [])], {
           onWorkspaceAllocated: async (allocated) => {
             // Durable identity precedes creation; even an in-flight write or
@@ -303,31 +376,21 @@ export function makeTanstackPreviewDockerDriver(
         onPhase?.("dependencies");
         if (dependencyLease) {
           telemetry?.skipped("dependency_install", "cache_hit");
+          await prepareClient(preparedWorkspaceDir);
           return preparedWorkspaceDir;
         }
         if (starterMiss) {
-          const endDependency = telemetry?.begin("dependency_install");
-          const endInstallMetric = previewObservability.beginDependencyInstall();
-          try { await installWorkspace(preparedWorkspaceDir); }
-          catch (error) {
-            endDependency?.("error"); endInstallMetric("error"); throw error;
-          }
-          endDependency?.("ok"); endInstallMetric("ok");
-          const starter = starterMiss;
-          await completeRegisteredStarterWorkspace({
-            workspaceDir:preparedWorkspaceDir, files:[...request.files], trustedFiles:starter.files,
-            beforeSource:async () => {
-              // Frozen install has exited and the public inputs were checked
-              // again. The published copy is detached and fully attested by
-              // the existing store. Never publish this key after source writes.
-              const published = await dependencyStore.publish(starter.key, preparedWorkspaceDir)
-                .catch(() => null);
-              published?.release();
-              console.info("RUNNER registered starter dependency layer", {mode:published ? "published" : "private-fallback"});
-            },
+          // The same preparation helper now owns both the Worker and native
+          // preview shared-install boundary, including a concurrent cache hit.
+          const prepared=await prepareTanstackPreviewDependencies({
+            store:dependencyStore,key:starterMiss.key,workspaceDir:preparedWorkspaceDir,
+            telemetry,publishDetached:true,
+            registeredSource:{files:[...request.files],trustedFiles:starterMiss.files},
+            install:()=>installWorkspace(preparedWorkspaceDir),
           });
-          // Use the original private install for the first project, including
-          // if publication was rejected; no second pnpm install is necessary.
+          dependencyLease=prepared.lease;
+          if(prepared.mode==="hit")console.info("RUNNER registered starter dependency layer",{mode:"hit"});
+          await prepareClient(preparedWorkspaceDir);
           return preparedWorkspaceDir;
         }
         const dependencies = await prepareTanstackPreviewDependencies({
@@ -335,19 +398,21 @@ export function makeTanstackPreviewDockerDriver(
           key: dependencyKey,
           workspaceDir: preparedWorkspaceDir,
           telemetry,
+          publishDetached: hmrOptions.mode === "development",
           ...(pendingLookup ? {lookup: () => pendingLookup.take()} : {}),
           install: () => installWorkspace(preparedWorkspaceDir),
         });
         dependencyLease = dependencies.lease;
+        await prepareClient(preparedWorkspaceDir);
         return preparedWorkspaceDir;
       } catch (error) {
         await pendingLookup?.discard();
-        releaseDependencyLease();
-        // A build/install container can outlive its command if Docker removal
-        // fails. Never delete its mounted workspace while it might still run.
+        // A generation container can hold the cached readonly dependency
+        // mount. Retain the lease until strict teardown confirms removal.
         const recover = async () => {
           const id = journal.current.containerId;
           if (id) await removeContainer(id);
+          releaseDependencyLease();
           await removeWorkspace(preparedWorkspaceDir);
         };
         try { await measuredCleanup(recover); }
@@ -364,19 +429,13 @@ export function makeTanstackPreviewDockerDriver(
       try {
         const base = buildProductionBuildContainerOptions({ workspaceDir,
           command, step: "build" });
-        const dependencyBind = dependencyLease
-          ? PreviewDependencyLayerStore.bind(dependencyLease) : null;
-        const cacheOwner = resolveSandboxProfile("build").user.split(":");
-        if (cacheOwner.length !== 2 || cacheOwner.some(value => !/^\d+$/.test(value)))
-          throw new Error("Invalid TanStack preview cache owner.");
-        const [cacheUid, cacheGid] = cacheOwner;
         const options = {
           ...base,
           Image: identity.runtimeImageId,
           Env: [
             ...base.Env,
-            `ZOEBUILD_PREVIEW_BASE_PATH=${basePath}`,
             TANSTACK_PREVIEW_OFFLINE_ENV,
+            ...(nativeHost?[`__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=${nativeHost}`]:[]),
             ...(hmrEnabled ? [TANSTACK_PREVIEW_HMR_SANDBOX_ENV] : []),
           ],
           Labels: { ...base.Labels, "com.zoeskoul.runner.purpose": "tanstack-start-preview",
@@ -389,23 +448,18 @@ export function makeTanstackPreviewDockerDriver(
           HostConfig: {
             ...base.HostConfig,
             NetworkMode: "none",
-            Binds: dependencyBind
-              ? [...base.HostConfig.Binds, dependencyBind]
-              : [...base.HostConfig.Binds],
-            Tmpfs: dependencyBind ? {
-              ...base.HostConfig.Tmpfs,
-              "/workspace/node_modules/.vite":
-                `rw,noexec,nosuid,nodev,size=64m,uid=${cacheUid},gid=${cacheGid},mode=0700`,
-              "/workspace/node_modules/.vite-temp":
-                `rw,noexec,nosuid,nodev,size=16m,uid=${cacheUid},gid=${cacheGid},mode=0700`,
-            } : { ...base.HostConfig.Tmpfs },
+            ...trustedDependencyLayerMounts({user:base.User, binds:base.HostConfig.Binds,
+              tmpfs:base.HostConfig.Tmpfs, lease:dependencyLease}),
           },
         };
         assertTanstackSandboxOptions(options,hmrEnabled);
-        const container = await docker.createContainer(options);
-        mountedContainerId = dependencyBind ? container.id : null;
+        if(databaseBindingFactory)databaseBinding=await databaseBindingFactory();
+        const boundOptions=databaseBinding?await attachStandaloneDatabaseSandbox(options,databaseBinding,"runtime",{ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,environment:"development"}):options;
+        const container = await docker.createContainer(boundOptions);
+        mountedContainerId = dependencyLease ? container.id : null;
         try {
           await journal.write({ containerId: container.id });
+          if(databaseBinding)trackStandaloneDatabasePreview(container.id,databaseBinding);
           await container.start();
           endLaunch?.("ok");
           return container.id;
@@ -420,15 +474,35 @@ export function makeTanstackPreviewDockerDriver(
         }
       } catch (error) {
         endLaunch?.("error");
+        if(databaseBinding)await closeDatabaseBinding();
         if (!mountedContainerId) releaseDependencyLease();
         throw error;
       }
     },
-    ...(hmrOptions.mode === "development" ? {
-      probeListener: (containerId:string, timeoutMs:number, readinessBudgetMs?:number) =>
-        probeTanstackListenerInsideSandbox(containerId, timeoutMs, readinessBudgetMs),
-    } : {}),
+    // A TCP listener is not application readiness. Reuse the existing
+    // isolated transport and lifecycle deadline before the full DB/SSR probe.
+    ...(nativeHost ? {probeListener: probeTanstackListenerInsideSandbox} : {}),
     async probe(containerId, readinessBudgetMs) {
+      if(nativeHost) {
+        const deadline=readinessBudgetMs===undefined?undefined:performance.now()+readinessBudgetMs;
+        const requireDatabaseAvailable=()=>{
+          if(databaseBinding&&(!databaseBinding.isOpen()||databaseBinding.isAvailable?.()===false)){
+            databaseReady=false;
+            throw new StandaloneDatabasePreviewUnavailable();
+          }
+        };
+        requireDatabaseAvailable();
+        if(databaseBinding&&!databaseReady){
+          await previewObservability.measureStartupDetail("native_database_readiness", async () => {
+            databaseReady=await probeStandaloneDatabaseInsideSandbox(containerId,readinessBudgetMs);
+            if(!databaseReady)throw new StandaloneDatabasePreviewUnavailable();
+          });
+        }
+        requireDatabaseAvailable();
+        const response=await probeNativeApplicationReadiness(containerId,nativeHost,deadline===undefined?undefined:Math.max(1,Math.floor(deadline-performance.now())));
+        requireDatabaseAvailable();
+        return response;
+      }
       return fetchTanstackHttpInsideSandbox(containerId, {
         method: "GET", path: basePath, headers: { accept: "text/html" }, bodyBase64: "",
       },{purpose:"readiness",readinessBudgetMs});
@@ -436,6 +510,7 @@ export function makeTanstackPreviewDockerDriver(
     diagnose: async id => captureTanstackStartupEvidence(docker.getContainer(id)),
     destroy: removePreviewContainer,
     cleanup: async dir => {
+      await closeDatabaseBinding();
       await removeWorkspace(dir);
       // Cancellation or create failure can occur after a cache hit but before
       // Docker owns the mount. A failed container teardown keeps this non-null.

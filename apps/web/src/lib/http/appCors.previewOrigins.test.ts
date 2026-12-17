@@ -7,6 +7,7 @@ import {
 } from "vitest";
 
 import {
+  appCorsPreflight,
   appCorsJson,
   isAppOriginAllowed,
 } from "./appCors";
@@ -16,6 +17,25 @@ afterEach(() => {
 });
 
 describe("app CORS configured preview origins", () => {
+  it("allows the exact configured native ZoeBuild editor origin", () => {
+    vi.stubEnv(
+      "NEXT_PUBLIC_ZOEBUILD_ORIGIN",
+      "https://zoebuild-editor.localhost",
+    );
+
+    const request = new Request(
+      "http://localhost:3000/api/app-preferences",
+      { headers: { Origin: "https://zoebuild-editor.localhost" } },
+    );
+    const response = appCorsPreflight(request);
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get("Access-Control-Allow-Origin"))
+      .toBe("https://zoebuild-editor.localhost");
+    expect(response.headers.get("Access-Control-Allow-Credentials"))
+      .toBe("true");
+  });
+
   it("allows the exact configured Student preview origin", () => {
     vi.stubEnv(
       "NEXT_PUBLIC_ZOESKOUL_ADDITIONAL_TRUSTED_BROWSER_ORIGINS",

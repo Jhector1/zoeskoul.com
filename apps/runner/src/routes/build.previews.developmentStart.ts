@@ -1,4 +1,5 @@
 import type { Request, RequestHandler } from "express";
+import { PreviewProjectDrainingError } from "../services/build/previewProjectDrainPolicy.js";
 import { assertZoebuildPreviewAdmissionOpen, ZoebuildPreviewMaintenanceError } from "../services/build/zoebuildPreviewAdmission.js";
 import { TanstackPreviewHmrSourceCompatibilityError } from "../services/build/tanstackPreviewRuntimePolicy.js";
 import {
@@ -6,7 +7,7 @@ import {
   type ProductionBuildJobRequestV1, type DetachedTanstackBuildRequest,
 } from "@zoeskoul/build-executor-contracts";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
-import { authorizeTanstackPreviewSource, assertTanstackPreviewStartupEnabled } from
+import { authorizeTanstackPreviewSource } from
   "../services/build/tanstackPreviewSourceAuthorization.js";
 import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild } from
   "../services/build/tanstackSavedSourceAuthorityClient.js";
@@ -44,7 +45,6 @@ function failureCategory(stage: FailureStage, error: unknown) {
 type Preview = Awaited<ReturnType<typeof startAdmittedTanstackDevelopmentPreview>>;
 type Dependencies = Readonly<{
   enabled: () => boolean;
-  startupEnabled: () => void;
   actorKey: (req: Request) => string;
   parse: (body: unknown) => ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
   resolveDetached?: (actorKey: string, request: DetachedTanstackBuildRequest) => Promise<ProductionBuildJobRequestV1>;
@@ -56,9 +56,8 @@ type Dependencies = Readonly<{
 }>;
 
 export function parseTanstackDevelopmentStartSource(body: unknown): ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest {
+  if(body && typeof body==="object" && "browserChecks" in body)throw new Error("Functional checks are candidate-only.");
   if (body && typeof body === "object" && "transport" in body) {
-    if (process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED !== "true")
-      throw new Error("Detached preview startup disabled.");
     return parseDetachedTanstackBuildRequest(body);
   }
   const candidate = parseTrustedBuildJobRequest(body);
@@ -71,8 +70,7 @@ export function parseTanstackDevelopmentStartSource(body: unknown): ProductionBu
 }
 
 const productionDeps: Dependencies = {
-  enabled: () => process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED === "true",
-  startupEnabled: assertTanstackPreviewStartupEnabled,
+  enabled: () => process.env.RUNNER_EXECUTION_POOL === "zoebuild",
   actorKey: getRequiredActorKey,
   parse: parseTanstackDevelopmentStartSource,
   resolveDetached: resolveCurrentDetachedTanstackSavedSourceAtZoeBuild,
@@ -92,8 +90,6 @@ export function makeTanstackDevelopmentStartRoute(
 ): RequestHandler {
   return async (req, res) => {
     if (!deps.enabled()) return res.status(404).json({ok:false,code:"NOT_FOUND"});
-    try { deps.startupEnabled(); }
-    catch { return res.status(404).json({ok:false,code:"NOT_FOUND"}); }
     let actorKey: string;
     let submitted: ProductionBuildJobRequestV1 | DetachedTanstackBuildRequest;
     const requestId = req.header("x-request-id")?.trim();
@@ -157,6 +153,8 @@ export function makeTanstackDevelopmentStartRoute(
       outcome = "ok";
       return res.status(200).json({ok:true,preview});
     } catch (error) {
+      if (stage === "lease_admission" && error instanceof PreviewProjectDrainingError)
+        return res.status(503).json({ok:false,code:"PREVIEW_PROJECT_DRAINING"});
       if (error instanceof ZoebuildPreviewMaintenanceError)
         return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE"});
       if (error instanceof RunnerWorkspaceCapacityError) {

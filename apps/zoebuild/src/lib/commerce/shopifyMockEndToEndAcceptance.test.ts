@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { VerifiedCommerceBuyerIp } from "./trustedCommerceBuyerIp";
 import { trustedCommerceBuyerIpFromRequest } from "./trustedCommerceBuyerIp";
-import { SHOPIFY_ACCEPTANCE_RUNTIME_TOKEN } from "./shopifyRuntimeAcceptanceRegistration";
 
 /**
  * Scoped, DB/network-free mock acceptance through the REAL commerce facade,
@@ -28,8 +27,8 @@ const mock = vi.hoisted(() => ({
   resolveCartHandle: vi.fn(),
 }));
 
-vi.mock("@zoeskoul/platform-server/security/buildSecretStore", () => ({
-  createBuildSecretStore: mock.secretStoreFactory,
+vi.mock("@zoeskoul/platform-server/security/buildSecretStore", async(importOriginal) => ({
+  ...await importOriginal<typeof import("@zoeskoul/platform-server/security/buildSecretStore")>(),createBuildSecretStore: mock.secretStoreFactory,
 }));
 vi.mock("./commerceProviderResolver", () => ({
   CommerceProviderResolutionError: class CommerceProviderResolutionError extends Error {
@@ -37,9 +36,10 @@ vi.mock("./commerceProviderResolver", () => ({
   },
   resolveCommerceProvider: mock.resolveProvider,
 }));
-vi.mock("./shopifyStorefrontCredentialVault", () => ({
-  resolveShopifyStorefrontGraphqlConnection: mock.resolveStorefront,
+vi.mock("./shopifyStorefrontGraphql", () => ({
+  createShopifyStorefrontGraphql: mock.resolveStorefront,
 }));
+import {sharedShopifyTestFixture} from "./sharedShopifyTestFixture";
 vi.mock("./shopifyStorefrontCatalog", () => ({
   createShopifyStorefrontCatalog: () => ({
     listProducts: mock.listProducts,
@@ -74,8 +74,8 @@ const KEY = "mock-acceptance-test-ingress-signing-key-32+";
 const SIGNED_URL = "https://zoebuild.example.test/api/build/acceptance-project/commerce/checkout";
 const connection = {
   id: CONNECTION,
-  credentialsSecretRef: "admin-vault-ref",
-  externalAccountRef: "shop-example.myshopify.com",
+  credentialsSecretRef: null,
+  externalAccountRef: "binding-1",
   webhookSecretRef: null,
   config: null,
 };
@@ -120,41 +120,23 @@ function trustedIp(): VerifiedCommerceBuyerIp {
   return proof!;
 }
 
-function fixture() {
-  const findStore = vi.fn(async () => ({ id: STORE, status: "active" }));
-  const findConnection = vi.fn(async () => ({
-    id: CONNECTION, status: "active", credentialsSecretRef: "admin-vault-ref",
-    storefrontSecretRef: "storefront-vault-ref",
-  }));
-  const client = {
-    commerceStore: { findUnique: findStore },
-    commerceProviderConnection: { findUnique: findConnection },
-  } as unknown as PrismaClient;
-  return { client, findStore, findConnection };
-}
-
-function setTestGate(enabled: boolean) {
-  vi.stubEnv("ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE",
-    enabled ? SHOPIFY_ACCEPTANCE_RUNTIME_TOKEN : "");
-  vi.stubEnv("ZOEBUILD_BUYER_IP_SIGNING_KEY", KEY);
+function fixture(environment:"test"|"live"="test") {
+  const f=sharedShopifyTestFixture({projectId:PROJECT,storeId:STORE,connectionId:CONNECTION,hostname:"shop-example.myshopify.com",environment});
+  const findStore=vi.fn(async()=>({id:STORE,status:"active"}));
+  const client=Object.assign(f.client,{commerceStore:{findUnique:findStore}}) as unknown as PrismaClient;
+  return {...f,client,findStore,findConnection:f.findUnique};
 }
 
 beforeEach(() => {
   vi.resetModules();
   vi.resetAllMocks();
-  setTestGate(false);
   mock.secretStoreFactory.mockReturnValue({ read: mock.secretRead });
-  mock.secretRead.mockResolvedValue({
-    version: 1, kind: "shopify-offline-oauth", buildProjectId: PROJECT,
-    storeId: STORE, environment: "test", shopHostname: "shop-example.myshopify.com",
-    refreshTokenExpiresAt: "2999-01-01T00:00:00.000Z",
-  });
   mock.resolveProvider.mockImplementation(async (_client: unknown, input: { capability: string; surface: string }) => ({
     storeId: STORE, provider: "shopify",
     environment: input.surface === "published" ? "live" : "test",
     capability: input.capability, connection,
   }));
-  mock.resolveStorefront.mockResolvedValue({ execute: mock.graphql });
+  mock.resolveStorefront.mockReturnValue({ execute: mock.graphql });
   mock.graphql.mockResolvedValue({ shop: { primaryDomain: {
     host: "shop-example.myshopify.com", sslEnabled: true,
   } } });
@@ -173,25 +155,26 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-describe("Phase 4F2B5E3C1: gated mock end-to-end Shopify commerce", () => {
-  it("does not register Shopify without the explicit test gate", async () => {
+describe("canonical mock end-to-end Shopify commerce", () => {
+  it("registers Shopify for authorized test and live connections", async () => {
     const { COMMERCE_RUNTIME_REGISTRY } = await import("./commerceRuntimeRegistry");
-    expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.cart", "test")).toBe(false);
-    expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.checkout", "test")).toBe(false);
+    expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.cart", "test")).toBe(true);
+    expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.checkout", "live")).toBe(true);
     const { executeCommerceCartCommand } = await import("./commerceRuntime");
-    await expect(executeCommerceCartCommand(fixture().client, {
+    const f=fixture();
+    await expect(executeCommerceCartCommand(f.client, {
       buildProjectId: PROJECT, surface: "preview", command: { operation: "get", cartId: OPAQUE_CART },
-    }, trustedIp())).rejects.toThrow();
-    expect(mock.secretStoreFactory).not.toHaveBeenCalled();
-    expect(mock.resolveStorefront).not.toHaveBeenCalled();
+    }, trustedIp())).resolves.toMatchObject({id:OPAQUE_CART,totalQuantity:1});
+    expect(mock.secretStoreFactory).toHaveBeenCalledOnce();
+    expect(f.findBinding).toHaveBeenCalled();
+    expect(mock.secretRead).not.toHaveBeenCalled();
   });
 
   it("executes catalog → cart → hosted checkout through the real gated facade with signed IP", async () => {
-    setTestGate(true);
     const { COMMERCE_RUNTIME_REGISTRY } = await import("./commerceRuntimeRegistry");
     expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.cart", "test")).toBe(true);
     expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.checkout", "test")).toBe(true);
-    expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.checkout", "live")).toBe(false);
+    expect(COMMERCE_RUNTIME_REGISTRY.supportsInEnvironment("shopify", "commerce.checkout", "live")).toBe(true);
     const { listCommerceProducts, executeCommerceCartCommand, beginCommerceCheckout } =
       await import("./commerceRuntime");
     const { client } = fixture();
@@ -222,7 +205,6 @@ describe("Phase 4F2B5E3C1: gated mock end-to-end Shopify commerce", () => {
   });
 
   it("rejects unsigned/spoofed IPs and never reaches Storefront cart", async () => {
-    setTestGate(true);
     const { executeCommerceCartCommand, beginCommerceCheckout } = await import("./commerceRuntime");
     const { client } = fixture();
     const unsigned = new Request(SIGNED_URL, { method: "POST", headers: {
@@ -243,18 +225,18 @@ describe("Phase 4F2B5E3C1: gated mock end-to-end Shopify commerce", () => {
     expect(mock.cartCreate).not.toHaveBeenCalled();
   });
 
-  it("rejects published live execution even with the acceptance token", async () => {
-    setTestGate(true);
+  it("executes published live checkout only through an owned live connection", async () => {
     const { beginCommerceCheckout } = await import("./commerceRuntime");
-    await expect(beginCommerceCheckout(fixture().client, {
+    const f=fixture("live");
+    await expect(beginCommerceCheckout(f.client, {
       buildProjectId: PROJECT, surface: "published", request: { cartId: OPAQUE_CART },
-    }, trustedIp())).rejects.toThrow();
-    expect(mock.secretStoreFactory).not.toHaveBeenCalled();
-    expect(mock.resolveStorefront).not.toHaveBeenCalled();
+    }, trustedIp())).resolves.toEqual({kind:"hosted",provider:"shopify",url:CHECKOUT_URL});
+    expect(mock.resolveStorefront).toHaveBeenCalledWith(expect.objectContaining({environment:"live",shopHostname:"shop-example.myshopify.com"}));
+    expect(mock.secretStoreFactory).toHaveBeenCalledOnce();
+    expect(mock.resolveStorefront).toHaveBeenCalledOnce();
   });
 
   it("rejects a mismatched selected payment owner before the Shopify remote call", async () => {
-    setTestGate(true);
     const { beginCommerceCheckout } = await import("./commerceRuntime");
     mock.resolveProvider.mockImplementation(async (_client: unknown, input: { capability: string }) => ({
       storeId: STORE, provider: input.capability === "payments" ? "stripe" : "shopify",
@@ -268,7 +250,6 @@ describe("Phase 4F2B5E3C1: gated mock end-to-end Shopify commerce", () => {
   });
 
   it("rejects a remote checkout redirect to an untrusted domain", async () => {
-    setTestGate(true);
     const { beginCommerceCheckout } = await import("./commerceRuntime");
     mock.getRemoteCart.mockResolvedValueOnce({ ...remoteCart,
       checkoutUrl: "https://attacker.example/checkouts/42?key=do-not-leak",

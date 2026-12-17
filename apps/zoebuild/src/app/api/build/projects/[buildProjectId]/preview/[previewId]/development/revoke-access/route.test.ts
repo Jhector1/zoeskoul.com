@@ -19,10 +19,11 @@ beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_DURA
  vi.mocked(loadCurrentBuildAccessSnapshot).mockResolvedValue({userId:"owner_1"} as never);
 });afterEach(()=>vi.unstubAllEnvs());
 describe("Phase 4E3C4B2 authenticated grant revocation",()=>{
- it("is disabled without feature flag",async()=>{
+ it("does not restore a retired rollout gate",async()=>{
   vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_DURABLE_GRANT_ENABLED","false");
-  expect((await POST(req(),ctx)).status).toBe(404);
-  expect(loadCurrentBuildAccessSnapshot).not.toHaveBeenCalled();
+  expect((await POST(req(),ctx)).status).toBe(200);
+  expect(loadCurrentBuildAccessSnapshot).toHaveBeenCalledOnce();
+  expect(revokeOwnedDevelopmentPreviewGrants).toHaveBeenCalledOnce();
  });
  it("rejects CSRF, body payload and unauthenticated callers",async()=>{
   vi.mocked(enforceSameOriginPost).mockReturnValueOnce(false);

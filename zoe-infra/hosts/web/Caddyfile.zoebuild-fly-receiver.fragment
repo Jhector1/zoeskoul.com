@@ -1,0 +1,19 @@
+# Import only into the existing Web edge Caddy after the receiver is accepted.
+# Never route to the private authority or the signer directly.
+preview-transport.zoeskoul.com {
+    @internal_health path /_zoebuild_internal/health
+    respond @internal_health 404
+    request_body {
+        max_size 256KB
+    }
+    reverse_proxy zoebuild-fly-receiver:8081 {
+        header_up Host preview-transport.zoeskoul.com
+        header_up -X-ZoeBuild-Edge-Auth
+        header_up -X-ZoeBuild-Edge-IP
+        header_up -X-ZoeBuild-Fly-Receiver-Authority
+        header_up -X-ZoeBuild-Preview-Authority
+        header_up -X-ZoeBuild-Buyer-IP
+        header_up -X-ZoeBuild-Buyer-IP-Timestamp
+        header_up -X-ZoeBuild-Buyer-IP-Signature
+    }
+}

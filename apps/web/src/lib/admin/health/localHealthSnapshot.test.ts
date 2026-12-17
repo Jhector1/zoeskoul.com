@@ -6,13 +6,13 @@ const fixture = () => ({ schema: "zoeskoul.health-checkpoint.v2", environment: "
   mac: { postgresTcp55432: true, zoebuildTcp3004: true, runnerIngressHttp: 200 },
   vm: { hostMatches: true, diskFreeBytes: 14, diskTotalBytes: 100, memory: { MemAvailableKiB: 3_000_000 }, dockerActive: true, authorityBridgeTcp33004: true, runnerIngressHttp: 200,
     recentStartupFailure: { stage: "readiness", category: "readiness_failed" },
-    runners: [{name: "zoebuild-runner-runner-1", running: true, probe: { pool: "zoebuild", publicHealth: ok, authenticatedHealth: ok, authorityConfigured: true, authorityUrlConfigured: true, developmentStartEnabled: true, workerVerificationEnabled: true } },
+    runners: [{name: "zoebuild-runner-runner-1", running: true, probe: { pool: "zoebuild", publicHealth: ok, authenticatedHealth: ok, authorityConfigured: true, authorityUrlConfigured: true, workerVerificationEnabled: true } },
     {name: "zoeskoul-learning-runner-1", running: true, probe: {pool:"zoeskoul-learning",publicHealth:ok,authenticatedHealth:ok}}] } });
 describe("local health snapshot projection", () => {
   it("reports narrow health checks without claiming readiness", () => {
     const result = projectLocalHealthSnapshot("zoebuild",fixture(),now);
     expect(result.collection).toBe("fresh");
-    expect(result.checks.map(c=>c.status)).toEqual(["partial","partial","partial","not-checked","partial","not-checked","not-checked"]);
+    expect(result.checks.map(c=>c.status)).toEqual(["partial","partial",...Array(8).fill("not-checked")]);
     expect(result.recentStartupFailure).toEqual({stage:"readiness",category:"readiness_failed"});
   });
   it("separates learning and build", () => {
@@ -56,24 +56,22 @@ describe("local health snapshot projection", () => {
     const f = fixture();
     return { ...f, vm: { ...f.vm, runners: f.vm.runners.map(r => r.name === "zoebuild-runner-runner-1" ? { ...r, probe: { ...r.probe, previewReadiness: readiness } } : r) } };
   };
-  it("reports effective gate drift and closed admission without asserting readiness", () => {
-    const f = withReadiness({ flags: { startup: true, developmentStart: true, developmentRead: true, developmentUpdate: false, previewHmr: true, hmrGateway: true, dependencyApproval: true }, admissionOpen: false, authorityTransport: "reachable", queue: { admitted: 1, executing: 1, waiting: 0, limit: 3 } });
+  it("reports measured closed admission without asserting readiness", () => {
+    const f = withReadiness({ flags: { startup: true, developmentRead: true, previewHmr: false, hmrGateway: true, dependencyApproval: true }, admissionOpen: false, authorityTransport: "reachable", queue: { admitted: 1, executing: 1, waiting: 0, limit: 3 } });
     const r = projectLocalHealthSnapshot("zoebuild", f, now);
-    expect(r.configuration.find(c=>c.label==="TanStack startup gate")?.status).toBe("pass");
-    expect(r.configuration.find(c=>c.label==="Development update gate")?.status).toBe("fail");
-    expect(r.configuration.find(c=>c.label==="Runner admission gate")?.status).toBe("fail");
-    expect(r.checks[2].status).toBe("fail");
-    expect(r.checks[3].status).toBe("fail");
+    expect(r).not.toHaveProperty("configuration");
+    expect(r.checks.find(c=>c.label==="Native preview")?.status).toBe("fail");
+    expect(r.checks.find(c=>c.label==="HMR")?.status).toBe("not-checked");
     expect(r.runtimeChecks[0].status).toBe("partial");
     expect(r.runtimeChecks[1].detail).toContain("1/3 admitted");
   });
   it("does not confuse inside-container TCP with authenticated source authority", () => {
-    const f = withReadiness({ flags: { developmentRead:true, developmentUpdate:true, previewHmr:true, hmrGateway:true }, authorityTransport: "reachable" });
+    const f = withReadiness({ flags: { developmentRead:true, previewHmr:true, hmrGateway:true }, authorityTransport: "reachable" });
     const r = projectLocalHealthSnapshot("zoebuild", f, now);
     expect(r.checks[1].status).toBe("partial");
-    expect(r.checks[3].status).toBe("partial");
+    expect(r.checks.find(c=>c.label==="Application database")?.status).toBe("not-checked");
     expect(r.runtimeChecks[0].detail).toContain("not tested");
-    expect(r.configuration.find(c=>c.label==="TanStack startup gate")?.status).toBe("not-checked");
+    expect(r).not.toHaveProperty("configuration");
   });
   it("reports unreachable authority and saturated queue", () => {
     const r = projectLocalHealthSnapshot("zoebuild", withReadiness({ authorityTransport: "unreachable", queue: { admitted: 2, executing: 1, waiting: 1, limit: 2 } }), now);
@@ -84,16 +82,16 @@ describe("local health snapshot projection", () => {
     const f = withReadiness({flags:{startup:"secret-value"},authorityTransport:"secret-value",queue:{admitted:2,executing:3,waiting:0,limit:2}});
     const r = projectLocalHealthSnapshot("zoebuild",f,now);
     expect(JSON.stringify(r)).not.toContain("secret-value");
-    expect(r.configuration[0].status).toBe("not-checked");
+    expect(r).not.toHaveProperty("configuration");
     expect(r.runtimeChecks[1].status).toBe("not-checked");
-    for (const scope of ["platform","zoelearning"] as const) expect(projectLocalHealthSnapshot(scope,f,now).configuration).toEqual([]);
-    expect(projectLocalHealthSnapshot("zoebuild",f,now+180_001).configuration).toEqual([]);
+    for (const scope of ["platform","zoelearning"] as const) expect(projectLocalHealthSnapshot(scope,f,now)).not.toHaveProperty("configuration");
+    expect(projectLocalHealthSnapshot("zoebuild",f,now+180_001)).not.toHaveProperty("configuration");
   });
   it("shows a historical startup failure in red without claiming current readiness",()=>{
     const f=fixture();
     const result=projectLocalHealthSnapshot("zoebuild",f,now);
     expect(result.runtimeChecks.find(c=>c.label==="Recent preview startup failure")).toMatchObject({status:"fail"});
-    expect(result.checks[2].status).toBe("partial");
+    expect(result.checks.find(c=>c.label==="Native preview")?.status).toBe("partial");
     expect(projectLocalHealthSnapshot("zoelearning",f,now).runtimeChecks).toEqual([]);
     expect(projectLocalHealthSnapshot("zoebuild",f,now+180_001).runtimeChecks).toEqual([]);
   });
@@ -116,7 +114,7 @@ describe("HEALTH2 VM capacity and Runner performance", () => {
     expect(r.performanceChecks.find(c=>c.label==="Native preview startups")?.status).toBe("warning");
     expect(r.performanceChecks.find(c=>c.label==="Vite readiness")?.detail).toContain("max 60.16 s");
     expect(JSON.stringify(r)).not.toContain("arbitrary-secret");
-    expect(r.checks[2].status).toBe("partial");
+    expect(r.checks.find(c=>c.label==="Native preview")?.status).toBe("partial");
   });
   it("does not project stale, foreign or cross-application metrics", () => {
     for(const r of [projectLocalHealthSnapshot("zoebuild",sample(),now+180001),projectLocalHealthSnapshot("zoelearning",sample(),now),projectLocalHealthSnapshot("platform",sample(),now),projectLocalHealthSnapshot("zoebuild",{...sample(),vm:null},now)]) {
@@ -204,7 +202,7 @@ describe("HEALTH2E3 recovery supervisor observation", () => {
   it("shows a verified ingress recovery without claiming preview readiness", () => {
     expect(find(sample("restored"))?.status).toBe("partial");
     expect(find(sample("restored"))?.detail).toContain("HTTP 200");
-    expect(projectLocalHealthSnapshot("zoebuild",sample("restored"),now).checks[2].status).toBe("partial");
+    expect(projectLocalHealthSnapshot("zoebuild",sample("restored"),now).checks.find(c=>c.label==="Native preview")?.status).toBe("partial");
   });
   it("reports blocked and delegated states without claiming authority recovery", () => {
     expect(find(sample("listener-review"))?.status).toBe("warning");

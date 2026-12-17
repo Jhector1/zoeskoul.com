@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import {test,vi} from "vitest";
+vi.mock("server-only",()=>({}));
+const h=vi.hoisted(()=>({feature:vi.fn()}));
+vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
+import {projectHostedProductionRouteGrants,validateHostedRouteGrant} from "./hostedProductionRouteGrant";
+const env={ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"1",NODE_ENV:"production",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"987654",UPSTASH_REDIS_REST_URL:"https://fixture.example.com",UPSTASH_REDIS_REST_TOKEN:"fixture"};
+const row={projectId:"project-route",ownerId:"owner-route",hostname:"alpha.sites.zoebuild.test",operationId:"operation-route",deploymentId:"deployment-route",fence:"1",sourceVersion:1,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64),snapshotSha256:"c".repeat(64),activatedAt:"2026-12-11T00:00:00.000000+00:00",databaseRequired:false,customHostnames:["www.customer.example"]};
+test("committed grant contains exact projected identity, no secret or extra fields",()=>{
+ const now=Date.now();const g=validateHostedRouteGrant({...row,...{password:"secret"}},now,now,env);
+ assert.equal(g.expiresAtMs,now+10000);assert.equal(Object.keys(g).length,15);assert.ok(!("password" in g));
+ for(const bad of [{...row,fence:"0"},{...row,hostname:"evil.com"},{...row,activatedAt:""},{...row,sourceVersion:0},{...row,customHostnames:["api.zoebuild.site"]},{...row,customHostnames:["a.example","b.example"]}])assert.throws(()=>validateHostedRouteGrant(bad,now,now,env));
+ assert.throws(()=>validateHostedRouteGrant(row,now,now+8000,env));
+});
+test("projection rejects disabled policy, duplicate rows and denied entitlements",async()=>{
+ let rows:unknown[]=[row],calls=0,sql="";h.feature.mockReset();h.feature.mockResolvedValue(null);
+ const client={$queryRaw:async(strings:TemplateStringsArray,...values:unknown[])=>{sql=strings.join("?")+values.map(v=>v&&typeof v==="object"&&"sql" in v?String(v.sql):"").join(" ");calls++;return rows;}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ assert.deepEqual(await projectHostedProductionRouteGrants(client,{}),[]);assert.equal(calls,0);
+ assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.projectId,row.projectId);assert.ok(sql.includes("BuildCustomDomain"));assert.ok(sql.includes("pending.action='unpublish'"));assert.ok(!sql.includes("pending.action<>'publish'"));
+ assert.ok(sql.includes("primaryCustomHostname")&&sql.includes("20261215150000_zoebuild_custom_domain_pairs"));
+ const without=await projectHostedProductionRouteGrants(client,{...env,ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"0"});
+ assert.deepEqual(without[0]?.customHostnames,[]);assert.ok(!sql.includes('p."primaryCustomHostname"')&&!sql.includes('p."redirectCustomDomains"')&&!sql.includes('"BuildCustomDomain"')&&!sql.includes("20261215150000_zoebuild_custom_domain_pairs"));
+ rows=[row,row];await assert.rejects(projectHostedProductionRouteGrants(client,env));
+ rows=[row];h.feature.mockResolvedValue({code:"denied"});assert.deepEqual(await projectHostedProductionRouteGrants(client,env),[]);
+});
+test("database-backed committed route also requires database entitlement",async()=>{
+ h.feature.mockReset();h.feature.mockImplementation(async (_:string,feature:string)=>feature==="database"?{code:"denied"}:null);
+ const client={$queryRaw:async()=>[{...row,databaseRequired:true}]} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ assert.deepEqual(await projectHostedProductionRouteGrants(client,env),[]);
+ assert.deepEqual(h.feature.mock.calls,[[row.ownerId,"publish"],[row.ownerId,"database"]]);
+});
+
+test("verified pair and redirect are renewable authorization, not deployment identity",async()=>{
+ const pair=["customer.com","www.customer.com"],now=Date.now();
+ assert.equal(validateHostedRouteGrant({...row,customHostnames:pair,redirectCustomHostname:pair[1]},now,now,env).redirectCustomHostname,pair[1]);
+ for(const invalid of [{customHostnames:[pair[0],pair[0]]},{customHostnames:pair,redirectCustomHostname:"other.com"},{customHostnames:[pair[0]],redirectCustomHostname:pair[0]}])assert.throws(()=>validateHostedRouteGrant({...row,...invalid},now,now,env));
+ h.feature.mockReset();h.feature.mockResolvedValue(null);
+ let data={...row,customHostnames:pair,primaryCustomHostname:null as string|null,redirectCustomDomains:true};
+ const client={$queryRaw:async()=>[data]} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.redirectCustomHostname,pair[1]);
+ data={...data,primaryCustomHostname:pair[0]};assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.redirectCustomHostname,pair[0]);
+ data={...data,redirectCustomDomains:false};assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.redirectCustomHostname,undefined);
+ data={...data,redirectCustomDomains:true,customHostnames:[pair[1]]};assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.redirectCustomHostname,undefined);
+ data={...data,customHostnames:pair};h.feature.mockImplementation(async (_:string,feature:string)=>feature==="custom_domain"?{code:"denied"}:null);
+ const revoked=(await projectHostedProductionRouteGrants(client,env))[0];assert.deepEqual(revoked?.customHostnames,[]);assert.equal(revoked?.redirectCustomHostname,undefined);
+ h.feature.mockResolvedValue(null);assert.deepEqual((await projectHostedProductionRouteGrants(client,{...env,ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"0"}))[0]?.customHostnames,[]);
+});
+
+test("renewal-only identity and projection counts distinguish policy failure from denied entitlement",async()=>{
+ const renewal={...env,DATABASE_URL:env.DATABASE_URL.replace("zoeskoul_app","zoebuild_hosted_renewal"),UPSTASH_REDIS_REST_URL:undefined,UPSTASH_REDIS_REST_TOKEN:undefined,ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS:"1"};
+ const client={$queryRaw:async(_sql:TemplateStringsArray,...args:unknown[])=>{assert.ok(args.includes("zoebuild_hosted_renewal"));return [row];}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ h.feature.mockReset();h.feature.mockResolvedValue(null);let selected=-1;
+ assert.equal((await projectHostedProductionRouteGrants(client,renewal,count=>{selected=count;})).length,1);assert.equal(selected,1);
+ h.feature.mockResolvedValue({status:403});assert.deepEqual(await projectHostedProductionRouteGrants(client,renewal,count=>{selected=count;}),[]);assert.equal(selected,1);
+ h.feature.mockResolvedValue({status:503});await assert.rejects(projectHostedProductionRouteGrants(client,renewal),/HOSTED_RENEWAL_POLICY_UNAVAILABLE/);
+ await assert.rejects(projectHostedProductionRouteGrants(client,{...renewal,ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS:undefined}));
+});

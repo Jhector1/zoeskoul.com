@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runnerPost, readRunnerFeatureFlagSnapshot, readBoundedAdminFlagResponse } from "./runnerClient";
+import { RunnerHttpError,runnerPost, readRunnerReadinessSnapshot, readBoundedAdminResponse } from "./runnerClient";
 
 const requestId = "11111111-1111-4111-8111-111111111111";
 
@@ -44,16 +44,57 @@ describe("private Worker raw body transport",()=>{
   });
 });
 
-describe("bounded Admin flag observation",()=>{
-  it("reads only the existing authenticated Runner health snapshot",async()=>{
-    vi.stubGlobal("fetch",vi.fn(async()=>Response.json({ok:true,zoebuildFlags:{service:"runner"},unrelated:"private"})));
-    await expect(readRunnerFeatureFlagSnapshot()).resolves.toEqual({service:"runner"});
+describe("bounded Admin readiness observation",()=>{
+  it("reads only the measured authenticated Runner deployment snapshot",async()=>{
+    vi.stubGlobal("fetch",vi.fn(async()=>Response.json({ok:true,observedAt:123,zoebuildDeployment:{admissionOpen:true},unrelated:"private"})));
+    await expect(readRunnerReadinessSnapshot()).resolves.toEqual({observedAt:123,deployment:{admissionOpen:true}});
     const [url,init]=vi.mocked(fetch).mock.calls[0]!;
     expect(String(url)).toBe("https://runner.example.test/health");expect(init?.redirect).toBe("error");expect(init?.signal).toBeDefined();expect(new Headers(init?.headers).get("x-runner-secret")).toBe("s".repeat(40));
   });
-  it("rejects oversized, non-JSON and unsuccessful responses",async()=>{
-    await expect(readBoundedAdminFlagResponse(Response.json({oversized:"x".repeat(65536)}))).resolves.toBeNull();
-    await expect(readBoundedAdminFlagResponse(new Response("not JSON"))).resolves.toBeNull();
-    await expect(readBoundedAdminFlagResponse(Response.json({}, {status:503}))).resolves.toBeNull();
+  it("returns unavailable for invalid or unsuccessful readiness responses",async()=>{
+    for(const response of [Response.json(null),Response.json([]),new Response("not JSON",{headers:{"content-type":"application/json"}}),Response.json({}, {status:503}),Response.json({ok:true,observedAt:123,zoebuildDeployment:[]})]){
+      vi.stubGlobal("fetch",vi.fn(async()=>response));
+      await expect(readRunnerReadinessSnapshot()).resolves.toBeNull();
+    }
   });
+  it("rejects oversized, non-JSON and unsuccessful responses",async()=>{
+    await expect(readBoundedAdminResponse(Response.json({oversized:"x".repeat(65536)}))).resolves.toBeNull();
+    await expect(readBoundedAdminResponse(new Response("not JSON"))).resolves.toBeNull();
+    await expect(readBoundedAdminResponse(Response.json({}, {status:503}))).resolves.toBeNull();
+  });
+});
+
+it("correlates production transport failure with a closed code and never logs raw exception details",async()=>{
+  const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  vi.stubGlobal("fetch",vi.fn(async()=>{throw Object.assign(new Error("private-url"),{cause:{code:"UND_ERR_HEADERS_TIMEOUT",message:"private-secret"}});}));
+  await expect(runnerPost("/build/jobs/production-build","actor",{},{requestId})).rejects.toThrow("Runner fetch failed for /build/jobs/production-build");
+  expect(log.mock.calls).toContainEqual(["[ZOE-RUNNER-BUILD-TRANSPORT]",expect.objectContaining({requestId,stage:"fetch-failed",code:"UND_ERR_HEADERS_TIMEOUT"})]);
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private-secret");
+  expect(JSON.stringify(log.mock.calls)).not.toContain("private-url");
+});
+
+it("preserves only an exact sanitized verification diagnostic on Runner failures",async()=>{
+  const verificationDiagnostic={format:1,requestId,verificationId:requestId,workerExecutionId:"22222222-2222-4222-8222-222222222222",candidateSha256:"a".repeat(64),stage:"workspace-cleanup",code:"RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED",classification:"recoverable-infrastructure",retryable:true,elapsedMs:147467,dependencyPreparation:"completed",cleanup:"interrupted"};
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({ok:false,code:"RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED",error:"Trusted production build failed.",verificationDiagnostic},{status:500})));
+  const error=await runnerPost("/build/jobs/production-build","actor",{operation:"production-build"},{requestId}).catch(value=>value);
+  expect(error).toBeInstanceOf(RunnerHttpError);
+  if (!(error instanceof RunnerHttpError)) throw new Error("Expected RunnerHttpError for error response");
+  expect(error.verificationDiagnostic).toEqual(verificationDiagnostic);
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({ok:false,verificationDiagnostic:{...verificationDiagnostic,privateSource:"secret"}},{status:500})));
+  const sanitized=await runnerPost("/build/jobs/production-build","actor",{},{requestId}).catch(value=>value);
+  if (!(sanitized instanceof RunnerHttpError)) throw new Error("Expected RunnerHttpError for sanitized response");
+  expect(sanitized.verificationDiagnostic).toEqual(verificationDiagnostic);
+  vi.stubGlobal("fetch",vi.fn(async()=>Response.json({ok:false,verificationDiagnostic:{...verificationDiagnostic,requestId:"33333333-3333-4333-8333-333333333333",privateSource:"secret"}},{status:500})));
+  const rejected=await runnerPost("/build/jobs/production-build","actor",{operation:"production-build"},{requestId}).catch(value=>value);
+  if (!(rejected instanceof RunnerHttpError)) throw new Error("Expected RunnerHttpError for rejected response");
+  expect(rejected.verificationDiagnostic).toBeUndefined();
+});
+
+it("admits detached transport only on the explicit scoped migration route and refuses redirects",async()=>{const frame=new ArrayBuffer(5);await runnerPost("/build/jobs/verification-migration","u:"+"a".repeat(64),{},{requestId,detachedWorkerBody:frame});const first=vi.mocked(fetch).mock.calls[0]?.[1];expect(first?.body).toBe(frame);expect(first?.redirect).toBe("error");expect(new Headers(first?.headers).get("x-request-id")).toBe(requestId);await runnerPost("/build/jobs/verification-migration","actor",{},{requestId});expect(vi.mocked(fetch).mock.calls[1]?.[1]?.redirect).toBe("error");});
+
+it("uses the same authenticated framed transport on the exact runtime route and refuses redirects",async()=>{const frame=new ArrayBuffer(5);await runnerPost("/build/jobs/verification-runtime","actor",{},{requestId,detachedWorkerBody:frame});expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toBe(frame);expect(vi.mocked(fetch).mock.calls[0]?.[1]?.redirect).toBe("error");await runnerPost("/build/jobs/verification-runtime","actor",{},{requestId});expect(vi.mocked(fetch).mock.calls[1]?.[1]?.redirect).toBe("error");vi.stubGlobal("fetch",vi.fn(async()=>{throw Error("secret")}));await expect(runnerPost("/build/jobs/verification-runtime","actor",{},{requestId})).rejects.toThrow("APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");});
+
+it("reconciles a lost successful production build body as transport uncertainty",async()=>{
+  vi.stubGlobal("fetch",vi.fn(async()=>new Response("{",{status:200})));
+  await expect(runnerPost("/build/jobs/production-build","actor",{},{requestId})).rejects.toThrow("Runner fetch failed for /build/jobs/production-build");
 });

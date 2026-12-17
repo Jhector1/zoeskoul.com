@@ -7,6 +7,7 @@ import {
 import DevelopmentRemoteWebPreview from "./DevelopmentRemoteWebPreview";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import { previewViewerIdentity } from "@/lib/build/reactPreviewSessionRecovery";
+import revealStyles from "./DevelopmentRemoteWebPreview.module.css";
 
 const HOST_RELEASE_GRACE_MS = 10 * 60_000;
 
@@ -107,16 +108,28 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
 
   useLayoutEffect(()=>{
     if (!activeTarget) { setRect(null); return; }
-    const measure=()=>setRect(rectOf(activeTarget));
-    measure();
-    const observer=new ResizeObserver(measure);
+    let scheduled:number|null=null;
+    const measure=()=>{
+      const next=rectOf(activeTarget);
+      // Scroll, resize and ResizeObserver can report identical geometry.
+      // Preserve the state reference rather than re-rendering the preview.
+      setRect(previous=>previous&&previous.top===next.top&&previous.left===next.left&&
+        previous.width===next.width&&previous.height===next.height?previous:next);
+    };
+    const scheduleMeasure=()=>{
+      if(scheduled!==null)return;
+      scheduled=window.requestAnimationFrame(()=>{scheduled=null;measure();});
+    };
+    measure(); // Initial panel switch is measured before paint.
+    const observer=new ResizeObserver(scheduleMeasure);
     observer.observe(activeTarget);
-    window.addEventListener("resize",measure);
-    window.addEventListener("scroll",measure,true);
+    window.addEventListener("resize",scheduleMeasure);
+    window.addEventListener("scroll",scheduleMeasure,true);
     return ()=>{
       observer.disconnect();
-      window.removeEventListener("resize",measure);
-      window.removeEventListener("scroll",measure,true);
+      if(scheduled!==null)window.cancelAnimationFrame(scheduled);
+      window.removeEventListener("resize",scheduleMeasure);
+      window.removeEventListener("scroll",scheduleMeasure,true);
     };
   },[activeTarget]);
 
@@ -138,7 +151,12 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
         lastReadyPreviewRef.current?.projectId!==entry.buildProjectId) {
       lastReadyPreviewRef.current=null;
     }
-    if (enabled && entry?.preview?.state === "ready" && entry.preview.src) {
+    // A control-plane grant or HMR socket is not an interactive application.
+    // Cache a fallback only after the exact delivered document reports React
+    // hydration (or when native HMR is explicitly disabled).
+    if (enabled && entry?.preview?.state === "ready" && entry.preview.src &&
+        (entry.preview.hmrConnection==="disabled" || entry.preview.applicationRuntime==="hydrated" ||
+          entry.preview.applicationRuntime==="interactive")) {
       lastReadyPreviewRef.current = {projectId:entry.buildProjectId,preview:entry.preview};
     }
   },[enabled,entry?.buildProjectId,entry?.preview]);
@@ -166,7 +184,7 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
         visibility:shown?"visible":"hidden",pointerEvents:shown?"auto":"none",
         overflow:"hidden"}}
     >
-       <div inert={Boolean(previousPreview)} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
+       <div inert={Boolean(previousPreview)} className={revealStyles.backdrop} data-preview-backdrop={previousPreview&&!warmUpdate?"true":"false"} style={{height:"100%",pointerEvents:previousPreview?"none":"auto"}}>
          {renderedPreview ? <DevelopmentRemoteWebPreview
            key={previewViewerIdentity(entry.buildProjectId, renderedPreview.src)}
            preview={renderedPreview}/> : null}
@@ -178,10 +196,10 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
            : {position:"absolute",inset:0,zIndex:30,display:"grid",placeItems:"center",
                pointerEvents:"auto",background:"rgba(16,24,40,.2)",padding:16}}>
          <span style={{maxWidth:420,background:"rgba(15,23,42,.94)",color:"white",
-           borderRadius:12,padding:"12px 16px",textAlign:"center",fontSize:12,
-           boxShadow:"0 8px 32px rgba(0,0,0,.2)"}}>
+           borderRadius:"var(--zb-radius)",padding:"6px 10px",textAlign:"center",fontSize:12,
+           boxShadow:"var(--zb-shadow-raised)"}}>
            {warmUpdate ? "Updating preview… Previous version shown until confirmed." :
-             "Preparing the selected version… Previous preview shown as a non-interactive reference."}
+             "Opening version… Previous preview is read-only."}
          </span>
        </div> : null}
     </div>:null}

@@ -1,5 +1,6 @@
 // apps/runner/src/lib/env.ts
 import { z } from "zod";
+import { resolvePreviewDependencyCachePolicy } from "./previewDependencyCachePolicy.js";
 
 const intEnv = (defaultValue: number) =>
   z.coerce.number().int().positive().default(defaultValue);
@@ -185,6 +186,9 @@ export const env = {
   minFreeBytes: parsed.RUNNER_MIN_FREE_BYTES,
   minFreePercent: parsed.RUNNER_MIN_FREE_PERCENT,
   maxWorkspaceRootBytes: parsed.RUNNER_MAX_WORKSPACE_ROOT_BYTES,
+  previewDependencyCache: resolvePreviewDependencyCachePolicy(
+    process.env, parsed.RUNNER_MAX_WORKSPACE_ROOT_BYTES,
+  ),
   workspacePressureCheckMs: parsed.RUNNER_WORKSPACE_PRESSURE_CHECK_MS,
 
   attachTokenTtlSeconds: parsed.PTY_ATTACH_TOKEN_TTL_SECONDS,

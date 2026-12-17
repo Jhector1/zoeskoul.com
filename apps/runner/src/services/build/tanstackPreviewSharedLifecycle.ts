@@ -4,15 +4,17 @@ import { env } from "../../lib/env.js";
 import { trustedTanstackDevelopmentWorkspaces } from "./tanstackDevelopmentWorkspaceStore.js";
 import { trustedTanstackDevelopmentSources } from "./tanstackDevelopmentSourceStore.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { makeStandaloneDatabasePreviewBindingFactory, standaloneDatabasePreviewAvailability, standaloneDatabasePreviewIsLive, standaloneDatabaseSourceRequiresBinding, StandaloneDatabasePreviewUnavailable } from "./standaloneDatabasePreviewBinding.js";
 import { makeTanstackPreviewDockerDriver } from "./tanstackPreviewDockerDriver.js";
 import { startIsolatedTanstackPreview, stopIsolatedTanstackPreview, TanstackPreviewCleanupError,
   type TanstackPreviewDriver, type TanstackPreviewStartPhase } from "./tanstackPreviewLifecycle.js";
 import { normalizeTanstackPreviewHttpRequest } from "./tanstackPreviewHttpBoundary.js";
-import { tanstackInternalPreviewPath } from "./tanstackPreviewRuntimePolicy.js";
-import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
+import { isTanstackSsrReady, tanstackInternalPreviewPath, tanstackNativePreviewAllowedHost } from "./tanstackPreviewRuntimePolicy.js";
+import { probeNativeApplicationReadiness } from "./tanstackNativeApplicationReadiness.js";
+import { sharedFullStackPreviews, type FullStackPreviewLease } from "./sharedPreviewRegistry.js";
 import { sharedPreviewStartCoordinator, sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
-import { reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
-import { fetchTanstackHttpInsideSandbox } from "./tanstackPreviewDockerTransport.js";
+import { reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
+import { fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox } from "./tanstackPreviewDockerTransport.js";
 import { previewObservability, type PreviewOperationTelemetry } from "./previewObservability.js";
 import type { TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
 
@@ -32,6 +34,81 @@ type AdmittedPreviewStartInput = Readonly<{
   driverFactory?: (request: ProductionBuildJobRequestV1, basePath: string) => TanstackPreviewDriver;
 }>;
 
+/** One exact-lease health/authority path for queued and already-ready reattachment.
+ * The outside-queue caller never allocates, closes, or changes a revision. */
+function exactDevelopmentLease(input:AdmittedPreviewStartInput,lease:FullStackPreviewLease) {
+  return lease.mode==="development" && lease.ownerKey===input.ownerKey &&
+    lease.buildProjectId===input.request.buildProjectId &&
+    lease.sourceVersion===input.request.sourceVersion &&
+    lease.identity.fingerprint===input.identity.fingerprint &&
+    lease.identity.sourceFingerprint===input.identity.sourceFingerprint &&
+    lease.identity.dependencyFingerprint===input.identity.dependencyFingerprint &&
+    lease.identity.runtimeImageId===input.identity.runtimeImageId &&
+    Date.now()>=lease.createdAt && Date.now()-lease.createdAt<TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS &&
+    !lease.basePath.startsWith("/quarantined/");
+}
+
+async function reattachExactDevelopmentLease(input:AdmittedPreviewStartInput,prior:FullStackPreviewLease,outsideQueue:boolean) {
+  const {ownerKey,request}=input;
+  // Preserve the existing suspended-binding guard even at hard expiry.
+  const recoveringBinding=()=>prior.sourceVersion===request.sourceVersion &&
+    prior.identity.fingerprint===input.identity.fingerprint &&
+    standaloneDatabasePreviewAvailability(prior.containerId)==="suspended";
+  if(recoveringBinding())throw new StandaloneDatabasePreviewUnavailable();
+  if(!exactDevelopmentLease(input,prior))return null;
+  const endHealth=input.telemetry?.begin("reuse_health_check");
+  const reusable=await sharedFullStackPreviews.claimDevelopmentReusable({
+    ownerKey,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
+    identity:input.identity,maxLifetimeMs:TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS,healthCheck:checkLeaseHealth,
+  });
+  endHealth?.(reusable?"ok":"error");
+  if(!reusable&&recoveringBinding())throw new StandaloneDatabasePreviewUnavailable();
+  if(!reusable || !trustedTanstackDevelopmentSources.resolve(reusable) ||
+      !trustedTanstackDevelopmentWorkspaces.resolve(reusable))return null;
+  await input.authorize(ownerKey,request);
+  if(input.signal?.aborted)throw Error("Preview cancelled.");
+  assertZoebuildPreviewAdmissionOpen();
+  if(outsideQueue && sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)!=="ready")
+    throw Error("Development reattachment identity changed.");
+  const current=sharedFullStackPreviews.assertDevelopmentReadOpen({
+    previewId:reusable.id,ownerKey,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,
+  });
+  const source=trustedTanstackDevelopmentSources.resolve(current);
+  if(!exactDevelopmentLease(input,current) || current.containerId!==reusable.containerId ||
+      !source || !trustedTanstackDevelopmentWorkspaces.resolve(current))
+    throw Error("Development reattachment identity changed.");
+  if(standaloneDatabasePreviewAvailability(current.containerId)==="suspended")
+    throw new StandaloneDatabasePreviewUnavailable();
+  if(!standaloneDatabasePreviewIsLive(current.containerId,standaloneDatabaseSourceRequiresBinding(source)))
+    throw Error("APP_DATABASE_RUNTIME_AUTHORITY_DENIED");
+  return {previewId:current.id,buildProjectId:request.buildProjectId,
+    sourceVersion:current.sourceVersion,port:5173 as const,basePath:current.basePath};
+}
+
+/** A healthy existing lease need not queue behind another project's cold start.
+ * Use the existing drain gate and health single-flight; never reserve capacity
+ * or perform destructive recovery here. Any miss re-enters the canonical queue. */
+async function tryDevelopmentReattachOutsideQueue(input:AdmittedPreviewStartInput) {
+  const {ownerKey,request}=input;
+  if(sharedPreviewStartCoordinator.snapshot().executing===0 ||
+     sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)!=="ready")return null;
+  const prior=sharedFullStackPreviews.list().find(lease=>exactDevelopmentLease(input,lease));
+  if(!prior)return null;
+  const finishStart=sharedPreviewProjectDrains.beginStart(ownerKey,request.buildProjectId);
+  try {
+    if(input.signal?.aborted)throw Error("Preview cancelled.");
+    assertZoebuildPreviewAdmissionOpen();
+    const endAuthorization=input.telemetry?.begin("runner_authorization");
+    try {await input.authorize(ownerKey,request);endAuthorization?.("ok");}
+    catch(error){endAuthorization?.("error");throw error;}
+    if(input.signal?.aborted)throw Error("Preview cancelled.");
+    if(sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)!=="ready")return null;
+    const reused=await reattachExactDevelopmentLease(input,prior,true);
+    if(reused)input.telemetry?.skipped("queue_wait","cache_hit");
+    return reused;
+  } finally {finishStart();}
+}
+
 async function startAdmittedPreviewWithMode(
   input: AdmittedPreviewStartInput, mode: "immutable" | "development",
 ) {
@@ -43,6 +120,10 @@ async function startAdmittedPreviewWithMode(
   if (typeof input.authorize !== "function") throw new Error("Preview authorization required.");
   assertZoebuildPreviewAdmissionOpen();
   const {request,ownerKey} = input;
+  if(mode==="development") {
+    const reused=await tryDevelopmentReattachOutsideQueue(input);
+    if(reused)return reused;
+  }
   const endQueue = input.telemetry?.begin("queue_wait");
   try { return await sharedPreviewStartCoordinator.run(async () => {
     // A queued admission may have waited while the operator closed the gate.
@@ -79,30 +160,9 @@ async function startAdmittedPreviewWithMode(
           }
           if(prior && prior.sourceVersion>request.sourceVersion)
             throw new Error("Preview source is stale.");
-          const reusable = await sharedFullStackPreviews.claimDevelopmentReusable({
-            ownerKey, buildProjectId:request.buildProjectId,
-            sourceVersion:request.sourceVersion, identity:input.identity,
-            maxLifetimeMs:TANSTACK_PREVIEW_HARD_LIFETIME_MS,
-            healthCheck:checkLeaseHealth,
-          });
-          if (reusable && trustedTanstackDevelopmentSources.resolve(reusable) &&
-              trustedTanstackDevelopmentWorkspaces.resolve(reusable)) {
-            // An awaited health check can outlive a DB version/ownership change.
-            // Reaffirm authority, then take the registry's close/update fence.
-            await input.authorize(ownerKey,request);
-            const current = sharedFullStackPreviews.assertDevelopmentReadOpen({
-              previewId:reusable.id, ownerKey, buildProjectId:request.buildProjectId,
-              sourceVersion:request.sourceVersion,
-            });
-            if (current.identity.fingerprint !== input.identity.fingerprint ||
-                current.identity.sourceFingerprint !== input.identity.sourceFingerprint ||
-                current.identity.dependencyFingerprint !== input.identity.dependencyFingerprint ||
-                current.identity.runtimeImageId !== input.identity.runtimeImageId ||
-                !trustedTanstackDevelopmentSources.resolve(current) ||
-                !trustedTanstackDevelopmentWorkspaces.resolve(current))
-              throw new Error("Development reattachment identity changed.");
-            return {previewId:current.id,buildProjectId:request.buildProjectId,
-              sourceVersion:current.sourceVersion,port:5173 as const,basePath:current.basePath};
+          if(prior) {
+            const reused=await reattachExactDevelopmentLease(input,prior,false);
+            if(reused)return reused;
           }
         }
       }
@@ -192,9 +252,8 @@ async function startAdmittedPreviewWithMode(
               // iframe transport must be explicitly approved at deployment.
               // No feature flag changes immutable preview behavior.
               {mode,websocketGatewayReady:mode==="development" &&
-                process.env.RUNNER_EXECUTION_POOL==="zoebuild" &&
-                process.env.ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED==="true" &&
-                process.env.ZOEBUILD_NATIVE_IFRAME_HMR_VERIFIED==="true"},
+                process.env.RUNNER_EXECUTION_POOL==="zoebuild"},
+              mode==="development"?makeStandaloneDatabasePreviewBindingFactory({ownerKey,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,source:request,workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`}):undefined,
             );
         driver = createdDriver;
         handle = await startIsolatedTanstackPreview(createdDriver,{
@@ -209,6 +268,7 @@ async function startAdmittedPreviewWithMode(
           await input.authorize(ownerKey, request);
           if (input.signal?.aborted) throw new Error("Preview cancelled.");
         }
+        if(mode==="development"&&!standaloneDatabasePreviewIsLive(handle.containerId,standaloneDatabaseSourceRequiresBinding(request)))throw Error("APP_DATABASE_RUNTIME_AUTHORITY_DENIED");
         const createdAt = Date.now();
         const owned = handle;
         // Mint the trusted handle only from the ready Docker driver's result.
@@ -300,11 +360,15 @@ export function startAdmittedTanstackPreview(input: AdmittedPreviewStartInput) {
 const DEVELOPMENT_PREVIEW_IDLE_MS = 10 * 60_000;
 let developmentSweepTimer: ReturnType<typeof setInterval> | null = null;
 function ensureZoebuildDevelopmentLeaseSweeper() {
-  if (developmentSweepTimer || process.env.RUNNER_EXECUTION_POOL !== "zoebuild" ||
-      process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED !== "true") return;
+  if (developmentSweepTimer || process.env.RUNNER_EXECUTION_POOL !== "zoebuild") return;
   developmentSweepTimer = setInterval(() => {
+    for(const lease of sharedFullStackPreviews.list()){
+      if(lease.mode==="development"&&standaloneDatabasePreviewAvailability(lease.containerId)==="retired")
+        void sharedFullStackPreviews.close(lease.id).catch(()=>undefined);
+    }
     void sharedFullStackPreviews.sweep(Date.now(),
-      DEVELOPMENT_PREVIEW_IDLE_MS,TANSTACK_PREVIEW_HARD_LIFETIME_MS).catch(() => undefined);
+      DEVELOPMENT_PREVIEW_IDLE_MS,TANSTACK_PREVIEW_HARD_LIFETIME_MS,
+      TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS).catch(() => undefined);
   },60_000);
   developmentSweepTimer.unref?.();
 }
@@ -364,7 +428,16 @@ export async function reuseAdmittedTanstackPreview(input: Readonly<{
   }
 }
 
-async function checkLeaseHealth(lease: Readonly<{containerId:string;basePath:string}>) {
+async function checkLeaseHealth(lease: FullStackPreviewLease) {
+  if(lease.mode==="development"){
+    const source=trustedTanstackDevelopmentSources.resolve(lease);
+    if(!source)return false;
+    const requiresDatabase=standaloneDatabaseSourceRequiresBinding(source);
+    if(!standaloneDatabasePreviewIsLive(lease.containerId,requiresDatabase))return false;
+    if(requiresDatabase&&!await probeStandaloneDatabaseInsideSandbox(lease.containerId))return false;
+    const host=tanstackNativePreviewAllowedHost(lease.buildProjectId,process.env.ZOEBUILD_APPLICATION_PREVIEW_DOMAIN);
+    return isTanstackSsrReady(await probeNativeApplicationReadiness(lease.containerId,host));
+  }else if(!standaloneDatabasePreviewIsLive(lease.containerId,false))return false;
   const safe = normalizeTanstackPreviewHttpRequest({
     basePath:lease.basePath,path:lease.basePath,method:"HEAD",headers:{accept:"text/html"},
   });

@@ -31,12 +31,13 @@ describe("AI4B4E2C durable storage admission source ownership",()=>{
  });
 });
 
- it("reserves all upload intents under a Serializable transaction before object I/O",()=>{
+ it("reserves owner capacity and intent under ReadCommitted before object I/O",()=>{
   const code=source("managedBinaryUploadJournal.ts");
   expect(code).toContain("await requireOwner(tx)");
-  expect(code.match(/tx\.buildManagedBinaryUploadIntent\.aggregate/g)).toHaveLength(2);
-  expect(code.indexOf("assertManagedBinaryStorageBudget({")).toBeLessThan(code.indexOf("tx.buildManagedBinaryUploadIntent.create("));
-  expect(code.indexOf("Prisma.TransactionIsolationLevel.Serializable")).toBeLessThan(code.indexOf("store.putIfAbsent("));
+  expect(code.indexOf("await reserveManagedBinaryUpload(")).toBeGreaterThan(-1);
+  expect(code.indexOf("await reserveManagedBinaryUpload(")).toBeLessThan(code.indexOf("tx.buildManagedBinaryUploadIntent.create("));
+  expect(code.indexOf("Prisma.TransactionIsolationLevel.ReadCommitted")).toBeLessThan(code.indexOf("store.putIfAbsent("));
+  expect(code.indexOf("await settleManagedBinaryUpload(")).toBeGreaterThan(code.indexOf("store.putIfAbsent("));
  });
  it("protects pending and committed objects from hard project deletion",()=>{
   const code=source("deleteOwnedBuildProject.ts");

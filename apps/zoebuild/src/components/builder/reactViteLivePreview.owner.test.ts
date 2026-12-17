@@ -65,7 +65,7 @@ describe("ZoeBuild isolated full-stack live preview ownership", () => {
   it("uses revision-only native admission and bounded recovery",()=>{
     const browser=source("../../lib/build/reactPreviewDevelopmentBrowserSession.ts");
     const lifecycle=source("../../lib/build/reactPreviewDevelopmentEditorLifecycle.ts");
-    expect(browser).toContain("body: JSON.stringify({ sourceVersion, ...extra })");
+    expect(browser).toContain("body: JSON.stringify({ sourceVersion })");
     expect(browser).not.toContain("startingWorkspace");
     expect(lifecycle).toContain("recoveryAttempts<maxRecoveryAttempts");
     expect(lifecycle).toContain("selectedVersion !== session.sourceVersion");

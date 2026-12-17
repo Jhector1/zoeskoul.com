@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ManagedBinaryCapacityRequired } from "@/lib/build/managedBinaryResource";
 
 import {
   BuildAccessError,
@@ -193,6 +194,11 @@ export async function PATCH(
         },
         400,
       );
+    }
+
+    if (error instanceof ManagedBinaryCapacityRequired) {
+      return json(requestId,{ok:false,code:"RESOURCE_CAPACITY_REQUIRED",resource:"build_managed_binary_bytes",
+        message:error.message,shortfall:error.shortfall,capacity:error.capacity},422);
     }
 
     if (error instanceof BuildSourceInputError) {

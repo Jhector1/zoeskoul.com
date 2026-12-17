@@ -32,7 +32,8 @@ describe("ZoeBuild production chrome ownership", () => {
       source("apps/zoebuild/src/lib/appOrigins.ts");
 
     expect(provider).toContain("AppPreferencesProvider");
-    expect(provider).toContain("AppThemeProvider");
+    expect(provider).not.toContain("AppThemeProvider");
+    expect(source("apps/zoebuild/src/app/layout.tsx")).toContain("preferenceAppearanceScript()");
     expect(locale).toContain("persistLocale");
     expect(origins).toContain('appId: "website"');
     expect(origins).toContain('appId: "zoebuild"');

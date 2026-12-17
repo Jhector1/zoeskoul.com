@@ -19,3 +19,19 @@
 
 .disconnect{display:inline-block;margin-top:12px;background:transparent;border:1px solid var(--zb-border,rgba(128,128,128,.3));color:inherit;padding:9px 12px;border-radius:9px;font-size:12px;cursor:pointer}
 .disconnect:disabled{opacity:.55;cursor:not-allowed}
+
+.compact{border-radius:9px}.compact .topline,.compact .content{padding:12px}.compact .topline{gap:8px}.compact .topline h3{font-size:15px;letter-spacing:0}.compact .topline p,.compact .help{font-size:11px;line-height:1.45}.compact .controls{flex-direction:column;gap:7px}.compact .controls input,.compact .controls button{padding:8px;border-radius:6px}.compact .ready,.compact .inactive{padding:3px 7px;font-size:10px}
+
+/* Compact project connector, no interleaved checkboxes or squashed headings. */
+.card {border-radius:7px;}
+.topline {padding:12px;gap:8px;flex-wrap:wrap;}
+.topline>div {min-width:0;flex:1 1 180px;}
+.topline h3 {font-size:15px;margin:0 0 4px;}
+.topline p {font-size:12px;}
+.content {padding:12px;}
+.connectButton {border:1px solid var(--zb-border);border-radius:6px;padding:7px 12px;background:var(--zb-surface);color:inherit;font:inherit;cursor:pointer;}
+.connectButton:disabled {opacity:.55;cursor:not-allowed;}
+.permissions {margin:12px 0;font-size:12px;}
+.permissions summary {cursor:pointer;}
+.permissions label {display:flex;align-items:flex-start;gap:7px;margin:8px 0;}
+.permissions input {flex-shrink:0;margin-top:3px;}

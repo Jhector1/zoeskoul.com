@@ -7,6 +7,7 @@ import {
   BuildAccessError,
   BuildSourceInputError,
   saveBuildProjectSourceCommand,
+  promoteInitialBuildProjectSourceCommand,
 } from "./index";
 
 const workspace = {
@@ -99,6 +100,29 @@ describe("ZoeBuild source-save command", () => {
       }),
     ).rejects.toBeInstanceOf(BuildSourceInputError);
 
+    expect(store.saveOwnedBuildProjectSource).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("verified initial source promotion command", () => {
+  const input = {access:{userId:" owner_1 ",entitlements:[]},buildProjectId:" build_1 ",baseVersion:0,workspace};
+  it("passes the private zero base to the trusted persistence port and returns V1", async () => {
+    const store=writer();
+    vi.mocked(store.saveOwnedBuildProjectSource).mockResolvedValueOnce({sourceVersion:1,changed:true,workspaceChanged:true,updatedAt:"2026-12-10T00:00:00Z"});
+    await expect(promoteInitialBuildProjectSourceCommand({...input,writer:store})).resolves.toMatchObject({sourceVersion:1});
+    expect(store.saveOwnedBuildProjectSource).toHaveBeenCalledTimes(1);
+    expect(store.saveOwnedBuildProjectSource).toHaveBeenCalledWith({ownerId:"owner_1",buildProjectId:"build_1",baseVersion:0,workspace,clientInstanceId:null,clientDraftUpdatedAt:null});
+  });
+  it("rejects positive, negative and fractional bases on initial promotion", async () => {
+    const store=writer();
+    for(const baseVersion of [1,2,-1,0.5,NaN])await expect(promoteInitialBuildProjectSourceCommand({...input,baseVersion,writer:store})).rejects.toBeInstanceOf(BuildSourceInputError);
+    expect(store.saveOwnedBuildProjectSource).not.toHaveBeenCalled();
+  });
+  it("still requires authentication and does not let ordinary source saves accept zero", async () => {
+    const store=writer();
+    await expect(promoteInitialBuildProjectSourceCommand({...input,access:{userId:null,entitlements:[]},writer:store})).rejects.toBeInstanceOf(BuildAccessError);
+    await expect(saveBuildProjectSourceCommand({...input,writer:store})).rejects.toBeInstanceOf(BuildSourceInputError);
     expect(store.saveOwnedBuildProjectSource).not.toHaveBeenCalled();
   });
 });

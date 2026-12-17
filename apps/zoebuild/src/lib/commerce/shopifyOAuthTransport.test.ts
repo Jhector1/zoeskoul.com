@@ -124,6 +124,23 @@ describe("Shopify expiring offline OAuth transport", () => {
     })).rejects.toMatchObject({ code: "SHOPIFY_OAUTH_SCOPE_INSUFFICIENT" });
   });
 
+  it("accepts compact write grants on exchange and refresh without granting additional writes", async () => {
+    const fetchImpl = vi.fn(async () => response({ scope: "unauthenticated_read_product_listings,unauthenticated_write_checkouts,write_files" }));
+    const port = transport({ fetchImpl });
+    const exchanged = await port.exchangeAuthorizationCode({ store, code: "code", state: nonce });
+    const refreshed = await port.refreshAuthorizationCredential({ store, refreshToken: "previous" });
+    for (const credential of [exchanged, refreshed]) {
+      expect(credential.scopes).toEqual(expect.arrayContaining([...scopes, "write_files", "read_files"]));
+      expect(credential.scopes).not.toContain("write_products");
+    }
+  });
+
+  it("does not infer checkout write access from read or similarly named scopes", async () => {
+    const fetchImpl = vi.fn(async () => response({ scope: "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts_extra" }));
+    await expect(transport({ fetchImpl }).exchangeAuthorizationCode({ store, code: "code", state: nonce }))
+      .rejects.toMatchObject({ code: "SHOPIFY_OAUTH_SCOPE_INSUFFICIENT" });
+  });
+
   it("rejects non-expiring token responses and invalid lifetimes", async () => {
     const fetchImpl = vi.fn(async () => response({
       expires_in: null, refresh_token_expires_in: 0,

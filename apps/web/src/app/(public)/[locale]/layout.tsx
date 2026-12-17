@@ -21,6 +21,7 @@ import {
     DEFAULT_APP_PREFERENCES,
     normalizeLocale,
     parsePreferencesCookieValue,
+    preferenceAppearanceScript,
 } from "@zoeskoul/preferences";
 
 type LayoutProps = Readonly<{
@@ -96,9 +97,12 @@ export default async function LocaleLayout({ children, params }: LayoutProps) {
     return (
         <html
             lang={locale}
-            className={`${inter.variable} ${playfair.variable} ${greatVibes.variable} h-full w-full overflow-x-hidden`}
+            data-theme={initialPreferences.theme}
+            style={{colorScheme:initialPreferences.theme === "dark" ? "dark" : "light"}}
+            className={`${initialPreferences.theme === "dark" ? "dark" : "light"} ${inter.variable} ${playfair.variable} ${greatVibes.variable} h-full w-full overflow-x-hidden`}
             suppressHydrationWarning
         >
+        <head><script dangerouslySetInnerHTML={{__html:preferenceAppearanceScript()}} /></head>
         <body className="min-h-dvh w-full min-w-0 overflow-x-hidden bg-[var(--app-bg)] text-neutral-900 dark:text-white">
         <div className="min-h-dvh w-full min-w-0 overflow-x-hidden bg-[radial-gradient(1200px_700px_at_20%_0%,var(--app-bg-ink)_0%,transparent_60%)]">
             <Providers

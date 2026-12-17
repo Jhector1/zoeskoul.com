@@ -24,9 +24,20 @@ export const SHOPIFY_COMMERCE_ACCESS_SCOPES = [
 export type ShopifyCommerceAccessScope =
   (typeof SHOPIFY_COMMERCE_ACCESS_SCOPES)[number];
 
+export const SHOPIFY_CONTENT_READ_SCOPES = [
+  "read_files", "read_metaobjects", "read_metaobject_definitions",
+  "unauthenticated_read_metaobjects", "unauthenticated_read_content",
+] as const;
+export const SHOPIFY_METAOBJECT_WRITE_SCOPES = ["write_metaobjects", "write_metaobject_definitions"] as const;
+export const SHOPIFY_PRODUCT_METADATA_SCOPES = ["read_products", "write_products"] as const;
+export const SHOPIFY_FILE_PUBLISH_SCOPES = ["read_files", "write_files"] as const;
 export type ShopifyAuthorizationScope =
   | ShopifyImportScope
-  | ShopifyCommerceAccessScope;
+  | ShopifyCommerceAccessScope
+  | (typeof SHOPIFY_CONTENT_READ_SCOPES)[number]
+  | (typeof SHOPIFY_METAOBJECT_WRITE_SCOPES)[number]
+  | (typeof SHOPIFY_PRODUCT_METADATA_SCOPES)[number]
+  | (typeof SHOPIFY_FILE_PUBLISH_SCOPES)[number];
 
 export const DEFAULT_SHOPIFY_IMPORT_SCOPE_PROFILE:
   ShopifyImportScopeProfile =

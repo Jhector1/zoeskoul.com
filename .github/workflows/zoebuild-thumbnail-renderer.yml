@@ -71,7 +71,7 @@ jobs:
           assert re.fullmatch(r'sha256:[a-f0-9]{64}', image['Id'])
           assert config['User'] == '1000:1000'
           assert config['Entrypoint'] == ['python', '-I', '-u', '/opt/zoe-thumbnail/render.py']
-          assert config['Labels']['com.zoeskoul.thumbnail-renderer.version'] == '3'
+          assert config['Labels']['com.zoeskoul.thumbnail-renderer.version'] == '9'
           assert config['Labels']['org.opencontainers.image.revision'] == os.environ['GITHUB_SHA']
           assert not config.get('Volumes')
           assert not config.get('ExposedPorts')
@@ -81,7 +81,7 @@ jobs:
           isolated=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --pids-limit 128 --memory 768m --memory-swap 768m --cpus 0.75 --tmpfs /tmp:rw,nosuid,nodev,size=192m,mode=1777)
           docker run "${isolated[@]}" --entrypoint sha256sum "$IMAGE" /opt/zoe-thumbnail/render.py > renderer-evidence/packaged-source.sha256
           test "$(cut -d' ' -f1 renderer-evidence/packaged-source.sha256)" = "$(sha256sum apps/runner/thumbnail-renderer/render.py | cut -d' ' -f1)"
-          docker run "${isolated[@]}" --entrypoint python "$IMAGE" -I -c 'import importlib.metadata as m,runpy,os; assert os.getuid()==1000; assert m.version("playwright")=="1.57.0"; r=runpy.run_path("/opt/zoe-thumbnail/render.py"); assert r["relay_accept"]("stylesheet")=="text/css"; assert r["relay_accept"]("script")=="*/*"; assert r["stylesheet_mime_ok"]("stylesheet","text/css; charset=utf-8"); assert not r["stylesheet_mime_ok"]("stylesheet","application/javascript"); print("PACKAGED_PROTOCOL_V3=PASS")'
+          docker run "${isolated[@]}" --entrypoint python "$IMAGE" -I -c 'import importlib.metadata as m,runpy,os; assert os.getuid()==1000; assert m.version("playwright")=="1.57.0"; r=runpy.run_path("/opt/zoe-thumbnail/render.py"); assert r["relay_path"]("http://preview.invalid/", "GET", True, True)==""; assert r["relay_path"]("https://external.invalid/", "GET", False, True) is None; assert r["relay_accept"]("stylesheet")=="text/css"; assert r["relay_accept"]("script")=="*/*"; assert r["stylesheet_mime_ok"]("stylesheet","text/css; charset=utf-8"); assert not r["stylesheet_mime_ok"]("stylesheet","application/javascript"); print("PACKAGED_PROTOCOL_V4=PASS")'
           docker run "${isolated[@]}" --entrypoint dpkg-query "$IMAGE" -W -f='${Package}\t${Version}\n' | LC_ALL=C sort > renderer-evidence/debian-packages.tsv
           docker run "${isolated[@]}" --entrypoint python "$IMAGE" -I -m pip freeze | LC_ALL=C sort > renderer-evidence/python-packages.txt
           grep -E '^chromium[[:space:]]' renderer-evidence/debian-packages.tsv

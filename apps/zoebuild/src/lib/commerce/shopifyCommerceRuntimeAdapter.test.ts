@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { BuildSecretStore } from "@zoeskoul/platform-server/security/buildSecretStore";
 import type { CommerceProviderExecutionContext } from "./commerceRuntimeRegistry";
@@ -6,6 +6,7 @@ import {
   executeShopifyCommerceCartCommand,
   getShopifyCommerceProduct,
   listShopifyCommerceProducts,
+  readShopifyPreviewContent,
 } from "./shopifyCommerceRuntimeAdapter";
 
 const mock = vi.hoisted(() => ({
@@ -18,9 +19,10 @@ const mock = vi.hoisted(() => ({
   bridgeUpdate: vi.fn(),
   bridgeRemove: vi.fn(),
 }));
-vi.mock("./shopifyStorefrontCredentialVault", () => ({
-  resolveShopifyStorefrontGraphqlConnection: mock.resolve,
+vi.mock("./shopifyStorefrontGraphql", () => ({
+  createShopifyStorefrontGraphql: mock.resolve,
 }));
+import {sharedShopifyTestFixture} from "./sharedShopifyTestFixture";
 vi.mock("./shopifyStorefrontCatalog", () => ({
   createShopifyStorefrontCatalog: vi.fn(() => ({
     listProducts: mock.catalogList, getProduct: mock.catalogGet,
@@ -47,30 +49,18 @@ const cartSnapshot = {
 };
 
 function setup() {
+  const f=sharedShopifyTestFixture({projectId:"project-1",storeId:"store-1",connectionId:"connection-1",hostname:"sandbox-shop.myshopify.com"});
   const commerceStore = { findUnique: vi.fn(async () => ({ id: "store-1", status: "active" })) };
-  const commerceProviderConnection = { findUnique: vi.fn(async () => ({
-    id: "connection-1", status: "active", credentialsSecretRef: "admin-ref", storefrontSecretRef: "sf-ref",
-  })) };
-  const secretStore = { read: vi.fn(async () => ({
-    kind: "shopify-offline-oauth", version: 1, buildProjectId: "project-1", storeId: "store-1",
-    environment: "test", shopHostname: "sandbox-shop.myshopify.com",
-    refreshTokenExpiresAt: "2999-01-01T00:00:00.000Z",
-  })) } as unknown as BuildSecretStore;
-  const client = { commerceStore, commerceProviderConnection } as unknown as PrismaClient;
-  const context: CommerceProviderExecutionContext = {
-    buildProjectId: "project-1", provider: "shopify", environment: "test",
-    secretStore,
-    connection: { id: "connection-1", externalAccountRef: null, credentialsSecretRef: "admin-ref",
-      webhookSecretRef: null, config: null },
-  };
-  // The already-composed Storefront secret isn't part of the older common
-  // connection snapshot; this fixture deliberately tests the persisted ref.
-  return { client, context, commerceStore, commerceProviderConnection, secretStore };
+  const commerceProviderConnection=f.client.commerceProviderConnection;
+  const secretStore={read:vi.fn()} as unknown as BuildSecretStore;
+  const client=Object.assign(f.client,{commerceStore}) as unknown as PrismaClient;
+  const context: CommerceProviderExecutionContext={buildProjectId:"project-1",provider:"shopify",environment:"test",secretStore,connection:{id:"connection-1",externalAccountRef:"binding-1",credentialsSecretRef:null,webhookSecretRef:null,config:null}};
+  return {...f,client,context,commerceStore,commerceProviderConnection,secretStore};
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mock.resolve.mockResolvedValue({ execute: vi.fn() });
+  mock.resolve.mockReturnValue({ execute: vi.fn() });
   mock.catalogList.mockResolvedValue([{ id: PRODUCT }]);
   mock.catalogGet.mockResolvedValue({ id: PRODUCT });
   for (const method of [mock.bridgeCreate, mock.bridgeRead, mock.bridgeAdd, mock.bridgeUpdate, mock.bridgeRemove]) {
@@ -78,16 +68,16 @@ beforeEach(() => {
   }
 });
 
-describe("unregistered Shopify commerce runtime adapter", () => {
-  it("derives shop identity from the encrypted Admin record and uses the exact test environment", async () => {
+afterEach(()=>vi.unstubAllEnvs());
+
+describe("shared Shopify commerce runtime adapter", () => {
+  it("derives shop identity from the encrypted shared installation and uses the exact test environment", async () => {
     const fixture = setup();
     await expect(listShopifyCommerceProducts(fixture.client,
       { buildProjectId: "project-1", surface: "preview", first: "2" }, fixture.context))
       .resolves.toEqual([{ id: PRODUCT }]);
-    expect(mock.resolve).toHaveBeenCalledWith(fixture.client, expect.objectContaining({
-      shopHostname: "sandbox-shop.myshopify.com", environment: "test", storeId: "store-1",
-      secretStore: fixture.secretStore,
-    }));
+    expect(fixture.findBinding).toHaveBeenCalledWith(expect.objectContaining({where:expect.objectContaining({buildProjectId:"project-1",environment:"test",installation:expect.objectContaining({applicationId:"synthetic-app",status:"active"})})}));
+    expect(fixture.secretStore.read).not.toHaveBeenCalled();
     expect(mock.catalogList).toHaveBeenCalledWith("2");
   });
 
@@ -113,26 +103,17 @@ describe("unregistered Shopify commerce runtime adapter", () => {
 
   it("rejects stale or disconnected provider connections", async () => {
     const fixture = setup();
-    fixture.commerceProviderConnection.findUnique.mockResolvedValueOnce({
-      id: "connection-1", status: "disconnected", credentialsSecretRef: "admin-ref", storefrontSecretRef: "sf-ref",
-    });
+    fixture.connection.status="disconnected";
     await expect(listShopifyCommerceProducts(fixture.client,
-      { buildProjectId: "project-1", surface: "preview" }, fixture.context))
-      .rejects.toMatchObject({ code: "SHOPIFY_COMMERCE_RUNTIME_UNAVAILABLE" });
-    expect(mock.resolve).not.toHaveBeenCalled();
+      {buildProjectId:"project-1",surface:"preview"},fixture.context)).rejects.toThrow("SHOPIFY_SHARED_COMMERCE_BINDING_UNAVAILABLE");
+    expect(mock.catalogList).not.toHaveBeenCalled();
   });
 
-  it("rejects forged or mismatched Shopify shop identity from the secret store", async () => {
-    const fixture = setup();
-    vi.mocked(fixture.secretStore.read).mockResolvedValueOnce({
-      kind: "shopify-offline-oauth", version: 1, buildProjectId: "another-project",
-      storeId: "store-1", environment: "test", shopHostname: "sandbox-shop.myshopify.com",
-      refreshTokenExpiresAt: "2999-01-01T00:00:00.000Z",
-    });
+  it("rejects a mismatched shop identity in the encrypted shared installation",async()=>{
+    const fixture=setup();fixture.record.shopHostname="other.myshopify.com";
     await expect(listShopifyCommerceProducts(fixture.client,
-      { buildProjectId: "project-1", surface: "preview" }, fixture.context))
-      .rejects.toMatchObject({ code: "SHOPIFY_COMMERCE_RUNTIME_UNAVAILABLE" });
-    expect(mock.resolve).not.toHaveBeenCalled();
+      {buildProjectId:"project-1",surface:"preview"},fixture.context)).rejects.toThrow("SHOPIFY_SHARED_INSTALLATION_UNAVAILABLE");
+    expect(mock.catalogList).not.toHaveBeenCalled();expect(mock.resolve).not.toHaveBeenCalled();
   });
 
   it("maps the opaque cart token onto the neutral cart ID without remote identifiers", async () => {
@@ -176,4 +157,16 @@ describe("unregistered Shopify commerce runtime adapter", () => {
       .rejects.toMatchObject({ code: "SHOPIFY_COMMERCE_RUNTIME_UNAVAILABLE" });
     expect(fixture.commerceStore.findUnique).not.toHaveBeenCalled();
   });
+});
+
+
+it("fences Storefront content reads on the exact credential binding after provider response",async()=>{
+ const f=setup();
+ Object.assign(f.client,{commerceProviderRoute:{findUnique:vi.fn(async()=>({provider:"shopify",connectionId:"connection-1",connection:{...f.context.connection,storeId:"store-1",provider:"shopify",environment:"test",status:"active"}}))}});
+ const data={collections:{nodes:[{id:"gid://shopify/Collection/1",handle:"bags",title:"Bags",description:null,image:null}],pageInfo:{hasNextPage:false,endCursor:null}}};
+ const execute=vi.fn(async()=>data);mock.resolve.mockReturnValue({execute});
+ expect(await readShopifyPreviewContent(f.client,f.context,"collections.list",{first:5})).toMatchObject({nodes:[{handle:"bags"}]});
+ execute.mockImplementationOnce(async()=>{f.state.revision++;return data;});
+ await expect(readShopifyPreviewContent(f.client,f.context,"collections.list",{first:5})).rejects.toThrow("SHOPIFY_SHARED_INSTALLATION_UNAVAILABLE");
+ expect(mock.resolve).toHaveBeenCalledWith(expect.objectContaining({shopHostname:"sandbox-shop.myshopify.com",environment:"test",publicToken:"synthetic-storefront-token"}));
 });

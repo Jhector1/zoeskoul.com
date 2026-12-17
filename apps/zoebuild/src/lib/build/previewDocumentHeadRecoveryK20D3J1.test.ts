@@ -15,7 +15,7 @@ describe("K20D3J1 migrated preview HEAD recovery contract", () => {
     expect(gateway).toContain('parseReactPreviewDocumentRequest(url) === null');
     expect(gateway).not.toContain('if (documentGateway && method !== "GET")');
     expect(gateway).toContain('proxyFetchTrustedReactPreviewAtRunner({');
-    expect(gateway).toContain('path: documentGateway ? basePath : `${normalizedPathname}${url.search}`');
+    expect(gateway).toContain('path: documentGateway ? basePath : `${normalizedPathname}${restoreViteCssUrlFlags(relativePath, url.search)}`');
   });
   it("retains upstream failure classification and bodyless HEAD", () => {
     expect(gateway).toContain('"X-ZoeBuild-Preview-Failure", "runner-http-404"');

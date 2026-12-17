@@ -40,7 +40,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "saveCodeProjectInTransaction",
+          "createZoeBuildUncommittedCodeProjectInTransaction(tx,",
         );
         expect(
           source,
@@ -52,6 +52,9 @@ describe(
         ).toContain(
           "tx.commerceStore.create",
         );
+        expect(source).toContain("saved.version !== 0");
+        expect(source).toContain("tx.zoeBuildChatMessage.create");
+        expect(source).toContain("tx.buildRun.create");
       },
     );
 

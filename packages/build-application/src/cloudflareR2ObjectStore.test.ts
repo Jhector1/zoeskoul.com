@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { createHmac, createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createCloudflareR2PrivateObjectStore, createCloudflareR2PublishBundleStore } from "./cloudflareR2ObjectStore";
+import { createCloudflareR2PrivateObjectStore, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
 
 const accountId = "a".repeat(32);
 const config = {accountId, bucket: "zoebuild-media-dev", accessKeyId: "B".repeat(32), secretAccessKey: "C".repeat(64)};
@@ -163,4 +163,102 @@ describe("explicit thumbnail refresh",()=>{
     await expect(store.replace({key:thumbKey,bytes:jpeg,mimeType:"image/jpeg",sha256:"0".repeat(64)})).rejects.toThrow("BUILD_MEDIA_R2_UPLOAD_DIGEST_MISMATCH");
     await expect(store.replace({key:thumbKey,bytes:jpeg,mimeType:"image/jpeg",sha256:sha(jpeg)})).resolves.toBeUndefined();
   });
+});
+
+describe("journal-authorized native object reclamation",()=>{
+  const nativeKey=`project-media/user_test1/build_test1/asset_${"a".repeat(32)}/${digest}`;
+  it("signs only the exact native object DELETE and accepts only 204",async()=>{
+    let calls=0;
+    const store=createCloudflareR2NativeReclamationStore(config,{now:()=>date,fetchImpl:(async(url,init)=>{
+      calls++;
+      expect(init?.method).toBe("DELETE");
+      expect(init?.body).toBeUndefined();
+      const path=new URL(String(url)).pathname;
+      expect(path).toBe(`/${config.bucket}/${nativeKey}`);
+      expect(new Headers(init?.headers).get("authorization")).toBe(independentSignature("DELETE",path,new Headers(init?.headers)));
+      return new Response(null,{status:204});
+    }) as typeof fetch});
+    await expect(store.removeNative(nativeKey)).resolves.toBeUndefined();
+    for(const invalid of [key,"../secret",nativeKey.replace("project-media/","project-media-variants/")])await expect(store.removeNative(invalid)).rejects.toThrow("BUILD_MEDIA_R2_RECLAIM_KEY_INVALID");
+    expect(calls).toBe(1);
+  });
+  it("does not authorize accounting release for ambiguous or failed DELETE",async()=>{
+    for(const status of [403,404,409,429,500]){
+      const store=createCloudflareR2NativeReclamationStore(config,{fetchImpl:(async()=>new Response(null,{status})) as typeof fetch});
+      await expect(store.removeNative(nativeKey)).rejects.toMatchObject({code:"BUILD_MEDIA_R2_DELETE_FAILED",status});
+    }
+  });
+});
+
+
+describe("read-only media inventory",()=>{
+  it("signs HEAD for originals and variants without download or arbitrary operations",async()=>{
+    const {createCloudflareR2MediaInventoryReader}=await import("./cloudflareR2ObjectStore");
+    const variant=`project-media-variants/user_test1/build_test1/asset_${"a".repeat(32)}/${digest}/image-thumb-v1/${digest}`;
+    let calls=0;
+    const reader=createCloudflareR2MediaInventoryReader(config,{now:()=>date,fetchImpl:(async(url,init)=>{
+      calls++; expect(init?.method).toBe("HEAD"); expect(init?.body).toBeUndefined();
+      expect(new Headers(init?.headers).get("authorization")).toBe(independentSignature("HEAD",new URL(String(url)).pathname,new Headers(init?.headers)));
+      return new Response(null,{status:200,headers:{"content-length":"9007199254740993"}});
+    }) as typeof fetch});
+    expect(Object.keys(reader)).toEqual(["stat"]);
+    await expect(reader.stat(key)).resolves.toBe(9007199254740993n);
+    await expect(reader.stat(variant)).resolves.toBe(9007199254740993n);
+    await expect(reader.stat("../secret")).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
+    expect(calls).toBe(2);
+  });
+  it("distinguishes absence from access and malformed metadata",async()=>{
+    const {createCloudflareR2MediaInventoryReader}=await import("./cloudflareR2ObjectStore");
+    const reader=(status:number,length?:string)=>createCloudflareR2MediaInventoryReader(config,{fetchImpl:(async()=>new Response(null,{status,headers:length===undefined?{}:{"content-length":length}})) as typeof fetch});
+    await expect(reader(404).stat(key)).resolves.toBeNull();
+    await expect(reader(403).stat(key)).rejects.toMatchObject({code:"BUILD_MEDIA_R2_HEAD_FAILED",status:403});
+    for(const value of [undefined,"-1","1.5","9223372036854775808"])
+      await expect(reader(200,value).stat(key)).rejects.toThrow("BUILD_MEDIA_R2_HEAD_LENGTH_INVALID");
+  });
+});
+
+describe("read-only supplemental storage inventory",()=>{
+  it("signs HEAD only in the correct thumbnail and publish namespaces",async()=>{
+    const {createCloudflareR2ThumbnailInventoryReader,createCloudflareR2PublishInventoryReader}=await import("./cloudflareR2ObjectStore");
+    const thumb=`project-thumbnails/${"a".repeat(64)}/build_test1/2/homepage-v1`;
+    const bundle=`published-artifacts/user_test1/build_test1/2/${digest}/${digest}`;
+    let calls=0;
+    const fetchImpl=(async(url,init)=>{
+      calls++;expect(init?.method).toBe("HEAD");expect(init?.body).toBeUndefined();
+      expect(new Headers(init?.headers).get("authorization")).toBe(independentSignature("HEAD",new URL(String(url)).pathname,new Headers(init?.headers)));
+      return new Response(null,{status:200,headers:{"content-length":"12345"}});
+    }) as typeof fetch;
+    const t=createCloudflareR2ThumbnailInventoryReader(config,{now:()=>date,fetchImpl});
+    const p=createCloudflareR2PublishInventoryReader(config,{now:()=>date,fetchImpl});
+    expect(Object.keys(t)).toEqual(["stat"]);expect(Object.keys(p)).toEqual(["stat"]);
+    await expect(t.stat(thumb)).resolves.toBe(12345n);await expect(p.stat(bundle)).resolves.toBe(12345n);
+    await expect(t.stat(bundle)).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
+    await expect(p.stat(thumb)).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
+    expect(calls).toBe(2);
+  });
+});
+
+ describe("exact thumbnail reclamation",()=>{
+ const thumbnail=`project-thumbnails/${"a".repeat(64)}/project_123/1/homepage-v1`;
+ function fixture(statuses:number[]){const methods:string[]=[];const store=createCloudflareR2ThumbnailReclamationStore(config,{now:()=>date,fetchImpl:(async(_url,init)=>{methods.push(init!.method!);const status=statuses.shift();if(status===undefined)throw Error("unexpected request");return new Response(null,{status,headers:status===200?{"content-length":"12"}:{}});}) as typeof fetch});return {store,methods};}
+ it("reconciles exact deletion and verifies absence",async()=>{const f=fixture([200,204,404]);await f.store.removeThumbnail(thumbnail);expect(f.methods).toEqual(["HEAD","DELETE","HEAD"]);});
+ it("replays absence without another deletion",async()=>{const f=fixture([404]);await f.store.removeThumbnail(thumbnail);expect(f.methods).toEqual(["HEAD"]);});
+ it("does not accept an unauthorized or still-present result",async()=>{for(const statuses of [[403],[200,204,200]]){const f=fixture(statuses);await expect(f.store.removeThumbnail(thumbnail)).rejects.toThrow();}});
+ it("cannot remove an original media key",async()=>{const f=fixture([]);await expect(f.store.removeThumbnail(key)).rejects.toThrow();expect(f.methods).toEqual([]);});
+});
+
+it("writes supported document bytes only under the existing immutable private key",async()=>{
+  const bytes=new TextEncoder().encode("name,quantity\napple,3"),sha256=sha(bytes);
+  const docKey=`project-media/user_test1/build_test1/asset_doc001/${sha256}`;
+  const h=fake((url,init)=>{
+    expect(url.pathname).toBe(`/${config.bucket}/${docKey}`);
+    const headers=new Headers(init.headers);
+    expect(headers.get("content-type")).toBe("text/csv");
+    expect(headers.get("if-none-match")).toBe("*");
+    expect(headers.get("authorization")).toBe(independentSignature("PUT",url.pathname,headers));
+    return new Response(null,{status:200});
+  });
+  expect(await h.store.putIfAbsent({key:docKey,bytes,mimeType:"text/csv",sha256})).toBe("created");
+  await expect(h.store.putIfAbsent({key:docKey,bytes,mimeType:"text/html",sha256})).rejects.toThrow();
+  expect(h.requests).toBe(1);
 });

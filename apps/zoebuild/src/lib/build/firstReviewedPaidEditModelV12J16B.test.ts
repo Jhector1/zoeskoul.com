@@ -37,9 +37,13 @@ describe("V12J.16B paid-edit model selection", () => {
       new Date("2026-10-23T21:00:00Z"),
     );
   });
+  it("accepts a reviewed agent envelope; request metering owns the narrower short limit", () => {
+    reviews.resolve.mockReturnValue({...policy,maxCombinedInputTokens:272_000,maxOutputTokens:16_384,maxBillableOutputTokens:16_384});
+    expect(resolveFirstReviewedPaidEditModel()).toEqual({provider:"openai",model:"gpt-6-luna"});
+  });
   it("rejects an overbroad or unbounded approval before any provider transport", () => {
     for (const override of [
-      {maxCombinedInputTokens:20_001}, {maxOutputTokens:4_097},
+      {maxCombinedInputTokens:272_001}, {maxOutputTokens:16_385,maxBillableOutputTokens:16_385},
       {maxBillableOutputTokens:4_097}, {maxCombinedInputTokens:0},
       {evidence:{provider:"openai",model:"gpt-6.1-sol"}},
     ]) {

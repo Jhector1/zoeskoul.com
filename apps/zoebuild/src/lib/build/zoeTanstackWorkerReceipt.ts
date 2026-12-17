@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   BUILD_EXECUTOR_PROTOCOL_VERSION,
+  parseBrowserFunctionalChecks,
   hasValidBoundedBase64Syntax,
   BUILD_EXECUTOR_BINARY_LIMITS,
   DETACHED_TANSTACK_BINARY_LIMITS,
@@ -8,6 +9,9 @@ import {
   TANSTACK_WORKER_ARTIFACT_LIMITS,
   type ProductionBuildJobRequestV1,
   type TanstackWorkerRuntimeSmokeV1,
+  type RuntimeDependencyReceiptV1,
+  type TanstackWorkerSsrDiagnosticV1,
+  isTanstackWorkerBrowserDiagnostic,
 } from "@zoeskoul/build-executor-contracts";
 
 /** This validator MUST be called only on a response from the service-authenticated
@@ -46,8 +50,11 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
   request: ProductionBuildJobRequestV1;
   execution: unknown;
   inspectBinaryAssets?: boolean;
+  /** Require exact public path and bytes, also for non-detached native candidates. */
+  requirePublicBinaryAssets?: boolean;
   requiredPublicAsset?: {path:string;checksum:string};
   requireRuntimeReceipt?: boolean;
+  requireBrowserReceipt?: boolean;
   requireDetachedSnapshot?: boolean;
 }>): Readonly<{
   state: "passed";
@@ -57,18 +64,22 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
   artifactBytes: number;
   artifactFiles: number;
   runtimeSmoke?: TanstackWorkerRuntimeSmokeV1;
+  runtimeDependencies?: RuntimeDependencyReceiptV1;
   binaryAssets?: readonly Readonly<{
     path: string; sha256: string; byteLength: number;
     clientFileMatch: boolean; clientInlineMatch: boolean;
   }>[];
 }> {
   const { request } = input;
+  let plan:ReturnType<typeof parseBrowserFunctionalChecks>|undefined;
+  if(request.browserChecks!==undefined){try{plan=parseBrowserFunctionalChecks(request.browserChecks);}catch{fail("functional-plan-contract");}}
+  const planSha256=plan?createHash("sha256").update(JSON.stringify(plan),"utf8").digest("hex"):undefined;
   if (request.protocolVersion !== BUILD_EXECUTOR_PROTOCOL_VERSION ||
       request.operation !== "production-build" ||
       request.stackId !== "tanstack-start-v1" ||
       request.templateId !== "tanstack-start-v1" ||
       !request.buildProjectId ||
-      !Number.isSafeInteger(request.sourceVersion) || request.sourceVersion < 1) fail("request-contract");
+      !Number.isSafeInteger(request.sourceVersion) || request.sourceVersion < 0) fail("request-contract");
   const envelope = record(input.execution);
   const result = record(envelope?.result);
   const artifact = record(result?.artifact);
@@ -78,13 +89,13 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
   if (result.operation !== "production-build") fail("operation");
   if (result.buildProjectId !== request.buildProjectId) fail("project-binding");
   if (result.sourceVersion !== request.sourceVersion) fail("revision-binding");
-  if (input.requiredPublicAsset || input.requireRuntimeReceipt || input.requireDetachedSnapshot || result.snapshotSha256 !== undefined) {
+  if (input.requiredPublicAsset || input.requirePublicBinaryAssets || input.requireRuntimeReceipt || input.requireBrowserReceipt || input.requireDetachedSnapshot || plan || result.snapshotSha256 !== undefined) {
     const expected = createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}), "utf8").digest("hex");
     if (result.snapshotSha256 !== expected) fail("snapshot-binding");
   }
-  if (!artifact || artifact.type !== "worker-bundle") fail("artifact-type");
+  if (!artifact || artifact.type !== "node-server-bundle") fail("artifact-type");
   if (artifact.serverOutputPath !== "dist/server" || artifact.assetsOutputPath !== "dist/client" ||
-      artifact.entrypoint !== "index.js") fail("artifact-layout");
+      artifact.entrypoint !== "server.js") fail("artifact-layout");
   if (typeof artifact.sha256 !== "string" || !HEX.test(artifact.sha256)) fail("artifact-digest-shape");
   if (!Number.isSafeInteger(artifact.totalBytes) || (artifact.totalBytes as number) <= 0 ||
       (artifact.totalBytes as number) > TANSTACK_WORKER_ARTIFACT_LIMITS.totalBytes) fail("artifact-byte-budget");
@@ -96,10 +107,10 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
   // may legitimately be tree-shaken). Evidence is not browser execution.
   const detached = input.requireDetachedSnapshot === true;
   if (detached) {
-    try { splitDetachedTanstackBuildRequest(request); } catch { fail("detached-input-contract"); }
+    try { splitDetachedTanstackBuildRequest(request, true); } catch { fail("detached-input-contract"); }
   }
   const limits = detached ? DETACHED_TANSTACK_BINARY_LIMITS : BUILD_EXECUTOR_BINARY_LIMITS;
-  const inspect = input.inspectBinaryAssets === true || Boolean(input.requiredPublicAsset) || detached;
+  const inspect = input.inspectBinaryAssets === true || input.requirePublicBinaryAssets === true || Boolean(input.requiredPublicAsset) || detached;
   const binaryInputs = inspect ? request.binaryFiles ?? [] : [];
   if (binaryInputs.length > limits.files) fail("binary-input-count");
   let binaryTotal = 0;
@@ -131,13 +142,13 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
   if(requiredAsset && (!/^public\/images\/asset_[a-f0-9]{32}\.png$/.test(requiredAsset.path) ||
       !binary.some(item=>item.path===requiredAsset.path && `sha256:${item.sha256}`===requiredAsset.checksum))) fail("required-public-asset-input");
   let requiredAssetEmitted=false;
-  const requiredDetachedPublic = new Map<string,(typeof binary)[number]>(detached ? binary.filter(asset=>asset.path.startsWith("public/"))
+  const requiredDetachedPublic = new Map<string,(typeof binary)[number]>(detached || input.requirePublicBinaryAssets ? binary.filter(asset=>asset.path.startsWith("public/"))
     .map(asset=>[`client/${asset.path.slice(7)}`,asset] as const) : []);
   let total = 0;
   const files = artifact.files as unknown[];
   const used = new Set<string>();
   const hash = createHash("sha256");
-  let serverEntry = false, wrangler = false, clientAssets = false;
+  let serverEntry = false, clientAssets = false;
   let previous: string | null = null;
   for (const item of files) {
     const file = record(item);
@@ -173,37 +184,91 @@ export function verifyTanstackWorkerBuildReceipt(input: Readonly<{
     hash.update("\0");
     hash.update(bytes);
     hash.update("\0");
-    if (file.path === "server/index.js" && bytes.length) serverEntry = true;
-    if (file.path === "server/wrangler.json") {
-      try { if (!record(JSON.parse(bytes.toString("utf8")))) fail("wrangler-metadata"); }
-      catch { fail("wrangler-metadata"); }
-      wrangler = true;
-    }
+    if (file.path === "server/server.js" && bytes.length) serverEntry = true;
+    if (file.path === "server/wrangler.json" || file.path === "server/index.js") fail("legacy-worker-artifact");
     if (file.path.startsWith("client/") && bytes.length) clientAssets = true;
   }
   if (requiredAsset && !requiredAssetEmitted) fail("required-public-asset-output");
-  if (requiredDetachedPublic.size) fail("detached-public-asset-output");
+  if (requiredDetachedPublic.size) fail(detached?"detached-public-asset-output":"required-public-asset-output");
   if (!serverEntry) fail("server-entry");
-  if (!wrangler) fail("wrangler-missing");
   if (!clientAssets) fail("client-assets");
   if (total !== artifact.totalBytes) fail("total-bytes");
   if (hash.digest("hex") !== artifact.sha256) fail("artifact-digest");
-  if (input.requireRuntimeReceipt && result.runtimeSmoke === undefined) fail("runtime-evidence-missing");
+  if ((input.requireRuntimeReceipt || input.requireBrowserReceipt || plan) && result.runtimeSmoke === undefined) fail("runtime-evidence-missing");
   let runtimeSmoke: TanstackWorkerRuntimeSmokeV1 | undefined;
   if (result.runtimeSmoke !== undefined) {
     const smoke=record(result.runtimeSmoke);
     if (!smoke || smoke.artifactSha256 !== artifact.sha256) fail("runtime-artifact-binding");
-    if (smoke.state==="passed" && Object.keys(smoke).sort().join(",")==="artifactSha256,healthStatus,homeStatus,state,verifiedClientAssets" &&
+    const fields=Object.keys(smoke).sort().join(",");
+    const functionalPassed=fields==="artifactSha256,browserSmoke,functionalVerification,healthStatus,homeStatus,state,verifiedClientAssets" && smoke.browserSmoke==="passed";
+    const browserPassed=(functionalPassed || fields==="artifactSha256,browserSmoke,healthStatus,homeStatus,state,verifiedClientAssets") && smoke.browserSmoke==="passed";
+    if (smoke.state==="passed" && (browserPassed || fields==="artifactSha256,healthStatus,homeStatus,state,verifiedClientAssets") &&
         smoke.homeStatus===200 && smoke.healthStatus===200 && smoke.verifiedClientAssets===2) {
-      runtimeSmoke={state:"passed",artifactSha256:artifact.sha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2};
-    } else if (smoke.state==="failed" && Object.keys(smoke).sort().join(",")==="artifactSha256,stage,state" &&
-      (smoke.stage==="configuration" || smoke.stage==="startup" || smoke.stage==="ssr" || smoke.stage==="health" || smoke.stage==="client-assets")) {
+      if((input.requireBrowserReceipt || plan) && !browserPassed)fail("browser-evidence-missing");
+      if(!!plan!==functionalPassed)fail("functional-evidence-missing-or-unsolicited");
+      if(functionalPassed){
+        const f=record(smoke.functionalVerification);
+        if(!planSha256 || !plan || !f || Object.keys(f).sort().join(",")!=="planSha256,stepsPassed" || f.planSha256!==planSha256 || f.stepsPassed!==plan.length)fail("functional-evidence-binding");
+      }
+      runtimeSmoke={state:"passed",artifactSha256:artifact.sha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2,
+        ...(browserPassed?{browserSmoke:"passed" as const}:{}),
+        ...(functionalPassed&&plan&&planSha256?{functionalVerification:{planSha256,stepsPassed:plan.length}}:{})};
+    } else if (smoke.state==="failed" && smoke.stage==="ssr" && smoke.homeStatus===500 &&
+        Object.keys(smoke).sort().join(",")==="artifactSha256,homeStatus,stage,state") {
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"ssr",homeStatus:500};
+    } else if(smoke.state==="failed" && smoke.stage==="ssr" && fields==="artifactSha256,ssrDiagnostic,stage,state") {
+      const d=record(smoke.ssrDiagnostic);
+      if(!d)fail("runtime-ssr-evidence-shape");
+      const keys=Object.keys(d).sort().join(",");
+      let ssrDiagnostic:TanstackWorkerSsrDiagnosticV1;
+      if(keys==="code,status" && d.code==="SSR_HTTP_STATUS" && typeof d.status==="number" &&
+        Number.isSafeInteger(d.status) && d.status>=200 && d.status<=599 && d.status!==200 && d.status!==500 && !(d.status>=300 && d.status<400)){
+        ssrDiagnostic={code:d.code,status:d.status};
+      }else if(keys==="code" && (d.code==="SSR_CONTENT_TYPE" || d.code==="SSR_DOCUMENT_TOO_LARGE" || d.code==="SSR_DOCUMENT_INCOMPLETE")){
+        ssrDiagnostic={code:d.code};
+      }else if(keys==="code,stage" && d.code==="SSR_TRANSPORT_FAILURE" &&
+        (d.stage==="docker_exec_create" || d.stage==="docker_exec_attach" || d.stage==="worker_protocol" ||
+          d.stage==="loopback_connection" || d.stage==="vite_request" || d.stage==="vite_response" || d.stage==="deadline" || d.stage==="unknown")){
+        ssrDiagnostic={code:d.code,stage:d.stage};
+      }else fail("runtime-ssr-evidence-shape");
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"ssr",ssrDiagnostic};
+    } else if(smoke.state==="failed" && smoke.stage==="browser" && smoke.browserDiagnostic==="BROWSER_FUNCTIONAL_STEP_FAILED" && fields==="artifactSha256,browserDiagnostic,functionalVerification,stage,state"){
+      const f=record(smoke.functionalVerification);
+      if(!planSha256||!plan||!f||Object.keys(f).sort().join(",")!=="failedStep,planSha256"||f.planSha256!==planSha256||typeof f.failedStep!=="number"||!Number.isSafeInteger(f.failedStep)||f.failedStep<0||f.failedStep>=plan.length)fail("functional-failure-binding");
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"browser",browserDiagnostic:smoke.browserDiagnostic,functionalVerification:{planSha256,failedStep:f.failedStep}};
+    } else if(smoke.state==="failed" && smoke.stage==="browser" && isTanstackWorkerBrowserDiagnostic(smoke.browserDiagnostic) && smoke.browserDiagnostic!=="BROWSER_FUNCTIONAL_STEP_FAILED" &&
+      fields==="artifactSha256,browserDiagnostic,stage,state"){
+      runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:"browser",browserDiagnostic:smoke.browserDiagnostic};
+    } else if (smoke.state==="failed" && fields==="artifactSha256,stage,state" &&
+      (smoke.stage==="configuration" || smoke.stage==="startup" || smoke.stage==="ssr" || smoke.stage==="health" || smoke.stage==="client-assets" || smoke.stage==="browser")) {
       runtimeSmoke={state:"failed",artifactSha256:artifact.sha256,stage:smoke.stage};
     } else fail("runtime-evidence-shape");
+  }
+  let runtimeDependencies: RuntimeDependencyReceiptV1 | undefined;
+  if (result.runtimeDependencies !== undefined) {
+    const d=record(result.runtimeDependencies);
+    const exact="artifactSha256,format,layerKey,lockSha256,packageSha256,runtimeImageId,snapshotSha256,treeBytes,treeEntries,treeSha256";
+    const sourceHash=(name:string)=>{
+      const rows=request.files.filter(f=>f.path===name);
+      if(rows.length!==1)fail("runtime-dependency-source");
+      return createHash("sha256").update(rows[0]!.content,"utf8").digest("hex");
+    };
+    const snapshot=createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles ?? []}),"utf8").digest("hex");
+    if (!d || Object.keys(d).sort().join(",")!==exact || d.format!=="zoebuild-dependency-tree-v1" ||
+        runtimeSmoke?.state!=="passed" || d.snapshotSha256!==snapshot || result.snapshotSha256!==snapshot ||
+        d.artifactSha256!==artifact.sha256 || d.packageSha256!==sourceHash("package.json") || d.lockSha256!==sourceHash("pnpm-lock.yaml") ||
+        typeof d.layerKey!=="string" || !HEX.test(d.layerKey) || typeof d.treeSha256!=="string" || !HEX.test(d.treeSha256) ||
+        typeof d.runtimeImageId!=="string" || !/^sha256:[0-9a-f]{64}$/.test(d.runtimeImageId) ||
+        typeof d.treeBytes!=="number" || !Number.isSafeInteger(d.treeBytes) || d.treeBytes<=0 ||
+        typeof d.treeEntries!=="number" || !Number.isSafeInteger(d.treeEntries) || d.treeEntries<=0) fail("runtime-dependency-binding");
+    runtimeDependencies={format:d.format,layerKey:d.layerKey,runtimeImageId:d.runtimeImageId,
+      packageSha256:d.packageSha256 as string,lockSha256:d.lockSha256 as string,snapshotSha256:snapshot,
+      artifactSha256:artifact.sha256,treeSha256:d.treeSha256,treeBytes:d.treeBytes,treeEntries:d.treeEntries};
   }
   return {state: "passed", buildProjectId: request.buildProjectId,
     sourceVersion: request.sourceVersion, artifactSha256: artifact.sha256,
     artifactBytes: total, artifactFiles: files.length,
     ...(runtimeSmoke ? {runtimeSmoke} : {}),
+    ...(runtimeDependencies ? {runtimeDependencies} : {}),
     ...(inspect ? {binaryAssets: binary.map(({uri: _uri, ...evidence}) => evidence)} : {})};
 }

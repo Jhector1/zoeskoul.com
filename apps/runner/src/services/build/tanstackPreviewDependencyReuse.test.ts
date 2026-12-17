@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
+import { createWorkspace } from "../workspace/createWorkspace.js";
 import { PreviewDependencyLayerStore } from "./previewDependencyLayerStore.js";
 import {
   prepareTanstackPreviewDependencies,
@@ -91,6 +92,10 @@ describe("Wave 3 verified TanStack dependency reuse", () => {
     const original = request();
     const imageA = `sha256:${"a".repeat(64)}`;
     const originalIdentity = createTanstackPreviewIdentity(original, imageA);
+    // Preview installs differ in memory admission, not the exact dependency
+    // installation identity. A Worker uses its own real resource context.
+    expect(tanstackPreviewDependencyKey("owner-a",original,originalIdentity,"standard"))
+      .toBe(tanstackPreviewDependencyKey("owner-a",original,originalIdentity));
     const changedSource = request({ sourceVersion: 2, files: original.files.map(file =>
       file.path === "src/main.tsx" ? { ...file, content: "export default 2" } : file) });
     expect(tanstackPreviewDependencyKey("owner-a", original, originalIdentity)).toBe(
@@ -189,4 +194,42 @@ describe("FAST14 overlapping native dependency verification", () => {
     expect(install).not.toHaveBeenCalled();
     lease.release();
   });
+});
+
+
+it("native private installs release at the detached source boundary without awaiting publication", async () => {
+  const root=await scratch();
+  const store=new PreviewDependencyLayerStore(root);
+  vi.spyOn(store,"lookup").mockResolvedValue({outcome:"miss",verificationMs:null,lease:null});
+  const stage=vi.spyOn(store,"stageForPublication").mockResolvedValue({completion:new Promise<"published"|"skipped">(()=>{})});
+  const publish=vi.spyOn(store,"publish");
+  const install=vi.fn(async()=>{});
+  const key="c".repeat(64);
+  expect(await prepareTanstackPreviewDependencies({store,key,workspaceDir:root,install,publishDetached:true})).toEqual({mode:"private-install",lease:null});
+  expect(install).toHaveBeenCalledOnce();
+  expect(stage).toHaveBeenCalledWith(key,root);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("release-capable cold builds hold the newly verified dependency lease",async()=>{
+  const root=await scratch();const store=new PreviewDependencyLayerStore(root);
+  vi.spyOn(store,"lookup").mockResolvedValue({outcome:"miss",verificationMs:null,lease:null});
+  const lease={nodeModulesDir:"/private/tree",release:vi.fn()};
+  const publish=vi.spyOn(store,"publish").mockResolvedValue(lease);const install=vi.fn(async()=>{});
+  const result=await prepareTanstackPreviewDependencies({store,key:"c".repeat(64),workspaceDir:root,install,pinPublishedForRuntime:true});
+  expect(result).toEqual({mode:"private-install",lease});expect(install).toHaveBeenCalledOnce();expect(publish).toHaveBeenCalledOnce();expect(lease.release).not.toHaveBeenCalled();lease.release();
+});
+
+it("publishes a registry-only install before materializing private source; next project uses the same verified layer",async()=>{
+  const deps=[{path:"package.json",content:'{"private":true}'},{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'\n"}];
+  const key="e".repeat(64);const root=await scratch();const store=new PreviewDependencyLayerStore(root);
+  const first=await createWorkspace(deps);roots.push(first);const second=await createWorkspace(deps);roots.push(second);
+  const original=store.publish.bind(store);const publish=vi.spyOn(store,"publish"); // preserve actual store behavior through the spy
+  publish.mockImplementation(async (k,dir)=>{await expect(fs.lstat(path.join(dir,"src"))).rejects.toMatchObject({code:"ENOENT"});return original(k,dir);});
+  const install=vi.fn(async()=>{await expect(fs.lstat(path.join(first,"src"))).rejects.toMatchObject({code:"ENOENT"});await writeInstalledTree(first);});
+  const a=await prepareTanstackPreviewDependencies({store,key,workspaceDir:first,install,pinPublishedForRuntime:true,registeredSource:{trustedFiles:deps,files:[...deps,{path:"src/index.ts",content:"owner A"}]}});
+  expect(a.mode).toBe("private-install");expect(a.lease).not.toBeNull();a.lease?.release();
+  expect(await fs.readFile(path.join(first,"src/index.ts"),"utf8")).toBe("owner A");
+  const b=await prepareTanstackPreviewDependencies({store,key,workspaceDir:second,install,pinPublishedForRuntime:true,registeredSource:{trustedFiles:deps,files:[...deps,{path:"src/index.ts",content:"owner B"}]}});
+  expect(b.mode).toBe("hit");expect(install).toHaveBeenCalledOnce();expect(publish).toHaveBeenCalledOnce();expect(await fs.readFile(path.join(second,"src/index.ts"),"utf8")).toBe("owner B");b.lease?.release();
 });

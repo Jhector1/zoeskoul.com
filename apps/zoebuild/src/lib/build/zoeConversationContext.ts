@@ -1,8 +1,9 @@
+import {redactZoeDatabaseQueryContext} from "./zoeDatabaseRecordQuery";
 /** Bounded, ordered conversation context for the existing AI attempt journal.
  * We reuse its frozen previousInstructions string snapshot to preserve exact
  * retry identity. This is conversational context, not authority or storage.
  */
-export type ZoeConversationTurn = Readonly<{role: "user" | "assistant"; text: string}>;
+export type ZoeConversationTurn = Readonly<{role: "user" | "assistant"; text: string; activity?: unknown}>;
 const MAX_TURNS = 6;
 const MAX_TEXT = 820;
 
@@ -17,10 +18,10 @@ export function serializeZoeConversationHistory(
   turns: readonly ZoeConversationTurn[],
 ): string[] {
   return turns.filter(turn =>
-    (turn.role === "user" || turn.role === "assistant") &&
+    !turn.activity && (turn.role === "user" || turn.role === "assistant") &&
     typeof turn.text === "string" && turn.text.trim().length > 0,
   ).slice(-MAX_TURNS).map(turn => {
-    let text = boundedText(turn.text);
+    let text = boundedText(turn.role==="assistant"?redactZoeDatabaseQueryContext(turn.text):turn.text);
     let encoded = JSON.stringify({role: turn.role, text});
     // Escaped quotes/backslashes can expand JSON beyond the request limit.
     while (encoded.length > 1_000) {
@@ -40,8 +41,8 @@ export function deserializeZoeConversationHistory(value: readonly string[]): Zoe
       if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
         const turn = candidate as Record<string, unknown>;
         if ((turn.role === "user" || turn.role === "assistant") &&
-            typeof turn.text === "string" && turn.text.length <= 850) {
-          return {role: turn.role, text: turn.text};
+            typeof turn.text === "string" && (turn.text.length <= 850 || turn.role === "assistant" && redactZoeDatabaseQueryContext(turn.text) !== turn.text)) {
+          return {role: turn.role, text: turn.role==="assistant"?redactZoeDatabaseQueryContext(turn.text):turn.text};
         }
       }
     } catch { /* Original plain-text history. */ }

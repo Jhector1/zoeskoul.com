@@ -43,34 +43,34 @@ describe("ZoeBuild real static pages",()=>{
   });
 });
 
-describe("ZoeBuild authentic reasoning UI stream",()=>{
-  it("receives real summary deltas and validated proposal without fabricated text",async()=>{
+describe("ZoeBuild concise progress UI stream",()=>{
+  it("ignores reasoning deltas and terminal summaries without losing validated proposal",async()=>{
     const events=[
       'event: status\ndata: {"phase":"model_requested"}\n\n',
       'event: reasoning\ndata: {"delta":"Reviewed the page structure."}\n\n',
-      'event: proposal\ndata: {"ok":true,"proposal":{"baseVersion":1,"summary":"Added page","edits":[]}}\n\n',
+      'event: proposal\ndata: {"ok":true,"proposal":{"baseVersion":1,"summary":"Added page","edits":[]},"reasoningSummary":"Private terminal summary"}\n\n',
     ].join("");
     const bytes=new TextEncoder().encode(events);
     const response=new Response(new ReadableStream({start(controller){
       controller.enqueue(bytes.slice(0,37));controller.enqueue(bytes.slice(37));controller.close();
     }}),{headers:{"Content-Type":"text/event-stream"}});
-    const deltas:string[]=[];const phases:string[]=[];
-    const output=await readZoeEditEventStream({response,onReasoning:delta=>deltas.push(delta),onStatus:phase=>phases.push(phase)});
+    const phases:string[]=[];
+    const output=await readZoeEditEventStream({response,onStatus:phase=>phases.push(phase)});
     expect(phases).toEqual(["model_requested"]);
-    expect(deltas).toEqual(["Reviewed the page structure."]);
+    expect(output).not.toHaveProperty("reasoningSummary");
     expect(output.proposal?.summary).toBe("Added page");
     expect(output.clarification).toBeNull();
   });
   it("accepts a completed clarification without producing a fake source edit",async()=>{
     const response=new Response('event: status\ndata: {"phase":"model_requested"}\n\n'+
       'event: clarification\ndata: {"ok":true,"clarification":"What should change about the header?"}\n\n');
-    const output=await readZoeEditEventStream({response,onReasoning:()=>{},onStatus:()=>{}});
+    const output=await readZoeEditEventStream({response,onStatus:()=>{}});
     expect(output.proposal).toBeNull();
     expect(output.clarification).toBe("What should change about the header?");
   });
   it("rejects truncated stream without inventing a proposal",async()=>{
     const response=new Response("event: status\ndata: {\"phase\":\"model_requested\"}\n\n");
-    await expect(readZoeEditEventStream({response,onReasoning:()=>{},onStatus:()=>{}}))
+    await expect(readZoeEditEventStream({response,onStatus:()=>{}}))
       .rejects.toThrow("without a validated proposal");
   });
 });

@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -19,11 +20,13 @@ import {
   resolveConcreteTheme,
   preferencesEqual,
   readBrowserPreferenceSnapshot,
-  readLocalPreferences,
   writeLegacyPreferences,
+  writePreferenceSnapshotCookie,
   type AppPreferences,
   type AppPreferencesPatch,
 } from "./index";
+
+import {createPreferenceOperationQueue} from "./operationQueue";
 
 export type AppPreferencesState = {
   preferences: AppPreferences;
@@ -48,18 +51,16 @@ function browserSnapshot(initial?: AppPreferences): AppPreferences {
         ? navigator.languages
         : [navigator.language],
     }),
-    theme: resolveConcreteTheme(
-      initial?.theme ?? DEFAULT_APP_PREFERENCES.theme,
-      window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
-    ),
+    theme: initial?.theme ?? DEFAULT_APP_PREFERENCES.theme,
   });
 
+  let storage:Storage|undefined;
+  try {storage=window.localStorage;} catch { /* Restricted browser storage. */ }
   const snapshot = readBrowserPreferenceSnapshot({
     cookie: document.cookie,
-    storage: window.localStorage,
+    storage,
     fallback: inferredFallback,
   });
-  persistCompatibility(snapshot);
   return snapshot;
 }
 
@@ -86,6 +87,7 @@ function persistCompatibility(preferences: AppPreferences): void {
     "dark",
     concreteTheme === "dark",
   );
+  document.documentElement.classList.toggle("light", concreteTheme === "light");
   document.documentElement.dataset.theme = concreteTheme;
   document.documentElement.style.colorScheme = concreteTheme;
   document.documentElement.lang = preferences.locale;
@@ -108,13 +110,21 @@ export function AppPreferencesProvider(props: {
     apiOrigin: props.apiOrigin,
   }));
   const [preferences, setPreferences] = useState<AppPreferences>(
-    () => browserSnapshot(props.initialPreferences),
+    () => props.initialPreferences ?? browserSnapshot(),
   );
   const preferencesRef = useRef(preferences);
+  const queueRef = useRef(createPreferenceOperationQueue());
+  const pendingWrites = useRef(0);
   const authenticatedRef = useRef<boolean | null>(null);
   const [status, setStatus] = useState<AppPreferencesState["status"]>("loading");
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [error, setError] = useState<PreferencesClientError | null>(null);
+  useEffect(()=>{
+    const media=window.matchMedia?.("(prefers-color-scheme: dark)");
+    const sync=()=>{if(preferencesRef.current.theme==="system")persistCompatibility(preferencesRef.current);};
+    media?.addEventListener?.("change",sync);
+    return ()=>media?.removeEventListener?.("change",sync);
+  },[]);
 
   useEffect(() => {
     clientRef.current = createPreferencesClient({
@@ -122,60 +132,48 @@ export function AppPreferencesProvider(props: {
     });
   }, [props.apiOrigin]);
 
-  function commit(next: AppPreferences) {
+  function commit(next: AppPreferences, mirror = false) {
+    if (mirror) writePreferenceSnapshotCookie(next);
     preferencesRef.current = next;
-    setPreferences(next);
+    setPreferences(current => preferencesEqual(current,next)?current:next);
     persistCompatibility(next);
   }
 
-  async function revalidate() {
-    try {
-      let response = await clientRef.current.get();
-
-      if (
-        response.authenticated &&
-        response.source === "cookie"
-      ) {
-        response = await clientRef.current.patch(response.preferences);
-      } else if (
-        !response.authenticated &&
-        response.source === "default" &&
-        !preferencesEqual(
-          preferencesRef.current,
-          response.preferences,
-        )
-      ) {
-        response = await clientRef.current.mirrorAnonymous(
-          preferencesRef.current,
-        );
-      }
-
-      if (response.preferences.theme === "system") {
-        const theme = concreteBrowserTheme(preferencesRef.current.theme);
-        response = response.authenticated
-          ? await clientRef.current.patch({ theme })
-          : await clientRef.current.mirrorAnonymous({
-              ...response.preferences,
-              theme,
-            });
-      }
-
-      authenticatedRef.current = response.authenticated;
-      setAuthenticated(response.authenticated);
-      commit(response.preferences);
-      setError(null);
-      setStatus("ready");
-    } catch (cause) {
-      const nextError =
-        cause instanceof PreferencesClientError
-          ? cause
-          : new PreferencesClientError({
-              message: cause instanceof Error ? cause.message : "Preference request failed.",
-              kind: "network",
-            });
-      setError(nextError);
-      setStatus("error");
+  function commitResponse(response: Awaited<ReturnType<typeof clientRef.current.get>>, version:number) {
+    authenticatedRef.current=response.authenticated;
+    setAuthenticated(response.authenticated);
+    if (!queueRef.current.isCurrent(version)) {
+      // The API may have mirrored an older response into the shared cookie.
+      // Restore the newest local intent before the next serialized request.
+      writePreferenceSnapshotCookie(preferencesRef.current);
+      return;
     }
+    commit(response.preferences);
+    setError(null);
+    setStatus("ready");
+  }
+
+  async function revalidate() {
+    const queue=queueRef.current;
+    const version=queue.version();
+    return queue.enqueue(async()=>{
+      if(!queue.isCurrent(version))return;
+      try {
+        let response=await clientRef.current.get();
+        if(!queue.isCurrent(version)){commitResponse(response,version);return;}
+        if(response.authenticated&&response.source==="cookie") {
+          response=await clientRef.current.patch(response.preferences);
+        } else if(!response.authenticated&&response.source==="default"&&!preferencesEqual(preferencesRef.current,response.preferences)) {
+          response=await clientRef.current.mirrorAnonymous(preferencesRef.current);
+        }
+        if(!queue.isCurrent(version)){commitResponse(response,version);return;}
+        commitResponse(response,version);
+      } catch(cause) {
+        if(!queue.isCurrent(version))return;
+        const nextError=cause instanceof PreferencesClientError?cause:new PreferencesClientError({message:cause instanceof Error?cause.message:"Preference request failed.",kind:"network"});
+        setError(nextError);setStatus("error");
+      }
+    });
   }
 
   async function updatePreferences(patch: AppPreferencesPatch) {
@@ -191,59 +189,38 @@ export function AppPreferencesProvider(props: {
       throw nextError;
     }
 
-    const optimistic = normalizeAppPreferences({
-      ...preferencesRef.current,
-      ...parsed.data,
-    });
-    commit(optimistic);
-    setError(null);
-    setStatus("ready");
-
+    const queue=queueRef.current;
+    const version=queue.invalidate();
+    const optimistic=normalizeAppPreferences({...preferencesRef.current,...parsed.data});
+    commit(optimistic,true);
+    setError(null);setStatus("ready");
+    pendingWrites.current++;
     try {
-      const response = authenticatedRef.current === false
-        ? await clientRef.current.mirrorAnonymous(optimistic)
-        : await clientRef.current.patch(parsed.data);
-      authenticatedRef.current = response.authenticated;
-      setAuthenticated(response.authenticated);
-      commit(response.preferences);
-      setStatus("ready");
-    } catch (cause) {
-      let failure: unknown = cause;
-      if (
-        cause instanceof PreferencesClientError &&
-        cause.status === 401
-      ) {
+      await queue.enqueue(async()=>{
         try {
-          const response =
-            await clientRef.current.mirrorAnonymous(optimistic);
-          authenticatedRef.current = false;
-          setAuthenticated(false);
-          commit(response.preferences);
-          setStatus("ready");
-          return;
-        } catch (anonymousCause) {
-          failure = anonymousCause;
+          let response;
+          try {
+            response=authenticatedRef.current===false?await clientRef.current.mirrorAnonymous(optimistic):await clientRef.current.patch(parsed.data);
+          } catch(cause) {
+            if(!(cause instanceof PreferencesClientError&&cause.status===401))throw cause;
+            response=await clientRef.current.mirrorAnonymous(optimistic);
+          }
+          commitResponse(response,version);
+        } catch(failure) {
+          const nextError=failure instanceof PreferencesClientError?failure:new PreferencesClientError({message:failure instanceof Error?failure.message:"Preference save failed.",kind:"network"});
+          if(queue.isCurrent(version)){setError(nextError);setStatus("error");}
+          throw nextError;
         }
-      }
-
-      const nextError =
-        failure instanceof PreferencesClientError
-          ? failure
-          : new PreferencesClientError({
-              message:
-                failure instanceof Error
-                  ? failure.message
-                  : "Preference save failed.",
-              kind: "network",
-            });
-      setError(nextError);
-      setStatus("error");
-      throw nextError;
-    }
+      });
+    } finally {pendingWrites.current--;}
   }
 
+  // SSR and hydration use identical initial state; reconcile browser state before paint.
+  useLayoutEffect(() => {
+    commit(browserSnapshot(props.initialPreferences));
+  }, []);
+
   useEffect(() => {
-    persistCompatibility(preferencesRef.current);
     void revalidate();
   }, [props.apiOrigin]);
 
@@ -268,10 +245,13 @@ export function AppPreferencesProvider(props: {
       }
 
       try {
-        commit(readLocalPreferences(
-          window.localStorage,
-          preferencesRef.current,
-        ));
+        if(pendingWrites.current>0)return;
+        const next=browserSnapshot(preferencesRef.current);
+        if(!preferencesEqual(next,preferencesRef.current)){
+          queueRef.current.invalidate();
+          commit(next);
+          setStatus("ready");
+        }
       } catch {
         // Keep the current in-memory preference in restricted contexts.
       }
@@ -318,12 +298,9 @@ export function useOptionalAppPreferences(): AppPreferencesState | null {
 
 export function useResolvedAppTheme(): Exclude<AppPreferences["theme"], "system"> {
   const { preferences } = useAppPreferences();
-  const [systemDark, setSystemDark] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
-  });
+  const [systemDark, setSystemDark] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const sync = () => setSystemDark(media.matches);

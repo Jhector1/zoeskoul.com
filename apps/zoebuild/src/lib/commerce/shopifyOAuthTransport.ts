@@ -11,6 +11,8 @@ import {
   type ShopifyStoreIdentity,
 } from "@zoeskoul/build-imports";
 
+import { shopifyEffectiveAccessScopes } from "./shopifyEffectiveAccessScopes";
+
 type FetchPort = typeof fetch;
 
 export type ShopifyOAuthTransportOptions = Readonly<{
@@ -131,9 +133,9 @@ function tokenCredential(
   const refreshToken = typeof record.refresh_token === "string"
     ? record.refresh_token.trim()
     : "";
-  const scopes = typeof record.scope === "string"
+  const scopes = shopifyEffectiveAccessScopes(typeof record.scope === "string"
     ? record.scope.split(",").map((scope) => scope.trim()).filter(Boolean)
-    : [];
+    : []);
   const accessLifetime = validSeconds(record.expires_in);
   const refreshLifetime = validSeconds(record.refresh_token_expires_in);
   const current = now();
@@ -149,6 +151,9 @@ function tokenCredential(
   }
 
   if (requiredScopes.some((scope) => !scopes.includes(scope))) {
+    // Fixed allowlist, no raw provider scope values, tokens or response bodies.
+    const known = ["unauthenticated_read_product_listings", "unauthenticated_read_checkouts", "unauthenticated_write_checkouts"];
+    console.warn(`[ZOE-SHOPIFY-SCOPES] missing=${known.filter(scope => requiredScopes.includes(scope) && !scopes.includes(scope)).join(",") || "other-required"}`);
     throw new ShopifyOAuthTransportError(
       "SHOPIFY_OAUTH_SCOPE_INSUFFICIENT",
       "Shopify did not grant all required access scopes.",

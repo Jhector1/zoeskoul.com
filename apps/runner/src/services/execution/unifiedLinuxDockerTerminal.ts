@@ -10,12 +10,14 @@ export function unifiedTerminalCommand(program?:UnifiedPythonProgram):string[]{
 }
 /** Internal offline experiment only. No client selects container, user or command.
  * Docker exec is independent of guest PID 1; disconnect never removes the guest. */
-export async function openUnifiedDockerTerminal(containerId:string,authorize:()=>Promise<void>,program?:UnifiedPythonProgram):Promise<UnifiedLinuxTerminal>{
+export async function openUnifiedDockerTerminal(containerId:string,authorize:()=>Promise<void>,program?:UnifiedPythonProgram,mode:"standard"|"administrator"="standard"):Promise<UnifiedLinuxTerminal>{
   if(!/^([a-f0-9]{64})$/.test(containerId))throw Error("TERMINAL_CONTAINER_ID_INVALID");
+  if(mode!=="standard"&&mode!=="administrator")throw Error("TERMINAL_MODE_INVALID");
+  if(mode==="administrator"&&program!==undefined)throw Error("PERSISTENT_ADMIN_PROGRAM_UNAVAILABLE");
   const command=unifiedTerminalCommand(program);
   await authorize();
   const exec=await docker.getContainer(containerId).exec({
-    Cmd:command,User:"sandbox",WorkingDir:"/workspace",Tty:true,
+    Cmd:command,User:mode==="administrator"?"0:0":"sandbox",WorkingDir:mode==="administrator"?"/":"/workspace",Tty:true,
     AttachStdin:true,AttachStdout:true,AttachStderr:true,Privileged:false,
     Env:["TERM=xterm-256color"],
   });

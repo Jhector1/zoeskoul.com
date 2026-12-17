@@ -39,6 +39,7 @@ describe("production handoff through the fixed ingress signer", () => {
     { host: "evil.example", "x-forwarded-proto": "https" },
     { host: "build.zoeskoul.com", "x-forwarded-proto": "http" },
     { host: "build.zoeskoul.com", "x-forwarded-proto": "https,http" },
+    { host: "build.zoeskoul.com", "x-forwarded-proto": "https", "x-forwarded-host": "evil.example" },
     { host: "build.zoeskoul.com" },
     { host: "evil.example", "x-forwarded-host": "build.zoeskoul.com", "x-forwarded-proto": "https" },
   ])("rejects an invalid production ingress without a redirect or cookie", async (headers) => {
@@ -48,11 +49,11 @@ describe("production handoff through the fixed ingress signer", () => {
     expect(r.headers.get("set-cookie")).toBeNull();
   });
 
-  it("retains canonical relocation outside production", async () => {
+  it("rejects an unrelated origin outside production instead of redirecting", async () => {
     vi.stubEnv("NODE_ENV", "development");
     const r = await GET(new NextRequest("https://other.example" + path));
-    expect(r.status).toBe(303);
-    expect(new URL(r.headers.get("location")!).origin).toBe(builder);
+    expect(r.status).toBe(400);
+    expect(r.headers.get("location")).toBeNull();
     expect(r.headers.get("set-cookie")).toBeNull();
   });
 });

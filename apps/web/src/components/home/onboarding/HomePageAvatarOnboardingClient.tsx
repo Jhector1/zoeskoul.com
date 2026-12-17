@@ -5,7 +5,7 @@ import Link from "next/link";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter as useNextRouter, useSearchParams } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useTheme } from "next-themes";
+import { useResolvedAppTheme } from "@zoeskoul/preferences/react";
 import { useAppPreferences } from "@zoeskoul/preferences/react";
 import {
     ArrowRight,
@@ -1850,7 +1850,7 @@ export default function HomePageAvatarOnboardingClient({
 }) {
     const { t, resolve } = useTaggedT("homeOnboarding");
     const reduceMotion = useReducedMotion();
-    const { resolvedTheme } = useTheme();
+    const resolvedTheme = useResolvedAppTheme();
     const { updatePreferences } = useAppPreferences();
     const router = useRouter();
     const nextRouter = useNextRouter();

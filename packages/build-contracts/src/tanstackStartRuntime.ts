@@ -10,13 +10,13 @@ export const TANSTACK_START_STACK_ID = "tanstack-start-v1" as const;
 export const TANSTACK_START_PREVIEW_PORT = 5173 as const;
 
 export type TanstackStartArtifact = Readonly<{
-  kind: "cloudflare-worker";
+  kind: "node-server-bundle";
   stackId: typeof TANSTACK_START_STACK_ID;
   sourceVersion: number;
   contentSha256: string;
-  workerEntrypoint: "@tanstack/react-start/server-entry";
+  serverEntrypoint: "server.js";
   // The deployment adapter receives build output, not arbitrary workspace code.
-  isolation: "per-project-worker";
+  isolation: "per-project-server";
 }>;
 
 export type TanstackStartReadiness = Readonly<{
@@ -24,7 +24,7 @@ export type TanstackStartReadiness = Readonly<{
   lockfileVerification: boolean;
   serverSideBuildVerification: boolean;
   perProjectSecrets: boolean;
-  workerPublisher: boolean;
+  serverPublisher: boolean;
   deploymentReconciliation: boolean;
   previewVersionParity: boolean;
 }>;
@@ -34,7 +34,7 @@ export const TANSTACK_START_CUTOVER_GATES = [
   "lockfileVerification",
   "serverSideBuildVerification",
   "perProjectSecrets",
-  "workerPublisher",
+  "serverPublisher",
   "deploymentReconciliation",
   "previewVersionParity",
 ] as const satisfies readonly (keyof TanstackStartReadiness)[];

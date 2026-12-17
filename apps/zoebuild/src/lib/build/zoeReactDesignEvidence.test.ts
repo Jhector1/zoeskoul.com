@@ -98,7 +98,7 @@ describe("Zoé React design-grounded page context", () => {
     expect(evidence.files.map(f=>f.path)).not.toContain("src/App.css");
   });
   it("the authorized edit route passes real design references without expanding file permissions", () => {
-    const source = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("./zoeAssistantEditService.ts", import.meta.url), "utf8");
     expect(source).toContain("selectZoeReactDesignEvidence(project.workspace, targetPageSource ?? project.activePath ?? \"src/App.tsx\")");
     expect(source).toContain("files: staticPageContext, editPlan: reactEditPlan, designEvidence: reactDesignEvidence");
     expect(source).toContain("const reactEditPlan = reactPage ? planZoeReactPageEdit(");

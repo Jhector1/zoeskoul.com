@@ -1,0 +1,35 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import https from 'node:https';
+import {createReceiverAuthority} from './receiver-authority.mjs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {createAuthorityGateway}=require('../../../../apps/zoebuild/scripts/zoebuild-private-authority-gateway.cjs');
+const key='a'.repeat(64),host='10.203.1.1:33004';
+test('actual private gateway TLS, scope and response validation',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'fly-receiver-tls-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=10.203.1.1','-addext','subjectAltName=IP:10.203.1.1','-keyout',join(dir,'key.pem'),'-out',join(dir,'cert.pem')],{stdio:'ignore'});
+ const cert=readFileSync(join(dir,'cert.pem'));
+ let hits=0,mode='ok';
+ const server=createAuthorityGateway({authorityHost:host,privateOnly:true,tlsOptions:{cert,key:readFileSync(join(dir,'key.pem')),minVersion:'TLSv1.2'},handleAuthority:async req=>{
+  hits++;assert.equal(req.headers.get('x-zoebuild-fly-receiver-authority'),key);assert.equal(req.headers.get('x-zoebuild-preview-authority'),null);
+  const data=await req.json();assert.equal(data.flyReceiverTransport.host,'fixture');
+  if(mode==='deny')return Response.json({ok:false},{status:403});
+  if(mode==='outage')return Response.json({ok:false},{status:503});
+  if(mode==='bad')return Response.json({ok:true,proof:'c'.repeat(64)});
+  return Response.json({ok:true,proof:data.flyReceiverTransport.nonce===null?null:'b'.repeat(64)});
+ }});
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+ const request=(options,cb)=>{assert.equal(options.hostname,'zoebuild-private-authority');assert.equal(options.family,4);assert.equal(options.port,33004);assert.equal(options.rejectUnauthorized,true);assert.equal(typeof options.checkServerIdentity,'function');return https.request({...options,port:server.address().port,lookup:(_name,opts,cb)=>opts.all?cb(null,[{address:'127.0.0.1',family:4}]):cb(null,'127.0.0.1',4)},cb);};
+ const input={host:'fixture',transportSecret:'d'.repeat(64),nonce:null};
+ const auth=createReceiverAuthority({authorityHost:host,ca:cert,credential:key,request});
+ assert.equal(await auth(input),true);assert.equal(await auth({...input,nonce:'e'.repeat(64)}),'b'.repeat(64));
+ mode='deny';assert.equal(await auth(input),null);mode='outage';await assert.rejects(()=>auth(input));mode='bad';await assert.rejects(()=>auth(input));
+ await assert.rejects(()=>createReceiverAuthority({authorityHost:'10.203.1.2:33004',ca:cert,credential:key,request})(input));
+ assert.equal(hits,5);
+ assert.throws(()=>createReceiverAuthority({authorityHost:'8.8.8.8:33004',ca:cert,credential:key}));
+});

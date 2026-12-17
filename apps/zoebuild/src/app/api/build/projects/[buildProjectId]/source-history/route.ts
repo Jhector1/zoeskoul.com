@@ -14,9 +14,10 @@ import { verifyZoeReactCandidateAtRunner } from "@/lib/build/zoeReactIsolatedBui
 import { buildRevisionFilePreview, parseRevisionRestoreRequest } from "@/lib/build/sourceRevisionPolicy";
 import { restoreSavedReactVersion, restoreSavedBuildVersion, SavedReactRestoreError } from "@/lib/build/restoreSavedReactVersion";
 import { ORDINARY_HISTORY_RESTORE_NOTE, ordinaryTanstackRestoreAvailable, hasManagedBinaryRevisionMarker } from "@/lib/build/savedRevisionRestorePolicy";
+import {readOwnedCurrentAgentAppliedRevision} from "@/lib/build/zoeSavedRepairProvenance";
 import { activeSavedHistoryVersion } from "@/lib/build/activeSavedHistoryVersion";
 import { MANAGED_INTERNAL_HISTORY_NOTES } from "@/lib/build/prismaManagedBinaryPort";
-import { restorePilotManagedBinaryHistory } from "@/lib/build/managedBinaryPilotSourceWriter";
+import { restoreManagedBinaryHistory } from "@/lib/build/managedBinarySourceWriter";
 import {managedBinaryWriteLane} from "@/lib/build/managedBinaryPrismaPolicy";
 import { ManagedBinaryRevisionError } from "@/lib/build/managedBinaryRevision";
 import { compareSavedVersionSnapshots } from "@/lib/build/compareSavedVersions";
@@ -39,7 +40,7 @@ async function owner(req: Request, ctx: Context) {
   if (!access.userId) return {access, project: null};
   const {buildProjectId} = await ctx.params;
   const project = await getBuildProjectCommand({
-    access, buildProjectId, reader: createPrismaBuildProjectReader(prisma),
+    access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
   });
   return {access, project};
 }
@@ -61,6 +62,9 @@ export async function GET(req: Request, ctx: Context) {
     if (!currentSource) return reply(requestId, {ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     const activeVersion = activeSavedHistoryVersion(currentSource.currentVersion, currentSource.meta);
     const url = new URL(req.url);
+    if (currentSource.currentVersion===0) return url.searchParams.size===0
+      ? reply(requestId,{ok:true,currentVersion:0,activeVersion:null,hasMore:false,revisions:[]})
+      : reply(requestId,{ok:false,code:"BUILD_REVISION_NOT_FOUND"},404);
     const rawVersion = url.searchParams.get("version");
     // Server-side, complete, read-only snapshot comparison. Never return source
     // content; the owner-scoped lookup above is required for both revisions.
@@ -121,13 +125,12 @@ export async function GET(req: Request, ctx: Context) {
       orderBy:{version:"desc"}, take:51,
       select:{version:true, note:true, createdAt:true, workspaceHash:true, meta:true, settings:true},
     });
-    // Both storage lanes share one metadata lookup. GET is advisory; the
-    // selected writer independently checks the exact persisted source in its transaction.
+    // GET is advisory; the canonical writer independently checks
+    // the exact persisted source in its transaction.
     const lane = managedBinaryWriteLane(project.buildProjectId);
     const ordinaryRestore = new Set<number>();
     const managedRestore = project.stackId === "tanstack-start-v1" && isManagedBinaryReadCutoverEnabled() &&
-      (lane === "general" || (lane === "pilot" && (process.env.NODE_ENV === "test" ||
-        (process.env.NODE_ENV === "development" && process.env.AI4B4E2P_BROWSER_CONFIRM === "LOCAL_BROWSER_ONLY"))));
+      lane === "general";
     let eligible = new Set<number>();
     if (project.stackId === "tanstack-start-v1") {
       const [headRevision, manifests] = await Promise.all([
@@ -146,7 +149,8 @@ export async function GET(req: Request, ctx: Context) {
         if (available.has(currentSource.currentVersion)) eligible=available;
       }
     }
-    return reply(requestId,{ok:true, currentVersion:currentSource.currentVersion, activeVersion,
+    const appliedRevision=before===null?await readOwnedCurrentAgentAppliedRevision(prisma,{userId:access.userId,projectId:project.buildProjectId,sourceVersion:currentSource.currentVersion}):null;
+    return reply(requestId,{ok:true, currentVersion:currentSource.currentVersion, activeVersion,appliedRevision,
       hasMore:records.length > 50,
       revisions:records.slice(0,50).map(r => ({version:r.version, note:r.note, createdAt:r.createdAt.toISOString(),
         workspaceHash:r.workspaceHash?.slice(0,12) ?? null,
@@ -226,7 +230,7 @@ export async function POST(req: Request, ctx: Context) {
     if (marked || managed) {
       if (project.stackId === "tanstack-start-v1" && managed &&
           isManagedBinaryReadCutoverEnabled() && managedBinaryWriteLane(project.buildProjectId)) {
-        const saved=await restorePilotManagedBinaryHistory(prisma,{ownerId:access.userId,
+        const saved=await restoreManagedBinaryHistory(prisma,{ownerId:access.userId,
           buildProjectId:project.buildProjectId,expectedVersion:project.sourceVersion,restoreVersion:restore.restoreVersion});
         if (!saved) return reply(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
         return reply(requestId,{ok:true,sourceVersion:saved.sourceVersion,restoredFromVersion:restore.restoreVersion,

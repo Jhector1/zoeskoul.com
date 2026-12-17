@@ -1,0 +1,1250 @@
+"""Prepare an application-only update against the accepted deployed V1 baseline.
+Ordinary staging/preparation never stops services or mutates admission.
+The explicitly approved historical transport retirement only replaces the signer.
+The historical coordinator package and its receipts are not rewritten.
+"""
+import base64, copy, hashlib, json, os, pathlib, shlex, subprocess, sys, tempfile
+P=pathlib.Path
+HERE=P(__file__).resolve().parent
+# Release identities are arguments, not source constants. The original
+# cutover receipt is still the authority for this historical baseline adapter.
+import re
+HEX=re.compile(r'[a-f0-9]{64}')
+REV=re.compile(r'[a-f0-9]{40}')
+APP_REF=re.compile(r'ghcr\.io/jhector1/zoeskoul-zoebuild@sha256:[a-f0-9]{64}')
+RUNNER_REF=re.compile(r'ghcr\.io/jhector1/zoeskoul-runner@sha256:[a-f0-9]{64}')
+
+def need(ok,msg):
+    if not ok:raise RuntimeError(msg)
+
+def sha(b):return hashlib.sha256(b).hexdigest()
+
+def validate_release(parent,revision,reference,baseline_code):
+    need(all(isinstance(x,str) for x in (parent,revision,reference,baseline_code)) and REV.fullmatch(parent) and REV.fullmatch(revision) and parent!=revision and APP_REF.fullmatch(reference) and HEX.fullmatch(baseline_code),'APP_UPDATE_RELEASE_ARGUMENTS')
+    return {'baseline_revision':parent,'release':revision,'candidate_image':reference,'baseline_code':baseline_code}
+
+def validate_source(parent,revision,paths):
+    need(REV.fullmatch(parent) and REV.fullmatch(revision) and parent!=revision and bool(paths) and len(paths)==len(set(paths)) and all(n.startswith('apps/zoebuild/') or n=='.github/workflows/build-zoebuild-image.yml' for n in paths),'APP_UPDATE_SOURCE_SCOPE')
+
+def source_checkout(cfg):
+    root=HERE.parents[4]
+    def git(*args):return subprocess.check_output(['git',*args],cwd=root,text=True).strip()
+    parent,revision=cfg['baseline_revision'],cfg['release']
+    subprocess.run(['git','merge-base','--is-ancestor',parent,revision],cwd=root,check=True)
+    subprocess.run(['git','merge-base','--is-ancestor',revision,'HEAD'],cwd=root,check=True)
+    validate_source(parent,revision,git('diff','--name-only','--no-renames',parent,revision).splitlines())
+    need(git('diff','--name-only',revision,'--','apps','packages','.github')=='' and git('ls-files','--others','--exclude-standard','--','apps','packages','.github')=='','APP_UPDATE_APPLICATION_WORKTREE_DIRTY')
+
+def validate_terminal(state,s,role,baseline_code):
+    need(state.get('scope')==s and state.get('code_sha256')==baseline_code and state.get('role')==role and state.get('status')==('technical-activation-passed' if role=='web' else 'opened') and bool(state.get('finished')),'APP_UPDATE_BASELINE_NOT_ACCEPTED')
+
+def event_id(state,name):
+    ids=[e['details']['id'] for e in state['events'] if e['event']=='docker-health-passed' and e['details'].get('service')==name and e['details'].get('mode')=='candidate']
+    need(len(ids)==1 and len(ids[0])==64 and all(c in '0123456789abcdef' for c in ids[0]),'APP_UPDATE_BASELINE_CONTAINER_EVIDENCE:'+name)
+    return ids[0]
+
+# Verify the historical package in full before importing it as root. Execute
+# only this separately pinned prepare adapter; no historical receipt changes.
+BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,re,stat,sys,zipfile
+role,scope_json,digest,encoded,pin,release_json=sys.argv[1:]
+assert os.geteuid()==0 and role in ('web','infra') and re.fullmatch('[a-f0-9]{64}',digest)
+os.umask(0o077)
+s=json.loads(scope_json)
+assert set(s)=={'schema','run_id','manifest_sha256','web_plan','infra_plan'} and s['schema']==1 and all(re.fullmatch('[a-f0-9]{64}',s[k]) for k in ('run_id','manifest_sha256','web_plan','infra_plan'))
+p=pathlib.Path('/var/lib/zoebuild-deploy');d=p/'runs'/s['run_id'];code=d/('cutover-code-'+digest)
+for q in (p,p/'runs',d,code):
+ st=q.lstat();assert stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077
+q=code/'package.zip';st=q.lstat();assert stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077
+raw=q.read_bytes();assert hashlib.sha256(raw).hexdigest()==digest
+with zipfile.ZipFile(io.BytesIO(raw)) as z:
+ names=z.namelist();assert len(names)==len(set(names)) and 'cutover_coordinator.py' in names and all(re.fullmatch('[a-z_]+[.]py',n) for n in names)
+ for n in names:
+  q=code/n;st=q.lstat();assert stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077 and q.read_bytes()==z.read(n)
+ assert set(q.name for q in code.iterdir())==set(names)|{'package.zip'}
+source=base64.b64decode(encoded,validate=True);assert hashlib.sha256(source).hexdigest()==pin
+sys.path.insert(0,str(code));g={'__name__':'application_update_prepare','__file__':str(code/'application_update.py'),'PREPARE_TOOL_SHA256':pin};exec(compile(source,'application_update.py','exec'),g);cfg=json.loads(release_json);assert cfg['baseline_code']==digest;g['host'](role,s,cfg)
+'''
+
+def schema_hash(c,ref):
+    js="""const f=require('fs'),p=require('path'),h=require('crypto').createHash('sha256');
+const base='/app/packages/db/prisma';
+function add(q){const s=f.lstatSync(q);if(s.isDirectory()){for(const n of f.readdirSync(q).sort())add(p.join(q,n));}else if(s.isFile()){const b=f.readFileSync(q);h.update(JSON.stringify([p.relative(base,q),b.length]));h.update(b);}else{throw Error('UNEXPECTED_PRISMA_ENTRY');}}
+add(p.join(base,'schema.prisma'));add(p.join(base,'migrations'));console.log(h.digest('hex'));"""
+    args=c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--entrypoint','node',ref,'-e',js]
+    return subprocess.check_output(args,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).strip()
+
+def host(role,s,cfg):
+    need(cfg==validate_release(cfg['baseline_revision'],cfg['release'],cfg['candidate_image'],cfg['baseline_code']),'APP_UPDATE_RELEASE_FORMAT')
+    baseline_code=cfg['baseline_code'];revision=cfg['release'];reference=cfg['candidate_image'];parent=cfg['baseline_revision']
+    import cutover_coordinator as co
+    c,a,engine=co.c,co.a,co.engine
+    d,m,plan,code,_=co.installed(s,baseline_code,role)
+    need(m['SHA']==parent,'APP_UPDATE_BASELINE_REVISION')
+    fd=engine.lock(co.BASE/'deployment.lock')
+    try:
+        co.require_approval(d,s,baseline_code)
+        state=co.load_state(d,role,s,baseline_code);validate_terminal(state,s,role,baseline_code)
+        for phase in (('deploy',) if role=='web' else ('fence','activate','open')):
+            need(not co.unit_active(co.unit(s,role,phase,baseline_code)),'APP_UPDATE_BASELINE_ACTIVE')
+        engine.health(role);co.ops.verify_files(c,plan)
+        if role=='infra':
+            co.infra_candidate(m,plan,True)
+            need(co.candidate_row(plan,co.RUNNER)['Id']==event_id(state,co.RUNNER),'APP_UPDATE_RUNNER_DRIFT')
+            print('APPLICATION_UPDATE_INFRA_BASELINE=PASS',flush=True);return
+        co.shared_health();co.db_identity(m)
+        remote=co.rpc(s,baseline_code,'cutover-status');need(remote['status']=='opened' and remote['systemd_active'] is False,'APP_UPDATE_INFRA_NOT_OPEN')
+        before=c.snapshot(c.D);new=copy.deepcopy(m);new['SHA']=revision;new['IMAGES']['app']=reference
+        # Construct the new baseline from accepted journal IDs, not mutable tags
+        # or the pre-migration container IDs in the original release manifest.
+        for name in (co.WEB,co.WORKER,co.AUTH,co.SIGNER):
+            svc=co.service(plan,name);row=co.candidate_row(plan,name)
+            need(row['Id']==event_id(state,name) and row['State']['Running'],'APP_UPDATE_CONTAINER_DRIFT:'+name)
+            p=co.attempt_prefix(d,baseline_code).with_suffix('.overlays')/(name+'-candidate.json')
+            co.safe(p);need(p.read_bytes()==a.canonical(svc['overlays']['candidate'])+b'\n','APP_UPDATE_BASELINE_OVERLAY_DRIFT')
+            paths=svc['compose_files']+[str(p)];labels=row['Config']['Labels'];need(labels.get('com.docker.compose.project.config_files')==','.join(paths),'APP_UPDATE_BASELINE_LAYERS')
+            new['SERVICES'][name].update(id=row['Id'],image_id=row['Image'],compose_config_files=','.join(paths))
+            new['CONFIGS']['web'][str(p)]=c.file_digest(p)
+        receiver=co.old_row(m,co.RECEIVER);need(receiver['State']['Running'],'APP_UPDATE_RECEIVER_NOT_RUNNING')
+        c.configure(new)
+        configs={name:c.checked_config(name) for name in (co.WEB,co.WORKER,co.AUTH,co.SIGNER,co.RECEIVER)}
+        c.stage(c.D,'app')
+        expected,_=co.rehearsal.candidate_migrations(c,new,plan)
+        ledger=a.ledger_compare(expected,json.loads(co.admin(co.rehearsal.LEDGER)),[]);need(ledger=={'applied':len(expected),'pending':[]},'APP_UPDATE_LEDGER')
+        old_schema=schema_hash(c,m['IMAGES']['app']);new_schema=schema_hash(c,reference)
+        need(len(old_schema)==64 and all(x in '0123456789abcdef' for x in old_schema) and old_schema==new_schema,'APP_UPDATE_SCHEMA_CHANGED')
+        print('APPLICATION_UPDATE_SCHEMA_AND_MIGRATIONS=PASS COUNT='+str(len(expected)),flush=True)
+        with tempfile.TemporaryDirectory(prefix='zb-app-plan-',dir=d) as temp:
+            services=[a.service_plan(c,new,n,P(temp)) for n in (co.AUTH,co.WORKER,co.WEB)]
+        need(all(x['rollback_image']==m['IMAGES']['app'] for x in services),'APP_UPDATE_ROLLBACK_BASELINE')
+        rows=engine.catalog.inventory(m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'])
+        commercial=engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,m['LIVE_CATALOG_REVISION'])
+        c.worker_check(*configs[co.WORKER],commercial_env=commercial);del commercial
+        need(c.snapshot(c.D)==before,'APP_UPDATE_EXISTING_CONTAINER_INVENTORY_CHANGED')
+        counts=co.workloads();print('APPLICATION_UPDATE_WORKLOAD_SAMPLE='+json.dumps(counts,sort_keys=True),flush=True)
+        # A paused checkpoint is deliberately not treated as an active run.
+        doc={'schema':1,'scope':s,'baseline_code':baseline_code,'prepare_tool_sha256':PREPARE_TOOL_SHA256,'baseline_journal_sha256':c.file_digest(co.journal_path(d,'web',baseline_code)),'baseline_revision':parent,'release':revision,'candidate_image':reference,'rollback_image':m['IMAGES']['app'],'services':services,'config_sha256':new['CONFIGS']['web'],'ledger':ledger,'prisma_schema_sha256':new_schema,'worker_release_check':'passed','activation_authorized':False,'workloads_sample':counts}
+        digest=sha(a.canonical(doc));p=d/('application-update-plan-'+digest+'.json')
+        if p.exists():co.safe(p);need(co.read(p)==doc,'APP_UPDATE_PLAN_DRIFT')
+        else:engine.atomic(p,doc)
+        print('APPLICATION_UPDATE_PLAN_SHA256='+digest,flush=True)
+        print('APPLICATION_UPDATE_PREPARED=PASS',flush=True)
+        print('NO_PRODUCTION_SERVICE_OR_DATABASE_CHANGE=YES',flush=True)
+    finally:os.close(fd)
+
+def release_context(engine,m,receipt,web,infra,revision,reference):
+    import coordinator_peer as peer
+    s=peer.scope(receipt['run_id'],receipt['manifest_sha256'],web,infra)
+    r=engine.receipt_path(m).with_suffix('.cutover.json');need(r.is_file() and not r.is_symlink(),'APP_UPDATE_BASELINE_RECEIPT')
+    prior=engine.read(r);need(prior['scope']==s,'APP_UPDATE_BASELINE_RECEIPT_SCOPE')
+    cfg=validate_release(m['SHA'],revision,reference,prior['code_sha256'])
+    return s,cfg
+
+def prepare_remote(engine,m,s,cfg,role):
+    source=P(__file__).read_bytes()
+    args=(role,json.dumps(s,sort_keys=True,separators=(',',':')),cfg['baseline_code'],base64.b64encode(source).decode(),sha(source),json.dumps(cfg,sort_keys=True,separators=(',',':')))
+    engine.ssh(m,role,'sudo /usr/bin/python3 -I -B -c '+shlex.quote(BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args))
+
+def local(engine,m,receipt,web,infra,revision,reference):
+    s,cfg=release_context(engine,m,receipt,web,infra,revision,reference)
+    source_checkout(cfg)
+    for role in ('infra','web'):prepare_remote(engine,m,s,cfg,role)
+
+# Routine staging uses the same engine, checks and overlay planner. It is
+# deliberately separate from activation authorization, not a second deployer.
+STAGE_MODULES=('application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py')
+PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py')
+STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
+role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
+assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
+if operation in ('stage','prepare','bind','retire-ingress'):
+ assert re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}/package[.]zip',encoded)
+ q=pathlib.Path(encoded);u=pwd.getpwnam('deploy').pw_uid;d=q.parent.lstat()
+ assert stat.S_ISDIR(d.st_mode) and d.st_uid==u and not d.st_mode&0o077
+ fd=os.open(q,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+ with os.fdopen(fd,'rb') as f:
+  st=os.fstat(f.fileno());assert stat.S_ISREG(st.st_mode) and st.st_uid==u and 0<st.st_size<=2097152
+  raw=f.read(2097153)
+ assert len(raw)<=2097152
+else:raise AssertionError('UPDATE_OPERATION_SCOPE')
+assert hashlib.sha256(raw).hexdigest()==pin
+names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
+assert operation in ('stage','prepare','bind','retire-ingress')
+cfg=json.loads(release_json);renewal=cfg.get('runtime_policy',{}).get('hosted_renewal')
+if operation in ('prepare','bind') and (cfg.get('hosting_plan') or renewal):names.add('hosting.tar.gz')
+if operation in ('prepare','bind') and renewal:names.add('renewal-compose.yml')
+if operation in ('prepare','bind','retire-ingress'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
+with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
+ d=pathlib.Path(temp)
+ with zipfile.ZipFile(io.BytesIO(raw)) as z:
+  assert len(z.namelist())==len(names) and set(z.namelist())==names
+  for n in names:(d/n).write_bytes(z.read(n))
+ sys.path.insert(0,temp)
+ import application_update as app
+ if operation=='stage':app.stage_host(role,json.loads(manifest_json),json.loads(release_json),pin)
+ elif operation=='prepare':app.prepare_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
+ elif operation=='retire-ingress':app.retire_ingress_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
+ else:
+  import application_update_activation as act
+  act.routine_bind_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json),raw)
+'''
+
+def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
+
+
+def migration_plan(value,revision):
+    keys={'schema','baseline_revision','release','baseline_inventory_sha256','candidate_inventory_sha256','pending','added_columns','created_tables','reference_tables'}
+    need(isinstance(value,dict) and type(value.get('schema')) is int and value['schema'] in (1,2,3) and set(value)==(keys if value['schema']==1 else keys|{'widened_columns','created_triggers','policy_transitions','preserve_tables'}|({'defaulted_boolean_columns','altered_tables'} if value['schema']==3 else set())) and value['release']==revision and isinstance(value['baseline_revision'],str) and REV.fullmatch(value['baseline_revision']) and value['baseline_revision']!=revision,'UPDATE_MIGRATION_PLAN_SCOPE')
+    need(all(isinstance(value[k],str) and HEX.fullmatch(value[k]) for k in ('baseline_inventory_sha256','candidate_inventory_sha256')) and value['baseline_inventory_sha256']!=value['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PINS')
+    pending=value['pending'];need(isinstance(pending,list) and 0<len(pending)<=32 and all(isinstance(x,dict) and set(x)=={'name','sha256'} and isinstance(x['name'],str) and re.fullmatch(r'[0-9]{14}_[A-Za-z0-9_]+',x['name']) and isinstance(x['sha256'],str) and HEX.fullmatch(x['sha256']) for x in pending),'UPDATE_MIGRATION_PENDING_FORMAT')
+    names=[x['name'] for x in pending];need(names==sorted(set(names)),'UPDATE_MIGRATION_PENDING_ORDER')
+    def identifiers(xs):return isinstance(xs,list) and len(xs)<=64 and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in xs) and xs==sorted(set(xs))
+    cols=value['added_columns'];need(isinstance(cols,dict) and identifiers(sorted(cols)) and all(identifiers(xs) and xs for xs in cols.values()),'UPDATE_MIGRATION_COLUMN_SCOPE')
+    need(identifiers(value['created_tables']) and identifiers(value['reference_tables']) and not set(value['created_tables'])&(set(cols)|set(value['reference_tables'])) and bool(cols or value['created_tables'] or value.get('defaulted_boolean_columns') or value.get('altered_tables')),'UPDATE_MIGRATION_TABLE_SCOPE')
+    if value['schema']==3:
+        defaults=value['defaulted_boolean_columns']
+        need(isinstance(defaults,dict) and identifiers(sorted(defaults)) and all(isinstance(v,dict) and v and identifiers(sorted(v)) and all(type(x) is bool for x in v.values()) for v in defaults.values()),'UPDATE_MIGRATION_BOOLEAN_DEFAULT_SCOPE')
+        need(identifiers(value['altered_tables']) and not set(value['altered_tables'])&set(value['created_tables']),'UPDATE_MIGRATION_ALTERED_TABLE_SCOPE')
+        need(not set(defaults)&set(value['created_tables']) and all(not set(v)&set(cols.get(t,[])) for t,v in defaults.items()),'UPDATE_MIGRATION_BOOLEAN_DEFAULT_OVERLAP')
+    if value['schema'] in (2,3):
+        widened=value['widened_columns'];triggers=value['created_triggers'];transitions=value['policy_transitions'];preserve=value['preserve_tables']
+        need(identifiers(preserve) and not set(preserve)&set(value['created_tables']),'UPDATE_MIGRATION_PRESERVE_SCOPE')
+        need(isinstance(widened,dict) and identifiers(sorted(widened)) and all(isinstance(v,list) and identifiers(v) and v for v in widened.values()),'UPDATE_MIGRATION_WIDENED_SCOPE')
+        need(not set(widened)&set(value['created_tables']) and all(not set(v)&(set(cols.get(t,[]))|set(value.get('defaulted_boolean_columns',{}).get(t,{}))) for t,v in widened.items()),'UPDATE_MIGRATION_WIDENED_OVERLAP')
+        need(isinstance(triggers,dict) and identifiers(sorted(triggers)) and all(isinstance(v,dict) and identifiers(sorted(v)) and v and all(isinstance(fn,str) and identifiers([fn]) for fn in v.values()) for v in triggers.values()),'UPDATE_MIGRATION_TRIGGER_SCOPE')
+        need(isinstance(transitions,list) and len(transitions)<=16,'UPDATE_MIGRATION_POLICY_SCOPE')
+        if transitions:need(not {'PlatformCapabilityPolicyRevision','PlatformCapabilityPolicyHead'}&(set(preserve)|set(cols)|set(value.get('defaulted_boolean_columns',{}))|set(value.get('altered_tables',[]))|set(value['reference_tables'])|set(widened)|set(triggers)|set(value['created_tables'])),'UPDATE_MIGRATION_POLICY_PRESERVATION_OVERLAP')
+        seen=set();products=set()
+        for row in transitions:
+            need(isinstance(row,dict) and set(row) in ({'product','id','published_by','patch'},{'product','id','published_by','configuration'}),'UPDATE_MIGRATION_POLICY_FIELDS')
+            need(all(isinstance(row[k],str) and re.fullmatch(r'[A-Za-z0-9_:-]{1,'+str(n)+r'}',row[k]) for k,n in [('product',32),('id',64),('published_by',160)]),'UPDATE_MIGRATION_POLICY_IDENTITY')
+            need(row['id'] not in seen,'UPDATE_MIGRATION_POLICY_DUPLICATE');seen.add(row['id'])
+            if 'configuration' in row:
+                need(row['product'] not in products and isinstance(row['configuration'],dict) and 0<len(canonical(row['configuration']))<=8192,'UPDATE_MIGRATION_POLICY_INITIAL')
+            else:
+                patch=row['patch'];need(isinstance(patch,list) and 0<len(patch)<=32 and all(isinstance(v,dict) and set(v)=={'path','value'} and isinstance(v['path'],list) and 0<len(v['path'])<=8 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',k) for k in v['path']) and type(v['value']) is bool for v in patch),'UPDATE_MIGRATION_POLICY_PATCH')
+            products.add(row['product'])
+    return value
+
+
+def migration_added_column_names(plan):
+    # Both nullable and reviewed NOT NULL boolean defaults are new fields,
+    # excluded from the existing-row fingerprint and checked independently.
+    result={t:list(cols) for t,cols in plan['added_columns'].items()}
+    for table,cols in plan.get('defaulted_boolean_columns',{}).items():
+        result[table]=sorted(set(result.get(table,[]))|set(cols))
+    return result
+
+
+def validate_migration_inventories(plan,old,new):
+    pending={x['name']:x['sha256'] for x in plan['pending']}
+    need(bool(old) and sha(canonical(old))==plan['baseline_inventory_sha256'] and sha(canonical(new))==plan['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PIN_MISMATCH')
+    need(not (set(old)&set(pending)) and max(old)<min(pending) and new==dict(old,**pending),'UPDATE_MIGRATION_NOT_APPEND_ONLY')
+    return plan['pending']
+
+
+def git_migration_inventory(root,revision):
+    prefix='packages/db/prisma/migrations/'
+    paths=subprocess.check_output(['git','ls-tree','-r','--name-only','-z',revision,'--',prefix],cwd=root).decode().split('\0')
+    result={}
+    for p in paths:
+        if not p:continue
+        if p==prefix+'migration_lock.toml':continue
+        match=re.fullmatch(re.escape(prefix)+r'([A-Za-z0-9_-]+)/migration[.]sql',p);need(match is not None,'UPDATE_SOURCE_MIGRATION_ENTRY')
+        result[match[1]]=sha(subprocess.check_output(['git','show',revision+':'+p],cwd=root))
+    return result
+
+
+def schema_contract(c,a,cfg,ref,plans):
+    candidate=schema_hash(c,ref);need(HEX.fullmatch(candidate),'UPDATE_PRISMA_FINGERPRINT')
+    refs={x['rollback_image'] for x in plans if x.get('name')!='zoebuild-web-zoebuild-ingress-signer-1'};need(bool(refs),'UPDATE_PRISMA_BASELINE_IMAGES')
+    old_hashes={schema_hash(c,r) for r in refs}
+    if not cfg.get('migration_plan'):
+        need(old_hashes=={candidate},'UPDATE_PRISMA_SCHEMA_OR_MIGRATIONS_CHANGED');return {'prisma_schema_and_migrations_sha256':candidate}
+    plan=cfg['migration_plan'];need(len(refs)==1 and len(old_hashes)==1 and candidate not in old_hashes and all(HEX.fullmatch(x) for x in old_hashes),'UPDATE_MIGRATION_BASELINE_SCHEMA')
+    oldref=next(iter(refs));image=c.inspect(c.D,'image',oldref)
+    need(oldref in image.get('RepoDigests',[]) and image.get('Os')=='linux' and image.get('Architecture')=='amd64' and (image.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')==plan['baseline_revision'],'UPDATE_MIGRATION_BASELINE_IMAGE_REVISION')
+    validate_migration_inventories(plan,a.migration_inventory(c,oldref),a.migration_inventory(c,ref))
+    return {'prisma_schema_and_migrations_sha256':candidate,'baseline_prisma_schema_and_migrations_sha256':next(iter(old_hashes))}
+
+
+def runtime_database_roles(configs,plans):
+    import urllib.parse
+    roles=set()
+    for svc in plans:
+        if svc['name']=='zoebuild-web-zoebuild-ingress-signer-1':continue
+        row=configs[svc['name']][0];env=dict(v.split('=',1) for v in row['Config']['Env'] if '=' in v)
+        try:
+            url=urllib.parse.urlsplit(env.get('DATABASE_URL',''));role=urllib.parse.unquote(url.username or '')
+            need(url.scheme in ('postgresql','postgres') and url.path=='/zoeskoul' and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',role),'ROUTINE_RUNTIME_DB_ROLE_SCOPE')
+        except ValueError:raise RuntimeError('ROUTINE_RUNTIME_DB_ROLE_SCOPE') from None
+        roles.add(role)
+    need(bool(roles),'ROUTINE_RUNTIME_DB_ROLE_SCOPE');return sorted(roles)
+
+
+def pending_names(cfg):return [x['name'] for x in cfg.get('migration_plan',{}).get('pending',[])]
+
+
+def reviewed_hosting_plan(value):
+    need(isinstance(value,dict) and set(value) in ({'bundle_sha256','admission_snapshot_sha256','resourceBudget'},{'bundle_sha256','admission_snapshot_sha256','resourceBudget','pendingPublications'}),'HOSTING_ROUTINE_PLAN_SHAPE')
+    if 'pendingPublications' in value:
+        pending=value['pendingPublications'];need(isinstance(pending,dict) and 0<len(pending)<=128 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',k) and isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',v) for k,v in pending.items()) and len(set(pending.values()))==len(pending),'HOSTING_ROUTINE_PENDING_PUBLICATION_SCOPE')
+    need(all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','admission_snapshot_sha256')),'HOSTING_ROUTINE_PLAN_PIN')
+    budget=value['resourceBudget'];need(isinstance(budget,dict) and set(budget)=={'memoryMiB','cpuMillis','pids','reserveMemoryMiB','reserveDiskMiB','reserveInodes'} and all(type(v) is int and 0<v<=2**31-1 for v in budget.values()),'HOSTING_ROUTINE_BUDGET_SHAPE')
+    need(budget['memoryMiB']>=512 and budget['cpuMillis']>=750 and budget['pids']>=96 and budget['reserveMemoryMiB']>=1024 and budget['reserveDiskMiB']>=5120 and budget['reserveInodes']>=1024,'HOSTING_ROUTINE_BUDGET_FLOOR')
+    return value
+
+
+
+def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None):
+    need(isinstance(revision,str) and REV.fullmatch(revision),'UPDATE_RELEASE_SHA')
+    need(app is not None or runner is not None,'UPDATE_IMAGE_REQUIRED')
+    need(app is None or isinstance(app,str) and APP_REF.fullmatch(app),'UPDATE_APP_IMAGE_PIN')
+    need(runner is None or isinstance(runner,str) and RUNNER_REF.fullmatch(runner),'UPDATE_RUNNER_IMAGE_PIN')
+    result={'release':revision,'app':app,'runner':runner}
+    if migrations is not None:
+        need(app is not None and runner is None,'UPDATE_MIGRATION_APPLICATION_ONLY');result['migration_plan']=migration_plan(migrations,revision)
+    if policy is not None:
+        import activation
+        need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
+    if hosting is not None:
+        need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
+    if policy and policy.get('hosted_renewal'):need(app is not None and runner is None and hosting is None,'UPDATE_OCCUPIED_RENEWAL_SCOPE')
+    return result
+
+RENEWAL_COMPOSE_SOURCE='zoe-infra/hosts/web/docker-compose.zoebuild.yml'
+RENEWAL_TMPFS_OLD=b'    tmpfs: [/tmp:rw,noexec,nosuid,size=64m]\n'
+RENEWAL_TMPFS_NEW=b'    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]\n'
+
+def verify_renewal_compose_delta(before,after,policy):
+    # Permit only the reviewed syntax correction to the deployment-only
+    # renewal profile after the immutable app image was built. Never allow
+    # arbitrary Compose changes, even if a new profile digest is supplied.
+    import renewal_coordinator as renewal
+    reviewed=(policy or {}).get('hosted_renewal')
+    need(isinstance(reviewed,dict) and before.count(RENEWAL_TMPFS_OLD)==1 and RENEWAL_TMPFS_NEW not in before and after==before.replace(RENEWAL_TMPFS_OLD,RENEWAL_TMPFS_NEW),'UPDATE_RENEWAL_COMPOSE_SOURCE_DELTA')
+    need(sha(renewal.profile_bytes(after))==reviewed.get('compose_sha256'),'UPDATE_RENEWAL_COMPOSE_PIN')
+
+
+def renewal_compose_delta_selftest():
+    import renewal_coordinator as renewal
+    after=(HERE.parents[4]/RENEWAL_COMPOSE_SOURCE).read_bytes()
+    need(after.count(RENEWAL_TMPFS_NEW)==1,'UPDATE_RENEWAL_COMPOSE_TEST_FIXTURE')
+    before=after.replace(RENEWAL_TMPFS_NEW,RENEWAL_TMPFS_OLD)
+    policy={'hosted_renewal':{'compose_sha256':sha(renewal.profile_bytes(after))}}
+    verify_renewal_compose_delta(before,after,policy)
+    for old,new,review in ((before,after+b'\n',policy),(before,after,None),(before,after,{'hosted_renewal':{'compose_sha256':'0'*64}}),(before+RENEWAL_TMPFS_OLD,after,policy),(after,after,policy),(before,after.replace(b'--hosted-grants',b'--hosted-grants-check'),policy)):
+        try:verify_renewal_compose_delta(old,new,review)
+        except RuntimeError:pass
+        else:raise AssertionError('unreviewed Compose change accepted')
+    print('RENEWAL_COMPOSE_SOURCE_DELTA_SELF_TEST=PASS positive=1 negative=6 NO_HOST_ACCESS=YES')
+
+
+RETAINED_BUNDLE_ENV='ZOEBUILD_RETAINED_HOSTING_BUNDLE'
+
+def reviewed_hosting_bundle(root,hosting,renewal):
+    """Package the normal source closure, or reuse the exact enrolled archive.
+
+    A recovered gateway is a separate immutable closure. Its source cannot
+    substitute for the already-enrolled renewal controller. Accept an explicit
+    local archive only for retained-gateway maintenance, and require both the
+    original archive digest and every reviewed controller file pin.
+    """
+    import stat
+    retained=renewal is not None and 'retained_gateway_sha256' in renewal
+    supplied=os.environ.get(RETAINED_BUNDLE_ENV)
+    need(not supplied or retained and hosting is None,'UPDATE_RETAINED_BUNDLE_SCOPE')
+    with tempfile.TemporaryDirectory(prefix='zb-hosting-package-') as tmp:
+        bundle=P(tmp)/'hosting.tar.gz'
+        if retained:
+            import activation,hosting_upgrade as h,renewal_coordinator as rc
+            activation.renewal_handoff_policy(renewal)
+            need(bool(supplied),'UPDATE_RETAINED_BUNDLE_REQUIRED')
+            source=P(supplied);need(source.is_absolute(),'UPDATE_RETAINED_BUNDLE_PATH')
+            fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and 0<st.st_size<=2097152,'UPDATE_RETAINED_BUNDLE_FILE')
+                data=f.read(2097153)
+            need(len(data)==st.st_size and sha(data)==renewal['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN')
+            bundle.write_bytes(data)
+            h.bundle_files(bundle,{'BUNDLE_SHA':renewal['bundle_sha256']},{'controller_pins':renewal['compatibility']['candidate'],'new_controller':str(rc.candidate_control(renewal))})
+            print('RETAINED_HOSTING_BUNDLE=PASS NO_CONTROLLER_REBUILD=YES',flush=True)
+        else:
+            subprocess.run([sys.executable,'-B',str(root/'package-hosting.py'),'--output',str(bundle)],check=True)
+            data=bundle.read_bytes()
+        need(sha(data)==(hosting or renewal)['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN')
+        return data
+
+
+def retained_bundle_selftest():
+    import io,tarfile
+    from unittest.mock import patch
+    import activation
+    names=('dependency_transfer.py','fenced_state.py','hosted_application_http.py','hosted_database_relay.mjs','production_database_runtime.py','production_gateway.py','production_hosted_control.py','production_route_grants.py','production_runtime.py','production_runtime_grants.py','publication_http.py','publication_runtime.py','publication_state.py','standalonePostgresRelay.ts')
+    files={'controller/'+name:name.encode() for name in names};pins={n:sha(v) for n,v in files.items()}
+    predecessor=dict(pins)
+    for name in ('production_gateway.py','production_hosted_control.py','production_route_grants.py','publication_http.py'):predecessor['controller/'+name]='0'*64
+    manifest=''.join(f'{h}  {n}\n' for n,h in sorted(pins.items())).encode()
+    files.update({'CONTROLLER.sha256':manifest,'install-hosting.sh':b'fixture'})
+    b=io.BytesIO()
+    with tarfile.open(fileobj=b,mode='w:gz') as tar:
+        for n,v in files.items():
+            member=tarfile.TarInfo(n);member.size=len(v);tar.addfile(member,io.BytesIO(v))
+    raw=b.getvalue();renewal={'bundle_sha256':sha(raw),'compose_sha256':'a'*64,'compatibility':{'schema':1,'predecessor':predecessor,'candidate':pins,'canonical_transition':'passed','old_controller_revocation_required':True,'paired_domains_require_gateway_upgrade':True},'retained_gateway_sha256':activation.RECOVERED_GATEWAY_SHA256}
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError):return
+        raise AssertionError('unreviewed retained archive accepted')
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp).resolve();source=root/'reviewed.tar.gz';source.write_bytes(raw)
+        with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:str(source)}),patch('subprocess.run',side_effect=AssertionError('retained archive must not rebuild')):
+            need(reviewed_hosting_bundle(root,None,renewal)==raw,'UPDATE_RETAINED_BUNDLE_TEST')
+            reject(lambda:reviewed_hosting_bundle(root,{'bundle_sha256':sha(raw)},None))
+            reject(lambda:reviewed_hosting_bundle(root,None,dict(renewal,bundle_sha256='f'*64)))
+            bad=copy.deepcopy(renewal);bad['compatibility']['candidate']['controller/production_gateway.py']='e'*64
+            reject(lambda:reviewed_hosting_bundle(root,None,bad))
+            source.write_bytes(raw+b'x');reject(lambda:reviewed_hosting_bundle(root,None,renewal));source.write_bytes(raw)
+            link=root/'link.tar.gz';link.symlink_to(source)
+            with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:str(link)}):reject(lambda:reviewed_hosting_bundle(root,None,renewal))
+            with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:''}):reject(lambda:reviewed_hosting_bundle(root,None,renewal))
+        def build(args,check):P(args[-1]).write_bytes(raw)
+        with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:''}),patch('subprocess.run',side_effect=build) as builder:
+            need(reviewed_hosting_bundle(root,{'bundle_sha256':sha(raw)},None)==raw and builder.call_count==1,'UPDATE_NORMAL_BUNDLE_TEST')
+    print('RETAINED_HOSTING_BUNDLE_SELF_TEST=PASS (exact archive, normal source packaging, six negative cases; no host access)')
+
+
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None,retirement=None):
+    import io,zipfile
+    cfg=stage_arguments(revision,app,runner,migrations,policy,hosting)
+    retiring=retirement is not None
+    preparing=stage_pins is not None
+    binding=prepare_pins is not None
+    need(sum((preparing,binding,retiring))<=1,'UPDATE_PREPARE_OR_BIND')
+    if retiring:validate_ingress_retirement(cfg,retirement)
+    if preparing:validate_stage_pins(cfg,stage_pins)
+    if binding:
+        import application_update_activation as act
+        act.routine_scope(m,cfg,prepare_pins,'0'*64)
+    root=HERE.parents[4]
+    subprocess.run(['git','merge-base','--is-ancestor',revision,'HEAD'],cwd=root,check=True)
+    # Only deployment-tooling work may differ from the accepted source.
+    def git(*args):return subprocess.check_output(['git',*args],cwd=root,text=True).strip()
+    need(git('rev-parse',revision)==revision,'UPDATE_SOURCE_REVISION')
+    if migrations is not None:
+        subprocess.run(['git','merge-base','--is-ancestor',migrations['baseline_revision'],revision],cwd=root,check=True)
+        validate_migration_inventories(migrations,git_migration_inventory(root,migrations['baseline_revision']),git_migration_inventory(root,revision))
+    changed=git('diff','--name-only','--no-renames',revision,'--').splitlines()+git('ls-files','--full-name','--others','--exclude-standard').splitlines()
+    allowed={'zoe-infra/hosts/zoebuild/deploy.sh','zoe-infra/hosts/zoebuild/README.md','zoe-infra/production/image_retention.py'}
+    if RENEWAL_COMPOSE_SOURCE in changed:
+        original=subprocess.check_output(['git','show',revision+':'+RENEWAL_COMPOSE_SOURCE],cwd=root)
+        current=(root/RENEWAL_COMPOSE_SOURCE).read_bytes()
+        verify_renewal_compose_delta(original,current,policy)
+        allowed.add(RENEWAL_COMPOSE_SOURCE)
+        print('RENEWAL_COMPOSE_SOURCE_DELTA=PASS IMAGE_REBUILD_REQUIRED=NO',flush=True)
+    need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
+    with io.BytesIO() as b:
+        with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
+            renewal=(policy or {}).get('hosted_renewal')
+            if (hosting is not None or renewal is not None) and (preparing or binding):
+                data=reviewed_hosting_bundle(HERE.parent,hosting,renewal);info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+            if renewal is not None and (preparing or binding):
+                import renewal_coordinator
+                data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+            for name in (PREPARE_MODULES if preparing or binding or retiring else STAGE_MODULES):
+                info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
+                z.writestr(info,(HERE/name).read_bytes())
+        raw=b.getvalue()
+    phase='retire-ingress' if retiring else 'bind' if binding else 'prepare' if preparing else 'stage'
+    for role,key in (('infra','runner'),('web','app')):
+        if not preparing and not binding and cfg[key] is None:continue
+        def command(source):
+            args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),phase,json.dumps(retirement if retiring else prepare_pins if binding else stage_pins,separators=(',',':')))
+            result='sudo /usr/bin/python3 -I -B -c '+shlex.quote(STAGE_BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args)
+            need(len(result.encode())<120000,'UPDATE_TRANSPORT_PACKAGE_TOO_LARGE');return result
+        print('UPDATE_HOST_BEGIN='+phase+' '+role,flush=True)
+        # Same strict host-key and staged SCP pattern as the canonical cutover
+        # package transfer. Never execute from the operator's staging path.
+        import contextlib
+        with tempfile.TemporaryDirectory(prefix='zb-update-transfer-') as tmp:
+            package=P(tmp)/'package.zip';package.write_bytes(raw)
+            remote=engine.ssh(m,role,'umask 077; mktemp -d /tmp/zb-update.XXXXXXXX',False)
+            need(re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}',remote),'UPDATE_REMOTE_STAGING')
+            target=remote+'/package.zip'
+            try:
+                from deploy import SSH_OPTIONS
+                print('UPDATE_PACKAGE_TRANSFER='+role,flush=True)
+                subprocess.run(['scp',*SSH_OPTIONS,str(package),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
+                print('UPDATE_REMOTE_CHECKS='+role+' (sudo authentication may be required)',flush=True)
+                markers=engine.ssh(m,role,command(target))
+                if retiring:
+                    need(isinstance(markers,dict) and markers.get('INGRESS_RETIREMENT')=='PASS' and HEX.fullmatch(markers.get('INGRESS_RETIREMENT_SHA256','')),'INGRESS_RETIREMENT_OUTCOME_REVIEW_REQUIRED')
+                    engine.save_update_receipt('ingress-retirement','web',cfg,sha(raw),markers['INGRESS_RETIREMENT_SHA256'],None)
+                elif not binding:
+                    prefix='UPDATE_PREPARE' if preparing else 'UPDATE_STAGE'
+                    need(isinstance(markers,dict) and markers.get(prefix+'_ROLE')==role and HEX.fullmatch(markers.get(prefix+'_SHA256','')),'UPDATE_REMOTE_RECEIPT_MISSING:'+role)
+                    engine.save_update_receipt(phase,role,cfg,sha(raw),markers[prefix+'_SHA256'],stage_pins)
+            finally:
+                with contextlib.suppress(Exception):engine.ssh(m,role,'rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
+    if retiring:
+        print('INGRESS_RETIREMENT_COMPLETE=PASS HISTORICAL_OUTCOME=UNKNOWN NO_PLATFORM_UPGRADE=YES',flush=True);return
+    if binding:
+        act.routine_peer_local(engine,m,cfg,prepare_pins,sha(raw),'bind')
+        engine.save_update_receipt('bind','both',cfg,sha(raw),sha(raw),prepare_pins);return
+    print('UPDATE_PREPARATION_COMPLETE=PASS' if preparing else 'UPDATE_STAGING_COMPLETE=PASS')
+    print('ACTIVATION_AUTHORIZED=NO')
+
+def verify_executor_socket(user):
+    import stat
+    st=P('/run/user/'+str(user.pw_uid)+'/docker.sock').lstat()
+    need(stat.S_ISSOCK(st.st_mode) and st.st_uid==user.pw_uid,'UPDATE_EXECUTOR_SOCKET_OWNER')
+
+def refresh_services(c,m,new,role,names,hashes):
+    import stat
+    for name in names:
+        row=c.inspect(c.D,'container',name);old=m['SERVICES'][name];labels=row['Config']['Labels']
+        for suffix in ('project','service','working_dir'):
+            label='com.docker.compose.'+('project.' if suffix=='working_dir' else '')+suffix
+            need(labels.get(label)==old['compose_'+suffix],'UPDATE_COMPOSE_TOPOLOGY_DRIFT:'+name)
+        files=labels['com.docker.compose.project.config_files'].split(',');base=old['compose_config_files'].split(',')
+        need(files[:len(base)]==base and len(files)==len(set(files)),'UPDATE_COMPOSE_BASE_LAYERS:'+name)
+        for path in files:
+            q=P(path);need(q.is_absolute() and not q.is_symlink() and q.resolve()==q and q.is_file(),'UPDATE_CONFIG_PATH:'+name)
+            h=c.file_digest(q);need(isinstance(h,str) and HEX.fullmatch(h),'UPDATE_CONFIG_HASH:'+name)
+            if path in m['CONFIGS'][role]:need(h==m['CONFIGS'][role][path],'UPDATE_CONFIG_DRIFT:'+name)
+            else:
+                st=q.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022,'UPDATE_UNREVIEWED_OVERLAY:'+name)
+            hashes[path]=h
+        new['SERVICES'][name].update(id=row['Id'],image_id=row['Image'],compose_config_files=','.join(files))
+
+def planned_names(a,cfg,role):
+    key='app' if role=='web' else 'runner'
+    return tuple(n for n,k in a.COMPONENTS.items() if k==key or role=='web' and k=='signer' and a.ingress_ref(cfg.get('runtime_policy')))
+
+def configure_signer(a,new,cfg,role):
+    if role=='web' and a.ingress_ref(cfg.get('runtime_policy')):new['IMAGES']['signer']=a.ingress_ref(cfg['runtime_policy'])
+
+def plan_service(a,c,new,cfg,role,name,work,selected):
+    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {}))
+
+def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
+    settings=a.shared_web_settings(cfg.get('runtime_policy'))
+    if settings is None:return None
+    need(cfg['app'] is not None and settings['catalog_revision']==new['LIVE_CATALOG_REVISION'],'SHARED_WEB_RELEASE_CATALOG_SCOPE')
+    name=a.SHARED_WEB_NAME;row=c.inspect(c.D,'container',name);labels=row['Config']['Labels'];base=P(c.SHARED_WEB_COMPOSE)
+    need(row['Name']=='/'+name and row['State']['Running'] and row['State'].get('Health',{}).get('Status')=='healthy' and labels.get('com.docker.compose.project')=='web' and labels.get('com.docker.compose.service')=='web' and labels.get('com.docker.compose.project.working_dir')==str(base.parent),'SHARED_WEB_COMPOSE_IDENTITY')
+    paths=labels['com.docker.compose.project.config_files'].split(',');need(paths[0]==str(base) and len(paths)==len(set(paths)),'SHARED_WEB_COMPOSE_LAYERS')
+    for path in paths:
+        p=P(path);need(p.is_absolute() and p.resolve()==p and p.is_file() and not p.is_symlink(),'SHARED_WEB_COMPOSE_PATH')
+        h=c.file_digest(p);need(isinstance(h,str) and HEX.fullmatch(h),'SHARED_WEB_COMPOSE_HASH')
+        if path in hashes:need(hashes[path]==h,'SHARED_WEB_COMPOSE_DRIFT')
+        else:
+            # Future updates may include our own previous immutable overlay,
+            # never an arbitrary unreviewed Compose file.
+            need(re.fullmatch(r'/var/lib/zoebuild-deploy/runs/[a-f0-9]{64}/routine-overlays/zoeskoul-web-candidate[.]json',path),'SHARED_WEB_UNREVIEWED_LAYER');a.safe_root(p)
+        hashes[path]=h
+    expected={**new,'SERVICES':{**new['SERVICES'],name:{'id':row['Id'],'image_id':row['Image'],'compose_project':'web','compose_service':'web','compose_working_dir':str(base.parent),'compose_config_files':','.join(paths)}}}
+    c.configure(expected)
+    try:old,cmd,service=c.checked_config(name)
+    finally:c.configure(new)
+    need(old['Id']==row['Id'] and old['Image']==row['Image'],'SHARED_WEB_ORIGINAL_DRIFT')
+    import catalog
+    def env(r):
+        raw=r['Config']['Env'];values=dict(v.split('=',1) for v in raw if '=' in v);need(len(values)==len(raw),'SHARED_WEB_ENVIRONMENT_FORMAT');return values
+    current=env(row);editor=env(c.inspect(c.D,'container','zoebuild-web-zoebuild-1'))
+    need(all(current.get(k) and current[k]==editor.get(k) for k in catalog.CHECKOUT_KEYS) and catalog.classify(current)['stripe_key_mode']=='live-format' and catalog.customer_readiness(current)['stripe_webhook_configured'],'SHARED_WEB_EXISTING_CHECKOUT_SCOPE')
+    # Never disable previously active funding or silently replace a product.
+    funding=a.shared_web_funding_mode(settings)
+    allowed_modes=('','off','live') if funding=='live' else ('','off')
+    need(current.get('ZOEBUILD_AI_CREDIT_FUNDING_MODE','') in allowed_modes and current.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID','') in ('',settings['credit_product_id']) and current.get('ZOEBUILD_V1_LIVE_REVISION_ID','') in ('',settings['catalog_revision']),'SHARED_WEB_COMMERCIAL_CONFIGURATION_CONFLICT')
+    funding_review=catalog.live_credit_funding_review(new['PLATFORM_SYSTEM_ID'],settings,current) if funding=='live' else None
+    ref=settings['image'];need(ref!=row['Image'],'SHARED_WEB_CANDIDATE_SCOPE')
+    if stage:
+        c.IMAGES['shared_web']=ref
+        try:c.stage(c.D,'shared_web')
+        finally:c.IMAGES.pop('shared_web')
+    image=c.inspect(c.D,'image',ref);need(c.valid_image(image,ref) and image['Id']!=row['Image'],'SHARED_WEB_CANDIDATE_IMAGE')
+    previous=c.inspect(c.D,'image',row['Image']);refs=[r for r in previous.get('RepoDigests',[]) if re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',r)]
+    need(len(refs)==1 and c.inspect(c.D,'image',refs[0])['Id']==row['Image'],'SHARED_WEB_ROLLBACK_IMAGE')
+    fingerprint=schema_hash(c,ref);need(HEX.fullmatch(fingerprint) and fingerprint==schema_hash(c,cfg['app']),'SHARED_WEB_PLATFORM_SCHEMA_PARITY')
+    before=a.compose_json(c,cmd);need(before['services']['web']==service,'SHARED_WEB_RESOLVED_CONFIG_DRIFT')
+    overlays={'candidate':a.shared_web_overlay(settings),'rollback':a.overlay('web',refs[0])}
+    for mode,doc in overlays.items():
+        path=work/('shared-web-'+mode+'.json');path.write_bytes(a.canonical(doc)+b'\n');os.chmod(path,0o600)
+        resolved=a.compose_json(c,cmd+['-f',str(path)])
+        if mode=='candidate':a.check_shared_web_overlay(before,resolved,settings)
+        else:a.check_overlay(before,resolved,'web',refs[0])
+    print('SHARED_WEB_CANDIDATE_PLAN=PASS FUNDING_MODE='+funding.upper()+' NO_PROVIDER_WRITES=YES',flush=True)
+    return {'name':name,'project':'web','service':'web','working_directory':str(base.parent),'compose_files':paths,'old_container_id':row['Id'],'old_image_id':row['Image'],'rollback_image':refs[0],'candidate_image':ref,'candidate_image_id':image['Id'],'overlays':overlays,'base_config_sha256':sha(a.canonical(before)),'schema_sha256':fingerprint,**({'credit_funding_review':funding_review} if funding_review else {})}
+
+def stage_host(role,m,cfg,tool):
+    import socket,stat
+    import deploy as engine,checks as c,activation as a,runner_admission as admission
+    need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'UPDATE_ARGUMENT_SCOPE')
+    key='app' if role=='web' else 'runner';need(cfg[key] is not None,'UPDATE_ROLE_SCOPE')
+    new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES'][key]=cfg[key];configure_signer(a,new,cfg,role)
+    # Component/service mapping is structural, never user-supplied shell text.
+    names=planned_names(a,cfg,role)
+    a.safe_root(engine.BASE,True)
+    fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
+        # Verify the original reviewed Compose layers and collect additional
+        # live overlay hashes. Observed layers are evidence, not authorization.
+        for path,h in m['CONFIGS'][role].items():need(c.file_digest(P(path))==h,'UPDATE_BASE_CONFIG_DRIFT:'+P(path).name)
+        hashes=dict(m['CONFIGS'][role]);retained={}
+        refresh_services(c,m,new,role,names,hashes)
+        c.configure(new);c.stage(c.D,key)
+        if a.INGRESS_NAME in names:c.stage(c.D,'signer');a.ingress_image_probe(c,new['IMAGES']['signer'])
+        with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
+            plans=[plan_service(a,c,new,cfg,role,name,P(temp),True) for name in names]
+            if role=='web':
+                a.media_image_probe(c,cfg[key]);shared=shared_web_plan(c,a,new,cfg,P(temp),hashes,stage=True)
+                if shared is not None:retained['shared_web_candidate']=shared
+        if role=='web':
+            retained.update(schema_contract(c,a,cfg,cfg[key],plans))
+            # Receiver/signer identity is recorded, not silently promoted.
+            for name in m['WEB_NAMES']:
+                if name not in names:
+                    row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+        else:
+            svc=plans[0];row=c.inspect(c.D,'container',svc['name'])
+            admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
+            user,executor=a.rootless(c,'zoebuild-exec');retained['rootless_uid']=user.pw_uid
+            verify_executor_socket(user)
+            # Run candidate code in a disposable, isolated Linux process.
+            subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','128','--memory','512m','--user',f'{user.pw_uid}:{user.pw_gid}','--tmpfs','/tmp:rw,nosuid,nodev,mode=1777','--entrypoint','node',cfg[key],'--import=tsx','dist/runtimeWorkspaceSmoke.js'],check=True,stdin=subprocess.DEVNULL,timeout=90)
+        need(all(c.file_digest(P(path))==h for path,h in hashes.items()),'UPDATE_COMPOSE_CHANGED_DURING_STAGE')
+        need(c.snapshot(c.D)==before,'UPDATE_RUNNING_INVENTORY_CHANGED')
+        proof={'schema':1,'role':role,'host':m['HOSTS'][role][1],'baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'tool_sha256':tool,'services':plans,'config_sha256':hashes,'retained':retained,'activation_authorized':False}
+        pin=sha(a.canonical(proof));d=engine.BASE/'update-staging'
+        if not d.exists():d.mkdir(mode=0o700)
+        a.safe_root(d,True);path=d/(pin+'.json')
+        if path.exists():a.safe_root(path);need(engine.read(path)==proof,'UPDATE_STAGE_PROOF_DRIFT')
+        else:engine.atomic(path,proof)
+        print('UPDATE_STAGE_PROOF='+json.dumps(proof,sort_keys=True),flush=True)
+        print('UPDATE_STAGE_SHA256='+pin,flush=True)
+        print('UPDATE_STAGE_ROLE=PASS '+role,flush=True)
+    finally:os.close(fd)
+
+def validate_stage_pins(cfg,pins):
+    need(isinstance(pins,dict) and set(pins)=={'web','infra'},'UPDATE_STAGE_PIN_SCOPE')
+    for role,key in (('web','app'),('infra','runner')):
+        pin=pins[role]
+        need((pin is None and cfg[key] is None) or (cfg[key] is not None and isinstance(pin,str) and HEX.fullmatch(pin)),'UPDATE_STAGE_PIN_REQUIRED:'+role)
+
+
+def staged_release_matches(staged,cfg):
+    # Image staging never authorizes workloads. A subsequent admission review
+    # may add ONLY the exact pending-publication mapping, with all image,
+    # migration, runtime policy, controller and resource pins unchanged.
+    if staged==cfg:return True
+    if not cfg.get('hosting_plan',{}).get('pendingPublications'):return False
+    prior=copy.deepcopy(cfg);del prior['hosting_plan']['pendingPublications']
+    return staged==prior
+
+
+def read_stage(engine,a,m,cfg,role,pin):
+    d=engine.BASE/'update-staging';a.safe_root(d,True)
+    path=d/(pin+'.json');a.safe_root(path);doc=engine.read(path)
+    need(set(doc)=={'schema','role','host','baseline_manifest_sha256','release','tool_sha256','services','config_sha256','retained','activation_authorized'} and sha(a.canonical(doc))==pin and doc['schema']==1 and doc['role']==role and doc['host']==m['HOSTS'][role][1] and doc['baseline_manifest_sha256']==sha(a.canonical(m)) and staged_release_matches(doc['release'],cfg) and isinstance(doc['tool_sha256'],str) and HEX.fullmatch(doc['tool_sha256']) and doc['activation_authorized'] is False,'UPDATE_STAGED_RECEIPT_IDENTITY')
+    return doc
+
+
+def compare_stage(doc,plans,hashes,retained):
+    need(doc['services']==plans and doc['config_sha256']==hashes and doc['retained']==retained,'UPDATE_STAGED_BASELINE_DRIFT')
+
+
+def component_reference(c,names,key):
+    # For a non-selected component, capture its *current* immutable identity,
+    # never use the original release's obsolete image or promote another image.
+    pattern=APP_REF if key=='app' else RUNNER_REF
+    identities=set()
+    for name in names:
+        row=c.inspect(c.D,'container',name);image=c.inspect(c.D,'image',row['Image'])
+        refs=[r for r in image.get('RepoDigests',[]) if pattern.fullmatch(r)]
+        rev=(image.get('Config',{}).get('Labels') or {}).get('org.opencontainers.image.revision')
+        need(len(refs)==1 and isinstance(rev,str) and REV.fullmatch(rev) and image['Id']==row['Image'] and image['Os']=='linux' and image['Architecture']=='amd64','UPDATE_RETAINED_COMPONENT_IDENTITY:'+name)
+        identities.add((refs[0],rev))
+    need(len(identities)==1,'UPDATE_RETAINED_COMPONENT_MIXED_IMAGES')
+    return next(iter(identities))
+
+
+def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
+    import rehearsal,application_update_activation as act
+    expected=a.migration_inventory(c,new['IMAGES']['app'])
+    # Explicit read-only snapshot, bounded statement/lock time, no DDL or writes.
+    pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
+    retain=cfg is not None and not cfg.get('hosting_plan')
+    workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else act.retained_workload_sql(co.WORKLOAD_SQL) if retain else co.WORKLOAD_SQL
+    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+workload_sql+"; ROLLBACK;"
+    lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
+    ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
+    ledger=a.ledger_compare(expected,json.loads(lines[2]),pending_names(cfg or {}))
+    if cfg and cfg.get('migration_plan'):
+        need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
+    sample=json.loads(lines[3]);extra={}
+    if pending:
+        counts,proof=act.pending_workload_evidence(sample,pending);extra['pending_publication_evidence']=proof
+    elif retain:
+        counts,proof=act.retained_workload_evidence(sample);extra['retained_publications']=proof
+    else:counts=sample
+    need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
+    c.receiver_check()
+    if selected:
+        rows=co.engine.catalog.inventory(new['HOSTS']['web'][1],new['PLATFORM_SYSTEM_ID'])
+        commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
+        policy=(cfg or {}).get('runtime_policy')
+        c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(counts,proof) if retain else act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
+
+
+def ingress_evidence(a,c,configs,baseline):
+    if a.INGRESS_NAME not in configs:return {} # historical self-test fixtures
+    row,_,service=configs[a.INGRESS_NAME];enrolled=a.ingress_enrollment(service,row)
+    if enrolled:
+        v=a.ingress_probe(c,a.ingress_identity(row));need(v['status']=='open' and not v['uncertain'],'UPDATE_INGRESS_NOT_OPEN')
+    return {'ingress_enrolled':enrolled}
+
+
+def validate_ingress_retirement(cfg,request):
+    import activation as a
+    need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{}))=={'ingress_signer_image'},'INGRESS_RETIREMENT_COMPONENT_SCOPE')
+    need(isinstance(request,dict) and set(request)=={'stage_sha256','review'} and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
+    r=request['review'];keys={'schema','container_id','image_id','restart_count','incident_reference','reviewed_by','disposition','historical_outcome','authority_evidence'}
+    need(isinstance(r,dict) and set(r)==keys and type(r['schema']) is int and r['schema']==1 and isinstance(r['container_id'],str) and HEX.fullmatch(r['container_id']) and isinstance(r['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',r['image_id']) and type(r['restart_count']) is int and r['restart_count']>=0,'INGRESS_RETIREMENT_REVIEW_IDENTITY')
+    need(r['historical_outcome']=='unknown' and r['disposition']=='retire-transport-only-preserve-unknown-no-replay','INGRESS_RETIREMENT_DISPOSITION')
+    ref=lambda v:isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:/-]{4,160}',v) and v.lower() not in ('none','unknown','pending','placeholder','pass','reviewed','todo')
+    need(ref(r['incident_reference']) and ref(r['reviewed_by']),'INGRESS_RETIREMENT_REVIEW_REFERENCE')
+    e=r['authority_evidence'];need(isinstance(e,dict) and set(e)=={'upstream','generation','payments','uploads','database','provider','publication'} and all(ref(v) for v in e.values()),'INGRESS_RETIREMENT_AUTHORITY_REVIEW_REQUIRED')
+    # The references are a human review, NOT cryptographic proof of an old
+    # HTTP outcome. The actual operation below never stops an upstream service.
+    return r
+
+
+def ingress_retirement_zero(a,c,identity,closed):
+    v=a.ingress_probe(c,identity)
+    need(v=={'status':'closed' if closed else 'open','inFlight':0,'uncertain':True,'drained':False},'INGRESS_RETIREMENT_EXACT_UNCERTAIN_ZERO_REQUIRED')
+    return v
+
+
+def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d):
+    import time,application_update_activation as act
+    svc=co.service(doc,a.INGRESS_NAME);name=a.INGRESS_NAME
+    old=c.inspect(c.D,'container',name);identity=a.ingress_identity(old)
+    need((identity[0],identity[1],identity[3])==(review['container_id'],review['image_id'],review['restart_count']) and svc['old_container_id']==identity[0] and svc['old_image_id']==identity[1] and svc['candidate_image_id']!=identity[1],'INGRESS_RETIREMENT_PREDECESSOR_DRIFT')
+    need(a.ingress_enrolled(old) and act.routine_healthy(old),'INGRESS_RETIREMENT_PREDECESSOR_HEALTH')
+    policy=old['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int,'INGRESS_RETIREMENT_RESTART_POLICY')
+    ingress_retirement_zero(a,c,identity,False)
+    co.ops.verify_files(c,doc);co.ops.exact_service(c,doc,svc,'candidate')
+    inventory=c.snapshot(c.D);others={k:v for k,v in inventory.items() if k!=identity[0]}
+    # A unique, write-once attempt directory retains the actual unknown
+    # historical result even after Docker removes the old stateless proxy.
+    need(not os.path.lexists(d),'INGRESS_RETIREMENT_EXISTING_ATTEMPT_REVIEW_REQUIRED');d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
+    overlays=d/'overlays';overlays.mkdir(mode=0o700);a.ingress_sync(d)
+    state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown'}
+    path=d/'journal.json';engine.atomic(path,state)
+    def record(event,details=None):
+        state['events'].append({'time':engine.now(),'event':event,'details':details or {}});engine.atomic(path,state)
+        print('INGRESS_RETIREMENT_EVENT='+event,flush=True)
+    def guard():
+        co.ops.verify_files(c,doc)
+        row=c.inspect(c.D,'container',name)
+        need({k:v for k,v in c.snapshot(c.D).items() if k!=row['Id']}==others,'INGRESS_RETIREMENT_UNRELATED_PROCESS_CHANGED')
+        need(a.ingress_dir(),'INGRESS_RETIREMENT_MARKER_OPEN')
+        if row['Id']==identity[0] and row['State']['Running']:ingress_retirement_zero(a,c,identity,True)
+        elif row['Id']==identity[0]:need(a.ingress_identity(row)==identity and co.stopped(row) and not row['State'].get('OOMKilled',False),'INGRESS_RETIREMENT_OLD_STOP_UNPROVED')
+        else:need(row['Image']==svc['candidate_image_id'] and co.ops.service_labels(row,svc),'INGRESS_RETIREMENT_CANDIDATE_DRIFT')
+    opening=False
+    try:
+        record('historical-review-recorded',{'outcome':'unknown','review_sha256':sha(canonical(review))})
+        a.ingress_close(record)
+        # Not drained: the old uncertainty must remain true. This is only
+        # transport quiescence after admission closure, not application drain.
+        for i in range(3):
+            guard();ingress_retirement_zero(a,c,identity,True)
+            if i<2:time.sleep(1)
+        record('historical-transport-quiescent',{'id':identity[0],'samples':3,'drained':False,'historical_outcome':'unknown'})
+        guard();co.stop_old(new,name,record);guard()
+        record('historical-proxy-stopped',{'id':identity[0],'historical_outcome':'unknown'})
+        cid=co.ops.recreate_stopped(c,doc,svc,overlays,'candidate',guard,record)
+        co.ops.start_prepared(c,doc,svc,cid,'candidate',guard,record)
+        row=c.inspect(c.D,'container',name);candidate=a.ingress_identity(row)
+        need(row['Id']==cid and cid!=identity[0] and row['Image']==svc['candidate_image_id'] and act.routine_healthy(row) and a.ingress_probe(c,candidate)['drained'],'INGRESS_RETIREMENT_CANDIDATE_HEALTH')
+        act.routine_policy(co,c,row,policy,record)
+        def reopen_guard():
+            guard();engine.health('web')
+            r=c.inspect(c.D,'container',name)
+            need(a.ingress_identity(r)==candidate and r['HostConfig']['RestartPolicy']==policy and a.ingress_probe(c,candidate)['drained'],'INGRESS_RETIREMENT_CANDIDATE_FENCE')
+            verified=copy.deepcopy(new);verified['SERVICES'][name].update(id=cid,image_id=r['Image'],compose_config_files=','.join(svc['compose_files']+[str(overlays/(name+'-candidate.json'))]))
+            c.configure(verified)
+            try:c.checked_config(name)
+            finally:c.configure(new)
+        opening=True;a.ingress_open(c,candidate,reopen_guard,record)
+        # Never use a historical uncertain process for a normal drain receipt.
+        state.update(status='passed',candidate_identity=list(candidate),finished=engine.now());engine.atomic(path,state)
+        print('INGRESS_RETIREMENT_SHA256='+sha(canonical(state)),flush=True)
+        print('INGRESS_RETIREMENT=PASS',flush=True)
+    except BaseException as e:
+        if opening:
+            try:
+                need(a.ingress_identity(c.inspect(c.D,'container',name))==candidate,'INGRESS_RETIREMENT_CANDIDATE_DRIFT')
+                if not a.ingress_dir():a.ingress_close(record)
+            except BaseException:
+                print('INGRESS_RETIREMENT_FENCE_OUTCOME_REVIEW_REQUIRED',flush=True)
+        state.update(status='blocked',error=str(e) if isinstance(e,RuntimeError) and re.fullmatch('[A-Z0-9_:.-]+',str(e)) else type(e).__name__,finished=engine.now());engine.atomic(path,state);raise
+
+
+def retire_ingress_host(role,m,cfg,tool,request):
+    import socket
+    import deploy as engine,checks as c,activation as a,cutover_coordinator as co,application_update_activation as act
+    need(os.geteuid()==0 and role=='web' and socket.gethostname()==m['HOSTS']['web'][1] and HEX.fullmatch(tool),'INGRESS_RETIREMENT_HOST_IDENTITY')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'INGRESS_RETIREMENT_ARGUMENT_SCOPE')
+    review=validate_ingress_retirement(cfg,request);a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        stage=read_stage(engine,a,m,cfg,'web',request['stage_sha256']);new=copy.deepcopy(m);new['SHA']=cfg['release'];new['IMAGES']['app']=cfg['app'];configure_signer(a,new,cfg,'web');c.configure(new);engine.health('web')
+        hashes=dict(m['CONFIGS']['web']);refresh_services(c,m,new,'web',[a.INGRESS_NAME],hashes);c.configure(new)
+        for file,pin in stage['config_sha256'].items():need(c.file_digest(P(file))==pin,'INGRESS_RETIREMENT_STAGE_CONFIGURATION_DRIFT')
+        with tempfile.TemporaryDirectory(prefix='zb-ingress-retirement-') as tmp:
+            signer=plan_service(a,c,new,cfg,'web',a.INGRESS_NAME,P(tmp),True)
+        need(signer==co.service(stage,a.INGRESS_NAME),'INGRESS_RETIREMENT_STAGE_SERVICE_DRIFT')
+        a.ingress_image_probe(c,signer['candidate_image']);act.routine_assert_no_other(engine,engine.BASE/'ingress-retirement')
+        parent=engine.BASE/'ingress-retirement';parent.mkdir(mode=0o700,exist_ok=True);a.safe_root(parent,True)
+        # Refuse a second attempt after an interrupted/ambiguous operation,
+        # even when the operator supplies a different review or stage pin.
+        a.ingress_retirement_history_guard(parent)
+        doc={**stage,'services':[signer]};retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id'])
+    finally:os.close(fd)
+
+
+def prepare_infra(c,a,co,new,selected,plans,work):
+    import runner_admission as admission
+    svc=plans[0];row=c.inspect(c.D,'container',svc['name']);path=admission.old_path(row)
+    marker=admission.old_marker(path);need(path==admission.HOST and marker is not None,'UPDATE_CANONICAL_ADMISSION_NOT_OPEN')
+    idle=admission.old_snapshot(c,row,True)
+    user,executor=a.rootless(c,'zoebuild-exec');verify_executor_socket(user)
+    before=c.snapshot(executor)
+    if selected:
+        for mode in ('rollback','candidate'):
+            co.ops.exact_service(c,{'services':plans},svc,mode)
+            co.rehearse_image(work,svc,mode)
+    need(c.snapshot(executor)==before and admission.old_marker(path)==marker,'UPDATE_EXECUTOR_OR_ADMISSION_CHANGED')
+    admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
+    return {'rootless_uid':user.pw_uid,'executor_container_count_sample':len(before),'runner_idle_sample':idle,'admission_open':True,'isolated_admission_lifecycle_rehearsal':'passed' if selected else 'not-selected'}
+
+
+def prepare_host(role,m,cfg,tool,pins):
+    import socket
+    import deploy as engine,checks as c,activation as a,cutover_coordinator as co,runner_admission as admission
+    need(os.geteuid()==0 and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1] and HEX.fullmatch(tool),'UPDATE_HOST_IDENTITY')
+    need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan')),'UPDATE_ARGUMENT_SCOPE');validate_stage_pins(cfg,pins)
+    key='app' if role=='web' else 'runner';selected=cfg[key] is not None
+    names=planned_names(a,cfg,role)
+    a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        if role=='web':a.ingress_retirement_history_guard(engine.BASE/'ingress-retirement')
+        staged=read_stage(engine,a,m,cfg,role,pins[role]) if selected else None
+        new=copy.deepcopy(m);ref,rev=(cfg[key],cfg['release']) if selected else component_reference(c,names,key)
+        new['SHA']=rev;new['IMAGES'][key]=ref;configure_signer(a,new,cfg,role);c.configure(new);engine.health(role);c.verify_shared_web_maintenance_mount(m,role);before=c.snapshot(c.D)
+        hashes=dict(m['CONFIGS'][role]);refresh_services(c,m,new,role,names,hashes);c.configure(new)
+        # Preparation never pulls: staged and rollback images must already exist.
+        need(c.valid_image(c.inspect(c.D,'image',ref),ref),'UPDATE_PREPARED_IMAGE_IDENTITY')
+        with tempfile.TemporaryDirectory(prefix='zb-update-prepare-',dir=engine.BASE) as tmp:
+            work=P(tmp).resolve();plans=[plan_service(a,c,new,cfg,role,name,work,selected) for name in names]
+            retained={}
+            if role=='web':
+                retained.update(schema_contract(c,a,cfg,ref,plans))
+                shared=shared_web_plan(c,a,new,cfg,work,hashes)
+                if shared is not None:retained['shared_web_candidate']=shared
+                for name in m['WEB_NAMES']:
+                    if name not in names:
+                        row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+            else:
+                user,_=a.rootless(c,'zoebuild-exec');retained['rootless_uid']=user.pw_uid
+            if staged:compare_stage(staged,plans,hashes,retained)
+            # Full runtime identities are needed later even for components not
+            # being rebuilt. Retained receiver/signer may have appended layers.
+            all_names=m['WEB_NAMES'] if role=='web' else m['INFRA_NAMES']
+            compose_names=[n for n in all_names if n in m['SERVICES'] and n not in names]
+            refresh_services(c,m,new,role,compose_names,hashes);c.configure(new)
+            configs={n:c.checked_config(n) for n in (*names,*compose_names)}
+            baseline={}
+            for name in all_names:
+                row=c.inspect(c.D,'container',name)
+                policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
+                baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
+                if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            if role=='web':
+                evidence.update(ingress_evidence(a,c,configs,baseline))
+                if 'retained_publications' in evidence and a.renewal_handoff_settings(cfg.get('runtime_policy')):
+                    import renewal_coordinator as renewal,application_update_activation as act
+                    evidence.update(renewal.retained_web_preparation(new,cfg,{'baseline':baseline},act.retained_active(evidence['retained_publications'])))
+            if role=='infra' and not cfg.get('hosting_plan'):
+                import renewal_coordinator as renewal
+                evidence.update(renewal.infra_preparation(c,new,cfg))
+            if role=='web' and cfg.get('migration_plan'):
+                import rehearsal
+                # Rehearse before maintenance; never apply to the live database here.
+                roles=runtime_database_roles(configs,plans);co.routine_migration_authority(new,cfg['migration_plan'],roles)
+                evidence['runtime_database_roles']=roles
+                evidence['migration_rehearsal']=rehearsal.routine_rehearse(engine,c,co,new,cfg,evidence,retained)
+            if role=='infra' and cfg.get('hosting_plan'):
+                import hosting_upgrade as hosting
+                evidence['hosting_plan']=hosting.prepare_admitted_plan(c,m,HERE/'hosting.tar.gz',cfg['hosting_plan'])
+            need(all(c.file_digest(P(path))==h for path,h in hashes.items()) and c.snapshot(c.D)==before,'UPDATE_PREPARED_BASELINE_CHANGED')
+        proof={'schema':1,'kind':'routine-update-preparation','role':role,'host':m['HOSTS'][role][1],'baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'stage_pins':pins,'tool_sha256':tool,'component_selected':selected,'services':plans,'config_sha256':hashes,'baseline':baseline,'retained':retained,'evidence':evidence,'activation_authorized':False}
+        d=engine.BASE/'update-prepared'
+        if not d.exists():d.mkdir(mode=0o700)
+        a.safe_root(d,True);pin=sha(a.canonical(proof));path=d/(pin+'.json')
+        if path.exists():a.safe_root(path);need(engine.read(path)==proof,'UPDATE_PREPARED_RECEIPT_DRIFT')
+        else:engine.atomic(path,proof)
+        print('UPDATE_PREPARE_EVIDENCE='+json.dumps(evidence,sort_keys=True),flush=True)
+        print('UPDATE_PREPARE_SHA256='+pin,flush=True);print('UPDATE_PREPARE_ROLE=PASS '+role,flush=True)
+    finally:os.close(fd)
+
+
+def ingress_retirement_selftest():
+    import contextlib,io,stat,types
+    from unittest.mock import patch
+    import activation as a,deploy as engine,application_update_activation as act
+    signer='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'c'*64
+    cfg=stage_arguments('a'*40,'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,None,policy={'ingress_signer_image':signer})
+    name=a.INGRESS_NAME;old_id='d'*64;old_image='sha256:'+'e'*64;candidate_id='f'*64;candidate_image='sha256:'+'c'*64
+    review={'schema':1,'container_id':old_id,'image_id':old_image,'restart_count':0,'incident_reference':'fixture-incident-1','reviewed_by':'fixture-owner','disposition':'retire-transport-only-preserve-unknown-no-replay','historical_outcome':'unknown','authority_evidence':{k:'fixture-review-'+k for k in ('upstream','generation','payments','uploads','database','provider','publication')}}
+    req={'stage_sha256':'a'*64,'review':review};assert validate_ingress_retirement(cfg,req)==review
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError):return
+        raise AssertionError('INGRESS_RETIREMENT_EXPECTED_REJECTION')
+    for bad in (dict(review,historical_outcome='completed'),dict(review,container_id='wrong'),dict(review,restart_count=True),dict(review,authority_evidence={}),dict(review,authority_evidence={**review['authority_evidence'],'payments':'pending'}),dict(review,disposition='reset')):
+        reject(lambda:validate_ingress_retirement(cfg,dict(req,review=bad)))
+    reject(lambda:validate_ingress_retirement(dict(cfg,runner='bad'),req))
+    reject(lambda:validate_ingress_retirement(dict(cfg,runtime_policy={**cfg['runtime_policy'],'custom_domains':True}),req))
+    svc={'name':name,'old_container_id':old_id,'old_image_id':old_image,'candidate_image_id':candidate_image,'candidate_image':signer,'compose_files':['/fixture/base.json']}
+    doc={'services':[svc]};new={'SERVICES':{name:{}}}
+    for fail in (None,'inflight','uncertainty-lost','unrelated','stop','create','start','candidate-drift','reopen'):
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            parent=P(tmp);d=parent/old_id;gate={'closed':False};calls=[];other={'other':('image','start',True,0)};policy={'Name':'unless-stopped','MaximumRetryCount':0}
+            # The production validator requires uid 0. Local self-tests also run
+            # as the unprivileged Mac/Linux operator, never with sudo. Adapt
+            # only the mocked host's private fixture tree, keeping type, mode,
+            # symlink and owner checks and the real production guard unchanged.
+            real_safe_root=a.safe_root;fixture_uid=os.geteuid()
+            def fixture_safe_root(path,directory=False):
+                path=P(path)
+                need(path==parent or parent in path.parents,'INGRESS_RETIREMENT_FIXTURE_PATH_SCOPE')
+                st=path.lstat()
+                need(not path.is_symlink() and (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)) and st.st_uid==fixture_uid and not st.st_mode&0o077,'UNSAFE_PREPARED_RUN_PATH')
+                if fixture_uid==0:real_safe_root(path,directory)
+            if fixture_uid!=0:reject(lambda:real_safe_root(parent,True))
+            fixture_safe_root(parent,True)
+            bad=parent/'unsafe-fixture';bad.mkdir(mode=0o755);bad.chmod(0o755)
+            reject(lambda:fixture_safe_root(bad,True));bad.rmdir()
+            bad.symlink_to(parent,target_is_directory=True)
+            reject(lambda:fixture_safe_root(bad,True));bad.unlink()
+            stack.enter_context(patch.object(a,'safe_root',fixture_safe_root))
+            row={'Id':old_id,'Image':old_image,'RestartCount':0,'State':{'Running':True,'StartedAt':'original','Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':policy}}
+            def snapshot(*args):return {**other,row['Id']:(row['Image'],row['State']['StartedAt'],row['State']['Running'],0)}
+            c=types.SimpleNamespace(D=['docker'],inspect=lambda *args:row,snapshot=snapshot,configure=lambda *args:None,checked_config=lambda *args:None)
+            def probe(c,identity):
+                assert a.ingress_identity(row)==identity
+                uncertain=row['Id']==old_id and not (fail=='uncertainty-lost' and gate['closed'])
+                inflight=int(fail=='inflight' and gate['closed'])
+                return {'status':'closed' if gate['closed'] else 'open','uncertain':uncertain,'inFlight':inflight,'drained':gate['closed'] and not uncertain and not inflight}
+            def close(rec):
+                rec('ingress-close-intent',{'previously_closed':gate['closed']});gate['closed']=True
+                if fail=='unrelated':other['other']=('image','changed',True,0)
+            def stop(m,n,rec):
+                assert n==name and gate['closed'];calls.append('stop')
+                if fail=='stop':raise RuntimeError('FIXTURE_STOP_UNKNOWN')
+                row['State']['Running']=False;row['HostConfig']['RestartPolicy']={'Name':'no','MaximumRetryCount':0}
+            def recreate(c,doc,svc,overlays,mode,guard,rec):
+                guard();calls.append('create')
+                if fail=='create':raise RuntimeError('FIXTURE_CREATE_UNKNOWN')
+                row.update(Id=candidate_id,Image=candidate_image);return candidate_id
+            def start(c,doc,svc,cid,mode,guard,rec):
+                guard();calls.append('start')
+                if fail=='start':raise RuntimeError('FIXTURE_START_UNKNOWN')
+                row['State'].update(Running=True,StartedAt='candidate')
+                if fail=='candidate-drift':row['Image']='other'
+            def open_gate(c,identity,guard,rec):
+                guard();calls.append('open')
+                if fail=='reopen':raise RuntimeError('FIXTURE_REOPEN_UNKNOWN')
+                gate['closed']=False
+            ops=types.SimpleNamespace(verify_files=lambda *args:None,exact_service=lambda *args:None,service_labels=lambda *args:True,recreate_stopped=recreate,start_prepared=start)
+            co=types.SimpleNamespace(service=lambda doc,n:svc,ops=ops,stop_old=stop,stopped=lambda r:not r['State']['Running'])
+            for k,v in {'ingress_enrolled':lambda *args:True,'ingress_probe':probe,'ingress_dir':lambda:gate['closed'],'ingress_close':close,'ingress_open':open_gate}.items():stack.enter_context(patch.object(a,k,v))
+            stack.enter_context(patch.object(act,'routine_policy',side_effect=lambda co,c,r,p,record:r['HostConfig'].update(RestartPolicy=p)))
+            stack.enter_context(patch.object(engine,'health'));stack.enter_context(patch('time.sleep'));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            run=lambda:retire_ingress_transaction(a,c,co,engine,new,doc,review,req['stage_sha256'],'b'*64,d)
+            if fail:
+                reject(run);assert gate['closed'] and engine.read(d/'journal.json')['status']=='blocked'
+                reject(lambda:a.ingress_retirement_history_guard(parent))
+                if fail in ('inflight','uncertainty-lost','unrelated'):assert not calls
+                if fail!='reopen':assert 'open' not in calls
+            else:
+                run();result=engine.read(d/'journal.json');assert result['status']=='passed' and result['historical_outcome']=='unknown' and not gate['closed'] and calls==['stop','create','start','open'];assert not any(e['event']=='ingress-drained' for e in result['events']);a.ingress_retirement_history_guard(parent);reject(run)
+    print('HISTORICAL_INGRESS_RETIREMENT_SELF_TEST=PASS (exact review scope, zero-only transport retirement, upstream identity preserved, eight fault paths, no historical drain claim; mocked hosts)')
+
+
+def stage_selftest():
+    import contextlib, io, socket, types
+    from unittest.mock import patch
+    import deploy as engine,checks as c,activation as a,runner_admission as admission
+    rev='a'*40;app='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64;runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+    cfg=stage_arguments(rev,app,runner,policy={'project_thumbnails':True})
+    def simulate(role,failure=None):
+        key='app' if role=='web' else 'runner';names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            base=P(tmp).resolve();layer=base/'base.json';layer.write_text('{}');old_hash=sha(layer.read_bytes());extra=base/'extra.json';extra.write_text('{}');m={'HOSTS':{role:['127.0.0.1','fixture']},'SHA':'0'*40,'IMAGES':{},'CONFIGS':{role:{str(layer):old_hash}},'SERVICES':{},'WEB_NAMES':list(names)};rows={};calls=[]
+            for i,name in enumerate(names):
+                e={'id':'1'*64,'image_id':'sha256:'+'2'*64,'compose_project':'fixture','compose_service':name,'compose_working_dir':str(base),'compose_config_files':str(layer)};m['SERVICES'][name]=e
+                rows[name]={'Id':'3'*64,'Image':e['image_id'],'Config':{'Labels':{'com.docker.compose.project':'fixture','com.docker.compose.service':name,'com.docker.compose.project.working_dir':str(base),'com.docker.compose.project.config_files':str(layer)}}}
+            if failure=='topology':rows[names[0]]['Config']['Labels']['com.docker.compose.service']='other'
+            if failure=='config':layer.write_text('changed')
+            snap={'container':('same',True)}
+            def service_plan(c,new,name,work,media=False,policy=None):
+                assert policy==(cfg['runtime_policy'] if role=='web' else None)
+                assert new['SERVICES'][name]['id']==rows[name]['Id'];calls.append(('plan',name));return {'name':name,'old_image_id':rows[name]['Image'],'rollback_image':'old','candidate_image_id':'new','candidate_image':cfg[key]}
+            def mock_stage(d,k):
+                calls.append(('stage',k))
+                if failure=='image':raise RuntimeError('fixture-image')
+            def snapshot(d):
+                calls.append(('snapshot',));return {'changed':True} if failure=='inventory' and sum(x==('snapshot',) for x in calls)>1 else snap
+            for obj,name,value in ((engine,'BASE',base),(engine,'health',lambda r:None),(a,'safe_root',lambda *a:None),(c,'configure',lambda m:None),(c,'snapshot',snapshot),(c,'inspect',lambda d,k,n:rows[n]),(c,'stage',mock_stage),(a,'service_plan',service_plan),(socket,'gethostname',lambda:'fixture'),(os,'geteuid',lambda:0),(admission,'probe',lambda *args:calls.append(('admission',))),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001,pw_gid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
+            stack.enter_context(patch(__name__+'.verify_executor_socket'))
+            stack.enter_context(patch.object(a,'media_image_probe'))
+            stack.enter_context(patch(__name__+'.schema_hash',side_effect=lambda c,ref:'4'*64 if failure!='schema' or ref!='old' else '5'*64))
+            run=stack.enter_context(patch('subprocess.run'));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            try:stage_host(role,m,cfg,'6'*64)
+            except RuntimeError:
+                assert failure is not None and not list(base.glob('update-staging/*.json'));return
+            assert failure is None
+            proofs=list(base.glob('update-staging/*.json'));assert len(proofs)==1
+            proof=engine.read(proofs[0]);assert proof['activation_authorized'] is False and proof['release']==cfg and len(proof['services'])==len(names) and proofs[0].stem==sha(a.canonical(proof))
+            assert [('stage',key)]==[x for x in calls if x[0]=='stage']
+            assert run.call_count==int(role=='infra')
+            if role=='infra':assert ('admission',) in calls and '--network' in run.call_args.args[0] and 'none' in run.call_args.args[0] and '--read-only' in run.call_args.args[0]
+    simulate('web');simulate('infra')
+    for failure in ('topology','config','image','schema','inventory'):simulate('web',failure)
+    print('UPDATE_STAGING_SELF_TEST=PASS (two host plans, five fail-closed negatives, no SSH/Docker/DB access)')
+
+def prepare_selftest():
+    import contextlib,io,socket,types
+    from unittest.mock import patch
+    import deploy as engine,checks as c,activation as a,cutover_coordinator as co
+    import runner_admission as admission,application_update_activation as act
+    app='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64
+    runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+    ref_by_role={'web':app,'infra':runner};rev='a'*40
+    both=stage_arguments(rev,app,runner,policy={'project_thumbnails':True})
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('expected prepare rejection')
+    for cfg,pins in ((both,{'web':'1'*64,'infra':'2'*64}), (stage_arguments(rev,app,None),{'web':'1'*64,'infra':None}), (stage_arguments(rev,None,runner),{'web':None,'infra':'2'*64})):
+        validate_stage_pins(cfg,pins)
+    for pins in ({'web':None,'infra':'2'*64},{'web':'bad','infra':'2'*64},{'web':'1'*64,'infra':'2'*64,'extra':None}):reject(lambda:validate_stage_pins(both,pins))
+    reject(lambda:validate_stage_pins(stage_arguments(rev,app,None),{'web':'1'*64,'infra':'2'*64}))
+    def simulate(role,selected,fail=None):
+        key='app' if role=='web' else 'runner';names=tuple(n for n,k in a.COMPONENTS.items() if k==key)
+        retained_names=('receiver','shared') if role=='web' else ('appdb',)
+        cfg=both if selected else stage_arguments(rev,None,runner) if role=='web' else stage_arguments(rev,app,None)
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            base=P(tmp).resolve();layer=base/'layer.json';layer.write_text('{}');h=sha(layer.read_bytes())
+            m={'HOSTS':{role:['127.0.0.1','fixture']},'SHA':'0'*40,'IMAGES':{},'CONFIGS':{role:{str(layer):h}},'SERVICES':{},'WEB_NAMES':list(names+retained_names) if role=='web' else [],'INFRA_NAMES':list(names+retained_names) if role=='infra' else []}
+            rows={};plans=[]
+            for i,name in enumerate(names+retained_names):
+                cid=f'{i+1:064x}';image='sha256:'+'d'*64
+                row={'Id':cid,'Image':image,'State':{'Running':True,'StartedAt':'time'},'RestartCount':0,'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}},'Config':{'Labels':{'com.docker.compose.project':'fixture','com.docker.compose.service':name,'com.docker.compose.project.working_dir':str(base),'com.docker.compose.project.config_files':str(layer)}}}
+                rows[name]=row
+                if name in names:
+                    m['SERVICES'][name]={'id':cid,'image_id':image,'compose_project':'fixture','compose_service':name,'compose_working_dir':str(base),'compose_config_files':str(layer)}
+                    plans.append({'name':name,'old_container_id':cid,'old_image_id':image,'rollback_image':'old','candidate_image':ref_by_role[role],'candidate_image_id':'new'})
+            retained={'prisma_schema_and_migrations_sha256':'4'*64,**{n:{'id':rows[n]['Id'],'image_id':rows[n]['Image']} for n in retained_names}} if role=='web' else {'rootless_uid':1001}
+            proof={'schema':1,'role':role,'host':'fixture','baseline_manifest_sha256':sha(a.canonical(m)),'release':cfg,'tool_sha256':'6'*64,'services':plans,'config_sha256':{str(layer):h},'retained':retained,'activation_authorized':False}
+            pin=sha(a.canonical(proof));pins={'web':'1'*64 if cfg['app'] else None,'infra':'2'*64 if cfg['runner'] else None};pins[role]=pin if selected else None
+            d=base/'update-staging';d.mkdir();engine.atomic(d/(pin+'.json'),dict(proof,activation_authorized=True) if fail=='receipt' else proof)
+            if fail=='container':rows[names[0]]['Id']='9'*64
+            if fail=='config':layer.write_text('changed')
+            snapshots=[]
+            def snapshot(d):
+                snapshots.append(d);return {'changed':True} if fail=='inventory' and len(snapshots)>1 else {'same':True}
+            def plan(c,new,name,work,media=False,policy=None):
+                assert policy==(cfg.get('runtime_policy') if role=='web' and selected else None)
+                out=dict(next(x for x in plans if x['name']==name));out['old_container_id']=rows[name]['Id'];return out
+            def inspect(d,k,n):return rows[n] if k=='container' else {'Id':'new'}
+            for obj,name,value in ((engine,'BASE',base),(engine,'health',lambda r:None),(a,'safe_root',lambda *args:None),(c,'configure',lambda m:None),(c,'snapshot',snapshot),(c,'inspect',inspect),(c,'valid_image',lambda *args:fail!='image'),(c,'checked_config',lambda n:(rows[n],[],{})),(a,'service_plan',plan),(socket,'gethostname',lambda:'fixture'),(os,'geteuid',lambda:0),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
+            stack.enter_context(patch(__name__+'.component_reference',return_value=(ref_by_role[role],rev)))
+            stack.enter_context(patch(__name__+'.schema_hash',return_value='4'*64))
+            web=stack.enter_context(patch(__name__+'.prepare_web',return_value={'ledger':{'applied':2,'pending':[]}}))
+            infra=stack.enter_context(patch(__name__+'.prepare_infra',return_value={'admission_open':True}))
+            stack.enter_context(patch('hosting_upgrade.retained_platform_snapshot',return_value={'active':{},'empty':True}))
+            stack.enter_context(patch('renewal_owner_transition.marker',return_value=None))
+            stage=stack.enter_context(patch.object(c,'stage',side_effect=AssertionError('must not pull')))
+            run=stack.enter_context(patch('subprocess.run',side_effect=AssertionError('no host access')))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            if fail:
+                reject(lambda:prepare_host(role,m,cfg,'7'*64,pins));assert not list(base.glob('update-prepared/*.json'));return
+            prepare_host(role,m,cfg,'7'*64,pins)
+            files=list(base.glob('update-prepared/*.json'));assert len(files)==1
+            result=engine.read(files[0]);assert result['activation_authorized'] is False and result['stage_pins']==pins and result['component_selected'] is selected and set(result['baseline'])==set(names+retained_names) and files[0].stem==sha(a.canonical(result))
+            assert web.call_count==int(role=='web') and infra.call_count==int(role=='infra') and stage.call_count==run.call_count==0
+    for role in ('web','infra'):
+        simulate(role,True);simulate(role,False)
+    for fail in ('receipt','container','config','image','inventory'):simulate('web',True,fail)
+    # Actual read-only ledger orchestration; no provider or DB access.
+    expected={'first':'a'*64,'second':'b'*64};ledger=[{'name':n,'sha':h,'state':'applied'} for n,h in expected.items()]
+    counts={k:0 for k in act.COUNTS};counts['checkpoints']=2
+    ident={'db':'zoeskoul','major':17,'system_id':'123','primary':True}
+    new={'IMAGES':{'app':app},'PLATFORM_SYSTEM_ID':'123'}
+    with patch.object(a,'migration_inventory',return_value=expected),patch.object(c,'receiver_check') as receiver,patch('subprocess.check_output') as query:
+        def result(identity=ident,rows=ledger,values=counts):return '\n'.join((json.dumps(identity),'on',json.dumps(rows),json.dumps(values)))
+        query.return_value=result();out=prepare_web(c,a,co,new,False,{},[]);assert out['ledger']=={'applied':2,'pending':[]} and out['idle_sample'] is True and receiver.call_count==1
+        assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
+        for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False))):
+            query.return_value=value;reject(lambda:prepare_web(c,a,co,new,False,{},[]))
+        # Ordinary platform updates pin the exact committed selection instead
+        # of interpreting an active published app as a running deployment.
+        identity={'operationId':'operation-fixture','deploymentId':'deployment-fixture','fence':'1','sourceVersion':2,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T05:00:00.000000+00:00','hostname':'fixture.sites.zoebuild.test'}
+        retained={'workloads':dict(counts,active_hosted_selections=1),'retained':[{'project_id':'project-fixture','identity':identity,'fingerprint':'e'*64}]}
+        query.return_value=result(values=retained)
+        out=prepare_web(c,a,co,new,False,{},[],{});assert out['idle_sample'] is True and out['retained_publications']=={'project-fixture':{'identity':identity,'sha256':'e'*64}}
+        assert 'BuildHostedActivation' in query.call_args.args[0][-1] and 'BuildCustomDomain' in query.call_args.args[0][-1]
+        query.return_value=result(values=dict(retained,retained=[]));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
+        # New Web preparation binds a reviewed dormant operation using the
+        # same atomic snapshot as the migration ledger and all other counts.
+        reviewed={'project-fixture':'operation-fixture'}
+        cfg={'hosting_plan':{'pendingPublications':reviewed}}
+        row={'project_id':'project-fixture','operation_id':'operation-fixture','eligible':True,'fingerprint':'d'*64}
+        sample={'workloads':dict(counts,pending_publications=1),'pending':[row]}
+        query.return_value=result(values=sample)
+        out=prepare_web(c,a,co,new,False,{},[],cfg)
+        assert out['idle_sample'] is True and out['pending_publication_evidence']=={'project-fixture':{'operationId':'operation-fixture','sha256':'d'*64}}
+        assert 'hosted-resume:' in query.call_args.args[0][-1]
+        query.return_value=result(values=dict(sample,pending=[dict(row,eligible=False)]));reject(lambda:prepare_web(c,a,co,new,False,{},[],cfg))
+    # Real infra preparation sequence uses isolated existing rehearsal helper,
+    # never mutates the actual admission marker or executor inventory.
+    with contextlib.ExitStack() as stack:
+        svc={'name':admission.NAME,'old_image_id':'old'};row={'Id':'running'}
+        for obj,name,value in ((c,'inspect',lambda *args:row),(c,'snapshot',lambda *args:{}),(admission,'old_path',lambda r:admission.HOST),(admission,'old_marker',lambda p:{'mode':0o444}),(admission,'old_snapshot',lambda *args:True),(a,'rootless',lambda *args:(types.SimpleNamespace(pw_uid=1001),[]))):stack.enter_context(patch.object(obj,name,value))
+        stack.enter_context(patch(__name__+'.verify_executor_socket'))
+        probe=stack.enter_context(patch.object(admission,'probe'));exact=stack.enter_context(patch.object(co.ops,'exact_service'));rehearse=stack.enter_context(patch.object(co,'rehearse_image'))
+        out=prepare_infra(c,a,co,{},True,[svc],P('/unused'));assert out['isolated_admission_lifecycle_rehearsal']=='passed' and [x.args[-1] for x in rehearse.call_args_list]==['rollback','candidate'] and exact.call_count==2 and probe.call_count==1
+    # Exercise the actual deterministic package transport (no SSH/SCP calls).
+    from unittest.mock import Mock
+    transport=Mock();m={'HOSTS':{'web':['192.0.2.1','web-fixture'],'infra':['192.0.2.2','infra-fixture']}}
+    def ssh(m,role,command,tty=True):
+        calls.append((role,command,tty))
+        if command.startswith('umask'):return '/tmp/zb-update.ABCDEFGH'
+        if tty:return {'UPDATE_PREPARE_ROLE':role,'UPDATE_PREPARE_SHA256':'a'*64,'UPDATE_STAGE_ROLE':role,'UPDATE_STAGE_SHA256':'b'*64}
+    def git(args,**kw):return rev if args[1]=='rev-parse' else ''
+    calls=[];transport.ssh.side_effect=ssh
+    with patch('subprocess.check_output',side_effect=git),patch('subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
+        stage_local(transport,m,rev,app,runner,{'web':'1'*64,'infra':'2'*64})
+        copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==2 and all('StrictHostKeyChecking=yes' in x for x in copies)
+        assert transport.save_update_receipt.call_count==2
+        assert len(calls)==6 and [r for r,cmd,tty in calls if tty]==['infra','web'] and all(len(cmd.encode())<120000 for _,cmd,_ in calls)
+        assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd for _,cmd,tty in calls if tty)
+        calls.clear();run.reset_mock();transport.save_update_receipt.reset_mock()
+        stage_local(transport,m,rev,app,None)
+        copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==1 and 'StrictHostKeyChecking=yes' in copies[0]
+        assert transport.save_update_receipt.call_count==1
+        assert len(calls)==3 and [r for r,cmd,tty in calls if tty]==['web']
+        assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd and len(cmd.encode())<120000 for _,cmd,tty in calls if tty)
+    print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')
+
+
+def shared_web_plan_selftest():
+    from unittest.mock import patch
+    import contextlib,types
+    import activation as a,checks as c,catalog
+    ref='ghcr.io/jhector1/zoeskoul-web@sha256:'+'a'*64;oldref='ghcr.io/jhector1/zoeskoul-web@sha256:'+'b'*64;appref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'c'*64
+    rev='d'*40;settings={'image':ref,'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'};cfg={'app':appref,'release':rev,'runtime_policy':{'shared_web':settings,'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'f'*64}}
+    with tempfile.TemporaryDirectory() as tmp:
+        work=P(tmp).resolve();base=work/'compose.yml';base.write_text('fixture');hashes={str(base):sha(base.read_bytes())}
+        new={'SHA':rev,'SERVICES':{},'IMAGES':{'app':appref},'LIVE_CATALOG_REVISION':settings['catalog_revision'],'PLATFORM_SYSTEM_ID':'123'}
+        env={k:'fixture-'+k for k in catalog.CHECKOUT_KEYS};env['LEARNOIR_STRIPE_SECRET_KEY']='sk_live_fixture';env.update(NODE_ENV='production',STRIPE_WEBHOOK_SECRET='whsec_fixture_test_secret')
+        labels={'com.docker.compose.project':'web','com.docker.compose.service':'web','com.docker.compose.project.working_dir':str(work),'com.docker.compose.project.config_files':str(base)}
+        original={'Name':'/zoeskoul-web','Id':'original','Image':'old-image','State':{'Running':True,'Health':{'Status':'healthy'}},'Config':{'Labels':labels,'Env':[k+'='+v for k,v in env.items()]}}
+        old_image={'Id':'old-image','RepoDigests':[oldref]};image={'Id':'new-image','RepoDigests':[ref],'Architecture':'amd64','Os':'linux','Config':{'Labels':{'org.opencontainers.image.revision':rev}}}
+        before={'services':{'web':{'image':'old','environment':env,'volumes':[]},'redis':{'image':'retained'}}}
+        def run(failure=None,live=False,prior_live=False):
+            row=copy.deepcopy(original);editor=copy.deepcopy(original);calls=[];m=copy.deepcopy(new);candidate=copy.deepcopy(cfg)
+            if live:candidate['runtime_policy']['shared_web']['credit_funding']={'mode':'live','topup_revision_id':'12345678-1234-4123-8123-123456789abc'}
+            selected=candidate['runtime_policy']['shared_web'];proof={'revision_id':'12345678-1234-4123-8123-123456789abc','pack_count':1,'stripe_live_prices_verified':True}
+            if prior_live:row['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live')
+            if failure=='funding':row['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live')
+            if failure=='parity':editor['Config']['Env']=[x for x in editor['Config']['Env'] if not x.startswith('LEARNOIR_STRIPE_SECRET_KEY=')]
+            if failure=='catalog':m['LIVE_CATALOG_REVISION']='0'*64
+            if failure=='layer':row['Config']['Labels']['com.docker.compose.project.config_files']+=',/unknown'
+            def inspect(d,k,n):
+                if k=='container':return row if n==a.SHARED_WEB_NAME else editor
+                if n==ref:return image
+                if n in (oldref,'old-image'):return old_image
+                raise AssertionError(n)
+            def compose(c,cmd):
+                if '-f' not in cmd:return before
+                delta=json.loads(P(cmd[-1]).read_text())['services']['web'];result=copy.deepcopy(before);target=result['services']['web'];target.update(image=delta['image'],pull_policy='never')
+                if 'environment' in delta:target['environment'].update(delta['environment']);target['volumes']+=delta['volumes']
+                if failure=='overlay':result['services']['redis']['image']='wrong'
+                return result
+            with contextlib.ExitStack() as stack:
+                for obj,key,value in ((c,'SHARED_WEB_COMPOSE',str(base)),(c,'IMAGES',m['IMAGES']),(c,'inspect',inspect),(c,'configure',lambda *x:None),(c,'checked_config',lambda name:(row,[],before['services']['web'])),(c,'stage',lambda d,k:calls.append(k)),(c,'valid_image',lambda r,ref:ref in r['RepoDigests']),(a,'compose_json',compose)):
+                    stack.enter_context(patch.object(obj,key,value,create=True))
+                stack.enter_context(patch(__name__+'.schema_hash',side_effect=lambda c,r:'1'*64 if r==appref or failure!='schema' else '2'*64))
+                review=stack.enter_context(patch.object(catalog,'live_credit_funding_review',side_effect=RuntimeError('FIXTURE_CREDIT_REVIEW') if failure=='review' else None,return_value=proof))
+                if failure:
+                    try:shared_web_plan(c,a,m,candidate,work,dict(hashes))
+                    except RuntimeError:pass
+                    else:raise AssertionError('SHARED_WEB_PLAN_FAILURE_ACCEPTED:'+failure)
+                    assert not calls
+                else:
+                    staged=shared_web_plan(c,a,m,candidate,work,dict(hashes),stage=True);prepared=shared_web_plan(c,a,m,candidate,work,dict(hashes))
+                    assert staged==prepared and calls==['shared_web'] and staged['base_config_sha256']==sha(a.canonical(before)) and staged['overlays']['candidate']==a.shared_web_overlay(selected)
+                    assert review.call_count==(2 if live else 0)
+                    assert staged.get('credit_funding_review')==(proof if live else None)
+        for failure in (None,'funding','parity','catalog','layer','schema','overlay'):run(failure)
+        run(live=True);run(live=True,prior_live=True);run('review',live=True)
+    print('SHARED_WEB_STAGE_PREPARE_SELF_TEST=PASS (off and live stage/prepare parity, retained live mode, seven negative cases; mocked Docker and provider reads)')
+
+
+def selftest():
+    shared_web_plan_selftest()
+    compile(BOOTSTRAP,'app-update-bootstrap','exec');compile(STAGE_BOOTSTRAP,'update-stage-bootstrap','exec')
+    parent='a'*40;revision='b'*40;baseline_code='c'*64
+    reference='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'d'*64
+    cfg=validate_release(parent,revision,reference,baseline_code)
+    assert cfg['release']==revision
+    paths=['apps/zoebuild/src/example.ts']
+    validate_source(parent,revision,paths)
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('expected rejection')
+    for args in ((parent,revision,paths+['packages/db/prisma/schema.prisma']),(revision,revision,paths),(parent,parent,paths),(parent,revision,paths+['apps/runner/x.ts'])):reject(lambda:validate_source(*args))
+    for args in ((parent,revision,reference.replace('@sha256:',':'),baseline_code),(parent,revision,reference,'bad'),(parent,parent,reference,baseline_code)):reject(lambda:validate_release(*args))
+    s={'run_id':'a'*64};state={'scope':s,'code_sha256':baseline_code,'role':'web','status':'technical-activation-passed','finished':'now','events':[{'event':'docker-health-passed','details':{'service':'web','mode':'candidate','id':'b'*64}}]}
+    validate_terminal(state,s,'web',baseline_code);assert event_id(state,'web')=='b'*64
+    for changes in ({'status':'running'},{'code_sha256':'d'*64},{'scope':{}},{'role':'infra'},{'finished':None}):reject(lambda:validate_terminal(dict(state,**changes),s,'web',baseline_code))
+    for events in ([],state['events']*2):reject(lambda:event_id(dict(state,events=events),'web'))
+    runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'e'*64
+    for app,r in ((reference,None),(None,runner),(reference,runner)):assert stage_arguments(revision,app,r)['release']==revision
+    for app,r in ((None,None),(runner,None),(None,reference),(reference.split('@')[0]+':latest',None)):reject(lambda:stage_arguments(revision,app,r))
+    # Runtime policy is scoped to selected application services, never the Runner.
+    import activation
+    policy={'project_thumbnails':True}
+    both=stage_arguments(revision,reference,runner,policy=policy)
+    assert both['runtime_policy']==policy and both['runner']==runner
+    validate_stage_pins(both,{'web':'1'*64,'infra':'2'*64})
+    assert activation.runtime_environment(policy,'zoebuild')=={'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED':'true'}
+    for service in ('zoebuild-generation-worker','zoebuild-private-authority','runner'):
+        assert activation.runtime_environment(policy,service)=={}
+    reject(lambda:stage_arguments(revision,None,runner,policy=policy))
+    reject(lambda:stage_arguments(revision,reference,runner,policy={'project_thumbnails':'true'}))
+    reject(lambda:stage_arguments(revision,reference,runner,policy={'secret':'value'}))
+    reject(lambda:stage_arguments(revision,reference,runner,migrations={}))
+    reject(lambda:stage_arguments(revision,reference,runner,hosting={}))
+    print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
+    ingress_retirement_selftest();retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
+    print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')

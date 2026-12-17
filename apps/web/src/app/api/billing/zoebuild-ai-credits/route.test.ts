@@ -1,3 +1,4 @@
+vi.mock("@/lib/billing/zoeBuildAiCreditCatalog.server",()=>({activeCreditPacks:m.packs}));
 import {beforeEach,describe,expect,it,vi} from "vitest";
 const m=vi.hoisted(()=>({auth:vi.fn(),read:vi.fn(),body:vi.fn(),checkout:vi.fn(),origin:vi.fn(),verified:vi.fn(),packs:vi.fn(),recovery:vi.fn(),fixedRecovery:vi.fn()}));
 vi.mock("@/lib/billing/zoeBuildAiCreditCheckoutRecovery.server",()=>({verifyCustomCreditCheckoutForAuthenticatedUser:m.recovery,verifyFixedCreditCheckoutForAuthenticatedUser:m.fixedRecovery}));

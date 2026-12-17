@@ -20,7 +20,9 @@ describe("checkout trusted request context across surfaces", () => {
     const proxy = read("apps/zoebuild/src/app/api/build/projects/[buildProjectId]/commerce/preview/route.ts");
     expect(published.split("await beginCommerceCheckout(")[1]).toContain("trustedCommerceBuyerIpFromRequest(request)");
     expect(draft.split("await beginCommerceCheckout(")[1]).toContain("trustedCommerceBuyerIpFromRequest(req)");
-    expect(proxy.split("return beginCommerceCheckout(")[1]).toContain("verifiedBuyerIp,");
+    const operations = read("apps/zoebuild/src/lib/commerce/commercePreviewOperations.ts");
+    expect(operations.split("return beginCommerceCheckout(")[1]).toContain("verifiedBuyerIp,");
+    expect(proxy).toContain("executePreviewCommerce(");
     expect(proxy).toContain("trustedCommerceBuyerIpFromRequest(request)");
   });
 });

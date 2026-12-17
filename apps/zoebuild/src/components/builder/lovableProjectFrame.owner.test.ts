@@ -43,7 +43,7 @@ describe(
         expect(
           source,
         ).toContain(
-          'className="zb-project-frame"',
+          'className={`zb-project-frame ${resizeStyles.frame}`}',
         );
 
         expect(
@@ -67,7 +67,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "onPrompt={planChange}",
+          "onPrompt={(submission, accept) => planChange(submission, false, accept)}",
         );
 
         expect(
@@ -79,7 +79,7 @@ describe(
     );
 
     it(
-      "switches the right workspace among Preview, Code, and Site Settings without navigation",
+      "switches the right workspace among Preview, Code, and Manage without navigation",
       () => {
         const source =
           readFileSync(
@@ -108,7 +108,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "Site Settings",
+          "Manage",
         );
 
         expect(

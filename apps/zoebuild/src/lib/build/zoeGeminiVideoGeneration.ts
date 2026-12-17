@@ -47,7 +47,7 @@ function inputFor(request:ZoeVideoGenerationRequest):unknown {
   if(!request || request.kind!=="video" || typeof request.prompt!=="string" ||
     !request.prompt.trim() || request.prompt.length>4000 ||
     !["16:9","9:16"].includes(request.aspectRatio) || ![5,10].includes(request.durationSeconds) ||
-    request.resolution!=="720p")return badRequest();
+    (request.resolution!=="720p"&&request.resolution!=="360p"))return badRequest();
   if(!request.reference)return request.prompt.trim();
   const {mimeType,bytes}=request.reference;
   if(!(bytes instanceof Uint8Array) || bytes.length<12 || bytes.length>MAX_REFERENCE_BYTES)return badRequest();
@@ -104,7 +104,10 @@ async function videoOf(payload:Record<string,unknown>,download:(url:string)=>Pro
 /** Server transport only. Never expose this as a direct browser API. A caller
  * MUST durably claim a paid attempt before start and persist the returned ID
  * before polling. No automatic POST retries, even after timeout. */
-export function createZoeGeminiVideoProvider(config:Readonly<{apiKey:string;model:string;fetchImpl?:typeof fetch}>):ZoeMediaGenerationProvider<ZoeVideoGenerationRequest> {
+export function createZoeGeminiVideoProvider(config:Readonly<{apiKey:string;model:string;fetchImpl?:typeof fetch}>):ZoeMediaGenerationProvider<ZoeVideoGenerationRequest> & {
+  /** Operator evidence only: one existing interaction GET, no media download or dispatch. */
+  inspectCompletedUsage(providerJobId:string,signal?:AbortSignal):Promise<unknown>;
+} {
   if(typeof config.apiKey!=="string" || !config.apiKey.trim() || /[\r\n]/.test(config.apiKey) || config.model!==ZOE_GEMINI_VIDEO_MODEL)
     throw new ZoeMediaProviderError("MEDIA_PROVIDER_NOT_CONFIGURED");
   const transport=config.fetchImpl??fetch;
@@ -136,6 +139,12 @@ export function createZoeGeminiVideoProvider(config:Readonly<{apiKey:string;mode
       throw new ZoeMediaProviderError("MEDIA_PROVIDER_OUTCOME_UNKNOWN");}
   }
   return {providerId:"gemini",model:config.model,
+    async inspectCompletedUsage(providerJobId,signal){
+      if(typeof providerJobId!=="string"||!ID.test(providerJobId))return badRequest();
+      const payload=await call(`${ENDPOINT}/${encodeURIComponent(providerJobId)}`,"GET",null,signal);
+      if(statusOf(payload,providerJobId).status!=="completed")return badOutput();
+      return payload.usage;
+    },
     async start(request,signal){
       const input=inputFor(request);
       const payload=await call(ENDPOINT,"POST",{model:config.model,input,background:true,store:true,
@@ -152,6 +161,8 @@ export function createZoeGeminiVideoProvider(config:Readonly<{apiKey:string;mode
       if(status==="in_progress")return {state:"pending",providerJobId};
       if(status==="failed" || status==="cancelled")return terminalFailure(status,providerJobId,payload);
       await onCompleted?.();
-      return videoOf(payload,url=>download(url,signal));
+      const result=await videoOf(payload,url=>download(url,signal));
+      // statusOf already checked the returned interaction ID and pinned model.
+      return result.state==="completed" ? {...result,providerEvidence:{provider:"gemini",model:config.model,responseId:providerJobId}} : result;
     }};
 }

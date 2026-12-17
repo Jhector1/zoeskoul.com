@@ -1,5 +1,5 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const mocks=vi.hoisted(()=>({access:vi.fn(),project:vi.fn(),head:vi.fn(),revisions:vi.fn(),messages:vi.fn(),transaction:vi.fn()}));
+const mocks=vi.hoisted(()=>({access:vi.fn(),project:vi.fn(),head:vi.fn(),revisions:vi.fn(),messages:vi.fn(),cursor:vi.fn(),transaction:vi.fn()}));
 vi.mock("@zoeskoul/build-application",()=>({BuildAccessError:class extends Error{},getBuildProjectCommand:mocks.project}));
 vi.mock("@zoeskoul/platform-server/http",()=>({enforceSameOriginPost:()=>true,exceedsContentLength:()=>false}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$transaction:mocks.transaction}}));
@@ -22,8 +22,8 @@ beforeEach(()=>{
   mocks.access.mockResolvedValue({userId:"owner-a"});
   mocks.project.mockResolvedValue({codeProjectId:"code-a",status:"draft"});
   mocks.head.mockResolvedValue({currentVersion:15,meta:{}});
-  mocks.transaction.mockImplementation(async (fn)=>fn({codeProject:{findFirst:mocks.head},codeProjectRevision:{findMany:mocks.revisions},zoeBuildChatMessage:{findMany:mocks.messages}}));
-  mocks.revisions.mockResolvedValue(links);
+  mocks.transaction.mockImplementation(async (fn)=>fn({codeProject:{findFirst:mocks.head},zoeBuildChatLineage:{findMany:mocks.revisions},zoeBuildChatMessage:{findMany:mocks.messages,findFirst:mocks.cursor}}));
+  mocks.revisions.mockImplementation(async query=>links.filter(row=>row.version<=query.where.version.lte));
   const turns=[{row:first,createdAt:date(14)},{row:second,createdAt:date(16)},{row:late,createdAt:date(17)}];
   mocks.messages.mockImplementation(async (query)=>turns.filter(({row,createdAt})=>
     typeof query.where.savedVersion==="number" ? row.savedVersion===query.where.savedVersion :
@@ -42,6 +42,7 @@ describe("Owner-scoped selected transcript route",()=>{
     expect(body.timeline).toEqual([first,second]);
     expect(body.messages).toEqual([{clientTurnId:second.clientTurnId,role:second.role,text:second.text}]);
     expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable"});
+    expect(mocks.revisions).toHaveBeenCalledWith(expect.objectContaining({where:{buildProjectId:"project-a",version:{lte:15}}}));
     expect(mocks.head).toHaveBeenCalledWith(expect.objectContaining({where:{id:"code-a",ownerId:"owner-a",archivedAt:null}}));
     expect(mocks.messages).toHaveBeenNthCalledWith(2,expect.objectContaining({where:{buildProjectId:"project-a",OR:[{savedVersion:13,createdAt:{lt:date(15)}}]},take:119}));
   });
@@ -85,4 +86,88 @@ describe("Owner-scoped selected transcript route",()=>{
     expect((await GET(req(),ctx)).status).toBe(404);
     expect(mocks.messages).not.toHaveBeenCalled();
   });
+});
+
+
+it("paginates only before an owner-authorized cursor in the selected ancestry",async()=>{
+  mocks.cursor.mockResolvedValue({id:"cursor-id",createdAt:date(16)});
+  mocks.messages.mockResolvedValueOnce([first]);
+  const response=await GET(new Request(`http://localhost/api/history?savedVersion=15&sourceVersion=15&before=${second.clientTurnId}`),ctx);
+  expect(response.status).toBe(200);
+  expect((await response.json()).timeline).toEqual([first]);
+  expect(mocks.cursor).toHaveBeenCalledWith(expect.objectContaining({where:{buildProjectId:"project-a",clientTurnId:second.clientTurnId,OR:[{savedVersion:15},{savedVersion:13,createdAt:{lt:date(15)}}]}}));
+  expect(mocks.messages).toHaveBeenCalledWith(expect.objectContaining({where:{buildProjectId:"project-a",AND:[{OR:[{savedVersion:15},{savedVersion:13,createdAt:{lt:date(15)}}]},{OR:[{createdAt:{lt:date(16)}},{createdAt:date(16),id:{lt:"cursor-id"}}]}]}}));
+});
+it("refuses a cursor outside the selected branch before reading older history",async()=>{
+  mocks.cursor.mockResolvedValue(null);
+  const response=await GET(new Request(`http://localhost/api/history?savedVersion=15&sourceVersion=15&before=${second.clientTurnId}`),ctx);
+  expect(response.status).toBe(409);expect(mocks.messages).not.toHaveBeenCalled();
+});
+it("does not let activity consume the selected conversational context",async()=>{
+  const activity={clientTurnId:"10372f53-65e6-4ba8-883d-000000000004",role:"activity",text:JSON.stringify({kind:"commentary",text:"Working"})};
+  mocks.messages.mockResolvedValueOnce([activity,{clientTurnId:second.clientTurnId,role:second.role,text:second.text}]);
+  mocks.messages.mockResolvedValueOnce([{clientTurnId:second.clientTurnId,role:second.role,text:second.text}]);
+  mocks.messages.mockResolvedValueOnce([first]);
+  const response=await GET(req(),ctx);expect(response.status).toBe(200);const body=await response.json();
+  expect(body.messages).toEqual([{clientTurnId:second.clientTurnId,role:second.role,text:second.text}]);
+  expect(body.timeline).toEqual([first,second,{...activity,savedVersion:15}]);
+  expect(mocks.messages).toHaveBeenNthCalledWith(2,expect.objectContaining({where:{buildProjectId:"project-a",savedVersion:15,role:{in:["user","assistant"]}}}));
+});
+
+
+it("includes the exact missing parent bucket before the child commit, without guessing other versions",async()=>{
+  mocks.revisions.mockResolvedValue([links[0],{version:12,meta:{},createdAt:date(12),note:null}]);
+  const res=await GET(req(),ctx),body=await res.json();
+  expect(res.status).toBe(200);
+  // The earlier prompt survives; the later visit to the missing parent does not.
+  expect(body.timeline).toEqual([first,second]);
+  expect(mocks.messages).toHaveBeenNthCalledWith(2,expect.objectContaining({where:{buildProjectId:"project-a",OR:[{savedVersion:13,createdAt:{lt:date(15)}}]}}));
+});
+it("allows pagination through the same exact missing parent bucket",async()=>{
+  mocks.revisions.mockResolvedValue([links[0],{version:12,meta:{},createdAt:date(12),note:null}]);
+  mocks.cursor.mockResolvedValue({id:"cursor-id",createdAt:date(16)});
+  mocks.messages.mockResolvedValueOnce([first]);
+  const response=await GET(new Request(`http://localhost/api/history?savedVersion=15&sourceVersion=15&before=${second.clientTurnId}`),ctx);
+  expect(response.status).toBe(200);expect((await response.json()).timeline).toEqual([first]);
+  expect(mocks.cursor).toHaveBeenCalledWith(expect.objectContaining({where:{buildProjectId:"project-a",clientTurnId:second.clientTurnId,OR:[{savedVersion:15},{savedVersion:13,createdAt:{lt:date(15)}}]}}));
+});
+
+it("retrieves old history beyond 256 revision records with bounded filters and database-ordered merges",async()=>{
+  const rows=Array.from({length:600},(_,i)=>({version:600-i,meta:i===599?{}:{baseVersion:599-i},createdAt:date(600-i),note:null}));
+  mocks.head.mockResolvedValue({currentVersion:600,meta:{}});
+  mocks.revisions.mockImplementation(async q=>rows.filter(row=>row.version<=q.where.version.lte).slice(0,q.take));
+  const early={...first,savedVersion:1,id:"old"};const middle={...late,savedVersion:300,id:"middle"};const latest={...second,savedVersion:599,id:"new"};
+  const all=[latest,middle,early];
+  mocks.messages.mockImplementation(async q=>{
+    if(q.where.savedVersion===600)return [];
+    if(q.where.id?.in)return all.filter(row=>q.where.id.in.includes(row.id)).slice(0,q.take);
+    expect(q.where.OR.length).toBeLessThanOrEqual(256);
+    return all.filter(row=>q.where.OR.some((scope:{savedVersion:number})=>scope.savedVersion===row.savedVersion));
+  });
+  const res=await GET(req(600,600),ctx);expect(res.status).toBe(200);
+  expect((await res.json()).timeline.map((row:{savedVersion:number})=>row.savedVersion)).toEqual([1,300,599]);
+  expect(mocks.revisions.mock.calls.map(([q])=>q.where.version.lte)).toEqual([600,344,88]);
+  expect(mocks.messages.mock.calls.filter(([q])=>q.where.id?.in).every(([q])=>q.where.id.in.length<=240)).toBe(true);
+});
+
+it("paginates through more than 256 retained lineage buckets and rejects an unrelated cursor",async()=>{
+  const rows=Array.from({length:600},(_,i)=>({version:600-i,meta:i===599?{}:{baseVersion:599-i},createdAt:date(600-i),note:null}));
+  mocks.head.mockResolvedValue({currentVersion:600,meta:{}});
+  mocks.revisions.mockImplementation(async q=>rows.filter(row=>row.version<=q.where.version.lte).slice(0,q.take));
+  const cursor={id:"cursor-id",createdAt:date(301)};
+  mocks.cursor.mockImplementation(async q=>q.where.OR.some((scope:{savedVersion:number})=>scope.savedVersion===300)?cursor:null);
+  const earlier={...first,savedVersion:1,id:"old"}, middle={...late,savedVersion:299,id:"middle"};
+  const all=[middle,earlier];
+  mocks.messages.mockImplementation(async q=>{
+    if(q.where.id?.in)return all.filter(row=>q.where.id.in.includes(row.id)).slice(0,q.take);
+    const scopes=q.where.AND[0].OR;expect(scopes.length).toBeLessThanOrEqual(256);
+    expect(q.where.AND[1].OR).toEqual([{createdAt:{lt:cursor.createdAt}},{createdAt:cursor.createdAt,id:{lt:cursor.id}}]);
+    return all.filter(row=>scopes.some((scope:{savedVersion:number})=>scope.savedVersion===row.savedVersion));
+  });
+  const response=await GET(new Request(`http://localhost/api/history?savedVersion=600&sourceVersion=600&before=${second.clientTurnId}`),ctx);
+  expect(response.status).toBe(200);expect((await response.json()).timeline.map((row:{savedVersion:number})=>row.savedVersion)).toEqual([1,299]);
+  expect(mocks.cursor).toHaveBeenCalledTimes(2);
+  mocks.cursor.mockResolvedValue(null);mocks.messages.mockClear();
+  expect((await GET(new Request(`http://localhost/api/history?savedVersion=600&sourceVersion=600&before=${second.clientTurnId}`),ctx)).status).toBe(409);
+  expect(mocks.messages).not.toHaveBeenCalled();
 });

@@ -1,10 +1,10 @@
 import { assertZoeCommercialConversion } from "@zoeskoul/platform-server/ai-credits/math";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
+import { readProductionAiBillingRegistry } from "./productionAiBillingRegistry";
 import { assertPublishedZoeBuildStandardPrice } from "./publishedModelPriceReviews";
 import { assertZoeBuildOperationalBillingReadiness } from "./productionAiBillingReadiness";
 import {
   deriveZoeBuildAttemptReservation,
-  ZOEBUILD_VERIFIED_AI_BILLING_PROFILES,
   type ZoeBuildVerifiedAttemptPolicy,
 } from "./verifiedAiCreditReservationPolicy";
 
@@ -16,7 +16,8 @@ import {
  * categories, processing tier and all hidden-token/tool charges. Never populate
  * from a browser body, AI output or environment-supplied arbitrary JSON.
  *
- * Production registry starts EMPTY and thus refuses all paid model selections.
+ * Production reads an operator-controlled immutable pricing snapshot. An absent
+ * snapshot refuses all model selections.
  */
 export class ZoeBuildBillingRegistryError extends Error {
   constructor(readonly code: string) {
@@ -31,7 +32,7 @@ export type ZoeBuildBillingRegistry = Readonly<{
 
 /**
  * Use this only inside trusted server-owned billing composition. In production,
- * use resolveProductionZoeBuildBillingProfile (fixed compiled registry).
+ * use resolveProductionZoeBuildBillingProfile (fixed trusted registry path).
  */
 export function resolveReviewedZoeBuildBillingProfile(input: Readonly<{
   registry: ZoeBuildBillingRegistry;
@@ -75,8 +76,9 @@ export function resolveProductionZoeBuildBillingProfile(
   candidate: BuildModelCandidate,
   occurredAt: Date = new Date(),
 ): ZoeBuildVerifiedAttemptPolicy {
+  const registry = readProductionAiBillingRegistry();
   const policy = resolveReviewedZoeBuildBillingProfile({
-    registry: { profiles: ZOEBUILD_VERIFIED_AI_BILLING_PROFILES },
+    registry: { profiles: registry.profiles },
     candidate,
     occurredAt,
   });
@@ -85,12 +87,11 @@ export function resolveProductionZoeBuildBillingProfile(
   assertZoeCommercialConversion(policy.conversion);
   // A D2 attestation does not prove the actual published rate matrix.
   // Independent D6 reviewed-source matching is mandatory for production.
-  // No live profiles are registered, so this remains fail-closed by default.
-  assertPublishedZoeBuildStandardPrice({candidate, policy, occurredAt});
+  // Missing, invalid and stale reviews remain fail-closed.
+  assertPublishedZoeBuildStandardPrice({candidate, policy, occurredAt, reviews:registry.priceReviews});
   // D9: model pricing is necessary, NOT sufficient. Funding, credit conversion,
   // provider-account region, edit-route metering and uncertain-charge recovery
-  // require their own independent source-controlled operational approval.
-  // No such approvals exist yet, so production remains fail-closed.
-  assertZoeBuildOperationalBillingReadiness({candidate, policy, occurredAt});
+  // require their own independent operational approval.
+  assertZoeBuildOperationalBillingReadiness({candidate, policy, occurredAt, reviews:registry.operationalReviews});
   return policy;
 }

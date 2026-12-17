@@ -1,0 +1,9 @@
+import {readConnectorSelection} from "@/lib/integrations/connectorAuthorizationContract";
+import {readJsonSafe,enforceSameOriginPost} from "@zoeskoul/platform-server/http";
+import {connectorAuthorizationRegistry} from "@/lib/integrations/connectorAuthorizationRegistry";
+export const runtime="nodejs";export const dynamic="force-dynamic";
+type Context={params:Promise<{buildProjectId:string;connectorId:string}>};
+function unavailable(){return Response.json({ok:false,code:"CONNECTOR_UNAVAILABLE"},{status:404,headers:{"Cache-Control":"no-store"}});}
+function validScope(request:Request){const q=new URL(request.url).searchParams;return [...q.keys()].every(k=>k==="executionId")&&q.getAll("executionId").length<=1&&(!q.has("executionId")||/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.get("executionId")!));}
+export async function GET(request:Request,context:Context){if(!validScope(request))return unavailable();const {buildProjectId,connectorId}=await context.params;const adapter=connectorAuthorizationRegistry.get(connectorId);return adapter?adapter.status(request,buildProjectId):unavailable();}
+export async function POST(request:Request,context:Context){if(!validScope(request))return unavailable();const {buildProjectId,connectorId}=await context.params;const adapter=connectorAuthorizationRegistry.get(connectorId);if(!adapter)return unavailable();if(!enforceSameOriginPost(request))return Response.json({ok:false,code:"BUILD_FORBIDDEN"},{status:403});const body=await readJsonSafe(request.clone());const selection=readConnectorSelection(body);if(selection)return adapter.select(request,buildProjectId,selection);if(!body||typeof body!=="object"||Array.isArray(body)||Object.keys(body).length!==0)return Response.json({ok:false,code:"CONNECTOR_ACTION_INVALID"},{status:400});return adapter.begin(request,buildProjectId);}

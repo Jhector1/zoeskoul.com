@@ -44,3 +44,15 @@ describe("FAST14B2 dependency-only workspace completion",()=>{
     expect(beforeSource).not.toHaveBeenCalled();
   });
 });
+
+it("materializes private source on a verified mount hit without a local dependency tree",async()=>{
+  const workspaceDir=await createWorkspace(deps);roots.push(workspaceDir);
+  const beforeSource=vi.fn(async()=>{});
+  await completeRegisteredStarterWorkspace({workspaceDir,files:source,trustedFiles:deps,beforeSource,mountedDependencies:true});
+  expect(await fs.readFile(path.join(workspaceDir,"src/index.ts"),"utf8")).toBe("private project source");
+  await expect(fs.lstat(path.join(workspaceDir,"node_modules"))).rejects.toMatchObject({code:"ENOENT"});
+});
+it("rejects a local tree masquerading as a verified mount hit",async()=>{
+  const input=await setup();const beforeSource=vi.fn(async()=>{});
+  await expect(completeRegisteredStarterWorkspace({...input,beforeSource,mountedDependencies:true})).rejects.toThrow();expect(beforeSource).not.toHaveBeenCalled();
+});

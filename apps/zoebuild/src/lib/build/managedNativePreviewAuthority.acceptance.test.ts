@@ -21,7 +21,7 @@ import {parseBuildWorkspaceMutation} from "./buildWorkspaceMutation";
 import {createPrismaBuildProjectSourceWriter} from "./saveBuildProjectSource";
 import {requireOwnedReactPreviewProject,createOwnedDetachedReactPreviewSourceFromSavedSource} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
-import {POST} from "@/app/api/internal/build/preview-source-authority/route";
+import {handlePrivateRunnerAuthority as POST} from "@/lib/build/privateRunnerAuthority";
 import {probeNativeMediaInChrome} from "./nativeMediaBrowserProbe";
 import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
 vi.mock("server-only",()=>({}));

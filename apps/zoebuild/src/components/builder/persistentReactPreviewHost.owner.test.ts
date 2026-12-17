@@ -16,6 +16,13 @@ describe("ZoeBuild persistent React preview host",()=>{
   expect(host).toContain("activeSlotId");
  });
 
+ it("coalesces geometry updates and preserves the iframe when coordinates are unchanged",()=>{
+  expect(host).toContain("window.requestAnimationFrame");
+  expect(host).toContain("window.cancelAnimationFrame(scheduled)");
+  expect(host).toContain("previous.width===next.width&&previous.height===next.height?previous:next");
+  expect(host).toContain("measure(); // Initial panel switch is measured before paint.");
+ });
+
  it("parks browser state for the runner ten-minute idle window",()=>{
   expect(host).toContain("10 * 60_000");
   expect(host).toContain('"hidden"');
@@ -32,9 +39,10 @@ describe("ZoeBuild persistent React preview host",()=>{
 
   it("registers the native iframe from the trusted renderer, not the shared immutable renderer",()=>{
    const native=read("src/components/builder/DevelopmentRemoteWebPreview.tsx");
-   expect(native).toContain("registerDevelopmentHmrDocument(root,documentUrl,frame)");
+   expect(native).toContain('registerDevelopmentHmrDocument(root,documentUrl,frame,admissionNavigation?"admission-post":"src")');
+   expect(native).toContain('src={admissionNavigation?undefined:documentUrl}');
    expect(native).toContain("ref={bindFrame}");
-   expect(native).toContain('sandbox="allow-scripts"');
+   expect(native).toContain('sandbox={DEVELOPMENT_PREVIEW_SANDBOX}');
   });
  it("does not weaken the iframe sandbox",()=>{
   expect(host).not.toContain("allow-same-origin");
@@ -46,6 +54,8 @@ it("clears retained backdrop on disable, project change or terminal preview erro
  expect(host).toContain('entry.preview?.state === "error"');
  expect(host).toContain('lastReadyPreviewRef.current=null;');
  expect(host).toContain('inert={!shown}');
+ expect(host).toContain('entry.preview.applicationRuntime==="hydrated"');
+ expect(host).toContain('entry.preview.applicationRuntime==="interactive"');
 });
 
  it("uses one shared route input and a connection-derived native status",()=>{

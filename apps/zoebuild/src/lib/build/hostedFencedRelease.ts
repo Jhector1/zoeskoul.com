@@ -5,10 +5,10 @@ import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact
 import type { PendingHostedPublication } from "./hostedPublicationRecovery";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
 import { executeOwnedFencedPublication, recoverOwnedFencedPublication } from "./hostedFencedPublication";
-import { hostedPublishSelection, invokeHostedFencedCommand } from "./privatePublishControl";
+import { invokeHostedFencedCommand, type HostedDependencySource } from "./privatePublishControl";
 import { parseFencedStatus } from "./hostedFencedProtocol";
 import { isValidReservation } from "./hostedHostname";
-import { productionHostedSelection } from "./hostedProductionPolicy";
+import { productionHostedSelection, productionHostedScope } from "./hostedProductionPolicy";
 
 type Scope = Readonly<{ownerId:string;projectId:string;hostname:string}>;
 type Store = {read(key:string):Promise<Uint8Array|null|undefined>};
@@ -17,11 +17,11 @@ const HEX=/^[a-f0-9]{64}$/;
 const hash=(b:string|Uint8Array)=>createHash("sha256").update(b).digest("hex");
 function need(v:unknown,code:string):asserts v {if(!v)throw new Error(code);}
 export function selectsFencedRelease(projectId:string,env:Readonly<Record<string,string|undefined>>):boolean {
-  return !!productionHostedSelection(projectId,env) || (env.ZOEBUILD_HOSTED_FENCED_DEV==="1" && env.ZOEBUILD_HOSTED_FENCED_DEV_PROJECT===projectId);
+  return !!productionHostedSelection(projectId,env);
 }
 function scopeWhere(s:Scope){
   need(ID.test(s.ownerId)&&ID.test(s.projectId)&&isValidReservation(s.hostname),"FENCED_SCOPE_INVALID");
-  const selected=productionHostedSelection(s.projectId,process.env)??hostedPublishSelection("http://localhost:3004",s.projectId,process.env);
+  const selected=productionHostedScope(s.projectId,s.ownerId,process.env);
   need(selectsFencedRelease(s.projectId,process.env)&&selected?.ownerId===s.ownerId,"FENCED_RELEASE_DISABLED");
   return {id:s.projectId,status:{not:"archived" as const},stackId:"tanstack-start-v1",codeProject:{ownerId:s.ownerId,archivedAt:null},hostedHostname:{is:{hostname:s.hostname}}};
 }
@@ -31,7 +31,7 @@ export function fencedBundleKey(ownerId:string,projectId:string,target:{sourceVe
 }
 export function verifyFencedCandidate(s:Scope,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
   const target={sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,objectSha256:ref.objectSha256};
-  need(ref.kind==="worker-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=56*1024*1024&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
+  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=56*1024*1024&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
   return {deploymentId:`hosted-${hash(JSON.stringify([s.projectId,ref.sourceVersion,ref.artifactSha256,ref.objectSha256]))}`,...target};
 }
 type Journal = {id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null};
@@ -54,7 +54,7 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
   const state=await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:filter,select:{hostedActivation:{select:{generation:true}}}});
     need(p,"FENCED_PROJECT_DENIED");
-    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null}});
+    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null}});
     return {generation:p.hostedActivation?.generation??0n,pending};
   },{isolationLevel:"RepeatableRead"});
   if(state.pending){
@@ -63,11 +63,9 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
     const recovered=await recoverOwnedFencedPublication(client,input);
     if(recovered.state==="completed")return {state:"completed" as const,record:recovered};
     if(retryId===null)return {state:"pending" as const,operationId:input.operationId};
-    need(input.action==="publish","FENCED_RETRY_REQUIRES_MANAGEMENT");
-    const bytes=await store().read(fencedBundleKey(s.ownerId,s.projectId,input.target));
-    need(bytes&&hash(bytes)===input.target.objectSha256,"FENCED_RETRY_BUNDLE_INVALID");
-    const result=await executeOwnedFencedPublication(client,input,bytes);
-    return result.state==="completed"?{state:"completed" as const,record:result}:{state:"pending" as const,operationId:input.operationId};
+    // An uncertain remote mutation is reconciled by status only. It is never
+    // redispatched from a browser retry, even when the retained bundle exists.
+    return {state:"pending" as const,operationId:input.operationId};
   }
   need(retryId===null,"FENCED_RETRY_NOT_FOUND");
   const runtime=parseFencedStatus(await invokeHostedFencedCommand(s.ownerId,s.projectId,"fenced-ack"),s.projectId);
@@ -76,12 +74,18 @@ export async function inspectFencedRelease(client:PrismaClient,s:Scope,retryId:s
 }
 /** A ready target is verified build material, not proof of active serving.
  * Never modify an existing artifact/deployment to force identity equality. */
-export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
+function assertStandaloneHostingActivationReady():void { throw new Error("BUILD_STANDALONE_HOSTING_NOT_READY"); }
+export async function publishFencedRelease(client:PrismaClient,s:Scope,generation:bigint,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies?:HostedDependencySource,operationId=randomUUID() as string,supersedes?:string){
+  need(ID.test(operationId),"FENCED_OPERATION_ID_INVALID");
+  const production=productionHostedSelection(s.projectId,process.env);
+  if(!production)assertStandaloneHostingActivationReady();
+  need(generation>=0n,"FENCED_PRODUCTION_GENERATION_INVALID");
   const filter=scopeWhere(s),target=verifyFencedCandidate(s,ref,bytes);
   await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:{...filter,codeProject:{...filter.codeProject,currentVersion:ref.sourceVersion}},select:{hostedActivation:{select:{generation:true}}}});
     need(p&&(p.hostedActivation?.generation??0n)===generation,"FENCED_SOURCE_OR_GENERATION_CHANGED");
-    need(!await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null},select:{id:true}}),"FENCED_OPERATION_PENDING");
+    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}});
+    need(supersedes?generation===0n&&pending?.id===supersedes:!pending,"FENCED_OPERATION_PENDING");
     const data={buildProjectId:s.projectId,sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,kind:ref.kind,provider:HOSTED_RUNTIME_PROVIDER,outputPath:ref.objectKey,fileCount:ref.artifactFiles,totalBytes:ref.artifactBytes};
     const existing=await tx.buildArtifact.findFirst({where:{buildProjectId:data.buildProjectId,sourceVersion:data.sourceVersion,artifactHash:data.artifactHash}});
     const a=existing??await tx.buildArtifact.create({data});
@@ -90,7 +94,84 @@ export async function publishFencedRelease(client:PrismaClient,s:Scope,generatio
     const saved=await tx.buildDeployment.findUnique({where:{id:d.id}})??await tx.buildDeployment.create({data:d});
     need(saved.buildProjectId===d.buildProjectId&&saved.buildArtifactId===d.buildArtifactId&&saved.sourceVersion===d.sourceVersion&&saved.environment===d.environment&&saved.kind===d.kind&&saved.provider===d.provider&&saved.providerRef===d.providerRef&&saved.status===d.status&&saved.hostname===d.hostname&&saved.artifactHash===d.artifactHash,"FENCED_DEPLOYMENT_RECORD_CONFLICT");
   },{isolationLevel:"Serializable"});
-  const input={...s,operationId:randomUUID(),expectedGeneration:generation,action:"publish" as const,target};
+  const input={...s,operationId,expectedGeneration:generation,action:"publish" as const,target};
+  // Production preparation is a stage of this same publication, not a second
+  // operation. Keep activation fenced until the hosted runtime consumer exists.
+  if(production){
+    const {prepareOwnedHostedProductionDatabase,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime,commitPreparedHostedProductionRuntime}=await import("./hostedProductionDatabasePreparation");
+    const publication=await (supersedes?prepareOwnedHostedProductionDatabase(client,input,ref,process.env,supersedes):prepareOwnedHostedProductionDatabase(client,input,ref));
+    // A real backend caller with the original attested dependency stream may
+    // continue through private runtime preparation and the provider fence.
+    // Browser activation and public serving remain separately gated.
+    if(!dependencies)return publication;
+    const row=await client.buildRun.findFirst({where:{id:`hosted-db:${input.operationId}`,buildProjectId:s.projectId,status:"succeeded",completedAt:{not:null}},select:{meta:true}});
+    const m=row?.meta;need(m&&typeof m==="object"&&!Array.isArray(m)&&typeof m.databaseRequired==="boolean","FENCED_DATABASE_PREPARATION_MISSING");
+    await admitPreparedHostedProductionRuntime(client,input,ref,bytes,s.hostname,m.databaseRequired);
+    if(m.databaseRequired)await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
+    else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
+    return commitPreparedHostedProductionRuntime(client,input,ref,bytes);
+  }
   // Existing executor persists the intent before invoking the provider.
-  return executeOwnedFencedPublication(client,input,bytes);
+  return executeOwnedFencedPublication(client,input);
+}
+
+/** Recover the exact failed publication. Existing runtime claims are never
+ * replayed. If no claim ever existed, a worker may obtain a fresh attestation
+ * for exactly the retained bundle and continue the original operation. */
+export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:string;projectId:string},expected:{operationId:string;sourceVersion:number;expectedGeneration:bigint;snapshotSha256:string},store:()=>Store,renewDependencies?:(ref:TanstackPublishArtifactReference)=>Promise<HostedDependencySource>){
+  const p=await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{hostedHostname:{select:{hostname:true}}}});
+  if(!p?.hostedHostname)return false;
+  const scope={...s,hostname:p.hostedHostname.hostname};scopeWhere(scope);
+  const row=await client.buildHostedPublicationOperation.findFirst({where:{id:expected.operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration:expected.expectedGeneration,targetSourceVersion:expected.sourceVersion,completedAt:null,supersededBy:null,activationToken:null}});
+  if(!row)return false;
+  const input=pendingIntent(scope,row);
+  need(input.action==="publish"&&input.operationId===expected.operationId&&input.expectedGeneration===expected.expectedGeneration&&input.target.sourceVersion===expected.sourceVersion,"FENCED_RECOVERY_SCOPE_MISMATCH");
+  const recovered=await recoverOwnedFencedPublication(client,input);
+  if(recovered.state==="completed")return true;
+  if(recovered.state!=="await-provider")return false;
+  const {checkV1Feature}=await import("../billing/v1FeatureAccess");
+  if(await checkV1Feature(s.ownerId,"publish"))return false;
+  const {readHostedPreparationEvidence}=await import("./hostedRetainedReleaseAdmission");
+  const ready=await readHostedPreparationEvidence(client,s,input.target,input.operationId);
+  let evidence=ready;
+  if(!evidence&&renewDependencies&&process.env.ZOEBUILD_GENERATION_WORKER_PROCESS==="1"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"){
+    // A missing success receipt alone is NOT proof of absence of dispatch.
+    if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    const {readHostedDatabasePreparationEvidence}=await import("./hostedRetainedReleaseAdmission");
+    evidence=await readHostedDatabasePreparationEvidence(client,s,input.target,input.operationId);
+  }
+  if(!evidence||evidence.snapshotSha256!==expected.snapshotSha256)return false;
+  const t=input.target;
+  const key=fencedBundleKey(s.ownerId,s.projectId,t);
+  const d=await client.buildDeployment.findFirst({where:{id:t.deploymentId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,artifactHash:t.artifactHash,providerRef:t.objectSha256,hostname:scope.hostname,environment:"production",kind:HOSTED_RUNTIME_KIND,provider:HOSTED_RUNTIME_PROVIDER,status:"ready"},select:{buildArtifact:{select:{kind:true,provider:true,buildProjectId:true,sourceVersion:true,artifactHash:true,outputPath:true,fileCount:true,totalBytes:true}}}});
+  const a=d?.buildArtifact;
+  if(!a||a.kind!=="node-server-bundle-v1"||a.provider!==HOSTED_RUNTIME_PROVIDER||a.buildProjectId!==s.projectId||a.sourceVersion!==t.sourceVersion||a.artifactHash!==t.artifactHash||a.outputPath!==key)return false;
+  const ref:TanstackPublishArtifactReference={kind:"node-server-bundle-v1",ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:t.sourceVersion,snapshotSha256:evidence.snapshotSha256,artifactSha256:t.artifactHash,objectSha256:t.objectSha256,objectKey:key,artifactFiles:a.fileCount,artifactBytes:a.totalBytes};
+  const bytes=await store().read(key);if(!bytes)return false;
+  need(verifyFencedCandidate(scope,ref,bytes).deploymentId===t.deploymentId,"FENCED_RECOVERY_ARTIFACT_MISMATCH");
+  // Reuse the production commit authority. It rechecks saved revision,
+  // plan, database identity, pending journal, runtime receipt and fresh grant.
+  const {commitPreparedHostedProductionRuntime,admitPreparedHostedProductionRuntime,dispatchPreparedHostedPrivateRuntime,dispatchOwnedHostedDatabasePrivateRuntime}=await import("./hostedProductionDatabasePreparation");
+  if(!ready){
+    if(!renewDependencies||await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+    if(evidence.kind==="database"&&await checkV1Feature(s.ownerId,"database"))return false;
+    // A durable unique claim bounds expensive attestation recovery to one
+    // automatic attempt. It is separate from the canonical runtime claim.
+    const claim={id:`hosted-resume:${input.operationId}`,buildProjectId:s.projectId,operation:"deploy" as const,provider:"zoebuild-hosted-publication-resume-v1",sourceVersion:t.sourceVersion};
+    if(await client.buildRun.findUnique({where:{id:claim.id},select:{id:true}}))return false;
+    try{await client.buildRun.create({data:{...claim,status:"running",startedAt:new Date(),meta:{ownerId:s.ownerId,operationId:input.operationId,objectSha256:t.objectSha256},summary:"Renew exact hosted dependency evidence"}});}catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")return false;throw e;}
+    try{
+      const dependencies=await renewDependencies(ref);
+      if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))throw Error("FENCED_RUNTIME_ALREADY_CLAIMED");
+      await admitPreparedHostedProductionRuntime(client,input,ref,bytes,scope.hostname,evidence.kind==="database");
+      if(evidence.kind==="database")await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
+      else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
+      await client.buildRun.updateMany({where:{...claim,status:"running"},data:{status:"succeeded",completedAt:new Date(),summary:"Private runtime evidence renewed"}});
+    }catch{
+      await client.buildRun.updateMany({where:{...claim,status:"running"},data:{status:"failed",completedAt:new Date(),errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",summary:"Exact runtime continuation requires review"}});
+      return false;
+    }
+  }
+  const committed=await commitPreparedHostedProductionRuntime(client,input,ref,bytes);
+  return committed.state==="completed"&&committed.operation.operationId===input.operationId;
 }

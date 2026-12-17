@@ -1,9 +1,9 @@
 import {describe,it,expect,vi} from "vitest";
 import {startDurableVideoJob,advanceDurableVideoJob,VideoImportValidationError,VIDEO_POLL_LIMIT,type VideoJob,type VideoJobPort,type VideoDispatchOutcome,type VideoPollOutcome,type VideoPollLease} from "./zoeVideoJobLifecycle";
 import type {ZoeMediaProviderResult} from "./zoeMediaGenerationProvider";
-import {parseVideoPilotInput,videoPilotEnabled,videoPilotFingerprint} from "./zoeMediaVideoPilot";
+import {parseVideoGenerationInput,videoGenerationFingerprint} from "./zoeVideoGenerationInput";
 const id="a1234567-1234-4234-8234-123456789abc";
-const job:VideoJob={id,assetId:"asset_"+id.replaceAll("-",""),state:"dispatching",providerJobId:null,videoAspectRatio:"16:9",videoDurationSeconds:5,pollAttempts:0};
+const job:VideoJob={id,assetId:"asset_"+id.replaceAll("-",""),state:"dispatching",providerJobId:null,videoAspectRatio:"16:9",videoDurationSeconds:5,videoResolution:"720p",pollAttempts:0};
 const pending={...job,state:"pending",providerJobId:"v1_fixture",pollAttempts:1};
 const request={requestId:id,kind:"video",prompt:"A house",aspectRatio:"16:9",durationSeconds:5,resolution:"720p"};
 function fixture(){
@@ -76,7 +76,21 @@ describe("durable video pilot lifecycle",()=>{
   it("does not claim successful completion on lost lease",async()=>{const p=fixture();p.finishPoll.mockRejectedValueOnce(Error());await expect(advanceDurableVideoJob(p,id,p.poll,p.ingest)).rejects.toThrow();expect(p.finishPoll).toHaveBeenCalledTimes(1);});
 });
 describe("video pilot input",()=>{
-  it("requires independently enabled owner-only video pilot and API key",()=>{const env={NODE_ENV:"development",ZOEBUILD_MEDIA_PILOT_ENABLED:"1",ZOEBUILD_VIDEO_PILOT_ENABLED:"1",ZOEBUILD_MEDIA_PILOT_OWNER_ID:"owner",GEMINI_API_KEY:"fixture"};expect(videoPilotEnabled(env,"owner")).toBe(true);for(const change of [{NODE_ENV:"production"},{ZOEBUILD_VIDEO_PILOT_ENABLED:"0"},{GEMINI_API_KEY:""},{ZOEBUILD_AI_CREDITS_ENFORCEMENT:"required"}])expect(videoPilotEnabled({...env,...change},"owner")).toBe(false);expect(videoPilotEnabled(env,"other")).toBe(false);});
-  it("validates bounded inputs and rejects provider URL, key, or overrides",()=>{expect(parseVideoPilotInput(request)).toEqual(request);for(const change of [{kind:"image"},{model:"other"},{durationSeconds:15},{resolution:"1080p"},{referenceAssetId:"https://example.test"},{providerJobId:"v1_other"}])expect(()=>parseVideoPilotInput({...request,...change})).toThrow();});
-  it("binds fingerprint to normalized prompt, model and reference",()=>{const a=parseVideoPilotInput(request);expect(videoPilotFingerprint(a,"m")).toBe(videoPilotFingerprint(parseVideoPilotInput({...request,prompt:" A house "}),"m"));expect(videoPilotFingerprint({...a,durationSeconds:10},"m")).not.toBe(videoPilotFingerprint(a,"m"));expect(videoPilotFingerprint({...a,referenceAssetId:"asset_"+"a".repeat(32)},"m")).not.toBe(videoPilotFingerprint(a,"m"));});
+  it("validates bounded inputs and rejects provider URL, key, or overrides",()=>{expect(parseVideoGenerationInput(request)).toEqual(request);for(const change of [{kind:"image"},{model:"other"},{durationSeconds:15},{resolution:"1080p"},{referenceAssetId:"https://example.test"},{providerJobId:"v1_other"}])expect(()=>parseVideoGenerationInput({...request,...change})).toThrow();});
+  it("binds fingerprint to normalized prompt, model and reference",()=>{const a=parseVideoGenerationInput(request);expect(videoGenerationFingerprint(a,"m")).toBe(videoGenerationFingerprint(parseVideoGenerationInput({...request,prompt:" A house "}),"m"));expect(videoGenerationFingerprint({...a,durationSeconds:10},"m")).not.toBe(videoGenerationFingerprint(a,"m"));expect(videoGenerationFingerprint({...a,referenceAssetId:"asset_"+"a".repeat(32)},"m")).not.toBe(videoGenerationFingerprint(a,"m"));});
+});
+
+describe("credit-funded durable completion hook",()=>{
+  it("uses the evidence hook after import and does not call the unmetered finish",async()=>{
+    const p=fixture();
+    const completeWithEvidence=vi.fn(async(l:VideoPollLease,_result:Extract<ZoeMediaProviderResult,{state:"completed"}>)=>({...l.job,state:"completed"}));
+    const port={...p,completeWithEvidence};
+    expect(await advanceDurableVideoJob(port,id,p.poll,p.ingest)).toMatchObject({state:"completed"});
+    expect(completeWithEvidence).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({state:"completed"}));
+    expect(p.ingest.mock.invocationCallOrder[0]).toBeLessThan(completeWithEvidence.mock.invocationCallOrder[0]!);
+    expect(p.finishPoll).not.toHaveBeenCalled();
+    completeWithEvidence.mockRejectedValueOnce(Error("settlement blocked"));
+    await expect(advanceDurableVideoJob(port,id,p.poll,p.ingest)).rejects.toThrow("settlement blocked");
+    expect(p.finishPoll).not.toHaveBeenCalled();
+  });
 });

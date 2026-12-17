@@ -79,10 +79,16 @@ export type BuilderSessionAuthorityStatus =
  * No cached identity is accepted during outages. This is a read-only probe. */
 export async function readBuilderSessionStatus(sessionToken: string | undefined): Promise<BuilderSessionAuthorityStatus> {
   if (!isOpaque(sessionToken)) return { kind: "expired" };
+  return readBuilderSessionHashStatus(sha256(sessionToken));
+}
+/** Server-only continuation authority. The hash is never accepted from a
+ * browser header or used to renew the central session. */
+export async function readBuilderSessionHashStatus(sessionHash:string):Promise<BuilderSessionAuthorityStatus>{
+  if(!/^[a-f0-9]{64}$/.test(sessionHash))return {kind:"expired"};
   try {
     // A dev Web route may cold compile; 4.5 seconds misclassifies this as logout.
     const response = await websiteServicePost("/api/auth/build-handoff/session", {
-      sessionHash: sha256(sessionToken),
+      sessionHash,
     }, 15000);
     if (!response.ok) return { kind: "unavailable" };
     const payload: unknown = await response.json();

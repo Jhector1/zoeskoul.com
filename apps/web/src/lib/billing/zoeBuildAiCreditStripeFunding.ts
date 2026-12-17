@@ -124,6 +124,8 @@ export type ZoeBuildAiCreditStripeDeps = Readonly<{
   findUserIdByCustomerId(customerId: string): Promise<string | null>;
   /** Durable server DB identity established BEFORE Stripe session creation. */
   findCheckoutAttempt(attemptId: string): Promise<ZoeBuildAiCreditCheckoutProof | null>;
+  /** Optional live recovery of an already-created, exact unique provider session. */
+  recoverFixedSession?(proof:ZoeBuildAiCreditCheckoutProof,sessionId:string):Promise<boolean>;
   grantPurchasedCredits(input: Readonly<{
     userId: string; sourceKey: string; units: string;
   }>): Promise<{ created: boolean }>;
@@ -261,10 +263,16 @@ export async function reconcileZoeBuildAiCreditCheckout(input: Readonly<{
     const checkoutPriceId=session.metadata?.creditPackPriceId;
     if (!checkoutAttemptId || !CHECKOUT_ATTEMPT.test(checkoutAttemptId) ||
         checkoutPriceId!==pack!.priceId) refuse("AI_CREDIT_CHECKOUT_PROVENANCE_MISMATCH");
-    const proof=await deps.findCheckoutAttempt(checkoutAttemptId);
+    let proof=await deps.findCheckoutAttempt(checkoutAttemptId);
     if (!proof || proof.attemptId!==checkoutAttemptId || proof.userId!==userId ||
-        proof.customerId!==session.customer || proof.priceId!==pack!.priceId ||
-        proof.stripeSessionId!==session.id) refuse("AI_CREDIT_CHECKOUT_PROVENANCE_MISMATCH");
+        proof.customerId!==session.customer || proof.priceId!==pack!.priceId)
+      refuse("AI_CREDIT_CHECKOUT_PROVENANCE_MISMATCH");
+    if(live&&proof.stripeSessionId===null&&deps.recoverFixedSession){
+      if(!await deps.recoverFixedSession(proof,session.id))refuse("AI_CREDIT_CHECKOUT_PROVENANCE_MISMATCH");
+      proof=await deps.findCheckoutAttempt(checkoutAttemptId);
+    }
+    if(!proof||proof.attemptId!==checkoutAttemptId||proof.userId!==userId||proof.customerId!==session.customer||proof.priceId!==pack!.priceId||proof.stripeSessionId!==session.id)
+      refuse("AI_CREDIT_CHECKOUT_PROVENANCE_MISMATCH");
     grantUnits=pack!.creditUnits;
   }
   const sourceKey = `stripe:zoebuild:pi:${payment.id}`;

@@ -30,7 +30,7 @@ describe(
   "ZoeBuild publish HTTP boundary",
   () => {
     it(
-      "keeps same-origin, shared account auth, publish gate and rate limiting ahead of mutation",
+      "keeps same-origin, shared account auth, capability policy and rate limiting ahead of mutation",
       () => {
         expect(
           source,
@@ -47,7 +47,7 @@ describe(
         expect(
           source,
         ).toContain(
-          "isZoeBuildPublishEnabled",
+          'checkV1Feature(userId,"publish")',
         );
 
         expect(

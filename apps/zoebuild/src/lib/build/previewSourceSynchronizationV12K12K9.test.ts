@@ -11,7 +11,7 @@ describe("V12K12K9 authoritative preview sync",()=>{
     const saved=await fetchAuthoritativeCurrentBuildProject({buildProjectId:"one",fetchImpl});
     expect(saved.sourceVersion).toBe(31);
     expect(fetchImpl).toHaveBeenCalledWith("/api/build/projects/one",{
-      credentials:"same-origin",cache:"no-store",
+      credentials:"same-origin",cache:"no-store",signal:expect.any(AbortSignal),
     });
   });
   it("refuses malformed, unauthenticated and wrong-project responses",async()=>{
@@ -33,7 +33,7 @@ describe("V12K12K9 authoritative preview sync",()=>{
     expect(shell).toContain("activeEditorEpochRef.current !== editorHydrationEpoch");
     expect(native).toContain("selectedRef.current.savedSourceReady");
     expect(lifecycle).toContain("selectedVersion !== session.sourceVersion");
-    expect(browser).toContain("body: JSON.stringify({ sourceVersion, ...extra })");
+    expect(browser).toContain("body: JSON.stringify({ sourceVersion })");
     expect(browser).not.toContain("startingWorkspace");
   });
 });

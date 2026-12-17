@@ -1,12 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { diagnoseZoeIntentFailure as diagnose } from "./zoeIntentFailureDiagnostic";
+import {parseZoeSemanticIntent} from "./zoeSemanticIntent";
 import { readFileSync } from "node:fs";
 
-const route = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/intent/route.ts", import.meta.url),"utf8");
+const route = readFileSync(new URL("./zoeAssistantIntentService.ts", import.meta.url),"utf8");
 describe("E17L.5 bounded intent diagnostics and no double-spend retry", () => {
   it("labels invalid model reply after dispatch without exposing reply content", () => {
     expect(diagnose(new Error("BUILD_INTENT_INVALID"),"response_validation"))
       .toEqual({phase:"response_validation",category:"MODEL_REPLY_CONTRACT_INVALID"});
+  });
+  it("identifies invalid contract fields without logging rejected values", () => {
+    const base = {action:"edit",pagePath:"/",provider:"",reply:"",runtimeSupport:"supported",conversationMode:"act"};
+    for (const [change,field] of [
+      [{action:"SECRET"},"action"], [{pagePath:"/../SECRET"},"page_path"],
+      [{provider:"SECRET"},"action_provider_scope"], [{reply:null},"reply"],
+      [{conversationMode:"SECRET"},"conversation_mode"], [{runtimeSupport:"SECRET"},"runtime_support"],
+      [{action:"answer"},"action_page_scope"],
+    ] as const) {
+      let failure: unknown;
+      try {parseZoeSemanticIntent({...base,...change});} catch(error) {failure=error;}
+      const diagnostic=diagnose(failure,"response_validation");
+      expect(diagnostic).toEqual({phase:"response_validation",category:"MODEL_REPLY_CONTRACT_INVALID",contractField:field});
+      expect(JSON.stringify(diagnostic)).not.toContain("SECRET");
+    }
   });
   it("labels provider status without exposing remote error body or API keys", () => {
     const error = new Error("OpenAI Responses API request failed (429): SECRET/remote error");
@@ -19,7 +35,8 @@ describe("E17L.5 bounded intent diagnostics and no double-spend retry", () => {
   });
   it("keeps existing billing transport, operation identity, and ledger retry handling unchanged", () => {
     expect(route).toContain("requireZoeAiBillingOperationId({");
-    expect(route).toContain("createRequiredZoeBuildAssistantTransport({");
+    expect(route).toContain("createZoeConversationTransport()");
+    expect(route).not.toContain("createRequiredZoeBuildAssistantTransport");
     // The validation stage and safe classifier must be wired correctly.
     // Ignore whitespace and whether the diagnostic helper is inlined or assigned.
     expect(route).toMatch(/\bphase\s*=\s*["']response_validation["']\s*;/);

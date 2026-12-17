@@ -52,17 +52,20 @@ export function providerNanoUsdToCreditUnits(costUsdNano: string, conversion: Ai
 
 export type AiCreditBucket = Readonly<{
   id: string;
-  kind: "subscription" | "purchased";
+  kind: "subscription" | "purchased" | "free_monthly";
   availableUnits: bigint;
   expiresAt: Date | null;
   createdAt: Date;
 }>;
-/** Deterministic: expiring subscription first, then purchased, earliest expiry first. */
+/** Deterministic: expiring subscription or Free allowance first, then purchased, earliest expiry first. */
 export function allocateAiCreditUnits(lots: readonly AiCreditBucket[], amount: bigint, now: Date) {
   if (amount <= 0n) throw new AiCreditError("INVALID_RESERVATION");
   const sorted = lots.filter(l => l.availableUnits > 0n && (!l.expiresAt || l.expiresAt > now))
     .sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === "subscription" ? -1 : 1;
+      if (a.kind !== b.kind) {
+        const rank = {subscription:0,free_monthly:1,purchased:2};
+        return rank[a.kind]-rank[b.kind];
+      }
       const expiry = (a.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -
         (b.expiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER);
       return expiry || a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
@@ -105,6 +108,19 @@ export const ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET = Object.freeze({
   liveStripePriceApproved: false,
   operationalReleaseApproved: false,
 });
+
+/** Owner-approved development risk budget, NOT a provider cost ceiling. */
+export const LOCAL_IMAGE_RISK_BUDGET = Object.freeze({
+  priceVersions: Object.freeze(["zoe-local-image-risk-v1-square", "zoe-local-image-risk-v1-landscape", "zoe-local-image-risk-v1-portrait"] as const),
+  providerBudgetUsdNano: "50000000",
+  maximumUnits: "10000",
+  model: "gpt-image-2.5-flare-2026-09-08",
+  validFrom: "2026-12-02T00:00:00.000Z",
+  validUntil: "2026-12-10T00:00:00.000Z",
+});
+export function isLocalImageRiskBudgetPrice(version:string):boolean {
+  return (LOCAL_IMAGE_RISK_BUDGET.priceVersions as readonly string[]).includes(version);
+}
 
 /** Runtime matching requires *all* versioned conversion factors to agree.
  * It never changes historical snaps or accepts caller-supplied economics. */

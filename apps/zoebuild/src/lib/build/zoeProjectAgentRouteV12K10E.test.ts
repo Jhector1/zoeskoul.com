@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const routeSource = readFileSync(new URL(
-  "../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",
+  "./zoeAssistantEditService.ts",
   import.meta.url,
 ), "utf8");
 

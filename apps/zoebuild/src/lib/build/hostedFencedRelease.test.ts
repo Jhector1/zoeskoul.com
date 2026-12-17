@@ -2,16 +2,21 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test, vi } from "vitest";
 vi.mock("server-only",()=>({}));
-vi.mock("./privatePublishControl",()=>({hostedPublishSelection:()=>({ownerId:"owner-one"}),invokeHostedFencedCommand:vi.fn()}));
+vi.mock("./hostedProductionPolicy",()=>({productionHostedSelection:vi.fn((_projectId:string,env:Record<string,string|undefined>)=>env.NODE_ENV==="production"?{}:null),productionHostedScope:vi.fn((projectId:string,ownerId:string)=>({projectId,ownerId}))}));
+vi.mock("./privatePublishControl",()=>({invokeHostedFencedCommand:vi.fn()}));
+const recovery=vi.hoisted(()=>({feature:vi.fn(),evidence:vi.fn(),database:vi.fn(),admit:vi.fn(),dispatch:vi.fn(),dbDispatch:vi.fn(),commit:vi.fn()}));
+vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:recovery.feature}));
+vi.mock("./hostedRetainedReleaseAdmission",()=>({readHostedPreparationEvidence:recovery.evidence,readHostedDatabasePreparationEvidence:recovery.database}));
+vi.mock("./hostedProductionDatabasePreparation",()=>({commitPreparedHostedProductionRuntime:recovery.commit,admitPreparedHostedProductionRuntime:recovery.admit,dispatchPreparedHostedPrivateRuntime:recovery.dispatch,dispatchOwnedHostedDatabasePrivateRuntime:recovery.dbDispatch}));
 vi.mock("./hostedFencedPublication",()=>({executeOwnedFencedPublication:vi.fn(),recoverOwnedFencedPublication:vi.fn()}));
 import { fencedBundleKey, pendingIntent, selectsFencedRelease, verifyFencedCandidate } from "./hostedFencedRelease";
 const s={ownerId:"owner-one",projectId:"project-one",hostname:"alpha.sites.zoebuild.test"};
 const bytes=Buffer.from("verified bundle");
 const objectSha256=createHash("sha256").update(bytes).digest("hex");
 const target={sourceVersion:7,artifactHash:"a".repeat(64),objectSha256};
-const ref={kind:"worker-bundle-v1" as const,ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:7,artifactSha256:target.artifactHash,objectSha256,snapshotSha256:"b".repeat(64),objectKey:fencedBundleKey(s.ownerId,s.projectId,target),artifactFiles:3,artifactBytes:40};
+const ref={kind:"node-server-bundle-v1" as const,ownerId:s.ownerId,buildProjectId:s.projectId,sourceVersion:7,artifactSha256:target.artifactHash,objectSha256,snapshotSha256:"b".repeat(64),objectKey:fencedBundleKey(s.ownerId,s.projectId,target),artifactFiles:3,artifactBytes:40};
 const row={id:"operation-one",buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,expectedGeneration:9007199254740993n,action:"publish",targetDeploymentId:"deployment-one",targetSourceVersion:7,targetArtifactHash:target.artifactHash,targetObjectSha256:objectSha256};
-test("fenced lane is an explicit single-project opt-in",()=>{assert.equal(selectsFencedRelease(s.projectId,{}),false);assert.equal(selectsFencedRelease(s.projectId,{ZOEBUILD_HOSTED_FENCED_DEV:"1"}),false);assert.equal(selectsFencedRelease(s.projectId,{ZOEBUILD_HOSTED_FENCED_DEV:"1",ZOEBUILD_HOSTED_FENCED_DEV_PROJECT:s.projectId}),true);assert.equal(selectsFencedRelease("other-project",{ZOEBUILD_HOSTED_FENCED_DEV:"1",ZOEBUILD_HOSTED_FENCED_DEV_PROJECT:s.projectId}),false);});
+test("fenced lane is selected only by canonical production readiness",()=>{assert.equal(selectsFencedRelease(s.projectId,{}),false);assert.equal(selectsFencedRelease(s.projectId,{NODE_ENV:"production"}),true);});
 test("stable deployment identity and exact private bundle key",()=>{const a=verifyFencedCandidate(s,ref,bytes);assert.deepEqual(a,verifyFencedCandidate(s,ref,bytes));assert.equal(a.objectSha256,objectSha256);assert.match(a.deploymentId,/^hosted-[a-f0-9]{64}$/);});
 test("reject wrong bundle or scope before persistence",()=>{for(const bad of [{...ref,ownerId:"owner-two"},{...ref,buildProjectId:"project-two"},{...ref,objectKey:"bad"},{...ref,artifactBytes:-1},{...ref,snapshotSha256:"bad"}])assert.throws(()=>verifyFencedCandidate(s,bad,bytes));assert.throws(()=>verifyFencedCandidate(s,ref,Buffer.from("different")));});
 test("pending recovery reconstructs exact journal intent without generation rounding",()=>{const op=pendingIntent(s,row);assert.equal(op.expectedGeneration,row.expectedGeneration);assert.equal(op.operationId,row.id);assert.deepEqual(op.target,{deploymentId:row.targetDeploymentId,...target});});
@@ -21,17 +26,15 @@ test("unpublish requires a null target",()=>{assert.throws(()=>pendingIntent(s,{
 // The actual journal executor has independent real-PostgreSQL acceptance.
 // These tests exercise the application dispatch boundary using controlled mocks.
 import type { PrismaClient } from "@zoeskoul/db";
-import { inspectFencedRelease } from "./hostedFencedRelease";
+import { inspectFencedRelease,recoverFailedFencedRelease } from "./hostedFencedRelease";
 import { executeOwnedFencedPublication, recoverOwnedFencedPublication } from "./hostedFencedPublication";
 function fakeClient(){
   const tx={buildProject:{findFirst:async()=>({hostedActivation:{generation:row.expectedGeneration}})},buildHostedPublicationOperation:{findFirst:async()=>row}};
   return {$transaction:async(f:(arg:typeof tx)=>unknown)=>f(tx)} as unknown as PrismaClient;
 }
 async function optedIn(f:()=>Promise<void>){
-  const keys=["ZOEBUILD_HOSTED_FENCED_DEV","ZOEBUILD_HOSTED_FENCED_DEV_PROJECT"] as const;
-  const old=keys.map(k=>process.env[k]);
-  process.env[keys[0]]="1";process.env[keys[1]]=s.projectId;
-  try{await f();}finally{keys.forEach((k,i)=>{if(old[i]===undefined)delete process.env[k];else process.env[k]=old[i];});}
+  vi.stubEnv("NODE_ENV","production");
+  try { await f(); } finally { vi.unstubAllEnvs(); }
 }
 test("unknown outcome reads acknowledgement without dispatch or artifact read",async()=>optedIn(async()=>{
   vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"await-provider"});
@@ -40,20 +43,74 @@ test("unknown outcome reads acknowledgement without dispatch or artifact read",a
   assert.deepEqual(result,{state:"pending",operationId:row.id});
   assert.equal(vi.mocked(executeOwnedFencedPublication).mock.calls.length,0);
 }));
-test("explicit retry rejects changed id and invalid original bundle",async()=>optedIn(async()=>{
+test("explicit recovery rejects a changed operation id",async()=>optedIn(async()=>{
   vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"await-provider"});
   vi.mocked(executeOwnedFencedPublication).mockClear();
   await assert.rejects(inspectFencedRelease(fakeClient(),s,"operation-other",()=>{throw new Error("must not read storage");}),/FENCED_RETRY_MISMATCH/);
-  await assert.rejects(inspectFencedRelease(fakeClient(),s,row.id,()=>({read:async()=>Buffer.from("wrong")})),/FENCED_RETRY_BUNDLE_INVALID/);
+  assert.deepEqual(await inspectFencedRelease(fakeClient(),s,row.id,()=>({read:async()=>Buffer.from("wrong")})),{state:"pending",operationId:row.id});
   assert.equal(vi.mocked(executeOwnedFencedPublication).mock.calls.length,0);
 }));
-test("explicit retry dispatches original journal intent with verified bundle",async()=>optedIn(async()=>{
-  const op=pendingIntent(s,row);
+test("explicit recovery never redispatches an uncertain provider mutation",async()=>optedIn(async()=>{
   vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"await-provider"});
   vi.mocked(executeOwnedFencedPublication).mockClear();
-  const completed={state:"completed" as const,operation:op,generation:op.expectedGeneration+1n,activationToken:"2026-11-25T18:00:00.123456+00:00"};
-  vi.mocked(executeOwnedFencedPublication).mockResolvedValue(completed);
   const result=await inspectFencedRelease(fakeClient(),s,row.id,()=>({read:async(key)=>{assert.equal(key,ref.objectKey);return bytes;}}));
-  assert.deepEqual(result,{state:"completed",record:completed});
-  assert.deepEqual(vi.mocked(executeOwnedFencedPublication).mock.calls[0].slice(1),[op,bytes]);
+  assert.deepEqual(result,{state:"pending",operationId:row.id});
+  assert.equal(vi.mocked(executeOwnedFencedPublication).mock.calls.length,0);
 }));
+
+function recoveryFixture(){
+ const intentRow={...row,targetDeploymentId:verifyFencedCandidate(s,ref,bytes).deploymentId,completedAt:null,activationToken:null};
+ const expected={operationId:intentRow.id,sourceVersion:7,expectedGeneration:intentRow.expectedGeneration,snapshotSha256:ref.snapshotSha256};
+ const read=vi.fn(async()=>bytes);
+ const dep=vi.fn(async()=>({buildArtifact:{kind:ref.kind,provider:"zoebuild-hosted-runtime-v1",buildProjectId:s.projectId,sourceVersion:7,artifactHash:ref.artifactSha256,outputPath:ref.objectKey,fileCount:ref.artifactFiles,totalBytes:ref.artifactBytes}}));
+ const client={buildProject:{findFirst:async()=>({hostedHostname:{hostname:s.hostname}})},buildHostedPublicationOperation:{findFirst:async()=>intentRow},buildDeployment:{findFirst:dep}} as unknown as PrismaClient;
+ const intent=pendingIntent(s,intentRow);
+ recovery.feature.mockReset().mockResolvedValue(null);recovery.evidence.mockReset().mockResolvedValue({kind:"static",snapshotSha256:ref.snapshotSha256});
+ recovery.commit.mockReset().mockResolvedValue({state:"completed",operation:intent,generation:intent.expectedGeneration+1n,activationToken:"fixture"});
+ vi.mocked(recoverOwnedFencedPublication).mockReset().mockResolvedValue({state:"await-provider"});
+ return {client,expected,read,dep,intent};
+}
+test("failed publication commits only exact retained private runtime evidence and artifact",async()=>optedIn(async()=>{
+ const f=recoveryFixture();
+ assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),true);
+ assert.equal(f.read.mock.calls.length,1);assert.equal(recovery.commit.mock.calls.length,1);
+ assert.deepEqual(recovery.commit.mock.calls[0]?.[1],f.intent);assert.deepEqual(recovery.commit.mock.calls[0]?.[2],ref);
+}));
+test("failed publication missing proof or revoked access cannot dispatch a commit",async()=>optedIn(async()=>{
+ for(const invalid of ["missing","snapshot","access"]){
+  const f=recoveryFixture();
+  if(invalid==="missing")recovery.evidence.mockResolvedValue(null);
+  if(invalid==="snapshot")recovery.evidence.mockResolvedValue({snapshotSha256:"0".repeat(64)});
+  if(invalid==="access")recovery.feature.mockResolvedValue({code:"denied"});
+  assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),false);
+  assert.equal(recovery.commit.mock.calls.length,0);assert.equal(f.read.mock.calls.length,0);
+ }
+}));
+test("failed publication with mismatched artifact bytes cannot commit",async()=>optedIn(async()=>{
+ const f=recoveryFixture();f.read.mockResolvedValue(Buffer.from("tampered"));
+ await assert.rejects(recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),/FENCED_ARTIFACT_INVALID/);
+ assert.equal(recovery.commit.mock.calls.length,0);
+}));
+test("existing provider acknowledgement reconciles without reading the artifact or committing again",async()=>optedIn(async()=>{
+ const f=recoveryFixture();vi.mocked(recoverOwnedFencedPublication).mockResolvedValue({state:"completed",operation:f.intent,generation:f.intent.expectedGeneration+1n,activationToken:"fixture"});
+ assert.equal(await recoverFailedFencedRelease(f.client,s,f.expected,()=>({read:f.read})),true);
+ assert.equal(f.read.mock.calls.length,0);assert.equal(recovery.commit.mock.calls.length,0);
+}));
+
+ test("missing runtime claim can continue the same operation once, without database preparation",async()=>optedIn(async()=>{
+  vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","1");vi.stubEnv("ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT","1");
+  const f=recoveryFixture();recovery.evidence.mockResolvedValue(null);recovery.database.mockResolvedValue({kind:"static",snapshotSha256:ref.snapshotSha256});
+  const claims=new Set<string>();const db={...f.client,buildRun:{findUnique:async({where}:any)=>claims.has(where.id)?{id:where.id}:null,create:async({data}:any)=>{claims.add(data.id);return data;},updateMany:async()=>({count:1})}} as unknown as PrismaClient;
+  recovery.admit.mockReset().mockResolvedValue(undefined);recovery.dispatch.mockReset().mockResolvedValue(undefined);recovery.dbDispatch.mockClear();
+  const dependencies=vi.fn(async()=>({}) as Response),renew=vi.fn(async()=>dependencies);
+  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),true);
+  assert.equal(renew.mock.calls.length,1);assert.equal(recovery.admit.mock.calls.length,1);assert.equal(recovery.dispatch.mock.calls.length,1);assert.equal(recovery.dbDispatch.mock.calls.length,0);
+  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,1);
+ }));
+ test("an existing runtime claim blocks a fresh dependency handoff even without a receipt",async()=>optedIn(async()=>{
+  vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","1");vi.stubEnv("ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT","1");
+  const f=recoveryFixture();recovery.evidence.mockResolvedValue(null);recovery.database.mockClear();
+  const db={...f.client,buildRun:{findUnique:async()=>({id:"existing"})}} as unknown as PrismaClient;
+  const renew=vi.fn();assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);
+  assert.equal(renew.mock.calls.length,0);assert.equal(recovery.database.mock.calls.length,0);
+ }));

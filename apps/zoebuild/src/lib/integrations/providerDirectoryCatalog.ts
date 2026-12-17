@@ -33,10 +33,10 @@ export const PROVIDER_PRESENTATIONS: Readonly<Record<ProviderDirectoryCategory, 
   ],
   marketing: [
     { id: "resend", name: "Resend", description: "Transactional email service.", initials: "R", simpleIconSlug: "resend" },
-    { id: "sendgrid", name: "SendGrid", description: "Email delivery provider.", initials: "Sg", simpleIconSlug: "sendgrid" },
+    { id: "sendgrid", name: "SendGrid", description: "Email delivery provider.", initials: "Sg" },
     { id: "mailgun", name: "Mailgun", description: "Email delivery and routing.", initials: "Mg", simpleIconSlug: "mailgun" },
     { id: "mailchimp", name: "Mailchimp", description: "Email marketing campaigns.", initials: "Mc", simpleIconSlug: "mailchimp" },
-    { id: "klaviyo", name: "Klaviyo", description: "Marketing automation.", initials: "K", simpleIconSlug: "klaviyo" },
+    { id: "klaviyo", name: "Klaviyo", description: "Marketing automation.", initials: "K" },
   ],
   databases: [
     { id: "neon", name: "Neon", description: "Serverless PostgreSQL.", initials: "N", simpleIconSlug: "neon" },

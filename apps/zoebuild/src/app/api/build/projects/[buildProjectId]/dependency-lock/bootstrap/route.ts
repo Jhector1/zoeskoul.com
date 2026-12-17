@@ -1,3 +1,4 @@
+import {hasRetainedInitialStarter} from "@/lib/build/initialBuildGenerationAuthority";
 import { NextResponse } from "next/server";
 
 import {
@@ -13,7 +14,7 @@ import {
   bootstrapOwnedBuildProjectDependencyLock,
 } from "@/lib/build/bootstrapBuildProjectLockfile";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
-import { executeTrustedDependencyLockBootstrapAtRunner } from "@/lib/build/buildExecutorValidation";
+import { executeTrustedDependencyLockBootstrapAtRunner, executeTrustedProductionBuildAtRunner } from "@/lib/build/buildExecutorValidation";
 import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { createPrismaBuildProjectSourceWriter } from "@/lib/build/saveBuildProjectSource";
 import { prisma } from "@zoeskoul/platform-server/prisma";
@@ -24,8 +25,12 @@ import { adoptRestoredReactDependencyLock, AutoRestoreDependenciesError } from "
 import { Prisma } from "@zoeskoul/db";
 import {
   inspectProjectOwnedDependencyPreparation,
+  createRegisteredWorkerVerificationJob,
   ProjectDependencyApprovalError,
 } from "@zoeskoul/build-preparation";
+import {verifyTanstackWorkerBuildReceipt, TanstackWorkerReceiptError} from "@/lib/build/zoeTanstackWorkerReceipt";
+import {requiresDetachedWorkerTransport} from "@zoeskoul/build-executor-contracts";
+import { RunnerHttpError } from "@zoeskoul/platform-server/server/runnerClient";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 
 /** Runner capacity is transient, not an invalid artifact or a failed executor.
@@ -34,6 +39,29 @@ import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 function isRunnerCapacityError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "status" in error &&
     error.status === 429;
+}
+
+// Only closed, source-free evidence from the already validated receipt.
+const CUTOVER_RECEIPT_STAGES = new Set<string>(["artifact-byte-budget","artifact-digest","artifact-digest-shape","artifact-file-budget","artifact-layout","artifact-type","binary-input-budget","binary-input-checksum","binary-input-checksum-format","binary-input-count","browser-evidence-missing","client-assets","detached-input-contract","detached-public-asset-output","envelope-ok","file-bytes-or-base64","file-order","file-shape-path-or-duplicate","functional-evidence-binding","functional-evidence-missing-or-unsolicited","functional-failure-binding","functional-plan-contract","legacy-worker-artifact","operation","project-binding","protocol-version","request-contract","required-public-asset-input","required-public-asset-output","result-object","revision-binding","runtime-artifact-binding","runtime-dependency-binding","runtime-dependency-source","runtime-evidence-missing","runtime-evidence-shape","runtime-ssr-evidence-shape","server-entry","snapshot-binding","total-bytes"]);
+function cutoverFailureEvidence(error: unknown) {
+  if (error instanceof TanstackWorkerReceiptError) return {
+    kind:"receipt-rejected", receiptStage:CUTOVER_RECEIPT_STAGES.has(error.stage)?error.stage:"unknown",
+  };
+  if (error instanceof RunnerHttpError) return {
+    kind:"runner-http-error", status:Number.isSafeInteger(error.status)&&error.status>=100&&error.status<=599?error.status:null,
+    ...(error.buildDiagnostic?{buildStage:error.buildDiagnostic.stage,buildCategory:error.buildDiagnostic.category,
+      oomKilled:error.buildDiagnostic.oomKilled,timedOut:error.buildDiagnostic.timedOut}:{}),
+  };
+  if (error instanceof BuildPreparationError) return {kind:"preparation-rejected",code:error.code};
+  return {kind:error instanceof Error && ["AbortError","TimeoutError"].includes(error.name)?"transport-timeout":"unclassified"};
+}
+function cutoverSmokeEvidence(smoke: ReturnType<typeof verifyTanstackWorkerBuildReceipt>["runtimeSmoke"]) {
+  if (!smoke) return {state:"missing"};
+  if (smoke.state === "passed") return {state:smoke.state,browserSmoke:smoke.browserSmoke??"not-run"};
+  return {state:smoke.state,stage:smoke.stage,
+    ...(smoke.homeStatus===500?{homeStatus:500}:{}),
+    ...(smoke.ssrDiagnostic?{ssrDiagnostic:smoke.ssrDiagnostic}:{}),
+    ...(smoke.browserDiagnostic?{browserDiagnostic:smoke.browserDiagnostic}:{})};
 }
 
 export const runtime = "nodejs";
@@ -119,7 +147,11 @@ export async function POST(
     return response;
   }
 
+  let cutoverPhase: "bootstrap"|"prepare"|"execute"|"receipt"|"verify-failed"|"save"|null = null;
   try {
+    if(await hasRetainedInitialStarter(prisma,{ownerId:userId,buildProjectId})){
+      return json(requestId,{ok:false,code:"BUILD_INITIAL_GENERATION_PENDING",message:"Initial generation owns dependency preparation. Saved-source preview preparation cannot change its base revision."},409);
+    }
     const actorKey = await requireRunnerActorKey(userId);
 
     const body: unknown = await req.json().catch(() => ({}));
@@ -127,6 +159,54 @@ export async function POST(
       return json(requestId, { ok: false, code: "BUILD_PREPARATION_INVALID", message: "Invalid dependency request." }, 400);
     }
     const options = body as Record<string, unknown>;
+    if (options.approveCanonicalRuntimeCutover !== undefined) {
+      // Owner-authorized, explicit operation; cannot combine with automatic repair,
+      // browser-supplied dependencies or arbitrary source/command options.
+      if (options.approveCanonicalRuntimeCutover !== true || options.reconcileExisting !== true ||
+          !Number.isSafeInteger(options.baseVersion) || (options.baseVersion as number) < 1 ||
+          Object.keys(options).some(k => !["approveCanonicalRuntimeCutover","reconcileExisting","baseVersion"].includes(k))) {
+        return json(requestId,{ok:false,code:"BUILD_PREPARATION_INVALID"},400);
+      }
+
+      cutoverPhase = "bootstrap";
+      const cutoverEvidence = (event: string, evidence: Record<string,unknown> = {}) => {
+        console.info("[ZOE-CANONICAL-CUTOVER]", JSON.stringify({requestId,event,phase:cutoverPhase,baseVersion:options.baseVersion,...evidence}));
+      };
+      cutoverEvidence("started");
+      const result = await bootstrapOwnedBuildProjectDependencyLock({
+        reconcileExisting:true,expectedSourceVersion:options.baseVersion as number,
+        access,buildProjectId,actorKey,
+        reader:createPrismaBuildProjectReader(prisma),
+        writer:createPrismaBuildProjectSourceWriter(prisma, {}, "canonical-cutover"),
+        execute:executeTrustedDependencyLockBootstrapAtRunner,
+        nodeId:crypto.randomUUID(),now:Date.now(),
+        canonicalRuntimeCutover:{verify:async candidate => {
+          cutoverPhase="prepare";
+          if (!candidate.specification) {cutoverEvidence("verification-rejected",{kind:"missing-specification"});cutoverPhase="verify-failed";return false;}
+          try {
+            const request=createRegisteredWorkerVerificationJob({workspace:candidate.workspace,
+              specification:candidate.specification,sourceVersion:candidate.sourceVersion,buildProjectId:candidate.buildProjectId});
+            cutoverPhase="execute";
+            cutoverEvidence("verification-dispatched");
+            const execution=await executeTrustedProductionBuildAtRunner({actorKey:candidate.actorKey,request,requestId});
+            cutoverPhase="receipt";
+            const receipt=verifyTanstackWorkerBuildReceipt({request,execution,inspectBinaryAssets:true,requirePublicBinaryAssets:true,
+              requireRuntimeReceipt:true,requireBrowserReceipt:true,
+              requireDetachedSnapshot:requiresDetachedWorkerTransport(request)});
+            cutoverEvidence("verified-receipt",{runtime:cutoverSmokeEvidence(receipt.runtimeSmoke),runtimeDependencies:!!receipt.runtimeDependencies});
+            cutoverPhase=receipt.runtimeSmoke?.state === "passed"?"save":"verify-failed";
+            return receipt.runtimeSmoke?.state === "passed";
+          } catch (error) {
+            cutoverEvidence("verification-rejected",cutoverFailureEvidence(error));
+            cutoverPhase="verify-failed";
+            return false;
+          }
+        }},
+      });
+      if (!result) return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+      cutoverEvidence("saved",{sourceVersion:result.source.sourceVersion});
+      return json(requestId,{ok:true,bootstrap:result});
+    }
     const reconcileExisting = options.reconcileExisting === true;
     const approveRestoredDependencyRepair = options.approveRestoredDependencyRepair === true;
     const autoRestoreRequested = options.autoRestoreDependencies === true;
@@ -343,6 +423,10 @@ export async function POST(
       bootstrap: result,
     });
   } catch (error) {
+    if (cutoverPhase !== null) {
+      console.info("[ZOE-CANONICAL-CUTOVER]",JSON.stringify({requestId,event:"stopped",phase:cutoverPhase,
+        ...(error instanceof BuildSourceConflictError?{kind:"source-conflict"}:cutoverFailureEvidence(error))}));
+    }
     // P2028 "Unable to start a transaction" means Prisma could not obtain a
     // PostgreSQL transaction connection in time. This is transient service
     // contention, not a corrupt history lock or a runner bootstrap failure.

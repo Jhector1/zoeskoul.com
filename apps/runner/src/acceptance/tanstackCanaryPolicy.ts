@@ -26,18 +26,17 @@ const PINNED_DEPENDENCIES = {
     "react-dom": "19.2.3",
   },
   devDependencies: {
-    "@cloudflare/vite-plugin": "1.64.0",
+    "@types/node": "20.19.37",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.4",
     typescript: "6.0.3",
     vite: "8.1.5",
-    wrangler: "4.156.1",
   },
 } as const;
 
 const REQUIRED_FILES = [
-  "package.json", "vite.config.ts", "wrangler.jsonc", "tsconfig.json",
+  "package.json", "vite.config.ts", "tsconfig.json",
   "src/router.tsx", "src/routes/__root.tsx", "src/routes/index.tsx",
   "src/routes/about.tsx", "src/routes/api.health.ts",
   "src/functions/siteInfo.functions.ts", "src/server/siteInfo.server.ts",

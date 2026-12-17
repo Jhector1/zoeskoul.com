@@ -26,7 +26,7 @@ const SIG_HEADER = "x-zoebuild-buyer-ip-signature";
 
 export function trustedCommerceBuyerIpFromRequest(
   request: Request,
-  options: Readonly<{ signingKey?: string; nowMs?: number }> = {},
+  options: Readonly<{ signingKey?: string; nowMs?: number; trustedOriginalPathname?: string }> = {},
 ): VerifiedCommerceBuyerIp | null {
   const key = options.signingKey ?? process.env.ZOEBUILD_BUYER_IP_SIGNING_KEY;
   // Short or missing secrets cannot establish trusted client identity.
@@ -42,7 +42,8 @@ export function trustedCommerceBuyerIpFromRequest(
       Math.abs(Math.floor(nowMs / 1000) - seconds) > WINDOW_SECONDS) return null;
   let pathname: string;
   try {
-    pathname = new URL(request.url).pathname;
+    pathname = options.trustedOriginalPathname ?? new URL(request.url).pathname;
+    if (!pathname.startsWith("/") || pathname.startsWith("//") || /[?#\r\n\\]/.test(pathname)) return null;
   } catch {
     return null;
   }

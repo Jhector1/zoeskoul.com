@@ -14,7 +14,8 @@ vi.mock("@zoeskoul/platform-server/security/ratelimit",()=>({rateLimit:async()=>
 vi.mock("@/lib/build/zoeReactIsolatedBuild",()=>({verifyZoeReactCandidateAtRunner:async()=>{throw Error("UNEXPECTED_LEGACY_RUNNER_CALL");}}));
 // The project detail module also defines DELETE; unrelated deletion/Runner
 // exports are deliberately forbidden in these read/save route tests.
-vi.mock("@/lib/build/deleteOwnedBuildProject",()=>({deleteOwnedBuildProject:async()=>{throw Error("UNEXPECTED_PROJECT_DELETE");},preflightOwnedBuildProjectDeletion:async()=>{throw Error("UNEXPECTED_PROJECT_DELETE");},BuildProjectDeleteBlockedError:class extends Error{}}));
+vi.mock("@/lib/build/projectDeletionCommand",()=>({requestOwnedProjectDeletion:async()=>{throw Error("UNEXPECTED_PROJECT_DELETE");},readOwnedProjectDeletion:async()=>{throw Error("UNEXPECTED_PROJECT_DELETE_STATUS");}}));
+vi.mock("@/lib/build/deleteOwnedBuildProject",()=>({BuildProjectDeleteBlockedError:class extends Error{}}));
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:async()=>{throw Error("UNEXPECTED_RUNNER_AUTH");}}));
 vi.mock("@/lib/build/reactPreviewRunnerClient",()=>({drainTrustedReactProjectPreviewsAtRunner:async()=>{throw Error("UNEXPECTED_RUNNER_DRAIN");},releaseTrustedReactProjectPreviewDrainAtRunner:async()=>{throw Error("UNEXPECTED_RUNNER_DRAIN");}}));
 const mock = vi.hoisted(()=>({put:vi.fn<BuildMediaPrivateObjectStore["putIfAbsent"]>(),read:vi.fn<BuildMediaPrivateObjectStore["read"]>()}));
@@ -47,9 +48,8 @@ async function fixture(suffix:string){
   const buildProjectId=`ai4b4e2g_build_${suffix}`, codeProjectId=`ai4b4e2g_code_${suffix}`;
   const initial=JSON.parse(JSON.stringify(workspace()));
   await prisma.codeProject.create({data:{id:codeProjectId,ownerId:owner,title:"Isolated native upload rehearsal",language:"web",workspace:initial,currentVersion:1,entryPath:"index.tsx",activePath:"index.tsx"}});
-  await prisma.buildProject.create({data:{id:buildProjectId,codeProjectId}});
+  await prisma.buildProject.create({data:{id:buildProjectId,codeProjectId,stackId:"tanstack-start-v1"}});
   await prisma.codeProjectRevision.create({data:{projectId:codeProjectId,version:1,snapshot:initial,createdById:owner}});
-  vi.stubEnv("ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID",buildProjectId);
   return {buildProjectId,codeProjectId};
 }
 function save(id:string,baseVersion:number,ws:WorkspaceStateV2,userId=owner){
@@ -63,13 +63,14 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
   beforeAll(async()=>{
     const url=new URL(process.env.DATABASE_URL??"");
     const nonce=process.env.AI4B4E2E_TEST_NONCE??"";
-    if(url.hostname!=="127.0.0.1"||url.port!=="55432"||decodeURIComponent(url.pathname.slice(1))!==dbName||!/^[a-f0-9]{32}$/.test(nonce))throw Error("REHEARSAL_UNSAFE_URL");
+    const expectedPort=process.env.AI4B4E2E_TEST_PORT??"55432";
+    if(!/^5543[2-9]$/.test(expectedPort)||url.protocol!=="postgresql:"||url.hostname!=="127.0.0.1"||url.port!==expectedPort||decodeURIComponent(url.pathname.slice(1))!==dbName||!/^[a-f0-9]{32}$/.test(nonce))throw Error("REHEARSAL_UNSAFE_URL");
     ({prisma}=await import("@zoeskoul/platform-server/prisma"));
-    const actual=await prisma.$queryRaw<Array<{database:string;standby:boolean}>>`SELECT current_database()::text AS database, pg_is_in_recovery() AS standby`;
-    if(actual.length!==1||actual[0]?.database!==dbName||actual[0]?.standby!==false)throw Error("REHEARSAL_DATABASE_MISMATCH");
+    const actual=await prisma.$queryRaw<Array<{database:string;standby:boolean;port:number;address:string}>>`SELECT current_database()::text AS database, pg_is_in_recovery() AS standby, inet_server_port() AS port, host(inet_server_addr()) AS address`;
+    if(actual.length!==1||actual[0]?.database!==dbName||actual[0]?.standby!==false||actual[0]?.port!==Number(expectedPort)||actual[0]?.address!=="127.0.0.1")throw Error("REHEARSAL_DATABASE_MISMATCH");
     const guard=await prisma.$queryRaw<Array<{nonce:string}>>`SELECT "nonce" FROM "__ai4b4e2e_guard" LIMIT 2`;
     if(guard.length!==1||guard[0]?.nonce!==nonce)throw Error("REHEARSAL_MARKER_MISMATCH");
-    await prisma.$executeRaw`INSERT INTO "User"("id") VALUES (${owner}),(${other})`;
+    await prisma.user.createMany({data:[{id:owner},{id:other}]});
     ({createPrismaBuildProjectSourceWriter:writer}=await import("./saveBuildProjectSource"));
     ({createPrismaBuildProjectReader:reader}=await import("./readBuildProjects"));
     ({saveBuildProjectSourceCommand:saveCommand,getBuildProjectCommand:getCommand}=await import("@zoeskoul/build-application"));
@@ -78,7 +79,6 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
   },20000);
   afterAll(async()=>{if(prisma)await prisma.$disconnect();});
   beforeEach(()=>{
-    vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","1");vi.stubEnv("ZOEBUILD_MANAGED_R2_WRITES","1");
     objects.clear();mock.put.mockReset();mock.read.mockReset();
     mock.put.mockImplementation(async request=>{
       const intent=await prisma.buildManagedBinaryUploadIntent.findUnique({where:{objectKey:request.key}});
@@ -94,8 +94,6 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const f=await fixture("general_a"), g=await fixture("general_b");
     await prisma.buildProject.updateMany({where:{id:{in:[f.buildProjectId,g.buildProjectId]}},data:{stackId:"tanstack-start-v1"}});
     await prisma.codeProject.update({where:{id:g.codeProjectId},data:{ownerId:other}});
-    vi.stubEnv("ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID","");
-    vi.stubEnv("ZOEBUILD_MANAGED_R2_GENERAL_WRITES","1");
     await expect(save(f.buildProjectId,1,workspace(red),other)).resolves.toBeNull();
     expect(mock.put).not.toHaveBeenCalled();
     const a=await save(f.buildProjectId,1,workspace(red),owner);
@@ -108,8 +106,10 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     await save(f.buildProjectId,2,workspace(red,"renamed.png"),owner);
     expect(mock.put).toHaveBeenCalledTimes(2);
     vi.stubEnv("ZOEBUILD_MANAGED_R2_GENERAL_WRITES","0");
-    await expect(save(f.buildProjectId,3,workspace(blue),owner)).rejects.toThrow("Managed project writes are disabled");
-    expect((await head(f.codeProjectId)).currentVersion).toBe(3);
+    await expect(save(f.buildProjectId,3,workspace(blue),owner)).resolves.toMatchObject({sourceVersion:4,changed:true});
+    expect((await head(f.codeProjectId)).currentVersion).toBe(4);
+    expect(imageData((await get(f.buildProjectId,owner))?.workspace)).toBe(blue);
+    expect(mock.put).toHaveBeenCalledTimes(3);
   },20000);
   it("uploads a decodable native PNG, atomically saves source and restores bytes through the central loader",async()=>{
     const f=await fixture("upload");
@@ -152,16 +152,24 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const f=await fixture("corrupt");await save(f.buildProjectId,1,workspace(red));
     mock.read.mockResolvedValueOnce(Uint8Array.of(1,2,3));await expect(get(f.buildProjectId)).rejects.toThrow("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
   });
-  it("leaves normal selected legacy writes inline when gates are off",async()=>{
-    const f=await fixture("legacy");vi.stubEnv("ZOEBUILD_MANAGED_R2_WRITES","0");vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","0");
-    await save(f.buildProjectId,1,workspace(red));expect(mock.put).not.toHaveBeenCalled();expect(mock.read).not.toHaveBeenCalled();
-    expect(JSON.stringify((await head(f.codeProjectId)).workspace)).toContain(red);expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(red);
-    expect(await prisma.buildManagedBinaryRevision.count({where:{buildProjectId:f.buildProjectId}})).toBe(0);
+  it("externalizes eligible native PNGs even when retired write and read flags are off",async()=>{
+    const f=await fixture("canonical_flags");
+    vi.stubEnv("ZOEBUILD_MANAGED_R2_WRITES","0");vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","0");
+    await expect(save(f.buildProjectId,1,workspace(red))).resolves.toMatchObject({sourceVersion:2,changed:true});
+    expect(mock.put).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify((await head(f.codeProjectId)).workspace)).not.toContain(red);
+    expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(red);
+    expect(await prisma.buildManagedBinaryRevision.count({where:{buildProjectId:f.buildProjectId}})).toBe(1);
   });
-  it("rejects a wrong disposable-database nonce before staging",async()=>{
-    const f=await fixture("marker");vi.stubEnv("AI4B4E2E_TEST_NONCE","0".repeat(32));
-    await expect(save(f.buildProjectId,1,workspace(red))).rejects.toThrow("MANAGED_PILOT_DATABASE_MARKER_INVALID");
+  it("rejects a nonprivate or unsupported project before staging managed bytes",async()=>{
+    const f=await fixture("scope");
+    await prisma.buildProject.update({where:{id:f.buildProjectId},data:{stackId:null}});
+    await expect(save(f.buildProjectId,1,workspace(red))).rejects.toThrow("Managed catalog project scope is not eligible");
+    await prisma.buildProject.update({where:{id:f.buildProjectId},data:{stackId:"tanstack-start-v1"}});
+    await prisma.codeProject.update({where:{id:f.codeProjectId},data:{shareToken:"ai4b4e2g_untrusted_share"}});
+    await expect(save(f.buildProjectId,1,workspace(red))).rejects.toThrow("Managed catalog project scope is not eligible");
     expect(mock.put).not.toHaveBeenCalled();expect((await head(f.codeProjectId)).currentVersion).toBe(1);
+    expect(await prisma.buildManagedBinaryUploadIntent.count({where:{buildProjectId:f.buildProjectId}})).toBe(0);
   });
   it("rejects a mismatching native PNG checksum before any R2 write or journal entry",async()=>{
     const f=await fixture("checksum");const bad=workspace(red);
@@ -172,19 +180,19 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect(mock.put).not.toHaveBeenCalled();expect((await head(f.codeProjectId)).currentVersion).toBe(1);
     expect(await prisma.buildManagedBinaryUploadIntent.count({where:{buildProjectId:f.buildProjectId}})).toBe(0);
   });
-  it("refuses raw managed reads and legacy writes when the flags are turned off",async()=>{
+  it("keeps canonical managed reads and writes active despite retired flags",async()=>{
     const f=await fixture("flags_off");await save(f.buildProjectId,1,workspace(red));
     const hydrated=(await get(f.buildProjectId))!.workspace;
-    const before=await head(f.codeProjectId);
     vi.stubEnv("ZOEBUILD_MANAGED_R2_WRITES","0");vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","0");
+    vi.stubEnv("ZOEBUILD_MANAGED_R2_GENERAL_WRITES","0");
+    vi.stubEnv("ZOEBUILD_MANAGED_R2_PILOT_PROJECT_ID","unrelated_project");
     mock.put.mockClear();mock.read.mockClear();
-    await expect(get(f.buildProjectId)).rejects.toThrow("MANAGED_READ_DISABLED_FOR_SAVED_REVISION");
-    await expect(save(f.buildProjectId,2,workspace(blue))).rejects.toThrow("Managed project writes are disabled");
-    expect(await head(f.codeProjectId)).toEqual(before);
-    expect(mock.put).not.toHaveBeenCalled();expect(mock.read).not.toHaveBeenCalled();
-    vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","1");
     expect((await get(f.buildProjectId))?.workspace).toEqual(hydrated);
-    await expect(save(f.buildProjectId,2,workspace(blue))).rejects.toThrow("Managed project writes are disabled");
+    expect(mock.read).toHaveBeenCalled();
+    await expect(save(f.buildProjectId,2,workspace(blue))).resolves.toMatchObject({sourceVersion:3,changed:true});
+    expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(blue);
+    expect(JSON.stringify((await head(f.codeProjectId)).workspace)).not.toContain(blue);
+    expect(mock.put).toHaveBeenCalledTimes(1);
   });
   it("never falls back to a stripped head when a durable history marker has no manifest",async()=>{
     const f=await fixture("missing_manifest");
@@ -192,8 +200,10 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     await expect(get(f.buildProjectId)).rejects.toThrow("MANAGED_DB_MARKED_MANIFEST_MISSING");
     expect(mock.read).not.toHaveBeenCalled();expect(mock.put).not.toHaveBeenCalled();
     vi.stubEnv("ZOEBUILD_MANAGED_R2_READS","0");vi.stubEnv("ZOEBUILD_MANAGED_R2_WRITES","0");
-    await expect(get(f.buildProjectId)).rejects.toThrow("MANAGED_READ_DISABLED_FOR_SAVED_REVISION");
-    await expect(save(f.buildProjectId,1,workspace(red))).rejects.toThrow("Managed project writes are disabled");
+    await expect(get(f.buildProjectId)).rejects.toThrow("MANAGED_DB_MARKED_MANIFEST_MISSING");
+    await expect(save(f.buildProjectId,1,workspace(red))).rejects.toThrow("MANAGED_DB_MARKED_MANIFEST_MISSING");
+    expect((await head(f.codeProjectId)).currentVersion).toBe(1);
+    expect(mock.put).not.toHaveBeenCalled();expect(mock.read).not.toHaveBeenCalled();
   });
   it("persists automatic dependency preparation without reuploading PNGs or moving visible history",async()=>{
     const f=await fixture("auto_deps");const initial=workspace(red);
@@ -246,16 +256,16 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     const f=await fixture("restore_png");
     await prisma.buildProject.update({where:{id:f.buildProjectId},data:{stackId:"tanstack-start-v1"}});
     await save(f.buildProjectId,1,workspace(red));await save(f.buildProjectId,2,workspace(blue,"next.png"));
-    const {restorePilotManagedBinaryHistory:restore}=await import("./managedBinaryPilotSourceWriter");
+    const {restoreManagedBinaryHistory:restore}=await import("./managedBinarySourceWriter");
     const {MANAGED_INTERNAL_HISTORY_NOTES,MANAGED_HISTORY_RESTORE_NOTE}=await import("./prismaManagedBinaryPort");
     const {activeSavedHistoryVersion}=await import("./activeSavedHistoryVersion");
     const args={ownerId:owner,buildProjectId:f.buildProjectId,expectedVersion:3,restoreVersion:2};
     mock.read.mockClear();expect(await restore(prisma,{...args,ownerId:other})).toBeNull();expect(mock.read).not.toHaveBeenCalled();
     await expect(restore(prisma,{...args,expectedVersion:2,restoreVersion:1})).rejects.toThrow("MANAGED_HISTORY_RESTORE_STALE");
-    await prisma.$executeRaw`INSERT INTO "BuildRun" (id,"buildProjectId",status) VALUES ('ai4b4l_active_run',${f.buildProjectId},'running')`;
+    await prisma.buildRun.create({data:{id:"ai4b4l_active_run",buildProjectId:f.buildProjectId,operation:"ai_edit",status:"running"}});
     await expect(restore(prisma,args)).rejects.toThrow("MANAGED_HISTORY_ACTIVE_OPERATION");
     expect((await head(f.codeProjectId)).currentVersion).toBe(3);
-    await prisma.$executeRaw`DELETE FROM "BuildRun" WHERE id='ai4b4l_active_run' AND "buildProjectId"=${f.buildProjectId}`;
+    await prisma.buildRun.deleteMany({where:{id:"ai4b4l_active_run",buildProjectId:f.buildProjectId}});
     expect(await restore(prisma,args)).toEqual({sourceVersion:4,changed:true});
     expect(mock.put).toHaveBeenCalledTimes(2);
     const row=await head(f.codeProjectId);expect(activeSavedHistoryVersion(4,row.meta)).toBe(2);expect(JSON.stringify(row.workspace)).not.toContain(red);
@@ -270,7 +280,7 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
   it("fails closed on missing restore objects and unsupported legacy targets",async()=>{
     const f=await fixture("restore_bad");await prisma.buildProject.update({where:{id:f.buildProjectId},data:{stackId:"tanstack-start-v1"}});
     await save(f.buildProjectId,1,workspace(red));await save(f.buildProjectId,2,workspace(blue));
-    const {restorePilotManagedBinaryHistory:restore}=await import("./managedBinaryPilotSourceWriter");
+    const {restoreManagedBinaryHistory:restore}=await import("./managedBinarySourceWriter");
     const args={ownerId:owner,buildProjectId:f.buildProjectId,expectedVersion:3,restoreVersion:2};
     await expect(restore(prisma,{...args,restoreVersion:1})).rejects.toThrow("MANAGED_HISTORY_RESTORE_MANAGED_ONLY");
     mock.read.mockImplementation(async()=>null);

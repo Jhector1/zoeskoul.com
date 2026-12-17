@@ -1,9 +1,33 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+// Exercise the actual admission predicate without touching the host's operator marker.
+const admission = vi.hoisted(() => ({ marker: "", directory: "" }));
+vi.mock("./zoebuildPreviewAdmission.js", async (original) => {
+  const actual = await original<typeof import("./zoebuildPreviewAdmission.js")>();
+  return { ...actual, assertZoebuildPreviewAdmissionOpen: () => {
+    if (!admission.marker) throw new actual.ZoebuildPreviewMaintenanceError();
+    actual.assertZoebuildPreviewAdmissionOpen(admission.marker);
+  } };
+});
+beforeEach(() => {
+  vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_DOMAIN","localhost");
+  admission.directory = mkdtempSync(join(tmpdir(), "zoebuild-test-admission-"));
+  admission.marker = join(admission.directory, "open");
+  writeFileSync(admission.marker, "", { mode: 0o600, flag: "wx" });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  if (admission.directory) rmSync(admission.directory, { recursive: true, force: true });
+  admission.marker = admission.directory = "";
+});
 // Avoid connecting to Docker in reattachment tests: readiness probes are
 // separately covered by the preview transport tests.
 vi.mock("./tanstackPreviewDockerTransport.js", () => ({
-  fetchTanstackHttpInsideSandbox: vi.fn(async () => ({
-    status:200,headers:{"content-type":"text/html"},bodyBase64:"",
+  fetchTanstackHttpInsideSandbox: vi.fn(),
+  fetchNativeApplicationHttpInsideSandbox: vi.fn(async () => ({
+    status:200,headers:{"content-type":"text/html"},bodyBase64:Buffer.from("<html><head></head><body>OK</body></html>").toString("base64"),setCookies:[],
   })),
   retireTanstackHttpWorker:vi.fn(async()=>undefined),
 }));
@@ -11,8 +35,12 @@ import { randomUUID } from "node:crypto";
 import { env } from "../../lib/env.js";
 import { PROJECT_DEPENDENCY_APPROVAL_PATH } from "@zoeskoul/build-preparation";
 import { createTanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
-import { fetchTanstackHttpInsideSandbox } from "./tanstackPreviewDockerTransport.js";
+import { fetchNativeApplicationHttpInsideSandbox } from "./tanstackPreviewDockerTransport.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
+import { sharedPreviewStartCoordinator,sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
+import { previewObservability } from "./previewObservability.js";
+import { unlinkSync } from "node:fs";
+import { trustedTanstackDevelopmentSources } from "./tanstackDevelopmentSourceStore.js";
 import { trustedTanstackDevelopmentWorkspaces } from "./tanstackDevelopmentWorkspaceStore.js";
 import { startAdmittedTanstackPreview, startAdmittedTanstackDevelopmentPreview,
   fetchAdmittedTanstackPreview, fetchOwnedTanstackPreview,
@@ -24,6 +52,14 @@ const request = { operation:"production-build" as const, protocolVersion:1 as co
   files:[{path:"package.json",content:"{}"}] };
 const identity = { sourceFingerprint:"source-7", dependencyFingerprint:"deps",
   runtimeImageId:`sha256:${"c".repeat(64)}`,fingerprint:"fp-7" };
+// Health now checks the exact admitted source before probing the sandbox.
+// Keep the deliberately incomplete request above for non-reattachment tests.
+const healthySource = {...request,files:[
+  {path:"package.json",content:"{}"},
+  {path:"pnpm-lock.yaml",content:"lockfileVersion: 9.0"},
+  {path:PROJECT_DEPENDENCY_APPROVAL_PATH,content:"approved"},
+]};
+const healthyIdentity = createTanstackPreviewIdentity(healthySource,identity.runtimeImageId);
 const page = {status:200,headers:{"content-type":"text/html"},bodyBase64:Buffer.from("<html><head></head><body>ready</body></html>").toString("base64")};
 function makeDriver() {
   const id = randomUUID();
@@ -132,46 +168,57 @@ describe("Phase 4D readiness and non-destructive development startup", () => {
   });
   it("immutable fallback cannot destroy a healthy development lease",async()=>{
     const developmentDriver=makeDriver();
-    const development=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
-      authorize:async()=>undefined,driverFactory:()=>developmentDriver.driver});
-    const fallbackDriver=makeDriver();
-    await expect(startAdmittedTanstackPreview({ownerKey:"actor",request,identity,
-      authorize:async()=>undefined,driverFactory:()=>fallbackDriver.driver}))
+    const input={ownerKey:"actor",request:healthySource,identity:healthyIdentity,
+      authorize:async()=>undefined};
+    const development=await startAdmittedTanstackDevelopmentPreview({...input,
+      driverFactory:()=>developmentDriver.driver});
+    const lease=sharedFullStackPreviews.get(development.previewId)!;
+    expect(trustedTanstackDevelopmentSources.resolve(lease)).toEqual(healthySource);
+    const fallbackFactory=vi.fn(()=>makeDriver().driver);
+    vi.mocked(fetchNativeApplicationHttpInsideSandbox).mockClear();
+    await expect(startAdmittedTanstackPreview({...input,driverFactory:fallbackFactory}))
       .rejects.toThrow("Healthy development preview owns");
+    expect(vi.mocked(fetchNativeApplicationHttpInsideSandbox)).toHaveBeenCalledOnce();
     expect(sharedFullStackPreviews.get(development.previewId)?.mode).toBe("development");
+    expect(sharedFullStackPreviews.count()).toBe(1);
     expect(developmentDriver.destroy).not.toHaveBeenCalled();
-    expect(fallbackDriver.destroy).not.toHaveBeenCalled();
+    expect(fallbackFactory).not.toHaveBeenCalled();
   });
   it("settles an incremental update before judging development health",async()=>{
     const developmentDriver=makeDriver();
-    const development=await startAdmittedTanstackDevelopmentPreview({ownerKey:"actor",request,identity,
-      authorize:async()=>undefined,driverFactory:()=>developmentDriver.driver});
+    const input={ownerKey:"actor",request:healthySource,identity:healthyIdentity,
+      authorize:async()=>undefined};
+    const development=await startAdmittedTanstackDevelopmentPreview({...input,
+      driverFactory:()=>developmentDriver.driver});
+    expect(trustedTanstackDevelopmentSources.resolve(sharedFullStackPreviews.get(development.previewId)!)).toEqual(healthySource);
     let release!:()=>void;
     const update=sharedFullStackPreviews.withDevelopmentUpdate(development.previewId,async()=>
       new Promise<void>(resolve=>{release=resolve;}));
     await vi.waitFor(()=>expect(release).toBeTypeOf("function"));
-    vi.mocked(fetchTanstackHttpInsideSandbox).mockClear();
-    const fallback=startAdmittedTanstackPreview({ownerKey:"actor",request,identity,
-      authorize:async()=>undefined,driverFactory:()=>makeDriver().driver});
-    await Promise.resolve();
-    const healthChecksBeforeSettle=vi.mocked(fetchTanstackHttpInsideSandbox).mock.calls.length;
-    const destroysBeforeSettle=developmentDriver.destroy.mock.calls.length;
-    release();await update;
-    await expect(fallback).rejects.toThrow("Healthy development preview owns");
-    expect(healthChecksBeforeSettle).toBe(0);
-    expect(destroysBeforeSettle).toBe(0);
+    vi.mocked(fetchNativeApplicationHttpInsideSandbox).mockClear();
+    const fallbackFactory=vi.fn(()=>makeDriver().driver);
+    const authorize=vi.fn(async()=>undefined);
+    const fallback=startAdmittedTanstackPreview({...input,authorize,driverFactory:fallbackFactory});
+    const rejection=expect(fallback).rejects.toThrow("Healthy development preview owns");
+    try {
+      await vi.waitFor(()=>expect(authorize).toHaveBeenCalledOnce());
+      expect(vi.mocked(fetchNativeApplicationHttpInsideSandbox)).not.toHaveBeenCalled();
+      expect(developmentDriver.destroy).not.toHaveBeenCalled();
+      expect(fallbackFactory).not.toHaveBeenCalled();
+    } finally { release(); await update; }
+    await rejection;
+    expect(vi.mocked(fetchNativeApplicationHttpInsideSandbox)).toHaveBeenCalledOnce();
+    expect(sharedFullStackPreviews.get(development.previewId)?.mode).toBe("development");
+    expect(sharedFullStackPreviews.count()).toBe(1);
     expect(developmentDriver.destroy).not.toHaveBeenCalled();
+    expect(fallbackFactory).not.toHaveBeenCalled();
   });
 });
 
 
 describe("Phase 4F5H3 authorized development lease reattachment",()=>{
-  const source={...request,files:[
-    {path:"package.json",content:"{}"},
-    {path:"pnpm-lock.yaml",content:"lockfileVersion: 9.0"},
-    {path:PROJECT_DEPENDENCY_APPROVAL_PATH,content:"approved"},
-  ]};
-  const exactIdentity=createTanstackPreviewIdentity(source,`sha256:${"c".repeat(64)}`);
+  const source=healthySource;
+  const exactIdentity=healthyIdentity;
   it("reuses an exact authorized live lease without launching a second container",async()=>{
     const firstDriver=makeDriver();
     const authorize=vi.fn(async()=>undefined);
@@ -241,5 +288,72 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
       .rejects.toThrow("stale");
     expect(sharedFullStackPreviews.get(first.previewId)?.sourceVersion).toBe(newer.sourceVersion);
     expect(d.destroy).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("GEN12K6 exact ready lease bypasses unrelated cold-start queue",()=>{
+  const inputFor=()=>({ownerKey:"actor",request:healthySource,identity:healthyIdentity,
+    authorize:vi.fn(async()=>undefined),driverFactory:vi.fn(()=>makeDriver().driver)});
+  async function holdQueue() {
+    let release!:()=>void;
+    const blocked=sharedPreviewStartCoordinator.run(()=>new Promise<void>(resolve=>{release=resolve;}));
+    await vi.waitFor(()=>expect(release).toBeTypeOf("function"));
+    return async()=>{release();await blocked;};
+  }
+  it("reattaches an exact ready lease with fresh authority and health without entering the blocked queue",async()=>{
+    const input=inputFor();const first=await startAdmittedTanstackDevelopmentPreview(input);
+    input.authorize.mockClear();input.driverFactory.mockClear();
+    vi.mocked(fetchNativeApplicationHttpInsideSandbox).mockClear();
+    const finish=await holdQueue();const telemetry=previewObservability.beginNativeStartup();
+    let completed=false;
+    const pending=startAdmittedTanstackDevelopmentPreview({...input,telemetry}).then(value=>{completed=true;return value;});
+    // Attach a rejection handler immediately; a regression must not leave the
+    // queue occupied for its full production wait budget.
+    void pending.catch(()=>undefined);
+    try {
+      await vi.waitFor(()=>expect(completed).toBe(true));
+      expect(await pending).toEqual(first);
+      expect(input.authorize).toHaveBeenCalledTimes(2);
+      expect(fetchNativeApplicationHttpInsideSandbox).toHaveBeenCalledOnce();
+      expect(input.driverFactory).not.toHaveBeenCalled();
+      expect(sharedPreviewStartCoordinator.snapshot().waiting).toBe(0);
+      expect(telemetry.snapshot().stages.queue_wait).toEqual({outcome:"skipped",reason:"cache_hit"});
+    } finally {telemetry.finish(completed?"ok":"error");await finish();await pending.catch(()=>undefined);}
+  });
+  it("never bypasses the queue for a changed revision",async()=>{
+    const input=inputFor();await startAdmittedTanstackDevelopmentPreview(input);
+    const next={...healthySource,sourceVersion:healthySource.sourceVersion+1};
+    const finish=await holdQueue();
+    const pending=startAdmittedTanstackDevelopmentPreview({...input,request:next,identity:createTanstackPreviewIdentity(next,healthyIdentity.runtimeImageId)});
+    try {await vi.waitFor(()=>expect(sharedPreviewStartCoordinator.snapshot().waiting).toBe(1));}
+    finally {await finish();await pending;}
+  });
+  it("rejects a project drain before probing even a ready lease",async()=>{
+    const input=inputFor();const first=await startAdmittedTanstackDevelopmentPreview(input);
+    const drain=sharedPreviewProjectDrains.beginDrain(input.ownerKey,input.request.buildProjectId);
+    const finish=await holdQueue();input.authorize.mockClear();
+    try {
+      await expect(startAdmittedTanstackDevelopmentPreview(input)).rejects.toThrow("Project deletion in progress");
+      expect(input.authorize).not.toHaveBeenCalled();
+      expect(sharedFullStackPreviews.get(first.previewId)).not.toBeNull();
+    } finally {sharedPreviewProjectDrains.releaseDrain(input.ownerKey,input.request.buildProjectId,drain);await finish();}
+  });
+  it("denies a ready reattachment if maintenance closes during the final authority check",async()=>{
+    const input=inputFor();const first=await startAdmittedTanstackDevelopmentPreview(input);
+    const finish=await holdQueue();let calls=0;
+    try {
+      await expect(startAdmittedTanstackDevelopmentPreview({...input,authorize:async()=>{if(++calls===2)unlinkSync(admission.marker);}})).rejects.toThrow();
+      expect(calls).toBe(2);expect(sharedFullStackPreviews.get(first.previewId)).not.toBeNull();
+    } finally {await finish();}
+  });
+  it("never releases a lease that closes during the final authority check",async()=>{
+    const input=inputFor();const first=await startAdmittedTanstackDevelopmentPreview(input);
+    const finish=await holdQueue();let calls=0;
+    try {
+      await expect(startAdmittedTanstackDevelopmentPreview({...input,authorize:async()=>{if(++calls===2)await sharedFullStackPreviews.close(first.previewId);}})).rejects.toThrow("identity changed");
+      expect(calls).toBe(2);expect(sharedFullStackPreviews.get(first.previewId)).toBeNull();
+      expect(input.driverFactory).toHaveBeenCalledOnce();
+    } finally {await finish();}
   });
 });

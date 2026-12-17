@@ -12,10 +12,12 @@ describe("TanStack-only Runner preview owner boundary", () => {
     for (const path of [
       'app.post("/build/previews/operations/start"',
       'app.post("/build/previews/:previewId/fetch"',
+      'app.post("/build/previews/:previewId/development-native-fetch"',
       'app.post("/build/previews/:previewId/cancel"',
       'app.post("/build/previews/:previewId/proxy-fetch"',
       'app.post("/build/previews/:previewId/resolve-capability"',
     ]) expect(guard).toBeLessThan(app.indexOf(path));
+    expect(app).not.toContain('/build/previews/:previewId/development-fetch');
   });
 
   it("authenticates owner fetch and cancel with no legacy runtime fallback", () => {

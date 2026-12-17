@@ -164,3 +164,24 @@ describe("detached inventory transition policy",()=>{
     expect(assess({lease:currentLease,previous:prior,next:{...next,binaryFiles:[{...video,data:"Yg==",checksum:`sha256:${"b".repeat(64)}`}]}}).action).toBe("restart");
   });
 });
+
+it("restarts database-bearing revisions without changing stateless HMR or ownership",()=>{
+  const prisma={path:"prisma/schema.prisma",content:"schema"};
+  const prior={...previous,files:[...previous.files,prisma]};
+  const updated={...next,files:[...next.files,prisma]};
+  const currentLease={...lease,identity:createTanstackPreviewIdentity(prior,runtimeImageId)};
+  expect(assess({lease:currentLease,previous:prior,next:updated})).toMatchObject({action:"restart",reason:"database_revision_changed",expectedSourceVersion:8,nextSourceVersion:9});
+  expect(assess()).toMatchObject({action:"live_candidate",reason:"eligible_source_change"});
+  expect(()=>assess({lease:currentLease,previous:prior,next:updated,actorKey:"actor-b"})).toThrow("Forbidden.");
+});
+
+it("admits only unchanged-schema database source edits with a trusted handover",()=>{
+ const prisma={path:"prisma/schema.prisma",content:"schema"};
+ const prior={...previous,files:[...previous.files,prisma]};
+ const currentLease={...lease,identity:createTanstackPreviewIdentity(prior,runtimeImageId)};
+ const updated={...next,files:[...next.files,prisma]};
+ const input={lease:currentLease,previous:prior,next:updated,databaseHandoverAvailable:true};
+ expect(assess(input)).toMatchObject({action:"live_candidate"});
+ expect(assess({...input,next:{...updated,files:[...next.files,{...prisma,content:"different"}]}})).toMatchObject({action:"restart"});
+ expect(assess({...input,next})).toMatchObject({action:"restart"});
+});

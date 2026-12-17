@@ -479,3 +479,13 @@ describe(
     });
   },
 );
+
+it("classifies only explicit count-only context refusals as safe context resize",async()=>{
+  const request={system:"s",user:"u",schemaName:"x"};
+  for(const status of [400,413]){
+    const transport=createOpenAiJsonTransport({model:"gpt-6-luna",apiKey:"unit",fetchImpl:async()=>({ok:false,status,text:async()=>status===413?"oversized":JSON.stringify({error:{code:"context_length_exceeded",message:"private"}})})});
+    await expect(transport.countInputTokens!(request)).rejects.toMatchObject({name:"AiJsonInputEnvelopeError",code:"AI_INPUT_PAYLOAD_TOO_LARGE"});
+  }
+  const unknown=createOpenAiJsonTransport({model:"gpt-6-luna",apiKey:"unit",fetchImpl:async()=>({ok:false,status:400,text:async()=>JSON.stringify({error:{code:"invalid_request_error"}})})});
+  await expect(unknown.countInputTokens!(request)).rejects.toThrow("AI_INPUT_COUNT_PROVIDER_FAILED_400");
+});

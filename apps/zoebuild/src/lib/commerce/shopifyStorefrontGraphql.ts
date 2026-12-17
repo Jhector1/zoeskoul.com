@@ -148,11 +148,11 @@ export function createShopifyStorefrontGraphql(options: ShopifyStorefrontGraphql
       }
       let payload: unknown;
       try {
-        const raw = await response.text();
-        if (Buffer.byteLength(raw, "utf8") > MAX_RESPONSE_BYTES) {
-          return fail("SHOPIFY_STOREFRONT_RESPONSE_INVALID");
-        }
-        payload = JSON.parse(raw);
+        if (!response.body) return fail("SHOPIFY_STOREFRONT_RESPONSE_INVALID");
+        const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
+        try { for (;;) {const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_RESPONSE_BYTES){await reader.cancel();return fail("SHOPIFY_STOREFRONT_RESPONSE_INVALID");}chunks.push(value);} }
+        finally {reader.releaseLock();}
+        payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         return fail("SHOPIFY_STOREFRONT_RESPONSE_INVALID");
       }

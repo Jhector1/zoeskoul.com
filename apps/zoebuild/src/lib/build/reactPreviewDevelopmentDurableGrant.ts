@@ -6,8 +6,8 @@ import { prisma } from "@zoeskoul/platform-server/prisma";
  * The same browser URL can survive renewals, but the lease cannot outlive its
  * absolute lifetime. Renewal requires the authenticated editor session.
  */
-export const DURABLE_PREVIEW_GRANT_IDLE_MS = 120_000;
-export const DURABLE_PREVIEW_GRANT_ABSOLUTE_MS = 30 * 60_000;
+export const DURABLE_PREVIEW_GRANT_IDLE_MS = 30 * 60_000;
+export const DURABLE_PREVIEW_GRANT_ABSOLUTE_MS = 12 * 60 * 60_000;
 export const DURABLE_PREVIEW_GRANT_PATTERN = /^dpg1\.[A-Za-z0-9_-]{43}$/;
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const PREVIEW=/^preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -99,7 +99,7 @@ export async function renewDurablePreviewGrant(token:string,identity:DurablePrev
   const digest=digestDurablePreviewGrant(token);
   const rows=await prisma.$queryRaw<DurablePreviewGrantRow[]>`
     UPDATE "BuildDevelopmentPreviewReadGrant"
-       SET "expiresAt"=LEAST("absoluteExpiresAt",NOW()+INTERVAL '120 seconds'), "updatedAt"=NOW()
+       SET "expiresAt"=LEAST("absoluteExpiresAt",NOW()+INTERVAL '30 minutes'), "updatedAt"=NOW()
      WHERE "id"=${digest} AND "userId"=${identity.userId}
        AND "buildProjectId"=${identity.buildProjectId} AND "previewId"=${identity.previewId}
        AND "sourceVersionFloor"<=${identity.sourceVersion}
@@ -107,6 +107,33 @@ export async function renewDurablePreviewGrant(token:string,identity:DurablePrev
      RETURNING "id", "userId", "buildProjectId", "previewId", "sourceVersionFloor", "expiresAt", "absoluteExpiresAt", "revokedAt"
   `;
   if (!validRow(rows[0],identity)) throw new DurablePreviewGrantError();
+}
+/** Native-origin application traffic refreshes only the idle fence. A module
+ * graph may contain hundreds of concurrent responses. Check the durable row
+ * on EVERY response, but avoid taking a write lock when its expiry is already
+ * within one minute of the exact renewal target. The DB clock, not local time
+ * or a cached authorization, determines the decision. Explicit editor renewal
+ * retains its original exact expiry semantics. A fresh touch can shorten the
+ * effective idle interval by at most one minute, never extend the absolute cap. */
+export async function touchDurablePreviewGrant(token:string,identity:DurablePreviewGrantIdentity):Promise<void> {
+  if (!identityValid(identity)) throw new DurablePreviewGrantError();
+  const digest=digestDurablePreviewGrant(token);
+  const rows=await prisma.$queryRaw<(DurablePreviewGrantRow & {renewalDue:boolean})[]>`
+    SELECT "id", "userId", "buildProjectId", "previewId", "sourceVersionFloor", "expiresAt", "absoluteExpiresAt", "revokedAt",
+           ("expiresAt" < LEAST("absoluteExpiresAt",NOW()+INTERVAL '29 minutes')) AS "renewalDue"
+      FROM "BuildDevelopmentPreviewReadGrant"
+      WHERE "id"=${digest} AND "userId"=${identity.userId}
+        AND "buildProjectId"=${identity.buildProjectId} AND "previewId"=${identity.previewId}
+        AND "sourceVersionFloor"<=${identity.sourceVersion}
+        AND "revokedAt" IS NULL AND "expiresAt">NOW() AND "absoluteExpiresAt">NOW()
+      LIMIT 1
+  `;
+  const row=rows[0];
+  if (!validRow(row,identity) || typeof row.renewalDue!=="boolean") throw new DurablePreviewGrantError();
+  // A due row is NOT permission to renew unconditionally. The existing atomic
+  // renewal rechecks revocation, all identity fields, the floor and both expiry
+  // fences. A concurrent revocation or expiry cannot be resurrected.
+  if (row.renewalDue) await renewDurablePreviewGrant(token,identity);
 }
 export async function revokeDurablePreviewGrants(identity:Readonly<{
   userId:string; buildProjectId:string; previewId:string;
@@ -117,5 +144,12 @@ export async function revokeDurablePreviewGrants(identity:Readonly<{
     UPDATE "BuildDevelopmentPreviewReadGrant" SET "revokedAt"=NOW(), "updatedAt"=NOW()
     WHERE "userId"=${identity.userId} AND "buildProjectId"=${identity.buildProjectId}
       AND "previewId"=${identity.previewId} AND "revokedAt" IS NULL
+  `;
+}
+export async function revokeDurablePreviewGrantToken(token:string):Promise<void> {
+  const id=digestDurablePreviewGrant(token);
+  await prisma.$executeRaw`
+    UPDATE "BuildDevelopmentPreviewReadGrant" SET "revokedAt"=NOW(),"updatedAt"=NOW()
+    WHERE "id"=${id} AND "revokedAt" IS NULL
   `;
 }

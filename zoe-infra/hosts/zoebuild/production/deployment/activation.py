@@ -1,0 +1,1078 @@
+"""Prepare a non-secret, immutable activation plan from a completed host run.
+No migration, service replacement, SSH change, or image removal is performed.
+"""
+import collections, copy, hashlib, ipaddress, json, os, pathlib, pwd, re, socket, stat, subprocess, sys, tarfile, tempfile, urllib.parse
+P=pathlib.Path
+WEB_PHASES={'stage-images','configuration','receiver-parity','catalog-status','candidate-commercial-configuration','worker-release-check','backup','health'}
+INFRA_PHASES={'stage-images','configuration','hosting-runtime-check','backup','health'}
+COMPONENTS={'zoebuild-web-zoebuild-1':'app','zoebuild-web-zoebuild-generation-worker-1':'app','zoebuild-web-zoebuild-private-authority-1':'app','zoebuild-web-zoebuild-ingress-signer-1':'signer','zoebuild-runner-runner-1':'runner'}
+def need(ok,msg):
+    if not ok:raise RuntimeError(msg)
+def canonical(x):return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
+def sha(x):return hashlib.sha256(x).hexdigest()
+def read(p):return json.loads(p.read_text())
+def safe_root(p,directory=False):
+    s=p.lstat();need(not p.is_symlink() and (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode)) and s.st_uid==0 and not s.st_mode&0o077,'UNSAFE_PREPARED_RUN_PATH')
+def check_state(s,role,id,revision):
+    expected=WEB_PHASES if role=='web' else INFRA_PHASES
+    need(s.get('role')==role and s.get('run_id')==id and s.get('release')==revision and s.get('status')=='prepared' and s.get('current')=='activation-not-authorized','PREPARED_JOURNAL_IDENTITY')
+    need(set(s.get('phases',{}))==expected and all(v.get('status')=='passed' for v in s['phases'].values()),'PREPARED_PHASES_INCOMPLETE')
+    need(isinstance(s['phases']['backup'].get('evidence'),str),'PREPARED_BACKUP_MISSING')
+def rewrite_control_keys(auth,old,new):
+    need(all(isinstance(x,str) and re.fullmatch(r'/opt/zoebuild-hosting-[a-f0-9]{16}',x) for x in (old,new)) and old!=new,'HOSTING_UPGRADE_CONTROLLER_SCOPE')
+    text=auth.decode('utf-8');seen=set();keys=set();result=[]
+    for line in text.splitlines(keepends=True):
+        if not line.strip() or line.lstrip().startswith('#'):
+            result.append(line);continue
+        # No extra permissions/options, unknown commands, duplicate roles or
+        # shared keys. Preserve byte-for-byte comments and newline formatting.
+        pattern=r'(restrict,command="/usr/bin/python3 -B '+re.escape(old)+r'/production_hosted_control[.]py (--ssh(?:-renewal)?)"|command="/usr/bin/python3 -B '+re.escape(old)+r'/production_hosted_control[.]py (--ssh(?:-renewal)?)",restrict)([ \t]+ssh-ed25519[ \t]+([A-Za-z0-9+/=_-]+)(?:[ \t]+[^\r\n]*)?)(\r?\n)?'
+        # Existing deployments may additionally restrict the worker key to
+        # one IPv4 source. Preserve that exact prefix; never accept a wildcard,
+        # address list, CIDR, arbitrary option, or remove the source restriction.
+        source=re.match(r'^from="([0-9.]+)",',line)
+        body=line
+        if source:
+            try:valid=str(ipaddress.IPv4Address(source.group(1)))==source.group(1)
+            except ValueError:valid=False
+            need(valid,'HOSTING_UPGRADE_SSH_SCOPE');body=line[source.end():]
+        match=re.fullmatch(pattern,body);need(match is not None,'HOSTING_UPGRADE_SSH_SCOPE')
+        role=match.group(2) or match.group(3);key=match.group(5)
+        need(source is None or role=='--ssh','HOSTING_UPGRADE_SSH_SCOPE')
+        need(role not in seen and key not in keys,'HOSTING_UPGRADE_SSH_DUPLICATE')
+        seen.add(role);keys.add(key);result.append(line.replace(old,new,1))
+    need('--ssh' in seen and seen<= {'--ssh','--ssh-renewal'},'HOSTING_UPGRADE_SSH_SCOPE')
+    return ''.join(result).encode('utf-8')
+
+
+def overlay(service,ref):return {'services':{service:{'image':ref,'pull_policy':'never'}}}
+def check_overlay(base,actual,service,ref):
+    wanted=copy.deepcopy(base);wanted['services'][service].update(image=ref,pull_policy='never')
+    need(wanted==actual,'COMPOSE_OVERLAY_CHANGED_UNRELATED_CONFIGURATION:'+service)
+def compose_json(c,cmd):
+    try:return json.loads(c.out(cmd+['--profile','*','config','--format','json']))
+    except (subprocess.SubprocessError,ValueError):raise RuntimeError('ACTIVATION_COMPOSE_RESOLUTION_FAILED') from None
+# Required private media configuration for routine application deployments.
+# Stable host/container paths are a storage contract, not release identities.
+MEDIA_STATE_ROOT=P('/var/lib/zoebuild-deploy')
+MEDIA_ROOT=MEDIA_STATE_ROOT/'media-secrets'
+MEDIA_FILE='zoebuild-media-r2.json'
+MEDIA_HOST=MEDIA_ROOT/MEDIA_FILE
+MEDIA_TARGET='/home/node/.zoeskoul/secrets/'+MEDIA_FILE
+MEDIA_UID=1000
+GEMINI_FILE='zoebuild-video-gemini.json'
+GEMINI_HOST=MEDIA_ROOT/GEMINI_FILE
+GEMINI_TARGET='/home/node/.zoeskoul/secrets/'+GEMINI_FILE
+GEMINI_SERVICES=('zoebuild','zoebuild-generation-worker')
+PUBLISH_FILE='zoebuild-publish-r2.json'
+PUBLISH_HOST=MEDIA_ROOT/PUBLISH_FILE
+PUBLISH_TARGET='/home/node/.zoeskoul/secrets/'+PUBLISH_FILE
+PUBLISH_SERVICES=('zoebuild-generation-worker',)
+DOMAIN_FILE='zoebuild-custom-domain.json'
+DOMAIN_HOST=MEDIA_ROOT/DOMAIN_FILE
+DOMAIN_TARGET='/home/node/.zoeskoul/secrets/'+DOMAIN_FILE
+DOMAIN_SERVICES=('zoebuild',)
+DATABASE_BROWSER_FILE='zoebuild-database-browser.json'
+DATABASE_BROWSER_HOST=MEDIA_ROOT/DATABASE_BROWSER_FILE
+DATABASE_BROWSER_TARGET='/home/node/.zoeskoul/secrets/'+DATABASE_BROWSER_FILE
+DATABASE_BROWSER_SERVICES=('zoebuild','zoebuild-private-authority')
+SECRET_KINDS=('r2','gemini','publish','custom-domain','database-browser')
+
+def secret_fields(kind):
+    need(kind in SECRET_KINDS,'MEDIA_SECRET_KIND')
+    if kind=='database-browser':return {'secret':r'[a-f0-9]{64}','url':r'https://[0-9.]+:33004/api/internal/build/preview-source-authority','caB64':r'[A-Za-z0-9+/]+={0,2}'}
+    if kind=='custom-domain':return {'zoneId':r'[a-f0-9]{32}','apiToken':r'[A-Za-z0-9._-]{20,512}'}
+    return MEDIA_FIELDS if kind in ('r2','publish') else {'apiKey':r'[A-Za-z0-9_.-]{20,512}'}
+MEDIA_FIELDS={'accountId':r'[0-9a-f]{32}','bucket':r'[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])','accessKeyId':r'[A-Za-z0-9]{16,128}','secretAccessKey':r'[A-Za-z0-9+/=_-]{16,256}'}
+
+def media_config(raw,kind="r2"):
+    fields=secret_fields(kind)
+    def unique(pairs):
+        out={}
+        for k,v in pairs:
+            need(k not in out,'MEDIA_SECRET_INVALID');out[k]=v
+        return out
+    need(0<len(raw)<=4096,'MEDIA_SECRET_SIZE')
+    try:v=json.loads(raw,object_pairs_hook=unique)
+    except (ValueError,UnicodeError):raise RuntimeError('MEDIA_SECRET_INVALID') from None
+    need(isinstance(v,dict) and set(v)==set(fields) and all(isinstance(v[k],str) and re.fullmatch(p,v[k]) for k,p in fields.items()),'MEDIA_SECRET_INVALID')
+    if kind=='database-browser':
+        import base64,ssl
+        ip=urllib.parse.urlsplit(v['url']).hostname
+        need(private_browser_address(ip),'DATABASE_BROWSER_PRIVATE_ADDRESS')
+        try:
+            ca=base64.b64decode(v['caB64'],validate=True)
+            need(base64.b64encode(ca).decode()==v['caB64'] and ca.count(b'-----BEGIN CERTIFICATE-----')==1 and b'PRIVATE KEY' not in ca,'DATABASE_BROWSER_CA')
+            ssl.create_default_context(cadata=ca.decode('ascii'))
+        except (ValueError,UnicodeError,ssl.SSLError):raise RuntimeError('DATABASE_BROWSER_CA') from None
+    return v
+
+def private_browser_address(ip):
+    try:a=ipaddress.IPv4Address(ip)
+    except (ValueError,TypeError):return False
+    return str(a)==ip and any(a in ipaddress.IPv4Network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
+
+def read_media_secret(path,uid,kind="r2"):
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and 0<st.st_size<=4096,'MEDIA_SECRET_UNSAFE')
+            raw=f.read(4097)
+    except OSError:raise RuntimeError('MEDIA_SECRET_MISSING_OR_UNREADABLE') from None
+    media_config(raw,kind);return raw
+
+def media_parent(path):
+    # No writable or symlinked ancestor under which an unprivileged user can
+    # replace the secret directory or its contents.
+    need(path.is_absolute() and '..' not in path.parts,'MEDIA_SECRET_PARENT_PATH')
+    # Check from the root down so an unsafe ancestor is never traversed.
+    for p in reversed((path,*path.parents)):
+        try:s=p.lstat()
+        except OSError:raise RuntimeError('MEDIA_SECRET_PARENT_UNAVAILABLE:'+str(p)) from None
+        need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,'MEDIA_SECRET_PARENT_UNSAFE:'+str(p))
+
+def distinct_publish_bucket(media_raw,publish_raw):
+    media=media_config(media_raw,'r2');publish=media_config(publish_raw,'publish')
+    need((media['accountId'],media['bucket'])!=(publish['accountId'],publish['bucket']),'PUBLISH_BUCKET_MUST_BE_SEPARATE')
+    need(media['accessKeyId']!=publish['accessKeyId'] and media['secretAccessKey']!=publish['secretAccessKey'],'PUBLISH_CREDENTIAL_MUST_BE_SEPARATE')
+
+def media_host_ready():
+    media_parent(MEDIA_ROOT);safe_root(MEDIA_STATE_ROOT,True);safe_root(MEDIA_ROOT,True)
+    media=read_media_secret(MEDIA_HOST,MEDIA_UID)
+    if os.path.lexists(GEMINI_HOST):read_media_secret(GEMINI_HOST,MEDIA_UID,"gemini")
+    if os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(media,read_media_secret(PUBLISH_HOST,MEDIA_UID,"publish"))
+    if os.path.lexists(DOMAIN_HOST):read_media_secret(DOMAIN_HOST,MEDIA_UID,"custom-domain")
+    if os.path.lexists(DATABASE_BROWSER_HOST):read_media_secret(DATABASE_BROWSER_HOST,MEDIA_UID,'database-browser')
+
+def install_media_secret(host,staging,kind="r2"):
+    secret_fields(kind)
+    import fcntl
+    need(os.geteuid()==0 and socket.gethostname()==host,'MEDIA_PROVISION_HOST')
+    need(re.fullmatch(r'/tmp/zb-media\.[A-Za-z0-9]{8}/secret.json',staging),'MEDIA_PROVISION_STAGING')
+    path=P(staging);uid=pwd.getpwnam('deploy').pw_uid;st=path.parent.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o700,'MEDIA_PROVISION_STAGING_DIR')
+    need(kind!='database-browser','DATABASE_BROWSER_HOST_ENROLLMENT_REQUIRED')
+    raw=read_media_secret(path,uid,kind)
+    install_media_raw(kind,lambda:raw)
+
+def install_media_raw(kind,raw_factory):
+    import fcntl
+    base=MEDIA_STATE_ROOT;media_parent(base);safe_root(base,True)
+    fd=os.open(base/'deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    try:
+        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise RuntimeError('HOST_DEPLOYMENT_ALREADY_RUNNING') from None
+        # Never rotate a live bind-mounted secret as a side effect of provisioning.
+        for journal in (base/'runs').glob('*/routine-journal.json'):
+            safe_root(journal);need(read(journal)['status'] in ('passed','opened','rolled-back','aborted-before-maintenance','drain-aborted'),'MEDIA_PROVISION_ACTIVE_UPDATE')
+        media_parent(MEDIA_ROOT.parent)
+        # Refuse ambiguous existing secrets rather than silently migrate or rotate.
+        if kind=='r2':need(not os.path.lexists(P('/opt/zoeskoul/secrets/zoebuild-media')/MEDIA_FILE),'MEDIA_PREVIOUS_LOCATION_PRESENT_REVIEW_REQUIRED')
+        else:media_host_ready()
+        raw=raw_factory();media_config(raw,kind)
+        if kind=='publish':distinct_publish_bucket(read_media_secret(MEDIA_HOST,MEDIA_UID),raw)
+        if kind=='r2' and os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(raw,read_media_secret(PUBLISH_HOST,MEDIA_UID,'publish'))
+        if not os.path.lexists(MEDIA_ROOT):MEDIA_ROOT.mkdir(mode=0o700)
+        media_parent(MEDIA_ROOT);safe_root(MEDIA_ROOT,True)
+        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST,'custom-domain':DOMAIN_HOST,'database-browser':DATABASE_BROWSER_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
+        media_host_ready();print('MEDIA_SECRET_PROVISIONED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
+        if kind=='gemini':print('VIDEO_PROVIDER_SECRET_PROVISIONED=PASS',flush=True)
+        if kind=='publish':print('PUBLISH_R2_SECRET_PROVISIONED=PASS',flush=True)
+        if kind=='custom-domain':print('CUSTOM_DOMAIN_SECRET_PROVISIONED=PASS PROVIDER_REVIEW_REQUIRED=YES',flush=True)
+        if kind=='database-browser':print('DATABASE_BROWSER_CREDENTIAL_STAGED=PASS LIVE_TLS_PREFLIGHT=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
+    finally:os.close(fd)
+
+# Enroll only on the already accepted Web host. The credential is generated
+# there, never transported or printed. No database query or service restart.
+def enroll_database_browser(host):
+    need(os.geteuid()==0 and socket.gethostname()==host,'DATABASE_BROWSER_ENROLLMENT_HOST')
+    install_media_raw('database-browser',database_browser_enrollment_bytes)
+
+# The editor and private authority already share these Compose networks.
+# Match the existing Fly receiver's service-name transport: host-published
+# ports are for the external Runner, not container-to-container hairpin NAT.
+def database_browser_peer_addresses(editor,authority):
+    left=editor['NetworkSettings']['Networks'];right=authority['NetworkSettings']['Networks'];addresses=set()
+    for name in ('zoeskoul_db_private','zoebuild-web_zoebuild_outbound'):
+        if name not in left or name not in right:continue
+        a,b=left[name],right[name]
+        need(bool(re.fullmatch(r'[a-f0-9]{64}',a.get('NetworkID') or '')) and a['NetworkID']==b.get('NetworkID'),'DATABASE_BROWSER_PRIVATE_NETWORK_IDENTITY')
+        need('zoebuild-private-authority' in (b.get('Aliases') or []) and private_browser_address(b.get('IPAddress')) and private_browser_address(a.get('IPAddress')) and a['IPAddress']!=b['IPAddress'],'DATABASE_BROWSER_PRIVATE_NETWORK_IDENTITY')
+        addresses.add(b['IPAddress'])
+    need(bool(addresses),'DATABASE_BROWSER_PRIVATE_NETWORK_SCOPE')
+    return sorted(addresses)
+
+def database_browser_enrollment_bytes():
+    import base64,secrets
+    docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+    def out(stage,args):
+        try:return subprocess.check_output(docker+args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=25)
+        except subprocess.TimeoutExpired:raise RuntimeError('DATABASE_BROWSER_'+stage+'_TIMEOUT') from None
+        except subprocess.CalledProcessError:raise RuntimeError('DATABASE_BROWSER_'+stage+'_EXEC_FAILED') from None
+        except OSError:raise RuntimeError('DATABASE_BROWSER_'+stage+'_EXEC_UNAVAILABLE') from None
+    rows={}
+    for service in DATABASE_BROWSER_SERVICES:
+        name='zoebuild-web-'+service+'-1';values=json.loads(out('SERVICE_INSPECT_'+('EDITOR' if service=='zoebuild' else 'AUTHORITY'),['inspect','--type','container',name]));need(len(values)==1,'DATABASE_BROWSER_SERVICE_IDENTITY')
+        row=values[0];labels=row['Config']['Labels'];need(row['Name']=='/'+name and row['State']['Running'] is True and labels['com.docker.compose.project']=='zoebuild-web' and labels['com.docker.compose.service']==service,'DATABASE_BROWSER_SERVICE_IDENTITY')
+        env={}
+        for pair in row['Config']['Env']:
+            key,_,value=pair.partition('=');need(key not in env,'DATABASE_BROWSER_ENV_DUPLICATE');env[key]=value
+        need(env.get('NODE_ENV')=='production' and not any(env.get(k) for k in ('ZOEBUILD_DATABASE_BROWSER_SECRET','ZOEBUILD_DATABASE_BROWSER_URL','ZOEBUILD_DATABASE_BROWSER_CA_B64')),'DATABASE_BROWSER_LEGACY_CONFIGURATION')
+        rows[service]=(row,env)
+    authority,e=rows['zoebuild-private-authority'];editor,ee=rows['zoebuild'];need(authority['Image']==editor['Image'],'DATABASE_BROWSER_SERVICE_IMAGE_MISMATCH')
+    endpoint=e.get('ZOEBUILD_INTERNAL_AUTHORITY_HOST','');ip,sep,port=endpoint.partition(':');need(sep==':' and port=='33004' and private_browser_address(ip),'DATABASE_BROWSER_PRIVATE_ADDRESS')
+    ports=authority['NetworkSettings']['Ports'].get('33004/tcp');need(ports==[{'HostIp':ip,'HostPort':'33004'}],'DATABASE_BROWSER_AUTHORITY_BINDING')
+    mounts=[m for m in authority['Mounts'] if m['Destination']=='/run/zoebuild-authority-tls'];need(len(mounts)==1 and mounts[0]['Type']=='bind' and mounts[0]['RW'] is False and mounts[0]['Source']=='/opt/zoeskoul/secrets/zoebuild-authority-tls','DATABASE_BROWSER_AUTHORITY_TLS_MOUNT')
+    addresses=database_browser_peer_addresses(editor,authority)
+    ca=out('AUTHORITY_CA_READ',['exec',authority['Id'],'cat','/run/zoebuild-authority-tls/ca.pem']);need(0<len(ca)<=2800,'DATABASE_BROWSER_CA_SIZE')
+    url='https://'+endpoint+'/api/internal/build/preview-source-authority';encoded=base64.b64encode(ca).decode()
+    if os.path.lexists(DATABASE_BROWSER_HOST):
+        raw=read_media_secret(DATABASE_BROWSER_HOST,MEDIA_UID,'database-browser');existing=media_config(raw,'database-browser');need(existing['url']==url and existing['caB64']==encoded,'DATABASE_BROWSER_EXISTING_BINDING_REVIEW_REQUIRED');secret=existing['secret']
+    else:
+        secret=secrets.token_hex(32);raw=canonical({'url':url,'caB64':encoded,'secret':secret})
+    media_config(raw,'database-browser')
+    need(all(secret!=env.get(k) for _,env in rows.values() for k in ('ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET','ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET')),'DATABASE_BROWSER_CREDENTIAL_COLLISION')
+    # Unauthenticated private endpoint must fail closed, but the TLS identity
+    # and network path from the editor must be valid. Only the public CA goes
+    # into argv; the credential stays in memory and the protected file.
+    # Return a fixed, non-secret outcome instead of stderr, raw HTTP headers,
+    # exception text, certificate contents, or Docker argv.
+    probe="""const https=require('node:https'),dns=require('node:dns'),{checkServerIdentity}=require('node:tls');let done=false;
+const u=new URL(process.argv[1]),targets=new Set(JSON.parse(process.argv[3]));
+const lookup=(hostname,options,callback)=>dns.lookup(hostname,{family:4,all:true},(error,rows)=>{if(error)return callback(error);if(!rows.length||rows.some(r=>!targets.has(r.address)))return callback(Object.assign(new Error('PEER_ADDRESS_MISMATCH'),{code:'PEER_ADDRESS_MISMATCH'}));if(options.all)return callback(null,rows);callback(null,rows[0].address,4);});
+const report=value=>{if(!done){done=true;process.stdout.write(value);}};
+const transportCodes=new Set(['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH','ENOTFOUND','EAI_AGAIN','PEER_ADDRESS_MISMATCH','ABORT_ERR','ERR_TLS_CERT_ALTNAME_INVALID','CERT_HAS_EXPIRED','CERT_NOT_YET_VALID','DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE','UNABLE_TO_GET_ISSUER_CERT_LOCALLY','ERR_SSL_WRONG_VERSION_NUMBER']);
+try{const r=https.request({hostname:'zoebuild-private-authority',family:4,port:33004,path:u.pathname,method:'POST',ca:Buffer.from(process.argv[2],'base64'),rejectUnauthorized:true,minVersion:'TLSv1.2',agent:false,lookup,checkServerIdentity:(_name,cert)=>checkServerIdentity(u.hostname,cert),headers:{host:u.host,'content-type':'application/json','content-length':'2'},signal:AbortSignal.timeout(8000)},s=>{s.resume();s.on('error',()=>report('RESPONSE_ERROR'));s.on('aborted',()=>report('RESPONSE_ABORTED'));s.on('end',()=>report(s.statusCode!==403?'HTTP_STATUS_'+s.statusCode:s.headers['x-zoe-runner-authority']!=='standalone-v1'?'AUTHORITY_MARKER_MISSING':'PASS'));});r.on('error',e=>report(transportCodes.has(e.code)?e.code:'TRANSPORT_ERROR'));r.end('{}');}catch{report('PROBE_SETUP_ERROR');}"""
+    result=out('EDITOR_TLS_PROBE',['exec',editor['Id'],'node','-e',probe,url,encoded,json.dumps(addresses,separators=(',',':'))])
+    if result!=b'PASS':
+        allowed={b'ECONNREFUSED',b'ECONNRESET',b'ETIMEDOUT',b'EHOSTUNREACH',b'ENETUNREACH',b'ENOTFOUND',b'EAI_AGAIN',b'PEER_ADDRESS_MISMATCH',b'ABORT_ERR',b'ERR_TLS_CERT_ALTNAME_INVALID',b'CERT_HAS_EXPIRED',b'CERT_NOT_YET_VALID',b'DEPTH_ZERO_SELF_SIGNED_CERT',b'SELF_SIGNED_CERT_IN_CHAIN',b'UNABLE_TO_VERIFY_LEAF_SIGNATURE',b'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',b'ERR_SSL_WRONG_VERSION_NUMBER',b'RESPONSE_ERROR',b'RESPONSE_ABORTED',b'AUTHORITY_MARKER_MISSING',b'TRANSPORT_ERROR',b'PROBE_SETUP_ERROR'}
+        code=result.decode('ascii') if result in allowed or re.fullmatch(rb'HTTP_STATUS_[1-5][0-9]{2}',result) else 'INVALID_PROBE_RESPONSE'
+        raise RuntimeError('DATABASE_BROWSER_EDITOR_TLS_'+code)
+    for service,(row,_) in rows.items():
+        current=json.loads(out('SERVICE_RECHECK_'+('EDITOR' if service=='zoebuild' else 'AUTHORITY'),['inspect','--type','container','zoebuild-web-'+service+'-1']))[0];need(current['Id']==row['Id'] and current['State']['Running'] is True and current['State']['StartedAt']==row['State']['StartedAt'] and current['NetworkSettings']['Networks']==row['NetworkSettings']['Networks'],'DATABASE_BROWSER_SERVICE_CHANGED')
+    return raw
+
+def write_media_secret(path,raw,uid,gid,kind="r2"):
+    media_config(raw,kind)
+    if os.path.lexists(path):
+        import hmac
+        need(hmac.compare_digest(read_media_secret(path,uid,kind),raw),'MEDIA_SECRET_ALREADY_EXISTS_NO_ROTATION')
+        return
+    tmpfd,tmp=tempfile.mkstemp(prefix='.media-',dir=path.parent)
+    try:
+        with os.fdopen(tmpfd,'wb') as f:
+            f.write(raw);f.flush();os.fchown(f.fileno(),uid,gid);os.fchmod(f.fileno(),0o600);os.fsync(f.fileno())
+        os.link(tmp,path,follow_symlinks=False)
+    finally:os.unlink(tmp)
+    sync=os.open(path.parent,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(sync)
+    finally:os.close(sync)
+
+def secret_mount(host,target):return {'type':'bind','source':str(host),'target':target,'read_only':True,'bind':{'create_host_path':False}}
+def media_mount():return secret_mount(MEDIA_HOST,MEDIA_TARGET)
+def gemini_mount():return secret_mount(GEMINI_HOST,GEMINI_TARGET)
+def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
+def domain_mount():return secret_mount(DOMAIN_HOST,DOMAIN_TARGET)
+def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET)
+def media_mounts(service):
+    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
+# Explicit, non-secret runtime settings only; never copy credentials between services.
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal'}
+def runtime_policy(value):
+    need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
+    for k,v in value.items():
+        if k=='ingress_signer_image':need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
+        elif k=='shared_web':shared_web_policy(v)
+        elif k=='hosted_renewal':renewal_handoff_policy(v)
+        else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
+    need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
+    if 'hosted_renewal' in value:
+        renewal=value['hosted_renewal'];paired=renewal.get('paired_domains') is True
+        need('ingress_signer_image' in value and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
+        if paired:need(renewal.get('retained_gateway_sha256')==RECOVERED_GATEWAY_SHA256,'RENEWAL_PAIRED_REQUIRES_REVIEWED_RETAINED_GATEWAY')
+    return value
+
+RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
+def renewal_handoff_policy(value):
+    required={'bundle_sha256','compose_sha256','compatibility'}
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
+    v=value['compatibility'];need(isinstance(v,dict) and set(v)=={'schema','predecessor','candidate','canonical_transition','old_controller_revocation_required','paired_domains_require_gateway_upgrade'} and v['schema']==1 and v['canonical_transition']=='passed' and v['old_controller_revocation_required'] is True and v['paired_domains_require_gateway_upgrade'] is True,'RENEWAL_COMPATIBILITY_POLICY')
+    for k in ('predecessor','candidate'):
+        pins=v[k];need(isinstance(pins,dict) and len(pins)==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',n) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for n,h in pins.items()),'RENEWAL_COMPATIBILITY_PINS')
+    need(set(v['predecessor'])==set(v['candidate']),'RENEWAL_COMPATIBILITY_CLOSURE')
+    need({k for k in v['predecessor'] if v['predecessor'][k]!=v['candidate'][k]}=={'controller/production_gateway.py','controller/production_hosted_control.py','controller/production_route_grants.py','controller/publication_http.py'},'RENEWAL_COMPATIBILITY_DELTA')
+    if 'retained_gateway_sha256' in value:
+        need(value['retained_gateway_sha256']==RECOVERED_GATEWAY_SHA256 and v['candidate']['controller/production_gateway.py']!=RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
+    return value
+
+def renewal_handoff_settings(policy):return renewal_handoff_policy(policy['hosted_renewal']) if policy and 'hosted_renewal' in policy else None
+
+SHARED_WEB_NAME='zoeskoul-web'
+SHARED_WEB_TARGET='/run/zoebuild-maintenance'
+SHARED_WEB_HOST=P('/var/lib/zoebuild-deploy/public-maintenance')
+
+def shared_web_policy(value):
+    # Existing policies retain their off-only semantics. Live activation is an
+    # explicit, immutable Admin top-up revision selection, not a generic env edit.
+    required={'image','catalog_revision','credit_product_id'}
+    need(isinstance(value,dict) and set(value) in (required,required|{'credit_funding'}),'SHARED_WEB_POLICY_SCOPE')
+    if 'credit_funding' in value:
+        funding=value['credit_funding']
+        need(isinstance(funding,dict) and set(funding)=={'mode','topup_revision_id'} and funding['mode']=='live' and isinstance(funding['topup_revision_id'],str) and re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',funding['topup_revision_id']),'SHARED_WEB_CREDIT_FUNDING_SCOPE')
+    need(isinstance(value['image'],str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',value['image']),'SHARED_WEB_IMAGE_PIN')
+    need(isinstance(value['catalog_revision'],str) and re.fullmatch('[a-f0-9]{64}',value['catalog_revision']),'SHARED_WEB_CATALOG_PIN')
+    need(isinstance(value['credit_product_id'],str) and re.fullmatch(r'prod_[A-Za-z0-9]{6,64}',value['credit_product_id']),'SHARED_WEB_PRODUCT_PIN')
+    return value
+
+def shared_web_settings(policy):
+    return shared_web_policy(policy['shared_web']) if policy and 'shared_web' in policy else None
+
+def shared_web_funding_mode(settings):
+    shared_web_policy(settings)
+    return 'live' if 'credit_funding' in settings else 'off'
+
+def shared_web_environment(settings):
+    return {'ZOEBUILD_V1_LIVE_REVISION_ID':settings['catalog_revision'],'ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID':settings['credit_product_id'],'ZOEBUILD_AI_CREDIT_FUNDING_MODE':shared_web_funding_mode(settings)}
+
+def shared_web_mount():return secret_mount(SHARED_WEB_HOST,SHARED_WEB_TARGET)
+
+def shared_web_overlay(settings):
+    doc=overlay('web',settings['image']);doc['services']['web'].update(environment=shared_web_environment(settings),volumes=[shared_web_mount()]);return doc
+
+def check_shared_web_overlay(base,actual,settings):
+    # Match all unrelated Compose configuration (including secrets without
+    # emitting their values). Only the one image, three public policy values
+    # and exact sanitized maintenance bind may differ.
+    wanted=copy.deepcopy(base);before=wanted['services']['web'];after=actual['services']['web']
+    def volumes(service):
+        v=service.get('volumes',[]);need(isinstance(v,list) and all(isinstance(x,dict) and isinstance(x.get('target'),str) for x in v),'SHARED_WEB_VOLUME_FORMAT')
+        target=P(SHARED_WEB_TARGET)
+        need(all(P(x['target'])==target or target not in P(x['target']).parents and P(x['target']) not in target.parents for x in v),'SHARED_WEB_CONFLICTING_MOUNT')
+        return v
+    old=volumes(before);new=volumes(after)
+    prior=[x for x in old if x['target']==SHARED_WEB_TARGET]
+    need(len(prior)<=1 and all(x.get('source')==str(SHARED_WEB_HOST) and x.get('type')=='bind' and x.get('read_only') is True for x in prior),'SHARED_WEB_EXISTING_MOUNT_SCOPE')
+    need([normalize_media_mount(x) for x in new if x['target']==SHARED_WEB_TARGET]==[shared_web_mount()],'SHARED_WEB_CANDIDATE_MOUNT')
+    need([x for x in old if x['target']!=SHARED_WEB_TARGET]==[x for x in new if x['target']!=SHARED_WEB_TARGET],'SHARED_WEB_UNRELATED_MOUNTS')
+    before.update(image=settings['image'],pull_policy='never',volumes=new,environment={**(before.get('environment') or {}),**shared_web_environment(settings)})
+    need(wanted==actual,'SHARED_WEB_UNRELATED_CONFIGURATION')
+
+def verify_shared_web_runtime(row,settings):
+    actual=row.get('Config',{}).get('Env',[])
+    need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in shared_web_environment(settings).items()),'SHARED_WEB_ENVIRONMENT_DRIFT')
+    mounts=[x for x in row.get('Mounts',[]) if x.get('Destination')==SHARED_WEB_TARGET]
+    need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'SHARED_WEB_MAINTENANCE_MOUNT_DRIFT')
+
+def runtime_environment(policy,service):
+    if policy is None:return {}
+    runtime_policy(policy)
+    if service not in GEMINI_SERVICES:return {}
+    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED'}
+    # The server thumbnail gate compares against the literal string 'true'.
+    # Only editor Web serves thumbnails or admits a capture request.
+    result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
+            for k,v in policy.items()
+            if k not in ('ingress_signer_image','shared_web','hosted_renewal') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            and (k!='project_thumbnails' or service=='zoebuild')}
+    if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
+    if service in DOMAIN_SERVICES and policy.get('custom_domains'):
+        result.update(ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW='cloudflare-saas-2026-12-14',ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET='connect.zoebuild.site')
+    return result
+
+def media_overlay(service,ref,policy=None):
+    doc=overlay(service,ref);target=doc['services'][service];target['volumes']=media_mounts(service)
+    env=runtime_environment(policy,service)
+    if service in DOMAIN_SERVICES and (policy or {}).get('custom_domains'):
+        need(os.path.lexists(DOMAIN_HOST),'CUSTOM_DOMAIN_SECRET_REQUIRED')
+    if env:target['environment']=env
+    return doc
+
+def media_volumes(service):
+    rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) for v in rows),'MEDIA_VOLUME_FORMAT')
+    for v in rows:
+        target=P(v['target']);need(target.is_absolute(),'MEDIA_VOLUME_FORMAT')
+        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET),P(DOMAIN_TARGET),P(DATABASE_BROWSER_TARGET)):
+            need(target==wanted or (target not in wanted.parents and wanted not in target.parents),'MEDIA_CONFLICTING_MOUNT')
+    return rows
+
+def normalize_media_mount(v):
+    v=copy.deepcopy(v);bind=v.get('bind',{})
+    if bind.get('propagation')=='rprivate':bind.pop('propagation')
+    return v
+
+def check_media_overlay(base,actual,service,ref,policy=None):
+    wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service)}
+    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET}
+    for target in targets:
+        old=[v for v in before if v['target']==target];new=[v for v in after if v['target']==target];mount=expected.get(target)
+        need(len(old)<=1 and all(normalize_media_mount(v)==mount for v in old),'MEDIA_EXISTING_MOUNT_SCOPE')
+        need(len(new)==(1 if mount else 0) and all(normalize_media_mount(v)==mount for v in new),'MEDIA_MOUNT_SCOPE')
+    need([v for v in before if v['target'] not in targets]==[v for v in after if v['target'] not in targets],'MEDIA_UNRELATED_MOUNTS')
+    s.update(image=ref,pull_policy='never',volumes=after)
+    env=runtime_environment(policy,service)
+    if env:s['environment']={**(s.get('environment') or {}),**env}
+    need(wanted==actual,'MEDIA_UNRELATED_CONFIGURATION')
+
+def verify_media_mount(row):
+    service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service)}
+    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET):
+        matches=[v for v in row.get('Mounts',[]) if v.get('Destination')==target];mount=expected.get(target)
+        need(len(matches)==(1 if mount else 0) and all(v.get('Type')=='bind' and v.get('Source')==mount['source'] and v.get('RW') is False for v in matches),'MEDIA_LIVE_MOUNT_SCOPE')
+
+MEDIA_RUNTIME_PROBE="""const fs=require('node:fs'),os=require('node:os'),p=require('node:path');const path=p.join(os.homedir(),'.zoeskoul','secrets','zoebuild-media-r2.json');if(path!=='/home/node/.zoeskoul/secrets/zoebuild-media-r2.json'||process.getuid()!==1000)process.exit(1);const fd=fs.openSync(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.size<1||s.size>4096)process.exit(1);const c=JSON.parse(fs.readFileSync(fd,'utf8'));if(!c||Object.keys(c).sort().join(',')!=='accessKeyId,accountId,bucket,secretAccessKey'||typeof c.accountId!=='string'||!/^[0-9a-f]{32}$/.test(c.accountId)||typeof c.bucket!=='string'||!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(c.bucket)||typeof c.accessKeyId!=='string'||!/^[A-Za-z0-9]{16,128}$/.test(c.accessKeyId)||typeof c.secretAccessKey!=='string'||!/^[A-Za-z0-9+\\/=_-]{16,256}$/.test(c.secretAccessKey))process.exit(1)}finally{fs.closeSync(fd)}"""
+
+GEMINI_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secrets/zoebuild-video-gemini.json';if(process.getuid()!==1000||require('node:os').homedir()!=='/home/node')process.exit(1);const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(!v||Object.keys(v).join(',')!=='apiKey'||typeof v.apiKey!=='string'||!/^[A-Za-z0-9_.-]{20,512}$/.test(v.apiKey))process.exit(1);if(process.env.GEMINI_API_KEY?.trim()&&process.env.GEMINI_API_KEY.trim()!==v.apiKey)process.exit(1)}finally{fs.closeSync(fd)}"""
+
+PUBLISH_RUNTIME_PROBE=MEDIA_RUNTIME_PROBE.replace(MEDIA_FILE,PUBLISH_FILE)
+DOMAIN_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json';if(process.getuid()!==1000||require('node:os').homedir()!=='/home/node')process.exit(1);const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(!v||Object.keys(v).sort().join(',')!=='apiToken,zoneId'||typeof v.zoneId!=='string'||!/^[a-f0-9]{32}$/.test(v.zoneId)||typeof v.apiToken!=='string'||!/^[A-Za-z0-9._-]{20,512}$/.test(v.apiToken))process.exit(1)}finally{fs.closeSync(fd)}"""
+
+DATABASE_BROWSER_RUNTIME_PROBE="const fs=require('node:fs'),{X509Certificate}=require('node:crypto'),{isIP}=require('node:net');const p='/home/node/.zoeskoul/secrets/zoebuild-database-browser.json';const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||s.uid!==process.getuid()||(s.mode&511)!==384||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(Object.keys(v).sort().join(',')!=='caB64,secret,url'||typeof v.secret!=='string'||!/^[a-f0-9]{64}$/.test(v.secret)||v.secret===process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||v.secret===process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET)process.exit(1);const u=new URL(v.url),[a,b]=u.hostname.split('.').map(Number);if(isIP(u.hostname)!==4||!(a===10||a===172&&b>=16&&b<=31||a===192&&b===168)||v.url!=='https://'+u.hostname+':33004/api/internal/build/preview-source-authority')process.exit(1);const ca=Buffer.from(v.caB64,'base64');if(ca.toString('base64')!==v.caB64||!new X509Certificate(ca).ca)process.exit(1)}finally{fs.closeSync(fd)}"
+
+def media_image_probe(c,ref):
+    media_host_ready()
+    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else [])+([(DOMAIN_HOST,DOMAIN_TARGET,DOMAIN_RUNTIME_PROBE)] if os.path.lexists(DOMAIN_HOST) else [])+([(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET,DATABASE_BROWSER_RUNTIME_PROBE)] if os.path.lexists(DATABASE_BROWSER_HOST) else []):
+        subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,src='+str(host)+',dst='+target+',readonly','--entrypoint','node',ref,'-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+    print('MEDIA_CANDIDATE_SECRET_READ=PASS NO_PROVIDER_WRITES=YES',flush=True)
+
+def media_live_probe(c,row):
+    media_host_ready();verify_media_mount(row)
+    service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service')
+    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([DOMAIN_RUNTIME_PROBE] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([DATABASE_BROWSER_RUNTIME_PROBE] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else []):
+        subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+
+
+# Editor ingress admission uses the existing signer gate. This is not Runner
+# admission and does not assert that private authority/background work drained.
+INGRESS_NAME='zoebuild-web-zoebuild-ingress-signer-1'
+INGRESS_SERVICE='zoebuild-ingress-signer'
+INGRESS_HOST=P('/var/lib/zoebuild-deploy/ingress-admission')
+INGRESS_TARGET='/run/zoebuild-admission'
+INGRESS_FLAG='ZOEBUILD_INGRESS_ADMISSION_REQUIRED'
+
+def ingress_ref(policy):return (policy or {}).get('ingress_signer_image')
+
+def ingress_mount(path=INGRESS_HOST):
+    return {'type':'bind','source':str(path),'target':INGRESS_TARGET,'read_only':True,'bind':{'create_host_path':False}}
+
+def ingress_overlay(ref):
+    doc=overlay(INGRESS_SERVICE,ref);doc['services'][INGRESS_SERVICE].update(environment={INGRESS_FLAG:'1'},volumes=[ingress_mount()]);return doc
+
+def ingress_volumes(service):
+    rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) and P(v['target']).is_absolute() for v in rows),'INGRESS_VOLUME_FORMAT')
+    target=P(INGRESS_TARGET)
+    for v in rows:
+        p=P(v['target']);need(p==target or (p not in target.parents and target not in p.parents),'INGRESS_CONFLICTING_MOUNT')
+    return rows
+
+def ingress_enrolled(row):
+    flags=[v for v in row.get('Config',{}).get('Env',[]) if v.startswith(INGRESS_FLAG+'=')]
+    mounts=[v for v in row.get('Mounts',[]) if v.get('Destination')==INGRESS_TARGET]
+    if not flags and not mounts:return False
+    need(flags==[INGRESS_FLAG+'=1'] and len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(INGRESS_HOST) and mounts[0].get('RW') is False,'INGRESS_LIVE_ENROLLMENT_DRIFT')
+    return True
+
+def ingress_enrollment(service,row):
+    mounts=[normalize_media_mount(v) for v in ingress_volumes(service) if v['target']==INGRESS_TARGET]
+    flag=(service.get('environment') or {}).get(INGRESS_FLAG)
+    enrolled=ingress_enrolled(row)
+    need((flag=='1' and mounts==[ingress_mount()]) if enrolled else (flag is None and not mounts),'INGRESS_BASE_ENROLLMENT_DRIFT')
+    return enrolled
+
+def check_ingress_overlay(base,actual,ref):
+    wanted=copy.deepcopy(base);before=wanted['services'][INGRESS_SERVICE];after=actual['services'][INGRESS_SERVICE]
+    old=ingress_volumes(before);new=ingress_volumes(after)
+    need([normalize_media_mount(v) for v in new if v['target']==INGRESS_TARGET]==[ingress_mount()],'INGRESS_CANDIDATE_MOUNT')
+    need(all(normalize_media_mount(v)==ingress_mount() for v in old if v['target']==INGRESS_TARGET),'INGRESS_BASE_MOUNT')
+    need([v for v in old if v['target']!=INGRESS_TARGET]==[v for v in new if v['target']!=INGRESS_TARGET],'INGRESS_UNRELATED_MOUNTS')
+    before.update(image=ref,pull_policy='never',volumes=new,environment={**(before.get('environment') or {}),INGRESS_FLAG:'1'})
+    need(wanted==actual,'INGRESS_UNRELATED_CONFIGURATION')
+
+def ingress_dir(path=INGRESS_HOST):
+    s=path.lstat();need(path.resolve()==path and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o755,'INGRESS_DIRECTORY_UNSAFE')
+    need({p.name for p in path.iterdir()}<={'closed'},'INGRESS_DIRECTORY_CONTENTS')
+    marker=path/'closed'
+    if not os.path.lexists(marker):return False
+    fd=os.open(marker,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        s=os.fstat(fd);need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and stat.S_IMODE(s.st_mode)==0o644 and s.st_nlink==1 and s.st_size==7 and os.read(fd,8)==b'closed\n','INGRESS_MARKER_UNSAFE')
+    finally:os.close(fd)
+    return True
+
+def ingress_sync(path):
+    fd=os.open(path,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def ingress_close(record,path=INGRESS_HOST,create=False):
+    safe_root(path.parent,True)
+    if not os.path.lexists(path):
+        need(create,'INGRESS_DIRECTORY_MISSING');record('ingress-directory-create-intent');path.mkdir(mode=0o755);os.chmod(path,0o755);ingress_sync(path.parent)
+    prior=ingress_dir(path)
+    record('ingress-close-intent',{'previously_closed':prior})
+    if not prior:
+        fd=os.open(path/'closed',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
+        try:os.fchmod(fd,0o644);need(os.write(fd,b'closed\n')==7,'INGRESS_MARKER_WRITE');os.fsync(fd)
+        finally:os.close(fd)
+        ingress_sync(path)
+    need(ingress_dir(path),'INGRESS_CLOSE_POSTCONDITION')
+
+INGRESS_PROBE="""const h=require('node:http');const q=h.get({hostname:'127.0.0.1',port:8090,path:'/_zoebuild_internal/admission'},r=>{let b='';r.on('data',x=>{b+=x;if(b.length>1024)q.destroy()});r.on('end',()=>{if(r.statusCode!==200)process.exit(1);try{console.log(JSON.stringify(JSON.parse(b)))}catch{process.exit(1)}})});q.on('error',()=>process.exit(1));q.setTimeout(4000,()=>q.destroy());"""
+
+def ingress_identity(row):
+    return (row['Id'],row['Image'],row['State']['StartedAt'],row['RestartCount'])
+
+def ingress_probe(c,identity,path=INGRESS_HOST):
+    def check():
+        row=c.inspect(c.D,'container',INGRESS_NAME)
+        need(ingress_identity(row)==identity and row['State']['Running'] and not row['State'].get('Restarting') and ingress_enrolled(row),'INGRESS_PROCESS_DRIFT')
+    check();closed=ingress_dir(path)
+    raw=subprocess.check_output(c.D+['exec',identity[0],'node','-e',INGRESS_PROBE],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=10)
+    v=json.loads(raw);check();need(ingress_dir(path)==closed,'INGRESS_MARKER_CHANGED')
+    need(isinstance(v,dict) and set(v)=={'status','inFlight','uncertain','drained'} and v['status']==('closed' if closed else 'open') and type(v['inFlight']) is int and v['inFlight']>=0 and type(v['uncertain']) is bool and type(v['drained']) is bool and v['drained']==(closed and v['inFlight']==0 and not v['uncertain']),'INGRESS_PROBE_INVALID')
+    return v
+
+def ingress_status_snapshot(c):
+    """Read-only operator evidence; use the same live probe as preparation."""
+    row=c.inspect(c.D,'container',INGRESS_NAME)
+    labels=row['Config']['Labels']
+    need(row['Name']=='/'+INGRESS_NAME and labels.get('com.docker.compose.project')=='zoebuild-web' and labels.get('com.docker.compose.service')==INGRESS_SERVICE,'INGRESS_STATUS_SERVICE_SCOPE')
+    identity=ingress_identity(row)
+    need(re.fullmatch('[a-f0-9]{64}',identity[0]) and re.fullmatch('sha256:[a-f0-9]{64}',identity[1]) and type(identity[3]) is int and identity[3]>=0,'INGRESS_STATUS_IDENTITY')
+    need(row['State']['Running'] is True and not row['State'].get('Restarting'),'INGRESS_STATUS_NOT_RUNNING')
+    enrolled=ingress_enrolled(row)
+    result={'container_id':identity[0],'image_id':identity[1],'restart_count':identity[3],'enrolled':enrolled,'admission':None,'prepare_gate_ready':False}
+    if enrolled:
+        result['admission']=ingress_probe(c,identity)
+        v=result['admission'];result['prepare_gate_ready']=v['status']=='open' and not v['uncertain']
+    else:
+        # An unenrolled signer has no admission proof. Do not imply readiness.
+        after=c.inspect(c.D,'container',INGRESS_NAME)
+        need(ingress_identity(after)==identity and after['State']['Running'] is True and not after['State'].get('Restarting') and not ingress_enrolled(after),'INGRESS_PROCESS_DRIFT')
+    return result
+
+
+def ingress_retirement_history(parent):
+    if not os.path.lexists(parent):return []
+    safe_root(parent,True);rows=[]
+    for d in sorted(parent.iterdir()):
+        safe_root(d,True);need(re.fullmatch('[a-f0-9]{64}',d.name),'INGRESS_RETIREMENT_JOURNAL_DIRECTORY')
+        path=d/'journal.json';safe_root(path);v=read(path)
+        need(v.get('schema')==1 and v.get('historical_outcome')=='unknown' and v.get('status') in ('running','blocked','passed') and v.get('old_identity',[None])[0]==d.name,'INGRESS_RETIREMENT_JOURNAL_SCOPE')
+        rows.append({'container_id':d.name,'status':v['status'],'historical_outcome':'unknown','journal_sha256':sha(canonical(v))})
+    return rows
+
+
+def ingress_retirement_history_guard(parent):
+    need(all(v['status']=='passed' for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
+
+
+def ingress_status_host(host):
+    from types import SimpleNamespace
+    need(os.geteuid()==0 and socket.gethostname()==host,'INGRESS_STATUS_HOST_IDENTITY')
+    docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+    def inspect(engine,kind,name):
+        rows=json.loads(subprocess.check_output(engine+[kind,'inspect',name],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=15))
+        need(isinstance(rows,list) and len(rows)==1,'INGRESS_STATUS_INSPECT_CARDINALITY')
+        return rows[0]
+    result=ingress_status_snapshot(SimpleNamespace(D=docker,inspect=inspect))
+    history=ingress_retirement_history(P('/var/lib/zoebuild-deploy/ingress-retirement'));result['prepare_gate_ready']=result['prepare_gate_ready'] and all(v['status']=='passed' for v in history)
+    print('INGRESS_HISTORICAL_RETIREMENTS='+json.dumps(history,sort_keys=True),flush=True)
+    print('INGRESS_ADMISSION_STATUS='+json.dumps(result,sort_keys=True),flush=True)
+    print('INGRESS_PREPARE_GATE_READY='+('YES' if result['prepare_gate_ready'] else 'NO'),flush=True)
+    print('INGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO',flush=True)
+
+
+def ingress_drain(c,identity,record,timeout=180):
+    import time
+    deadline=time.monotonic()+timeout
+    while True:
+        v=ingress_probe(c,identity);need(v['status']=='closed' and not v['uncertain'],'INGRESS_DRAIN_UNCERTAIN')
+        if v['drained']:record('ingress-drained',{'id':identity[0]});return
+        need(time.monotonic()<deadline,'INGRESS_DRAIN_TIMEOUT');time.sleep(1)
+
+def ingress_open(c,identity,guard,record,path=INGRESS_HOST):
+    guard();v=ingress_probe(c,identity,path);need(v['drained'],'INGRESS_REOPEN_NOT_DRAINED')
+    record('ingress-open-intent',{'id':identity[0]});guard()
+    try:
+        (path/'closed').unlink();ingress_sync(path)
+        need(ingress_probe(c,identity,path)['status']=='open','INGRESS_REOPEN_POSTCONDITION')
+        record('ingress-open-verified',{'id':identity[0]})
+    except BaseException:
+        # An uncertain open is not success. Re-close if the canonical marker
+        # is absent; the durable journal still demands operator reconciliation.
+        ingress_close(record,path);raise
+
+def ingress_image_probe(c,ref):
+    # Run the real candidate entrypoint using only dummy credentials and an
+    # isolated closed marker. Never join a live Docker network or mount secrets.
+    js="""const {spawn}=require('node:child_process');const assert=require('node:assert/strict');const child=spawn(process.execPath,['/app/server.mjs'],{stdio:'ignore',env:{NODE_ENV:'production',ZOEBUILD_INGRESS_ADMISSION_REQUIRED:'1',ZOEBUILD_EDGE_SHARED_SECRET:'a'.repeat(32),ZOEBUILD_BUYER_IP_SIGNING_KEY:'b'.repeat(32)}});const base='http://127.0.0.1:8090';const signal=()=>AbortSignal.timeout(1500);(async()=>{let ready=false;for(let i=0;i<30;i++){try{const r=await fetch(base+'/_zoebuild_internal/health',{signal:signal()});if(r.status===204){ready=true;break}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,250))}assert(ready);const check=async()=>{const r=await fetch(base+'/_zoebuild_internal/admission',{signal:signal()});assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'closed',inFlight:0,uncertain:false,drained:true})};await check();for(const method of ['GET','POST']){const r=await fetch(base+'/fixture',{method,headers:{'x-zoebuild-edge-auth':'a'.repeat(32),'x-zoebuild-edge-ip':'192.0.2.1'},signal:signal()});assert.equal(r.status,503);await r.text()}await check()})().then(()=>{child.kill();process.exit(0)},()=>{child.kill();process.exit(1)});"""
+    with tempfile.TemporaryDirectory(prefix='zb-ingress-image-check-') as tmp:
+        path=P(tmp).resolve()/'admission';ingress_close(lambda *args:None,path,create=True)
+        subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,source='+str(path)+',target='+INGRESS_TARGET+',readonly','--entrypoint','node',ref,'-e',js],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+    print('INGRESS_CANDIDATE_GATE=PASS',flush=True)
+
+def service_plan(c,m,name,work,media=False,policy=None):
+    row,cmd,service=c.checked_config(name);e=m['SERVICES'][name];target=e['compose_service'];ref=m['IMAGES'][COMPONENTS[name]]
+    image=c.inspect(c.D,'image',ref);need(c.valid_image(image,ref),'CANDIDATE_IMAGE_IDENTITY')
+    old=c.inspect(c.D,'image',row['Image']);repo=ref.split('@')[0]
+    refs=[v for v in old.get('RepoDigests',[]) if v.startswith(repo+'@sha256:') and re.fullmatch(r'[a-f0-9]{64}',v.split(':')[-1])]
+    need(len(refs)==1 and c.inspect(c.D,'image',refs[0])['Id']==row['Image'],'ROLLBACK_IMAGE_AMBIGUOUS:'+name)
+    before=compose_json(c,cmd);need(before['services'][target]==service,'COMPOSE_CHANGED_DURING_PLAN')
+    overlays={}
+    for mode,im in (('candidate',ref),('rollback',refs[0])):
+        with_media=media and mode=='candidate'
+        if with_media:
+            need(COMPONENTS[name]=='app','MEDIA_SERVICE_SCOPE');media_host_ready()
+            live_uid_home=subprocess.check_output(c.D+['exec',row['Id'],'node','-e',"console.log(JSON.stringify([process.getuid(),require('node:os').homedir()]))"],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=20)
+            need(json.loads(live_uid_home)==[MEDIA_UID,'/home/node'],'MEDIA_RUNTIME_IDENTITY')
+            if target in DOMAIN_SERVICES and (policy or {}).get('custom_domains'):
+                need(not any(v.split('=',1)[0] in ('CLOUDFLARE_ZONE_ID','CLOUDFLARE_CUSTOM_HOSTNAME_API_TOKEN','CLOUDFLARE_CUSTOM_HOSTNAME_READ_TOKEN','CLOUDFLARE_CUSTOM_HOSTNAME_WRITE_TOKEN') and '=' in v and v.split('=',1)[1] for v in row['Config'].get('Env',[])),'CUSTOM_DOMAIN_LEGACY_ENV_CONFLICT')
+            if target in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST):
+                configured=[v.split('=',1)[1].strip() for v in row['Config'].get('Env',[]) if v.startswith('GEMINI_API_KEY=')]
+                key=media_config(read_media_secret(GEMINI_HOST,MEDIA_UID,'gemini'),'gemini')['apiKey']
+                need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
+        gated=name==INGRESS_NAME and mode=='candidate' and ingress_ref(policy)==im
+        if gated:ingress_enrollment(service,row)
+        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
+        resolved=compose_json(c,cmd+['-f',str(p)])
+        if gated:check_ingress_overlay(before,resolved,im)
+        elif with_media:check_media_overlay(before,resolved,target,im,policy)
+        else:check_overlay(before,resolved,target,im)
+        overlays[mode]=doc
+    print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
+    return {'name':name,'project':e['compose_project'],'service':target,'working_directory':e['compose_working_dir'],'compose_files':e['compose_config_files'].split(','),'old_container_id':row['Id'],'old_image_id':row['Image'],'rollback_image':refs[0],'candidate_image':ref,'candidate_image_id':image['Id'],'overlays':overlays}
+
+def ledger_compare(expected,rows,pending_allowed):
+    need(isinstance(rows,list),'LEDGER_ROWS')
+    seen=collections.defaultdict(list)
+    for r in rows:
+        n=r['name'];h=r['sha'];s=r['state'];need(n in expected and re.fullmatch('[a-f0-9]{64}',h) and s in ('applied','rolled_back','unfinished'),'LEDGER_ROW_INVALID')
+        seen[n].append((h,s))
+    applied=set()
+    for n,rs in seen.items():
+        done=[h for h,s in rs if s=='applied'];need(len(done)<=1 and not any(s=='unfinished' for _,s in rs),'LEDGER_UNFINISHED_OR_DUPLICATE')
+        if done:need(done[0]==expected[n],'LEDGER_CHECKSUM_MISMATCH');applied.add(n)
+        need(not any(s=='rolled_back' for _,s in rs) or bool(done),'LEDGER_UNRECONCILED_ROLLBACK')
+    pending=sorted(set(expected)-applied)
+    need(applied==set(sorted(expected)[:len(applied)]) and pending==pending_allowed,'UNEXPECTED_PENDING_MIGRATIONS')
+    return {'applied':len(applied),'pending':[{ 'name':n,'sha256':expected[n]} for n in pending]}
+
+def migration_inventory(c,ref):
+    # Read candidate SQL bytes in a network-isolated, non-spending process.
+    js="const f=require('fs'),p=require('path'),h=require('crypto');const d='/app/packages/db/prisma/migrations';const o={};for(const n of f.readdirSync(d)){const q=p.join(d,n,'migration.sql');if(f.existsSync(q))o[n]=h.createHash('sha256').update(f.readFileSync(q)).digest('hex')}console.log(JSON.stringify(o));"
+    raw=subprocess.check_output(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--entrypoint','node',ref,'-e',js],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60);expected=json.loads(raw)
+    need(isinstance(expected,dict) and bool(expected) and all(isinstance(n,str) and re.fullmatch(r'[A-Za-z0-9_-]+',n) and isinstance(h,str) and re.fullmatch(r'[a-f0-9]{64}',h) for n,h in expected.items()),'MIGRATION_INVENTORY_FORMAT')
+    return expected
+
+def web_plan(c,m,spec):
+    expected=migration_inventory(c,m['IMAGES']['app'])
+    need(len(expected)==spec['migration_count'] and sha(canonical(expected))==spec['migration_manifest_sha256'],'CANDIDATE_MIGRATION_BYTES_MISMATCH')
+    sql='''BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s';
+SELECT json_build_object('db',current_database(),'major',current_setting('server_version_num')::int/10000,'system_id',(SELECT system_identifier::text FROM pg_control_system()),'read_only',current_setting('transaction_read_only'),'primary',NOT pg_is_in_recovery());
+SELECT json_agg(json_build_object('name',migration_name,'sha',checksum,'state',CASE WHEN rolled_back_at IS NOT NULL THEN 'rolled_back' WHEN finished_at IS NOT NULL THEN 'applied' ELSE 'unfinished' END)) FROM public._prisma_migrations;
+SELECT json_build_object('pending_publications',(SELECT count(*) FROM public."BuildHostedPublicationOperation" o WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL),'active_hosted_selections',(SELECT count(*) FROM public."BuildHostedActivation" WHERE "deploymentId" IS NOT NULL),'queued_runs',(SELECT count(*) FROM public."BuildRun" WHERE status='queued'),'running_runs',(SELECT count(*) FROM public."BuildRun" WHERE status='running'),'checkpoints',(SELECT count(*) FROM public."ZoeBuildAgentCheckpoint"),'media_states',(SELECT COALESCE(json_object_agg(state,n),'{}'::json) FROM (SELECT state,count(*) n FROM public."BuildMediaGenerationJob" GROUP BY state) q),'fly_states',(SELECT COALESCE(json_object_agg(status,n),'{}'::json) FROM (SELECT status::text,count(*) n FROM public."BuildResource" WHERE provider='zoebuild-fly-preview-v1' GROUP BY status) q),'valid_tutoring_index',(SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND t.relname='TutoringSessionDocument' AND c.relname='TutoringSessionDocument_sessionId_ownerKey_moduleKey_cardKe_key' AND i.indisvalid AND i.indisunique),'old_tutoring_index',(to_regclass('public."TutoringSessionDocument_sessionId_ownerKey_moduleKey_cardKey_to"') IS NOT NULL)::int);
+ROLLBACK;'''
+    lines=subprocess.check_output(c.D+['exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=40).splitlines();need(len(lines)==3,'LEDGER_SQL_OUTPUT')
+    ident,rows,counts=map(json.loads,lines);need(ident=={'db':'zoeskoul','major':17,'system_id':m['PLATFORM_SYSTEM_ID'],'read_only':'on','primary':True},'PLATFORM_DB_IDENTITY')
+    ledger=ledger_compare(expected,rows,spec['pending_platform_migrations']);need(counts['valid_tutoring_index']==1 and counts['old_tutoring_index']==0,'HISTORICAL_INDEX_DRIFT')
+    print('CANDIDATE_MIGRATIONS='+str(len(expected))+'/'+str(spec['migration_count'])+'_PASS',flush=True)
+    for name in spec['pending_platform_migrations']:print('PENDING_PLATFORM_MIGRATION='+name,flush=True)
+    # Validate only the existing migration authority descriptor, not its password or DB write capability.
+    p=P(pwd.getpwnam('deploy').pw_dir)/'.local/share/zoeskoul-db17-hotfix/db5a-stage/migration-url'
+    safe=p.is_file() and not p.is_symlink() and p.stat().st_uid in (0,pwd.getpwnam('deploy').pw_uid) and not p.stat().st_mode&0o077
+    if safe:
+        try:
+            u=urllib.parse.urlsplit(p.read_text().strip());safe=(u.scheme,u.hostname,u.port,u.path,u.username)==('postgresql','zoeskoul-postgres17',5432,'/zoeskoul','zoeskoul_migrate') and bool(u.password)
+        except (ValueError,OSError):safe=False
+    return {'ledger':ledger,'workloads_sample':counts,'migration_authority_descriptor':'valid' if safe else 'review-required','migration_applied':False}
+
+def rootless(c,user):
+    p=pwd.getpwnam(user);need(p.pw_uid!=0,'ROOTLESS_USER_IDENTITY');d=['/usr/sbin/runuser','-u',user,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT',f'XDG_RUNTIME_DIR=/run/user/{p.pw_uid}','/usr/bin/docker','--host',f'unix:///run/user/{p.pw_uid}/docker.sock'];sec=json.loads(c.out(d+['info','--format','{{json .SecurityOptions}}']));need(any(x.split(',')[0]=='name=rootless' for x in sec),'EXECUTOR_NOT_ROOTLESS');return p,d
+
+def hosting_plan(c,m,d):
+    p,rd=rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'] and not c.snapshot(rd),'HOSTING_EXECUTOR_NOT_EMPTY')
+    projects=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects';need(not projects.is_symlink() and (not projects.exists() or (projects.is_dir() and not any(projects.iterdir()))),'HOSTING_PROJECTS_NOT_EMPTY')
+    policy=P('/etc/zoebuild-hosting/runtime.json');need(c.file_digest(policy)==m['HOSTING_POLICY_SHA'],'HOSTING_POLICY_DRIFT');old=read(policy);need(old['image']==m['OLD_RUNTIME'] and old['revision']==m['OLD_REV'],'HOSTING_OLD_IMAGE_DRIFT')
+    for ref in (old['image'],m['IMAGES']['runtime']):need(ref in c.inspect(rd,'image',ref).get('RepoDigests',[]),'HOSTING_IMAGE_MISSING')
+    need(c.valid_image(c.inspect(rd,'image',m['IMAGES']['runtime']),m['IMAGES']['runtime']),'HOSTING_CANDIDATE_IDENTITY')
+    unit=P('/etc/systemd/system/zoebuild-committed-gateway.service');need(unit.is_file() and not unit.is_symlink() and unit.stat().st_uid==0 and not unit.stat().st_mode&0o022,'GATEWAY_UNIT_UNSAFE')
+    wd=c.out(['systemctl','show','zoebuild-committed-gateway.service','-p','WorkingDirectory','--value']);need(re.fullmatch(r'/opt/zoebuild-hosting-[a-f0-9]{16}',wd),'OLD_CONTROLLER_PATH')
+    need(c.out(['systemctl','is-active','zoebuild-committed-gateway.service'])=='active','GATEWAY_INACTIVE')
+    need(c.out(['systemctl','show','zoebuild-committed-gateway.service','-p','FragmentPath','--value'])==str(unit),'GATEWAY_UNIT_PATH')
+    code=P(wd);need(code.is_dir() and not code.is_symlink() and code.stat().st_uid==0 and not code.stat().st_mode&0o022,'OLD_CONTROLLER_UNSAFE')
+    bundle=d/'hosting.tar.gz';need(c.file_digest(bundle)==m['BUNDLE_SHA'],'HOSTING_BUNDLE_DRIFT')
+    with tarfile.open(bundle,'r:gz') as t:
+        items=t.getmembers();need(len(items)==16 and all(x.isfile() and re.fullmatch(r'CONTROLLER.sha256|install-hosting.sh|controller/[A-Za-z0-9_]+\.(?:py|mjs|ts)',x.name) for x in items) and len({x.name for x in items})==16,'CONTROLLER_BUNDLE_INVENTORY')
+        manifest=t.extractfile('CONTROLLER.sha256').read();pins={}
+        for line in manifest.decode('ascii').splitlines():
+            h,n=line.split('  ',1);need(n.startswith('controller/') and n not in pins and sha(t.extractfile(n).read())==h,'CONTROLLER_PIN_MISMATCH');pins[n]=h
+        need(len(pins)==14 and set(pins)=={x.name for x in items if x.name.startswith('controller/')},'CONTROLLER_PIN_INVENTORY')
+    target='/opt/zoebuild-hosting-'+sha(manifest)[:16];need(wd!=target,'CONTROLLER_ALREADY_SWITCHED')
+    targetpath=P(target)
+    if os.path.lexists(targetpath):
+        need(targetpath.is_dir() and not targetpath.is_symlink() and targetpath.stat().st_uid==0 and not targetpath.stat().st_mode&0o022,'CONTROLLER_TARGET_UNSAFE')
+        need(all(c.file_digest(targetpath/P(n).name)==h for n,h in pins.items()),'CONTROLLER_TARGET_DRIFT')
+    # Preserve the original key and all options; do not output or store key material.
+    auth=P(p.pw_dir)/'.ssh/authorized_keys';s=auth.lstat();need(stat.S_ISREG(s.st_mode) and not auth.is_symlink() and s.st_uid in (0,p.pw_uid) and not s.st_mode&0o022,'HOSTING_AUTHORIZED_KEYS_UNSAFE')
+    text=auth.read_bytes().decode('utf-8');updated=rewrite_control_keys(text.encode(),wd,target).decode('utf-8');u=unit.read_bytes().decode('utf-8');w='WorkingDirectory='+wd;x='ExecStart=/usr/bin/python3 -B '+wd+'/production_gateway.py';need(u.count(w+'\n')==1 and u.count(x+'\n')==1,'GATEWAY_UNIT_COMMAND_SCOPE')
+    new_unit=u.replace(w+'\n','WorkingDirectory='+target+'\n').replace(x+'\n',x.replace(wd,target)+'\n');new_policy=dict(old,image=m['IMAGES']['runtime'],revision=m['SHA'])
+    ex,ed=rootless(c,'zoebuild-exec');need(ex.pw_uid!=p.pw_uid,'EXECUTOR_UID_COLLISION');snap=c.snapshot(ed)
+    print('HOSTING_CONTROLLER_SWITCH_PLAN=PASS',flush=True)
+    return {'old_controller':wd,'new_controller':target,'controller_pins':pins,'old_runtime':old['image'],'new_runtime':new_policy['image'],'candidate_policy':new_policy,'old_policy_sha256':c.file_digest(policy),'gateway_unit_sha256':c.file_digest(unit),'candidate_gateway_unit_sha256':sha(new_unit.encode()),'authorized_keys_sha256':sha(text.encode()),'candidate_authorized_keys_sha256':sha(updated.encode()),'runner_executor_container_count':len(snap),'runner_executor_running_count':sum(bool(r[2]) for r in snap.values()),'hosted_executor_empty':True}
+
+def validate_spec(spec,revision):
+    need(isinstance(spec,dict) and set(spec)=={'schema','release','migration_count','migration_manifest_sha256','pending_platform_migrations'},'ACTIVATION_SPEC_FIELDS')
+    need(spec['schema']==1 and spec['release']==revision and type(spec['migration_count']) is int and spec['migration_count']>0 and re.fullmatch('[a-f0-9]{64}',spec['migration_manifest_sha256']),'ACTIVATION_SPEC_IDENTITY')
+    pending=spec['pending_platform_migrations'];need(isinstance(pending,list) and len(pending)<=spec['migration_count'] and all(isinstance(n,str) and re.fullmatch('[0-9]{14}_[A-Za-z0-9_]+',n) for n in pending) and pending==sorted(set(pending)),'ACTIVATION_SPEC_PENDING')
+    return spec
+
+def host(role,hostname,id,mhash,spec_json):
+    need(os.geteuid()==0 and socket.gethostname()==hostname and role in ('web','infra') and re.fullmatch('[a-f0-9]{64}',id),'ACTIVATION_PLAN_HOST_IDENTITY');os.umask(0o077)
+    base=P('/var/lib/zoebuild-deploy');d=base/'runs'/id
+    for p in (base,base/'runs',d):safe_root(p,True)
+    for name in ('deploy.py','checks.py','catalog.py','release.json','hosting.tar.gz','package.sha256','state.json'):safe_root(d/name)
+    need((d/'package.sha256').read_text().strip()==id and sha((d/'release.json').read_bytes())==mhash,'PREPARED_PACKAGE_IDENTITY')
+    sys.path.insert(0,str(d));import deploy as engine;import checks as c
+    m=engine.manifest(d/'release.json');need(m['HOSTS'][role][1]==hostname,'PREPARED_MANIFEST_HOST');c.configure(m);spec=validate_spec(json.loads(spec_json),m['SHA'])
+    fd=engine.lock(base/'deployment.lock')
+    try:
+        s=read(d/'state.json');check_state(s,role,id,m['SHA']);engine.verify_backup(role,s['phases']['backup']['evidence']);engine.health(role)
+        for p,h in m['CONFIGS'][role].items():need(c.file_digest(P(p))==h,'LIVE_CONFIG_DRIFT')
+        before=c.snapshot(c.D)
+        with tempfile.TemporaryDirectory(prefix='zb-activation-plan-') as tmp:
+            plans=[service_plan(c,m,n,P(tmp)) for n in sorted(COMPONENTS) if (role=='web' and n.startswith('zoebuild-web-')) or (role=='infra' and n=='zoebuild-runner-runner-1')]
+        extra=web_plan(c,m,spec) if role=='web' else hosting_plan(c,m,d)
+        need(c.snapshot(c.D)==before,'SERVICE_INVENTORY_DRIFT_DURING_PLAN')
+        plan={'schema':1,'role':role,'release':m['SHA'],'prepared_run':id,'prepared_state_sha256':c.file_digest(d/'state.json'),'backup':s['phases']['backup']['evidence'],'config_sha256':m['CONFIGS'][role],'services':plans,'details':extra,'activation_spec':spec,'activation_authorized':False,'rollback_compatibility_verified':False}
+        h=sha(canonical(plan));dest=d/('activation-plan-'+h+'.json')
+        if dest.exists():safe_root(dest);need(read(dest)==plan,'ACTIVATION_PLAN_CONFLICT')
+        else:engine.atomic(dest,plan)
+        print(json.dumps(plan,indent=2,sort_keys=True),flush=True);print('ACTIVATION_PLAN_SHA256='+h,flush=True);print('ACTIVATION_PLAN=PASS ROLE='+role,flush=True);print('NO_SERVICE_RESTART_OR_DATABASE_MIGRATION=YES',flush=True)
+    finally:os.close(fd)
+
+def media_selftest():
+    from unittest.mock import patch
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError):return
+        raise AssertionError('MEDIA_EXPECTED_REJECTION')
+    data={'accountId':'a'*32,'bucket':'fixture-media','accessKeyId':'b'*32,'secretAccessKey':'c'*64};raw=canonical(data)
+    assert media_config(raw)==data
+    for invalid in (b'{',b'{}',b'x'*4097,canonical(dict(data,bucket='BAD')),canonical(dict(data,accessKeyId=12)),raw[:-1]+b',"bucket":"other"}'):
+        reject(lambda:media_config(invalid))
+    with tempfile.TemporaryDirectory() as t:
+        d=P(t).resolve();f=d/'secret.json';uid=os.getuid();gid=os.getgid()
+        write_media_secret(f,raw,uid,gid);st=f.stat();assert st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and read_media_secret(f,uid)==raw
+        write_media_secret(f,raw,uid,gid);assert f.stat().st_ino==st.st_ino
+        reject(lambda:write_media_secret(f,canonical(dict(data,secretAccessKey='d'*64)),uid,gid));assert f.read_bytes()==raw
+        link=d/'link';link.symlink_to(f);reject(lambda:read_media_secret(link,uid));reject(lambda:read_media_secret(f,uid+1));os.chmod(f,0o644);reject(lambda:read_media_secret(f,uid));os.chmod(f,0o600)
+        hard=d/'hard';os.link(f,hard);reject(lambda:read_media_secret(f,uid));hard.unlink();assert not list(d.glob('.media-*'))
+    # The configured path is inside the already protected deployment root.
+    assert MEDIA_ROOT.parent==MEDIA_STATE_ROOT and MEDIA_HOST.parent==MEDIA_ROOT
+    from types import SimpleNamespace
+    chain=list(reversed((MEDIA_ROOT,*MEDIA_ROOT.parents)))
+    good=SimpleNamespace(st_mode=stat.S_IFDIR|0o700,st_uid=0)
+    seen=[]
+    def fake_stat(path):
+        seen.append(path);return good
+    with patch.object(P,'lstat',fake_stat):media_parent(MEDIA_ROOT)
+    assert seen==chain
+    for wrong in (SimpleNamespace(st_mode=stat.S_IFDIR|0o770,st_uid=0),SimpleNamespace(st_mode=stat.S_IFDIR|0o700,st_uid=1000),SimpleNamespace(st_mode=stat.S_IFLNK|0o777,st_uid=0)):
+        seen=[]
+        def bad_stat(path):
+            seen.append(path);return wrong if path==MEDIA_STATE_ROOT else good
+        with patch.object(P,'lstat',bad_stat):
+            try:media_parent(MEDIA_ROOT)
+            except RuntimeError as e:assert str(e)=='MEDIA_SECRET_PARENT_UNSAFE:'+str(MEDIA_STATE_ROOT)
+            else:raise AssertionError('UNSAFE_MEDIA_PARENT_ACCEPTED')
+        assert seen[-1]==MEDIA_STATE_ROOT and MEDIA_ROOT not in seen
+    print('MEDIA_PROTECTED_PARENT_SELF_TEST=PASS (root-first checks, owner/mode/symlink denial, canonical deployment root; no host access)')
+    base={'services':{'web':{'image':'same','environment':{'KEEP':'same'},'volumes':[{'type':'volume','source':'data','target':'/other'}]},'keep':{'image':'unchanged'}}}
+    planned=copy.deepcopy(base);planned['services']['web'].update(image='same',pull_policy='never',volumes=base['services']['web']['volumes']+[media_mount()]);check_media_overlay(base,planned,'web','same');check_media_overlay(planned,planned,'web','same')
+    for edit in (lambda x:x['services']['web']['volumes'][-1].update(read_only=False),lambda x:x['services']['web']['volumes'][-1].update(source='/wrong'),lambda x:x['services']['web']['volumes'].append(media_mount()),lambda x:x['services']['web']['volumes'][0].update(source='changed'),lambda x:x['services']['keep'].update(image='bad'),lambda x:x['services']['web']['environment'].update(KEEP='changed'),lambda x:x['services']['web']['volumes'].append({'target':'/home/node'})):
+        bad=copy.deepcopy(planned);edit(bad);reject(lambda:check_media_overlay(base,bad,'web','same'))
+    row={'Mounts':[{'Type':'bind','Source':str(MEDIA_HOST),'Destination':MEDIA_TARGET,'RW':False}]};verify_media_mount(row);bad=copy.deepcopy(row);bad['Mounts'][0]['RW']=True;reject(lambda:verify_media_mount(bad))
+    from types import SimpleNamespace
+    c=SimpleNamespace(D=['docker']);ref='fixture-image'
+    with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
+        media_image_probe(c,ref);cmd=run.call_args.args[0];assert '--network' in cmd and cmd[cmd.index('--network')+1]=='none' and '--read-only' in cmd and '--mount' in cmd and 'readonly' in cmd[cmd.index('--mount')+1]
+        media_live_probe(c,dict(row,Id='fixture'));assert run.call_args.args[0][:4]==['docker','exec','fixture','node'];assert data['secretAccessKey'] not in str(run.call_args_list)
+    gem=canonical({'apiKey':'x'*39});assert media_config(gem,'gemini')=={'apiKey':'x'*39}
+    auth='AQ.'+'x'*40;assert media_config(canonical({'apiKey':auth}),'gemini')=={'apiKey':auth}
+    for bad in (auth+'\n',auth+' ',auth+'\t',auth+'/'):reject(lambda:media_config(canonical({'apiKey':bad}),'gemini'))
+    for invalid in (b'{}',canonical({'apiKey':'short'}),canonical({'apiKey':'x'*39,'extra':1}),b'{"apiKey":"x","apiKey":"y"}'):
+        reject(lambda:media_config(invalid,'gemini'))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'gemini.json';write_media_secret(f,gem,os.getuid(),os.getgid(),'gemini');assert read_media_secret(f,os.getuid(),'gemini')==gem
+        reject(lambda:write_media_secret(f,canonical({'apiKey':'z'*39}),os.getuid(),os.getgid(),'gemini'))
+        assert f.read_bytes()==gem
+    with patch('os.path.lexists',side_effect=lambda p:p==GEMINI_HOST):
+        assert media_mounts('zoebuild')==[media_mount(),gemini_mount()] and media_mounts('zoebuild-generation-worker')==[media_mount(),gemini_mount()] and media_mounts('zoebuild-private-authority')==[media_mount()]
+        b={'services':{'zoebuild':{'image':'old','environment':{'keep':'yes'}}}};a=copy.deepcopy(b);a['services']['zoebuild'].update(image='new',pull_policy='never',volumes=media_mounts('zoebuild'));check_media_overlay(b,a,'zoebuild','new')
+        a['services']['zoebuild']['volumes'][1]['read_only']=False;reject(lambda:check_media_overlay(b,a,'zoebuild','new'))
+    pub=canonical(dict(data,bucket='fixture-publish',accessKeyId='d'*32,secretAccessKey='e'*64));assert media_config(pub,'publish')['bucket']=='fixture-publish';distinct_publish_bucket(raw,pub)
+    reject(lambda:distinct_publish_bucket(raw,raw))
+    reject(lambda:distinct_publish_bucket(raw,canonical(dict(data,bucket='fixture-publish'))))
+    reject(lambda:distinct_publish_bucket(raw,canonical(dict(data,accessKeyId='d'*32,secretAccessKey='e'*64))))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'publish.json';write_media_secret(f,pub,os.getuid(),os.getgid(),'publish');assert read_media_secret(f,os.getuid(),'publish')==pub
+        reject(lambda:write_media_secret(f,canonical(dict(data,bucket='other-publish')) ,os.getuid(),os.getgid(),'publish'))
+    with patch('os.path.lexists',side_effect=lambda p:p in (GEMINI_HOST,PUBLISH_HOST)):
+        assert media_mounts('zoebuild')==[media_mount(),gemini_mount()] and media_mounts('zoebuild-generation-worker')==[media_mount(),gemini_mount(),publish_mount()] and media_mounts('zoebuild-private-authority')==[media_mount()]
+        for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+            b={'services':{service:{'image':'old','environment':{'keep':'yes'}}}};a=copy.deepcopy(b);a['services'][service].update(image='new',pull_policy='never',volumes=media_mounts(service));check_media_overlay(b,a,service,'new')
+            row={'Config':{'Labels':{'com.docker.compose.service':service}},'Mounts':[{'Type':'bind','Source':v['source'],'Destination':v['target'],'RW':False} for v in media_mounts(service)]};verify_media_mount(row)
+            if service=='zoebuild-generation-worker':
+                row['Mounts'].pop();reject(lambda:verify_media_mount(row))
+            else:
+                row['Mounts'].append({'Type':'bind','Source':str(PUBLISH_HOST),'Destination':PUBLISH_TARGET,'RW':False});reject(lambda:verify_media_mount(row))
+                a['services'][service]['volumes'].append(publish_mount());reject(lambda:check_media_overlay(b,a,service,'new'))
+        with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
+            media_image_probe(c,ref);assert run.call_count==3 and PUBLISH_TARGET in str(run.call_args_list)
+    domain={'zoneId':'1'*32,'apiToken':'a'*32};d_raw=canonical(domain)
+    assert media_config(d_raw,'custom-domain')==domain
+    for bad in (dict(domain,apiToken='short'),dict(domain,readToken='a'*32,writeToken='b'*32),dict(domain,zoneId='bad'),dict(domain,extra='bad')):reject(lambda:media_config(canonical(bad),'custom-domain'))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'domain.json';write_media_secret(f,d_raw,os.getuid(),os.getgid(),'custom-domain');assert read_media_secret(f,os.getuid(),'custom-domain')==d_raw
+        reject(lambda:write_media_secret(f,canonical(dict(domain,apiToken='c'*32)),os.getuid(),os.getgid(),'custom-domain'))
+    with patch('os.path.lexists',return_value=False):reject(lambda:media_overlay('zoebuild','new',{'custom_domains':True}))
+    with patch('os.path.lexists',side_effect=lambda p:p==DOMAIN_HOST):
+        for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+            assert (domain_mount() in media_mounts(service))==(service=='zoebuild')
+            b={'services':{service:{'image':'old','environment':{}}}};a=copy.deepcopy(b);a['services'][service].update(image='new',pull_policy='never',volumes=media_mounts(service),environment=runtime_environment({'custom_domains':True},service));check_media_overlay(b,a,service,'new',{'custom_domains':True})
+            row={'Config':{'Labels':{'com.docker.compose.service':service}},'Mounts':[{'Type':'bind','Source':v['source'],'Destination':v['target'],'RW':False} for v in media_mounts(service)]};verify_media_mount(row)
+            if service!='zoebuild':
+                row['Mounts'].append({'Type':'bind','Source':str(DOMAIN_HOST),'Destination':DOMAIN_TARGET,'RW':False});reject(lambda:verify_media_mount(row))
+        with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
+            media_image_probe(c,ref);assert run.call_count==2 and DOMAIN_TARGET in str(run.call_args_list) and domain['apiToken'] not in str(run.call_args_list)
+    print('CUSTOM_DOMAIN_SECRET_CONFIGURATION_SELF_TEST=PASS (editor-only read-only mount, scoped policy, no rotation, no provider access)')
+    print('PUBLISH_SECRET_CONFIGURATION_SELF_TEST=PASS (separate bucket and credentials, worker-only bind, no rotation; no host access)')
+    print('VIDEO_SECRET_CONFIGURATION_SELF_TEST=PASS (shared secret transport, scoped mounts, no rotation; no host access)')
+    print('ROUTINE_MEDIA_CONFIGURATION_SELF_TEST=PASS (strict secret schema and permissions, atomic no-overwrite, exact read-only mount, same-image delta, redacted probes; no host access)')
+
+
+def database_browser_enrollment_selftest():
+    from unittest.mock import patch
+    import base64
+    ca=base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURPVENDQWlHZ0F3SUJBZ0lVVGY1V0hVOVNvNHdOM1ZtemFCRjhhQUlHam8wd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0xERXFNQ2dHQTFVRUF3d2hXbTlsUW5WcGJHUWdaR0YwWVdKaGMyVWdZbkp2ZDNObGNpQjBaWE4wSUVOQgpNQjRYRFRJMk1USXhOakUyTkRRd09Gb1hEVE0yTVRJeE16RTJORFF3T0Zvd0xERXFNQ2dHQTFVRUF3d2hXbTlsClFuVnBiR1FnWkdGMFlXSmhjMlVnWW5KdmQzTmxjaUIwWlhOMElFTkJNSUlCSWpBTkJna3Foa2lHOXcwQkFRRUYKQUFPQ0FROEFNSUlCQ2dLQ0FRRUF6QTJ0dVV3aXNUTDZXekZ3bThnVVhxdkRQcTR4T1dJcnU4bUlON1dZYzQvZAozRGNiTG5FbElTNDVock5jekhjK3ovMzBNQnVOSkh6SzNVdTZhUTMzQ3RTbHJ2MXJTU2V1Vlp3UUE4WnR1RGVMCjBZM1lVRGlKL2ZFalVJVWQrZHMyTjVicnBTSXUzcDVxdGk1NG9ZM0UvVUFFR1c0UWNSc3dmN2ZwNFNzWTdOakEKYkYvNlFHeEJiUlNBaE1ON3JPNStJOFJtR2ZWamV1WEYwZ2VzekZsNEJURDkvMzE3MXpUSVJYZWxMZVkyRUNrZQpsTVlzMEIrdWdsUS9zUFcyaVJ6ck1JVHJnQW5adzRDWkFzOUVnMjByNjdOaVY3YkRBMnk3Qi94c1JBNGdLZ0hSCnRIVEhJWXl1VXJrRmwwVDQxbWpqRzhjNk9SaDkxNkZIRU1vUm1YMW1NUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEUKRmdRVWtTQmhJRXBLelc0YXgvM1FpTllkOCtmaTFPSXdId1lEVlIwakJCZ3dGb0FVa1NCaElFcEt6VzRheC8zUQppTllkOCtmaTFPSXdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FRRUFFWDlMCklkamFwSG90bG5QK2wwRldaSmVKb2taY3VaNDBHS3R3b0N5M0VVUk95a2YxVXBEejl4M0tiQ3dpTVptV21ZZ2cKNHh0Rlh1YUFVTmxvQWloOFAydGZOd3hWeGdUd0xiUzdXaVJEa3doN1pka2ExczNtRE1zOHFIdlR1bDdEWXhtWQoxS1NqaUhrbXROb29WZ1BQUkV4MGphbzBzMFlScTlSZWtRaURpbTM1UmtmclhrZkJldWhWRjlWZDBKb0J1N3dyCkdlcjBNaDVLb1k5RDBUY01xR1U2dUJNMHI5aVBWWklmVEVMTVBEZDZSRjRLYytzU3hSRXRiV2h4VmJmNWtUYTQKenRpOG0wN0dWS2ovWGpPV0kzM0lPMjVKOVpaSXQ2djN4MUxraloybU0rd0lhU1dRWXdUOWM0VmVYR09PM0wxMwpKRVd0UFhidEpyMTBPTXRzRnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==')
+    endpoint='10.1.2.3:33004';url='https://'+endpoint+'/api/internal/build/preview-source-authority'
+    secret='a'*64;raw=canonical({'secret':secret,'url':url,'caB64':'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURPVENDQWlHZ0F3SUJBZ0lVVGY1V0hVOVNvNHdOM1ZtemFCRjhhQUlHam8wd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0xERXFNQ2dHQTFVRUF3d2hXbTlsUW5WcGJHUWdaR0YwWVdKaGMyVWdZbkp2ZDNObGNpQjBaWE4wSUVOQgpNQjRYRFRJMk1USXhOakUyTkRRd09Gb1hEVE0yTVRJeE16RTJORFF3T0Zvd0xERXFNQ2dHQTFVRUF3d2hXbTlsClFuVnBiR1FnWkdGMFlXSmhjMlVnWW5KdmQzTmxjaUIwWlhOMElFTkJNSUlCSWpBTkJna3Foa2lHOXcwQkFRRUYKQUFPQ0FROEFNSUlCQ2dLQ0FRRUF6QTJ0dVV3aXNUTDZXekZ3bThnVVhxdkRQcTR4T1dJcnU4bUlON1dZYzQvZAozRGNiTG5FbElTNDVock5jekhjK3ovMzBNQnVOSkh6SzNVdTZhUTMzQ3RTbHJ2MXJTU2V1Vlp3UUE4WnR1RGVMCjBZM1lVRGlKL2ZFalVJVWQrZHMyTjVicnBTSXUzcDVxdGk1NG9ZM0UvVUFFR1c0UWNSc3dmN2ZwNFNzWTdOakEKYkYvNlFHeEJiUlNBaE1ON3JPNStJOFJtR2ZWamV1WEYwZ2VzekZsNEJURDkvMzE3MXpUSVJYZWxMZVkyRUNrZQpsTVlzMEIrdWdsUS9zUFcyaVJ6ck1JVHJnQW5adzRDWkFzOUVnMjByNjdOaVY3YkRBMnk3Qi94c1JBNGdLZ0hSCnRIVEhJWXl1VXJrRmwwVDQxbWpqRzhjNk9SaDkxNkZIRU1vUm1YMW1NUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEUKRmdRVWtTQmhJRXBLelc0YXgvM1FpTllkOCtmaTFPSXdId1lEVlIwakJCZ3dGb0FVa1NCaElFcEt6VzRheC8zUQppTllkOCtmaTFPSXdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FRRUFFWDlMCklkamFwSG90bG5QK2wwRldaSmVKb2taY3VaNDBHS3R3b0N5M0VVUk95a2YxVXBEejl4M0tiQ3dpTVptV21ZZ2cKNHh0Rlh1YUFVTmxvQWloOFAydGZOd3hWeGdUd0xiUzdXaVJEa3doN1pka2ExczNtRE1zOHFIdlR1bDdEWXhtWQoxS1NqaUhrbXROb29WZ1BQUkV4MGphbzBzMFlScTlSZWtRaURpbTM1UmtmclhrZkJldWhWRjlWZDBKb0J1N3dyCkdlcjBNaDVLb1k5RDBUY01xR1U2dUJNMHI5aVBWWklmVEVMTVBEZDZSRjRLYytzU3hSRXRiV2h4VmJmNWtUYTQKenRpOG0wN0dWS2ovWGpPV0kzM0lPMjVKOVpaSXQ2djN4MUxraloybU0rd0lhU1dRWXdUOWM0VmVYR09PM0wxMwpKRVd0UFhidEpyMTBPTXRzRnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=='})
+    assert media_config(raw,'database-browser')['url']==url
+    def reject(f):
+        try:f()
+        except (RuntimeError,subprocess.SubprocessError):return
+        raise AssertionError('EXPECTED_DATABASE_BROWSER_REJECTION')
+    for ip in ('127.0.0.1','169.254.1.1','8.8.8.8','172.32.0.1','10.1.02.3'):
+        reject(lambda:media_config(canonical(dict(json.loads(raw),url=url.replace('10.1.2.3',ip))),'database-browser'))
+    for change in ({'caB64':'YQ=='},{'secret':'short'},{'url':url+'?query=1'},{'extra':'x'}):
+        reject(lambda:media_config(canonical(dict(json.loads(raw),**change)),'database-browser'))
+    def rows():
+        result={}
+        for service in DATABASE_BROWSER_SERVICES:
+            name='zoebuild-web-'+service+'-1'
+            result[name]={'Name':'/'+name,'Id':service,'Image':'same','State':{'Running':True,'StartedAt':'same'},'Config':{'Labels':{'com.docker.compose.project':'zoebuild-web','com.docker.compose.service':service},'Env':['NODE_ENV=production','ZOEBUILD_INTERNAL_AUTHORITY_HOST='+endpoint,'ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET='+'b'*64,'ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET='+'c'*64]},'Mounts':[{'Destination':'/run/zoebuild-authority-tls','Type':'bind','Source':'/opt/zoeskoul/secrets/zoebuild-authority-tls','RW':False}],'NetworkSettings':{'Ports':{'33004/tcp':[{'HostIp':'10.1.2.3','HostPort':'33004'}]},'Networks':{'zoeskoul_db_private':{'NetworkID':'f'*64,'IPAddress':'172.30.1.3' if service=='zoebuild-private-authority' else '172.30.1.2','Aliases':[service]}}}}
+        return result
+    def attempt(modify=lambda r:None,probe_failure=False,drift=False,existing=None,probe_result=b'PASS',failure_stage=None):
+        fixture=rows();modify(fixture);calls=[]
+        def command(args,**kwargs):
+            assert secret not in ' '.join(args) and 'b'*64 not in ' '.join(args) and 'c'*64 not in ' '.join(args);calls.append(args)
+            if args[3]=='inspect':
+                if failure_stage=='inspect':raise subprocess.CalledProcessError(1,args)
+                row=copy.deepcopy(fixture[args[-1]])
+                if drift and len(calls)>4:row['State']['StartedAt']='changed'
+                return canonical([row])
+            if args[3]=='exec' and args[5]=='cat':
+                if failure_stage=='ca':raise subprocess.CalledProcessError(1,args)
+                return ca
+            assert args[3]=='exec' and args[5:7]==['node','-e'] and args[-3:-1]==[url,'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURPVENDQWlHZ0F3SUJBZ0lVVGY1V0hVOVNvNHdOM1ZtemFCRjhhQUlHam8wd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0xERXFNQ2dHQTFVRUF3d2hXbTlsUW5WcGJHUWdaR0YwWVdKaGMyVWdZbkp2ZDNObGNpQjBaWE4wSUVOQgpNQjRYRFRJMk1USXhOakUyTkRRd09Gb1hEVE0yTVRJeE16RTJORFF3T0Zvd0xERXFNQ2dHQTFVRUF3d2hXbTlsClFuVnBiR1FnWkdGMFlXSmhjMlVnWW5KdmQzTmxjaUIwWlhOMElFTkJNSUlCSWpBTkJna3Foa2lHOXcwQkFRRUYKQUFPQ0FROEFNSUlCQ2dLQ0FRRUF6QTJ0dVV3aXNUTDZXekZ3bThnVVhxdkRQcTR4T1dJcnU4bUlON1dZYzQvZAozRGNiTG5FbElTNDVock5jekhjK3ovMzBNQnVOSkh6SzNVdTZhUTMzQ3RTbHJ2MXJTU2V1Vlp3UUE4WnR1RGVMCjBZM1lVRGlKL2ZFalVJVWQrZHMyTjVicnBTSXUzcDVxdGk1NG9ZM0UvVUFFR1c0UWNSc3dmN2ZwNFNzWTdOakEKYkYvNlFHeEJiUlNBaE1ON3JPNStJOFJtR2ZWamV1WEYwZ2VzekZsNEJURDkvMzE3MXpUSVJYZWxMZVkyRUNrZQpsTVlzMEIrdWdsUS9zUFcyaVJ6ck1JVHJnQW5adzRDWkFzOUVnMjByNjdOaVY3YkRBMnk3Qi94c1JBNGdLZ0hSCnRIVEhJWXl1VXJrRmwwVDQxbWpqRzhjNk9SaDkxNkZIRU1vUm1YMW1NUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEUKRmdRVWtTQmhJRXBLelc0YXgvM1FpTllkOCtmaTFPSXdId1lEVlIwakJCZ3dGb0FVa1NCaElFcEt6VzRheC8zUQppTllkOCtmaTFPSXdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FRRUFFWDlMCklkamFwSG90bG5QK2wwRldaSmVKb2taY3VaNDBHS3R3b0N5M0VVUk95a2YxVXBEejl4M0tiQ3dpTVptV21ZZ2cKNHh0Rlh1YUFVTmxvQWloOFAydGZOd3hWeGdUd0xiUzdXaVJEa3doN1pka2ExczNtRE1zOHFIdlR1bDdEWXhtWQoxS1NqaUhrbXROb29WZ1BQUkV4MGphbzBzMFlScTlSZWtRaURpbTM1UmtmclhrZkJldWhWRjlWZDBKb0J1N3dyCkdlcjBNaDVLb1k5RDBUY01xR1U2dUJNMHI5aVBWWklmVEVMTVBEZDZSRjRLYytzU3hSRXRiV2h4VmJmNWtUYTQKenRpOG0wN0dWS2ovWGpPV0kzM0lPMjVKOVpaSXQ2djN4MUxraloybU0rd0lhU1dRWXdUOWM0VmVYR09PM0wxMwpKRVd0UFhidEpyMTBPTXRzRnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==']
+            assert args[-1]=='["172.30.1.3"]' and "hostname:'zoebuild-private-authority'" in args[7] and 'checkServerIdentity(u.hostname,cert)' in args[7]
+            if probe_failure:raise subprocess.CalledProcessError(1,args)
+            return probe_result
+        with patch('subprocess.check_output',side_effect=command),patch('secrets.token_hex',return_value=secret),patch('os.path.lexists',return_value=existing is not None),patch(__name__+'.read_media_secret',return_value=existing):
+            return database_browser_enrollment_bytes()
+    assert attempt()==raw and attempt(existing=raw)==raw
+    for kwargs,wanted in (({'failure_stage':'inspect'},'SERVICE_INSPECT_EDITOR_EXEC_FAILED'),({'failure_stage':'ca'},'AUTHORITY_CA_READ_EXEC_FAILED'),({'probe_failure':True},'EDITOR_TLS_PROBE_EXEC_FAILED'),({'probe_result':b'ABORT_ERR'},'EDITOR_TLS_ABORT_ERR'),({'probe_result':b'ERR_TLS_CERT_ALTNAME_INVALID'},'EDITOR_TLS_ERR_TLS_CERT_ALTNAME_INVALID'),({'probe_result':b'HTTP_STATUS_503'},'EDITOR_TLS_HTTP_STATUS_503'),({'probe_result':b'AUTHORITY_MARKER_MISSING'},'EDITOR_TLS_AUTHORITY_MARKER_MISSING'),({'probe_result':b'untrusted raw response'},'EDITOR_TLS_INVALID_PROBE_RESPONSE')):
+        try:attempt(**kwargs)
+        except RuntimeError as error:assert str(error)=='DATABASE_BROWSER_'+wanted,str(error)
+        else:raise AssertionError('ENROLLMENT_DIAGNOSTIC_EXPECTED_REJECTION')
+    print('DATABASE_BROWSER_ENROLLMENT_DIAGNOSTICS_SELF_TEST=PASS (8 exact redacted failures)')
+    for code in (b'ENOTFOUND',b'EAI_AGAIN',b'PEER_ADDRESS_MISMATCH'):
+        try:attempt(probe_result=code)
+        except RuntimeError as error:assert str(error)=='DATABASE_BROWSER_EDITOR_TLS_'+code.decode('ascii')
+        else:raise AssertionError('EXPECTED_PRIVATE_DNS_REJECTION')
+    authority='zoebuild-web-zoebuild-private-authority-1';editor='zoebuild-web-zoebuild-1'
+    for modify in (lambda r:r[authority]['NetworkSettings']['Ports'].update({'33004/tcp':[{'HostIp':'0.0.0.0','HostPort':'33004'}]}),lambda r:r[authority]['Mounts'][0].update(RW=True),lambda r:r[editor].update(Image='different'),lambda r:r[editor]['Config']['Env'].append('ZOEBUILD_DATABASE_BROWSER_SECRET='+secret),lambda r:r[authority]['Config']['Env'].append('NODE_ENV=production'),lambda r:r[editor]['Config']['Env'].__setitem__(2,'ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET='+secret)):
+        reject(lambda:attempt(modify))
+    for change in (lambda r:r[editor]['NetworkSettings']['Networks'].clear(),lambda r:r[authority]['NetworkSettings']['Networks']['zoeskoul_db_private'].update(NetworkID='e'*64),lambda r:r[authority]['NetworkSettings']['Networks']['zoeskoul_db_private'].update(Aliases=['unrelated']),lambda r:r[authority]['NetworkSettings']['Networks']['zoeskoul_db_private'].update(IPAddress='8.8.8.8')):
+        reject(lambda:attempt(change))
+    print('DATABASE_BROWSER_COMPOSE_PEER_SELF_TEST=PASS (exact shared network, alias, private peer addresses, DNS error rejection)')
+    reject(lambda:attempt(probe_failure=True));reject(lambda:attempt(drift=True));reject(lambda:attempt(existing=canonical(dict(json.loads(raw),url=url.replace('10.1.2.3','10.1.2.4')))))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'secret.json';write_media_secret(f,raw,os.getuid(),os.getgid(),'database-browser');assert read_media_secret(f,os.getuid(),'database-browser')==raw
+        reject(lambda:write_media_secret(f,canonical(dict(json.loads(raw),secret='d'*64)),os.getuid(),os.getgid(),'database-browser'))
+    with patch('os.path.lexists',side_effect=lambda p:p==DATABASE_BROWSER_HOST):
+        for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+            assert (database_browser_mount() in media_mounts(service))==(service in DATABASE_BROWSER_SERVICES)
+            before={'services':{service:{'image':'old','environment':{'keep':'yes'}}}};after=copy.deepcopy(before);after['services'][service].update(image='new',pull_policy='never',volumes=media_mounts(service));check_media_overlay(before,after,service,'new')
+            row={'Config':{'Labels':{'com.docker.compose.service':service}},'Mounts':[{'Type':'bind','Source':v['source'],'Destination':v['target'],'RW':False} for v in media_mounts(service)]};verify_media_mount(row)
+            if service in DATABASE_BROWSER_SERVICES:row['Mounts'][-1]['RW']=True
+            else:row['Mounts'].append({'Type':'bind','Source':str(DATABASE_BROWSER_HOST),'Destination':DATABASE_BROWSER_TARGET,'RW':False})
+            reject(lambda:verify_media_mount(row))
+    print('DATABASE_BROWSER_ENROLLMENT_SELF_TEST=PASS (mocked host TLS dispatch, exact private binding, protected credential, no rotation, scoped mounts; no host access)')
+
+def runtime_policy_selftest():
+    from unittest.mock import patch
+    import application_update as app,cutover_operations as ops
+    policy={'fly_max_gateways':4,'multipart_customer_upload':True,'managed_replacement':True,'runtime_dependency_export':True,'project_thumbnails':True,'retained_storage_admission':True}
+    ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('RUNTIME_POLICY_EXPECTED_REJECTION')
+    assert app.stage_arguments('a'*40,ref,None,policy=policy)['runtime_policy']==policy
+    assert 'runtime_policy' not in app.stage_arguments('a'*40,ref,None)
+    for bad in ({},{'fly_max_gateways':True},{'fly_max_gateways':0},{'fly_max_gateways':9007199254740992},{'managed_replacement':1},{'runtime_dependency_export':1},{'project_thumbnails':1},{'project_thumbnails':'true'},{'retained_storage_admission':1},{'DATABASE_URL':'bad'}):reject(lambda:runtime_policy(bad))
+    runner='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64
+    assert app.stage_arguments('a'*40,ref,runner,policy=policy)['runtime_policy']==policy
+    reject(lambda:app.stage_arguments('a'*40,None,runner,policy=policy))
+    assert runtime_environment(policy,'runner')=={}
+    for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+        env=runtime_environment(policy,service)
+        assert bool(env)==(service!='zoebuild-private-authority')
+        assert ('ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT' in env)==(service=='zoebuild-generation-worker')
+        key='ZOEBUILD_PROJECT_THUMBNAILS_ENABLED'
+        assert env.get(key)==('true' if service=='zoebuild' else None)
+        assert env.get('ZOEBUILD_RETAINED_STORAGE_ADMISSION')==('1' if service in GEMINI_SERVICES else None)
+        assert runtime_environment({'retained_storage_admission':False},service)==({'ZOEBUILD_RETAINED_STORAGE_ADMISSION':'0'} if service in GEMINI_SERVICES else {})
+        assert runtime_environment({'project_thumbnails':False},service)==({key:'false'} if service=='zoebuild' else {})
+        assert key not in runtime_environment({'managed_replacement':True},service)
+        with patch(__name__+'.media_mounts',return_value=[]):
+            base={'services':{service:{'image':'old','environment':{'SECRET':'fixture'},'volumes':[]}}}
+            after=copy.deepcopy(base);after['services'][service].update(image=ref,pull_policy='never');after['services'][service]['environment'].update(env)
+            check_media_overlay(base,after,service,ref,policy)
+            bad=copy.deepcopy(after);bad['services'][service]['environment']['SECRET']='changed';reject(lambda:check_media_overlay(base,bad,service,ref,policy))
+            svc={'service':service,'name':'zoebuild-web-'+service+'-1','candidate_image':ref,'overlays':{'candidate':media_overlay(service,ref,policy)}}
+            plan={'release':{'runtime_policy':policy}}
+            assert ops.has_media(svc,'candidate',plan)
+            ops.verify_runtime_env({'Config':{'Env':[k+'='+v for k,v in env.items()]}},svc,'candidate',plan)
+            if env:reject(lambda:ops.verify_runtime_env({'Config':{'Env':[]}},svc,'candidate',plan))
+    settings={'image':'ghcr.io/jhector1/zoeskoul-web@sha256:'+'e'*64,'catalog_revision':'c'*64,'credit_product_id':'prod_fixture123'}
+    combined={'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'f'*64,'shared_web':settings}
+    assert runtime_policy(combined)==combined and runtime_environment(combined,'zoebuild')=={} and runtime_environment(combined,'zoebuild-generation-worker')=={}
+    for bad in ({'shared_web':settings},dict(combined,shared_web={**settings,'funding_mode':'live'}),dict(combined,shared_web={**settings,'image':settings['image'].replace('@sha256:',':')}),dict(combined,shared_web={**settings,'catalog_revision':'bad'}),dict(combined,shared_web={**settings,'credit_product_id':'sk_live_secret'})):reject(lambda:runtime_policy(bad))
+    live=dict(settings,credit_funding={'mode':'live','topup_revision_id':'12345678-1234-4123-8123-123456789abc'})
+    assert runtime_policy(dict(combined,shared_web=live))['shared_web']==live
+    assert shared_web_environment(live)['ZOEBUILD_AI_CREDIT_FUNDING_MODE']=='live'
+    assert shared_web_environment(settings)['ZOEBUILD_AI_CREDIT_FUNDING_MODE']=='off'
+    for bad in (None,{}, {'mode':'off','topup_revision_id':live['credit_funding']['topup_revision_id']},{'mode':'live','topup_revision_id':'bad'},{**live['credit_funding'],'approval':True}):reject(lambda:shared_web_policy(dict(settings,credit_funding=bad)))
+    old={'services':{'web':{'image':'old','environment':{'STRIPE_WEBHOOK_SECRET':'fixture'},'volumes':[secret_mount('/other','/other')]},'redis':{'image':'retained'}}}
+    candidate=copy.deepcopy(old);delta=shared_web_overlay(settings)['services']['web'];candidate['services']['web'].update(image=delta['image'],pull_policy='never',volumes=old['services']['web']['volumes']+delta['volumes'],environment={**old['services']['web']['environment'],**delta['environment']})
+    check_shared_web_overlay(old,candidate,settings)
+    for mutate in (lambda x:x['services']['redis'].update(image='other'),lambda x:x['services']['web']['environment'].update(STRIPE_WEBHOOK_SECRET='other'),lambda x:x['services']['web']['environment'].update(ZOEBUILD_AI_CREDIT_FUNDING_MODE='live'),lambda x:x['services']['web']['volumes'][-1].update(read_only=False),lambda x:x['services']['web']['volumes'].append(secret_mount('/private','/run'))):
+        bad=copy.deepcopy(candidate);mutate(bad);reject(lambda:check_shared_web_overlay(old,bad,settings))
+    row={'Config':{'Env':[k+'='+v for k,v in shared_web_environment(settings).items()]},'Mounts':[{'Type':'bind','Destination':SHARED_WEB_TARGET,'Source':str(SHARED_WEB_HOST),'RW':False}]}
+    verify_shared_web_runtime(row,settings)
+    for mutate in (lambda r:r['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live'),lambda r:r['Mounts'][0].update(RW=True),lambda r:r['Mounts'][0].update(Source='/var/lib/zoebuild-deploy/runs')):
+        bad=copy.deepcopy(row);mutate(bad);reject(lambda:verify_shared_web_runtime(bad,settings))
+    print('SHARED_WEB_RUNTIME_POLICY_SELF_TEST=PASS (exact scope, off default, explicit reviewed live mode, overlay, preserved secrets; no host access)')
+    print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
+
+
+def ingress_selftest():
+    from unittest.mock import patch
+    from types import SimpleNamespace as NS
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError,ValueError):return
+        raise AssertionError('INGRESS_EXPECTED_REJECTION')
+    ref='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'b'*64
+    policy={'ingress_signer_image':ref};assert runtime_policy(policy)==policy and runtime_environment(policy,'zoebuild')=={}
+    reject(lambda:runtime_policy({'ingress_signer_image':ref.split('@')[0]+':latest'}))
+    base={'services':{INGRESS_SERVICE:{'image':'old','environment':{'KEY':'fixture'},'volumes':[]},'other':{'image':'retained'}}}
+    candidate=copy.deepcopy(base);candidate['services'][INGRESS_SERVICE].update(image=ref,pull_policy='never',environment={'KEY':'fixture',INGRESS_FLAG:'1'},volumes=[ingress_mount()]);check_ingress_overlay(base,candidate,ref)
+    for mutate in (lambda x:x['services'][INGRESS_SERVICE]['volumes'][0].update(read_only=False),lambda x:x['services'][INGRESS_SERVICE]['volumes'].append(ingress_mount()),lambda x:x['services'][INGRESS_SERVICE]['volumes'].append(dict(ingress_mount(),target=INGRESS_TARGET+'/nested')),lambda x:x['services'][INGRESS_SERVICE]['environment'].update(KEY='changed'),lambda x:x['services']['other'].update(image='wrong')):
+        bad=copy.deepcopy(candidate);mutate(bad);reject(lambda:check_ingress_overlay(base,bad,ref))
+    row={'Id':'signer-fixture','Image':'sha256:fixture','State':{'Running':True,'StartedAt':'fixture'},'RestartCount':0,'Config':{'Env':[INGRESS_FLAG+'=1']},'Mounts':[{'Type':'bind','Source':str(INGRESS_HOST),'Destination':INGRESS_TARGET,'RW':False}]}
+    assert ingress_enrollment(candidate['services'][INGRESS_SERVICE],row)
+    assert not ingress_enrollment(base['services'][INGRESS_SERVICE],{'Config':{'Env':[]},'Mounts':[]})
+    bad=copy.deepcopy(row);bad['Mounts'][0]['RW']=True;reject(lambda:ingress_enrolled(bad))
+    bad=copy.deepcopy(row);bad['Config']['Env']=[];reject(lambda:ingress_enrolled(bad))
+    # Actual filesystem modes, bytes, symlink and link counts; substitute only
+    # uid for portability when the developer runs the self-test unprivileged.
+    with tempfile.TemporaryDirectory() as tmp:
+        parent=P(tmp).resolve();parent.chmod(0o700);path=parent/'admission';events=[]
+        original_lstat=P.lstat;original_fstat=os.fstat
+        def root_stat(s):
+            v=list(s);v[4]=0;return os.stat_result(v)
+        def lstat(p,*args,**kwargs):return root_stat(original_lstat(p,*args,**kwargs))
+        with patch.object(P,'lstat',lstat),patch.object(os,'fstat',lambda fd:root_stat(original_fstat(fd))):
+            record=lambda name,details=None:events.append((name,details))
+            reject(lambda:ingress_close(record,path));ingress_close(record,path,create=True);assert ingress_dir(path)
+            marker=path/'closed';marker.chmod(0o600);reject(lambda:ingress_dir(path));marker.chmod(0o644)
+            marker.write_bytes(b'broken\n');reject(lambda:ingress_dir(path));marker.write_bytes(b'closed\n')
+            os.link(marker,path/'extra');reject(lambda:ingress_dir(path));(path/'extra').unlink()
+            marker.unlink();marker.symlink_to(parent/'absent');reject(lambda:ingress_dir(path));marker.unlink();ingress_close(record,path)
+            c=NS(D=['docker'],inspect=lambda *args:row);identity=ingress_identity(row)
+            def response(*args,**kwargs):
+                closed=ingress_dir(path);return json.dumps({'status':'closed' if closed else 'open','inFlight':0,'uncertain':False,'drained':closed})
+            with patch.object(subprocess,'check_output',side_effect=response):
+                assert ingress_probe(c,identity,path)['drained'];row['RestartCount']=1;reject(lambda:ingress_probe(c,identity,path));row['RestartCount']=0
+                ingress_open(c,identity,lambda:None,record,path);assert not ingress_dir(path)
+                ingress_close(record,path)
+            with patch.object(subprocess,'check_output',return_value=json.dumps({'status':'closed','inFlight':False,'uncertain':False,'drained':True})):
+                reject(lambda:ingress_probe(c,identity,path))
+            with patch(__name__+'.ingress_probe',side_effect=[{'drained':True},RuntimeError('fixture failed open')]):
+                reject(lambda:ingress_open(c,identity,lambda:None,record,path));assert ingress_dir(path)
+            with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':True,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
+            with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':False,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
+    print('INGRESS_ENROLLMENT_SELF_TEST=PASS (reviewed image and overlay, marker tampering, process drift, bounded drain and failed reopen; local filesystem, mocked Docker)')
+
+
+def ingress_status_selftest():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    row={'Name':'/'+INGRESS_NAME,'Id':'a'*64,'Image':'sha256:'+'b'*64,'RestartCount':0,'State':{'Running':True,'StartedAt':'fixture'},'Config':{'Labels':{'com.docker.compose.project':'zoebuild-web','com.docker.compose.service':INGRESS_SERVICE},'Env':[INGRESS_FLAG+'=1','SECRET=not-for-output']},'Mounts':[{'Destination':INGRESS_TARGET,'Type':'bind','Source':str(INGRESS_HOST),'RW':False}]}
+    c=SimpleNamespace(D=['docker'],inspect=lambda *args:row)
+    for status,uncertain,inflight,ready in [('open',False,3,True),('open',True,0,False),('closed',False,0,False),('closed',True,1,False)]:
+        v={'status':status,'uncertain':uncertain,'inFlight':inflight,'drained':status=='closed' and not uncertain and inflight==0}
+        with patch(__name__+'.ingress_probe',return_value=v) as probe:
+            result=ingress_status_snapshot(c)
+            assert result['admission']==v and result['prepare_gate_ready'] is ready and 'not-for-output' not in json.dumps(result)
+            probe.assert_called_once_with(c,ingress_identity(row))
+    with patch(__name__+'.ingress_probe',side_effect=RuntimeError('INGRESS_PROCESS_DRIFT')):
+        try:ingress_status_snapshot(c)
+        except RuntimeError as e:assert str(e)=='INGRESS_PROCESS_DRIFT'
+        else:raise AssertionError('INGRESS_DRIFT_NOT_REJECTED')
+    row['Config']['Env']=[];row['Mounts']=[]
+    with patch(__name__+'.ingress_probe') as probe:
+        result=ingress_status_snapshot(c);assert not result['enrolled'] and not result['prepare_gate_ready'] and result['admission'] is None;probe.assert_not_called()
+    row['Config']['Labels']['com.docker.compose.project']='wrong'
+    try:ingress_status_snapshot(c)
+    except RuntimeError as e:assert str(e)=='INGRESS_STATUS_SERVICE_SCOPE'
+    else:raise AssertionError('INGRESS_SCOPE_NOT_REJECTED')
+    print('INGRESS_STATUS_SELF_TEST=PASS (open, closed, uncertainty, legacy, drift, scope and redaction; mocked Docker)')
+
+
+def selftest():
+    runtime_policy_selftest()
+    ingress_selftest()
+    ingress_status_selftest()
+    def reject(f):
+        try:f()
+        except RuntimeError:return
+        raise AssertionError('EXPECTED_REJECTION')
+    r={'services':{'a':{'image':'old','environment':{'SECRET':'not-for-output'}},'b':{'image':'keep'}}};a=copy.deepcopy(r);a['services']['a'].update(image='new',pull_policy='never');check_overlay(r,a,'a','new')
+    for edit in (lambda x:x['services']['a']['environment'].update(SECRET='bad'),lambda x:x['services']['b'].update(image='wrong'),lambda x:x['services']['a'].update(pull_policy='always')):
+        bad=copy.deepcopy(a);edit(bad);reject(lambda:check_overlay(r,bad,'a','new'))
+    exp={'a':'a'*64,'b':'b'*64};row={'name':'a','sha':'a'*64,'state':'applied'};need(ledger_compare(exp,[row],['b'])['applied']==1,'LEDGER_TEST')
+    for rows in ([dict(row,sha='b'*64)],[row,row],[dict(row,state='unfinished')],[dict(row,state='rolled_back')],[dict(row,name='foreign')]):reject(lambda:ledger_compare(exp,rows,['b']))
+    state={'role':'web','run_id':'x','release':'y','status':'prepared','current':'activation-not-authorized','phases':{n:{'status':'passed','evidence':'p'} for n in WEB_PHASES}};check_state(state,'web','x','y');reject(lambda:check_state(dict(state,status='running'),'web','x','y'));reject(lambda:check_state(state,'infra','x','y'))
+    spec={'schema':1,'release':'y','migration_count':2,'migration_manifest_sha256':'a'*64,'pending_platform_migrations':['20260101000000_test']};validate_spec(spec,'y');reject(lambda:validate_spec(dict(spec,release='wrong'),'y'));reject(lambda:validate_spec(dict(spec,pending_platform_migrations=['bad']),'y'))
+    media_selftest()
+    database_browser_enrollment_selftest()
+    print('ACTIVATION_PLAN_SELF_TEST=PASS (overlay, ledger, prepared-state guards; no host access)')
+if __name__=='__main__':
+    try:host(*sys.argv[1:])
+    except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as e:
+        print('ACTIVATION_PLAN_BLOCKED='+ (str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)

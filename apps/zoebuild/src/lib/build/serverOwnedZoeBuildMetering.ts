@@ -1,3 +1,7 @@
+import {localProjectTextScope,resolveLocalProjectTextPolicy} from "./v1LocalProjectTextBilling";
+import {PROJECT_TEXT_CANDIDATE,boundReviewedProjectTextPolicy} from "./projectTextPolicyBounds";
+import { generationReservationKey, type GenerationFundingScope } from "./generationFundingIdentity";
+import { ZOE_AGENT_MAX_NEXT_STEP } from "./zoeAgentStepBudget";
 import type { PrismaClient } from "@zoeskoul/db";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import {
@@ -6,7 +10,7 @@ import {
   type AiJsonTransport,
 } from "@zoeskoul/ai-json";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
-import { executeMeteredAiJsonRequest, MAX_METERED_TEXT_PAYLOAD_UTF8_BYTES } from "./meteredAiJsonExecution";
+import { executeMeteredAiJsonRequest, meteredTextPayloadBudget } from "./meteredAiJsonExecution";
 import type { ZoeBuildMeteredPlanningContext } from "./meteredZoeBuildPlanning";
 import { assertZoeProductionBillingReady } from "./zoeProductionBillingGate";
 import { resolveProductionZoeBuildBillingProfile } from "./reviewedAiBillingRegistry";
@@ -15,9 +19,9 @@ import { createPrismaAiCreditResultJournal } from "./aiCreditResultJournal";
 
 /**
  * V12J.9C: compose the EXISTING ledger-backed executor for the three ZoeBuild
- * AI routes. This does not approve ANY provider rates, models, wallets,
- * conversion or deployment environment. The reviewed production registry and
- * operational readiness attestation remain mandatory and currently empty.
+ * AI routes. This does not grant production provider or commercial approval.
+ * The production registry stays closed;
+ * the separate explicitly scoped local test policy permits bounded acceptance.
  *
  * Never supply billing policy from browser input, LLM output or env JSON.
  */
@@ -58,34 +62,38 @@ function candidateFor(transport: AiJsonTransport): BuildModelCandidate {
 export function createRequiredZoeBuildPlanningMetering(input: Readonly<{
   userId: string;
   operationId: string;
+  fundingScope?: GenerationFundingScope;
   client?: PrismaClient;
 }>): ZoeBuildMeteredPlanningContext {
   identity(input.userId, input.operationId);
   return {
+    // V1 paid and Free use the same canonical reviewed text model. No
+    // unapproved fallback is selected by the routing planner.
+    pinnedCandidate:PROJECT_TEXT_CANDIDATE,
     client: input.client ?? prisma,
     userId: input.userId,
     operationId: input.operationId,
+    ...(input.fundingScope ? { fundingScope: input.fundingScope } : {}),
     async resolveAttemptPolicy(candidate, _attemptIndex, _request) {
-      // Includes compiled pricing/operations sign-off AND active encrypted writer.
-      // Keep generation on the same gate as paid answer/edit/intent operations.
+      // Keep planning on the same local-or-production gate as answer/edit/intent.
       const at = new Date();
+      if(localProjectTextScope(input.userId))return resolveLocalProjectTextPolicy({userId:input.userId,fundingScope:input.fundingScope,candidate,at,client:input.client});
       assertZoeProductionBillingReady(candidate, at);
       // Resolve again for the attempt's policy object. Approval cannot be
       // supplied by the planner or the user.
-      return resolveProductionZoeBuildBillingProfile(candidate, at);
+      return boundReviewedProjectTextPolicy(resolveProductionZoeBuildBillingProfile(candidate, at), "short_text");
     },
   };
 }
 
 /**
  * Wrap an already server-selected intent/edit transport. The transport cannot
- * be called until a source-reviewed standard-rate model and all operational
- * approvals exist. `executeMeteredAiJsonRequest` alone owns reservation,
+ * be called until the applicable local acceptance or production policy passes.
+ * `executeMeteredAiJsonRequest` alone owns reservation,
  * request binding, usage capture, receipt persistence and exact settlement.
  *
- * Streaming reasoning summaries are intentionally omitted in required mode:
- * the metered executor snapshots only price-reviewed JSON request fields.
- * SSE still emits status and a completed proposal; never claim unbilled deltas.
+ * Private reasoning remains omitted. The explicit server-owned commentary
+ * sink is presentation-only; metered identity and settlement are unchanged.
  */
 export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
   transport: AiJsonTransport;
@@ -93,20 +101,26 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
   userId: string;
   operationId: string;
   purpose: "intent" | "edit" | "answer";
+  fundingScope?: GenerationFundingScope;
   /** Stable ordinal of a tool-driven model request within one logical edit. */
   stepIndex?: number;
+  beforeReserve?: () => Promise<void>;
+  onCommentaryMessage?: AiJsonRequest["onCommentaryMessage"];
+  onReasoningSummaryDelta?: AiJsonRequest["onReasoningSummaryDelta"];
 }>): AiJsonTransport {
   identity(input.userId, input.operationId);
   const candidate = candidateFor(input.transport);
   if (input.stepIndex !== undefined &&
-      (!Number.isSafeInteger(input.stepIndex) || input.stepIndex < 0 || input.stepIndex >= 12 ||
+      (!Number.isSafeInteger(input.stepIndex) || input.stepIndex < 0 || input.stepIndex >= ZOE_AGENT_MAX_NEXT_STEP ||
        input.purpose !== "edit")) {
     throw new ZoeBuildRequiredMeteringError("AI_METERING_ROUTE_STEP_INVALID");
   }
   // The original single-call identity is preserved for intent, answer and
   // page creation. Each agent step has its own durable retry-stable ledger key.
-  const idempotencyKey = `${input.operationId}:${input.purpose}` +
+  const fundingScope = input.fundingScope;
+  const operationKey = `${input.operationId}:${input.purpose}` +
     (input.stepIndex === undefined ? "" : `:step:${input.stepIndex}`);
+  const idempotencyKey = generationReservationKey(input.userId, operationKey, fundingScope);
   return {
     providerId: input.transport.providerId,
     model: input.transport.model,
@@ -116,17 +130,24 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
         throw new ZoeBuildRequiredMeteringError("AI_METERING_ROUTE_MEDIA_UNPRICED");
       }
       // Validate full input before looking up any model policy, wallet or provider.
-      assertAiJsonInputEnvelope(request, MAX_METERED_TEXT_PAYLOAD_UTF8_BYTES);
+      assertAiJsonInputEnvelope(request, meteredTextPayloadBudget(input.purpose==="edit" && input.stepIndex!==undefined));
       const occurredAt = new Date();
-      // This is intentionally ALWAYS the production-review resolver: no
-      // NODE_ENV/testing shortcut, synthetic policy, or caller override.
-      assertZoeProductionBillingReady(candidate, occurredAt);
-      const reviewed = resolveProductionZoeBuildBillingProfile(candidate, occurredAt);
+      // Production and nonpilot requests retain the existing compiled gate.
+      // The explicitly scoped local acceptance path has independent DB and funding checks.
+      const reviewed = localProjectTextScope(input.userId)
+        ? await resolveLocalProjectTextPolicy({userId:input.userId,fundingScope,candidate,at:occurredAt,client:input.client,
+          purpose:input.purpose==="edit"&&input.stepIndex!==undefined?"agent_step":"short_text"})
+        : (()=>{
+          assertZoeProductionBillingReady(candidate, occurredAt);
+          return boundReviewedProjectTextPolicy(resolveProductionZoeBuildBillingProfile(candidate, occurredAt),
+            input.purpose==="edit"&&input.stepIndex!==undefined?"agent_step":"short_text");
+        })();
       const ceiling = deriveZoeBuildAttemptReservation({
         candidate, policy: reviewed, occurredAt,
       });
-      // No reasoning-stream callbacks are charged or passed through. Preserve
-      // the exact system/user/schema and let the executor enforce output caps.
+      // Ignore caller-controlled presentation settings. The authenticated
+      // server-owned agent may opt into provider public summaries; the meter
+      // selects the exact per-ordinal request before count/reserve/bind.
       return executeMeteredAiJsonRequest({
         transport: input.transport,
         request: {
@@ -141,6 +162,11 @@ export function createRequiredZoeBuildAssistantTransport(input: Readonly<{
         client: input.client ?? prisma,
         userId: input.userId,
         idempotencyKey,
+        ...(input.stepIndex !== undefined ? { agentStepOperationKey:operationKey } : {}),
+        ...(input.beforeReserve ? {beforeReserve:input.beforeReserve} : {}),
+        ...(input.purpose==="edit"&&input.stepIndex!==undefined&&input.onCommentaryMessage?{onCommentaryMessage:input.onCommentaryMessage}:{}),
+        ...(input.purpose==="edit"&&input.stepIndex!==undefined&&input.onReasoningSummaryDelta?{onReasoningSummaryDelta:input.onReasoningSummaryDelta}:{}),
+        ...(fundingScope ? { fundingScope } : {}),
         pricingCatalog: ceiling.pricingCatalog,
         pricingVersionId: ceiling.pricingVersionId,
         conversion: ceiling.conversion,

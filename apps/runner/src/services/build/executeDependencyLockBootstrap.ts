@@ -6,18 +6,18 @@ import type {
   DependencyLockBootstrapExecutionResponseV1,
   DependencyLockBootstrapJobRequestV1,
 } from "@zoeskoul/build-executor-contracts";
-import { assertRegisteredDependencyBootstrapFiles } from "@zoeskoul/build-preparation";
+import { assertRegisteredDependencyBootstrapFiles, registeredFullStackLock } from "@zoeskoul/build-preparation";
 
 import { docker } from "../docker/dockerClient.js";
 import { env } from "../../lib/env.js";
 import { readPersistedBootstrapLock, persistBootstrapLock } from "./bootstrapPersistentLockCache.js";
-import { resolveSandboxProfile } from "../execution/sandboxProfile.js";
+import { resolveSandboxProfile, trustedBuildFileWriteLimitBytes } from "../execution/sandboxProfile.js";
 import { createWorkspace } from "../workspace/createWorkspace.js";
 import { resolveTrustedBuildOperation } from "./trustedBuildOperations.js";
 import { trustedRuntimeCommandEnv } from "./runtimeCommandEnv.js";
 import { workspaceRuntimeEnvironment } from "../workspace/workspaceFilesystemPolicy.js";
 import { trustedPnpmWorkspaceEnvironment } from "./trustedPnpmWorkspaceEnvironment.js";
-import { bootstrapLockCacheKey, registeredStarterBootstrapLockCacheKey, resolveBootstrapLockOnce } from "./dependencyLockBootstrapCache.js";
+import { bootstrapLockCacheKey, privateBootstrapResolverFiles, registeredStarterBootstrapLockCacheKey, resolveBootstrapLockOnce } from "./dependencyLockBootstrapCache.js";
 import { reportTrustedBuildFailure } from "./trustedBuildFailureDiagnostics.js";
 import { startTrustedInstallProgressDiagnostics } from "./trustedInstallProgressDiagnostics.js";
 export { classifyTrustedBuildFailure as classifyDependencyBootstrapFailure } from "./trustedBuildFailureDiagnostics.js";
@@ -58,6 +58,7 @@ export function buildDependencyLockBootstrapContainerOptions(args: Readonly<{
       ...trustedPnpmWorkspaceEnvironment(),
       "HOME=/tmp",
       "CI=1",
+      `RUNNER_MAX_FILE_WRITE_BYTES=${trustedBuildFileWriteLimitBytes("install")}`,
       "NPM_CONFIG_REGISTRY=https://registry.npmjs.org/",
       "npm_config_registry=https://registry.npmjs.org/",
     ],
@@ -165,24 +166,34 @@ export async function executeDependencyLockBootstrap(
   const sandboxImage = resolveSandboxProfile("build-bootstrap").image;
   // A moving :prod image tag cannot validate a persistent result. Query the
   // actual immutable image ID, as the preview installed-dependency cache does.
-  // If Docker inspection fails, retain safe in-process coalescing but NEVER
-  // use the on-disk cache for that request.
+  // A resolver with unknown image identity cannot safely consume or populate
+  // either cache. Retry the existing authorized operation after recovery.
   const imageId = await docker.getImage(sandboxImage).inspect()
     .then(image => typeof image.Id === "string" && /^sha256:[a-f0-9]{64}$/.test(image.Id)
       ? image.Id : null)
     .catch(() => null);
-  const starterFiles = imageId ? authorizedStarterFiles : null;
-  const sharedStarter = starterFiles !== null && imageId !== null;
+  if (!imageId) throw Error("Trusted dependency resolver image identity unavailable.");
+  const starterFiles = authorizedStarterFiles;
+  const sharedStarter = starterFiles !== null;
+  const resolverFiles = starterFiles ?? privateBootstrapResolverFiles(request.files);
+  const resolverPolicy=JSON.stringify([process.arch,buildDependencyLockBootstrapContainerOptions({
+    workspaceDir:"/registered-starter-identity",command:plan.command,
+  })]);
   const cacheKey = sharedStarter
-    ? registeredStarterLockIdentity(starterFiles, imageId, plan.command)
+    ? registeredStarterLockIdentity(resolverFiles, imageId, plan.command)
     : bootstrapLockCacheKey({
         projectId: request.buildProjectId,
-        files: request.files,
+        files: resolverFiles,
         command: plan.command,
-        image: imageId ?? sandboxImage,
+        image: imageId,
+        resolverPolicy,
       });
   let persistentHit = false;
-  const resolved = await resolveBootstrapLockOnce(cacheKey, async () => {
+  // A release-owned exact manifest can use its immutable registry lock.
+  // No caller lock, project source, or unverified cache entry selects it.
+  // The normal approval gate and immutable image inspection remain mandatory.
+  const releaseLock = starterFiles ? registeredFullStackLock(starterFiles) : null;
+  const resolved = releaseLock !== null ? {lock:releaseLock, mode:"registered-profile" as const} : await resolveBootstrapLockOnce(cacheKey, async () => {
     if (imageId) {
       const persisted = await readPersistedBootstrapLock(env.workspaceRoot, cacheKey);
       if (persisted !== null) {
@@ -192,7 +203,7 @@ export async function executeDependencyLockBootstrap(
     }
     const startedAt = Date.now();
     const workspaceDir = await createWorkspace(
-      (starterFiles ?? request.files).map((file) => ({
+      resolverFiles.map((file) => ({
         path: file.path,
         content: file.content,
       })),
@@ -202,6 +213,7 @@ export async function executeDependencyLockBootstrap(
       null;
     let progressMonitor: ReturnType<typeof startTrustedInstallProgressDiagnostics> | null = null;
 
+    let content: string;
     try {
       // createWorkspace already normalized the initial, dependency-free tree.
       // No duplicate recursive chmod before a trusted one-shot container.
@@ -212,7 +224,7 @@ export async function executeDependencyLockBootstrap(
             command: plan.command,
           }),
           // Resolve against exactly the image whose identity keys the result.
-          ...(sharedStarter ? { Image: imageId } : {}),
+          Image: imageId,
         },
       );
 
@@ -232,18 +244,11 @@ export async function executeDependencyLockBootstrap(
         );
       }
 
-      const content = await readLockfile(workspaceDir);
+      content = await readLockfile(workspaceDir);
       console.info("RUNNER trusted dependency bootstrap completed", {
         elapsedMs: Date.now() - startedAt,
         lockBytes: Buffer.byteLength(content, "utf8"),
       });
-      if (imageId) {
-        const stored = await persistBootstrapLock(env.workspaceRoot, cacheKey, content);
-        console.info("RUNNER trusted dependency bootstrap persistent cache", {
-          mode: stored ? "stored" : "skipped",
-        });
-      }
-      return content;
     } catch (error) {
       await progressMonitor?.captureFailure().catch(() => undefined);
       await reportTrustedBuildFailure({
@@ -254,7 +259,7 @@ export async function executeDependencyLockBootstrap(
     } finally {
       await progressMonitor?.stop().catch(() => undefined);
       if (container) {
-        await container.remove({ force: true }).catch(() => undefined);
+        await container.remove({ force: true });
       }
 
       await fs.rm(workspaceDir, {
@@ -262,6 +267,10 @@ export async function executeDependencyLockBootstrap(
         force: true,
       });
     }
+    // A result is cacheable only after both strict cleanup operations succeed.
+    const stored = await persistBootstrapLock(env.workspaceRoot, cacheKey, content);
+    console.info("RUNNER trusted dependency bootstrap persistent cache", {mode:stored ? "stored" : "skipped"});
+    return content;
   });
   console.info("RUNNER trusted dependency bootstrap cache", {
     mode: resolved.mode === "resolved" && persistentHit ? "persistent-hit" : resolved.mode,

@@ -1,5 +1,5 @@
 import express from "express";
-import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, DETACHED_WORKER_CONTENT_TYPE, observeReleaseFlags } from "@zoeskoul/build-executor-contracts";
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, DETACHED_WORKER_CONTENT_TYPE } from "@zoeskoul/build-executor-contracts";
 import { requireServiceAuth } from "./middleware/serviceAuth.js";
 import { executionPoolGuard } from "./middleware/executionPoolGuard.js";
 import { claimLearningIdeWindowRoute } from "./routes/sessions.ide.claim.js";
@@ -21,13 +21,14 @@ import { activeSessionsRoute } from "./routes/sessions.active.js";
 import { reattachAdminSessionRoute } from "./routes/sessions.admin.reattach.js";
 import { validateBuildJobRoute } from "./routes/build.jobs.validate.js";
 import { executeBuildDependencyLockBootstrapRoute } from "./routes/build.jobs.dependencyLockBootstrap.js";
-import { executeBuildProductionRoute, guardDetachedWorkerBody } from "./routes/build.jobs.productionBuild.js";
+import { exportRuntimeDependencyRoute } from "./routes/build.jobs.runtimeDependencyExport.js";
+import { executeBuildProductionRoute, guardDetachedWorkerBody, readWorkerProgressRoute, executeBuildVerificationMigrationRoute, executeBuildVerificationRuntimeRoute, executeBuildVerificationCompilerRoute, executeBuildDevelopmentMigrationRoute } from "./routes/build.jobs.productionBuild.js";
 import { startBuildPreviewOperationRoute, statusBuildPreviewOperationRoute, cancelBuildPreviewOperationRoute } from "./routes/build.previews.operations.js";
 import { syncBuildPreviewRoute } from "./routes/build.previews.sync.js";
 import { updateTanstackDevelopmentPreviewRoute } from "./routes/build.previews.developmentUpdate.js";
 import { startTanstackDevelopmentPreviewRoute } from "./routes/build.previews.developmentStart.js";
 import { capturePreviewThumbnailRoute } from "./routes/build.previews.thumbnail.js";
-import { fetchTanstackDevelopmentPreviewRoute } from "./routes/build.previews.developmentFetch.js";
+import { fetchNativeDevelopmentApplicationRoute } from "./routes/build.previews.developmentNativeFetch.js";
 import { issueTanstackDevelopmentHmrTicketRoute } from "./routes/build.previews.developmentHmrTicket.js";
 import { fetchBuildPreviewRoute } from "./routes/build.previews.fetch.js";
 import { proxyFetchBuildPreviewRoute } from "./routes/build.previews.proxyFetch.js";
@@ -45,7 +46,8 @@ import { sharedFullStackPreviews } from "./services/build/sharedPreviewRegistry.
 import { sharedPreviewStartCoordinator } from "./services/build/sharedPreviewRuntimeState.js";
 import { previewDependencyLayerStore } from "./services/build/previewDependencyLayerStore.js";
 import { zoeBuildBootstrapQueueSnapshot, zoeBuildBuildCapacitySnapshot } from "./services/build/zoeBuildBuildCapacity.js";
-import { assertZoebuildPreviewAdmissionOpen } from "./services/build/zoebuildPreviewAdmission.js";
+import { assertZoebuildPreviewAdmissionOpen, isZoebuildPreviewMaintenanceRequested } from "./services/build/zoebuildPreviewAdmission.js";
+import { createPreviewMaintenanceDrainer } from "./services/build/previewMaintenanceDrain.js";
 
 function zoebuildDeploymentSnapshot() {
   let admissionOpen = false;
@@ -63,6 +65,18 @@ function zoebuildDeploymentSnapshot() {
     transportRequestsActive: lifecycle.transportRequests.active,
   };
 }
+
+const drainMaintenancePreview=createPreviewMaintenanceDrainer({
+  registry:sharedFullStackPreviews,
+  fenceClosed:()=>process.env.RUNNER_EXECUTION_POOL==="zoebuild"&&isZoebuildPreviewMaintenanceRequested(),
+  otherWorkIdle:()=>{
+    const d=zoebuildDeploymentSnapshot(),s=getSessionStats();
+    return !d.admissionOpen && d.build.active===0 && d.bootstrapQueue.activeMs===0 &&
+      d.bootstrapQueue.duplicateKeys===0 && d.bootstrapQueue.waiting===0 &&
+      d.previewStartQueue.admitted===0 && d.operationsActive===0 && d.nativeStartupActive===0 &&
+      d.dockerExecActive===0 && d.transportRequestsActive===0 && s.active===0 && s.pendingStartsGlobal===0;
+  },
+});
 
 export const app = express();
 
@@ -106,10 +120,34 @@ app.get("/healthz", (_req, res) => {
 app.use(executionPoolGuard);
 app.use(requireServiceAuth);
 
+// Only the existing deployment operator inside this Runner may request a
+// maintenance drain. Never trust forwarded IP, user identity, or body IDs.
+app.post("/build/previews/maintenance-drain", async (req,res)=>{
+  if(process.env.RUNNER_EXECUTION_POOL!=="zoebuild" ||
+      !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress??"") ||
+      req.header("x-actor-key")!=="operator:zoebuild-deployment-v1")
+    return res.status(403).json({ok:false});
+  res.setHeader("Cache-Control","no-store");
+  try{return res.status(200).json({ok:true,...await drainMaintenancePreview()});}
+  catch{return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE_CLEANUP_FAILED"});}
+});
+
+// Existing browser relays must not keep a closed gate busy. Cancellation,
+// operation status, and the project drain/release authority remain available.
+app.use("/build/previews",(req,res,next)=>{
+  if(process.env.RUNNER_EXECUTION_POOL==="zoebuild" &&
+      /^\/[^/]+\/(?:sync|development-update|development-native-fetch|thumbnail|development-hmr-ticket|fetch|proxy-fetch|resolve-capability)\/?$/i.test(req.path) &&
+      isZoebuildPreviewMaintenanceRequested()){
+    res.setHeader("Retry-After","5");
+    return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE"});
+  }
+  next();
+});
+
 // Authenticated healthcheck for Caddy/smoke tests.
 app.get("/health", (_req, res) => {
-  res.status(200).json({ ok: true, stats: getSessionStats(),
-    ...(process.env.RUNNER_EXECUTION_POOL === "zoebuild" ? {zoebuildDeployment: zoebuildDeploymentSnapshot(), zoebuildFlags: observeReleaseFlags("runner", process.env, process.env.NODE_ENV)} : {}),
+  res.status(200).json({ ok: true, observedAt: Date.now(), stats: getSessionStats(),
+    ...(process.env.RUNNER_EXECUTION_POOL === "zoebuild" ? {zoebuildDeployment: zoebuildDeploymentSnapshot()} : {}),
   });
 });
 
@@ -156,6 +194,20 @@ app.post("/build/jobs/dependency-lock-bootstrap", executeBuildDependencyLockBoot
 app.post("/build/jobs/production-build", guardDetachedWorkerBody,
   express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
 app.post("/build/jobs/production-build", executeBuildProductionRoute);
+app.post("/build/jobs/verification-migration", guardDetachedWorkerBody,
+  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+app.post("/build/jobs/verification-migration", executeBuildVerificationMigrationRoute);
+app.post("/build/jobs/development-migration", guardDetachedWorkerBody,
+  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+app.post("/build/jobs/development-migration", executeBuildDevelopmentMigrationRoute);
+app.post("/build/jobs/verification-compile", guardDetachedWorkerBody,
+  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+app.post("/build/jobs/verification-compile", executeBuildVerificationCompilerRoute);
+app.post("/build/jobs/verification-runtime", guardDetachedWorkerBody,
+  express.raw({type:DETACHED_WORKER_CONTENT_TYPE,limit:BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,inflate:false}));
+app.post("/build/jobs/verification-runtime", executeBuildVerificationRuntimeRoute);
+app.post("/build/jobs/production-build/progress", readWorkerProgressRoute);
+app.post("/build/jobs/production-build/dependencies", exportRuntimeDependencyRoute);
 app.post("/build/previews/operations/start", startBuildPreviewOperationRoute);
 app.post("/build/previews/operations/:operationId/status", statusBuildPreviewOperationRoute);
 app.post("/build/previews/operations/:operationId/cancel", cancelBuildPreviewOperationRoute);
@@ -167,7 +219,7 @@ app.post("/build/previews/:previewId/sync", syncBuildPreviewRoute);
 // Immutable preview synchronization is unchanged; this endpoint cannot start leases.
 app.post("/build/previews/:previewId/development-update", updateTanstackDevelopmentPreviewRoute);
 // Phase 4E2: owner-only, read-only development fetch. Never a bearer capability.
-app.post("/build/previews/:previewId/development-fetch", fetchTanstackDevelopmentPreviewRoute);
+app.post("/build/previews/:previewId/development-native-fetch", fetchNativeDevelopmentApplicationRoute);
 app.post("/build/previews/:previewId/thumbnail", capturePreviewThumbnailRoute);
 // Service-only, one-use HMR ticket issuance. The browser has no Runner secret.
 app.post("/build/previews/:previewId/development-hmr-ticket", issueTanstackDevelopmentHmrTicketRoute);

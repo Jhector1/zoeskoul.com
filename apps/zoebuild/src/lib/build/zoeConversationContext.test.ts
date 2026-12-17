@@ -36,23 +36,37 @@ describe("E17K conversational follow-up and frozen billing context", () => {
   });
   it("freezes preceding context before rendering the new user turn and reuses recovery's history", () => {
     const shell = read('../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx');
-    expect(shell.indexOf('const precedingHistory = resumed')).toBeLessThan(shell.indexOf('recordChatTurn("user",'));
+    const freeze=shell.indexOf("const conversation=resumed?deferredHistoryRef.current??[]:serializeZoeConversationHistory(chatHistoryRef.current)");
+    expect(freeze).toBeGreaterThanOrEqual(0);
+    expect(shell.indexOf("const result=await submitFreshZoeEditorCommand",freeze)).toBeGreaterThan(freeze);
+    expect(shell).not.toContain('recordChatTurn("user",');
+    const submit=read('./zoeFreshEditorSubmission.ts');
+    expect(submit).toContain('conversation:attempt.conversation');
+    const journal=read('./zoeGenerationSubmission.ts');
+    expect(journal).toContain('role:"user" as const,text:p.prompt');
+    expect(journal).toContain('await tx.zoeBuildChatMessage.createMany');
+    const creation=read('./createBuildProject.ts');
+    const retry=read('./zoeInitialGenerationRetry.ts');
+    expect(creation).toContain('body:{prompt:initialRequest.prompt,baseVersion:0,previousInstructions:[],conversation:[]');
+    // New zero-head follow-ups preserve the original encrypted context; only
+    // the original homepage request has an empty initial conversation.
+    expect(retry).toContain('body:initialRetryBody(scope,retained.request,retained.meta,input.funding)');
+    const authority=read('./initialBuildGenerationAuthority.ts');
+    expect(authority).toContain('return grant.body');
+    expect(authority).toContain('return {prompt:request.prompt,baseVersion:0,previousInstructions:[],conversation:[]');
     expect(shell).toContain('previousInstructions:previousAssistantInstructions.current.slice(-6)');
-    expect(shell).toContain('previousInstructions: attempt.previousInstructions');
-    expect(shell).toContain('conversation: conversationForAttempt');
-    expect(shell).toContain('if (attempt.recovered && attempt.conversation === null &&');
-    expect(shell).toContain('attempt.conversation === null');
-    expect(shell).toContain('history:attempt.conversation ?? requestConversationRef.current?.history ?? precedingHistory');
-    expect(shell).toContain('deferredHistoryRef.current = precedingHistory');
-    expect(shell).toContain('previousAssistantInstructions.current=[...attempt.previousInstructions,submission.prompt].slice(-6)');
+    expect(submit).toContain('previousInstructions:attempt.previousInstructions');
+    expect(submit).toContain('attempt.conversation===null');
+    expect(submit).toContain('GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED');
+    expect(shell).toContain('previousAssistantInstructions.current=[...previousAssistantInstructions.current,submission.prompt].slice(-6)');
     const recovery = read('./aiBrowserAttemptRecovery.ts');
     expect(recovery).toContain('previousInstructions:validatedHistory(same.previousInstructions)');
     expect(recovery).toContain('conversation:same.conversation===undefined?null:validatedConversation(same.conversation)');
   });
   it("uses general knowledge for general chat and source evidence for project facts", () => {
-    const route = read('../../app/api/build/projects/[buildProjectId]/assistant/intent/route.ts');
+    const route = read('./zoeAssistantIntentService.ts');
     expect(route).toContain('deserializeZoeConversationHistory(suppliedConversation)');
-    expect(route).toContain('conversation, instruction:prompt');
+    expect(route).toMatch(/capabilityEvidence:\{\.\.\.capabilityEvidence,imageGenerationReadiness:imageReadiness,videoGenerationReadiness:videoReadiness\}, conversation, .*instruction:prompt/);
     expect(route).toContain('can answer general technology');
     expect(route).toContain('short answer to Zoé');
     expect(route).not.toContain('use ONLY the supplied project metadata');

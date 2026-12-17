@@ -184,6 +184,8 @@ export async function completeRegisteredStarterWorkspace(input: Readonly<{
   files: WorkspaceSyncEntry[];
   trustedFiles: readonly Readonly<{path:string;content:string}>[];
   beforeSource: () => Promise<void>;
+  /** Internal verified-cache hit: no local install tree is expected. */
+  mountedDependencies?: boolean;
 }>): Promise<void> {
   const root = path.resolve(input.workspaceDir);
   if (root !== input.workspaceDir || path.dirname(root) !== path.resolve(env.workspaceRoot) ||
@@ -224,8 +226,11 @@ export async function completeRegisteredStarterWorkspace(input: Readonly<{
         throw new Error("Registered starter installed dependency input changed.");
     } finally { await handle.close(); }
   }
-  const installed = await fs.lstat(path.join(root,"node_modules"));
-  if (!installed.isDirectory() || installed.isSymbolicLink())
+  const installed = await fs.lstat(path.join(root,"node_modules")).catch(error => {
+    if(input.mountedDependencies && (error as NodeJS.ErrnoException)?.code === "ENOENT")return null;
+    throw error;
+  });
+  if (input.mountedDependencies ? installed !== null : !installed || !installed.isDirectory() || installed.isSymbolicLink())
     throw new Error("Unsafe registered starter installed dependency root.");
   const incoming = remaining.reduce((sum,file) => sum +
     (file.kind === "file" && file.storage === "text" ? Buffer.byteLength(file.content,"utf8") : 0),0);

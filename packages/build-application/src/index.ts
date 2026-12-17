@@ -59,7 +59,7 @@ export type CreateBuildProjectInput = Readonly<{
 export type CreateBuildProjectResult = Readonly<{
   codeProjectId: string;
   buildProjectId: string;
-  sourceVersion: 1;
+  sourceVersion: 0;
   stackId: string;
   templateId: string;
   dependencyLock: BuildDependencyLockPolicy | null;
@@ -76,14 +76,14 @@ function requireNonEmpty(value: string, label: string): string {
 function assertInitialPersistenceResult(
   result: InitialBuildProjectPersistenceResult,
 ): asserts result is InitialBuildProjectPersistenceResult & {
-  sourceVersion: 1;
+  sourceVersion: 0;
 } {
   requireNonEmpty(result.codeProjectId, "CodeProject id");
   requireNonEmpty(result.buildProjectId, "BuildProject id");
 
-  if (result.sourceVersion !== 1) {
+  if (result.sourceVersion !== 0) {
     throw new Error(
-      `ZoeBuild initial source revision must be version 1, received ${result.sourceVersion}.`,
+      `ZoeBuild initial workspace must be uncommitted (version zero), received ${result.sourceVersion}.`,
     );
   }
 }
@@ -156,7 +156,7 @@ export async function createBuildProject(
   return {
     codeProjectId: persisted.codeProjectId,
     buildProjectId: persisted.buildProjectId,
-    sourceVersion: 1,
+    sourceVersion: 0,
     stackId: materialized.stackId,
     templateId: materialized.templateId,
     dependencyLock: materialized.dependencyLock,
@@ -364,6 +364,8 @@ export type BuildProjectSummaryRecord = Readonly<{
   title: string;
   description: string | null;
   status: BuildProjectLifecycleStatus;
+  /** Committed publication metadata, not a public HTTP health assertion. */
+  publishedSourceVersion?: number | null;
   stackId: string | null;
   sourceVersion: number;
   language: WorkspaceStateV2["language"];
@@ -469,7 +471,7 @@ export class BuildSourceConflictError extends Error {
   }
 }
 
-export async function saveBuildProjectSourceCommand(input: Readonly<{
+type BuildSourceSaveCommandInput = Readonly<{
   access: BuildAccessSnapshot;
   buildProjectId: string;
   baseVersion: number;
@@ -477,7 +479,19 @@ export async function saveBuildProjectSourceCommand(input: Readonly<{
   writer: BuildProjectSourceWritePort;
   clientInstanceId?: string | null;
   clientDraftUpdatedAt?: string | null;
-}>): Promise<BuildSourceSavePersistenceResult | null> {
+}>;
+
+export async function saveBuildProjectSourceCommand(input: BuildSourceSaveCommandInput): Promise<BuildSourceSavePersistenceResult | null> {
+  return saveBuildProjectSourceAtBase(input, false);
+}
+
+/** Server-owned first promotion. The persistence port independently requires exact funded verification evidence. */
+export async function promoteInitialBuildProjectSourceCommand(input: BuildSourceSaveCommandInput): Promise<BuildSourceSavePersistenceResult | null> {
+  if (input.baseVersion !== 0) throw new BuildSourceInputError("Initial promotion requires an uncommitted workspace.");
+  return saveBuildProjectSourceAtBase(input, true);
+}
+
+async function saveBuildProjectSourceAtBase(input: BuildSourceSaveCommandInput, initialPromotion: boolean): Promise<BuildSourceSavePersistenceResult | null> {
   const ownerId = assertAuthenticatedBuildUser(input.access);
   const buildProjectId =
     typeof input.buildProjectId === "string" ? input.buildProjectId.trim() : "";
@@ -486,7 +500,7 @@ export async function saveBuildProjectSourceCommand(input: Readonly<{
     throw new BuildSourceInputError("ZoeBuild project id is required.");
   }
 
-  if (!Number.isInteger(input.baseVersion) || input.baseVersion < 1) {
+  if (!Number.isSafeInteger(input.baseVersion) || input.baseVersion < (initialPromotion ? 0 : 1)) {
     throw new BuildSourceInputError(
       "ZoeBuild source baseVersion must be a positive integer.",
     );
@@ -629,6 +643,7 @@ export async function applyBuildProjectPlanCommand(
 
 // AI4B1: authenticated, immutable media storage application service.
 export * from "./projectMediaStorage";
+export {PROJECT_FILE_MAX_BYTES,PROJECT_FILE_MIMES,PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName} from "@zoeskoul/build-contracts";
 
 // AI4B2: private R2 object-storage adapter (server-owned credentials only).
 export * from "./cloudflareR2ObjectStore";
@@ -636,12 +651,12 @@ export * from "./cloudflareR2ObjectStore";
 export * from "./prismaBuildMediaCatalogCore";
 
 // AI4B4A hotfix: one canonical media contract surface for the editor app.
-export { BuildMediaContractError, BUILD_MEDIA_LIMITS } from "@zoeskoul/build-contracts";
+export { BuildMediaContractError, BUILD_MEDIA_LIMITS, buildMediaObjectKey, parseBuildMediaAsset, isPrivateVideoDimensions, isPrivateVideoDuration, isBuildMediaRasterProcessingEligible } from "@zoeskoul/build-contracts";
 
 export * from "./cloudflareMediaOptimizer";
 
 export * from "./projectMediaVariants";
 
-export {buildMediaOptimizationProfile,planBuildMediaOptimization,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-contracts";
+export {buildMediaOptimizationProfile,planBuildMediaOptimization,BUILD_MEDIA_OPTIMIZATION_MAX_BYTES,LOCAL_ORIGINAL_VARIANT_MAX_PIXELS,isLocalOriginalVariantSource,type BuildMediaOptimizationProfileId} from "@zoeskoul/build-contracts";
 
 export * from "./projectMediaOptimization";

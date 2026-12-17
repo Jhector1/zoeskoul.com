@@ -15,8 +15,7 @@ import hosted_control
 from fenced_state import ID, HEX, TOKEN, NAME, FencedState, generation, matches, keys, require, private_file
 
 GRANTS = control.TOOLS / 'hosted-committed-grants-dev.json'
-TTL_MS = 10_000
-SKEW_MS = 2_000
+from publication_state import TTL_MS, SKEW_MS, match_runtime, read_runtime
 DOMAIN = '.sites.zoebuild.test'
 
 
@@ -60,12 +59,6 @@ def selected(host, project, cfg):
     return g if g is not None and g['projectId'] == project else None
 
 
-def match_runtime(grant, state):
-    if grant is None or state['activation'] is None or state['intent'] is None: return False
-    a, op = state['activation'], state['intent']
-    return (state['fence'] == grant['fence'] and op['operationId'] == grant['operationId']
-            and op['target']['deploymentId'] == grant['deploymentId']
-            and all(a[k] == grant[k] for k in ('projectId','sourceVersion','artifactHash','objectSha256','activatedAt')))
 
 
 def install(snapshot):
@@ -93,19 +86,3 @@ def install(snapshot):
         finally:
             if os.path.exists(tmp):os.unlink(tmp)
     finally: os.close(fd)
-
-
-def read_runtime(root, project):
-    # The record is atomically replaced. Read-only serving need not wait for a
-    # potentially long preparation lock. A committed DB grant can only match
-    # an already acknowledged, synchronized state; never use this for mutation.
-    d = os.open(root, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
-    try:
-        st = os.fstat(d)
-        require(st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o700, 'UNSAFE_RUNTIME_ROOT')
-        fd = os.open(control.FENCED_MARKER, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC, dir_fd=d)
-        with os.fdopen(fd,'rb') as f:
-            private_file(f.fileno())
-            require(f.read(32) == b'fenced-v1\n', 'INVALID_FENCED_MARKER')
-        return FencedState(root, project)._read(d)
-    finally: os.close(d)

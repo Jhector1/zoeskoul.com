@@ -33,7 +33,11 @@ describe("AI4B4A bounded PNG decoder",()=>{
     expect(()=>inspectPrivatePng(valid.subarray(0,valid.length-2))).toThrow("BUILD_MEDIA_IMAGE_DECODE_INVALID");
     const corrupt=Uint8Array.from(valid);corrupt[20]^=1;
     expect(()=>inspectPrivatePng(corrupt)).toThrow("BUILD_MEDIA_IMAGE_DECODE_INVALID");
-    const huge=png(5000,4000);expect(()=>inspectPrivatePng(huge)).toThrow("BUILD_MEDIA_IMAGE_DECODE_INVALID");
+    const oversizedHeader=concat([be32(5000),be32(4000),Uint8Array.of(8,6,0,0,0)]);
+    const huge=concat([sig,chunk("IHDR",oversizedHeader),valid.subarray(33)]);
+    expect(()=>inspectPrivatePng(huge)).toThrow("BUILD_MEDIA_IMAGE_DECODE_INVALID");
+    const invalidZlib=concat([valid.subarray(0,33),chunk("IDAT",Uint8Array.of(0,1,2,3)),chunk("IEND",new Uint8Array())]);
+    expect(()=>inspectPrivatePng(invalidZlib)).toThrow("BUILD_MEDIA_IMAGE_DECODE_INVALID");
     expect(()=>inspectPrivatePng(Uint8Array.from([137,80,78,71,13,10,26,10]))).toThrow();
   });
   it("rejects animated PNG and unsupported interlace",()=>{

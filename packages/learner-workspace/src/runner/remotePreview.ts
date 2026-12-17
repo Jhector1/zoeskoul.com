@@ -23,10 +23,18 @@ export type RemoteWebPreviewDescriptor = Readonly<{
     state: RemoteWebPreviewState;
     message?: string | null;
     revision: number;
+    /** Explicit private initial-workspace state; never infer it from revision 0. */
+    initialApplication?: true;
     /** Optional ZoeBuild mode; generic remote preview consumers are unchanged. */
     runtimeMode?: "native" | "fallback";
     hmrConnection?: "connecting" | "live" | "reconnecting" | "disabled";
+    /** Native document evidence. `hydrated` requires a mounted React client;
+     * `interactive` additionally requires a trusted event on a React-bound
+     * control. Neither value is inferred from HTTP delivery or the HMR socket. */
+    applicationRuntime?: "loading" | "hydrated" | "interactive";
     onRetry?: (() => void) | null;
+    /** Optional explicit action label for the same preview control. */
+    retryLabel?: string;
     /** Numeric-only browser diagnostics. No project, capability, URL, or user
      * identity may be attached to this callback. */
     observability?: Readonly<{

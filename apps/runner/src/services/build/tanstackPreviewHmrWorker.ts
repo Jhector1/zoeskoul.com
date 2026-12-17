@@ -7,8 +7,7 @@ import base64, hashlib, http.client, json, os, re, socket, struct, sys, threadin
 
 LIMIT=65536
 CLIENT_LIMIT=524288
-LIFETIME=110
-PATH=re.compile(r'^/api/build/projects/[A-Za-z0-9_-]+/preview/preview_[a-f0-9-]+/content/[A-Za-z0-9_-]{32}/$')
+PATH=re.compile(r'^/$')
 TOKEN=re.compile(r'(?m)^const wsToken = "([A-Za-z0-9_-]{12})";$')
 WRITE_LOCK=threading.Lock()
 STOP=threading.Event()
@@ -103,10 +102,10 @@ def main():
         reply('ready')
         thread=threading.Thread(target=from_browser,args=(sock,),daemon=True)
         thread.start()
-        deadline=time.monotonic()+LIFETIME
         data=bytearray()
         collecting=False
-        while not STOP.is_set() and time.monotonic()<deadline:
+        # Lifetime is owned by the authenticated Runner lease and stdin.
+        while not STOP.is_set():
             try: first=exact(sock,2)
             except socket.timeout: continue
             fin=bool(first[0]&0x80)

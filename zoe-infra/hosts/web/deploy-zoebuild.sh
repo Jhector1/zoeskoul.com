@@ -1,22 +1,41 @@
 #!/usr/bin/env bash
 # Opt-in ZoeBuild APP on existing Web host. Never deploy on runner/VirtualBox.
-# No database migrations, image pruning, Caddy edits, or changes to the student runner.
+# V1 release preflight only: no activation, migrations, image pruning or Caddy edits.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 DEPLOY_DIR="$PWD"
 CHECK_ONLY=0
 NATIVE_HMR=0
 EXPLICIT_SHA=""
+WORKER_IMAGE_DIGEST=""
+RELEASE_CHECK=0
 while (( $# )); do
   case "$1" in
-    -h|--help) echo 'Usage: ./deploy-zoebuild.sh [--check] [--native-hmr] [40-char-commit-sha]'; exit 0 ;;
+    -h|--help) echo 'Usage: ./deploy-zoebuild.sh --check [--native-hmr] [40-char-commit-sha] [--worker-image-check sha256:<64-hex> [--release-check]]'; exit 0 ;;
     --check) (( CHECK_ONLY == 0 )) || exit 2; CHECK_ONLY=1 ;;
+    --worker-image-check)
+      [[ -z "$WORKER_IMAGE_DIGEST" && "${2:-}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid or duplicate worker image digest.' >&2; exit 2; }
+      WORKER_IMAGE_DIGEST="$2"; shift ;;
+    --release-check) (( RELEASE_CHECK == 0 )) || exit 2; RELEASE_CHECK=1 ;;
     --native-hmr) (( NATIVE_HMR == 0 )) || exit 2; NATIVE_HMR=1 ;;
     -*) echo 'Unknown deploy option' >&2; exit 2 ;;
     *) [[ -z "$EXPLICIT_SHA" && "$1" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid or duplicate image commit SHA' >&2; exit 2; }; EXPLICIT_SHA="$1" ;;
   esac
   shift
 done
+# The canonical worker is still activation-blocked. Never use the old
+# web-only deploy path to publish an incomplete release. No environment
+# override or implicit latest-image selection can enable activation here.
+if (( ! CHECK_ONLY )); then
+  echo 'PRODUCTION_RELEASE=BLOCKED REASON=INDEPENDENT_EXECUTION_NOT_RELEASED' >&2
+  exit 1
+fi
+if (( RELEASE_CHECK )) && [[ -z "$WORKER_IMAGE_DIGEST" ]]; then
+  echo "Release check requires an explicit worker image digest." >&2; exit 2
+fi
+if [[ -n "$WORKER_IMAGE_DIGEST" ]]; then
+  [[ -n "$EXPLICIT_SHA" && "$NATIVE_HMR" == 1 ]] || { echo 'Worker image check requires --check --native-hmr and an explicit reviewed commit SHA.' >&2; exit 2; }
+fi
 ZOEBUILD_APP_IMAGE_SUFFIX=""
 if (( NATIVE_HMR )); then
   [[ -n "$EXPLICIT_SHA" ]] || { echo 'Native HMR deployment requires an explicit verified commit SHA.' >&2; exit 2; }
@@ -127,27 +146,65 @@ read -r GHCR_OWNER ZOEBUILD_IMAGE_TAG <<< "$RESOLVED"
 [[ "$ZOEBUILD_IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid resolved image tag.' >&2; exit 1; }
 export GHCR_OWNER ZOEBUILD_IMAGE_TAG
 COMPOSE=(docker compose --project-name "$WEB_PROJECT" --env-file "$DEPLOY_DIR/.env"   --env-file "$DEPLOY_DIR/.env.zoebuild" -f "$DEPLOY_DIR/docker-compose.yml"   -f "$DEPLOY_DIR/docker-compose.zoebuild.yml")
-"${COMPOSE[@]}" config --quiet
+# The transport installer owns this file; do not chmod it for deployment.
+# Compose must read it as root and must reuse the accepted internal bridge.
+APPDB_ENV=/opt/zoeskoul/secrets/zoebuild-appdb/application.env
+if [[ $EUID != 0 || ! -f "$APPDB_ENV" || -L "$APPDB_ENV" ]] ||
+   [[ "$(stat -c '%u:%a' "$APPDB_ENV")" != 0:600 ]] ||
+   [[ "$(stat -c '%u:%a' "$(dirname "$APPDB_ENV")")" != 0:700 ]] ||
+   [[ -L "$(dirname "$APPDB_ENV")" ]]; then
+  echo 'APP_DATABASE_TRANSPORT_ENV_REQUIRED: use the existing root-only transport configuration.' >&2; exit 1
+fi
+if [[ "$(docker network inspect zoebuild-appdb-private --format '{{.Driver}}:{{.Internal}}' 2>/dev/null)" != bridge:true ]]; then
+  echo 'APP_DATABASE_TRANSPORT_NETWORK_REQUIRED' >&2; exit 1
+fi
+# The public web container has no appdb admin env_file by design. Checkout
+# identity still needs the nonsecret platform system identifier in its own env.
+if (( RELEASE_CHECK )); then
+  if ! python3 - "$DEPLOY_DIR/.env.zoebuild.app" "$APPDB_ENV" <<'PYID'
+import re,sys
+from pathlib import Path
+key='ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID'
+def identity(path):
+    values=[]
+    for line in Path(path).read_text().splitlines():
+        name,sep,value=line.strip().partition('=')
+        if sep and name.strip()==key:
+            values.append(value.strip().strip('"').strip("'"))
+    if len(values)!=1 or not re.fullmatch(r'[1-9][0-9]{0,19}',values[0]):
+        raise ValueError('invalid platform identity')
+    return values[0]
+try:
+    if identity(sys.argv[1])!=identity(sys.argv[2]):sys.exit(1)
+except (ValueError,OSError):sys.exit(1)
+PYID
+  then
+    echo 'RELEASE_CHECK_WEB_PLATFORM_ID_REQUIRED' >&2; exit 1
+  fi
+  echo 'RELEASE_CHECK_WEB_PLATFORM_ID=PASS'
+fi
+# Compose diagnostics can contain secret values; print only the fixed result.
+if ! "${COMPOSE[@]}" config --quiet >/dev/null 2>&1; then
+  echo 'ZOEBUILD_COMPOSE_CONFIGURATION_INVALID' >&2; exit 1
+fi
+printf 'ZOEBUILD_APPDB_TRANSPORT_CONFIGURATION=PASS\n'
 printf '=== ZOEBUILD APP WEB-HOST %s ===
 ' "$( (( CHECK_ONLY )) && echo CHECK_ONLY || echo DEPLOY)"
 printf 'web_compose_project=%s image_sha=%s
 ' "$WEB_PROJECT" "$ZOEBUILD_IMAGE_TAG"
 printf 'application_tag=%s%s signer_tag=%s\n' "$ZOEBUILD_IMAGE_TAG" "$ZOEBUILD_APP_IMAGE_SUFFIX" "$ZOEBUILD_IMAGE_TAG"
 echo 'application=WEB_HOST_ONLY runner=UNCHANGED caddy=UNCHANGED shopify=OFF publish=OFF migrations=NO'
-if (( CHECK_ONLY )); then
+if [[ -n "$WORKER_IMAGE_DIGEST" ]]; then
+  # The optional candidate check is a disposable, read-only import/DB check,
+  # not a worker or authority service activation. The digest must be local.
+  source "$DEPLOY_DIR/verify-zoebuild-worker-image.sh"
+  if (( RELEASE_CHECK )); then
+    verify_zoebuild_worker_image "$GHCR_OWNER" "$ZOEBUILD_IMAGE_TAG" "$WORKER_IMAGE_DIGEST" --release-check
+  else
+    verify_zoebuild_worker_image "$GHCR_OWNER" "$ZOEBUILD_IMAGE_TAG" "$WORKER_IMAGE_DIGEST"
+  fi
+  echo 'result=CHECK_PASS service_activation=NO disposable_preflight=YES'
+else
   echo 'result=CHECK_PASS docker_changes=NO'
-  exit 0
 fi
-# Pull both exact images BEFORE Compose changes so partial pull failure never
-# recreates existing containers. No Docker prune or other service operations.
-for name in zoeskoul-zoebuild zoeskoul-zoebuild-ingress-signer; do
-  tag="$ZOEBUILD_IMAGE_TAG"
-  if [[ "$name" == zoeskoul-zoebuild ]]; then tag+="$ZOEBUILD_APP_IMAGE_SUFFIX"; fi
-  image="ghcr.io/${GHCR_OWNER}/${name}:${tag}"
-  echo "pull=$image"
-  docker pull "$image" || { echo "Pull failed. No Compose up executed." >&2; exit 1; }
-done
-"${COMPOSE[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 180   zoebuild zoebuild-ingress-signer
-"${COMPOSE[@]}" ps zoebuild zoebuild-ingress-signer
-printf 'zoebuild_web_host_deploy=PASS image_sha=%s
-' "$ZOEBUILD_IMAGE_TAG"
+echo 'PRODUCTION_RELEASE=BLOCKED'

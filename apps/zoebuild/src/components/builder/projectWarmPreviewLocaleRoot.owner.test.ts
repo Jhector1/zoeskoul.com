@@ -25,7 +25,7 @@ describe(
     );
 
     it(
-      "keeps the project Preview surface mounted while Code or Site Settings is active",
+      "keeps the project Preview surface mounted while Code or Manage is active",
       () => {
         expect(shell).toContain(
           'className="zb-project-preview-stage"',
@@ -40,10 +40,10 @@ describe(
           '{!settingsOpen &&\n        mode === "preview" ? (',
         );
         expect(shell).toContain(
-          "enabled: reactPreviewEnabled,",
+          "enabled: reactPreviewEnabled && !initialStarterPending && !platformMaintenancePaused,",
         );
         expect(shell).not.toContain(
-          "enabled: reactPreviewEnabled &&",
+          "enabled: reactPreviewEnabled && mode",
         );
       },
     );

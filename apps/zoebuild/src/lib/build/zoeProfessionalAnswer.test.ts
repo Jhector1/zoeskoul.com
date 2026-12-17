@@ -10,12 +10,13 @@ describe("E17L.5 professional answer architecture",()=>{
   it("routes informational messages without stuffing long answers into a classifier",()=>{
     expect(parseZoeSemanticIntent({action:"answer",pagePath:"none",provider:"",reply:"",conversationMode:"discuss"}).action).toBe("answer");
     expect(parseZoeSemanticIntent({action:"answer",pagePath:"none",provider:"",reply:"A long speculative answer",conversationMode:"discuss"}).reply).toBe("");
-    const intent=source("../../app/api/build/projects/[buildProjectId]/assistant/intent/route.ts");
+    const intent=source("./zoeAssistantIntentService.ts");
     expect(intent).toContain('"For action=answer return reply as an empty string');
     const shell=source("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-    expect(shell).toContain('semantic.action === "answer"');
-    expect(shell).toContain('readZoeAnswerEventStream(answerResponse)');
-    expect(shell).toContain('commitCompletedAttempt();\n        addMessage(completeAnswer)');
+    expect(intent).toContain('intent.action==="answer"');
+    expect(intent).toContain('readZoeAnswerEventStream(answerResponse)');
+    expect(intent).toContain('await execution.appendAnswer(text)');
+    expect(shell).not.toContain("/assistant/answer");
   });
   it("handles a professional length answer and unicode without truncation",async()=>{
     const long='```java\n'+'System.out.println("Hello 🌍");\n'.repeat(500)+'```';
@@ -29,12 +30,13 @@ describe("E17L.5 professional answer architecture",()=>{
     await expect(readZoeAnswerEventStream(response)).rejects.toThrow(/before completion/);
   });
   it("requires canonical owner and entitlement gates on the second operation",()=>{
-    const route=source("../../app/api/build/projects/[buildProjectId]/assistant/answer/route.ts");
-    for(const fragment of ["getBuildProjectCommand(","resolveBuildAccess(access).canEditWithAi",
-      "enforceSameOriginPost(req)","requireZoeAiBillingOperationId",'purpose:"answer"',
-      "createRequiredZoeBuildAssistantTransport", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
+    const route=source("./zoeAssistantAnswerService.ts");
+    for(const fragment of ["getBuildProjectCommand(","enforceSameOriginPost(req)","await executionFence()",
+      "createZoeConversationTransport()", "ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES"])
       expect(route).toContain(fragment);
     expect(route).not.toContain("directProviderCall");
+    expect(route).not.toContain("createRequiredZoeBuildAssistantTransport");
+    expect(route).not.toContain("admitV1FreeTextOperation");
     const metering=source("./serverOwnedZoeBuildMetering.ts");
     expect(metering).toContain('purpose: "intent" | "edit" | "answer"');
   });

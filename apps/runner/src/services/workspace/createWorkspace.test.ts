@@ -89,6 +89,34 @@ describe("createWorkspace", () => {
         await expect(ensureWorkspaceRuntimeFiles(root, ["external/child"])).rejects.toThrow(/Unsafe workspace runtime directory/);
     });
 
+    it("prepares an empty real dependency mountpoint for a restored runtime workspace", async () => {
+        const root = await createWorkspace([]);
+        createdRoots.push(root);
+        const target = path.join(root, "node_modules");
+        await expect(fs.lstat(target)).rejects.toMatchObject({code:"ENOENT"});
+        await ensureWorkspaceRuntimeFiles(root,["node_modules"]);
+        const stat = await fs.lstat(target);
+        expect(stat.isDirectory()).toBe(true);
+        expect(stat.isSymbolicLink()).toBe(false);
+        expect(await fs.readdir(target)).toEqual([]);
+        await ensureWorkspaceRuntimeFiles(root,["node_modules"]);
+        expect((await fs.lstat(target)).ino).toBe(stat.ino);
+    });
+
+    it("rejects file and symlink substitutions at the dependency mountpoint", async () => {
+        const root = await createWorkspace([]);
+        createdRoots.push(root);
+        const target = path.join(root,"node_modules");
+        const protectedFile = path.join(root,"protected.txt");
+        await fs.writeFile(protectedFile,"protected");
+        await fs.writeFile(target,"not a directory");
+        await expect(ensureWorkspaceRuntimeFiles(root,["node_modules"])).rejects.toThrow(/Unsafe workspace runtime directory/);
+        await fs.unlink(target);
+        await fs.symlink(protectedFile,target);
+        await expect(ensureWorkspaceRuntimeFiles(root,["node_modules"])).rejects.toThrow(/Unsafe workspace runtime directory/);
+        expect(await fs.readFile(protectedFile,"utf8")).toBe("protected");
+    });
+
     it("writes binary starter files without UTF-8 conversion", async () => {
         const bytes = Buffer.from([0, 255, 1, 2, 3, 128]);
         const root = await createWorkspace([

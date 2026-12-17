@@ -48,8 +48,11 @@ import { trustedRuntimeCommandEnv } from "./runtimeCommandEnv.js";
 import { workspaceRuntimeEnvironment } from "../workspace/workspaceFilesystemPolicy.js";
 import { trustedPnpmWorkspaceEnvironment } from "./trustedPnpmWorkspaceEnvironment.js";
 import { TrustedProductionBuildStepFailure, type ProductionBuildStep } from "./productionBuildStepFailure.js";
-import { reportTrustedBuildFailure } from "./trustedBuildFailureDiagnostics.js";
+import { reportTrustedBuildFailure, trustedBuildFeedbackTool } from "./trustedBuildFailureDiagnostics.js";
 import { startTrustedInstallProgressDiagnostics } from "./trustedInstallProgressDiagnostics.js";
+import { trustedDependencyLayerMounts } from "./trustedDependencyLayerMount.js";
+import type { DependencyLayerLease } from "./previewDependencyLayerStore.js";
+import { attachStandaloneDatabaseSandbox, assertStandaloneMigrationCommand, isStandaloneMigrationExecutionScope, type StandaloneDatabaseSandbox, type StandaloneDatabaseExecutionScope } from "./standaloneDatabaseSandbox.js";
 
 export type TrustedBuildResourceContext = "standard" | "tanstack-preview-install";
 
@@ -84,13 +87,23 @@ export function buildProductionBuildContainerOptions(
     step:
       ProductionBuildStep;
     resourceContext?: TrustedBuildResourceContext;
+    dependencyLease?: DependencyLayerLease;
+    immutableImageId?: string;
   }>,
 ) {
   const profile = resolveTrustedBuildStepResources(args).profile;
+  if (args.immutableImageId !== undefined && !/^sha256:[a-f0-9]{64}$/.test(args.immutableImageId)) {
+    throw new Error("Trusted build image identity must be immutable.");
+  }
+  if (args.dependencyLease && (args.step !== "build" || !args.immutableImageId)) {
+    throw new Error("Trusted dependency layer requires an immutable offline build.");
+  }
+  const mounts = trustedDependencyLayerMounts({user:profile.user,
+    binds:[`${args.workspaceDir}:/workspace:rw`], tmpfs:profile.tmpfs, lease:args.dependencyLease});
 
   return {
     Image:
-      profile.image,
+      args.immutableImageId ?? profile.image,
 
     Cmd: [
       ...args.command,
@@ -136,9 +149,7 @@ export function buildProductionBuildContainerOptions(
     ],
 
     HostConfig: {
-      Binds: [
-        `${args.workspaceDir}:/workspace:rw`,
-      ],
+      Binds: mounts.Binds,
 
       NetworkMode:
         args.step ===
@@ -175,9 +186,7 @@ export function buildProductionBuildContainerOptions(
       PidsLimit:
         profile.pidsLimit,
 
-      Tmpfs: {
-        ...profile.tmpfs,
-      },
+      Tmpfs: mounts.Tmpfs,
     },
   };
 }
@@ -244,26 +253,45 @@ export async function executeBuildStep(
     onContainerRemoved?: (containerId: string) => Promise<void>;
     /** Trusted caller-only immutable image pin. Never populated from a job. */
     immutableImageId?: string;
+    dependencyLease?: DependencyLayerLease;
+    /** Internal only: separately admitted isolated migration run. */
+    databaseMigrationBinding?: Readonly<{binding:StandaloneDatabaseSandbox;scope:StandaloneDatabaseExecutionScope}>;
   }>,
 ): Promise<void> {
   const startedAt = Date.now();
-  const base = buildProductionBuildContainerOptions(args);
-  if (args.immutableImageId !== undefined &&
-      !/^sha256:[a-f0-9]{64}$/.test(args.immutableImageId)) {
-    throw new Error("Trusted build image identity must be immutable.");
-  }
+  let base: ReturnType<typeof buildProductionBuildContainerOptions>;
+  try {base=buildProductionBuildContainerOptions(args);}catch(error){await args.databaseMigrationBinding?.binding.close();throw error;}
+  let bound: typeof base & {HostConfig: typeof base.HostConfig & {Mounts?: Array<{Type:"bind";Source:string;Target:string;ReadOnly:boolean}>}} = base;
+  try {
+    if(args.databaseMigrationBinding){
+      if(args.step!=="build" || !args.strictCleanup || !args.tanstackRunId || !args.immutableImageId || !args.onContainerCreated || !args.onContainerRemoved)throw new Error("Standalone migration admission refused.");
+      if(!isStandaloneMigrationExecutionScope(args.databaseMigrationBinding.scope))throw new Error("Standalone migration requires an admitted allocation and execution fence.");
+      assertStandaloneMigrationCommand(args.command);
+      bound=await attachStandaloneDatabaseSandbox({ ...base,
+        // A migration config is executable candidate code. Never allow it to
+        // persist its migration credential into compiled artifacts or source.
+        Env:base.Env.map(value=>/^(?:XDG_CACHE_HOME|XDG_DATA_HOME|XDG_STATE_HOME)=/.test(value)?value.split("=")[0]+"=/tmp":value),
+        HostConfig:{...base.HostConfig,Binds:base.HostConfig.Binds.map((bind,index)=>index===0?`${args.workspaceDir}:/workspace:ro`:bind)},
+      },args.databaseMigrationBinding.binding,"migration",args.databaseMigrationBinding.scope);
+    }
+  }catch(error){await args.databaseMigrationBinding?.binding.close();throw error;}
   const container = await docker.createContainer({
-    ...base,
-    ...(args.immutableImageId ? {Image:args.immutableImageId} : {}),
+    ...bound,
+    // Unlike ordinary compilation, a candidate migration can print its DB
+    // credential. Do not retain or collect its stdout/stderr.
+    ...(args.databaseMigrationBinding?{HostConfig:{...bound.HostConfig,LogConfig:{Type:"none",Config:{}}}}:{}),
     Labels: {...base.Labels, ...(args.tanstackRunId ? {"com.zoeskoul.runner.tanstack-run": args.tanstackRunId} : {})},
   }).catch(async (error: unknown) => {
+    await args.databaseMigrationBinding?.binding.close();
     await reportTrustedBuildFailure({
       container: null, stage: args.step, elapsedMs: Date.now() - startedAt,
       timedOut: false,
     }).catch(() => undefined);
+    if(args.databaseMigrationBinding){console.warn("[ZOE-DB-MIGRATION]",{stage:"container-create",outcome:"failed"});throw new Error("Standalone migration executor unavailable.");}
     throw error;
   });
   let progressMonitor: ReturnType<typeof startTrustedInstallProgressDiagnostics> | null = null;
+  let waitExitCode: number | undefined;
   try {
     await args.onContainerCreated?.(container.id);
     await container.start();
@@ -275,15 +303,24 @@ export async function executeBuildStep(
     const result = await waitForBuildContainer(
       container, args.step, resolveTrustedBuildStepResources(args).timeoutMs,
     );
-    const statusCode = typeof result.StatusCode === "number" ? result.StatusCode : -1;
-    if (statusCode !== 0) throw new TrustedProductionBuildStepFailure(args.step, "nonzero-exit");
+    waitExitCode = typeof result.StatusCode === "number" ? result.StatusCode : undefined;
+    if (waitExitCode !== 0) throw new TrustedProductionBuildStepFailure(args.step, "nonzero-exit");
+    if(args.databaseMigrationBinding&&!args.databaseMigrationBinding.binding.isOpen())throw new Error("APP_DATABASE_MIGRATION_LEASE_RETIRED");
   } catch (error) {
+    if(args.databaseMigrationBinding){
+      // Do not fetch migration stdout/stderr, inspect environment, or retain
+      // error strings. The exit status and a fixed stage are safe telemetry.
+      console.warn("[ZOE-DB-MIGRATION]",{stage:"container-execute",outcome:"failed",exitCode:waitExitCode??null,timedOut:error instanceof TrustedProductionBuildStepFailure && error.failure==="timeout"});
+      throw new Error("APP_DATABASE_MIGRATION_EXECUTION_FAILED");
+    }
     // Final numeric snapshot before Docker resource removal; probe is best-effort.
     await progressMonitor?.captureFailure().catch(() => undefined);
     // Classify before resource removal, without changing the journal lifecycle.
     const diagnostics = await reportTrustedBuildFailure({
       container, stage: args.step, elapsedMs: Date.now() - startedAt,
       timedOut: error instanceof TrustedProductionBuildStepFailure && error.failure === "timeout",
+      buildTool: trustedBuildFeedbackTool(args.command),
+      waitExitCode,
     }).catch(() => undefined);
     if (error instanceof TrustedProductionBuildStepFailure && diagnostics) {
       error.diagnostics = diagnostics;
@@ -291,6 +328,10 @@ export async function executeBuildStep(
     throw error;
   } finally {
     await progressMonitor?.stop().catch(() => undefined);
+    // Close the relay regardless of container result; strict Docker cleanup
+    // still runs if socket removal needs reconciliation.
+    let bindingCleanupFailed=false;
+    try {await args.databaseMigrationBinding?.binding.close();}catch{bindingCleanupFailed=true;}
     if (args.strictCleanup) {
       // Full-stack preview install must not silently lose a running install
       // container; its journal identity is held until Docker teardown succeeds.
@@ -303,6 +344,7 @@ export async function executeBuildStep(
     } else {
       await container.remove({ force: true }).catch(() => undefined);
     }
+    if(bindingCleanupFailed)throw new Error("Standalone migration binding cleanup requires reconciliation.");
   }
 }
 

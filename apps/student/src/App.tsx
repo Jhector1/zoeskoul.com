@@ -21,7 +21,6 @@ import { StudentAnnouncementHost } from "./features/announcements/StudentAnnounc
 import {
   isPublicStudentPath,
 } from "./app/studentRoutes";
-import { StudentThemeProvider } from "./platform/StudentThemeProvider";
 import { LegacyProviders } from "./compat/LegacyProviders";
 import { LegacyApiBridge } from "./compat/LegacyApiBridge";
 import { GlobalNavigationProgress } from "./components/navigation/GlobalNavigationProgress";
@@ -136,7 +135,6 @@ export function App() {
 
   return (
     <AppPreferencesProvider apiOrigin={apiOrigin}>
-      <StudentThemeProvider>
         <StudentLocalePreferenceBoundary>
           <StudentAccessGate
           apiOrigin={apiOrigin}
@@ -170,7 +168,6 @@ export function App() {
           )}
           </StudentAccessGate>
         </StudentLocalePreferenceBoundary>
-      </StudentThemeProvider>
     </AppPreferencesProvider>
   );
 }

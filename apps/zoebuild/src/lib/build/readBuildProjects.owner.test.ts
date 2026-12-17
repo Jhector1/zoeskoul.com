@@ -10,7 +10,9 @@ describe("ZoeBuild read persistence ownership", () => {
   it("keeps CodeProject.ownerId authoritative for Build list and detail", () => {
     const source = read("./readBuildProjects.ts");
 
-    expect(source).toContain("client.buildProject.findMany");
+    expect(source).toContain("tx.buildProject.findMany");
+    expect(source).toContain('isolationLevel:"RepeatableRead"');
+    expect(source).toContain("committedPublishedSourceVersion(row,userId)");
     expect(source).toContain("client.buildProject.findFirst");
     expect(source).toContain("codeProject: {");
     expect(source).toContain("ownerId: userId");

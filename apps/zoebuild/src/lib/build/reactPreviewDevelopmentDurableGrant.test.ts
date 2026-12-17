@@ -1,7 +1,7 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {createDurablePreviewGrant,digestDurablePreviewGrant,lookupDurablePreviewGrant,
-  checkDurablePreviewGrant,renewDurablePreviewGrant,revokeDurablePreviewGrants,
+  checkDurablePreviewGrant,renewDurablePreviewGrant,touchDurablePreviewGrant,revokeDurablePreviewGrants,
   DURABLE_PREVIEW_GRANT_IDLE_MS,DURABLE_PREVIEW_GRANT_ABSOLUTE_MS} from "./reactPreviewDevelopmentDurableGrant";
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$executeRaw:vi.fn(),$queryRaw:vi.fn()}}));
@@ -24,8 +24,11 @@ describe("Phase 4E3C4B2 shared SQL grant persistence",()=>{
   expect(values[0]).toBe(digestDurablePreviewGrant(a));
   expect(JSON.stringify(values)).not.toContain(a);
   expect(values).toContain(identity.userId);
-  expect(DURABLE_PREVIEW_GRANT_IDLE_MS).toBe(120_000);
-  expect(DURABLE_PREVIEW_GRANT_ABSOLUTE_MS).toBe(1_800_000);
+  expect(DURABLE_PREVIEW_GRANT_IDLE_MS).toBe(1_800_000);
+  expect(DURABLE_PREVIEW_GRANT_ABSOLUTE_MS).toBe(43_200_000);
+  const [expires, absolute, issuedAt] = values.slice(-3) as Date[];
+  expect(expires!.getTime()-issuedAt!.getTime()).toBe(DURABLE_PREVIEW_GRANT_IDLE_MS);
+  expect(absolute!.getTime()-issuedAt!.getTime()).toBe(DURABLE_PREVIEW_GRANT_ABSOLUTE_MS);
  });
  it("refuses malformed bearer and identity before DB access",async()=>{
   for(const token of ["", "dpv1."+"a".repeat(100),"dpg1."+"a".repeat(42),"dpg1."+"/".repeat(43)])
@@ -51,5 +54,58 @@ describe("Phase 4E3C4B2 shared SQL grant persistence",()=>{
   await revokeDurablePreviewGrants(identity);
   const values=vi.mocked(prisma.$executeRaw).mock.calls.at(-1)?.slice(1);
   expect(values).toEqual([identity.userId,identity.buildProjectId,identity.previewId]);
+ });
+});
+
+describe("GEN12K5 durable native response touch",()=>{
+ const token="dpg1."+Buffer.alloc(32,7).toString("base64url");
+ const query=vi.mocked(prisma.$queryRaw);
+ it("rechecks every fresh response without updating the row, including concurrent module requests",async()=>{
+   query.mockResolvedValue([{...row,renewalDue:false}]);
+   await Promise.all(Array.from({length:24},()=>touchDurablePreviewGrant(token,identity)));
+   expect(query).toHaveBeenCalledTimes(24);
+   for(const call of query.mock.calls){
+     const sql=Array.from(call[0] as TemplateStringsArray).join("?");
+     expect(sql).toContain('SELECT');expect(sql).not.toContain('UPDATE');
+     expect(sql).toContain('"revokedAt" IS NULL');expect(sql).toContain('"expiresAt">NOW()');
+     expect(sql).toContain('"absoluteExpiresAt">NOW()');expect(sql).toContain('"sourceVersionFloor"<=');
+     expect(sql).toContain(`LEAST("absoluteExpiresAt",NOW()+INTERVAL '29 minutes')`);
+     expect(call.slice(1)).toEqual([digestDurablePreviewGrant(token),identity.userId,identity.buildProjectId,identity.previewId,identity.sourceVersion]);
+   }
+   expect(prisma.$executeRaw).not.toHaveBeenCalled();
+ });
+ it("uses the existing exact atomic renewal only when due",async()=>{
+   query.mockResolvedValueOnce([{...row,renewalDue:true}]).mockResolvedValueOnce([row]);
+   await touchDurablePreviewGrant(token,identity);
+   expect(query).toHaveBeenCalledTimes(2);
+   const sql=Array.from(query.mock.calls[1]![0] as TemplateStringsArray).join("?");
+   expect(sql).toContain('UPDATE');expect(sql).toContain(`LEAST("absoluteExpiresAt",NOW()+INTERVAL '30 minutes')`);
+   expect(sql).toContain('"revokedAt" IS NULL');expect(sql).toContain('"expiresAt">NOW()');
+   expect(sql).toContain('"absoluteExpiresAt">NOW()');expect(sql).toContain('"sourceVersionFloor"<=');
+ });
+ it("denies missing, revoked, foreign, malformed and regressed rows without attempting renewal",async()=>{
+   for(const rows of [[],[{...row,revokedAt:new Date(),renewalDue:false}],[{...row,userId:"other",renewalDue:false}],
+      [{...row,buildProjectId:"other",renewalDue:false}],[{...row,previewId:"other",renewalDue:false}],
+      [{...row,sourceVersionFloor:8,renewalDue:false}],[row],[{...row,renewalDue:"false"}]]){
+     query.mockResolvedValueOnce(rows);
+     await expect(touchDurablePreviewGrant(token,identity)).rejects.toThrow();
+   }
+   expect(query).toHaveBeenCalledTimes(8);
+   await expect(touchDurablePreviewGrant("bad",identity)).rejects.toThrow();
+   await expect(touchDurablePreviewGrant(token,{...identity,sourceVersion:0})).rejects.toThrow();
+   expect(query).toHaveBeenCalledTimes(8);
+ });
+ it("fails closed on database outage or revocation between due read and renewal",async()=>{
+   query.mockRejectedValueOnce(Error("unavailable"));
+   await expect(touchDurablePreviewGrant(token,identity)).rejects.toThrow();
+   expect(query).toHaveBeenCalledTimes(1);
+   query.mockResolvedValueOnce([{...row,renewalDue:true}]).mockResolvedValueOnce([]);
+   await expect(touchDurablePreviewGrant(token,identity)).rejects.toThrow();
+   expect(query).toHaveBeenCalledTimes(3);
+ });
+ it("leaves explicit editor renewal exact and unconditional on freshness",async()=>{
+   await renewDurablePreviewGrant(token,identity);
+   expect(query).toHaveBeenCalledTimes(1);
+   expect(Array.from(query.mock.calls[0]![0] as TemplateStringsArray).join("?")).toContain('UPDATE');
  });
 });

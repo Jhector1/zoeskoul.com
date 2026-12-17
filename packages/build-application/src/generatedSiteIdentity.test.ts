@@ -25,7 +25,7 @@ function capture() {
   const persistence = {
     createInitialBuildProject: vi.fn(async (input: InitialBuildProjectPersistenceInput) => {
       saved = input;
-      return { codeProjectId: "code", buildProjectId: "build", sourceVersion: 1 };
+      return { codeProjectId: "code", buildProjectId: "build", sourceVersion: 0 };
     }),
   };
   return { persistence, getSaved: () => saved };

@@ -6,7 +6,9 @@ import "server-only";
  * Uncommitted intents remain private, and recovery is a separate future worker.
  */
 import {Prisma,type PrismaClient} from "@zoeskoul/db";
-import {assertManagedBinaryStorageBudget,generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
+import {initialWorkspaceOperationId,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
+import {generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
+import {reserveManagedBinaryUpload,settleManagedBinaryUpload} from "./managedBinaryResource";
 import {
   assertBuildMediaImageSignature,
   type BuildMediaPrivateObjectStore,
@@ -33,6 +35,8 @@ async function sha256(bytes: Uint8Array): Promise<string> {
 export function createDurableManagedBinaryUploader(input: Readonly<{
   scope: ManagedBinaryScope;
   general?: boolean;
+  /** Trusted verified-promotion caller only; not a browser option. */
+  initialPromotion?: boolean;
   baseVersion: number;
   client: PrismaClient;
   store: BuildMediaPrivateObjectStore;
@@ -44,8 +48,13 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
 }> {
   const {scope, baseVersion, client, store} = input;
-  if (!Number.isSafeInteger(baseVersion) || baseVersion < 1) fail("MANAGED_UPLOAD_VERSION_INVALID");
+  if (!Number.isSafeInteger(baseVersion) || baseVersion < 0 || (baseVersion===0) !== (input.initialPromotion===true)) fail("MANAGED_UPLOAD_VERSION_INVALID");
   async function requireOwner(tx:Prisma.TransactionClient): Promise<void> {
+    if(baseVersion===0){
+      const row=await tx.codeProject.findFirst({where:initialWorkspaceWhere(scope),select:{creationRequestKey:true}});
+      if(!row||!initialWorkspaceOperationId(row.creationRequestKey))return fail("MANAGED_UPLOAD_OWNER_OR_VERSION_INVALID");
+      return;
+    }
     const project = await tx.buildProject.findFirst({
       where: {id: scope.buildProjectId, status: {not: "archived"},
         codeProject: {ownerId: scope.ownerId, archivedAt: null}},
@@ -78,19 +87,16 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
     // PUT leaves a private PENDING journal entry, never a ready gallery asset.
     await client.$transaction(async tx => {
       await requireOwner(tx);
-      // Serialize the budget predicate with the intent insert. No object I/O
-      // inside the transaction; serialization failures never trigger a PUT.
-      const account = await tx.buildManagedBinaryUploadIntent.aggregate({where:{ownerId:scope.ownerId},_sum:{byteLength:true},_count:true});
-      const project = await tx.buildManagedBinaryUploadIntent.aggregate({where:{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId},_sum:{byteLength:true},_count:true});
-      assertManagedBinaryStorageBudget({owner:{bytes:account._sum.byteLength ?? 0,objects:account._count},
-        project:{bytes:project._sum.byteLength ?? 0,objects:project._count},additionalBytes:bytes.length});
+      // The account reservation and intent commit together before remote I/O.
+      await reserveManagedBinaryUpload(tx,{ownerId:scope.ownerId,assetId,byteLength:bytes.length});
+      await requireOwner(tx);
       await tx.buildManagedBinaryUploadIntent.create({data: {
         assetId, buildProjectId: scope.buildProjectId, ownerId: scope.ownerId,
         plannedBaseVersion: baseVersion, objectKey,
         sha256: sha, mimeType: request.mimeType, byteLength: bytes.length,
         state: "pending",
       }});
-    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+    },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
     const stored = await store.putIfAbsent({
       key: objectKey, bytes, mimeType: request.mimeType, sha256: sha,
     });
@@ -102,12 +108,16 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
       if (!(existing instanceof Uint8Array) || existing.length !== bytes.length ||
           await sha256(existing) !== sha) return fail("MANAGED_UPLOAD_R2_COLLISION");
     }
-    const updated = await client.buildManagedBinaryUploadIntent.updateMany({
-      where: {assetId, ownerId: scope.ownerId, buildProjectId: scope.buildProjectId,
-        state: "pending"},
-      data: {state: "uploaded"},
-    });
-    if (updated.count !== 1) return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+    // The verified PUT and journal state are settled together. An ambiguous
+    // failure leaves the original durable reservation held for reconciliation.
+    await client.$transaction(async tx => {
+      await settleManagedBinaryUpload(tx,{ownerId:scope.ownerId,assetId,byteLength:bytes.length});
+      const updated = await tx.buildManagedBinaryUploadIntent.updateMany({
+        where: {assetId, ownerId: scope.ownerId, buildProjectId: scope.buildProjectId,state:"pending"},
+        data: {state:"uploaded"},
+      });
+      if (updated.count !== 1) return fail("MANAGED_UPLOAD_JOURNAL_CONFLICT");
+    },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
     return verified;
   };
   return {

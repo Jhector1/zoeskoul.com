@@ -1,4 +1,4 @@
-import type { BuildModelCandidate } from "@zoeskoul/build-routing";
+import { PROJECT_TEXT_CANDIDATE, boundReviewedProjectTextPolicy } from "./projectTextPolicyBounds";
 import { resolveProductionZoeBuildBillingProfile } from "./reviewedAiBillingRegistry";
 
 /**
@@ -18,26 +18,17 @@ export class ZoeBuildPaidEditSelectionError extends Error {
   }
 }
 
-const FIRST_EDIT_MODEL: BuildModelCandidate = Object.freeze({
-  provider: "openai",
-  model: "gpt-6-luna",
-  tier: "economy",
-  reason: "Bounded first text-only edit; production billing approval mandatory",
-});
-
 export function resolveFirstReviewedPaidEditModel(occurredAt = new Date()): Readonly<{
   provider: "openai";
   model: "gpt-6-luna";
 }> {
   // This performs D2 + independently published D6 + operational D9 checks.
   // Lack of ANY approval fails closed. Do not catch or downgrade the error.
-  const policy = resolveProductionZoeBuildBillingProfile(FIRST_EDIT_MODEL, occurredAt);
-  if (policy.maxCombinedInputTokens < 1 || policy.maxCombinedInputTokens > 20_000 ||
-      policy.maxOutputTokens < 1 || policy.maxOutputTokens > 4_096 ||
-      policy.maxBillableOutputTokens !== policy.maxOutputTokens ||
-      policy.evidence.provider !== "openai" || policy.evidence.model !== "gpt-6-luna") {
-    throw new ZoeBuildPaidEditSelectionError("AI_PAID_EDIT_POLICY_OUT_OF_SCOPE");
-  }
+  const policy = resolveProductionZoeBuildBillingProfile(PROJECT_TEXT_CANDIDATE, occurredAt);
+  // Selection is not dispatch. An approved agent envelope is valid here;
+  // the metered operation independently narrows it to its own purpose.
+  try { boundReviewedProjectTextPolicy(policy, "agent_step"); }
+  catch { throw new ZoeBuildPaidEditSelectionError("AI_PAID_EDIT_POLICY_OUT_OF_SCOPE"); }
   if (!process.env.OPENAI_API_KEY?.trim()) {
     throw new ZoeBuildPaidEditSelectionError("AI_PAID_EDIT_PROVIDER_NOT_CONFIGURED");
   }

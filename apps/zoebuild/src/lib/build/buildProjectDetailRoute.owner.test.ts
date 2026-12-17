@@ -14,7 +14,7 @@ describe("ZoeBuild project-detail HTTP boundary", () => {
 
     expect(source).toContain("loadCurrentBuildAccessSnapshot()");
     expect(source).toContain("getBuildProjectCommand({");
-    expect(source).toContain("createPrismaBuildProjectReader(prisma)");
+    expect(source).toContain("createPrismaBuildProjectReader(prisma,{allowUncommitted:true})");
     expect(source).toContain('"BUILD_PROJECT_NOT_FOUND"');
     expect(source).not.toContain("prisma.buildProject.findFirst");
     expect(source).not.toContain("prisma.codeProject.find");
@@ -25,7 +25,12 @@ describe("ZoeBuild project-detail HTTP boundary", () => {
 
     expect(source).toContain("export async function GET");
     expect(source).toContain("export async function DELETE");
-    expect(source).not.toContain("export async function PATCH");
+    expect(source).toContain("export async function PATCH");
+    expect(source).toContain("updateOwnedProjectMetadata");
+    expect(source).toContain("ownerId:access.userId");
+    expect(source).toContain("enforceSameOriginPost(req)");
+    expect(source).toContain("BUILD_METADATA_CONFLICT");
+    expect(source).toContain("BUILD_PROJECT_BUSY");
     expect(source).not.toContain("export async function POST");
     expect(source).not.toContain("export async function PUT");
 
@@ -37,8 +42,9 @@ describe("ZoeBuild project-detail HTTP boundary", () => {
     expect(source).toContain("confirmTitle");
     // The final owner-scoped delete now consumes the same validated input
     // that passed read-only preflight; it is not an inline object literal.
-    expect(source).toContain("await preflightOwnedBuildProjectDeletion(prisma, deletionInput)");
-    expect(source).toContain("await deleteOwnedBuildProject(prisma, deletionInput)");
+    expect(source).toContain("await requestOwnedProjectDeletion(prisma,{ownerId:access.userId,buildProjectId");
+    expect(source).toContain("await readOwnedProjectDeletion(prisma,access.userId,buildProjectId)");
+    expect(source).not.toContain("drainTrustedReactProjectPreviewsAtRunner");
     expect(source).toContain("BuildProjectDeleteBlockedError");
     expect(source).not.toContain("prisma.buildProject.delete({");
   });

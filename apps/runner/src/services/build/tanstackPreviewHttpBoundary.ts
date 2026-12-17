@@ -61,6 +61,7 @@ export type TanstackPreviewTransportRequest = Readonly<{
   headers: Readonly<{ accept: string; "content-type"?: string }>;
   bodyBase64: string;
   applicationRpc?: TanstackJsonRpc;
+  applicationSessionScope?: string;
   mutationDeadlineMs?: number;
 }>;
 
@@ -128,6 +129,7 @@ export function normalizeTanstackPreviewHttpRequest(input: Readonly<{
   headers?: unknown;
   bodyBase64?: unknown;
   applicationRpc?: unknown;
+  applicationSessionScope?: unknown;
   mutationDeadlineMs?: unknown;
 }>): TanstackPreviewTransportRequest {
   if (input.method !== "GET" && input.method !== "HEAD" && input.method !== "POST")
@@ -143,6 +145,9 @@ export function normalizeTanstackPreviewHttpRequest(input: Readonly<{
   if (contentType && !CONTENT_TYPE.test(contentType))
     throw new Error("Unsupported full-stack preview content type.");
   const bodyBase64 = safeBody(input.bodyBase64, method);
+  const applicationSessionScope=input.applicationSessionScope;
+  if (input.applicationRpc!==undefined ? typeof applicationSessionScope!=="string" || !/^[a-f0-9]{64}$/.test(applicationSessionScope) : applicationSessionScope!==undefined)
+    throw new Error("Invalid application session scope.");
   if (input.applicationRpc === TANSTACK_JSON_POST_RPC) {
     const deadline=input.mutationDeadlineMs;
     const now=Date.now();
@@ -154,7 +159,7 @@ export function normalizeTanstackPreviewHttpRequest(input: Readonly<{
     assertTanstackJsonPostRpcPath(path.slice(input.basePath.length));
     assertTanstackJsonPostRpcBody(bodyBase64);
     return {path,method,headers:{accept:TANSTACK_RPC_ACCEPT,"content-type":"application/json"},bodyBase64,
-      applicationRpc:TANSTACK_JSON_POST_RPC,mutationDeadlineMs:deadline};
+      applicationRpc:TANSTACK_JSON_POST_RPC,applicationSessionScope:applicationSessionScope as string,mutationDeadlineMs:deadline};
   }
   if(input.mutationDeadlineMs!==undefined)throw new Error("Unexpected preview mutation deadline.");
   if (input.applicationRpc !== undefined) {
@@ -162,7 +167,7 @@ export function normalizeTanstackPreviewHttpRequest(input: Readonly<{
         Object.keys(supplied).some(k=>k!=="accept") || (supplied.accept !== undefined && supplied.accept !== "*/*") || accept !== "*/*" || typeof input.basePath !== "string")
       throw new Error("Invalid preview RPC request.");
     assertTanstackJsonGetRpcPath(path.slice(input.basePath.length));
-    return {path, method, headers:{accept:TANSTACK_RPC_ACCEPT}, bodyBase64, applicationRpc:TANSTACK_JSON_GET_RPC};
+    return {path, method, headers:{accept:TANSTACK_RPC_ACCEPT}, bodyBase64, applicationRpc:TANSTACK_JSON_GET_RPC,applicationSessionScope:applicationSessionScope as string};
   }
   return {
     path, method,
@@ -202,7 +207,7 @@ export function normalizeTanstackPreviewHttpResponse(input: unknown, application
     ? Math.round(record.upstreamDurationMs * 10) / 10 : null;
   if (applicationRpc !== undefined) {
     // Only finite, serialized JSON; framing, raw responses, redirects and
-    // application cookies are deliberately unsupported in this foundation.
+    // cookies stay inside the scoped worker jar, never this response.
     if ((applicationRpc !== TANSTACK_JSON_GET_RPC && applicationRpc !== TANSTACK_JSON_POST_RPC) || !contentType ||
         !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(contentType) ||
         values["x-tss-serialized"] !== "true" || values["x-tss-raw"] !== undefined)

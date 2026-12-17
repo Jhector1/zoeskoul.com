@@ -215,3 +215,20 @@ describe("V12J29D historical fixed-pack test checkout recovery",()=>{
    expect(await verifyFixedCreditCheckout(x.input)).toEqual({state:"unresolved"});
  });
 });
+
+ describe("live fixed checkout recovery",()=>{
+  it("requires the exact live mode and owner before cancellation",async()=>{
+    const x=setup();const liveId="cs_live_verified";const priceId="price_live123";
+    const liveUrl="https://checkout.stripe.com/c/pay/cs_live_verified";
+    const session:RecoverySession={...x.session,id:liveId,livemode:true,url:liveUrl,metadata:{zoebuildAiCreditPurchase:"v1",checkoutAttemptId:id,creditPackPriceId:priceId}};
+    x.deps.findAttempt.mockResolvedValue({...x.saved,priceId,amountUsdMinor:null,creditUnits:null,pricingVersion:null,stripeSessionId:liveId});
+    x.deps.retrieveSession.mockResolvedValue(session);x.deps.listLineItems.mockResolvedValue({data:[{quantity:1,priceId,amountSubtotal:725}],hasMore:false});
+    const input={deps:x.deps as RecoveryDeps,authenticatedUserId:"user1",checkoutAttemptId:id,priceId};
+    expect(await verifyFixedCreditCheckout(input)).toEqual({state:"unresolved"});
+    expect(await verifyFixedCreditCheckout({...input,live:true})).toEqual({state:"open",url:liveUrl});
+    expect(await verifyFixedCreditCheckout({...input,live:true,authenticatedUserId:"wrong",cancel:true})).toEqual({state:"unresolved"});
+    expect(x.deps.expireSession).not.toHaveBeenCalled();
+    x.deps.retrieveSession.mockResolvedValueOnce(session).mockResolvedValueOnce({...session,status:"expired"});
+    expect(await verifyFixedCreditCheckout({...input,live:true,cancel:true})).toEqual({state:"expired_unpaid"});
+  });
+ });

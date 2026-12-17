@@ -85,38 +85,3 @@ def publish(grants,allow,legacy,validate_grants,validate_routes,install_grants,i
     install_grants(grants)
     install_routes(routes)
     return len(routes['routes'])
-
-def serve(root):
-    need(sys.platform.startswith('linux') and os.getuid()!=0,'DEV_LINUX_REQUIRED')
-    os.umask(0o077)
-    import control, hosted_control, hosted_gateway, hosted_committed_authority as authority, pilot
-    cfg=load_config(root)
-    lock=os.open(root/'writer.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
-    try:
-        s=os.fstat(lock);need(stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and stat.S_IMODE(s.st_mode)==0o600,'UNSAFE_WRITER_LOCK')
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        # Recheck all projects before each renewal. Never replace the legacy
-        # route publisher while even one allowlisted project is unfenced.
-        while True:
-            start=time.monotonic()
-            try:
-                legacy=control.configuration()['projectId'];allow=control.read_private(hosted_control.ALLOWLIST)
-                ids=allow['projectIds']
-                need(isinstance(ids,list) and 0<len(ids)<=2 and all(isinstance(i,str) and ID.fullmatch(i) and i!=legacy for i in ids) and len(set(ids))==len(ids),'SCOPE_DENIED')
-                for project in ids:
-                    authority.read_runtime(pilot.ROOT.parent/'hosted-publish-dev'/project,project)
-                grants=read_snapshot(root,cfg,ids,Path(__file__).with_name('hosted_committed_projection.sql'))
-                count=publish(grants,allow,legacy,authority.validate,hosted_gateway.lease_routes,authority.install,hosted_gateway.install_snapshot)
-                print('AUTHORITY_RENEWED='+str(count),flush=True)
-            except Exception as exc:
-                # Never fabricate an empty replacement on DB failure or extend
-                # an old snapshot. Gateway denies once the short grant expires.
-                print('AUTHORITY_RENEWAL_FAILED='+type(exc).__name__,file=sys.stderr,flush=True)
-            time.sleep(max(0.1,INTERVAL-(time.monotonic()-start)))
-    finally:os.close(lock)
-
-if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--serve',action='store_true',required=True);p.add_argument('--config-root',type=Path,required=True);a=p.parse_args()
-    try:serve(a.config_root)
-    except Exception as e:
-        print('AUTHORITY_STOPPED='+type(e).__name__,file=sys.stderr);raise SystemExit(1)

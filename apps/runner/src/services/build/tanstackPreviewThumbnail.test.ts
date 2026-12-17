@@ -4,7 +4,7 @@ import { THUMBNAIL_SECCOMP_PROFILE } from "./thumbnailSeccompProfile.js";
 vi.mock("../docker/dockerClient.js",()=>({docker:{}}));
 vi.mock("./sharedPreviewRegistry.js",()=>({sharedFullStackPreviews:{}}));
 vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchTanstackHttpInsideSandbox:vi.fn()}));
-import {parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval} from "./tanstackPreviewThumbnail.js";
+import {parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader} from "./tanstackPreviewThumbnail.js";
 
 describe("private thumbnail worker boundary",()=>{
   it("requires an exact local image and a credential-free isolated worker",()=>{
@@ -12,6 +12,7 @@ describe("private thumbnail worker boundary",()=>{
     const opts=thumbnailContainerOptions("sha256:"+"a".repeat(64));
     expect(opts.User).toBe("1000:1000");
     expect(opts.HostConfig).toMatchObject({NetworkMode:"none",ReadonlyRootfs:true,Privileged:false,CapDrop:["ALL"],SecurityOpt:["no-new-privileges",`seccomp=${THUMBNAIL_SECCOMP_PROFILE}`],AutoRemove:true});
+    expect(opts.HostConfig).toMatchObject({Memory:1024*1024*1024,MemorySwap:1024*1024*1024,CpuPeriod:100000,CpuQuota:150000,PidsLimit:256,ShmSize:64*1024*1024});
     expect(opts.HostConfig).not.toHaveProperty("Binds");
     expect(opts.Env).toEqual(["HOME=/tmp","PYTHONUNBUFFERED=1","PYTHONDONTWRITEBYTECODE=1"]);
   });
@@ -90,4 +91,171 @@ describe("private thumbnail worker boundary",()=>{
     expect(()=>protocol(frame)).toThrow();
     for(const bodyBase64 of ["PGh0bWw+","!!!!", "A".repeat(800000)])expect(()=>parseThumbnailMessage(JSON.stringify({kind:"jpeg",bodyBase64}))).toThrow();
   });
+});
+
+
+describe("isolated candidate browser protocol",()=>{
+  it("only accepts closed verification messages after readiness and a GET",()=>{
+    const protocol=createCandidateBrowserProtocol();
+    expect(()=>protocol('{"kind":"verified"}')).toThrow();
+    protocol('{"kind":"ready"}');
+    expect(()=>protocol('{"kind":"verified"}')).toThrow();
+    protocol('{"kind":"get","path":"","accept":"*/*"}');
+    expect(()=>protocol('{"kind":"verification-rejected","code":"BROWSER_PAGE_EXCEPTION","message":"private"}')).toThrow();
+    expect(protocol('{"kind":"verification-rejected","code":"BROWSER_PAGE_EXCEPTION"}')).toEqual({kind:"verification-rejected",code:"BROWSER_PAGE_EXCEPTION"});
+    expect(()=>protocol('{"kind":"verified"}')).toThrow();
+    const thumbnail=createThumbnailProtocol();
+    thumbnail('{"kind":"ready"}');
+    expect(()=>thumbnail('{"kind":"verified"}')).toThrow();
+  });
+  it("rejects renderer attempts to impersonate host failure classifications",()=>{
+    for(const code of ["BROWSER_RENDERER_BUSY","BROWSER_RENDERER_UNAVAILABLE","BROWSER_VERIFICATION_DEADLINE"]){
+      const protocol=createCandidateBrowserProtocol();protocol('{"kind":"ready"}');protocol('{"kind":"get","path":"","accept":"*/*"}');
+      expect(()=>protocol(JSON.stringify({kind:"verification-rejected",code}))).toThrow();
+    }
+  });
+  it("accepts bounded resource failure codes without leaking URLs or treating them as success",()=>{
+    for(const code of ["BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE"]){
+      const protocol=createCandidateBrowserProtocol();protocol('{"kind":"ready"}');protocol('{"kind":"get","path":"","accept":"*/*"}');
+      expect(()=>protocol(JSON.stringify({kind:"verification-rejected",code,url:"https://private.invalid"}))).toThrow();
+      expect(protocol(JSON.stringify({kind:"verification-rejected",code}))).toEqual({kind:"verification-rejected",code});
+    }
+  });
+  const js=Buffer.from("export {};").toString("base64");
+  const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:10,
+    files:[{path:"client/assets/app.js",encoding:"base64",data:js}]} as const;
+  const reply=(bodyBase64:string,contentType:string)=>({status:200,headers:{"content-type":contentType},bodyBase64});
+  it("serves only root and exact client artifact bytes and requires actual script delivery",async()=>{
+    const get=vi.fn(async(path:string)=>path==="/"?reply(Buffer.from("<html/>").toString("base64"),"text/html"):reply(js,"text/javascript"));
+    const reader=createCandidateBrowserReader(artifact,get);
+    await reader.read("","*/*");
+    expect(()=>reader.verifyTerminal({kind:"verified"})).toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verification-rejected",code:"BROWSER_PAGE_EXCEPTION"})).toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verification-rejected",code:"BROWSER_HYDRATION_MISMATCH"})).toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verification-rejected",code:"BROWSER_EXTERNAL_RESOURCE_BLOCKED"})).not.toThrow();
+    await reader.read("assets/app.js","*/*");
+    expect(()=>reader.verifyTerminal({kind:"verified"})).not.toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verification-rejected",code:"BROWSER_HYDRATION_MISMATCH"})).not.toThrow();
+    expect(get.mock.calls.map(call=>call[0])).toEqual(["/","/assets/app.js"]);
+    await expect(reader.read("api/health","*/*")).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(reader.failureCode()).toBe("BROWSER_REQUEST_POLICY_BLOCKED");
+    expect(()=>reader.verifyTerminal({kind:"verified"})).toThrow();
+  });
+  it("refuses arbitrary paths, query strings and corrupted artifact bytes",async()=>{
+    const get=vi.fn(async()=>reply("wrong","text/javascript"));
+    for(const path of ["../secret","_serverFn/private","assets/app.js?x=1","https://external.invalid/"]){
+      const reader=createCandidateBrowserReader(artifact,get);
+      await expect(reader.read(path,"*/*")).rejects.toThrow();
+    }
+    expect(get).not.toHaveBeenCalled();
+    const missing=createCandidateBrowserReader(artifact,get);
+    await expect(missing.read("images/missing.webp","*/*")).rejects.toThrow();
+    expect(missing.failureCode()).toBe("BROWSER_RESOURCE_UNAVAILABLE");
+    const corrupted=createCandidateBrowserReader(artifact,get);
+    await expect(corrupted.read("assets/app.js","*/*")).rejects.toThrow();
+    expect(corrupted.failureCode()).toBe("BROWSER_RELAY_FAILURE");
+  });
+  it("admits only declared document paths and binds the functional terminal to the plan",async()=>{
+    const checks=[{op:"navigate",path:"/checkout"},{op:"assert-text",text:"Ready"}] as const;
+    const get=vi.fn(async(path:string)=>path==="/assets/app.js"?reply(js,"text/javascript"):reply(Buffer.from("<html/>").toString("base64"),"text/html"));
+    const reader=createCandidateBrowserReader(artifact,get,checks);
+    await reader.read("","*/*");await reader.read("assets/app.js","*/*");await reader.read("checkout","*/*");
+    expect(get.mock.calls.at(-1)).toEqual(["/checkout","text/html"]);
+    expect(()=>reader.verifyTerminal({kind:"verified"})).toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verified",functionalSteps:1})).toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verified",functionalSteps:2})).not.toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:1})).not.toThrow();
+    expect(()=>reader.verifyTerminal({kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:2})).toThrow();
+    await expect(reader.read("unplanned","*/*")).rejects.toThrow();
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+  it("accepts only closed and bounded functional result messages",()=>{
+    const accept=(terminal:unknown)=>{const p=createCandidateBrowserProtocol();p('{"kind":"ready"}');p('{"kind":"get","path":"","accept":"*/*"}');return p(JSON.stringify(terminal));};
+    expect(accept({kind:"verified",functionalSteps:3})).toEqual({kind:"verified",functionalSteps:3});
+    expect(accept({kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:0})).toMatchObject({functionalStep:0});
+    for(const msg of [{kind:"verified",functionalSteps:0},{kind:"verified",functionalSteps:17},{kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED"},{kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:-1},{kind:"verification-rejected",code:"BROWSER_PAGE_EXCEPTION",functionalStep:1},{kind:"verified",functionalSteps:2,text:"private"}])
+      expect(()=>accept(msg)).toThrow();
+  });
+});
+
+it("rejects the retired data transport in both renderer modes",()=>{
+ for(const msg of [{kind:"data",body:"{}"},{kind:"data-assert",index:0,final:false}]){
+  expect(()=>parseThumbnailMessage(JSON.stringify(msg))).toThrow();
+  const p=createCandidateBrowserProtocol();p('{"kind":"ready"}');expect(()=>p(JSON.stringify(msg))).toThrow();
+ }
+});
+
+it("accepts bounded browser failure observations but denies extra cookie data",()=>{
+ const observation={route:"/",cookieCount:0,pendingRpc:0,rpcResponses:2,postSuccess:1,postFailure:0,lastRpcStatus:200};
+ const terminal={kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:2,observation};
+ expect(parseCandidateBrowserMessage(JSON.stringify(terminal))).toEqual(terminal);
+ expect(()=>parseCandidateBrowserMessage(JSON.stringify({...terminal,observation:{...observation,cookie:"secret"}}))).toThrow();
+});
+
+
+describe("canonical interactive debug renderer protocol",()=>{
+  const checks=[{op:"navigate",path:"/purchasing"},{op:"assert-text",text:"Authenticated"}] as const;
+  const state={route:"/",cookieCount:0,pendingRpc:0,rpcResponses:0,postSuccess:0,postFailure:0,lastRpcStatus:0};
+  const observation=(sequence=0,extra:Record<string,unknown>={})=>JSON.stringify({kind:"debug-observation",sequence,outcome:sequence===0?"ready":"ok",state,diagnostics:[],text:"Synthetic",accessibility:"button Create account",jpeg:null,viewport:{width:1280,height:720},...extra});
+  it("accepts only scoped commands and refuses executable or external input",async()=>{
+    const {parseBrowserDebugCommand}=await import("./tanstackPreviewThumbnail.js");
+    expect(parseBrowserDebugCommand({op:"navigate",path:"/purchasing"},checks)).toEqual(checks[0]);
+    expect(parseBrowserDebugCommand({op:"resize",width:390,height:844},checks)).toEqual({op:"resize",width:390,height:844});
+    for(const command of [{op:"navigate",path:"/other"},{op:"navigate",path:"https://outside.invalid"},{op:"evaluate",script:"1"},{op:"press",key:"Control+L"},{op:"wait",ms:2001}])
+      expect(()=>parseBrowserDebugCommand(command,checks)).toThrow();
+  });
+  it("retains a single context command sequence and cannot return verification",async()=>{
+    const {createDebugCandidateBrowserProtocol}=await import("./tanstackPreviewThumbnail.js");
+    const p=createDebugCandidateBrowserProtocol();
+    expect(()=>p.command({op:"snapshot"})).toThrow();
+    p.accept('{"kind":"ready"}');
+    expect(()=>p.accept(observation())).toThrow();
+    p.accept('{"kind":"get","path":"","accept":"*/*"}');
+    expect(p.accept(observation())).toMatchObject({kind:"debug-observation",sequence:0});
+    expect(()=>p.accept(observation())).toThrow();
+    expect(p.command({op:"resize",width:390,height:844})).toMatchObject({kind:"debug-command",sequence:0});
+    expect(()=>p.accept(observation(0))).toThrow();
+    expect(()=>p.accept(observation(1))).toThrow();
+    p.accept(observation(1,{viewport:{width:390,height:844}}));
+    expect(p.command({op:"close"})).toMatchObject({sequence:1});
+    expect(()=>p.accept('{"kind":"verified"}')).toThrow();
+    expect(p.accept('{"kind":"debug-closed","sequence":1}')).toMatchObject({kind:"debug-closed"});
+    expect(()=>p.command({op:"snapshot"})).toThrow();
+    const verifier=createCandidateBrowserProtocol();verifier('{"kind":"ready"}');
+    expect(()=>verifier(observation())).toThrow();
+  });
+  it("validates dynamic JPEG dimensions without weakening thumbnail dimensions",async()=>{
+    const {parseBrowserDebugMessage}=await import("./tanstackPreviewThumbnail.js");
+    // Minimal structurally valid JPEG marker sequence; no full image decoder is claimed.
+    const jpeg=Buffer.from([255,216,255,192,0,8,8,3,76,1,134,1,255,218,0,2,1,255,217]);
+    const encoded=jpeg.toString("base64");
+    expect(parseBrowserDebugMessage(JSON.parse(observation(1,{viewport:{width:390,height:844},jpeg:encoded})))).toMatchObject({jpeg:encoded});
+    expect(()=>parseBrowserDebugMessage(JSON.parse(observation(1,{jpeg:encoded})))).toThrow();
+    expect(()=>parseThumbnailMessage(JSON.stringify({kind:"jpeg",bodyBase64:encoded}))).toThrow();
+    expect(()=>parseBrowserDebugMessage(JSON.parse(observation(1,{state:{...state,cookie:"private"}})))).toThrow();
+  });
+});
+
+it("binds source-free renderer activity to actual plan indices",async()=>{
+  const {browserProgressMarker}=await import("./tanstackPreviewThumbnail.js");
+  const checks=[{op:"fill",label:"Password",value:"synthetic-secret"},{op:"assert-route",path:"/"}] as const;
+  expect(browserProgressMarker("ZOE_BROWSER_STEP=0:running",checks)).toEqual({index:0,operation:"fill",state:"running"});
+  expect(browserProgressMarker("ZOE_BROWSER_STEP=1:completed",checks)).toEqual({index:1,operation:"assert-route",state:"completed"});
+  for(const line of ["ZOE_BROWSER_STEP=2:running","ZOE_BROWSER_STEP=00:running","ZOE_BROWSER_STEP=0:running:secret","ZOE_BROWSER_STEP=0:passed","application log"]){expect(browserProgressMarker(line,checks)).toBeNull();}
+});
+
+it("requires real authorized commerce response before a candidate browser receipt",async()=>{
+ const js=Buffer.from("export {};").toString("base64");
+ const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:10,files:[{path:"client/assets/app.js",encoding:"base64",data:js}]} as const;
+ const get=vi.fn(async(path:string)=>({status:200,headers:{"content-type":path==="/"?"text/html":"text/javascript"},bodyBase64:path==="/"?Buffer.from("<html/>").toString("base64"):js}));
+ const frame={kind:"commerce-read",bodyBase64:Buffer.from('{"method":"products.list","input":{}}').toString("base64")} as const;
+ const commerce=vi.fn(async()=>({status:200 as const,contentType:"application/json",bodyBase64:Buffer.from('{"ok":true,"result":[]}').toString("base64")}));
+ const reader=createCandidateBrowserReader(artifact,get,undefined,undefined,commerce);
+ await reader.read("","*/*");await reader.read("assets/app.js","*/*");
+ expect(()=>reader.verifyTerminal({kind:"verified"})).toThrow();
+ await reader.commerceRead(frame);expect(()=>reader.verifyTerminal({kind:"verified"})).not.toThrow();
+ expect(commerce).toHaveBeenCalledTimes(1);
+ const denied=createCandidateBrowserReader(artifact,get);await denied.read("","*/*");await expect(denied.commerceRead(frame)).rejects.toThrow();
+ expect(denied.failureCode()).toBe("BROWSER_REQUEST_POLICY_BLOCKED");
 });

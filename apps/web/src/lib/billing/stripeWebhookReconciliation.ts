@@ -4,6 +4,7 @@ import type Stripe from "stripe";
 
 import { prisma } from "@/lib/prisma";
 import { getStripe } from "@/lib/stripe";
+import { reconcileV1PaidInvoiceFromStripe } from "./zoeBuildV1PaidInvoice.server";
 import { upsertFromStripeSubscription } from "@/lib/billing/stripeService";
 import { isCheckoutAttemptId } from "@/lib/billing/checkoutAttempt";
 import { releaseBillingCheckoutReservation } from "@/lib/billing/billingCheckoutReservation";
@@ -80,6 +81,7 @@ export type StripeWebhookReconciliationResult =
         | "tutoring_credit_reconciled"
         | "tutoring_credit_terminal_updated"
         | "tutoring_credit_refund_reconciled"
+        | "zoebuild_builder_period_funded"
         | "zoebuild_ai_credit_funded"
         | "zoebuild_ai_credit_risk_frozen";
     }
@@ -95,6 +97,7 @@ export type StripeWebhookReconciliationDeps = {
     userId: string,
     checkoutAttemptId: string,
   ): Promise<boolean>;
+  reconcileV1PaidInvoice?: typeof reconcileV1PaidInvoiceFromStripe;
   cancelDeletedCustomer(customerId: string): Promise<{
     users: number;
     subscriptions: number;
@@ -263,12 +266,14 @@ const defaultDeps: StripeWebhookReconciliationDeps = {
   upsertSubscription: upsertFromStripeSubscription,
   releaseBillingCheckoutReservation,
   cancelDeletedCustomer: defaultCancelDeletedCustomer,
+  reconcileV1PaidInvoice: reconcileV1PaidInvoiceFromStripe,
 };
 
 async function reconcileCurrentSubscription(args: {
   subscriptionId: string;
   hintedUserId: string | null;
   fallbackDeletedSnapshot?: Stripe.Subscription;
+  paidInvoice?: {invoiceId:string; livemode:boolean; upgradeOnly?:true};
   deps: StripeWebhookReconciliationDeps;
 }): Promise<StripeWebhookReconciliationResult> {
   let subscription: Stripe.Subscription;
@@ -291,6 +296,10 @@ async function reconcileCurrentSubscription(args: {
     ? null
     : args.hintedUserId ?? metadataUserId(subscription);
   const saved = await args.deps.upsertSubscription(subscription, hintedUserId);
+
+  if (args.paidInvoice && args.deps.reconcileV1PaidInvoice && await args.deps.reconcileV1PaidInvoice({
+    ...args.paidInvoice, subscription, ownerSaved: Boolean(saved),
+  })) return {kind:"processed", action:"zoebuild_builder_period_funded"};
 
   return saved
     ? { kind: "processed", action: "subscription_reconciled" }
@@ -494,6 +503,8 @@ export async function reconcileStripeBillingEvent(
     return reconcileCurrentSubscription({
       subscriptionId: references.subscriptionId,
       hintedUserId: null,
+      paidInvoice: (event.type === "invoice.paid" || event.type === "invoice.payment_succeeded") && references.objectId
+        ? {invoiceId:references.objectId,livemode:event.livemode} : undefined,
       deps,
     });
   }
@@ -504,7 +515,12 @@ export async function reconcileStripeBillingEvent(
     }
 
     const snapshot = event.data.object as Stripe.Subscription;
+    // Payment and application may arrive in either order. The signed applied
+    // event only supplies a candidate invoice ID; the shared verifier still
+    // retrieves and proves its paid state, command, subscription and charge.
+    const appliedInvoice=event.type==="customer.subscription.pending_update_applied"?expandableId(snapshot.latest_invoice):null;
     return reconcileCurrentSubscription({
+      ...(appliedInvoice?{paidInvoice:{invoiceId:appliedInvoice,livemode:event.livemode,upgradeOnly:true as const}}:{}),
       subscriptionId: references.subscriptionId,
       hintedUserId: metadataUserId(object),
       fallbackDeletedSnapshot:

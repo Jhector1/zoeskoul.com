@@ -104,3 +104,36 @@ describe("project-owned AI media boundary", () => {
     expect(() => listEligibleBuildMediaProviders({ request: { kind: "image", mode: "draft", referenceAssetIds: [] }, capabilities, availability: [{ providerId: "image-service", modelId: "image/fast", configured: true, measuredP95Ms: -3 }] })).toThrow();
   });
 });
+
+it("separates download-only stored files from AI media generation",()=>{
+  const file={...image,kind:"file",origin:"uploaded",mimeType:"application/pdf",originalFileName:"Report.pdf",width:null,height:null,durationMs:null,altText:null,providerId:null,modelId:null};
+  expect(parseBuildMediaAsset(file,scope)).toEqual(file);
+  for(const change of [{visibility:"public"},{originalFileName:"../Report.pdf"},{originalFileName:"Report.xlsx"},{originalFileName:undefined},{width:1,height:1},{origin:"generated",providerId:"provider-test",modelId:"model"},{mimeType:"text/html"}])expect(()=>parseBuildMediaAsset({...file,...change},scope)).toThrow();
+  expect(()=>parseBuildMediaGenerationRequest({...base,kind:"file"},scope)).toThrow();
+});
+
+it("stores owner-uploaded long and subsecond videos without applying the generation duration policy",()=>{
+  const video={...image,kind:"video",origin:"uploaded",mimeType:"video/mp4",originalFileName:"recording.mp4",width:1280,height:720,altText:null,providerId:null,modelId:null};
+  for(const durationMs of [1,999,11001,60000,900000,2147483647])expect(parseBuildMediaAsset({...video,durationMs},scope).durationMs).toBe(durationMs);
+  for(const durationMs of [0,-1,1.5,Infinity,2147483648])expect(()=>parseBuildMediaAsset({...video,durationMs},scope)).toThrow();
+  const generated={...image,kind:"video",mimeType:"video/mp4",durationMs:900000};
+  expect(()=>parseBuildMediaAsset(generated,scope)).toThrow();
+});
+
+it("retains quota-sized uploaded file and video metadata without widening generated media",()=>{
+ const byteLength=80*1024**3;
+ const file={...image,kind:"file",origin:"uploaded",mimeType:"application/pdf",originalFileName:"Report.pdf",width:null,height:null,durationMs:null,altText:null,providerId:null,modelId:null,byteLength};
+ expect(parseBuildMediaAsset(file,scope).byteLength).toBe(byteLength);
+ const video={...file,kind:"video",mimeType:"video/mp4",originalFileName:"clip.mp4",width:1280,height:720,durationMs:900000};
+ expect(parseBuildMediaAsset(video,scope).byteLength).toBe(byteLength);
+ expect(()=>parseBuildMediaAsset({...image,kind:"video",mimeType:"video/mp4",durationMs:5000,byteLength},scope)).toThrow();
+ expect(()=>parseBuildMediaAsset({...file,byteLength:Number.MAX_SAFE_INTEGER+1},scope)).toThrow();
+});
+
+it("separates private uploaded raster byte length from generated and public image limits",()=>{
+ const large={...image,origin:"uploaded",providerId:null,modelId:null,byteLength:25*1024**2};
+ expect(parseBuildMediaAsset(large,scope).byteLength).toBe(large.byteLength);
+ expect(()=>parseBuildMediaAsset({...large,visibility:"public"},scope)).toThrow();
+ expect(()=>parseBuildMediaAsset({...large,mimeType:"image/avif"},scope)).toThrow();
+ expect(()=>parseBuildMediaAsset({...image,byteLength:large.byteLength},scope)).toThrow();
+});

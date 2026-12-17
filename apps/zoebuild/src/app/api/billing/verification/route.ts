@@ -1,6 +1,7 @@
 import {NextResponse} from "next/server";
 import {FeatureKey} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
+import {readBuilderPaidAccess} from "@zoeskoul/platform-server/billing/platformBuilderPaidAccess";
 import {resolvePlatformBillingCatalog} from "@zoeskoul/platform-server/billing/productCatalog";
 import {registeredBuilderStripeProducts} from "@zoeskoul/platform-server/billing/platformStripeProductIdentity";
 import {activePlatformProductSubscription} from "@zoeskoul/platform-server/billing/subscriptionProjection";
@@ -87,9 +88,15 @@ export async function GET(request:Request){
       type:{in:["checkout.session.completed","customer.subscription.created","customer.subscription.updated",
         "customer.subscription.resumed","invoice.paid","invoice.payment_succeeded"]},
     },orderBy:{processedAt:"desc"},select:{processedAt:true}}):null;
+    // Presentation only: the current package must come from the paid-period
+    // authority, not the checkout redirect, displayed price or a guessed Free plan.
+    const paidAccess=activeMatchesLive
+      ? await readBuilderPaidAccess({client:prisma,userId:access.userId,now}).catch(()=>null)
+      : null;
     const payload:BuilderBillingEvidence={
       mode,planConfigured:builderPrices.length>0 && registeredBuilderStripeProducts(process.env).size>0,customerLinked:Boolean(customerId),
       subscriptionRecorded:owned.length>0,subscriptionActive:activeMatchesLive,
+      currentPackageKey:paidAccess?.packageKey??null,
       subscriptionStatus:live?.status ?? null,
       currentPeriodEnd:live?.periodEnd ?? null,
       cancelAtPeriodEnd:live?.cancelAtPeriodEnd ?? false,

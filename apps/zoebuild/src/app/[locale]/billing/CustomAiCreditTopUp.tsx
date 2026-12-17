@@ -1,5 +1,6 @@
 "use client";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import {ZOE_TOP_UP_POLICY} from "@zoeskoul/platform-server/ai-credits/customCreditTopUp";
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
 import {customCreditAmount,getOrCreateCustomCreditCheckoutAttempt,inspectPendingCustomCreditCheckout,
   readAnyCheckoutRecoveryIdentity,releaseVerifiedAnyCheckoutIdentity,
@@ -16,7 +17,7 @@ type RecoveryDisplay =
 function sameIdentity(a:AnyCheckoutRecoveryIdentity,b:AnyCheckoutRecoveryIdentity|null):boolean {
   return b!==null&&a.id===b.id&&a.purchaseKind===b.purchaseKind&&
     (a.purchaseKind==="custom"&&b.purchaseKind==="custom"?a.amountUsdMinor===b.amountUsdMinor:
-      a.purchaseKind==="fixed"&&b.purchaseKind==="fixed"&&a.priceId===b.priceId);
+      a.purchaseKind==="fixed"&&b.purchaseKind==="fixed"&&a.priceId===b.priceId&&a.mode===b.mode);
 }
 
 async function recoveryRequest(action:"status"|"release"|"cancel",identity:AnyCheckoutRecoveryIdentity){
@@ -35,12 +36,13 @@ async function recoveryRequest(action:"status"|"release"|"cancel",identity:AnyCh
 
 
 /** Payment recovery is automatic. The browser never infers payment status or grants credits. */
-export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled}:{
-  locale:string;enabled:boolean;onCheckoutReconciled?:(resolution:"no-pending"|"verified")=>void;
+export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled,onBusyChange}:{
+  locale:string;enabled:boolean;onBusyChange?:(busy:boolean)=>void;onCheckoutReconciled?:(resolution:"no-pending"|"verified")=>void;
 }){
   const [unit,setUnit]=useState<EntryUnit>("usd");
   const [entry,setEntry]=useState("10");
   const [busy,setBusy]=useState(false);
+  useEffect(()=>{onBusyChange?.(busy);return ()=>onBusyChange?.(false);},[busy,onBusyChange]);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [recovery,setRecovery]=useState<RecoveryDisplay>({kind:"checking"});
@@ -93,6 +95,7 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
           onReconciledRef.current?.("verified");
           if(result.state==="funded"){
             setNotice("Payment complete. Your credits have been added.");
+            window.dispatchEvent(new Event("zoebuild:credits-funded"));
           }else setNotice("Your previous payment has ended. You can choose a new amount.");
         }
       }else if(result.state==="completed"){
@@ -152,6 +155,7 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
         onReconciledRef.current?.("verified");
         if(outcome.wasFunded===true){
           setNotice("Payment complete. Your credits have been added.");
+            window.dispatchEvent(new Event("zoebuild:credits-funded"));
         }else setNotice(reason==="change"?"Choose a new amount for your credits.":
           "Your unfinished payment was canceled. No new charge was made.");
       }
@@ -205,86 +209,87 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
     recovery.kind==="checking"?"Checking your payment…":
     recovery.kind==="settling"?"Adding your credits…":
     recovery.kind==="problem"?"Try again":
-    quote?`Buy credits · ${formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}`:"Buy credits";
-  const buttonDisabled=busy||!enabled||recovery.kind==="checking"||recovery.kind==="settling"||
+    quote?`Continue · ${formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}`:"Continue to payment";
+  const buttonDisabled=busy||(buying&&!enabled)||recovery.kind==="checking"||recovery.kind==="settling"||
     (buying&&!quote);
   function primaryAction(){
     if(recovery.kind==="finish")void reconcile("finish");
     else if(recovery.kind==="problem")void reconcile();
     else if(buying)void buy();
   }
-  return <div className="min-w-0 space-y-2.5" aria-label="Buy AI credits">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-sm font-semibold">{buying?"Choose your amount":"Your credit purchase"}</h3>
-      <span className="rounded-full bg-slate-500/10 px-2.5 py-1 text-[11px] font-medium">One-time payment</span>
-    </div>
+  // The parent owns the only purchase dialog. Recovery stays mounted when closed.
+  if(buying&&!enabled)return <div className="space-y-1 text-xs">
+    {notice&&<p role="status">{notice}</p>}
+  </div>;
+  return <div className="min-w-0 space-y-2.5" aria-label="Credit purchase">
+    {!buying&&<h3 className="text-xs font-medium">Your credit purchase</h3>}
     {buying&&<>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Suggested credit amounts">
-        {[5,10,20,50].map(dollars=><button type="button" key={dollars} disabled={busy}
-          aria-pressed={quote?.amountUsdMinor===dollars*100}
-          onClick={()=>{setUnit("usd");setEntry(String(dollars));setError("");}}
-          className={`min-h-10 rounded-md border px-2 py-1.5 text-sm font-semibold transition-colors disabled:opacity-50 ${quote?.amountUsdMinor===dollars*100?"border-slate-950 bg-slate-950 text-white dark:border-white dark:bg-white dark:text-slate-950":"border-current/15 hover:border-current/50"}`}>
-          ${dollars}
+      <div className="grid grid-cols-2 gap-1.5" aria-label="Suggested credit amounts">
+        {ZOE_TOP_UP_POLICY.presetsUsdMinor.map(cents=><button type="button" key={cents} disabled={busy}
+          aria-pressed={quote?.amountUsdMinor===cents}
+          onClick={()=>{setUnit("usd");setEntry(String(cents/100));setError("");}}
+          className={`min-h-9 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none disabled:opacity-50 ${quote?.amountUsdMinor===cents?"border-emerald-600/60 bg-emerald-500/10":"border-current/15 hover:border-current/50"}`}>
+          <span className="block tabular-nums">{formatBuilderBillingAmount(locale,"USD",cents)}</span>
+          <span className="block text-xs font-normal opacity-70">{customCreditAmount(String(cents/100),"usd").customerCredits.toLocaleString(locale)} credits</span>
         </button>)}
       </div>
       <fieldset className="space-y-2" disabled={busy}>
-        <legend className="text-xs font-semibold uppercase tracking-wide opacity-65">Or enter a custom amount</legend>
-        <div className="inline-flex gap-1 rounded-md bg-slate-500/10 p-1 text-sm" aria-label="Choose dollar or credit entry">
-          <label className={`cursor-pointer rounded-md px-3 py-1.5 font-medium focus-within:ring-2 focus-within:ring-current/40 ${unit==="usd"?"bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
+        <legend className="text-xs font-medium opacity-65">Or enter a custom amount</legend>
+        <div className="inline-flex gap-1 rounded-md bg-slate-500/10 p-1 text-xs" aria-label="Choose dollar or credit entry">
+          <label className={`cursor-pointer rounded-md px-2 py-1.5 font-medium focus-within:ring-2 focus-within:ring-current/40 ${unit==="usd"?"bg-white text-slate-950 dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
             <input type="radio" name="custom-topup-unit" checked={unit==="usd"} onChange={()=>changeUnit("usd")} className="sr-only"/> Dollars
           </label>
-          <label className={`cursor-pointer rounded-md px-3 py-1.5 font-medium focus-within:ring-2 focus-within:ring-current/40 ${unit==="credits"?"bg-white text-slate-950 shadow-sm dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
+          <label className={`cursor-pointer rounded-md px-2 py-1.5 font-medium focus-within:ring-2 focus-within:ring-current/40 ${unit==="credits"?"bg-white text-slate-950 dark:bg-slate-800 dark:text-white":"opacity-75"}`}>
             <input type="radio" name="custom-topup-unit" checked={unit==="credits"} onChange={()=>changeUnit("credits")} className="sr-only"/> Credits
           </label>
         </div>
-        <label className="block text-sm font-medium" htmlFor="zoebuild-custom-topup-value">{unit==="usd"?"Amount (USD)":"Credits"}</label>
+        <label className="block text-xs font-medium" htmlFor="zoebuild-custom-topup-value">{unit==="usd"?"Amount (USD)":"Credits"}</label>
         <div className="relative">
-          {unit==="usd"&&<span aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-base font-semibold opacity-60">$</span>}
+          {unit==="usd"&&<span aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-xs font-medium opacity-60">$</span>}
           <input id="zoebuild-custom-topup-value" inputMode={unit==="usd"?"decimal":"numeric"} autoComplete="off" value={entry}
             onChange={event=>{setEntry(event.target.value);setError("");}}
             aria-invalid={!quote} aria-describedby="zoebuild-custom-topup-help"
-            className={`min-h-10 w-full rounded-md border border-current/20 bg-transparent py-2 pr-3 text-base sm:text-sm font-semibold tabular-nums outline-none focus:border-current/60 focus:ring-2 focus:ring-current/10 ${unit==="usd"?"pl-9":"pl-4"}`}
+            className={`min-h-9 w-full rounded-md border border-current/20 bg-transparent py-1.5 pr-3 text-xs font-medium tabular-nums outline-none focus:border-current/60 focus:ring-2 focus:ring-current/10 ${unit==="usd"?"pl-9":"pl-4"}`}
             placeholder={unit==="usd"?"17.25":"1725"}/>
         </div>
         <p id="zoebuild-custom-topup-help" className="text-xs opacity-65">$5 minimum · $500 maximum · 100 credits per $1</p>
       </fieldset>
-      {!quote&&<p role="status" className="text-sm text-amber-700 dark:text-amber-300">{calculation.error}</p>}
-      {quote&&<div className="flex flex-wrap items-center justify-between gap-2 border-y border-current/10 py-2" aria-live="polite">
+      {!quote&&<p role="status" className="text-xs text-amber-700 dark:text-amber-300">{calculation.error}</p>}
+      {quote&&<div className="flex flex-wrap items-center justify-between gap-2 border-y border-current/10 py-1.5" aria-live="polite">
         <p className="text-xs font-medium opacity-65">You'll receive</p>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <p className="text-lg font-bold tabular-nums">{quote.customerCredits.toLocaleString(locale)} <span className="text-sm font-medium opacity-70">credits</span></p>
-          <p className="text-base font-semibold tabular-nums">{formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}</p>
+          <p className="text-xs font-medium tabular-nums">{quote.customerCredits.toLocaleString(locale)} <span className="text-xs font-medium opacity-70">credits</span></p>
+          <p className="text-xs font-medium tabular-nums">{formatBuilderBillingAmount(locale,"USD",quote.amountUsdMinor)}</p>
         </div>
       </div>}
     </>}
-    {recovery.kind==="finish"&&<p role="status" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-sm">
+    {recovery.kind==="finish"&&<p role="status" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs">
       You have an unfinished payment{recovery.amountUsdMinor!==null?` for ${formatBuilderBillingAmount(locale,"USD",recovery.amountUsdMinor)}`:""}.
       You can finish it, change your amount, or cancel. No new charge has been made.
     </p>}
     {recovery.kind==="finish"&&<div className="flex flex-wrap items-center gap-2">
       <button type="button" disabled={busy} onClick={()=>void abandonCheckout("change")}
-        className="min-h-9 rounded-lg border border-current/25 px-3 py-2 text-sm font-semibold disabled:opacity-50">
+        className="min-h-9 rounded-md border border-current/25 px-2 py-1.5 text-xs font-medium disabled:opacity-50">
         Change amount
       </button>
       <button type="button" disabled={busy} onClick={()=>void abandonCheckout("cancel")}
-        className="min-h-9 px-3 py-2 text-sm underline underline-offset-4 opacity-75 hover:opacity-100 disabled:opacity-50">
+        className="min-h-9 px-2 py-1.5 text-xs underline underline-offset-4 opacity-75 hover:opacity-100 disabled:opacity-50">
         Cancel checkout
       </button>
     </div>}
-    {recovery.kind==="checking"&&<p role="status" className="text-sm opacity-75">Checking your previous payment…</p>}
-    {recovery.kind==="settling"&&<p role="status" className="rounded-md border border-current/15 p-2.5 text-sm">
+    {recovery.kind==="checking"&&<p role="status" className="text-xs opacity-75">Checking your previous payment…</p>}
+    {recovery.kind==="settling"&&<p role="status" className="border-t border-current/15 py-2 text-xs">
       Your payment is being confirmed. We'll add your credits once it's complete. You can return to this page later.
     </p>}
-    {recovery.kind==="problem"&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5 text-sm">
+    {recovery.kind==="problem"&&<p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs">
       We couldn't confirm your earlier payment. Please try again. If this continues, contact support before making another payment.
     </p>}
-    {notice&&buying&&<p role="status" className="rounded-md border border-current/15 p-2.5 text-sm">{notice}</p>}
-    {error&&<p role="alert" className="rounded-lg border border-red-500/30 p-2.5 text-sm">{error}</p>}
+    {notice&&buying&&<p role="status" className="border-t border-current/15 py-2 text-xs">{notice}</p>}
+    {error&&<p role="alert" className="rounded-md border border-red-500/30 p-2 text-xs">{error}</p>}
     <button type="button" onClick={primaryAction} disabled={buttonDisabled}
-      className="min-h-10 w-full rounded-md bg-slate-950 px-3 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200">
+      className="min-h-9 w-full rounded-md bg-slate-950 px-2 py-1.5 text-xs font-medium text-white transition-colors motion-reduce:transition-none hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200">
       {busy?"Checking…":primaryLabel}
     </button>
-    {!enabled&&<p role="status" className="text-xs leading-relaxed opacity-70">Credit purchases aren't available right now.</p>}
-    <p className="text-xs leading-relaxed opacity-65">One-time payment. No subscription or automatic renewal.</p>
+    {!enabled&&!buying&&<p role="status" className="text-xs leading-relaxed opacity-70">New purchases are unavailable right now.</p>}
   </div>;
 }

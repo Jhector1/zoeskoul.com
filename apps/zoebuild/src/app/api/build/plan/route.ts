@@ -1,3 +1,8 @@
+import { ZoeBuildPaidEditSelectionError } from "@/lib/build/firstReviewedPaidEditModelV12J16B";
+import { admitV1FreeWebsitePlanning } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
+import { isAiCreditShortage } from "@/lib/billing/creditShortage";
+import type { GenerationFundingScope } from "@/lib/build/generationFundingIdentity";
+import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
 import { NextResponse } from "next/server";
 
 import {
@@ -111,12 +116,20 @@ export async function POST(req: Request) {
     );
   }
 
-  const access = await loadCurrentBuildAccessSnapshot();
+  let access: Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
+  try { access = await loadCurrentBuildAccessSnapshot(req, {requireAuthority:true}); }
+  catch { return json(requestId,{ok:false,code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
 
   let userId: string;
+  let fundingScope: GenerationFundingScope | undefined;
+  const freeFunding = Boolean(access.userId) && access.entitlements.length===0;
 
   try {
-    userId = assertCanGenerateBuildWithAi(access);
+    if (freeFunding && access.userId) {
+      userId = access.userId;
+    } else {
+      userId = assertCanGenerateBuildWithAi(access);
+    }
   } catch (error) {
     if (error instanceof BuildAccessError) {
       return json(
@@ -130,6 +143,11 @@ export async function POST(req: Request) {
       );
     }
     throw error;
+  }
+
+  if (!freeFunding) {
+    const paidDenial = await checkV1Feature(userId,"website");
+    if (paidDenial) return json(requestId,{ok:false,code:paidDenial.code},paidDenial.status);
   }
 
   const limited = await rateLimit(
@@ -167,7 +185,20 @@ export async function POST(req: Request) {
   }
 
   try {
-    const meteringOperationId = process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT === "required"
+    if (freeFunding) {
+      // Revalidate the authoritative identity before evaluating Free funding.
+      // Never convert an ordinary missing entitlement into a Free grant.
+      let fresh: Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
+      try { fresh = await loadCurrentBuildAccessSnapshot(req, {requireAuthority:true}); }
+      catch { return json(requestId,{ok:false,code:"SESSION_AUTHORITY_UNAVAILABLE"},503); }
+      if (fresh.userId !== userId) return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+      const admission = await admitV1FreeWebsitePlanning(fresh);
+      if (admission.kind === "denied") return json(requestId,{ok:false,code:admission.code},admission.status);
+      fundingScope = admission.fundingScope;
+    }
+    // Both funding lanes use the same required meter and provider path.
+    const requiredMetering = true;
+    const meteringOperationId = requiredMetering
       ? requireZoeAiBillingOperationId({
           supplied: req.headers.get(ZOE_AI_OPERATION_HEADER), purpose: "plan",
         })
@@ -196,9 +227,10 @@ export async function POST(req: Request) {
     } = await planCostAwareZoeBuildProject({
       prompt: input.prompt,
       media: input.media,
-      ...(process.env.ZOEBUILD_AI_CREDITS_ENFORCEMENT === "required" ? {
+      ...(requiredMetering ? {
         metering: createRequiredZoeBuildPlanningMetering({
           userId, operationId: meteringOperationId,
+          ...(fundingScope ? {fundingScope} : {}),
         }),
       } : {}),
     });
@@ -209,6 +241,12 @@ export async function POST(req: Request) {
       routing,
     });
   } catch (error) {
+    if (isAiCreditShortage(error)) {
+      return json(requestId,{ok:false,code:"INSUFFICIENT_CREDITS",message:"Insufficient AI credits for this request."},402);
+    }
+    if (error instanceof ZoeBuildPaidEditSelectionError) {
+      return json(requestId,{ok:false,code:"BUILD_AI_BILLING_NOT_READY",message:"Local text generation admission could not be verified."},503);
+    }
     if (error instanceof ZoeAiOperationIdentityError) {
       return json(requestId, {ok:false, code:error.code, message:"A new AI attempt identifier is required."}, 400);
     }

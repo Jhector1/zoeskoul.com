@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 const restore = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/source-history/route.ts",import.meta.url),"utf8");
 const writer = readFileSync(new URL("./restoreHistoricalReactRevision.ts",import.meta.url),"utf8");
-const edit = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
+const edit = readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
 
 describe("V12K12J cross-stack React history recovery", () => {
   it("uses trusted stored historical stack metadata, not static stack verification", () => {

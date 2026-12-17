@@ -1,10 +1,11 @@
 import {beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({access:vi.fn(),user:vi.fn(),subs:vi.fn(),grants:vi.fn(),event:vi.fn(),checkout:vi.fn(),live:vi.fn(),recover:vi.fn()}));
+const m=vi.hoisted(()=>({access:vi.fn(),user:vi.fn(),subs:vi.fn(),grants:vi.fn(),event:vi.fn(),checkout:vi.fn(),live:vi.fn(),recover:vi.fn(),paidAccess:vi.fn()}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{
   user:{findUnique:m.user},subscription:{findMany:m.subs},featureGrant:{findMany:m.grants},stripeEvent:{findFirst:m.event},
 }}));
 vi.mock("@/lib/billing/platformStripeProvider",()=>({verifyBuilderPlatformCheckoutReturn:m.checkout,readBuilderStripeLifecycle:m.live,recoverVerifiedBuilderCheckoutForSubscription:m.recover}));
+vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidAccess",()=>({readBuilderPaidAccess:m.paidAccess}));
 import {GET} from "./route";
 const req=(session="")=>new Request("https://zoebuild.test/api/billing/verification"+(session?"?session_id="+session:""));
 const sub=(customer="cus_owner")=>({stripeCustomerId:customer,stripeSubscriptionId:"sub_builder",
@@ -19,10 +20,25 @@ beforeEach(()=>{
   m.grants.mockResolvedValue([grant("build_ai_generate"),grant("build_ai_edit")]);
   m.event.mockResolvedValue({processedAt:new Date("2026-10-21")});m.checkout.mockResolvedValue({state:"verified",subscriptionId:"sub_builder"});
   m.recover.mockResolvedValue(false);
+  m.paidAccess.mockReset();m.paidAccess.mockResolvedValue(null);
   m.live.mockResolvedValue({subscriptionId:"sub_builder",status:"active",periodEnd:"2100-01-01T00:00:00Z",
     cancelAt:null,cancelAtPeriodEnd:false,nextBillingDate:null,nextBillingAmountMinor:null,nextBillingCurrency:null});
 });
 describe("authenticated Builder billing acceptance evidence",()=>{
+  it("projects the current package only from authenticated paid-period evidence",async()=>{
+    for(const packageKey of ["basic","intermediate","advanced"]){
+      m.paidAccess.mockResolvedValue({packageKey});
+      expect((await (await GET(req())).json()).currentPackageKey).toBe(packageKey);
+    }
+    expect(m.paidAccess).toHaveBeenCalledWith(expect.objectContaining({userId:"self"}));
+    m.paidAccess.mockResolvedValue(null);
+    expect((await (await GET(req())).json()).currentPackageKey).toBeNull();
+    m.paidAccess.mockRejectedValue(new Error("policy unavailable"));
+    expect((await (await GET(req())).json()).currentPackageKey).toBeNull();
+    m.paidAccess.mockClear();m.live.mockResolvedValue(null);
+    expect((await (await GET(req())).json()).currentPackageKey).toBeNull();
+    expect(m.paidAccess).not.toHaveBeenCalled();
+  });
   it("requires signed Builder identity",async()=>{
     m.access.mockResolvedValue({userId:null,entitlements:[]});
     expect((await GET(req())).status).toBe(401);

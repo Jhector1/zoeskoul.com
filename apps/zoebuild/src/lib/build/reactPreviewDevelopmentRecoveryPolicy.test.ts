@@ -48,9 +48,24 @@ describe("development HMR socket rotation",()=>{
     const c=coordinator(),active=socket(),candidate=socket();
     const one=c.beginAttempt()!;c.promote(one,active);
     const two=c.beginAttempt()!;
-    expect(c.recordFailure(two,candidate)).toMatchObject({handled:false,retry:false,retainedActive:true});
+    expect(c.recordFailure(two,candidate)).toMatchObject({handled:true,retry:true,attempt:1,delayMs:25,retainedActive:true});
+    expect(c.recordFailure(two,candidate)).toMatchObject({handled:false,retainedActive:true});
     expect(c.meaningfulRecovery(one,active)).toBe(true);
     expect(active.close).not.toHaveBeenCalled();
+  });
+  it("hands a denied ticket directly to fresh admission, without same-lease retry",()=>{
+    const c=coordinator(),candidate=socket(),id=c.beginAttempt()!;
+    expect(c.recordFailure(id,candidate,true)).toMatchObject({handled:true,retry:false,delayMs:null,retainedActive:false});
+    expect(c.beginAttempt()).toBeNull();
+  });
+  it("keeps a healthy stream after a denied rotation and re-admits on its real gap",()=>{
+    const c=coordinator(),active=socket(),candidate=socket(),id=c.beginAttempt()!;
+    c.promote(id,active);const next=c.beginAttempt()!;
+    expect(c.recordFailure(next,candidate,true)).toMatchObject({handled:true,retry:false,retainedActive:true});
+    expect(active.close).not.toHaveBeenCalled();
+    expect(c.beginAttempt()).toBeNull();
+    expect(c.recordFailure(id,active)).toMatchObject({handled:true,retry:false,delayMs:null,retainedActive:false});
+    expect(c.beginAttempt()).toBeNull();
   });
   it("bounds reconnects and resets only after active meaningful recovery",()=>{
     const c=coordinator();
@@ -65,7 +80,7 @@ describe("development HMR socket rotation",()=>{
     const recovered=socket(),id=c.beginAttempt()!;c.promote(id,recovered);
     expect(c.meaningfulRecovery(id,recovered)).toBe(true);
     const next=socket(),nextId=c.beginAttempt()!;
-    expect(c.recordFailure(nextId,next)).toMatchObject({attempt:0,handled:false,retainedActive:true});
+    expect(c.recordFailure(nextId,next)).toMatchObject({attempt:1,handled:true,retry:true,retainedActive:true});
   });
 });
 
@@ -101,3 +116,27 @@ describe("exclusive development recovery handoff",()=>{
     expect(decide).not.toHaveBeenCalled();
   });
 });
+
+
+it("bounds candidate retries independently and recovers only after a real active gap",()=>{
+ const c=createDevelopmentHmrRotationCoordinator<ReturnType<typeof socket>>({maxFailures:2,baseDelayMs:25,maxDelayMs:100});
+ const active=socket(),old=c.beginAttempt()!;c.promote(old,active);
+ for(let i=1;i<=3;i++){
+   const candidate=socket(),id=c.beginAttempt()!;
+   expect(c.recordFailure(id,candidate)).toMatchObject({handled:true,retainedActive:true,attempt:i,retry:i<=2});
+   expect(c.promote(id,candidate).accepted).toBe(false);
+ }
+ expect(c.recordFailure(old,active)).toMatchObject({handled:true,retainedActive:false,attempt:1,retry:true});
+ const next=socket(),id=c.beginAttempt()!;expect(c.promote(id,next).accepted).toBe(true);
+ expect(c.meaningfulRecovery(id,next)).toBe(true);
+});
+
+ it("defers an active-generation handoff without consuming circuit budget and resumes once",()=>{
+  const decide=vi.fn(()=>({attempt:1,retry:true,delayMs:100}));const h=createDevelopmentRecoveryHandoff(decide);
+  expect(h.request(true)).toEqual({kind:"deferred"});expect(h.request(true)).toEqual({kind:"deferred"});expect(decide).not.toHaveBeenCalled();
+  expect(h.request(false)).toEqual({kind:"development",delayMs:100});expect(h.request(false)).toBeNull();expect(decide).toHaveBeenCalledOnce();
+ });
+ it("never resumes a retired deferred handoff",()=>{
+  const decide=vi.fn(()=>({attempt:1,retry:true,delayMs:100}));const h=createDevelopmentRecoveryHandoff(decide);
+  expect(h.request(true)).toEqual({kind:"deferred"});h.close();expect(h.request(false)).toBeNull();expect(decide).not.toHaveBeenCalled();
+ });

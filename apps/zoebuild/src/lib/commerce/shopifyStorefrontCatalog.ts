@@ -7,6 +7,8 @@ import {
   positiveInt, shopifyGid, string,
 } from "./shopifyStorefrontDomain";
 
+import {validContentInput,type ShopifyProductPageMethod} from "./shopifyContentContract";
+
 type Graphql = Pick<ReturnType<typeof createShopifyStorefrontGraphql>, "execute">;
 const MAX_VARIANTS = 100;
 const FIELDS = `id handle title description featuredImage { url altText }
@@ -16,6 +18,10 @@ const FIELDS = `id handle title description featuredImage { url altText }
     pageInfo { hasNextPage }
   }`;
 const LIST = `query ZoeShopifyProducts($first: Int!) { products(first: $first) { nodes { ${FIELDS} } } }`;
+const PAGE_FIELDS = `nodes { ${FIELDS} } pageInfo { hasNextPage endCursor }`;
+const PAGE = `query ZoeShopifyProductsPage($first:Int!,$after:String){products(first:$first,after:$after){${PAGE_FIELDS}}}`;
+const SEARCH = `query ZoeShopifyProductSearch($first:Int!,$after:String,$query:String!){search(first:$first,after:$after,query:$query,types:[PRODUCT],unavailableProducts:SHOW){nodes{... on Product{${FIELDS}}} pageInfo{hasNextPage endCursor}}}`;
+const COLLECTION = `query ZoeShopifyCollectionProducts($first:Int!,$after:String,$handle:String!){collection(handle:$handle){products(first:$first,after:$after){${PAGE_FIELDS}}}}`;
 const BY_ID = `query ZoeShopifyProductById($id: ID!) { product(id: $id) { ${FIELDS} } }`;
 const BY_HANDLE = `query ZoeShopifyProductByHandle($handle: String!) { product(handle: $handle) { ${FIELDS} } }`;
 
@@ -67,6 +73,22 @@ function product(value: unknown): CommerceCatalogProduct {
 /** Typed, server-only catalog translation. No credential selection or provider registration. */
 export function createShopifyStorefrontCatalog(graphql: Graphql) {
   return {
+    async readProductPage(method:ShopifyProductPageMethod, input:Record<string,unknown>) {
+      if(!validContentInput(method,input))failDomain();
+      const first=Number(input.first??20);
+      const variables={first,after:input.after??null,...(method==="products.search"?{query:input.query}:method==="collections.products"?{handle:input.handle}:{})};
+      const data=await graphql.execute<Record<string,unknown>>({document:method==="products.page"?PAGE:method==="products.search"?SEARCH:COLLECTION,variables,audience:{kind:"system"}});
+      if(method==="collections.products"&&data.collection===null)return null;
+      const connection=object(method==="products.page"?data.products:method==="products.search"?data.search:object(data.collection).products);
+      const info=object(connection.pageInfo);
+      if(typeof info.hasNextPage!=="boolean")return failDomain();
+      const endCursor=optionalString(info.endCursor,1024);
+      if(endCursor!==null&&(!endCursor||/[\x00-\x1f\x7f]/.test(endCursor)))return failDomain();
+      const nodes=array(connection.nodes,first).map(product);
+      if(info.hasNextPage&&(!endCursor||endCursor===variables.after||!nodes.length))return failDomain();
+      if(new Set(nodes.map(n=>n.id)).size!==nodes.length)return failDomain();
+      return {nodes,pageInfo:{hasNextPage:info.hasNextPage,endCursor}};
+    },
     async listProducts(firstInput?: string | null): Promise<readonly CommerceCatalogProduct[]> {
       const first = firstInput == null ? 20 : positiveInt(Number(firstInput), 25);
       if (firstInput != null && !/^[1-9]\d?$/.test(firstInput)) failDomain();
@@ -74,7 +96,9 @@ export function createShopifyStorefrontCatalog(graphql: Graphql) {
         document: LIST, variables: { first }, audience: { kind: "system" },
       });
       const products = object(data.products);
-      return array(products.nodes, 25).map(product);
+      const nodes=array(products.nodes,first).map(product);
+      if(new Set(nodes.map(n=>n.id)).size!==nodes.length)failDomain();
+      return nodes;
     },
     async getProduct(input: Readonly<{id?: string | null; slug?: string | null}>): Promise<CommerceCatalogProduct | null> {
       const hasId = typeof input.id === "string" && input.id.length > 0;

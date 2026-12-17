@@ -1,5 +1,7 @@
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
+import {hasExactZoeMediaSourceLiteral,nativePlacementRelativePath,type ZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
+import {rewriteZoeNativeMediaLiterals} from "./zoeNativeMediaLiterals";
 import {copyPrivatePngIntoApplication} from "../../components/builder/projectMediaApplicationImport";
 import {assertZoeReferencePlacementReferences,readZoeReferencePlacementReferences,isZoeReferencePlacementUsage,type ZoeReferencePlacementUsage} from "./zoeVideoReferencePlacement";
 export type ZoeMediaPlacementReceipt=Readonly<{assetId:string;path:string;checksum:string;usage?:ZoeReferencePlacementUsage;references?:readonly string[]}>;
@@ -22,9 +24,37 @@ export function readZoeMediaPlacementReceipt(value:unknown,assetId:string):ZoeMe
   if(!v || v.assetId!==assetId || v.path!==zoeMediaPlacementPath(assetId) || typeof v.checksum!=="string" || !/^sha256:[a-f0-9]{64}$/.test(v.checksum))throw Error("MEDIA_PLACEMENT_RECEIPT_INVALID");
   return {assetId,path:v.path,checksum:v.checksum};
 }
+async function verifySavedNativeMediaReference(workspace:WorkspaceStateV2,ref:ZoeMediaPreviewReference):Promise<void>{
+  const relative=nativePlacementRelativePath(ref),path=`public/${relative}`;
+  const referenced=workspace.nodes.some(n=>n.kind==="file"&&!n.binary&&hasExactZoeMediaSourceLiteral(n.content,relative));
+  const matches=workspace.nodes.filter(n=>n.kind==="file"&&pathOf(workspace.nodes,n.id)===path);
+  const node=matches[0];
+  const mime=relative.endsWith(".mp4")?"video/mp4":relative.endsWith(".jpg")?"image/jpeg":"image/webp";
+  if(!referenced||matches.length!==1||node?.kind!=="file"||node.binary?.mimeType!==mime||node.binary.checksum!==`sha256:${ref.sha256}`||node.binary.sizeBytes<1||node.binary.sizeBytes>5*1024*1024||node.binary.data.length!==4*Math.ceil(node.binary.sizeBytes/3))throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
+  const bytes=Uint8Array.from(atob(node.binary.data),c=>c.charCodeAt(0));
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
+  if(bytes.length!==node.binary.sizeBytes||digest!==ref.sha256)throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
+}
+/** A trusted save may rewrite logical media literals to canonical public paths.
+ * Recompute the only permitted transformation from the approved source and
+ * verify every referenced native binary from the authoritative reloaded workspace.
+ * The caller still performs the ordinary exact edited-file comparison. */
+export async function verifyAppliedZoeNativeMediaEdits<T extends Readonly<{content:string}>>(workspace:WorkspaceStateV2,edits:readonly T[]):Promise<readonly T[]>{
+  const refs=new Map<string,ZoeMediaPreviewReference>();
+  const expected=edits.map(edit=>({...edit,content:rewriteZoeNativeMediaLiterals(edit.content,ref=>{refs.set(ref.path,ref);return nativePlacementRelativePath(ref);},()=>{throw Error("MEDIA_PLACEMENT_REFERENCE_INVALID");})}));
+  for(const ref of refs.values())await verifySavedNativeMediaReference(workspace,ref);
+  return expected;
+}
 export async function verifyZoeMediaPlacement(workspace:WorkspaceStateV2,receipt:ZoeMediaPlacementReceipt):Promise<void> {
   const checked=readZoeMediaPlacementReceipt(receipt,receipt.assetId);
-  if(checked.usage){assertZoeReferencePlacementReferences(workspace,readZoeReferencePlacementReferences(checked.assetId,checked.usage,checked.references));return;}
+  if(checked.usage){
+    const refs=readZoeReferencePlacementReferences(checked.assetId,checked.usage,checked.references);
+    try{assertZoeReferencePlacementReferences(workspace,refs);return;}catch{}
+    // The same receipt also attests a native conversion of every exact ref.
+    // Verify the reloaded canonical bytes, not just a filename or catalog ID.
+    for(const ref of refs)await verifySavedNativeMediaReference(workspace,ref);
+    return;
+  }
   const matches=workspace.nodes.filter(node=>node.kind==="file" && pathOf(workspace.nodes,node.id)===checked.path);
   const node=matches[0];
   if(matches.length!==1 || node?.kind!=="file" || node.binary?.mimeType!=="image/png" || node.binary.checksum!==checked.checksum || node.binary.sizeBytes<1 || node.binary.sizeBytes>5*1024*1024 || node.binary.data.length!==4*Math.ceil(node.binary.sizeBytes/3))throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");

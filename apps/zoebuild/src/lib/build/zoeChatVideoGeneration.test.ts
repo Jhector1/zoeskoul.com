@@ -11,7 +11,12 @@ const pending=()=>Response.json({ok:true,job:{id,state:"pending"}},{status:202})
 describe("unified chat video generation",()=>{
   it("preserves disabled and image-only schemas",()=>{
     expect(zoeSemanticIntentSchema().required).not.toContain("videoPrompt");expect(zoeSemanticIntentSchema(true).required).not.toContain("videoPrompt");
-    expect(parseZoeSemanticIntent(base,true).video).toBeUndefined();expect(()=>parseZoeSemanticIntent(base)).toThrow();
+    expect(()=>parseZoeSemanticIntent(base,true)).toThrow("BUILD_INTENT_INVALID");expect(()=>parseZoeSemanticIntent(base)).toThrow();
+  });
+  it("excludes image actions in video-only mode",()=>{
+    const actions=zoeSemanticIntentSchema(true,true,false,false,false).properties.action.enum;
+    expect(actions).toContain("generate_video");expect(actions).not.toContain("generate_image");
+    expect(()=>parseZoeSemanticIntent({...base,action:"generate_image"},true,[],true,false,[],false,false)).toThrow("BUILD_INTENT_INVALID");
   });
   it("requires all enabled video fields and returns a bounded request",()=>{
     expect(zoeSemanticIntentSchema(true,true).required).toContain("videoPlacement");expect(parseZoeSemanticIntent(base,true,[],true).video).toEqual(input().video);
@@ -47,11 +52,11 @@ describe("unified chat video generation",()=>{
   });
   it("explains daily video quota without resubmission",async()=>{
     const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_VIDEO_DAILY_LIMIT"},{status:429}));
-    await expect(requestZoeChatVideo(input(),fetcher)).rejects.toThrow("daily video pilot limit");expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(requestZoeChatVideo(input(),fetcher)).rejects.toThrow("daily video generation limit");expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it("closes only exact claim-level rejection responses and preserves the server window",async()=>{
     const retryAt="2026-11-29T00:00:00.000Z";
-    for(const [code,status] of [["MEDIA_VIDEO_DAILY_LIMIT",429],["MEDIA_PILOT_DAILY_LIMIT",429],["MEDIA_VIDEO_ACTIVE_JOB",409]] as const){
+    for(const [code,status] of [["MEDIA_VIDEO_DAILY_LIMIT",429],["MEDIA_VIDEO_ACTIVE_JOB",409]] as const){
       const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code,retryAt},{status}));
       const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
       expect(error).toBeInstanceOf(ZoeVideoDispatchRejected);
@@ -59,8 +64,18 @@ describe("unified chat video generation",()=>{
       expect(fetcher).toHaveBeenCalledTimes(1);
     }
   });
+  it("closes exact pre-dispatch credit and pricing denials without a pending card",async()=>{
+    for(const [code,status] of [["INSUFFICIENT_CREDITS",402],["MEDIA_BILLING_PRICE_NOT_REVIEWED",503]] as const){
+      const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code},{status}));
+      const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
+      expect(error).toBeInstanceOf(ZoeVideoDispatchRejected);
+      expect(readZoeVideoChatRejection("assistant",zoeVideoChatRejectionReceipt(error.rejection))).toEqual({jobId:id,code});
+      expect(videoChatRejectionMessage(error.rejection)).toContain("No new video generation was started");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }
+  });
   it("does not close ambiguous or mismatched responses",async()=>{
-    for(const [status,body] of [[429,{ok:false,code:"OTHER"}],[503,{ok:false,code:"MEDIA_VIDEO_DAILY_LIMIT"}],[429,{code:"MEDIA_VIDEO_DAILY_LIMIT"}],[404,{ok:false,code:"MEDIA_PILOT_DISABLED"}]] as const){
+    for(const [status,body] of [[429,{ok:false,code:"OTHER"}],[429,{ok:false,code:"MEDIA_PILOT_DAILY_LIMIT"}],[503,{ok:false,code:"MEDIA_VIDEO_DAILY_LIMIT"}],[429,{code:"MEDIA_VIDEO_DAILY_LIMIT"}],[404,{ok:false,code:"MEDIA_GENERATION_DISABLED"}]] as const){
       const fetcher=vi.fn<typeof fetch>().mockResolvedValue(Response.json(body,{status}));
       const error=await requestZoeChatVideo(input(),fetcher).catch(e=>e);
       expect(error).toBeInstanceOf(Error);expect(error).not.toBeInstanceOf(ZoeVideoDispatchRejected);expect(fetcher).toHaveBeenCalledTimes(1);
@@ -78,7 +93,7 @@ describe("unified chat video generation",()=>{
   });
   it("recognizes only adjacent legacy daily rejections in the same version",()=>{
     const receipt={role:"assistant",text:zoeVideoChatReceipt(id),savedVersion:55};
-    const rejection={role:"assistant",text:"The daily video pilot limit has been reached. No new generation was started. Try a new request after the next UTC day begins.",savedVersion:55};
+    const rejection={role:"assistant",text:"The daily video generation limit has been reached. No new generation was started. Try a new request after the next UTC day begins.",savedVersion:55};
     expect(videoChatRejectionAt([receipt,rejection],1,projectId)).toEqual({jobId:id,code:"MEDIA_VIDEO_DAILY_LIMIT"});
     expect(videoChatRejectionAt([receipt,{...rejection,savedVersion:56}],1,projectId)).toBeNull();
     expect(videoChatRejectionAt([receipt,{role:"user",text:"hello"},rejection],2,projectId)).toBeNull();
@@ -119,7 +134,7 @@ describe("unified chat video generation",()=>{
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(fetcher.mock.calls[0]?.[1]?.method).toBe("GET");
     }
-    const disabled=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_PILOT_DISABLED"},{status:404}));
+    const disabled=vi.fn<typeof fetch>().mockResolvedValue(Response.json({ok:false,code:"MEDIA_GENERATION_DISABLED"},{status:404}));
     await expect(readOrAdvanceZoeVideo(args,disabled)).rejects.toMatchObject({pilotDisabled:true,status:404});
     const transient=vi.fn<typeof fetch>().mockResolvedValue(new Response("unavailable",{status:503}));
     const error=await readOrAdvanceZoeVideo(args,transient).catch(e=>e);
@@ -128,5 +143,30 @@ describe("unified chat video generation",()=>{
   it("does not send a canceled start or status request",async()=>{
     const c=new AbortController();c.abort();const fetcher=vi.fn<typeof fetch>();await expect(requestZoeChatVideo({...input(),signal:c.signal},fetcher)).rejects.toThrow();
     await expect(readOrAdvanceZoeVideo({projectId,jobId:id,advance:true,signal:c.signal},fetcher)).rejects.toThrow();expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("credit-funded composer shape",()=>{
+  const parse=(value:unknown)=>parseZoeSemanticIntent(value,true,[],true,false,[],false,true,true);
+  it.each(["360p","720p"] as const)("preserves %s in the classified and dispatched request",async resolution=>{
+    expect(zoeSemanticIntentSchema(true,true,false,false,true,true).required).toContain("videoResolution");
+    const video=parse({...base,videoResolution:resolution}).video!;
+    expect(video.resolution).toBe(resolution);
+    const fetcher=vi.fn<typeof fetch>().mockResolvedValue(pending());
+    await requestZoeChatVideo({...input(),video},fetcher);
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).resolution).toBe(resolution);
+  });
+  it("refuses missing and unknown metered resolution without a fallback",()=>{
+    expect(()=>parse(base)).toThrow("BUILD_INTENT_INVALID");
+    expect(()=>parse({...base,videoResolution:"1080p"})).toThrow("BUILD_INTENT_INVALID");
+  });
+  it("does not authorize partial execution of combined media placement",()=>{
+    const image={action:"generate_image",pagePath:"none",provider:"",reply:"",conversationMode:"act",runtimeSupport:"not-applicable",imagePrompt:"House",imageAspectRatio:"3:2",imageBackground:"opaque",imageReferenceAssetId:"",imagePlacement:"website"};
+    expect(parse(image)).toMatchObject({action:"clarify"});
+    expect(parse({...base,videoResolution:"360p",videoPlacement:"website"})).toMatchObject({action:"clarify"});
+    expect(zoeSemanticIntentSchema(true,true,false,false,true,true).properties.action.enum).not.toContain("place_image");
+    expect(()=>parse({...image,action:"place_image"})).toThrow("BUILD_INTENT_INVALID");
+    expect(parse({...image,imagePlacement:"none"})).toMatchObject({action:"generate_image"});
   });
 });

@@ -181,6 +181,20 @@ export function validateManagedBinaryRevision(
   return { ...scope, sourceVersion: expectedVersion, bindings };
 }
 
+/** An uncommitted initial workspace has no persisted manifest. The only
+ * accepted virtual previous manifest is empty and exactly owner/project scoped.
+ * Saved manifest reads and validation deliberately continue to reject zero. */
+export function validateManagedBinaryPrevious(
+  revision: ManagedBinaryRevision, scope: ManagedBinaryScope, baseVersion: number,
+): ManagedBinaryRevision {
+  if (baseVersion !== 0) return validateManagedBinaryRevision(revision, scope, baseVersion);
+  assertScope(scope);
+  if (!revision || revision.ownerId !== scope.ownerId || revision.buildProjectId !== scope.buildProjectId ||
+      revision.sourceVersion !== 0 || !Array.isArray(revision.bindings) || revision.bindings.length !== 0)
+    return fail("MANAGED_BINARY_INITIAL_BASE_INVALID");
+  return {...scope,sourceVersion:0,bindings:[]};
+}
+
 /**
  * Build a proposed NEW revision from the prior pinned revision, with only
  * catalog-verified new assets. This does not commit a DB revision or write R2.
@@ -200,14 +214,13 @@ export function planNextManagedBinaryRevision(input: Readonly<{
   newlyStored: readonly ServerVerifiedBinaryAsset[];
 }>): ManagedBinaryRevision {
   const { scope, files } = input;
-  assertSourceVersion(input.baseVersion);
   assertSourceVersion(input.nextVersion);
   if (input.nextVersion !== input.baseVersion + 1 ||
       !Array.isArray(files) || files.length > 150 ||
       !Array.isArray(input.newlyStored) || input.newlyStored.length > 150) {
     fail("MANAGED_BINARY_REVISION_SEQUENCE_INVALID");
   }
-  const previous = validateManagedBinaryRevision(input.previous, scope, input.baseVersion);
+  const previous = validateManagedBinaryPrevious(input.previous, scope, input.baseVersion);
   const previousByNode = new Map(previous.bindings.map(item => [item.nodeId, item]));
   const stored = new Map<string, ServerVerifiedBinaryAsset>();
   for (const value of input.newlyStored) {

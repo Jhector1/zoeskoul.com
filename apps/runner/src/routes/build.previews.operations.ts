@@ -6,7 +6,7 @@ import { env } from "../lib/env.js";
 import path from "node:path";
 import { getRequiredActorKey } from "../middleware/serviceAuth.js";
 import { reuseAdmittedTanstackPreview, startAdmittedTanstackPreview, stopAdmittedTanstackPreview, verifyAdmittedTanstackPreviewReady } from "../services/build/tanstackPreviewSharedLifecycle.js";
-import { authorizeTanstackPreviewSource, assertTanstackPreviewStartupEnabled } from "../services/build/tanstackPreviewSourceAuthorization.js";
+import { authorizeTanstackPreviewSource } from "../services/build/tanstackPreviewSourceAuthorization.js";
 import { FilePreviewOperationJournal, PreviewOperationRegistry } from "../services/build/previewOperationJournal.js";
 import { resolveTanstackPreviewIdentity, type TanstackPreviewIdentity } from "../services/build/tanstackPreviewIdentity.js";
 import { createHash } from "node:crypto";
@@ -22,7 +22,6 @@ const operations = new PreviewOperationRegistry<OperationRequest>(journal,
   ({ operationId, actorKey, request: admitted, signal, onPhase, telemetry }) => {
     // The queued worker revalidates the trusted signed-lock contract even
     // after the authenticated HTTP admission gate has returned 202.
-    assertTanstackPreviewStartupEnabled();
     assertZoebuildPreviewAdmissionOpen();
     authorizeTanstackPreviewSource(admitted.request);
     const operationPhase=(phase:TanstackPreviewStartPhase)=>onPhase(
@@ -59,7 +58,6 @@ export const startBuildPreviewOperationRoute: RequestHandler = async (req, res) 
     // Fail closed before allocating a journal entry or Docker resources.
     if (request.stackId !== "tanstack-start-v1" || request.templateId !== "tanstack-start-v1")
       return res.status(400).json({ ok:false, error:"Unsupported preview project stack." });
-    assertTanstackPreviewStartupEnabled();
     assertZoebuildPreviewAdmissionOpen();
     authorizeTanstackPreviewSource(request);
     const identity = await resolveTanstackPreviewIdentity(request);

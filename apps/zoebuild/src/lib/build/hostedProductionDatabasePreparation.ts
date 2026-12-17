@@ -1,0 +1,319 @@
+import "server-only";
+import {createHash} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
+import {initialProductionRuntimeFenceBinding,observeProductionRuntimeFence,type PrismaClient} from "@zoeskoul/db";
+import {createRegisteredProductionBuildJob,REGISTERED_FULLSTACK_MANIFEST} from "@zoeskoul/build-preparation";
+import {configuredStandaloneDatabaseAdmin,createStandaloneDatabaseCredentialResolver,createStandaloneDatabaseJournal,ensureProductionDatabase,readOwnedProductionDatabaseBinding,verifyStandaloneDatabaseAdmission,type ProductionDatabaseScope,type DevelopmentDatabaseCredential} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
+import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
+import {checkV1Feature} from "../billing/v1FeatureAccess";
+import {createPrismaBuildProjectReader} from "./readBuildProjects";
+import {productionHostedScope} from "./hostedProductionPolicy";
+import {beginHostedPublication,completeHostedPublication,type HostedPublicationRecord} from "./hostedPublicationExecutor";
+import type {PendingHostedPublication,HostedPublicationTarget} from "./hostedPublicationRecovery";
+import type {TanstackPublishArtifactReference} from "./tanstackPublishArtifact";
+import {configuredStandaloneDatabaseTransport,type StandaloneDatabaseTransport} from "./standaloneDatabaseTransport";
+import {expectedStandaloneDevelopmentHistory} from "./standaloneDevelopmentSchemaAdmission";
+import {compileInitialAdditiveMigrations,compileOnlineProductionMigrations} from "./standaloneAdditiveMigrationPolicy";
+import {applyProductionInitialMigration,applyProductionOnlineMigration} from "./standaloneProductionInitialMigration";
+import {parseExpectedMigrationHistory,reconcileProductionMigrationHistory,reopenProductionMigrationRuntime,verifyOpenProductionMigrationRuntime} from "./standaloneVerificationMigrationJournal";
+import {invokeHostedPrivateRuntime,type HostedDependencySource} from "./privatePublishControl";
+import {encodeFencedOperation} from "./hostedFencedProtocol";
+import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
+
+const PROVIDER="zoebuild-hosted-production-database-v1";
+const RUNTIME_PROVIDER="zoebuild-hosted-private-runtime-v1";
+const ID=/^[A-Za-z0-9_-]{4,128}$/;
+const SHA=/^[a-f0-9]{64}$/;
+type Input=Extract<PendingHostedPublication,{target:HostedPublicationTarget}> & Readonly<{ownerId:string}>;
+function need(value:unknown):asserts value{if(!value)throw Error("HOSTED_PRODUCTION_DATABASE_PREPARATION_DENIED");}
+
+function hostedPreparationScope(client:PrismaClient,input:Input,env:Readonly<Record<string,string|undefined>>){
+ const {ownerId,projectId,operationId,expectedGeneration,action,target}=input;
+ const identity=resolveAuthorityPlatformIdentity(env),systemId=env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID??"";
+ need(env.NODE_ENV==="production"&&identity?.role&&identity.database==="zoeskoul"&&expectedGeneration>=0n&&action==="publish"&&[ownerId,projectId,operationId,target.deploymentId].every(x=>ID.test(x))&&Number.isSafeInteger(target.sourceVersion)&&target.sourceVersion>0&&[target.artifactHash,target.objectSha256].every(x=>SHA.test(x))&&/^\d{1,20}$/.test(systemId));
+ const where={id:projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId,currentVersion:target.sourceVersion,archivedAt:null}};
+ const operationWhere={id:operationId,buildProjectId:projectId,requestedByOwnerId:ownerId,expectedGeneration,action,targetDeploymentId:target.deploymentId,targetSourceVersion:target.sourceVersion,targetArtifactHash:target.artifactHash,targetObjectSha256:target.objectSha256,completedAt:null,supersededBy:null,activationToken:null};
+ const checkScope=async(databaseRequired:boolean)=>{
+  if(!productionHostedScope(projectId,ownerId,env))return false;
+  const [actual]=await client.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${identity.database} AND current_schema()='public' AND inet_server_port()=${identity.port} AND current_user=${identity.role} AND session_user=${identity.role} AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AND EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name='20261211223000_zoebuild_production_database_journal' AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
+  if(actual?.ok!==true||await checkV1Feature(ownerId,"publish")||databaseRequired&&await checkV1Feature(ownerId,"database"))return false;
+  const p=await client.buildProject.findFirst({where,select:{id:true,hostedActivation:{select:{generation:true,deploymentId:true}}}});
+  return !!p&&(p.hostedActivation?.generation??0n)===expectedGeneration;
+ };
+ return {checkScope,pending:async(databaseRequired:boolean)=>await checkScope(databaseRequired)&&!!await client.buildHostedPublicationOperation.findFirst({where:operationWhere,select:{id:true}})};
+}
+
+/** The verified artifact and exact owner/revision must
+ * agree with the canonical saved workspace. Persist the existing publication
+ * operation and a unique migration claim before any external database change.
+ * Neither a successful claim nor an initialized schema authorizes public serving.
+ * Ambiguous provisioning or DDL stays pending; never retry initial SQL. */
+export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,env:Readonly<Record<string,string|undefined>>=process.env,supersedes?:string):Promise<HostedPublicationRecord>{
+ const {ownerId,projectId,operationId}=input;
+ const target=Object.freeze({...input.target});
+ const intent=Object.freeze({...input,target});
+ need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
+ const {checkScope,pending:checkPending}=hostedPreparationScope(client,intent,env);
+ need(await checkScope(false));
+ const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
+ need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===target.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1");
+ const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:target.sourceVersion});
+ need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);
+ // Never treat a missing Prisma configuration as a database-free application
+ // when the saved specification or registered full-stack profile requires it.
+ const databaseRequired=saved.specification.requirements.database||request.files.some(f=>f.path==="prisma.config.ts"||f.path.startsWith("prisma/")||f.path==="package.json"&&f.content===REGISTERED_FULLSTACK_MANIFEST);
+ const history=databaseRequired?expectedStandaloneDevelopmentHistory(request.files):[];
+ const predecessor=supersedes?await readSupersessionPredecessor(client,{ownerId,projectId},supersedes,target.sourceVersion):null;
+ if(supersedes)need(input.expectedGeneration===0n&&predecessor&&(predecessor.evidence.kind==="database")===databaseRequired&&(predecessor.evidence.kind!=="database"||isDeepStrictEqual(predecessor.evidence.history,history)));
+ if(databaseRequired&&input.expectedGeneration===0n&&!supersedes)compileInitialAdditiveMigrations(request.files,history);
+ if(databaseRequired)need(configuredStandaloneDatabaseTransport(env));
+ const admin=databaseRequired?configuredStandaloneDatabaseAdmin(env):null;
+ if(admin)await verifyStandaloneDatabaseAdmission(client,admin);
+ need(await checkScope(databaseRequired));
+ // Read the canonical production allocation and actual suspended role before
+ // replacing the journal. The new durable claim below rechecks the full history
+ // and ACLs while the same fence remains held.
+ if(admin&&predecessor){
+  need(predecessor.evidence.kind==="database");
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  const binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId);
+  need(isDeepStrictEqual(binding,predecessor.evidence.binding));
+  const observed=await observeProductionRuntimeFence(admin.connect,admin.fence,{projectId,allocationId:binding.allocationId});
+  need(observed.state==="suspended"&&observed.binding===initialProductionRuntimeFenceBinding(projectId,binding.allocationId)&&await checkScope(databaseRequired));
+ }
+ // Reject incompatible history before consuming the publication operation.
+ // The subsequent durable claim and exact SQL history check fence execution.
+ const previous=input.expectedGeneration>0n?await client.buildRun.findFirst({where:{buildProjectId:projectId,operation:"migrate",provider:PROVIDER,status:"succeeded",completedAt:{not:null},errorCode:null,id:{not:`hosted-db:${operationId}`}},orderBy:[{createdAt:"desc"},{id:"desc"}],select:{meta:true}}):null;
+ const prior=previous?.meta;
+ const baseline=prior&&typeof prior==="object"&&!Array.isArray(prior)?parseExpectedMigrationHistory(prior.history):null;
+ if(input.expectedGeneration>0n){
+  need(prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.kind===PROVIDER&&prior.ownerId===ownerId&&prior.runtime==="not-admitted"&&prior.databaseRequired===databaseRequired);
+  if(databaseRequired){
+   need(baseline&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string");
+   if(!isDeepStrictEqual(baseline,history))compileOnlineProductionMigrations(request.files,baseline,history);
+  }else need(prior.binding===null&&Array.isArray(prior.history)&&prior.history.length===0);
+ }
+ const publication=await (supersedes?beginHostedPublication(client,intent,{supersedes}):beginHostedPublication(client,intent));
+ need(publication.state==="pending");
+ const meta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired,history:history.map(m=>({name:m.name,checksum:m.checksum}))};
+ const run={id:`hosted-db:${operationId}`,buildProjectId:projectId,operation:"migrate" as const,provider:PROVIDER,sourceVersion:target.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
+ const pending=async()=>checkPending(databaseRequired);
+ need(await pending());
+ // Unique ID is the cross-process dispatch claim. No upsert or retry after a
+ // lost response, and no claim for any different operation or saved revision.
+ await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:input.expectedGeneration===0n?"Prepare first hosted publication database":"Verify retained hosted publication database"},select:{id:true}});
+ const authorize=async()=>await pending()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}});
+ need(await authorize());
+ let binding:Awaited<ReturnType<typeof readOwnedProductionDatabaseBinding>>|null=null;
+ if(admin&&predecessor){
+  need(predecessor.evidence.kind==="database");
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,predecessor.evidence.binding.resourceId);
+  need(isDeepStrictEqual(binding,predecessor.evidence.binding)&&await authorize());
+  // Exact initial suspension and SQL history are independently verified by
+  // the existing database-local fence and ACL reconciliation primitive.
+  await reconcileProductionMigrationHistory({scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),authorize,history});
+ }else if(admin&&input.expectedGeneration===0n){
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  const ready=await ensureProductionDatabase({scope,journal:createStandaloneDatabaseJournal(client),connect:admin.connect,fence:admin.fence,authorize:async candidate=>candidate.ownerId===ownerId&&candidate.projectId===projectId&&candidate.sourceVersion===scope.sourceVersion&&await authorize()});
+  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,ready.resourceId);
+  const fenceBinding=initialProductionRuntimeFenceBinding(projectId,binding.allocationId);
+  const migration={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding,authorize};
+  await applyProductionInitialMigration({...migration,baseline:[],target:history,files:request.files});
+  need(await authorize());
+  await reconcileProductionMigrationHistory({...migration,history});
+ }else if(admin){
+  need(baseline&&prior&&typeof prior==="object"&&!Array.isArray(prior)&&prior.binding&&typeof prior.binding==="object"&&!Array.isArray(prior.binding)&&typeof prior.binding.resourceId==="string");
+  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+  binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,prior.binding.resourceId);
+  need(isDeepStrictEqual(binding,prior.binding)&&await authorize());
+  const migration={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),authorize};
+  if(!isDeepStrictEqual(baseline,history))await applyProductionOnlineMigration({...migration,baseline,target:history,files:request.files});
+  await verifyOpenProductionMigrationRuntime({...migration,history});
+ }
+ need(await authorize());
+ const completed=await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),summary:"Hosted database preparation verified; runtime not admitted",meta:{...meta,binding,runtime:"not-admitted"}}});
+ need(completed.count===1);
+ // Provider and browser activation remain separate, explicitly unreleased.
+ return publication;
+}
+
+/** Bind the host's immutable admission to the completed database preparation.
+ * The existing platform journal and selected owner remain the authority. */
+export async function admitPreparedHostedProductionRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,hostname:string,databaseRequired:boolean){
+ const {ownerId,projectId,operationId,target}=input;
+ const {pending}=hostedPreparationScope(client,input,process.env);
+ need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
+ encodeFencedOperation(input,bytes);
+ const authorize=async()=>{
+  if(!await pending(databaseRequired))return false;
+  const project=await client.buildProject.findFirst({where:{id:projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId,currentVersion:target.sourceVersion,archivedAt:null},hostedHostname:{is:{hostname}}},select:{id:true}});
+  const row=await client.buildRun.findFirst({where:{id:`hosted-db:${operationId}`,buildProjectId:projectId,operation:"migrate",provider:PROVIDER,sourceVersion:target.sourceVersion,status:"succeeded",errorCode:null,completedAt:{not:null}},select:{meta:true}});
+  const m=row?.meta;
+  return !!project&&!!m&&typeof m==="object"&&!Array.isArray(m)&&m.kind===PROVIDER&&m.ownerId===ownerId&&m.operationId===operationId&&m.deploymentId===target.deploymentId&&m.snapshotSha256===ref.snapshotSha256&&m.artifactHash===target.artifactHash&&m.objectSha256===target.objectSha256&&m.databaseRequired===databaseRequired&&m.runtime==="not-admitted";
+ };
+ need(await authorize());
+ const {invokeHostedRuntimeAdmission}=await import("./privatePublishControl");
+ const previous=await client.buildHostedPublicationOperation.findFirst({where:{buildProjectId:projectId,requestedByOwnerId:ownerId,supersededBy:operationId},select:{id:true}});
+ if(previous){
+  const proof=await readSupersessionPredecessor(client,{ownerId,projectId},previous.id,target.sourceVersion,operationId);
+  need(proof&&(proof.evidence.kind==="database")===databaseRequired&&await authorize());
+  await invokeHostedRuntimeAdmission(ownerId,input,bytes,hostname,ref.snapshotSha256,databaseRequired,{operation:{operationId:proof.previous.id,projectId,expectedGeneration:"0",action:"publish",target:proof.target},host:hostname,snapshotSha256:proof.evidence.snapshotSha256,databaseRequired});
+ }else await invokeHostedRuntimeAdmission(ownerId,input,bytes,hostname,ref.snapshotSha256,databaseRequired);
+ need(await authorize());
+}
+
+/** Explicit internal continuation of an already prepared database-free
+ * publication. The original verified bundle and dependency source are required;
+ * the immutable host admission must already exist for this exact operation.
+ * No provider replay after an unknown outcome, no credentials and no activation. */
+export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies:HostedDependencySource){
+ const {ownerId,projectId,operationId}=input;
+ const target=Object.freeze({...input.target});
+ const intent=Object.freeze({...input,target});
+ const {pending}=hostedPreparationScope(client,intent,process.env);
+ need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===`published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`&&typeof dependencies==="function"&&process.env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1");
+ // Validate the exact immutable artifact before consuming the dispatch claim.
+ encodeFencedOperation(intent,bytes);
+ const payload=Buffer.from(bytes);
+ const preparedMeta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired:false,history:[],binding:null,runtime:"not-admitted"};
+ const prepared=async()=>await pending(false)&&!!await client.buildRun.findFirst({where:{id:`hosted-db:${operationId}`,buildProjectId:projectId,operation:"migrate",provider:PROVIDER,sourceVersion:target.sourceVersion,status:"succeeded",completedAt:{not:null},meta:{equals:preparedMeta}},select:{id:true}});
+ need(await prepared());
+ const meta={kind:RUNTIME_PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
+ const run={id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy" as const,provider:RUNTIME_PROVIDER,sourceVersion:target.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
+ await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:"Prepare private hosted runtime"},select:{id:true}});
+ const authorize=async()=>await prepared()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}});
+ need(await authorize());
+ // Recheck ownership and operation again immediately before dependency export.
+ const receipt=await invokeHostedPrivateRuntime(ownerId,intent,payload,async signal=>{need(await authorize());return dependencies(signal);});
+ need(await authorize());
+ const saved=await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),summary:"Private hosted runtime verified; public routing not admitted",meta:{...meta,receipt:{...receipt}}}});
+ need(saved.count===1);
+ return receipt;
+}
+
+
+export type HostedDatabaseRuntimeReceipt=Readonly<{state:"private-runtime-ready";projectId:string;operationId:string;objectSha256:string;publicRouting:false;databaseAdmitted:true}>;
+/** Trusted internal handoff contract. The isolated host adapter must consume
+ * the secret privately, enforce the exact database/role relay, and revoke the
+ * relay on failed authorization. Never serialize this object into a BuildRun,
+ * browser response, command arguments, model context or application source. */
+export type HostedDatabaseRuntimeDispatch=(input:Readonly<{
+ credential:DevelopmentDatabaseCredential;transport:StandaloneDatabaseTransport;bytes:Uint8Array;
+ authorize:()=>Promise<boolean>;
+}>)=>Promise<HostedDatabaseRuntimeReceipt>;
+
+/** First-publication runtime admission. The adapter is trusted server code,
+ * not an HTTP request or user-selected function. This is not public activation.
+ * A consumed claim stays pending after an ambiguous error; do not reopen or
+ * resend a secret blindly. The host adapter and renewable authorization poll
+ * must be connected before calling this from the public publishing path. */
+export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dispatch:HostedDatabaseRuntimeDispatch,env:Readonly<Record<string,string|undefined>>=process.env):Promise<HostedDatabaseRuntimeReceipt>{
+ const {ownerId,projectId,operationId}=input;
+ const target=Object.freeze({...input.target});
+ const intent=Object.freeze({...input,target});
+ const {pending}=hostedPreparationScope(client,intent,env);
+ need(env.ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT==="1"&&typeof dispatch==="function"&&ref.kind==="node-server-bundle-v1"&&ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256)&&ref.objectKey===`published-artifacts/${ownerId}/${projectId}/${target.sourceVersion}/${target.artifactHash}/${target.objectSha256}`);
+ encodeFencedOperation(intent,bytes);
+ const payload=Buffer.from(bytes);
+ need(await pending(true));
+ const transport=configuredStandaloneDatabaseTransport(env);need(transport);
+ const admin=configuredStandaloneDatabaseAdmin(env);
+ await verifyStandaloneDatabaseAdmission(client,admin);
+ const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
+ const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
+ need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===scope.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1");
+ const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:scope.sourceVersion});
+ need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);
+ const history=expectedStandaloneDevelopmentHistory(request.files).map(m=>({name:m.name,checksum:m.checksum}));
+ need(history.length>0);
+ const preparation={id:`hosted-db:${operationId}`,buildProjectId:projectId,operation:"migrate" as const,provider:PROVIDER,sourceVersion:scope.sourceVersion,status:"succeeded" as const,completedAt:{not:null}};
+ const row=await client.buildRun.findFirst({where:preparation,select:{meta:true}});
+ const m=row?.meta;
+ need(m&&typeof m==="object"&&!Array.isArray(m)&&m.binding&&typeof m.binding==="object"&&!Array.isArray(m.binding)&&typeof m.binding.resourceId==="string");
+ const binding=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,m.binding.resourceId);
+ const preparedMeta={kind:PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired:true,history,binding,runtime:"not-admitted"};
+ const prepared=async()=>await pending(true)&&!!await client.buildRun.findFirst({where:{...preparation,meta:{equals:preparedMeta}},select:{id:true}});
+ need(await prepared());
+ const meta={kind:RUNTIME_PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256,databaseRequired:true,binding};
+ const run={id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy" as const,provider:RUNTIME_PROVIDER,sourceVersion:scope.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
+ const receipt:HostedDatabaseRuntimeReceipt={state:"private-runtime-ready",projectId,operationId,objectSha256:target.objectSha256,publicRouting:false,databaseAdmitted:true};
+ // A single durable claim precedes any vault access or runtime LOGIN.
+ await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:"Prepare database-connected private hosted runtime"},select:{id:true}});
+ let revoked=false;
+ const authorize=async()=>{
+  if(revoked||!await prepared())return false;
+  const current=await readOwnedProductionDatabaseBinding(client,scope,admin.fence,binding.resourceId);
+  if(current.allocationId!==binding.allocationId||current.database!==binding.database||current.clusterSystemId!==binding.clusterSystemId||current.resourceId!==binding.resourceId)return false;
+  // Permit the same private candidate after its readiness receipt is saved,
+  // while its exact publication is still pending. Public active deployments
+  // require the separate committed-generation authority, not this claim.
+  return !!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}})||!!await client.buildRun.findFirst({where:{...run,status:"succeeded",completedAt:{not:null},meta:{equals:{...meta,receipt:{...receipt}}}},select:{id:true}});
+ };
+ try{
+ const resolver=createStandaloneDatabaseCredentialResolver(client);
+ await resolver.withProductionRuntimeCredential({scope,fence:admin.fence,resourceId:binding.resourceId,allocationId:binding.allocationId,authorize:async(candidate,purpose)=>purpose==="runtime"&&candidate.ownerId===scope.ownerId&&candidate.projectId===scope.projectId&&candidate.sourceVersion===scope.sourceVersion&&"environment" in candidate&&candidate.environment==="production"&&await authorize()},async credential=>{
+  need(credential.purpose==="runtime"&&credential.resourceId===binding.resourceId&&credential.allocationId===binding.allocationId&&credential.clusterSystemId===binding.clusterSystemId&&credential.database===binding.database&&credential.username===binding.database+"_r"&&/^[a-f0-9]{64}$/.test(credential.password)&&await authorize());
+  const runtimeProof={scope,admin,database:binding.database,allocationId:binding.allocationId,fenceBinding:initialProductionRuntimeFenceBinding(projectId,binding.allocationId),history,authorize};
+  if(input.expectedGeneration===0n)await reopenProductionMigrationRuntime(runtimeProof);
+  else await verifyOpenProductionMigrationRuntime(runtimeProof);
+  need(await authorize());
+  const actual=await dispatch({credential,transport:Object.freeze({...transport}),bytes:payload,authorize});
+  need(actual&&Object.keys(actual).length===Object.keys(receipt).length&&Object.entries(receipt).every(([key,value])=>actual[key as keyof HostedDatabaseRuntimeReceipt]===value));
+  need(await authorize());
+ });
+ const result=await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),summary:"Private hosted database runtime verified; public routing not admitted",meta:{...meta,receipt:{...receipt}}}});
+ need(result.count===1&&await authorize());
+ return receipt;
+ }catch{
+  // No secret in failures. Do not repeat LOGIN, DDL or dispatch. The durable
+  // publication remains pending for exact reconciliation. Revoke the live
+  // callback immediately, even when the platform is temporarily unavailable.
+  revoked=true;
+  try{await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"failed",errorCode:"HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED",completedAt:new Date(),summary:"Hosted database runtime requires reconciliation"}});}catch{/* Pending journal still blocks public activation. */}
+  throw Error("HOSTED_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");
+ }
+}
+
+/** Connect the exact existing runtime claim to the production SSH adapter.
+ * Durable grant renewal belongs to the independent worker, not this request.
+ * The host waits for the independent grant writer, not a request-owned lease. */
+export async function dispatchOwnedHostedDatabasePrivateRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array,dependencies:HostedDependencySource){
+ const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");
+ const {invokeHostedDatabasePrivateRuntime}=await import("./privatePublishControl");
+ return dispatchPreparedHostedDatabaseRuntime(client,input,ref,bytes,async dispatch=>{
+  const grant=await projectHostedProductionRuntimeGrant(client,{projectId:input.projectId,ownerId:input.ownerId,operationId:input.operationId});
+  need(grant&&grant.phase==="pending"&&grant.projectId===input.projectId&&grant.operationId===input.operationId&&grant.objectSha256===input.target.objectSha256&&grant.resourceId===dispatch.credential.resourceId&&grant.allocationId===dispatch.credential.allocationId&&grant.database===dispatch.credential.database&&await dispatch.authorize());
+  return invokeHostedDatabasePrivateRuntime(input.ownerId,input,dispatch,dependencies);
+ });
+}
+
+/** Continue the same publication, not a second command or a new migration.
+ * Verify the exact durable private-runtime receipt before provider commit.
+ * The existing journal CAS records the provider acknowledgement; no public
+ * URL or route permission is inferred from this internal commit. */
+export async function commitPreparedHostedProductionRuntime(client:PrismaClient,input:Input,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
+ const {ownerId,projectId,operationId,target}=input;
+ const {pending}=hostedPreparationScope(client,input,process.env);
+ need(ref.ownerId===ownerId&&ref.buildProjectId===projectId&&ref.sourceVersion===target.sourceVersion&&ref.artifactSha256===target.artifactHash&&ref.objectSha256===target.objectSha256&&SHA.test(ref.snapshotSha256));
+ encodeFencedOperation(input,bytes);
+ const row=await client.buildRun.findFirst({where:{id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy",provider:RUNTIME_PROVIDER,sourceVersion:target.sourceVersion,status:"succeeded",errorCode:null,completedAt:{not:null}},select:{meta:true}});
+ const m=row?.meta;need(m&&typeof m==="object"&&!Array.isArray(m));
+ const db=m.databaseRequired===true;
+ if(db)need(m.binding&&typeof m.binding==="object"&&!Array.isArray(m.binding));
+ const base={kind:RUNTIME_PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
+ const receipt={state:"private-runtime-ready",projectId,operationId,objectSha256:target.objectSha256,publicRouting:false,databaseAdmitted:db};
+ const ready={...base,...(db?{databaseRequired:true,binding:m.binding!}:{}),receipt};
+ const authorize=async()=>await pending(db)&&!!await client.buildRun.findFirst({where:{id:`hosted-runtime:${operationId}`,buildProjectId:projectId,provider:RUNTIME_PROVIDER,operation:"deploy",sourceVersion:target.sourceVersion,status:"succeeded",errorCode:null,completedAt:{not:null},meta:{equals:ready}},select:{id:true}});
+ // Json filter equality also rejects any metadata/receipt fields not in the
+ // canonical claim. DB-specific binding has independently been validated in
+ // the grant projection and host before launch; require a fresh grant here.
+ need(await authorize());
+ if(db){const {projectHostedProductionRuntimeGrant}=await import("./hostedProductionRuntimeGrant");const grant=await projectHostedProductionRuntimeGrant(client,{projectId,ownerId,operationId});need(grant?.phase==="pending"&&grant.operationId===operationId&&grant.objectSha256===target.objectSha256);}
+ const {invokeHostedRuntimeCommit}=await import("./privatePublishControl");
+ const {parseFencedAcknowledgement}=await import("./hostedFencedProtocol");
+ const acknowledgement=parseFencedAcknowledgement(JSON.parse(await invokeHostedRuntimeCommit(ownerId,input,bytes)),projectId);
+ need(await authorize());
+ const result=await completeHostedPublication(client,{ownerId,projectId,operationId,acknowledgement});
+ need(result.state==="completed");return result;
+}

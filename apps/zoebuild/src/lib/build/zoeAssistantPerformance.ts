@@ -1,4 +1,20 @@
-type AssistantPhase = "context_read" | "intent_transport" | "answer_transport" | "edit_transport";
+type AssistantPhase = "context_read" | "intent_transport" | "answer_transport" | "edit_transport"
+  | "execution_fence" | "standalone_scope" | "funding_authority" | "activity_write"
+  | "model_step_total" | "model_activity_drain" | "between_model_steps" | "checkpoint_write"
+  | "draft_authoring" | "dependency_prepare" | "compiler_preflight" | "migration_observe"
+  | "migration_execute" | "runtime_verify" | "development_promotion" | "generation_total"
+  | "candidate_recheck" | "candidate_project_read" | "candidate_checkpoint_read";
+
+/** All durations are inclusive. Never add nested spans to compute wall time. */
+export function recordZoeAssistantElapsed(phase: AssistantPhase, elapsedMs: number,
+  trace: Trace = {}, outcome: "resolved" | "rejected" = "resolved"): void {
+  if (process.env.NODE_ENV !== "development") return;
+  console.info("[ZOE-AI-PERF]", JSON.stringify({phase,
+    ...(trace.requestId === undefined ? {} : {requestId: trace.requestId}),
+    ...(trace.stepIndex === undefined ? {} : {stepIndex: trace.stepIndex}),
+    outcome, elapsedMs: Math.max(0, Math.round(elapsedMs)),
+  }));
+}
 type Trace = Readonly<{requestId?: string; stepIndex?: number}>;
 
 /** Development-only elapsed time for the existing operation, including any
@@ -13,12 +29,7 @@ export async function measureZoeAssistantPhase<T>(phase: AssistantPhase,
     resolved = true;
     return result;
   } finally {
-    console.info("[ZOE-AI-PERF]", JSON.stringify({phase,
-      ...(trace.requestId === undefined ? {} : {requestId: trace.requestId}),
-      ...(trace.stepIndex === undefined ? {} : {stepIndex: trace.stepIndex}),
-      outcome: resolved ? "resolved" : "rejected",
-      elapsedMs: Math.max(0, Math.round(performance.now() - start)),
-    }));
+    recordZoeAssistantElapsed(phase, performance.now() - start, trace, resolved ? "resolved" : "rejected");
   }
 }
 

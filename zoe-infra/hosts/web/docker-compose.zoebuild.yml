@@ -9,6 +9,10 @@ services:
       - .env.zoebuild.app
     environment:
       NODE_ENV: production
+      # One canonical nonsecret origin source shared with Caddy/deploy config.
+      # An unavailable preview origin disables native framing but never the editor.
+      ZOEBUILD_EDITOR_ORIGIN: https://${ZOEBUILD_DOMAIN:?required}
+      ZOEBUILD_APPLICATION_PREVIEW_ORIGIN: https://${ZOEBUILD_APPLICATION_PREVIEW_DOMAIN:?required}
       ZOEBUILD_BUYER_IP_SIGNING_KEY: ${ZOEBUILD_BUYER_IP_SIGNING_KEY:?required}
       ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED: "false"
       ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE: ""
@@ -23,6 +27,12 @@ services:
       - database_private
       - zoebuild_private
       - zoebuild_outbound
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -39,23 +49,256 @@ services:
       test:
         - CMD-SHELL
         - >-
-          node -e "const http=require('http');const r=http.get('http://127.0.0.1:3004/',s=>process.exit(s.statusCode<500?0:1));r.on('error',()=>process.exit(1));r.setTimeout(5000,()=>{r.destroy();process.exit(1)});"
+          node -e "const http=require('http');const u=new URL(process.env.ZOEBUILD_EDITOR_ORIGIN);if(u.protocol!=='https:'||u.port)process.exit(1);const h=u.hostname;const r=http.get({hostname:'127.0.0.1',port:3004,path:'/',headers:{Host:h,'X-Forwarded-Host':h,'X-Forwarded-Proto':'https'}},s=>process.exit(s.statusCode>=200&&s.statusCode<400?0:1));r.on('error',()=>process.exit(1));r.setTimeout(5000,()=>{r.destroy();process.exit(1)});"
       interval: 20s
       timeout: 7s
       retries: 10
       start_period: 45s
+
+  # Explicitly invoked by the V1 candidate preflight only. No port, public
+  # network, restart policy, provider dispatch or production worker activation.
+  zoebuild-generation-preflight:
+    profiles: [v1-preflight]
+    image: ${ZOEBUILD_PREFLIGHT_IMAGE:-zoebuild-preflight-not-configured:invalid}
+    pull_policy: never
+    restart: "no"
+    env_file:
+      - .env.zoebuild.app
+      - /opt/zoeskoul/secrets/zoebuild-appdb/application.env
+    environment:
+      NODE_ENV: production
+      TSX_DISABLE_CACHE: "1"
+      ZOEBUILD_APP_DB_COPY_BIN_DIR: /usr/lib/postgresql/18/bin
+    working_dir: /app/apps/zoebuild
+    entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
+    command: [--check]
+    user: node
+    networks:
+      - database_private
+      - zoebuild_appdb_private
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: ${ZOEBUILD_PREFLIGHT_MEM_LIMIT:-768m}
+    cpus: ${ZOEBUILD_PREFLIGHT_CPUS:-0.5}
+    logging: *zoebuild_logging
+
+  # Prepared production services. The existing deploy guard stays closed until
+  # commercial and hosting acceptance. Explicit profile; never in ordinary Web up.
+  zoebuild-generation-worker:
+    profiles: [v1-services]
+    image: ${ZOEBUILD_SERVICE_IMAGE:-zoebuild-service-not-configured:invalid}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20m
+    env_file:
+      - .env.zoebuild.app
+      - /opt/zoeskoul/secrets/zoebuild-appdb/application.env
+    environment:
+      NODE_ENV: production
+      TSX_DISABLE_CACHE: "1"
+      ZOEBUILD_APP_DB_COPY_BIN_DIR: /usr/lib/postgresql/18/bin
+      ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_DIR: /var/lib/zoebuild/recovery
+      TMPDIR: /var/lib/zoebuild/scratch
+      ZOEBUILD_PUBLISH_ENABLED: "false"
+      ZOEBUILD_HOSTED_FENCED_PRODUCTION: ${ZOEBUILD_HOSTED_FENCED_PRODUCTION:-0}
+      ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY: ${ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:-0}
+    working_dir: /app/apps/zoebuild
+    entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
+    command: [--run]
+    user: node
+    networks:
+      - database_private
+      - zoebuild_appdb_private
+      - zoebuild_outbound
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/zoebuild/recovery
+        target: /var/lib/zoebuild/recovery
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/zoebuild/worker-scratch
+        target: /var/lib/zoebuild/scratch
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild_hosting_control_key
+        target: /run/secrets/zoebuild_hosting_control_key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild_hosting_known_hosts
+        target: /run/secrets/zoebuild_hosting_known_hosts
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: ${ZOEBUILD_WORKER_MEM_LIMIT:-1536m}
+    cpus: ${ZOEBUILD_WORKER_CPUS:-1.0}
+    logging: *zoebuild_logging
+    healthcheck:
+      test: [CMD, node, scripts/zoebuild-production-services.cjs, worker-health]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  # Independently enrolled renewal service. Missing optional env leaves the
+  # normal Compose graph readable; explicit launch fails the runtime identity
+  # and scope checks until the operator provisions the dedicated credential.
+  zoebuild-hosted-renewal:
+    profiles: [hosted-renewal]
+    image: ${ZOEBUILD_RENEWAL_IMAGE:-zoebuild-renewal-not-configured:invalid}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file:
+      - path: /opt/zoeskoul/secrets/zoebuild-hosted-renewal/application.env
+        required: false
+    environment:
+      NODE_ENV: production
+      TSX_DISABLE_CACHE: "1"
+      ZOEBUILD_HOSTED_RENEWAL_SERVICE: "1"
+    working_dir: /app/apps/zoebuild
+    entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
+    command: [--hosted-grants]
+    user: node
+    networks:
+      - database_private
+      - zoebuild_outbound
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-hosted-renewal/ssh_key
+        target: /run/secrets/zoebuild_hosting_renewal_key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild_hosting_known_hosts
+        target: /run/secrets/zoebuild_hosting_known_hosts
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 0.5
+    logging: *zoebuild_logging
+    healthcheck:
+      test: [CMD, node, scripts/zoebuild-hosted-renewal-service.cjs, health]
+      interval: 2s
+      timeout: 2s
+      retries: 4
+      start_period: 30s
+
+  zoebuild-private-authority:
+    profiles: [v1-services]
+    image: ${ZOEBUILD_SERVICE_IMAGE:-zoebuild-service-not-configured:invalid}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20m
+    env_file:
+      - .env.zoebuild.app
+      - /opt/zoeskoul/secrets/zoebuild-appdb/application.env
+    environment:
+      NODE_ENV: production
+      TSX_DISABLE_CACHE: "1"
+      ZOEBUILD_APP_DB_COPY_BIN_DIR: /usr/lib/postgresql/18/bin
+      ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_DIR: /var/lib/zoebuild/recovery
+      TMPDIR: /var/lib/zoebuild/scratch
+      ZOEBUILD_INTERNAL_AUTHORITY_HOST: ${ZOEBUILD_AUTHORITY_BIND_IP:-127.0.0.1}:33004
+      ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET: ${ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET:-}
+    working_dir: /app/apps/zoebuild
+    entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
+    command: [--authority]
+    user: node
+    # Only an operator-confirmed private Web host address; not public ingress.
+    ports:
+      - "${ZOEBUILD_AUTHORITY_BIND_IP:-127.0.0.1}:33004:33004"
+    networks:
+      - database_private
+      - zoebuild_appdb_private
+      - zoebuild_outbound
+      - zoebuild_receiver_authority
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-billing-approval
+        target: /run/zoebuild-billing-approval
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/zoebuild/recovery
+        target: /var/lib/zoebuild/recovery
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/zoebuild/authority-scratch
+        target: /var/lib/zoebuild/scratch
+        bind: {create_host_path: false}
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-authority-tls
+        target: /run/zoebuild-authority-tls
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: ${ZOEBUILD_AUTHORITY_MEM_LIMIT:-1024m}
+    cpus: ${ZOEBUILD_AUTHORITY_CPUS:-0.75}
+    logging: *zoebuild_logging
+    healthcheck:
+      test: [CMD, node, scripts/zoebuild-production-services.cjs, authority-health]
+      interval: 20s
+      timeout: 8s
+      retries: 3
+      start_period: 90s
 
   zoebuild-ingress-signer:
     image: ghcr.io/${GHCR_OWNER:?required}/zoeskoul-zoebuild-ingress-signer:${ZOEBUILD_IMAGE_TAG:?required}
     restart: unless-stopped
     environment:
       ZOEBUILD_EDGE_SHARED_SECRET: ${ZOEBUILD_EDGE_SHARED_SECRET:?required}
+      # Independent credential used only by the WireGuard native-preview edge.
+      ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET: ${ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET:-}
       ZOEBUILD_BUYER_IP_SIGNING_KEY: ${ZOEBUILD_BUYER_IP_SIGNING_KEY:?required}
     expose:
       - "8090"
+    ports:
+      - "${ZOEBUILD_PREVIEW_INGRESS_BIND_IP:-127.0.0.1}:${ZOEBUILD_PREVIEW_INGRESS_BIND_PORT:-33005}:8090"
     networks:
       - zoebuild_private
       - public
+      # Docker does not install published-port NAT for a service attached only
+      # to internal bridges. Reuse the existing egress bridge so the explicit
+      # WireGuard-address bind above is effective; no public address is bound.
+      - zoebuild_outbound
     depends_on:
       zoebuild:
         condition: service_healthy
@@ -76,8 +319,57 @@ services:
       timeout: 5s
       retries: 3
 
+  # Fly receiver: explicit deployment profile, no host ports or database network.
+  zoebuild-fly-receiver:
+    profiles: [fly-preview]
+    image: ${ZOEBUILD_FLY_RECEIVER_IMAGE:-zoebuild-fly-receiver-not-configured:invalid}
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    user: node
+    environment:
+      NODE_ENV: production
+      ZOEBUILD_INTERNAL_AUTHORITY_HOST: ${ZOEBUILD_AUTHORITY_BIND_IP:-127.0.0.1}:33004
+      ZOEBUILD_FLY_AUTHORITY_CA_FILE: /run/zoebuild-fly-ca.pem
+      ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET: ${ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET:-}
+      ZOEBUILD_EDGE_SHARED_SECRET: ${ZOEBUILD_EDGE_SHARED_SECRET:?required}
+      ZOEBUILD_SIGNER_HOST: zoebuild-ingress-signer
+      ZOEBUILD_SIGNER_PORT: "8090"
+      ZOEBUILD_FLY_RECEIVER_HOST: preview-transport.zoeskoul.com
+      ZOEBUILD_FLY_RECEIVER_BIND: "0.0.0.0"
+    expose: ["8081"]
+    networks:
+      - public
+      - zoebuild_receiver_authority
+    read_only: true
+    tmpfs: [/tmp:rw,noexec,nosuid,size=16m]
+    volumes:
+      - type: bind
+        source: /opt/zoeskoul/secrets/zoebuild-authority-tls/ca.pem
+        target: /run/zoebuild-fly-ca.pem
+        read_only: true
+        bind: {create_host_path: false}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.25
+    logging: *zoebuild_logging
+    # Liveness only; the authenticated TLS binding is independently checked.
+    healthcheck:
+      test: [CMD, node, -e, "const r=require('http').get({hostname:'127.0.0.1',port:8081,path:'/',headers:{host:'preview-transport.zoeskoul.com'}},s=>{s.resume();process.exit(s.statusCode===403?0:1)});r.on('error',()=>process.exit(1));r.setTimeout(4000,()=>r.destroy());"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
 networks:
+  zoebuild_receiver_authority:
+    internal: true
   zoebuild_private:
     internal: true
   zoebuild_outbound:
     driver: bridge
+  # Existing, independently accepted network. Never create or replace it.
+  zoebuild_appdb_private:
+    external: true
+    name: zoebuild-appdb-private

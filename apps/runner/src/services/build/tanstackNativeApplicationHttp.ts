@@ -1,0 +1,74 @@
+const METHODS=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]);
+const BODY_METHODS=new Set(["POST","PUT","PATCH","DELETE"]);
+const B64=/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const PRINTABLE=/^[\x20-\x7e]*$/;
+const MAX_BODY=256*1024,MAX_RESPONSE=6*1024*1024;
+const BROWSER_FETCH_SITES=new Set(["same-origin","same-site","cross-site","none"]);
+
+export type NativeApplicationHttpRequest=Readonly<{
+  operation:"native-application-http";path:string;method:"GET"|"HEAD"|"POST"|"PUT"|"PATCH"|"DELETE"|"OPTIONS";
+  accept:string;contentType:string;cookie:string;range:string;host:string;origin:string;serverFn:boolean;bodyBase64:string;
+  fetchSite?:"same-origin"|"same-site"|"cross-site"|"none";
+}>;
+export type NativeApplicationHttpReply=Readonly<{
+  status:number;headers:Readonly<Record<string,string>>;bodyBase64:string;setCookies:readonly string[];
+}>;
+function printable(value:unknown,max:number):value is string{return typeof value==="string"&&value.length<=max&&PRINTABLE.test(value);}
+
+export function normalizeNativeApplicationPath(value:unknown):string {
+  if(typeof value!=="string"||value.length>4096||!value.startsWith("/")||value.startsWith("//")||
+      value.includes("#")||/[\\\u0000-\u001f\u007f]/.test(value))throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  const pathname=value.split("?",1)[0]!;
+  if(/^\/\.well-known\/zoebuild(?:\/|$)/i.test(pathname)||/^\/_zoebuild(?:_internal)?(?:\/|$)/i.test(pathname))
+    throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  for(const raw of pathname.split("/")){
+    if(!raw)continue;
+    if(/%(?:2f|5c|00|0d|0a)/i.test(raw))throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+    let decoded:string;try{decoded=decodeURIComponent(raw);}catch{throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");}
+    if(decoded==="."||decoded===".."||decoded.includes("/")||decoded.includes("\\")||decoded.includes("%"))
+      throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  }
+  const decodedPath=pathname.split("/").map(part=>decodeURIComponent(part)).join("/");
+  if(/^\/\.well-known\/zoebuild(?:\/|$)/i.test(decodedPath)||/^\/_zoebuild(?:_internal)?(?:\/|$)/i.test(decodedPath))
+    throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  return value;
+}
+
+export function parseNativeApplicationHttpRequest(value:unknown):NativeApplicationHttpRequest {
+  if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  const row=value as Record<string,unknown>;
+  if(Object.keys(row).filter(key=>key!=="fetchSite").sort().join(",")!=="accept,bodyBase64,contentType,cookie,host,method,operation,origin,path,range,serverFn"||
+      "fetchSite" in row&&(typeof row.fetchSite!=="string"||!BROWSER_FETCH_SITES.has(row.fetchSite))||
+      typeof row.serverFn!=="boolean"||row.operation!=="native-application-http"||typeof row.method!=="string"||!METHODS.has(row.method)||
+      !printable(row.accept,256)||!printable(row.contentType,180)||!printable(row.cookie,8192)||!printable(row.range,180)||
+      !printable(row.host,253)||!printable(row.origin,300)||!/^https:\/\/[a-z0-9.-]+$/.test(row.origin)||
+      row.host!==new URL(row.origin).hostname||!printable(row.bodyBase64,Math.ceil(MAX_BODY/3)*4+4)||!B64.test(row.bodyBase64))
+    throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  const path=normalizeNativeApplicationPath(row.path);
+  const body=Buffer.from(row.bodyBase64,"base64");
+  if(body.length>MAX_BODY||body.toString("base64")!==row.bodyBase64||
+      (!BODY_METHODS.has(row.method)&&body.length!==0)||
+      row.range!==""&&!/^bytes=\d*-\d*(?:,\d*-\d*){0,3}$/.test(row.range)||
+      row.contentType!==""&&!/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:\s*;\s*[A-Za-z0-9_-]+=(?:[A-Za-z0-9_.:+-]+|"[^"]{0,120}"))*$/.test(row.contentType))
+    throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  return Object.freeze({...row,path} as NativeApplicationHttpRequest);
+}
+
+export function parseNativeApplicationHttpReply(value:unknown):NativeApplicationHttpReply {
+  if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  const row=value as Record<string,unknown>;
+  if(Object.keys(row).sort().join(",")!=="bodyBase64,headers,id,setCookies,status"||
+      typeof row.status!=="number"||!Number.isInteger(row.status)||row.status<200||row.status>599||
+      !printable(row.bodyBase64,Math.ceil(MAX_RESPONSE/3)*4+4)||!B64.test(row.bodyBase64)||
+      !Array.isArray(row.setCookies)||row.setCookies.length>16||!row.setCookies.every(v=>printable(v,4096)&&v.length>0)||
+      !row.headers||typeof row.headers!=="object"||Array.isArray(row.headers))throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  const body=Buffer.from(row.bodyBase64,"base64");
+  if(body.length>MAX_RESPONSE||body.toString("base64")!==row.bodyBase64)throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  const headers=row.headers as Record<string,unknown>;
+  const allowed=new Set(["content-type","location","content-range","accept-ranges","etag","last-modified","content-disposition","x-tss-serialized","x-tss-raw"]);
+  if(Object.entries(headers).some(([key,item])=>!allowed.has(key)||!printable(item,4096)))throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  const location=headers.location;
+  if(row.status>=300&&row.status<400&&row.status!==304&&(!printable(location,4096)||!location))
+    throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  return {status:row.status,headers:headers as Record<string,string>,bodyBase64:row.bodyBase64,setCookies:row.setCookies as string[]};
+}

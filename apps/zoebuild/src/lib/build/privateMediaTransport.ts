@@ -1,23 +1,25 @@
 /** Pure, dependency-light HTTP media transport rules. No database or credentials. */
-import {BUILD_MEDIA_LIMITS} from "@zoeskoul/build-application";
+import {isProjectAssetNameForMime} from "./projectFileOrganizationContract";
+import {BUILD_MEDIA_LIMITS,projectFileMimeForName} from "@zoeskoul/build-application";
 
 export class MediaHttpError extends Error {
   constructor(readonly status:number,readonly code:string) {super(code);this.name="MediaHttpError";}
 }
 export function publicMediaMetadata(asset:Readonly<{
   id:string;kind:string;origin:string;mimeType:string;
-  width:number|null;height:number|null;byteLength:number;altText:string|null;
+  width:number|null;height:number|null;byteLength:number;altText:string|null;originalFileName?:string;
 }>,buildProjectId:string) {
   return {id:asset.id,kind:asset.kind,origin:asset.origin,mimeType:asset.mimeType,
     width:asset.width,height:asset.height,byteLength:asset.byteLength,
     altText:asset.altText,
+    ...(asset.originalFileName!==undefined?{originalFileName:asset.originalFileName}:{}),
     previewPath:`/api/build/projects/${encodeURIComponent(buildProjectId)}/media/${encodeURIComponent(asset.id)}`};
 }
 /** A declared Content-Length is only a hint; streamed bytes are bounded separately. */
-export async function readPrivateMediaUpload(req:Request):Promise<Uint8Array> {
+export async function readPrivateMediaUpload(req:Request,maximumBytes:number=BUILD_MEDIA_LIMITS.imageBytes):Promise<Uint8Array> {
   const declared=req.headers.get("content-length");
   if(declared!==null && (!/^\d+$/.test(declared) ||
-      Number(declared)>BUILD_MEDIA_LIMITS.imageBytes))
+      Number(declared)>maximumBytes))
     throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");
   if(!req.body)throw new MediaHttpError(400,"BUILD_MEDIA_UPLOAD_EMPTY");
   const reader=req.body.getReader();
@@ -28,7 +30,7 @@ export async function readPrivateMediaUpload(req:Request):Promise<Uint8Array> {
       const {done,value}=await reader.read();
       if(done)break;
       size+=value.byteLength;
-      if(size>BUILD_MEDIA_LIMITS.imageBytes)
+      if(size>maximumBytes)
         throw new MediaHttpError(413,"BUILD_MEDIA_REQUEST_TOO_LARGE");
       chunks.push(Uint8Array.from(value));
     }
@@ -57,24 +59,41 @@ export function privateVideoByteRange(value:string|null,size:number):{start:numb
   return {start,end};
 }
 
-/** Shared private original/variant response. Call only after owner and byte integrity checks. */
-export function privateMediaBytesResponse(req:Request,input:{bytes:Uint8Array;mimeType:string;filenameStem:string;requestId:string}):Response {
-  const {bytes,mimeType,filenameStem,requestId}=input;
+/** Shared private response policy for bounded buffers and verified streams. */
+export type PrivateMediaResponseInput={byteLength:number;mimeType:string;filenameStem:string;requestId:string;originalFileName?:string;downloadName?:string};
+export function privateMediaResponseShape(req:Request,input:PrivateMediaResponseInput,streaming=false){
+ const {byteLength:size,mimeType,filenameStem,requestId}=input;
+ if(!Number.isSafeInteger(size)||size<1)throw Error("BUILD_MEDIA_RESPONSE_INVALID");
+ const attachment=input.originalFileName!==undefined||input.downloadName!==undefined;
+ let disposition:string,contentType:string;
+ if(attachment){
+  if(input.originalFileName!==undefined&&projectFileMimeForName(input.originalFileName)!==mimeType)throw Error("BUILD_MEDIA_RESPONSE_INVALID");
+  const name=input.downloadName??input.originalFileName;
+  if(typeof name!=="string"||(input.downloadName!==undefined&&!isProjectAssetNameForMime(name,mimeType)))throw Error("BUILD_MEDIA_RESPONSE_INVALID");
+  const filename=encodeURIComponent(name).replace(/['()*]/g,c=>`%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  disposition=`attachment; filename*=UTF-8''${filename}`;contentType="application/octet-stream";
+ }else{
   const extensions:Record<string,string>={"image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/avif":"avif","video/mp4":"mp4"};
-  if(!Object.hasOwn(extensions,mimeType)||! /^[A-Za-z0-9_-]{1,180}$/.test(filenameStem)||bytes.length===0)throw Error("BUILD_MEDIA_RESPONSE_INVALID");
-  const video=mimeType==="video/mp4",size=bytes.byteLength;
-  let range:ReturnType<typeof privateVideoByteRange>=null;
-  if(video&&req.method!=="HEAD")try{range=privateVideoByteRange(req.headers.get("range"),size);}
-  catch{return new Response(null,{status:416,headers:{"Content-Range":`bytes */${size}`,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Request-Id":requestId}});}
-  const start=range?.start??0,end=range?.end??size-1;
-  const data=new ArrayBuffer(req.method==="HEAD"?0:end-start+1);
-  if(req.method!=="HEAD")new Uint8Array(data).set(bytes.subarray(start,end+1));
-  return new Response(req.method==="HEAD"?null:data,{status:range?206:200,headers:{
-    "Content-Type":mimeType,"Content-Length":String(end-start+1),
-    ...(video?{"Accept-Ranges":"bytes"}:{}),
-    ...(range?{"Content-Range":`bytes ${start}-${end}/${size}`} : {}),
-    "Content-Disposition":`inline; filename="${filenameStem}.${extensions[mimeType]}"`,
-    "Cache-Control":"private, no-store, max-age=0","X-Content-Type-Options":"nosniff",
-    "Content-Security-Policy":"default-src 'none'; sandbox","X-Request-Id":requestId,
-  }});
+  if(!Object.hasOwn(extensions,mimeType)||! /^[A-Za-z0-9_-]{1,180}$/.test(filenameStem))throw Error("BUILD_MEDIA_RESPONSE_INVALID");
+  disposition=`inline; filename="${filenameStem}.${extensions[mimeType]}"`;contentType=mimeType;
+ }
+ const ranges=streaming||(!attachment&&mimeType==="video/mp4");
+ let range:ReturnType<typeof privateVideoByteRange>=null;
+ if(ranges&&req.method!=="HEAD")try{range=privateVideoByteRange(req.headers.get("range"),size);}
+ catch{return {start:0,end:-1,status:416,headers:{"Content-Range":`bytes */${size}`,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","X-Request-Id":requestId}};}
+ const start=range?.start??0,end=range?.end??size-1;
+ return {start,end,status:range?206:200,headers:{
+  "Content-Type":contentType,"Content-Length":String(end-start+1),
+  ...(ranges?{"Accept-Ranges":"bytes"}:{}),...(range?{"Content-Range":`bytes ${start}-${end}/${size}`} : {}),
+  "Content-Disposition":disposition,"Cache-Control":"private, no-store, max-age=0","X-Content-Type-Options":"nosniff",
+  "Content-Security-Policy":"default-src 'none'; sandbox","X-Request-Id":requestId,
+ }};
+}
+/** Shared private original/variant response. Call only after owner and byte integrity checks. */
+export function privateMediaBytesResponse(req:Request,input:Omit<PrivateMediaResponseInput,"byteLength">&{bytes:Uint8Array}):Response {
+ const shape=privateMediaResponseShape(req,{...input,byteLength:input.bytes.length});
+ const headers=new Headers();for(const [k,v] of Object.entries(shape.headers))if(v!==undefined)headers.set(k,v);
+ if(req.method==="HEAD"||shape.status===416)return new Response(null,{status:shape.status,headers});
+ const data=new ArrayBuffer(shape.end-shape.start+1);new Uint8Array(data).set(input.bytes.subarray(shape.start,shape.end+1));
+ return new Response(data,{status:shape.status,headers});
 }

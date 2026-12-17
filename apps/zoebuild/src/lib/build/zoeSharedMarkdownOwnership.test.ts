@@ -12,7 +12,7 @@ describe("E17I reuse package MathMarkdown in Zoé chat", () => {
   it("reuses the canonical package export rather than a second inline parser", () => {
     const source = readFileSync(chat, "utf8");
     expect(source).toContain('from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown"');
-    expect(source).toContain('<MathMarkdown content={message.slice(0, length)}');
+    expect(source).toContain('<MathMarkdown content={typing ? message.slice(0, length) : message}');
     expect(source).not.toContain("formatZoeReply");
     expect(readFileSync(owner, "utf8")).toContain('from "@zoeskoul/lesson-renderer"');
   });

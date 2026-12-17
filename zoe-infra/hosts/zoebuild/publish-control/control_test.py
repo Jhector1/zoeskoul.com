@@ -1,3 +1,4 @@
+import publication_development as development
 import json
 import http.client
 import http.server
@@ -8,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 import control
-import pilot
+import publication_runtime as pilot
+import publication_image_smoke as runtime_fixture
 
 
 class ActivationTests(unittest.TestCase):
@@ -17,8 +19,8 @@ class ActivationTests(unittest.TestCase):
         self.root=Path(self.tmp.name);self.cfg={"projectId":"pilot-fixture","image":"ghcr.io/jhector1/zoeskoul-publish-pilot@sha256:"+"a"*64,"revision":"b"*40}
         self.receipts={};self.created=[]
         self.start_patch(patch.object(pilot,"ROOT",self.root))
-        self.start_patch(patch.object(pilot,"deploy",side_effect=self.deploy))
-        self.start_patch(patch.object(pilot,"load_deployment",side_effect=self.load))
+        self.start_patch(patch.object(development,"deploy",side_effect=self.deploy))
+        self.start_patch(patch.object(development,"load_deployment",side_effect=self.load))
         self.smoke=self.start_patch(patch.object(pilot,"smoke"))
         self.start_patch(patch.object(pilot,"fetch",return_value=(200,"text/html","",b"<html><body>ready</body></html>")))
     def start_patch(self,patcher):
@@ -33,7 +35,7 @@ class ActivationTests(unittest.TestCase):
     def load(self,digest):
         return ["docker"],digest,self.receipts[digest]
     def bundle(self,version=1,project="pilot-fixture"):
-        raw,_=pilot.fixture();b=json.loads(raw);b["sourceVersion"]=version;b["buildProjectId"]=project
+        raw,_=runtime_fixture.fixture();b=json.loads(raw);b["sourceVersion"]=version;b["buildProjectId"]=project
         return json.dumps(b).encode()
     def test_activate_and_status(self):
         self.assertIsNone(control.status(self.cfg));a=control.activate(self.cfg,self.bundle())
@@ -118,15 +120,15 @@ class ActivationTests(unittest.TestCase):
         def selected():
             active=control.pointer(self.cfg)
             return None if active is None else control.resolve(self.cfg,active)
-        with patch.object(pilot.http.server,"ThreadingHTTPServer",LocalServer):
-            thread=threading.Thread(target=pilot.serve_gateway,args=(selected,),kwargs={"allow_unpublished":True},daemon=True);thread.start()
+        with patch.object(development.http.server,"ThreadingHTTPServer",LocalServer):
+            thread=threading.Thread(target=development.serve_gateway,args=(selected,),kwargs={"allow_unpublished":True},daemon=True);thread.start()
             self.assertTrue(started.wait(3))
             server=servers[0]
             try:
                 def get(method="GET"):
                     conn=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=3)
                     try:
-                        conn.request(method,"/",headers={"Host":f"127.0.0.1:{pilot.PORT}"});resp=conn.getresponse();resp.read();return resp.status
+                        conn.request(method,"/",headers={"Host":f"127.0.0.1:{development.PORT}"});resp=conn.getresponse();resp.read();return resp.status
                     finally:conn.close()
                 self.assertEqual(get(),404);self.assertEqual(get("HEAD"),404)
                 control.manage(self.cfg,self.request("restore",a["objectSha256"],None))

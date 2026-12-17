@@ -1,3 +1,5 @@
+import {initialHomepageAttemptScope,readOwnedInitialBuildGeneration} from "@/lib/build/initialBuildGenerationAuthority";
+import {isZoeOperationUuid} from "@/lib/build/aiBillingOperationIdentity";
 import { buildZoeBuildWebAuthenticateUrl } from "@/lib/webAuthHandoff";
 import {
   notFound,
@@ -22,31 +24,36 @@ import {
 } from "@zoeskoul/platform-server/prisma";
 
 import ProjectBuilderShell from "./ProjectBuilderShell";
-import { canHydratePrivatePublishing } from "@/lib/build/privatePublishHydration";
-import { hasReactCommerceCapability } from "@/lib/build/reactCommerceCapability";
+import {projectThumbnailEnabled} from "@/lib/build/projectThumbnail";
+import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
+import { productionHostedUiAllowed } from "@/lib/build/hostedProductionPolicy";
+import { hasReactCommerceCapability,canConnectShopify } from "@/lib/build/reactCommerceCapability";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export default async function ZoeBuildWorkspacePage({
-  params,
+  params, searchParams,
 }: {
   params: Promise<{
     locale: string;
     buildProjectId: string;
   }>;
+  searchParams: Promise<{initialGeneration?:string|string[]}>;
 }) {
   const {
     locale,
     buildProjectId,
   } = await params;
+  const requested=(await searchParams).initialGeneration;
+  const requestedOperation=isZoeOperationUuid(requested)&&requested===requested.toLowerCase()?requested:null;
 
   const access =
     await loadCurrentBuildAccessSnapshot();
 
   if (!access.userId) {
     const callbackUrl =
-      `/${locale}/projects/${encodeURIComponent(buildProjectId)}`;
+      `/${locale}/projects/${encodeURIComponent(buildProjectId)}${requestedOperation?`?initialGeneration=${encodeURIComponent(requestedOperation)}`:""}`;
 
     redirect(
       buildZoeBuildWebAuthenticateUrl({
@@ -61,24 +68,27 @@ export default async function ZoeBuildWorkspacePage({
       access,
       buildProjectId,
       reader:
-        createPrismaBuildProjectReader(
-          prisma,
-        ),
+        createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
     });
 
   if (!project) notFound();
 
-  const initialDeployment =
-    await readLatestOwnedPublishedDeployment(
-      prisma,
-      {
-        ownerId:
-          access.userId,
+  // Direct editor entry must not require a visit to Projects or Billing to
+  // receive the normal monthly Free allowance. Keep manual editing available
+  // if the funding service is temporarily unavailable.
+  if (access.entitlements.length===0) {
+    try { await loadOrActivateV1FreeAccount(access.userId); }
+    catch { console.warn("[ZoeBuild workspace] Free allowance unavailable"); }
+  }
 
-        buildProjectId:
-          project.buildProjectId,
-      },
-    );
+  // Both are independently owner-scoped reads, after project authorization
+  // and Free allowance initialization. Avoid serializing their database I/O.
+  const [initialReceipt,initialDeployment]=await Promise.all([
+    (requestedOperation||(project.sourceVersion===0&&project.status==="draft"))&&project.stackId==="tanstack-start-v1"
+      ? readOwnedInitialBuildGeneration(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId},prisma) : null,
+    readLatestOwnedPublishedDeployment(prisma,{ownerId:access.userId,buildProjectId:project.buildProjectId}),
+  ]);
+  const initialGeneration=initialReceipt?.queued??initialReceipt?.retry??null;
 
   return (
     <ProjectBuilderShell
@@ -99,9 +109,14 @@ export default async function ZoeBuildWorkspacePage({
         language: project.language,
         workspace: project.workspace,
       }}
+      thumbnailsEnabled={projectThumbnailEnabled() && project.stackId==="tanstack-start-v1"}
       commerceEnabled={hasReactCommerceCapability(project)}
-      privateHydrationAllowed={canHydratePrivatePublishing(project,access.userId) || (process.env.NODE_ENV === "development" && process.env.VERCEL_ENV !== "production" && process.env.ZOEBUILD_PUBLISH_ENABLED === "0" && process.env.ZOEBUILD_HOSTED_PUBLISH_DEV === "1" && process.env.ZOEBUILD_HOSTED_FENCED_DEV === "1" && project.buildProjectId === "cmwvhcusk0002u0dlwhxh9uh2" && process.env.ZOEBUILD_HOSTED_FENCED_DEV_PROJECT === project.buildProjectId && !!access.userId && access.userId === process.env.ZOEBUILD_HOSTED_PUBLISH_DEV_OWNER) || (await import("@/lib/build/hostedProductionPolicy")).productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env)}
+      shopifyConnectable={canConnectShopify(project)}
+      privateHydrationAllowed={project.sourceVersion>0 && productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env)}
       initialDeployment={initialDeployment}
+      initialGeneration={initialGeneration}
+      initialHomepageAttemptScope={initialHomepageAttemptScope(access.userId)}
+      initialReceiptOperation={initialReceipt?.operationId??null}
     />
   );
 }

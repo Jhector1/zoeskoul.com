@@ -20,12 +20,15 @@ import {
   type BuildTemplateDefinition,
 } from "@zoeskoul/build-template-registry";
 import type { WorkspaceStateV2 } from "@zoeskoul/workspace-contracts";
+import { REGISTERED_FULLSTACK_MANIFEST } from "./registeredFullStackDependencyProfile";
+export { registeredFullStackLock, canonicalRegisteredFullStackManifest, REGISTERED_FULLSTACK_MANIFEST, REGISTERED_FULLSTACK_LOCK } from "./registeredFullStackDependencyProfile";
 import {
   PROJECT_DEPENDENCY_APPROVAL_PATH,
   assertNoUntrustedInstallControls,
   canonicalProjectDependencyManifest,
   verifyProjectDependencies,
 } from "./projectDependencyApproval";
+export { prepareSavedTanstackRuntimeCutover, CanonicalRuntimeCutoverError } from "./canonicalRuntimeCutover";
 export {
   sealProjectDependencies,
   canonicalProjectDependencyManifest,
@@ -123,8 +126,8 @@ export class BuildPreparationError extends Error {
 
 type WorkspaceNode = WorkspaceStateV2["nodes"][number];
 
-function requirePositiveSourceVersion(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
+function requirePositiveSourceVersion(value: number, allowUncommitted = false): number {
+  if (!Number.isSafeInteger(value) || value < (allowUncommitted ? 0 : 1)) {
     throw new BuildPreparationError(
       "BUILD_PREPARATION_INVALID",
       "ZoeBuild artifact preparation requires a positive source version.",
@@ -143,13 +146,13 @@ function requireSafeArtifactDefinition(
     );
   }
 
-  if (artifact.type === "worker-bundle") {
-    // Cloudflare Vite builds currently emit these two distinct outputs. This
+  if (artifact.type === "node-server-bundle") {
+    // Portable TanStack Vite builds emit these two distinct outputs. This
     // stage validates metadata only: executable bundle attestation and
     // tenant-scoped deployment must be performed by a future trusted adapter.
     if (artifact.outputPath !== "dist/server" ||
         artifact.assetsPath !== "dist/client" ||
-        artifact.entrypoint !== "index.js") {
+        artifact.entrypoint !== "server.js") {
       throw new BuildPreparationError(
         "BUILD_PREPARATION_INVALID",
         "Unsupported TanStack Start worker output contract.",
@@ -556,8 +559,9 @@ export function prepareBuildArtifactPlan(
     stack: BuildStackDefinition;
     template: BuildTemplateDefinition;
   }>,
+  allowUncommitted = false,
 ): BuildArtifactPreparationPlan {
-  const sourceVersion = requirePositiveSourceVersion(input.sourceVersion);
+  const sourceVersion = requirePositiveSourceVersion(input.sourceVersion, allowUncommitted);
 
   if (input.specification.stackId !== input.stack.id) {
     throw new BuildPreparationError(
@@ -602,6 +606,7 @@ export function prepareBuildArtifactPlan(
 
 export function prepareRegisteredBuildArtifactPlan(
   input: PrepareBuildArtifactInput,
+  allowUncommitted = false,
 ): BuildArtifactPreparationPlan {
   const stack = requireBuildStack(input.specification.stackId);
   const template = requireBuildTemplate(stack.templateId);
@@ -610,7 +615,7 @@ export function prepareRegisteredBuildArtifactPlan(
     ...input,
     stack,
     template,
-  });
+  }, allowUncommitted);
 }
 
 export type CreateDependencyLockBootstrapJobInput = Readonly<{
@@ -622,6 +627,7 @@ export type CreateDependencyLockBootstrapJobInput = Readonly<{
 
 export function createRegisteredDependencyLockBootstrapJob(
   input: CreateDependencyLockBootstrapJobInput,
+  allowUncommitted = false,
 ): DependencyLockBootstrapJobRequestV1 {
   const buildProjectId = typeof input.buildProjectId === "string" ? input.buildProjectId.trim() : "";
   if (!buildProjectId) {
@@ -636,7 +642,7 @@ export function createRegisteredDependencyLockBootstrapJob(
     workspace: input.workspace,
     sourceVersion: input.sourceVersion,
     buildProjectId,
-  });
+  }, allowUncommitted);
 
   if (
     plan.dependencyLock.state !== "bootstrap-required" ||
@@ -673,6 +679,7 @@ export type CreateProductionBuildJobInput = Readonly<{
 
 function prepareRegisteredProductionBuildSource(
   input: CreateProductionBuildJobInput,
+  allowUncommitted = false,
 ): ProductionBuildJobRequestV1 {
   const buildProjectId =
     typeof input.buildProjectId === "string"
@@ -695,7 +702,7 @@ function prepareRegisteredProductionBuildSource(
       sourceVersion:
         input.sourceVersion,
       buildProjectId,
-    });
+    }, allowUncommitted);
 
   if (
     !plan.buildReady ||
@@ -733,15 +740,15 @@ function prepareRegisteredProductionBuildSource(
     plan.buildCommand[1] !==
       "build" ||
     plan.artifact.type !==
-      "worker-bundle" ||
+      "node-server-bundle" ||
     plan.artifact.outputPath !==
       "dist/server" ||
     plan.artifact.assetsPath !==
       "dist/client" ||
     plan.artifact.entrypoint !==
-      "index.js" ||
+      "server.js" ||
     plan.deploymentAdapterId !==
-      "cloudflare-workers-v1"
+      "zoebuild-node-server-v1"
   ) {
     throw new BuildPreparationError(
       "BUILD_PREPARATION_INVALID",
@@ -828,16 +835,14 @@ export function createRegisteredDetachedProductionBuildJob(input: CreateProducti
 /** Server-owned Worker candidate preparation, using the same registered stack
  * and signed project dependency checks as the legacy build preparation. */
 export function createRegisteredWorkerVerificationJob(input: CreateProductionBuildJobInput): ProductionBuildJobRequestV1 {
-  if (process.env.ZOEBUILD_DETACHED_MEDIA_WORKER_ENABLED !== "true")
-    return createRegisteredProductionBuildJob(input);
-  const source = prepareRegisteredProductionBuildSource(input);
+  const source = prepareRegisteredProductionBuildSource(input, true);
   try {
-    if (!requiresDetachedWorkerTransport(source)) {
-      const parsed = parseTrustedBuildJobRequest(source);
+    if (!requiresDetachedWorkerTransport(source, true)) {
+      const parsed = parseTrustedBuildJobRequest(source, true);
       if (parsed.operation !== "production-build") throw new Error("Invalid operation");
       return parsed;
     }
-    const {request,binaryFiles} = splitDetachedTanstackBuildRequest(source);
+    const {request,binaryFiles} = splitDetachedTanstackBuildRequest(source, true);
     const {transport: _transport,binaryManifest: _manifest,...text} = request;
     return {...text,binaryFiles};
   } catch {
@@ -1048,6 +1053,8 @@ export function registeredStarterBootstrapFiles(input: Readonly<{
   const template = requireBuildTemplate(input.templateId);
   const roots = new Map(template.files.filter(file => !file.path.includes("/"))
     .map(file => [file.path, file.content]));
+  const fullStack = input.files.some(file => file.path === "package.json" && file.content === REGISTERED_FULLSTACK_MANIFEST);
+  if (fullStack) roots.set("package.json", REGISTERED_FULLSTACK_MANIFEST);
   const seen = new Set<string>();
   for (const file of input.files) {
     const pathname = file.path;
@@ -1056,10 +1063,13 @@ export function registeredStarterBootstrapFiles(input: Readonly<{
         parts.some(part => !part || part.startsWith("."))) return null;
     seen.add(pathname.toLowerCase());
     if (roots.has(pathname)) {
-      if (roots.get(pathname) !== file.content) return null;
+      // The full-stack profile admits authored compiler configuration, but
+      // these bytes are never sent to the resolver or shared install workspace.
+      if (roots.get(pathname) !== file.content && !(fullStack && (pathname === "vite.config.ts" || pathname === "tsconfig.json"))) return null;
       continue;
     }
-    if (parts.length < 2 || (parts[0] !== "src" && parts[0] !== "public") ||
+    if (fullStack && pathname === "prisma.config.ts") continue;
+    if (parts.length < 2 || (parts[0] !== "src" && parts[0] !== "public" && !(fullStack && parts[0] === "prisma")) ||
         parts.some(part => /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|node_modules)$/i.test(part))) return null;
   }
   const manifest = roots.get("package.json");
@@ -1084,7 +1094,7 @@ export function applyDependencyLockBootstrapExecution(input: Readonly<{
   execution: DependencyLockBootstrapExecutionResponseV1;
   nodeId: string;
   now: number;
-}>): WorkspaceStateV2 {
+}>, allowUncommitted = false): WorkspaceStateV2 {
   const buildProjectId =
     typeof input.buildProjectId === "string"
       ? input.buildProjectId.trim()
@@ -1098,7 +1108,7 @@ export function applyDependencyLockBootstrapExecution(input: Readonly<{
     );
   }
 
-  if (!Number.isSafeInteger(input.sourceVersion) || input.sourceVersion < 1) {
+  if (!Number.isSafeInteger(input.sourceVersion) || input.sourceVersion < (allowUncommitted ? 0 : 1)) {
     throw new BuildBootstrapOutputError(
       "Dependency-lock bootstrap requires a positive source version.",
     );

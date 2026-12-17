@@ -1,0 +1,23 @@
+.lines, .thumbnail {
+  display: grid;
+  gap: 6px;
+  width: min(100%, 200px);
+  margin-inline: auto;
+}
+.lines span, .thumbnail span {
+  display: block;
+  height: 8px;
+  border-radius: 5px;
+  background-color: var(--zb-skeleton-base, #e4e7eb);
+  background-image: linear-gradient(100deg, var(--zb-skeleton-base, #e4e7eb) 25%, var(--zb-skeleton-highlight, #d4d9df) 50%, var(--zb-skeleton-base, #e4e7eb) 75%);
+  background-size: 220% 100%;
+  animation: zbSkeletonShimmer 1.8s ease-in-out infinite;
+}
+.lines span:nth-child(2), .thumbnail span:nth-child(2) { width: 75%; }
+.lines span:nth-child(3), .thumbnail span:nth-child(3) { width: 48%; }
+.thumbnail { width: 65%; }
+.thumbnail span:first-child { height: clamp(24px, 6vw, 52px); }
+@keyframes zbSkeletonShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .lines span, .thumbnail span { animation: none; background: var(--zb-skeleton-base); }
+}

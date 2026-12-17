@@ -393,7 +393,7 @@ function decryptPayload(
 export function createBuildSecretStore(
   input:
     Readonly<{
-      prisma: PrismaClient;
+      prisma: Pick<PrismaClient, "buildSecret">;
       masterKey?:
         Uint8Array;
     }>,

@@ -285,3 +285,24 @@ describe(
     );
   },
 );
+
+
+describe("trusted dependency-backed Worker sandbox",()=>{
+  const lease={nodeModulesDir:`/workspaces/.zoebuild-preview-dependency-layers-v1/${"a".repeat(64)}/node_modules`,release:()=>{}};
+  const immutableImageId=`sha256:${"b".repeat(64)}`;
+  const input={workspaceDir:"/workspaces/build-test",command:["pnpm","exec","vite","build"],step:"build" as const};
+  it("uses the immutable runtime, readonly layer, and per-container scratch",()=>{
+    const o=buildProductionBuildContainerOptions({...input,dependencyLease:lease,immutableImageId});
+    const [uid,gid]=o.User.split(":");
+    expect(o.Image).toBe(immutableImageId);
+    expect(o.HostConfig.Binds).toEqual(["/workspaces/build-test:/workspace:rw",`${lease.nodeModulesDir}:/workspace/node_modules:ro`]);
+    expect(o.HostConfig.Tmpfs["/workspace/node_modules/.vite-temp"]).toBe(`rw,noexec,nosuid,nodev,size=16m,uid=${uid},gid=${gid},mode=0700`);
+    expect(o.HostConfig).toMatchObject({NetworkMode:"none",Privileged:false,ReadonlyRootfs:true});
+  });
+  it("refuses a mutable image, an install mount, or an out-of-store path",()=>{
+    expect(()=>buildProductionBuildContainerOptions({...input,dependencyLease:lease})).toThrow();
+    expect(()=>buildProductionBuildContainerOptions({...input,dependencyLease:lease,immutableImageId:"tag"})).toThrow();
+    expect(()=>buildProductionBuildContainerOptions({...input,step:"install",dependencyLease:lease,immutableImageId})).toThrow();
+    expect(()=>buildProductionBuildContainerOptions({...input,dependencyLease:{...lease,nodeModulesDir:"/outside/node_modules"},immutableImageId})).toThrow();
+  });
+});

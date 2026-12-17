@@ -5,7 +5,8 @@ import type { AdminAppAccess } from "@/app/AdminAccessGate";
 import { AdminLink } from "@/app/navigation";
 import { resolveAdminRoute } from "@/app/adminRoutes";
 import { adminRouteCenter, canOpenAdminRoute, getAdminNavigation } from "@/app/adminApplicationNavigation";
-import { AdminFeatureFlagsPage } from "@/features/platform/AdminFeatureFlagsPage";
+import { BuilderBillingPlansPage } from "@/features/platform/BuilderBillingPlansPage";
+import { AdminCapabilitiesPage } from "@/features/platform/AdminCapabilitiesPage";
 import { AdminApplicationsPage, ZoeBuildOverview, AdminHealthPage } from "@/features/platform/AdminApplicationsPage";
 import { CurriculumDraftsPage } from "@/features/curriculum/CurriculumDraftsPage";
 import { LearningVisibilityPage } from "@/features/curriculum/LearningVisibilityPage";
@@ -150,7 +151,8 @@ export function AdminShell(props: {
 
       <main className="admin-main">
         {route.kind === "zoebuild" ? <ZoeBuildOverview /> : null}
-        {route.kind === "zoebuild-flags" ? <AdminFeatureFlagsPage apiOrigin={props.apiOrigin} /> : null}
+        {route.kind === "zoebuild-billing" ? <BuilderBillingPlansPage apiOrigin={props.apiOrigin} /> : null}
+        {route.kind === "zoebuild-capabilities" ? <AdminCapabilitiesPage apiOrigin={props.apiOrigin} /> : null}
         {route.kind === "health" ? <AdminHealthPage key={route.scope} scope={route.scope} apiOrigin={props.apiOrigin} /> : null}
         {route.kind === "overview" ? (
           <AdminDashboard

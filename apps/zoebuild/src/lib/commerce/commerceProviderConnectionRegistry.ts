@@ -1,4 +1,5 @@
 import "server-only";
+import {disconnectSharedShopifyCommerceProject} from "./shopifySharedCommerceBinding";
 
 import type {
   PrismaClient,
@@ -283,12 +284,6 @@ registerCommerceProviderConnectionAdapter({
     );
   },
   async disconnect(client, input) {
-    return disconnectCommerceProviderEnvironment(client, {
-      buildProjectId: input.buildProjectId,
-      storeId: input.storeId,
-      provider: "shopify",
-      environment: input.environment,
-      secretStore: input.secretStore,
-    });
+    return disconnectSharedShopifyCommerceProject(client,{buildProjectId:input.buildProjectId,storeId:input.storeId,environment:input.environment});
   },
 });

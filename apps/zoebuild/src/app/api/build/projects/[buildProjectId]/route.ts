@@ -1,9 +1,9 @@
+import {parseProjectMetadataChange,updateOwnedProjectMetadata} from "@/lib/build/projectManagementMetadata";
 import { NextResponse } from "next/server";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
-import { deleteOwnedBuildProject, preflightOwnedBuildProjectDeletion, BuildProjectDeleteBlockedError } from "@/lib/build/deleteOwnedBuildProject";
-import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
-import { drainTrustedReactProjectPreviewsAtRunner, releaseTrustedReactProjectPreviewDrainAtRunner } from "@/lib/build/reactPreviewRunnerClient";
+import { BuildProjectDeleteBlockedError } from "@/lib/build/deleteOwnedBuildProject";
+import { requestOwnedProjectDeletion, readOwnedProjectDeletion } from "@/lib/build/projectDeletionCommand";
 
 import {
   BuildAccessError,
@@ -47,10 +47,14 @@ export async function GET(
   const { buildProjectId } = await ctx.params;
 
   try {
+    if(new URL(_req.url).searchParams.get("deletionStatus")==="1"){
+      const pending=await readOwnedProjectDeletion(prisma,access.userId,buildProjectId);
+      return pending?json(requestId,{ok:true,...pending}):json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+    }
     const project = await getBuildProjectCommand({
       access,
       buildProjectId,
-      reader: createPrismaBuildProjectReader(prisma),
+      reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
     });
 
     if (!project) {
@@ -94,6 +98,36 @@ export async function GET(
   }
 }
 
+/** Owner-only metadata edit; never modifies application source or storage. */
+export async function PATCH(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
+  const requestId=crypto.randomUUID();
+  if(!enforceSameOriginPost(req))return json(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+  try{
+    const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+    if(!access.userId)return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+    const {buildProjectId}=await ctx.params;
+    const limited=await rateLimit(`zoebuild-project-metadata:${access.userId}:${buildProjectId}`,{bucket:"zoebuild-project-metadata",limit:30,window:"1 h"}).catch(()=>null);
+    if(!limited)return json(requestId,{ok:false,code:"BUILD_SERVICE_UNAVAILABLE"},503);
+    if(!limited.ok)return json(requestId,{ok:false,code:"BUILD_RATE_LIMITED"},429);
+    const declared=req.headers.get("content-length");
+    if(declared!==null&&(!/^\d+$/.test(declared)||Number(declared)>16384))return json(requestId,{ok:false,code:"BUILD_METADATA_INVALID"},400);
+    let change:ReturnType<typeof parseProjectMetadataChange>=null;
+    // Bound streamed input independently of Content-Length.
+    const reader=req.body?.getReader();
+    if(!reader)return json(requestId,{ok:false,code:"BUILD_METADATA_INVALID"},400);
+    try{
+      let size=0;const chunks:Uint8Array[]=[];
+      while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16384)throw Error("too large");chunks.push(value);}
+      change=parseProjectMetadataChange(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    }catch{}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+    if(!change)return json(requestId,{ok:false,code:"BUILD_METADATA_INVALID"},400);
+    const state=await updateOwnedProjectMetadata(prisma,{ownerId:access.userId,buildProjectId,...change});
+    if(state==="not-found")return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+    if(state!=="updated")return json(requestId,{ok:false,code:state==="busy"?"BUILD_PROJECT_BUSY":"BUILD_METADATA_CONFLICT",message:state==="busy"?"Project work is active. Try again after it finishes.":"Project details changed. Refresh before editing again."},409);
+    return json(requestId,{ok:true,projectId:buildProjectId,...change.next});
+  }catch{return json(requestId,{ok:false,code:"BUILD_METADATA_UNAVAILABLE",message:"Project details could not be confirmed. Refresh before retrying."},503);}
+}
+
 /** Destructive owner action. Never accepts a project ID or authority from the request body. */
 export async function DELETE(
   req: Request,
@@ -108,7 +142,7 @@ export async function DELETE(
     return json(requestId, { ok: false, code: "BUILD_AUTH_REQUIRED" }, 401);
   }
   const { buildProjectId } = await ctx.params;
-  const limited = await rateLimit(`zoebuild-project-delete:${access.userId}`, {
+  const limited = await rateLimit(`zoebuild-project-delete:${access.userId}:${buildProjectId}`, {
     bucket: "zoebuild-project-delete", limit: 6, window: "1 h",
   }).catch(() => null);
   if (!limited) return json(requestId, { ok: false, code: "BUILD_SERVICE_UNAVAILABLE" }, 503);
@@ -129,38 +163,12 @@ export async function DELETE(
       typeof (payload as { confirmTitle?: unknown }).confirmTitle !== "string") {
     return json(requestId, { ok: false, code: "BUILD_DELETE_INVALID" }, 400);
   }
-  let drained: { drainId: string } | null = null;
-  let actorKey: string | null = null;
-  let deleted = false;
-  let stage: "preflight" | "runner" | "database" = "preflight";
   try {
-    // Verify project ownership AND confirmation before touching runner resources.
-    const owned = await getBuildProjectCommand({
-      access, buildProjectId, reader: createPrismaBuildProjectReader(prisma),
-    });
-    if (!owned) return json(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
-    if (owned.title !== (payload as { confirmTitle: string }).confirmTitle)
-      return json(requestId, { ok: false, code: "BUILD_DELETE_TITLE_MISMATCH" }, 409);
-
-    const deletionInput = {
-      ownerId: access.userId, buildProjectId,
-      expectedTitle: (payload as { confirmTitle: string }).confirmTitle,
-    };
-    // Blocked/connected projects must keep their currently usable previews.
-    // This is advisory: the final Serializable transaction repeats the check.
-    const preflight = await preflightOwnedBuildProjectDeletion(prisma, deletionInput);
-    if (preflight === "not-found") return json(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
-    if (preflight === "title-mismatch") return json(requestId, { ok: false, code: "BUILD_DELETE_TITLE_MISMATCH" }, 409);
-
-    stage = "runner";
-    actorKey = await requireRunnerActorKey(access.userId);
-    drained = await drainTrustedReactProjectPreviewsAtRunner({ actorKey, buildProjectId });
-    stage = "database";
-    const status = await deleteOwnedBuildProject(prisma, deletionInput);
-    if (status === "not-found") return json(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND" }, 404);
-    if (status === "title-mismatch") return json(requestId, { ok: false, code: "BUILD_DELETE_TITLE_MISMATCH" }, 409);
-    deleted = true;
-    return json(requestId, { ok: true, deleted: true });
+    const status=await requestOwnedProjectDeletion(prisma,{ownerId:access.userId,buildProjectId,
+      expectedTitle:(payload as {confirmTitle:string}).confirmTitle});
+    if(status==="not-found")return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+    if(status==="title-mismatch")return json(requestId,{ok:false,code:"BUILD_DELETE_TITLE_MISMATCH"},409);
+    return json(requestId,{ok:true,deleted:false,state:"retiring",message:"Deletion has been queued. You may close this page."},202);
   } catch (error) {
     if (error instanceof BuildProjectDeleteBlockedError) {
       const messages = {
@@ -171,27 +179,7 @@ export async function DELETE(
       } as const;
       return json(requestId, { ok: false, code: error.code, message: messages[error.code] }, 409);
     }
-    // Keep low-level transport, Prisma, secret and database details in server logs only.
-    console.error("[ZoeBuild project deletion] failed", { requestId, buildProjectId,
-      stage, kind: error instanceof Error ? error.name : "unknown", error });
-    const failure = stage === "runner"
-      ? { code: "BUILD_DELETE_RUNNER_UNAVAILABLE",
-          message: "Project deletion could not verify runner preview cleanup. Make sure the V12K12J3 runner service is deployed and reachable; no project was deleted." }
-      : stage === "database"
-      ? { code: "BUILD_DELETE_DATABASE_UNAVAILABLE",
-          message: "Project deletion was blocked by a database error after preview cleanup. Your project remains; check the server logs using the request ID." }
-      : { code: "BUILD_DELETE_PREFLIGHT_UNAVAILABLE",
-          message: "Project deletion could not verify database eligibility. Your project and its previews were left unchanged." };
-    return json(requestId, { ok: false, ...failure }, 503);
-  } finally {
-    // Keep the runner tombstone on success to stop in-flight stale preview requests.
-    // On a failed transaction, allow retries after releasing this exact drain lease.
-    if (!deleted && drained && actorKey) {
-      await releaseTrustedReactProjectPreviewDrainAtRunner({
-        actorKey, buildProjectId, drainId: drained.drainId,
-      }).catch(() => {
-        console.error("[ZoeBuild project deletion] preview drain release failed", { requestId, buildProjectId });
-      });
-    }
+    console.error("[ZoeBuild project deletion] admission failed", {requestId,buildProjectId,kind:error instanceof Error?error.name:"unknown"});
+    return json(requestId,{ok:false,code:"BUILD_DELETE_PREFLIGHT_UNAVAILABLE",message:"Deletion could not be confirmed. Refresh your projects to check its status before retrying."},503);
   }
 }

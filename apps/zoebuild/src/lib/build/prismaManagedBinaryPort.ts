@@ -23,7 +23,11 @@ import type { ManagedBinaryAtomicSourcePort } from "./managedBinaryCommit";
 import type { ManagedBinaryStoredSnapshot } from "./managedBinaryWorkspace";
 import {assertCommittedManagedBinaryIntents,generalManagedProjectEligible} from "./managedBinaryPrismaPolicy";
 import {managedVariantIdentity,assertManagedVariantCatalog,assertManagedVariantPins} from "./managedBinaryVariantPins";
+import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome,type ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
+import {initialOperationAuthorized,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
 import {activeSavedHistoryVersion} from "./activeSavedHistoryVersion";
+import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
+import {initialGeneratedProjectTitle} from "./initialGeneratedProjectTitle";
 
 // This is still an immutable source revision, not a user-visible saved version.
 export const MANAGED_DEPENDENCY_PREPARATION_NOTE = "ZoeBuild internal managed dependency preparation";
@@ -78,7 +82,7 @@ function assertStrippedWorkspace(
  */
 export function createPrismaManagedBinaryPort(
   client: PrismaClient,
-  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean}> = {},
+  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion}> = {},
 ): ManagedBinaryAtomicSourcePort<WorkspaceStateV2> {
   return {
     async commitOwnedRevision(prepared) {
@@ -86,18 +90,32 @@ export function createPrismaManagedBinaryPort(
       const revision = validateManagedBinaryRevision(
         prepared.revision, scope, prepared.sourceVersion,
       );
+      const initialPromotion = prepared.expectedBaseVersion === 0;
       if (!Number.isSafeInteger(prepared.expectedBaseVersion) ||
-          prepared.expectedBaseVersion < 1 ||
+          prepared.expectedBaseVersion < 0 ||
+          (initialPromotion && (!(options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion) || !options.agentCommit.executionId ||
+            options.internalDependencyPreparation || options.historicalRestoreVersion !== undefined)) ||
           prepared.sourceVersion !== prepared.expectedBaseVersion + 1) {
         return fail("MANAGED_DB_CAS_VERSION_INVALID");
       }
+      if(options.agentCommit){
+        assertAgentCommitScope(options.agentCommit,{...scope,baseVersion:prepared.expectedBaseVersion});
+        if(options.internalDependencyPreparation||options.historicalRestoreVersion!==undefined)return fail("MANAGED_DB_CAS_VERSION_INVALID");
+      }
+      if(options.imageReplacement && (initialPromotion||options.internalDependencyPreparation||options.historicalRestoreVersion!==undefined||!options.general||!options.allowCatalogVariants||options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
       const workspace = assertStrippedWorkspace(prepared.snapshot, revision, prepared.sourceVersion);
       return client.$transaction(async tx => {
+        if(options.agentCommit)await lockAgentCommitExecution(tx,options.agentCommit);
+        if(options.imageReplacement?.execution){
+          const {assertImageReplacementAdmission,assertImageReplacementExecution}=await import("./managedImageReplacementJournal");
+          assertImageReplacementAdmission(options.imageReplacement,scope,prepared.expectedBaseVersion,options.imageReplacement.execution);
+          await assertImageReplacementExecution(tx,scope,options.imageReplacement.execution);
+        }
         const project = await tx.buildProject.findFirst({
           where: {id: scope.buildProjectId, status: {not: "archived"},
             codeProject: {ownerId: scope.ownerId, archivedAt: null}},
           select: {id: true, stackId: true, codeProject: {select: {
-            id: true, ownerId: true, currentVersion: true, language: true,
+            id: true, ownerId: true, currentVersion: true, language: true, title: true,
             settings: true, meta: true, updatedAt: true, visibility:true, shareToken:true,
           }}},
         });
@@ -105,6 +123,14 @@ export function createPrismaManagedBinaryPort(
         if (options.general && !generalManagedProjectEligible(project)) return fail("MANAGED_DB_PROJECT_SCOPE_INVALID");
         if (project.codeProject.currentVersion !== prepared.expectedBaseVersion) {
           return {kind: "conflict" as const};
+        }
+        if (initialPromotion) {
+          // The same verified transaction locks execution/evidence above. Do not
+          // invent or overwrite an existing saved revision for this first commit.
+          const initial = await tx.codeProject.findFirst({where:initialWorkspaceWhere({...scope,codeProjectId:project.codeProject.id}),
+            select:{creationRequestKey:true}});
+          if (!initial || !options.agentCommit || !await initialOperationAuthorized(tx,{...scope,operationId:options.agentCommit.operationId},initial.creationRequestKey))
+            return fail("MANAGED_DB_INITIAL_PROMOTION_SCOPE_INVALID");
         }
         if (workspace.language !== project.codeProject.language) {
           return fail("MANAGED_DB_LANGUAGE_MISMATCH");
@@ -130,6 +156,20 @@ export function createPrismaManagedBinaryPort(
           source:{visibility:"private",state:"ready"},
         }}) : [];
         const pins = assertManagedVariantCatalog(revision, catalogRows);
+        if(options.imageReplacement){
+          const prior=await tx.buildManagedBinaryRevision.findUnique({where:{buildProjectId_sourceVersion:{buildProjectId:scope.buildProjectId,sourceVersion:prepared.expectedBaseVersion}}});
+          const previous=await tx.codeProjectRevision.findUnique({where:{projectId_version:{projectId:project.codeProject.id,version:prepared.expectedBaseVersion}},select:{snapshot:true,meta:true}});
+          const head=await tx.codeProject.findFirst({where:{id:project.codeProject.id,ownerId:scope.ownerId,archivedAt:null,currentVersion:prepared.expectedBaseVersion},select:{workspace:true}});
+          if(prior?.ownerId!==scope.ownerId||!previous||!head||!isDeepStrictEqual(previous.snapshot,head.workspace)||!Object.hasOwn(record(previous.meta),"managedBinaryRevisionDigest"))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          const previousRevision=validateManagedBinaryRevision(prior.manifest as unknown as ManagedBinaryRevision,scope,prepared.expectedBaseVersion);
+          if(record(previous.meta).managedBinaryRevisionDigest!==digest(previousRevision))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          const previousPins=await tx.buildManagedBinaryVariantPin.findMany({where:{...scope,sourceVersion:prepared.expectedBaseVersion}});
+          assertManagedVariantPins(previousRevision,previousPins);
+          const {assertManagedImageReplacementDelta}=await import("./managedImageReplacementPromotion");
+          assertManagedImageReplacementDelta({scope,baseVersion:prepared.expectedBaseVersion,previous:previousRevision,next:revision,before:previous.snapshot as unknown as WorkspaceStateV2,after:workspace,promotion:options.imageReplacement});
+          if(newIds.length)return fail("MANAGED_REPLACEMENT_PROMOTION_DELTA_INVALID");
+        }
+
         let preparedMeta: Prisma.InputJsonValue | undefined;
         const restoreVersion = options.historicalRestoreVersion;
         if (restoreVersion !== undefined) {
@@ -185,12 +225,21 @@ export function createPrismaManagedBinaryPort(
           workspace,
           settings: project.codeProject.settings ?? null,
         });
+        // The verified source identity may replace only the initial placeholder.
+        // Keep the metadata write in the same owner/version-fenced transaction.
+        const site = initialPromotion && project.codeProject.title === "New project"
+          ? workspace.nodes.find(node => node.kind === "file" && !node.binary && pathOf(workspace.nodes, node.id) === "src/data/site.ts")
+          : undefined;
+        const title = initialGeneratedProjectTitle({baseVersion:prepared.expectedBaseVersion,
+          currentTitle:project.codeProject.title, siteSource:site?.kind === "file" ? site.content : undefined});
         // Even a pure image replacement changes the revision's manifest, so
         // increment sourceVersion without depending on stripped-JSON equality.
         const updated = await tx.codeProject.updateMany({
           where: {id: project.codeProject.id, ownerId: scope.ownerId,
-            archivedAt: null, currentVersion: prepared.expectedBaseVersion},
+            archivedAt: null, currentVersion: prepared.expectedBaseVersion,
+            ...(title === undefined ? {} : {title: project.codeProject.title})},
           data: {currentVersion: prepared.sourceVersion,
+            ...(title === undefined ? {} : {title}),
             workspace: json(workspace), workspaceHash,
             entryPath, activePath, lastOpenedAt: new Date(),
             ...(preparedMeta === undefined ? {} : {meta: preparedMeta})},
@@ -202,11 +251,12 @@ export function createPrismaManagedBinaryPort(
           workspaceHash,
           snapshot: json(workspace),
           settings: project.codeProject.settings ?? Prisma.JsonNull,
-          note: restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
+          note: initialPromotion ? "ZoeBuild first verified application" : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
           meta: json({
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             managedBinaryRevisionDigest: digest(revision),
+            ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id}}:{}),
           }),
           createdById: scope.ownerId,
         }});
@@ -228,6 +278,15 @@ export function createPrismaManagedBinaryPort(
           });
           if (marked.count !== 1) return fail("MANAGED_DB_ASSET_INTENT_CONFLICT");
         }
+        if(options.imageReplacement){
+          const {promoteManagedImageOrganization}=await import("./managedImageReplacementOrganization");
+          await promoteManagedImageOrganization(tx,scope,options.imageReplacement);
+          if(options.imageReplacement.execution){
+            const {finishImageReplacementInTransaction}=await import("./managedImageReplacementJournal");
+            await finishImageReplacementInTransaction(tx,scope,options.imageReplacement.execution);
+          }
+        }
+        if(options.agentCommit)await recordAgentCommitOutcome(tx,options.agentCommit,prepared.sourceVersion);
         return {kind: "committed" as const, sourceVersion: prepared.sourceVersion};
       }, {isolationLevel: Prisma.TransactionIsolationLevel.Serializable});
     },

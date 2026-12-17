@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { useTheme } from "next-themes";
+import { useResolvedAppTheme } from "@zoeskoul/preferences/react";
 import {
     Code2,
     Database,
@@ -50,7 +50,7 @@ function pill(tone: "good" | "warn" | "neutral", text: string) {
 
 export default function SandboxChooserClient({ locale }: { locale: string }) {
     const router = useRouter();
-    const { resolvedTheme } = useTheme();
+    const resolvedTheme = useResolvedAppTheme();
 
     const [q, setQ] = React.useState("");
     const [lastSlug, setLastSlug] = React.useState<SandboxSlug | null>(null);

@@ -1,58 +1,86 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const mocks = vi.hoisted(() => ({
   websiteOrigin: "http://localhost:3000",
-  zoebuildOrigin: "https://dev-build.zoeskoul.com",
+  zoebuildOrigin: "https://zoebuild-editor.localhost",
 }));
 vi.mock("@/lib/auth/buildHandoff", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/auth/buildHandoff")>();
-  return {
-    ...actual,
-    requireHandoffOrigins: () => ({
-      websiteOrigin: mocks.websiteOrigin,
-      zoebuildOrigin: mocks.zoebuildOrigin,
-    }),
-  };
+  return { ...actual, requireHandoffOrigins: () => ({ ...mocks }) };
 });
 import { GET } from "./route";
 
-describe("V12J.12D canonical __Host handoff origin", () => {
-  it("moves a localhost sign-in to the fixed canonical origin before setting a verifier cookie", async () => {
-    const url = "http://localhost:3004/api/auth/handoff/start?returnTo=%2Fen%2Fprojects%2Fabc&locale=en";
-    const res = await GET(new NextRequest(url));
-    expect(res.status).toBe(303);
-    const destination = new URL(res.headers.get("location")!);
-    expect(destination.origin).toBe(mocks.zoebuildOrigin);
-    expect(destination.pathname).toBe("/api/auth/handoff/start");
-    expect(destination.searchParams.get("returnTo")).toBe("/en/projects/abc");
+const headers = {
+  host: "zoebuild-editor.localhost",
+  "x-forwarded-host": "zoebuild-editor.localhost",
+  "x-forwarded-proto": "https",
+};
+const path = "/api/auth/handoff/start?returnTo=%2Fen%2Fprojects%2Fabc&locale=en";
+afterEach(() => {
+  vi.unstubAllEnvs();
+  mocks.zoebuildOrigin = "https://zoebuild-editor.localhost";
+});
+
+describe("canonical native HTTPS handoff in development", () => {
+  it.each(["https://localhost:3004", "http://127.0.0.1:3004", "https://zoebuild-editor.localhost"])(
+    "uses the fixed Web login authority with internal request origin %s", async (origin) => {
+      vi.stubEnv("NODE_ENV", "development");
+      const res = await GET(new NextRequest(origin + path, { headers }));
+      expect(res.status).toBe(303);
+      const destination = new URL(res.headers.get("location")!);
+      expect(destination.origin).toBe(mocks.websiteOrigin);
+      expect(destination.pathname).toBe("/en/authenticate");
+      const issuer = new URL(destination.searchParams.get("callbackUrl")!);
+      expect(issuer.origin).toBe(mocks.websiteOrigin);
+      expect(issuer.pathname).toBe("/api/auth/build-handoff/issue");
+      expect(issuer.searchParams.get("returnTo")).toBe("/en/projects/abc");
+      expect(issuer.searchParams.get("state")).toMatch(/^[a-f0-9]{64}$/);
+      const cookie = res.headers.get("set-cookie")!;
+      expect(cookie).toContain("__Host-zoebuild-handoff=");
+      expect(cookie).toMatch(/;\s*HttpOnly/i);
+      expect(cookie).toMatch(/;\s*Secure/i);
+      expect(cookie).toMatch(/;\s*SameSite=Lax/i);
+      expect(cookie).toMatch(/;\s*Path=\//i);
+      expect(cookie).not.toMatch(/;\s*Domain=/i);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    });
+  it.each([
+    { ...headers, host: "evil.example" },
+    { ...headers, host: "localhost:3004" },
+    { ...headers, "x-forwarded-proto": "http" },
+    { ...headers, "x-forwarded-proto": "https,http" },
+    { ...headers, "x-forwarded-host": "evil.example" },
+    { ...headers, "x-forwarded-host": "zoebuild-editor.localhost,evil.example" },
+    { host: headers.host },
+    { "x-forwarded-host": headers.host, "x-forwarded-proto": "https" },
+  ])("fails closed without relocation or verifier for invalid ingress", async (invalid) => {
+    vi.stubEnv("NODE_ENV", "development");
+    const h = new Headers();
+    for (const [name, value] of Object.entries(invalid)) {
+      if (typeof value === "string") h.set(name, value);
+    }
+    const res = await GET(new NextRequest(mocks.zoebuildOrigin + path, { headers: h }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
-  it("issues verifier only when request origin matches the callback host", async () => {
-    const res = await GET(new NextRequest("https://dev-build.zoeskoul.com/api/auth/handoff/start?returnTo=%2Fen%2Fprojects"));
-    expect(res.status).toBe(303);
-    const url = new URL(res.headers.get("location")!);
-    expect(url.origin).toBe(mocks.websiteOrigin);
-    expect(url.pathname).toBe("/en/authenticate");
-    expect(res.headers.get("set-cookie")).toContain("__Host-zoebuild-handoff=");
-    expect(res.headers.get("set-cookie")).toContain("HttpOnly");
-    expect(res.headers.get("set-cookie")).toContain("Secure");
-  });
-  it("works without canonicalization when local browser and callback both use localhost", async () => {
-    const old=mocks.zoebuildOrigin;
-    mocks.zoebuildOrigin="http://localhost:3004";
-    try {
-      const res = await GET(new NextRequest("http://localhost:3004/api/auth/handoff/start"));
-      expect(res.status).toBe(303);
-      expect(res.headers.get("set-cookie")).toContain("__Host-zoebuild-handoff=");
-      expect(new URL(res.headers.get("location")!).origin).toBe(mocks.websiteOrigin);
-    } finally {mocks.zoebuildOrigin=old;}
+  it("retires the obsolete HTTP builder handoff", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    mocks.zoebuildOrigin = "http://localhost:3004";
+    const res = await GET(new NextRequest(mocks.zoebuildOrigin + path, {
+      headers: { host: "localhost:3004", "x-forwarded-proto": "http" },
+    }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.get("set-cookie")).toBeNull();
   });
   it("does not honor an untrusted external return path", async () => {
-    const res = await GET(new NextRequest("http://localhost:3004/api/auth/handoff/start?returnTo=https%3A%2F%2Fevil.example"));
-    const target=new URL(res.headers.get("location")!);
-    expect(target.origin).toBe(mocks.zoebuildOrigin);
-    expect(target.searchParams.get("returnTo")).toBe("/en/projects");
+    const res = await GET(new NextRequest(mocks.zoebuildOrigin +
+      "/api/auth/handoff/start?returnTo=https%3A%2F%2Fevil.example", { headers }));
+    const target = new URL(res.headers.get("location")!);
+    const issuer = new URL(target.searchParams.get("callbackUrl")!);
+    expect(issuer.searchParams.get("returnTo")).toBe("/en/projects");
   });
 });

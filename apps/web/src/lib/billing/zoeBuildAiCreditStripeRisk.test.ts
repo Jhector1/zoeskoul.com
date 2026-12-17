@@ -17,6 +17,7 @@ function scenario(opts:{type?:string;ref?:Record<string,unknown>;disp?:Record<st
   const deps={retrieveRefund:vi.fn(async()=>({...refund,...opts.ref})),
     retrieveDispute:vi.fn(async()=>({...dispute,...opts.disp})),
     retrieveCharge:vi.fn(async()=>({...charge,...opts.charge})),
+    recordPaymentRisk:vi.fn(async()=>({created:true})),
     findFundingLot:vi.fn(async()=>opts.funded===false?null:{userId:"server-owner"}),
     freezeRisk} as ZoeBuildStripeRiskDeps;
   return {event,deps,freezeRisk};
@@ -55,11 +56,29 @@ describe("E16C5B1 verified Stripe risk quarantine",()=>{
       .toEqual({kind:"not_zoebuild"});
     expect(x.freezeRisk).not.toHaveBeenCalled();
   });
+  it("records verified risk before lot lookup even when no lot exists",async()=>{
+    const x=scenario({funded:false});
+    const order:string[]=[];
+    vi.mocked(x.deps.recordPaymentRisk).mockImplementation(async()=>{order.push("record");});
+    vi.mocked(x.deps.findFundingLot).mockImplementation(async()=>{order.push("lookup");return null;});
+    expect(await reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps})).toEqual({kind:"not_zoebuild"});
+    expect(order).toEqual(["record","lookup"]);
+    expect(x.deps.recordPaymentRisk).toHaveBeenCalledWith({paymentIntentId:"pi_test",chargeId:"ch_test",stripeEventId:"evt_test",kind:"refund"});
+    expect(x.freezeRisk).not.toHaveBeenCalled();
+  });
+  it("retries rather than proceeding when the durable risk write fails",async()=>{
+    const x=scenario({funded:false});
+    vi.mocked(x.deps.recordPaymentRisk).mockRejectedValueOnce(Error("DATABASE_UNAVAILABLE"));
+    await expect(reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps})).rejects.toThrow("DATABASE_UNAVAILABLE");
+    expect(x.deps.findFundingLot).not.toHaveBeenCalled();
+    expect(x.freezeRisk).not.toHaveBeenCalled();
+  });
   it("does not freeze a failed refund if current charge has not been refunded",async()=>{
     const x=scenario({type:"refund.failed",ref:{status:"failed"},charge:{amountRefunded:0}});
     expect(await reconcileZoeBuildStripeRiskEvent({event:x.event,deps:x.deps}))
       .toEqual({kind:"no_current_risk"});
     expect(x.freezeRisk).not.toHaveBeenCalled();
+    expect(x.deps.recordPaymentRisk).not.toHaveBeenCalled();
   });
   it("refuses altered refund linkage instead of trusting the event snapshot",async()=>{
     for(const ref of [{id:"re_other"},{chargeId:"bad"},{amount:-1}]){

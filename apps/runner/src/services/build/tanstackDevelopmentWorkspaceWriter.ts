@@ -33,13 +33,10 @@ export async function applySuspendedTanstackDevelopmentSource(input: Readonly<{
 }>): Promise<void> {
   // Detached sources may contain unchanged public video and more than 5 MiB
   // in aggregate. Mutation permissions and per-update byte limits are unchanged.
-  const detachedInventory = isResolvedDetachedTanstackSource(input.next) &&
-    process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED === "true" &&
-    process.env.ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED === "true" &&
-    process.env.ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED === "true";
+  const detachedInventory=isResolvedDetachedTanstackSource(input.next);
   const changes = validateChanges(input.changedPaths, input.next.files,
     input.next.binaryFiles ?? [],
-    process.env.ZOEBUILD_DEVELOPMENT_PREVIEW_BINARY_HMR_ENABLED === "true",detachedInventory);
+    true,detachedInventory);
   const imagePaths = input.changedPaths.filter(candidate =>
     isTanstackLiveBinaryPath(candidate) || tanstackLiveRootImageMimeType(candidate) !== null);
   if (imagePaths.length && !input.previous)

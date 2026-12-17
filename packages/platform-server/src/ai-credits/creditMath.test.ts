@@ -33,6 +33,14 @@ describe("deterministic AI credit accounting", () => {
       { lotId: "s2", units: 50n }, { lotId: "s1", units: 100n }, { lotId: "p", units: 30n },
     ]);
   });
+  it("spends the monthly Free allowance before verified purchased credits", () => {
+    const lots = [
+      {id:"p",kind:"purchased" as const,availableUnits:30000n,expiresAt:null,createdAt:now},
+      {id:"f",kind:"free_monthly" as const,availableUnits:50000n,expiresAt:new Date("2026-11-01"),createdAt:now},
+    ];
+    expect(allocateAiCreditUnits(lots,60000n,now)).toEqual([{lotId:"f",units:50000n},{lotId:"p",units:10000n}]);
+    expect(allocateAiCreditUnits(lots,20000n,new Date("2026-11-02"))).toEqual([{lotId:"p",units:20000n}]);
+  });
   it("never reserves expired, empty, or insufficient credit lots", () => {
     const slots = [
       { id: "expired", kind: "subscription" as const, availableUnits: 100n,

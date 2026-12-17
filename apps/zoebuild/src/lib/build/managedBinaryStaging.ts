@@ -10,7 +10,7 @@
 import {
   planNextManagedBinaryRevision,
   validateManagedBinaryPath,
-  validateManagedBinaryRevision,
+  validateManagedBinaryPrevious,
   validateServerVerifiedBinaryAsset,
   ManagedBinaryRevisionError,
   type ManagedBinaryRevision,
@@ -153,7 +153,7 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
   /** Called immediately for every newly staged R2 object, including when a subsequent stage fails. */
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
 }>): Promise<ManagedBinaryStagingResult> {
-  const previous=validateManagedBinaryRevision(input.previous,input.scope,input.baseVersion);
+  const previous=validateManagedBinaryPrevious(input.previous,input.scope,input.baseVersion);
   const prior=new Map(previous.bindings.map(binding=>[binding.nodeId,binding]));
   const selected=new Map<string,ServerVerifiedBinaryAsset>();
   if ((input.verifiedVariants?.length ?? 0)>MAX_FILES) fail("MANAGED_BINARY_FILE_LIMIT");

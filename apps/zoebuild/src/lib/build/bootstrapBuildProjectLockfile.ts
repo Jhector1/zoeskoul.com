@@ -18,9 +18,13 @@ import {
   applyDependencyLockBootstrapExecution,
   createRegisteredDependencyLockBootstrapJob,
   sealProjectDependencies,
+  verifyProjectDependencies,
   canonicalProjectDependencyManifest,
   PROJECT_DEPENDENCY_APPROVAL_PATH,
+  prepareSavedTanstackRuntimeCutover, CanonicalRuntimeCutoverError,
 } from "@zoeskoul/build-preparation";
+
+import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 
 export type BuildDependencyLockExecutor = (input: Readonly<{
   actorKey: string;
@@ -45,51 +49,22 @@ export type BuildDependencyLockBootstrapResult = Readonly<{
   source: BuildSourceSavePersistenceResult;
 }>;
 
-export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
-  access: BuildAccessSnapshot;
-  buildProjectId: string;
-  actorKey: string;
-  reader: BuildProjectReadPort;
-  writer: BuildProjectSourceWritePort;
-  execute: BuildDependencyLockExecutor;
-  nodeId: string;
-  now: number;
-  /** Set only after explicit owner approval. Allows regeneration of an existing lock. */
-  reconcileExisting?: boolean;
-  expectedSourceVersion?: number;
-  /** Exact pinned, reviewed package choices. No arbitrary source files or commands. */
-  desiredDependencies?: Readonly<{
-    dependencies: Readonly<Record<string, string>>;
-    devDependencies: Readonly<Record<string, string>>;
-  }>;
-  approvalSecret?: string;
-}>): Promise<BuildDependencyLockBootstrapResult | null> {
-  const project = await getBuildProjectCommand({
-    access: input.access,
-    buildProjectId: input.buildProjectId,
-    reader: input.reader,
-  });
+type OwnedProject = NonNullable<Awaited<ReturnType<BuildProjectReadPort["getOwnedBuildProject"]>>>;
+type LockPreparationInput = Pick<Parameters<typeof bootstrapOwnedBuildProjectDependencyLock>[0],
+  "actorKey"|"execute"|"nodeId"|"now"|"reconcileExisting"|"desiredDependencies"|"approvalSecret">;
 
-  if (!project) return null;
-
-  if (!project.specification) {
-    throw new BuildPreparationError(
-      "BUILD_PREPARATION_INVALID",
-      "Project specification is unavailable.",
-    );
-  }
-
-  if (input.reconcileExisting || input.desiredDependencies) {
-    if (input.expectedSourceVersion !== project.sourceVersion) {
-      throw new BuildPreparationError(
-        "BUILD_PREPARATION_INVALID",
-        "Dependency approval requires the current saved source version.",
-      );
-    }
-  }
-
+/** Shared private preparation boundary. Only the owner-approved saved-source
+ * caller below persists. The standalone checkpoint caller returns a draft. */
+export async function prepareDependencyLockWorkspace(project:OwnedProject,
+  sourceWorkspace:WorkspaceStateV2,input:LockPreparationInput & Readonly<{
+    /** Authenticated private checkpoint result, never an HTTP input. Rebuild
+     * through the same canonical lock output transform without new Runner IO. */
+    retainedLock?:Readonly<{lockfile:string;approval:string}>;
+    allowUncommitted?: true;
+  }>):Promise<WorkspaceStateV2> {
+  if (!project.specification) throw new BuildPreparationError("BUILD_PREPARATION_INVALID", "Project specification is unavailable.");
   const secret = input.approvalSecret ?? process.env.ZOEBUILD_DEPENDENCY_APPROVAL_SECRET ?? "";
-  const rootFile = (name: string) => project.workspace.nodes.find(
+  const rootFile = (name: string) => sourceWorkspace.nodes.find(
     (node) => node.kind === "file" && node.parentId === null && node.name === name,
   );
   const packageNode = rootFile("package.json");
@@ -124,16 +99,16 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
   });
 
   const preparedWorkspace = {
-    ...project.workspace,
+    ...sourceWorkspace,
     // The old lock node is being regenerated with a new id; keep tab and
     // active-path references valid across the single canonical source save.
-    openTabs: project.workspace.openTabs.filter((id) => id !== oldLockNode?.id),
-    activeFileId: project.workspace.activeFileId === oldLockNode?.id
-      ? packageNode.id : project.workspace.activeFileId,
-    entryFileId: project.workspace.entryFileId === oldLockNode?.id
-      ? packageNode.id : project.workspace.entryFileId,
+    openTabs: sourceWorkspace.openTabs.filter((id) => id !== oldLockNode?.id),
+    activeFileId: sourceWorkspace.activeFileId === oldLockNode?.id
+      ? packageNode.id : sourceWorkspace.activeFileId,
+    entryFileId: sourceWorkspace.entryFileId === oldLockNode?.id
+      ? packageNode.id : sourceWorkspace.entryFileId,
     nodes: [
-      ...project.workspace.nodes.filter((node) =>
+      ...sourceWorkspace.nodes.filter((node) =>
         node.id !== packageNode.id &&
         node.id !== approvalNode?.id &&
         !(node.kind === "file" && node.parentId === null && node.name === "pnpm-lock.yaml"),
@@ -156,11 +131,16 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
     specification: project.specification,
     workspace: preparedWorkspace,
     sourceVersion: project.sourceVersion,
-  });
+  }, input.allowUncommitted === true);
 
   let execution: DependencyLockBootstrapExecutionResponseV1;
   try {
-    execution = await input.execute({
+    if(input.retainedLock){
+      verifyProjectDependencies({projectId:project.buildProjectId,packageJson:packageContent,lockfile:input.retainedLock.lockfile,approval:input.retainedLock.approval,secret});
+      // This is the existing pure output transformation, not a new Runner
+      // receipt or dispatch. Only previously authenticated exact bytes enter it.
+      execution={ok:true,result:{protocolVersion:job.protocolVersion,operation:"dependency-lock-bootstrap",buildProjectId:job.buildProjectId,sourceVersion:job.sourceVersion,output:{path:"pnpm-lock.yaml",content:input.retainedLock.lockfile}}};
+    }else execution = await input.execute({
       actorKey: input.actorKey,
       request: job,
     });
@@ -178,7 +158,7 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
     execution,
     nodeId: input.nodeId,
     now: input.now,
-  });
+  }, input.allowUncommitted === true);
 
   const lockfile = workspace.nodes.find(
     (node) => node.kind === "file" && node.parentId === null && node.name === "pnpm-lock.yaml",
@@ -187,7 +167,7 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
     throw new BuildBootstrapOutputError("Dependency bootstrap did not produce a lockfile.");
   }
   const oldLockTabIndex = oldLockNode
-    ? project.workspace.openTabs.indexOf(oldLockNode.id) : -1;
+    ? sourceWorkspace.openTabs.indexOf(oldLockNode.id) : -1;
   const updatedTabs = [...workspace.openTabs];
   if (oldLockTabIndex !== -1) {
     updatedTabs.splice(Math.min(oldLockTabIndex, updatedTabs.length), 0, lockfile.id);
@@ -195,7 +175,7 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
   const sealedWorkspace = {
     ...workspace,
     openTabs: updatedTabs,
-    activeFileId: project.workspace.activeFileId === oldLockNode?.id
+    activeFileId: sourceWorkspace.activeFileId === oldLockNode?.id
       ? lockfile.id : workspace.activeFileId,
     nodes: workspace.nodes.map((node) => node.id === approvalId && node.kind === "file"
       ? {
@@ -210,6 +190,78 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
       }
       : node),
   };
+
+  if(input.retainedLock){
+    const final=sealedWorkspace.nodes.find(n=>n.id===approvalId&&n.kind==="file");
+    if(!final||final.kind!=="file"||final.content!==input.retainedLock.approval)throw new BuildPreparationError("BUILD_PREPARATION_INVALID","Retained dependency approval changed.");
+  }
+  return sealedWorkspace;
+}
+
+export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
+  access: BuildAccessSnapshot;
+  buildProjectId: string;
+  actorKey: string;
+  reader: BuildProjectReadPort;
+  writer: BuildProjectSourceWritePort;
+  execute: BuildDependencyLockExecutor;
+  nodeId: string;
+  now: number;
+  /** Set only after explicit owner approval. Allows regeneration of an existing lock. */
+  reconcileExisting?: boolean;
+  expectedSourceVersion?: number;
+  /** Exact pinned, reviewed package choices. No arbitrary source files or commands. */
+  desiredDependencies?: Readonly<{
+    dependencies: Readonly<Record<string, string>>;
+    devDependencies: Readonly<Record<string, string>>;
+  }>;
+  approvalSecret?: string;
+  /** Server-selected explicit owner migration, never automatic preview repair. */
+  canonicalRuntimeCutover?: Readonly<{
+    verify(input: {workspace: WorkspaceStateV2; specification: NonNullable<Awaited<ReturnType<BuildProjectReadPort["getOwnedBuildProject"]>>>["specification"]; sourceVersion: number; buildProjectId: string; actorKey: string}): Promise<boolean>;
+  }>;
+}>): Promise<BuildDependencyLockBootstrapResult | null> {
+  const project = await getBuildProjectCommand({
+    access: input.access,
+    buildProjectId: input.buildProjectId,
+    reader: input.reader,
+  });
+
+  if (!project) return null;
+
+  if (!project.specification) {
+    throw new BuildPreparationError(
+      "BUILD_PREPARATION_INVALID",
+      "Project specification is unavailable.",
+    );
+  }
+
+  if (input.reconcileExisting || input.desiredDependencies || input.canonicalRuntimeCutover) {
+    if (input.expectedSourceVersion !== project.sourceVersion) {
+      throw new BuildPreparationError(
+        "BUILD_PREPARATION_INVALID",
+        "Dependency approval requires the current saved source version.",
+      );
+    }
+  }
+
+  let sourceWorkspace = project.workspace;
+  if (input.canonicalRuntimeCutover) {
+    if (!input.reconcileExisting || input.desiredDependencies || project.status === "archived" || project.stackId !== "tanstack-start-v1" || project.specification.stackId !== "tanstack-start-v1") {
+      throw new BuildPreparationError("BUILD_PREPARATION_INVALID", "Runtime cutover requires explicit approval of the current TanStack revision.");
+    }
+    try { sourceWorkspace = prepareSavedTanstackRuntimeCutover(project.workspace, input.now); }
+    catch (error) {
+      if (error instanceof CanonicalRuntimeCutoverError) throw new BuildPreparationError("BUILD_PREPARATION_INVALID", error.message);
+      throw error;
+    }
+  }
+  const sealedWorkspace = await prepareDependencyLockWorkspace(project, sourceWorkspace, input);
+
+  if (input.canonicalRuntimeCutover && await input.canonicalRuntimeCutover.verify({workspace:sealedWorkspace,
+      specification:project.specification,sourceVersion:project.sourceVersion,buildProjectId:project.buildProjectId,actorKey:input.actorKey}) !== true) {
+    throw new BuildPreparationError("BUILD_PREPARATION_INVALID", "The portable application did not pass trusted runtime verification. Your saved revision is unchanged.");
+  }
 
   // This baseVersion is deliberately the version sent to the runner. If the
   // user edits source while package resolution is running, the canonical
@@ -233,6 +285,7 @@ export async function bootstrapOwnedBuildProjectDependencyLock(input: Readonly<{
     source,
   };
 }
+
 
 export {
   BuildBootstrapOutputError,

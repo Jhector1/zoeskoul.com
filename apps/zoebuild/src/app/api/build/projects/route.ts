@@ -1,15 +1,15 @@
+import {readGenerationAuthority} from "@zoeskoul/db/zoe-generation-authority";
+import {generationSessionHash} from "@/lib/build/zoeDurableGenerationGrant";
+import {initialHomepageAttemptScope} from "@/lib/build/initialBuildGenerationAuthority";
 import { NextResponse } from "next/server";
 
 import {
   BuildAccessError,
-  BuildProjectDefinitionError,
-  BuildSpecificationError,
-  createBuildProjectCommand,
   listBuildProjectsCommand,
-  parseProjectSpecification,
 } from "@zoeskoul/build-application";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
-import { createPrismaBuildProjectPersistence } from "@/lib/build/createBuildProject";
+import { createInitialBuildGeneration, InitialBuildGenerationConflict } from "@/lib/build/createBuildProject";
+import {parseInitialBuildGeneration} from "@/lib/build/initialBuildGenerationContract";
 import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { prisma } from "@zoeskoul/platform-server/prisma";
 import {
@@ -150,78 +150,27 @@ export async function POST(req: Request) {
   }
 
   const body = asRecord(await readJsonSafe(req));
-  if (!body || !("specification" in body)) {
-    return json(
-      requestId,
-      { ok: false, code: "BUILD_SPEC_INVALID", message: "Project specification is required." },
-      400,
-    );
+  if(body && "initialGeneration" in body){
+    const initial=parseInitialBuildGeneration(body.initialGeneration);
+    if(Object.keys(body).length!==1||!initial)return json(requestId,{ok:false,code:"BUILD_INITIAL_GENERATION_INVALID",message:"Invalid initial generation request."},400);
+    let fresh: Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
+    try {fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});}
+    catch {return json(requestId,{ok:false,code:"SESSION_AUTHORITY_UNAVAILABLE",message:"Session verification is temporarily unavailable."},503);}
+    if(fresh.userId!==userId)return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED",message:"Unauthorized."},401);
+    const browserOwnerScope=req.headers.get("X-ZoeBuild-Initial-Owner-Scope");
+    if(browserOwnerScope!==null&&browserOwnerScope!==initialHomepageAttemptScope(userId))return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED",message:"The signed-in account changed. Reload before submitting."},401);
+    try {
+      const sessionHash=generationSessionHash(req);
+      if(!sessionHash)return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED"},401);
+      if(await readGenerationAuthority(prisma,{userId,sessionHash})!=="active")return json(requestId,{ok:false,code:"BUILD_AUTH_REQUIRED",message:"Reconnect to Zoéskoul before starting generation."},401);
+      const launch=await createInitialBuildGeneration({access:fresh,request:initial,sessionHash});
+      return json(requestId,{ok:true,launch},201);
+    } catch(error){
+      if(error instanceof InitialBuildGenerationConflict)return json(requestId,{ok:false,code:error.code,message:error.message},409);
+      if(error instanceof BuildAccessError)return json(requestId,{ok:false,code:error.code,message:error.message},error.code==="BUILD_AUTH_REQUIRED"?401:403);
+      console.error("[/api/build/projects] initial launch failed",{requestId});
+      return json(requestId,{ok:false,code:"BUILD_CREATE_FAILED",message:"Initial project creation could not be confirmed. Retry the same request."},500);
+    }
   }
-
-  try {
-    const specification = parseProjectSpecification(body.specification);
-    const result = await createBuildProjectCommand({
-      access,
-      specification,
-      createdAt: Date.now(),
-      persistence: createPrismaBuildProjectPersistence(prisma),
-    });
-
-    return json(
-      requestId,
-      {
-        ok: true,
-        project: {
-          codeProjectId: result.codeProjectId,
-          buildProjectId: result.buildProjectId,
-          sourceVersion: result.sourceVersion,
-          stackId: result.stackId,
-          templateId: result.templateId,
-          dependencyLock: result.dependencyLock,
-        },
-      },
-      201,
-    );
-  } catch (error) {
-    if (error instanceof BuildSpecificationError) {
-      return json(
-        requestId,
-        {
-          ok: false,
-          code: error.code,
-          message: "Invalid project specification.",
-          issues: [...error.issues],
-        },
-        400,
-      );
-    }
-
-    if (error instanceof BuildProjectDefinitionError) {
-      return json(
-        requestId,
-        { ok: false, code: error.code, message: error.message },
-        400,
-      );
-    }
-
-    if (error instanceof BuildAccessError) {
-      const status = error.code === "BUILD_AUTH_REQUIRED" ? 401 : 403;
-      return json(
-        requestId,
-        { ok: false, code: error.code, message: error.message },
-        status,
-      );
-    }
-
-    console.error("[/api/build/projects] create failed", {
-      requestId,
-      userId,
-      error,
-    });
-    return json(
-      requestId,
-      { ok: false, code: "BUILD_CREATE_FAILED", message: "Project could not be created." },
-      500,
-    );
-  }
+  return json(requestId,{ok:false,code:"BUILD_INITIAL_GENERATION_REQUIRED",message:"Describe your application on the homepage to create a project."},400);
 }

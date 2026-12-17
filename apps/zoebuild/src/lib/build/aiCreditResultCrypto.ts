@@ -60,9 +60,24 @@ function aad(id: AiCreditResultIdentity, keyId: AiCreditResultKeyId): Buffer {
     throw new AiCreditResultError("AI_RESULT_IDENTITY_INVALID");
   return Buffer.from(JSON.stringify([keyId,id.userId,id.idempotencyKey,id.requestSha256,id.providerResponseId]));
 }
-function canonicalResult(result: AiJsonTextResult): AiJsonTextResult {
+/** Authenticated, server-authored terminal evidence. Never store partial code. */
+export type AiCreditTerminalFailure =
+  | Readonly<{kind: "incomplete"; reason: "max_output_tokens" | "content_filter" | "unknown"}>
+  | Readonly<{kind: "rejected"; reason: "ambiguous_output" | "inconsistent_output" | "no_text"}>;
+export type AiCreditJournalResult = AiJsonTextResult & Readonly<{terminalFailure?: AiCreditTerminalFailure}>;
+
+function validateTerminalFailure(result: AiCreditJournalResult): void {
+  const value = result.terminalFailure;
+  if (value === undefined) return;
+  if (result.text !== "" || !value || !(
+    (value.kind === "incomplete" && ["max_output_tokens", "content_filter", "unknown"].includes(value.reason)) ||
+    (value.kind === "rejected" && ["ambiguous_output", "inconsistent_output", "no_text"].includes(value.reason))
+  )) throw new AiCreditResultError("AI_RESULT_PAYLOAD_INVALID");
+}
+function canonicalResult(result: AiCreditJournalResult): AiCreditJournalResult {
   if (typeof result.text !== "string" || !result.metadata || !result.usage)
     throw new AiCreditResultError("AI_RESULT_PAYLOAD_INVALID");
+  validateTerminalFailure(result);
   const usage=result.usage, m=result.metadata;
   if (!Number.isSafeInteger(usage.inputTokens) || !Number.isSafeInteger(usage.outputTokens) ||
       typeof m.providerResponseId !== "string")
@@ -75,10 +90,11 @@ function canonicalResult(result: AiJsonTextResult): AiJsonTextResult {
     reasoningOutputTokens:usage.reasoningOutputTokens,providerRaw:{},
   }, metadata:{provider:m.provider,model:m.model,temperature:m.temperature,
     schemaName:m.schemaName,serviceTier:m.serviceTier,providerResponseId:m.providerResponseId,
-    providerHttpRequestId:m.providerHttpRequestId,reasoningSummary:m.reasoningSummary}};
+    providerHttpRequestId:m.providerHttpRequestId,reasoningSummary:m.reasoningSummary},
+    ...(result.terminalFailure ? {terminalFailure:result.terminalFailure} : {})};
 }
 export function sealAiCreditResult(input: Readonly<{
-  identity: AiCreditResultIdentity; key: Buffer; result: AiJsonTextResult; keyId?: AiCreditResultKeyId;
+  identity: AiCreditResultIdentity; key: Buffer; result: AiCreditJournalResult; keyId?: AiCreditResultKeyId;
 }>): AiCreditSealedResult {
   if (input.key.length!==32) throw new AiCreditResultError("AI_RESULT_ENCRYPTION_KEY_INVALID");
   const keyId=input.keyId??"v1";
@@ -97,7 +113,7 @@ export function sealAiCreditResult(input: Readonly<{
 }
 export function openAiCreditResult(input: Readonly<{
   identity: AiCreditResultIdentity; key: Buffer; sealed: AiCreditSealedResult;
-}>): AiJsonTextResult {
+}>): AiCreditJournalResult {
   if (input.key.length!==32 || !SUPPORTED_KEY_IDS.some(id=>id===input.sealed.keyId))
     throw new AiCreditResultError("AI_RESULT_KEY_VERSION_UNAVAILABLE");
   try {
@@ -111,10 +127,11 @@ export function openAiCreditResult(input: Readonly<{
     const plaintext=Buffer.concat([decipher.update(ciphertext),decipher.final()]);
     if (createHash("sha256").update(plaintext).digest("hex")!==input.sealed.contentSha256)
       throw new Error("digest mismatch");
-    const result=JSON.parse(plaintext.toString("utf8")) as AiJsonTextResult;
+    const result=JSON.parse(plaintext.toString("utf8")) as AiCreditJournalResult;
     if (result?.metadata?.providerResponseId!==input.identity.providerResponseId ||
         typeof result.text!=="string" || !result.usage)
       throw new Error("result mismatch");
+    validateTerminalFailure(result);
     return result;
   } catch {
     // Never leak ciphertext, key material, GCM internals or user content.

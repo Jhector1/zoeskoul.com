@@ -11,17 +11,14 @@ import {
 
 import {
   HeaderChrome,
-  ThemeToggle,
   UserMenuChrome,
-  ZoeSkoulLogoMark,
 } from "@zoeskoul/platform-ui";
 import {
   useAppPreferences,
 } from "@zoeskoul/preferences/react";
 
-import {
-  ZoeBuildLocaleSwitcher,
-} from "./ZoeBuildLocaleSwitcher";
+import {ZoeBuildLogoMark} from "./ZoeBuildLogoMark";
+import {ZoeBuildSettingsMenu} from "./ZoeBuildSettingsMenu";
 
 const COPY = {
   en: {
@@ -82,11 +79,7 @@ export function ZoeBuildHeader(props: {
   signInUrl.searchParams.set("locale", locale);
   const signInHref = signInUrl.toString();
 
-  const profileHref =
-    new URL(
-      `/${locale}/profile`,
-      props.websiteOrigin,
-    ).toString();
+  const profileHref = `/${locale}/profile`;
 
   const logoutUrl = new URL("/api/auth/handoff/logout", props.zoebuildOrigin);
   logoutUrl.searchParams.set("locale", locale);
@@ -95,10 +88,10 @@ export function ZoeBuildHeader(props: {
   const brandGroup = (
     <Link
       href="/"
-      className="group flex min-w-0 items-center gap-2.5"
+      className="zb-header-brand group flex min-w-0 items-center"
       aria-label="ZoeBuild"
     >
-      <ZoeSkoulLogoMark />
+      <ZoeBuildLogoMark />
       <span className="hidden text-sm font-semibold tracking-tight sm:inline">
         ZoeBuild
       </span>
@@ -159,7 +152,7 @@ export function ZoeBuildHeader(props: {
         );
 
   const topRowActions = (
-    <div className="ml-auto flex shrink-0 items-center gap-2">
+    <div className="zb-header-actions ml-auto flex shrink-0 items-center">
       <Link
         href={projectsHref}
         className="ui-btn-ide-ghost h-8"
@@ -169,9 +162,7 @@ export function ZoeBuildHeader(props: {
 
       {user && <Link href={billingHref} className="ui-btn-ide-ghost h-8">{t.billing}</Link>}
 
-      <ZoeBuildLocaleSwitcher compact />
-
-      <ThemeToggle compact />
+      <ZoeBuildSettingsMenu />
 
       {account}
     </div>

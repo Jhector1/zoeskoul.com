@@ -11,8 +11,7 @@ async function fixture() {
   roots.push(root);
   await fs.mkdir(path.join(root, "dist/server"), { recursive: true });
   await fs.mkdir(path.join(root, "dist/client/assets"), { recursive: true });
-  await fs.writeFile(path.join(root, "dist/server/index.js"), "export default {fetch:()=>new Response('ok')}\n");
-  await fs.writeFile(path.join(root, "dist/server/wrangler.json"), '{"name":"test-worker"}');
+  await fs.writeFile(path.join(root, "dist/server/server.js"), "export default {fetch:()=>new Response('ok')}\n");
   await fs.writeFile(path.join(root, "dist/client/assets/app.js"), "console.log('hello')");
   return root;
 }
@@ -22,25 +21,25 @@ describe("TanStack Worker artifact attestation", () => {
     const first = await readTanstackWorkerArtifact(root);
     const second = await readTanstackWorkerArtifact(root);
     expect(first).toEqual(second);
-    expect(first.type).toBe("worker-bundle");
-    expect(first.entrypoint).toBe("index.js");
-    expect(first.files.map((f) => f.path)).toContain("server/index.js");
+    expect(first.type).toBe("node-server-bundle");
+    expect(first.entrypoint).toBe("server.js");
+    expect(first.files.map((f) => f.path)).toContain("server/server.js");
     expect(first.files.map((f) => f.path)).toContain("client/assets/app.js");
-    await fs.writeFile(path.join(root, "dist/server/index.js"), "export default 'changed'");
+    await fs.writeFile(path.join(root, "dist/server/server.js"), "export default 'changed'");
     expect((await readTanstackWorkerArtifact(root)).sha256).not.toBe(first.sha256);
   });
   it("rejects symlinked content or directories", async () => {
     const root = await fixture();
-    await fs.symlink(path.join(root, "dist/server/index.js"), path.join(root, "dist/client/assets/leak"));
+    await fs.symlink(path.join(root, "dist/server/server.js"), path.join(root, "dist/client/assets/leak"));
     await expect(readTanstackWorkerArtifact(root)).rejects.toThrow(/symlink/);
   });
-  it("rejects missing server entry and invalid generated metadata", async () => {
+  it("rejects missing server entry and legacy Worker metadata", async () => {
     const root = await fixture();
-    await fs.rm(path.join(root, "dist/server/index.js"));
+    await fs.rm(path.join(root, "dist/server/server.js"));
     await expect(readTanstackWorkerArtifact(root)).rejects.toThrow(/entrypoint/);
-    await fs.writeFile(path.join(root, "dist/server/index.js"), "x");
+    await fs.writeFile(path.join(root, "dist/server/server.js"), "x");
     await fs.writeFile(path.join(root, "dist/server/wrangler.json"), "bad-json");
-    await expect(readTanstackWorkerArtifact(root)).rejects.toThrow(/metadata/);
+    await expect(readTanstackWorkerArtifact(root)).rejects.toThrow(/Legacy Worker/);
   });
   it("refuses environment credential files in Worker output", async () => {
     const root = await fixture();

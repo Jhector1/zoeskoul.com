@@ -28,7 +28,7 @@ describe("Student shared preference compatibility", () => {
       "../App.tsx",
       "../components/chrome/StudentHeaderSlick.tsx",
       "../components/chrome/StudentLocaleSwitcher.tsx",
-      "../../../../packages/learner-ui/src/ThemeToggle.tsx",
+      "../../../../packages/platform-ui/src/ThemeToggle.tsx",
       "../legacy-web/lib/sfx/SfxProvider.tsx",
     ];
     const source = files.map((file) =>

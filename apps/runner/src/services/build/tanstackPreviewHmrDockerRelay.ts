@@ -1,12 +1,12 @@
 import { PassThrough } from "node:stream";
 import { docker } from "../docker/dockerClient.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
-import { tanstackPreviewDevCommand } from "./tanstackPreviewRuntimePolicy.js";
 import { TANSTACK_PREVIEW_HMR_WORKER } from "./tanstackPreviewHmrWorker.js";
 
 const MAX_FRAME_BYTES = 64 * 1024;
 const MAX_WORKER_LINE = 90 * 1024;
 const CONNECTION_MS = 7_000;
+const RENEW_AFTER_MS = 65_000;
 const MAX_CONNECTION_MS = 100_000;
 
 export type DevelopmentHmrLeaseIdentity = Readonly<{
@@ -52,8 +52,8 @@ export async function openTanstackHmrWorkerInDocker(
 ): Promise<Worker> {
   if (!/^[a-f0-9]{64}$/.test(containerId))
     throw new PrivateHmrRelayError();
-  try {tanstackPreviewDevCommand(basePath);}
-  catch {throw new PrivateHmrRelayError();}
+  if(!/^\/api\/build\/projects\/[A-Za-z0-9_-]+\/preview\/preview_[a-f0-9-]+\/content\/[A-Za-z0-9_-]{32}\/$/.test(basePath))
+    throw new PrivateHmrRelayError();
   // Keep the Docker lifecycle inside the fail-closed boundary. Never log
   // sandbox output or expose its private URL in error messages.
   const wire = await (async () => {
@@ -137,7 +137,7 @@ export async function openTanstackHmrWorkerInDocker(
   stdout.on("error", shutdown);
   wire.on("error", shutdown);
   wire.on("close", shutdown);
-  try {wire.write(JSON.stringify({path:basePath})+"\n");}
+  try {wire.write(JSON.stringify({path:"/"})+"\n");}
   catch {shutdown();}
   return result;
 }
@@ -152,6 +152,7 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
   identity: DevelopmentHmrLeaseIdentity;
   onText: (text: string) => void;
   onClose?: () => void;
+  onRenew?: () => void;
 }>, deps: Readonly<{
   registry: Pick<typeof sharedFullStackPreviews,
     "assertDevelopmentReadOpen" | "get" | "developmentUpdatePending">;
@@ -161,17 +162,19 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
   let worker: Worker | null=null;
   let stopped=false;
   let monitor: ReturnType<typeof setInterval> | null=null;
+  let renewal: ReturnType<typeof setTimeout> | null=null;
   let lifetime: ReturnType<typeof setTimeout> | null=null;
   let lastVersion=before.sourceVersion;
   const queued: string[]=[];
   const secret=before.basePath.match(/\/content\/([A-Za-z0-9_-]{32})\/$/)?.[1];
-  if (!secret || !tanstackPreviewDevCommand(before.basePath))
+  if (!secret)
     throw new PrivateHmrRelayError();
   function stop() {
     if (stopped) return;
     stopped=true;
     queued.length=0;
     if (monitor) clearInterval(monitor);
+    if (renewal) clearTimeout(renewal);
     if (lifetime) clearTimeout(lifetime);
     worker?.close();
     input.onClose?.();
@@ -214,7 +217,7 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
         // Vite may mention its private capability-bearing base in update
         // module paths. Translate only the exact active lease base to an
         // inert marker; the browser content grant substitutes its own base.
-        const safeText=text.split(before.basePath).join("/__zoebuild_dev_preview_public_base__/");
+        const safeText=text;
         sanitized(safeText);
         if (status()==="updating") {
           if (queued.length>=16) throw new PrivateHmrRelayError();
@@ -229,8 +232,10 @@ export async function openOwnedTanstackDevelopmentHmrRelay(input: Readonly<{
     if (status()!=="open") throw new PrivateHmrRelayError();
     monitor=setInterval(() => {try {drain();} catch {stop();}},500);
     monitor.unref?.();
+    // Give even a timer-throttled tab time to obtain a new one-use ticket.
+    renewal=setTimeout(()=>{try{input.onRenew?.();}catch{stop();}},RENEW_AFTER_MS);
     lifetime=setTimeout(stop,MAX_CONNECTION_MS);
-    lifetime.unref?.();
+    renewal.unref?.();lifetime.unref?.();
     const activeWorker=worker;
     return {
       sendText(text) {

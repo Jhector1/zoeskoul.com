@@ -13,36 +13,6 @@ function configured(
   return value || null;
 }
 
-function enabledValue(
-  value: string,
-): boolean {
-  return [
-    "1",
-    "true",
-    "yes",
-    "on",
-  ].includes(
-    value
-      .trim()
-      .toLowerCase(),
-  );
-}
-
-function disabledValue(
-  value: string,
-): boolean {
-  return [
-    "0",
-    "false",
-    "no",
-    "off",
-  ].includes(
-    value
-      .trim()
-      .toLowerCase(),
-  );
-}
-
 function isProductionDeployment(): boolean {
   return (
     process.env.NODE_ENV ===
@@ -79,39 +49,6 @@ function registrableBoundaryHint(
   return labels
     .slice(-2)
     .join(".");
-}
-
-export function isZoeBuildPublishEnabled(): boolean {
-  const configuredValue =
-    configured(
-      "ZOEBUILD_PUBLISH_ENABLED",
-    );
-
-  if (configuredValue) {
-    if (
-      enabledValue(
-        configuredValue,
-      )
-    ) {
-      return true;
-    }
-
-    if (
-      disabledValue(
-        configuredValue,
-      )
-    ) {
-      return false;
-    }
-
-    return false;
-  }
-
-  // Development stays usable without weakening the production gate.
-  return (
-    process.env.NODE_ENV ===
-    "development"
-  );
 }
 
 export function resolveZoeBuildPublishedSiteOrigin(): string {

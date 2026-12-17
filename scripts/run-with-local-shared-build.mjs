@@ -7,7 +7,9 @@ import { buildLocalSharedEnv } from "./localSharedBuildEnv.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const [command, ...args] = process.argv.slice(2);
-if (command !== "next" || args.length !== 1 || args[0] !== "build") {
+const supportedBuild = args[0] === "build" &&
+  (args.length === 1 || (args.length === 2 && args[1] === "--webpack"));
+if (command !== "next" || !supportedBuild) {
   console.error("LOCAL_BUILD_COMMAND_UNSUPPORTED");
   process.exit(2);
 }

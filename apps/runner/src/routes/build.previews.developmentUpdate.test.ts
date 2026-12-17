@@ -143,17 +143,13 @@ describe("U20H bounded Runner restart reason",()=>{
 
 describe("detached saved-source development update boundary",()=>{
   const manifest=splitDetachedTanstackBuildRequest({...next,files:[...next.files,{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'"}]}).request;
-  it("requires all detached route flags and retains the legacy parser",()=>{
+  it("uses the shared source parser independently of retired media flags",()=>{
     try {
       for (const name of ["ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED"]) vi.stubEnv(name,"false");
-      expect(()=>parseTanstackDevelopmentUpdateSource(manifest)).toThrow("disabled");
+      expect(parseTanstackDevelopmentUpdateSource(manifest)).toEqual(manifest);
       const {transport:_,binaryManifest:__,...inline}=manifest;
       expect(parseTanstackDevelopmentUpdateSource(inline)).toEqual(inline);
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_AUTHORITY_ENABLED","true");
-      expect(()=>parseTanstackDevelopmentUpdateSource(manifest)).toThrow("disabled");
-      vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_UPDATE_ENABLED","true");
-      expect(parseTanstackDevelopmentUpdateSource(manifest)).toEqual(manifest);
+      expect(()=>parseTanstackDevelopmentUpdateSource({...manifest,browserChecks:[]})).toThrow("candidate-only");
     } finally { vi.unstubAllEnvs(); }
   });
   it("does not resolve bytes before the ownership and stale revision gates",async()=>{

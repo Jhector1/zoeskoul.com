@@ -16,7 +16,7 @@ async function fixture(){
   let row:BuildMediaVariantRecord|null=null;
   const objects=new Map<string,Uint8Array>();
   const ownership={getActiveProjectOwnerId:vi.fn(async()=>scope.ownerId)};
-  const catalog={find:vi.fn(async()=>asset),insertIfAbsent:vi.fn(async(a:BuildMediaAsset)=>a)};
+  const catalog={find:vi.fn(async()=>asset),reserve:vi.fn(async(_a:BuildMediaAsset)=>"ready" as const),commit:vi.fn(async(a:BuildMediaAsset)=>a)};
   const store={read:vi.fn(async()=>original),putIfAbsent:vi.fn(async()=>"created" as const)};
   const variants={find:vi.fn(async(_identity:string)=>row),insertIfAbsent:vi.fn(async(r:BuildMediaVariantRecord)=>row??(row=r))};
   const variantStore={read:vi.fn(async(key:string)=>objects.get(key)??null),putIfAbsent:vi.fn(async({key,bytes}:{key:string;bytes:Uint8Array})=>{if(objects.has(key))return "already-exists" as const;objects.set(key,Uint8Array.from(bytes));return "created" as const;})};
@@ -26,7 +26,7 @@ async function fixture(){
   return {input,objects,original,asset};
 }
 describe("private derivative persistence",()=>{
-  it("commits after verified immutable storage and reuses the same bytes",async()=>{const f=await fixture();const r=await commitPrivateBuildMediaVariant(f.input);expect(r).toMatchObject({width:852,height:480,durationMs:4958,sourceSha256:f.asset.sha256});expect(f.input.variantStore.read.mock.invocationCallOrder[0]).toBeLessThan(f.input.variants.insertIfAbsent.mock.invocationCallOrder[0]!);expect(await commitPrivateBuildMediaVariant(f.input)).toEqual(r);expect(f.input.variantStore.putIfAbsent).toHaveBeenCalledTimes(1);expect(f.input.store.putIfAbsent).not.toHaveBeenCalled();expect(f.input.catalog.insertIfAbsent).not.toHaveBeenCalled();expect((await readPrivateBuildMediaVariant(f.input))?.bytes).toEqual(f.input.candidate.bytes);});
+  it("commits after verified immutable storage and reuses the same bytes",async()=>{const f=await fixture();const r=await commitPrivateBuildMediaVariant(f.input);expect(r).toMatchObject({width:852,height:480,durationMs:4958,sourceSha256:f.asset.sha256});expect(f.input.variantStore.read.mock.invocationCallOrder[0]).toBeLessThan(f.input.variants.insertIfAbsent.mock.invocationCallOrder[0]!);expect(await commitPrivateBuildMediaVariant(f.input)).toEqual(r);expect(f.input.variantStore.putIfAbsent).toHaveBeenCalledTimes(1);expect(f.input.store.putIfAbsent).not.toHaveBeenCalled();expect(f.input.catalog.commit).not.toHaveBeenCalled();expect((await readPrivateBuildMediaVariant(f.input))?.bytes).toEqual(f.input.candidate.bytes);});
   it("rejects another owner before catalog or network",async()=>{const f=await fixture();await expect(commitPrivateBuildMediaVariant({...f.input,actorUserId:"owner_other"})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");expect(f.input.catalog.find).not.toHaveBeenCalled();expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();});
   it("rejects mismatched source digest and output tampering",async()=>{const f=await fixture();for(const candidate of [{...f.input.candidate,sourceSha256:"a".repeat(64)},{...f.input.candidate,sha256:"b".repeat(64)}])await expect(commitPrivateBuildMediaVariant({...f.input,candidate})).rejects.toThrow("BUILD_MEDIA_VARIANT_CANDIDATE_INVALID");expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();});
   it("rejects larger, truncated, invalid geometry and unexpected audio outputs before writes",async()=>{const f=await fixture();const base={mimeType:"video/mp4",width:852,height:480,durationMs:4958,hasAudio:true,videoCodec:"h264",audioCodec:"aac"};for(const metadata of [{...base,width:1280},{...base,durationMs:4000},{...base,hasAudio:false},{...base,videoCodec:"vp9"}]){f.input.inspector.inspect.mockResolvedValueOnce(metadata);await expect(commitPrivateBuildMediaVariant(f.input)).rejects.toThrow("BUILD_MEDIA_VARIANT_METADATA_INVALID");}const larger=Uint8Array.from(f.original);await expect(commitPrivateBuildMediaVariant({...f.input,candidate:{...f.input.candidate,bytes:larger,sha256:await digest(larger)}})).rejects.toThrow("BUILD_MEDIA_VARIANT_CANDIDATE_INVALID");expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();});
@@ -66,4 +66,15 @@ describe("cache-first optimization with durable spend fence",()=>{
   it("fails before provider or reservation on wrong owner or revoked access",async()=>{const f=await optimizationFixture();await expect(ensurePrivateBuildMediaVariant({...f.input,actorUserId:"other"})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");f.input.authorizeOptimization.mockRejectedValueOnce(Error("revoked"));await expect(ensurePrivateBuildMediaVariant(f.input)).rejects.toThrow("revoked");expect(f.input.claims.reserve).not.toHaveBeenCalled();expect(f.input.provider.optimize).not.toHaveBeenCalled();});
   it("does not persist when entitlement is revoked during provider execution",async()=>{const f=await optimizationFixture();f.input.provider.optimize.mockImplementationOnce(async()=>{f.input.authorizeOptimization.mockRejectedValueOnce(Error("revoked"));return f.input.candidate});await expect(ensurePrivateBuildMediaVariant(f.input)).rejects.toThrow("revoked");expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();expect(f.input.claims.settle).toHaveBeenCalledWith(f.input.candidate.variantIdentity,"uncertain");});
   it("does not dispatch when spend limit or reservation conflict denies claim",async()=>{const f=await optimizationFixture();f.input.claims.reserve.mockResolvedValueOnce(false);expect(await ensurePrivateBuildMediaVariant(f.input)).toEqual({state:"reserved_or_blocked"});expect(f.input.provider.optimize).not.toHaveBeenCalled();});
+});
+
+it("does not reserve or write storage when the trusted local original codec fails",async()=>{
+  const f=await optimizationFixture();
+  const original=Uint8Array.from([137,80,78,71,13,10,26,10,...new Array(100).fill(0)]);
+  const sha256=await digest(original);
+  const source:BuildMediaAsset={...f.asset,kind:"image",origin:"uploaded",mimeType:"image/png",width:9151,height:7259,durationMs:null,providerId:null,modelId:null,sha256,objectKey:buildMediaObjectKey(scope,id,sha256),byteLength:original.length};
+  f.input.catalog.find.mockResolvedValue(source);f.input.store.read.mockResolvedValue(original);
+  const provider={optimize:vi.fn(async()=>{throw Error("LOCAL_CODEC_FAILED");})};
+  await expect(ensurePrivateBuildMediaVariant({...f.input,profileId:"image-thumb-v1",localOriginal:true,provider})).rejects.toThrow("LOCAL_CODEC_FAILED");
+  expect(provider.optimize).toHaveBeenCalledTimes(1);expect(f.input.claims.reserve).not.toHaveBeenCalled();expect(f.input.variantStore.putIfAbsent).not.toHaveBeenCalled();
 });

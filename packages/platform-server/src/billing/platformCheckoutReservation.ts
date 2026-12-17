@@ -49,6 +49,8 @@ export async function reservePlatformBillingCheckout(
   options: {
     client: PlatformBillingCheckoutReservationClient;
     now?: Date;
+    /** Require the provider-aware caller to retire a conflicting attempt. */
+    requireVerifiedRetirement?: boolean;
   },
 ): Promise<PlatformBillingCheckoutReservationResult> {
   if (!isPlatformCheckoutAttemptId(checkoutAttemptId)) {
@@ -72,6 +74,10 @@ export async function reservePlatformBillingCheckout(
     const currentAttemptId = current.billingCheckoutAttemptId;
     const currentReservedAt = current.billingCheckoutReservedAt;
 
+    if (options.requireVerifiedRetirement && Boolean(currentAttemptId) !== Boolean(currentReservedAt)) {
+      throw new Error("Inconsistent billing Checkout reservation");
+    }
+
     if (currentAttemptId && currentReservedAt) {
       const ageMs = Math.max(
         0,
@@ -93,7 +99,7 @@ export async function reservePlatformBillingCheckout(
         };
       }
 
-      if (ageMs <= BILLING_CHECKOUT_RESERVATION_TTL_MS) {
+      if (options.requireVerifiedRetirement || ageMs <= BILLING_CHECKOUT_RESERVATION_TTL_MS) {
         return {
           kind: "conflict",
           reservedAt: currentReservedAt,

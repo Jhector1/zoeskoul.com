@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const root=path.resolve(__dirname,'../../../..'),file=path.join(root,'apps/zoebuild/src/lib/build/privateRunnerAuthority.ts');
+const ts=require(require.resolve('typescript',{paths:[path.join(root,'apps/zoebuild'),root,__dirname]}));
+const mod={exports:{}};let called=0;
+const mocks={'server-only':{},'@zoeskoul/build-executor-contracts':{BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES:102400},'./reactPreviewFlyOriginAuthority':{authorizeFlyReceiverTransport:async x=>{called++;return x.allow===true?true:null;}}};
+new Function('require','module','exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)(n=>Object.hasOwn(mocks,n)?mocks[n]:n.startsWith('@/')?{}:require(n),mod,mod.exports);
+(async()=>{const handler=mod.exports.handlePrivateRunnerAuthority,key='a'.repeat(64);process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET=key;process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET='b'.repeat(64);
+const call=(body,headers={})=>handler(new Request('https://10.203.1.1:33004/api/internal/build/preview-source-authority',{method:'POST',headers,body:JSON.stringify(body)}));
+assert.equal((await call({flyReceiverTransport:{allow:true}})).status,403);
+assert.equal((await call({flyReceiverTransport:{allow:true}},{'x-zoebuild-fly-receiver-authority':'c'.repeat(64)})).status,403);
+const h={'x-zoebuild-fly-receiver-authority':key};assert.equal((await call({actorKey:'x',request:{}},h)).status,400);
+assert.equal((await call({flyReceiverTransport:{allow:true},candidateCommerce:{}},h)).status,400);
+assert.equal((await call({flyReceiverTransport:{allow:true}},{...h,'x-zoebuild-preview-authority':'b'.repeat(64)})).status,403);
+assert.equal((await call({flyReceiverTransport:{padding:'x'.repeat(2000)}},h)).status,400);assert.equal(called,0);
+const ok=await call({flyReceiverTransport:{allow:true}},h);assert.deepEqual(await ok.json(),{ok:true,proof:null});assert.equal(called,1);
+assert.equal((await call({flyReceiverTransport:{allow:false}},h)).status,403);assert.equal(called,2);
+console.log('PRIVATE_RECEIVER_CREDENTIAL_SCOPE=PASS');})().catch(e=>{console.error(e);process.exitCode=1});

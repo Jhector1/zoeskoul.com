@@ -1,0 +1,132 @@
+{
+  "BRANCH": "release/zoebuild-v1-candidate-20261212",
+  "BUNDLE_SHA": "01ecafbf8a6a582163cddf81de30a15e54deb712b6b1f27e0ce1a8e637855597",
+  "CONFIGS": {
+    "infra": {
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-provider.override.json": "992eaec2ede9597cbe80113a69ac3fc9fd18e3e4b932440a20c9825f084c6bf8",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.private-activation.json": "bae00f458129279d3e1cbd6bfa985e861413eab46e4658e9a94b34222cf58247"
+    },
+    "web": {
+      "/home/deploy/.local/share/zoeskoul-db17-hotfix/compose.yml": "9116eec241a12c4d0768a2c4d2dc361879c950ba06312e0e61a775a61b34dc0b",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.candidate.json": "f9fea91b62dc7200eb9564b216996c58863fa2a4fe5a747e53b7f444f5709fb6",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-gateway-route.override.json": "2b3de52a571092de91fb85f49ea5c7cf36abde871780806c3315c7d91996df49",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-provider.override.json": "b411d5edb442a067b3db5a24efd40d2b8a8958047d46980be5b0641d5c89c4de",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-transport.override.json": "a2ac7925a649a5fde4e9094e41ddebd5bc3a6b12625645d368aabb34324a6352",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-live-acceptance.override.json": "be16c6e00c4feeed489b274d8e23e2f267532fabd468cdbcea186cb9d549fc70",
+      "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-platform-web.override.json": "7f4c754956576d119f96f8c6de9956b38b356e977fdba0c6b87612b12c4602d3",
+      "/opt/zoeskoul/zoeskoul.com/zoe-infra/hosts/web/docker-compose.yml": "7aab6efad9dbd4065327496291737b55b6598d5fc13bcdc46b9530e4eeae158c"
+    }
+  },
+  "LIVE_CATALOG_REVISION": "e4ccc3c7c04d94fcc114b190ef05770b15d37243c9637fe07626c133c2f9e9d8",
+  "HOSTING_CAPACITY": 3,
+  "HOSTING_DOMAIN": "zoebuild.site",
+  "HOSTING_POLICY_SHA": "e6a95f66a0f996c3f2db72df72764266fd421bca6244c0adde1681171987ab30",
+  "HOSTING_UID": 1003,
+  "HOSTS": {
+    "infra": [
+      "85.239.233.177",
+      "zoe-infra2"
+    ],
+    "web": [
+      "45.137.194.202",
+      "zile-digital"
+    ]
+  },
+  "IMAGES": {
+    "app": "ghcr.io/jhector1/zoeskoul-zoebuild@sha256:020754b93e9ea23281b6eff42764fbf57140bbebbc2bec5b1747072ecd4a2d99",
+    "runner": "ghcr.io/jhector1/zoeskoul-runner@sha256:9ea11cfe753e3656f5f9d43ed39cadc1c0b5691b49d75621a43278e1e5f8e3bd",
+    "runtime": "ghcr.io/jhector1/zoeskoul-publish-pilot@sha256:2dc83568c8a685427b258167243fb1c7bb44fed6cc694a5bab3158ea960c26f5",
+    "signer": "ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:8bc10a509940f04ba6931b90c0d04513f0c6b4a096993c30502a647a08b86760"
+  },
+  "INFRA_NAMES": [
+    "zoebuild-runner-runner-1",
+    "zoebuild-app-postgres18"
+  ],
+  "MAIN": "d64b07f3e12803b283bc0b6c03aca90dfce4a603",
+  "OLD_REV": "d8396c7ebeb955f65df8e42050cb225d70600064",
+  "OLD_RUNTIME": "ghcr.io/jhector1/zoeskoul-publish-pilot@sha256:58a111f25958218ae93ee925b1afc7ee244fa3ab48bfcc0d3c195b534497cf4e",
+  "PLATFORM_SYSTEM_ID": "7710090622432636966",
+  "RECEIVER": {
+    "receiver-authority.mjs": "afb473e1bc465d7720d978022df2d2be190ae3f02c83ae3102bd7295fec533e0",
+    "receiver.mjs": "016c32bc373fcaae44280740203fda7a4d75beea182dc2b35f6b949ac4f415fd",
+    "transport.mjs": "8fd0eff971b6532d985305f3ec31d4c2aec8da52c80c2cd0d30dc841f22c3b57"
+  },
+  "SAFE_FLAGS": [
+    "NODE_ENV",
+    "ZOEBUILD_HOSTED_FENCED_PRODUCTION",
+    "ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY",
+    "ZOEBUILD_PREVIEW_ORIGIN_PROVIDER",
+    "ZOEBUILD_PUBLISH_ENABLED",
+    "ZOEBUILD_SHOPIFY_OAUTH_ROUTES_ENABLED"
+  ],
+  "SERVICES": {
+    "zoebuild-runner-runner-1": {
+      "compose_config_files": "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.private-activation.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-provider.override.json",
+      "compose_project": "zoebuild-runner",
+      "compose_service": "runner",
+      "compose_working_dir": "/opt/zoeskoul/secrets/zoebuild-v1-release",
+      "id": "b2827e41beec9e641a05d2e4e91065bc5628a2cc5f7b110de5cce7d35280d90d",
+      "image_id": "sha256:56739fd3b51497f1c6b2ca199e6a40aee055736840148785b09e38632d03b4f3"
+    },
+    "zoebuild-web-zoebuild-1": {
+      "compose_config_files": "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.candidate.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-live-acceptance.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-transport.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-provider.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-gateway-route.override.json",
+      "compose_project": "zoebuild-web",
+      "compose_service": "zoebuild",
+      "compose_working_dir": "/opt/zoeskoul/secrets/zoebuild-v1-release",
+      "id": "60748c7976b05f15da7f6a82d696176dafffbe679060255e035c6054a84456da",
+      "image_id": "sha256:1ee521db9b015feab8fe1cc92fbf5a3d0af91a95e4a8303820e4a0501542e5a4"
+    },
+    "zoebuild-web-zoebuild-fly-receiver-1": {
+      "compose_config_files": "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.candidate.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-live-acceptance.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-transport.override.json",
+      "compose_project": "zoebuild-web",
+      "compose_service": "zoebuild-fly-receiver",
+      "compose_working_dir": "/opt/zoeskoul/secrets/zoebuild-v1-release",
+      "id": "647d7d06c3eaa8a69d60ef64f9d455a5568354e11172622a34c5bb9022d0dd50",
+      "image_id": "sha256:e45feb412f2e62b993ce1114c7abce9995dd9b1e3f131db378050dede2041b30"
+    },
+    "zoebuild-web-zoebuild-generation-worker-1": {
+      "compose_config_files": "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.candidate.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-live-acceptance.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-transport.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-provider.override.json",
+      "compose_project": "zoebuild-web",
+      "compose_service": "zoebuild-generation-worker",
+      "compose_working_dir": "/opt/zoeskoul/secrets/zoebuild-v1-release",
+      "id": "0b77c060126095381b340047aec33ecfaa2adad5248c39ad9d7ec56f2b7be0f1",
+      "image_id": "sha256:9af11c05e5e6c39e1351de24be94fd4fa9701267565f704ca57816101fbef3b2"
+    },
+    "zoebuild-web-zoebuild-ingress-signer-1": {
+      "compose_config_files": "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.candidate.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-live-acceptance.override.json",
+      "compose_project": "zoebuild-web",
+      "compose_service": "zoebuild-ingress-signer",
+      "compose_working_dir": "/opt/zoeskoul/secrets/zoebuild-v1-release",
+      "id": "a5168f41c919ceb0f1f224d69549309b39bf00e9725777ac1b58c05555682f42",
+      "image_id": "sha256:4b0e60225bc8e47ebe8ae0de283d686189d34ad79f42fb883c362f31ba7a7ae0"
+    },
+    "zoebuild-web-zoebuild-private-authority-1": {
+      "compose_config_files": "/opt/zoeskoul/secrets/zoebuild-v1-release/compose.candidate.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.v1-live-acceptance.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-transport.override.json,/opt/zoeskoul/secrets/zoebuild-v1-release/compose.fly-v1-provider.override.json",
+      "compose_project": "zoebuild-web",
+      "compose_service": "zoebuild-private-authority",
+      "compose_working_dir": "/opt/zoeskoul/secrets/zoebuild-v1-release",
+      "id": "490682a48da658a17b4f33e56ae967cfcf997cdc999a1f2c12ef1166a837141a",
+      "image_id": "sha256:9af11c05e5e6c39e1351de24be94fd4fa9701267565f704ca57816101fbef3b2"
+    }
+  },
+  "SHA": "279992dc381fb2c669a8ca32664f70a5c5bbe025",
+  "WEB_FILES": {
+    "db17-guard.sh": "3f567ed3b9a9401603aeba78613ef778fe569d91844d2f430f6dcbfd738ef7b2",
+    "deploy-zoebuild.sh": "417d899315558abc004c2bbb5cf18c723bf67b8772b34330f3d660878a851bc8",
+    "docker-compose.yml": "7aab6efad9dbd4065327496291737b55b6598d5fc13bcdc46b9530e4eeae158c",
+    "docker-compose.zoebuild.yml": "d53c9606d04299e2c4ad46f0d06be837689b52b93b2e5b2ac7e9fb1bb3f743c6",
+    "resolve-latest-zoebuild-image.py": "164819d7618acc1b6d98ad3801f63a864e0f7d1e9475c3941c9c7726c72934f5",
+    "verify-zoebuild-worker-image.sh": "93691b529c8ad6b82c463b27285d1e6f73551a3f7de5be45d782dc5bbdf13097"
+  },
+  "WEB_NAMES": [
+    "zoebuild-web-zoebuild-1",
+    "zoebuild-web-zoebuild-generation-worker-1",
+    "zoebuild-web-zoebuild-private-authority-1",
+    "zoebuild-web-zoebuild-ingress-signer-1",
+    "zoebuild-web-zoebuild-fly-receiver-1",
+    "zoeskoul-web",
+    "zoeskoul-postgres17"
+  ],
+  "WORKER": "zoebuild-web-zoebuild-generation-worker-1",
+  "schema": 1
+}

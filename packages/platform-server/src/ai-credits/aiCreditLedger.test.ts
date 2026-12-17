@@ -3,9 +3,11 @@ import type { PrismaClient } from "@zoeskoul/db";
 vi.mock("server-only", () => ({}));
 import {
   getAiCreditBalance, grantAiCreditLot, releaseUnusedAiReservation,
-  reserveAiCredits, settleAiCredits, settleAiCreditsFromRecordedProviderReceipt,
+  reserveAiCredits, reserveAiCreditsInTransaction, settleAiCredits, settleAiCreditsInTransaction, settleAiCreditsFromRecordedProviderReceipt,
   freezeAiCreditWalletForVerifiedStripeRisk,
 } from "./aiCreditLedger";
+
+import {LOCAL_IMAGE_RISK_BUDGET,ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET} from "./creditMath";
 
 const conversion = {
   versionId: "retail-v1", creditUnitsPerCredit: "1000000",
@@ -84,6 +86,7 @@ function memoryClient() {
         update: async ({ where, data }: Row) => changed(s.lots.get(where.id)!, data),
       },
       aiCreditReservation: {
+        findMany: async ({where}:Row) => [...s.reservations.values()].filter(r=>r.userId===where.userId && where.pricingVersionId.in.includes(r.pricingVersionId)),
         findUnique: async ({ where, include }: Row) => {
           const row = [...s.reservations.values()].find(r => r.idempotencyKey === where.idempotencyKey);
           return !row ? null : include ? { ...row, allocations: allocationsFor(row.id) } : row;
@@ -121,6 +124,8 @@ function memoryClient() {
           return s.reversalSnapshots.get(`${key.lotId}:${key.refundedAmountUsdMinor}`)??null;
         },
       },
+      platformBuilderPeriodPayment: {findUnique: async () => null},
+      platformBuilderUpgradePayment: {findUnique: async () => null},
       aiCreditPaymentRiskEvent: {
         createMany: async ({data}:Row) => {
           const row=data[0];if(s.riskEvents.has(row.eventKey))return {count:0};
@@ -159,6 +164,8 @@ function memoryClient() {
       try { const result = await callback(createTx(copy)); state = copy; return result; }
       finally { unlock(); }
     },
+    platformBuilderPeriodPayment: {findUnique: async () => null},
+      platformBuilderUpgradePayment: {findUnique: async () => null},
     aiCreditLot: {
       findUnique: async ({ where }: Row) => [...state.lots.values()].find(l => l.sourceKey === where.sourceKey) ?? null,
       findMany: async ({ where }: Row) => [...state.lots.values()].filter(l => matches(l, where)),
@@ -452,6 +459,22 @@ describe("atomic AI credit ledger service", () => {
     expect(inspect().reservations.get(reservation.id)?.status).toBe("reserved");
     expect((await getAiCreditBalance({client,userId:"user-1",now})).reservedUnits).toBe("900");
   });
+  it("rolls back a credit hold when the enclosing durable job transaction fails", async () => {
+    const {client,inspect}=memoryClient();
+    await grant(client,"purchased","payment:media-atomic","1000",null);
+    const input={userId:"user-1",idempotencyKey:"media-job-atomic",maximumUnits:"800",
+      pricingVersionId:"verified-price-1",conversion,now};
+    await expect(client.$transaction(async tx=>{
+      expect(await reserveAiCreditsInTransaction(tx,input)).toMatchObject({created:true,status:"reserved"});
+      throw Error("DURABLE_JOB_WRITE_FAILED");
+    })).rejects.toThrow("DURABLE_JOB_WRITE_FAILED");
+    expect(inspect().reservations.size).toBe(0);
+    expect(inspect().allocations.size).toBe(0);
+    expect(inspect().entries.size).toBe(1);
+    expect(await getAiCreditBalance({client,userId:"user-1",now})).toMatchObject({purchasedAvailableUnits:"1000",reservedUnits:"0"});
+    expect(await client.$transaction(tx=>reserveAiCreditsInTransaction(tx,input))).toMatchObject({created:true,status:"reserved"});
+    expect(await reserveAiCredits({client,...input})).toMatchObject({created:false,status:"reserved"});
+  });
   it("serializes concurrent requests so they cannot double-spend", async () => {
     const { client } = memoryClient();
     await grant(client, "purchased", "payment:3", "1000", null);
@@ -459,5 +482,31 @@ describe("atomic AI credit ledger service", () => {
       reserve(client, "parallel-b", "800")]);
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
     expect(results.filter(result => result.status === "rejected")).toHaveLength(1);
+  });
+});
+
+
+describe("local image risk budget settlement",()=>{
+  it("refunds unused units, caps only the pilot charge, retains actual cost and stops new pilot dispatch",async()=>{
+    const {client,inspect}=memoryClient();
+    await grant(client,"purchased","payment:local-image-risk","50000",null);
+    const policy=LOCAL_IMAGE_RISK_BUDGET;
+    const conversion=ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET.conversion;
+    const reserveImage=(key:string,pricingVersionId:string=policy.priceVersions[0])=>reserveAiCredits({client,userId:"user-1",idempotencyKey:key,maximumUnits:policy.maximumUnits,pricingVersionId,conversion,now});
+    const settleImage=(key:string,costUsdNano:string,pricingVersionId:string=policy.priceVersions[0])=>client.$transaction(tx=>settleAiCreditsInTransaction(tx,{userId:"user-1",idempotencyKey:key,now,pricedUsage:{pricingVersionId,costUsdNano},absorbLocalImageOverrun:true}));
+    await reserveImage("image-first");
+    expect(await reserveImage("image-first")).toMatchObject({created:false});
+    await expect(reserveImage("image-second",policy.priceVersions[1])).rejects.toThrow("MEDIA_RISK_BUDGET_PENDING_REVIEW");
+    expect(await settleImage("image-first","13305000")).toMatchObject({settledUnits:"2661",created:true});
+    expect(await getAiCreditBalance({client,userId:"user-1",now})).toMatchObject({purchasedAvailableUnits:"47339",reservedUnits:"0"});
+    await reserveImage("image-second",policy.priceVersions[1]);
+    await expect(settleAiCredits({client,userId:"user-1",idempotencyKey:"image-second",now,pricedUsage:{pricingVersionId:policy.priceVersions[1],costUsdNano:"65000000"}})).rejects.toThrow("SETTLEMENT_EXCEEDS_RESERVED");
+    expect(await settleImage("image-second","65000000",policy.priceVersions[1])).toMatchObject({settledUnits:"10000",created:true});
+    expect(await settleImage("image-second","65000000",policy.priceVersions[1])).toMatchObject({settledUnits:"10000",created:false});
+    expect([...inspect().reservations.values()].find(r=>r.idempotencyKey==="image-second")).toMatchObject({actualCostUsdNano:"65000000",settledUnits:10000n,status:"settled"});
+    expect(await getAiCreditBalance({client,userId:"user-1",now})).toMatchObject({purchasedAvailableUnits:"37339",reservedUnits:"0"});
+    await expect(reserveImage("image-third",policy.priceVersions[2])).rejects.toThrow("MEDIA_RISK_BUDGET_OVERRUN_REVIEW_REQUIRED");
+    await reserve(client,"ordinary-after-image-overrun","1000");
+    await expect(client.$transaction(tx=>settleAiCreditsInTransaction(tx,{userId:"user-1",idempotencyKey:"ordinary-after-image-overrun",now,pricedUsage:{pricingVersionId:"verified-price-1",costUsdNano:"1000000"},absorbLocalImageOverrun:true}))).rejects.toThrow("MEDIA_RISK_BUDGET_INVALID");
   });
 });

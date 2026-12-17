@@ -2,11 +2,10 @@ import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import { createDevelopmentHmrIframeBridge, registerDevelopmentHmrDocument, subscribeDevelopmentNavigation, sendDevelopmentNavigation, type DevelopmentNavigationState } from "./reactPreviewDevelopmentHmrIframeBridge";
-import { createDevelopmentPreviewBrowserSession } from "./reactPreviewDevelopmentBrowserSession";
-import { createDevelopmentPreviewEditorLifecycle } from "./reactPreviewDevelopmentEditorLifecycle";
-import { injectNativeIframeHmrBootstrap, ZOEBUILD_IFRAME_HMR_SCRIPT } from "./reactPreviewDevelopmentNativeIframeHmr";
+import { injectNativeIframeHmrBootstrap } from "./reactPreviewDevelopmentNativeIframeHmr";
 
-const doc="/api/build/projects/project_a/preview/preview_123e4567-e89b-42d3-a456-426614174000/development/content/dpg1."+"a".repeat(43)+"/";
+const doc="https://p-me-ca978112ca.preview.test/";
+const editor="https://build.example";
 const connected=JSON.stringify({type:"connected"});
 const update=JSON.stringify({type:"update",updates:[]});
 type WireMessage={kind:string;text?:string;nonce?:string;generation?:number;route?:string;canGoBack?:boolean;canGoForward?:boolean;failed?:boolean};
@@ -23,42 +22,44 @@ class FakePort {
     if(!this.closed && peer) this.tasks.push(()=>{if(!peer.closed)peer.onmessage?.({data});});
   }
 }
-function harness(run:(f:ReturnType<typeof setup>)=>void,versioned=false,navigation=false,canonicalRoot=false) {
+function harness(run:(f:ReturnType<typeof setup>)=>void|Promise<void>,versioned=false,navigation=false,canonicalRoot=false,admissionMode:"src"|"admission-post"|"unregistered-blank"="src") {
   const keys=["window","document","MessageChannel"] as const;
   const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
-  const f=setup(versioned,navigation,canonicalRoot);
-  try {run(f);} finally {
-    f.bridge.close();f.unregister();
-    keys.forEach((key,i)=>{const value=old[i];if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key);});
-  }
+  const f=setup(versioned,navigation,canonicalRoot,admissionMode);
+  const cleanup=()=>{f.bridge.close();f.unregister();keys.forEach((key,i)=>{const value=old[i];if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key);});};
+  try {const result=run(f);if(result)return result.finally(cleanup);cleanup();}catch(error){cleanup();throw error;}
 }
-function setup(versioned=false,navigation=false,canonicalRoot=false) {
+function setup(versioned=false,navigation=false,canonicalRoot=false,admissionMode:"src"|"admission-post"|"unregistered-blank"="src") {
   const tasks:(()=>void)[]=[];
   const flush=()=>{let n=0;while(tasks.length){assert.ok(++n<1000);tasks.shift()!();}};
   let parentListener:((event:WireEvent)=>void)|null=null;
   let childListener:((event:WireEvent)=>void)|null=null;
   let nonce=0, bound=0, ready=0, failures=0, reloads=0;
   const connectionStates:string[]=[];
+  const applicationStates:string[]=[];
   let revisionReady=true;
   let revision=9;
   let childLoad:(()=>void)|undefined;
   let childPort:FakePort|null=null;
+  const healthRequests:Array<{path:string;method:string}>=[];
+  let healthStatus=204;
   let websiteNavigate:(route:string)=>void=()=>undefined;
   let routerNotifications=0;
-  const parent={postMessage(data:WireMessage){tasks.push(()=>parentListener?.({data,source:child,origin:"null"}));}};
-  const child={postMessage(data:WireMessage,_origin:string,ports:FakePort[]){tasks.push(()=>childListener?.({data,source:parent,ports}));}};
-  const parentWindow={location:{href:"http://localhost:3004/editor"},addEventListener(_kind:string,fn:(event:WireEvent)=>void){parentListener=fn;},removeEventListener(){parentListener=null;}};
+  const parent={postMessage(data:WireMessage){tasks.push(()=>parentListener?.({data,source:child,origin:new URL(doc).origin}));}};
+  const child={postMessage(data:WireMessage,_origin:string,ports:FakePort[]){tasks.push(()=>childListener?.({data,source:parent,origin:editor,ports}));}};
+  const parentWindow={location:{href:editor+"/editor"},addEventListener(_kind:string,fn:(event:WireEvent)=>void){parentListener=fn;},removeEventListener(){parentListener=null;}};
   let documentPath=doc;
-  const frame={get src(){return "http://localhost:3004"+documentPath;},set src(value:string){assert.equal(value,"http://localhost:3004"+documentPath);reloads++;},contentWindow:child,isConnected:true,getAttribute:()=>"allow-scripts"};
+  let blank=admissionMode!=="src";
+  const frame={get src(){return blank?"":documentPath;},set src(value:string){assert.equal(value,documentPath);blank=false;reloads++;},contentWindow:child,isConnected:true,getAttribute:(name:string)=>name==="sandbox"?"allow-scripts allow-same-origin allow-forms":name==="src"&&!blank?documentPath:null};
   const parentDocument={querySelectorAll(){return [frame];}};
   class FakeChannel {port1=new FakePort(tasks);port2=new FakePort(tasks);constructor(){this.port1.peer=this.port2;this.port2.peer=this.port1;childPort=this.port2;}}
   for(const [key,value] of Object.entries({window:parentWindow,document:parentDocument,MessageChannel:FakeChannel}))Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});
-  let unregister=registerDevelopmentHmrDocument(doc,documentPath,frame as unknown as HTMLIFrameElement);
-  const bridge=createDevelopmentHmrIframeBridge({documentUrl:doc,onConnectionState:state=>connectionStates.push(state),onBound:()=>bound++,onClientReady:()=>ready++,onDeliveryFailure:()=>failures++,canDeliverFrames:()=>revisionReady,...(versioned?{getReadySourceVersion:()=>revisionReady?revision:null}:{})});
+  let unregister=registerDevelopmentHmrDocument(doc,documentPath,frame as unknown as HTMLIFrameElement,admissionMode==="admission-post"?"admission-post":"src");
+  const bridge=createDevelopmentHmrIframeBridge({documentUrl:doc,onConnectionState:state=>connectionStates.push(state),onApplicationState:state=>applicationStates.push(state),onBound:()=>bound++,onClientReady:()=>ready++,onDeliveryFailure:()=>failures++,canDeliverFrames:()=>revisionReady,...(versioned?{getReadySourceVersion:()=>revisionReady?revision:null}:{})});
   function newDocument(sourceVersion=revision){
     childLoad=undefined;
     const listeners=new Map<string,(()=>void)[]>();
-    const location=new URL("http://localhost:3004"+(canonicalRoot&&documentPath===doc?doc.slice(0,-1):documentPath));
+    const location=new URL(documentPath);
     let cursor=0;
     const entries=[{url:location.href,state:{__TSR_index:0}}];
     function event(name:string){for(const fn of listeners.get(name)??[])fn();}
@@ -66,9 +67,9 @@ function setup(versioned=false,navigation=false,canonicalRoot=false) {
       location.href=new URL(url,location.href).href;entries.splice(cursor+1);entries.push({url:location.href,state});cursor++;
     },replaceState(state:{__TSR_index:number},_unused:string,url:string){location.href=new URL(url,location.href).href;entries[cursor]={url:location.href,state};},
     back(){if(cursor>0){cursor--;location.href=entries[cursor]!.url;event("popstate");}},forward(){if(cursor<entries.length-1){cursor++;location.href=entries[cursor]!.url;event("popstate");}}};
-    const win={parent,WebSocket:class Native extends EventTarget {},...(navigation?{location,history,dispatchEvent(e:Event){event(e.type);return true;}}:{}),addEventListener(type:string,fn:(event:WireEvent)=>void){if(type==="load")childLoad=()=>fn({data:{kind:"load"}});else if(type==="message")childListener=fn;else {const list=listeners.get(type)??[];list.push(()=>fn({data:{kind:type}}));listeners.set(type,list);}}};
-    const script=versioned?injectNativeIframeHmrBootstrap("<head></head>",undefined,sourceVersion).split("<script>")[1]!.split("</script>")[0]!:ZOEBUILD_IFRAME_HMR_SCRIPT;
-    runInNewContext(script,{window:win,EventTarget,Event,MessageEvent,PopStateEvent:class extends Event {},DOMException,CloseEvent:class extends Event {},crypto:{getRandomValues(bytes:Uint8Array){bytes.fill(++nonce);return bytes;}},setTimeout(fn:()=>void){tasks.push(fn);return 1;},setInterval(){return 1;},clearInterval(){}});
+    const win={parent,location,fetch:async(path:string,init:RequestInit)=>{healthRequests.push({path,method:init.method!});return {status:healthStatus,headers:{get:()=>String(sourceVersion)}};},WebSocket:class Native extends EventTarget {},...(navigation?{history,dispatchEvent(e:Event){event(e.type);return true;}}:{}),addEventListener(type:string,fn:(event:WireEvent)=>void){if(type==="load")childLoad=()=>fn({data:{kind:"load"}});else if(type==="message")childListener=fn;else {const list=listeners.get(type)??[];list.push(()=>fn({data:{kind:type}}));listeners.set(type,list);}}};
+    const script=injectNativeIframeHmrBootstrap("<head></head>",editor,versioned?sourceVersion:undefined).split("<script>")[1]!.split("</script>")[0]!;
+    runInNewContext(script,{window:win,AbortSignal,EventTarget,Event,MessageEvent,PopStateEvent:class extends Event {},DOMException,CloseEvent:class extends Event {},crypto:{getRandomValues(bytes:Uint8Array){bytes.fill(++nonce);return bytes;}},setTimeout(fn:()=>void){tasks.push(fn);return 1;},setInterval(){return 1;},clearInterval(){}});
     if(navigation){
       // Model TanStack's external-history notification: it wraps pushState
       // after the trusted bootstrap and notifies subscribers exactly once.
@@ -86,10 +87,55 @@ function setup(versioned=false,navigation=false,canonicalRoot=false) {
       return {socket,events};
     };
   }
-  return {bridge,flush,newDocument,connectionStates,websiteNavigate:(route:string)=>websiteNavigate(route),routerNotifications:()=>routerNotifications,unregister:()=>unregister(),navigate:(path:string)=>{unregister();documentPath=path;unregister=registerDevelopmentHmrDocument(doc,path,frame as unknown as HTMLIFrameElement);},announce:(nonce:string)=>parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce}),setRevisionReady:(value:boolean)=>{revisionReady=value;},setRevision:(value:number)=>{revision=value;},load:()=>childLoad?.(),sendFromIframe:(data:WireMessage)=>childPort?.postMessage(data),counts:()=>({bound,ready,failures,reloads})};
+  return {bridge,flush,newDocument,healthRequests,setHealthStatus:(status:number)=>{healthStatus=status;},connectionStates,applicationStates,websiteNavigate:(route:string)=>websiteNavigate(route),routerNotifications:()=>routerNotifications,unregister:()=>unregister(),navigate:(path:string)=>{unregister();documentPath=path;blank=false;unregister=registerDevelopmentHmrDocument(doc,path,frame as unknown as HTMLIFrameElement);},announce:(nonce:string)=>parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce}),setRevisionReady:(value:boolean)=>{revisionReady=value;},setRevision:(value:number)=>{revision=value;},load:()=>childLoad?.(),sendFromIframe:(data:WireMessage)=>childPort?.postMessage(data),counts:()=>({bound,ready,failures,reloads})};
 }
 
 describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
+  it("observes HTTP health independently of a live HMR socket without reloading or replaying mutations",()=>harness(async f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();f.load();f.flush();
+    assert.equal(f.connectionStates.at(-1),"live");
+    const first=f.bridge.probeHealth(9);assert.ok(first);assert.equal(f.bridge.probeHealth(9),null);f.flush();
+    // The simulated fetch settles asynchronously before the queued port delivery.
+    await new Promise<void>(resolve=>setImmediate(resolve));f.flush();assert.equal(await first,true);
+    f.setHealthStatus(503);const second=f.bridge.probeHealth(9);assert.ok(second);f.flush();await new Promise<void>(resolve=>setImmediate(resolve));f.flush();assert.equal(await second,false);
+    assert.equal(f.connectionStates.at(-1),"live");assert.equal(f.counts().reloads,0);
+    assert.deepEqual(f.healthRequests,[{path:"/.well-known/zoebuild/health",method:"HEAD"},{path:"/.well-known/zoebuild/health",method:"HEAD"}]);
+    const retired=f.bridge.probeHealth(9);assert.ok(retired);f.bridge.close();assert.equal(await retired,null);
+  },true));
+
+  it("reports hydration and trusted interaction as separate application states",()=>harness(f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();
+    f.sendFromIframe({kind:"application-interactive"});f.flush();
+    assert.deepEqual(f.applicationStates,[]);
+    f.sendFromIframe({kind:"application-hydrated"});f.flush();
+    assert.deepEqual(f.applicationStates,["hydrated"]);
+    f.sendFromIframe({kind:"application-interactive"});f.flush();
+    assert.deepEqual(f.applicationStates,["hydrated","interactive"]);
+    f.sendFromIframe({kind:"application-interactive"});f.flush();
+    assert.deepEqual(f.applicationStates,["hydrated","interactive"]);
+  },true));
+  it("binds the exact form-navigated native iframe without a src attribute",()=>harness(f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);const client=f.newDocument()();f.flush();
+    assert.equal(f.counts().bound,1);f.load();f.flush();
+    assert.equal(f.connectionStates.at(-1),"live");assert.deepEqual(client.events,["open","connected"]);
+  },true,false,false,"admission-post"));
+  it("rebinds the form-admitted iframe after the trusted editor reloads its exact document",()=>harness(f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);const first=f.newDocument()();f.flush();f.load();f.flush();
+    assert.equal(f.connectionStates.at(-1),"live");
+    f.bridge.setConnected(false);f.bridge.setConnected(true);f.bridge.push(connected);f.flush();
+    assert.equal(f.counts().reloads,1);
+    const recovered=f.newDocument()();f.flush();f.load();f.flush();
+    assert.equal(f.counts().bound,2);
+    assert.equal(f.counts().failures,0);
+    assert.equal(f.connectionStates.at(-1),"live");
+    f.bridge.push(update);f.flush();
+    assert.deepEqual(recovered.events,["open","connected","update"]);
+    assert.ok(!first.events.includes("update"));
+  },true,false,false,"admission-post"));
+  it("rejects an ordinary blank iframe not registered for native admission",()=>harness(f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();f.load();f.flush();
+    assert.equal(f.counts().bound,0);assert.notEqual(f.connectionStates.at(-1),"live");
+  },true,false,false,"unregistered-blank"));
   it("reports live only after the exact versioned document and Vite handshake, then clears on navigation and disconnect",()=>harness(f=>{
     f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();
     assert.notEqual(f.connectionStates.at(-1),"live");
@@ -276,63 +322,6 @@ describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
     f.bridge.push(update);assert.equal(f.counts().failures,1);
   }));
 });
-
-it("does not release an HMR event between the real source update and durable grant renewal",async()=>{
-  const keys=["window","document","MessageChannel"] as const;
-  const old=keys.map(key=>Object.getOwnPropertyDescriptor(globalThis,key));
-  const f=setup();
-  let finishRenew!:(response:Response)=>void;
-  let renewRequest=false;
-  const id="preview_123e4567-e89b-42d3-a456-426614174000";
-  const json=(value:unknown)=>new Response(JSON.stringify(value),{
-    headers:{"content-type":"application/json"}});
-  const controller=createDevelopmentPreviewBrowserSession({
-    buildProjectId:"project_a",fetchClient:async(url,init)=>{
-      const {sourceVersion}=JSON.parse(String(init.body));
-      if(url.endsWith("/start"))return json({ok:true,previewId:id,sourceVersion});
-      if(url.endsWith("/read-access"))return json({ok:true,sourceVersion,documentUrl:doc,basePath:doc});
-      if(url.endsWith("/update"))return json({ok:true,action:"updated",sourceVersion});
-      if(url.endsWith("/renew-access")){
-        renewRequest=true;
-        return new Promise<Response>(resolve=>{finishRenew=resolve;});
-      }
-      throw new Error("Unexpected control request");
-    }});
-  const lifecycle=createDevelopmentPreviewEditorLifecycle({
-    controller,onWaiting:()=>{},onFailure:()=>{throw new Error("Unexpected failure");},
-    onDocument:()=>{f.setRevisionReady(lifecycle.readyDocument()!==null);f.bridge.flushReady();}
-  });
-  async function settleUntil(condition:()=>boolean){
-    for(let i=0;i<100&&!condition();i++)await Promise.resolve();
-    assert.ok(condition(),"Control request did not settle");
-  }
-  try{
-    lifecycle.savedRevision(9,true);
-    await settleUntil(()=>lifecycle.readyDocument()?.sourceVersion===9);
-    f.bridge.setConnected(true);f.bridge.push(connected);
-    const c=f.newDocument()();f.flush();
-    assert.deepEqual(c.events,["open","connected"]);
-
-    lifecycle.savedRevision(9,false);
-    f.setRevisionReady(lifecycle.readyDocument()!==null);
-    lifecycle.savedRevision(10,true);
-    await settleUntil(()=>renewRequest);
-    assert.equal(controller.snapshot(),null);
-    assert.equal(lifecycle.readyDocument(),null);
-    f.bridge.push(update);f.flush();
-    assert.deepEqual(c.events,["open","connected"]);
-
-    finishRenew(json({ok:true,sourceVersion:10}));
-    await settleUntil(()=>lifecycle.readyDocument()?.sourceVersion===10);
-    f.flush();
-    assert.deepEqual(c.events,["open","connected","update"]);
-    assert.equal(lifecycle.readyDocument()?.documentUrl,doc);
-  }finally{
-    lifecycle.dispose();f.bridge.close();f.unregister();
-    keys.forEach((key,i)=>{const value=old[i];if(value)Object.defineProperty(globalThis,key,value);else Reflect.deleteProperty(globalThis,key);});
-  }
-});
-
 
 describe("H10W2D versioned initial document recovery",()=>{
   it("holds edit frames during boot but allows the native connected handshake",()=>harness(f=>{

@@ -15,24 +15,20 @@ vi.mock("./reactPreviewServer",()=>({
 vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 vi.mock("./reactPreviewRunnerClient",()=>({startTrustedReactDevelopmentPreviewAtRunner:vi.fn()}));
 const access={userId:"owner-1"} as never;
-const req={buildProjectId:"build-project",sourceVersion:4,files:[]};
+const req={transport:"detached-media-v1",binaryManifest:[],buildProjectId:"build-project",sourceVersion:4,files:[]};
 const preview={previewId:"preview-id",basePath:"/",sourceVersion:4};
 beforeEach(()=>{
   vi.resetAllMocks();
-  vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED","true");
-  vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","false");
-  vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockResolvedValue(req as never);
+
+  vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue({request:req} as never);
   vi.mocked(requireRunnerActorKey).mockResolvedValue(`u:${"a".repeat(64)}`);
   vi.mocked(startTrustedReactDevelopmentPreviewAtRunner).mockResolvedValue(preview as never);
 });
 afterEach(()=>vi.unstubAllEnvs());
 describe("Phase 4D server-only DB-authoritative development start",()=>{
-  it("refuses disabled start before any DB or Runner call",async()=>{
-    vi.stubEnv("ZOEBUILD_DEVELOPMENT_PREVIEW_START_ENABLED","false");
-    await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access,buildProjectId:"build-project",sourceVersion:4}))
-      .rejects.toMatchObject({code:"BUILD_PREVIEW_UNAVAILABLE",status:503});
-    expect(createOwnedReactPreviewBuildRequestFromSavedSource).not.toHaveBeenCalled();
-    expect(startTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();
+  it("starts normally without a rollout flag",async()=>{
+    await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access,buildProjectId:"build-project",sourceVersion:4})).resolves.toEqual(preview);
+    expect(startTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledTimes(1);
   });
   it("rejects anonymous access",async()=>{
     await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access:{userId:""} as never,
@@ -43,13 +39,12 @@ describe("Phase 4D server-only DB-authoritative development start",()=>{
   it("sends only authoritative saved source and derived actor identity",async()=>{
     await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access,buildProjectId:"build-project",sourceVersion:4}))
       .resolves.toEqual(preview);
-    expect(createOwnedReactPreviewBuildRequestFromSavedSource).toHaveBeenCalledWith({access,
+    expect(createOwnedDetachedReactPreviewSourceFromSavedSource).toHaveBeenCalledWith({access,
       buildProjectId:"build-project",sourceVersion:4});
     expect(startTrustedReactDevelopmentPreviewAtRunner).toHaveBeenCalledWith({
       actorKey:`u:${"a".repeat(64)}`,request:req});
   });
-  it("submits only the saved descriptor request when the detached pilot is enabled",async()=>{
-    vi.stubEnv("ZOEBUILD_DETACHED_MEDIA_PREVIEW_START_ENABLED","true");
+  it("submits only the saved descriptor request without a pilot flag",async()=>{
     const manifest={...req,transport:"detached-media-v1",binaryManifest:[]};
     vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue({request:manifest,binaryFiles:[{data:"must-not-send"}]} as never);
     const input={access,buildProjectId:"build-project",sourceVersion:4};
@@ -63,7 +58,7 @@ describe("Phase 4D server-only DB-authoritative development start",()=>{
     expect(createOwnedReactPreviewBuildRequestFromSavedSource).not.toHaveBeenCalled();
   });
   it("never submits a stale or unapproved saved source",async()=>{
-    vi.mocked(createOwnedReactPreviewBuildRequestFromSavedSource).mockRejectedValue(new Error("stale"));
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockRejectedValue(new Error("stale"));
     await expect(startOwnedReactDevelopmentPreviewFromSavedSource({access,buildProjectId:"build-project",sourceVersion:3}))
       .rejects.toThrow("stale");
     expect(startTrustedReactDevelopmentPreviewAtRunner).not.toHaveBeenCalled();

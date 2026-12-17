@@ -24,6 +24,14 @@ describe("TanStack preview lifecycle without a second capacity registry",()=>{
     await stopIsolatedTanstackPreview(driver,handle);
     expect(steps).toEqual(["prepare","launch","probe","destroy","cleanup"]);
   });
+  it("rejects a late successful native HTTP probe without a separate listener",async()=>{
+    let clock=0;const steps:string[]=[];
+    const driver={...fakeDriver(steps),now:()=>clock,probe:async(_id:string,budget?:number)=>{
+      expect(budget).toBe(100);clock=100;return good;
+    }};
+    await expect(startIsolatedTanstackPreview(driver,{timeoutMs:100})).rejects.toMatchObject({diagnostic:{transportStage:"deadline"}});
+    expect(steps.slice(-2)).toEqual(["destroy","cleanup"]);
+  });
   it("destroys resources if SSR never becomes ready", async()=>{
     const steps:string[]=[];
     await expect(startIsolatedTanstackPreview(fakeDriver(steps,"never"),{timeoutMs:1600})).rejects.toThrow("did not become ready");

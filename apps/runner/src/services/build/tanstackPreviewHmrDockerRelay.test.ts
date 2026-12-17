@@ -81,16 +81,15 @@ describe("Phase 4E3C2 private Docker HMR relay fence (no public route)",()=>{
     expect(f.close).toHaveBeenCalledOnce();
     expect(()=>relay.sendText("x")).toThrow();
   });
-  it("rewrites the exact private Vite base to an inert marker without exposing capability",async()=>{
+  it("forwards native root updates and rejects capability-prefixed frames",async()=>{
     const f=fixture();
-    const relay=await openOwnedTanstackDevelopmentHmrRelay({identity,onText:f.onText,onClose:f.onClose},f as never);
+    await openOwnedTanstackDevelopmentHmrRelay({identity,onText:f.onText,onClose:f.onClose},f as never);
+    const nativeFrame=JSON.stringify({type:"update",path:"/src/app.tsx"});
+    f.upstream(nativeFrame);
+    expect(f.onText).toHaveBeenCalledExactlyOnceWith(nativeFrame);
     f.upstream(JSON.stringify({type:"update",path:BASE+"src/app.tsx"}));
     expect(f.onText).toHaveBeenCalledTimes(1);
-    const forwarded=f.onText.mock.calls[0][0];
-    expect(forwarded).toContain("/__zoebuild_dev_preview_public_base__/src/app.tsx");
-    expect(forwarded).not.toContain("0123456789abcdef0123456789abcdef");
-    expect(f.close).not.toHaveBeenCalled();
-    relay.close();
+    expect(f.close).toHaveBeenCalledOnce();
   });
   it("still quarantines private secrets outside the exact known base",async()=>{
     const f=fixture();

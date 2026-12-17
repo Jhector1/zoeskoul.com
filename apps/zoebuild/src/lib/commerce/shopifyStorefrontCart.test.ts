@@ -65,6 +65,38 @@ describe("Shopify Storefront cart bridge (server-internal)", () => {
     expect(inspect(mocked, 1).variables.lines).toEqual([{ id: LINE, quantity: 2 }]);
     expect(inspect(mocked, 3).variables.lineIds).toEqual([LINE]);
   });
+  it("preserves full cart-bound line IDs and accepts optional empty SKUs", async () => {
+    const id = "gid://shopify/CartLine/abc-123?cart=AABB";
+    const fixture = cart([line({id, merchandise: {id: VARIANT, title: "Natural", sku: "", product: {title: "Tote"}}})]);
+    const mocked = vi.fn()
+      .mockResolvedValueOnce(json({cartCreate: {cart: fixture, userErrors: [], warnings: []}}))
+      .mockResolvedValueOnce(json({cart: fixture}))
+      .mockResolvedValueOnce(json({cartLinesUpdate: {cart: fixture, userErrors: [], warnings: []}}))
+      .mockResolvedValueOnce(json({cart: fixture}))
+      .mockResolvedValueOnce(json({cartLinesRemove: {cart: cart([]), userErrors: [], warnings: []}}));
+    const svc = service(mocked), buyerIp = "198.51.100.50";
+    const created = await svc.createCart({merchandiseId: VARIANT, quantity: 1, buyerIp});
+    expect(created.items[0]?.sku).toBe("");
+    expect(created.internalLines[0]?.id).toBe(id);
+    await svc.updateLine({remoteCartId: CART, merchandiseId: VARIANT, quantity: 2, buyerIp});
+    await svc.removeLine({remoteCartId: CART, merchandiseId: VARIANT, buyerIp});
+    expect(inspect(mocked, 2).variables.lines).toEqual([{id, quantity: 2}]);
+    expect(inspect(mocked, 4).variables.lineIds).toEqual([id]);
+    expect(mocked).toHaveBeenCalledTimes(5);
+  });
+  it.each([
+    "gid://shopify/CartLine/abc?cart=OTHER",
+    "gid://shopify/CartLine/abc?cart=AABB&key=SECRET",
+    "gid://shopify/CartLine/abc?cart=AABB&cart=AABB",
+    "gid://shopify/CartLine/abc?cart=",
+    "gid://shopify/CartLine/abc?cart=AABB#fragment",
+    "gid://shopify/ProductVariant/abc?cart=AABB",
+    "gid://shopify/CartLine/abc?cart=%41ABB",
+  ])("rejects malformed or cross-cart line IDs before sending an update", async (id) => {
+    const mocked = vi.fn(async () => json({cart: cart([line({id})])}));
+    await expect(service(mocked).updateLine({remoteCartId: CART, merchandiseId: VARIANT, quantity: 2, buyerIp: "198.51.100.50"})).rejects.toMatchObject(invalid);
+    expect(mocked).toHaveBeenCalledTimes(1);
+  });
   it("rejects duplicate variant lines rather than updating an ambiguous line", async () => {
     const mocked = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => json({ cart: cart([line(), line({ id: "gid://shopify/CartLine/988" })]) }));
     await expect(service(mocked).updateLine({ remoteCartId: CART, merchandiseId: VARIANT, quantity: 2, buyerIp: "198.51.100.50" }))

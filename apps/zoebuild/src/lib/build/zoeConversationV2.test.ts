@@ -21,6 +21,10 @@ describe("Zoé V2 natural language and authoritative outcomes",()=>{
     const verified=describeZoeActionReceipt({kind:"source-verified",sourceVersion:207,verifiedPaths:["src/App.tsx"]});
     expect(verified).toContain("Verified 1 saved file");
     expect(verified).toContain("visual result still needs checking");
+    const committed=describeZoeActionReceipt({kind:"agent-commit-verified",sourceVersion:208});
+    expect(committed).toContain("Verified changes saved as version 208");
+    expect(committed).toContain("Live preview updates separately");
+    expect(committed).toContain("does not publish");
     expect(describeZoeActionReceipt({kind:"source-sync-unverified"})).toContain("Don't apply the same changes again");
   });
   it("does not claim an applied plan is a published website",()=>{
@@ -38,21 +42,26 @@ describe("Zoé V2 natural language and authoritative outcomes",()=>{
     expect(describeZoePublishedRecord(null,9)).toEqual({state:"no-ready-deployment-record"});
   });
   it("routes verified deployment evidence to the answer, never untrusted browser fields",()=>{
-    const answer=read("../../app/api/build/projects/[buildProjectId]/assistant/answer/route.ts");
+    const answer=read("./zoeAssistantAnswerService.ts");
     const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
     expect(answer).toContain("resolveZoeDeploymentReality({");
     expect(answer).toContain("deploymentEvidence,");
     expect(answer).toContain("ZOE_NATURAL_CONVERSATION_POLICY,");
     expect(shell).toContain("describeZoeActionReceipt(");
     expect(answer).toContain("getBuildProjectCommand(");
-    expect(answer).toContain("createRequiredZoeBuildAssistantTransport");
+    expect(answer).toContain("createZoeConversationTransport()");
+    expect(answer).not.toContain("createRequiredZoeBuildAssistantTransport");
   });
   it("prioritizes natural language but preserves existing review gates",()=>{
     expect(ZOE_NATURAL_CONVERSATION_POLICY).toContain("not an audit log");
     const shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx");
-    expect(shell).toContain("acceptReviewedProposal(editResult.proposal)");
-    expect(shell).toContain("refreshAfterSuccessfulApply(savedVersion, approvedEdits)");
-    expect(shell).toContain('semantic.action === "provider_settings"');
-    expect(shell).toContain("readZoeAnswerEventStream(answerResponse)");
+    expect(shell).toContain("acceptReviewedProposal(payload.proposal)");
+    expect(shell).toContain("refreshAfterSuccessfulApply(savedVersion, approvedEdits, {...(placement?{placement}:{})");
+    expect(shell).toContain("verifyAppliedZoeNativeMediaEdits(latest.workspace,approvedEdits):approvedEdits");
+    expect(shell).toContain("verifyAppliedZoeSource(latest.workspace, expectedEdits)");
+    expect(shell).toContain("verifyZoeMediaPlacement(latest.workspace,options.placement)");
+    const intent=read("./zoeAssistantIntentService.ts");
+    expect(intent).toContain('intent.action==="provider_settings"');
+    expect(intent).toContain("readZoeAnswerEventStream(answerResponse)");
   });
 });

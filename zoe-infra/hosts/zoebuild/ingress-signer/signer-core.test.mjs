@@ -32,6 +32,9 @@ function request(path = "/api/build/checkout?x=1", opts = {}) {
 function trustedHeaders(ip = "203.0.113.15") {
   return { "x-zoebuild-edge-auth": edgeSecret, "x-zoebuild-edge-ip": ip };
 }
+function privateTrustedHeaders(ip = "203.0.113.16") {
+  return { "x-zoebuild-edge-auth": "private-edge-authentication-secret-long-2026", "x-zoebuild-edge-ip": ip };
+}
 before(async () => {
   upstream = http.createServer((req, res) => {
     last = { method: req.method, url: req.url, headers: req.headers };
@@ -77,6 +80,24 @@ test("refuses missing, weak, or shared secrets before startup", () => {
     assert.throws(() => createSignerHandler({ edgeSecret, signingKey: invalid, upstreamHost: "zoebuild" }));
   }
   assert.throws(() => createSignerHandler({ edgeSecret, signingKey: edgeSecret, upstreamHost: "zoebuild" }));
+  for (const privateEdgeSecret of ["short", edgeSecret, signingKey]) {
+    assert.throws(() => createSignerHandler({ edgeSecret, privateEdgeSecret, signingKey, upstreamHost: "zoebuild" }));
+  }
+});
+test("accepts a distinct private transport edge without weakening the public edge", async () => {
+  const isolated = http.createServer(createSignerHandler({edgeSecret,
+    privateEdgeSecret:"private-edge-authentication-secret-long-2026",signingKey,
+    upstreamHost:"127.0.0.1",upstreamPort:upstream.address().port,now:()=>fixedNow}));
+  const port=await listen(isolated);
+  try{
+    const response=await new Promise((resolve,reject)=>{
+      const req=http.request({hostname:"127.0.0.1",port,path:"/private",headers:{host:"p-test.zoebuild.site",...privateTrustedHeaders()}},res=>{res.resume();res.on("end",()=>resolve(res.statusCode));});
+      req.on("error",reject);req.end();
+    });
+    assert.equal(response,200);
+    assert.equal(last.headers["x-forwarded-host"],"p-test.zoebuild.site");
+    assert.equal(last.headers["x-zoebuild-edge-auth"],undefined);
+  }finally{await close(isolated);}
 });
 test("blocks absolute-form and network-path request targets", async () => {
   assert.equal((await request("//untrusted.test/path", { headers: trustedHeaders() })).status, 400);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isExistingZoePresentationEdit, mayAutoApplyPresentationEdit, mayAutoApplyStyleEdit, isZoePresentationCreation, mayAutoApplyPresentationCreation } from "./zoeAutoApplyStyleEdit";
+import { isExistingZoePresentationEdit, mayAutoApplyPresentationEdit, mayAutoApplyStyleEdit, isZoePresentationCreation, mayAutoApplyPresentationCreation, mayAutoApplyVerifiedTanstackEdit } from "./zoeAutoApplyStyleEdit";
 import { readFileSync } from "node:fs";
 const edit=(path:string,content="export const value = 1;")=>({path,content,beforeSha256:"a".repeat(64)});
 const css=edit("src/styles.css","body {color:navy}");
@@ -26,15 +26,17 @@ describe("local presentation opt-in",()=>{
       {...input,proposal:{...input.proposal,buildVerification:{state:"failed" as const,sourceVersion:7}}}])
       expect(mayAutoApplyPresentationEdit(item)).toBe(false);
   });
-  it("keeps access preflight read-only and prior to the paid intent in explicit local mode",()=>{
-    const route=readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
+  it("keeps preflight owner-only and prior to paid semantic intent, independent of auto-apply",()=>{
+    const route=readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
-    const get=route.slice(route.indexOf("export async function GET("),route.indexOf("export async function POST("));
+    const get=route.slice(route.indexOf("export async function readZoeEdit("),route.indexOf("export async function executeZoeEdit("));
     expect(get).toContain("requireAuthority:true");expect(get).toContain("resolveBuildAccess(access).canEditWithAi");
     expect(get).toContain("getBuildProjectCommand(");expect(get).not.toContain("saveBuildProjectSourceCommand(");
     expect(get).not.toContain("generateTanstackAgentProposal(");
-    expect(shell.indexOf('localEditMode ? "edit" : "context"')).toBeLessThan(shell.indexOf("/assistant/intent`"));
-    expect(route).toContain('allowDevelopmentPresentationSave:!placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
+    expect(shell).toContain("submitFreshZoeEditorCommand");
+    expect(shell).not.toContain("/assistant/intent`");
+    expect(shell).not.toContain('localEditMode ? "edit" : "context"');
+    expect(route).toContain('allowDevelopmentPresentationSave:!task?.draft.savedRepair && !placement && process.env.NODE_ENV === "development" && body.requireWorkerVerification !== true');
     expect(route).not.toContain("body.allowDevelopmentPresentationSave");
   });
 });
@@ -66,7 +68,8 @@ describe("AI5E fresh verified creation approval",()=>{
   it("leaves creation verification, error notices and history selection on their existing authorities",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
     const hook=readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts",import.meta.url),"utf8");
-    expect(shell).toContain("mayAutoApplyPresentationEdit(input) || mayAutoApplyPresentationCreation(input)");
+    expect(shell).toContain("submitReviewedCandidateApproval({projectId,proposal:pendingFileEdit");
+    expect(readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8")).toContain("mayAutoApplyVerifiedTanstackEdit({enabled:true");
     expect(shell).toContain("setHistoryFocusVersion(lastAppliedRevision.previousSavedVersion)");
     expect(shell).toContain("lastAppliedRevision.activeSavedVersion === chatSavedVersion");
     expect(hook).toContain('signal === "error" && bound && activeAttempt === attempt && activeSocket === next');
@@ -75,14 +78,43 @@ describe("AI5E fresh verified creation approval",()=>{
 });
 
 describe("default local UI approval",()=>{
-  it("defaults on only for local TanStack editing and preserves opt-out and fresh-request fences",()=>{
+  it("defaults on for new TanStack editing and preserves fresh-request fences",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
-    expect(shell).toMatch(/const \[autoApplyStyles, setAutoApplyStyles\] = useState\(\s*props\.project\.stackId === "tanstack-start-v1" && process\.env\.NODE_ENV === "development",\s*\)/);
-    expect(shell).toContain('checked={autoApplyStyles}');
-    expect(shell).toContain('setAutoApplyStyles(event.target.checked)');
-    expect(shell).toContain('const autoApplyRequested = autoApplyStyles && !resumed;');
-    expect(shell).toContain('enabled: autoApplyRequested, fresh: !attempt.recovered');
-    expect(shell).toContain('setAutoApplyStyles(false)');
+    expect(shell).toContain('const defaultAutoApply=props.project.stackId === "tanstack-start-v1";');
+    expect(shell).toContain("const autoApplyStyles=defaultAutoApply;");
+    expect(shell).toContain("setGenerationProject(props.project.buildProjectId)");
+    expect(shell).not.toContain('checked={backgroundActive?savedTaskList?.autoApplyRequested===true:autoApplyStyles}');
+    expect(shell).not.toContain('changeGenerationPreferences({autoApply:event.target.checked})');
+    expect(shell).toContain("autoApplyVerified:repair?automaticRepair&&autoRepairEnabledRef.current:autoApplyStyles");
+    const submit=readFileSync(new URL("./zoeFreshEditorSubmission.ts",import.meta.url),"utf8");
+    expect(submit).toContain("autoApplyVerified:attempt.durableAutoApplyVerified");
+    expect(submit).toContain("GENERATION_PREVIOUS_ATTEMPT_REVIEW_REQUIRED");
+    expect(shell).toContain('if (pendingWatchHandoff || savedHeadSyncPending || (props.project.stackId==="tanstack-start-v1"&&(!preferencesReady||savedExecutionState===undefined))');
+    expect(shell).toContain("const preferencesReady=generationProject===props.project.buildProjectId;");
+    expect(shell).toContain('if(error.status===401)setAssistantAuthNeeded(true)');
     expect(mayAutoApplyPresentationEdit({...input,enabled:false})).toBe(false);
+  });
+});
+
+
+describe("COMMIT1 automatic application of complete verified candidates",()=>{
+  const verified={...input,proposal:{baseVersion:7,edits:[component,css,page,
+    {...edit("src/lib/cart.tsx"),create:true as const,beforeSha256:"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    {...edit("src/routes/products.$productId.tsx","export const Route=createFileRoute('/products/$productId')({component:()=> <main>Product</main>});"),create:true as const,beforeSha256:"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+    edit("src/data/products.ts")],buildVerification:{state:"passed" as const,sourceVersion:7,browser:"smoke-passed" as const,snapshotSha256:"a".repeat(64),artifactSha256:"b".repeat(64)}}};
+  it("honors opt-in for a fully verified multi-file application beyond the narrow presentation lane",()=>{
+    expect(mayAutoApplyPresentationEdit(verified)).toBe(false);
+    expect(mayAutoApplyPresentationCreation(verified)).toBe(false);
+    expect(mayAutoApplyVerifiedTanstackEdit(verified)).toBe(true);
+  });
+  it("retains freshness, source integrity, scope and verification fences",()=>{
+    for(const override of [{enabled:false},{fresh:false},{dirty:true},{sourceVersion:8},{chatSourceVersion:8},{stackId:"react-vite-v1"}])
+      expect(mayAutoApplyVerifiedTanstackEdit({...verified,...override})).toBe(false);
+    const receipt=verified.proposal.buildVerification;
+    for(const buildVerification of [undefined,{...receipt,state:"failed" as const},{...receipt,browser:"not-run" as const},
+      {...receipt,sourceVersion:8},{...receipt,artifactSha256:"invalid"},{...receipt,snapshotSha256:"invalid"}])
+      expect(mayAutoApplyVerifiedTanstackEdit({...verified,proposal:{...verified.proposal,buildVerification}})).toBe(false);
+    for(const edits of [[...verified.proposal.edits,component],[edit("src/router.tsx")],[{...component,beforeSha256:"invalid"}]])
+      expect(mayAutoApplyVerifiedTanstackEdit({...verified,proposal:{...verified.proposal,edits}})).toBe(false);
   });
 });

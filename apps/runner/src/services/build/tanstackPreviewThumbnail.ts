@@ -1,5 +1,10 @@
-import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg } from "@zoeskoul/build-executor-contracts";
+import {isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
+import {parseCandidateCommerceFrame,parseCandidateCommerceReply,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
+import { PROJECT_THUMBNAIL_MAX_BYTES, assertProjectThumbnailJpeg, type TanstackWorkerArtifactV1, isTanstackWorkerBrowserDiagnostic, type TanstackWorkerBrowserDiagnosticV1, type BrowserFunctionalChecks, BROWSER_CHECK_MAX_STEPS, parseBrowserFunctionalChecks, parseBrowserFailureObservation, type BrowserFailureObservation, type BrowserProgressStep,parseBrowserDebugCommand,parseBrowserDebugMessage,type BrowserDebugCommand,type BrowserDebugObservation,type BrowserDebugClosed } from "@zoeskoul/build-executor-contracts";
+import {parseStandaloneBrowserRequest,isStandaloneBrowserRpc,type StandaloneBrowserRequest,type StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
 import { PassThrough } from "node:stream";
+import { performance } from "node:perf_hooks";
+import { BROWSER_DEBUG_WINDOW_MS, browserVerificationWindowMs, createRendererAdmission, RendererHostError, type RendererHostFailure, THUMBNAIL_WINDOW_MS } from "./tanstackBrowserVerificationPolicy.js";
 import { createHash } from "node:crypto";
 import { THUMBNAIL_SECCOMP_PROFILE } from "./thumbnailSeccompProfile.js";
 import { docker } from "../docker/dockerClient.js";
@@ -14,8 +19,8 @@ const MAX_LINE=720*1024;
 const MAX_TOTAL=32*1024*1024;
 const MAX_REPLY=9*1024*1024;
 const MAX_REQUESTS=192;
-const RENDERER_VERSION="3";
-let occupied=false;
+const RENDERER_VERSION="17";
+const acquireRenderer=createRendererAdmission();
 let cleanupUnverified=false;
 
 export function thumbnailContainerOptions(image:string) {
@@ -27,12 +32,17 @@ export function thumbnailContainerOptions(image:string) {
     AttachStdin:true,AttachStdout:true,AttachStderr:true,OpenStdin:true,StdinOnce:false,Tty:false,
     Labels:{"com.zoeskoul.runner":"true","com.zoeskoul.runner.purpose":"project-thumbnail"},
     HostConfig:{NetworkMode:"none",ReadonlyRootfs:true,Privileged:false,CapDrop:["ALL"],
-      SecurityOpt:["no-new-privileges",`seccomp=${THUMBNAIL_SECCOMP_PROFILE}`],Memory:768*1024*1024,MemorySwap:768*1024*1024,
-      CpuPeriod:100000,CpuQuota:75000,PidsLimit:128,ShmSize:64*1024*1024,
+      SecurityOpt:["no-new-privileges",`seccomp=${THUMBNAIL_SECCOMP_PROFILE}`],Memory:1024*1024*1024,MemorySwap:1024*1024*1024,
+      CpuPeriod:100000,CpuQuota:150000,PidsLimit:256,ShmSize:64*1024*1024,
       Tmpfs:{"/tmp":"rw,nosuid,nodev,size=192m,mode=1777"},AutoRemove:true,
       LogConfig:{Type:"none",Config:{}}},
   };
 }
+
+export type BrowserTerminal = {kind:"verified";functionalSteps?:number}|{kind:"verification-rejected";code:TanstackWorkerBrowserDiagnosticV1;functionalStep?:number;observation?:BrowserFailureObservation};
+// One shared contract for Runner and the metered application agent.
+export {parseBrowserDebugCommand,parseBrowserDebugMessage} from "@zoeskoul/build-executor-contracts";
+export type {BrowserDebugCommand,BrowserDebugObservation} from "@zoeskoul/build-executor-contracts";
 
 type ThumbnailMessage = {kind:"ready"}|{kind:"failed"}|{kind:"get";path:string;accept:"*/*"|"text/css"}|{kind:"jpeg";bodyBase64:string};
 export function parseThumbnailMessage(line:string):ThumbnailMessage {
@@ -58,11 +68,34 @@ export function parseThumbnailMessage(line:string):ThumbnailMessage {
   throw new Error("Thumbnail protocol.");
 }
 
-/** The worker must acknowledge the private protocol before any GET or JPEG. */
-export function createThumbnailProtocol() {
+/** Candidate verification has its own closed terminal messages, but shares the
+ * existing bounded GET protocol. Thumbnail mode never accepts a browser receipt. */
+export function parseCandidateBrowserMessage(line:string):Exclude<ThumbnailMessage,{kind:"jpeg"}>|BrowserTerminal {
+  const value:unknown=JSON.parse(line);
+  if(value && typeof value==="object" && !Array.isArray(value)) {
+    const m=value as Record<string,unknown>;
+    const fields=Object.keys(m).sort().join(",");
+    if(m.kind==="verified" && fields==="kind")return {kind:"verified"};
+    if(m.kind==="verified" && fields==="functionalSteps,kind" && typeof m.functionalSteps==="number" && Number.isSafeInteger(m.functionalSteps) && m.functionalSteps>=1 && m.functionalSteps<=BROWSER_CHECK_MAX_STEPS)
+      return {kind:"verified",functionalSteps:m.functionalSteps};
+    if(m.kind==="verification-rejected" && (fields==="code,functionalStep,kind"||fields==="code,functionalStep,kind,observation") && m.code==="BROWSER_FUNCTIONAL_STEP_FAILED" && typeof m.functionalStep==="number" && Number.isSafeInteger(m.functionalStep) && m.functionalStep>=0 && m.functionalStep<BROWSER_CHECK_MAX_STEPS){
+      const observation=parseBrowserFailureObservation(m.observation);
+      if(fields.endsWith(",observation")&&!observation)throw Error("Invalid browser observation.");
+      return {kind:"verification-rejected",code:m.code,functionalStep:m.functionalStep,...(observation?{observation}:{})};
+    }
+    if(m.kind==="verification-rejected" && fields==="code,kind" && isTanstackWorkerBrowserDiagnostic(m.code) && m.code!=="BROWSER_FUNCTIONAL_STEP_FAILED" && m.code!=="BROWSER_RENDERER_BUSY" && m.code!=="BROWSER_RENDERER_UNAVAILABLE" && m.code!=="BROWSER_VERIFICATION_DEADLINE")
+      return {kind:"verification-rejected",code:m.code};
+  }
+  const msg=parseThumbnailMessage(line);
+  if(msg.kind==="jpeg")throw new Error("Unexpected candidate browser JPEG.");
+  return msg;
+}
+
+/** Both modes must acknowledge the private protocol before any GET or success. */
+function createRendererProtocol<T extends ThumbnailMessage|BrowserTerminal|StandaloneBrowserRequest|CandidateCommerceFrame|BrowserDebugObservation|BrowserDebugClosed>(parse:(line:string)=>T) {
   let ready=false,count=0,terminal=false;
-  return (line:string):ThumbnailMessage=>{
-    const msg=parseThumbnailMessage(line);
+  return (line:string):T=>{
+    const msg=parse(line);
     if(terminal)throw new Error("Thumbnail protocol ended.");
     if(msg.kind==="ready"){
       if(ready)throw new Error("Duplicate thumbnail readiness.");
@@ -71,7 +104,7 @@ export function createThumbnailProtocol() {
       terminal=true;
     }else{
       if(!ready)throw new Error("Thumbnail readiness required.");
-      if(msg.kind==="get"){
+      if(msg.kind==="get"||msg.kind==="browser-request"||msg.kind==="commerce-read"||msg.kind==="commerce-image"||msg.kind==="debug-observation"){
         if(++count>MAX_REQUESTS)throw new Error("Thumbnail relay budget.");
       }else{
         if(!count)throw new Error("Thumbnail relay required.");
@@ -79,6 +112,62 @@ export function createThumbnailProtocol() {
       }
     }
     return msg;
+  };
+}
+export function createThumbnailProtocol(){return createRendererProtocol(parseThumbnailMessage);}
+/** One candidate protocol; only host-admitted capabilities may select a frame. */
+export function createCandidateBrowserProtocol(capabilities:Readonly<{stateful?:boolean;commerce?:boolean}>={}){
+ const stateful=capabilities.stateful===true,commerce=capabilities.commerce===true;
+ return createRendererProtocol(line=>{
+  const value=JSON.parse(line);
+  if(value?.kind==="browser-request"){
+   if(!stateful)throw Error("Stateful browser protocol denied.");
+   return parseStandaloneBrowserRequest(value);
+  }
+  if(value?.kind==="commerce-read"||value?.kind==="commerce-image"){
+   if(!commerce)throw Error("Commerce browser protocol denied.");
+   return parseCandidateCommerceFrame(value);
+  }
+  return parseCandidateBrowserMessage(line);
+ });
+}
+
+export function createDebugCandidateBrowserProtocol(){
+  const parse=createRendererProtocol(line=>{
+    const value=JSON.parse(line);
+    if(value?.kind==="debug-observation"||value?.kind==="debug-closed")return parseBrowserDebugMessage(value);
+    if(value?.kind==="browser-request")return parseStandaloneBrowserRequest(value);
+    const message=parseThumbnailMessage(line);
+    if(message.kind==="jpeg")throw Error("Unexpected debug terminal.");
+    return message;
+  });
+  let sequence=0,closing=false,awaitingCommand=false,relayed=false;
+  let viewport={width:1280,height:720};
+  let screenshotExpected=false;
+  return {
+    accept(line:string){
+      const msg=parse(line);
+      if(msg.kind==="get"||msg.kind==="browser-request"){
+        if(awaitingCommand||closing)throw Error("Unexpected debug relay.");
+        relayed=true;
+      }
+      if(msg.kind==="debug-observation"){
+        if(!relayed||awaitingCommand||closing||msg.sequence!==sequence||((sequence===0)!==(msg.outcome==="ready"))||
+          msg.viewport.width!==viewport.width||msg.viewport.height!==viewport.height||(!screenshotExpected&&msg.jpeg!==null))throw Error("Unexpected debug observation.");
+        awaitingCommand=true;
+      }
+      if(msg.kind==="debug-closed"&&(!closing||msg.sequence!==sequence))throw Error("Unexpected debug close.");
+      return msg;
+    },
+    command(command:BrowserDebugCommand){
+      if(closing||!awaitingCommand)throw Error("Debug command not requested.");
+      awaitingCommand=false;
+      screenshotExpected=command.op==="screenshot";
+      if(command.op==="resize")viewport={width:command.width,height:command.height};
+      const frame={kind:"debug-command",sequence,command};
+      if(command.op==="close")closing=true;else sequence++;
+      return frame;
+    },
   };
 }
 
@@ -111,36 +200,99 @@ export async function verifyThumbnailRemoval(container:Pick<Awaited<ReturnType<t
   throw new Error("Thumbnail removal not verified.");
 }
 
-/** Existing owner/revision-fenced lease only. No preview admission, writes or credentials. */
-export async function captureTanstackPreviewThumbnail(identity:Identity):Promise<string> {
-  if(process.env.RUNNER_EXECUTION_POOL!=="zoebuild"||process.env.ZOEBUILD_PROJECT_THUMBNAILS_ENABLED!=="true"||occupied||cleanupUnverified)throw new Error("Thumbnail unavailable.");
-  const before=sharedFullStackPreviews.assertDevelopmentReadOpen(identity);
+type RendererReply=Readonly<{status:number;headers:Readonly<Record<string,string>>;bodyBase64:string}>;
+type RendererTerminal=Extract<ThumbnailMessage,{kind:"jpeg"}>|BrowserTerminal;
+type RendererResult=RendererTerminal|BrowserDebugClosed;
+/** Accept only a trusted renderer marker bound to the actual validated plan. */
+export function browserProgressMarker(line:string,checks:BrowserFunctionalChecks|undefined):BrowserProgressStep|null {
+  const match=/^ZOE_BROWSER_STEP=(0|[1-9][0-9]?):(running|completed|failed)$/.exec(line);
+  if(!match||!checks)return null;
+  const index=Number(match[1]),step=checks[index];
+  if(!step)return null;
+  return {index,operation:step.op,state:match[2] as BrowserProgressStep["state"]};
+}
+type RendererInput=Readonly<{
+  mode:"thumbnail"|"verification";
+  debug?: (observation:BrowserDebugObservation)=>Promise<BrowserDebugCommand>;
+  onBrowserProgress?:(step:BrowserProgressStep)=>void;
+  browserChecks?:BrowserFunctionalChecks;
+  statefulRead?:(request:StandaloneBrowserRequest)=>Promise<StandaloneBrowserReply>;
+  commerceRead?:(frame:CandidateCommerceFrame)=>Promise<CandidateCommerceReply>;
+  read:(path:string,accept:"*/*"|"text/css")=>Promise<RendererReply>;
+  verifyTerminal:(message:RendererTerminal)=>void;
+  windowMs?:number;
+  onContainerCreated?:(id:string)=>Promise<void>;
+  onContainerRemoved?:()=>Promise<void>;
+}>;
+
+/** Single shared renderer transport, capacity slot and sandbox. No new route,
+ * Docker socket access, network, or user-provided command. */
+async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> {
+  if(input.commerceRead&&(input.mode!=="verification"||input.debug))throw Error("Commerce browser admission denied.");
+  if(input.debug&&(!input.statefulRead||input.mode!=="verification"||!input.browserChecks?.length))throw Error("Debug admission denied.");
+  if(input.statefulRead&&(input.mode!=="verification"||!input.browserChecks?.length))throw Error("Stateful browser admission denied.");
+  const available=()=>process.env.RUNNER_EXECUTION_POOL==="zoebuild"&&process.env.ZOEBUILD_PROJECT_THUMBNAILS_ENABLED==="true"&&!cleanupUnverified;
+  const unavailableReason=()=>cleanupUnverified?"cleanup-fenced":process.env.RUNNER_EXECUTION_POOL!=="zoebuild"?"wrong-pool":process.env.ZOEBUILD_PROJECT_THUMBNAILS_ENABLED!=="true"?"disabled":"admission";
+  const allowedWindow=input.debug?BROWSER_DEBUG_WINDOW_MS:input.mode==="verification"?browserVerificationWindowMs(input.browserChecks?.length??0):THUMBNAIL_WINDOW_MS;
+  const windowMs=input.windowMs??THUMBNAIL_WINDOW_MS;
+  if(!Number.isSafeInteger(windowMs)||windowMs<1||windowMs>allowedWindow)throw new Error("Invalid renderer window.");
   const image=process.env.ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID??"";
-  const options=thumbnailContainerOptions(image);
-  occupied=true;
+  let options:ReturnType<typeof thumbnailContainerOptions>;
+  try{options=thumbnailContainerOptions(image);}catch(error){
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:"sandbox-configuration",code:"BROWSER_RENDERER_UNAVAILABLE"});throw error;
+  }
+  const release=await acquireRenderer(input.mode,available).catch(error=>{
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:unavailableReason(),code:error instanceof RendererHostError?error.code:"BROWSER_RENDERER_UNAVAILABLE"});throw error;
+  });
   let container:Awaited<ReturnType<typeof docker.createContainer>>|undefined;
   let createAttempted=false;
   let stream:NodeJS.ReadWriteStream|undefined;
   let timer:ReturnType<typeof setTimeout>|undefined;
-  const deadline=Date.now()+40_000;
+  const deadline=performance.now()+windowMs;
+  let hostStage="engine-inspect";
   try {
     // This policy was validated only for this dedicated daemon release and architecture.
     const engine=await docker.version();
     if(process.arch!=="x64"||engine.Version!==VERIFIED_DOCKER_VERSION||engine.Arch!=="amd64")throw new Error("Thumbnail sandbox needs revalidation for this engine.");
+    hostStage="image-inspect";
     const inspected=await docker.getImage(image).inspect();
-    if(inspected.Id!==image||inspected.Config?.Labels?.["com.zoeskoul.thumbnail-renderer.version"]!==RENDERER_VERSION)throw new Error("Renderer image unavailable.");
-    createAttempted=true;
+    const version=inspected.Config?.Labels?.["com.zoeskoul.thumbnail-renderer.version"]??"";
+    if(inspected.Id!==image || version!==RENDERER_VERSION)
+      throw new Error("Renderer image unavailable.");
+    hostStage="container-create";createAttempted=true;
     container=await docker.createContainer(options);
-    stream=await container.attach({stream:true,stdin:true,stdout:true,stderr:true});
+    hostStage="container-journal";await input.onContainerCreated?.(container.id);
+    hostStage="container-attach";stream=await container.attach({stream:true,stdin:true,stdout:true,stderr:true});
     const channel=stream;
     const stdout=new PassThrough(), stderr=new PassThrough();
-    stderr.resume();
-    const result=new Promise<string>((resolve,reject)=>{
+    // Only fixed renderer-owned phase markers; never log arbitrary stderr.
+    let stderrLine="",discardLine=false;
+    const phases=new Set(["python_started","ready_acknowledged","chromium_launch","context_create","route_registration","page_create","navigation_start","navigation_return","stylesheet_mime_rejected","websocket_callback_entered","websocket_closed","functional_checks_start","functional_checks_complete","relay_drain_start","relay_drain_complete","terminal_ready","renderer_failed"]);
+    const seenPhases=new Set<string>();
+    stderr.on("data",(chunk:Buffer)=>{
+      if(input.mode!=="verification")return;
+      for(const character of chunk.toString("utf8")){
+        if(character==="\n"){
+          if(!discardLine&&input.onBrowserProgress&&!input.debug){
+            const step=browserProgressMarker(stderrLine,input.browserChecks);
+            if(step){try{input.onBrowserProgress(step);}catch{/* activity cannot change verification */}}
+          }
+          const phase=stderrLine.startsWith("ZOE_FIXTURE_STAGE=")?stderrLine.slice("ZOE_FIXTURE_STAGE=".length):"";
+          if(!discardLine&&phases.has(phase)&&!seenPhases.has(phase)){
+            seenPhases.add(phase);
+            console.info("[ZOE-WORKER-BROWSER-PHASE]",{containerId:container?.id,phase,elapsedMs:Math.round(windowMs-(deadline-performance.now()))});
+          }
+          stderrLine="";discardLine=false;
+        }else if(!discardLine){if(stderrLine.length<128)stderrLine+=character;else discardLine=true;}
+      }
+    });
+    const result=new Promise<RendererResult>((resolve,reject)=>{
       let buffer=Buffer.alloc(0),total=0,busy=false,finished=false;
-      const accept=createThumbnailProtocol();
-      const fail=()=>{if(!finished){finished=true;reject(new Error("Thumbnail unavailable."));}};
-      timer=setTimeout(fail,Math.max(1,deadline-Date.now()));
-      channel.on("error",fail);channel.on("close",fail);stdout.on("error",fail);stderr.on("error",fail);
+      const debugProtocol=input.debug?createDebugCandidateBrowserProtocol():undefined;
+      const accept=debugProtocol?.accept??(input.mode==="verification"?createCandidateBrowserProtocol({stateful:!!input.statefulRead,commerce:!!input.commerceRead}):createThumbnailProtocol());
+      const fail=(code:RendererHostFailure="BROWSER_RENDERER_UNAVAILABLE")=>{if(!finished){finished=true;reject(new RendererHostError(code));}};
+      timer=setTimeout(()=>fail("BROWSER_VERIFICATION_DEADLINE"),Math.max(1,deadline-performance.now()));
+      channel.on("error",()=>fail());channel.on("close",()=>fail());stdout.on("error",()=>fail());stderr.on("error",()=>fail());
       stdout.on("data",(chunk:Buffer)=>{
         if(finished)return;
         if(busy||buffer.length+chunk.length>MAX_LINE){fail();return;}
@@ -150,21 +302,57 @@ export async function captureTanstackPreviewThumbnail(identity:Identity):Promise
         const line=buffer.toString("utf8",0,newline);buffer=Buffer.alloc(0);busy=true;
         void (async()=>{
           try {
+            if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
             const msg=accept(line);
             if(msg.kind==="failed")throw new Error("Renderer failed.");
             if(msg.kind==="ready"){
               busy=false;
-              channel.write('{"kind":"start"}\n',(error?:Error|null)=>{if(error)fail();});
+              channel.write(input.mode==="verification"?JSON.stringify({...(input.debug?{kind:"debug-stateful"}:input.statefulRead||input.commerceRead?{kind:"verify-direct",stateful:!!input.statefulRead,commerce:!!input.commerceRead}:{kind:"verify"}),...(input.browserChecks?{checks:input.browserChecks}:{})})+"\n":'{"kind":"start"}\n',(error?:Error|null)=>{if(error)fail();});
               return;
             }
-            if(msg.kind==="jpeg"){
-              const after=sharedFullStackPreviews.assertDevelopmentReadOpen(identity);
-              if(after.containerId!==before.containerId||after.identity.fingerprint!==before.identity.fingerprint)throw new Error();
-              if(!finished){finished=true;resolve(msg.bodyBase64);}return;
+            if(msg.kind==="debug-observation"){
+              if(!input.debug||!debugProtocol||!input.browserChecks)throw Error("Unexpected debug observation.");
+              if(msg.state.route!==null&&msg.state.route!=="/"&&!input.browserChecks.some(s=>(s.op==="navigate"||s.op==="assert-route")&&s.path===msg.state.route))throw Error("Unbound debug observation.");
+              total+=Buffer.byteLength(msg.text,"utf8")+Buffer.byteLength(msg.accessibility,"utf8")+Math.ceil((msg.jpeg?.length??0)*3/4);
+              if(total>MAX_TOTAL)throw Error("Debug observation budget.");
+              const command=parseBrowserDebugCommand(await input.debug(msg),input.browserChecks);
+              if(finished)return;
+              if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
+              busy=false;channel.write(JSON.stringify(debugProtocol.command(command))+"\n",(error?:Error|null)=>{if(error)fail();});return;
             }
-            if(Date.now()>=deadline)throw new Error();
-            const {response}=await readOwnedTanstackDevelopmentPreview({...identity,path:msg.path,method:"GET",accept:msg.accept});
+            if(msg.kind==="debug-closed"){
+              if(!input.debug)throw Error("Unexpected debug close.");
+              finished=true;resolve(msg);return;
+            }
+            if(msg.kind==="commerce-read"||msg.kind==="commerce-image"){
+              if(!input.commerceRead)throw Error("Commerce browser denied.");
+              const response=await input.commerceRead(msg);
+              if(finished)return;
+              if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
+              total+=Math.ceil(response.bodyBase64.length*3/4);
+              const frame=JSON.stringify(response)+"\n";
+              if(total>MAX_TOTAL||Buffer.byteLength(frame)>MAX_REPLY)throw Error("Commerce relay budget.");
+              busy=false;channel.write(frame,(error?:Error|null)=>{if(error)fail();});return;
+            }
+            if(msg.kind==="browser-request"){
+              if(!input.statefulRead)throw new Error("Stateful browser denied.");
+              const response=await input.statefulRead(msg);
+              if(finished)return;
+              if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
+              total+=Math.ceil(response.bodyBase64.length*3/4);
+              if(total>MAX_TOTAL)throw new Error("Browser relay budget.");
+              const frame=JSON.stringify(response)+"\n";
+              if(Buffer.byteLength(frame)>MAX_REPLY)throw new Error("Browser reply budget.");
+              busy=false;channel.write(frame,(error?:Error|null)=>{if(error)fail();});return;
+            }
+            if(msg.kind!=="get"){
+              input.verifyTerminal(msg);
+              if(!finished){finished=true;resolve(msg);}return;
+            }
+            if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
+            const response=await input.read(msg.path,msg.accept);
             if(finished)return;
+            if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
             total+=Math.ceil(response.bodyBase64.length*3/4);
             if(total>MAX_TOTAL)throw new Error();
             const contentType=response.headers["content-type"];
@@ -180,18 +368,152 @@ export async function captureTanstackPreviewThumbnail(identity:Identity):Promise
     });
     // Attach before start so no initial GET can be lost. Always observe rejection.
     void result.catch(()=>{});
-    if(Date.now()>=deadline)throw new Error("Thumbnail deadline elapsed.");
-    await container.start();
-    return await result;
+    if(performance.now()>=deadline)throw new RendererHostError("BROWSER_VERIFICATION_DEADLINE");
+    hostStage="container-start";await container.start();
+    hostStage="renderer-protocol";return await result;
+  } catch(error){
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:error instanceof RendererHostError?error.code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:dockerStatus(error)??null});throw error;
   } finally {
     if(timer)clearTimeout(timer);
     try {(stream as (NodeJS.ReadWriteStream & {destroy?:()=>void})|undefined)?.destroy?.();}catch{/* Docker removal remains mandatory. */}
     if(createAttempted&&!container)cleanupUnverified=true;
     if(container){
-      try {await verifyThumbnailRemoval(container);}
-      catch {cleanupUnverified=true;}
+      try {await verifyThumbnailRemoval(container); await input.onContainerRemoved?.();}
+      catch {cleanupUnverified=true;console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:"container-cleanup",code:"BROWSER_RENDERER_UNAVAILABLE"});}
     }
-    occupied=false;
+    release();
     if(cleanupUnverified)throw new Error("Thumbnail cleanup unavailable.");
   }
+}
+
+/** Existing owner/revision-fenced lease only. */
+export async function captureTanstackPreviewThumbnail(identity:Identity):Promise<string> {
+  const before=sharedFullStackPreviews.assertDevelopmentReadOpen(identity);
+  const result=await runIsolatedRenderer({mode:"thumbnail",
+    read:async(path,accept)=>(await readOwnedTanstackDevelopmentPreview({...identity,path,method:"GET",accept})).response,
+    verifyTerminal:()=>{
+      const after=sharedFullStackPreviews.assertDevelopmentReadOpen(identity);
+      if(after.containerId!==before.containerId||after.identity.fingerprint!==before.identity.fingerprint)throw new Error();
+    }});
+  if(result.kind!=="jpeg")throw new Error("Thumbnail receipt mismatch.");
+  return result.bodyBase64;
+}
+
+/** Restrict the browser to the compiled artifact and explicitly planned GET
+ * documents in the same isolated runtime. No API/RPC, network or POST. */
+export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
+  get:(path:string,accept:string)=>Promise<RendererReply>,browserChecks?:BrowserFunctionalChecks,statefulGet?:(request:StandaloneBrowserRequest)=>Promise<StandaloneBrowserReply>,commerceGet?:(frame:CandidateCommerceFrame)=>Promise<CandidateCommerceReply>,readOnlySmoke=false){
+  const checks=browserChecks?parseBrowserFunctionalChecks(browserChecks):undefined;
+  if(readOnlySmoke&&(!statefulGet||!isStandaloneRenderSmokeChecks(checks)))throw Error("Invalid standalone rendering plan.");
+  const documents=new Set(["",...(checks??[]).flatMap(s=>s.op==="navigate"||s.op==="assert-route"?[s.path.slice(1)]:[])]);
+  const assets=new Map(artifact.files.filter(f=>/^client\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/.test(f.path) &&
+    !f.path.split("/").some(s=>s==="."||s==="..")).map(f=>[f.path.slice(7),f] as const));
+  let homeSeen=false,scriptSeen=false,mutationSeen=false,commerceSeen=false;
+  let denied:TanstackWorkerBrowserDiagnosticV1|undefined;
+  return {
+    read:async(path:string,accept:"*/*"|"text/css"):Promise<RendererReply>=>{
+      const asset=assets.get(path);
+      const document=documents.has(path);
+      // Defense in depth even when called outside the line protocol.
+      if(path!=="" && /^(?:api|_serverfn)(?:\/|$)/i.test(path)) {
+        denied="BROWSER_REQUEST_POLICY_BLOCKED";throw new Error("Candidate browser read denied.");
+      }
+      if(!document && !asset) {denied="BROWSER_RESOURCE_UNAVAILABLE";throw new Error("Candidate browser read denied.");}
+      const reply=await get("/"+path,document?"text/html":accept);
+      const mime=reply.headers["content-type"]??"";
+      if(reply.status!==200||!mime||mime.length>180||/[^\x20-\x7e]/.test(mime)||
+        (asset && reply.bodyBase64!==asset.data) || (document && !/^text\/html(?:\s*;|$)/i.test(mime))) {
+        denied="BROWSER_RELAY_FAILURE";
+        console.info("[ZOE-WORKER-BROWSER-RELAY-MISMATCH]",{lane:"get",resource:document?"document":"asset",status:reply.status,mimePresent:!!mime,mimeSafe:!!mime&&mime.length<=180&&!/[^\x20-\x7e]/.test(mime),htmlMime:/^text\/html(?:\s*;|$)/i.test(mime),assetBytesMatch:asset?reply.bodyBase64===asset.data:null});
+        throw new Error("Candidate browser asset mismatch.");
+      }
+      if(path==="")homeSeen=true;
+      if(asset && /\.(?:js|mjs)$/i.test(path) && /^(?:text|application)\/(?:javascript|ecmascript)(?:\s*;|$)/i.test(mime))scriptSeen=true;
+      return reply;
+    },
+    statefulRead:async(raw:StandaloneBrowserRequest):Promise<StandaloneBrowserReply>=>{
+      const request=parseStandaloneBrowserRequest(raw);
+      const rpc=isStandaloneBrowserRpc(request.path),document=documents.has(request.path);
+      if(!statefulGet||(readOnlySmoke&&request.method!=="GET")||(!rpc&&!document)||(!rpc&&request.method!=="GET")){
+        denied="BROWSER_REQUEST_POLICY_BLOCKED";throw Error("Stateful browser read denied.");
+      }
+      const reply=await statefulGet(request);
+      if(document&&(reply.status!==200||!/^text\/html(?:\s*;|$)/i.test(reply.headers["content-type"]??""))){
+        denied="BROWSER_RELAY_FAILURE";
+        console.info("[ZOE-WORKER-BROWSER-RELAY-MISMATCH]",{lane:"stateful",resource:"document",status:reply.status,htmlMime:/^text\/html(?:\s*;|$)/i.test(reply.headers["content-type"]??"")});
+        throw Error("Candidate document mismatch.");
+      }
+      if(request.path==="")homeSeen=true;
+      if(rpc&&request.method==="POST"&&reply.status>=200&&reply.status<300)mutationSeen=true;
+      return reply;
+    },
+    commerceRead:async(raw:CandidateCommerceFrame):Promise<CandidateCommerceReply>=>{
+      if(!commerceGet||!homeSeen){denied="BROWSER_REQUEST_POLICY_BLOCKED";throw Error("Candidate commerce denied.");}
+      try{
+        const frame=parseCandidateCommerceFrame(raw),reply=parseCandidateCommerceReply(await commerceGet(frame),frame);
+        if(frame.kind==="commerce-read")commerceSeen=true;
+        return reply;
+      }catch{denied="BROWSER_RELAY_FAILURE";throw Error("Candidate commerce relay denied.");}
+    },
+    failureCode:()=>denied,
+    verifyTerminal:(message:RendererTerminal)=>{
+      // Positive and repair-authorizing results still require actual script
+      // delivery. Non-repair failure evidence only needs the bound home document.
+      if(denied||!homeSeen||message.kind==="jpeg"||
+        (!scriptSeen && (message.kind==="verified" || message.code==="BROWSER_PAGE_EXCEPTION" || message.code==="BROWSER_HYDRATION_MISMATCH" || message.code==="BROWSER_FUNCTIONAL_STEP_FAILED")))
+        throw new Error("Incomplete candidate browser evidence.");
+      if(message.kind==="verified" && (message.functionalSteps!==checks?.length||(statefulGet&&!readOnlySmoke&&!mutationSeen)||(commerceGet&&!commerceSeen)))
+        throw new Error("Incomplete functional verification.");
+      if(message.kind==="verification-rejected" && message.code==="BROWSER_FUNCTIONAL_STEP_FAILED" &&
+        (!checks || message.functionalStep===undefined || message.functionalStep>=checks.length))
+        throw new Error("Invalid functional failure evidence.");
+      if(message.kind==="verification-rejected"&&message.observation){
+        const route=message.observation.route;
+        if(!statefulGet||(route!==null&&route!=="/"&&!checks?.some(s=>(s.op==="navigate"||s.op==="assert-route")&&s.path===route)))throw Error("Unbound browser observation.");
+      }
+    },
+  };
+}
+
+export async function verifyTanstackWorkerBrowser(input:Readonly<{
+  artifact:TanstackWorkerArtifactV1;get:(path:string,accept:string)=>Promise<RendererReply>;
+  windowMs:number;onContainerCreated:(id:string)=>Promise<void>;onContainerRemoved:()=>Promise<void>;
+  browserChecks?:BrowserFunctionalChecks;
+  statefulGet?:(request:StandaloneBrowserRequest)=>Promise<StandaloneBrowserReply>;
+  commerceRead?:(frame:CandidateCommerceFrame)=>Promise<CandidateCommerceReply>;
+  onBrowserProgress?:(step:BrowserProgressStep)=>void;
+  readOnlySmoke?:true;
+}>):Promise<BrowserTerminal> {
+  const reader=createCandidateBrowserReader(input.artifact,input.get,input.browserChecks,input.statefulGet,input.commerceRead,input.readOnlySmoke);
+  const result=await runIsolatedRenderer({mode:"verification",browserChecks:input.browserChecks,read:reader.read,...(input.statefulGet?{statefulRead:reader.statefulRead}:{}),...(input.commerceRead?{commerceRead:reader.commerceRead}:{}),verifyTerminal:reader.verifyTerminal,windowMs:input.windowMs,
+    onContainerCreated:input.onContainerCreated,onContainerRemoved:input.onContainerRemoved,...(input.onBrowserProgress?{onBrowserProgress:input.onBrowserProgress}:{})}).catch(error=>{
+      // The host refused the exact artifact read. Report only its closed
+      // classification, and never turn unverified cleanup into a receipt.
+      const code=reader.failureCode();
+      if(cleanupUnverified)throw error;
+      const classification=code??(error instanceof RendererHostError?error.code:"BROWSER_RENDERER_UNAVAILABLE");
+      console.info("[ZOE-WORKER-BROWSER-FAILURE]",{code:classification});
+      return {kind:"verification-rejected",code:classification} as const;
+    });
+  if(result.kind==="jpeg"||result.kind==="debug-closed")throw new Error("Candidate browser receipt mismatch.");
+  return result;
+}
+
+/** Internal synthetic-fixture integration seam. The trusted caller must own an
+ * isolated synthetic runtime, keep its lease open for this call, and remove it
+ * afterwards. No route, agent registration, or copied-data admission is added.
+ * Debug close is not a verification receipt; independent verification is required. */
+export async function runSyntheticCandidateBrowserDebug(input:Readonly<{
+  artifact:TanstackWorkerArtifactV1;get:(path:string,accept:string)=>Promise<RendererReply>;
+  statefulGet:(request:StandaloneBrowserRequest)=>Promise<StandaloneBrowserReply>;
+  browserChecks:BrowserFunctionalChecks;windowMs:number;
+  onContainerCreated:(id:string)=>Promise<void>;onContainerRemoved:()=>Promise<void>;
+  nextCommand:(observation:BrowserDebugObservation)=>Promise<BrowserDebugCommand>;
+}>):Promise<void> {
+  const checks=parseBrowserFunctionalChecks(input.browserChecks);
+  const reader=createCandidateBrowserReader(input.artifact,input.get,checks,input.statefulGet);
+  const result=await runIsolatedRenderer({mode:"verification",browserChecks:checks,read:reader.read,
+    statefulRead:reader.statefulRead,debug:input.nextCommand,verifyTerminal:()=>{throw Error("Debug cannot verify.");},
+    windowMs:input.windowMs,onContainerCreated:input.onContainerCreated,onContainerRemoved:input.onContainerRemoved});
+  if(result.kind!=="debug-closed"||reader.failureCode())throw Error("Browser debug session unavailable.");
 }

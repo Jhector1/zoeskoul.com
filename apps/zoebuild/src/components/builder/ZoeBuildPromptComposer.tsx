@@ -11,14 +11,19 @@ import {
 
 import Tooltip from "@zoeskoul/learner-workspace/ui/Tooltip";
 import composerStyles from "./ZoeBuildPromptComposer.module.css";
+import {PROJECT_UPLOAD_ACCEPT,projectUploadKind} from "./projectMediaClient";
+import {BOUNDED_ORIGINAL_BYTES} from "@/lib/build/originalMultipartPolicy";
+import ZoeChatGeneratedImage from "../../app/[locale]/projects/[buildProjectId]/ZoeChatGeneratedImage";
 import actionButtonStyles from "./ZoeBuildPromptActionButton.module.css";
 import {usePathname} from "next/navigation";
 import {isAiCreditShortage} from "@/lib/billing/creditShortage";
-import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
+import {zoeBillingUrl,zoeCreditShortageBillingAction} from "@/lib/build/zoeAiBillingAction";
+import ZoeBillingActionLinks from "./ZoeBillingActionLinks";
+import MediaCreditReservationGuide,{type MediaCreditGuide} from "../../app/[locale]/billing/MediaCreditReservationGuide";
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
-import {takeInitialBuildPrompt} from "@/lib/build/starterProjectSpecifications";
+import { syncZoeComposerLayout } from "./zoeComposerLayout";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
-import type { ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
+import type { ZoeComposerRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 
 export const ZOEBUILD_COMPOSER_MAX_MEDIA_FILES = 4;
 
@@ -41,6 +46,41 @@ function voiceExtension(mimeType: string) {
   return "webm";
 }
 
+/** Local-only preview; the existing submission still receives the original File. */
+function ComposerImagePreview({file, onRemove}: {file: File; onRemove: () => void}) {
+  const [preview, setPreview] = useState<{file: File; url: string | null} | null>(null);
+  useEffect(() => {
+    let url: string;
+    try {
+      url = URL.createObjectURL(file);
+    } catch {
+      setPreview({file, url: null});
+      return;
+    }
+    setPreview({file, url});
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  const current = preview?.file === file ? preview : null;
+  return (
+    <div className={composerStyles.imageAttachment} role="group" aria-label={`Attached image: ${file.name}`}>
+      <div className={composerStyles.imagePreview}>
+        {current?.url ? (
+          <ZoeChatGeneratedImage key={current.url} origin="uploaded" previewPath={current.url} />
+        ) : (
+          <span className={composerStyles.previewPlaceholder} role="status">
+            {current ? "Preview unavailable" : "Loading image"}
+          </span>
+        )}
+      </div>
+      <button type="button" className={composerStyles.removeImage}
+        aria-label={`Remove ${file.name}`} title={`Remove ${file.name}`} onClick={onRemove}>
+        ×
+      </button>
+    </div>
+  );
+}
+
 export function ZoeBuildPromptComposer(props: {
   onPrompt: (
     submission: ZoeBuildPromptSubmission,
@@ -48,11 +88,11 @@ export function ZoeBuildPromptComposer(props: {
   ) => void | Promise<void>;
   /** Editor clears only after the parent confirms durable acceptance. */
   acceptanceManaged?: boolean;
-  requestPhase?: ZoeAssistantRequestPhase | null;
+  requestPhase?: ZoeComposerRequestPhase | null;
   onCancel?: () => void;
   placeholder?: string;
-  initialPromptProjectId?: string;
   variant?: "home";
+  promptLocked?: boolean;
   messageDraft?: Readonly<{ text: string; reattachMedia: boolean }>;
 }) {
   const [value, setValue] = useState("");
@@ -65,50 +105,48 @@ export function ZoeBuildPromptComposer(props: {
   const submitInFlightRef = useRef(false);
   // Do not erase a newer draft if the user edits while the prior request resolves.
   const draftRevisionRef = useRef(0);
-  useEffect(() => {
-    if (!props.initialPromptProjectId || draftRevisionRef.current !== 0) return;
-    try {
-      const draft = takeInitialBuildPrompt(window.sessionStorage, props.initialPromptProjectId);
-      if (draft !== null) {
-        draftRevisionRef.current += 1;
-        setValue(draft);
-      }
-    } catch { /* A blocked browser store never triggers an AI request. */ }
-  }, [props.initialPromptProjectId]);
   const [outOfCredits,setOutOfCredits]=useState(false);
   const pathname=usePathname();
   const segment=pathname?.split("/")[1];
   const billingLocale=segment==="fr"||segment==="ht"?segment:"en";
-  const [creditStatus,setCreditStatus]=useState<{label:string; accessInactive:boolean}|null>(null);
+  const [creditStatus,setCreditStatus]=useState<{label:string; accessInactive:boolean;mediaCreditGuide?:MediaCreditGuide|null}|null>(null);
   useEffect(()=>{
     let active=true;
     const reload=async()=>{
       try{
         const response=await fetch("/api/billing/credits",{credentials:"same-origin",cache:"no-store"});
         if(!response.ok){if(active)setCreditStatus(null);return;}
-        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean};
+        const data=await response.json() as {subscriptionAvailableUnits:string;purchasedAvailableUnits:string;meteringStatus:string;unit:string;mediaCreditGuide?:MediaCreditGuide|null;aiAccess?:{canGenerateWithAi:boolean;canEditWithAi:boolean};walletFrozen?:boolean;freeAccount?:{kind:"active"|"eligible";availableUnits:string|null};freeTextAccess?:{chat:boolean;website:boolean;edit:boolean};billingReviews?:{operationalApprovalsRegistered:boolean};localTextAcceptance?:{state:"ready"|"blocked";funding:"free"|"paid";freeAvailableUnits:string|null;chat:boolean;website:boolean;edit:boolean}};
         if(!active)return;
         if(data.unit!=="ledger_unit"){setCreditStatus(null);return;}
         const units=(BigInt(data.subscriptionAvailableUnits)+BigInt(data.purchasedAvailableUnits)).toString();
-        const credits=formatCustomerCredits(units,billingLocale);
-        const accessInactive = props.variant === "home" ? data.aiAccess?.canGenerateWithAi === false : data.aiAccess?.canEditWithAi === false;
-        const meteringLabel = data.meteringStatus === "not_activated"
+        const localText = data.localTextAcceptance;
+        const free = data.freeAccount;
+        const credits=free ? (free.availableUnits===null?"Unavailable":formatCustomerCredits(free.availableUnits,billingLocale)) : formatCustomerCredits(units,billingLocale);
+        const localAvailable = localText?.state === "ready" && (props.variant === "home" ? localText.website : localText.chat || localText.edit || localText.website);
+        const accessInactive = localText ? !localAvailable : free ? !(props.variant === "home" ? data.freeTextAccess?.website : (data.freeTextAccess?.chat || data.freeTextAccess?.edit || data.freeTextAccess?.website)) : props.variant === "home" ? data.aiAccess?.canGenerateWithAi !== true : data.aiAccess?.canEditWithAi !== true;
+        const meteringLabel = localAvailable ? "local text setup ready" : data.meteringStatus === "not_activated"
           ? "metering not active"
           : data.meteringStatus === "activation_incomplete"
             ? "AI spending setup incomplete"
-            : "metering status unverified";
-        setCreditStatus({label:`${credits} AI credits · ${data.walletFrozen ? "spending restricted" : accessInactive ? "AI access inactive" : meteringLabel}`,accessInactive});
+            : data.billingReviews?.operationalApprovalsRegistered ? "metered generation" : "AI spending setup incomplete";
+        const creditWarning=data.walletFrozen ? "spending restricted" : accessInactive ? localText ? "local text setup unavailable" : "generation access inactive" : meteringLabel === "metered generation" || meteringLabel === "local text setup ready" ? null : meteringLabel;
+        setCreditStatus({label:`Free chat · ${credits} build credits${creditWarning ? ` · ${creditWarning}` : ""}`,accessInactive,mediaCreditGuide:data.mediaCreditGuide});
       }catch{if(active)setCreditStatus(null); /* No stale balance claim if unavailable. */}
     };
     void reload();const onFocus=()=>{if(document.visibilityState==="visible")void reload();};
     window.addEventListener("focus",onFocus);
     return ()=>{active=false;window.removeEventListener("focus",onFocus);};
-  },[billingLocale, props.variant]);
+  },[billingLocale, props.variant, requestActive]);
   const [recording, setRecording] = useState(false);
   const [promptError, setPromptError] =
     useState<string | null>(null);
 
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRowRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLTextAreaElement | null>(null);
+  const leadingActionRef = useRef<HTMLDivElement | null>(null);
+  const trailingActionsRef = useRef<HTMLDivElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const consumedMessageDraft = useRef<typeof props.messageDraft>(undefined);
   useEffect(() => {
@@ -124,31 +162,38 @@ export function ZoeBuildPromptComposer(props: {
     setPromptError(draft.reattachMedia ? "Original attachments are not included. Reattach the original media if needed." : null);
     promptInputRef.current?.focus();
   }, [props.messageDraft, requestActive, recording, files.length, value]);
-  // The prompt starts as one quiet line, then grows only with actual text.
-  // Read scrollHeight after React applies either typed or restored draft text.
+  // Measure before paint, at the compact width even when already expanded.
+  // Preserve the actual input node, caret, selection and durable draft contract.
   useLayoutEffect(() => {
-    const input = promptInputRef.current;
-    if (!input) return;
+    const row = composerRowRef.current;
+    const textarea = promptInputRef.current;
+    const measure = measureRef.current;
+    const leading = leadingActionRef.current;
+    const trailing = trailingActionsRef.current;
+    if (!row || !textarea || !measure || !leading || !trailing) return;
     const minimum = props.variant === "home" ? 40 : 36;
     const maximum = props.variant === "home" ? 200 : 144;
-    const resize = () => {
-      input.style.height = `${minimum}px`;
-      // A wrapped placeholder is not user content. Keep the empty composer compact.
-      if (input.value.length === 0) return;
-      input.style.height = `${Math.min(maximum, Math.max(minimum, input.scrollHeight))}px`;
-    };
+    const resize = () => syncZoeComposerLayout({
+      row, textarea, measure, leading, trailing,
+      hasAttachments: files.length > 0, minimum, maximum,
+    });
     resize();
-    // Reflow wrapped text when the viewport or resizable editor rail changes.
-    if (typeof ResizeObserver === "undefined") return;
-    let width = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
+    // Observe width changes, not the height animation itself.
+    let width = row.clientWidth;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (row.clientWidth === width) return;
+      width = row.clientWidth;
       resize();
     });
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [value, props.variant]);
+    observer?.observe(row);
+    window.addEventListener("resize", resize);
+    document.fonts?.addEventListener("loadingdone", resize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", resize);
+      document.fonts?.removeEventListener("loadingdone", resize);
+    };
+  }, [value, files.length, props.variant]);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
@@ -168,11 +213,11 @@ export function ZoeBuildPromptComposer(props: {
 
   function addFiles(incoming: readonly File[]) {
     draftRevisionRef.current += 1;
-    const supported = incoming.filter(isSupportedPromptFile);
+    const supported = incoming.filter(file=>props.variant==="home"?isSupportedPromptFile(file):file.size<=BOUNDED_ORIGINAL_BYTES&&projectUploadKind(file)!==null);
 
     if (supported.length !== incoming.length) {
       setPromptError(
-        "Only image, video, and audio files can be added.",
+        props.variant==="home"?"Only image, video, and audio files can be added.":"Choose a supported image, MP4 or document up to 20 MiB.",
       );
     } else {
       setPromptError(null);
@@ -282,7 +327,7 @@ export function ZoeBuildPromptComposer(props: {
     event.preventDefault();
 
     if (submitInFlightRef.current) return;
-    if (props.requestPhase) return;
+    if (props.requestPhase || props.promptLocked) return;
     const prompt = value.trim();
     if (!prompt && files.length === 0) return;
     const submittedRevision = draftRevisionRef.current;
@@ -365,17 +410,17 @@ export function ZoeBuildPromptComposer(props: {
       placeholder={props.placeholder ?? ""}
       rows={1}
       aria-label="Tell Zoé what you want to build"
+      readOnly={props.promptLocked}
     />
   );
   const attachedMedia = files.length > 0 ? (
-    <div className="zb-composer-media" aria-label="Attached media">
-      {files.map((file, index) => (
+    <div className={composerStyles.attachmentGrid} aria-label="Attached media">
+      {files.map((file, index) => file.type.startsWith("image/") ? (
+        <ComposerImagePreview key={`${file.name}-${file.size}-${index}`} file={file} onRemove={() => removeFile(index)} />
+      ) : (
         <span className="zb-media-chip" key={`${file.name}-${file.size}-${index}`}>
           <span className="zb-media-chip-name" title={file.name}>
-            {file.type.startsWith("image/")
-              ? "Image"
-              : file.type.startsWith("video/") ? "Video" : "Audio"}
-            : {file.name}
+            {file.type.startsWith("video/") ? "Video" : file.type.startsWith("audio/")?"Audio":"File"}: {file.name}
           </span>
           <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)}>
             ×
@@ -390,10 +435,7 @@ export function ZoeBuildPromptComposer(props: {
         <aside role="alert" className="space-y-1.5 rounded-lg border border-amber-500/30 p-2.5 text-xs">
           <div className="font-semibold">Not enough AI credits for this request</div>
           <p>Your prompt and attachments are still here. Earlier AI steps may have used credits; check your wallet activity before retrying.</p>
-          <div className="flex flex-wrap gap-2">
-            <a href={zoeBillingUrl(billingLocale,"buy")} target="_blank" rel="noopener noreferrer" className="inline-flex rounded-md border border-current/20 px-2.5 py-1.5 font-medium">Add credits ↗</a>
-            <a href={zoeBillingUrl(billingLocale,"billing")} target="_blank" rel="noopener noreferrer" className="inline-flex px-2 py-1.5 underline">Billing options ↗</a>
-          </div>
+          <ZoeBillingActionLinks action={zoeCreditShortageBillingAction(billingLocale)} showDetail={false}/>
         </aside>
       ) : null}
       {promptError ? <div className="zb-composer-error" role="alert">{promptError}</div> : null}
@@ -404,20 +446,20 @@ export function ZoeBuildPromptComposer(props: {
       ref={mediaInputRef}
       className="zb-media-input"
       type="file"
-      accept="image/*,video/*,audio/*"
+      accept={props.variant==="home"?"image/*,video/*,audio/*":PROJECT_UPLOAD_ACCEPT}
       multiple
       onChange={chooseMedia}
-      aria-label="Upload image, video, or audio"
+      aria-label="Upload project attachments"
     />
   );
   const addMedia = (
-    <Tooltip tip="Add media" side="top">
+    <Tooltip tip="Add files" side="top">
       <button
         type="button"
         className="zb-media-button"
         onClick={() => mediaInputRef.current?.click()}
         disabled={requestActive}
-        aria-label="Add media"
+        aria-label="Add files"
       >
         <svg className="zb-composer-action-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
           <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
@@ -426,12 +468,12 @@ export function ZoeBuildPromptComposer(props: {
     </Tooltip>
   );
   const recordVoice = (
-    <Tooltip tip="Record voice" side="top">
+    <Tooltip tip={isHome?"Record voice":"Voice attachments are not supported in the editor yet"} side="top">
       <button
         type="button"
         className="zb-media-button"
         onClick={toggleVoiceRecording}
-        disabled={requestActive}
+        disabled={requestActive||!isHome}
         aria-label="Record voice"
       >
         <svg className="zb-composer-action-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
@@ -443,6 +485,7 @@ export function ZoeBuildPromptComposer(props: {
   );
   const actionLabel = canCancel ? "Stop request" : props.requestPhase === "stopping"
     ? "Stopping request…" : props.requestPhase === "saving" ? "Saving changes…"
+    : props.requestPhase === "reconnecting" ? "Synchronizing server status…"
     : requestActive ? (accepted ? "Working…" : "Preparing request…") : "Send message";
   const buildButton = (
     <Tooltip tip={actionLabel} side="top">
@@ -450,7 +493,8 @@ export function ZoeBuildPromptComposer(props: {
         type={requestActive ? "button" : "submit"}
         className={`zb-build-button ${actionButtonStyles.circle}`}
         aria-label={actionLabel}
-        disabled={requestActive ? !canCancel : !canSubmit}
+        aria-busy={requestActive}
+        disabled={!canCancel && (props.promptLocked || requestActive || !canSubmit)}
         onClick={canCancel ? props.onCancel : undefined}
       >
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
@@ -463,21 +507,30 @@ export function ZoeBuildPromptComposer(props: {
   return (
     <div className="zb-composer-wrap">
       <form
-        className={`zb-prompt-composer ${composerStyles.rowComposer}${isHome ? "" : ` ${composerStyles.editorComposer}`}`}
+        className={`zb-prompt-composer ${composerStyles.rowComposer} ${isHome ? composerStyles.homeComposer : composerStyles.editorComposer}`}
         onSubmit={submitPrompt}
       >
-        {attachedMedia}
         {feedback}
-        <div className={composerStyles.composerRow}>
+        <div ref={composerRowRef} className={composerStyles.composerRow}>
           {mediaInput}
-          <div className={composerStyles.leadingAction}>{addMedia}</div>
+          {attachedMedia}
+          <div ref={leadingActionRef} className={composerStyles.leadingAction}>{addMedia}</div>
           {promptInput}
-          <div className={`zb-composer-actions zb-prompt-actions ${composerStyles.trailingActions}`}>
+          <textarea
+            ref={measureRef}
+            className={`zb-prompt-textarea ${composerStyles.measureTextarea}`}
+            aria-hidden="true"
+            tabIndex={-1}
+            readOnly
+            rows={1}
+          />
+          <div ref={trailingActionsRef} className={`zb-composer-actions zb-prompt-actions ${composerStyles.trailingActions}`}>
             {recordVoice}
             {buildButton}
           </div>
         </div>
         {creditStatus ? <p className={composerStyles.creditStatus} aria-live="polite">{creditStatus.label}{" · "}<a className="underline" href={zoeBillingUrl(billingLocale,creditStatus.accessInactive ? "access" : "wallet")} target="_blank" rel="noopener noreferrer">{creditStatus.accessInactive ? "Manage access" : "Billing"} ↗</a></p> : null}
+        {creditStatus?.mediaCreditGuide&&<div className="px-2"><MediaCreditReservationGuide guide={creditStatus.mediaCreditGuide} locale={billingLocale}/></div>}
       </form>
     </div>
   );

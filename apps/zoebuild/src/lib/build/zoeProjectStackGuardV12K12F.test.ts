@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 const writer = readFileSync(new URL("./applyBuildProjectPlan.ts", import.meta.url), "utf8");
 const route = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/apply-plan/route.ts", import.meta.url), "utf8");
-const intent = readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/intent/route.ts", import.meta.url), "utf8");
+const intent = readFileSync(new URL("./zoeAssistantIntentService.ts", import.meta.url), "utf8");
 const shell = readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx", import.meta.url), "utf8");
 
 describe("V12K12F existing project stack safety", () => {
@@ -18,7 +18,8 @@ describe("V12K12F existing project stack safety", () => {
     expect(route).toContain("BuildStackReplacementForbiddenError");
     expect(route).toContain("code: error.code");
     expect(route).toContain("}, 409)");
-    expect(shell).toContain("plan.specification.stackId !== current.stackId");
+    expect(intent).toContain("Full replacement is not yet available through verified generation");
+    expect(shell).not.toContain("const plan = await requestZoeBuildPlan");
   });
   it("treats repurposing an existing project as an edit", () => {
     expect(intent).toContain("Return action=edit when changing, repurposing, redesigning or extending the existing project");

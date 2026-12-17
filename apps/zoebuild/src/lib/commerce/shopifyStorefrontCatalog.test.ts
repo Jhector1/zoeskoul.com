@@ -90,3 +90,38 @@ describe("Shopify Storefront catalog bridge", () => {
     expect(() => moneyMinor({ amount: "9007199254740992", currencyCode: "USD" })).toThrow();
   });
 });
+
+
+describe("Shopify paginated catalog, search and collection membership",()=>{
+  const page=(nodes:unknown[],hasNextPage=false,endCursor:string|null=null)=>({nodes,pageInfo:{hasNextPage,endCursor}});
+  it("uses opaque cursors and normalized catalog rows",async()=>{
+    const mocked=vi.fn(async (_input:RequestInfo|URL,_init?:RequestInit)=>json({products:page([product()],true,"next")}));
+    const catalog=createShopifyStorefrontCatalog(transport(mocked));
+    const result=await catalog.readProductPage("products.page",{first:1,after:"previous"});
+    expect(result).toMatchObject({nodes:[{slug:"canvas-tote",variants:[{priceMinor:1995}]}],pageInfo:{hasNextPage:true,endCursor:"next"}});
+    const sent=JSON.parse(String(mocked.mock.calls[0]?.[1]?.body));expect(sent.variables).toEqual({first:1,after:"previous"});
+  });
+  it("uses the product-only search query and passes the term as a variable",async()=>{
+    const mocked=vi.fn(async (_input:RequestInfo|URL,_init?:RequestInit)=>json({search:page([product()])}));
+    await createShopifyStorefrontCatalog(transport(mocked)).readProductPage("products.search",{query:"canvas tote",first:2});
+    const sent=JSON.parse(String(mocked.mock.calls[0]?.[1]?.body));expect(sent.query).toContain("types:[PRODUCT]");expect(sent.variables.query).toBe("canvas tote");expect(sent.query).not.toContain("canvas tote");
+  });
+  it("uses actual collection membership and distinguishes missing from empty",async()=>{
+    const mocked=vi.fn(async (_input:RequestInfo|URL,_init?:RequestInit)=>json({collection:{products:page([])}}));
+    const catalog=createShopifyStorefrontCatalog(transport(mocked));
+    await expect(catalog.readProductPage("collections.products",{handle:"bags"})).resolves.toEqual(page([]));
+    const sent=JSON.parse(String(mocked.mock.calls[0]?.[1]?.body));expect(sent.query).toContain("collection(handle:$handle){products");expect(sent.variables.handle).toBe("bags");
+    mocked.mockResolvedValueOnce(json({collection:null}));await expect(catalog.readProductPage("collections.products",{handle:"missing"})).resolves.toBeNull();
+  });
+  it("denies unknown fields, invalid input and oversized pages before networking",async()=>{
+    const mocked=vi.fn(async (_input:RequestInfo|URL,_init?:RequestInit)=>json({products:page([])}));const catalog=createShopifyStorefrontCatalog(transport(mocked));
+    for(const input of [{first:26},{after:"x".repeat(1025)},{provider:"shopify"},{query:"x"}])await expect(catalog.readProductPage("products.page",input)).rejects.toThrow();
+    await expect(catalog.readProductPage("products.search",{query:""})).rejects.toThrow();
+    await expect(catalog.readProductPage("collections.products",{handle:"https://other.invalid"})).rejects.toThrow();expect(mocked).not.toHaveBeenCalled();
+  });
+  it("rejects stalled pagination and duplicate product ids",async()=>{
+    const mocked=vi.fn(async (_input:RequestInfo|URL,_init?:RequestInit)=>json({products:page([product()],true,"same")}));const catalog=createShopifyStorefrontCatalog(transport(mocked));
+    await expect(catalog.readProductPage("products.page",{after:"same"})).rejects.toThrow();
+    mocked.mockResolvedValueOnce(json({products:page([product(),product()])}));await expect(catalog.readProductPage("products.page",{})).rejects.toThrow();
+  });
+});

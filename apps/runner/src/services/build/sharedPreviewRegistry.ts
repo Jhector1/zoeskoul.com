@@ -75,6 +75,13 @@ export class SharedFullStackPreviewRegistry {
   get(id: string) { return this.live.get(id) ?? null; }
   list() { return [...this.live.values()]; }
   count() { return this.live.size; }
+  /** The operator can retire ephemeral previews only after all transitions
+   * settle. Quarantined resources require the existing recovery authority. */
+  maintenanceDrainReady(): boolean {
+    return this.startingProjects.size===0 && this.updates.size===0 &&
+      this.closing.size===0 && this.healthChecks.size===0 &&
+      !this.list().some(lease=>lease.basePath.startsWith("/quarantined/"));
+  }
   snapshot() {
     const quarantined = this.list().filter(item => item.basePath.startsWith("/quarantined/")).length;
     return {
@@ -353,9 +360,10 @@ export class SharedFullStackPreviewRegistry {
     }
     return removed;
   }
-  async sweep(now: number, idleMs: number, hardMs: number) {
+  async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs) {
     for (const lease of this.list()) {
-      if (now - lease.lastActivityAt >= idleMs || now - lease.createdAt >= hardMs)
+      const lifetime=lease.mode==="development"?developmentHardMs:hardMs;
+      if (now - lease.lastActivityAt >= idleMs || now - lease.createdAt >= lifetime)
         await this.close(lease.id);
     }
   }

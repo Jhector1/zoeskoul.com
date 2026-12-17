@@ -22,6 +22,8 @@ export type ReactPreviewFetchResult = Readonly<{
   }>;
 }>;
 
+export type NativeApplicationFetchResult=ReactPreviewFetchResult&Readonly<{setCookies:readonly string[]}>;
+
 export type ReactPreviewCapabilityContext = Readonly<{
   previewId: string;
   buildProjectId: string;
@@ -86,10 +88,11 @@ export async function proxyFetchTrustedReactPreviewAtRunner(args: Readonly<{
 
 /** Runner-only two-phase preview quiescence during a verified project deletion. */
 export async function drainTrustedReactProjectPreviewsAtRunner(args: Readonly<{
-  actorKey: string; buildProjectId: string;
+  actorKey: string; buildProjectId: string; deletionOperationId?: string;
 }>) {
   return runnerPost<{ ok: true; drainId: string; stoppedCount: number }>(
-    "/build/previews/project/drain", args.actorKey, { buildProjectId: args.buildProjectId },
+    "/build/previews/project/drain", args.actorKey, { buildProjectId: args.buildProjectId,
+      ...(args.deletionOperationId ? {deletionOperationId:args.deletionOperationId} : {}) },
   );
 }
 
@@ -168,43 +171,13 @@ export async function updateTrustedReactDevelopmentPreviewAtRunner(args: Readonl
   );
 }
 
-/** Phase 4E2B2: read-only authenticated Runner development fetch.
- * The Runner independently asserts actor/project/lease/revision, and strips
- * its private Vite base from textual responses. */
-export async function proxyFetchTrustedReactDevelopmentPreviewAtRunner(args:Readonly<{
-  actorKey:string; previewId:string; buildProjectId:string;
-  sourceVersion:number;path:string;method:"GET"|"HEAD";accept:"*/*"|"text/css";
-}>):Promise<Readonly<{sourceVersion:number;response:ReactPreviewFetchResult}>> {
-  return runnerPost<{ok:true;sourceVersion:number;response:ReactPreviewFetchResult}>(
-    `/build/previews/${encodeURIComponent(args.previewId)}/development-fetch`,
-    args.actorKey,
-    {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,
-      path:args.path,method:args.method,accept:args.accept},
-  );
-}
-
-/** Private application operation, never selected by the public resource route. */
-export async function executeTrustedDevelopmentApplicationGetAtRunner(args:Readonly<{
-  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;path:string;
-}>):Promise<Readonly<{sourceVersion:number;response:ReactPreviewFetchResult}>> {
-  const result=await runnerPost<{ok:true;sourceVersion:number;response:ReactPreviewFetchResult}>(
-    `/build/previews/${encodeURIComponent(args.previewId)}/development-fetch`,args.actorKey,
-    {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,path:args.path,
-      method:"GET",accept:"*/*",applicationRpc:"tanstack-json-get-v1"});
-  if(result?.ok!==true)throw new Error("Application preview unavailable.");
-  return result;
-}
-
-/** Explicit mutation command, independent of the resource-read path. */
-export async function executeTrustedDevelopmentApplicationPostAtRunner(args:Readonly<{
-  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;path:string;bodyBase64:string;
-}>):Promise<Readonly<{sourceVersion:number;response:ReactPreviewFetchResult}>> {
-  const result=await runnerPost<{ok:true;sourceVersion:number;response:ReactPreviewFetchResult}>(
-    `/build/previews/${encodeURIComponent(args.previewId)}/development-fetch`,args.actorKey,
-    {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,path:args.path,
-      method:"POST",accept:"*/*",applicationRpc:"tanstack-json-post-v1",bodyBase64:args.bodyBase64});
-  if(result?.ok!==true)throw new Error("Application preview unavailable.");
-  return result;
+export async function proxyNativeDevelopmentApplicationAtRunner(args:Readonly<{
+  actorKey:string;previewId:string;buildProjectId:string;sourceVersion:number;request:unknown;signal?:AbortSignal;requestId?:string;
+}>):Promise<Readonly<{sourceVersion:number;response:NativeApplicationFetchResult}>> {
+  return runnerPost<{ok:true;sourceVersion:number;response:NativeApplicationFetchResult}>(
+    `/build/previews/${encodeURIComponent(args.previewId)}/development-native-fetch`,args.actorKey,
+    {buildProjectId:args.buildProjectId,sourceVersion:args.sourceVersion,request:args.request},
+    {signal:args.signal,...(args.requestId===undefined?{}:{requestId:args.requestId})});
 }
 
 /** Phase 4E3C3B: server-to-server HMR ticket request.

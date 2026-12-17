@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import {preferenceAppearanceScript} from "@zoeskoul/preferences";
 import {
   getLocalAppOrigin,
   zoeSkoulApps,
@@ -11,7 +12,7 @@ const source = (path: string) =>
   fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react()],
+  plugins: [{name:"shared-preference-first-paint",transformIndexHtml:()=>[{tag:"script",children:preferenceAppearanceScript(),injectTo:"head-prepend" as const}]},react()],
   resolve: {
     alias: [
       {

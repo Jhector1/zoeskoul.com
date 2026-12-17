@@ -33,11 +33,11 @@ export async function claimZoeBuildAiCreditCheckoutAttempt(input: Readonly<{
 
 export async function recordZoeBuildAiCreditCheckoutSession(input: Readonly<{
   client: PrismaClient; attemptId: string; userId: string; priceId: string;
-  customerId: string; stripeSessionId: string;
+  customerId: string; stripeSessionId: string; live?:boolean;
 }>): Promise<{ recorded: boolean }> {
   if (!ATTEMPT.test(input.attemptId) || !USER.test(input.userId) ||
       !PRICE.test(input.priceId) || !CUSTOMER.test(input.customerId) ||
-      !SESSION.test(input.stripeSessionId))
+      !(input.live===true?/^cs_live_[A-Za-z0-9_]+$/.test(input.stripeSessionId):SESSION.test(input.stripeSessionId)))
     refuse("AI_CREDIT_ATTEMPT_INVALID");
   const matched = {attemptId: input.attemptId, userId: input.userId,
     priceId: input.priceId, customerId: input.customerId};

@@ -20,8 +20,9 @@ export function isResolvedDetachedTanstackSource(request: object): boolean {
 export async function resolveDetachedTanstackBuildSource(input: unknown,
   readAuthorizedBinary: (source: DetachedTanstackBuildRequest,
     file: DetachedTanstackBinaryDescriptor) => Promise<Uint8Array>,
+  allowUncommitted = false,
 ): Promise<ProductionBuildJobRequestV1> {
-  const parsed = parseDetachedTanstackBuildRequest(input);
+  const parsed = parseDetachedTanstackBuildRequest(input, allowUncommitted);
   const source = Object.freeze({...parsed,
     files:Object.freeze(parsed.files.map(file=>Object.freeze({...file}))),
     binaryManifest:Object.freeze(parsed.binaryManifest.map(file=>Object.freeze({...file})))});

@@ -67,7 +67,7 @@ describe("V12K11K coordinated project inspection",()=>{
       userRequest:"Change end",conversation:[],system:"",project,maxSteps:4,
       generate:async(req)=>{
         prompts.push(JSON.parse(req.user));
-        if(prompts.length<=2) return {text:action("inspect",{path:"src/large.tsx"})};
+        if(prompts.length<=2) return {text:action("inspect",{path:"src/large.tsx",offset:prompts.length===1?0:80_000})};
         if(prompts.length===3) return {text:action("patch",{patches:[
           {path:"src/large.tsx",before:"FINAL_ANCHOR",after:"changed"},
         ]})};

@@ -4,6 +4,8 @@ export function developmentCapacityFailure(code: unknown) {
     "The preview server is low on disk space. Your saved project is unchanged. Retry after an administrator frees storage."} as const;
   if (code === "RUNNER_WORKSPACE_STORAGE_LIMIT") return {code, message:
     "The preview server has reached its workspace storage limit. Your saved project is unchanged. Retry after an administrator restores capacity."} as const;
+  if (code === "FLY_PREVIEW_CAPACITY_FULL") return {code, message:
+    "Preview capacity is temporarily full. Your saved project is unchanged. Retry when capacity is available."} as const;
   return null;
 }
 

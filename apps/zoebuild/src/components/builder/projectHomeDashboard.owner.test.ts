@@ -1,42 +1,78 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const page = read("../../app/[locale]/projects/page.tsx");
+const cards = read("./ProjectCards.tsx");
+const home = read("../../app/page.tsx");
 const menu = read("./ProjectCardActions.tsx");
 const composer = read("./ZoeBuildPromptComposer.tsx");
 const landing = read("./ZoeBuildLanding.tsx");
 
 describe("ZoeBuild home and project dashboard UI", () => {
-  it("keeps one shared composer and the explicit user-submitted plan request", () => {
+  it("keeps one shared composer and the explicit user-submitted initial creation request", () => {
     expect(landing.match(/<ZoeBuildPromptComposer\b/g)).toHaveLength(1);
     expect(landing).toContain('variant="home"');
     expect(landing).not.toContain("<ZoeBuildModeTabs");
-    expect(landing).toContain("requestZoeBuildPlan(submission)");
+    expect(landing).toContain('fetch("/api/build/projects"');
+    expect(landing).not.toContain("requestZoeBuildPlan");
     expect(composer).toContain('props.variant === "home" ? 40 : 36');
     expect(composer).toContain("submitInFlightRef.current");
   });
-  it("uses a single shared row with attachment, text, and trailing actions in order", () => {
+  it("uses one adaptive shared composer with attachment, text, and trailing actions in order", () => {
     const css = read("./ZoeBuildPromptComposer.module.css");
     expect(composer).toMatch(/composerRow}[^]*?leadingAction}>{addMedia}[^]*?{promptInput}[^]*?trailingActions}[^]*?{recordVoice}[^]*?{buildButton}/);
+    expect(composer).toContain('{mediaInput}');
+    expect(composer).toContain('<div ref={leadingActionRef} className={composerStyles.leadingAction}>{addMedia}</div>');
+    expect(composer).toMatch(/composerRow}[^]*?{attachedMedia}[^]*?{promptInput}/);
+    expect(css).toContain('grid-template-areas: "prompt prompt prompt" "leading . trailing"');
+    expect(css).toContain("prefers-reduced-motion: reduce");
+    expect(composer).toContain('{recordVoice}');
+    expect(composer).not.toContain("textOnly");
     expect(composer).toContain('props.variant === "home" ? 200 : 144');
     expect(composer).toContain("new ResizeObserver");
-    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 60px;[^}]*border-radius: 30px;/);
+    expect(css).toMatch(/\.composerRow\s*\{[^}]*min-height: 52px;[^}]*border-radius: 16px;/);
     expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
     expect(composer).toContain("composerStyles.creditStatus");
   });
+  it("presents the reference hero as real accessible content without introducing product routes", () => {
+    const landingCss = read("./ZoeBuildLanding.module.css");
+    const composerCss = read("./ZoeBuildPromptComposer.module.css");
+    expect(landing).toContain("Build apps, websites and online businesses with Zoé.");
+    expect(landing).toContain('<ul className={styles.capabilities}');
+    for (const label of ["Build with AI", "Host &amp; scale", "Sell online", "Grow your business"]) {
+      expect(landing).toContain(`<span>${label}</span>`);
+    }
+    expect(landing.match(/<li>/g)).toHaveLength(4);
+    expect(landingCss).toContain("--zb-home-word-accent:");
+    expect(landingCss).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(landingCss).toContain(":global(.dark) .home");
+    expect(composer).toContain("isHome ? composerStyles.homeComposer : composerStyles.editorComposer");
+    expect(composerCss).toContain(".homeComposer .composerRow");
+    expect(composerCss).toContain("--zb-prompt-action-size: 52px");
+  });
+  it("retires standalone chat but preserves Free account activation", () => {
+    expect(page).not.toContain("ZoeBuildFreeChat");
+    expect(page).toContain("await loadOrActivateV1FreeAccount(access.userId)");
+    expect(existsSync(new URL("./ZoeBuildFreeChat.tsx", import.meta.url))).toBe(false);
+    expect(existsSync(new URL("../../app/api/build/free-chat/route.ts", import.meta.url))).toBe(false);
+  });
   it("keeps project navigation separate from the destructive action", () => {
-    expect(page).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton variant="menu"/);
+    expect(cards).toMatch(/<\/Link>\s*<ProjectCardActions[^>]*>\s*<DeleteBuildProjectButton variant="menu"/);
     expect(menu).toContain("<details");
     expect(menu).toContain("<summary");
     expect(menu).toContain('event.key === "Escape"');
-    expect(page).not.toContain("<iframe");
+    expect(cards).not.toContain("<iframe");
+    expect(page).toContain("<ProjectCards");
+    expect(home).toContain("<ProjectCards projects={projects.slice(0,3)}");
+    expect(home).toContain("recentLimit:4");
+    expect(home).toContain("projects.length>3");
   });
   it("preserves owner-scoped list reads and does not pretend a thumbnail exists", () => {
     expect(page).toContain("listBuildProjectsCommand({");
     expect(page).toContain("loadCurrentBuildAccessSnapshot()");
-    expect(page).toContain("ProjectHomepageThumbnail");
-    expect(page).toContain("/thumbnail/${project.sourceVersion}");
+    expect(cards).toContain("ProjectHomepageThumbnail");
+    expect(cards).toContain("/thumbnail/${project.sourceVersion}");
     expect(read("./ProjectHomepageThumbnail.tsx")).toContain("Homepage preview not captured");
     expect(read("./ProjectHomepageThumbnail.tsx")).toContain('loading="lazy"');
   });
@@ -60,7 +96,7 @@ describe("thumbnail lifecycle UI",()=>{
     const thumbnail=read("./ProjectHomepageThumbnail.tsx");
     const hook=read("./useReactDevelopmentPreview.ts");
     expect(menu).toContain("Refresh thumbnail");
-    expect(page).toContain("?refreshThumbnail=${project.sourceVersion}");
+    expect(cards).toContain("?refreshThumbnail=${project.sourceVersion}");
     expect(thumbnail).toContain("?display=1");
     expect(thumbnail).toContain("Previous homepage");
     expect(thumbnail).not.toContain('method:"POST"');

@@ -10,46 +10,22 @@ import tempfile
 from types import SimpleNamespace
 
 import control
-import pilot
+import publication_runtime as pilot
+import publication_development as development
+from publication_state import runtime, initialize, checked_runtime, status, read_publish_stream, STREAM_MAGIC
+from dependency_transfer import read_exact, receive_tree, verify_tree
 from fenced_state import FencedState, ack, intent, LIMIT, NAME, require
 
 
-def runtime(cfg):
-    return FencedState(pilot.ROOT, cfg['projectId'])
 
 
-def initialize(cfg):
-    # The state file itself blocks legacy writes immediately. The separate
-    # marker keeps them blocked if the state file subsequently goes missing.
-    s = runtime(cfg)
-    s.initialize_empty()
-    with s.locked() as d:
-        fd = os.open(control.FENCED_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                     os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
-        with os.fdopen(fd, 'wb') as f:
-            f.write(b'fenced-v1\n'); f.flush(); os.fsync(f.fileno())
-        os.fsync(d)
-    return {'fence': '0', 'acknowledgement': None}
 
 
-def checked_runtime(cfg):
-    require(control.fenced_mode(), 'FENCED_MODE_NOT_INITIALIZED')
-    # Missing, corrupt or unsafe marker/state is never grounds for initialization.
-    path = pilot.ROOT / control.FENCED_MARKER
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    from fenced_state import private_file
-    with os.fdopen(fd, 'rb') as f:
-        private_file(f.fileno())
-        require(f.read(32) == b'fenced-v1\n', 'INVALID_FENCED_MARKER')
-    return runtime(cfg)
 
 
-def status(cfg):
-    s = checked_runtime(cfg).read()
-    return {'fence': s['fence'], 'acknowledgement': ack(s)}
 
 
-def prepare(cfg, operation, raw, expected):
+def prepare(cfg, operation, raw, expected, dependency_stream=None):
     value = {'projectId': expected['projectId'], 'sourceVersion': expected['sourceVersion'],
              'artifactSha256': expected['artifactHash'], 'objectSha256': expected['objectSha256']}
     if operation['action'] == 'rollback':
@@ -68,9 +44,20 @@ def prepare(cfg, operation, raw, expected):
             with os.fdopen(fd, 'wb') as f:
                 f.write(raw)
             with contextlib.redirect_stdout(sys.stderr):
-                pilot.deploy(SimpleNamespace(bundle=tmp, sha=value['objectSha256'], image=cfg['image'], revision=cfg['revision']))
+                development.deploy(SimpleNamespace(bundle=tmp, sha=value['objectSha256'], image=cfg['image'], revision=cfg['revision'], dependency_stream=dependency_stream))
         finally:
             if os.path.exists(tmp): os.unlink(tmp)
+    elif dependency_stream is not None:
+        # Ambiguous prior preparation may have left an exact retained release.
+        # Consume and independently verify the new stream without replacing it.
+        require(directory.is_dir() and not directory.is_symlink(), 'RETAINED_DEPENDENCY_DIRECTORY_INVALID')
+        incoming = pilot.ROOT / ('.dependency-replay-' + os.urandom(16).hex())
+        incoming.mkdir(mode=0o700)
+        try:
+            receive_tree(incoming, identity['runtimeDependencies'], dependency_stream)
+            verify_tree(directory/'node_modules', identity['runtimeDependencies'])
+        finally:
+            pilot.cleanup_dist(incoming)
     d, name, _ = control.resolve(cfg, value)
     with contextlib.redirect_stdout(sys.stderr):
         pilot.smoke(d, name, files)
@@ -90,3 +77,43 @@ def apply(cfg, frame):
         require(not raw, 'UNEXPECTED_BUNDLE')
     s = checked_runtime(cfg)
     return s.apply(operation, lambda expected: prepare(cfg, operation, raw, expected))
+
+
+# Development-only stream on the existing project-scoped CLI. No alternate
+# active pointer. Replay of an already committed intent is recovered by status.
+RETRY_MAGIC = b'ZBRETRY1\n'
+
+def retry_retained(cfg, op, raw, expected):
+    value={'projectId':expected['projectId'],'sourceVersion':expected['sourceVersion'],'artifactSha256':expected['artifactHash'],'objectSha256':expected['objectSha256']}
+    identity,files=pilot.validate_bundle(raw,value['objectSha256'])
+    require(all(identity[k]==v for k,v in value.items()),'BUNDLE_IDENTITY_MISMATCH')
+    directory=pilot.ROOT/value['objectSha256']
+    require(directory.is_dir() and not directory.is_symlink(),'RETAINED_RELEASE_UNAVAILABLE')
+    d,name,receipt=control.resolve(cfg,value)
+    pilot.verify_retained_release(directory,identity,files,receipt)
+    with contextlib.redirect_stdout(sys.stderr):
+        pilot.smoke(d,name,files)
+    # The retained release must survive a crash before the fence is committed.
+    pilot.sync_directory(directory);pilot.sync_directory(pilot.ROOT)
+    return expected
+
+def apply_input(cfg, stream):
+    first = stream.readline(LIMIT+2)
+    if first == RETRY_MAGIC:
+        header=stream.readline(LIMIT+2)
+        require(header.endswith(b'\n') and len(header)<=LIMIT+1,'INVALID_FRAME')
+        op=pilot.unique_json(header[:-1]);intent(op,cfg['projectId']);require(op['action']=='publish','INVALID_RETRY_ACTION')
+        raw=stream.read(pilot.MAX_OBJECT+1)
+        require(0<len(raw)<=pilot.MAX_OBJECT and pilot.sha(raw)==op['target']['objectSha256'],'BUNDLE_DIGEST_MISMATCH')
+        # No new materialization or Docker creation; only the retained release.
+        return checked_runtime(cfg).apply(op,lambda expected:retry_retained(cfg,op,raw,expected))
+    if first != STREAM_MAGIC:
+        require(first.endswith(b'\n') and len(first)<=LIMIT+1, 'INVALID_FRAME')
+        op=pilot.unique_json(first[:-1]);intent(op,cfg['projectId'])
+        require(op['action']!='publish','DEPENDENCY_STREAM_REQUIRED')
+        return apply(cfg, first + stream.read(1))
+    op,raw=read_publish_stream(cfg,stream)
+    # Existing apply() validates the generation and holds the activation lock
+    # throughout materialization, verification and the durable pointer commit.
+    s=checked_runtime(cfg)
+    return s.apply(op,lambda expected:prepare(cfg,op,raw,expected,stream))

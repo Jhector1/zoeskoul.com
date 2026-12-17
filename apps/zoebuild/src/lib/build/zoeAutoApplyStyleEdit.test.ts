@@ -26,13 +26,16 @@ describe("opt-in automatic stylesheet edits",()=>{
   it("hands a fresh proposal to the existing apply while retaining the AI lock",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
     const plan=shell.slice(shell.indexOf("async function planChange"),shell.indexOf("async function refreshAfterSuccessfulApply"));
-    let prior=-1;
-    for(const part of ["assistantRequestInFlight.current = true","const autoApplyRequested = autoApplyStyles && !resumed","acceptReviewedProposal(editResult.proposal)","commitCompletedAttempt();","autoApplyPolicy({","fresh: !attempt.recovered",'await applyPendingFileEdit(editResult.proposal, "fresh-auto")']){
-      const pos=plan.indexOf(part,prior+1);expect(pos,part).toBeGreaterThan(prior);prior=pos;
-    }
+    expect(plan).toContain("await submitFreshZoeEditorCommand");
+    expect(plan).not.toContain("await applyPendingFileEdit(");
+    expect(plan).toContain("autoApplyVerified:repair?automaticRepair&&autoRepairEnabledRef.current:autoApplyStyles");
+    const service=readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
+    expect(service).toContain("mayAutoApplyVerifiedTanstackEdit({enabled:true");
     expect(shell).toContain('assistantRequestInFlight.current !== (origin === "fresh-auto")');
     expect(shell).toContain('await prepareReviewedSourceApply(pendingFileEdit.baseVersion)');
-    expect(shell).toMatch(/const \[autoApplyStyles, setAutoApplyStyles\] = useState\(\s*props\.project\.stackId === "tanstack-start-v1" && process\.env\.NODE_ENV === "development",\s*\)/);
+    expect(shell).toContain('const defaultAutoApply=props.project.stackId === "tanstack-start-v1";');
+    expect(shell).toContain("const autoApplyStyles=defaultAutoApply;");
+    expect(shell).toContain("setGenerationProject(props.project.buildProjectId)");
     expect(shell).toContain('onClick={() => void applyPendingFileEdit()}');
     const recovery=shell.slice(shell.indexOf("const restored = recoverReviewedProposal"),shell.indexOf("function discardReviewedProposal"));
     expect(recovery).not.toContain("applyPendingFileEdit(");

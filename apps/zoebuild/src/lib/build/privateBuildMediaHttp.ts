@@ -56,7 +56,7 @@ export function handleMediaError(requestId:string,error:unknown):NextResponse {
     if(error.code==="BUILD_MEDIA_ACCESS_DENIED")
       return mediaJson(requestId,{ok:false,code:"BUILD_MEDIA_NOT_FOUND",message:"Media not found."},404);
     if(["BUILD_MEDIA_SIZE_INVALID","BUILD_MEDIA_IMAGE_DECODE_INVALID","BUILD_MEDIA_SIGNATURE_INVALID",
-      "BUILD_MEDIA_CURSOR_INVALID"].includes(error.code))
+      "BUILD_MEDIA_CURSOR_INVALID","BUILD_PROJECT_FILE_INVALID","BUILD_MEDIA_VIDEO_STRUCTURE_INVALID","BUILD_MEDIA_VIDEO_METADATA_INVALID"].includes(error.code))
       return mediaJson(requestId,{ok:false,code:error.code,message:"Invalid media input."},400);
   }
   // Do not log raw upstream errors (some contain credentials or signed URLs).

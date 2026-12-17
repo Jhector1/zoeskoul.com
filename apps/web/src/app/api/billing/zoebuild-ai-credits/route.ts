@@ -4,7 +4,8 @@ import {isServiceAuthorized, handoffBuilderOrigin, isSha256} from "@/lib/auth/bu
 import {readLimitedHandoffJson} from "@/lib/auth/buildHandoffBody";
 import {readBuildHandoffSession} from "@/lib/auth/buildHandoffStore";
 import {createZoeBuildAiCreditCheckoutForAuthenticatedUser, createZoeBuildAiCustomCheckoutForAuthenticatedUser, verifiedZoeBuildAiCreditCatalog} from "@/lib/billing/zoeBuildAiCreditStripeCheckout.server";
-import {approvedZoeBuildCreditPacks, validatedPackCatalog,
+import {activeCreditPacks} from "@/lib/billing/zoeBuildAiCreditCatalog.server";
+import {validatedPackCatalog,
   type CreditFundingMode, ZoeBuildAiCreditFundingError} from "@/lib/billing/zoeBuildAiCreditStripeFunding";
 
 export const runtime = "nodejs";
@@ -33,7 +34,8 @@ export async function POST(request:Request) {
       ? requestedMode : "off";
     if(body.action==="status" || body.action==="release" || body.action==="cancel") {
       recoveryRequest=true;
-      if(mode!=="sandbox-only")return json({code:"AI_CREDIT_CUSTOM_TOPUP_NOT_APPROVED"},409);
+      if(body.purchaseKind==="custom"&&mode!=="sandbox-only")return json({code:"AI_CREDIT_CUSTOM_TOPUP_NOT_APPROVED"},409);
+      if(body.purchaseKind==="fixed"&&mode!=="sandbox-only"&&mode!=="live"&&!process.env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_live_"))return json({code:"CREDIT_PACKS_UNAVAILABLE"},409);
       if(typeof body.checkoutAttemptId!=="string"||!ATTEMPT.test(body.checkoutAttemptId)||
         !(body.purchaseKind==="custom"?
           (typeof body.amountUsdMinor==="number"&&Number.isSafeInteger(body.amountUsdMinor)&&
@@ -73,7 +75,7 @@ export async function POST(request:Request) {
         priceId:p.priceId,amountUsdMinor:p.amountUsdMinor,creditUnits:p.creditUnits,
       }))});
     }
-    if(mode==="off" || approvedZoeBuildCreditPacks(mode).length===0)
+    if(mode==="off" || (await activeCreditPacks(mode)).length===0)
       return json({code:"CREDIT_PACKS_UNAVAILABLE"},409);
     if(typeof body.checkoutAttemptId!=="string" || !ATTEMPT.test(body.checkoutAttemptId))
       return json({code:"INVALID_REQUEST"},400);

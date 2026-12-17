@@ -1,3 +1,4 @@
+import publication_development as development
 """Actual fenced files and provider dispatch; Docker operations are test doubles."""
 import hashlib
 import json
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import control
 import hosted_control
 import hosted_gateway
-import pilot
+import publication_runtime as pilot
 from fenced_state import FenceError, NAME
 from fenced_state_test import PROJECT, op
 
@@ -57,7 +58,7 @@ class ProviderTests(unittest.TestCase):
         def deploy(args):
             self.assertEqual(Path(args.bundle).read_bytes(),RAW)
             self.assertEqual(args.sha,DIGEST);(self.root/DIGEST).mkdir()
-        with patch.object(pilot,'validate_bundle',return_value=(identity,{'client/a.js':b'a'})) as validate, patch.object(pilot,'deploy',side_effect=deploy) as staging, patch.object(control,'resolve',return_value=(self.root,'fixture',{})), patch.object(pilot,'smoke') as smoke:
+        with patch.object(pilot,'validate_bundle',return_value=(identity,{'client/a.js':b'a'})) as validate, patch.object(development,'deploy',side_effect=deploy) as staging, patch.object(control,'resolve',return_value=(self.root,'fixture',{})), patch.object(pilot,'smoke') as smoke:
             a=dispatch('fenced-apply',frame(o));self.assertEqual(a['fence'],'1')
             self.assertEqual(dispatch('fenced-ack')['acknowledgement'],a)
             self.assertEqual(dispatch('fenced-apply',frame(o)),a)

@@ -25,9 +25,9 @@ describe("Message version lookup",()=>{
   });
   it("opens the existing picker and never restores directly from chat",()=>{
     const shell=read("ProjectBuilderShell.tsx"),actions=read("ZoeChatMessageActions.tsx"),history=read("ProjectRevisionHistory.tsx");
-    expect(shell).toContain("setHistoryFocusVersion(message.savedVersion ?? null)");
+    expect(shell).toContain("setHistoryFocusVersion(message.savedVersion!==undefined&&message.savedVersion>0?message.savedVersion:null)");
     expect(shell).toContain("focusVersion={historyFocusVersion}");
-    expect(actions).toContain("Find saved version V${savedVersion}");
+    expect(actions).toContain("Find saved version V${visibleSavedVersion}");
     expect(actions).not.toContain("fetch(");
     expect(history).toContain('requestAction("switch",focusVersion)');
     expect(history).toContain("payload.currentVersion !== props.currentVersion");

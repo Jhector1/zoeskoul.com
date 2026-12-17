@@ -19,7 +19,7 @@ export const syncBuildPreviewRoute: RequestHandler = async (req, res) => {
   try {
     const actorKey = getRequiredActorKey(req);
     const request = parseTrustedBuildJobRequest(req.body);
-    if (request.operation !== "production-build") {
+    if (request.operation !== "production-build" || request.browserChecks!==undefined) {
       return res.status(400).json({
         ok: false,
         error: "TanStack preview sync requires registered production-build source.",

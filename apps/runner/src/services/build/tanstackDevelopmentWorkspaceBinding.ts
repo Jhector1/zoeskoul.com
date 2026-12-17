@@ -86,6 +86,8 @@ export function coordinateTanstackDevelopmentWorkspaceUpdate(input: Readonly<{
   resolvePrevious?: (lease: FullStackPreviewLease) =>
     ProductionBuildJobRequestV1 | null | Promise<ProductionBuildJobRequestV1 | null>;
   /** Update private canonical source only AFTER the registry commits. */
+  databaseHandoverAvailable?: (lease:FullStackPreviewLease)=>boolean;
+  prepareDatabaseRevision?: (lease:FullStackPreviewLease,next:ProductionBuildJobRequestV1)=>Promise<(()=>Promise<void>)|null>;
   afterCommittedLease?: (lease: FullStackPreviewLease,
     next: ProductionBuildJobRequestV1) => void | Promise<void>;
   /** Next DB-authoritative saved source, not a client-provided file list. */
@@ -108,6 +110,8 @@ export function coordinateTanstackDevelopmentWorkspaceUpdate(input: Readonly<{
     previous: input.previous,
     resolvePrevious: input.resolvePrevious,
     afterCommittedLease: input.afterCommittedLease,
+    databaseHandoverAvailable:input.databaseHandoverAvailable,
+    prepareDatabaseRevision:input.prepareDatabaseRevision,
     next: input.next,
     authorizeCurrentSavedSource: input.authorizeCurrentSavedSource,
     verifyLiveWorkspace: async lease => {

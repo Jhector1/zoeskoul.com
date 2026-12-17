@@ -22,3 +22,33 @@
         header_up X-Forwarded-Host {host}
     }
 }
+
+# Wildcard DNS and TLS must resolve only to this verified web-host ingress.
+# Generated applications never fall through to the ZoeBuild control plane.
+*.{$ZOEBUILD_APPLICATION_PREVIEW_DOMAIN} {
+    encode zstd gzip
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "same-origin"
+        -X-Frame-Options
+        -Server
+    }
+    @preview_internal_health path /_zoebuild_internal/health
+    respond @preview_internal_health 404
+    request_body {
+        max_size 256KB
+    }
+    reverse_proxy zoebuild-ingress-signer:8090 {
+        header_up -X-ZoeBuild-Buyer-IP
+        header_up -X-ZoeBuild-Buyer-IP-Timestamp
+        header_up -X-ZoeBuild-Buyer-IP-Signature
+        header_up -X-ZoeBuild-Edge-Auth
+        header_up -X-ZoeBuild-Edge-IP
+        header_up -X-ZoeBuild-Original-Target
+        header_up X-ZoeBuild-Edge-Auth {$ZOEBUILD_EDGE_SHARED_SECRET}
+        header_up X-ZoeBuild-Edge-IP {client_ip}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+}

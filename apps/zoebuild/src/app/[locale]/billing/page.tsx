@@ -2,7 +2,9 @@ import {notFound,redirect} from "next/navigation";
 import {supportedLocales} from "@zoeskoul/app-config";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {buildZoeBuildWebAuthenticateUrl} from "@/lib/webAuthHandoff";
+import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
 import BuilderBillingClient from "./BuilderBillingClient";
+import styles from "./BillingPage.module.css";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 export default async function BuilderBillingPage({params}:{params:Promise<{locale:string}>}){
@@ -10,9 +12,9 @@ export default async function BuilderBillingPage({params}:{params:Promise<{local
  if(!supportedLocales.some(v=>v===locale))notFound();
  const access=await loadCurrentBuildAccessSnapshot();
  if(!access.userId)redirect(buildZoeBuildWebAuthenticateUrl({locale,callbackUrl:`/${locale}/billing`}));
- return <main className="mx-auto w-full max-w-5xl px-4 py-4 sm:px-6">
-  <h1 className="text-xl font-semibold tracking-tight">Billing & AI credits</h1>
-  <p className="mt-1 text-sm opacity-75">Manage credits, subscription, payment methods and invoices. Storefront payments remain separate.</p>
-  <BuilderBillingClient locale={locale}/>
+ const freeStatus=await loadOrActivateV1FreeAccount(access.userId);
+ return <main className={styles.page}>
+  <h1 className="text-base font-semibold tracking-tight">Billing</h1>
+  <BuilderBillingClient locale={locale} freeStatus={freeStatus}/>
  </main>;
 }

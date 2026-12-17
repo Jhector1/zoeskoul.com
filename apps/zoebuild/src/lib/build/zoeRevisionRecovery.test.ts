@@ -86,13 +86,14 @@ describe("bounded revision recovery",()=>{
   });
   it("routes repairs through the existing verified save and undo through history confirmation",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
-    const route=readFileSync(new URL("../../app/api/build/projects/[buildProjectId]/assistant/edit/route.ts",import.meta.url),"utf8");
+    const route=readFileSync(new URL("./zoeAssistantEditService.ts",import.meta.url),"utf8");
     const history=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectRevisionHistory.tsx",import.meta.url),"utf8");
     const hook=readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts",import.meta.url),"utf8");
     expect(shell).toContain("useState(false);\n  const autoRepairEnabledRef");
-    expect(shell).toContain("repair && automaticRepair && autoRepairEnabledRef.current && !attempt.recovered");
+    expect(shell).toContain("autoApplyVerified:repair?automaticRepair&&autoRepairEnabledRef.current:autoApplyStyles");
     expect(shell).toContain("requireWorkerVerification:true");
-    expect(shell).toContain("repairClosed:Boolean(repair)");
+    expect(route).toContain("repairClosed:!!task.draft.savedRepair");
+    expect(shell).toContain("readZoeAppliedRepairRevision(");
     expect(route.match(/body\.requireWorkerVerification !== true/g)?.length).toBe(4);
     expect(history).toContain('requestAction("switch",undo.target)');
     expect(history).toContain("pendingAction.activeVersion!==activeVersion");

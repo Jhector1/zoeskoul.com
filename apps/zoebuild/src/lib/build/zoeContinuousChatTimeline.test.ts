@@ -25,7 +25,8 @@ describe("Selected-version transcript",()=>{
   });
   it("rejects malformed, future, duplicate and oversized timelines",()=>{
     const t=turn(1,14);
-    for(const timeline of [null,[{...t,savedVersion:0}],[{...t,savedVersion:15}],[{...t,savedVersion:"14"}],
+    expect(readZoeChatTimelinePayload({ok:true,timeline:[{...t,savedVersion:0}]},14)).toEqual([{...t,savedVersion:0}]);
+    for(const timeline of [null,[{...t,savedVersion:-1}],[{...t,savedVersion:15}],[{...t,savedVersion:"14"}],
       [t,t],[{...t,role:"system"}],Array.from({length:121},(_,n)=>turn(n,14))])
       expect(readZoeChatTimelinePayload({ok:true,timeline},14)).toBeNull();
   });
@@ -36,8 +37,10 @@ describe("Selected-version transcript",()=>{
   it("retains stable keys, selected context, and isolates navigation to another project",()=>{
     expect(shell).toContain('key={message.clientTurnId ??');
     expect(shell).toContain('serializeZoeConversationHistory(chatHistoryRef.current)');
-    expect(shell).toContain('chatHistoryRef.current = mergeZoeChatHistory(restored,local)');
-    expect(shell).toContain('setMessages(mergeZoeChatHistory(timeline,local).slice(-120))');
+    expect(shell).toContain('chatHistoryRef.current = mergeZoeChatHistory(restored,local).slice(-120)');
+    expect(shell).toContain("reconcileZoeChatTimelinePage(previous,{rows:timeline,hasOlder})");
+    expect(shell).toContain("setChatHasOlder(page.hasOlder)");
+    expect(shell).not.toContain("setMessages(display.slice(-120))");
     expect(shell).toContain('chatScopeEpochRef.current !== epoch || !matchingZoeVersionScope');
     expect(page).toContain('key={project.buildProjectId}');
   });

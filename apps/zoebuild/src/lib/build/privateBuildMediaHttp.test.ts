@@ -29,3 +29,20 @@ describe("shared private media bytes",()=>{
     const r=privateMediaBytesResponse(new Request(url,{headers:{range:"bytes=1-2"}}),{...input,mimeType:"image/jpeg"});expect(r.status).toBe(200);expect(r.headers.has("Accept-Ranges")).toBe(false);expect(()=>privateMediaBytesResponse(new Request(url),{...input,filenameStem:'bad"name'})).toThrow();expect(()=>privateMediaBytesResponse(new Request(url),{...input,mimeType:"text/html"})).toThrow();
   });
 });
+
+it("never renders opaque project files inline, and preserves the safe original filename",async()=>{
+ const data=new TextEncoder().encode("<script>alert(1)</script>");
+ const request=new Request("https://test.invalid/media");
+ const response=privateMediaBytesResponse(request,{bytes:data,mimeType:"text/plain",filenameStem:"asset_test",originalFileName:"My notes.txt",requestId:"test"});
+ expect(response.headers.get("Content-Type")).toBe("application/octet-stream");
+ expect(response.headers.get("Content-Disposition")).toBe("attachment; filename*=UTF-8''My%20notes.txt");
+ expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+ expect(new Uint8Array(await response.arrayBuffer())).toEqual(data);
+ expect(()=>privateMediaBytesResponse(request,{bytes:data,mimeType:"text/plain",filenameStem:"asset_test",originalFileName:"../notes.txt",requestId:"test"})).toThrow();
+});
+
+it("bounds each multipart HTTP body independently of the original size",async()=>{
+ const url="https://test.invalid/media";
+ expect(await readPrivateMediaUpload(new Request(url,{method:"POST",body:Uint8Array.of(1,2,3)}),3)).toEqual(Uint8Array.of(1,2,3));
+ await expect(readPrivateMediaUpload(new Request(url,{method:"POST",body:Uint8Array.of(1,2,3,4)}),3)).rejects.toMatchObject({status:413});
+});

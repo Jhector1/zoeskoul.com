@@ -1,0 +1,2 @@
+export function resolveAuthorityPlatformIdentity(env: Readonly<Record<string,string|undefined>>): Readonly<{database: "learnoir_db" | "zoeskoul"; port: 55432 | 5432; role: "zoeskoul_app" | null}> | null;
+export function resolveHostedGrantPlatformIdentity(env: Readonly<Record<string,string|undefined>>): Readonly<{database: "learnoir_db" | "zoeskoul"; port: 55432 | 5432; role: "zoeskoul_app" | "zoebuild_hosted_renewal" | null}> | null;

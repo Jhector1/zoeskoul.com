@@ -28,9 +28,10 @@ export default function ProviderDirectory(props: Readonly<{
   entries: readonly ProviderDirectoryEntry[];
   onOpen: (id: string) => void;
   actionLabel?: string;
+  compact?: boolean;
 }>) {
   return (
-    <section className={styles.directory} aria-label={props.title}>
+    <section className={styles.directory} data-compact={props.compact?"true":undefined} aria-label={props.title}>
       <header className={styles.heading}>
         <h2>{props.title}</h2>
         <p>{props.description}</p>

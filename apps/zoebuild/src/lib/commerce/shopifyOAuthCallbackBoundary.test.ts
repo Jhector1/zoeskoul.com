@@ -10,6 +10,7 @@ import {
 const now = new Date("2026-10-17T20:00:00.000Z");
 const scope = {
   buildProjectId: "build_1",
+  ownerId:"owner_1", applicationId:"app_1", requestedScopes:["unauthenticated_read_product_listings"],
   storeId: "store_1",
   environment: "test" as const,
   shopHostname: "demo.myshopify.com",
@@ -24,7 +25,7 @@ function fake() {
     const row = rows.get(where.stateHash);
     if (!row || row.consumedAt || row.expiresAt <= where.expiresAt.gt ||
         Object.entries(where).some(([key, value]) =>
-          key !== "expiresAt" && key !== "consumedAt" && row[key] !== value)) return { count: 0 };
+          key !== "expiresAt" && key !== "consumedAt" && (key==="requestedScopes"?JSON.stringify(row[key])!==JSON.stringify((value as {equals:string[]}).equals):row[key] !== value))) return { count: 0 };
     row.consumedAt = data.consumedAt;
     return { count: 1 };
   });
@@ -92,6 +93,9 @@ describe("Shopify OAuth callback boundary", () => {
       { browserBinding: null },
       { browserBinding: "x".repeat(43) },
       { scope: { ...scope, environment: "live" as const } },
+      { scope: { ...scope, ownerId:"other" } },
+      { scope: { ...scope, applicationId:"other" } },
+      { scope: { ...scope, requestedScopes:["write_products"] } },
       { scope: { ...scope, shopHostname: "other.myshopify.com" } },
       { scope: { ...scope, redirectUri: "https://other.example.com/callback" } },
     ]) {

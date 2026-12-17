@@ -1,5 +1,8 @@
 import "server-only";
+import type { HostedDatabaseRollbackProof } from "./hostedDatabaseRollbackProof";
 import type { PrismaClient } from "@zoeskoul/db";
+import {publicationMutationGateAllows} from "./projectProductionRecordInsertJournal";
+import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER, type HostedDeploymentRecord } from "./hostedActivationEvidence";
 import { planHostedPublicationRecovery, type PendingHostedPublication, type HostedOperationAcknowledgement,
   type HostedPublicationRecoveryDecision } from "./hostedPublicationRecovery";
@@ -13,13 +16,13 @@ const HEX = /^[a-f0-9]{64}$/;
 const fields = {id:true,buildProjectId:true,sourceVersion:true,environment:true,
   provider:true,kind:true,status:true,artifactHash:true,providerRef:true} as const;
 const projectFields = {id:true,status:true,stackId:true,codeProject:{select:{archivedAt:true}},
-  hostedActivation:{select:{generation:true}}} as const;
+  hostedActivation:{select:{generation:true,deploymentId:true,activationToken:true}}} as const;
 type Scope = Readonly<{ownerId:string;projectId:string}>;
 type Begin = PendingHostedPublication & Readonly<{ownerId:string}>;
 type Finish = Scope & Readonly<{operationId:string;acknowledgement:HostedOperationAcknowledgement|null}>;
 type Row = Readonly<{id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;
   action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;
-  targetObjectSha256:string|null;activationToken:string|null;completedAt:Date|null}>;
+  targetObjectSha256:string|null;activationToken:string|null;completedAt:Date|null;supersededBy?:string|null}>;
 export type HostedPublicationRecord = Readonly<{operation:PendingHostedPublication}> &
   (Readonly<{state:"pending"}> | Readonly<{state:"completed";generation:bigint;activationToken:string|null}>);
 type Reason = Extract<HostedPublicationRecoveryDecision,{state:"blocked"}>["reason"] |
@@ -54,6 +57,7 @@ function decode(r:Row):PendingHostedPublication {
   validate(o);return o;
 }
 function record(r:Row):HostedPublicationRecord {
+  if(r.supersededBy)fail("OPERATION_ID_REUSED");
   const operation=decode(r);
   if(r.completedAt===null){if(r.activationToken!==null) fail("INVALID_JOURNAL");return {state:"pending",operation};}
   if((operation.action==="unpublish")!==(r.activationToken===null)) fail("INVALID_JOURNAL");
@@ -80,19 +84,41 @@ function conflict(e:unknown):never {
 
 /** Persist an exact immutable intent. Replay reads the same historical journal,
  * never creates a new operation or authorizes provider dispatch. */
-export async function beginHostedPublication(client:PrismaClient,input:Begin):Promise<HostedPublicationRecord> {
+export async function beginHostedPublication(client:PrismaClient,input:Begin,options:Readonly<{existingOnly?:boolean;databaseRollbackProof?:HostedDatabaseRollbackProof;supersedes?:string}>={}):Promise<HostedPublicationRecord> {
   const filter=where(input);validate(input);
   try{return await client.$transaction(async tx=>{
     const p=await tx.buildProject.findFirst({where:filter,select:projectFields});
     if(!p||p.id!==input.projectId||p.status==="archived"||p.stackId!=="tanstack-start-v1"||p.codeProject.archivedAt!==null) fail("PROJECT_INELIGIBLE");
     const existing=await tx.buildHostedPublicationOperation.findFirst({where:{id:input.operationId,buildProjectId:p.id,requestedByOwnerId:input.ownerId}});
     if(existing){if(!sameIntent(existing,input)) fail("OPERATION_ID_REUSED");return record(existing);}
+    if(options.existingOnly) fail("NOT_FOUND");
+    // Revocation must remain possible even if a customer transaction outcome
+    // is unknown. Keep the same serialization lock, preserve the receipt,
+    // and do not allow publish/rollback to bypass it. A pending unpublish
+    // immediately denies new browser grants; provider completion is separate.
+    if(!await publicationMutationGateAllows(tx,p.id,input.action))fail("OPERATION_PENDING");
     if((p.hostedActivation?.generation??0n)!==input.expectedGeneration) fail("STALE_GENERATION");
-    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:p.id,completedAt:null},select:{id:true}});
-    if(pending) fail("OPERATION_PENDING");
+    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:p.id,completedAt:null,supersededBy:null},select:{id:true}});
+    if(options.supersedes){
+      if(input.action!=="publish"||input.expectedGeneration!==0n||pending?.id!==options.supersedes||p.hostedActivation?.deploymentId||p.hostedActivation?.activationToken)fail("OPERATION_PENDING");
+      if(!await tx.buildProject.findFirst({where:{...filter,codeProject:{...filter.codeProject,currentVersion:input.target.sourceVersion}},select:{id:true}}))fail("STALE_GENERATION");
+      const proof=await readSupersessionPredecessor(tx,input,options.supersedes,input.target.sourceVersion);
+      if(!proof)fail("OPERATION_PENDING");
+      const command=await tx.buildRun.findFirst({where:{buildProjectId:p.id,provider:"zoebuild-hosted-publication-command-v1",operation:"deploy",sourceVersion:input.target.sourceVersion,status:"running",completedAt:null},select:{meta:true}});
+      const meta=command?.meta;
+      if(!meta||typeof meta!=="object"||Array.isArray(meta)||meta.operationId!==input.operationId||meta.supersedes!==options.supersedes||meta.ownerId!==input.ownerId||meta.projectId!==p.id||meta.expectedGeneration!=="0"||meta.sourceVersion!==input.target.sourceVersion)fail("INVALID_INPUT");
+      const updated=await tx.buildHostedPublicationOperation.updateMany({where:{id:proof.previous.id,buildProjectId:p.id,requestedByOwnerId:input.ownerId,expectedGeneration:0n,action:"publish",completedAt:null,activationToken:null,supersededBy:null},data:{supersededBy:input.operationId,supersededAt:new Date()}});
+      if(updated.count!==1)fail("WRITE_CONFLICT");
+    }else if(pending) fail("OPERATION_PENDING");
+    if(input.action!=="publish"&&await tx.buildRun.findFirst({where:{buildProjectId:p.id,provider:"zoebuild-hosted-publication-command-v1",operation:"deploy",status:{in:["queued","running"]}},select:{id:true}}))fail("OPERATION_PENDING");
     const d=input.target?await tx.buildDeployment.findFirst({where:{id:input.target.deploymentId,buildProjectId:p.id},select:fields}):null;
     if(!targetMatches(input,d)) fail("TARGET_MISMATCH");
     const row=await tx.buildHostedPublicationOperation.create({data:{...columns(input),requestedByOwnerId:input.ownerId}});
+    const proof=options.databaseRollbackProof;
+    if(proof){
+      if(input.action!=="rollback"||proof.meta.kind!=="zoebuild-hosted-rollback-proof-v1"||proof.hostname!==proof.meta.hostname||proof.snapshotSha256!==proof.meta.snapshotSha256||proof.meta.operationId!==input.operationId||proof.meta.ownerId!==input.ownerId||proof.meta.expectedGeneration!==input.expectedGeneration.toString()||proof.meta.deploymentId!==input.target.deploymentId||proof.meta.sourceVersion!==input.target.sourceVersion||proof.meta.artifactHash!==input.target.artifactHash||proof.meta.objectSha256!==input.target.objectSha256)fail("INVALID_INPUT");
+      await tx.buildRun.create({data:{id:`hosted-rollback:${input.operationId}`,buildProjectId:input.projectId,provider:proof.meta.kind,operation:"deploy",sourceVersion:input.target.sourceVersion,status:"succeeded",errorCode:null,startedAt:new Date(),completedAt:new Date(),summary:"Retained database compatibility verified without mutation",meta:proof.meta}});
+    }
     return record(row);
   },{isolationLevel:"Serializable"});}catch(e){return conflict(e);}
 }
@@ -121,7 +147,7 @@ export async function completeHostedPublication(client:PrismaClient,input:Finish
     if(p.hostedActivation){const changed=await tx.buildHostedActivation.updateMany({where:{buildProjectId:p.id,generation:g},data});if(changed.count!==1) fail("STALE_GENERATION");}
     else await tx.buildHostedActivation.create({data:{buildProjectId:p.id,...data}});
     const completedAt=new Date();
-    const done=await tx.buildHostedPublicationOperation.updateMany({where:{...columns(o),requestedByOwnerId:input.ownerId,completedAt:null,activationToken:null},
+    const done=await tx.buildHostedPublicationOperation.updateMany({where:{...columns(o),requestedByOwnerId:input.ownerId,completedAt:null,supersededBy:null,activationToken:null},
       data:{completedAt,activationToken:decision.activationToken}});
     if(done.count!==1) fail("WRITE_CONFLICT");
     return {state:"completed",operation:o,generation:decision.generation,activationToken:decision.activationToken} as const;

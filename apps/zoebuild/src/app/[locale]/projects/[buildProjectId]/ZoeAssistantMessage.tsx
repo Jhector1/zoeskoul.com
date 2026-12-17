@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from "react";
 import MathMarkdown from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown";
+import { DATABASE_QUERY_REPLY_PREFIX } from "@/lib/build/zoeDatabaseRecordQuery";
 import { nextZoeResponseTypingLength } from "@/lib/build/zoeResponseTyping";
 import styles from "./ZoeAssistantMessage.module.css";
 import ZoeChatMessageActions from "./ZoeChatMessageActions";
 import { zoeAiBillingAction } from "@/lib/build/zoeAiBillingAction";
+import ZoeBillingActionLinks from "@/components/builder/ZoeBillingActionLinks";
 import type { ZoeChatTurn } from "@/lib/build/zoeChatTurns";
 
 /** The shared package owns Markdown, math, links, tables and code blocks.
@@ -22,7 +24,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
   onOpenHistory?: () => void;
 }>) {
   const billingAction = zoeAiBillingAction(role, message, locale);
-  const reveal = animate && role === "assistant" && !billingAction;
+  const reveal = animate && role === "assistant" && !billingAction && !message.startsWith(DATABASE_QUERY_REPLY_PREFIX);
   const [length, setLength] = useState(() => reveal ? 0 : message.length);
 
   useEffect(() => {
@@ -62,14 +64,11 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
         data-chat-role="assistant" aria-label={typing ? message : undefined}>
         <div className={`${styles.content} ${typing ? styles.typing : ""}`}
           aria-hidden={typing ? true : undefined}>
-          <MathMarkdown content={message.slice(0, length)} className={styles.markdown} />
+          <MathMarkdown content={typing ? message.slice(0, length) : message} className={styles.markdown} />
           {typing ? <span className={styles.cursor} aria-hidden="true" /> : null}
         </div>
       </article>
-      {!typing && billingAction ? <div className="flex flex-wrap items-center gap-2 px-1 text-xs">
-        <a href={billingAction.href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center rounded-md border border-current/20 px-2.5 py-1.5 font-medium hover:bg-current/5 focus-visible:outline focus-visible:outline-2">{billingAction.label} ↗</a>
-        <span className="opacity-70">{billingAction.detail}</span>
-      </div> : null}
+      {!typing && billingAction ? <div className="px-1"><ZoeBillingActionLinks action={billingAction}/></div> : null}
       {!typing ? <ZoeChatMessageActions message={message} role={role} savedVersion={savedVersion} onReusePrompt={onReusePrompt} onOpenHistory={onOpenHistory}/> : null}
     </div>
   );

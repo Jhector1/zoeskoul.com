@@ -1,4 +1,5 @@
 import "server-only";
+import { committedPublishedSourceVersion } from "./committedPublicationSummary";
 
 import {
   BUILD_PROJECT_LIFECYCLE_STATUSES,
@@ -56,14 +57,16 @@ function mapSummary(row: {
  */
 export function createPrismaBuildProjectReader(
   client: PrismaClient,
-  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>}>,
+  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true; recentLimit?: 4}>,
 ): BuildProjectReadPort {
   return {
     async listOwnedBuildProjects(ownerId) {
       const userId = ownerId.trim();
       if (!userId) return [];
 
-      const rows = await client.buildProject.findMany({
+      // Relations may be loaded by separate Prisma queries; use one consistent
+      // owner-scoped snapshot so publication and activation cannot disagree.
+      const rows = await client.$transaction(tx => tx.buildProject.findMany({
         where: {
           status: { not: "archived" },
           codeProject: {
@@ -71,10 +74,14 @@ export function createPrismaBuildProjectReader(
             archivedAt: null,
           },
         },
+        ...(options?.recentLimit ? {take:options.recentLimit,orderBy:[{codeProject:{lastOpenedAt:{sort:"desc" as const,nulls:"last" as const}}},{codeProject:{updatedAt:"desc" as const}},{id:"asc" as const}]} : {}),
         select: {
           id: true,
           status: true,
           stackId: true,
+          hostedHostname:{select:{hostname:true}},
+          hostedActivation:{select:{generation:true,deploymentId:true,activationToken:true,deployment:{select:{id:true,buildProjectId:true,sourceVersion:true,artifactHash:true,providerRef:true,provider:true,kind:true,environment:true,status:true,hostname:true}}}},
+          hostedPublicationOperations:{where:{completedAt:{not:null}},orderBy:{expectedGeneration:"desc"},take:1,select:{requestedByOwnerId:true,expectedGeneration:true,action:true,targetDeploymentId:true,targetSourceVersion:true,targetArtifactHash:true,targetObjectSha256:true,activationToken:true}},
           codeProject: {
             select: {
               id: true,
@@ -86,11 +93,10 @@ export function createPrismaBuildProjectReader(
             },
           },
         },
-      });
+      }),{isolationLevel:"RepeatableRead"});
 
-      return rows
-        .map(mapSummary)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const summaries=rows.map(row=>({...mapSummary(row),publishedSourceVersion:committedPublishedSourceVersion(row,userId)}));
+      return options?.recentLimit ? summaries : summaries.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
     },
 
     async getOwnedBuildProject(ownerId, buildProjectId) {
@@ -135,30 +141,19 @@ export function createPrismaBuildProjectReader(
           ? null
           : parseProjectSpecification(row.specification);
 
-      // Never expose a stripped managed snapshot when an operator disables reads.
-      // This lookup uses the pre-existing history table, so legacy installs do
-      // not need the additive managed-binary migration merely to open projects.
-      if (process.env.ZOEBUILD_MANAGED_R2_READS !== "1") {
-        const history = await client.codeProjectRevision.findUnique({
-          where: {projectId_version: {projectId: row.codeProject.id, version: summary.sourceVersion}},
-          select: {meta: true},
-        });
-        if (history?.meta && typeof history.meta === "object" &&
-            Object.prototype.hasOwnProperty.call(history.meta, "managedBinaryRevisionDigest")) {
-          throw Error("MANAGED_READ_DISABLED_FOR_SAVED_REVISION");
-        }
-      }
+      const initial = summary.sourceVersion === 0;
+      if (initial && options?.allowUncommitted !== true) return null;
+      const initialWorkspace = initial ? await (await import("./prismaManagedBinaryRead")).readOwnedUncommittedBuildWorkspace({client,ownerId:userId,buildProjectId:projectId}) : null;
+      if (initial && !initialWorkspace) return null;
       const detail: BuildProjectDetailRecord = {
         ...summary,
         entryPath: row.codeProject.entryPath,
         activePath: row.codeProject.activePath,
-        workspace: process.env.ZOEBUILD_MANAGED_R2_READS === "1"
-          ? await (await import("./prismaManagedBinaryRead")).readCanonicalOwnedBuildWorkspace({
-              client, ownerId: userId, buildProjectId: projectId,
-              sourceVersion: summary.sourceVersion, legacyWorkspace: row.codeProject.workspace,
-              ...(options?.readObject ? {readObject:options.readObject} : {}),
-            })
-          : row.codeProject.workspace as unknown as WorkspaceStateV2,
+        workspace: initialWorkspace ?? await (await import("./prismaManagedBinaryRead")).readCanonicalOwnedBuildWorkspace({
+          client, ownerId: userId, buildProjectId: projectId,
+          sourceVersion: summary.sourceVersion, legacyWorkspace: row.codeProject.workspace,
+          ...(options?.readObject ? {readObject:options.readObject} : {}),
+        }),
         specification,
       };
 

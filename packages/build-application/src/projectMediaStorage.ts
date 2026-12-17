@@ -7,15 +7,20 @@
  */
 import {
   BUILD_MEDIA_LIMITS,
+  isPrivateVideoDimensions,
+  isBuildMediaRasterProcessingEligible,
+  isLocalOriginalVariantSource,
+  isPrivateVideoDuration,
   buildMediaObjectKey,
   parseBuildMediaAsset,
   parseBuildMediaScope,
   type BuildMediaAsset,
-  type BuildMediaKind,
+  type BuildStoredAssetKind,
+  PROJECT_FILE_MAX_BYTES, projectFileMimeForName,
   type BuildMediaProjectScope,
 } from "@zoeskoul/build-contracts";
 
-export const PRIVATE_VIDEO_PILOT_MAX_BYTES = 20 * 1024 * 1024;
+export const PRIVATE_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
 
 export class BuildMediaStorageError extends Error {
   constructor(readonly code: string) {
@@ -43,10 +48,11 @@ export interface BuildMediaPrivateObjectStore {
   read(key: string): Promise<Uint8Array | null>;
 }
 
-/** Database adapters MUST implement idempotent atomic insert or return existing. */
+/** Persist immutable identity before remote I/O; only verified bytes may become ready. */
 export interface BuildMediaMetadataRepository {
   find(scope: BuildMediaProjectScope, assetId: string): Promise<BuildMediaAsset | null>;
-  insertIfAbsent(asset: BuildMediaAsset): Promise<BuildMediaAsset>;
+  reserve(asset: BuildMediaAsset): Promise<"pending" | "ready">;
+  commit(asset: BuildMediaAsset): Promise<BuildMediaAsset>;
 }
 
 /** The server's actual image decoder, not AI-produced metadata. */
@@ -111,7 +117,7 @@ function requireSameAsset(expected: BuildMediaAsset, actual: BuildMediaAsset): v
   const identity: readonly (keyof BuildMediaAsset)[] = [
     "id", "objectKey", "sha256", "mimeType", "byteLength", "kind",
     "origin", "visibility", "width", "height", "durationMs", "altText",
-    "providerId", "modelId", "state",
+    "providerId", "modelId", "state", "originalFileName",
   ];
   if (identity.some(key => expected[key] !== actual[key])) {
     throw new BuildMediaStorageError("BUILD_MEDIA_IMMUTABLE_CONFLICT");
@@ -122,7 +128,7 @@ function requireSameAsset(expected: BuildMediaAsset, actual: BuildMediaAsset): v
  * Store a private image only after caller authentication, real decoding and SHA.
  * `assetId` is generated server-side and metadata comes from trusted provider
  * completion or authenticated upload processing, never directly from model text.
- * A failure after object upload may leave an orphan: safe GC is a later wave.
+ * Retain the exact pending catalog row across an uncertain storage response.
  */
 export async function ingestPrivateBuildMediaImage(input: Readonly<{
   actorUserId: string;
@@ -164,55 +170,85 @@ export async function ingestPrivateBuildMediaImage(input: Readonly<{
 
 async function commitPrivateAsset(input: Readonly<{store: BuildMediaPrivateObjectStore; catalog: BuildMediaMetadataRepository}>,
   scope: BuildMediaProjectScope, asset: BuildMediaAsset, bytes: Uint8Array): Promise<BuildMediaAsset> {
-  const prior = await input.catalog.find(scope, asset.id);
-  if (prior) {
-    const safePrior = parseBuildMediaAsset(prior, scope);
-    requireSameAsset(asset, safePrior);
-    const stored = await input.store.read(safePrior.objectKey);
-    if (!stored || stored.byteLength !== bytes.byteLength || await sha256(stored) !== asset.sha256) {
-      throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");
-    }
-    return safePrior;
+  // No remote I/O until a project-owned immutable journal has committed.
+  const reservation = await input.catalog.reserve(asset);
+  if (reservation !== "pending" && reservation !== "ready") {
+    throw new BuildMediaStorageError("BUILD_MEDIA_CATALOG_RESULT_INVALID");
   }
-  const result = await input.store.putIfAbsent({
-    key: asset.objectKey, bytes, mimeType: asset.mimeType, sha256: asset.sha256,
-  });
-  if (result !== "created" && result !== "already-exists") {
-    throw new BuildMediaStorageError("BUILD_MEDIA_STORE_RESULT_INVALID");
-  }
-  if (result === "already-exists") {
-    const existing = await input.store.read(asset.objectKey);
-    if (!existing || existing.length !== bytes.length || await sha256(existing) !== asset.sha256) {
-      throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_COLLISION");
+  if (reservation === "pending") {
+    const result = await input.store.putIfAbsent({
+      key: asset.objectKey, bytes, mimeType: asset.mimeType, sha256: asset.sha256,
+    });
+    if (result !== "created" && result !== "already-exists") {
+      throw new BuildMediaStorageError("BUILD_MEDIA_STORE_RESULT_INVALID");
     }
   }
-  const committed = parseBuildMediaAsset(await input.catalog.insertIfAbsent(asset), scope);
+  // Even a newly created object is checked before exposing the ready row.
+  const stored = await input.store.read(asset.objectKey);
+  if (!stored || stored.byteLength !== bytes.byteLength || await sha256(stored) !== asset.sha256) {
+    throw new BuildMediaStorageError(reservation === "ready" ?
+      "BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE" : "BUILD_MEDIA_OBJECT_COLLISION");
+  }
+  const committed = parseBuildMediaAsset(await input.catalog.commit(asset), scope);
   requireSameAsset(asset, committed);
   return committed;
 }
 
-/** Generated-only pilot. The trusted inspector verifies MP4 structure and metadata;
+/** Generated or owner-uploaded video ingestion. The trusted inspector verifies MP4 structure and metadata;
  * no client-supplied duration or dimensions enter the catalog. */
 export async function ingestPrivateBuildMediaVideo(input: Readonly<{
   actorUserId: string; buildProjectId: string; ownership: BuildMediaOwnershipReader;
-  assetId: string; providerId: string; modelId: string; bytes: Uint8Array;
+  assetId: string; bytes: Uint8Array;
   store: BuildMediaPrivateObjectStore; catalog: BuildMediaMetadataRepository;
   inspector: {inspect(bytes: Uint8Array): Promise<Readonly<{mimeType: "video/mp4"; width: number; height: number; durationMs: number}>>};
-}>): Promise<BuildMediaAsset> {
+}> & ({origin?: "generated";providerId:string;modelId:string;originalFileName?:never}|{origin:"uploaded";providerId:null;modelId:null;originalFileName:string})): Promise<BuildMediaAsset> {
   const scope = await authorizeBuildMediaOwner(input);
-  if (!(input.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > PRIVATE_VIDEO_PILOT_MAX_BYTES)
+  if (!(input.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > PRIVATE_VIDEO_MAX_BYTES)
     throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = Uint8Array.from(input.bytes);
   const decoded = await input.inspector.inspect(bytes);
-  if (decoded.mimeType !== "video/mp4" || !((decoded.width === 1280 && decoded.height === 720) ||
-      (decoded.width === 720 && decoded.height === 1280)) || !Number.isSafeInteger(decoded.durationMs) ||
-      decoded.durationMs < 1000 || decoded.durationMs > 11000 ||
+  if (decoded.mimeType !== "video/mp4" || !isPrivateVideoDimensions(input.origin??"generated",decoded.width,decoded.height) || !isPrivateVideoDuration(input.origin??"generated",decoded.durationMs) ||
       String.fromCharCode(...bytes.subarray(4,8)) !== "ftyp")
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
   const digest = await sha256(bytes);
-  const asset = parseBuildMediaAsset({id:input.assetId,scope,kind:"video",origin:"generated",visibility:"private",state:"ready",
+  const asset = parseBuildMediaAsset({id:input.assetId,scope,kind:"video",origin:input.origin??"generated",visibility:"private",state:"ready",
+    ...(input.origin==="uploaded"?{originalFileName:input.originalFileName}:{}),
     sha256:digest,objectKey:buildMediaObjectKey(scope,input.assetId,digest),mimeType:decoded.mimeType,byteLength:bytes.length,
     width:decoded.width,height:decoded.height,durationMs:decoded.durationMs,altText:null,providerId:input.providerId,modelId:input.modelId},scope);
+  return commitPrivateAsset(input,scope,asset,bytes);
+}
+
+/** Bounded opaque file validation. A header match is NOT document safety or parser validation.
+ * Office/ZIP bytes are never expanded here. All files are served as attachments. */
+export function assertPrivateProjectFile(bytes: Uint8Array, name: string, mimeType: string): void {
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > PROJECT_FILE_MAX_BYTES ||
+      projectFileMimeForName(name) !== mimeType) throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+  if (mimeType === "application/pdf") {
+    if (String.fromCharCode(...bytes.subarray(0,5)) !== "%PDF-") throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+  } else if (mimeType === "application/zip" || mimeType.startsWith("application/vnd.openxmlformats-officedocument.")) {
+    if (bytes.length < 4 || bytes[0] !== 80 || bytes[1] !== 75 ||
+        !((bytes[2]===3 && bytes[3]===4) || (mimeType==="application/zip" && bytes[2]===5 && bytes[3]===6)))
+      throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID");
+  } else {
+    try {
+      const text = new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+      if(text.includes("\u0000"))throw Error("binary");
+      if(mimeType==="application/json")JSON.parse(text);
+    } catch { throw new BuildMediaStorageError("BUILD_PROJECT_FILE_INVALID"); }
+  }
+}
+export async function ingestPrivateBuildProjectFile(input: Readonly<{
+  actorUserId:string; buildProjectId:string; ownership:BuildMediaOwnershipReader;
+  assetId:string; originalFileName:string; mimeType:string; bytes:Uint8Array;
+  store:BuildMediaPrivateObjectStore; catalog:BuildMediaMetadataRepository;
+}>): Promise<BuildMediaAsset> {
+  const scope=await authorizeBuildMediaOwner(input);
+  assertPrivateProjectFile(input.bytes,input.originalFileName,input.mimeType);
+  const bytes=Uint8Array.from(input.bytes);
+  const digest=await sha256(bytes);
+  const asset=parseBuildMediaAsset({id:input.assetId,scope,kind:"file",origin:"uploaded",visibility:"private",state:"ready",
+    originalFileName:input.originalFileName,sha256:digest,objectKey:buildMediaObjectKey(scope,input.assetId,digest),
+    mimeType:input.mimeType,byteLength:bytes.length,width:null,height:null,durationMs:null,altText:null,providerId:null,modelId:null},scope);
   return commitPrivateAsset(input,scope,asset,bytes);
 }
 
@@ -228,7 +264,15 @@ type PrivateReadInput = Readonly<{
 export async function readPrivateBuildMediaImage(input: PrivateReadInput) {
   return readPrivateBuildMedia(input, "image");
 }
-export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKind?: BuildMediaKind): Promise<Readonly<{ asset: BuildMediaAsset; bytes: Uint8Array }> | null> {
+export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKind?: BuildStoredAssetKind) {
+  return readPrivateBuildMediaBounded(input,expectedKind,false);
+}
+/** Trusted local variant work only. Never use this reader for HTTP delivery,
+ * prompt attachments, generated app source, or external optimizer dispatch. */
+export async function readPrivateBuildMediaForLocalVariant(input:PrivateReadInput){
+  return readPrivateBuildMediaBounded(input,"image",true);
+}
+async function readPrivateBuildMediaBounded(input: PrivateReadInput, expectedKind: BuildStoredAssetKind|undefined, localOriginal:boolean): Promise<Readonly<{ asset: BuildMediaAsset; bytes: Uint8Array }> | null> {
   const scope = await authorizeBuildMediaOwner({
     actorUserId: input.actorUserId, buildProjectId: input.buildProjectId,
     ownership: input.ownership,
@@ -242,8 +286,12 @@ export async function readPrivateBuildMedia(input: PrivateReadInput, expectedKin
   if ((expectedKind && asset.kind !== expectedKind) || asset.visibility !== "private") {
     throw new BuildMediaStorageError("BUILD_MEDIA_PRIVATE_IMAGE_REQUIRED");
   }
-  if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.origin !== "generated" || asset.byteLength > PRIVATE_VIDEO_PILOT_MAX_BYTES))
+  if (asset.kind === "video" && (asset.mimeType !== "video/mp4" || asset.byteLength > PRIVATE_VIDEO_MAX_BYTES))
     throw new BuildMediaStorageError("BUILD_MEDIA_VIDEO_METADATA_INVALID");
+  if(localOriginal&&!isLocalOriginalVariantSource(asset))throw new BuildMediaStorageError("BUILD_MEDIA_LOCAL_VARIANT_SOURCE_INVALID");
+  if (!localOriginal && asset.origin === "uploaded" && asset.kind === "image" && !isBuildMediaRasterProcessingEligible(asset.width,asset.height))
+    throw new BuildMediaStorageError("BUILD_MEDIA_ORIGINAL_PROCESSING_REQUIRED");
+  if (asset.byteLength > BUILD_MEDIA_LIMITS.imageBytes) throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   const bytes = await input.store.read(asset.objectKey);
   if (!bytes || bytes.byteLength !== asset.byteLength || await sha256(bytes) !== asset.sha256) {
     throw new BuildMediaStorageError("BUILD_MEDIA_OBJECT_INTEGRITY_FAILURE");

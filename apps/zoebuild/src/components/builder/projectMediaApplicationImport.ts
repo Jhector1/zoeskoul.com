@@ -1,33 +1,17 @@
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {workspaceBase64DecodedByteLength} from "@zoeskoul/code-contracts";
 import type {PrivateProjectImage} from "./projectMediaClient";
+import {applicationBinaryPath,MAX_APPLICATION_IMAGE_BYTES,replaceApplicationBinaryNodes} from "../../lib/build/projectApplicationBinary";
+export {MAX_APPLICATION_IMAGE_BYTES} from "../../lib/build/projectApplicationBinary";
 
 /**
  * Explicit owner-initiated copy from the private media gallery to public app
  * source. Private gallery virtual nodes and private object keys never enter
  * the canonical workspace. The ordinary versioned source-save is still required.
  */
-export const MAX_APPLICATION_IMAGE_BYTES = 5 * 1024 * 1024;
 const APPLICATION_ID_PREFIX = "zoebuild_app_media_";
 
 function reject(message: string): never { throw new Error(message); }
-
-function pathForFile(source: WorkspaceStateV2, fileId: string): string {
-  const byId = new Map(source.nodes.map(node => [node.id,node]));
-  let node = byId.get(fileId);
-  const parts: string[] = [];
-  const visited = new Set<string>();
-  while (node) {
-    if (visited.has(node.id) || !node.name || node.name.includes("/") || node.name.includes("\\"))
-      return reject("Invalid image workspace path.");
-    visited.add(node.id);
-    parts.unshift(node.name);
-    if (node.parentId === null) break;
-    node = byId.get(node.parentId);
-    if (!node) return reject("Missing image parent folder.");
-  }
-  return parts.join("/");
-}
 
 export function copyPrivatePngIntoApplication(args: Readonly<{
   source: WorkspaceStateV2;
@@ -53,19 +37,20 @@ export function copyPrivatePngIntoApplication(args: Readonly<{
   const filename = `${asset.id}.png`;
   const binary = {encoding:"base64" as const,data:base64,mimeType:"image/png" as const,
     sizeBytes:asset.byteLength,checksum};
-  let target = args.replaceSelected
+  const target = args.replaceSelected
     ? nodes.find(node => node.id === source.activeFileId)
     : nodes.find(node => node.id === fileId);
   if (args.replaceSelected) {
     if (!target || target.kind !== "file" || target.binary?.mimeType !== "image/png" ||
-        !/^public\/.+\.png$/.test(pathForFile(source,target.id)))
+        !/^public\/.+\.png$/.test(applicationBinaryPath(source,target.id)))
       return reject("Select an existing public PNG file in Code before replacing it.");
   }
   if (target) {
     if (target.kind !== "file" || target.binary?.mimeType !== "image/png" ||
-        !/^public\/.+\.png$/.test(pathForFile(source,target.id)))
+        !/^public\/.+\.png$/.test(applicationBinaryPath(source,target.id)))
       return reject("An existing application node conflicts with this image.");
-    nodes[nodes.indexOf(target)] = {...target,content:"",binary,updatedAt:timestamp};
+    const changed=replaceApplicationBinaryNodes(source,[{nodeId:target.id,expectedPath:applicationBinaryPath(source,target.id),expected:target.binary,next:binary}],timestamp);
+    nodes[nodes.indexOf(target)] = changed.nodes[nodes.indexOf(target)]!;
   } else {
     function folder(parentId:string|null,name:string):string {
       const existing = nodes.filter(node => node.parentId === parentId && node.name.toLowerCase() === name.toLowerCase());

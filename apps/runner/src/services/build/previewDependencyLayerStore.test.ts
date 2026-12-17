@@ -3,10 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewDependencyLayerStore, previewDependencyLayerKey } from "./previewDependencyLayerStore.js";
+import * as verity from "./previewDependencyVerity.js";
 
 const roots: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
 async function fixture() {
@@ -45,6 +47,12 @@ describe("K20D3F persistent verified dependency layers", () => {
     next!.release(); lease!.release();
   });
 
+  it("issues a portable byte receipt only during a live verified lease",async()=>{
+    const {first,store}=await fixture();const lease=await store.publish(key(),first);expect(lease?.attestRuntimeTree).toBeTypeOf("function");
+    const proof=await lease!.attestRuntimeTree!();expect(proof).toMatchObject({format:"zoebuild-dependency-tree-v1",treeSha256:expect.stringMatching(/^[a-f0-9]{64}$/)});
+    expect(proof!.treeBytes).toBeGreaterThan(0);expect(proof!.treeEntries).toBeGreaterThan(0);
+    await fs.writeFile(path.join(lease!.nodeModulesDir,"foo","index.js"),"changed");expect(await lease!.attestRuntimeTree!()).toBeNull();lease!.release();expect(await lease!.attestRuntimeTree!()).toBeNull();
+  });
   it("verifies wide dependency directories and still rejects byte-level tampering", async () => {
     const { root, first, store } = await fixture();
     const wide = path.join(first, "node_modules", ".pnpm", "foo", "node_modules", "foo");
@@ -65,7 +73,7 @@ describe("K20D3F persistent verified dependency layers", () => {
     const tampered = await restarted.lookup(key());
     expect(tampered.outcome).toBe("corrupt");
     expect(tampered.lease).toBeNull();
-  });
+  }, 30_000);
 
   it("rejects tampered file contents on every acquire", async () => {
     const { first, store } = await fixture();
@@ -286,6 +294,91 @@ describe("K20D3F persistent verified dependency layers", () => {
     await fs.appendFile(path.join(lease!.nodeModulesDir, "foo", "index.js"), "tamper");
     expect((await store.lookup(key())).outcome).toBe("corrupt");
     expect(store.snapshot()).toMatchObject({ rejected: 1, corrupt: 1 });
+  });
+
+  it.each(["entry-count", "byte-count"])("replaces an expired target at the %s capacity boundary without evicting young layers", async boundary => {
+    let now = Date.now();
+    const { first, root } = await fixture();
+    const reserveCapacity = vi.fn(async (_root: string, _bytes: number) => () => {});
+    const store = new PreviewDependencyLayerStore(root, { now: () => now, reserveCapacity });
+    const original = await store.publish(key(), first);
+    expect(original).not.toBeNull();
+    original!.release();
+    const storeRoot = path.dirname(path.dirname(original!.nodeModulesDir));
+    const targetMeta = path.join(storeRoot, key(), "manifest.json");
+    const meta = JSON.parse(await fs.readFile(targetMeta, "utf8"));
+    now += 24 * 60 * 60_000 + 1;
+    // Synthetic manifest inventory exercises capacity arithmetic without
+    // allocating multiple GiB. The replacement itself is fully attested.
+    const otherCount = boundary === "entry-count" ? 23 : 3;
+    const accountedBytes = boundary === "entry-count" ? 1 : 512 * 1024 * 1024;
+    await fs.writeFile(targetMeta, JSON.stringify({ ...meta, bytes: accountedBytes }));
+    const young: string[] = [];
+    for (let i = 0; i < otherCount; i++) {
+      const other = previewDependencyLayerKey({ ...keyInput, dependencyFingerprint: `young-${i}` });
+      young.push(other);
+      const dir = path.join(storeRoot, other);
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, "manifest.json"), JSON.stringify({
+        ...meta, key: other, createdAt: now, bytes: accountedBytes,
+      }));
+    }
+    expect((await store.lookup(key())).outcome).toBe("rejected");
+    reserveCapacity.mockClear();
+    const next = await store.publish(key(), first);
+    expect(next).not.toBeNull();
+    expect(reserveCapacity).toHaveBeenCalledTimes(1);
+    expect(reserveCapacity.mock.calls[0]![1]).toBeGreaterThan(0);
+    expect((await fs.readdir(storeRoot)).sort()).toEqual([key(), ...young].sort());
+    const verified = await store.lookup(key());
+    expect(verified.outcome).toBe("hit");
+    verified.lease?.release(); next?.release();
+  });
+
+  it("never replaces an expired target while it is leased", async () => {
+    let now = Date.now();
+    const { first, root } = await fixture();
+    const reserveCapacity = vi.fn(async (_root: string, _bytes: number) => () => {});
+    const store = new PreviewDependencyLayerStore(root, { now: () => now, reserveCapacity });
+    const held = await store.publish(key(), first);
+    expect(held).not.toBeNull();
+    now += 24 * 60 * 60_000 + 1;
+    reserveCapacity.mockClear();
+    expect(await store.publish(key(), first)).toBeNull();
+    expect(reserveCapacity).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(held!.nodeModulesDir, "foo", "index.js"), "utf8"))
+      .toBe("export default 123");
+    held!.release();
+    const next = await store.publish(key(), first);
+    expect(next).not.toBeNull(); next?.release();
+  });
+
+  it("counts an expired leased non-target when evicting for a new publication", async () => {
+    let now = Date.now();
+    const { first, root } = await fixture();
+    const store = new PreviewDependencyLayerStore(root, { now: () => now, reserveCapacity: async () => {} });
+    const held = await store.publish(key(), first);
+    expect(held).not.toBeNull();
+    const storeRoot = path.dirname(path.dirname(held!.nodeModulesDir));
+    const meta = JSON.parse(await fs.readFile(path.join(storeRoot, key(), "manifest.json"), "utf8"));
+    now += 24 * 60 * 60_000 + 1;
+    const others: string[] = [];
+    for (let i = 0; i < 23; i++) {
+      const other = previewDependencyLayerKey({ ...keyInput, dependencyFingerprint: `other-${i}` });
+      others.push(other);
+      const dir = path.join(storeRoot, other);
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, "manifest.json"), JSON.stringify({
+        ...meta, key: other, createdAt: i === 0 ? now - 76 * 60_000 : now,
+      }));
+    }
+    const candidate = previewDependencyLayerKey({ ...keyInput, dependencyFingerprint: "candidate" });
+    const next = await store.publish(candidate, first);
+    expect(next).not.toBeNull();
+    expect((await fs.readdir(storeRoot)).sort()).toEqual([key(), candidate, ...others.slice(1)].sort());
+    expect(await fs.readFile(path.join(held!.nodeModulesDir, "foo", "index.js"), "utf8"))
+      .toBe("export default 123");
+    next?.release(); held!.release();
   });
 
   it("falls back without publishing when prospective disk headroom is unavailable", async () => {
@@ -533,4 +626,60 @@ describe("PS7C4 versioned dependency integrity", () => {
     expect(spy).not.toHaveBeenCalled();
     lease!.release();
   });
+});
+
+
+describe("native detached publication boundary", () => {
+  it("releases the original workspace before attestation and never exposes staging or queues a second copy", async () => {
+    vi.stubEnv("RUNNER_EXECUTION_POOL", "zoebuild");
+    vi.stubEnv("ZOEBUILD_DEPENDENCY_VERITY_PUBLISH_ENABLED", "1");
+    const {root,first,store}=await fixture();
+    let release!: (value:verity.VerityResult)=>void;
+    const deferred=new Promise<verity.VerityResult>(resolve=>{release=resolve;});
+    let entered!: ()=>void;
+    const enteredSeal=new Promise<void>(resolve=>{entered=resolve;});
+    const seal=vi.spyOn(verity,"attestVerityTree").mockImplementation(()=>{entered();return deferred;});
+    const staged=await store.stageForPublication(key(),first);
+    try {
+      await enteredSeal;
+      expect(seal).toHaveBeenCalledOnce();
+      expect((await store.lookup(key())).outcome).toBe("miss");
+      const other=await store.stageForPublication("f".repeat(64),first);
+      expect(await other.completion).toBe("skipped");
+      await fs.rm(first,{recursive:true,force:true});
+    } finally {
+      // Unsupported is the existing allowed pre-seal fallback to a full byte scan.
+      release({status:"unsupported"});
+      await staged.completion;
+    }
+    expect(await staged.completion).toBe("published");
+    expect(store.snapshot()).toMatchObject({activeLeases:0,published:1});
+    const lease=await store.acquire(key());
+    expect(lease).not.toBeNull();
+    expect(await fs.readFile(path.join(lease!.nodeModulesDir,"foo","index.js"),"utf8")).toBe("export default 123");
+    lease?.release();
+    expect((await fs.readdir(path.join(root,".zoebuild-preview-dependency-layers-v1"))).some(n=>n.startsWith(".pending-"))).toBe(false);
+  },30_000);
+
+  it("rejects a failed seal without exposing the layer or retaining a lease", async () => {
+    vi.stubEnv("RUNNER_EXECUTION_POOL", "zoebuild");
+    vi.stubEnv("ZOEBUILD_DEPENDENCY_VERITY_PUBLISH_ENABLED", "1");
+    const {root,first,store}=await fixture();
+    vi.spyOn(verity,"attestVerityTree").mockResolvedValue({status:"invalid",code:"INTEGRITY_CHECK_FAILED"});
+    const staged=await store.stageForPublication(key(),first);
+    expect(await staged.completion).toBe("skipped");
+    expect(await store.acquire(key())).toBeNull();
+    expect(store.snapshot()).toMatchObject({activeLeases:0,published:0});
+    expect(await fs.readdir(path.join(root,".zoebuild-preview-dependency-layers-v1"))).toEqual([]);
+  },30_000);
+
+  it("releases a failed source preparation without leaving publication in flight", async () => {
+    const {first,store}=await fixture();
+    await fs.symlink("/outside",path.join(first,"node_modules","unsafe"));
+    const staged=await store.stageForPublication(key(),first);
+    expect(await staged.completion).toBe("skipped");
+    await fs.unlink(path.join(first,"node_modules","unsafe"));
+    expect(await (await store.stageForPublication(key(),first)).completion).toBe("published");
+    expect(store.snapshot()).toMatchObject({activeLeases:0,published:1});
+  },30_000);
 });

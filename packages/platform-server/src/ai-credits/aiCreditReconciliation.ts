@@ -1,6 +1,6 @@
 // Platform-server owner: keep this module restricted to server entry points.
 // Match aiCreditLedger.ts; this package does not depend on the Next-only sentinel.
-import type { PrismaClient } from "@zoeskoul/db";
+import type { Prisma, PrismaClient } from "@zoeskoul/db";
 
 /** E16C4E1A: review-only journal, NEVER a permission to settle or release. */
 export type AiCreditHoldReason =
@@ -27,13 +27,18 @@ export async function recordUncertainAiCreditCharge(input: Readonly<{
   idempotencyKey: string;
   reason: AiCreditHoldReason;
 }>): Promise<{ caseId: string; newEvent: boolean }> {
+  return input.client.$transaction(tx => recordUncertainAiCreditChargeInTransaction(tx,input));
+}
+
+/** Used by checkpoint recovery while the caller holds the reservation lock.
+ * This is still review-only; no financial resolution is authorized. */
+export async function recordUncertainAiCreditChargeInTransaction(tx:Prisma.TransactionClient,input:Readonly<{userId:string;idempotencyKey:string;reason:AiCreditHoldReason}>):Promise<{caseId:string;newEvent:boolean}> {
   const userId = identifier(input.userId, "USER");
   const idempotencyKey = identifier(input.idempotencyKey, "KEY");
   if (input.reason !== "AI_METERING_PROVIDER_OUTCOME_UNKNOWN" &&
       input.reason !== "AI_METERING_SETTLEMENT_PENDING") {
     throw new Error("AI_RECONCILIATION_INVALID_REASON");
   }
-  return input.client.$transaction(async (tx) => {
     const reservation = await tx.aiCreditReservation.findUnique({
       where: { idempotencyKey },
       select: { id: true, userId: true, status: true },
@@ -60,7 +65,6 @@ export async function recordUncertainAiCreditCharge(input: Readonly<{
       skipDuplicates: true,
     });
     return { caseId: found.id, newEvent: inserted.count === 1 };
-  });
 }
 
 /**

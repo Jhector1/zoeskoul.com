@@ -5,7 +5,8 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./project-file-types": "./src/projectFileTypes.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",

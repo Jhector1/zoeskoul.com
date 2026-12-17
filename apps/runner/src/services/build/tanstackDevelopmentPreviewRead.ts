@@ -72,6 +72,7 @@ export async function readOwnedTanstackDevelopmentPreview(input: Readonly<{
   method: "GET" | "HEAD";
   accept: "*/*" | "text/css";
   applicationRpc?: TanstackJsonGetRpc;
+  applicationSessionScope?: string;
 }>, deps: Readonly<{
   registry: Pick<SharedFullStackPreviewRegistry,
     "assertDevelopmentReadOpen" | "touch">;
@@ -98,7 +99,7 @@ export async function readOwnedTanstackDevelopmentPreview(input: Readonly<{
   const safe = normalizeTanstackPreviewHttpRequest({
     basePath: before.basePath,
     path: before.basePath + relativePath, method: input.method,
-    headers: {accept:input.accept}, applicationRpc:input.applicationRpc,
+    headers: {accept:input.accept}, applicationRpc:input.applicationRpc, applicationSessionScope:input.applicationSessionScope,
   });
   const internalPath = tanstackInternalPreviewPath(before.basePath,safe);
   const response = await deps.transport(before.containerId, {...safe,path:internalPath});

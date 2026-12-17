@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/admin/requireAdmin";
 import { isHealthScope, projectLocalHealthSnapshot } from "@/lib/admin/health/localHealthSnapshot";
 
-import { readPrivateReleaseFlagObservation } from "@/lib/admin/health/privateReleaseFlagObservation";
+import { readPrivateZoeBuildReadinessObservation } from "@/lib/admin/health/privateZoeBuildReadinessObservation";
 import { projectProductionZoeBuildHealth } from "@/lib/admin/health/productionZoeBuildHealth";
 
 export const runtime = "nodejs";
@@ -37,7 +37,7 @@ export async function GET(request: Request) {
   if (!isHealthScope(scope)) return NextResponse.json({ error: "Unknown health scope" }, { status: 400, headers });
   if (process.env.NODE_ENV === "production" && scope === "zoebuild") {
     let observation: unknown = null;
-    try { observation = await readPrivateReleaseFlagObservation(); } catch { /* unavailable, never healthy */ }
+    try { observation = await readPrivateZoeBuildReadinessObservation(); } catch { /* unavailable, never healthy */ }
     return NextResponse.json(projectProductionZoeBuildHealth(observation), { headers });
   }
   if (process.env.NODE_ENV !== "development") {

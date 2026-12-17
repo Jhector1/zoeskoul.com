@@ -6,6 +6,7 @@ import { resolveWorkspaceInitialPane } from "@zoeskoul/learning-runtime/workspac
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLearnerWorkspaceTranslations as useTranslations } from "@zoeskoul/learner-workspace/runtime/appRuntime";
 import { useResolvedAppTheme } from "@zoeskoul/preferences/react";
+import { createPortal } from "react-dom";
 import MathMarkdown from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown";
 
 import {
@@ -366,6 +367,8 @@ type CodeRunnerWithStdinProps = CodeRunnerProps & {
     unifiedLinux?: UnifiedLinuxClientConfig;
     /** Explicit FullIDE pilot output; do not start legacy interactive sessions. */
     unifiedTerminalOutput?: React.ReactNode;
+    /** FullIDE owns the top toolbar; undefined retains standalone placement. */
+    linuxControlHost?: HTMLDivElement | null;
     unifiedRun?: import("./components/unifiedLinuxClient").UnifiedRunControls;
     stdin?: string;
     initialStdin?: string;
@@ -2950,6 +2953,28 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
         sqlDialect,
     ]);
 
+    // Presentation relocation only: the existing disposable-lab action is not
+    // a persistent profile binding. Keep its original authorization and label.
+    const fullPrivilegesButton = (
+        <button
+            type="button"
+            aria-pressed={fullPrivileges}
+            aria-label="Toggle full privileges for a disposable Linux lab"
+            onClick={() => {
+                setFullPrivileges(value => !value);
+                setOutputPanelCollapsed(false);
+                setOutputTab("terminal");
+                if (isNarrowScreen) setMobilePane("output");
+            }}
+            disabled={disabled || readOnly || (!ownershipReady && !fullPrivileges)}
+            className="shrink-0 rounded-lg border border-neutral-300 px-2 py-1.5 text-xs font-semibold disabled:opacity-40 dark:border-white/15"
+            title="Root access inside a separate disposable lab only"
+            data-testid="linux-full-privileges-toggle"
+        >
+            Full privileges: {fullPrivileges ? "ON" : "OFF"}
+        </button>
+    );
+
     const renderOutputBody = () => {
         if (props.unifiedTerminalOutput) return <WorkspaceTerminalLayoutContext.Provider value={{
             collapse: !isNarrowScreen ? ()=>{setUnifiedMaximized(false);setOutputPanelCollapsed(true);} : undefined,
@@ -3108,20 +3133,7 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
                                 </button>
                             ) : null}
                         trailing={<>
-<button
-                                type="button"
-                                aria-pressed={fullPrivileges}
-                                aria-label="Toggle full privileges for a disposable Linux lab"
-                                onClick={() => {
-                                    setFullPrivileges(value => !value);
-                                    setOutputTab("terminal");
-                                }}
-                                disabled={disabled || readOnly || (!ownershipReady && !fullPrivileges)}
-                                className="shrink-0 rounded-lg border border-neutral-300 px-2 py-1.5 text-xs font-semibold disabled:opacity-40 dark:border-white/15"
-                                title="Root access inside a separate disposable lab only"
-                            >
-                                Full privileges: {fullPrivileges ? "ON" : "OFF"}
-                            </button>
+                            {props.linuxControlHost === undefined ? fullPrivilegesButton : null}
 
                             <span className="shrink-0 text-[10px] font-semibold text-neutral-500 dark:text-white/45">
                                 {ownershipReady && terminalCapacityKnown
@@ -3549,6 +3561,9 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
 
     return (
         <div ref={runnerRootRef} className={outerCls} data-testid={testId} style={rootStyle}>
+            {showTerminal && showWorkspaceTerminalTab && props.linuxControlHost
+                ? createPortal(fullPrivilegesButton, props.linuxControlHost)
+                : null}
             {split.isResizing ? (
                 <div
                     aria-hidden="true"

@@ -13,15 +13,13 @@ describe("E15B3 Zoe assistant session recovery", () => {
     expect(shell).not.toContain('addMessage("Zoé is checking your current project...")');
   });
   it("handles expired or unverifiable session for context and edit before treating results as proposals", () => {
-    expect(shell).toContain('response.status === 401');
-    expect(shell).toContain('editResponse.status === 401');
-    expect(shell).toContain('payload?.code === "BUILD_AUTH_REQUIRED"');
-    expect(shell).toContain('editResult?.code === "BUILD_AUTH_REQUIRED"');
+    expect(shell).toContain('if(error.status===401)setAssistantAuthNeeded(true)');
+    expect(shell).toContain('if(error.code==="SESSION_AUTHORITY_UNAVAILABLE")throw Error(AUTHORITY_UNAVAILABLE_MESSAGE)');
     expect(shell).toContain("/api/auth/handoff/start?returnTo=");
     expect(shell).toContain("Reconnect Zoéskoul session");
   });
   it("does not bypass server authorization, change the source, or self-trigger a new login", () => {
-    expect(shell).toContain("/assistant/context");
+    expect(shell).toContain("submitFreshZoeEditorCommand");
     expect(shell).toContain("/assistant/edit");
     expect(shell).toContain("Apply reviewed file edits");
     expect(shell).not.toContain("window.location.assign('/api/auth/handoff/start");

@@ -13,13 +13,16 @@ import type {
 import { isSingleExistingZoeStylesheetEdit, isExistingZoePresentationEdit, isZoePresentationCreation } from "./zoeAutoApplyStyleEdit";
 import { isTanstackSourceWorkspace, tanstackPageUrl } from "./zoeTanstackSourcePolicy";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
+import { hasPassedZoeAgentRuntime } from "./zoeAgentBuildFeedback";
 
 type Specification = Parameters<typeof createRegisteredProductionBuildJob>[0]["specification"];
 type VerifyInput = Parameters<typeof verifyTanstackWorkerEditCandidate>[0];
-type PersistInput = Readonly<{workspace: WorkspaceStateV2; baseVersion: number}>;
+import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
+type NativeCandidate=Readonly<{workspace:WorkspaceStateV2;verifiedVariants:readonly VerifiedManagedVariantNode[]}>;
+type PersistInput = Readonly<{workspace: WorkspaceStateV2; baseVersion: number;verifiedVariants?:readonly VerifiedManagedVariantNode[]}>;
 
 export type TanstackReviewedCommitOutcome =
-  | Readonly<{kind:"saved"; sourceVersion:number; verification:TanstackCandidateBuildVerification|null}>
+  | Readonly<{kind:"saved"; sourceVersion:number; verification:TanstackCandidateBuildVerification|null; nativeMediaApplied?:true}>
   | Readonly<{kind:"not-verified"; verification:TanstackCandidateBuildVerification}>
   | Readonly<{kind:"not-found"; verification:TanstackCandidateBuildVerification|null}>;
 
@@ -74,6 +77,7 @@ export async function commitVerifiedTanstackReviewedEdit(
     sourceVersion:number;
     baseVersion:number;
     verificationId:string;
+    requireRuntimeReceipt?:boolean;
     /** Trusted server rollout policy, never a browser request field. */
     allowDevelopmentStylesheetSave?:boolean;
     /** Independent server-owned local presentation rollout. */
@@ -82,17 +86,22 @@ export async function commitVerifiedTanstackReviewedEdit(
     allowDevelopmentCreationSave?:boolean;
   }>,
   dependencies: Readonly<{
+    prepareInitialCandidate?:(workspace:WorkspaceStateV2)=>Promise<WorkspaceStateV2>;
+    prepareNative?:(workspace:WorkspaceStateV2)=>Promise<NativeCandidate|null>;
     verify:(request:VerifyInput)=>Promise<TanstackCandidateBuildVerification>;
     persist:(request:PersistInput)=>Promise<{sourceVersion:number}|null>;
   }>,
 ):Promise<TanstackReviewedCommitOutcome> {
-  if (!Number.isSafeInteger(input.baseVersion) || input.baseVersion < 1 ||
+  if (!Number.isSafeInteger(input.baseVersion) || input.baseVersion < 0 || (input.baseVersion===0 && (!dependencies.prepareInitialCandidate || input.requireRuntimeReceipt!==true)) ||
       input.baseVersion !== input.sourceVersion) {
     throw new ZoeEditInputError("BUILD_EDIT_STALE", "A newer source version exists. No source was saved.");
   }
   const started = performance.now();
   const validatedEdits = validateZoeEdits(input.workspace, input.edits);
-  const candidate = applyZoeEditsToWorkspace(input.workspace, validatedEdits);
+  const edited = applyZoeEditsToWorkspace(input.workspace, validatedEdits);
+  const native=await dependencies.prepareNative?.(edited) ?? null;
+  if(native && !native.verifiedVariants.length)throw new ZoeEditInputError("BUILD_EDIT_INVALID","No verified native media bindings were prepared.");
+  const candidate=input.baseVersion===0?await dependencies.prepareInitialCandidate!(native?.workspace??edited):native?.workspace??edited;
   const paths = new Set(input.workspace.nodes.filter(node => node.kind === "file" && !node.binary)
     .map(node => pathOf(input.workspace.nodes, node.id)));
   const tanstack = isTanstackSourceWorkspace(paths);
@@ -102,22 +111,30 @@ export async function commitVerifiedTanstackReviewedEdit(
     !isZoePresentationCreation(validatedEdits) ? "outside-presentation-policy" :
     assessCreationRoutes(paths, validatedEdits);
   const developmentCreation = creationGate === "clear";
-  const developmentSave = tanstack && (developmentCreation ||
+  const developmentSave = !native && input.requireRuntimeReceipt !== true && process.env.ZOEBUILD_AGENT_BROWSER_VERIFICATION!=="1" && tanstack && (developmentCreation ||
     (input.allowDevelopmentStylesheetSave === true && isSingleExistingZoeStylesheetEdit(validatedEdits)) ||
     (input.allowDevelopmentPresentationSave === true && isExistingZoePresentationEdit(validatedEdits)));
   const validatedAt = performance.now();
-  const lane = developmentCreation ? "development-creation" : developmentSave ? "development-edit" : "worker";
+  const lane = developmentSave && developmentCreation ? "development-creation" : developmentSave ? "development-edit" : "worker";
   let verifiedAt = validatedAt;
-  function report(success: boolean) {
+  function report(success: boolean, verification?:TanstackCandidateBuildVerification) {
+    const smoke=verification?.runtimeSmoke;
+    const failedBrowser=smoke?.state==="failed"&&smoke.stage==="browser"?smoke:undefined;
     if (process.env.NODE_ENV === "development") console.info("[ZOE-AI-SAVE]", JSON.stringify({
       sourceVersion:input.sourceVersion, lane, creationGate, success, files:validatedEdits.length,
       validationMs:Math.round(validatedAt-started), verificationMs:Math.round(verifiedAt-validatedAt),
       persistenceMs:Math.round(performance.now()-verifiedAt), totalMs:Math.round(performance.now()-started),
+      ...(verification?{verificationId:verification.verificationId,verificationState:verification.state,verificationReason:verification.reason,
+        receiptFailureStage:verification.receiptFailureStage??null,runtimeStage:smoke?.state==="failed"?smoke.stage:null,
+        browserDiagnostic:failedBrowser?.browserDiagnostic??null,failedStep:failedBrowser?.functionalVerification?.failedStep??null}:{}),
     }));
   }
   let verifiedReceipt: TanstackCandidateBuildVerification | null = null;
   if (!developmentSave) {
     const verification = await dependencies.verify({
+      ...(input.requireRuntimeReceipt || native ? {requireRuntimeReceipt:true} : {}),
+      ...(native ? {nativeCandidateWorkspace:candidate} : {}),
+      ...(input.baseVersion===0?{preparedInitialWorkspace:candidate}:{}),
       userId:input.userId,
       buildProjectId:input.buildProjectId,
       workspace:input.workspace,
@@ -132,25 +149,28 @@ export async function commitVerifiedTanstackReviewedEdit(
     if (verification.state !== "passed" || verification.reason !== "runner-passed" ||
         verification.sourceVersion !== input.sourceVersion ||
         verification.verificationId !== input.verificationId ||
-        verification.browser !== "not-run" ||
+        (verification.browser !== "not-run" && verification.browser !== "smoke-passed") ||
+        (native && verification.browser!=="smoke-passed") ||
+        ((native || input.requireRuntimeReceipt || verification.runtimeSmoke || verification.browser!=="not-run" || process.env.ZOEBUILD_AGENT_BROWSER_VERIFICATION==="1") && !hasPassedZoeAgentRuntime(verification)) ||
         !verification.snapshotSha256 || !SHA256_HEX.test(verification.snapshotSha256) ||
         !verification.artifactSha256 || !SHA256_HEX.test(verification.artifactSha256)) {
       // A malformed success-shaped receipt must never surface as a "passed"
       // verification in the HTTP response, even though persistence is blocked.
-      report(false);
-      return {kind:"not-verified",verification: verification.state === "passed"
+      const rejected:TanstackCandidateBuildVerification=verification.state === "passed"
         ? {...verification,state:"not-run",reason:"runner-response-mismatch",artifactSha256:null}
-        : verification};
+        : verification;
+      report(false,rejected);
+      return {kind:"not-verified",verification:rejected};
     }
     verifiedReceipt = verification;
   }
   // Only the server-computed candidate is passed to the existing transaction;
   // untrusted verification and source objects are not HTTP inputs to persist.
-  const saved = await dependencies.persist({workspace:candidate,baseVersion:input.baseVersion});
+  const saved = await dependencies.persist({workspace:candidate,baseVersion:input.baseVersion,...(native?{verifiedVariants:native.verifiedVariants}:{})});
   if (!saved) { report(false); return {kind:"not-found",verification:verifiedReceipt}; }
-  if (!Number.isSafeInteger(saved.sourceVersion) || saved.sourceVersion < input.sourceVersion) {
+  if (!Number.isSafeInteger(saved.sourceVersion) || (input.baseVersion===0?saved.sourceVersion!==1:saved.sourceVersion < input.sourceVersion)) {
     throw new Error("Verified source persistence returned an invalid version.");
   }
   report(true);
-  return {kind:"saved",sourceVersion:saved.sourceVersion,verification:verifiedReceipt};
+  return {kind:"saved",sourceVersion:saved.sourceVersion,verification:verifiedReceipt,...(native?{nativeMediaApplied:true as const}:{})};
 }

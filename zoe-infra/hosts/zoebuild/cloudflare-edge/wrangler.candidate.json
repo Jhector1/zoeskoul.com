@@ -1,0 +1,17 @@
+{
+  "name": "zoebuild-preview-edge",
+  "main": "preview-worker.mjs",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "PREVIEW_DOMAIN": "zoebuild.site",
+    "PREVIEW_ORIGIN_HOST": "preview-origin.zoeskoul.com",
+    "PUBLISHED_ROUTING_MODE": "disabled",
+    "PUBLISHED_HTTP_MODE": "bounded-v1",
+    "PUBLISHED_WEBSOCKET_MODE": "disabled",
+    "CUSTOM_HOSTNAME_MODE": "disabled",
+    "PUBLISH_ORIGIN_HOST": "publish-origin.zoebuild.site",
+    "PREVIEW_ROUTING_MODE": "existing"
+  }
+}
