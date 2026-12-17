@@ -1,5 +1,7 @@
 import { ZOE_AGENT_EXECUTION_HEADER, ZOE_AGENT_STOP_HEADER, isZoeOperationUuid } from "./aiBillingOperationIdentity";
 export type ZoeAssistantRequestPhase = "generating" | "stopping" | "saving";
+/** Receipt observation is busy but not an authenticated Stop target. */
+export type ZoeComposerRequestPhase = ZoeAssistantRequestPhase | "reconnecting";
 
 type ZoeStopResult = "stopping" | "stopped" | "finished" | "unavailable";
 
@@ -18,9 +20,12 @@ export async function requestZoeAgentStop(url:string,id:string):Promise<ZoeStopR
 /** Local saving remains non-cancelable; recovered server saving uses its existing
  * exact-execution commit fence, which may acknowledge Stop or report finished. */
 export function zoeComposerRequestPhase(input:{local:ZoeAssistantRequestPhase|null;applying:boolean;
-  recoveredState?:"idle"|"running"|"stopping";recoveredId?:string|null;stopRequested:boolean}):ZoeAssistantRequestPhase|null {
+  recoveredState?:"idle"|"running"|"stopping";recoveredId?:string|null;stopRequested:boolean;
+  receiptPending?:boolean}):ZoeComposerRequestPhase|null {
   if(input.local)return input.local;
   if(input.applying)return "saving";
+  // A pre-receipt snapshot may still say idle or refer to another execution.
+  if(input.receiptPending)return "reconnecting";
   if(!isZoeOperationUuid(input.recoveredId??""))return null;
   if(input.recoveredState==="stopping"||(input.recoveredState==="running"&&input.stopRequested))return "stopping";
   return input.recoveredState==="running"?"generating":null;

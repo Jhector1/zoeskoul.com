@@ -135,8 +135,7 @@ function ShopifyConnectionPanelBody(props:Props) {
     <section className={styles.card} aria-label="Shopify connection">
       <div className={styles.topline}>
         <div>
-          <span className={styles.eyebrow}>EXTERNAL COMMERCE</span>
-          <h3>Connect Shopify</h3>
+          <h3>Shopify</h3>
           <p>Authorize your Shopify store. ZoeBuild configures secure Storefront access automatically—no API keys to copy.</p>
         </div>
         {ready ? (
@@ -148,11 +147,13 @@ function ShopifyConnectionPanelBody(props:Props) {
         )}
       </div>
       <div className={styles.content}>
-        <button type="button" onClick={()=>void connect()} disabled={pending||!props.available} className={styles.controls}>{pending?"Opening Shopify…":ready?"Reconnect Shopify":"Connect Shopify"}</button>
+        <button type="button" onClick={()=>void connect()} disabled={pending||!props.available} className={styles.connectButton}>{pending?"Opening Shopify…":ready?"Reconnect Shopify":"Connect Shopify"}</button>
+        <details className={styles.permissions}><summary>Optional permissions</summary>
         <label className={styles.help}><input type="checkbox" checked={filePublishAccess} disabled={pending} onChange={e=>setFilePublishAccess(e.target.checked)}/> Allow explicit project media publishing to Shopify Files</label>
         <label className={styles.help}><input type="checkbox" checked={contentAccess} disabled={pending} onChange={e=>setContentAccess(e.target.checked)}/> Request Shopify content read access (Files, Metaobjects and storefront content; Zoe AI may inspect ready media references and schema metadata for your requested website work)</label>
         <label className={styles.help}><input type="checkbox" checked={metaobjectWriteAccess} disabled={pending} onChange={e=>setMetaobjectWriteAccess(e.target.checked)}/> Request Metaobject schema and entry write access</label>
         <label className={styles.help}><input type="checkbox" checked={productMetadataAccess} disabled={pending} onChange={e=>setProductMetadataAccess(e.target.checked)}/> Request product read/write scope for Metafields (Shopify grants broader product permission)</label>
+        </details>
         {connected?<div>
           <label>Shopify content <select value={contentMethod} disabled={pending} onChange={e=>{setContentMethod(e.target.value as typeof contentMethod);setContent(null);}}><option value="files.list">Files</option><option value="definitions.list">Metaobject definitions</option><option value="entries.list">Metaobject entries</option><option value="productMetafields.inspect">Product Metafield and write digest</option></select></label>
           {contentMethod==="entries.list"?<input aria-label="Metaobject type" value={contentType} onChange={e=>{setContentType(e.target.value);setContent(null);}} disabled={pending}/>:null}
@@ -185,7 +186,7 @@ function ShopifyConnectionPanelBody(props:Props) {
           Connecting does not activate Shopify checkout or change the current store routes.
         </p>
         {!props.available ? (
-          <p className={styles.warning} role="status">Configure the ZoeBuild Connector app ID, secret and HTTPS origin on the ZoeBuild server first.</p>
+          <p className={styles.warning} role="status">Shopify connection is not available on this server yet.</p>
         ) : null}
         {connected && !ready ? (
           <p className={styles.warning} role="status">Authorization exists, but Storefront setup is incomplete. Reconnect to retry secure setup.</p>

@@ -60,6 +60,7 @@ export const ZOE_AGENT_ACTIVITY_ACTION_LABELS={
   propose:"Preparing a proposal for verification",
   media_list:"Reviewing existing media",
   shopify_discover:"Reviewing authorized Shopify content",
+  database_schema:"Inspecting development database structure",
   media_select:"Selecting existing media",
   media_generate:"Preparing an image request",
   functional_plan:"Preparing functional checks",

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local-only release build orchestration; no host or billing activation."""
 import argparse
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -35,18 +36,23 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+@dataclass(frozen=True)
+class DeletedFile:
+    base_digest: str
+
+
 def parse_manifest(raw, expected):
     need(HEX.fullmatch(expected) and sha(raw) == expected, 'RELEASE_MANIFEST_SHA_MISMATCH')
     entries = {}
     for line in raw.decode('utf-8').splitlines():
-        match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
+        match = re.fullmatch(r'(DELETE )?([0-9a-f]{64})  (.+)', line)
         need(match is not None, 'RELEASE_MANIFEST_LINE')
-        digest, name = match.groups()
+        deletion, digest, name = match.groups()
         path = PurePosixPath(name)
         need(not path.is_absolute() and name == path.as_posix() and name not in ('.', '..')
              and not any(p.lower() in ('.git', '..') for p in path.parts)
              and '\\' not in name and name not in entries, 'RELEASE_MANIFEST_PATH')
-        entries[name] = digest
+        entries[name] = DeletedFile(digest) if deletion else digest
     need(bool(entries), 'RELEASE_MANIFEST_EMPTY')
     return entries
 
@@ -54,6 +60,11 @@ def parse_manifest(raw, expected):
 def verify_files(root, entries):
     for name, digest in entries.items():
         path = root / name
+        if isinstance(digest, DeletedFile):
+            need(not os.path.lexists(path) and path.resolve() == path and
+                 not any(parent.is_symlink() for parent in path.parents if parent != root and root in parent.parents),
+                 'RELEASE_DELETION_NOT_ABSENT: '+name)
+            continue
         need(path.is_file() and path.resolve() == path and not path.is_symlink(), 'RELEASE_FILE_MISSING_OR_SYMLINK: '+name)
         need(sha(path.read_bytes()) == digest, 'RELEASE_SOURCE_DRIFT: '+name)
     print(f'FULL_ACCEPTED_SOURCE={len(entries)}/{len(entries)} PASS', flush=True)
@@ -77,29 +88,58 @@ class Commands:
         return set(self.run(['git', *args], capture=True).decode().split('\0')) - {''}
 
 
+def tree_entry(c, revision, name):
+    return c.run(['git', '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', revision, '--', name], capture=True)
+
+
+def verify_deletion_base(c, base, name, deletion):
+    entry = tree_entry(c, base, name)
+    need(re.fullmatch(rb'100(?:644|755) blob [0-9a-f]{40}\t'+re.escape(name.encode())+rb'\x00', entry) is not None,
+         'RELEASE_DELETION_BASE_NOT_REGULAR_FILE: '+name)
+    need(sha(c.run(['git', 'show', base+':'+name], capture=True)) == deletion.base_digest,
+         'RELEASE_DELETION_BASE_DRIFT: '+name)
+
+
 def accepted_commit(c, base, branch, entries, message):
     need(SHA.fullmatch(base) and c.git('rev-parse', 'HEAD') == base, 'RELEASE_BASE_MISMATCH')
     need(c.git('branch', '--show-current') == branch, 'RELEASE_BRANCH_MISMATCH')
     verify_files(c.root, entries)
     changed = c.paths('diff', '--name-only', '--no-renames', '-z', 'HEAD', '--') | c.paths('ls-files', '--others', '--exclude-standard', '-z')
     need(bool(changed), 'RELEASE_NO_CHANGES')
+    for name, digest in entries.items():
+        if isinstance(digest, DeletedFile):
+            need(name in changed, 'RELEASE_DELETION_NOT_CHANGED: '+name)
+            verify_deletion_base(c, base, name, digest)
     need(changed <= entries.keys(), 'RELEASE_UNREVIEWED_PATHS: '+', '.join(sorted(changed - entries.keys())))
     need(c.paths('diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--') <= changed, 'RELEASE_UNREVIEWED_STAGED_PATHS')
-    c.run(['git', '--literal-pathspecs', 'add', '--pathspec-from-file=-', '--pathspec-file-nul'],
-          data=('\0'.join(sorted(changed))+'\0').encode())
+    # An already-staged deletion has no index entry; git add on that
+    # absent path would fail. The exact staged and committed scopes are
+    # still checked below for every reviewed change.
+    stage_paths = [name for name in sorted(changed) if not isinstance(entries[name], DeletedFile)
+                   or c.run(['git', '--literal-pathspecs', 'ls-files', '--stage', '-z', '--', name], capture=True)]
+    if stage_paths:
+        c.run(['git', '--literal-pathspecs', 'add', '--pathspec-from-file=-', '--pathspec-file-nul'],
+              data=('\0'.join(stage_paths)+'\0').encode())
     need(c.paths('diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--') == changed, 'RELEASE_STAGED_DRIFT')
     c.run(['git', 'diff', '--cached', '--check'])
     c.run(['git', 'diff', '--cached', '--stat'])
     # Verify the staged blobs, not only working-tree contents (Git filters and
     # commit hooks must not silently substitute accepted bytes).
     for name in sorted(changed):
-        need(sha(c.run(['git', 'show', ':'+name], capture=True)) == entries[name], 'RELEASE_STAGED_BYTES: '+name)
+        if isinstance(entries[name], DeletedFile):
+            need(not c.run(['git', '--literal-pathspecs', 'ls-files', '--stage', '-z', '--', name], capture=True),
+                 'RELEASE_STAGED_DELETION_DRIFT: '+name)
+        else:
+            need(sha(c.run(['git', 'show', ':'+name], capture=True)) == entries[name], 'RELEASE_STAGED_BYTES: '+name)
     c.run(['git', 'commit', '-m', message])
     revision = c.git('rev-parse', 'HEAD')
     need(SHA.fullmatch(revision) and c.git('rev-parse', 'HEAD^') == base, 'RELEASE_COMMIT_PARENT')
     need(c.paths('diff', '--name-only', '--no-renames', '-z', base, revision, '--') == changed, 'RELEASE_COMMIT_SCOPE')
     for name in sorted(changed):
-        need(sha(c.run(['git', 'show', revision+':'+name], capture=True)) == entries[name], 'RELEASE_COMMITTED_BYTES: '+name)
+        if isinstance(entries[name], DeletedFile):
+            need(not tree_entry(c, revision, name), 'RELEASE_COMMITTED_DELETION_DRIFT: '+name)
+        else:
+            need(sha(c.run(['git', 'show', revision+':'+name], capture=True)) == entries[name], 'RELEASE_COMMITTED_BYTES: '+name)
     verify_files(c.root, entries)
     need(not c.git('status', '--porcelain'), 'RELEASE_DIRTY_AFTER_COMMIT')
     print('RELEASE_SHA='+revision, flush=True)

@@ -15,6 +15,7 @@ import {stageTanstackPublishArtifact,type TanstackPublishArtifactReference} from
 import {productionHostedConfig,productionHostedScope} from "./hostedProductionPolicy";
 import {reserveHostedHostname} from "./hostedHostname";
 import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRelease";
+import {publicationMutationGateAvailable} from "./projectProductionRecordInsertJournal";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 
 const PROVIDER="zoebuild-hosted-publication-command-v1";
@@ -75,6 +76,7 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
    need(p);const generation=p.hostedActivation?.generation??0n;
    const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID(),expectedGeneration:generation.toString()};
    const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status))return existing;
+   need(await publicationMutationGateAvailable(tx,s.projectId));
    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true,requestedByOwnerId:true,action:true,expectedGeneration:true,targetSourceVersion:true}});
    if(pending){
     // An uncertain outcome remains pending. Only a provably unstarted first

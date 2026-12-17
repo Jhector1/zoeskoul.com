@@ -50,6 +50,10 @@ case "${1:-}" in
     python3 -B "$HERE/production/deployment/renewal_gateway_transition_test.py"
     exec python3 -B "$HERE/production/package-hosting.py" --self-test
     ;;
+  hosting-bundle)
+    shift
+    exec python3 -B "$HERE/production/package-hosting.py" --self-test "$@"
+    ;;
   hosting-resource-self-test)
     test "$#" -eq 1
     (cd "$HERE/publish-control" && python3 -B -m unittest production_runtime_test production_gateway_test hosted_application_http_test)

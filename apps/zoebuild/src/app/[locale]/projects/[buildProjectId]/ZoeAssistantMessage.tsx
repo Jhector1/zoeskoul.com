@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import MathMarkdown from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown";
+import { DATABASE_QUERY_REPLY_PREFIX } from "@/lib/build/zoeDatabaseRecordQuery";
 import { nextZoeResponseTypingLength } from "@/lib/build/zoeResponseTyping";
 import styles from "./ZoeAssistantMessage.module.css";
 import ZoeChatMessageActions from "./ZoeChatMessageActions";
@@ -23,7 +24,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
   onOpenHistory?: () => void;
 }>) {
   const billingAction = zoeAiBillingAction(role, message, locale);
-  const reveal = animate && role === "assistant" && !billingAction;
+  const reveal = animate && role === "assistant" && !billingAction && !message.startsWith(DATABASE_QUERY_REPLY_PREFIX);
   const [length, setLength] = useState(() => reveal ? 0 : message.length);
 
   useEffect(() => {

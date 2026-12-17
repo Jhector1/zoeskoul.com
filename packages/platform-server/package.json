@@ -7,6 +7,7 @@
     "./http": "./src/http.ts",
     "./access/reconcileFeatureGrant": "./src/access/reconcileFeatureGrant.ts",
     "./prisma": "./src/prisma.ts",
+    "./profile/sharedProfile": "./src/profile/sharedProfile.ts",
     "./billing/productCatalog": "./src/billing/productCatalog.ts",
     "./billing/subscriptionEligibility": "./src/billing/subscriptionEligibility.ts",
     "./billing/platformBuilderPaidPeriod": "./src/billing/platformBuilderPaidPeriod.ts",

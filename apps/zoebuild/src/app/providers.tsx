@@ -12,9 +12,6 @@ import type {
 import {
   AppPreferencesProvider,
 } from "@zoeskoul/preferences/react";
-import {
-  AppThemeProvider,
-} from "@zoeskoul/platform-ui";
 
 import {
   ZoeBuildLearnerWorkspaceRuntimeProvider,
@@ -33,13 +30,11 @@ export default function Providers(props: {
         props.initialPreferences
       }
     >
-      <AppThemeProvider>
         <ZoeBuildLearnerWorkspaceRuntimeProvider
           apiOrigin={props.authApiOrigin}
         >
           <ZoeBuildMaintenanceProvider apiOrigin={props.apiOrigin}>{props.children}</ZoeBuildMaintenanceProvider>
         </ZoeBuildLearnerWorkspaceRuntimeProvider>
-      </AppThemeProvider>
     </AppPreferencesProvider>
   );
 }

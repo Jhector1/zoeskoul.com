@@ -1,8 +1,6 @@
 "use client";
 
-import * as React from "react";
-import { useTheme } from "next-themes";
-import { useAppPreferences } from "@zoeskoul/preferences/react";
+import { useAppPreferences, useResolvedAppTheme } from "@zoeskoul/preferences/react";
 import clsx, { type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -17,13 +15,8 @@ export function ThemeToggle({
     compact?: boolean;
     className?: string;
 }) {
-    const { theme, setTheme } = useTheme();
+    const theme = useResolvedAppTheme();
     const { updatePreferences } = useAppPreferences();
-    const [mounted, setMounted] = React.useState(false);
-
-    React.useEffect(() => setMounted(true), []);
-    if (!mounted) return null;
-
     const isDark = theme === "dark";
 
     return (
@@ -31,7 +24,6 @@ export function ThemeToggle({
             type="button"
             onClick={() => {
                 const nextTheme = isDark ? "light" : "dark";
-                setTheme(nextTheme);
                 void updatePreferences({ theme: nextTheme }).catch(() => undefined);
             }}
             className={cn(

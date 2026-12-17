@@ -2,23 +2,23 @@
    Override legacy composer button sizing (including important declarations). */
 button.circle.circle:global(.zb-build-button) {
   box-sizing: border-box !important;
-  width: 36px !important;
-  min-width: 36px !important;
-  max-width: 36px !important;
-  height: 36px !important;
-  min-height: 36px !important;
-  max-height: 36px !important;
-  inline-size: 36px !important;
-  min-inline-size: 36px !important;
-  max-inline-size: 36px !important;
-  block-size: 36px !important;
-  min-block-size: 36px !important;
-  max-block-size: 36px !important;
+  width: var(--zb-prompt-action-size, 36px) !important;
+  min-width: var(--zb-prompt-action-size, 36px) !important;
+  max-width: var(--zb-prompt-action-size, 36px) !important;
+  height: var(--zb-prompt-action-size, 36px) !important;
+  min-height: var(--zb-prompt-action-size, 36px) !important;
+  max-height: var(--zb-prompt-action-size, 36px) !important;
+  inline-size: var(--zb-prompt-action-size, 36px) !important;
+  min-inline-size: var(--zb-prompt-action-size, 36px) !important;
+  max-inline-size: var(--zb-prompt-action-size, 36px) !important;
+  block-size: var(--zb-prompt-action-size, 36px) !important;
+  min-block-size: var(--zb-prompt-action-size, 36px) !important;
+  max-block-size: var(--zb-prompt-action-size, 36px) !important;
   aspect-ratio: 1 / 1 !important;
-  flex: 0 0 36px !important;
+  flex: 0 0 var(--zb-prompt-action-size, 36px) !important;
   padding: 0 !important;
   border: 0 !important;
-  border-radius: 50% !important;
+  border-radius: var(--zb-prompt-action-radius, 50%) !important;
   display: grid !important;
   place-items: center !important;
   line-height: 1 !important;

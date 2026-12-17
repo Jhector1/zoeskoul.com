@@ -28,9 +28,10 @@ const ref={objectKey:"fixture",snapshotSha256,objectSha256:sha(bytes)};
 const receipt={fixture:true},ticket={expiresAtMs:Date.now()+60_000,signature:"fixture"};
 const execution={ok:true,result:{artifact:{type:"node-server-bundle"},runtimeDependencies:receipt,dependencyExportTicket:ticket}};
 let archived:Record<string,any>[];
-let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint;
+let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint,mutationBusy:boolean;
 const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"lt" in v?row![k] instanceof Date&&row![k]<v.lt:v&&typeof v==="object"&&"not" in v?row![k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(row![k]):row![k]===v);
 const client={
+ $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
  $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(client),
  buildProject:{findFirst:async({where}:any)=>owned&&where.codeProject.ownerId===s.ownerId&&(where.codeProject.currentVersion===undefined||where.codeProject.currentVersion===version)&&where.id===s.projectId?{id:s.projectId,hostedActivation:generation===0n?null:{generation}}:null},
  buildHostedPublicationOperation:{findFirst:async({where}:any)=>where.id?(committed?.id===where.id?committed:null):prior},
@@ -42,7 +43,7 @@ const client={
  },create:async({data}:any)=>{if(data.provider==="zoebuild-hosted-publication-command-history-v1"){archived.push(data);return data;}if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null,createdAt:new Date(),updatedAt:new Date()};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data,updatedAt:data.updatedAt??new Date()};return {count:1};}}
 } as unknown as PrismaClient;
 beforeEach(()=>{
- Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;
+ Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;mutationBusy=false;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
  h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
@@ -116,6 +117,7 @@ test("a stalled publication does not block a second customer's queued work",asyn
  const owns=(w:any)=>scopes.some(scope=>w.id===scope.projectId&&w.codeProject.ownerId===scope.ownerId&&(w.codeProject.currentVersion===undefined||w.codeProject.currentVersion===1));
  const match=(r:Record<string,any>,w:Record<string,any>)=>Object.entries(w).every(([k,v])=>k==="meta"?isDeepStrictEqual(r.meta,v.equals):v&&typeof v==="object"&&"not" in v?r[k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(r[k]):r[k]===v);
  const multi={
+  $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:false}],
   $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(multi),
   buildProject:{findFirst:async({where}:any)=>owns(where)?{id:where.id,hostedActivation:null}:null},
   buildHostedPublicationOperation:{findFirst:async()=>null},
@@ -196,3 +198,5 @@ test("reads the actual persisted production stages while work is running",async(
  await advanceHostedPublication(client);
  assert.equal((await readHostedPublicationCommand(client,s))?.status,"succeeded");assert.equal((await readHostedPublicationCommand(client,s))?.phase,null);
 });
+
+test("unresolved production mutation prevents publication enqueue",async()=>{mutationBusy=true;await assert.rejects(enqueueHostedPublication(client,s),/HOSTED_PUBLICATION_COMMAND_DENIED/);assert.equal(row,null);mutationBusy=false;assert.equal((await enqueueHostedPublication(client,s)).status,"queued");});

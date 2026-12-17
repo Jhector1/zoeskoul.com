@@ -35,6 +35,22 @@ describe("ZoeBuild home and project dashboard UI", () => {
     expect(css).toMatch(/\.rowComposer :global\(\.zb-prompt-textarea\)\s*\{[^}]*min-height: 40px !important;/);
     expect(composer).toContain("composerStyles.creditStatus");
   });
+  it("presents the reference hero as real accessible content without introducing product routes", () => {
+    const landingCss = read("./ZoeBuildLanding.module.css");
+    const composerCss = read("./ZoeBuildPromptComposer.module.css");
+    expect(landing).toContain("Build apps, websites and online businesses with Zoé.");
+    expect(landing).toContain('<ul className={styles.capabilities}');
+    for (const label of ["Build with AI", "Host &amp; scale", "Sell online", "Grow your business"]) {
+      expect(landing).toContain(`<span>${label}</span>`);
+    }
+    expect(landing.match(/<li>/g)).toHaveLength(4);
+    expect(landingCss).toContain("--zb-home-word-accent:");
+    expect(landingCss).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(landingCss).toContain(":global(.dark) .home");
+    expect(composer).toContain("isHome ? composerStyles.homeComposer : composerStyles.editorComposer");
+    expect(composerCss).toContain(".homeComposer .composerRow");
+    expect(composerCss).toContain("--zb-prompt-action-size: 52px");
+  });
   it("retires standalone chat but preserves Free account activation", () => {
     expect(page).not.toContain("ZoeBuildFreeChat");
     expect(page).toContain("await loadOrActivateV1FreeAccount(access.userId)");

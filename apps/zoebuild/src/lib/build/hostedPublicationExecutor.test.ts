@@ -16,9 +16,9 @@ type Selection={generation:bigint;deploymentId:string|null;activationToken:strin
 type Row={id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null;activationToken:string|null;completedAt:Date|null;supersededBy?:string|null};
 function fixture(){
   let selection:Selection|null=null;let rows:Row[]=[];
-  const f={eligible:true,publicationCommand:false,deployment:{...deployment},loseJournal:false,loseSelection:false,loseProof:false,proofs:[] as unknown[],conflict:"",isolation:[] as string[],get selection(){return selection;},get rows(){return rows;},advance(g:bigint){selection={generation:g,deploymentId:null,activationToken:null};}};
+  const f={eligible:true,publicationCommand:false,mutationBusy:false,deployment:{...deployment},loseJournal:false,loseSelection:false,loseProof:false,proofs:[] as unknown[],conflict:"",isolation:[] as string[],get selection(){return selection;},get rows(){return rows;},advance(g:bigint){selection={generation:g,deploymentId:null,activationToken:null};}};
   const matches=(r:Row,w:Partial<Row>)=>Object.entries(w).every(([k,v])=>r[k as keyof Row]===v);
-  const tx={buildProject:{findFirst:async({where}:{where:{id:string;codeProject:{ownerId:string}}})=>f.eligible&&where.id===scope.projectId&&where.codeProject.ownerId===scope.ownerId?{id:scope.projectId,status:"ready",stackId:"tanstack-start-v1",codeProject:{archivedAt:null},hostedActivation:selection}:null},
+  const tx={$queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:f.mutationBusy}],buildProject:{findFirst:async({where}:{where:{id:string;codeProject:{ownerId:string}}})=>f.eligible&&where.id===scope.projectId&&where.codeProject.ownerId===scope.ownerId?{id:scope.projectId,status:"ready",stackId:"tanstack-start-v1",codeProject:{archivedAt:null},hostedActivation:selection}:null},
     buildDeployment:{findFirst:async()=>f.deployment},
     buildRun:{findFirst:async()=>f.publicationCommand?{id:"queued-publication"}:null,create:async({data}:{data:unknown})=>{if(f.loseProof)throw Error("proof insert failed");f.proofs.push(data);return data;}},
     buildHostedPublicationOperation:{findFirst:async({where}:{where:Partial<Row>})=>rows.find(r=>matches(r,where))??null,
@@ -49,3 +49,15 @@ test("retained retry cannot create a fresh publication journal",async()=>{const 
 test("management cannot race a queued or running publication command",async()=>{const {f,client}=fixture();f.advance(1n);f.publicationCommand=true;await rejects(begin(client,{...scope,operationId:"management-one",expectedGeneration:1n,action:"unpublish",target:null}),"OPERATION_PENDING");assert.equal(f.rows.length,0);});
 
 test("rollback proof is written in the same transaction as its exact intent",async()=>{const {f,client}=fixture();f.advance(4n);const op={...input,action:"rollback" as const,expectedGeneration:4n};const proof={hostname:"fixture.sites.zoebuild.test",snapshotSha256:"c".repeat(64),meta:{kind:"zoebuild-hosted-rollback-proof-v1",hostname:"fixture.sites.zoebuild.test",snapshotSha256:"c".repeat(64),ownerId:op.ownerId,operationId:op.operationId,expectedGeneration:"4",deploymentId:target.deploymentId,sourceVersion:target.sourceVersion,artifactHash:target.artifactHash,objectSha256:target.objectSha256}} as NonNullable<NonNullable<Parameters<typeof begin>[2]>["databaseRollbackProof"]>;f.loseProof=true;await assert.rejects(begin(client,op,{databaseRollbackProof:proof}),/proof insert failed/);assert.equal(f.rows.length,0);f.loseProof=false;await begin(client,op,{databaseRollbackProof:proof});assert.equal(f.rows.length,1);assert.equal(f.proofs.length,1);assert.equal(f.selection?.generation,4n);});
+
+test("an unresolved receipt blocks publication and rollback but never prevents an authorized unpublish",async()=>{
+ const {f,client}=fixture();f.mutationBusy=true;
+ for(const action of ["publish","rollback"] as const)await rejects(begin(client,{...input,action}),"OPERATION_PENDING");assert.equal(f.rows.length,0);
+ f.mutationBusy=false;await begin(client,input);await complete(client,finish);f.mutationBusy=true;
+ const stop={...scope,operationId:"emergency-stop",expectedGeneration:1n,action:"unpublish",target:null} as const;
+ await rejects(begin(client,{...stop,ownerId:"other-owner"}),"PROJECT_INELIGIBLE");await rejects(begin(client,{...stop,expectedGeneration:0n}),"STALE_GENERATION");
+ assert.equal((await begin(client,stop)).state,"pending");assert.equal((await begin(client,stop)).state,"pending");
+ await complete(client,{...scope,operationId:stop.operationId,acknowledgement:{operationId:stop.operationId,projectId:scope.projectId,fence:2n,state:"applied-inactive"}});
+ assert.deepEqual(f.selection,{generation:2n,deploymentId:null,activationToken:null});assert.equal(f.mutationBusy,true);
+ await rejects(begin(client,{...input,operationId:"republish-blocked",expectedGeneration:2n}),"OPERATION_PENDING");
+});

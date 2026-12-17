@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {normalizeProfileName,saveSharedProfile} from "@zoeskoul/platform-server/profile/sharedProfile";
 import { auth } from "@/lib/auth";
 import { rateLimit } from "@/lib/security/ratelimit";
 import {
@@ -73,7 +74,7 @@ function isAllowedImageHost(url: string) {
 const UpdateProfileSchema = z.object({
   name: z
       .string()
-      .transform((s) => s.trim())
+      .transform(normalizeProfileName)
       .refine((s) => s.length > 0, "Display name is required.")
       .refine((s) => s.length <= 60, "Display name must be 60 characters or fewer."),
   image: z
@@ -203,11 +204,7 @@ export async function PUT(req: Request) {
     }
   }
 
-  const updated = await prisma.user.update({
-    where: { id: user.id },
-    data: { name, image },
-    select: { id: true, name: true, email: true, image: true },
-  });
+  const updated = await saveSharedProfile(prisma,user.id,{name,image});
 
   return json({ user: updated });
 }

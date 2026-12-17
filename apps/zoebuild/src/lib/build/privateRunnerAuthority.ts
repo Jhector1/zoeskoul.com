@@ -1,5 +1,6 @@
 import "server-only";
 import { timingSafeEqual } from "node:crypto";
+import {databaseBrowserConfiguration} from "./projectDatabaseBrowserConfiguration";
 import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
 import { attestCurrentTanstackSavedPreviewSource, readCurrentDetachedTanstackSavedPreviewMedia, type DetachedAuthorityStage } from "@/lib/build/reactPreviewSourceAttestationServer";
 
@@ -53,6 +54,23 @@ async function readBoundedJson(req: Request, limit=LIMIT): Promise<unknown> {
  * identity. This endpoint never changes a preview. Private data responses have separate gates.
  */
 export async function handlePrivateRunnerAuthority(req: Request) {
+  const browserCredential=req.headers.get("x-zoebuild-database-browser-authority");
+  if(browserCredential!==null){
+    const expected=databaseBrowserConfiguration()?.secret;
+    if(!expected||! /^[a-f0-9]{64}$/.test(expected)||expected===process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||expected===process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET||req.headers.has("x-zoebuild-preview-authority")||req.headers.has("x-zoebuild-fly-receiver-authority")||! /^[a-f0-9]{64}$/.test(browserCredential)||!timingSafeEqual(Buffer.from(expected,"hex"),Buffer.from(browserCredential,"hex")))return respond(false,403);
+    let input:unknown;
+    try{input=await readBoundedJson(req,4096);}catch{return respond(false,400);}
+    if(!input||typeof input!=="object"||Array.isArray(input)||!["databaseBrowser","databaseBrowserEdit"].includes(Object.keys(input).join(",")))return respond(false,400);
+    try{
+      const {readProjectDatabaseBrowser,editProjectDatabaseBrowser}=await import("./projectDatabaseBrowserAuthority");
+      const {DATABASE_BROWSER_MAX_RESPONSE}=await import("./projectDatabaseBrowserContract");
+      const body=input as Record<string,unknown>;
+      const result=Object.hasOwn(body,"databaseBrowserEdit")?await editProjectDatabaseBrowser(body.databaseBrowserEdit):await readProjectDatabaseBrowser(body.databaseBrowser);
+      const bytes=JSON.stringify({ok:true,result});
+      if(Buffer.byteLength(bytes)>DATABASE_BROWSER_MAX_RESPONSE)return respond(false,503);
+      return new Response(bytes,{headers:{"Content-Type":"application/json","Cache-Control":"no-store, max-age=0","X-Content-Type-Options":"nosniff"}});
+    }catch{return respond(false,503);}
+  }
   const flyCredential=req.headers.get("x-zoebuild-fly-receiver-authority");
   if(flyCredential!==null){
     const expected=process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET;

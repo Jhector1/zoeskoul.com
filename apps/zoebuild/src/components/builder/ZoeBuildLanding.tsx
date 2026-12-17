@@ -50,12 +50,31 @@ export function ZoeBuildLanding({attemptScope,recentProjects}:{attemptScope:stri
             </span>{" "}
             today?
           </h1>
+          <p className={styles.subtitle}>Build apps, websites and online businesses with Zoé.</p>
         </div>
         <ZoeBuildPromptComposer
           variant="home"
           placeholder="Ask Zoé…"
           onPrompt={prompt}
         />
+        <ul className={styles.capabilities} aria-label="What you can do with Zoé">
+          <li>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false"><path d="m11 8-8 8 8 8m10-16 8 8-8 8" /></svg>
+            <span>Build with AI</span>
+          </li>
+          <li>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false"><path d="M8 25a6 6 0 0 1-1-11.9 9 9 0 0 1 17.5 1.7A5.2 5.2 0 0 1 25 25Z" /></svg>
+            <span>Host &amp; scale</span>
+          </li>
+          <li>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false"><rect x="3" y="6" width="26" height="20" rx="3"/><path d="M3 12h26m-10 8h5" /></svg>
+            <span>Sell online</span>
+          </li>
+          <li>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true" focusable="false"><rect x="4" y="19" width="5" height="9" rx="1.5"/><rect x="13.5" y="12" width="5" height="16" rx="1.5"/><rect x="23" y="4" width="5" height="24" rx="1.5"/></svg>
+            <span>Grow your business</span>
+          </li>
+        </ul>
         {planning ? <div className={styles.status} role="status"><ZoeBuildSkeleton /><span>Creating your project…</span></div> : null}
       </section>
       {recentProjects}

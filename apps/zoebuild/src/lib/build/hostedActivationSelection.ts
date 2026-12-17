@@ -1,4 +1,5 @@
 import "server-only";
+import {publicationMutationGateAllows} from "./projectProductionRecordInsertJournal";
 import type { PrismaClient } from "@zoeskoul/db";
 import { evaluateHostedActivation, type HostedActivationResult,
   type HostedRuntimeEvidence } from "./hostedActivationEvidence";
@@ -57,6 +58,7 @@ export async function commitHostedSelection(client:PrismaClient, input:Mutation)
           project.stackId !== "tanstack-start-v1" || project.codeProject.archivedAt !== null) {
         throw new HostedSelectionError("PROJECT_INELIGIBLE");
       }
+      if(!await publicationMutationGateAllows(tx,project.id,input.action))throw new HostedSelectionError("WRITE_CONFLICT");
       const old = project.hostedActivation;
       const generation = old?.generation ?? 0n;
       if (generation !== expected) throw new HostedSelectionError("STALE_GENERATION");

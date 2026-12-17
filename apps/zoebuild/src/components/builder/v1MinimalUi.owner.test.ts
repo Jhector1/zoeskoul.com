@@ -21,8 +21,14 @@ describe("V1 compact ZoeBuild UI", () => {
     expect(dashboard).toMatch(/\.card\s*\{[^}]*max-width: 220px/);
     expect(dashboard).not.toMatch(/\.card\s*\{[^}]*overflow:\s*(hidden|clip)/);
     expect(dashboard).toContain("--zb-project-card-inset: 4px");
-    expect(page).toMatch(/className=\{styles.details\}[^]*?className=\{styles.stack\}[^]*?hasSavedVersion\?`Revision \$\{project.sourceVersion\}`:"Creating application"[^]*?<time dateTime=\{project.updatedAt\}/);
-    expect(page).not.toContain("<p className={styles.stack}>");
+    expect(page).toMatch(/className=\{styles.details\}[^]*?hasSavedVersion\?`Revision \$\{project.sourceVersion\}`:"No saved revision"[^]*?<time dateTime=\{project.updatedAt\}/);
+    expect(page).not.toContain("publishedSourceVersion");
+    expect(page).not.toContain("Unpublished changes");
+    expect(page).not.toContain("project.description");
+    expect(page).not.toContain("styles.status");
+    expect(page).not.toContain("styles.stack");
+    expect(dashboard).not.toMatch(/\.metadata\s*\{[^}]*grid-template-rows/);
+    expect(dashboard).toMatch(/\.details\s*\{[^}]*flex-wrap: wrap/);
     expect(thumbnail).toContain("border-radius: var(--zb-project-thumbnail-radius, var(--zb-radius))");
     expect(thumbnail).toContain(".silentStatus");
     expect(read("./ProjectHomepageThumbnail.tsx")).toContain("styles.silentStatus");

@@ -23,7 +23,7 @@ import MediaCreditReservationGuide,{type MediaCreditGuide} from "../../app/[loca
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
 import { syncZoeComposerLayout } from "./zoeComposerLayout";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
-import type { ZoeAssistantRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
+import type { ZoeComposerRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 
 export const ZOEBUILD_COMPOSER_MAX_MEDIA_FILES = 4;
 
@@ -88,7 +88,7 @@ export function ZoeBuildPromptComposer(props: {
   ) => void | Promise<void>;
   /** Editor clears only after the parent confirms durable acceptance. */
   acceptanceManaged?: boolean;
-  requestPhase?: ZoeAssistantRequestPhase | null;
+  requestPhase?: ZoeComposerRequestPhase | null;
   onCancel?: () => void;
   placeholder?: string;
   variant?: "home";
@@ -485,6 +485,7 @@ export function ZoeBuildPromptComposer(props: {
   );
   const actionLabel = canCancel ? "Stop request" : props.requestPhase === "stopping"
     ? "Stopping request…" : props.requestPhase === "saving" ? "Saving changes…"
+    : props.requestPhase === "reconnecting" ? "Synchronizing server status…"
     : requestActive ? (accepted ? "Working…" : "Preparing request…") : "Send message";
   const buildButton = (
     <Tooltip tip={actionLabel} side="top">
@@ -492,6 +493,7 @@ export function ZoeBuildPromptComposer(props: {
         type={requestActive ? "button" : "submit"}
         className={`zb-build-button ${actionButtonStyles.circle}`}
         aria-label={actionLabel}
+        aria-busy={requestActive}
         disabled={!canCancel && (props.promptLocked || requestActive || !canSubmit)}
         onClick={canCancel ? props.onCancel : undefined}
       >
@@ -505,7 +507,7 @@ export function ZoeBuildPromptComposer(props: {
   return (
     <div className="zb-composer-wrap">
       <form
-        className={`zb-prompt-composer ${composerStyles.rowComposer}${isHome ? "" : ` ${composerStyles.editorComposer}`}`}
+        className={`zb-prompt-composer ${composerStyles.rowComposer} ${isHome ? composerStyles.homeComposer : composerStyles.editorComposer}`}
         onSubmit={submitPrompt}
       >
         {feedback}

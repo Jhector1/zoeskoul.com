@@ -337,6 +337,79 @@ def renewal_compose_delta_selftest():
     print('RENEWAL_COMPOSE_SOURCE_DELTA_SELF_TEST=PASS positive=1 negative=6 NO_HOST_ACCESS=YES')
 
 
+RETAINED_BUNDLE_ENV='ZOEBUILD_RETAINED_HOSTING_BUNDLE'
+
+def reviewed_hosting_bundle(root,hosting,renewal):
+    """Package the normal source closure, or reuse the exact enrolled archive.
+
+    A recovered gateway is a separate immutable closure. Its source cannot
+    substitute for the already-enrolled renewal controller. Accept an explicit
+    local archive only for retained-gateway maintenance, and require both the
+    original archive digest and every reviewed controller file pin.
+    """
+    import stat
+    retained=renewal is not None and 'retained_gateway_sha256' in renewal
+    supplied=os.environ.get(RETAINED_BUNDLE_ENV)
+    need(not supplied or retained and hosting is None,'UPDATE_RETAINED_BUNDLE_SCOPE')
+    with tempfile.TemporaryDirectory(prefix='zb-hosting-package-') as tmp:
+        bundle=P(tmp)/'hosting.tar.gz'
+        if retained:
+            import activation,hosting_upgrade as h,renewal_coordinator as rc
+            activation.renewal_handoff_policy(renewal)
+            need(bool(supplied),'UPDATE_RETAINED_BUNDLE_REQUIRED')
+            source=P(supplied);need(source.is_absolute(),'UPDATE_RETAINED_BUNDLE_PATH')
+            fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                st=os.fstat(f.fileno());need(stat.S_ISREG(st.st_mode) and 0<st.st_size<=2097152,'UPDATE_RETAINED_BUNDLE_FILE')
+                data=f.read(2097153)
+            need(len(data)==st.st_size and sha(data)==renewal['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN')
+            bundle.write_bytes(data)
+            h.bundle_files(bundle,{'BUNDLE_SHA':renewal['bundle_sha256']},{'controller_pins':renewal['compatibility']['candidate'],'new_controller':str(rc.candidate_control(renewal))})
+            print('RETAINED_HOSTING_BUNDLE=PASS NO_CONTROLLER_REBUILD=YES',flush=True)
+        else:
+            subprocess.run([sys.executable,'-B',str(root/'package-hosting.py'),'--output',str(bundle)],check=True)
+            data=bundle.read_bytes()
+        need(sha(data)==(hosting or renewal)['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN')
+        return data
+
+
+def retained_bundle_selftest():
+    import io,tarfile
+    from unittest.mock import patch
+    import activation
+    names=('dependency_transfer.py','fenced_state.py','hosted_application_http.py','hosted_database_relay.mjs','production_database_runtime.py','production_gateway.py','production_hosted_control.py','production_route_grants.py','production_runtime.py','production_runtime_grants.py','publication_http.py','publication_runtime.py','publication_state.py','standalonePostgresRelay.ts')
+    files={'controller/'+name:name.encode() for name in names};pins={n:sha(v) for n,v in files.items()}
+    predecessor=dict(pins)
+    for name in ('production_gateway.py','production_hosted_control.py','production_route_grants.py','publication_http.py'):predecessor['controller/'+name]='0'*64
+    manifest=''.join(f'{h}  {n}\n' for n,h in sorted(pins.items())).encode()
+    files.update({'CONTROLLER.sha256':manifest,'install-hosting.sh':b'fixture'})
+    b=io.BytesIO()
+    with tarfile.open(fileobj=b,mode='w:gz') as tar:
+        for n,v in files.items():
+            member=tarfile.TarInfo(n);member.size=len(v);tar.addfile(member,io.BytesIO(v))
+    raw=b.getvalue();renewal={'bundle_sha256':sha(raw),'compose_sha256':'a'*64,'compatibility':{'schema':1,'predecessor':predecessor,'candidate':pins,'canonical_transition':'passed','old_controller_revocation_required':True,'paired_domains_require_gateway_upgrade':True},'retained_gateway_sha256':activation.RECOVERED_GATEWAY_SHA256}
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError):return
+        raise AssertionError('unreviewed retained archive accepted')
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp).resolve();source=root/'reviewed.tar.gz';source.write_bytes(raw)
+        with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:str(source)}),patch('subprocess.run',side_effect=AssertionError('retained archive must not rebuild')):
+            need(reviewed_hosting_bundle(root,None,renewal)==raw,'UPDATE_RETAINED_BUNDLE_TEST')
+            reject(lambda:reviewed_hosting_bundle(root,{'bundle_sha256':sha(raw)},None))
+            reject(lambda:reviewed_hosting_bundle(root,None,dict(renewal,bundle_sha256='f'*64)))
+            bad=copy.deepcopy(renewal);bad['compatibility']['candidate']['controller/production_gateway.py']='e'*64
+            reject(lambda:reviewed_hosting_bundle(root,None,bad))
+            source.write_bytes(raw+b'x');reject(lambda:reviewed_hosting_bundle(root,None,renewal));source.write_bytes(raw)
+            link=root/'link.tar.gz';link.symlink_to(source)
+            with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:str(link)}):reject(lambda:reviewed_hosting_bundle(root,None,renewal))
+            with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:''}):reject(lambda:reviewed_hosting_bundle(root,None,renewal))
+        def build(args,check):P(args[-1]).write_bytes(raw)
+        with patch.dict(os.environ,{RETAINED_BUNDLE_ENV:''}),patch('subprocess.run',side_effect=build) as builder:
+            need(reviewed_hosting_bundle(root,{'bundle_sha256':sha(raw)},None)==raw and builder.call_count==1,'UPDATE_NORMAL_BUNDLE_TEST')
+    print('RETAINED_HOSTING_BUNDLE_SELF_TEST=PASS (exact archive, normal source packaging, six negative cases; no host access)')
+
+
 def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None):
     import io,zipfile
     cfg=stage_arguments(revision,app,runner,migrations,policy,hosting)
@@ -368,9 +441,7 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
             renewal=(policy or {}).get('hosted_renewal')
             if (hosting is not None or renewal is not None) and (preparing or binding):
-                with tempfile.TemporaryDirectory(prefix='zb-hosting-package-') as tmp:
-                    bundle=P(tmp)/'hosting.tar.gz';subprocess.run([sys.executable,'-B',str(HERE.parent/'package-hosting.py'),'--output',str(bundle)],check=True)
-                    data=bundle.read_bytes();need(sha(data)==(hosting or renewal)['bundle_sha256'],'UPDATE_HOSTING_BUNDLE_PIN');info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
+                data=reviewed_hosting_bundle(HERE.parent,hosting,renewal);info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
             if renewal is not None and (preparing or binding):
                 import renewal_coordinator
                 data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
@@ -961,5 +1032,5 @@ def selftest():
     reject(lambda:stage_arguments(revision,reference,runner,migrations={}))
     reject(lambda:stage_arguments(revision,reference,runner,hosting={}))
     print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
-    renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
+    retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()
     print('APPLICATION_UPDATE_PREPARE_SELF_TEST=PASS (argument-driven release, accepted baseline, exact container evidence; no host access)')

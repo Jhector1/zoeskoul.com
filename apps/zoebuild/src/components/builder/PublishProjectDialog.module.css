@@ -9,3 +9,5 @@
 .address { overflow-wrap:anywhere; font-size:12px; }.steps { display:grid;gap:5px;margin:0;padding:4px 0;list-style:none; }.steps li { display:flex;align-items:center;gap:7px;color:var(--zb-muted); }.steps li[data-state="complete"] span { color:#16a34a; }.steps li[data-state="current"] { color:var(--zb-text);font-weight:600; }.steps li[data-state="current"] span { color:var(--zb-accent); }
 .footer { border-top:1px solid var(--zb-border); }.footer button { min-width:100px; }
 @keyframes appear { from {opacity:0;transform:translateY(3px)} to {opacity:1;transform:translateY(0)} } @media(prefers-reduced-motion:reduce){.dialog[open]{animation:none}}
+
+.attemptRevision { font-size:11px; }.diagnostics { color:var(--zb-muted);font-size:11px; }.diagnostics summary { cursor:pointer; }.diagnostics code { display:block;overflow-wrap:anywhere;margin-top:5px; }

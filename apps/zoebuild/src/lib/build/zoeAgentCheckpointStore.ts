@@ -1,3 +1,4 @@
+import {hasDatabaseSchemaCompletion,readDatabaseSchemaCompletion} from "./zoeDatabaseSchemaCompletion";
 import {prepareStandaloneVerificationRecovery,verificationRetryDraftDigest} from "./zoeVerificationRetryPolicy";
 import {assertSavedRepairCheckpoint} from "./zoeSavedRepairScope";
 import {assertDurablePlacementDraft,placementCheckpointRequestParts} from "./zoeDurableMediaPlacement";
@@ -43,12 +44,15 @@ function assertScope(scope:Scope) {
     throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_INVALID");
 }
 function assertState(state:ZoeAgentCheckpointState) {
+  const schemaCompletion=state&&Array.isArray(state.observations)&&Array.isArray(state.stagedEdits)?readDatabaseSchemaCompletion(state):null;
   if (!state || !Number.isSafeInteger(state.nextStep) || state.nextStep<0 || state.nextStep>ZOE_AGENT_MAX_NEXT_STEP ||
       !["working","media-pending","verification-pending","proposal-ready"].includes(state.phase) || !Array.isArray(state.stagedEdits) ||
       !Array.isArray(state.fullyReadPaths) || !Array.isArray(state.inspected) || !Array.isArray(state.observations) ||
       (state.functionalVerification!==undefined && state.functionalVerification!==true) ||
       (state.publicProgress!==undefined && state.publicProgress!==true) ||
+      (hasDatabaseSchemaCompletion(state.observations)&&!schemaCompletion) ||
       (state.shopifyDiscoveryBinding!==undefined && (state.sourceScope!==undefined || typeof state.shopifyDiscoveryBinding!=="string" || !/^[a-f0-9]{64}$/.test(state.shopifyDiscoveryBinding))) ||
+      (state.databaseSchemaBinding!==undefined && (state.sourceScope!==undefined || typeof state.databaseSchemaBinding!=="string" || !/^[a-f0-9]{64}$/.test(state.databaseSchemaBinding))) ||
       (state.shopifyApproval!==undefined && (state.shopifyApproval!==true || !state.shopifyDiscoveryBinding)) ||
       (state.shopifyMediaApproval!==undefined && (state.shopifyMediaApproval!==true || state.shopifyApproval!==true)) ||
       (state.observations.at(-1)?.action===SHOPIFY_APPROVAL_ACTION && !pendingShopifyContentApproval(state)) ||
@@ -58,8 +62,8 @@ function assertState(state:ZoeAgentCheckpointState) {
       (state.standaloneCompilerContextUserBytes!==undefined && (state.sourceScope!=="standalone-draft" || !Number.isSafeInteger(state.standaloneCompilerContextUserBytes) || state.standaloneCompilerContextUserBytes<1 || state.standaloneCompilerContextUserBytes>ZOE_EDIT_REQUEST_MAX_BYTES)) ||
       (state.browserChecks!==undefined && (state.functionalVerification!==true || !canonicalAgentBrowserChecks(state.browserChecks))) ||
       (state.browserPlanCorrections!==undefined && (!state.browserChecks || !validBrowserPlanCorrections(state.browserPlanCorrections,state.browserChecks))) ||
-      (state.functionalVerification===true && (state.phase==="proposal-ready" || (state.phase==="verification-pending" && state.verificationPurpose!=="intermediate")) && !state.browserChecks) ||
-      (state.functionalVerification===true && state.phase==="proposal-ready" && (!state.verifiedCandidate || !state.browserChecks || !exactFunctionalPass(state.verifiedCandidate,state.browserChecks))) ||
+      (state.functionalVerification===true && !schemaCompletion && (state.phase==="proposal-ready" || (state.phase==="verification-pending" && state.verificationPurpose!=="intermediate")) && !state.browserChecks) ||
+      (state.functionalVerification===true && !schemaCompletion && state.phase==="proposal-ready" && (!state.verifiedCandidate || !state.browserChecks || !exactFunctionalPass(state.verifiedCandidate,state.browserChecks))) ||
       (state.mediaReuse!==undefined && state.mediaReuse!==true) ||
       (state.mediaOptimization!==undefined && (state.mediaOptimization!==true || state.mediaReuse!==true || state.mediaGeneration!==undefined)) ||
       (state.mediaGeneration!==undefined && (state.mediaGeneration!==true || state.mediaReuse!==true)) ||
@@ -252,6 +256,7 @@ export function createPrismaZoeAgentCheckpointStore(input:Readonly<{
           previousVerification.functionalVerification!==state.functionalVerification ||
           previousVerification.publicProgress!==state.publicProgress ||
           previousVerification.shopifyDiscoveryBinding!==state.shopifyDiscoveryBinding ||
+          previousVerification.databaseSchemaBinding!==state.databaseSchemaBinding ||
           previousVerification.shopifyApproval!==state.shopifyApproval ||
           previousVerification.shopifyMediaApproval!==state.shopifyMediaApproval ||
           previousVerification.sourceScope!==state.sourceScope ||

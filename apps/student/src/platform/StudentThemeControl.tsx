@@ -2,16 +2,7 @@ import {
   Moon,
   Sun,
 } from "lucide-react";
-import {
-  useTheme,
-} from "next-themes";
-import {
-  useEffect,
-  useState,
-} from "react";
-import {
-  useAppPreferences,
-} from "@zoeskoul/preferences/react";
+import {useAppPreferences,useResolvedAppTheme} from "@zoeskoul/preferences/react";
 
 const choices = [
   {
@@ -27,25 +18,8 @@ const choices = [
 ] as const;
 
 export function StudentThemeControl() {
-  const {
-    theme,
-    setTheme,
-  } = useTheme();
-  const { updatePreferences } = useAppPreferences();
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  if (!mounted) {
-    return (
-      <div
-        className="h-9 w-[10.5rem] rounded-lg border border-neutral-200 bg-white/70 dark:border-white/10 dark:bg-white/[0.04]"
-        aria-hidden="true"
-      />
-    );
-  }
+  const theme=useResolvedAppTheme();
+  const {updatePreferences}=useAppPreferences();
 
   return (
     <div
@@ -69,7 +43,6 @@ export function StudentThemeControl() {
                 : "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[11px] font-medium text-neutral-600 hover:bg-neutral-100 dark:text-white/65 dark:hover:bg-white/[0.08]"
             }
             onClick={() => {
-              setTheme(choice.value);
               void updatePreferences({
                 theme: choice.value,
               }).catch(() => undefined);

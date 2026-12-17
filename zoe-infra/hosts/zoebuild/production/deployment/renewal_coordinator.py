@@ -128,6 +128,15 @@ def candidate_control(policy):return controller_path(policy['compatibility']['ca
 def predecessor_control(policy):return controller_path(policy['compatibility']['predecessor'])
 
 
+def retained_gateway_pins(policy):
+    if 'retained_gateway_sha256' not in policy:return None
+    pin=policy['retained_gateway_sha256'];need(pin==a.RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
+    return {**policy['compatibility']['candidate'],'controller/production_gateway.py':pin}
+
+def retained_gateway_control(policy):
+    pins=retained_gateway_pins(policy)
+    return controller_path(pins) if pins is not None else candidate_control(policy)
+
 def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None):
     """Read-only retention of the enrolled canonical controller and owner.
 
@@ -139,9 +148,13 @@ def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None):
     need(owner.marker()==b'independent\n','RENEWAL_RETAINED_OWNER')
     new=candidate_control(policy);old=predecessor_control(policy);current=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
     need(old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
+    retained=retained_gateway_pins(policy)
+    if retained is not None:
+        need(reviewed_gateway is None,'RENEWAL_RETAINED_GATEWAY_POLICY_SCOPE')
+        reviewed_gateway=retained
     if reviewed_gateway is None:need(current in (old,new),'RENEWAL_RETAINED_GATEWAY_PATH')
     else:
-        pins=reviewed_gateway;pin=globals().get('RECOVERY_GATEWAY_SHA256');need(pin is not None and pins=={**policy['compatibility']['candidate'],'controller/production_gateway.py':pin},'RENEWAL_RECOVERED_GATEWAY_AUTHORITY');need(current==controller_path(pins) and current not in (old,new) and hosting.old_controller_pins(current)==pins and stat.S_IMODE(hosting.safe_file(current/control.CONTROL,(0,)).st_mode)==0o600,'RENEWAL_RECOVERED_GATEWAY_PINS')
+        pins=reviewed_gateway;pin=a.RECOVERED_GATEWAY_SHA256 if retained is not None else globals().get('RECOVERY_GATEWAY_SHA256');need(pin is not None and pins=={**policy['compatibility']['candidate'],'controller/production_gateway.py':pin},'RENEWAL_RECOVERED_GATEWAY_AUTHORITY');need(current==controller_path(pins) and current not in (old,new) and hosting.old_controller_pins(current)==pins and stat.S_IMODE(hosting.safe_file(current/control.CONTROL,(0,)).st_mode)==0o600,'RENEWAL_RECOVERED_GATEWAY_PINS')
     need(not os.path.lexists(gateway.TEMP_UNIT),'GATEWAY_TRANSITION_PRIOR_ATTEMPT_REVIEW')
     need(stat.S_IMODE(hosting.safe_file(old/control.CONTROL,(0,)).st_mode)==0o600 and stat.S_IMODE(hosting.safe_file(new/control.CONTROL,(0,)).st_mode)==0o644,'RENEWAL_RETAINED_CONTROL_MODE')
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID')
@@ -178,14 +191,16 @@ def infra_preparation(c,m,cfg):
     if owner.marker()==b'independent\n':
         need(policy is not None,'RENEWAL_RETAINED_POLICY_REQUIRED')
         result={'retained_hosting':existing_infra(c,m,cfg),'renewal_retained_infra':True}
-    else:result={'retained_hosting':hosting.retained_platform_snapshot(c,m,verify=True)}
+    else:
+        need(policy is None or retained_gateway_pins(policy) is None,'RENEWAL_RETAINED_GATEWAY_REQUIRES_INDEPENDENT_OWNER')
+        result={'retained_hosting':hosting.retained_platform_snapshot(c,m,verify=True)}
     expected=result['retained_hosting']
     if policy:
         need(bool(expected.get('active')),'GATEWAY_OCCUPIED_SCOPE')
         if expected['controller']==str(predecessor_control(policy)):
             if not result.get('renewal_retained_infra'):initial_key_preflight(c,m,expected,policy)
             result['gateway_transition_preflight']=gateway.preflight(c,m,expected)
-        else:need(expected['controller']==str(candidate_control(policy)) and result.get('renewal_retained_infra') is True,'GATEWAY_PREPARED_CONTROLLER')
+        else:need(expected['controller']==str(retained_gateway_control(policy)) and result.get('renewal_retained_infra') is True,'GATEWAY_PREPARED_CONTROLLER')
     return result
 
 

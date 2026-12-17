@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import StripeConnectionPanel from "./StripeConnectionPanel";
+import manageStyles from "./SiteSettingsWorkspacePanel.module.css";
 import directoryStyles from "@/components/builder/ProviderDirectory.module.css";
 import ShopifyConnectionPanel from "./ShopifyConnectionPanel";
 import ProviderDirectory, { type ProviderDirectoryEntry, type ProviderDirectoryStatus } from "@/components/builder/ProviderDirectory";
@@ -100,7 +101,7 @@ function providerLabel(
 
   if (
     providerId ===
-    "zoebuild-native"
+    "zoebuild-native" || providerId === "zoestore"
   ) {
     return "Zoé Store";
   }
@@ -125,6 +126,8 @@ export default function CommerceWorkspacePanel(
       null;
     section?: "commerce" | "payments";
     onNavigate?: () => void;
+    directory?: boolean;
+    onIntegrations?:()=>void;
   },
 ) {
   const [
@@ -403,6 +406,23 @@ export default function CommerceWorkspacePanel(
       return { provider, status, note };
     });
 
+  if (openedProvider === null && !props.directory) {
+    const capability=paymentsOnly?"payments":"catalog";
+    return <div className={`zb-commerce-workspace ${directoryStyles.overview}`}>
+      <h2>{paymentsOnly?"Payments":"Store & commerce"}</h2>
+      {configurationErrorPanel}
+      {!currentConfiguration&&!configurationError?<p role="status">Checking current configuration…</p>:null}
+      {currentConfiguration?(["test","live"] as const).map(environment=>{
+        const route=currentConfiguration.store.routes.find(r=>r.capability===capability&&r.environment===environment);
+        const provider=route?.provider??(paymentsOnly?"stripe":"zoebuild-native");
+        const id=provider==="zoestore"?"zoebuild-native":provider;
+        const card=providerCards.find(c=>c.provider.id===id);
+        return <div className={manageStyles.resourceRow} key={environment}><div><strong>{providerLabel(providers,provider)}</strong><p>{environment==="test"?"Development":"Production"} · {route?.connected===true?"Route connected":route?"Route not connected":"No explicit route"}</p></div><button type="button" className={manageStyles.control} disabled={!card||card.status==="unavailable"||card.status==="checking"} onClick={()=>{setOpenedProvider(id);props.onNavigate?.();}}>{route?"Manage":"Configure"}</button></div>;
+      }):null}
+      {props.onIntegrations?<button type="button" className={manageStyles.control} onClick={props.onIntegrations}>View integrations</button>:null}
+    </div>;
+  }
+
   if (openedProvider === null) {
     return (
       <div className={`zb-commerce-workspace ${directoryStyles.overview}`}>
@@ -414,6 +434,7 @@ export default function CommerceWorkspacePanel(
           </div>
         ) : null}
         <ProviderDirectory
+          compact
           title={paymentsOnly ? "Payments" : "Store & commerce"}
           description={paymentsOnly
             ? "Choose payment connections for this project. Test and live credentials are kept separate."
@@ -432,7 +453,7 @@ export default function CommerceWorkspacePanel(
         className={directoryStyles.backButton}
         onClick={() => { setOpenedProvider(null); props.onNavigate?.(); }}
       >
-        ← All {paymentsOnly ? "payment" : "commerce"} providers
+        {props.directory?`← All ${paymentsOnly ? "payment" : "commerce"} providers`:"← Current configuration"}
       </button>
       <div className="zb-commerce-heading">
         <div>

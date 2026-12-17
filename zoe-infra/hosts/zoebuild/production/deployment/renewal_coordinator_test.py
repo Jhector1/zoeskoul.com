@@ -91,6 +91,33 @@ class Coordinator(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'REQUEST_SCOPE'):r.validate_request({**q,'mode':'initial'},scope,expected,'retained')
             with self.assertRaisesRegex(RuntimeError,'PEER_MODE'):r.initial_request(scope,'a'*64,PUBLIC,'b'*64,1,'invalid')
 
+    def test_recovered_gateway_retained_without_replacement(self):
+        from types import SimpleNamespace as NS
+        from renewal_control_transition_test import ORIGINAL,OLD
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp).resolve();(home/'.ssh').mkdir();auth=home/'.ssh/authorized_keys';c=Mock()
+            predecessor={'controller/production_hosted_control.py':'a'*64,'controller/production_gateway.py':'b'*64}
+            candidate={'controller/production_hosted_control.py':'c'*64,'controller/production_gateway.py':'d'*64}
+            policy={'compatibility':{'predecessor':predecessor,'candidate':candidate},'retained_gateway_sha256':r.a.RECOVERED_GATEWAY_SHA256}
+            new=r.candidate_control(policy);recovered=r.retained_gateway_control(policy);recovered_pins=r.retained_gateway_pins(policy)
+            raw=r.control.candidate_keys(ORIGINAL,OLD,str(new),PUBLIC);auth.write_bytes(raw)
+            expected={'active':{'fixture':{}},'configSha256':{str(auth):r.sha(raw)},'controller':str(recovered),'controllerPins':recovered_pins}
+            pins={Path(OLD):predecessor,new:candidate,recovered:recovered_pins}
+            def safe(path,*args):return NS(st_mode=0o644 if path==new/r.control.CONTROL else 0o600)
+            c.out.return_value=str(recovered)
+            with patch.object(r,'settings',return_value=policy),patch.object(r,'predecessor_control',return_value=Path(OLD)),patch.object(r.owner,'marker',return_value=b'independent\n') as marker,patch.object(r.hosting,'old_controller_pins',side_effect=lambda p:pins[p]),patch.object(r.hosting,'safe_file',side_effect=safe),patch.object(r.a,'rootless',return_value=(NS(pw_dir=str(home),pw_uid=123),[])),patch.object(r.hosting,'retained_platform_snapshot',return_value=expected) as snap,patch.object(r.control,'fresh_grants') as fresh,patch.object(r.gateway,'preflight') as transition:
+                m={'HOSTING_UID':123};self.assertEqual(r.infra_preparation(c,m,{}),{'retained_hosting':expected,'renewal_retained_infra':True})
+                self.assertEqual(snap.call_args.kwargs['additional_control'],new);self.assertEqual(fresh.call_args.args[1],new);transition.assert_not_called()
+                self.assertEqual(r.existing_infra(c,m,{},expected,PUBLIC),expected)
+                c.out.return_value=str(new)
+                with self.assertRaisesRegex(RuntimeError,'RECOVERED_GATEWAY_PINS'):r.existing_infra(c,m,{})
+                c.out.return_value=str(recovered);pins[recovered]=candidate
+                with self.assertRaisesRegex(RuntimeError,'RECOVERED_GATEWAY_PINS'):r.existing_infra(c,m,{})
+                pins[recovered]=recovered_pins;marker.return_value=b'worker\n'
+                with self.assertRaisesRegex(RuntimeError,'REQUIRES_INDEPENDENT_OWNER'):r.infra_preparation(c,m,{})
+                self.assertEqual(auth.read_bytes(),raw)
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_GATEWAY_PIN'):r.retained_gateway_pins({**policy,'retained_gateway_sha256':'0'*64})
+
     def test_retained_infra_is_exact_and_read_only(self):
         from types import SimpleNamespace as NS
         from renewal_control_transition_test import ORIGINAL,OLD,key

@@ -638,6 +638,21 @@ def need(ok,msg):
 def safe(p,directory=False):
     st=p.lstat();need(st.st_uid==0 and not st.st_mode&0o077 and (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)),'EXECUTOR_STATUS_UNSAFE_PATH')
 
+# Match routine_verify_package's reviewed module inventory, including the
+# immutable hosting and renewal attachments. The bound routine_context below
+# independently checks their policy hashes and the host/receipt identity.
+def verify_bound_package(code,tool,prefix):
+    package=code/'package.zip';safe(package);raw=package.read_bytes()
+    need(0<len(raw)<=2097152 and hashlib.sha256(raw).hexdigest()==tool,prefix+'_PACKAGE_DIGEST')
+    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'}
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
+        if 'renewal-compose.yml' in z.namelist():
+            need('hosting.tar.gz' in names,prefix+'_PACKAGE_INVENTORY')
+            names.add('renewal-compose.yml')
+        need(len(z.namelist())==len(names) and set(z.namelist())==names and set(p.name for p in code.iterdir())==names|{'package.zip'},prefix+'_PACKAGE_INVENTORY')
+        for n in names:safe(code/n);need((code/n).read_bytes()==z.read(n),prefix+'_PACKAGE_MODULE')
+
 def executor_row(row):
     ident=row['Id'];state=row['State'];labels=row['Config'].get('Labels') or {}
     need(re.fullmatch('[a-f0-9]{64}',ident) and re.fullmatch('sha256:[a-f0-9]{64}',row['Image']),'EXECUTOR_STATUS_CONTAINER_IDENTITY')
@@ -658,11 +673,7 @@ def main(rid,tool):
     need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',tool),'EXECUTOR_STATUS_SCOPE')
     base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
     for p in (base,base/'runs',d,code):safe(p,True)
-    package=code/'package.zip';safe(package);raw=package.read_bytes()
-    need(len(raw)<=2097152 and hashlib.sha256(raw).hexdigest()==tool,'EXECUTOR_STATUS_PACKAGE_DIGEST')
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        names=z.namelist();need(len(names)==len(set(names)) and 'application_update_activation.py' in names and all(re.fullmatch('[a-z_]+[.]py',n) for n in names) and set(p.name for p in code.iterdir())==set(names)|{'package.zip'},'EXECUTOR_STATUS_PACKAGE_INVENTORY')
-        for n in names:safe(code/n);need((code/n).read_bytes()==z.read(n),'EXECUTOR_STATUS_PACKAGE_MODULE')
+    verify_bound_package(code,tool,'EXECUTOR_STATUS')
     sys.path.insert(0,str(code))
     import application_update_activation as act,application_update as app,deploy as engine,activation as a,checks as c,runner_admission as admission
     directory,m,cfg,pins,role,scope,doc=act.routine_context()
@@ -700,6 +711,54 @@ def executor_status_local(m,cfg,pins,tool):
     print('ROUTINE_ID='+scope['run_id'],flush=True)
     ssh(m,'infra','sudo /usr/bin/python3 -I -B -c '+shlex.quote(EXECUTOR_STATUS_SOURCE)+' '+shlex.quote(scope['run_id'])+' '+shlex.quote(tool))
     print('ACTIVATION_AUTHORIZED=NO',flush=True)
+
+def bound_diagnostic_package_selftest():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    import application_update as app
+    sources=(EXECUTOR_STATUS_SOURCE,GENERATION_STATUS_SOURCE,RUNTIME_RECOVERY_SOURCE)
+    original_lstat=P.lstat
+    def fixture_lstat(path):
+        st=original_lstat(path)
+        return SimpleNamespace(st_uid=0,st_mode=st.st_mode)
+    def reject(verify,code,digest,expected):
+        try:verify(code,digest,'FIXTURE')
+        except RuntimeError as e:require(str(e)==expected,'DIAGNOSTIC_WRONG_REJECTION:'+str(e))
+        else:raise RuntimeError('DIAGNOSTIC_INVALID_PACKAGE_ACCEPTED')
+    def fixture(code,names):
+        code.mkdir(mode=0o700)
+        with zipfile.ZipFile(code/'package.zip','w',zipfile.ZIP_DEFLATED) as z:
+            for n in names:
+                data=('fixture:'+n).encode();z.writestr(n,data)
+                (code/n).write_bytes(data);(code/n).chmod(0o600)
+        (code/'package.zip').chmod(0o600)
+        return sha((code/'package.zip').read_bytes())
+    for i,source in enumerate(sources):
+        env={'__name__':'fixture'};exec(compile(source,'bound-diagnostic-package','exec'),env)
+        verify=env['verify_bound_package'];base=tuple(app.PREPARE_MODULES)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=P(tmp)
+            with patch.object(P,'lstat',fixture_lstat):
+                for j,extras in enumerate(((),('hosting.tar.gz',),('hosting.tar.gz','renewal-compose.yml'))):
+                    code=root/('valid-'+str(j));digest=fixture(code,base+extras);verify(code,digest,'FIXTURE')
+                reject(verify,code,'0'*64,'FIXTURE_PACKAGE_DIGEST')
+                extra=code/'extra.py';extra.write_text('unreviewed');extra.chmod(0o600)
+                reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY');extra.unlink()
+                target=code/'hosting.tar.gz';original=target.read_bytes();target.write_bytes(b'tampered')
+                reject(verify,code,digest,'FIXTURE_PACKAGE_MODULE');target.write_bytes(original)
+                target.chmod(0o644);reject(verify,code,digest,'EXECUTOR_STATUS_UNSAFE_PATH');target.chmod(0o600)
+                target.unlink();target.symlink_to(code/'renewal-compose.yml')
+                reject(verify,code,digest,'EXECUTOR_STATUS_UNSAFE_PATH');target.unlink();target.write_bytes(original);target.chmod(0o600)
+                code=root/'unexpected';digest=fixture(code,base+('extra.py',));reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
+                code=root/'missing';digest=fixture(code,base[:-1]);reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
+                code=root/'invalid-renewal';digest=fixture(code,base+('renewal-compose.yml',));reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY')
+                code=root/'duplicate';digest=fixture(code,base)
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore',UserWarning)
+                    with zipfile.ZipFile(code/'package.zip','a') as z:z.writestr(base[0],b'duplicate')
+                reject(verify,code,sha((code/'package.zip').read_bytes()),'FIXTURE_PACKAGE_INVENTORY')
+    print('BOUND_DIAGNOSTIC_PACKAGE_SELF_TEST=PASS (3 consumers; exact modules and renewal attachments; digest, tamper, extra, missing, duplicate, symlink and permission rejection; no host access)')
 
 def executor_status_selftest():
     from unittest.mock import patch
@@ -904,6 +963,11 @@ def review_custom_domain_secret(raw,request=None):
 
 def media_provision_local(m,path,kind="r2"):
     import activation as a
+    if kind=='database-browser':
+        require(path is None,'DATABASE_BROWSER_HOST_ENROLLMENT_ONLY')
+        source=P(a.__file__).read_text()
+        loader="import sys\nns={'__name__':'database_browser_enrollment'}\nexec(compile("+repr(source)+",'database-browser-enrollment','exec'),ns)\ntry:ns['enroll_database_browser'](*sys.argv[1:])\nexcept Exception as e:\n print('DATABASE_BROWSER_ENROLLMENT_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)"
+        ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+shlex.quote(m['HOSTS']['web'][1]));return
     require(path is not None,'MEDIA_SECRET_FILE_REQUIRED')
     raw=a.read_media_secret(P(path).expanduser(),os.getuid(),kind)
     if kind=='custom-domain':review_custom_domain_secret(raw)
@@ -929,6 +993,13 @@ def media_provision_selftest():
     import activation as a
     from unittest.mock import patch
     m=manifest(HERE/'release-v1.json');raw=a.canonical({'accountId':'1'*32,'bucket':'fixture-media','accessKeyId':'2'*32,'secretAccessKey':'3'*64})
+    with patch(__name__+'.ssh') as remote,patch('subprocess.run') as transfer:
+        media_provision_local(m,None,'database-browser');remote.assert_called_once();assert not transfer.called
+        args=remote.call_args.args;assert args[1]=='web' and args[2].startswith('sudo /usr/bin/python3 -I -B -c ') and 'enroll_database_browser' in args[2]
+        try:media_provision_local(m,'/unsafe/local/credential','database-browser')
+        except RuntimeError:pass
+        else:raise AssertionError('DATABASE_BROWSER_LOCAL_CREDENTIAL_ACCEPTED')
+        assert remote.call_count==1
     with tempfile.TemporaryDirectory() as td:
         p=P(td)/'secret.json';p.write_bytes(raw);p.chmod(0o600);calls=[]
         def remote(m,role,cmd,tty=True):
@@ -1052,11 +1123,7 @@ def main(rid,tool,project=''):
     need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',tool),'GENERATION_STATUS_SCOPE')
     base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
     for p in (base,base/'runs',d,code):safe(p,True)
-    package=code/'package.zip';safe(package);raw=package.read_bytes()
-    need(len(raw)<=2097152 and hashlib.sha256(raw).hexdigest()==tool,'GENERATION_STATUS_PACKAGE_DIGEST')
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        names=z.namelist();need(len(names)==len(set(names)) and 'application_update_activation.py' in names and all(re.fullmatch('[a-z_]+[.]py',n) for n in names) and set(p.name for p in code.iterdir())==set(names)|{'package.zip'},'GENERATION_STATUS_PACKAGE_INVENTORY')
-        for n in names:safe(code/n);need((code/n).read_bytes()==z.read(n),'GENERATION_STATUS_PACKAGE_MODULE')
+    verify_bound_package(code,tool,'GENERATION_STATUS')
     sys.path.insert(0,str(code))
     import application_update_activation as act,deploy as engine,cutover_coordinator as co,checks as c,migration_authority as authority
     directory,m,cfg,pins,role,scope,doc=act.routine_context()
@@ -1285,11 +1352,7 @@ def main(rid,tool,run_id,revision,original_sha,script_sha,encoded):
     script=base64.b64decode(encoded,validate=True);need(len(script)<60000 and hashlib.sha256(script).hexdigest()==script_sha,'RUNTIME_RECOVERY_PAYLOAD')
     base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
     for p in (base,base/'runs',d,code):safe(p,True)
-    package=code/'package.zip';safe(package);raw=package.read_bytes()
-    need(len(raw)<=2097152 and hashlib.sha256(raw).hexdigest()==tool,'RUNTIME_RECOVERY_PACKAGE_DIGEST')
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        names=z.namelist();need(len(names)==len(set(names)) and 'application_update_activation.py' in names and all(re.fullmatch('[a-z_]+[.]py',n) for n in names) and set(p.name for p in code.iterdir())==set(names)|{'package.zip'},'RUNTIME_RECOVERY_PACKAGE_INVENTORY')
-        for n in names:safe(code/n);need((code/n).read_bytes()==z.read(n),'RUNTIME_RECOVERY_PACKAGE_MODULE')
+    verify_bound_package(code,tool,'RUNTIME_RECOVERY')
     sys.path.insert(0,str(code))
     import application_update_activation as act,deploy as engine,cutover_coordinator as co,checks as c,migration_authority as authority
     directory,m,cfg,pins,role,scope,doc=act.routine_context()
@@ -1530,7 +1593,7 @@ def selftest():
     import migration_key_configuration, initial_journal_migration, baseline_inventory
     import v1_release_plan
     v1_release_plan.selftest();baseline_inventory.selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
-    initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();routine_forward_recovery.selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
+    initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();bound_diagnostic_package_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();routine_forward_recovery.selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
     m=manifest(HERE/'release-v1.json');c.configure(m);c.selftest();c.profile_self_test();catalog.selftest();subprocess.run([sys.executable,'-B',str(retention_source()),'--self-test'],check=True)
     with tempfile.TemporaryDirectory() as work:
         p=P(work)/'state.json';s={'phases':{}};phase(s,p,'success',lambda:'proof');require(read(p)['phases']['success']['status']=='passed','JOURNAL_SUCCESS')
@@ -1603,7 +1666,7 @@ def main():
         require(n.confirm_shared_sudo_window==(n.operation in ('configure','remove')),'OPERATOR_POLICY_EXPLICIT_CONFIRMATION_REQUIRED')
         require(n.operation not in ('configure','remove') or operator_sudo_mode() in ('auto','interactive'),'OPERATOR_POLICY_INTERACTIVE_SUDO_REQUIRED')
         operator_auth(manifest(n.manifest.resolve()),n.operation);return
-    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish','custom-domain'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
+    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish','custom-domain','database-browser'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision' and n.media_secret_kind!='database-browser') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
     migration_actions=('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile')
     require(n.migration_plan is None or n.action in migration_actions and n.app_image is not None and n.runner_image is None,'MIGRATION_PLAN_COMMAND_SCOPE')
     require(n.confirm_platform_migrations==(n.action=='update-activate' and n.migration_plan is not None),'EXPLICIT_PLATFORM_MIGRATION_CONFIRMATION_REQUIRED_FOR_ACTIVATION_ONLY')

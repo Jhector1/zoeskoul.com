@@ -8,9 +8,9 @@ function fixture(){
   type Secret={id:string;buildProjectId:string;algorithm:string;keyVersion:number;iv:Uint8Array;authTag:Uint8Array;ciphertext:Uint8Array};
   type Resource={id:string;status:string;config:Record<string,unknown>;secretRef:string;providerRef:string;buildProjectId:string};
   let state:{secrets:Secret[];resources:Resource[]}={secrets:[],resources:[]};
-  let guard=true,productionGuard=true,owner=true,saved=true,failCreate=false;
+  let guard=true,productionGuard=true,owner=true,saved=true,failCreate=false,committed=true,current=true;const queries:string[]=[];
   function txFor(draft:typeof state){return {
-    $queryRaw:async (parts:TemplateStringsArray,...args:unknown[])=>parts.join("").includes("_prisma_migrations")?[{ok:guard && (args[0]!=="20261211223000_zoebuild_production_database_journal"||productionGuard)}]:parts.join("").includes("CodeProjectRevision")?[{ok:saved}]:owner?[{id:scope.projectId}]:[],
+    $queryRaw:async (parts:TemplateStringsArray,...args:unknown[])=>{const sql=parts.join("");queries.push(sql);return sql.includes("_prisma_migrations")?[{ok:guard && (args[0]!=="20261211223000_zoebuild_production_database_journal"||productionGuard)}]:sql.includes("CodeProjectRevision")?[{ok:saved}]:sql.includes("BuildHostedActivation")?owner&&committed?[{id:scope.projectId}]:[]:owner&&(!sql.includes("currentVersion")||current)?[{id:scope.projectId}]:[];},
     buildSecret:{create:async ({data}:{data:Secret})=>{draft.secrets.push(data);return {id:data.id};},findFirst:async ({where}:{where:{id:string;buildProjectId:string}})=>draft.secrets.find(x=>x.id===where.id&&x.buildProjectId===where.buildProjectId)??null},
     buildResource:{findMany:async ({where}:{where:{config:{equals:string}}})=>draft.resources.filter(r=>r.config.environment===where.config.equals),findFirst:async ({where}:{where:{config:{equals:string};id:string}})=>draft.resources.find(r=>r.config.environment===where.config.equals&&r.id===where.id)??null,create:async ({data}:{data:Omit<Resource,"id">})=>{if(failCreate)throw Error("fixture failure");const r={...data,id:draft.resources.length?`resource_${draft.resources.length+1}`:"resource_a"};draft.resources.push(r);return r;},updateMany:async({where}:{where:{id:string}})=>{draft.resources.find(r=>r.id===where.id)!.status="ready";return {count:1};}},
   };}
@@ -18,7 +18,7 @@ function fixture(){
   const masterKey=Buffer.alloc(32,7);
   const journal=createStandaloneDatabaseJournal(client,masterKey);
   const vault=()=>createBuildSecretStore({prisma:txFor(state) as unknown as PrismaClient,masterKey});
-  return {client,journal,vault,resolver:createStandaloneDatabaseCredentialResolver(client,masterKey),state:()=>state,denyGuard:()=>{guard=false;},denyProductionGuard:()=>{productionGuard=false;},denySaved:()=>{saved=false;},denyOwner:()=>{owner=false;},failCreate:()=>{failCreate=true;}};
+  return {client,journal,vault,resolver:createStandaloneDatabaseCredentialResolver(client,masterKey),state:()=>state,denyGuard:()=>{guard=false;},denyProductionGuard:()=>{productionGuard=false;},denySaved:()=>{saved=false;},denyOwner:()=>{owner=false;},failCreate:()=>{failCreate=true;},advanceEditor:()=>{current=false;},denyCommitted:()=>{committed=false;},queries};
 }
 describe("standalone database durable journal",()=>{
   it("uses existing encrypted vault, separate credentials, and safe metadata",async()=>{
@@ -87,4 +87,25 @@ describe("dedicated production runtime vault handoff",()=>{
  it("rejects a mismatched allocation and denied authority before handoff",async()=>{const f=await ready();let count=0;const consume=async()=>{count++;};await expect(f.resolver.withProductionRuntimeCredential({...f.input,allocationId:"0".repeat(32)},consume)).rejects.toMatchObject({code:"APP_DATABASE_BINDING_UNAVAILABLE"});await expect(f.resolver.withProductionRuntimeCredential({...f.input,authorize:async()=>false},consume)).rejects.toMatchObject({code:"APP_DATABASE_ADMISSION_DENIED"});expect(count).toBe(0);});
  it("rechecks authority after the final journal read",async()=>{const f=await ready();let checks=0,count=0;await expect(f.resolver.withProductionRuntimeCredential({...f.input,authorize:async()=>++checks<3},async()=>{count++;})).rejects.toMatchObject({code:"APP_DATABASE_ADMISSION_DENIED"});expect(checks).toBe(3);expect(count).toBe(0);});
  it("redacts a failed production consumer",async()=>{const f=await ready();await expect(f.resolver.withProductionRuntimeCredential(f.input,async c=>{throw Error(c.password);})).rejects.toMatchObject({code:"APP_DATABASE_EXECUTOR_UNAVAILABLE",message:"APP_DATABASE_EXECUTOR_UNAVAILABLE"});});
+});
+
+
+describe("committed production browser credential handoff",()=>{
+ async function ready(){const f=fixture(),production={...scope,environment:"production" as const},plan=createAppDatabasePlan(scope.projectId,"production");const a=await f.journal.begin(production,plan,fence);await f.journal.finish(production,a.entry,fence);return {...f,plan,input:{scope:production,fence,resourceId:a.entry.resourceId,allocationId:plan.allocationId,authorize:async()=>true,selection:{operationId:"operation-a",deploymentId:"deployment-a",generation:"2",activationToken:"2026-12-16T00:00:00.000000+00:00"}}};}
+ it("allows an older committed revision without weakening ordinary production deployment admission",async()=>{
+  const f=await ready();f.advanceEditor();
+  await expect(f.resolver.withProductionRuntimeCredential(f.input,async()=>true)).rejects.toMatchObject({code:"APP_DATABASE_SCOPE_STALE"});
+  expect(await f.resolver.withCommittedProductionBrowserCredential(f.input,async c=>{expect(c.username).toBe(f.plan.runtimeRole);expect(c.password).toBe(f.plan.runtimePassword);return true;})).toBe(true);
+  const reads=f.queries.filter(q=>q.includes("BuildHostedActivation"));expect(reads).toHaveLength(2);for(const sql of reads){expect(sql).not.toContain("currentVersion");expect(sql).toContain("pending.\"supersededBy\" IS NULL");expect(sql).toContain("FOR UPDATE OF b,c,a");}
+ });
+ it("denies a noncommitted or deleted saved revision, stale allocation and revoked grant",async()=>{
+  const consume=async()=>{throw Error("UNEXPECTED_CONSUMER");};
+  const f=await ready();f.denyCommitted();await expect(f.resolver.withCommittedProductionBrowserCredential(f.input,consume)).rejects.toMatchObject({code:"APP_DATABASE_SCOPE_STALE"});
+  const g=await ready();g.denySaved();await expect(g.resolver.withCommittedProductionBrowserCredential(g.input,consume)).rejects.toMatchObject({code:"APP_DATABASE_SCOPE_STALE"});
+  const k=await ready();await expect(k.resolver.withCommittedProductionBrowserCredential({...k.input,allocationId:"0".repeat(32)},consume)).rejects.toMatchObject({code:"APP_DATABASE_BINDING_UNAVAILABLE"});
+  let checks=0;await expect(k.resolver.withCommittedProductionBrowserCredential({...k.input,authorize:async()=>++checks<3},consume)).rejects.toMatchObject({code:"APP_DATABASE_ADMISSION_DENIED"});
+ });
+ it("rechecks the selection after credential resolution",async()=>{
+  const f=await ready();let checks=0;await expect(f.resolver.withCommittedProductionBrowserCredential({...f.input,authorize:async()=>{if(++checks===2)f.denyCommitted();return true;}},async()=>true)).rejects.toMatchObject({code:"APP_DATABASE_SCOPE_STALE"});
+ });
 });

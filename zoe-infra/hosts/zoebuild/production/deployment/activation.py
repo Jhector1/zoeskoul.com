@@ -72,10 +72,15 @@ DOMAIN_FILE='zoebuild-custom-domain.json'
 DOMAIN_HOST=MEDIA_ROOT/DOMAIN_FILE
 DOMAIN_TARGET='/home/node/.zoeskoul/secrets/'+DOMAIN_FILE
 DOMAIN_SERVICES=('zoebuild',)
-SECRET_KINDS=('r2','gemini','publish','custom-domain')
+DATABASE_BROWSER_FILE='zoebuild-database-browser.json'
+DATABASE_BROWSER_HOST=MEDIA_ROOT/DATABASE_BROWSER_FILE
+DATABASE_BROWSER_TARGET='/home/node/.zoeskoul/secrets/'+DATABASE_BROWSER_FILE
+DATABASE_BROWSER_SERVICES=('zoebuild','zoebuild-private-authority')
+SECRET_KINDS=('r2','gemini','publish','custom-domain','database-browser')
 
 def secret_fields(kind):
     need(kind in SECRET_KINDS,'MEDIA_SECRET_KIND')
+    if kind=='database-browser':return {'secret':r'[a-f0-9]{64}','url':r'https://[0-9.]+:33004/api/internal/build/preview-source-authority','caB64':r'[A-Za-z0-9+/]+={0,2}'}
     if kind=='custom-domain':return {'zoneId':r'[a-f0-9]{32}','apiToken':r'[A-Za-z0-9._-]{20,512}'}
     return MEDIA_FIELDS if kind in ('r2','publish') else {'apiKey':r'[A-Za-z0-9_.-]{20,512}'}
 MEDIA_FIELDS={'accountId':r'[0-9a-f]{32}','bucket':r'[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])','accessKeyId':r'[A-Za-z0-9]{16,128}','secretAccessKey':r'[A-Za-z0-9+/=_-]{16,256}'}
@@ -91,7 +96,21 @@ def media_config(raw,kind="r2"):
     try:v=json.loads(raw,object_pairs_hook=unique)
     except (ValueError,UnicodeError):raise RuntimeError('MEDIA_SECRET_INVALID') from None
     need(isinstance(v,dict) and set(v)==set(fields) and all(isinstance(v[k],str) and re.fullmatch(p,v[k]) for k,p in fields.items()),'MEDIA_SECRET_INVALID')
+    if kind=='database-browser':
+        import base64,ssl
+        ip=urllib.parse.urlsplit(v['url']).hostname
+        need(private_browser_address(ip),'DATABASE_BROWSER_PRIVATE_ADDRESS')
+        try:
+            ca=base64.b64decode(v['caB64'],validate=True)
+            need(base64.b64encode(ca).decode()==v['caB64'] and ca.count(b'-----BEGIN CERTIFICATE-----')==1 and b'PRIVATE KEY' not in ca,'DATABASE_BROWSER_CA')
+            ssl.create_default_context(cadata=ca.decode('ascii'))
+        except (ValueError,UnicodeError,ssl.SSLError):raise RuntimeError('DATABASE_BROWSER_CA') from None
     return v
+
+def private_browser_address(ip):
+    try:a=ipaddress.IPv4Address(ip)
+    except (ValueError,TypeError):return False
+    return str(a)==ip and any(a in ipaddress.IPv4Network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
 
 def read_media_secret(path,uid,kind="r2"):
     try:
@@ -123,6 +142,7 @@ def media_host_ready():
     if os.path.lexists(GEMINI_HOST):read_media_secret(GEMINI_HOST,MEDIA_UID,"gemini")
     if os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(media,read_media_secret(PUBLISH_HOST,MEDIA_UID,"publish"))
     if os.path.lexists(DOMAIN_HOST):read_media_secret(DOMAIN_HOST,MEDIA_UID,"custom-domain")
+    if os.path.lexists(DATABASE_BROWSER_HOST):read_media_secret(DATABASE_BROWSER_HOST,MEDIA_UID,'database-browser')
 
 def install_media_secret(host,staging,kind="r2"):
     secret_fields(kind)
@@ -130,7 +150,12 @@ def install_media_secret(host,staging,kind="r2"):
     need(os.geteuid()==0 and socket.gethostname()==host,'MEDIA_PROVISION_HOST')
     need(re.fullmatch(r'/tmp/zb-media\.[A-Za-z0-9]{8}/secret.json',staging),'MEDIA_PROVISION_STAGING')
     path=P(staging);uid=pwd.getpwnam('deploy').pw_uid;st=path.parent.lstat();need(stat.S_ISDIR(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o700,'MEDIA_PROVISION_STAGING_DIR')
+    need(kind!='database-browser','DATABASE_BROWSER_HOST_ENROLLMENT_REQUIRED')
     raw=read_media_secret(path,uid,kind)
+    install_media_raw(kind,lambda:raw)
+
+def install_media_raw(kind,raw_factory):
+    import fcntl
     base=MEDIA_STATE_ROOT;media_parent(base);safe_root(base,True)
     fd=os.open(base/'deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     try:
@@ -143,16 +168,88 @@ def install_media_secret(host,staging,kind="r2"):
         # Refuse ambiguous existing secrets rather than silently migrate or rotate.
         if kind=='r2':need(not os.path.lexists(P('/opt/zoeskoul/secrets/zoebuild-media')/MEDIA_FILE),'MEDIA_PREVIOUS_LOCATION_PRESENT_REVIEW_REQUIRED')
         else:media_host_ready()
+        raw=raw_factory();media_config(raw,kind)
         if kind=='publish':distinct_publish_bucket(read_media_secret(MEDIA_HOST,MEDIA_UID),raw)
         if kind=='r2' and os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(raw,read_media_secret(PUBLISH_HOST,MEDIA_UID,'publish'))
         if not os.path.lexists(MEDIA_ROOT):MEDIA_ROOT.mkdir(mode=0o700)
         media_parent(MEDIA_ROOT);safe_root(MEDIA_ROOT,True)
-        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST,'custom-domain':DOMAIN_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
+        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST,'custom-domain':DOMAIN_HOST,'database-browser':DATABASE_BROWSER_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
         media_host_ready();print('MEDIA_SECRET_PROVISIONED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
         if kind=='gemini':print('VIDEO_PROVIDER_SECRET_PROVISIONED=PASS',flush=True)
         if kind=='publish':print('PUBLISH_R2_SECRET_PROVISIONED=PASS',flush=True)
         if kind=='custom-domain':print('CUSTOM_DOMAIN_SECRET_PROVISIONED=PASS PROVIDER_REVIEW_REQUIRED=YES',flush=True)
+        if kind=='database-browser':print('DATABASE_BROWSER_CREDENTIAL_STAGED=PASS LIVE_TLS_PREFLIGHT=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
     finally:os.close(fd)
+
+# Enroll only on the already accepted Web host. The credential is generated
+# there, never transported or printed. No database query or service restart.
+def enroll_database_browser(host):
+    need(os.geteuid()==0 and socket.gethostname()==host,'DATABASE_BROWSER_ENROLLMENT_HOST')
+    install_media_raw('database-browser',database_browser_enrollment_bytes)
+
+# The editor and private authority already share these Compose networks.
+# Match the existing Fly receiver's service-name transport: host-published
+# ports are for the external Runner, not container-to-container hairpin NAT.
+def database_browser_peer_addresses(editor,authority):
+    left=editor['NetworkSettings']['Networks'];right=authority['NetworkSettings']['Networks'];addresses=set()
+    for name in ('zoeskoul_db_private','zoebuild-web_zoebuild_outbound'):
+        if name not in left or name not in right:continue
+        a,b=left[name],right[name]
+        need(bool(re.fullmatch(r'[a-f0-9]{64}',a.get('NetworkID') or '')) and a['NetworkID']==b.get('NetworkID'),'DATABASE_BROWSER_PRIVATE_NETWORK_IDENTITY')
+        need('zoebuild-private-authority' in (b.get('Aliases') or []) and private_browser_address(b.get('IPAddress')) and private_browser_address(a.get('IPAddress')) and a['IPAddress']!=b['IPAddress'],'DATABASE_BROWSER_PRIVATE_NETWORK_IDENTITY')
+        addresses.add(b['IPAddress'])
+    need(bool(addresses),'DATABASE_BROWSER_PRIVATE_NETWORK_SCOPE')
+    return sorted(addresses)
+
+def database_browser_enrollment_bytes():
+    import base64,secrets
+    docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+    def out(stage,args):
+        try:return subprocess.check_output(docker+args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=25)
+        except subprocess.TimeoutExpired:raise RuntimeError('DATABASE_BROWSER_'+stage+'_TIMEOUT') from None
+        except subprocess.CalledProcessError:raise RuntimeError('DATABASE_BROWSER_'+stage+'_EXEC_FAILED') from None
+        except OSError:raise RuntimeError('DATABASE_BROWSER_'+stage+'_EXEC_UNAVAILABLE') from None
+    rows={}
+    for service in DATABASE_BROWSER_SERVICES:
+        name='zoebuild-web-'+service+'-1';values=json.loads(out('SERVICE_INSPECT_'+('EDITOR' if service=='zoebuild' else 'AUTHORITY'),['inspect','--type','container',name]));need(len(values)==1,'DATABASE_BROWSER_SERVICE_IDENTITY')
+        row=values[0];labels=row['Config']['Labels'];need(row['Name']=='/'+name and row['State']['Running'] is True and labels['com.docker.compose.project']=='zoebuild-web' and labels['com.docker.compose.service']==service,'DATABASE_BROWSER_SERVICE_IDENTITY')
+        env={}
+        for pair in row['Config']['Env']:
+            key,_,value=pair.partition('=');need(key not in env,'DATABASE_BROWSER_ENV_DUPLICATE');env[key]=value
+        need(env.get('NODE_ENV')=='production' and not any(env.get(k) for k in ('ZOEBUILD_DATABASE_BROWSER_SECRET','ZOEBUILD_DATABASE_BROWSER_URL','ZOEBUILD_DATABASE_BROWSER_CA_B64')),'DATABASE_BROWSER_LEGACY_CONFIGURATION')
+        rows[service]=(row,env)
+    authority,e=rows['zoebuild-private-authority'];editor,ee=rows['zoebuild'];need(authority['Image']==editor['Image'],'DATABASE_BROWSER_SERVICE_IMAGE_MISMATCH')
+    endpoint=e.get('ZOEBUILD_INTERNAL_AUTHORITY_HOST','');ip,sep,port=endpoint.partition(':');need(sep==':' and port=='33004' and private_browser_address(ip),'DATABASE_BROWSER_PRIVATE_ADDRESS')
+    ports=authority['NetworkSettings']['Ports'].get('33004/tcp');need(ports==[{'HostIp':ip,'HostPort':'33004'}],'DATABASE_BROWSER_AUTHORITY_BINDING')
+    mounts=[m for m in authority['Mounts'] if m['Destination']=='/run/zoebuild-authority-tls'];need(len(mounts)==1 and mounts[0]['Type']=='bind' and mounts[0]['RW'] is False and mounts[0]['Source']=='/opt/zoeskoul/secrets/zoebuild-authority-tls','DATABASE_BROWSER_AUTHORITY_TLS_MOUNT')
+    addresses=database_browser_peer_addresses(editor,authority)
+    ca=out('AUTHORITY_CA_READ',['exec',authority['Id'],'cat','/run/zoebuild-authority-tls/ca.pem']);need(0<len(ca)<=2800,'DATABASE_BROWSER_CA_SIZE')
+    url='https://'+endpoint+'/api/internal/build/preview-source-authority';encoded=base64.b64encode(ca).decode()
+    if os.path.lexists(DATABASE_BROWSER_HOST):
+        raw=read_media_secret(DATABASE_BROWSER_HOST,MEDIA_UID,'database-browser');existing=media_config(raw,'database-browser');need(existing['url']==url and existing['caB64']==encoded,'DATABASE_BROWSER_EXISTING_BINDING_REVIEW_REQUIRED');secret=existing['secret']
+    else:
+        secret=secrets.token_hex(32);raw=canonical({'url':url,'caB64':encoded,'secret':secret})
+    media_config(raw,'database-browser')
+    need(all(secret!=env.get(k) for _,env in rows.values() for k in ('ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET','ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET')),'DATABASE_BROWSER_CREDENTIAL_COLLISION')
+    # Unauthenticated private endpoint must fail closed, but the TLS identity
+    # and network path from the editor must be valid. Only the public CA goes
+    # into argv; the credential stays in memory and the protected file.
+    # Return a fixed, non-secret outcome instead of stderr, raw HTTP headers,
+    # exception text, certificate contents, or Docker argv.
+    probe="""const https=require('node:https'),dns=require('node:dns'),{checkServerIdentity}=require('node:tls');let done=false;
+const u=new URL(process.argv[1]),targets=new Set(JSON.parse(process.argv[3]));
+const lookup=(hostname,options,callback)=>dns.lookup(hostname,{family:4,all:true},(error,rows)=>{if(error)return callback(error);if(!rows.length||rows.some(r=>!targets.has(r.address)))return callback(Object.assign(new Error('PEER_ADDRESS_MISMATCH'),{code:'PEER_ADDRESS_MISMATCH'}));if(options.all)return callback(null,rows);callback(null,rows[0].address,4);});
+const report=value=>{if(!done){done=true;process.stdout.write(value);}};
+const transportCodes=new Set(['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH','ENOTFOUND','EAI_AGAIN','PEER_ADDRESS_MISMATCH','ABORT_ERR','ERR_TLS_CERT_ALTNAME_INVALID','CERT_HAS_EXPIRED','CERT_NOT_YET_VALID','DEPTH_ZERO_SELF_SIGNED_CERT','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE','UNABLE_TO_GET_ISSUER_CERT_LOCALLY','ERR_SSL_WRONG_VERSION_NUMBER']);
+try{const r=https.request({hostname:'zoebuild-private-authority',family:4,port:33004,path:u.pathname,method:'POST',ca:Buffer.from(process.argv[2],'base64'),rejectUnauthorized:true,minVersion:'TLSv1.2',agent:false,lookup,checkServerIdentity:(_name,cert)=>checkServerIdentity(u.hostname,cert),headers:{host:u.host,'content-type':'application/json','content-length':'2'},signal:AbortSignal.timeout(8000)},s=>{s.resume();s.on('error',()=>report('RESPONSE_ERROR'));s.on('aborted',()=>report('RESPONSE_ABORTED'));s.on('end',()=>report(s.statusCode!==403?'HTTP_STATUS_'+s.statusCode:s.headers['x-zoe-runner-authority']!=='standalone-v1'?'AUTHORITY_MARKER_MISSING':'PASS'));});r.on('error',e=>report(transportCodes.has(e.code)?e.code:'TRANSPORT_ERROR'));r.end('{}');}catch{report('PROBE_SETUP_ERROR');}"""
+    result=out('EDITOR_TLS_PROBE',['exec',editor['Id'],'node','-e',probe,url,encoded,json.dumps(addresses,separators=(',',':'))])
+    if result!=b'PASS':
+        allowed={b'ECONNREFUSED',b'ECONNRESET',b'ETIMEDOUT',b'EHOSTUNREACH',b'ENETUNREACH',b'ENOTFOUND',b'EAI_AGAIN',b'PEER_ADDRESS_MISMATCH',b'ABORT_ERR',b'ERR_TLS_CERT_ALTNAME_INVALID',b'CERT_HAS_EXPIRED',b'CERT_NOT_YET_VALID',b'DEPTH_ZERO_SELF_SIGNED_CERT',b'SELF_SIGNED_CERT_IN_CHAIN',b'UNABLE_TO_VERIFY_LEAF_SIGNATURE',b'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',b'ERR_SSL_WRONG_VERSION_NUMBER',b'RESPONSE_ERROR',b'RESPONSE_ABORTED',b'AUTHORITY_MARKER_MISSING',b'TRANSPORT_ERROR',b'PROBE_SETUP_ERROR'}
+        code=result.decode('ascii') if result in allowed or re.fullmatch(rb'HTTP_STATUS_[1-5][0-9]{2}',result) else 'INVALID_PROBE_RESPONSE'
+        raise RuntimeError('DATABASE_BROWSER_EDITOR_TLS_'+code)
+    for service,(row,_) in rows.items():
+        current=json.loads(out('SERVICE_RECHECK_'+('EDITOR' if service=='zoebuild' else 'AUTHORITY'),['inspect','--type','container','zoebuild-web-'+service+'-1']))[0];need(current['Id']==row['Id'] and current['State']['Running'] is True and current['State']['StartedAt']==row['State']['StartedAt'] and current['NetworkSettings']['Networks']==row['NetworkSettings']['Networks'],'DATABASE_BROWSER_SERVICE_CHANGED')
+    return raw
 
 def write_media_secret(path,raw,uid,gid,kind="r2"):
     media_config(raw,kind)
@@ -175,8 +272,9 @@ def media_mount():return secret_mount(MEDIA_HOST,MEDIA_TARGET)
 def gemini_mount():return secret_mount(GEMINI_HOST,GEMINI_TARGET)
 def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
 def domain_mount():return secret_mount(DOMAIN_HOST,DOMAIN_TARGET)
+def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET)
 def media_mounts(service):
-    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])
+    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
 RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal'}
 def runtime_policy(value):
@@ -190,13 +288,17 @@ def runtime_policy(value):
     need('hosted_renewal' not in value or ('ingress_signer_image' in value and value.get('custom_domains') is False),'RENEWAL_HANDOFF_REQUIRES_CANONICAL_GATEWAY_MODE')
     return value
 
+RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
-    need(isinstance(value,dict) and set(value)=={'bundle_sha256','compose_sha256','compatibility'} and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    required={'bundle_sha256','compose_sha256','compatibility'}
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     v=value['compatibility'];need(isinstance(v,dict) and set(v)=={'schema','predecessor','candidate','canonical_transition','old_controller_revocation_required','paired_domains_require_gateway_upgrade'} and v['schema']==1 and v['canonical_transition']=='passed' and v['old_controller_revocation_required'] is True and v['paired_domains_require_gateway_upgrade'] is True,'RENEWAL_COMPATIBILITY_POLICY')
     for k in ('predecessor','candidate'):
         pins=v[k];need(isinstance(pins,dict) and len(pins)==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',n) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for n,h in pins.items()),'RENEWAL_COMPATIBILITY_PINS')
     need(set(v['predecessor'])==set(v['candidate']),'RENEWAL_COMPATIBILITY_CLOSURE')
     need({k for k in v['predecessor'] if v['predecessor'][k]!=v['candidate'][k]}=={'controller/production_gateway.py','controller/production_hosted_control.py','controller/production_route_grants.py','controller/publication_http.py'},'RENEWAL_COMPATIBILITY_DELTA')
+    if 'retained_gateway_sha256' in value:
+        need(value['retained_gateway_sha256']==RECOVERED_GATEWAY_SHA256 and v['candidate']['controller/production_gateway.py']!=RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
     return value
 
 def renewal_handoff_settings(policy):return renewal_handoff_policy(policy['hosted_renewal']) if policy and 'hosted_renewal' in policy else None
@@ -279,7 +381,7 @@ def media_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) for v in rows),'MEDIA_VOLUME_FORMAT')
     for v in rows:
         target=P(v['target']);need(target.is_absolute(),'MEDIA_VOLUME_FORMAT')
-        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET),P(DOMAIN_TARGET)):
+        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET),P(DOMAIN_TARGET),P(DATABASE_BROWSER_TARGET)):
             need(target==wanted or (target not in wanted.parents and wanted not in target.parents),'MEDIA_CONFLICTING_MOUNT')
     return rows
 
@@ -290,7 +392,7 @@ def normalize_media_mount(v):
 
 def check_media_overlay(base,actual,service,ref,policy=None):
     wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service)}
-    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET}
+    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET}
     for target in targets:
         old=[v for v in before if v['target']==target];new=[v for v in after if v['target']==target];mount=expected.get(target)
         need(len(old)<=1 and all(normalize_media_mount(v)==mount for v in old),'MEDIA_EXISTING_MOUNT_SCOPE')
@@ -303,7 +405,7 @@ def check_media_overlay(base,actual,service,ref,policy=None):
 
 def verify_media_mount(row):
     service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service)}
-    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET):
+    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET):
         matches=[v for v in row.get('Mounts',[]) if v.get('Destination')==target];mount=expected.get(target)
         need(len(matches)==(1 if mount else 0) and all(v.get('Type')=='bind' and v.get('Source')==mount['source'] and v.get('RW') is False for v in matches),'MEDIA_LIVE_MOUNT_SCOPE')
 
@@ -314,16 +416,18 @@ GEMINI_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secr
 PUBLISH_RUNTIME_PROBE=MEDIA_RUNTIME_PROBE.replace(MEDIA_FILE,PUBLISH_FILE)
 DOMAIN_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json';if(process.getuid()!==1000||require('node:os').homedir()!=='/home/node')process.exit(1);const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||(s.mode&511)!==384||s.uid!==process.getuid()||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(!v||Object.keys(v).sort().join(',')!=='apiToken,zoneId'||typeof v.zoneId!=='string'||!/^[a-f0-9]{32}$/.test(v.zoneId)||typeof v.apiToken!=='string'||!/^[A-Za-z0-9._-]{20,512}$/.test(v.apiToken))process.exit(1)}finally{fs.closeSync(fd)}"""
 
+DATABASE_BROWSER_RUNTIME_PROBE="const fs=require('node:fs'),{X509Certificate}=require('node:crypto'),{isIP}=require('node:net');const p='/home/node/.zoeskoul/secrets/zoebuild-database-browser.json';const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||s.uid!==process.getuid()||(s.mode&511)!==384||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(Object.keys(v).sort().join(',')!=='caB64,secret,url'||typeof v.secret!=='string'||!/^[a-f0-9]{64}$/.test(v.secret)||v.secret===process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||v.secret===process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET)process.exit(1);const u=new URL(v.url),[a,b]=u.hostname.split('.').map(Number);if(isIP(u.hostname)!==4||!(a===10||a===172&&b>=16&&b<=31||a===192&&b===168)||v.url!=='https://'+u.hostname+':33004/api/internal/build/preview-source-authority')process.exit(1);const ca=Buffer.from(v.caB64,'base64');if(ca.toString('base64')!==v.caB64||!new X509Certificate(ca).ca)process.exit(1)}finally{fs.closeSync(fd)}"
+
 def media_image_probe(c,ref):
     media_host_ready()
-    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else [])+([(DOMAIN_HOST,DOMAIN_TARGET,DOMAIN_RUNTIME_PROBE)] if os.path.lexists(DOMAIN_HOST) else []):
+    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else [])+([(DOMAIN_HOST,DOMAIN_TARGET,DOMAIN_RUNTIME_PROBE)] if os.path.lexists(DOMAIN_HOST) else [])+([(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET,DATABASE_BROWSER_RUNTIME_PROBE)] if os.path.lexists(DATABASE_BROWSER_HOST) else []):
         subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,src='+str(host)+',dst='+target+',readonly','--entrypoint','node',ref,'-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
     print('MEDIA_CANDIDATE_SECRET_READ=PASS NO_PROVIDER_WRITES=YES',flush=True)
 
 def media_live_probe(c,row):
     media_host_ready();verify_media_mount(row)
     service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service')
-    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([DOMAIN_RUNTIME_PROBE] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else []):
+    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([DOMAIN_RUNTIME_PROBE] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([DATABASE_BROWSER_RUNTIME_PROBE] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else []):
         subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
 
 
@@ -687,6 +791,75 @@ def media_selftest():
     print('ROUTINE_MEDIA_CONFIGURATION_SELF_TEST=PASS (strict secret schema and permissions, atomic no-overwrite, exact read-only mount, same-image delta, redacted probes; no host access)')
 
 
+def database_browser_enrollment_selftest():
+    from unittest.mock import patch
+    import base64
+    ca=base64.b64decode('LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURPVENDQWlHZ0F3SUJBZ0lVVGY1V0hVOVNvNHdOM1ZtemFCRjhhQUlHam8wd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0xERXFNQ2dHQTFVRUF3d2hXbTlsUW5WcGJHUWdaR0YwWVdKaGMyVWdZbkp2ZDNObGNpQjBaWE4wSUVOQgpNQjRYRFRJMk1USXhOakUyTkRRd09Gb1hEVE0yTVRJeE16RTJORFF3T0Zvd0xERXFNQ2dHQTFVRUF3d2hXbTlsClFuVnBiR1FnWkdGMFlXSmhjMlVnWW5KdmQzTmxjaUIwWlhOMElFTkJNSUlCSWpBTkJna3Foa2lHOXcwQkFRRUYKQUFPQ0FROEFNSUlCQ2dLQ0FRRUF6QTJ0dVV3aXNUTDZXekZ3bThnVVhxdkRQcTR4T1dJcnU4bUlON1dZYzQvZAozRGNiTG5FbElTNDVock5jekhjK3ovMzBNQnVOSkh6SzNVdTZhUTMzQ3RTbHJ2MXJTU2V1Vlp3UUE4WnR1RGVMCjBZM1lVRGlKL2ZFalVJVWQrZHMyTjVicnBTSXUzcDVxdGk1NG9ZM0UvVUFFR1c0UWNSc3dmN2ZwNFNzWTdOakEKYkYvNlFHeEJiUlNBaE1ON3JPNStJOFJtR2ZWamV1WEYwZ2VzekZsNEJURDkvMzE3MXpUSVJYZWxMZVkyRUNrZQpsTVlzMEIrdWdsUS9zUFcyaVJ6ck1JVHJnQW5adzRDWkFzOUVnMjByNjdOaVY3YkRBMnk3Qi94c1JBNGdLZ0hSCnRIVEhJWXl1VXJrRmwwVDQxbWpqRzhjNk9SaDkxNkZIRU1vUm1YMW1NUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEUKRmdRVWtTQmhJRXBLelc0YXgvM1FpTllkOCtmaTFPSXdId1lEVlIwakJCZ3dGb0FVa1NCaElFcEt6VzRheC8zUQppTllkOCtmaTFPSXdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FRRUFFWDlMCklkamFwSG90bG5QK2wwRldaSmVKb2taY3VaNDBHS3R3b0N5M0VVUk95a2YxVXBEejl4M0tiQ3dpTVptV21ZZ2cKNHh0Rlh1YUFVTmxvQWloOFAydGZOd3hWeGdUd0xiUzdXaVJEa3doN1pka2ExczNtRE1zOHFIdlR1bDdEWXhtWQoxS1NqaUhrbXROb29WZ1BQUkV4MGphbzBzMFlScTlSZWtRaURpbTM1UmtmclhrZkJldWhWRjlWZDBKb0J1N3dyCkdlcjBNaDVLb1k5RDBUY01xR1U2dUJNMHI5aVBWWklmVEVMTVBEZDZSRjRLYytzU3hSRXRiV2h4VmJmNWtUYTQKenRpOG0wN0dWS2ovWGpPV0kzM0lPMjVKOVpaSXQ2djN4MUxraloybU0rd0lhU1dRWXdUOWM0VmVYR09PM0wxMwpKRVd0UFhidEpyMTBPTXRzRnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==')
+    endpoint='10.1.2.3:33004';url='https://'+endpoint+'/api/internal/build/preview-source-authority'
+    secret='a'*64;raw=canonical({'secret':secret,'url':url,'caB64':'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURPVENDQWlHZ0F3SUJBZ0lVVGY1V0hVOVNvNHdOM1ZtemFCRjhhQUlHam8wd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0xERXFNQ2dHQTFVRUF3d2hXbTlsUW5WcGJHUWdaR0YwWVdKaGMyVWdZbkp2ZDNObGNpQjBaWE4wSUVOQgpNQjRYRFRJMk1USXhOakUyTkRRd09Gb1hEVE0yTVRJeE16RTJORFF3T0Zvd0xERXFNQ2dHQTFVRUF3d2hXbTlsClFuVnBiR1FnWkdGMFlXSmhjMlVnWW5KdmQzTmxjaUIwWlhOMElFTkJNSUlCSWpBTkJna3Foa2lHOXcwQkFRRUYKQUFPQ0FROEFNSUlCQ2dLQ0FRRUF6QTJ0dVV3aXNUTDZXekZ3bThnVVhxdkRQcTR4T1dJcnU4bUlON1dZYzQvZAozRGNiTG5FbElTNDVock5jekhjK3ovMzBNQnVOSkh6SzNVdTZhUTMzQ3RTbHJ2MXJTU2V1Vlp3UUE4WnR1RGVMCjBZM1lVRGlKL2ZFalVJVWQrZHMyTjVicnBTSXUzcDVxdGk1NG9ZM0UvVUFFR1c0UWNSc3dmN2ZwNFNzWTdOakEKYkYvNlFHeEJiUlNBaE1ON3JPNStJOFJtR2ZWamV1WEYwZ2VzekZsNEJURDkvMzE3MXpUSVJYZWxMZVkyRUNrZQpsTVlzMEIrdWdsUS9zUFcyaVJ6ck1JVHJnQW5adzRDWkFzOUVnMjByNjdOaVY3YkRBMnk3Qi94c1JBNGdLZ0hSCnRIVEhJWXl1VXJrRmwwVDQxbWpqRzhjNk9SaDkxNkZIRU1vUm1YMW1NUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEUKRmdRVWtTQmhJRXBLelc0YXgvM1FpTllkOCtmaTFPSXdId1lEVlIwakJCZ3dGb0FVa1NCaElFcEt6VzRheC8zUQppTllkOCtmaTFPSXdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FRRUFFWDlMCklkamFwSG90bG5QK2wwRldaSmVKb2taY3VaNDBHS3R3b0N5M0VVUk95a2YxVXBEejl4M0tiQ3dpTVptV21ZZ2cKNHh0Rlh1YUFVTmxvQWloOFAydGZOd3hWeGdUd0xiUzdXaVJEa3doN1pka2ExczNtRE1zOHFIdlR1bDdEWXhtWQoxS1NqaUhrbXROb29WZ1BQUkV4MGphbzBzMFlScTlSZWtRaURpbTM1UmtmclhrZkJldWhWRjlWZDBKb0J1N3dyCkdlcjBNaDVLb1k5RDBUY01xR1U2dUJNMHI5aVBWWklmVEVMTVBEZDZSRjRLYytzU3hSRXRiV2h4VmJmNWtUYTQKenRpOG0wN0dWS2ovWGpPV0kzM0lPMjVKOVpaSXQ2djN4MUxraloybU0rd0lhU1dRWXdUOWM0VmVYR09PM0wxMwpKRVd0UFhidEpyMTBPTXRzRnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=='})
+    assert media_config(raw,'database-browser')['url']==url
+    def reject(f):
+        try:f()
+        except (RuntimeError,subprocess.SubprocessError):return
+        raise AssertionError('EXPECTED_DATABASE_BROWSER_REJECTION')
+    for ip in ('127.0.0.1','169.254.1.1','8.8.8.8','172.32.0.1','10.1.02.3'):
+        reject(lambda:media_config(canonical(dict(json.loads(raw),url=url.replace('10.1.2.3',ip))),'database-browser'))
+    for change in ({'caB64':'YQ=='},{'secret':'short'},{'url':url+'?query=1'},{'extra':'x'}):
+        reject(lambda:media_config(canonical(dict(json.loads(raw),**change)),'database-browser'))
+    def rows():
+        result={}
+        for service in DATABASE_BROWSER_SERVICES:
+            name='zoebuild-web-'+service+'-1'
+            result[name]={'Name':'/'+name,'Id':service,'Image':'same','State':{'Running':True,'StartedAt':'same'},'Config':{'Labels':{'com.docker.compose.project':'zoebuild-web','com.docker.compose.service':service},'Env':['NODE_ENV=production','ZOEBUILD_INTERNAL_AUTHORITY_HOST='+endpoint,'ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET='+'b'*64,'ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET='+'c'*64]},'Mounts':[{'Destination':'/run/zoebuild-authority-tls','Type':'bind','Source':'/opt/zoeskoul/secrets/zoebuild-authority-tls','RW':False}],'NetworkSettings':{'Ports':{'33004/tcp':[{'HostIp':'10.1.2.3','HostPort':'33004'}]},'Networks':{'zoeskoul_db_private':{'NetworkID':'f'*64,'IPAddress':'172.30.1.3' if service=='zoebuild-private-authority' else '172.30.1.2','Aliases':[service]}}}}
+        return result
+    def attempt(modify=lambda r:None,probe_failure=False,drift=False,existing=None,probe_result=b'PASS',failure_stage=None):
+        fixture=rows();modify(fixture);calls=[]
+        def command(args,**kwargs):
+            assert secret not in ' '.join(args) and 'b'*64 not in ' '.join(args) and 'c'*64 not in ' '.join(args);calls.append(args)
+            if args[3]=='inspect':
+                if failure_stage=='inspect':raise subprocess.CalledProcessError(1,args)
+                row=copy.deepcopy(fixture[args[-1]])
+                if drift and len(calls)>4:row['State']['StartedAt']='changed'
+                return canonical([row])
+            if args[3]=='exec' and args[5]=='cat':
+                if failure_stage=='ca':raise subprocess.CalledProcessError(1,args)
+                return ca
+            assert args[3]=='exec' and args[5:7]==['node','-e'] and args[-3:-1]==[url,'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURPVENDQWlHZ0F3SUJBZ0lVVGY1V0hVOVNvNHdOM1ZtemFCRjhhQUlHam8wd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0xERXFNQ2dHQTFVRUF3d2hXbTlsUW5WcGJHUWdaR0YwWVdKaGMyVWdZbkp2ZDNObGNpQjBaWE4wSUVOQgpNQjRYRFRJMk1USXhOakUyTkRRd09Gb1hEVE0yTVRJeE16RTJORFF3T0Zvd0xERXFNQ2dHQTFVRUF3d2hXbTlsClFuVnBiR1FnWkdGMFlXSmhjMlVnWW5KdmQzTmxjaUIwWlhOMElFTkJNSUlCSWpBTkJna3Foa2lHOXcwQkFRRUYKQUFPQ0FROEFNSUlCQ2dLQ0FRRUF6QTJ0dVV3aXNUTDZXekZ3bThnVVhxdkRQcTR4T1dJcnU4bUlON1dZYzQvZAozRGNiTG5FbElTNDVock5jekhjK3ovMzBNQnVOSkh6SzNVdTZhUTMzQ3RTbHJ2MXJTU2V1Vlp3UUE4WnR1RGVMCjBZM1lVRGlKL2ZFalVJVWQrZHMyTjVicnBTSXUzcDVxdGk1NG9ZM0UvVUFFR1c0UWNSc3dmN2ZwNFNzWTdOakEKYkYvNlFHeEJiUlNBaE1ON3JPNStJOFJtR2ZWamV1WEYwZ2VzekZsNEJURDkvMzE3MXpUSVJYZWxMZVkyRUNrZQpsTVlzMEIrdWdsUS9zUFcyaVJ6ck1JVHJnQW5adzRDWkFzOUVnMjByNjdOaVY3YkRBMnk3Qi94c1JBNGdLZ0hSCnRIVEhJWXl1VXJrRmwwVDQxbWpqRzhjNk9SaDkxNkZIRU1vUm1YMW1NUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEUKRmdRVWtTQmhJRXBLelc0YXgvM1FpTllkOCtmaTFPSXdId1lEVlIwakJCZ3dGb0FVa1NCaElFcEt6VzRheC8zUQppTllkOCtmaTFPSXdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FRRUFFWDlMCklkamFwSG90bG5QK2wwRldaSmVKb2taY3VaNDBHS3R3b0N5M0VVUk95a2YxVXBEejl4M0tiQ3dpTVptV21ZZ2cKNHh0Rlh1YUFVTmxvQWloOFAydGZOd3hWeGdUd0xiUzdXaVJEa3doN1pka2ExczNtRE1zOHFIdlR1bDdEWXhtWQoxS1NqaUhrbXROb29WZ1BQUkV4MGphbzBzMFlScTlSZWtRaURpbTM1UmtmclhrZkJldWhWRjlWZDBKb0J1N3dyCkdlcjBNaDVLb1k5RDBUY01xR1U2dUJNMHI5aVBWWklmVEVMTVBEZDZSRjRLYytzU3hSRXRiV2h4VmJmNWtUYTQKenRpOG0wN0dWS2ovWGpPV0kzM0lPMjVKOVpaSXQ2djN4MUxraloybU0rd0lhU1dRWXdUOWM0VmVYR09PM0wxMwpKRVd0UFhidEpyMTBPTXRzRnc9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==']
+            assert args[-1]=='["172.30.1.3"]' and "hostname:'zoebuild-private-authority'" in args[7] and 'checkServerIdentity(u.hostname,cert)' in args[7]
+            if probe_failure:raise subprocess.CalledProcessError(1,args)
+            return probe_result
+        with patch('subprocess.check_output',side_effect=command),patch('secrets.token_hex',return_value=secret),patch('os.path.lexists',return_value=existing is not None),patch(__name__+'.read_media_secret',return_value=existing):
+            return database_browser_enrollment_bytes()
+    assert attempt()==raw and attempt(existing=raw)==raw
+    for kwargs,wanted in (({'failure_stage':'inspect'},'SERVICE_INSPECT_EDITOR_EXEC_FAILED'),({'failure_stage':'ca'},'AUTHORITY_CA_READ_EXEC_FAILED'),({'probe_failure':True},'EDITOR_TLS_PROBE_EXEC_FAILED'),({'probe_result':b'ABORT_ERR'},'EDITOR_TLS_ABORT_ERR'),({'probe_result':b'ERR_TLS_CERT_ALTNAME_INVALID'},'EDITOR_TLS_ERR_TLS_CERT_ALTNAME_INVALID'),({'probe_result':b'HTTP_STATUS_503'},'EDITOR_TLS_HTTP_STATUS_503'),({'probe_result':b'AUTHORITY_MARKER_MISSING'},'EDITOR_TLS_AUTHORITY_MARKER_MISSING'),({'probe_result':b'untrusted raw response'},'EDITOR_TLS_INVALID_PROBE_RESPONSE')):
+        try:attempt(**kwargs)
+        except RuntimeError as error:assert str(error)=='DATABASE_BROWSER_'+wanted,str(error)
+        else:raise AssertionError('ENROLLMENT_DIAGNOSTIC_EXPECTED_REJECTION')
+    print('DATABASE_BROWSER_ENROLLMENT_DIAGNOSTICS_SELF_TEST=PASS (8 exact redacted failures)')
+    for code in (b'ENOTFOUND',b'EAI_AGAIN',b'PEER_ADDRESS_MISMATCH'):
+        try:attempt(probe_result=code)
+        except RuntimeError as error:assert str(error)=='DATABASE_BROWSER_EDITOR_TLS_'+code.decode('ascii')
+        else:raise AssertionError('EXPECTED_PRIVATE_DNS_REJECTION')
+    authority='zoebuild-web-zoebuild-private-authority-1';editor='zoebuild-web-zoebuild-1'
+    for modify in (lambda r:r[authority]['NetworkSettings']['Ports'].update({'33004/tcp':[{'HostIp':'0.0.0.0','HostPort':'33004'}]}),lambda r:r[authority]['Mounts'][0].update(RW=True),lambda r:r[editor].update(Image='different'),lambda r:r[editor]['Config']['Env'].append('ZOEBUILD_DATABASE_BROWSER_SECRET='+secret),lambda r:r[authority]['Config']['Env'].append('NODE_ENV=production'),lambda r:r[editor]['Config']['Env'].__setitem__(2,'ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET='+secret)):
+        reject(lambda:attempt(modify))
+    for change in (lambda r:r[editor]['NetworkSettings']['Networks'].clear(),lambda r:r[authority]['NetworkSettings']['Networks']['zoeskoul_db_private'].update(NetworkID='e'*64),lambda r:r[authority]['NetworkSettings']['Networks']['zoeskoul_db_private'].update(Aliases=['unrelated']),lambda r:r[authority]['NetworkSettings']['Networks']['zoeskoul_db_private'].update(IPAddress='8.8.8.8')):
+        reject(lambda:attempt(change))
+    print('DATABASE_BROWSER_COMPOSE_PEER_SELF_TEST=PASS (exact shared network, alias, private peer addresses, DNS error rejection)')
+    reject(lambda:attempt(probe_failure=True));reject(lambda:attempt(drift=True));reject(lambda:attempt(existing=canonical(dict(json.loads(raw),url=url.replace('10.1.2.3','10.1.2.4')))))
+    with tempfile.TemporaryDirectory() as t:
+        f=P(t)/'secret.json';write_media_secret(f,raw,os.getuid(),os.getgid(),'database-browser');assert read_media_secret(f,os.getuid(),'database-browser')==raw
+        reject(lambda:write_media_secret(f,canonical(dict(json.loads(raw),secret='d'*64)),os.getuid(),os.getgid(),'database-browser'))
+    with patch('os.path.lexists',side_effect=lambda p:p==DATABASE_BROWSER_HOST):
+        for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+            assert (database_browser_mount() in media_mounts(service))==(service in DATABASE_BROWSER_SERVICES)
+            before={'services':{service:{'image':'old','environment':{'keep':'yes'}}}};after=copy.deepcopy(before);after['services'][service].update(image='new',pull_policy='never',volumes=media_mounts(service));check_media_overlay(before,after,service,'new')
+            row={'Config':{'Labels':{'com.docker.compose.service':service}},'Mounts':[{'Type':'bind','Source':v['source'],'Destination':v['target'],'RW':False} for v in media_mounts(service)]};verify_media_mount(row)
+            if service in DATABASE_BROWSER_SERVICES:row['Mounts'][-1]['RW']=True
+            else:row['Mounts'].append({'Type':'bind','Source':str(DATABASE_BROWSER_HOST),'Destination':DATABASE_BROWSER_TARGET,'RW':False})
+            reject(lambda:verify_media_mount(row))
+    print('DATABASE_BROWSER_ENROLLMENT_SELF_TEST=PASS (mocked host TLS dispatch, exact private binding, protected credential, no rotation, scoped mounts; no host access)')
+
 def runtime_policy_selftest():
     from unittest.mock import patch
     import application_update as app,cutover_operations as ops
@@ -805,6 +978,7 @@ def selftest():
     state={'role':'web','run_id':'x','release':'y','status':'prepared','current':'activation-not-authorized','phases':{n:{'status':'passed','evidence':'p'} for n in WEB_PHASES}};check_state(state,'web','x','y');reject(lambda:check_state(dict(state,status='running'),'web','x','y'));reject(lambda:check_state(state,'infra','x','y'))
     spec={'schema':1,'release':'y','migration_count':2,'migration_manifest_sha256':'a'*64,'pending_platform_migrations':['20260101000000_test']};validate_spec(spec,'y');reject(lambda:validate_spec(dict(spec,release='wrong'),'y'));reject(lambda:validate_spec(dict(spec,pending_platform_migrations=['bad']),'y'))
     media_selftest()
+    database_browser_enrollment_selftest()
     print('ACTIVATION_PLAN_SELF_TEST=PASS (overlay, ledger, prepared-state guards; no host access)')
 if __name__=='__main__':
     try:host(*sys.argv[1:])

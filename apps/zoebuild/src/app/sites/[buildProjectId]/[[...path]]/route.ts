@@ -44,6 +44,7 @@ import {
 import {
   ZOEBUILD_COMPILED_ARTIFACT_PROVIDER,
 } from "@/lib/build/compiledBuildPublisher";
+import {applyNativeSeoToHtml,defaultProjectSeoSettings,readProjectSeoSettings,type ProjectSeoSettings} from "@/lib/build/projectSeoSettings";
 
 export const runtime =
   "nodejs";
@@ -99,6 +100,8 @@ function responseForPublishedFile(
       | Uint8Array;
     contentType:
       string;
+    publishedPath?: string;
+    seoSettings?: ProjectSeoSettings | null;
   }>,
 ) {
   const etag =
@@ -147,12 +150,9 @@ function responseForPublishedFile(
   const responseBody:
     | string
     | ArrayBuffer =
-    typeof input.body ===
-      "string"
-      ? input.body
-      : Uint8Array.from(
-          input.body,
-        ).buffer;
+    input.seoSettings && input.publishedPath === "index.html" && input.contentType.toLowerCase().startsWith("text/html")
+      ? applyNativeSeoToHtml(typeof input.body === "string" ? input.body : new TextDecoder().decode(input.body), input.seoSettings)
+      : typeof input.body === "string" ? input.body : Uint8Array.from(input.body).buffer;
 
   return new Response(
     responseBody,
@@ -647,6 +647,14 @@ export async function GET(
             select: {
               codeProjectId:
                 true,
+              seoSettings:
+                true,
+              codeProject: {
+                select: {
+                  title: true,
+                  description: true,
+                },
+              },
             },
           },
 
@@ -885,6 +893,26 @@ export async function GET(
         ),
       );
 
+    const seo = readProjectSeoSettings(
+      deployment.buildProject.seoSettings,
+      defaultProjectSeoSettings(
+        deployment.buildProject.codeProject.title,
+        deployment.buildProject.codeProject.description,
+      ),
+    );
+    if (requestedPath === "robots.txt") {
+      const body = seo.robots === "noindex,nofollow"
+        ? "User-agent: *\nDisallow: /\n"
+        : `User-agent: *\nAllow: /\nSitemap: ${new URL("sitemap.xml", request.url).toString()}\n`;
+      return new Response(body, {status: 200, headers: {"Cache-Control": "public, max-age=0, must-revalidate", "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "X-ZoeBuild-Deployment": deployment.id}});
+    }
+    if (requestedPath === "sitemap.xml") {
+      if (!seo.sitemapEnabled || seo.robots === "noindex,nofollow") return notFound();
+      const pages = availablePaths.filter((entry) => /\.html?$/i.test(entry.path) || entry.path === "index.html").map((entry) => entry.path.replace(/^\/?/, "").replace(/index\.html$/i, "")).filter((entry, index, all) => all.indexOf(entry) === index);
+      const body = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${pages.map((page) => `<url><loc>${new URL(page || "/", request.url).toString()}</loc></url>`).join("")}</urlset>`;
+      return new Response(body, {status: 200, headers: {"Cache-Control": "public, max-age=0, must-revalidate", "Content-Type": "application/xml; charset=utf-8", "X-Content-Type-Options": "nosniff", "X-ZoeBuild-Deployment": deployment.id}});
+    }
+
     let resolved;
 
     try {
@@ -962,6 +990,8 @@ export async function GET(
         publishedStaticContentType(
           compiledFile.path,
         ),
+      publishedPath: resolved.path,
+      seoSettings: seo,
     });
   }
 

@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import http from "node:http";
+import { isMaintenanceDocument, sendMaintenanceDocument } from "./maintenance-page.mjs";
 import { isIP } from "node:net";
 import {EDGE_AUTH,EDGE_HOST,EDGE_IP,METHODS,allowedTarget,previewHostIdentity,strippedPreviewHeader,validatePreviewEdgeConfig} from "./preview-edge-contract.mjs";
 
@@ -140,7 +141,13 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     forwarded["x-zoebuild-original-target"] = path;
 
     const finish=admission?.begin();
-    if(admission&&!finish){res.setHeader("retry-after","10");reject(503,"Temporarily unavailable for maintenance");return;}
+    if(admission&&!finish){
+      // Never replace API, asset, preview transport or mutation responses with HTML.
+      if(!viaCloudflare && equalSecret(edgeAuth,edgeSecret) && isMaintenanceDocument(req,pathname)){
+        sendMaintenanceDocument(res);return;
+      }
+      res.setHeader("retry-after","10");reject(503,"Temporarily unavailable for maintenance");return;
+    }
     const upstream = http.request({
       hostname: upstreamHost,
       port: upstreamPort,

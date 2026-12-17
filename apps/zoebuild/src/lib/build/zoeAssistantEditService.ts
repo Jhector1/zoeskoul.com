@@ -621,6 +621,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
       let modelActivityOrdinal=0;
       let previousModelFinishedAt:number|undefined;
       let shopifyDiscovery:Awaited<ReturnType<typeof import("@/lib/build/zoeShopifyDiscoveryTool").createZoeShopifyDiscoveryTool>>=null;
+      let databaseSchema:Awaited<ReturnType<typeof import("@/lib/build/zoeDatabaseSchemaTool").createZoeDatabaseSchemaTool>>=null;
       const generate: Parameters<typeof runZoeProjectAgent>[0]["generate"] = async (request,stepIndex) => measureZoeAssistantPhase("model_step_total",async()=>{
         if(verificationOnly)throw new ZoeProjectAgentError("AGENT_BUILD_PAUSED");
         if(previousModelFinishedAt!==undefined)recordZoeAssistantElapsed("between_model_steps",performance.now()-previousModelFinishedAt,{requestId,stepIndex});
@@ -630,6 +631,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           if(!first||first.state.nextStep!==0||first.state.phase!=="working")throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
           await executionCheck();
         }
+        if(databaseSchema)await databaseSchema.assertCurrent().catch(error=>{if(error instanceof Error&&error.message==="DATABASE_SCHEMA_SCOPE_CHANGED")throw new ZoeEditInputError("DATABASE_SCHEMA_SCOPE_CHANGED","The development database allocation or authorization changed. The saved task remains intact.");throw error;});
         if(shopifyDiscovery)await shopifyDiscovery.assertCurrent().catch(error=>{if(error instanceof Error&&error.message==="SHOPIFY_DISCOVERY_SCOPE_CHANGED")throw new ZoeEditInputError("SHOPIFY_DISCOVERY_SCOPE_CHANGED","Shopify store or permissions changed. Your private draft is preserved; restore the original authorization before continuing.");throw error;});
         // Resuming a pending build must not require a provider until actual
         // compiler evidence calls for another authorized model step.
@@ -661,7 +663,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           completed=true;
           // The exact settled response selects the display label. Never expose
           // its raw tool arguments, hidden reasoning, or source as commentary.
-          action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery);
+          action=readZoeProjectAgentActivityAction(output.text,!!mediaTool,!!mediaGenerate,functionalVerification,publicProgress,!!shopifyDiscovery,!!databaseSchema);
           return output;
         }catch(error){
           preflightRejected=isZoeAgentContextPreflightRejection(error);
@@ -679,6 +681,15 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         const {createZoeShopifyDiscoveryTool}=await import("@/lib/build/zoeShopifyDiscoveryTool");
         shopifyDiscovery=await createZoeShopifyDiscoveryTool({client:prisma,buildProjectId,authorize,expectedBinding:restored?.state.shopifyDiscoveryBinding,...((!restored||restored.state.shopifyApproval===true)&&access.userId?{approvalActor:access.userId,...((!restored||restored.state.shopifyMediaApproval===true)?{mediaApproval:true as const}:{})}:{}),admitRead:async()=>{const limit=await rateLimit(`zoebuild-shopify-agent-discovery:${buildProjectId}`,{bucket:"zoebuild-shopify-agent-discovery",limit:60,window:"1 h"}).catch(()=>null);return limit?.ok===true;}});
         if(restored?.state.shopifyDiscoveryBinding&&!shopifyDiscovery)return result(requestId,{ok:false,code:"SHOPIFY_DISCOVERY_SCOPE_CHANGED",message:"Shopify authorization or the store changed. The private draft remains intact. Restore the original store and permissions before continuing."},409);
+      }
+      if(!savedRepair&&!standaloneDraft&&checkpointStore&&!placement&&project.sourceVersion>0&&access.userId&&(!restored||restored.state.databaseSchemaBinding)){
+        const {createZoeDatabaseSchemaTool}=await import("@/lib/build/zoeDatabaseSchemaTool");
+        const {observeOwnedDevelopmentDatabaseBinding}=await import("@/lib/build/zoeDatabaseAllocationBinding");
+        const {requestProjectDatabaseBrowser}=await import("@/lib/build/projectDatabaseBrowserClient");
+        const ownerId=access.userId;
+        const observe=()=>observeOwnedDevelopmentDatabaseBinding(prisma,{ownerId,projectId:buildProjectId,sourceVersion:project.sourceVersion});
+        databaseSchema=await createZoeDatabaseSchemaTool({observe,expectedBinding:restored?.state.databaseSchemaBinding,authorize:async()=>{await executionCheck();const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});return fresh.userId===ownerId;},admitRead:async()=>{const limit=await rateLimit(`zoebuild-database-schema:${buildProjectId}`,{bucket:"zoebuild-database-schema",limit:60,window:"1 h"}).catch(()=>null);return limit?.ok===true;},read:(request,schemaBinding)=>requestProjectDatabaseBrowser({ownerId,projectId:buildProjectId,request,schemaBinding})});
+        if(restored?.state.databaseSchemaBinding&&!databaseSchema)return result(requestId,{ok:false,code:"DATABASE_SCHEMA_SCOPE_CHANGED",message:"The development database allocation or authorization changed. The saved task remains intact."},409);
       }
       const system = [
         "You are Zoé editing the EXISTING user's TanStack Start React/TypeScript project, not creating a new runtime.",
@@ -763,6 +774,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
           ...(verificationOnly?{verificationOnly:true as const}:{}),
           ...(mediaTool?{mediaTool}:{}),
           ...(shopifyDiscovery?{shopifyDiscovery:{binding:shopifyDiscovery.binding,...(shopifyDiscovery.approval?{approval:shopifyDiscovery.approval}:{}),read:async (action:Readonly<{path:string;query:string}>)=>{try{return await shopifyDiscovery!.read(action);}catch(error){if(error instanceof Error&&error.message==="SHOPIFY_DISCOVERY_SCOPE_CHANGED")throw new ZoeEditInputError("SHOPIFY_DISCOVERY_SCOPE_CHANGED","Shopify store or permissions changed. Your private draft is preserved; restore the original authorization before continuing.");throw error;}}}}:{}),
+          ...(databaseSchema?{databaseSchema:{binding:databaseSchema.binding,read:async(path:string)=>{try{return await databaseSchema!.read(path);}catch(error){if(error instanceof Error&&error.message==="DATABASE_SCHEMA_SCOPE_CHANGED")throw new ZoeEditInputError("DATABASE_SCHEMA_SCOPE_CHANGED","The development database allocation or authorization changed. The saved task remains intact.");throw error;}}}}:{}),
           ...(mediaOptimization?{mediaOptimization:true as const}:{}),
           ...(mediaGenerate?{mediaGenerate}:{}),
           ...(mediaGenerate && (restored?restored.state.optionalImageGeneration===true:project.sourceVersion===0&&body?.agentImageGenerationRequired!==true)?{optionalImageGeneration:true as const}:{}),

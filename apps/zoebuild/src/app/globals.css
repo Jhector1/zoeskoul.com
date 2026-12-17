@@ -2350,13 +2350,23 @@ a {
 }
 
 /* Keep the editor mounted throughout the platform update. */
+/* Maintenance notice: independent of preview content and safe for narrow viewports. */
 .zb-maintenance-notice {
-  position: fixed; inset: auto 16px 16px auto; z-index: 100;
-  width: min(360px, calc(100vw - 32px)); padding: 12px 14px;
-  display: flex; align-items: flex-start; gap: 12px;
+  position: fixed; inset: auto 12px 12px auto; z-index: 100;
+  box-sizing: border-box; width: min(340px, calc(100vw - 24px)); padding: 12px;
+  display: flex; align-items: center; gap: 10px;
   border: 1px solid var(--zb-border, #64748b); border-radius: 8px;
   background: var(--zb-bg, white); color: var(--foreground, #0f172a);
-  font-size: 13px; line-height: 1.5; box-shadow: 0 3px 12px #0002;
+  font-size: 12px; line-height: 1.45; box-shadow: 0 2px 8px #0000000d;
 }
-.zb-maintenance-notice strong { display: block; font-size: 14px; }
+.zb-maintenance-notice > svg { width: 44px; height: 36px; flex: none; color: #15803d; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+.zb-maintenance-notice > div { min-width: 0; }
+.zb-maintenance-notice strong { display: block; font-size: 13px; margin-bottom: 2px; }
 .zb-maintenance-notice button { margin-inline-start: auto; color: inherit; background: none; border: none; font-size: 20px; cursor: pointer; }
+.zb-maintenance-notice .zb-gear-large { animation: zb-maintenance-turn 12s linear infinite; }
+.zb-maintenance-notice .zb-gear-small { animation: zb-maintenance-turn 8s linear infinite reverse; }
+@keyframes zb-maintenance-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .zb-maintenance-notice .zb-gear-large, .zb-maintenance-notice .zb-gear-small { animation: none; }
+}
+@media (prefers-color-scheme: dark) { .zb-maintenance-notice > svg { color: #4ade80; } }

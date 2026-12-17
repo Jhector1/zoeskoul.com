@@ -39,6 +39,10 @@ PINS={
  '20261215020000_zoebuild_publication_supersession':'2e25c31f4a77ebeaadaf7747fdea3624fe549f17a0ac9cc6f080342f2b74954f',
  '20261215030000_zoebuild_folder_trash':'5cea21aa34156d48a78e198ff875bdd5388516468b518ff14d4013db4dec9c18',
  '20261215150000_zoebuild_custom_domain_pairs':'75919f60107df5f3758b86d6004805c101d6d333085a7d33ab482da86514a06e',
+ '20261216134500_zoebuild_production_record_insert_receipt':'91c71ba7ea112a4efc024c7fcc86082614a85d85bffdbc3fd78945b360b30ef0',
+ '20261216141000_zoebuild_production_record_rollback_outcome':'be0ee16c89610b0e19b746dd79f63d46e3c8b1f68a82950189f2ac2b67b738d2',
+ '20261216142500_zoebuild_production_record_transaction_proof':'926aa534e52b943f0db3d45f514a69eea655144287cc934aa3b7f5ed2b925d78',
+ '20261216150000_zoebuild_native_seo_settings':'3a2fccded8d4d230a83974ccc86875dda940686d59d4db88fc9ebceb5c73abb2',
 }
 PURGE_REFERENCES=('CodeProjectRevision','BuildManagedBinaryRevision','ZoeBuildChatMessage','ZoeBuildChatLineage','ZoeBuildAgentCheckpoint','BuildRun','BuildArtifact','BuildArtifactFile','BuildDeployment','BuildHostedPublicationOperation','BuildResource','BuildShopifyMutationReceipt','BuildManagedBinaryUploadIntent','BuildMediaVariant','BuildMediaOptimizationAttempt','BuildMediaGenerationJob','ZoeBuildCandidateCommerceGrant')
 COMMERCIAL={'schemaVersion':1,'freeMonthlyCredits':'30','paidOffers':{
@@ -75,6 +79,10 @@ def plan_for(old,new,baseline,release):
         elif stamp=='20261215020000':added['BuildHostedPublicationOperation'].update(('supersededAt','supersededBy'));refs.add('BuildHostedPublicationOperation')
         elif stamp=='20261215030000':added['BuildProjectFileFolder'].update(('trashRootId','trashedAt'));added['BuildMediaAsset'].add('folderTrashId')
         elif stamp=='20261215150000':added['BuildProject'].add('primaryCustomHostname');defaults['BuildProject']={'redirectCustomDomains':True};altered.add('BuildCustomDomain')
+        elif stamp=='20261216134500':created.add('BuildProductionRecordInsertReceipt');refs.add('BuildProject')
+        elif stamp=='20261216141000':altered.add('BuildProductionRecordInsertReceipt')
+        elif stamp=='20261216142500':added['BuildProductionRecordInsertReceipt'].update(('recoveryBinding','transactionProof'));altered.add('BuildProductionRecordInsertReceipt')
+        elif stamp=='20261216150000':added['BuildProject'].add('seoSettings')
         else:raise RuntimeError('V1_PLAN_METADATA_MISSING')
     # A table created in this same migration tail has no pre-existing rows or
     # columns. Its final shape is supplied by the pinned SQL, and verified as
@@ -178,9 +186,15 @@ def selftest():
     for i in range(len(names)):
         baseline=dict(old,**{n:PINS[n] for n in names[:i]});plan=plan_for(baseline,new,'a'*40,'b'*40)
         assert [x['name'] for x in plan['pending']]==names[i:]
-        assert plan['defaulted_boolean_columns']=={'BuildProject':{'redirectCustomDomains':True}}
+        assert plan['defaulted_boolean_columns']==({'BuildProject':{'redirectCustomDomains':True}} if '20261215150000_zoebuild_custom_domain_pairs' in names[i:] else {})
         assert ('BuildCustomDomain' in plan['created_tables'])==('20261215010000_zoebuild_custom_domain_lifecycle' in names[i:])
-        assert ('BuildCustomDomain' in plan['altered_tables'])!=('BuildCustomDomain' in plan['created_tables'])
+        assert ('BuildCustomDomain' in plan['altered_tables'])==('20261215150000_zoebuild_custom_domain_pairs' in names[i:] and 'BuildCustomDomain' not in plan['created_tables'])
+        receipt='BuildProductionRecordInsertReceipt'
+        assert (receipt in plan['created_tables'])==('20261216134500_zoebuild_production_record_insert_receipt' in names[i:])
+        assert (receipt in plan['altered_tables'])==(receipt not in plan['created_tables'] and any(n[:14] in ('20261216141000','20261216142500') for n in names[i:]))
+        assert plan['added_columns'].get(receipt)==(['recoveryBinding','transactionProof'] if receipt not in plan['created_tables'] and '20261216142500_zoebuild_production_record_transaction_proof' in names[i:] else None)
+        assert ('seoSettings' in plan['added_columns'].get('BuildProject',[]))==('20261216150000_zoebuild_native_seo_settings' in names[i:])
+        if receipt in plan['created_tables']:assert 'BuildProject' in plan['reference_tables']
         assert not set(plan['created_tables'])&set(plan['added_columns'])
     assert plan_for(new,new,'a'*40,'b'*40) is None
     def reject(fn):
@@ -193,7 +207,9 @@ def selftest():
     plan=plan_for(old,new,'a'*40,'b'*40);assert len(plan['created_triggers'])==19 and len(plan['policy_transitions'])==3
     pairs=rehearsal.routine_preservation_sql(plan)
     assert any('public."BuildProject"' in x and "'redirectCustomDomains'" in y for x,y in pairs)
-    last=plan_for(dict(old,**{n:PINS[n] for n in names[:-1]}),new,'a'*40,'b'*40)
+    # Preserve the existing typed-default test on the original custom-domain tail.
+    pair='20261215150000_zoebuild_custom_domain_pairs'; prior_tail={n:PINS[n] for n in names if n<=pair}
+    last=plan_for(dict(old,**{n:PINS[n] for n in names if n<pair}),dict(old,**prior_tail),'a'*40,'b'*40)
     def query(sql):
         if 'pg_get_expr' in sql:return '1'
         if 'json_agg(attname' in sql:return '["primaryCustomHostname"]'
@@ -204,6 +220,25 @@ def selftest():
     bad=copy.deepcopy(last);bad['defaulted_boolean_columns']['BuildProject']['redirectCustomDomains']='true';reject(lambda:app.migration_plan(bad,bad['release']))
     bad=copy.deepcopy(last);bad['added_columns']['BuildProject'].append('redirectCustomDomains');reject(lambda:app.migration_plan(bad,bad['release']))
     sql=__import__('migration_authority').routine_sql(last,['app_role']);assert 'redirectCustomDomains' in sql and 'BuildCustomDomain' in sql and 'relowner' in sql
+    # Real byte pins and rehearsal metadata for the four newly reviewed migrations.
+    receipt='BuildProductionRecordInsertReceipt';new_tail=[n for n in names if n.startswith('20261216')]
+    from hashlib import sha256
+    migration_root=HERE.parents[4]/'packages/db/prisma/migrations'
+    assert len(new_tail)==4
+    for n in new_tail:assert sha256((migration_root/n/'migration.sql').read_bytes()).hexdigest()==PINS[n]
+    before_tail=dict(old,**{n:PINS[n] for n in names if n<new_tail[0]})
+    full=plan_for(before_tail,new,'a'*40,'b'*40)
+    assert full['created_tables']==[receipt] and full['reference_tables']==['BuildProject'] and full['added_columns']=={'BuildProject':['seoSettings']} and not full['altered_tables']
+    later=plan_for(dict(before_tail,**{new_tail[0]:PINS[new_tail[0]]}),new,'a'*40,'b'*40)
+    assert later['altered_tables']==[receipt] and later['added_columns']=={'BuildProject':['seoSettings'],receipt:['recoveryBinding','transactionProof']}
+    assert any('public."'+receipt+'"' in x and "'transactionProof'" in y for x,y in rehearsal.routine_preservation_sql(later))
+    def query_tail(s):
+        if 'json_agg(attname' in s:return '["seoSettings"]' if 'BuildProject' in s else '["recoveryBinding","transactionProof"]'
+        if 'FROM pg_class' in s:return '1'
+        return '0'
+    rehearsal.routine_postconditions(query_tail,full,True);rehearsal.routine_postconditions(query_tail,later,True)
+    reject(lambda:rehearsal.routine_postconditions(lambda s:'1' if 'IS NOT NULL' in s else query_tail(s),later,True))
+    assert receipt in __import__('migration_authority').routine_sql(later,['app_role'])
     # Execute the remote source locally using an isolated mocked Docker/SQL
     # interface; verify that returned evidence excludes the raw ledger rows.
     source=REMOTE+'\n'+inspect.getsource(a.ledger_compare);g={};exec(compile(source,'v1-read-only-remote','exec'),g)
@@ -217,4 +252,4 @@ def selftest():
         assert 'V1_RELEASE_LIVE_READ_ONLY=PASS' in output.getvalue() and '"state":"applied"' not in output.getvalue()
         g['read'].return_value='\n'.join((json.dumps(identity),'off',json.dumps(rows),json.dumps(counts)));reject(lambda:g['main'](*args))
         g['read'].return_value='\n'.join((json.dumps(identity),'on',json.dumps(rows+[{ 'name':names[0],'sha':PINS[names[0]],'state':'applied'}]),json.dumps(counts)));reject(lambda:g['main'](*args))
-    print('V1_RELEASE_PLAN_SELF_TEST=PASS (14 migration suffixes, no-change, typed defaults, exact pins and mocked live ledger; no host access)',flush=True)
+    print('V1_RELEASE_PLAN_SELF_TEST=PASS (18 migration suffixes, no-change, typed defaults, exact pins and mocked live ledger; no host access)',flush=True)

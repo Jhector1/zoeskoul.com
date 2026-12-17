@@ -6,11 +6,13 @@ import {DeleteBuildProjectButton} from "@/components/builder/DeleteBuildProjectB
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import NativeStoragePanel from "../../billing/NativeStoragePanel";
 import CommerceWorkspacePanel from "./CommerceWorkspacePanel";
+import {ProjectDatabaseOverview} from "./ProjectDatabaseOverview";
 import {ShopifySettingsConnection} from "./ShopifySettingsConnection";
 import ProviderDirectory, { type ProviderDirectoryEntry } from "@/components/builder/ProviderDirectory";
 import { PROVIDER_PRESENTATIONS, type ProviderDirectoryCategory } from "@/lib/integrations/providerDirectoryCatalog";
 import { PrivateDeploymentHistory, PublishProjectButton, useProjectPublishing } from "@/components/builder/PublishProjectButton";
 import styles from "./SiteSettingsWorkspacePanel.module.css";
+import NativeSeoSettings from "./NativeSeoSettings";
 
 export type Section =
   | "general"
@@ -43,6 +45,9 @@ const CATEGORY_TITLES: Readonly<Record<ProviderDirectoryCategory, string>> = {
   databases: "Databases", seo: "SEO & analytics",
 };
 
+const MENU_ICONS: Record<Section,string> = {"general": "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z", "files": "M3 7h7l2 2h9v11H3z M3 7V5h7l2 2h8", "databases": "M4 6c0-2 4-3 8-3s8 1 8 3-4 3-8 3-8-1-8-3z M4 6v12c0 2 4 3 8 3s8-1 8-3V6 M4 12c0 2 4 3 8 3s8-1 8-3", "commerce": "M3 10l2-6h14l2 6 M3 10a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0 M5 13v8h14v-8 M10 21v-6h4v6", "payments": "M3 5h18v14H3z M3 10h18 M6 15h4", "marketing": "M3 5h18v14H3z M3 6l9 7 9-7", "seo": "M3 3v18h18 M7 15l4-5 4 3 5-7", "domains": "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z M2 12h20 M12 2c-6 6-6 14 0 20 M12 2c6 6 6 14 0 20", "integrations": "M8 3v5 M16 3v5 M6 8h12v3a6 6 0 0 1-12 0z M12 17v4", "settings": "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2"};
+function MenuIcon({section}:{section:Section}) {return <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={MENU_ICONS[section]}/></svg>;}
+
 export default function SiteSettingsWorkspacePanel(props: {
   project: Readonly<{ buildProjectId: string; title: string; description: string|null; stackId: string | null }>;
   locale:string;
@@ -52,13 +57,16 @@ export default function SiteSettingsWorkspacePanel(props: {
   shopifyConnectable:boolean;
   candidateHostname?: string | null;
   initialSection?: Section;
+  onOpenCode?:()=>void;
 }) {
   const [section, setSection] = useState<Section>(
     props.initialSection ?? (props.candidateHostname ? "commerce" : "general"),
   );
+  const [directoryCategory,setDirectoryCategory]=useState<ProviderDirectoryCategory|null>(null);
   const selected = SECTIONS.find((entry) => entry.id === section)!;
   const contentRef = useRef<HTMLDivElement>(null);
   const navigate = (next: Section) => {
+    setDirectoryCategory(null);
     setSection(next);
     if (contentRef.current) contentRef.current.scrollTop = 0;
   };
@@ -80,8 +88,7 @@ export default function SiteSettingsWorkspacePanel(props: {
             onClick={() => navigate(entry.id)}
             aria-current={section === entry.id ? "page" : undefined}
           >
-            <strong>{entry.title}</strong>
-            <small>{entry.description}</small>
+            <MenuIcon section={entry.id}/><strong>{entry.title}</strong>
           </button>
           </div>
         ))}
@@ -89,9 +96,8 @@ export default function SiteSettingsWorkspacePanel(props: {
       <div className={styles.content} ref={contentRef}>
         {section === "general" ? (
           <section className={styles.page}>
-            <span className="zb-commerce-kicker">Project</span>
             <h2>Overview</h2>
-            <p>Manage your project and its connected services from one place.</p>
+
             <dl className={styles.details}>
               <div><dt>Project</dt><dd>{props.project.title}</dd></div>
               <div><dt>Framework</dt><dd>{props.project.stackId ?? "Not selected"}</dd></div>
@@ -117,55 +123,37 @@ export default function SiteSettingsWorkspacePanel(props: {
               candidateHostname={props.candidateHostname}
               section={section}
               onNavigate={resetContentScroll}
+              onIntegrations={()=>{navigate("integrations");setDirectoryCategory(section);}}
             />
-          ) : section==="commerce"&&props.shopifyConnectable ? (
-            <section className={styles.page}>
-              <h2>Connect a commerce backend</h2>
-              <p>Authorize Shopify before generating your storefront. This does not enable Zoé Store, publish your website, or allocate an application database.</p>
-              <ShopifySettingsConnection key={props.project.buildProjectId} projectId={props.project.buildProjectId}/>
-            </section>
           ) : (
             <section className={styles.page}>
-              <div className="zb-commerce-candidate" role="status">
-                <strong>Commerce is not enabled</strong>
-                <p>Commerce is available when enabled in this React project's specification. No store or payment connection has been created for this project.</p>
+              <h2>{selected.title}</h2>
+              <div className={styles.resourceRow}>
+                <MenuIcon section={section}/><div>{section==="commerce"&&props.shopifyConnectable?<ShopifySettingsConnection key={props.project.buildProjectId} projectId={props.project.buildProjectId} summary/>:<strong>{section==="commerce"?"Zoé Store":"Stripe"}</strong>}<p>Commerce is not enabled for this project.</p></div>
               </div>
-              <ProviderDirectory
-                title={selected.title}
-                description="These providers are not available for the current project's stack."
-                entries={PROVIDER_PRESENTATIONS[section].map((provider): ProviderDirectoryEntry => ({
-                  provider, status: "unavailable", note: "Enable a supported commerce project first.",
-                }))}
-                onOpen={() => { /* No commerce stack to authorize. */ }}
-              />
+              <button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory(section);}}>View integrations</button>
             </section>
           )
         ) : section === "integrations" ? (
           <section className={styles.page}>
-            <ProviderDirectory
-              title="Integrations"
-              description="Browse integrations by capability. Configuration and secrets remain in their owning settings category."
-              entries={DIRECTORY_CATEGORIES.map((id): ProviderDirectoryEntry => ({
-                provider: { id, name: CATEGORY_TITLES[id], description: `Browse ${CATEGORY_TITLES[id].toLowerCase()} providers.`, initials: id === "databases" ? "DB" : id === "marketing" ? "@" : id === "commerce" ? "Z" : id === "payments" ? "$" : "A" },
-                status: "browse",
-              }))}
-              onOpen={(id) => { if (DIRECTORY_CATEGORIES.includes(id as ProviderDirectoryCategory)) navigate(id as ProviderDirectoryCategory); }}
-              actionLabel="Browse"
-            />
+            {directoryCategory?<>
+              <button type="button" className={styles.control} onClick={()=>{setDirectoryCategory(null);resetContentScroll();}}>← All integrations</button>
+              {(directoryCategory==="commerce"||directoryCategory==="payments")&&props.commerceEnabled?<CommerceWorkspacePanel key={`${directoryCategory}:${props.project.buildProjectId}:directory`} project={props.project} commerceEnabled={props.commerceEnabled} candidateHostname={props.candidateHostname} section={directoryCategory} directory onNavigate={resetContentScroll}/>:<>
+                {directoryCategory==="commerce"&&props.shopifyConnectable?<ShopifySettingsConnection key={props.project.buildProjectId} projectId={props.project.buildProjectId}/>:null}
+                <ProviderDirectory compact title={CATEGORY_TITLES[directoryCategory]} description="Additional providers" entries={PROVIDER_PRESENTATIONS[directoryCategory].filter(provider=>!(directoryCategory==="commerce"&&props.shopifyConnectable&&provider.id==="shopify")).map((provider):ProviderDirectoryEntry=>({provider,status: "unavailable",note:"No authorized connection workflow available."}))} onOpen={()=>{}}/>
+              </>}
+            </>:<>
+              <h2>Integrations</h2>
+              <p>Browse and manage providers by category.</p>
+              <div className={styles.integrationList}>{DIRECTORY_CATEGORIES.map(id=><button key={id} type="button" className={styles.resourceRow} onClick={()=>{setDirectoryCategory(id);resetContentScroll();}}><MenuIcon section={id}/><span>{CATEGORY_TITLES[id]}</span><span aria-hidden="true" className={styles.resourceStatus}>›</span></button>)}</div>
+            </>}
           </section>
-        ) : section === "marketing" || section === "seo" || section === "databases" ? (
-          <section className={styles.page}>
-            <ProviderDirectory
-              title={selected.title}
-              description="Explore supported service categories. Connections become available only after an authorized backend connector is implemented and configured."
-              entries={PROVIDER_PRESENTATIONS[section].map((provider): ProviderDirectoryEntry => ({
-                provider,
-                status: "unavailable",
-                note: "Connector not configured in ZoeBuild yet.",
-              }))}
-              onOpen={() => { /* Disabled until a backend-owned connection flow exists. */ }}
-            />
-          </section>
+        ) : section === "databases" ? (
+          <section className={styles.page}><ProjectDatabaseOverview projectId={props.project.buildProjectId}/><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("databases");}}>Database integrations</button></section>
+        ) : section === "marketing" ? (
+          <section className={styles.page}><h2>Email &amp; marketing</h2><div className={styles.resourceRow}><MenuIcon section="marketing"/><div><strong>Zoé Mail</strong><p>No email workspace connection verified.</p></div><span className={styles.resourceStatus}>Not configured</span></div><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("marketing");}}>Email integrations</button></section>
+        ) : section === "seo" ? (
+          <><NativeSeoSettings projectId={props.project.buildProjectId}/><section className={styles.page}><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("seo");}}>Analytics integrations</button></section></>
         ) : section === "domains" ? (
           <DomainsPublishingSettings locale={props.locale} projectId={props.project.buildProjectId} />
         ) : (
@@ -184,15 +172,13 @@ export default function SiteSettingsWorkspacePanel(props: {
 function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:string}) {
   const {deployment, message, privateManagementAvailable, checking, publishing, publishBlockReason, history} = useProjectPublishing();
   return <section className={styles.page} aria-label="Domains and publishing">
-    <span className="zb-commerce-kicker">Domains &amp; publishing</span>
     <h2>Domains &amp; publishing</h2>
-    <p>Manage your published website and retained releases.</p>
     <div className={styles.publishCards}>
       <section className={styles.publishCard} aria-label="Website status">
         <h3>Website status</h3>
-        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${deployment.publicUrl ? "Published" : "Committed deployment"} · ${deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Source revision ${deployment.sourceVersion}`}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
+        <p role="status">{publishing ? "Publishing…" : checking ? "Checking deployment status…" : deployment ? `${history?.pending ? "Last committed" : "Committed"} · ${deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Source revision ${deployment.sourceVersion}`}` : privateManagementAvailable ? "Site unpublished" : "No confirmed deployment"}</p>
         {deployment?.publishedVersion ? <p>Source revision {deployment.sourceVersion}</p> : null}
-        {message ? <p role="status">{message}</p> : null}
+        {message && !publishing && !checking && (history?.command || history?.pending || !deployment) ? <p role="status">{message}</p> : null}
         {history?.publishDenialCode && publishBlockReason ? <p role="status">{publishBlockReason}</p> : null}
         <div className={styles.publishActions}>
           {history?.publishDenialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED" ? <a className="zb-project-published-link" href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> : null}
@@ -207,7 +193,6 @@ function DomainsPublishingSettings({locale,projectId}:{locale:string;projectId:s
       <section className={styles.publishCard} aria-label="Deployment history">
         <h3>Deployment history</h3>
         {privateManagementAvailable ? <>
-          <p>Review retained releases. Restore, republish and unpublish require verified production hosting support.</p>
           <PrivateDeploymentHistory />
         </> : <p>{checking ? "Checking release management availability…" : "Publishing management is unavailable for this project."}</p>}
       </section>

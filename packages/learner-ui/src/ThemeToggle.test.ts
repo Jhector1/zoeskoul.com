@@ -15,7 +15,8 @@ describe("ThemeToggle shared ownership", () => {
   it("keeps theme behavior shared without app routing or auth dependencies", () => {
     const source = readSource("../../platform-ui/src/ThemeToggle.tsx");
 
-    expect(source).toContain('from "next-themes"');
+    expect(source).not.toContain('from "next-themes"');
+    expect(source).toContain("useResolvedAppTheme()");
     expect(source).toContain('from "@zoeskoul/preferences/react"');
     expect(source).toContain("export function ThemeToggle(");
     expect(source).toContain('aria-label="Toggle theme"');

@@ -42,6 +42,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
   contextPayloadBytes?:number;
   mediaTool?: Parameters<typeof runZoeProjectAgent>[0]["mediaTool"];
   shopifyDiscovery?: Parameters<typeof runZoeProjectAgent>[0]["shopifyDiscovery"];
+  databaseSchema?: Parameters<typeof runZoeProjectAgent>[0]["databaseSchema"];
   mediaOptimization?: true;
   functionalVerification?: true;
   publicProgress?: true;
@@ -97,6 +98,7 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     contextPayloadBytes:input.contextPayloadBytes,
     ...(input.mediaTool?{mediaTool:input.mediaTool}:{}),
     ...(input.shopifyDiscovery?{shopifyDiscovery:input.shopifyDiscovery}:{}),
+    ...(input.databaseSchema?{databaseSchema:input.databaseSchema}:{}),
     ...(input.functionalVerification?{functionalVerification:true as const}:{}),
     ...(input.publicProgress?{publicProgress:true as const}:{}),
     ...(input.mediaOptimization?{mediaOptimization:true as const}:{}),
@@ -132,6 +134,9 @@ export async function generateTanstackAgentProposal(input: Readonly<{
     throw new ZoeEditInputError("BUILD_EDIT_AI_INVALID", "Zoé did not provide a valid edit list.");
   }
   if (record.edits.length === 0) {
+    // Existing terminal non-source reply carrier: chat receives the exact
+    // server-generated result, not a fabricated clarification or edit proposal.
+    if(output.databaseInspection!==undefined)return {kind:"clarification",clarification:output.databaseInspection};
     return {kind:"clarification", clarification:makeZoeEditClarification(record.summary)};
   }
   // Never accept model-claimed beforeSha256, permissions or build-verification fields.

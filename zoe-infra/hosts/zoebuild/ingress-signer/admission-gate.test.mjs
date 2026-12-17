@@ -12,5 +12,20 @@ test('unsafe mount or marker is never open; ambiguous completion never proves dr
 const listen=s=>new Promise(r=>s.listen(0,'127.0.0.1',()=>r(s.address().port)));
 const close=s=>new Promise(r=>s.close(r));
 const edgeSecret='e'.repeat(40),signingKey='k'.repeat(40);
-const request=(port,path='/build',method='GET')=>new Promise((resolve,reject)=>{const req=http.request({host:'127.0.0.1',port,path,method,headers:{host:'build.zoeskoul.com','x-zoebuild-edge-auth':edgeSecret,'x-zoebuild-edge-ip':'192.0.2.1'}},res=>{let body='';res.on('data',c=>body+=c);res.on('end',()=>resolve({status:res.statusCode,body,headers:res.headers}));});req.on('error',reject);req.end();});
+const request=(port,path='/build',method='GET',headers={})=>new Promise((resolve,reject)=>{const req=http.request({host:'127.0.0.1',port,path,method,headers:{host:'build.zoeskoul.com','x-zoebuild-edge-auth':edgeSecret,'x-zoebuild-edge-ip':'192.0.2.1',...headers}},res=>{let body='';res.on('data',c=>body+=c);res.on('end',()=>resolve({status:res.statusCode,body,headers:res.headers}));});req.on('error',reject);req.end();});
 test('real loopback gate refuses subsequent GET and POST admissions while earlier upstream work drains',async()=>{const f=fixture();let reply,arrived;const first=new Promise(r=>arrived=r);let calls=0;const upstream=http.createServer((req,res)=>{calls++;reply=res;arrived();});const up=await listen(upstream);const signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate}));const port=await listen(signer);try{const original=request(port);await first;f.close();assert.equal((await request(port)).status,503);assert.equal((await request(port,'/build','POST')).headers['retry-after'],'10');assert.equal(JSON.parse((await request(port,'/_zoebuild_internal/admission')).body).inFlight,1);assert.equal(calls,1);reply.end('done');assert.equal((await original).body,'done');assert.equal(JSON.parse((await request(port,'/_zoebuild_internal/admission')).body).drained,true);}finally{reply?.end();await close(signer);await close(upstream);f.cleanup();}});
+
+ test('maintenance document is self-contained while API, asset and mutation traffic remains plain 503',async()=>{
+  const f=fixture();let calls=0;const upstream=http.createServer((req,res)=>{calls++;res.end('ready');});const up=await listen(upstream);
+  const signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate}));const port=await listen(signer);
+  const navigation={accept:'text/html,application/xhtml+xml','sec-fetch-dest':'document'};
+  try{f.close();const page=await request(port,'/en/projects','GET',navigation);
+    assert.equal(page.status,503);assert.equal(page.headers['retry-after'],'10');assert.equal(page.headers['cache-control'],'no-store');assert.match(page.headers['content-type'],/^text\/html/);assert.match(page.headers['content-security-policy'],/default-src 'none'/);
+    assert.match(page.body,/ZoeBuild is updating/);assert.match(page.body,/prefers-reduced-motion/);assert.doesNotMatch(page.body,/<script|https?:\/\//);
+    for(const [path,method,headers] of [['/api/build','GET',navigation],['/_next/static/chunk.js','GET',navigation],['/build','POST',navigation],['/build','HEAD',navigation],['/build','GET',{...navigation,rsc:'1'}],['/build','GET',{...navigation,'sec-fetch-dest':'empty'}],['/build','GET',{...navigation,'sec-fetch-dest':'iframe'}]]){
+      const result=await request(port,path,method,headers);assert.equal(result.status,503);assert.match(result.headers['content-type'],/^text\/plain/);assert.equal(result.headers['retry-after'],'10');
+    }
+    assert.equal((await request(port,'/build','GET',{...navigation,'x-zoebuild-edge-auth':'wrong'})).status,403);assert.equal(calls,0);
+    unlinkSync(f.marker);assert.equal((await request(port,'/build','GET',navigation)).body,'ready');assert.equal(calls,1);
+  }finally{await close(signer);await close(upstream);f.cleanup();}
+ });

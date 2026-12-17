@@ -79,6 +79,8 @@ import actionStyles from "./ZoeAssistantActions.module.css";
 import activityStyles from "./ZoeActivityText.module.css";
 import ZoeAssistantMessage from "./ZoeAssistantMessage";
 import ZoeChatInteractionCard from "./ZoeChatInteractionCard";
+import ZoeProductionDatabaseQueryCard from "./ZoeProductionDatabaseQueryCard";
+import {readZoeProductionQueryCard,PRODUCTION_DATABASE_QUERY_CONTEXT_TEXT} from "@/lib/build/zoeDatabaseRecordQuery";
 import ShopifyAgentApproval from "./ShopifyAgentApproval";
 import {readZoeChatInteraction} from "@/lib/build/zoeChatInteraction";
 import { ZoeBuildSkeleton } from "@/components/builder/ZoeBuildSkeleton";
@@ -836,7 +838,7 @@ export default function ProjectBuilderShell(props: {
   const recoveredExecutionId=savedTaskList?.projectId===props.project.buildProjectId?savedTaskList.executionId:null;
   const stopRequested=!!recoveredExecutionId&&recoveredStop?.projectId===props.project.buildProjectId&&recoveredStop.executionId===recoveredExecutionId&&recoveredStop.pending;
   const composerRequestPhase=zoeComposerRequestPhase({local:assistantRequestPhase,applying:applyingFileEdit||applyingPlan,
-    recoveredState:savedExecutionState,recoveredId:recoveredExecutionId,stopRequested});
+    recoveredState:savedExecutionState,recoveredId:recoveredExecutionId,stopRequested,receiptPending:Boolean(pendingWatchHandoff)});
   async function stopBackgroundGeneration() {
     const active=savedTaskList;
     if(!active?.executionId || active.projectId!==props.project.buildProjectId || active.executionState!=="running" ||
@@ -1694,6 +1696,14 @@ export default function ProjectBuilderShell(props: {
   },[autoRepairEnabled,lastAppliedRevision,observedViteError,previewSourceVersion,chatSavedVersion,codeDirty,historySwitch,
     assistantChecking,applyingFileEdit,applyingPlan,verifyingSavedBuild,pendingFileEdit,pendingPlan,savedBuildResult,props.project.buildProjectId,props.project.stackId]);
 
+  // The receipt and subsequent authoritative watcher snapshots own busy presentation.
+  // Do not show provider commentary from the previous local request during reconnect.
+  const durableActivityMessage=pendingWatchHandoff&&!assistantChecking
+    ? (watchUnavailable?"Request receipt confirmed. Reconnecting to server status…":pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…":"Verification command confirmed. Synchronizing status; no new AI generation was authorized.")
+    : backgroundActive && savedTaskList?.executionId && !assistantChecking && !pendingWatchHandoff
+      ? (watchUnavailable?"Reconnecting…":(savedExecutionState==="stopping"||stopRequested)?"Stopping…":retainedAuthorization?"Waiting for generation authorization…":savedTaskList.stage==="waiting-authorization"?"Waiting for connector authorization…":previewSourceVersion===0?initialPresentation.activity:savedTaskList.stage==="saving"?"Saving verified changes…":savedTaskList.stage==="recovering-verification"?"Recovering verification…":savedTaskList.stage==="queued"?"Queued…":watchHandoff?.projectId===props.project.buildProjectId&&watchHandoff.executionId===savedTaskList.executionId&&watchHandoff.kind!=="generation"?"Verifying…":"Working…")
+      : null;
+
   return (
     <ProjectPublishingProvider key={props.project.buildProjectId} buildProjectId={props.project.buildProjectId} initialDeployment={props.initialDeployment} privateHydrationAllowed={props.privateHydrationAllowed}>
     <div
@@ -1922,6 +1932,7 @@ export default function ProjectBuilderShell(props: {
                 const submittingVideo=videoReceipt&&videoActivity?.submitting&&videoActivity.projectId===props.project.buildProjectId&&videoActivity.jobId===videoReceipt.jobId;
                 const generatedImage = readZoeChatGeneratedImage(message.role,message.text,props.project.buildProjectId);
                 const interaction=readZoeChatInteraction(message.role,message.text,props.project.buildProjectId);
+                const productionQuery=readZoeProductionQueryCard(message.role,message.text,props.project.buildProjectId);
                 const uploadedImages=readZoeComposerImageAttachments(message.role,message.text);
                 const uploadedFiles=readZoeComposerFileAttachments(message.role,message.text);
                 return <Fragment key={message.clientTurnId ?? `${index}:${message.role}:${message.text}`}>
@@ -1936,7 +1947,7 @@ export default function ProjectBuilderShell(props: {
                   {uploadedFiles.references.map((ref,i)=><a key={ref.assetId} className="zb-media-chip" href={`${privateMediaPath(props.project.buildProjectId,ref.assetId)}?download=1`} title="Download retained project attachment">{ref.kind==="image"?"Image":ref.kind==="video"?"Video":"File"} {i+1} ↓</a>)}
                 </div>}
                 {((!uploadedImages&&!uploadedFiles)||uploadedImages?.text||uploadedFiles?.text) && <ZoeAssistantMessage
-                  message={interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? uploadedImages?.text ?? uploadedFiles?.text ?? message.text}
+                  message={productionQuery?PRODUCTION_DATABASE_QUERY_CONTEXT_TEXT:interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? uploadedImages?.text ?? uploadedFiles?.text ?? message.text}
                   savedVersion={message.savedVersion}
                   role={message.role}
                   locale={props.locale}
@@ -1954,6 +1965,7 @@ export default function ProjectBuilderShell(props: {
                     setHistoryOpenRequest(value => value + 1);
                   } : undefined}
                 />}
+                {productionQuery?<ZoeProductionDatabaseQueryCard key={`${props.project.buildProjectId}:${message.clientTurnId??index}:${message.text}`} card={productionQuery}/>:null}
                 {interaction && <ZoeChatInteractionCard interaction={interaction} waitingForAuthorization={savedTaskList?.stage==="waiting-authorization"&&savedExecutionState==="running"&&!stopRequested} activeAuthorizationId={savedTaskList?.stage==="waiting-authorization"&&savedExecutionState==="running"&&!stopRequested?savedTaskList.executionId:null} disabled={assistantChecking||applyingFileEdit||applyingPlan||backgroundActive||hasDeferredAssistantSubmission} onChoose={text=>setMessageDraft({text,reattachMedia:false})}
                   /> }
                 {videoReceipt && !submittingVideo ? <ZoeChatGeneratedVideo key={`${props.project.buildProjectId}:${videoReceipt.jobId}`} projectId={props.project.buildProjectId} jobId={videoReceipt.jobId}/> : null}
@@ -2025,9 +2037,12 @@ export default function ProjectBuilderShell(props: {
               <p>Confirm restoring version {lastAppliedRevision.previousSavedVersion}. No AI request or source change occurs until you confirm.</p>
             </section>
           ) : null}
-          {videoActivity?.projectId===props.project.buildProjectId ? (
+          {!durableActivityMessage&&videoActivity?.projectId===props.project.buildProjectId ? (
             assistantChecking&&videoActivity.submitting?<p role="status" className={activityStyles.shimmer}>Submitting video generation…</p>:null
-          ) : <ZoeThinkingPanel busy={assistantChecking} phase={thinkingPhase} summary={thinkingSummary} commentary={thinkingCommentary?.projectId===props.project.buildProjectId && thinkingCommentary.sourceVersion===previewSourceVersion ? thinkingCommentary.text : ""}/>}
+          ) : <ZoeThinkingPanel busy={assistantChecking||Boolean(durableActivityMessage)}
+            phase={durableActivityMessage?"checking":thinkingPhase} summary={durableActivityMessage?"":thinkingSummary}
+            statusMessage={durableActivityMessage??undefined}
+            commentary={!durableActivityMessage&&thinkingCommentary?.projectId===props.project.buildProjectId && thinkingCommentary.sourceVersion===previewSourceVersion ? thinkingCommentary.text : ""}/>}
           {hasDeferredAssistantSubmission ? (
             <section className="zb-project-assistant-plan" aria-label="Save source before asking Zoé">
               <strong>{codeDirty ? "Unsaved code changes" : "Ready to continue"}</strong>
@@ -2149,26 +2164,21 @@ export default function ProjectBuilderShell(props: {
 
         <div className="zb-project-assistant-composer">
           {savedHeadSyncPending?<p role="status" className="zb-project-assistant-plan-error">{savedHeadSyncNotice??"A newer revision is saved. Synchronizing the editor automatically…"}</p>:null}
-          {pendingWatchHandoff&&!assistantChecking?<p role="status" className={activityStyles.shimmer}>
-            {watchUnavailable?"Request receipt confirmed. Reconnecting to server status…":pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…":"Verification command confirmed. Synchronizing status; no new AI generation was authorized."}
-          </p>:null}
           {savedTaskNotice&&!selectedSavedTask?<div role="status" className="zb-project-assistant-plan-error"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
-          {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking?<div role="status">
+          {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking&&!pendingWatchHandoff?<div role="status">
             <p>Your initial instruction is saved and ready for generation.</p>
             <button type="button" className={actionStyles.primary} disabled={Boolean(pendingWatchHandoff)||!preferencesReady||!chatSnapshotReady||savedExecutionState!=="idle"||assistantChecking||codeDirty||applyingPlan||applyingFileEdit||Boolean(historySwitch)} onClick={()=>void launchRetainedInitial()}>{initialLaunchStarted?"Retry retained request":"Start retained request"}</button>
           </div>:null}
-          {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
+          {props.project.stackId==="tanstack-start-v1"&&savedExecutionState===undefined&&!assistantChecking&&!pendingWatchHandoff?<p role="status" className={activityStyles.shimmer}>Checking saved generation status…</p>:null}
           {previewSourceVersion===0&&initialPresentation.recoveryNotice?<p role="status" className={activityStyles.shimmer}>{initialPresentation.recoveryNotice}</p>:null}
-          {backgroundActive && savedTaskList?.executionId && !assistantChecking && !pendingWatchHandoff ?
-            <div role="status" className={activityStyles.shimmer}>{watchUnavailable?"Reconnecting…":(savedExecutionState==="stopping"||stopRequested)?"Stopping…":retainedAuthorization?"Waiting for generation authorization…":savedTaskList.stage==="waiting-authorization"?"Waiting for connector authorization…":previewSourceVersion===0?initialPresentation.activity:savedTaskList.stage==="saving"?"Saving verified changes…":savedTaskList.stage==="recovering-verification"?"Recovering verification…":savedTaskList.stage==="queued"?"Queued…":watchHandoff?.projectId===props.project.buildProjectId&&watchHandoff.executionId===savedTaskList.executionId&&watchHandoff.kind!=="generation"?"Verifying…":"Working…"} </div> : null}
           {retainedAuthorization?<RetainedGenerationReauthorization key={`${props.project.buildProjectId}:${retainedAuthorization.executionId}:${retainedAuthorization.operationId}:${retainedAuthorization.sourceVersion}`} projectId={props.project.buildProjectId} target={retainedAuthorization} disabled={assistantChecking||codeDirty||codeDirtyRef.current||applyingPlan||applyingFileEdit||stopRequested||Boolean(historySwitch)} onRefresh={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setSavedTaskRefresh(v=>v+1);}} onReconnect={()=>{if(currentChatProjectRef.current===props.project.buildProjectId)setAssistantAuthNeeded(true);}}/>:null}
-          {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit ? <section aria-label="Saved generation work" style={{fontSize:11,margin:"0 4px 6px",display:"grid",gap:4}}>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6}}>
-              <strong>{savedTasks.length?"Saved generation work":"Older generation drafts"}</strong>
+          {(savedTasks.length>0||olderSavedTasks.length>0)&&!pendingFileEdit ? <section aria-label="Saved generation work" className={actionStyles.savedDraft}>
+            <div className={actionStyles.savedDraftHeading}>
+              <strong>{savedTasks.length?"Saved draft":"Older drafts"}</strong>
               <button type="button" onClick={()=>setSavedTaskRefresh(value=>value+1)} disabled={assistantChecking||applyingFileEdit||applyingPlan}>Refresh</button>
             </div>
             {savedTasks.length>0?<select aria-label="Saved generation task" value={savedTaskId} onChange={event=>{setSavedTaskId(event.target.value);setSavedTaskNotice(null);}} disabled={assistantChecking||applyingFileEdit||applyingPlan}>
-              {savedTasks.map(task=><option key={task.id} value={task.id}>{task.stagedFileCount} file(s) · {task.sourceVersion===0?"Initial draft":`v${task.sourceVersion}`} · {task.phase==="proposal-ready"?"Proposal ready":task.phase==="verification-pending"?"Build pending":task.phase==="media-pending"?"Media pending":`Next model step: ${task.nextStep}`} · {new Date(task.updatedAt).toLocaleString()}</option>)}
+              {savedTasks.map(task=><option key={task.id} value={task.id}>{task.stagedFileCount} files · {task.sourceVersion===0?"Initial draft":`Revision ${task.sourceVersion}`} · {task.phase==="proposal-ready"?"Proposal ready":task.phase==="verification-pending"?"Build pending":task.phase==="media-pending"?"Media pending":"Incomplete"} · {new Date(task.updatedAt).toLocaleString()}</option>)}
             </select>:null}
             {selectedSavedTask?<>
               {shopifyConnectable&&selectedSavedTask.phase==="working"?<ShopifyAgentApproval key={`${props.project.buildProjectId}:${selectedSavedTask.id}:${selectedSavedTask.nextStep}:${selectedSavedTask.updatedAt}`} projectId={props.project.buildProjectId} taskId={selectedSavedTask.id} disabled={savedExecutionState!=="idle"||codeDirty||assistantChecking||applyingFileEdit||applyingPlan}/>:null}
@@ -2439,6 +2449,7 @@ export default function ProjectBuilderShell(props: {
 
         {settingsOpen ? (
           <SiteSettingsWorkspacePanel
+            onOpenCode={()=>{setSettingsOpen(false);setMode("code");}}
             key={`assistant-settings:${assistantNavigationVersion}`}
             initialSection={assistantSettingsSection}
             locale={props.locale}

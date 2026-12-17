@@ -1,6 +1,7 @@
 import "server-only";
 import type { HostedDatabaseRollbackProof } from "./hostedDatabaseRollbackProof";
 import type { PrismaClient } from "@zoeskoul/db";
+import {publicationMutationGateAllows} from "./projectProductionRecordInsertJournal";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER, type HostedDeploymentRecord } from "./hostedActivationEvidence";
 import { planHostedPublicationRecovery, type PendingHostedPublication, type HostedOperationAcknowledgement,
@@ -91,6 +92,11 @@ export async function beginHostedPublication(client:PrismaClient,input:Begin,opt
     const existing=await tx.buildHostedPublicationOperation.findFirst({where:{id:input.operationId,buildProjectId:p.id,requestedByOwnerId:input.ownerId}});
     if(existing){if(!sameIntent(existing,input)) fail("OPERATION_ID_REUSED");return record(existing);}
     if(options.existingOnly) fail("NOT_FOUND");
+    // Revocation must remain possible even if a customer transaction outcome
+    // is unknown. Keep the same serialization lock, preserve the receipt,
+    // and do not allow publish/rollback to bypass it. A pending unpublish
+    // immediately denies new browser grants; provider completion is separate.
+    if(!await publicationMutationGateAllows(tx,p.id,input.action))fail("OPERATION_PENDING");
     if((p.hostedActivation?.generation??0n)!==input.expectedGeneration) fail("STALE_GENERATION");
     const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:p.id,completedAt:null,supersededBy:null},select:{id:true}});
     if(options.supersedes){

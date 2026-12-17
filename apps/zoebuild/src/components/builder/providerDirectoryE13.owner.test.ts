@@ -23,7 +23,7 @@ describe("ZoeBuild E13 provider directory ownership", () => {
   });
   it("keeps unimplemented provider connections disabled and navigates per category", () => {
     expect(settings).toContain('status: "unavailable"');
-    expect(settings).toContain('status: "browse"');
+    expect(settings).toContain("setDirectoryCategory(id)");
     expect(directory).toContain("disabled={disabled}");
     expect(directory).toContain('status === "unavailable"');
     expect(directory).toContain("onOpen(provider.id)");

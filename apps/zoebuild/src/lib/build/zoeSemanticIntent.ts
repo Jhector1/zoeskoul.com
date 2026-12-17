@@ -1,3 +1,5 @@
+import {parseZoeDatabaseRecordQuery,type ZoeDatabaseRecordQuery} from "./zoeDatabaseRecordQuery";
+import {normalizeDatabaseRecordProposal} from "./zoeDatabaseRecordProposal";
 import {parseConnectorRequirements,type ConnectorRequirement} from "../integrations/connectorAuthorizationContract";
 import {parseZoeClarificationChoices} from "./zoeChatInteraction";
 /** Server-owned semantic intent vocabulary. These values are routing hints, not permissions. */
@@ -21,6 +23,8 @@ export type ZoeSemanticIntent = Readonly<{
   provider: string;
   reply: string;
   clarificationChoices?:readonly string[];
+  databaseRecordProposal?:string;
+  databaseRecordQuery?:ZoeDatabaseRecordQuery;
   image?: ZoeImageIntent;
   video?: ZoeVideoIntent;
   imagePlacement?: "website";
@@ -50,7 +54,7 @@ function allowedIntentActions(imageEnabled:boolean,videoEnabled:boolean,videoPla
     ...(videoPlacementEnabled ? ["place_video"] as const : [])];
 }
 
-export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, referenceIds:readonly string[] = [], videoEnabled = false, videoPlacementEnabled = false, videoReferences:readonly string[] = [], imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false): ZoeSemanticIntent {
+export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, referenceIds:readonly string[] = [], videoEnabled = false, videoPlacementEnabled = false, videoReferences:readonly string[] = [], imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false): ZoeSemanticIntent {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new ZoeIntentContractError("object");
   const value = input as Record<string, unknown>;
   if (!(allowedIntentActions(imageEnabled && mediaEnabled,videoEnabled,videoPlacementEnabled,creditMedia,standaloneDraftAvailable,imageReferencePlacementEnabled,projectFilesAvailable) as readonly unknown[]).includes(value.action))
@@ -77,6 +81,14 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
     throw new ZoeIntentContractError("conversation_mode");
   if (value.action !== "edit" && value.pagePath !== "none") throw new ZoeIntentContractError("action_page_scope");
   if (value.action !== "provider_settings" && value.provider !== "") throw new ZoeIntentContractError("action_provider_scope");
+  // Query fields must never survive a mixed or unsupported action, even if
+  // the ordinary semantic action would otherwise be coerced to an answer.
+  if(value.databaseRecordQuery!==undefined&&value.databaseRecordQuery!==""){
+    const queryRequirements=parseConnectorRequirements(value.connectorRequirements??[]);
+    if(!databaseProposalAvailable||value.action!=="answer"||value.conversationMode!=="act"||value.runtimeSupport==="unsupported"||choices.length||value.reply!==""||(agentImageGenerationAvailable&&value.agentImageGenerationRequired!==false)||(value.agentImageGenerationRequired!==undefined&&value.agentImageGenerationRequired!==false)||!queryRequirements||queryRequirements.length||value.databaseRecordCommand!==undefined&&value.databaseRecordCommand!=="")throw new ZoeIntentContractError("reply");
+    const query=parseZoeDatabaseRecordQuery(value.databaseRecordQuery);if(!query)throw new ZoeIntentContractError("reply");
+    return {action:"answer",pagePath:"none",provider:"",reply:"",databaseRecordQuery:query};
+  }
   // Semantic model output is not authority to silently translate an explicitly
   // requested unsupported runtime into a React/Vite edit. The separate answer
   // route explains the incompatibility; no edit generation is dispatched.
@@ -95,6 +107,12 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
     throw new ZoeIntentContractError("agent_image_requirement");
   const requirements=parseConnectorRequirements(value.connectorRequirements??[]);
   if(!requirements||requirements.length&&value.action!=="edit")throw new ZoeIntentContractError("action_provider_scope");
+  if(value.databaseRecordCommand!==undefined&&value.databaseRecordCommand!==""){
+    if(!databaseProposalAvailable||value.action!=="clarify"||value.conversationMode!=="act"||value.runtimeSupport==="unsupported"||choices.length||requirements.length||value.agentImageGenerationRequired===true||value.reply!=="")throw new ZoeIntentContractError("reply");
+    const proposal=normalizeDatabaseRecordProposal(value.databaseRecordCommand);
+    if(!proposal)throw new ZoeIntentContractError("reply");
+    return {action:"clarify",pagePath:"none",provider:"",reply:"",databaseRecordProposal:proposal};
+  }
   if(value.action==="provider_settings"){
     if(value.agentImageGenerationRequired===true)throw new ZoeIntentContractError("agent_image_requirement");
     return {action:"provider_settings",pagePath:"none",provider:value.provider,reply:""};
@@ -159,11 +177,12 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
     provider: value.provider, reply: value.action === "clarify" ? value.reply : "", ...(choices.length?{clarificationChoices:choices}:{}) };
 }
 
-export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = false, videoPlacementEnabled = false, imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false) {
+export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = false, videoPlacementEnabled = false, imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false) {
   return {
     type: "object", additionalProperties: false,
-    required: ["action", "pagePath", "provider", "reply", "runtimeSupport", "conversationMode", "clarificationChoices", "connectorRequirements", ...(agentImageGenerationAvailable ? ["agentImageGenerationRequired"] : []), ...(mediaEnabled ? ["imagePrompt","imageAspectRatio","imageBackground","imageReferenceAssetId","imagePlacement"] : []), ...(videoEnabled ? ["videoPrompt","videoAspectRatio","videoDurationSeconds","videoReferenceAssetId",...(creditMedia?["videoResolution"]:[])] : []),...((videoEnabled||videoPlacementEnabled)?["videoPlacement"]:[]),...(videoPlacementEnabled?["videoPlacementAssetId","videoPlacementUsage"]:[]),...(mediaEnabled&&imageReferencePlacementEnabled?["imagePlacementUsage"]:[])],
+    required: ["action", "pagePath", "provider", "reply", "runtimeSupport", "conversationMode", "clarificationChoices", "connectorRequirements", ...(databaseProposalAvailable?["databaseRecordCommand","databaseRecordQuery"]:[]), ...(agentImageGenerationAvailable ? ["agentImageGenerationRequired"] : []), ...(mediaEnabled ? ["imagePrompt","imageAspectRatio","imageBackground","imageReferenceAssetId","imagePlacement"] : []), ...(videoEnabled ? ["videoPrompt","videoAspectRatio","videoDurationSeconds","videoReferenceAssetId",...(creditMedia?["videoResolution"]:[])] : []),...((videoEnabled||videoPlacementEnabled)?["videoPlacement"]:[]),...(videoPlacementEnabled?["videoPlacementAssetId","videoPlacementUsage"]:[]),...(mediaEnabled&&imageReferencePlacementEnabled?["imagePlacementUsage"]:[])],
     properties: {
+      ...(databaseProposalAvailable?{databaseRecordCommand:{type:"string",maxLength:2400},databaseRecordQuery:{type:"string",maxLength:2000}}:{}),
       ...(agentImageGenerationAvailable ? {agentImageGenerationRequired:{type:"boolean"}} : {}),
       connectorRequirements:{type:"array",maxItems:8,items:{type:"object",additionalProperties:false,required:["connectorId","capabilities","resourceHint"],properties:{connectorId:{type:"string"},capabilities:{type:"array",items:{type:"string"},maxItems:32},resourceHint:{type:["string","null"]}}}},
       action: { type: "string", enum: allowedIntentActions(imageEnabled && mediaEnabled,videoEnabled,videoPlacementEnabled,creditMedia,standaloneDraftAvailable,imageReferencePlacementEnabled,projectFilesAvailable) },

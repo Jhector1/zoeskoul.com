@@ -300,3 +300,22 @@ it("binds optional image policy to a new initial draft and rejects an unbound po
   expect(()=>sealZoeAgentCheckpoint(scope,selected,keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
   expect(()=>sealZoeAgentCheckpoint(initialScope,{...selected,state:{...selected.state,mediaGeneration:undefined}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
 });
+
+
+it("retains the database schema binding in the encrypted checkpoint and rejects invalid or draft-only bindings",()=>{
+ const d:ZoeAgentCheckpointDraft={...draft,state:{...draft.state,databaseSchemaBinding:"d".repeat(64)}};
+ const row={...scope,...sealZoeAgentCheckpoint(scope,d,keyring),nextStep:2,phase:"working",stagedFileCount:1};
+ expect(openZoeAgentCheckpoint(scope,row,keyring)).toEqual(d);
+ expect(()=>sealZoeAgentCheckpoint(scope,{...d,state:{...d.state,databaseSchemaBinding:"invalid"}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
+ expect(()=>sealZoeAgentCheckpoint(scope,{...d,state:{...d.state,sourceScope:"standalone-draft"}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
+});
+
+it("retains an exact catalog-only result with functional verification enabled but no source proposal",async()=>{
+ const {createDatabaseSchemaCompletion}=await import("./zoeDatabaseSchemaCompletion");
+ const observed={action:"database_schema",arguments:{path:""},response:{tables:[{name:"Products",readable:true}],truncated:false}};
+ const completed=createDatabaseSchemaCompletion([observed],"")!;
+ const state:ZoeAgentCheckpointState={...draft.state,phase:"proposal-ready",stagedEdits:[],databaseSchemaBinding:"a".repeat(64),functionalVerification:true,observations:[observed,completed.observation],proposalSummary:completed.text};
+ const d:ZoeAgentCheckpointDraft={...draft,state};const row={...scope,...sealZoeAgentCheckpoint(scope,d,keyring),nextStep:state.nextStep,phase:state.phase,stagedFileCount:0};
+ expect(openZoeAgentCheckpoint(scope,row,keyring)).toEqual(d);
+ for(const changed of [{proposalSummary:"Forged data mutation receipt"},{stagedEdits:draft.state.stagedEdits},{databaseSchemaBinding:undefined},{observations:[observed]}])expect(()=>sealZoeAgentCheckpoint(scope,{...d,state:{...state,...changed}},keyring)).toThrow("AGENT_CHECKPOINT_INVALID");
+});

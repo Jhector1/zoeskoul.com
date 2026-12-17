@@ -15,9 +15,9 @@ const deployment={id:"release-one",buildProjectId:scope.buildProjectId,sourceVer
 type Row={generation:bigint;deploymentId:string|null;activationToken:string|null};
 function fixture(initial:Row|null=null) {
   let row=initial;
-  const f={eligible:true, currentDeployment:{...deployment}, conflict:"", loseCas:false, writes:0,
+  const f={eligible:true,mutationBusy:false, currentDeployment:{...deployment}, conflict:"", loseCas:false, writes:0,
     isolation:[] as string[], get row(){return row;}};
-  const tx={buildProject:{findFirst:async ({where}: {where:{id:string;codeProject:{ownerId:string}}})=>
+  const tx={$queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:f.mutationBusy}],buildProject:{findFirst:async ({where}: {where:{id:string;codeProject:{ownerId:string}}})=>
     f.eligible && where.id===scope.buildProjectId && where.codeProject.ownerId===scope.ownerId ?
     {id:scope.buildProjectId,status:"ready",stackId:"tanstack-start-v1",codeProject:{archivedAt:null},
       hostedActivation:row && {...row,deployment:row.deploymentId?f.currentDeployment:null}} : null},
@@ -101,4 +101,11 @@ test("missing owner or project identity cannot become an omitted Prisma filter",
   await rejects(commitHostedSelection(client,{...select(0n),buildProjectId:undefined as unknown as string}),"INVALID_INPUT");
   await rejects(commitHostedSelection(client,{...select(0n),deploymentId:undefined as unknown as string}),"INVALID_INPUT");
   assert.equal(f.isolation.length,0);
+});
+
+test("direct selection blocks activation but allows revocation with an unresolved record receipt",async()=>{
+ const {client,f}=fixture(selected);f.mutationBusy=true;
+ await rejects(commitHostedSelection(client,{...scope,action:"select",expectedGeneration:1n,deploymentId:deployment.id,runtime}),"WRITE_CONFLICT");assert.equal(f.writes,0);
+ assert.deepEqual(await commitHostedSelection(client,unpublish(1n)),{generation:2n,deploymentId:null,activationToken:null});assert.equal(f.writes,1);assert.equal(f.mutationBusy,true);
+ await rejects(commitHostedSelection(client,{...scope,action:"select",expectedGeneration:2n,deploymentId:deployment.id,runtime}),"WRITE_CONFLICT");
 });

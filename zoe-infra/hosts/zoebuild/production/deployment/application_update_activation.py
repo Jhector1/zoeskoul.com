@@ -430,10 +430,12 @@ def routine_prepared(m,cfg,pins,role):
                 import renewal_coordinator as rc
                 rc.check_retained_web_receipt(e['renewal_retained_web'])
         else:
-            from renewal_coordinator import predecessor_control,candidate_control
+            from renewal_coordinator import predecessor_control,retained_gateway_control,retained_gateway_pins
             h=e['retained_hosting'];need(bool(h.get('active')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')
-            prior=h['controller']==str(predecessor_control(renewal))
-            need(h['controllerPins']==renewal['compatibility']['predecessor' if prior else 'candidate'] and (prior or h['controller']==str(candidate_control(renewal)) and e.get('renewal_retained_infra') is True),'ROUTINE_RENEWAL_PREDECESSOR_DRIFT')
+            prior=h['controller']==str(predecessor_control(renewal));recovered=retained_gateway_pins(renewal)
+            need(recovered is None or not prior,'ROUTINE_RECOVERED_GATEWAY_RETENTION_ONLY')
+            pins=renewal['compatibility']['predecessor'] if prior else (recovered or renewal['compatibility']['candidate'])
+            need(h['controllerPins']==pins and (prior or h['controller']==str(retained_gateway_control(renewal)) and e.get('renewal_retained_infra') is True),'ROUTINE_RENEWAL_PREDECESSOR_DRIFT')
             need(prior==('gateway_transition_preflight' in e),'ROUTINE_GATEWAY_PREPARATION_SCOPE')
             if prior:
                 g=e['gateway_transition_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==h['controller'],'ROUTINE_GATEWAY_PREPARATION_PROOF')

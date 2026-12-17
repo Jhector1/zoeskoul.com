@@ -3,12 +3,9 @@
 import * as React from "react";
 import { SessionProvider } from "next-auth/react";
 import type { Session } from "next-auth";
-import { ThemeProvider } from "next-themes";
-import { useTheme } from "next-themes";
 import type { AppPreferences } from "@zoeskoul/preferences";
 import {
     AppPreferencesProvider,
-    useAppPreferences,
 } from "@zoeskoul/preferences/react";
 
 function isBenignMonacoCanceledError(reason: unknown) {
@@ -54,19 +51,6 @@ function MonacoCanceledErrorGuard() {
     return null;
 }
 
-function ThemePreferenceSync() {
-    const { preferences } = useAppPreferences();
-    const { theme, setTheme } = useTheme();
-
-    React.useEffect(() => {
-        if (theme !== preferences.theme) {
-            setTheme(preferences.theme);
-        }
-    }, [preferences.theme, setTheme, theme]);
-
-    return null;
-}
-
 export default function Providers({
                                       children,
                                       session,
@@ -84,19 +68,8 @@ export default function Providers({
                 apiOrigin={apiOrigin}
                 initialPreferences={initialPreferences}
             >
-                <ThemeProvider
-                    attribute="class"
-                    value={{ dark: "dark", light: "light" }}
-                    defaultTheme={initialPreferences.theme}
-                    storageKey="zoeskoul-theme"
-                    enableSystem
-                    enableColorScheme={false}
-                    disableTransitionOnChange
-                >
-                    <ThemePreferenceSync />
                     <MonacoCanceledErrorGuard />
                     {children}
-                </ThemeProvider>
             </AppPreferencesProvider>
         </SessionProvider>
     );

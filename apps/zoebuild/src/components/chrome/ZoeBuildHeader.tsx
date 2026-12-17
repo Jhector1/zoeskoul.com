@@ -12,12 +12,12 @@ import {
 import {
   HeaderChrome,
   UserMenuChrome,
-  ZoeSkoulLogoMark,
 } from "@zoeskoul/platform-ui";
 import {
   useAppPreferences,
 } from "@zoeskoul/preferences/react";
 
+import {ZoeBuildLogoMark} from "./ZoeBuildLogoMark";
 import {ZoeBuildSettingsMenu} from "./ZoeBuildSettingsMenu";
 
 const COPY = {
@@ -91,7 +91,7 @@ export function ZoeBuildHeader(props: {
       className="zb-header-brand group flex min-w-0 items-center"
       aria-label="ZoeBuild"
     >
-      <ZoeSkoulLogoMark />
+      <ZoeBuildLogoMark />
       <span className="hidden text-sm font-semibold tracking-tight sm:inline">
         ZoeBuild
       </span>

@@ -33,7 +33,8 @@ function requireThat(ok: unknown, code: string): asserts ok { if (!ok) throw new
 /** Short platform transaction, no external calls. Both project rows are locked
  * before reading/inserting the allocation or vault refs. Database-side guards
  * protect the journal from cascade deletion and owner changes after commit. */
-async function lockedScope(tx: Prisma.TransactionClient, scope: DatabaseScope, fence: ClusterFence, retiring=false) {
+type CommittedDatabaseSelection=Readonly<{operationId:string;deploymentId:string;generation:string;activationToken:string}>;
+async function lockedScope(tx: Prisma.TransactionClient, scope: DatabaseScope, fence: ClusterFence, retiring=false, committed?:CommittedDatabaseSelection) {
   requireThat(/^[0-9]{1,20}$/.test(fence.applicationSystemId)&&/^[0-9]{1,20}$/.test(fence.platformSystemId)&&fence.applicationSystemId!==fence.platformSystemId&&fence.maintenanceDatabase==="postgres","APP_DATABASE_CLUSTER_FENCE_REQUIRED");
   requireThat(!retiring||isVerificationDatabaseScope(scope),"APP_DATABASE_SCOPE_INVALID");
   const [guard] = await tx.$queryRaw<Array<{ ok: boolean }>>`SELECT EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name=${MIGRATION} AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AND (SELECT system_identifier::text=${fence.platformSystemId} FROM pg_control_system()) AND NOT pg_is_in_recovery() AS ok`;
@@ -46,7 +47,11 @@ async function lockedScope(tx: Prisma.TransactionClient, scope: DatabaseScope, f
     const [v]=await tx.$queryRaw<Array<{ok:boolean}>>`SELECT EXISTS(SELECT 1 FROM "_prisma_migrations" WHERE migration_name=${PRODUCTION_MIGRATION} AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
     requireThat(v?.ok===true,"APP_DATABASE_PRODUCTION_JOURNAL_REQUIRED");
   }
-  const rows = retiring ? await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND b."stackId"='tanstack-start-v1' FOR UPDATE OF b,c` : await tx.$queryRaw<Array<{ id: string }>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND c."currentVersion"=${scope.sourceVersion} AND c."archivedAt" IS NULL AND b.status<>'archived' AND b."stackId"='tanstack-start-v1' FOR UPDATE OF b,c`;
+  // Only the committed browser handoff may use a published revision instead
+  // of the current editor revision. Lock and verify the exact active selection;
+  // never admit a pending publication, rollback or unpublish.
+  if(committed)requireThat(!retiring&&isProductionDatabaseScope(scope),"APP_DATABASE_SCOPE_INVALID");
+  const rows = committed ? await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" JOIN "BuildHostedActivation" a ON a."buildProjectId"=b.id JOIN "BuildHostedPublicationOperation" o ON o."buildProjectId"=b.id AND o.id=${committed.operationId} JOIN "BuildDeployment" d ON d."buildProjectId"=b.id AND d.id=a."deploymentId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND c.visibility='private' AND c."scopeKind"='personal' AND c."archivedAt" IS NULL AND b.status<>'archived' AND b."stackId"='tanstack-start-v1' AND a.generation::text=${committed.generation} AND a."deploymentId"=${committed.deploymentId} AND a."activationToken"=${committed.activationToken} AND o."requestedByOwnerId"=c."ownerId" AND o.action IN ('publish','rollback') AND o."completedAt" IS NOT NULL AND o."supersededBy" IS NULL AND o."expectedGeneration"+1=a.generation AND o."activationToken"=a."activationToken" AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND d."sourceVersion"=${scope.sourceVersion} AND d.environment='production' AND d.status='ready' AND NOT EXISTS(SELECT 1 FROM "BuildHostedPublicationOperation" pending WHERE pending."buildProjectId"=b.id AND pending."completedAt" IS NULL AND pending."supersededBy" IS NULL) FOR UPDATE OF b,c,a` : retiring ? await tx.$queryRaw<Array<{id:string}>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND b."stackId"='tanstack-start-v1' FOR UPDATE OF b,c` : await tx.$queryRaw<Array<{ id: string }>>`SELECT b.id FROM "BuildProject" b JOIN "CodeProject" c ON c.id=b."codeProjectId" WHERE b.id=${scope.projectId} AND c."ownerId"=${scope.ownerId} AND c."currentVersion"=${scope.sourceVersion} AND c."archivedAt" IS NULL AND b.status<>'archived' AND b."stackId"='tanstack-start-v1' FOR UPDATE OF b,c`;
   requireThat(rows.length === 1, "APP_DATABASE_SCOPE_STALE");
   if(scopeEnvironment(scope)==="production"){
     const [saved]=await tx.$queryRaw<Array<{ok:boolean}>>`SELECT EXISTS(SELECT 1 FROM "BuildProject" b JOIN "CodeProjectRevision" v ON v."projectId"=b."codeProjectId" WHERE b.id=${scope.projectId} AND v.version=${scope.sourceVersion}) AS ok`;
@@ -149,9 +154,10 @@ type CredentialRequest = Readonly<{
  * every handoff; do not cache these credentials across execution attempts.
  * Authorization callbacks and consumers are trusted server code, not model input. */
 export function createStandaloneDatabaseCredentialResolver(client: PrismaClient, masterKey?: Uint8Array) {
-  async function withCredential<T>(input: CredentialRequest, purpose: "runtime" | "migration", consume: (credential: DevelopmentDatabaseCredential) => Promise<T>, productionAllocation?:string): Promise<T> {
+  async function withCredential<T>(input: CredentialRequest, purpose: "runtime" | "migration", consume: (credential: DevelopmentDatabaseCredential) => Promise<T>, productionAllocation?:string, committedSelection?:CommittedDatabaseSelection): Promise<T> {
     const {resourceId, authorize} = input;
     const scope=Object.freeze({...input.scope}),fence=Object.freeze({...input.fence});
+    const committed=committedSelection&&Object.freeze({...committedSelection});
     try {
       if(productionAllocation!==undefined){
         requireThat(isProductionDatabaseScope(scope)&&purpose==="runtime"&&/^[a-f0-9]{32}$/.test(productionAllocation),"APP_DATABASE_SCOPE_INVALID");
@@ -160,7 +166,7 @@ export function createStandaloneDatabaseCredentialResolver(client: PrismaClient,
       requireThat(/^[0-9]{1,20}$/.test(fence.applicationSystemId) && /^[0-9]{1,20}$/.test(fence.platformSystemId) && fence.applicationSystemId !== fence.platformSystemId && fence.maintenanceDatabase === "postgres", "APP_DATABASE_CLUSTER_FENCE_REQUIRED");
       requireThat(await authorize(scope, purpose) === true, "APP_DATABASE_ADMISSION_DENIED");
       const credential = await client.$transaction(async tx => {
-        await lockedScope(tx, scope, fence);
+        await lockedScope(tx, scope, fence,false,committed);
         const rows = await tx.buildResource.findMany({where:allocationWhere(scope),select:{id:true,status:true,config:true,secretRef:true,providerRef:true}});
         requireThat(rows.length === 1 && rows[0]?.id === resourceId, "APP_DATABASE_BINDING_UNAVAILABLE");
         const row = rows[0]!;
@@ -180,7 +186,7 @@ export function createStandaloneDatabaseCredentialResolver(client: PrismaClient,
       });
       requireThat(await authorize(scope, purpose) === true, "APP_DATABASE_ADMISSION_DENIED");
       // Recheck the revision after potentially asynchronous entitlement checks.
-      await client.$transaction(async tx => { await lockedScope(tx,scope,fence);
+      await client.$transaction(async tx => { await lockedScope(tx,scope,fence,false,committed);
         const row=await tx.buildResource.findFirst({where:{...allocationWhere(scope),id:resourceId},select:{id:true,status:true,config:true,secretRef:true,providerRef:true}});
         requireThat(row,"APP_DATABASE_BINDING_UNAVAILABLE");
         const current=entry(row,scope,fence);
@@ -202,6 +208,14 @@ export function createStandaloneDatabaseCredentialResolver(client: PrismaClient,
     withProductionRuntimeCredential<T>(input:CredentialRequest & Readonly<{scope:import("./standaloneDatabaseLifecycle").ProductionDatabaseScope;allocationId:string}>,consume:(credential:DevelopmentDatabaseCredential)=>Promise<T>){
       requireThat(isProductionDatabaseScope(input.scope)&&typeof input.allocationId==="string"&&/^[a-f0-9]{32}$/.test(input.allocationId),"APP_DATABASE_SCOPE_INVALID");
       return withCredential(input,"runtime",consume,input.allocationId);
+    },
+    /** Private committed-publication browser only. The caller must independently
+     * revalidate the full committed hosting grant before and after the read.
+     * Existing pending deployment/migration authority is unchanged. */
+    withCommittedProductionBrowserCredential<T>(input:CredentialRequest & Readonly<{scope:import("./standaloneDatabaseLifecycle").ProductionDatabaseScope;allocationId:string;selection:CommittedDatabaseSelection}>,consume:(credential:DevelopmentDatabaseCredential)=>Promise<T>){
+      const s=input.selection;
+      requireThat(isProductionDatabaseScope(input.scope)&&/^[a-f0-9]{32}$/.test(input.allocationId)&&s&&[s.operationId,s.deploymentId].every(v=>typeof v==="string"&&/^[A-Za-z0-9_-]{4,128}$/.test(v))&&typeof s.generation==="string"&&/^[1-9][0-9]{0,18}$/.test(s.generation)&&BigInt(s.generation)<=9223372036854775807n&&typeof s.activationToken==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/.test(s.activationToken),"APP_DATABASE_SCOPE_INVALID");
+      return withCredential(input,"runtime",consume,input.allocationId,s);
     },
     withRuntimeCredential<T>(input:CredentialRequest, consume:(credential:DevelopmentDatabaseCredential)=>Promise<T>) {return withCredential(input,"runtime",consume);},
     withMigrationCredential<T>(input:CredentialRequest, consume:(credential:DevelopmentDatabaseCredential)=>Promise<T>) {return withCredential(input,"migration",consume);},

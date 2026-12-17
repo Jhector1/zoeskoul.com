@@ -35,15 +35,14 @@ describe("Student preference first-paint race contract", () => {
   });
 
   it("does not let next-themes boot from system and correct after paint", () => {
-    const provider = source(
-      "apps/student/src/platform/StudentThemeProvider.tsx",
-    );
-
-    expect(provider).toContain("forcedTheme={theme}");
-    expect(provider).toContain("enableSystem={false}");
-    expect(provider).toContain("disableTransitionOnChange");
-    expect(provider).not.toContain('defaultTheme="system"');
-    expect(provider).not.toContain("function ThemePreferenceSync()");
+    const app=source("apps/student/src/App.tsx");
+    const control=source("apps/student/src/platform/StudentThemeControl.tsx");
+    const config=source("apps/student/vite.config.ts");
+    expect(app).toContain("AppPreferencesProvider");
+    expect(app).not.toContain("StudentThemeProvider");
+    expect(control).toContain("useResolvedAppTheme()");
+    expect(control).not.toContain("setTheme(");
+    expect(config).toContain('injectTo:"head-prepend"');
   });
 
   it("waits for preference hydration before locale convergence", () => {

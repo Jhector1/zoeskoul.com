@@ -8,7 +8,7 @@ export type ZoeActivityIconName = "commentary" | "inspect" | "files" | "code" | 
 const modelIcons = {
   list: "files", read: "inspect", read_many: "inspect", inspect: "inspect", search: "inspect",
   patch: "code", stage: "code", read_staged: "inspect", unstage: "revise", propose: "verify",
-  shopify_discover: "inspect", media_list: "image", media_select: "image", media_generate: "image", functional_plan: "verify",
+  shopify_discover: "inspect", database_schema: "inspect", media_list: "image", media_select: "image", media_generate: "image", functional_plan: "verify",
 } as const satisfies Record<ZoeAgentActivityAction, ZoeActivityIconName>;
 const workerIcons = {
   journal: "prepare", workspace: "files", "workspace-permissions": "files",

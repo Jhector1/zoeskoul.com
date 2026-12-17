@@ -14,16 +14,18 @@ export type { ZoeThinkingPhase } from "./zoeThinkingActivity";
  * Phase labels correspond to actual app events; text is limited to the
  * provider-supplied summary. Do not render raw/private chain of thought.
  */
-export default function ZoeThinkingPanel({ busy, phase, summary, commentary }: Readonly<{
+export default function ZoeThinkingPanel({ busy, phase, summary, commentary, statusMessage }: Readonly<{
   busy: boolean;
   phase: ZoeThinkingPhase;
   summary: string;
   commentary?: string;
+  /** Caller-owned durable status, not model-generated progress. */
+  statusMessage?: string;
 }>) {
   const activity = deriveZoeThinkingActivity({ busy, phase, summary, commentary });
   if (!activity.visible) return null;
   const { cleaned, message } = activity;
-  const phaseMessage = message;
+  const phaseMessage = busy && statusMessage ? statusMessage : message;
 
   return (
     <section className={styles.panel} aria-label="Zoé work activity"

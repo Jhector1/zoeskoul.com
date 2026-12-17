@@ -97,12 +97,12 @@ describe("assistant cancellation before source mutation", () => {
     expect(css).not.toMatch(/(?:background(?:-color)?|color)\s*:/);
     for (const dimension of ["width", "height", "inline-size", "block-size"]) {
       for (const prefix of ["", "min-", "max-"]) {
-        expect(css).toContain(`${prefix}${dimension}: 36px !important;`);
+        expect(css).toContain(`${prefix}${dimension}: var(--zb-prompt-action-size, 36px) !important;`);
       }
     }
     expect(css).toContain("box-sizing: border-box !important;");
-    expect(css).toContain("flex: 0 0 36px !important;");
-    expect(css).toContain("border-radius: 50% !important;");
+    expect(css).toContain("flex: 0 0 var(--zb-prompt-action-size, 36px) !important;");
+    expect(css).toContain("border-radius: var(--zb-prompt-action-radius, 50%) !important;");
     expect(css).toContain("place-items: center !important;");
   });
 });
@@ -140,6 +140,16 @@ describe("recovered composer Stop",()=>{
     expect(zoeComposerRequestPhase({...recovered,local:"saving"})).toBe("saving");
     expect(zoeComposerRequestPhase({...recovered,applying:true})).toBe("saving");
   });
+  it("keeps the square busy across a confirmed receipt and unavailable watcher without targeting stale Stop",()=>{
+    for(const recoveredState of [undefined,"idle","running","stopping"] as const){
+      expect(zoeComposerRequestPhase({...recovered,recoveredState,receiptPending:true})).toBe("reconnecting");
+      expect(zoeComposerRequestPhase({...recovered,recoveredState,recoveredId:null,receiptPending:true})).toBe("reconnecting");
+    }
+    expect(zoeComposerRequestPhase({...recovered,receiptPending:true,local:"stopping"})).toBe("stopping");
+    expect(zoeComposerRequestPhase({...recovered,receiptPending:true,applying:true})).toBe("saving");
+    expect(zoeComposerRequestPhase({...recovered,receiptPending:false})).toBe("generating");
+    expect(zoeComposerRequestPhase({...recovered,receiptPending:false,recoveredState:"idle"})).toBeNull();
+  });
   it("uses the owner-scoped Stop endpoint with the recovered id and validates acknowledgement",async()=>{
     const prior=globalThis.fetch;
     const calls:Array<{url:string;init:RequestInit}>=[];
@@ -163,6 +173,11 @@ describe("recovered composer Stop",()=>{
   it("connects recovered execution to the original composer and fences duplicate Stop",()=>{
     const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
     expect(shell).toContain("requestPhase={composerRequestPhase}");
+    expect(shell).toContain("receiptPending:Boolean(pendingWatchHandoff)");
+    const composer=readFileSync(new URL("../../components/builder/ZoeBuildPromptComposer.tsx",import.meta.url),"utf8");
+    expect(composer).toContain('props.requestPhase === "generating" && Boolean(props.onCancel)');
+    expect(composer).toContain('props.requestPhase === "reconnecting" ? "Synchronizing server status…"');
+    expect(composer).toContain('aria-busy={requestActive}');
     expect(shell).toContain("onCancel={stopComposerRequest}");
     expect(shell).toContain("promptLocked={Boolean(pendingWatchHandoff)||backgroundActive||");
     expect(shell).toContain('if(assistantRequestPhase==="generating")stopAssistantRequest();');

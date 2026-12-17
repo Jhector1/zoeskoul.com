@@ -100,3 +100,14 @@
   .card { min-height: 124px; }
 }
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } .card:hover:not(:disabled) { transform: none; } }
+
+.directory[data-compact="true"] .grid {grid-template-columns:minmax(0,1fr);gap:5px;}
+.directory[data-compact="true"] .card {display:grid;grid-template-columns:minmax(0,1fr) auto;min-height:0;padding:8px;border-radius:6px;box-shadow:none;gap:4px 10px;}
+.directory[data-compact="true"] .cardTop {grid-column:1;grid-row:1;}
+.directory[data-compact="true"] .description {grid-column:1/-1;grid-row:2;padding-inline-start:36px;}
+.directory[data-compact="true"] .bottom {display:contents;}
+.directory[data-compact="true"] .note {grid-column:1/-1;padding-inline-start:36px;max-width:none;font-size:11px;}
+.directory[data-compact="true"] .action {grid-column:2;grid-row:1;align-self:center;font-size:11px;}
+.directory[data-compact="true"] .brand {width:28px;height:28px;flex-basis:28px;border-radius:5px;}
+.directory[data-compact="true"] .card:hover:not(:disabled){transform:none;}
+@media(max-width:420px){.directory[data-compact="true"] .card{grid-template-columns:minmax(0,1fr);}.directory[data-compact="true"] .action{grid-column:1;grid-row:auto;margin-inline-start:36px;}}

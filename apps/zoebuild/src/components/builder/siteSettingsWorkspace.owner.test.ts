@@ -22,6 +22,8 @@ describe("ZoeBuild settings workspace owners", () => {
     expect(commerce).toContain('props.section === "payments"');
     expect(commerce).toContain("<StripeConnectionPanel");
     expect(settings).toContain("Not configured — no connection");
+    expect(settings).toContain("<ProjectDatabaseOverview");
+    expect(settings).toContain("onIntegrations=");
   });
   it("contains webhook endpoints and masks credentials within bounded layout", () => {
     expect(stripe).toContain("webhookPath(environment");

@@ -140,6 +140,7 @@ model BuildProject {
   specVersion   Int                @default(1)
   stackId       String?
   specification Json?
+  seoSettings   Json?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
   codeProject   CodeProject        @relation(fields: [codeProjectId], references: [id], onDelete: Cascade)
@@ -166,6 +167,7 @@ model BuildProject {
   managedBinaryRevisions BuildManagedBinaryRevision[]
   managedBinaryUploadIntents BuildManagedBinaryUploadIntent[]
   shopifyMutationReceipts BuildShopifyMutationReceipt[]
+  productionRecordInsertReceipts BuildProductionRecordInsertReceipt[]
   connectorBindings ConnectorProjectBinding[]
   candidateCommerceGrants ZoeBuildCandidateCommerceGrant[]
 
@@ -3259,6 +3261,23 @@ model BuildShopifyMutationReceipt {
   buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
 
   @@index([buildProjectId, createdAt], map: "zoebuild_shopify_receipt_project_idx")
+}
+
+// Platform-only single-dispatch journal. No customer row values or credentials.
+model BuildProductionRecordInsertReceipt {
+  id String @id @db.VarChar(64)
+  buildProjectId String
+  actorUserId String @db.VarChar(128)
+  binding String @db.VarChar(64)
+  requestMac String @db.VarChar(64)
+  state String @db.VarChar(16)
+  recoveryBinding String? @db.VarChar(64)
+  transactionProof String? @db.Text
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+  buildProject BuildProject @relation(fields: [buildProjectId], references: [id], onDelete: Cascade)
+
+  @@index([buildProjectId, state], map: "zoebuild_prod_insert_receipt_project_idx")
 }
 
 // Account-owned external authority. One installation per provider application

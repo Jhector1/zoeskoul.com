@@ -54,6 +54,33 @@ def contents():
     return result
 
 
+def retained_contents(files, gateway_source):
+    """Reconstruct an *offline* historical bundle, never a serving fallback.
+
+    The enrolled renewal control and recovered listener intentionally have
+    different immutable identities. Only the exact reviewed gateway delta is
+    reversible here, and the caller must separately pin the whole archive.
+    """
+    from deployment.forward_gateway_reconcile import (
+        PREVIOUS_GATEWAY_SHA, CORRECTED_GATEWAY_SHA, corrected_pins,
+    )
+    name = 'controller/production_gateway.py'
+    pins = {n: hashlib.sha256(raw).hexdigest() for n, raw in files.items()
+            if n.startswith('controller/')}
+    if pins.get(name) != CORRECTED_GATEWAY_SHA:
+        raise ValueError('Retained bundle requires the exact recovered gateway closure')
+    if hashlib.sha256(gateway_source).hexdigest() != PREVIOUS_GATEWAY_SHA:
+        raise ValueError('Retained gateway source is not the reviewed predecessor')
+    previous = {**pins, name: PREVIOUS_GATEWAY_SHA}
+    if corrected_pins(previous, files[name]) != pins:
+        raise ValueError('Retained gateway delta mismatch')
+    current_manifest = ''.join(f'{h}  {n}\n' for n, h in sorted(pins.items())).encode('ascii')
+    if files['CONTROLLER.sha256'] != current_manifest:
+        raise ValueError('Retained gateway requires canonical sorted manifest')
+    prior_manifest = ''.join(f'{h}  {n}\n' for n, h in sorted(previous.items())).encode('ascii')
+    return {**files, name: gateway_source, 'CONTROLLER.sha256': prior_manifest}
+
+
 def archive(files):
     out = io.BytesIO()
     with gzip.GzipFile(fileobj=out, mode='wb', mtime=0, filename='') as gz:
@@ -110,9 +137,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=pathlib.Path)
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--retained-gateway-source', type=pathlib.Path,
+                        help='Exact historical reviewed source, offline reconstruction only')
+    parser.add_argument('--expected-bundle-sha256',
+                        help='Previously reviewed retained archive digest (not a newly derived pin)')
     args = parser.parse_args()
+    if bool(args.retained_gateway_source) != bool(args.expected_bundle_sha256):
+        parser.error('retained source and reviewed archive digest must be supplied together')
     files = contents()
+    if args.retained_gateway_source is not None:
+        source = args.retained_gateway_source
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > 131072:
+            raise ValueError('Invalid retained gateway source file')
+        if not re.fullmatch(r'[0-9a-f]{64}', args.expected_bundle_sha256):
+            raise ValueError('Invalid reviewed retained archive digest')
+        files = retained_contents(files, source.read_bytes())
     data = archive(files)
+    if args.retained_gateway_source is not None:
+        if hashlib.sha256(data).hexdigest() != args.expected_bundle_sha256:
+            raise ValueError('Retained archive does not match reviewed bundle digest')
+        print('HISTORICAL_RETAINED_BUNDLE=PASS OFFLINE_ONLY=YES')
+    else:
+        print('CANONICAL_HOSTING_SOURCE_BUNDLE=YES')
     if args.self_test:
         self_test(files, data)
     print(f'HOSTING_CONTROLLER_SOURCE={len(CONTROLLER_FILES)}/{len(CONTROLLER_FILES)}_PASS')

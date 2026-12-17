@@ -23,16 +23,14 @@
 }
 /* Keep the card overflow visible: its independent action menu must not be clipped. */
 .card:focus-within, .card:hover { border-color: color-mix(in srgb, var(--zb-muted) 50%, transparent); }
-.cardLink { display: flex; flex-direction: column; height: 100%; padding: var(--zb-project-card-inset); border-radius: inherit; text-decoration: none; color: inherit; }
+.cardLink { display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; padding: var(--zb-project-card-inset); border-radius: inherit; text-decoration: none; color: inherit; }
 .cardLink:focus-visible { outline: 2px solid #16a34a; outline-offset: 2px; }
-.metadata { padding: 6px 4px 4px; display: grid; gap: 3px; grid-template-rows: 18px 30px; }
-.cardHeading { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
+.metadata { padding: 6px 4px 4px; display: grid; gap: 3px; min-width: 0; }
+.cardHeading { display: flex; align-items: center; min-width: 0; }
 .cardHeading h2 { font-size: 13px; line-height: 1.35; font-weight: 650; margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.status { font-size: 11px; line-height: 1.35; text-transform: capitalize; color: var(--zb-muted); flex: 0 0 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.details { display: grid; grid-template-columns: minmax(0,1fr); gap: 1px; align-content: start; color: var(--zb-muted); font-size: 11px; line-height: 1.35; }
-.stack { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.details > span:not(.stack), .details time { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.details time { display: block; }
+.details { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; color: var(--zb-muted); font-size: 11px; line-height: 1.4; }
+.details > span, .details time { max-width: 100%; overflow-wrap: anywhere; }
+.details time { white-space: normal; }
 .empty { max-width: 360px; padding: 10px 12px; border: 1px solid var(--zb-border); border-radius: var(--zb-project-card-radius); background: rgb(var(--ui-surface)); }
 .empty h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .empty p { margin: 3px 0 0; color: var(--zb-muted); font-size: 12px; }

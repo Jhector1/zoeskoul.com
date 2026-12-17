@@ -14,6 +14,7 @@ describe("typed, truthful Zoe activity icons", () => {
       expect(icon).toBeTruthy(); expect(icon).not.toBe("success");
     }
     expect(zoeActivityIcon({ ...step, action: "read" })).toBe("inspect");
+    expect(zoeActivityIcon({ ...step, action: "database_schema" })).toBe("inspect");
     expect(zoeActivityIcon({ ...step, action: "stage" })).toBe("code");
     expect(zoeActivityIcon({ ...step, action: "media_generate" })).toBe("image");
   });

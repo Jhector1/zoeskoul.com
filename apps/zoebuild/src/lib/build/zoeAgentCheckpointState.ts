@@ -77,6 +77,8 @@ export type ZoeAgentCheckpointState = Readonly<{
   mediaReuse?: true;
   /** Hash of the exact Shopify test store, connection and scopes. No secrets. */
   shopifyDiscoveryBinding?: string;
+  /** Frozen binding for the development database catalog-only tool. */
+  databaseSchemaBinding?: string;
   /** Frozen for new tasks; approval proposals are not execution authority. */
   shopifyApproval?: true;
   /** Independent admission of the media approval tool for retry-stable ordinals. */

@@ -131,3 +131,30 @@ for f in zoe-infra/hosts/zoebuild/production/*.sh; do bash -n "$f"; done
 Package verification is offline. Installation changes production infrastructure
 and must be explicitly authorized. Do not blindly retry partially completed
 installs or remove existing resources to satisfy a preflight.
+
+
+### Current source versus retained renewal archive
+
+The canonical source manifest pins the reviewed Python 3.10 loopback reuse-port
+correction. `deploy.sh hosting-bundle --output /absolute/path/current.tar.gz`
+packages this current closure. It does not install it or rebind a live service.
+Do not substitute its digest into an already approved retained renewal policy.
+
+If the exact historical enrolled archive is unavailable, reconstruct it only
+from the independently reviewed original gateway source and the original
+**whole archive** digest from the existing renewal handoff policy:
+
+```sh
+bash zoe-infra/hosts/zoebuild/deploy.sh hosting-bundle \
+  --retained-gateway-source /absolute/path/reviewed/production_gateway.py \
+  --expected-bundle-sha256 "$REVIEWED_ENROLLED_BUNDLE_SHA256" \
+  --output /absolute/path/retained.tar.gz
+```
+
+This offline path verifies the exact gateway-only delta and every other current
+controller pin; it rejects a reconstructed archive unless its digest equals the
+already authorized historical digest. If that check fails, recover the original
+archive from reviewed release evidence instead. The existing
+`ZOEBUILD_RETAINED_HOSTING_BUNDLE` verification and retained controller, worker,
+SSH and route-grant authorization contracts are unchanged. Never use the
+historical bundle as a new listener installation or a runtime fallback.

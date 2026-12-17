@@ -136,6 +136,83 @@ class Tests(unittest.TestCase):
             raw=('a'*64+'  '+names+'\n').encode()
             with self.assertRaises(RuntimeError):rb.parse_manifest(raw,rb.sha(raw))
 
+    def deletion_manifest(self, name='file.txt', digest=None):
+        self.manifest.write_text('DELETE '+(digest or rb.sha(b'old\n'))+'  '+name+'\n')
+        return self.args(manifest=True)
+
+    def test_reviewed_deletion_and_addition(self):
+        (self.root/'file.txt').unlink()
+        (self.root/'new.txt').write_text('replacement\n')
+        self.deletion_manifest()
+        with self.manifest.open('a') as f:
+            f.write(rb.sha(b'replacement\n')+'  new.txt\n')
+        self.assertEqual(self.build(self.args(manifest=True)),rb.IMAGE+'@sha256:'+DIGEST)
+        self.assertEqual(self.c.git('ls-tree','--name-only','HEAD'),'new.txt')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_reviewed_already_staged_deletion(self):
+        self.c.run(['git','rm','file.txt'])
+        n=self.deletion_manifest();n.commit_only=True
+        self.assertEqual(self.build(n),self.c.git('rev-parse','HEAD'))
+        self.assertEqual(self.c.git('ls-tree','--name-only','HEAD'),'')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,0))
+
+    def test_deletion_requires_original_bytes(self):
+        (self.root/'file.txt').unlink()
+        with self.assertRaisesRegex(RuntimeError,'DELETION_BASE_DRIFT'):
+            self.build(self.deletion_manifest(digest='b'*64))
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+
+    def test_deletion_requires_absence(self):
+        with self.assertRaisesRegex(RuntimeError,'DELETION_NOT_ABSENT'):
+            self.build(self.deletion_manifest())
+        (self.root/'file.txt').unlink()
+        (self.root/'file.txt').symlink_to('missing.txt')
+        with self.assertRaisesRegex(RuntimeError,'DELETION_NOT_ABSENT'):
+            self.build(self.deletion_manifest())
+        self.assertEqual(self.c.pushes,0)
+
+    def test_deletion_manifest_cannot_name_absent_untracked_path(self):
+        (self.root/'file.txt').write_text('new\n')
+        self.deletion_manifest('absent.txt')
+        with self.manifest.open('a') as f:
+            f.write(rb.sha(b'new\n')+'  file.txt\n')
+        with self.assertRaisesRegex(RuntimeError,'DELETION_NOT_CHANGED'):
+            self.build(self.args(manifest=True))
+        self.assertEqual(self.c.pushes,0)
+
+    def test_unreviewed_deletion_denied(self):
+        n=self.prepare()
+        (self.root/'file.txt').unlink()
+        self.manifest.write_text(rb.sha(b'new file\n')+'  new file.txt\n')
+        with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATHS'):
+            self.build(self.args(manifest=True))
+        self.assertEqual(self.c.pushes,0)
+
+    def test_symlink_base_deletion_denied(self):
+        (self.root/'link.txt').symlink_to('file.txt')
+        self.c.run(['git','add','link.txt']); self.c.run(['git','commit','-qm','link base'])
+        self.base=self.c.git('rev-parse','HEAD');self.c.remote=self.base
+        (self.root/'link.txt').unlink()
+        with self.assertRaisesRegex(RuntimeError,'DELETION_BASE_NOT_REGULAR_FILE'):
+            self.build(self.deletion_manifest('link.txt',rb.sha(b'file.txt')))
+        self.assertEqual(self.c.pushes,0)
+
+    def test_commit_hook_cannot_replace_reviewed_deletion(self):
+        (self.root/'file.txt').unlink()
+        hook=self.root/'.git/hooks/pre-commit'
+        hook.write_text('#!/bin/sh\nprintf "replaced\\n" > file.txt\ngit add file.txt\n')
+        hook.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError,'COMMITTED_DELETION_DRIFT'):
+            self.build(self.deletion_manifest())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_deletion_manifest_duplicate_and_traversal(self):
+        for raw in (b'DELETE '+b'a'*64+b'  ../file.txt\n',
+                    b'DELETE '+b'a'*64+b'  file.txt\n'+b'a'*64+b'  file.txt\n'):
+            with self.assertRaises(RuntimeError):rb.parse_manifest(raw,rb.sha(raw))
+
     def test_remote_drift(self):
         self.c.remote='b'*40
         with self.assertRaisesRegex(RuntimeError,'REMOTE_BASE_MISMATCH'):self.build(self.prepare())

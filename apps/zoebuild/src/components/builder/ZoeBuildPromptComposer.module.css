@@ -116,6 +116,49 @@
   .creditStatus { text-align: center; }
 }
 
+/* Homepage only: a spacious hero composer, using the same input and actions. */
+.homeComposer {
+  --zb-prompt-action-size: 52px;
+  --zb-prompt-action-radius: 17px;
+}
+.homeComposer .composerRow {
+  min-height: 74px;
+  padding: 10px 12px;
+  gap: 6px 14px;
+  border-radius: 22px;
+  box-shadow: 0 5px 18px rgb(0 0 0 / .05);
+}
+.homeComposer .composerRow:focus-within { box-shadow: 0 0 0 2px rgb(21 128 61 / .12); }
+.homeComposer :global(.zb-prompt-textarea) {
+  padding: 8px 5px;
+  font-size: 18px;
+  line-height: 24px;
+}
+.homeComposer .leadingAction, .homeComposer .trailingActions { min-height: var(--zb-prompt-action-size); }
+.homeComposer :global(.zb-media-button) {
+  color: var(--zb-home-hero-text, var(--zb-text));
+  width: 48px !important;
+  min-width: 48px;
+  height: 48px !important;
+  min-height: 48px;
+}
+.homeComposer .leadingAction :global(.zb-media-button) {
+  background: rgb(21 128 61 / .055);
+  color: var(--zb-home-hero-text, var(--zb-text));
+  border-radius: 16px !important;
+}
+.homeComposer :global(.zb-composer-action-icon) { width: 28px; height: 28px; }
+.homeComposer :global(.zb-build-button) { background: var(--zb-home-accent, #176b3d); }
+.homeComposer .composerRow:not([data-expanded="true"]) { align-items: center; }
+:global(.dark) .homeComposer .leadingAction :global(.zb-media-button) { background: rgb(134 239 172 / .10); }
+@media (max-width: 480px) {
+  .homeComposer { --zb-prompt-action-size: 44px; --zb-prompt-action-radius: 14px; }
+  .homeComposer .composerRow { min-height: 62px; padding: 8px; gap: 4px 6px; border-radius: 18px; }
+  .homeComposer :global(.zb-prompt-textarea) { font-size: 16px; }
+  .homeComposer :global(.zb-media-button) { width: 40px !important; min-width: 40px; height: 40px !important; min-height: 40px; }
+  .homeComposer :global(.zb-composer-action-icon) { width: 24px; height: 24px; }
+}
+
 /* Compact rail, including when the user drags its separator. */
 .editorComposer .composerRow {
   min-height: 48px;
