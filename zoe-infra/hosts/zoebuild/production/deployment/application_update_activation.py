@@ -599,8 +599,8 @@ def routine_peer_entry(mode,extra=''):
     q=None
     if mode=='endpoint' and role=='infra' and not extra:
         raw=sys.stdin.buffer.readline(8193);need(len(raw)<=8192,'ROUTINE_PEER_REQUEST_SIZE');q=json.loads(raw)
-        if isinstance(q,dict) and q.get('operation')=='renewal-handoff':
-            return routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q)
+        if isinstance(q,dict) and q.get('operation') in ('renewal-handoff','renewal-preflight'):
+            return routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=q['operation']=='renewal-preflight')
         need(not sys.stdin.buffer.read(1),'ROUTINE_PEER_TRAILING_FRAME')
         if isinstance(q,dict) and q.get('operation')=='routine-status':
             import contextlib
@@ -615,6 +615,7 @@ def routine_peer_entry(mode,extra=''):
         elif mode=='verify' and role=='web' and not extra:
             live=routine_live(m,cfg,role,doc);print('ROUTINE_WEB_READINESS='+json.dumps(live,sort_keys=True),flush=True)
             peer.check_transport(s,directory_fn,peer.request,validate_response,timeout=180)
+            routine_paired_preflight(d,m,cfg,pins,role,s,doc)
             print('ROUTINE_CROSS_HOST_BINDING=PASS',flush=True)
         elif mode=='endpoint' and role=='infra' and not extra:
             import contextlib
@@ -1062,26 +1063,59 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
     routine_save(d,v,status=ROUTINE_PHASES[phase][1],finished=engine.now());routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
 
 
-def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q):
+def routine_paired_preflight(d,m,cfg,pins,role,s,doc):
+    import renewal_coordinator as renewal
+    if not renewal.paired_upgrade(cfg,doc.get('evidence',{}).get('renewal_retained_web')):return
+    need(role=='web','ROUTINE_RENEWAL_PREFLIGHT_ROLE')
+    engine,c,co,admission,a,app=routine_modules();routine_current(d,m,cfg,pins,role,s,doc)
+    def ready():
+        routine_plan_files(c,co,doc);routine_retained(c,doc)
+        need(routine_workload_idle(co,doc),'ROUTINE_RENEWAL_PREFLIGHT_BUSY')
+        if doc['evidence'].get('ingress_enrolled'):
+            row=routine_row(c,co,doc,co.SIGNER);need(a.ingress_probe(c,a.ingress_identity(row))['status']=='open','ROUTINE_RENEWAL_PREFLIGHT_INGRESS')
+    renewal.web_handoff(d,m,cfg,s,doc,retained_active(doc['evidence']['retained_publications']),ready,lambda *args:None,preflight=True)
+    print('ROUTINE_PAIRED_RENEWAL_PREFLIGHT=PASS NO_OWNER_OR_ACL_WRITES=YES',flush=True)
+
+
+def routine_renewal_runner_guard(c,co,admission,a,app,new,doc,preflight):
+    routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,))
+    need(admission.check_dir(admission.HOST)==preflight,'ROUTINE_RENEWAL_RUNNER_FENCE')
+    row=routine_row(c,co,doc,co.RUNNER);need(routine_healthy(row),'ROUTINE_RENEWAL_RUNNER_HEALTH')
+    if preflight:
+        # Read-only readiness is not the post-drain zero-work fence. Reuse
+        # the exact preview inventory contract used by the maintenance drain.
+        need(routine_preview_inventory(c,co,admission,a,app,new,doc,row,True) is not None,'ROUTINE_RENEWAL_PREVIEW_NOT_READY')
+    else:
+        need(admission.old_snapshot(c,row,False),'ROUTINE_RENEWAL_RUNNER_IDLE')
+        u,ex=a.rootless(c,'zoebuild-exec');need(u.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(ex),'ROUTINE_RENEWAL_EXECUTOR_BUSY')
+
+
+def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=False):
     import contextlib,renewal_coordinator as renewal
     engine,c,co,admission,a,app=routine_modules();need(role=='infra' and renewal.settings(cfg) is not None,'ROUTINE_RENEWAL_ENDPOINT_SCOPE')
     mode=renewal.infra_mode(cfg,doc,q)
-    renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active'],mode);routine_require_approval(d,s,cfg)
+    renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active'],mode,preflight)
+    if not preflight:routine_require_approval(d,s,cfg)
+    else:need(mode=='paired-upgrade','ROUTINE_RENEWAL_PREFLIGHT_MODE')
     fd=engine.lock(engine.BASE/'deployment.lock')
     try:
-        v=routine_state(d,s,role);routine_assert_no_other(engine,d);need(v['status']=='fenced' and not v.get('renewal_handoff') and not co.unit_active(routine_unit(s,role,'fence')),'ROUTINE_RENEWAL_PHASE_ORDER')
+        v=routine_state(d,s,role);routine_assert_no_other(engine,d);need(v['status']==('new' if preflight else 'fenced') and not v.get('renewal_handoff') and not co.unit_active(routine_unit(s,role,'fence')),'ROUTINE_RENEWAL_PHASE_ORDER')
         new=routine_current(d,m,cfg,pins,role,s,doc)
         def fence():
-            routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,));need(not admission.check_dir(admission.HOST),'ROUTINE_RENEWAL_RUNNER_FENCE')
-            row=routine_row(c,co,doc,co.RUNNER);need(routine_healthy(row) and admission.old_snapshot(c,row,False),'ROUTINE_RENEWAL_RUNNER_IDLE')
-            u,ex=a.rootless(c,'zoebuild-exec');need(u.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(ex),'ROUTINE_RENEWAL_EXECUTOR_BUSY')
-        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+295);server=renewal.Server(ch,q['nonce'])
+            routine_renewal_runner_guard(c,co,admission,a,app,new,doc,preflight)
+        trace=renewal.diagnostics(d,'preflight' if preflight else 'handoff')
+        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+295);server=renewal.Server(ch,q['nonce'],trace)
         with contextlib.redirect_stdout(sys.stderr):
-            fence();routine_retained_hosting(c,co,new,doc)
-            record=routine_record(d,v);routine_save(d,v,renewal_handoff={'phase':'running'});record('renewal-handoff-infra-intent')
-            try:renewal.infra_handoff(d,m,cfg,doc,q,server,fence,record,lambda evidence:routine_save(d,v,renewal_handoff=evidence))
-            except BaseException:
-                routine_save(d,v,status='blocked',error='ROUTINE_RENEWAL_HANDOFF_REVIEW');raise
+            try:
+                fence();routine_retained_hosting(c,co,new,doc)
+                if preflight:
+                    renewal.infra_preflight(new,cfg,doc,q,server,fence,trace);trace('preflight-passed');return
+                record=routine_record(d,v);routine_save(d,v,renewal_handoff={'phase':'running'});record('renewal-handoff-infra-intent')
+                renewal.infra_handoff(d,new,cfg,doc,q,server,fence,record,lambda evidence:routine_save(d,v,renewal_handoff=evidence))
+            except BaseException as exc:
+                trace('endpoint-failed',exc)
+                if not preflight and v.get('renewal_handoff'):routine_save(d,v,status='blocked',error='ROUTINE_RENEWAL_HANDOFF_REVIEW')
+                raise
     finally:os.close(fd)
 
 
@@ -1257,6 +1291,8 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     need(w['Config'].get('Entrypoint')==['node','scripts/zoebuild-generation-worker.cjs'] and w['Config'].get('Cmd')==['--run'],'ROUTINE_WORKER_ENTRYPOINT')
     js="const s=require('fs').readFileSync('scripts/zoebuild-generation-worker.cjs','utf8');if(!s.includes('SIGTERM')||!s.includes('ZOEBUILD_GENERATION_WORKER=STOPPED')||!s.includes('await worker.stop()'))process.exit(1)"
     co.command(c.D+['exec',w['Id'],'node','-e',js],20)
+    # Recheck the exact paired callbacks before any customer downtime.
+    routine_paired_preflight(d,m,cfg,pins,role,s,doc)
     # The Web stays fenced until compatible private dependencies and Runner are healthy.
     record('maintenance-started')
     if enrolled:
@@ -1417,6 +1453,9 @@ def routine_transaction_entry(mode,extra=''):
     if mode=='transaction-status':
         v=routine_state(d,s,role);v['systemd_active']=bool(v.get('phase') and co.unit_active(routine_unit(s,role,v['phase'])))
         if v['status'] in ROUTINE_ACTIVE and not v['systemd_active']:v['status']='interrupted-or-inactive'
+        for phase in ('preflight','handoff'):
+            path=d/('renewal-'+phase+'-diagnostics.json')
+            if path.is_file():safe(path);v.setdefault('renewal_diagnostics',{})[phase]=engine.read(path)
         print(json.dumps(v,sort_keys=True),flush=True);return
     if mode=='transaction-run':
         fd=os.open(engine.BASE/'deployment.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600);fcntl.flock(fd,fcntl.LOCK_EX)
@@ -1750,6 +1789,11 @@ def routine_transaction_selftest():
                 doc['evidence']['retained_publications']={'project':{'identity':{'fixture':True}}}
                 stack.enter_context(patch.object(a,'renewal_handoff_settings',return_value={'fixture':True}))
                 stack.enter_context(patch(__name__+'.routine_workload_idle',return_value=True))
+                def preflight(*args):
+                    assert remote['status']=='new' and rows[co.WORKER]['State']['Running'] and rows[co.WEB]['State']['Running']
+                    calls.append(('renewal','preflight'))
+                    if fail=='renewal-preflight':raise RuntimeError('FIXTURE_RENEWAL_PREFLIGHT')
+                stack.enter_context(patch(__name__+'.routine_paired_preflight',side_effect=preflight))
                 def handoff(d,m,cfg,scope,doc,expected,fence,record):
                     fence();assert remote['status']=='fenced' and rows[co.WORKER]['State']['Running'] and not rows[co.WEB]['State']['Running'];calls.append(('renewal','handoff'));record('renewal-handoff-requested')
                     if fail=='handoff':raise RuntimeError('FIXTURE_RENEWAL_FAILURE')
@@ -1798,6 +1842,7 @@ def routine_transaction_selftest():
             if fail:
                 reject(lambda:routine_web_run(d,{},cfg,{},'web',scope,doc,v,record))
                 if fail=='busy':assert not calls
+                elif fail=='renewal-preflight':assert rows[co.WEB]['State']['Running'] and rows[co.WORKER]['State']['Running'] and not gate['closed'] and calls==[('renewal','preflight')] and not v['events']
                 elif fail=='ingress-drain':assert rows[co.WEB]['State']['Running'] and gate['closed'] and calls==[('gate','close'),('gate','drain')]
                 else:assert not rows[co.WEB]['State']['Running'] and not any(x==('start',co.WEB) for x in calls)
                 if fail in ('checkpoint','migration'):assert ('remote','open') not in calls
@@ -1813,13 +1858,13 @@ def routine_transaction_selftest():
                 assert calls.index(('remote','open'))<calls.index(('start' if selected else 'start-original',co.WORKER))
                 if migrating:assert calls.index(('remote','fence'))<calls.index(('migration','dispatch'))<calls.index(('remote','replace'))
                 if shared:assert calls.index(('start',co.WEB))<calls.index(('shared','replace'))<calls.index(('gate','open'))
-                if renewal_selected:assert calls.index(('remote','fence'))<calls.index(('renewal','handoff'))<calls.index(('stop',co.WORKER))<calls.index(('renewal-proof','worker-stopped'))<calls.index(('migration','dispatch'))
+                if renewal_selected:assert calls.index(('renewal','preflight'))<calls.index(('stop',co.WEB))<calls.index(('remote','fence'))<calls.index(('renewal','handoff'))<calls.index(('stop',co.WORKER))<calls.index(('renewal-proof','worker-stopped'))<calls.index(('migration','dispatch'))
     # A retained customer selection must be denied before even loading host modules.
     with patch(__name__+'.routine_modules',side_effect=AssertionError('HOST_ACCESS_BEFORE_RENEWAL_GATE')):
         reject(lambda:routine_web_run(None,{}, {},{},'web',{}, {'evidence':{'retained_publications':{'project_fixture':{}}}}, {},lambda *x:None))
     simulate(True);simulate(False);simulate(True,'busy');simulate(True,'checkpoint');simulate(True,'worker');simulate(True,migrating=True);simulate(True,'migration',True)
     simulate(True,migrating=True,signer_selected=True,shared=True);simulate(True,enrolled=True);simulate(True,signer_selected=True);simulate(True,enrolled=True,signer_selected=True);simulate(True,'ingress-drain',enrolled=True);simulate(True,'worker',enrolled=True)
-    simulate(True,migrating=True,renewal_selected=True);simulate(True,'handoff',migrating=True,renewal_selected=True);simulate(True,'renewal-lost',migrating=True,renewal_selected=True)
+    simulate(True,'renewal-preflight',migrating=True,enrolled=True,renewal_selected=True);simulate(True,migrating=True,renewal_selected=True);simulate(True,'handoff',migrating=True,renewal_selected=True);simulate(True,'renewal-lost',migrating=True,renewal_selected=True)
     print('ROUTINE_RENEWAL_ORDER_SELF_TEST=PASS (handoff before worker stop, retained proof after shutdown, failed handoff or lost coverage denies migration; mocked hosts)')
     print('ROUTINE_INGRESS_SEQUENCE_SELF_TEST=PASS (first enrollment, retained gate, selected gate, drain failure and worker failure; mocked host operations)')
     # Rollback is never admitted from a successful update, active detached job,
@@ -2053,6 +2098,33 @@ def routine_preview_maintenance_selftest():
         try:sample()
         except RuntimeError as e:assert str(e)=='ROUTINE_HOSTING_SNAPSHOT_DRIFT'
         else:raise AssertionError('unreviewed hosting snapshot accepted')
+    # Exercise the new renewal guard through the same actual preview fixture.
+    # Preflight must accept an open, registered preview but not unknown work;
+    # the mutating handoff must still demand a closed gate and true zero.
+    from contextlib import ExitStack
+    co.RUNNER='runner-fixture';doc={'evidence':{'rootless_uid':1001}};row={'State':{'Running':True,'Health':{'Status':'healthy'}}}
+    v['admissionOpen']=True;v['previews'].update(active=1,totalReserved=1,closing=0);child['State']['Running']=True
+    def guard(preflight):routine_renewal_runner_guard(c,co,admission,a,app,{},doc,preflight)
+    def deny(preflight,code):
+        try:guard(preflight)
+        except RuntimeError as e:assert str(e)==code,(str(e),code)
+        else:raise AssertionError('renewal guard accepted unsafe state')
+    with ExitStack() as stack:
+        for name,value in {'routine_plan_files':None,'routine_retained':None,'routine_row':row}.items():stack.enter_context(patch(__name__+'.'+name,return_value=value))
+        stack.enter_context(patch.object(admission,'check_dir',side_effect=lambda *args:v['admissionOpen']))
+        stack.enter_context(patch.object(admission,'old_path',return_value=admission.HOST))
+        stack.enter_context(patch.object(admission,'old_counters',side_effect=lambda *args:v))
+        close=stack.enter_context(patch.object(admission,'request_preview_drain'))
+        guard(True);close.assert_not_called()
+        deny(False,'ROUTINE_RENEWAL_RUNNER_FENCE')
+        v['previews']['quarantined']=1;deny(True,'ROUTINE_RENEWAL_PREVIEW_NOT_READY');v['previews']['quarantined']=0
+        field=next(iter(v['build']));v['build'][field]=1;deny(True,'ROUTINE_RENEWAL_PREVIEW_NOT_READY');v['build'][field]=0
+        label=child['Config']['Labels'].pop('com.zoeskoul.runner.purpose');deny(True,'ROUTINE_RENEWAL_PREVIEW_NOT_READY');child['Config']['Labels']['com.zoeskoul.runner.purpose']=label
+        v['admissionOpen']=False;deny(True,'ROUTINE_RENEWAL_RUNNER_FENCE');deny(False,'ROUTINE_RENEWAL_RUNNER_IDLE')
+        v['previews'].update(active=0,totalReserved=0);deny(False,'ROUTINE_RENEWAL_EXECUTOR_BUSY')
+        with patch.object(c,'snapshot',return_value={}):guard(False)
+        close.assert_not_called()
+    print('ROUTINE_RENEWAL_PREVIEW_PREFLIGHT_SELF_TEST=PASS (registered preview, strict post-drain zero, busy and unknown denial; no host access)')
     print('ROUTINE_PREVIEW_MAINTENANCE_SELF_TEST=PASS (preview-only readiness, busy/unknown/quarantine denial, stopped cleanup, exact drift, true zero; no host access)')
 
 

@@ -92,6 +92,24 @@ def web_proof(value,mode,expected=None,container=None):
     else:need(value['routes']==len(expected) and value['coverage_sha256']==route_coverage(expected),'RENEWAL_OWNER_WEB_COVERAGE')
     return identity
 
+@contextlib.contextmanager
+def fresh_existing_window(p,code,expected,before,assert_fenced):
+    """Exact read-only pre-switch checks, reused by the live preflight.
+
+    The exclusive lock prevents a concurrent renewal writer from changing
+    the sampled grant before the caller uses it. No remote callback occurs
+    while the grant window is being consumed or while this lock is held.
+    """
+    need(before in (b'independent\n',b'worker\n'),'RENEWAL_PAIRED_OWNER_SCOPE')
+    assert_fenced();need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
+    # Complete remote checks before sampling the 10-second lease.
+    assert_fenced();control.fresh_grants(p,code,expected,min_remaining=8000)
+    with exclusive(p.pw_dir,p.pw_uid) as check:
+        need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
+        previous=control.grant_times(p,code,expected);expiry=grant_window(previous,expected,milliseconds(),7000)
+        check();yield check,expiry
+
+
 def switch_existing_owner(p,code,expected,before,after,assert_fenced,prove_selected,record,prove_restored=None):
     """Switch one retained owner while both authorities remain available.
 
@@ -101,12 +119,7 @@ def switch_existing_owner(p,code,expected,before,after,assert_fenced,prove_selec
     owner; restoration must itself produce fresh coverage.
     """
     need((before,after) in ((b'independent\n',b'worker\n'),(b'worker\n',b'independent\n')),'RENEWAL_PAIRED_OWNER_SCOPE')
-    assert_fenced();need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
-    control.fresh_grants(p,code,expected,min_remaining=8000)
-    assert_fenced()
-    with exclusive(p.pw_dir,p.pw_uid) as check:
-        need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
-        previous=control.grant_times(p,code,expected);expiry=grant_window(previous,expected,milliseconds(),7000)
+    with fresh_existing_window(p,code,expected,before,assert_fenced) as (check,expiry):
         record('renewal-paired-owner-switch-intent',{'before':before.decode().strip(),'after':after.decode().strip(),'coverage':route_coverage(expected)})
         check();need(expiry>milliseconds()+6500,'RENEWAL_PAIRED_SWITCH_BUDGET')
         switched=milliseconds();set_marker(OWNER,before,after);check()

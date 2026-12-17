@@ -229,6 +229,40 @@ class Coordinator(unittest.TestCase):
             guard=r.retained_web_guard({'PLATFORM_SYSTEM_ID':'123'},{'app':'new','release':'new'},doc,expected,handoff)
             worker.side_effect=AssertionError('old worker already stopped');self.assertTrue(guard());worker.assert_called_once();self.assertEqual(probe.call_count,2);self.assertEqual(probe.call_args.args,(ref,rev,{},ident,1,coverage))
 
+    def test_paired_preflight_has_no_mutating_callbacks(self):
+        cfg={'runtime_policy':{'hosted_renewal':{'paired_domains':True}}}
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}
+        routes={'project':identity};expected={'active':routes,'controller':'/reviewed/gateway'}
+        doc={'evidence':{'renewal_retained_infra':True,'retained_hosting':expected}};coverage=r.owner.route_coverage(routes)
+        container={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0}
+        server=Mock();server.ask.side_effect=lambda action,*args,**kw: {'schema':1,'container':container,'mode':'active','routes':1,'coverage_sha256':coverage} if action=='active' else True
+        q=r.initial_request({},'a'*64,PUBLIC,coverage,1,'paired-upgrade',True)
+        with patch.object(r,'settings',return_value={}),patch.object(r,'retained_gateway_pins',return_value={'fixture':True}),patch.object(r,'retained_gateway_control',return_value=Path('/reviewed/gateway')),patch.object(r,'existing_infra'),patch.object(r.a,'rootless',return_value=(type('P',(),{'pw_uid':123})(),[])),patch.object(r,'candidate_control',return_value=Path('/candidate')),patch.object(r.owner,'fresh_existing_window') as grants,patch.object(r.owner,'switch_existing_owner') as switch,patch.object(r.enrollment,'psql') as sql:
+            grants.return_value.__enter__.return_value=(Mock(),r.owner.milliseconds()+9500)
+            r.infra_preflight({'HOSTING_UID':123},cfg,doc,q,server,lambda:None)
+            server.finish.assert_called_once_with({'preflight':'passed','coverage':coverage,'container':container})
+            self.assertEqual(set(c.args[0] for c in server.ask.call_args_list),{'fenced','worker','active','worker-protocol'})
+            grants.assert_called_once();switch.assert_not_called();sql.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'REQUEST_SCOPE'):r.infra_preflight({'HOSTING_UID':123},cfg,doc,{**q,'operation':'renewal-handoff'},server,lambda:None)
+            server.reset_mock();grants.side_effect=RuntimeError('fixture grant failure')
+            with self.assertRaisesRegex(RuntimeError,'fixture grant failure'):r.infra_preflight({'HOSTING_UID':123},cfg,doc,q,server,lambda:None)
+            server.finish.assert_not_called();switch.assert_not_called();sql.assert_not_called()
+
+    def test_diagnostics_never_persist_raw_exception_values(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);trace=r.diagnostics(root,'handoff')
+            try:r.need(False,'RENEWAL_PREFLIGHT_MODE')
+            except RuntimeError as exc:trace('fixture',exc)
+            try:raise RuntimeError('postgres://admin:secret@db/private')
+            except RuntimeError as exc:trace('fixture',exc)
+            try:raise RuntimeError('RENEWAL_FAKE_SECRET_TOKEN')
+            except RuntimeError as exc:trace('fixture',exc)
+            raw=(root/'renewal-handoff-diagnostics.json').read_text();doc=json.loads(raw)
+            self.assertEqual(doc['entries'][0]['failure']['code'],'RENEWAL_PREFLIGHT_MODE')
+            self.assertEqual(doc['entries'][1]['failure']['code'],'RuntimeError')
+            self.assertNotIn('postgres://',raw);self.assertNotIn('secret@',raw);self.assertNotIn('RENEWAL_FAKE_SECRET_TOKEN',raw)
+
     def test_profile(self):
         data=r.source_profile();self.assertIn(b'zoebuild-hosted-renewal:',data);self.assertNotIn(b'zoebuild-generation-worker:',data);self.assertEqual(data.count(b'external: true'),2);self.assertEqual(data,r.source_profile())
         self.assertEqual(r.enrollment.ROOT,r.enrollment.STATE/'hosted-renewal')

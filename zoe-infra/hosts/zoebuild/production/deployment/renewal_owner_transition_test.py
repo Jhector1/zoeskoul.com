@@ -112,6 +112,18 @@ class OwnerTransition(unittest.TestCase):
         self.assertEqual(events[-1],'renewal-paired-owner-recovery-required');self.assertNotIn('renewal-paired-owner-proved',events)
         self.assertEqual(mk(),b'worker\n')
 
+    def test_paired_freshness_sample_after_remote_fences(self):
+        from unittest.mock import Mock
+        events=[];p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)
+        expected={'project':{}};clock=100000
+        old={'project':{'issuedAtMs':clock-100,'expiresAtMs':clock+9900}}
+        new={'project':{'issuedAtMs':clock+1,'expiresAtMs':clock+10001}}
+        def fresh(*args,**kw):events.append('fresh');return new if kw.get('after_ms') else old
+        def read(*args):events.append('locked-read');return old
+        with patch.object(t,'marker',side_effect=[b'independent\n',b'independent\n',b'worker\n']),patch.object(t,'set_marker'),patch.object(t,'milliseconds',return_value=clock),patch.object(t.control,'fresh_grants',side_effect=fresh),patch.object(t.control,'grant_times',side_effect=read),patch.object(t,'route_coverage',return_value='a'*64):
+            t.switch_existing_owner(p,self.root,expected,b'independent\n',b'worker\n',lambda:events.append('fence'),lambda deadline:None,lambda *args:None)
+        self.assertEqual(events[:4],['fence','fence','fresh','locked-read'])
+
     def test_paired_failed_ack_restores_exact_predecessor_without_continuing(self):
         p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)
         expected={'project':{'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}}

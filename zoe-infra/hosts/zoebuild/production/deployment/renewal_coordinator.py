@@ -5,7 +5,7 @@ reverse SSH key, shell command, forwarding, or untrusted command is accepted.
 The detached Web deployment owns its existing lock; the Infra endpoint owns
 its existing lock. An uncertain handoff never permits worker shutdown.
 """
-import contextlib, hashlib, json, os, pathlib, re, secrets, select, stat, subprocess, sys, time
+import contextlib, hashlib, json, os, pathlib, re, secrets, select, stat, subprocess, sys, time, traceback
 import activation as a
 import coordinator_peer as peer
 import renewal_enrollment as enrollment
@@ -25,6 +25,37 @@ def need(ok,msg):
     if not ok:raise RuntimeError(msg)
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def canonical(v):return json.dumps(v,sort_keys=True,separators=(',',':')).encode()
+
+# Only source locations and statically scoped error codes are persisted. Never
+# persist SSH stderr, subprocess arguments, environment, credentials or frames.
+def diagnostic(exc):
+    frames=[{'module':P(f.filename).name,'line':f.lineno,'function':f.name} for f in traceback.extract_tb(exc.__traceback__) if P(f.filename).parent==HERE and not P(f.filename).name.endswith('_test.py') and re.fullmatch(r'[a-z_][a-z0-9_]*\.py',P(f.filename).name) and re.fullmatch(r'[a-z_][a-z0-9_]*',f.name)]
+    code=type(exc).__name__ if type(exc).__module__ in ('builtins','subprocess','json.decoder') else 'Exception'
+    if isinstance(exc,RuntimeError) and len(exc.args)==1 and isinstance(exc.args[0],str):
+        candidate=exc.args[0].split(':',1)[0]
+        # Only literal error labels present in the pinned deployment source.
+        # No arbitrary exception text, dynamic suffix, or peer-provided value.
+        if re.fullmatch(r'[A-Z][A-Z0-9_]{2,95}',candidate):
+            for f in reversed(frames):
+                try:source=(HERE/f['module']).read_text()
+                except OSError:continue
+                if "'"+candidate+"'" in source or '"'+candidate+'"' in source:
+                    code=candidate;break
+    return {'code':code,'source':frames[-6:]}
+
+def diagnostics(d,phase):
+    # Each invocation owns its host deployment lock. Keep preflight and
+    # mutating handoff diagnostics separate from exact recovery event history.
+    entries=[];path=d/('renewal-'+phase+'-diagnostics.json')
+    def write(stage,exc=None):
+        item={'stage':stage}
+        if exc is not None:item['failure']=diagnostic(exc)
+        entries.append(item)
+        try:engine.atomic(path,{'schema':1,'phase':phase,'entries':entries[-48:]})
+        except OSError:pass  # Diagnostics must never prevent safe compensation.
+        try:print('RENEWAL_DIAGNOSTIC='+json.dumps(item,sort_keys=True),file=sys.stderr,flush=True)
+        except OSError:pass
+    return write
 
 def profile_bytes(source):
     # Reuse the existing Compose service, not another sandbox definition.
@@ -93,17 +124,21 @@ class Channel:
         value=json.loads(line);need(type(value) is dict,'RENEWAL_PEER_FRAME');return value
 
 class Server:
-    def __init__(self,channel,nonce):self.ch=channel;self.nonce=nonce;self.seq=0
+    def __init__(self,channel,nonce,trace=lambda *args:None):self.ch=channel;self.nonce=nonce;self.seq=0;self.trace=trace
     def ask(self,action,data=None,timeout=30):
         need(action in CALLS and 0<timeout<=120,'RENEWAL_PEER_CALLBACK_SCOPE');self.seq+=1
         deadline=time.monotonic()+timeout
-        self.ch.send({'kind':'call','nonce':self.nonce,'seq':self.seq,'action':action,'data':data,'budget_ms':int(timeout*1000)},min(timeout,2))
-        v=self.ch.recv(max(.001,deadline-time.monotonic()))
-        need(set(v)=={'kind','nonce','seq','ok','value'} and v['kind']=='reply' and v['nonce']==self.nonce and v['seq']==self.seq and v['ok'] is True,'RENEWAL_PEER_CALLBACK_FAILED')
-        return v['value']
+        self.trace('callback-'+action+'-begin')
+        try:
+            self.ch.send({'kind':'call','nonce':self.nonce,'seq':self.seq,'action':action,'data':data,'budget_ms':int(timeout*1000)},min(timeout,2))
+            v=self.ch.recv(max(.001,deadline-time.monotonic()))
+            need(set(v)=={'kind','nonce','seq','ok','value'} and v['kind']=='reply' and v['nonce']==self.nonce and v['seq']==self.seq and v['ok'] is True,'RENEWAL_PEER_CALLBACK_FAILED')
+        except Exception as exc:
+            self.trace('callback-'+action+'-failed',exc);raise
+        self.trace('callback-'+action+'-passed');return v['value']
     def finish(self,value):self.ch.send({'kind':'done','nonce':self.nonce,'seq':self.seq,'value':value},5)
 
-def client(channel,nonce,handle):
+def client(channel,nonce,handle,trace=lambda *args:None):
     seq=0
     while True:
         v=channel.recv(240)
@@ -114,7 +149,8 @@ def client(channel,nonce,handle):
         deadline=min(channel.deadline,time.monotonic()+v['budget_ms']/1000)
         try:
             value=handle(v['action'],v['data'],deadline);need(time.monotonic()<deadline,'RENEWAL_PEER_CALLBACK_DEADLINE')
-        except Exception:
+        except Exception as exc:
+            trace('callback-'+v['action']+'-failed',exc)
             # Continue accepting a bounded compensation callback. No exception
             # text or subprocess output crosses this privilege boundary.
             channel.send({'kind':'reply','nonce':nonce,'seq':seq,'ok':False,'value':None},1);continue
@@ -126,13 +162,13 @@ def public_key():
     derived=enrollment.out(['/usr/bin/ssh-keygen','-y','-f',str(enrollment.ROOT/'ssh_key')],timeout=5).decode().strip()
     need(derived.split()[:2]==value.split()[:2],'RENEWAL_KEY_PAIR_MISMATCH');return value
 
-def initial_request(scope,nonce,public,coverage,count,mode='initial'):
+def initial_request(scope,nonce,public,coverage,count,mode='initial',preflight=False):
     control.renewal_key(public);need(re.fullmatch('[a-f0-9]{64}',nonce) and re.fullmatch('[a-f0-9]{64}',coverage) and type(count) is int and 1<=count<=16,'RENEWAL_PEER_REQUEST_SCOPE')
     need(mode in ('initial','retained','paired-upgrade'),'RENEWAL_PEER_MODE')
-    return {'operation':'renewal-handoff','scope':scope,'nonce':nonce,'public_key':public,'coverage':coverage,'count':count,'mode':mode}
+    return {'operation':'renewal-preflight' if preflight else 'renewal-handoff','scope':scope,'nonce':nonce,'public_key':public,'coverage':coverage,'count':count,'mode':mode}
 
-def validate_request(q,scope,expected,mode='initial'):
-    need(set(q)=={'operation','scope','nonce','public_key','coverage','count','mode'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],owner.route_coverage(expected),len(expected),mode),'RENEWAL_PEER_REQUEST_SCOPE')
+def validate_request(q,scope,expected,mode='initial',preflight=False):
+    need(set(q)=={'operation','scope','nonce','public_key','coverage','count','mode'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],owner.route_coverage(expected),len(expected),mode,preflight),'RENEWAL_PEER_REQUEST_SCOPE')
 
 def worker_identity(doc):
     b=doc['baseline'][enrollment.WORKER];return {k:b[k] for k in ('id','image_id','started_at','restart_count')}
@@ -338,15 +374,18 @@ def replace_paired_standby(d,m,cfg,doc,prior,expected,assert_fenced,record,deadl
     record('renewal-paired-standby-proved',{'container':value['container']});return value
 
 
-def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record):
+def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     """Called by the detached Web routine after editor/Runner fencing."""
     identity=worker_identity(doc);nonce=secrets.token_hex(32);public=public_key();prior=doc['evidence'].get('renewal_retained_web');mode='paired-upgrade' if paired_upgrade(cfg,prior) else 'retained' if prior else 'initial'
     if paired_policy(cfg):need(prior is not None and prior.get('domain_mode') in ('canonical','paired'),'RENEWAL_PAIRED_PREPARED_SCOPE')
     if prior:
         check_retained_web_receipt(prior);need(prior['key_sha256']==sha(public.encode()) and existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
-    request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode);standby=None;replacement_started=False
+    need(not preflight or mode=='paired-upgrade','RENEWAL_PREFLIGHT_MODE')
+    request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode,preflight);standby=None;replacement_started=False
+    trace=diagnostics(d,'preflight' if preflight else 'handoff')
     def handle(action,data,deadline):
         nonlocal standby,replacement_started
+        if preflight:need(action in ('fenced','worker','active') or action=='worker-protocol' and data=={'owner':'independent'},'RENEWAL_PREFLIGHT_CALLBACK_SCOPE')
         if action=='fenced':need(data is None,'RENEWAL_CALLBACK_DATA');assert_fenced();return True
         if action=='worker':need(data is None,'RENEWAL_CALLBACK_DATA');web.original_worker(identity);return True
         if mode=='paired-upgrade':
@@ -383,18 +422,24 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record):
             try:return web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=data['routes'],coverage=data['coverage'],timeout=min(2,max(.001,deadline-time.monotonic())))
             except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):time.sleep(.1)
         raise RuntimeError('RENEWAL_ACTIVE_ACK_TIMEOUT')
-    assert_fenced();web.original_worker(identity);record('renewal-handoff-requested',{'coverage':request['coverage']})
+    assert_fenced();web.original_worker(identity)
+    if not preflight:record('renewal-handoff-requested',{'coverage':request['coverage']})
     cmd=peer.transport_command(s,lambda scope,role,create=False:(d/'coordinator-peer',m))
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
     try:
-        ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+300);ch.send(request,10);value=client(ch,nonce,handle)
+        ch=Channel(proc.stdout.fileno(),proc.stdin.fileno(),time.monotonic()+300);ch.send(request,10);value=client(ch,nonce,handle,trace)
         proc.stdin.close();need(proc.wait(timeout=5)==0,'RENEWAL_PEER_EXIT')
+        if preflight:
+            need(value=={'preflight':'passed','coverage':request['coverage'],'container':prior['container']},'RENEWAL_PREFLIGHT_RESULT')
+            assert_fenced();web.original_worker(identity);trace('preflight-passed');return value
         selected=prior if mode=='retained' else standby
         need(selected is not None and value=={'owner':'independent','coverage':request['coverage'],'container':selected['container'],'gateway_replaced':False},'RENEWAL_HANDOFF_RESULT')
         assert_fenced();web.original_worker(identity)
         if mode=='retained':need(existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
         else:web.probe(m['PLATFORM_SYSTEM_ID'],cfg['app'],cfg['release'],identity,'active',expected_container=standby['container'],routes=len(expected),coverage=request['coverage'],paired_transition=mode=='paired-upgrade')
         record('renewal-handoff-proved',value);return value
+    except Exception as exc:
+        trace('peer-failed',exc);raise
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -463,6 +508,31 @@ def retained_web_recovery_guard(m,cfg,doc,expected,handoff):
                 time.sleep(.1)
     check();return check
 
+def paired_readiness(c,m,cfg,expected,q,server,fenced,worker,trace=lambda *args:None):
+    active_routes=expected['active'];canonical_routes(active_routes);policy=settings(cfg)
+    need(retained_gateway_pins(policy) is not None and expected['controller']==str(retained_gateway_control(policy)),'RENEWAL_PAIRED_GATEWAY_NOT_RETAINED')
+    trace('paired-infra-retention');existing_infra(c,m,cfg,expected,q['public_key'])
+    proof=server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=10)
+    old_container=owner.web_proof(proof,'active',active_routes)
+    need(server.ask('worker-protocol',{'owner':'independent'}) is True,'RENEWAL_PAIRED_WORKER_STANDBY')
+    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID');code=candidate_control(policy)
+    fenced();worker();return p,code,old_container
+
+
+def infra_preflight(m,cfg,doc,q,server,assert_ready,trace=lambda *args:None):
+    expected=doc['evidence']['retained_hosting'];mode=infra_mode(cfg,doc,q)
+    need(mode=='paired-upgrade','RENEWAL_PREFLIGHT_MODE');validate_request(q,q['scope'],expected['active'],mode,True)
+    def ready():assert_ready();need(server.ask('fenced') is True,'RENEWAL_PREFLIGHT_WEB_READY')
+    def worker():need(server.ask('worker') is True,'RENEWAL_ORIGINAL_WORKER')
+    ready();worker();p,code,old=paired_readiness(__import__('checks'),m,cfg,expected,q,server,ready,worker,trace)
+    # Read-only proof that a usable short grant window can be obtained.
+    # No owner switch, no ACL/credential writes, no container lifecycle.
+    trace('paired-fresh-grant')
+    with owner.fresh_existing_window(p,code,expected['active'],b'independent\n',lambda:(ready(),worker())) as (check,expiry):
+        check();need(expiry>owner.milliseconds()+6500,'RENEWAL_PAIRED_SWITCH_BUDGET')
+    ready();worker();server.finish({'preflight':'passed','coverage':q['coverage'],'container':old})
+
+
 def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     """Actual controller + owner transitions under the existing Infra lock."""
     expected=doc['evidence']['retained_hosting'];mode=infra_mode(cfg,doc,q);validate_request(q,q['scope'],expected['active'],mode);policy=settings(cfg)
@@ -471,18 +541,14 @@ def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     def worker():need(server.ask('worker') is True,'RENEWAL_ORIGINAL_WORKER')
     fenced();worker()
     if mode=='paired-upgrade':
-        c=__import__('checks');active_routes=expected['active'];canonical_routes(active_routes)
-        need(retained_gateway_pins(policy) is not None and expected['controller']==str(retained_gateway_control(policy)),'RENEWAL_PAIRED_GATEWAY_NOT_RETAINED')
-        existing_infra(c,m,cfg,expected,q['public_key']);proof=server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=10)
-        old_container=owner.web_proof(proof,'active',active_routes)
-        need(server.ask('worker-protocol',{'owner':'independent'}) is True,'RENEWAL_PAIRED_WORKER_STANDBY')
-        p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID');code=candidate_control(policy)
+        c=__import__('checks');active_routes=expected['active']
+        p,code,old_container=paired_readiness(c,m,cfg,expected,q,server,fenced,worker)
         def guarded():fenced();worker()
         def worker_selected(deadline):
             need(server.ask('worker-protocol',{'owner':'worker'},timeout=min(3,max(.001,deadline-time.monotonic()))) is True,'RENEWAL_PAIRED_WORKER_ACK')
         def old_selected(deadline):
             value=server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=max(.001,deadline-time.monotonic()));owner.web_proof(value,'active',active_routes,old_container)
-        guarded();owner.switch_existing_owner(p,code,active_routes,b'independent\n',b'worker\n',guarded,worker_selected,record,prove_restored=old_selected)
+        owner.switch_existing_owner(p,code,active_routes,b'independent\n',b'worker\n',guarded,worker_selected,record,prove_restored=old_selected)
         existing_infra(c,m,cfg,expected,q['public_key'],owner_mode=b'worker\n')
         # The worker now demonstrably renews. The only mutating callback
         # replaces the existing restricted service on Web under its lock.
