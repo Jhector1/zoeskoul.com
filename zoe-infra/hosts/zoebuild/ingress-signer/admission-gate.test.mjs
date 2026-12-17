@@ -29,3 +29,18 @@ test('real loopback gate refuses subsequent GET and POST admissions while earlie
     unlinkSync(f.marker);assert.equal((await request(port,'/build','GET',navigation)).body,'ready');assert.equal(calls,1);
   }finally{await close(signer);await close(upstream);f.cleanup();}
  });
+
+// Real TCP tests: a refused fresh connection is not an ambiguous mutation;
+// an accepted connection that drops its response still requires reconciliation.
+test('connection refused before HTTP dispatch does not poison admission',async()=>{
+ const f=fixture();const unused=http.createServer();const up=await listen(unused);await close(unused);
+ const signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate}));const port=await listen(signer);
+ try{assert.equal((await request(port,'/api/build','POST')).status,502);assert.deepEqual(f.gate.snapshot(),{status:'open',inFlight:0,uncertain:false,drained:false});
+ f.gate.begin()(false);assert.equal((await request(port,'/api/build','POST')).status,502);f.close();assert.equal(f.gate.snapshot().uncertain,true);assert.equal(f.gate.snapshot().drained,false);
+ }finally{await close(signer);f.cleanup();}
+});
+test('accepted upstream request with lost response retains uncertainty',async()=>{
+ const f=fixture();let calls=0;const upstream=http.createServer((req,res)=>{calls++;req.socket.destroy();});const up=await listen(upstream);
+ const signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate}));const port=await listen(signer);
+ try{assert.equal((await request(port,'/api/build','POST')).status,502);assert.equal(calls,1);f.close();assert.deepEqual(f.gate.snapshot(),{status:'closed',inFlight:0,uncertain:true,drained:false});}finally{await close(signer);await close(upstream);f.cleanup();}
+});

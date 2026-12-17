@@ -148,6 +148,9 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       }
       res.setHeader("retry-after","10");reject(503,"Temporarily unavailable for maintenance");return;
     }
+    // A fresh TCP connection refused before connect cannot have dispatched HTTP.
+    // Once a connection exists, retain uncertainty on every ambiguous outcome.
+    let freshConnectingSocket=false,connected=false;
     const upstream = http.request({
       hostname: upstreamHost,
       port: upstreamPort,
@@ -173,9 +176,15 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       res.once("close",()=>{if(!res.writableFinished){upstreamResponse.unpipe(res);upstreamResponse.resume();}});
       if(res.destroyed)upstreamResponse.resume();else upstreamResponse.pipe(res);
     });
+    upstream.on("socket", socket => {
+      freshConnectingSocket=socket.connecting===true&&!upstream.reusedSocket;
+      connected=!socket.connecting;
+      socket.once("connect",()=>{connected=true;});
+    });
     upstream.on("timeout", () => upstream.destroy(new Error("Upstream timeout")));
-    upstream.on("error", () => {
-      finish?.(false);
+    upstream.on("error", error => {
+      const refusedBeforeDispatch=freshConnectingSocket&&!connected&&!upstream.reusedSocket&&!upstream.res&&error.code==="ECONNREFUSED"&&error.syscall==="connect";
+      finish?.(refusedBeforeDispatch);
       if(res.destroyed)return;
       if (!res.headersSent) reject(502, "Upstream unavailable");
       else res.destroy();
