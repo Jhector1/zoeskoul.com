@@ -308,10 +308,13 @@ SHARED_WEB_TARGET='/run/zoebuild-maintenance'
 SHARED_WEB_HOST=P('/var/lib/zoebuild-deploy/public-maintenance')
 
 def shared_web_policy(value):
-    # Only first credit-product configuration; funding is deliberately off.
-    # Commercial enrollment, provider review and paid catalog approval remain
-    # separate from an application-image replacement.
-    need(isinstance(value,dict) and set(value)=={'image','catalog_revision','credit_product_id'},'SHARED_WEB_POLICY_SCOPE')
+    # Existing policies retain their off-only semantics. Live activation is an
+    # explicit, immutable Admin top-up revision selection, not a generic env edit.
+    required={'image','catalog_revision','credit_product_id'}
+    need(isinstance(value,dict) and set(value) in (required,required|{'credit_funding'}),'SHARED_WEB_POLICY_SCOPE')
+    if 'credit_funding' in value:
+        funding=value['credit_funding']
+        need(isinstance(funding,dict) and set(funding)=={'mode','topup_revision_id'} and funding['mode']=='live' and isinstance(funding['topup_revision_id'],str) and re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',funding['topup_revision_id']),'SHARED_WEB_CREDIT_FUNDING_SCOPE')
     need(isinstance(value['image'],str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',value['image']),'SHARED_WEB_IMAGE_PIN')
     need(isinstance(value['catalog_revision'],str) and re.fullmatch('[a-f0-9]{64}',value['catalog_revision']),'SHARED_WEB_CATALOG_PIN')
     need(isinstance(value['credit_product_id'],str) and re.fullmatch(r'prod_[A-Za-z0-9]{6,64}',value['credit_product_id']),'SHARED_WEB_PRODUCT_PIN')
@@ -320,9 +323,12 @@ def shared_web_policy(value):
 def shared_web_settings(policy):
     return shared_web_policy(policy['shared_web']) if policy and 'shared_web' in policy else None
 
-def shared_web_environment(settings):
+def shared_web_funding_mode(settings):
     shared_web_policy(settings)
-    return {'ZOEBUILD_V1_LIVE_REVISION_ID':settings['catalog_revision'],'ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID':settings['credit_product_id'],'ZOEBUILD_AI_CREDIT_FUNDING_MODE':'off'}
+    return 'live' if 'credit_funding' in settings else 'off'
+
+def shared_web_environment(settings):
+    return {'ZOEBUILD_V1_LIVE_REVISION_ID':settings['catalog_revision'],'ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID':settings['credit_product_id'],'ZOEBUILD_AI_CREDIT_FUNDING_MODE':shared_web_funding_mode(settings)}
 
 def shared_web_mount():return secret_mount(SHARED_WEB_HOST,SHARED_WEB_TARGET)
 
@@ -934,6 +940,11 @@ def runtime_policy_selftest():
     combined={'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'f'*64,'shared_web':settings}
     assert runtime_policy(combined)==combined and runtime_environment(combined,'zoebuild')=={} and runtime_environment(combined,'zoebuild-generation-worker')=={}
     for bad in ({'shared_web':settings},dict(combined,shared_web={**settings,'funding_mode':'live'}),dict(combined,shared_web={**settings,'image':settings['image'].replace('@sha256:',':')}),dict(combined,shared_web={**settings,'catalog_revision':'bad'}),dict(combined,shared_web={**settings,'credit_product_id':'sk_live_secret'})):reject(lambda:runtime_policy(bad))
+    live=dict(settings,credit_funding={'mode':'live','topup_revision_id':'12345678-1234-4123-8123-123456789abc'})
+    assert runtime_policy(dict(combined,shared_web=live))['shared_web']==live
+    assert shared_web_environment(live)['ZOEBUILD_AI_CREDIT_FUNDING_MODE']=='live'
+    assert shared_web_environment(settings)['ZOEBUILD_AI_CREDIT_FUNDING_MODE']=='off'
+    for bad in (None,{}, {'mode':'off','topup_revision_id':live['credit_funding']['topup_revision_id']},{'mode':'live','topup_revision_id':'bad'},{**live['credit_funding'],'approval':True}):reject(lambda:shared_web_policy(dict(settings,credit_funding=bad)))
     old={'services':{'web':{'image':'old','environment':{'STRIPE_WEBHOOK_SECRET':'fixture'},'volumes':[secret_mount('/other','/other')]},'redis':{'image':'retained'}}}
     candidate=copy.deepcopy(old);delta=shared_web_overlay(settings)['services']['web'];candidate['services']['web'].update(image=delta['image'],pull_policy='never',volumes=old['services']['web']['volumes']+delta['volumes'],environment={**old['services']['web']['environment'],**delta['environment']})
     check_shared_web_overlay(old,candidate,settings)
@@ -943,7 +954,7 @@ def runtime_policy_selftest():
     verify_shared_web_runtime(row,settings)
     for mutate in (lambda r:r['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live'),lambda r:r['Mounts'][0].update(RW=True),lambda r:r['Mounts'][0].update(Source='/var/lib/zoebuild-deploy/runs')):
         bad=copy.deepcopy(row);mutate(bad);reject(lambda:verify_shared_web_runtime(bad,settings))
-    print('SHARED_WEB_RUNTIME_POLICY_SELF_TEST=PASS (exact scope, overlay, preserved secrets and denied funding activation; no host access)')
+    print('SHARED_WEB_RUNTIME_POLICY_SELF_TEST=PASS (exact scope, off default, explicit reviewed live mode, overlay, preserved secrets; no host access)')
     print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
 
 

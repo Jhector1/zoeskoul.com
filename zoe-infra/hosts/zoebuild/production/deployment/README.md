@@ -1288,18 +1288,43 @@ renewal privileges before these primitives may be dispatched in production.
 
 ### Coordinated Shared Web candidate (V1)
 
-The optional `runtime_policy.shared_web` object has exactly three fields:
+The optional `runtime_policy.shared_web` object requires three fields:
 `image` (immutable `ghcr.io/jhector1/zoeskoul-web@sha256:...`),
 `catalog_revision` (the reviewed live subscription catalog revision from the
 baseline manifest), and `credit_product_id` (the reviewed Stripe product ID).
 It requires the application candidate and ingress signer in the same policy.
 Stage and prepare pin the existing Web Compose topology, resolved configuration,
 image identities and candidate schema/migration parity with the Builder image.
-Only the candidate image is pulled at stage. No live funding or provider writes
-are authorized by this setting. Existing enabled funding is rejected rather
-than silently disabled. The candidate overlay preserves unrelated environment
-and Compose settings, sets funding to `off`, and mounts the sanitized maintenance
-projection read-only.
+Only the candidate image is pulled at stage. By default the candidate overlay
+sets credit funding to `off`; previously enabled funding is rejected rather
+than silently disabled. The overlay preserves unrelated environment and Compose
+settings and mounts the sanitized maintenance projection read-only.
+
+For explicitly reviewed live credit top-ups, the same object may additionally
+contain `credit_funding: {"mode":"live","topup_revision_id":"<actual UUIDv4>"}`.
+This is the existing Admin-published `builder_credit_topup` policy revision ID,
+not the subscription catalog digest or a Stripe price ID. Never fabricate this
+ID or the six required independent review references. The Admin publication
+workflow remains authoritative for economics and immutable policy validation;
+its operator must review actual merchant fees, payment methods/taxes,
+refund/dispute handling, metering/recovery, and audit/incident readiness.
+Stage, preparation/binding and replacement recheck the exact active head and
+read the configured live Stripe product and each price through the existing
+GET-only price verifier. Drift, missing policy, missing evidence references or
+provider mismatch blocks progression. This does not create a Stripe object,
+publish an Admin policy, initiate checkout, grant credits, or verify the content
+of the review references. The existing runtime checkout still validates policy
+and provider price and the historical ledger remains unchanged.
+
+Only the explicitly authorized canonical `update-activate` invocation selecting
+live credit funding accepts `--confirm-live-credit-funding`, in addition to
+existing maintenance/migration confirmations. Stage and prepare do not authorize
+funding. This switch is not a substitute for commercial approval or successful
+release acceptance. Replacement revalidates the reviewed head immediately before
+starting the candidate. Subsequent legitimate Admin catalog changes remain
+possible without redeployment; the deployment pin is a release acceptance
+snapshot, not a second runtime catalog. No change to the ingress or retained
+publication safety requirements is implied.
 
 The existing durable Web routine replaces the selected Shared Web service after
 migration and candidate dependency checks, before ingress reopening. It records

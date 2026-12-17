@@ -402,6 +402,10 @@ def routine_prepared(m,cfg,pins,role):
     if shared:
         b=doc['baseline'][a.SHARED_WEB_NAME]
         need(candidate['name']==a.SHARED_WEB_NAME and candidate['old_container_id']==b['id'] and candidate['old_image_id']==b['image_id'] and candidate['candidate_image']==shared['image'] and candidate['overlays']['candidate']==a.shared_web_overlay(shared),'ROUTINE_SHARED_WEB_PLAN_IDENTITY')
+        need(('credit_funding_review' in candidate)==('credit_funding' in shared),'ROUTINE_LIVE_CREDIT_REVIEW_SCOPE')
+        if 'credit_funding' in shared:
+            proof=candidate['credit_funding_review']
+            need(isinstance(proof,dict) and set(proof)=={'revision_id','pack_count','stripe_live_prices_verified'} and proof['revision_id']==shared['credit_funding']['topup_revision_id'] and type(proof['pack_count']) is int and 1<=proof['pack_count']<=16 and proof['stripe_live_prices_verified'] is True,'ROUTINE_LIVE_CREDIT_REVIEW_EVIDENCE')
     e=doc['evidence']
     if role=='web':
         if a.ingress_ref(cfg.get('runtime_policy')):need(type(e.get('ingress_enrolled')) is bool,'ROUTINE_INGRESS_PREPARE_EVIDENCE')
@@ -1122,6 +1126,15 @@ def routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard):
     # inside the subsequent stopped-create operation.
     before=a.compose_json(c,co.ops.compose_command(c,svc));need(sha(canonical(before))==svc['base_config_sha256'],'ROUTINE_SHARED_WEB_CONFIG_DRIFT')
     co.ops.exact_service(c,plan,svc,'candidate');co.ops.exact_service(c,plan,svc,'rollback');guard()
+    # Old immutable forward-recovery packages have the original off-only
+    # activation module. Their validated settings never contain credit_funding.
+    funding='live' if 'credit_funding' in settings else 'off'
+    if funding=='live':
+        import catalog
+        env=dict(e.split('=',1) for e in row['Config']['Env'] if '=' in e)
+        need(catalog.live_credit_funding_review(new['PLATFORM_SYSTEM_ID'],settings,env)==svc['credit_funding_review'],'ROUTINE_LIVE_CREDIT_REVIEW_DRIFT')
+        del env
+        guard()
     record('shared-web-stop-intent',{'id':row['Id'],'image_id':row['Image'],'restart_policy':b['restart_policy']})
     co.command(c.D+['update','--restart=no',row['Id']],30)
     # No forced kill and no replay on an unknown stop outcome. The existing
@@ -1130,6 +1143,9 @@ def routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard):
     stopped=routine_row(c,co,doc,name);need(co.stopped(stopped) and not stopped['State'].get('OOMKilled'),'ROUTINE_SHARED_WEB_STOP_NOT_PROVED')
     record('shared-web-stopped',{'id':row['Id']});guard()
     cid=routine_overlay(d,c,co,plan,svc,'candidate',guard,record,v)
+    if funding=='live':
+        catalog.live_credit_catalog(new['PLATFORM_SYSTEM_ID'],settings['credit_funding']['topup_revision_id'])
+        guard()
     co.command(c.D+['update','--restart=no',cid],30);co.ops.start_prepared(c,plan,svc,cid,'candidate',guard,record)
     actual=routine_row(c,co,plan,name,'candidate',v);need(routine_healthy(actual),'ROUTINE_SHARED_WEB_CANDIDATE_HEALTH');a.verify_shared_web_runtime(actual,settings)
     # Reuse exact Compose/live environment verification with the new overlay.
@@ -1138,7 +1154,7 @@ def routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard):
     try:c.checked_config(name)
     finally:c.configure(new)
     routine_policy(co,c,actual,b['restart_policy'],record);v['shared_web_process']={'id':actual['Id'],'started_at':actual['State']['StartedAt'],'restart_count':actual['RestartCount']};routine_save(d,v);guard();routine_shared_web_proof(c,co,a,cfg,doc,v)
-    record('shared-web-candidate-verified',{'id':cid,'image':svc['candidate_image_id'],'credit_funding':'off','provider_writes':False});return True
+    record('shared-web-candidate-verified',{'id':cid,'image':svc['candidate_image_id'],'credit_funding':funding,'provider_writes':False});return True
 
 
 def routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_selected,enrolled,targets,stopped_names,retained,gate_identity,renewal_guard):
@@ -1617,14 +1633,19 @@ def routine_early_stop_selftest():
 def shared_web_transaction_selftest():
     from unittest.mock import patch
     import contextlib,types
-    import activation as a,cutover_coordinator as co,checks as c
+    import activation as a,cutover_coordinator as co,checks as c,catalog
     settings={'image':'ghcr.io/jhector1/zoeskoul-web@sha256:'+'a'*64,'catalog_revision':'b'*64,'credit_product_id':'prod_fixture123'}
     cfg={'runtime_policy':{'ingress_signer_image':'ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'c'*64,'shared_web':settings}}
     name=a.SHARED_WEB_NAME;policy={'Name':'unless-stopped','MaximumRetryCount':0};original={'Id':'old','Image':'old-image','State':{'Running':True,'StartedAt':'fixture','Health':{'Status':'healthy'}},'RestartCount':0,'HostConfig':{'RestartPolicy':policy}}
     before={'services':{'web':{'image':'old'}}};svc={'name':name,'candidate_image':settings['image'],'old_container_id':'old','old_image_id':'old-image','candidate_image_id':'new-image','project':'web','service':'web','working_directory':'/fixture','compose_files':['/fixture/compose.yml'],'base_config_sha256':sha(canonical(before))}
     doc={'retained':{'shared_web_candidate':svc},'baseline':{name:{'id':'old','image_id':'old-image','started_at':'fixture','restart_count':0,'restart_policy':policy}}}
-    def run(failure=None):
-        calls=[];row=copy.deepcopy(original);v={};new={'SERVICES':{}};record=lambda key,details:calls.append(('record',key))
+    def run(failure=None,live=False):
+        calls=[];row=copy.deepcopy(original);row['Config']={'Env':[]};v={};new={'SERVICES':{},'PLATFORM_SYSTEM_ID':'123'};record=lambda key,details:calls.append(('record',key))
+        selected_cfg=copy.deepcopy(cfg);selected_doc=copy.deepcopy(doc)
+        review={'revision_id':'12345678-1234-4123-8123-123456789abc','pack_count':1,'stripe_live_prices_verified':True}
+        if live:
+            selected_cfg['runtime_policy']['shared_web']['credit_funding']={'mode':'live','topup_revision_id':review['revision_id']}
+            selected_doc['retained']['shared_web_candidate']['credit_funding_review']=review
         def guard():calls.append(('guard',None))
         def command(args,timeout):
             calls.append(('command',args[len(c.D)]))
@@ -1651,21 +1672,32 @@ def shared_web_transaction_selftest():
             for obj,key,value in ((a,'compose_json',lambda *args: {'wrong':True} if failure=='drift' else before),(co.ops,'compose_command',lambda *x:[]),(co.ops,'exact_service',lambda *x:None),(co,'command',command),(co.ops,'start_prepared',start),(a,'verify_shared_web_runtime',lambda *x:None),(c,'configure',lambda *x:None),(c,'checked_config',lambda *x:None)):
                 stack.enter_context(patch.object(obj,key,value))
             for key,value in {'routine_row':lambda *x:row,'routine_overlay':create,'routine_policy':lambda *x:calls.append(('policy',None)),'routine_shared_web_proof':lambda *x:calls.append(('proof',None)),'routine_save':lambda *x:None}.items():stack.enter_context(patch(__name__+'.'+key,value))
+            def review_live(*args):
+                calls.append(('credit','review'));return {**review,'pack_count':2} if failure=='credit-review' else review
+            def check_head(*args):
+                calls.append(('credit','head'))
+                if failure=='credit-head':raise RuntimeError('LIVE_CREDIT_CATALOG_HEAD_DRIFT')
+                return {}
+            stack.enter_context(patch.object(catalog,'live_credit_funding_review',side_effect=review_live));stack.enter_context(patch.object(catalog,'live_credit_catalog',side_effect=check_head))
             if failure:
-                try:routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard)
+                try:routine_shared_web_replace(d,c,co,a,new,selected_cfg,selected_doc,v,record,guard)
                 except (RuntimeError,subprocess.TimeoutExpired) as exc:
                     if failure=='stop':assert isinstance(exc,subprocess.TimeoutExpired)
-                    else:assert isinstance(exc,RuntimeError) and str(exc)=={'directory':'ROUTINE_SHARED_WEB_MAINTENANCE_DIRECTORY','drift':'ROUTINE_SHARED_WEB_CONFIG_DRIFT','start':'FIXTURE_START'}[failure],str(exc)
+                    else:assert isinstance(exc,RuntimeError) and str(exc)=={'directory':'ROUTINE_SHARED_WEB_MAINTENANCE_DIRECTORY','drift':'ROUTINE_SHARED_WEB_CONFIG_DRIFT','start':'FIXTURE_START','credit-review':'ROUTINE_LIVE_CREDIT_REVIEW_DRIFT','credit-head':'LIVE_CREDIT_CATALOG_HEAD_DRIFT'}[failure],str(exc)
                 else:raise AssertionError('SHARED_WEB_FAILURE_ACCEPTED')
                 assert ('record','shared-web-candidate-verified') not in calls
-                if failure in ('directory','drift'):assert not any(x[0]=='command' for x in calls)
+                if failure in ('directory','drift','credit-review'):assert not any(x[0]=='command' for x in calls)
+                elif failure=='credit-head':assert not any(x[0]=='start' for x in calls)
                 elif failure=='stop':assert not any(x[0]=='create' for x in calls)
                 else:assert not any(x[0]=='policy' for x in calls)
             else:
-                assert routine_shared_web_replace(d,c,co,a,new,cfg,doc,v,record,guard)
+                assert routine_shared_web_replace(d,c,co,a,new,selected_cfg,selected_doc,v,record,guard)
                 assert calls.index(('record','shared-web-stop-intent'))<calls.index(('command','stop'))<calls.index(('create','candidate'))<calls.index(('start','new'))<calls.index(('policy',None))<calls.index(('proof',None))<calls.index(('record','shared-web-candidate-verified'))
+                if live:assert calls.index(('credit','review'))<calls.index(('command','stop'))<calls.index(('credit','head'))<calls.index(('start','new'))
+                else:assert not any(x[0]=='credit' for x in calls)
     for failure in (None,'directory','drift','stop','start'):run(failure)
-    print('SHARED_WEB_REPLACEMENT_SELF_TEST=PASS (one success, symlink mount denial, config drift, uncertain stop and candidate start failure; mocked host operations)')
+    run(live=True);run('credit-review',live=True);run('credit-head',live=True)
+    print('SHARED_WEB_REPLACEMENT_SELF_TEST=PASS (off/live replacement, symlink, config drift, uncertain stop, candidate start failure, price proof drift and head drift; mocked host operations)')
 
 
 def routine_transaction_selftest():
