@@ -28,6 +28,9 @@ class Fake(rb.Commands):
         self.signer_digest = 'c'*64
         self.with_web = False
         self.web_digest = 'd'*64
+        self.with_runner = False
+        self.runner_digest = 'e'*64
+        self.bad_runner_steps = False
 
     def run(self, args, *, capture=False, data=None):
         self.calls.append(tuple(args))
@@ -46,6 +49,7 @@ class Fake(rb.Commands):
                 assert 'application_only=true' in args and 'runner_only=false' in args and 'native_hmr=true' in args
                 self.with_signer = 'include_signer=true' in args
                 self.with_web = 'include_web=true' in args
+                self.with_runner = 'include_runner=true' in args
                 if self.lose_dispatch:
                     raise RuntimeError('fake lost response')
                 self.rows = [self.row(self.remote)]
@@ -58,13 +62,15 @@ class Fake(rb.Commands):
                         {'name':rb.APP_STEP,'conclusion':'success'},
                         {'name':rb.SIGNER_STEP,'conclusion':'success' if self.with_signer else 'skipped'},
                         {'name':rb.WEB_STEP,'conclusion':'success' if self.with_web else 'skipped'}]},
-                    {'name':'runner','conclusion':'success' if self.bad_jobs else 'skipped'},
+                    {'name':'runner','conclusion':'success' if self.bad_jobs or self.with_runner else 'skipped','steps':[
+                        {'name':rb.RUNNER_DISK_STEP,'conclusion':'failure' if self.bad_runner_steps else 'success'},
+                        {'name':rb.RUNNER_PUBLISH_STEP,'conclusion':'success'}]},
                     {'name':'hosted-runtime','conclusion':'skipped'}])
                 return json.dumps(row).encode()
             raise AssertionError(args)
         if args[0] == 'docker':
             assert args[:4] == ['docker','buildx','imagetools','inspect']
-            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.web_digest if args[4].startswith(rb.WEB_IMAGE+':') else self.digest
+            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.web_digest if args[4].startswith(rb.WEB_IMAGE+':') else self.runner_digest if args[4].startswith(rb.RUNNER_IMAGE+':') else self.digest
             return ('Name: '+args[4]+'\nDigest: sha256:'+digest+'\n').encode()
         return super().run(args, capture=capture, data=data)
 
@@ -90,11 +96,11 @@ class Tests(unittest.TestCase):
         self.base = self.c.git('rev-parse','HEAD'); self.c.remote = self.base
         self.manifest = Path(self.tmp.name)/'manifest.sha256'
 
-    def args(self, *, manifest=False, run_id=None, with_signer=False, with_web=False, commit_only=False):
+    def args(self, *, manifest=False, run_id=None, with_signer=False, with_web=False, with_runner=False, commit_only=False):
         return argparse.Namespace(branch=BRANCH,manifest=str(self.manifest) if manifest else None,
             manifest_sha=rb.sha(self.manifest.read_bytes()) if manifest else None,base=self.base if manifest else None,
             message='accepted release' if manifest else None,revision=None if manifest else self.c.git('rev-parse','HEAD'),run_id=run_id,
-            with_signer=with_signer,with_web=with_web,commit_only=commit_only)
+            with_signer=with_signer,with_web=with_web,with_runner=with_runner,commit_only=commit_only)
 
     def prepare(self):
         (self.root/'file.txt').write_text('new\n')
@@ -312,6 +318,43 @@ class Tests(unittest.TestCase):
     def test_shared_web_commit_only_exclusion(self):
         n=self.prepare();n.commit_only=True;n.with_web=True
         with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_coordinated_runner_build_and_resume(self):
+        self.build(self.args(with_runner=True))
+        path=self.state/(self.base+'.json')
+        accepted=json.loads(path.read_text())
+        self.assertTrue(accepted['with_runner'])
+        self.assertEqual(accepted['runner_image'],rb.RUNNER_IMAGE+'@sha256:'+self.c.runner_digest)
+        self.assertIn(('docker','buildx','imagetools','inspect',rb.RUNNER_IMAGE+':sha-'+self.base),self.c.calls)
+        self.assertNotIn('signer_image',accepted)
+        self.assertNotIn('web_image',accepted)
+        self.build(self.args(with_runner=True))
+        self.assertEqual(self.c.dispatches,1)
+        with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'): self.build(self.args())
+        self.c.runner_digest='f'*64
+        with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT:runner_image'): self.build(self.args(with_runner=True))
+        self.assertEqual(json.loads(path.read_text())['runner_image'],accepted['runner_image'])
+
+    def test_runner_acceptance_steps_required(self):
+        self.c.rows=[self.c.row(self.base)]
+        self.c.with_runner=True
+        self.c.bad_runner_steps=True
+        with self.assertRaisesRegex(RuntimeError,'RUNNER_ACCEPTANCE_STEPS'): self.build(self.args(run_id=RID,with_runner=True))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.assertFalse(any(x[0]=='docker' for x in self.c.calls))
+
+    def test_runner_wrong_scope_rejected(self):
+        self.c.rows=[self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError,'APPLICATION_ONLY_JOBS'): self.build(self.args(run_id=RID,with_runner=True))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.c.with_runner=True
+        with self.assertRaisesRegex(RuntimeError,'APPLICATION_ONLY_JOBS'): self.build(self.args(run_id=RID))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+
+    def test_runner_commit_only_exclusion(self):
+        n=self.prepare();n.commit_only=True;n.with_runner=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'): self.build(n)
         self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
 
     def test_multiple_runs_require_id(self):

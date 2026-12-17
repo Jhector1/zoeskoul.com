@@ -9,19 +9,25 @@ on:
         default: false
         required: true
       application_only:
-        description: "Rebuild only the ZoeBuild application; reuse signer, Runner and hosted runtime"
+        description: "Build ZoeBuild application; retain hosted runtime and other images unless explicitly included"
         type: boolean
         default: false
         required: true
 
       include_signer:
-        description: "Also build the ingress signer with application_only; retain Runner and hosted runtime"
+        description: "Also build the ingress signer with application_only"
         type: boolean
         default: false
         required: false
 
       include_web:
         description: "Also build shared Web/Admin and billing API at this exact revision"
+        type: boolean
+        default: false
+        required: false
+
+      include_runner:
+        description: "Also build and Linux-test Runner with application_only at the same revision"
         type: boolean
         default: false
         required: false
@@ -48,9 +54,21 @@ jobs:
           RUNNER_ONLY: ${{ inputs.runner_only }}
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
           INCLUDE_WEB: ${{ inputs.include_web }}
+          INCLUDE_RUNNER: ${{ inputs.include_runner }}
+          NATIVE_HMR: ${{ inputs.native_hmr }}
         shell: bash
         run: |
           set -Eeuo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            if [[ "$NATIVE_HMR" != true || ( "$GITHUB_REF" != refs/heads/release/zoebuild-v1-candidate-20261212 && "$GITHUB_REF" != refs/heads/release/zoebuild-v1.1-refinement-20261217 ) ]]; then
+              echo "::error::unapproved release ref"
+              exit 1
+            fi
+          fi
+          if [[ "$INCLUDE_RUNNER" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
+            echo "::error::include_runner requires application_only and excludes runner_only"
+            exit 1
+          fi
           if [[ "$APPLICATION_ONLY" == true && "$RUNNER_ONLY" == true ]]; then
             echo "::error::application_only and runner_only are mutually exclusive"
             exit 1
@@ -65,6 +83,8 @@ jobs:
           fi
           if [[ "$RUNNER_ONLY" == true ]]; then
             echo "IMAGE_SELECTION=RUNNER_ONLY"
+          elif [[ "$APPLICATION_ONLY" == true && "$INCLUDE_RUNNER" == true ]]; then
+            echo "IMAGE_SELECTION=APPLICATION_AND_RUNNER"
           elif [[ "$APPLICATION_ONLY" == true && "$INCLUDE_SIGNER" == true ]]; then
             echo "IMAGE_SELECTION=APPLICATION_AND_SIGNER"
           elif [[ "$APPLICATION_ONLY" == true ]]; then
@@ -75,7 +95,7 @@ jobs:
 
   images:
     needs: selection
-    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' && inputs.native_hmr == true)) }}
+    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217') && inputs.native_hmr == true)) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,6 +161,7 @@ jobs:
           APPLICATION_ONLY: ${{ inputs.application_only }}
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
           INCLUDE_WEB: ${{ inputs.include_web }}
+          INCLUDE_RUNNER: ${{ inputs.include_runner }}
         run: |
           set -euo pipefail
           [[ "$APP_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -150,18 +171,25 @@ jobs:
             printf 'Shared Web: %s\n' "$WEB_DIGEST" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$APPLICATION_ONLY" == true && "$INCLUDE_SIGNER" != true ]]; then
-            printf 'ZoeBuild signer, Runner and hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'ZoeBuild signer and hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
           else
             [[ "$SIGNER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
             printf 'Signer: %s\n' "$SIGNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
             if [[ "$APPLICATION_ONLY" == true ]]; then
-              printf 'Application and signer build: Runner and hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
+              printf 'Application and signer build: hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          if [[ "$APPLICATION_ONLY" == true ]]; then
+            if [[ "$INCLUDE_RUNNER" == true ]]; then
+              printf 'Runner selected for separate Linux acceptance job\n' >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf 'Runner reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
 
   runner:
     needs: selection
-    if: ${{ !inputs.application_only && (github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' && inputs.native_hmr == true)) }}
+    if: ${{ (!inputs.application_only || inputs.include_runner) && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217') && inputs.native_hmr == true)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 85
     steps:
