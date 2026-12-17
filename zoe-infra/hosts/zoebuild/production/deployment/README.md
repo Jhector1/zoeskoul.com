@@ -1015,6 +1015,14 @@ the separate hosted-grants entrypoint alongside the ordinary worker until a
 reviewed exclusive handoff and read-only database authority are implemented and
 validated. This change alone does not guarantee uninterrupted published serving.
 
+For a read-only check before routine preparation, use
+`deploy.sh ingress-status <baseline-manifest>`. This uses the canonical host
+transport and the same enrolled signer identity, marker and admission probe as
+preparation. It reports open/closed, in-flight count, uncertainty and gate
+readiness separately. A successful observation is not permission to reopen,
+restart, drain or activate anything. An unenrolled signer has no gate proof.
+Run `deploy.sh ingress-status-self-test` for local fixtures; no host is contacted.
+
 ### Customer commercial closure (source-only candidate)
 
 `deploy.sh credit-price-review --product prod_... --price price_... --amount-cents 500`

@@ -521,6 +521,40 @@ def ingress_probe(c,identity,path=INGRESS_HOST):
     need(isinstance(v,dict) and set(v)=={'status','inFlight','uncertain','drained'} and v['status']==('closed' if closed else 'open') and type(v['inFlight']) is int and v['inFlight']>=0 and type(v['uncertain']) is bool and type(v['drained']) is bool and v['drained']==(closed and v['inFlight']==0 and not v['uncertain']),'INGRESS_PROBE_INVALID')
     return v
 
+def ingress_status_snapshot(c):
+    """Read-only operator evidence; use the same live probe as preparation."""
+    row=c.inspect(c.D,'container',INGRESS_NAME)
+    labels=row['Config']['Labels']
+    need(row['Name']=='/'+INGRESS_NAME and labels.get('com.docker.compose.project')=='zoebuild-web' and labels.get('com.docker.compose.service')==INGRESS_SERVICE,'INGRESS_STATUS_SERVICE_SCOPE')
+    identity=ingress_identity(row)
+    need(re.fullmatch('[a-f0-9]{64}',identity[0]) and re.fullmatch('sha256:[a-f0-9]{64}',identity[1]) and type(identity[3]) is int and identity[3]>=0,'INGRESS_STATUS_IDENTITY')
+    need(row['State']['Running'] is True and not row['State'].get('Restarting'),'INGRESS_STATUS_NOT_RUNNING')
+    enrolled=ingress_enrolled(row)
+    result={'container_id':identity[0],'image_id':identity[1],'restart_count':identity[3],'enrolled':enrolled,'admission':None,'prepare_gate_ready':False}
+    if enrolled:
+        result['admission']=ingress_probe(c,identity)
+        v=result['admission'];result['prepare_gate_ready']=v['status']=='open' and not v['uncertain']
+    else:
+        # An unenrolled signer has no admission proof. Do not imply readiness.
+        after=c.inspect(c.D,'container',INGRESS_NAME)
+        need(ingress_identity(after)==identity and after['State']['Running'] is True and not after['State'].get('Restarting') and not ingress_enrolled(after),'INGRESS_PROCESS_DRIFT')
+    return result
+
+
+def ingress_status_host(host):
+    from types import SimpleNamespace
+    need(os.geteuid()==0 and socket.gethostname()==host,'INGRESS_STATUS_HOST_IDENTITY')
+    docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+    def inspect(engine,kind,name):
+        rows=json.loads(subprocess.check_output(engine+[kind,'inspect',name],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=15))
+        need(isinstance(rows,list) and len(rows)==1,'INGRESS_STATUS_INSPECT_CARDINALITY')
+        return rows[0]
+    result=ingress_status_snapshot(SimpleNamespace(D=docker,inspect=inspect))
+    print('INGRESS_ADMISSION_STATUS='+json.dumps(result,sort_keys=True),flush=True)
+    print('INGRESS_PREPARE_GATE_READY='+('YES' if result['prepare_gate_ready'] else 'NO'),flush=True)
+    print('INGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO',flush=True)
+
+
 def ingress_drain(c,identity,record,timeout=180):
     import time
     deadline=time.monotonic()+timeout
@@ -963,9 +997,35 @@ def ingress_selftest():
     print('INGRESS_ENROLLMENT_SELF_TEST=PASS (reviewed image and overlay, marker tampering, process drift, bounded drain and failed reopen; local filesystem, mocked Docker)')
 
 
+def ingress_status_selftest():
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    row={'Name':'/'+INGRESS_NAME,'Id':'a'*64,'Image':'sha256:'+'b'*64,'RestartCount':0,'State':{'Running':True,'StartedAt':'fixture'},'Config':{'Labels':{'com.docker.compose.project':'zoebuild-web','com.docker.compose.service':INGRESS_SERVICE},'Env':[INGRESS_FLAG+'=1','SECRET=not-for-output']},'Mounts':[{'Destination':INGRESS_TARGET,'Type':'bind','Source':str(INGRESS_HOST),'RW':False}]}
+    c=SimpleNamespace(D=['docker'],inspect=lambda *args:row)
+    for status,uncertain,inflight,ready in [('open',False,3,True),('open',True,0,False),('closed',False,0,False),('closed',True,1,False)]:
+        v={'status':status,'uncertain':uncertain,'inFlight':inflight,'drained':status=='closed' and not uncertain and inflight==0}
+        with patch(__name__+'.ingress_probe',return_value=v) as probe:
+            result=ingress_status_snapshot(c)
+            assert result['admission']==v and result['prepare_gate_ready'] is ready and 'not-for-output' not in json.dumps(result)
+            probe.assert_called_once_with(c,ingress_identity(row))
+    with patch(__name__+'.ingress_probe',side_effect=RuntimeError('INGRESS_PROCESS_DRIFT')):
+        try:ingress_status_snapshot(c)
+        except RuntimeError as e:assert str(e)=='INGRESS_PROCESS_DRIFT'
+        else:raise AssertionError('INGRESS_DRIFT_NOT_REJECTED')
+    row['Config']['Env']=[];row['Mounts']=[]
+    with patch(__name__+'.ingress_probe') as probe:
+        result=ingress_status_snapshot(c);assert not result['enrolled'] and not result['prepare_gate_ready'] and result['admission'] is None;probe.assert_not_called()
+    row['Config']['Labels']['com.docker.compose.project']='wrong'
+    try:ingress_status_snapshot(c)
+    except RuntimeError as e:assert str(e)=='INGRESS_STATUS_SERVICE_SCOPE'
+    else:raise AssertionError('INGRESS_SCOPE_NOT_REJECTED')
+    print('INGRESS_STATUS_SELF_TEST=PASS (open, closed, uncertainty, legacy, drift, scope and redaction; mocked Docker)')
+
+
 def selftest():
     runtime_policy_selftest()
     ingress_selftest()
+    ingress_status_selftest()
     def reject(f):
         try:f()
         except RuntimeError:return
