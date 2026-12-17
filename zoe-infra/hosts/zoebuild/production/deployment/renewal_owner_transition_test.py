@@ -91,6 +91,42 @@ class OwnerTransition(unittest.TestCase):
             restored=t.restore(None,{},plan,receipt,self.root,guard,worker,record)
             self.assertEqual(restored['phase'],'worker-restored');self.assertIsNone(mk())
             with self.assertRaisesRegex(RuntimeError,'PRIOR_ATTEMPT'):t.transfer(None,{},plan,receipt,self.root,guard,worker,standby,ack,record)
+    def test_paired_owner_switch_requires_fresh_post_switch_grant(self):
+        p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)
+        expected={'project':{'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}}
+        clock=100000;old={'project':{'issuedAtMs':clock-100,'expiresAtMs':clock+9900}};new={'project':{'issuedAtMs':clock+1,'expiresAtMs':clock+10001}}
+        original_marker=t.marker;original_set=t.set_marker
+        def mk():return original_marker(self.owner,self.uid)
+        def put(path,before,after):return original_set(self.owner,before,after,self.uid)
+        for before,after in ((b'independent\n',b'worker\n'),(b'worker\n',b'independent\n')):
+            original_set(self.owner,mk(),before,self.uid) if mk()!=before else None
+            events=[]
+            def ack(deadline):self.assertEqual(mk(),after)
+            with patch.object(t,'OWNER',self.owner),patch.object(t,'marker',side_effect=lambda *args,**kw:original_marker(*args,**kw) if args else mk()),patch.object(t,'set_marker',side_effect=put),patch.object(t,'milliseconds',return_value=clock),patch.object(t.control,'fresh_grants',side_effect=[old,new]),patch.object(t.control,'grant_times',return_value=old):
+                self.assertEqual(t.switch_existing_owner(p,self.root,expected,before,after,lambda:None,ack,lambda n,d:events.append(n)),new)
+            self.assertEqual(events,['renewal-paired-owner-switch-intent','renewal-paired-owner-selected','renewal-paired-owner-proved'])
+            self.assertEqual(mk(),after)
+        events=[]
+        with patch.object(t,'OWNER',self.owner),patch.object(t,'marker',side_effect=lambda *args,**kw:original_marker(*args,**kw) if args else mk()),patch.object(t,'set_marker',side_effect=put),patch.object(t,'milliseconds',return_value=clock),patch.object(t.control,'fresh_grants',side_effect=[old,old]),patch.object(t.control,'grant_times',return_value=old):
+            with self.assertRaisesRegex(RuntimeError,'GRANT_WINDOW'):t.switch_existing_owner(p,self.root,expected,b'independent\n',b'worker\n',lambda:None,lambda deadline:None,lambda n,d:events.append(n))
+        self.assertEqual(events[-1],'renewal-paired-owner-recovery-required');self.assertNotIn('renewal-paired-owner-proved',events)
+        self.assertEqual(mk(),b'worker\n')
+
+    def test_paired_failed_ack_restores_exact_predecessor_without_continuing(self):
+        p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)
+        expected={'project':{'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}}
+        clock=100000;old={'project':{'issuedAtMs':clock-100,'expiresAtMs':clock+9900}};fresh={'project':{'issuedAtMs':clock+1,'expiresAtMs':clock+10001}}
+        original_marker=t.marker;original_set=t.set_marker;original_set(self.owner,None,b'independent\n',self.uid)
+        def mk(*args,**kw):return original_marker(*args,**kw) if args else original_marker(self.owner,self.uid)
+        def put(path,before,after):return original_set(self.owner,before,after,self.uid)
+        def ack(deadline):raise RuntimeError('fixture unknown ack')
+        def restored(deadline):self.assertEqual(mk(),b'independent\n')
+        events=[]
+        with patch.object(t,'OWNER',self.owner),patch.object(t,'marker',side_effect=mk),patch.object(t,'set_marker',side_effect=put),patch.object(t,'milliseconds',return_value=clock),patch.object(t.control,'fresh_grants',side_effect=[old,fresh]),patch.object(t.control,'grant_times',return_value=old):
+            with self.assertRaisesRegex(RuntimeError,'fixture unknown ack'):
+                t.switch_existing_owner(p,self.root,expected,b'independent\n',b'worker\n',lambda:None,ack,lambda n,d:events.append(n),prove_restored=restored)
+        self.assertEqual(mk(),b'independent\n');self.assertEqual(events[-1],'renewal-paired-owner-restored');self.assertNotIn('renewal-paired-owner-proved',events)
+
     def test_success_and_explicit_rollback(self):self.transaction()
     def test_failed_ack_no_activation_and_explicit_recovery(self):self.transaction(True)
 

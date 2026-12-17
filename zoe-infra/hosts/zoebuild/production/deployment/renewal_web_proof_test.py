@@ -22,12 +22,15 @@ class Proof(unittest.TestCase):
 
     def test_retained_probe_never_reads_worker(self):
         expected={k:'fixture' for k in p.enrollment.CANDIDATE_ENV};expected.update(NODE_ENV='production',TSX_DISABLE_CACHE='1',ZOEBUILD_HOSTED_RENEWAL_SERVICE='1',ZOEBUILD_CUSTOM_DOMAINS_ENABLED='0')
-        identity=self.verify(self.row);coverage='a'*64
+        self.env={**expected,'DATABASE_URL':'fixture'};self.row['Config']['Env']=[f'{k}={v}' for k,v in self.env.items()]+['PATH=/bin'];identity=self.verify(self.row);coverage='a'*64
         with patch.object(p,'original_worker',side_effect=AssertionError('worker must not be queried')),patch.object(p,'protected_environment',return_value=self.env),patch.object(p.enrollment,'inspect',side_effect=lambda kind,*args,**kwargs:self.image if kind=='image' else self.row),patch.object(p.enrollment,'out',return_value=b'HOSTED_RENEWAL_RETAINED_COVERAGE=PASS'):
             self.assertEqual(p.retained_probe(self.ref,self.rev,expected,identity,1,coverage)['container'],identity)
             self.row['RestartCount']=1
             with self.assertRaisesRegex(RuntimeError,'REPLACED'):p.retained_probe(self.ref,self.rev,expected,identity,1,coverage)
             self.row['RestartCount']=0
-            with self.assertRaisesRegex(RuntimeError,'RETAINED_ENV_SCOPE'):p.retained_probe(self.ref,self.rev,{**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'},identity,1,coverage)
+            with self.assertRaisesRegex(RuntimeError,'PROTECTED_ENV_DRIFT'):p.retained_probe(self.ref,self.rev,{**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'},identity,1,coverage)
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_ENV_SCOPE'):p.retained_probe(self.ref,self.rev,{**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'unknown'},identity,1,coverage)
+            expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']='1';self.env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']='1';self.row['Config']['Env']=[f'{k}={v}' for k,v in self.env.items()]+['PATH=/bin']
+            self.assertEqual(p.retained_probe(self.ref,self.rev,expected,identity,1,coverage)['container'],identity)
 
 if __name__=='__main__':unittest.main(verbosity=2)

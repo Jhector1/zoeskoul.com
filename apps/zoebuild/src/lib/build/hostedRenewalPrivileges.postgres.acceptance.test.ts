@@ -6,7 +6,7 @@ import {readBuilderPaidAccess} from "@zoeskoul/platform-server/billing/platformB
 import {readBuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import {fundBuilderFreeMonth,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 const load=createRequire(import.meta.url);
-const {columns,verifyHostedRenewalPrivileges}=load("../../../scripts/zoebuild-hosted-renewal-privileges.cjs") as {columns:Readonly<Record<string,readonly string[]>>;verifyHostedRenewalPrivileges(db:PrismaClient):Promise<boolean>};
+const {columns,hostedRenewalColumns,verifyHostedRenewalPrivileges}=load("../../../scripts/zoebuild-hosted-renewal-privileges.cjs") as {columns:Readonly<Record<string,readonly string[]>>;hostedRenewalColumns(enabled:boolean):Readonly<Record<string,readonly string[]>>;verifyHostedRenewalPrivileges(db:PrismaClient,options?:{customDomainsEnabled:boolean}):Promise<boolean>};
 const requireDb=createRequire(new URL("../../../../../packages/db/package.json",import.meta.url));
 const {PrismaClient:Client}=requireDb("@prisma/client");
 const {PrismaPg}=requireDb("@prisma/adapter-pg");
@@ -30,10 +30,21 @@ describe.runIf(enabled)("restricted renewal role on real disposable PostgreSQL",
    await admin.$executeRawUnsafe(`GRANT CONNECT ON DATABASE ${ident(database)} TO ${ident(ROLE)}`);
    await admin.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO ${ident(ROLE)}`);
    await admin.$executeRawUnsafe(`GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ${ident(ROLE)}`);
-   for(const [table,names] of Object.entries(columns))await admin.$executeRawUnsafe(`GRANT SELECT (${names.map(ident).join(",")}) ON TABLE public.${ident(table)} TO ${ident(ROLE)}`);
+   const canonical=hostedRenewalColumns(false);
+   for(const [table,names] of Object.entries(canonical))await admin.$executeRawUnsafe(`GRANT SELECT (${names.map(ident).join(",")}) ON TABLE public.${ident(table)} TO ${ident(ROLE)}`);
    const restrictedUrl=new URL(url);restrictedUrl.username=ROLE;restrictedUrl.password=password;
    restricted=new Client({adapter:new PrismaPg(new Pool({connectionString:restrictedUrl.href,max:1})),log:[]}) as PrismaClient;
-   expect(await verifyHostedRenewalPrivileges(restricted)).toBe(true);
+   expect(await verifyHostedRenewalPrivileges(restricted,{customDomainsEnabled:false})).toBe(true);
+   await expect(verifyHostedRenewalPrivileges(restricted,{customDomainsEnabled:true})).rejects.toMatchObject({code:"HOSTED_RENEWAL_PRIVILEGES_DENIED",denied:expect.arrayContaining(["required_reads"])});
+   const delta=Object.fromEntries(Object.entries(columns).map(([table,names]):[string,string[]]=>[table,names.filter(c=>!(canonical[table]??[]).includes(c))]).filter(([,names])=>names.length));
+   expect(delta).toEqual({BuildProject:["primaryCustomHostname","redirectCustomDomains"],BuildCustomDomain:["hostname","buildProjectId","ownerId","removedAt","providerStatus","sslStatus","operationStatus","operationKind"]});
+   // Same exact reviewed column delta as paired_upgrade_sql, on the guarded
+   // disposable cluster. No additional role, password change or broad grants.
+   await admin.$transaction(async tx=>{
+    for(const [table,names] of Object.entries(delta))await tx.$executeRawUnsafe(`GRANT SELECT (${names.map(ident).join(",")}) ON TABLE public.${ident(table)} TO ${ident(ROLE)}`);
+   });
+   expect(await verifyHostedRenewalPrivileges(restricted,{customDomainsEnabled:true})).toBe(true);
+   await expect(verifyHostedRenewalPrivileges(restricted,{customDomainsEnabled:false})).rejects.toMatchObject({code:"HOSTED_RENEWAL_PRIVILEGES_DENIED",denied:expect.arrayContaining(["no_extra_reads"])});
    const owner=`renewal-${randomBytes(12).toString("hex")}`,now=new Date();
    await admin.user.create({data:{id:owner,email:`${owner}@example.invalid`}});
    expect(await readBuilderPaidAccess({client:restricted,userId:owner,now})).toBeNull();

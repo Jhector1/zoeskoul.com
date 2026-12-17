@@ -435,6 +435,8 @@ def routine_prepared(m,cfg,pins,role):
             if 'renewal_retained_web' in e:
                 import renewal_coordinator as rc
                 rc.check_retained_web_receipt(e['renewal_retained_web'])
+                need(('domain_mode' in e['renewal_retained_web'])==rc.paired_policy(cfg),'ROUTINE_RENEWAL_PAIRED_RECEIPT_SCOPE')
+            if renewal.get('paired_domains') is True:need('renewal_retained_web' in e,'ROUTINE_RENEWAL_PAIRED_RETAINED_REQUIRED')
         else:
             from renewal_coordinator import predecessor_control,retained_gateway_control,retained_gateway_pins
             h=e['retained_hosting'];need(bool(h.get('active')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')
@@ -835,7 +837,7 @@ def routine_ledger(c,co,a,new,doc,applied=False):
 
 def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
     # Only called inside the existing detached, two-host fenced transaction.
-    plan=cfg['migration_plan'];routine_rollback_migration_guard(v);fence();routine_ledger(c,co,a,new,doc)
+    plan=cfg['migration_plan'];routine_migration_dispatch_guard(v);fence();routine_ledger(c,co,a,new,doc)
     need(co.engine.verify_backup('web',backup)==backup,'ROUTINE_MIGRATION_FRESH_BACKUP')
     co.rehearsal.verify_routine_rehearsal(co.engine,a,new,cfg,doc['retained'],doc['evidence']['migration_rehearsal'])
     roles=doc['evidence']['runtime_database_roles'];credential=co.routine_migration_authority(new,plan,roles)
@@ -854,8 +856,17 @@ def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
     record('platform-migrations-applied',{'count':len(plan['pending']),'pending':plan['pending']})
 
 
+def routine_migration_dispatch_guard(v):
+    events=[e['event'] for e in v['events']]
+    need(not any(e in ('platform-migration-intent','platform-migrations-applied') for e in events),'ROUTINE_MIGRATION_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
+    if 'renewal-paired-acl-intent' in events:
+        ordered=('renewal-paired-acl-intent','renewal-paired-acl-committed','renewal-paired-environment-installed','renewal-paired-projection-proved','renewal-paired-standby-proved','renewal-handoff-proved')
+        need(all(events.count(e)==1 for e in ordered) and [events.index(e) for e in ordered]==sorted(events.index(e) for e in ordered) and v.get('renewal_handoff',{}).get('owner')=='independent','ROUTINE_PAIRED_ACL_OUTCOME_UNCONFIRMED')
+
+
 def routine_rollback_migration_guard(v):
-    need(not any(e['event'] in ('platform-migration-intent','platform-migrations-applied') for e in v['events']),'ROUTINE_MIGRATION_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
+    need(not any(e['event']=='renewal-paired-acl-intent' for e in v['events']),'ROUTINE_PAIRED_ACL_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
+    routine_migration_dispatch_guard(v)
 
 
 def routine_wait_idle(co,doc,timeout=180):
@@ -1053,7 +1064,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
 def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q):
     import contextlib,renewal_coordinator as renewal
     engine,c,co,admission,a,app=routine_modules();need(role=='infra' and renewal.settings(cfg) is not None,'ROUTINE_RENEWAL_ENDPOINT_SCOPE')
-    mode='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
+    mode=renewal.infra_mode(cfg,doc,q)
     renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active'],mode);routine_require_approval(d,s,cfg)
     fd=engine.lock(engine.BASE/'deployment.lock')
     try:
@@ -1874,6 +1885,11 @@ def routine_migration_selftest():
             else:invoke();assert events==['platform-migration-intent','platform-migrations-applied']
             assert len(calls)==(0 if fault in ('authority','prior-intent') else 1)
             if fault!='authority':reject(lambda:routine_rollback_migration_guard(v));reject(invoke)
+    paired_names=['renewal-paired-acl-intent','renewal-paired-acl-committed','renewal-paired-environment-installed','renewal-paired-projection-proved','renewal-paired-standby-proved','renewal-handoff-proved']
+    paired={'events':[{'event':e} for e in paired_names],'renewal_handoff':{'owner':'independent'}}
+    routine_migration_dispatch_guard(paired);reject(lambda:routine_rollback_migration_guard(paired))
+    for bad in ({**paired,'events':paired['events'][:-1]},{**paired,'events':list(reversed(paired['events']))},{**paired,'events':paired['events']+[paired['events'][0]]},{**paired,'renewal_handoff':{'owner':'worker'}}):reject(lambda:routine_migration_dispatch_guard(bad))
+    print('ROUTINE_PAIRED_ACL_MIGRATION_ORDER_SELF_TEST=PASS (proved handoff permits first migration, unknown ACL blocks, rollback denied)')
     print('ROUTINE_PLATFORM_MIGRATION_SELF_TEST=PASS (plan and inventory pins, restricted roles, pre/post ledger, dispatch/failure/no-replay and rollback denial; mocked host operations)')
 
 

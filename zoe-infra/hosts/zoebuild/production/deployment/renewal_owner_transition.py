@@ -92,6 +92,52 @@ def web_proof(value,mode,expected=None,container=None):
     else:need(value['routes']==len(expected) and value['coverage_sha256']==route_coverage(expected),'RENEWAL_OWNER_WEB_COVERAGE')
     return identity
 
+def switch_existing_owner(p,code,expected,before,after,assert_fenced,prove_selected,record,prove_restored=None):
+    """Switch one retained owner while both authorities remain available.
+
+    The caller must prove the predecessor and route inventory beforehand.
+    A failed/unknown proof never continues deployment. When both authorities
+    still exist, an exact fenced compare-and-swap can restore the previous
+    owner; restoration must itself produce fresh coverage.
+    """
+    need((before,after) in ((b'independent\n',b'worker\n'),(b'worker\n',b'independent\n')),'RENEWAL_PAIRED_OWNER_SCOPE')
+    assert_fenced();need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
+    control.fresh_grants(p,code,expected,min_remaining=8000)
+    assert_fenced()
+    with exclusive(p.pw_dir,p.pw_uid) as check:
+        need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
+        previous=control.grant_times(p,code,expected);expiry=grant_window(previous,expected,milliseconds(),7000)
+        record('renewal-paired-owner-switch-intent',{'before':before.decode().strip(),'after':after.decode().strip(),'coverage':route_coverage(expected)})
+        check();need(expiry>milliseconds()+6500,'RENEWAL_PAIRED_SWITCH_BUDGET')
+        switched=milliseconds();set_marker(OWNER,before,after);check()
+    record('renewal-paired-owner-selected',{'owner':after.decode().strip(),'switched_at_ms':switched})
+    try:
+        deadline=time.monotonic()+max(0,min(4.5,(expiry-milliseconds()-2000)/1000))
+        prove_selected(deadline);need(time.monotonic()<deadline,'RENEWAL_PAIRED_OWNER_ACK_TIMEOUT')
+        times=control.fresh_grants(p,code,expected,after_ms=switched,min_remaining=2000,timeout=max(.001,deadline-time.monotonic()))
+        grant_window(times,expected,milliseconds(),2000,switched);need(marker()==after,'RENEWAL_PAIRED_OWNER_SELECTION_LOST')
+        assert_fenced();record('renewal-paired-owner-proved',{'owner':after.decode().strip(),'coverage':route_coverage(expected)});return times
+    except Exception:
+        record('renewal-paired-owner-recovery-required',{'attempted_owner':after.decode().strip()})
+        if prove_restored is not None:
+            # This compensates only the owner marker, never a SQL dispatch or
+            # a service stop. Both authorities still exist at either switch.
+            try:
+                assert_fenced()
+                with exclusive(p.pw_dir,p.pw_uid) as check:
+                    need(marker()==after,'RENEWAL_PAIRED_RESTORE_DRIFT')
+                    record('renewal-paired-owner-restore-intent',{'owner':before.decode().strip()});check()
+                    restored=milliseconds();set_marker(OWNER,after,before);check()
+                restore_deadline=time.monotonic()+5
+                prove_restored(restore_deadline);need(time.monotonic()<restore_deadline,'RENEWAL_PAIRED_RESTORE_ACK_TIMEOUT')
+                times=control.fresh_grants(p,code,expected,after_ms=restored,min_remaining=2000,timeout=max(.001,restore_deadline-time.monotonic()))
+                grant_window(times,expected,milliseconds(),2000,restored);need(marker()==before,'RENEWAL_PAIRED_RESTORE_SELECTION_LOST')
+                assert_fenced();record('renewal-paired-owner-restored',{'owner':before.decode().strip(),'coverage':route_coverage(expected)})
+            except Exception:
+                record('renewal-paired-owner-restore-unconfirmed',{'owner':before.decode().strip()})
+        raise
+
+
 def transfer(c,m,plan,receipt,run_dir,assert_fenced,assert_worker_running,assert_standby,await_active,record):
     """Transfer only while original worker stays alive and publication is fenced.
 

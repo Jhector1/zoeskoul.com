@@ -82,6 +82,39 @@ class Coordinator(unittest.TestCase):
             guard=r.retained_web_recovery_guard(m,cfg,{},expected,handoff);self.assertTrue(guard());inspect.assert_called_once_with('container',r.enrollment.WORKER);recovered.assert_called_once_with(row,'123');live_worker.assert_not_called();self.assertEqual(probe.call_count,2)
             with self.assertRaisesRegex(RuntimeError,'WORKER_DRIFT'):
                 with patch.object(r.web,'identity',return_value={**worker,'restart_count':1}):r.retained_web_recovery_guard(m,cfg,{},expected,handoff)
+    def test_paired_handoff_requires_worker_before_replacement_and_new_owner_after(self):
+        from types import SimpleNamespace
+        cfg={'runtime_policy':{'hosted_renewal':{'paired_domains':True}}};m={'HOSTING_UID':123}
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}
+        routes={'project':identity};expected={'active':routes,'controller':'/reviewed/gateway'};doc={'evidence':{'renewal_retained_infra':True,'retained_hosting':expected}}
+        coverage=r.owner.route_coverage(routes);q=r.initial_request({'release':'fixture'},'a'*64,PUBLIC,coverage,1,'paired-upgrade')
+        for failed in (False,True):
+            events=[];mode='independent';old={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0};new={**old,'id':'c'*64,'started_at':'new'};replacement=False
+            def ask(action,data=None,timeout=30):
+                nonlocal replacement
+                if action in ('fenced','worker'):return True
+                if action=='worker-protocol':return data=={'owner':mode}
+                if action=='paired-standby':
+                    self.assertEqual(mode,'worker');events.append('replace')
+                    if failed:raise RuntimeError('fixture replacement unknown')
+                    replacement=True;return {'schema':1,'container':new,'mode':'standby','routes':None,'coverage_sha256':None}
+                self.assertEqual(action,'active');self.assertEqual(mode,'independent');return {'schema':1,'container':new if replacement else old,'mode':'active','routes':1,'coverage_sha256':coverage}
+            def switch(p,code,expected,before,after,guard,prove,record,prove_restored=None):
+                nonlocal mode
+                self.assertEqual(mode,before.decode().strip());guard();mode=after.decode().strip();events.append(mode);prove(time.monotonic()+3)
+            server=Mock();server.ask.side_effect=ask
+            with patch.object(r,'settings',return_value={'fixture':True}),patch.object(r,'retained_gateway_pins',return_value={'fixture':True}),patch.object(r,'retained_gateway_control',return_value=Path(expected['controller'])),patch.object(r,'candidate_control',return_value=Path('/reviewed/control')),patch.object(r,'existing_infra'),patch.object(r.a,'rootless',return_value=(SimpleNamespace(pw_uid=123),[])),patch.object(r.owner,'switch_existing_owner',side_effect=switch):
+                invoke=lambda:r.infra_handoff(Path('/fixture'),m,cfg,doc,q,server,lambda:None,lambda *args:None,lambda proof:events.append(proof['phase']))
+                if failed:
+                    with self.assertRaisesRegex(RuntimeError,'replacement unknown'):invoke()
+                    self.assertEqual(events,['worker','replace']);server.finish.assert_not_called()
+                else:
+                    self.assertEqual(invoke()['phase'],'independent-proved');self.assertEqual(events,['worker','replace','independent','independent-proved']);self.assertEqual(server.finish.call_args.args[0]['container'],new)
+        with self.assertRaisesRegex(RuntimeError,'EXISTING_CUSTOM_ROUTES'):
+            r.canonical_routes({'project':{**identity,'customHostnames':['example.net'],'redirectCustomHostname':None}})
+        with self.assertRaisesRegex(RuntimeError,'RETAINED_ONLY'):
+            r.infra_mode(cfg,{'evidence':{'renewal_retained_infra':False}},q)
+
     def test_retained_request_mode_binding(self):
         expected={'fixture':{}};scope={'release':'fixture'}
         with patch.object(r.owner,'route_coverage',return_value='b'*64):

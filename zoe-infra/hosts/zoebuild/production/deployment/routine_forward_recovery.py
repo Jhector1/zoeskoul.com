@@ -405,11 +405,18 @@ def dispatch(run_id,original_tool,recovery_tool,role,action):
 
 def source_package(directory=None):
     root=P(__file__).resolve().parent if directory is None else P(directory)
-    out=io.BytesIO()
-    with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
-        for name in FILES:
-            raw=((root.parent.parent/'publish-control'/name) if name=='production_gateway.py' else root/name).read_bytes();info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=zipfile.ZIP_DEFLATED;archive.writestr(info,raw,compresslevel=9)
-    return out.getvalue()
+    def encode(method):
+        out=io.BytesIO()
+        with zipfile.ZipFile(out,'w',method,compresslevel=9) as archive:
+            for name in FILES:
+                raw=((root.parent.parent/'publish-control'/name) if name=='production_gateway.py' else root/name).read_bytes();info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=method;archive.writestr(info,raw,compresslevel=9)
+        return out.getvalue()
+    raw=encode(zipfile.ZIP_DEFLATED)
+    # The transport remains bounded by the Linux per-argument limit. Use
+    # the standard-library ZIP LZMA decoder only when deflate cannot fit.
+    # Archive inventory, file digests and history gates remain unchanged.
+    if len(base64.b64encode(raw))+len(READONLY)+1024>=131072:raw=encode(zipfile.ZIP_LZMA)
+    return raw
 
 
 UPLOAD=r'''import base64,hashlib,io,os,pathlib,re,stat,sys,tempfile,zipfile

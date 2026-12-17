@@ -60,7 +60,7 @@ def protected_environment(expected):
     return env
 
 def _probe(ref,revision,mode,expected,expected_container,routes,coverage,remaining):
-    env=protected_environment(expected)
+    env=protected_environment(expected);need(all(env.get(k)==v for k,v in expected.items()),'RENEWAL_WEB_PROTECTED_ENV_DRIFT')
     image=enrollment.inspect('image',ref,timeout=remaining());row=enrollment.inspect('container',SERVICE,timeout=remaining());v=verify(row,image,ref,revision,env,expected_container)
     args=['health'] if mode=='standby' else ['coverage',str(routes),coverage]
     output=enrollment.out(enrollment.D+['exec','--user','node',v['id'],'node',HEALTH_SCRIPT,*args],timeout=remaining()).decode().strip()
@@ -73,11 +73,13 @@ def arguments(ref,revision,mode,expected_container,routes,coverage,timeout):
     need(mode in ('standby','active') and re.fullmatch(enrollment.REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and 0<timeout<=5,'RENEWAL_WEB_PROBE_ARGUMENTS')
     need((mode=='standby' and routes is None and coverage is None) or (mode=='active' and type(routes) is int and 1<=routes<=16 and isinstance(coverage,str) and HEX.fullmatch(coverage) and expected_container is not None),'RENEWAL_WEB_PROBE_SCOPE')
 
-def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3):
+def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3,paired_transition=False):
     arguments(ref,revision,mode,expected_container,routes,coverage,timeout);deadline=time.monotonic()+timeout
     def remaining():
         left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left
     original=original_worker(worker,remaining());expected=enrollment.env_from_worker(original,cluster)
+    if paired_transition:
+        need(expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='0','RENEWAL_WEB_TRANSITION_ORIGINAL_MODE');expected={**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'}
     value=_probe(ref,revision,mode,expected,expected_container,routes,coverage,remaining)
     original_worker(worker,remaining());remaining();return value
 
@@ -86,7 +88,7 @@ def retained_probe(ref,revision,expected,expected_container,routes,coverage,time
     # worker before shutdown, not reconstructed from an arbitrary replacement.
     # No dependency on that process remains after the verified handoff.
     arguments(ref,revision,'active',expected_container,routes,coverage,timeout)
-    need(set(expected)==set(enrollment.CANDIDATE_ENV)|{'NODE_ENV','TSX_DISABLE_CACHE','ZOEBUILD_HOSTED_RENEWAL_SERVICE','ZOEBUILD_CUSTOM_DOMAINS_ENABLED'} and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='0','RENEWAL_WEB_RETAINED_ENV_SCOPE')
+    need(set(expected)==set(enrollment.CANDIDATE_ENV)|{'NODE_ENV','TSX_DISABLE_CACHE','ZOEBUILD_HOSTED_RENEWAL_SERVICE','ZOEBUILD_CUSTOM_DOMAINS_ENABLED'} and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED'] in ('0','1'),'RENEWAL_WEB_RETAINED_ENV_SCOPE')
     deadline=time.monotonic()+timeout
     def remaining():
         left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left

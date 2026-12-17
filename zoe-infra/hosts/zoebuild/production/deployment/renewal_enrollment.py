@@ -51,7 +51,7 @@ def out(args,stdin=None,timeout=45):
 
 def inspect(kind,name,timeout=45):
     rows=json.loads(out(D+[kind,'inspect',name],timeout=timeout));need(isinstance(rows,list) and len(rows)==1,'RENEWAL_INSPECT_IDENTITY');return rows[0]
-def psql(sql):return out(D+['exec','-i','-u','postgres',PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul'],sql.encode(),45).decode().strip()
+def psql(sql,timeout=45):return out(D+['exec','-i','-u','postgres',PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul'],sql.encode(),timeout).decode().strip()
 PAIRED_PROJECT_COLUMNS=['id','codeProjectId','status','stackId','primaryCustomHostname','redirectCustomDomains']
 PAIRED_DOMAIN_COLUMNS=['hostname','buildProjectId','ownerId','removedAt','providerStatus','sslStatus','operationStatus','operationKind']
 
@@ -152,9 +152,9 @@ def _env_from_worker(row,cluster,running):
     v={k:e.get(k) for k in CANDIDATE_ENV}
     need(v['ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID']==cluster and re.fullmatch(r'[1-9][0-9]{0,19}',v['ZOEBUILD_APP_DB_SYSTEM_ID'] or '') and v['ZOEBUILD_APP_DB_SYSTEM_ID']!=cluster,'RENEWAL_PLATFORM_IDENTITY')
     need(v['ZOEBUILD_HOSTED_FENCED_PRODUCTION']==v['ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY']=='1' and v['ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN']=='https://zoebuild.site' and v['ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN']=='https://build.zoeskoul.com','RENEWAL_HOSTED_ORIGIN')
-    need(e.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0')=='0','RENEWAL_EXISTING_CUSTOM_DOMAIN_MODE')
+    domain_mode=e.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0');need(domain_mode in ('0','1'),'RENEWAL_EXISTING_CUSTOM_DOMAIN_MODE')
     need('zoeskoul_db_private' in row['NetworkSettings']['Networks'],'RENEWAL_PLATFORM_NETWORK')
-    return {**v,'NODE_ENV':'production','TSX_DISABLE_CACHE':'1','ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'}
+    return {**v,'NODE_ENV':'production','TSX_DISABLE_CACHE':'1','ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':domain_mode}
 
 def env_from_worker(row,cluster):return _env_from_worker(row,cluster,True)
 
@@ -182,6 +182,21 @@ def projection(lines,count,coverage):
     need('HOSTED_RENEWAL_RESTRICTED_ROLE=PASS' in lines.splitlines() and 'HOSTED_RENEWAL_PROJECTION_CHECK=PASS' in lines.splitlines(),'RENEWAL_CANDIDATE_CHECK_MISSING')
     return values[0]
 
+def isolated_candidate_command():
+    return D+['run','--rm','--pull=never','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges:true','--pids-limit','128','--memory','512m','--user','node','--workdir','/app/apps/zoebuild','--entrypoint','node']
+
+def image_contract(ref,revision,paired,timeout=20):
+    need(re.fullmatch(REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and type(paired) is bool,'RENEWAL_CONTRACT_IMAGE_SCOPE')
+    row=inspect('image',ref,timeout=timeout)
+    need(ref in row['RepoDigests'] and row['Config']['Labels']['org.opencontainers.image.revision']==revision and row['Architecture']=='amd64' and row['Os']=='linux','RENEWAL_IMAGE_PIN')
+    code=CONTRACT.replace('hostedRenewalColumns(false)','hostedRenewalColumns(true)') if paired else CONTRACT
+    return contract_check(json.loads(out(isolated_candidate_command()+['--network','none',ref,'-e',code],timeout=timeout)),paired)
+
+def paired_candidate_contracts(prior_ref,prior_revision,ref,revision):
+    old=image_contract(prior_ref,prior_revision,False);canonical=image_contract(ref,revision,False);paired=image_contract(ref,revision,True)
+    need(old==canonical,'RENEWAL_PAIRED_CANONICAL_CONTRACT_DRIFT');paired_contract_delta(old,paired)
+    return old,paired
+
 def remote(host,cluster,revision,ref,baseline,contract_hash,count,coverage):
     need(os.geteuid()==0 and socket.gethostname()==host,'RENEWAL_WEB_HOST_IDENTITY')
     need(re.fullmatch(REF,ref) and all(re.fullmatch('[a-f0-9]{40}',v) for v in (revision,baseline)) and re.fullmatch(HEX,contract_hash) and re.fullmatch(HEX,coverage) and 1<=int(count)<=16,'RENEWAL_ENROLLMENT_INPUT')
@@ -194,8 +209,8 @@ def remote(host,cluster,revision,ref,baseline,contract_hash,count,coverage):
             safe_directory(journal.parent);need(json.loads(read_private(journal,limit=2097152))['status'] in ('passed','opened','rolled-back','aborted-before-maintenance','drain-aborted'),'RENEWAL_ACTIVE_DEPLOYMENT')
         old=inspect('container',WORKER);image=inspect('image',ref);old_image=inspect('image',old['Image'])
         need(old_image['Config']['Labels']['org.opencontainers.image.revision']==baseline and ref in image['RepoDigests'] and image['Config']['Labels']['org.opencontainers.image.revision']==revision and image['Architecture']=='amd64' and image['Os']=='linux','RENEWAL_IMAGE_PIN')
-        expected=env_from_worker(old,cluster)
-        base=D+['run','--rm','--pull=never','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges:true','--pids-limit','128','--memory','512m','--user','node','--workdir','/app/apps/zoebuild','--entrypoint','node']
+        expected=env_from_worker(old,cluster);need(expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='0','RENEWAL_INITIAL_CANONICAL_ONLY')
+        base=isolated_candidate_command()
         reviewed=contract_check(json.loads(out(base+['--network','none',ref,'-e',CONTRACT])))
         need(digest(canonical(reviewed))==contract_hash,'RENEWAL_CANDIDATE_CONTRACT_DRIFT')
         identity=psql("SELECT json_build_object('cluster',(SELECT system_identifier::text FROM pg_control_system()),'db',current_database(),'major',current_setting('server_version_num')::int/10000,'primary',NOT pg_is_in_recovery(),'role_exists',EXISTS(SELECT FROM pg_roles WHERE rolname='zoebuild_hosted_renewal'));\n")

@@ -1478,9 +1478,34 @@ an exact two-table, column-only expansion of the existing renewal role and
 constructs a transaction guarded by database identity, migration, empty active
 custom-domain inventory and before/after effective ACL checks.
 
-This helper is not an authorized production operation: it is not dispatched by
-the coordinator. Real PostgreSQL rehearsal, the worker/independent owner
-handoff, candidate login and fresh grant proof must precede enabling paired
-renewal. Keep the existing custom-domain activation gate and retained database
-lease maintenance restriction until those operations are implemented and
-accepted. The existing enrolled historical controller archive is unchanged.
+The routine coordinator now supports an explicitly selected retained paired
+transition. Initial enrollment remains canonical-only. The existing
+`hosted-renewal-policy --paired-retained` option requires the exact previously
+enrolled policy, compatibility report, archive and compose profile. It adds
+`hosted_renewal.paired_domains: true` and selects `custom_domains: true`;
+`update-activate` requires `--confirm-custom-domains` for this policy. Staging
+and policy generation do not authorize provider or database mutations.
+
+For the first paired transition, both hosts must prove the retained corrected
+gateway, independent renewal identity, canonical-only route inventory, public
+fence, and exact predecessor and candidate column contracts. Under the existing
+owner lock, transfer to the retained worker, prove a post-switch grant, and
+wait for the independent service to drain to standby. Stop only that exact
+service; journal the ACL intent; dispatch the exact guarded two-table SQL;
+atomically bind the same restricted credential to paired mode; verify candidate
+login, effective privileges and route projection; then start the same Compose
+service in standby. Transfer ownership back and prove exact new service
+identity and fresh grants before the worker can stop. A failed owner switch
+attempts a bounded marker-only compensation when both authorities still exist.
+It never treats an unconfirmed acknowledgement as successful. A failed or
+unknown ACL dispatch or service stop is not replayed; ordinary rollback after
+ACL intent is denied. Forward recovery for such interrupted paired transitions
+still requires a separately reviewed journal-specific procedure.
+
+The existing ingress drain gate and database-backed retained-runtime lease
+restriction are unchanged. The generated ACL transaction requires live or
+disposable PostgreSQL 17 acceptance; the guarded disposable PostgreSQL test
+also exercises the exact column expansion and effective-role verification on
+17 or later. Provider write permission and an actual custom-domain lifecycle
+canary remain independent acceptance requirements. The historical controller
+bundle is unchanged. Do not use the paired policy to bypass these requirements.
