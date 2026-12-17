@@ -740,37 +740,66 @@ def ingress_retirement_zero(a,c,identity,closed):
     return v
 
 
-def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d):
+def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,drain_timeout=90):
     import time,application_update_activation as act
     svc=co.service(doc,a.INGRESS_NAME);name=a.INGRESS_NAME
     old=c.inspect(c.D,'container',name);identity=a.ingress_identity(old)
     need((identity[0],identity[1],identity[3])==(review['container_id'],review['image_id'],review['restart_count']) and svc['old_container_id']==identity[0] and svc['old_image_id']==identity[1] and svc['candidate_image_id']!=identity[1],'INGRESS_RETIREMENT_PREDECESSOR_DRIFT')
     need(a.ingress_enrolled(old) and act.routine_healthy(old),'INGRESS_RETIREMENT_PREDECESSOR_HEALTH')
     policy=old['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int,'INGRESS_RETIREMENT_RESTART_POLICY')
-    ingress_retirement_zero(a,c,identity,False)
+    initial=a.ingress_probe(c,identity)
+    need(initial['status']=='open' and initial['uncertain'] is True,'INGRESS_RETIREMENT_OPEN_UNCERTAIN_REQUIRED')
+    need(type(drain_timeout) is int and 0<=drain_timeout<=180,'INGRESS_RETIREMENT_WAIT_BOUND')
     co.ops.verify_files(c,doc);co.ops.exact_service(c,doc,svc,'candidate')
     inventory=c.snapshot(c.D);others={k:v for k,v in inventory.items() if k!=identity[0]}
-    # A unique, write-once attempt directory retains the actual unknown
-    # historical result even after Docker removes the old stateless proxy.
-    need(not os.path.lexists(d),'INGRESS_RETIREMENT_EXISTING_ATTEMPT_REVIEW_REQUIRED');d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
-    overlays=d/'overlays';overlays.mkdir(mode=0o700);a.ingress_sync(d)
-    state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown'}
+    # Preserve unknown historical outcome and each verified pre-stop abort.
+    # Only an exact original-process reopen permits another attempt.
+    overlays=d/'overlays';prior=[]
+    if os.path.lexists(d):
+        a.safe_root(d,True);a.safe_root(d/'journal.json');a.safe_root(overlays,True)
+        previous=engine.read(d/'journal.json')
+        need(a.ingress_retirement_aborted(previous) and previous['old_identity']==list(identity) and not any(overlays.iterdir()),'INGRESS_RETIREMENT_EXISTING_ATTEMPT_REVIEW_REQUIRED')
+        prior=previous.get('prior_attempts',[])
+        need(isinstance(prior,list) and len(prior)<20 and all(isinstance(x,dict) and a.ingress_retirement_aborted(x) and x['old_identity']==list(identity) for x in prior),'INGRESS_RETIREMENT_PRIOR_ATTEMPT_UNPROVED')
+        prior=[*prior,{k:v for k,v in previous.items() if k!='prior_attempts'}]
+    else:
+        d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
+        overlays.mkdir(mode=0o700);a.ingress_sync(d)
+    state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown','prior_attempts':prior}
     path=d/'journal.json';engine.atomic(path,state)
     def record(event,details=None):
         state['events'].append({'time':engine.now(),'event':event,'details':details or {}});engine.atomic(path,state)
         print('INGRESS_RETIREMENT_EVENT='+event,flush=True)
-    def guard():
+    def guard(require_zero=True):
         co.ops.verify_files(c,doc)
         row=c.inspect(c.D,'container',name)
         need({k:v for k,v in c.snapshot(c.D).items() if k!=row['Id']}==others,'INGRESS_RETIREMENT_UNRELATED_PROCESS_CHANGED')
         need(a.ingress_dir(),'INGRESS_RETIREMENT_MARKER_OPEN')
-        if row['Id']==identity[0] and row['State']['Running']:ingress_retirement_zero(a,c,identity,True)
+        if not require_zero:need(a.ingress_identity(row)==identity and act.routine_healthy(row) and row['HostConfig']['RestartPolicy']==policy,'INGRESS_RETIREMENT_WAIT_PREDECESSOR_DRIFT')
+        if row['Id']==identity[0] and row['State']['Running']:
+            if require_zero:ingress_retirement_zero(a,c,identity,True)
+            else:
+                v=a.ingress_probe(c,identity)
+                need(v['status']=='closed' and v['uncertain'] is True,'INGRESS_RETIREMENT_WAIT_GATE')
         elif row['Id']==identity[0]:need(a.ingress_identity(row)==identity and co.stopped(row) and not row['State'].get('OOMKilled',False),'INGRESS_RETIREMENT_OLD_STOP_UNPROVED')
         else:need(row['Image']==svc['candidate_image_id'] and co.ops.service_labels(row,svc),'INGRESS_RETIREMENT_CANDIDATE_DRIFT')
     opening=False
     try:
         record('historical-review-recorded',{'outcome':'unknown','review_sha256':sha(canonical(review))})
         a.ingress_close(record)
+        record('historical-transport-wait',{'timeout_seconds':drain_timeout})
+        deadline=time.monotonic()+drain_timeout
+        while True:
+            guard(False);v=a.ingress_probe(c,identity)
+            need(v['status']=='closed' and v['uncertain'] is True,'INGRESS_RETIREMENT_WAIT_GATE')
+            if v['inFlight']==0:break
+            if time.monotonic()>=deadline:
+                record('historical-transport-timeout',{'inFlight':v['inFlight']})
+                a.ingress_abort_retirement(c,identity,lambda:guard(False),record)
+                state.update(status='aborted-before-stop',finished=engine.now());engine.atomic(path,state)
+                print('INGRESS_RETIREMENT=ABORTED_BEFORE_STOP',flush=True)
+                return False
+            time.sleep(1)
         # Not drained: the old uncertainty must remain true. This is only
         # transport quiescence after admission closure, not application drain.
         for i in range(3):
@@ -797,6 +826,7 @@ def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d):
         state.update(status='passed',candidate_identity=list(candidate),finished=engine.now());engine.atomic(path,state)
         print('INGRESS_RETIREMENT_SHA256='+sha(canonical(state)),flush=True)
         print('INGRESS_RETIREMENT=PASS',flush=True)
+        return True
     except BaseException as e:
         if opening:
             try:
@@ -825,7 +855,7 @@ def retire_ingress_host(role,m,cfg,tool,request):
         # Refuse a second attempt after an interrupted/ambiguous operation,
         # even when the operator supplies a different review or stage pin.
         a.ingress_retirement_history_guard(parent)
-        doc={**stage,'services':[signer]};retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id'])
+        doc={**stage,'services':[signer]};need(retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id']),'INGRESS_RETIREMENT_WAIT_TIMEOUT_ORIGINAL_REOPENED')
     finally:os.close(fd)
 
 
@@ -942,9 +972,9 @@ def ingress_retirement_selftest():
     reject(lambda:validate_ingress_retirement(dict(cfg,runtime_policy={**cfg['runtime_policy'],'custom_domains':True}),req))
     svc={'name':name,'old_container_id':old_id,'old_image_id':old_image,'candidate_image_id':candidate_image,'candidate_image':signer,'compose_files':['/fixture/base.json']}
     doc={'services':[svc]};new={'SERVICES':{name:{}}}
-    for fail in (None,'inflight','uncertainty-lost','unrelated','stop','create','start','candidate-drift','reopen'):
+    for fail in (None,'converges','inflight','uncertainty-lost','unrelated','stop','create','start','candidate-drift','reopen'):
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
-            parent=P(tmp);d=parent/old_id;gate={'closed':False};calls=[];other={'other':('image','start',True,0)};policy={'Name':'unless-stopped','MaximumRetryCount':0}
+            parent=P(tmp);d=parent/old_id;gate={'closed':False,'probes':0};calls=[];other={'other':('image','start',True,0)};policy={'Name':'unless-stopped','MaximumRetryCount':0}
             # The production validator requires uid 0. Local self-tests also run
             # as the unprivileged Mac/Linux operator, never with sudo. Adapt
             # only the mocked host's private fixture tree, keeping type, mode,
@@ -969,7 +999,8 @@ def ingress_retirement_selftest():
             def probe(c,identity):
                 assert a.ingress_identity(row)==identity
                 uncertain=row['Id']==old_id and not (fail=='uncertainty-lost' and gate['closed'])
-                inflight=int(fail=='inflight' and gate['closed'])
+                gate['probes']+=1
+                inflight=int(row['Id']==old_id and (fail=='inflight' or (fail=='converges' and gate['probes']<3)))
                 return {'status':'closed' if gate['closed'] else 'open','uncertain':uncertain,'inFlight':inflight,'drained':gate['closed'] and not uncertain and not inflight}
             def close(rec):
                 rec('ingress-close-intent',{'previously_closed':gate['closed']});gate['closed']=True
@@ -991,20 +1022,26 @@ def ingress_retirement_selftest():
                 guard();calls.append('open')
                 if fail=='reopen':raise RuntimeError('FIXTURE_REOPEN_UNKNOWN')
                 gate['closed']=False
+            def abort_gate(c,identity,guard,rec):
+                guard();rec('historical-retirement-abort-open-intent',{'id':identity[0]});guard();gate['closed']=False;rec('historical-retirement-abort-open-verified',{'id':identity[0],'uncertain':True})
             ops=types.SimpleNamespace(verify_files=lambda *args:None,exact_service=lambda *args:None,service_labels=lambda *args:True,recreate_stopped=recreate,start_prepared=start)
             co=types.SimpleNamespace(service=lambda doc,n:svc,ops=ops,stop_old=stop,stopped=lambda r:not r['State']['Running'])
-            for k,v in {'ingress_enrolled':lambda *args:True,'ingress_probe':probe,'ingress_dir':lambda:gate['closed'],'ingress_close':close,'ingress_open':open_gate}.items():stack.enter_context(patch.object(a,k,v))
+            for k,v in {'ingress_enrolled':lambda *args:True,'ingress_probe':probe,'ingress_dir':lambda:gate['closed'],'ingress_close':close,'ingress_open':open_gate,'ingress_abort_retirement':abort_gate}.items():stack.enter_context(patch.object(a,k,v))
             stack.enter_context(patch.object(act,'routine_policy',side_effect=lambda co,c,r,p,record:r['HostConfig'].update(RestartPolicy=p)))
             stack.enter_context(patch.object(engine,'health'));stack.enter_context(patch('time.sleep'));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            run=lambda:retire_ingress_transaction(a,c,co,engine,new,doc,review,req['stage_sha256'],'b'*64,d)
-            if fail:
+            run=lambda:retire_ingress_transaction(a,c,co,engine,new,doc,review,req['stage_sha256'],'b'*64,d,drain_timeout=0)
+            if fail=='inflight':
+                assert run() is False and not gate['closed'] and not calls
+                result=engine.read(d/'journal.json');assert a.ingress_retirement_aborted(result);a.ingress_retirement_history_guard(parent)
+                assert run() is False and len(engine.read(d/'journal.json')['prior_attempts'])==1
+            elif fail and fail!='converges':
                 reject(run);assert gate['closed'] and engine.read(d/'journal.json')['status']=='blocked'
                 reject(lambda:a.ingress_retirement_history_guard(parent))
                 if fail in ('inflight','uncertainty-lost','unrelated'):assert not calls
                 if fail!='reopen':assert 'open' not in calls
             else:
                 run();result=engine.read(d/'journal.json');assert result['status']=='passed' and result['historical_outcome']=='unknown' and not gate['closed'] and calls==['stop','create','start','open'];assert not any(e['event']=='ingress-drained' for e in result['events']);a.ingress_retirement_history_guard(parent);reject(run)
-    print('HISTORICAL_INGRESS_RETIREMENT_SELF_TEST=PASS (exact review scope, zero-only transport retirement, upstream identity preserved, eight fault paths, no historical drain claim; mocked hosts)')
+    print('HISTORICAL_INGRESS_RETIREMENT_SELF_TEST=PASS (exact review scope, fence-before-wait, timeout reopen and retry, upstream identity preserved, fault paths, no historical drain claim; mocked hosts)')
 
 
 def stage_selftest():

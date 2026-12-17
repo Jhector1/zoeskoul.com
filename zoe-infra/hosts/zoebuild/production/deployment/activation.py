@@ -625,19 +625,30 @@ def ingress_status_snapshot(c):
     return result
 
 
+def ingress_retirement_aborted(v):
+    expected=['historical-review-recorded','ingress-close-intent','historical-transport-wait','historical-transport-timeout','historical-retirement-abort-open-intent','historical-retirement-abort-open-verified']
+    events=v.get('events')
+    return (v.get('schema')==1 and v.get('status')=='aborted-before-stop' and v.get('historical_outcome')=='unknown' and isinstance(events,list)
+            and all(isinstance(e,dict) for e in events) and [e.get('event') for e in events]==expected
+            and events[1].get('details')=={'previously_closed':False}
+            and events[-1].get('details')=={'id':v.get('old_identity',[None])[0],'uncertain':True})
+
+
 def ingress_retirement_history(parent):
     if not os.path.lexists(parent):return []
     safe_root(parent,True);rows=[]
     for d in sorted(parent.iterdir()):
         safe_root(d,True);need(re.fullmatch('[a-f0-9]{64}',d.name),'INGRESS_RETIREMENT_JOURNAL_DIRECTORY')
         path=d/'journal.json';safe_root(path);v=read(path)
-        need(v.get('schema')==1 and v.get('historical_outcome')=='unknown' and v.get('status') in ('running','blocked','passed') and v.get('old_identity',[None])[0]==d.name,'INGRESS_RETIREMENT_JOURNAL_SCOPE')
+        need(v.get('schema')==1 and v.get('historical_outcome')=='unknown' and v.get('status') in ('running','blocked','passed','aborted-before-stop') and v.get('old_identity',[None])[0]==d.name,'INGRESS_RETIREMENT_JOURNAL_SCOPE')
+        need(v['status']!='aborted-before-stop' or ingress_retirement_aborted(v),'INGRESS_RETIREMENT_ABORT_UNPROVED')
+        prior=v.get('prior_attempts',[]);need(isinstance(prior,list) and all(isinstance(x,dict) and ingress_retirement_aborted(x) and x.get('old_identity')==v['old_identity'] for x in prior),'INGRESS_RETIREMENT_PRIOR_ATTEMPT_UNPROVED')
         rows.append({'container_id':d.name,'status':v['status'],'historical_outcome':'unknown','journal_sha256':sha(canonical(v))})
     return rows
 
 
 def ingress_retirement_history_guard(parent):
-    need(all(v['status']=='passed' for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
+    need(all(v['status'] in ('passed','aborted-before-stop') for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
 
 
 def ingress_tcp_summary(tables, owned):
@@ -701,7 +712,7 @@ def ingress_status_host(host):
         need(isinstance(rows,list) and len(rows)==1,'INGRESS_STATUS_INSPECT_CARDINALITY')
         return rows[0]
     result=ingress_status_snapshot(SimpleNamespace(D=docker,inspect=inspect))
-    history=ingress_retirement_history(P('/var/lib/zoebuild-deploy/ingress-retirement'));result['prepare_gate_ready']=result['prepare_gate_ready'] and all(v['status']=='passed' for v in history)
+    history=ingress_retirement_history(P('/var/lib/zoebuild-deploy/ingress-retirement'));result['prepare_gate_ready']=result['prepare_gate_ready'] and all(v['status'] in ('passed','aborted-before-stop') for v in history)
     print('INGRESS_HISTORICAL_RETIREMENTS='+json.dumps(history,sort_keys=True),flush=True)
     print('INGRESS_ADMISSION_STATUS='+json.dumps(result,sort_keys=True),flush=True)
     print('INGRESS_PREPARE_GATE_READY='+('YES' if result['prepare_gate_ready'] else 'NO'),flush=True)
@@ -733,6 +744,20 @@ def ingress_open(c,identity,guard,record,path=INGRESS_HOST):
         # An uncertain open is not success. Re-close if the canonical marker
         # is absent; the durable journal still demands operator reconciliation.
         ingress_close(record,path);raise
+
+def ingress_abort_retirement(c,identity,guard,record,path=INGRESS_HOST):
+    # Only a pre-stop abort on the original process, never normal drain.
+    guard();v=ingress_probe(c,identity,path)
+    need(v['status']=='closed' and v['uncertain'] is True,'INGRESS_RETIREMENT_ABORT_GATE')
+    record('historical-retirement-abort-open-intent',{'id':identity[0]});guard()
+    try:
+        (path/'closed').unlink();ingress_sync(path)
+        v=ingress_probe(c,identity,path)
+        need(v['status']=='open' and v['uncertain'] is True,'INGRESS_RETIREMENT_ABORT_OPEN_UNPROVED')
+        record('historical-retirement-abort-open-verified',{'id':identity[0],'uncertain':True})
+    except BaseException:
+        ingress_close(record,path);raise
+
 
 def ingress_image_probe(c,ref):
     # Run the real candidate entrypoint using only dummy credentials and an
@@ -1221,6 +1246,13 @@ def ingress_selftest():
                 reject(lambda:ingress_probe(c,identity,path))
             with patch(__name__+'.ingress_probe',side_effect=[{'drained':True},RuntimeError('fixture failed open')]):
                 reject(lambda:ingress_open(c,identity,lambda:None,record,path));assert ingress_dir(path)
+            def uncertain_response(*args,**kwargs):
+                closed=ingress_dir(path);return json.dumps({'status':'closed' if closed else 'open','inFlight':1,'uncertain':True,'drained':False})
+            with patch.object(subprocess,'check_output',side_effect=uncertain_response):
+                ingress_abort_retirement(c,identity,lambda:None,record,path);assert not ingress_dir(path) and ingress_probe(c,identity,path)['uncertain']
+                ingress_close(record,path)
+            with patch(__name__+'.ingress_probe',side_effect=[{'status':'closed','uncertain':True},RuntimeError('fixture failed abort reopen')]):
+                reject(lambda:ingress_abort_retirement(c,identity,lambda:None,record,path));assert ingress_dir(path)
             with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':True,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
             with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':False,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
     print('INGRESS_ENROLLMENT_SELF_TEST=PASS (reviewed image and overlay, marker tampering, process drift, bounded drain and failed reopen; local filesystem, mocked Docker)')
