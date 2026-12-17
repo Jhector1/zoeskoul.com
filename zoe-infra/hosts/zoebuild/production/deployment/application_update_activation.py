@@ -411,6 +411,8 @@ def routine_prepared(m,cfg,pins,role):
     e=doc['evidence']
     if role=='web':
         if a.ingress_ref(cfg.get('runtime_policy')):need(type(e.get('ingress_enrolled')) is bool,'ROUTINE_INGRESS_PREPARE_EVIDENCE')
+        if a.retained_ingress_ref(cfg.get('runtime_policy')):
+            need(e.get('ingress_enrolled') is True and a.INGRESS_NAME in doc['retained'] and a.INGRESS_NAME not in names,'ROUTINE_RETAINED_INGRESS_EVIDENCE')
         need(e['platform_system_id']==m['PLATFORM_SYSTEM_ID'] and e['receiver_source_parity'] is True and e['candidate_worker_release_check']==('passed' if selected else 'not-selected') and set(e['ledger'])=={'applied','pending'} and type(e['ledger']['applied']) is int and e['ledger']['applied']>0 and e['ledger']['pending']==cfg.get('migration_plan',{}).get('pending',[]) and HEX.fullmatch(e['migration_manifest_sha256']),'ROUTINE_PREPARE_WEB_EVIDENCE')
         if cfg.get('migration_plan'):
             import rehearsal
@@ -437,6 +439,7 @@ def routine_prepared(m,cfg,pins,role):
                 rc.check_retained_web_receipt(e['renewal_retained_web'])
                 need(('domain_mode' in e['renewal_retained_web'])==rc.paired_policy(cfg),'ROUTINE_RENEWAL_PAIRED_RECEIPT_SCOPE')
             if renewal.get('paired_domains') is True:need('renewal_retained_web' in e,'ROUTINE_RENEWAL_PAIRED_RETAINED_REQUIRED')
+            if cfg.get('runner'):need(e.get('renewal_retained_web',{}).get('domain_mode')=='paired','ROUTINE_COMBINED_RENEWAL_NOT_PAIRED')
         else:
             from renewal_coordinator import predecessor_control,retained_gateway_control,retained_gateway_pins
             h=e['retained_hosting'];need(bool(h.get('active')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')
@@ -445,6 +448,7 @@ def routine_prepared(m,cfg,pins,role):
             pins=renewal['compatibility']['predecessor'] if prior else (recovered or renewal['compatibility']['candidate'])
             need(h['controllerPins']==pins and (prior or h['controller']==str(retained_gateway_control(renewal)) and e.get('renewal_retained_infra') is True),'ROUTINE_RENEWAL_PREDECESSOR_DRIFT')
             need(prior==('gateway_transition_preflight' in e),'ROUTINE_GATEWAY_PREPARATION_SCOPE')
+            if cfg.get('runner'):need(e.get('renewal_retained_infra') is True and not prior,'ROUTINE_COMBINED_RENEWAL_NOT_RETAINED')
             if prior:
                 g=e['gateway_transition_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==h['controller'],'ROUTINE_GATEWAY_PREPARATION_PROOF')
     return doc
@@ -477,6 +481,7 @@ def routine_live(m,cfg,role,doc):
         configs={n:c.checked_config(n) for n in compose_names}
         if role=='web':
             if a.INGRESS_NAME in configs:
+                a.verify_retained_ingress(c,cfg.get('runtime_policy'),configs[a.INGRESS_NAME][0])
                 observed=app.ingress_evidence(a,c,configs,doc['baseline'])['ingress_enrolled']
                 need(observed==doc['evidence'].get('ingress_enrolled',False),'ROUTINE_INGRESS_ENROLLMENT_DRIFT')
             if cfg.get('migration_plan'):
@@ -954,6 +959,17 @@ def routine_start_original(c,co,doc,name,record):
     routine_policy(co,c,r,doc['baseline'][name]['restart_policy'],record);record('original-started',{'name':name,'id':r['Id']});return r['Id']
 
 
+def defer_renewal_runner_stop(cfg,doc):
+    if not (cfg.get('runtime_policy',{}).get('hosted_renewal') and doc['component_selected']):return False
+    e=doc['evidence'];need(e.get('renewal_retained_infra') is True and 'gateway_transition_preflight' not in e,'ROUTINE_COMBINED_RENEWAL_NOT_RETAINED')
+    return True
+
+
+def deferred_runner_identity(row,doc,name):
+    base=doc['baseline'][name]
+    need(row['State']['StartedAt']==base['started_at'] and row['RestartCount']==base['restart_count'] and routine_healthy(row),'ROUTINE_DEFERRED_RUNNER_IDENTITY')
+
+
 def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc)
     status=v['status'];phase=v.get('phase');active=bool(phase and co.unit_active(routine_unit(s,role,phase)))
@@ -967,7 +983,9 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
         mode=v['restored_mode'] if status in ('restored','rolled-back') else 'old' if not doc['component_selected'] or status=='fenced' else 'candidate'
         row=routine_row(c,co,doc,co.RUNNER,mode,v);opened=status in ('opened','rolled-back')
         need(admission.check_dir(admission.HOST) is opened,'ROUTINE_INFRA_ADMISSION_DRIFT')
-        if status=='fenced' and doc['component_selected']:need(co.stopped(row),'ROUTINE_INFRA_NOT_FENCED')
+        deferred=status=='fenced' and defer_renewal_runner_stop(cfg,doc)
+        if deferred:deferred_runner_identity(row,doc,co.RUNNER)
+        if status=='fenced' and doc['component_selected'] and not deferred:need(co.stopped(row),'ROUTINE_INFRA_NOT_FENCED')
         else:
             need(routine_healthy(row),'ROUTINE_INFRA_UNHEALTHY');routine_live_config(c,co,new,doc,co.RUNNER,mode,v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],opened)
         if not opened:
@@ -1024,11 +1042,20 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             record('preview-drain-timeout-restore-intent');restore_guard()
             admission.change_gate(c,dict(svc,candidate_image_id=original['Image']),original['Id'],True,restore_guard,record)
             record('preview-drain-timeout-restored');routine_save(d,v,status='drain-aborted',finished=engine.now());return
-        if selected:co.stop_old(new,co.RUNNER,record,guard)
-        else:guard()
+        if selected and not defer_renewal_runner_stop(cfg,doc):co.stop_old(new,co.RUNNER,record,guard)
+        else:
+            guard()
+            if defer_renewal_runner_stop(cfg,doc):
+                deferred_runner_identity(row(),doc,co.RUNNER);record('old-runner-stop-deferred-for-retained-renewal',{'id':row()['Id']})
     elif phase=='replace':
         closed()
         if selected:
+            if defer_renewal_runner_stop(cfg,doc):
+                handoff=v.get('renewal_handoff') or {};need(handoff.get('phase')=='independent-proved' and handoff.get('retained_existing') is True and handoff.get('owner')=={'owner':'independent'},'ROUTINE_COMBINED_RENEWAL_PROOF_REQUIRED')
+                def stop_guard():
+                    closed();row=routine_row(c,co,doc,co.RUNNER);deferred_runner_identity(row,doc,co.RUNNER)
+                    need(admission.old_snapshot(c,row,False),'ROUTINE_COMBINED_RUNNER_DRAIN_LOST')
+                stop_guard();co.stop_old(new,co.RUNNER,record,stop_guard);closed()
             need(co.stopped(routine_row(c,co,doc,co.RUNNER)),'ROUTINE_INFRA_ORIGINAL_NOT_STOPPED')
             cid=routine_overlay(d,c,co,doc,svc,'candidate',closed,record,v)
             co.command(c.D+['update','--restart=no',cid],30);co.ops.start_prepared(c,doc,svc,cid,'candidate',closed,record,timeout=300)
@@ -1081,6 +1108,7 @@ def routine_renewal_runner_guard(c,co,admission,a,app,new,doc,preflight):
     routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,))
     need(admission.check_dir(admission.HOST)==preflight,'ROUTINE_RENEWAL_RUNNER_FENCE')
     row=routine_row(c,co,doc,co.RUNNER);need(routine_healthy(row),'ROUTINE_RENEWAL_RUNNER_HEALTH')
+    if defer_renewal_runner_stop(doc.get('release',{}),doc):deferred_runner_identity(row,doc,co.RUNNER)
     if preflight:
         # Read-only readiness is not the post-drain zero-work fence. Reuse
         # the exact preview inventory contract used by the maintenance drain.
@@ -1541,7 +1569,9 @@ def routine_infra_restore(d,m,cfg,pins,role,s,doc,v,phase,record):
             co.command(c.D+['update','--restart=no',cid],30);co.ops.start_prepared(c,doc,svc,cid,'rollback',closed,record)
         else:
             v['restored_mode']='old';routine_save(d,v)
-            if selected:routine_start_original(c,co,doc,name,record)
+            if selected:
+                if v['prior']=='fenced' and defer_renewal_runner_stop(cfg,doc):deferred_runner_identity(row,doc,name)
+                else:routine_start_original(c,co,doc,name,record)
         closed();row=routine_row(c,co,doc,name,v['restored_mode'],v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],False)
         if cfg.get('hosting_plan'):
             import hosting_upgrade as hosting
@@ -1943,8 +1973,8 @@ def routine_infra_transaction_selftest():
     import contextlib,io
     from unittest.mock import patch
     import deploy as engine,checks as c,cutover_coordinator as co,runner_admission as admission,activation as a,application_update as app
-    scope={'run_id':'a'*64};name=co.RUNNER
-    for selected,failure,hosted in ((True,None,False),(False,None,False),(True,'timeout',False),(True,'unknown',False),(False,None,True),(False,'hosting-drift',True),(False,None,'gateway'),(False,'gateway-drain','gateway')):
+    scope={'run_id':'a'*64};name=co.RUNNER;real_infra_proof=routine_infra_proof
+    for selected,failure,hosted in ((True,None,False),(False,None,False),(True,'timeout',False),(True,'unknown',False),(False,None,True),(False,'hosting-drift',True),(False,None,'gateway'),(False,'gateway-drain','gateway'),(True,None,'renewal'),(True,'missing-handoff','renewal'),(True,'rollback-fenced','renewal')):
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
             d=P(tmp).resolve();v={'schema':1,'scope':scope,'role':'infra','status':'running','events':[]};record=routine_record(d,v)
             row={'Id':'original','Image':'old','State':{'Running':True,'StartedAt':'fixed','Health':{'Status':'healthy'}},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}}};gate={'open':True};calls=[]
@@ -1977,6 +2007,27 @@ def routine_infra_transaction_selftest():
                     fence();assert h==details;calls.append('hosting-restore')
                 stack.enter_context(patch.object(hosting,'prepare_admitted_plan',return_value={} if failure=='hosting-drift' else details))
                 stack.enter_context(patch.object(hosting,'switch_admitted_only',side_effect=switch));stack.enter_context(patch.object(hosting,'restore_admitted_only',side_effect=restore));stack.enter_context(patch.object(hosting,'controller_proof'))
+            if hosted=='renewal':
+                cfg={'runtime_policy':{'hosted_renewal':{'paired_domains':True}}};doc['evidence']={'renewal_retained_infra':True};doc['baseline'][name].update(started_at='fixed',restart_count=0);row['RestartCount']=0
+                v['prior']='new';routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'fence',record);v['prior']='fenced'
+                assert row['State']['Running'] and not gate['open'] and calls==['fence']
+                with patch(__name__+'.routine_live_config'),patch.object(co,'unit_active',return_value=False):
+                    assert real_infra_proof(d,manifest,cfg,{},'infra',scope,doc,dict(v,phase=None))==('fenced',False,True)
+                    row['RestartCount']=1
+                    try:real_infra_proof(d,manifest,cfg,{},'infra',scope,doc,dict(v,phase=None))
+                    except RuntimeError as e:assert str(e)=='ROUTINE_DEFERRED_RUNNER_IDENTITY'
+                    else:raise AssertionError('restarted deferred Runner accepted')
+                    row['RestartCount']=0
+                if failure=='missing-handoff':
+                    try:routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'replace',record)
+                    except RuntimeError as e:assert str(e)=='ROUTINE_COMBINED_RENEWAL_PROOF_REQUIRED' and calls==['fence'];continue
+                    raise AssertionError('unproved renewal accepted')
+                if failure=='rollback-fenced':
+                    routine_infra_restore(d,manifest,cfg,{},'infra',scope,doc,v,'restore',record);v['prior']='restored';routine_infra_restore(d,manifest,cfg,{},'infra',scope,doc,v,'restore-open',record)
+                    assert calls==['fence','open'] and gate['open'] and row['State']['Running'];continue
+                v['renewal_handoff']={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'}}
+                routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'replace',record);v['prior']='ready';routine_infra_run(d,manifest,cfg,{},'infra',scope,doc,v,'open',record)
+                assert calls==['fence','stop','create-candidate','start-candidate','open'] and gate['open'];continue
             if hosted=='gateway':
                 import renewal_coordinator as renewal
                 from types import SimpleNamespace as NS
@@ -2014,6 +2065,7 @@ def routine_infra_transaction_selftest():
             for phase in ('restore','restore-open'):
                 v['prior']=v['status'];routine_infra_restore(d,manifest,cfg,{},'infra',scope,doc,v,phase,record);assert v['status']==routine_transition(phase)[1]
             assert gate['open'] and row['State']['Running'];assert calls[-5:]==['close','stop','create-rollback','start-rollback','open'] if selected else calls[-3:]==['close','hosting-restore','open'] if hosted else calls[-2:]==['close','open']
+    print('ROUTINE_COMBINED_RETAINED_RENEWAL_SELF_TEST=PASS (drain before proof, stop after proof, absent proof denied, fenced rollback without restart; mocked hosts)')
     print('ROUTINE_GATEWAY_TRANSACTION_SELF_TEST=PASS (retained Runner, exact handoff receipt, gateway cutover before open, drain failure retains fence; mocked hosts)')
     print('ROUTINE_HOSTING_TRANSACTION_SELF_TEST=PASS (retained Runner, admission-only controller switch, exact plan drift, explicit rollback ordering; mocked host operations)')
     print('ROUTINE_INFRA_TRANSACTION_SELF_TEST=PASS (selected and retained Runner fence, replace, open and verified rollback sequence; mocked operations)')

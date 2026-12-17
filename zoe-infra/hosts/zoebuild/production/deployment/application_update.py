@@ -606,6 +606,8 @@ def stage_host(role,m,cfg,tool):
             for name in m['WEB_NAMES']:
                 if name not in names:
                     row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+                    if name==a.INGRESS_NAME:a.verify_retained_ingress(c,cfg.get('runtime_policy'),row)
+            if a.retained_ingress_ref(cfg.get('runtime_policy')):need(a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_MISSING')
         else:
             svc=plans[0];row=c.inspect(c.D,'container',svc['name'])
             admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
@@ -858,6 +860,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 for name in m['WEB_NAMES']:
                     if name not in names:
                         row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
+                        if name==a.INGRESS_NAME:a.verify_retained_ingress(c,cfg.get('runtime_policy'),row)
             else:
                 user,_=a.rootless(c,'zoebuild-exec');retained['rootless_uid']=user.pw_uid
             if staged:compare_stage(staged,plans,hashes,retained)
@@ -876,12 +879,18 @@ def prepare_host(role,m,cfg,tool,pins):
             evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
             if role=='web':
                 evidence.update(ingress_evidence(a,c,configs,baseline))
+                if a.retained_ingress_ref(cfg.get('runtime_policy')):need(evidence.get('ingress_enrolled') is True and a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_NOT_ENROLLED')
                 if 'retained_publications' in evidence and a.renewal_handoff_settings(cfg.get('runtime_policy')):
                     import renewal_coordinator as renewal,application_update_activation as act
                     evidence.update(renewal.retained_web_preparation(new,cfg,{'baseline':baseline},act.retained_active(evidence['retained_publications'])))
             if role=='infra' and not cfg.get('hosting_plan'):
                 import renewal_coordinator as renewal
                 evidence.update(renewal.infra_preparation(c,new,cfg))
+            if cfg.get('runtime_policy',{}).get('hosted_renewal') and cfg.get('runner'):
+                # This combined upgrade is limited to already independent
+                # paired renewal; no first enrollment or owner/ACL migration.
+                if role=='infra':need(evidence.get('renewal_retained_infra') is True and 'gateway_transition_preflight' not in evidence,'UPDATE_COMBINED_RENEWAL_NOT_RETAINED')
+                else:need(evidence.get('renewal_retained_web',{}).get('domain_mode')=='paired','UPDATE_COMBINED_RENEWAL_NOT_PAIRED')
             if role=='web' and cfg.get('migration_plan'):
                 import rehearsal
                 # Rehearse before maintenance; never apply to the live database here.
