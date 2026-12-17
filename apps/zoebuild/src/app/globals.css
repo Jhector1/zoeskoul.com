@@ -2352,11 +2352,11 @@ a {
 /* Keep the editor mounted throughout the platform update. */
 /* Maintenance notice: independent of preview content and safe for narrow viewports. */
 .zb-maintenance-notice {
-  position: fixed; inset: auto 12px 12px auto; z-index: 100;
-  box-sizing: border-box; width: min(340px, calc(100vw - 24px)); padding: 12px;
+  position: fixed; inset: auto max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) auto; z-index: 100;
+  box-sizing: border-box; width: min(380px, calc(100vw - 24px)); padding: 12px;
   display: flex; align-items: center; gap: 10px;
   border: 1px solid var(--zb-border, #64748b); border-radius: 8px;
-  background: var(--zb-bg, white); color: var(--foreground, #0f172a);
+  background: var(--zb-bg, white); color: var(--zb-text, #0f172a);
   font-size: 12px; line-height: 1.45; box-shadow: 0 2px 8px #0000000d;
 }
 .zb-maintenance-notice > svg { width: 44px; height: 36px; flex: none; color: #15803d; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
@@ -2369,4 +2369,4 @@ a {
 @media (prefers-reduced-motion: reduce) {
   .zb-maintenance-notice .zb-gear-large, .zb-maintenance-notice .zb-gear-small { animation: none; }
 }
-@media (prefers-color-scheme: dark) { .zb-maintenance-notice > svg { color: #4ade80; } }
+.dark .zb-maintenance-notice > svg { color: #4ade80; }

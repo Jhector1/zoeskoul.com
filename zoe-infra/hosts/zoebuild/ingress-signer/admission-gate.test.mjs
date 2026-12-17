@@ -23,7 +23,10 @@ test('real loopback gate refuses subsequent GET and POST admissions while earlie
     assert.equal(page.status,503);assert.equal(page.headers['retry-after'],'10');assert.equal(page.headers['cache-control'],'no-store');assert.match(page.headers['content-type'],/^text\/html/);assert.match(page.headers['content-security-policy'],/default-src 'none'/);
     assert.match(page.body,/ZoeBuild is updating/);assert.match(page.body,/prefers-reduced-motion/);assert.doesNotMatch(page.body,/<script|https?:\/\//);
     assert.match(page.headers.refresh,/^(?:1[0-9]|20)$/);
-    for(const [path,method,headers] of [['/api/build','GET',navigation],['/_next/static/chunk.js','GET',navigation],['/build','POST',navigation],['/build','HEAD',navigation],['/build','GET',{...navigation,rsc:'1'}],['/build','GET',{...navigation,'sec-fetch-dest':'empty'}],['/build','GET',{...navigation,'sec-fetch-dest':'iframe'}]]){
+    for(const path of ['/', '/en', '/en/projects', '/en/projects/demo', '/en/billing', '/en/profile']){
+      const result=await request(port,path,'GET',navigation);assert.equal(result.status,503);assert.match(result.body,/ZoeBuild is updating/);assert.match(result.headers.refresh,/^(?:1[0-9]|20)$/);
+    }
+    for(const [path,method,headers] of [['/sites/demo','GET',navigation],['/health','GET',navigation],['/api/build','GET',navigation],['/_next/static/chunk.js','GET',navigation],['/build','POST',navigation],['/build','HEAD',navigation],['/build','GET',{...navigation,rsc:'1'}],['/build','GET',{...navigation,'sec-fetch-dest':'empty'}],['/build','GET',{...navigation,'sec-fetch-dest':'iframe'}]]){
       const result=await request(port,path,method,headers);assert.equal(result.status,503);assert.match(result.headers['content-type'],/^text\/plain/);assert.equal(result.headers['retry-after'],'10');assert.equal(result.headers.refresh,undefined);
     }
     assert.equal((await request(port,'/build','GET',{...navigation,'x-zoebuild-edge-auth':'wrong'})).status,403);assert.equal(calls,0);
