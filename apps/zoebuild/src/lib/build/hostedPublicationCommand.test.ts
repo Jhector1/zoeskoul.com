@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build}));
 vi.mock("@zoeskoul/platform-server/server/runnerClient",()=>({openRunnerRuntimeDependencyStream:h.stream}));
@@ -11,12 +11,14 @@ vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
 vi.mock("./zoeMediaPreviewReference",()=>({hasUnpublishedZoeMediaReferences:h.media}));
 vi.mock("./buildExecutorValidation",()=>({executeTrustedProductionBuildAtRunner:h.compile}));
+vi.mock("./hostedPublicationDatabaseBuild",()=>({executeHostedPublicationDatabaseBuild:h.databaseCompile}));
+vi.mock("./hostedPublicationDatabaseRecovery",()=>({reconcileExpiredHostedPublicationDatabase:h.databaseRecovery}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleStore:()=>({read:h.read})}));
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
 vi.mock("./hostedHostname",()=>({reserveHostedHostname:h.hostname}));
 vi.mock("./hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
 vi.mock("./hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
-import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor} from "./hostedPublicationCommand";
+import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor,readActiveHostedPublicationBuild} from "./hostedPublicationCommand";
 const s={ownerId:"owner-fixture",projectId:"project-fixture"};
 const env={NODE_ENV:"production",ZOEBUILD_GENERATION_WORKER_PROCESS:"1",ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com"};
 const original={...process.env};
@@ -28,25 +30,25 @@ const ref={objectKey:"fixture",snapshotSha256,objectSha256:sha(bytes)};
 const receipt={fixture:true},ticket={expiresAtMs:Date.now()+60_000,signature:"fixture"};
 const execution={ok:true,result:{artifact:{type:"node-server-bundle"},runtimeDependencies:receipt,dependencyExportTicket:ticket}};
 let archived:Record<string,any>[];
-let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint,mutationBusy:boolean;
+let row:Record<string,any>|null,committed:Record<string,unknown>|null,prior:Record<string,unknown>|null,owned:boolean,version:number,generation:bigint,mutationBusy:boolean,unresolved:boolean;
 const matches=(where:Record<string,any>)=>!!row&&Object.entries(where).every(([k,v])=>k==="meta"?isDeepStrictEqual(row!.meta,v.equals):v&&typeof v==="object"&&"lt" in v?row![k] instanceof Date&&row![k]<v.lt:v&&typeof v==="object"&&"not" in v?row![k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(row![k]):row![k]===v);
 const client={
- $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
+ $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").includes('FROM "BuildResource"')?(unresolved?[{id:"copy-resource"}]:[]):parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:mutationBusy}],
  $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(client),
  buildProject:{findFirst:async({where}:any)=>owned&&where.codeProject.ownerId===s.ownerId&&(where.codeProject.currentVersion===undefined||where.codeProject.currentVersion===version)&&where.id===s.projectId?{id:s.projectId,hostedActivation:generation===0n?null:{generation}}:null},
  buildHostedPublicationOperation:{findFirst:async({where}:any)=>where.id?(committed?.id===where.id?committed:null):prior},
  buildRun:{findFirst:async({where,include}:any)=>{
  if(!include)return matches(where)?{...row}:null;
  if(!row||!owned)return null;
- const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&!!prior)&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt);
+ const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&(!!prior||unresolved)||row.status==="running"&&unresolved)&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt);
  return eligible?{...row,buildProject:{codeProject:{ownerId:s.ownerId}}}:null;
  },create:async({data}:any)=>{if(data.provider==="zoebuild-hosted-publication-command-history-v1"){archived.push(data);return data;}if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null,createdAt:new Date(),updatedAt:new Date()};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data,updatedAt:data.updatedAt??new Date()};return {count:1};}}
 } as unknown as PrismaClient;
 beforeEach(()=>{
- Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;mutationBusy=false;
+ Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;mutationBusy=false;unresolved=false;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
- h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
+ h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
  h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{await dependencies(new AbortController().signal);committed={id:operationId};prior=null;return {state:"completed",operation:{operationId},generation:_generation+1n};});
 });
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
@@ -117,7 +119,7 @@ test("a stalled publication does not block a second customer's queued work",asyn
  const owns=(w:any)=>scopes.some(scope=>w.id===scope.projectId&&w.codeProject.ownerId===scope.ownerId&&(w.codeProject.currentVersion===undefined||w.codeProject.currentVersion===1));
  const match=(r:Record<string,any>,w:Record<string,any>)=>Object.entries(w).every(([k,v])=>k==="meta"?isDeepStrictEqual(r.meta,v.equals):v&&typeof v==="object"&&"not" in v?r[k]!==v.not:v&&typeof v==="object"&&"in" in v?v.in.includes(r[k]):r[k]===v);
  const multi={
-  $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:false}],
+  $queryRaw:async(parts:TemplateStringsArray,...args:unknown[])=>parts.join("?").includes('FROM "BuildResource"')?[]:parts.join("?").startsWith('UPDATE "BuildProject"')?[{id:args[0]}]:[{busy:false}],
   $transaction:async(fn:(tx:unknown)=>Promise<unknown>)=>fn(multi),
   buildProject:{findFirst:async({where}:any)=>owns(where)?{id:where.id,hostedActivation:null}:null},
   buildHostedPublicationOperation:{findFirst:async()=>null},
@@ -215,4 +217,89 @@ test("identifies a failed smoke stage before dependency export",async()=>{
  await advanceHostedPublication(client);
  assert.equal(row?.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_SSR");
  assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+
+test.each([
+ ["BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED"],
+ ["BROWSER_PAGE_EXCEPTION","BROWSER_PAGE_EXCEPTION"],
+ ["BROWSER_RENDERER_UNAVAILABLE","BROWSER_RENDERER_UNAVAILABLE"],
+ ["untrusted private diagnostic","BROWSER"],
+ [undefined,"BROWSER"],
+] as const)("records only closed browser diagnostics (%s) and blocks publication",async(browserDiagnostic,expected)=>{
+ await enqueueHostedPublication(client,s);
+ h.compile.mockResolvedValue({...execution,result:{...execution.result,runtimeSmoke:{state:"failed",stage:"browser",browserDiagnostic}}});
+ await advanceHostedPublication(client);
+ assert.equal(row?.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_"+expected);
+ assert.equal(row?.status,"failed");assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);assert.equal(h.compile.mock.calls.length,1);
+ assert.equal(JSON.stringify(row).includes("untrusted private diagnostic"),false);
+});
+
+
+test("active build admission binds the exact running publication and saved database requirement",async()=>{
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s);
+ const input={...s,operationId:row!.meta.operationId,sourceVersion:version,snapshotSha256};
+ assert.equal(await readActiveHostedPublicationBuild(client,input),null);
+ h.databaseCompile.mockImplementationOnce(async()=>{
+  const admitted=await readActiveHostedPublicationBuild(client,input);
+  assert.equal(admitted?.databaseRequired,true);assert.equal(admitted?.operationId,input.operationId);assert.equal(admitted?.expectedGeneration,"0");
+  assert.deepEqual(admitted?.request,request);
+  for(const invalid of [{ownerId:"other-owner"},{projectId:"other-project"},{operationId:"other-operation"},{sourceVersion:2},{snapshotSha256:"f".repeat(64)}])assert.equal(await readActiveHostedPublicationBuild(client,{...input,...invalid}),null);
+  generation=1n;assert.equal(await readActiveHostedPublicationBuild(client,input),null);generation=0n;
+  h.feature.mockImplementation(async(_owner,feature)=>feature==="database"?{code:"denied"}:null);
+  assert.equal(await readActiveHostedPublicationBuild(client,input),null);h.feature.mockResolvedValue(null);
+  return execution;
+ });
+ await advanceHostedPublication(client);assert.equal(row?.status,"succeeded");assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.compile.mock.calls.length,0);assert.equal(await readActiveHostedPublicationBuild(client,input),null);
+});
+test("rechecks publication identity after the saved source is read",async()=>{
+ await enqueueHostedPublication(client,s);
+ h.hostname.mockImplementationOnce(async()=>{
+  h.saved.mockImplementationOnce(async()=>{
+   row={...row,meta:{...row!.meta,operationId:"other-operation"}};
+   return {sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}};
+  });
+  return "fixture.sites.zoebuild.test";
+ });
+ await advanceHostedPublication(client);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+test("database access revoked after hostname preparation prevents Runner dispatch",async()=>{
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s);
+ h.hostname.mockImplementationOnce(async()=>{
+  h.feature.mockImplementation(async(_owner,feature)=>feature==="database"?{code:"denied"}:null);
+  return "fixture.sites.zoebuild.test";
+ });
+ await advanceHostedPublication(client);assert.equal(row?.status,"failed");assert.equal(h.compile.mock.calls.length,0);assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+test("source bytes changed after hostname preparation prevent Runner dispatch",async()=>{
+ await enqueueHostedPublication(client,s);
+ h.hostname.mockImplementationOnce(async()=>{
+  h.build.mockReturnValue({files:[{path:"src/index.ts",content:"changed after hostname"}]});
+  return "fixture.sites.zoebuild.test";
+ });
+ await advanceHostedPublication(client);assert.equal(row?.status,"failed");assert.equal(h.compile.mock.calls.length,0);assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+
+test("a database publication verification failure never falls back to an ordinary build",async()=>{
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s);h.databaseCompile.mockImplementationOnce(async()=>{throw Error("isolated verification failed");});await advanceHostedPublication(client);
+ assert.equal(row?.status,"failed");assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.stage.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+
+
+test("retains the failed command and exact attempt until the isolated copy is retired",async()=>{
+ await enqueueHostedPublication(client,s);const original=row!.meta.operationId;
+ h.compile.mockRejectedValueOnce(Error("copy failure"));await advanceHostedPublication(client);unresolved=true;
+ version=2;assert.equal((await enqueueHostedPublication(client,s)).status,"failed");assert.equal(row!.meta.operationId,original);
+ row={...row,updatedAt:new Date(Date.now()-60_000)};
+ h.databaseRecovery.mockImplementationOnce(async(_client,scope,_generation,fence)=>{assert.equal(scope.attemptId,original);assert.equal(await fence.seal(),true);assert.equal(await fence.authorized(),true);unresolved=false;return true;});
+ await advanceHostedPublication(client);assert.equal(h.recover.mock.calls.length,0);assert.equal(h.compile.mock.calls.length,1);
+ assert.equal((await enqueueHostedPublication(client,s)).status,"queued");assert.notEqual(row!.meta.operationId,original);
+});
+test("seals an abandoned production build without treating cleanup as publication success",async()=>{
+ await enqueueHostedPublication(client,s);const original=row!.meta.operationId;
+ row={...row,status:"running",summary:"Hosted publication phase: PRODUCTION_BUILD"};unresolved=true;
+ h.databaseRecovery.mockImplementationOnce(async(_client,scope,_generation,fence)=>{assert.equal(scope.attemptId,original);assert.equal(await fence.seal(),true);assert.equal(await fence.authorized(),true);return true;});
+ await advanceHostedPublication(client);assert.equal(row!.status,"failed");assert.equal(row!.meta.operationId,original);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
 });

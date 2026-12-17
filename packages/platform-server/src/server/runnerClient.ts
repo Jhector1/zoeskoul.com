@@ -164,7 +164,7 @@ export async function runnerPost<T>(
   path: string,
   actorKey: string,
   body?: unknown,
-  options: Readonly<{ requestId?: string; detachedWorkerBody?: ArrayBuffer; signal?: AbortSignal; browserDebug?:true }> = {},
+  options: Readonly<{ requestId?: string; detachedWorkerBody?: ArrayBuffer; signal?: AbortSignal; browserDebug?:true; publicationRuntime?:true }> = {},
 ): Promise<T> {
   const url = `${getRunnerBaseUrl()}${path}`;
   const requestId = options.requestId?.trim();
@@ -178,10 +178,12 @@ export async function runnerPost<T>(
       !(detached instanceof ArrayBuffer) || detached.byteLength < 5 || detached.byteLength > 8 * 1024 * 1024))
     throw new Error("Invalid detached Worker transport.");
   if(options.browserDebug&&path!=="/build/jobs/verification-runtime")throw Error("Invalid browser debug transport.");
+  if(options.publicationRuntime&&(path!=="/build/jobs/verification-runtime"||options.browserDebug))throw Error("Invalid publication runtime transport.");
   const legacyHeaders = {
     ...buildRunnerHeaders({ actorKey }),
     ...(requestId ? { "x-request-id": requestId } : {}),
     ...(options.browserDebug?{"x-zoebuild-browser-debug":"1"}:{}),
+    ...(options.publicationRuntime?{"x-zoebuild-publication-runtime":"1"}:{}),
   };
   const headers = detached ? new Headers(legacyHeaders) : legacyHeaders;
   if (headers instanceof Headers) headers.set("content-type","application/vnd.zoebuild.worker-source-v1");

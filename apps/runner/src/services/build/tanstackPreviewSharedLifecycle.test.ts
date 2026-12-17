@@ -1,3 +1,4 @@
+import {previewCapacityWaitQueue} from "./tanstackPreviewCapacity.js";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
 import {mkdtempSync,writeFileSync,unlinkSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -41,7 +42,7 @@ afterEach(async()=>{
   try {
     for(const lease of sharedFullStackPreviews.list()) await sharedFullStackPreviews.close(lease.id);
   } finally {
-    sharedFullStackPreviews.resetForTests(); steps.length=0;
+    sharedFullStackPreviews.resetForTests();previewCapacityWaitQueue.resetForTests(); steps.length=0;
     vi.restoreAllMocks();
     if(directory) rmSync(directory,{recursive:true,force:true});
     directory=marker="";

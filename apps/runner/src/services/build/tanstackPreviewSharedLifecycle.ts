@@ -13,7 +13,7 @@ import { isTanstackSsrReady, tanstackInternalPreviewPath, tanstackNativePreviewA
 import { probeNativeApplicationReadiness } from "./tanstackNativeApplicationReadiness.js";
 import { sharedFullStackPreviews, type FullStackPreviewLease } from "./sharedPreviewRegistry.js";
 import { sharedPreviewStartCoordinator, sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
-import { reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
+import { previewCapacityWaitQueue, reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
 import { fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox } from "./tanstackPreviewDockerTransport.js";
 import { previewObservability, type PreviewOperationTelemetry } from "./previewObservability.js";
 import type { TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
@@ -122,7 +122,7 @@ async function startAdmittedPreviewWithMode(
   const {request,ownerKey} = input;
   if(mode==="development") {
     const reused=await tryDevelopmentReattachOutsideQueue(input);
-    if(reused)return reused;
+    if(reused){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return reused;}
   }
   const endQueue = input.telemetry?.begin("queue_wait");
   try { return await sharedPreviewStartCoordinator.run(async () => {
@@ -147,7 +147,7 @@ async function startAdmittedPreviewWithMode(
       // Browser refresh and Code/Preview remount attach to an existing healthy
       // lease only for the exact saved source and actor. A non-reusable lease
       // is replaced below under the same serialized, reauthorized transition;
-      // single-slot runners never require two concurrent containers.
+      // replacement never requires two containers for one project.
       if (mode === "development") {
         let prior = sharedFullStackPreviews.list().find(candidate =>
           candidate.mode === "development" && candidate.ownerKey === ownerKey &&
@@ -162,7 +162,20 @@ async function startAdmittedPreviewWithMode(
             throw new Error("Preview source is stale.");
           if(prior) {
             const reused=await reattachExactDevelopmentLease(input,prior,false);
-            if(reused)return reused;
+            if(reused){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return reused;}
+            // A transient readiness failure while another tab is attached
+            // must not immediately retire a valid, exact canonical lease.
+            const retained=sharedFullStackPreviews.get(prior.id);
+            if(retained && exactDevelopmentLease(input,retained) &&
+                trustedTanstackDevelopmentSources.resolve(retained) &&
+                trustedTanstackDevelopmentWorkspaces.resolve(retained)) {
+              await new Promise<void>(resolve=>setTimeout(resolve,250));
+              if(input.signal?.aborted)throw Error("Preview cancelled.");
+              assertZoebuildPreviewAdmissionOpen();
+              await input.authorize(ownerKey,request);
+              const checked=await reattachExactDevelopmentLease(input,retained,false);
+              if(checked){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return checked;}
+            }
           }
         }
       }
@@ -201,7 +214,7 @@ async function startAdmittedPreviewWithMode(
       if (mode === "development") {
         // Source/runtime/dependency changes and revision gaps recover from the
         // newly re-attested saved request. Close the one owner/project lease
-        // first so a one-slot runner can replace it without overcommit.
+        // first so replacement cannot overcommit the project budget.
         if (projectLeases.length) {
           await previewObservability.measureStartupDetail("native_prior_lease_retire", async () => {
             for (const prior of projectLeases) await closeAfterFreshAuthority(prior.id);
@@ -229,8 +242,10 @@ async function startAdmittedPreviewWithMode(
         }
       }
       await reclaimTanstackPreviewCapacity(ownerKey,request.buildProjectId);
+      if(input.signal?.aborted)throw Error("Preview cancelled.");
+      assertZoebuildPreviewAdmissionOpen();
       input.onPhase?.("capacity");
-      const releasePending = reserveTanstackPreviewCapacity(ownerKey);
+      const releasePending = reserveTanstackPreviewCapacity(ownerKey,request.buildProjectId,projectLeases.length>0);
       let handle: Awaited<ReturnType<typeof startIsolatedTanstackPreview>> | null = null;
       let driver: TanstackPreviewDriver | null = null;
       try {

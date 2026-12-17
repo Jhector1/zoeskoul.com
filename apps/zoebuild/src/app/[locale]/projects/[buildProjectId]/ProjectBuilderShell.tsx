@@ -5,6 +5,7 @@ import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageRepl
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
 
 import Link from "next/link";
+import {ZoeBuildLogoMark} from "@/components/chrome/ZoeBuildLogoMark";
 import {ZoeBuildSettingsMenu} from "@/components/chrome/ZoeBuildSettingsMenu";
 
 import {
@@ -1748,12 +1749,7 @@ export default function ProjectBuilderShell(props: {
             </svg>
           </Link>
 
-            <div
-              className="zb-project-assistant-avatar"
-              aria-hidden="true"
-            >
-              Z
-            </div>
+            <ZoeBuildLogoMark size={28} />
 
 
             <div>

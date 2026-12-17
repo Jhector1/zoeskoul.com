@@ -8,7 +8,7 @@ const id = "preview_11111111-1111-4111-8111-111111111111";
 const document = (version:number) => ({
   previewId:id,sourceVersion:version,documentUrl:`/development/scope/${version}/`,grantIssuedAt:0,
 });
-function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEditorLifecycle>[0]["recoverAdmission"],maintenancePaused?:()=>boolean) {
+function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEditorLifecycle>[0]["recoverAdmission"],maintenancePaused?:()=>boolean,admissionPaused?:()=>boolean) {
   let snapshot:ReturnType<Session["snapshot"]>=null;
   let due=false;
   const controller={
@@ -20,15 +20,15 @@ function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEdito
     renewalDue:vi.fn(()=>due),
     close:vi.fn(()=>{snapshot=null;}),
   } satisfies Session;
-  const onDocument=vi.fn(),onFailure=vi.fn(),onWaiting=vi.fn();
-  const lifecycle=createDevelopmentPreviewEditorLifecycle({controller,onDocument,onFailure,onWaiting,
-    recoveryDelay:async()=>undefined,recoverAdmission,maintenancePaused});
-  return {controller,lifecycle,onDocument,onFailure,onWaiting,setDue:(v:boolean)=>{due=v;},setSnapshot:(v:ReturnType<typeof document>)=>{snapshot=v;}};
+  const onDocument=vi.fn(),onFailure=vi.fn(),onWaiting=vi.fn(),onCapacityWaiting=vi.fn();
+  const lifecycle=createDevelopmentPreviewEditorLifecycle({controller,onDocument,onFailure,onWaiting,onCapacityWaiting,
+    recoveryDelay:async()=>undefined,recoverAdmission,maintenancePaused,admissionPaused});
+  return {controller,lifecycle,onDocument,onFailure,onWaiting,onCapacityWaiting,setDue:(v:boolean)=>{due=v;},setSnapshot:(v:ReturnType<typeof document>)=>{snapshot=v;}};
 }
 const flush=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
 
 describe("Phase 4E3B saved-revision editor integration",()=>{
-  it.each(["RUNNER_DISK_LOW","RUNNER_WORKSPACE_STORAGE_LIMIT"] as const)("stops automatic restart for %s",async(code)=>{
+  it.each(["BUILD_PREVIEW_CAPACITY","RUNNER_DISK_LOW","RUNNER_WORKSPACE_STORAGE_LIMIT"] as const)("stops automatic restart for %s",async(code)=>{
     const f=make();
     const error=new DevelopmentBrowserSessionError(code,"capacity",503);
     f.controller.start.mockRejectedValueOnce(error);
@@ -39,6 +39,73 @@ describe("Phase 4E3B saved-revision editor integration",()=>{
     expect(f.controller.start).toHaveBeenCalledOnce();
     expect(f.controller.restart).not.toHaveBeenCalled();
     expect(f.controller.update).not.toHaveBeenCalled();
+  });
+  it("waits on exact pre-allocation capacity and admits only the latest saved head",async()=>{
+    vi.useFakeTimers();const f=make();
+    try{
+      f.controller.start.mockRejectedValueOnce(new DevelopmentBrowserSessionError("BUILD_PREVIEW_CAPACITY","busy",429,undefined,undefined,true));
+      f.lifecycle.savedRevision(7,true);await flush();
+      expect(f.lifecycle.snapshot().phase).toBe("waiting-for-capacity");
+      expect(f.onCapacityWaiting).toHaveBeenCalledOnce();expect(f.onFailure).not.toHaveBeenCalled();
+      f.lifecycle.savedRevision(8,true);await flush();expect(f.controller.start.mock.calls).toEqual([[7]]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.controller.start.mock.calls).toEqual([[7],[8]]);
+      expect(f.lifecycle.readyDocument()?.sourceVersion).toBe(8);
+    }finally{f.lifecycle.dispose();vi.useRealTimers();}
+  });
+  it("does not dispatch capacity retries in hidden tabs or after cancellation",async()=>{
+    vi.useFakeTimers();let hidden=false;const f=make(undefined,undefined,()=>hidden);
+    try{
+      const error=new DevelopmentBrowserSessionError("BUILD_PREVIEW_CAPACITY","busy",429,undefined,undefined,true);
+      f.controller.start.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+      f.lifecycle.savedRevision(7,true);await flush();hidden=true;
+      await vi.advanceTimersByTimeAsync(10_000);expect(f.controller.start).toHaveBeenCalledOnce();
+      hidden=false;f.lifecycle.resume();await flush();expect(f.controller.start).toHaveBeenCalledTimes(2);
+      f.lifecycle.cancelCapacityWait();await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.onFailure).toHaveBeenCalledWith(expect.objectContaining({code:"CAPACITY_WAIT_CANCELED"}));
+      expect(f.controller.start).toHaveBeenCalledTimes(2);
+    }finally{f.lifecycle.dispose();vi.useRealTimers();}
+  });
+  it("does not auto-retry a capacity denial after lease allocation",async()=>{
+    const f=make();
+    const error=new DevelopmentBrowserSessionError("BUILD_PREVIEW_CAPACITY","busy",429);
+    f.controller.start.mockRejectedValueOnce(error);f.lifecycle.savedRevision(7,true);await flush();
+    expect(f.onFailure).toHaveBeenCalledExactlyOnceWith(error);
+    expect(f.onCapacityWaiting).not.toHaveBeenCalled();f.lifecycle.dispose();
+  });
+  it("bounds capacity waiting and never dispatches unsaved source",async()=>{
+    vi.useFakeTimers();const f=make();
+    try{
+      const error=new DevelopmentBrowserSessionError("BUILD_PREVIEW_CAPACITY","busy",429,undefined,undefined,true);
+      f.controller.start.mockRejectedValue(error);
+      f.lifecycle.savedRevision(7,true);await flush();f.lifecycle.savedRevision(8,false);
+      await vi.advanceTimersByTimeAsync(60_000);expect(f.controller.start).toHaveBeenCalledOnce();
+      f.lifecycle.savedRevision(8,true);await flush();await vi.advanceTimersByTimeAsync(40*35_000);
+      expect(f.controller.start).toHaveBeenCalledTimes(41);
+      expect(f.controller.start.mock.calls.slice(1).every(([v])=>v===8)).toBe(true);
+      expect(f.onFailure).toHaveBeenCalledExactlyOnceWith(error);
+    }finally{f.lifecycle.dispose();vi.useRealTimers();}
+  });
+  it("cancels a scheduled admission on disposal",async()=>{
+    vi.useFakeTimers();const f=make();
+    try{
+      f.controller.start.mockRejectedValueOnce(new DevelopmentBrowserSessionError("BUILD_PREVIEW_CAPACITY","busy",429,undefined,undefined,true));
+      f.lifecycle.savedRevision(7,true);await flush();f.lifecycle.dispose();
+      await vi.advanceTimersByTimeAsync(60_000);expect(f.controller.start).toHaveBeenCalledOnce();
+      expect(f.onFailure).not.toHaveBeenCalled();
+    }finally{f.lifecycle.dispose();vi.useRealTimers();}
+  });
+  it("does not start or renew while hidden, then admits only the latest head",async()=>{
+    let hidden=true;const f=make(undefined,undefined,()=>hidden);
+    f.lifecycle.savedRevision(7,true);f.lifecycle.savedRevision(8,true);await flush();
+    expect(f.controller.start).not.toHaveBeenCalled();
+    hidden=false;f.lifecycle.resume();await flush();
+    expect(f.controller.start).toHaveBeenCalledExactlyOnceWith(8);
+    hidden=true;f.setDue(true);await f.lifecycle.renewIfDue();
+    expect(f.controller.renew).not.toHaveBeenCalled();
+    f.lifecycle.savedRevision(9,true);await flush();expect(f.controller.update).not.toHaveBeenCalled();
+    hidden=false;f.lifecycle.resume();await flush();expect(f.controller.update).toHaveBeenCalledExactlyOnceWith(9);
+    f.lifecycle.dispose();
   });
   it("reconciles the authoritative head without retrying an obsolete admission",async()=>{
     const refresh=vi.fn(async()=>"advanced" as const),f=make(refresh);

@@ -51,6 +51,29 @@ describe("Phase 4E3C3 Runner WebSocket upgrade boundary",()=>{
     expect(f.socket.end).toHaveBeenCalledWith(expect.stringContaining("403"));
     expect(upgrade).not.toHaveBeenCalled();
   });
+  it("supports overlapping rotations for two tabs on the same lease",async()=>{
+    process.env.RUNNER_EXECUTION_POOL="zoebuild";
+    process.env.ALLOWED_WEB_ORIGINS=origin;
+    const sockets:EventEmitter[]=[];
+    openRelay.mockResolvedValue({sendText:vi.fn(),close:vi.fn()});
+    upgrade.mockImplementation((_req,_socket,_head,ready)=>{
+      const ws=Object.assign(new EventEmitter(),{readyState:1,send:vi.fn(),close:vi.fn(),terminate:vi.fn()});
+      sockets.push(ws);ready(ws);
+    });
+    const accept=attachTanstackDevelopmentHmrWsServer();
+    try{
+      for(let i=0;i<4;i++){
+        const f=fixture(developmentHmrTickets.issue(identity,origin));
+        expect(accept(f.req as never,f.socket as never,Buffer.alloc(0))).toBe(true);
+        expect(f.socket.end).not.toHaveBeenCalled();
+      }
+      await vi.waitFor(()=>expect(openRelay).toHaveBeenCalledTimes(4));
+      sockets[0].emit("close");
+      const f=fixture(developmentHmrTickets.issue(identity,origin));
+      accept(f.req as never,f.socket as never,Buffer.alloc(0));
+      expect(f.socket.end).not.toHaveBeenCalled();
+    }finally{for(const ws of sockets)ws.emit("close");}
+  });
   it("consumes a one-use exact lease ticket and opens a restricted relay",async()=>{
     process.env.ZOEBUILD_DEVELOPMENT_HMR_GATEWAY_ENABLED="true";
     process.env.RUNNER_EXECUTION_POOL="zoebuild";

@@ -133,7 +133,7 @@ export function makeTanstackDevelopmentUpdateRoute(
     // Full DB-authorized snapshots may skip saved revisions; the coordinator
     // still compares against the exact locked lease and canonical prior bytes.
     if (!Number.isSafeInteger(submitted.sourceVersion) ||
-        submitted.sourceVersion <= lease.sourceVersion)
+        submitted.sourceVersion < lease.sourceVersion)
       return res.status(409).json({ ok: false, code: "STALE_REVISION" });
 
     try {

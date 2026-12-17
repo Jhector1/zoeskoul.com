@@ -55,6 +55,45 @@ class Transition(unittest.TestCase):
                 revoked={**f.grant,'issuedAtMs':f.now+2,'expiresAtMs':f.now+10002};grants.install(f.root,f.entry,revoked)
                 self.assertIn(f.project,observe(expected))
                 with self.assertRaisesRegex(Exception,'RENEWAL_CONTROL_GRANT_IDENTITY'):observe(full)
+                for offset,branding in ((3,True),(4,False)):
+                    branded={**revoked,'showZoeBuildBranding':branding,'issuedAtMs':f.now+offset,'expiresAtMs':f.now+10000+offset};grants.install(f.root,f.entry,branded)
+                    branded_expected={f.project:{**identity,'customHostnames':[],'redirectCustomHostname':None,'showZoeBuildBranding':branding}}
+                    self.assertIn(f.project,observe(branded_expected))
+                    for wrong in (expected,{f.project:{**branded_expected[f.project],'showZoeBuildBranding':not branding}}):
+                        with self.assertRaisesRegex(Exception,'RENEWAL_CONTROL_GRANT_IDENTITY'):observe(wrong)
+                # The branded projection must not silently accept a legacy grant.
+                grants.install(f.root,f.entry,{**revoked,'issuedAtMs':f.now+5,'expiresAtMs':f.now+10005})
+                with self.assertRaisesRegex(Exception,'RENEWAL_CONTROL_GRANT_IDENTITY'):observe(branded_expected)
+            finally:f.doCleanups()
+        finally:sys.path[:]=old
+
+    def test_real_committed_database_grant_proof(self):
+        directory=pathlib.Path(__file__).resolve().parents[2]/'publish-control';old=list(sys.path);sys.path.insert(0,str(directory))
+        try:
+            import production_runtime as runtime,production_route_grants as routes,production_runtime_grants as grants
+            from production_gateway_test import ProductionGateway
+            f=ProductionGateway();f.setUp()
+            try:
+                f.entry['databaseRequired']=True;f.commit();route={**f.grant,'databaseRequired':True};routes.install(f.root,f.entry,route)
+                grant={k:v for k,v in route.items() if k not in ('activatedAt','databaseRequired','customHostnames')}
+                grant.update(sourceOperationId=route['operationId'],phase='committed',activationToken=route['activatedAt'],resourceId='resource-fixture',allocationId='a'*32,clusterSystemId='12345');grant['database']=grants.derive_database(f.project,grant['allocationId'])
+                grants.install(f.root,f.entry,grant)
+                bridge=f.root/grant['objectSha256']/'database-runtime';bridge.parent.mkdir(mode=0o700,exist_ok=True);bridge.mkdir(mode=0o700);target=bridge/'target.json';target.write_text(json.dumps({'binding':grants.source_binding(grant)}));target.chmod(0o600)
+                def observe(projects):
+                    output=io.StringIO()
+                    with patch.object(runtime,'guard',return_value=(f.cfg,SimpleNamespace(pw_dir=f.home,pw_uid=os.getuid()))),patch.object(sys,'argv',['-c',str(directory),json.dumps(projects),json.dumps(t.DATABASE_COVERAGE_FIELDS)]),contextlib.redirect_stdout(output):
+                        exec(compile(t.DATABASE_GRANT_READ,'database-grant-read','exec'),{'__name__':'fixture'})
+                    return json.loads(output.getvalue())
+                expected=t.database_coverage([grant]);self.assertEqual(observe([f.project])['sha256'],expected)
+                for projects in ([],[f.project,f.project],['other-project']):
+                    with self.assertRaises(RuntimeError):observe(projects)
+                before=target.read_bytes();target.write_text(json.dumps({'binding':{**grants.source_binding(grant),'resourceId':'other-resource'}}))
+                with self.assertRaisesRegex(RuntimeError,'RENEWAL_DATABASE_RETAINED_BINDING'):observe([f.project])
+                target.write_bytes(before)
+                # A legitimate renewal changes times but not immutable coverage.
+                newer={**grant,'issuedAtMs':f.now+1,'expiresAtMs':f.now+10001};grants.install(f.root,f.entry,newer)
+                self.assertEqual(observe([f.project])['sha256'],expected)
+                self.assertEqual(observe([f.project])['times'][f.project]['issuedAtMs'],f.now+1)
             finally:f.doCleanups()
         finally:sys.path[:]=old
 

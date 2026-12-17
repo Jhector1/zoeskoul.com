@@ -181,7 +181,7 @@ export async function scanSupervisorRows(client:PrismaClient,cursor:string):Prom
  const [generation,runtimes]=await Promise.all([queryRows(client,null,cursor),client.$queryRaw<CopiedRuntimeRow[]>`SELECT r.id,r."buildProjectId" AS "projectId",NULL::jsonb AS meta,true AS "expiredCopiedRuntime"
  FROM "BuildRun" r JOIN "BuildResource" a ON a.id=r.meta->>'resourceId' AND a."buildProjectId"=r."buildProjectId"
  WHERE r.status='running' AND r.operation='test' AND r.provider='zoebuild-verification-runtime-v1' AND r.id COLLATE "C">${cursor}
- AND a.status='ready' AND a.type='database' AND a.provider='zoebuild-independent-postgres-v1' AND a.config->>'environment'='verification' AND a.config ? 'existingDataVerification'
+ AND a.status='ready' AND a.type='database' AND a.provider='zoebuild-independent-postgres-v1' AND a.config->>'environment'='verification' AND a.config ? 'existingDataVerification' AND NOT (a.config ? 'publicationOperationId')
  AND CASE WHEN jsonb_typeof(a.config->'expiresAtMs')='number' THEN (a.config->>'expiresAtMs')::numeric<=extract(epoch from clock_timestamp())*1000 ELSE false END
  AND NOT EXISTS (SELECT 1 FROM "BuildRun" other WHERE other."buildProjectId"=r."buildProjectId" AND other.id<>r.id AND other.status IN ('queued','running'))
  ORDER BY r.id COLLATE "C" LIMIT ${BATCH}`]);

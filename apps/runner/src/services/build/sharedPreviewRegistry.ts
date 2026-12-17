@@ -361,10 +361,17 @@ export class SharedFullStackPreviewRegistry {
     return removed;
   }
   async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs) {
-    for (const lease of this.list()) {
+    for (const candidate of this.list()) {
+      // Earlier teardown awaits may have allowed this lease to be touched or
+      // advanced. Re-read the live entry immediately before publishing close.
+      const lease=this.live.get(candidate.id);
+      if(!lease)continue;
       const lifetime=lease.mode==="development"?developmentHardMs:hardMs;
-      if (now - lease.lastActivityAt >= idleMs || now - lease.createdAt >= lifetime)
-        await this.close(lease.id);
+      const hardExpired=now-lease.createdAt>=lifetime;
+      const idleExpired=now-lease.lastActivityAt>=idleMs &&
+        !this.updates.has(lease.id) && !this.healthChecks.has(lease.id) &&
+        !this.startingProjects.has(this.projectKey(lease.ownerKey,lease.buildProjectId));
+      if(hardExpired||idleExpired) await this.close(lease.id);
     }
   }
   /** Only safe when all preview operations are already settled (test teardown). */

@@ -79,15 +79,43 @@ describe("V1 local pilot paid feature restriction",()=>{
   it("does not depend on local rollout flags",async()=>{vi.stubEnv("ZOEBUILD_V1_TEST_CHECKOUT","0");vi.stubEnv("ZOEBUILD_V1_TEST_FREE_CHAT","0");m.read.mockResolvedValue({packageKey:"basic",features:["website"]});expect(await checkV1Feature("pilot","website")).toBeNull();expect(m.read).toHaveBeenCalledTimes(1);});
 });
 
-describe("Free platform publishing",()=>{
-  it("allows eligible Free publishing with zero credits, and database runtime admission without unlocking custom domains",async()=>{
+describe("Free platform publishing and custom domains",()=>{
+  it("allows eligible Free publishing, custom domains and database runtime admission with zero credits",async()=>{
     m.read.mockResolvedValue(null);m.month.mockResolvedValue({kind:"active",availableUnits:"0"});
     expect(await checkV1Feature("free","publish")).toBeNull();
-    expect((await checkV1Feature("free","custom_domain"))?.status).toBe(403);
+    expect(await checkV1Feature("free","custom_domain")).toBeNull();
     expect(await checkV1Feature("free","database")).toBeNull();
     expect(await checkV1Feature("free","full_stack")).toBeNull();
     m.month.mockResolvedValue({kind:"eligible",availableUnits:null});
     expect(await checkV1Feature("free","publish")).toBeNull();
+  });
+  it("honors current custom domain switches for eligible Free accounts without granting paid access",async()=>{
+    m.read.mockResolvedValue(null);m.month.mockResolvedValue({kind:"eligible",availableUnits:null});
+    const c=config();c.plans.free!.custom_domain=false;m.policy.mockResolvedValue({configuration:parseBuilderCapabilityConfiguration(c)});
+    expect((await checkV1Feature("free","custom_domain"))?.status).toBe(403);
+    c.plans.free!.custom_domain=true;c.global.custom_domain=false;m.policy.mockResolvedValue({configuration:parseBuilderCapabilityConfiguration(c)});
+    expect((await checkV1Feature("free","custom_domain"))?.status).toBe(403);
+    c.global.custom_domain=true;m.policy.mockResolvedValue({configuration:parseBuilderCapabilityConfiguration(c)});
+    expect(await checkV1Feature("free","custom_domain")).toBeNull();
+    expect((await checkV1Feature("free","ai_edit"))?.status).toBe(403);
+  });
+  it("keeps custom domain eligibility fail-closed for unknown accounts, conflicting funding and policy failures",async()=>{
+    m.read.mockResolvedValue(null);
+    for(const code of ["V1_FREE_ELIGIBILITY_REQUIRED","V1_FREE_FUNDING_CONFLICT","V1_FREE_STORAGE_CONFLICT"]){
+      m.month.mockRejectedValue(Object.assign(Error(),{code}));
+      expect(await checkV1Feature("free","custom_domain")).toEqual({code:"BUILDER_V1_FEATURE_NOT_INCLUDED",status:403});
+    }
+    m.month.mockRejectedValue(Error("unavailable"));
+    expect((await checkV1Feature("free","custom_domain"))?.status).toBe(503);
+    m.month.mockResolvedValue({kind:"active",availableUnits:"0"});m.policy.mockRejectedValue(Error("unavailable"));
+    expect((await checkV1Feature("free","custom_domain"))?.status).toBe(503);
+  });
+  it("uses paid access and current policy without reading Free eligibility",async()=>{
+    m.read.mockResolvedValue({packageKey:"basic",features:[]});
+    expect(await checkV1Feature("paid","custom_domain")).toBeNull();
+    const c=config();c.plans.basic!.custom_domain=false;m.policy.mockResolvedValue({configuration:parseBuilderCapabilityConfiguration(c)});
+    expect((await checkV1Feature("paid","custom_domain"))?.status).toBe(403);
+    expect(m.month).not.toHaveBeenCalled();
   });
   it("preserves global and plan switches and distinguishes ineligible accounts from outages",async()=>{
     m.read.mockResolvedValue(null);m.month.mockResolvedValue({kind:"active",availableUnits:"0"});

@@ -147,7 +147,7 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
   useLayoutEffect(()=>{
     // A previously cached frame is never a fallback across an auth disable,
     // project switch or terminal error. Retain it only for same-project preparation.
-    if (!enabled || !entry || entry.preview?.state === "error" ||
+    if (!enabled || !entry || entry.preview?.state === "error" || entry.preview?.waitingForCapacity ||
         lastReadyPreviewRef.current?.projectId!==entry.buildProjectId) {
       lastReadyPreviewRef.current=null;
     }
@@ -161,7 +161,7 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
     }
   },[enabled,entry?.buildProjectId,entry?.preview]);
   const isPreparing=entry?.preview?.state === "starting" || entry?.preview?.state === "syncing";
-  const previousPreview=enabled&&isPreparing&&
+  const previousPreview=enabled&&isPreparing&&!entry?.preview?.waitingForCapacity&&
     lastReadyPreviewRef.current?.projectId===entry?.buildProjectId
       ? lastReadyPreviewRef.current.preview : null;
   // Only the native saved-revision update gets the compact presentation.

@@ -105,3 +105,16 @@ it("moves organization actions into one compact selection toolbar, retaining hov
  expect(css).toContain('grid-template-columns:20px minmax(0,1fr) auto');
  expect(css).toContain('@media (hover:hover) and (pointer:fine)');
 });
+
+it("keeps upload status in a compact corner and allows folder browsing while the upload is bound",()=>{
+ expect(manager).toContain('className={styles.uploadToast}');
+ expect(manager).toContain('createPortal(uploadToast,document.body)');
+ expect(css).toContain('.uploadToast {position:fixed;');
+ expect(manager).not.toContain('Verifying saved file on the server…');
+ expect(manager).toContain('disabled={organizing||trash} onClick={()=>navigate');
+ expect(manager).toContain('libraryAsset={replacementAsset}');
+ const replacement=read("ProjectImageReplacementPopup.tsx");
+ expect(replacement).toContain('e.code==="MANAGED_REPLACEMENT_LINKS_UNAVAILABLE"');
+ expect(replacement).toContain('action:"replaceLibraryImage"');
+ expect(replacement).toContain('Saved source and published websites are unchanged.');
+});

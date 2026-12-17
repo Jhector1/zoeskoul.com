@@ -77,7 +77,7 @@ function entry(row: { id: string; status: string; config: Prisma.JsonValue | nul
 /** Server-owned journal; not an API endpoint. The application cluster admin
  * connector and capability admission are supplied only by a trusted caller.
  * Neither the migration secret nor runtime secret is returned by this service. */
-export type VerificationCopyAdmission=Readonly<{scope:VerificationDatabaseScope;baseline:readonly Readonly<{name:string;checksum:string}>[];target:readonly Readonly<{name:string;checksum:string}>[]}>;
+export type VerificationCopyAdmission=Readonly<{scope:VerificationDatabaseScope;baseline:readonly Readonly<{name:string;checksum:string}>[];target:readonly Readonly<{name:string;checksum:string}>[];publicationOperationId?:string}>;
 export type SyntheticBrowserDebugAdmission=Readonly<{scope:VerificationDatabaseScope;parentAttemptId:string;executionId:string;checkpointSha256:string;operationId:string}>;
 export function createStandaloneDatabaseJournal(client: PrismaClient, masterKey?: Uint8Array, existingData?:VerificationCopyAdmission, syntheticDebug?:SyntheticBrowserDebugAdmission): DatabaseJournal {
   // Persist the copy requirement at allocation insertion, never mutate the
@@ -86,6 +86,7 @@ export function createStandaloneDatabaseJournal(client: PrismaClient, masterKey?
   const debug=syntheticDebug?structuredClone(syntheticDebug):undefined;
   if(debug)requireThat(!copy&&isVerificationDatabaseScope(debug.scope)&&debug.parentAttemptId!==debug.scope.attemptId&&/^[0-9a-f-]{36}$/.test(debug.parentAttemptId)&&/^[0-9a-f-]{36}$/.test(debug.executionId)&&/^[a-f0-9]{64}$/.test(debug.checkpointSha256)&&debug.operationId.startsWith(`zb:edit:${debug.scope.projectId}:`),"APP_DATABASE_SCOPE_INVALID");
   if(copy){
+    if(copy.publicationOperationId!==undefined)requireThat(copy.scope.sourceVersion>0&&copy.publicationOperationId===copy.scope.attemptId&&copy.baseline.length===copy.target.length,"APP_DATABASE_SCOPE_INVALID");
     requireThat(isVerificationDatabaseScope(copy.scope)&&copy.baseline.length>0&&copy.baseline.length<=copy.target.length&&copy.target.every((m,i)=>/^[A-Za-z0-9_-]{1,255}$/.test(m.name)&&/^[a-f0-9]{64}$/.test(m.checksum)&&(i===0||copy.target[i-1]!.name<m.name))&&copy.baseline.every((m,i)=>m.name===copy.target[i]?.name&&m.checksum===copy.target[i]?.checksum),"APP_DATABASE_SCOPE_INVALID");
   }
   return {
@@ -102,7 +103,7 @@ export function createStandaloneDatabaseJournal(client: PrismaClient, masterKey?
         const common = { schemaVersion: 1, clusterSystemId: fence.applicationSystemId, allocationId: plan.allocationId, database: plan.database, environment: plan.environment } as const;
         const runtime = await vault.put({ buildProjectId: scope.projectId, value: { ...common, purpose: "runtime", username: plan.runtimeRole, password: plan.runtimePassword } });
         const migration = await vault.put({ buildProjectId: scope.projectId, value: { ...common, purpose: "migration", username: plan.migrationRole, password: plan.migrationPassword } });
-        const row = await tx.buildResource.create({ data: { buildProjectId: scope.projectId, type: "database", provider: PROVIDER, providerRef: plan.allocationId, status: "provisioning", secretRef: runtime.secretRef, config: { ...common, ownerId: scope.ownerId, migrationSecretRef: migration.secretRef, ...(isVerificationDatabaseScope(scope)?{attemptId:scope.attemptId,snapshotSha256:scope.snapshotSha256,sourceVersion:scope.sourceVersion,expiresAtMs:Date.now()+VERIFICATION_TTL_MS,...(copy?{existingDataVerification:{baseline:copy.baseline.map(m=>({...m})),target:copy.target.map(m=>({...m}))}}:{}),...(debug?{syntheticBrowserDebug:{parentAttemptId:debug.parentAttemptId,executionId:debug.executionId,checkpointSha256:debug.checkpointSha256,operationId:debug.operationId}}:{})}:{}) } }, select: { id: true, status: true, config: true, secretRef: true, providerRef: true } });
+        const row = await tx.buildResource.create({ data: { buildProjectId: scope.projectId, type: "database", provider: PROVIDER, providerRef: plan.allocationId, status: "provisioning", secretRef: runtime.secretRef, config: { ...common, ownerId: scope.ownerId, migrationSecretRef: migration.secretRef, ...(isVerificationDatabaseScope(scope)?{attemptId:scope.attemptId,snapshotSha256:scope.snapshotSha256,sourceVersion:scope.sourceVersion,expiresAtMs:Date.now()+VERIFICATION_TTL_MS,...(copy?{existingDataVerification:{baseline:copy.baseline.map(m=>({...m})),target:copy.target.map(m=>({...m}))},...(copy.publicationOperationId?{publicationOperationId:copy.publicationOperationId}:{})}:{}),...(debug?{syntheticBrowserDebug:{parentAttemptId:debug.parentAttemptId,executionId:debug.executionId,checkpointSha256:debug.checkpointSha256,operationId:debug.operationId}}:{})}:{}) } }, select: { id: true, status: true, config: true, secretRef: true, providerRef: true } });
         return { created: true, entry: entry(row, scope, fence) };
       });
     },

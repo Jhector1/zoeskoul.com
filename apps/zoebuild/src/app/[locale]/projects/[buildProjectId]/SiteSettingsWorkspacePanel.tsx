@@ -153,7 +153,7 @@ export default function SiteSettingsWorkspacePanel(props: {
         ) : section === "marketing" ? (
           <section className={styles.page}><h2>Email &amp; marketing</h2><div className={styles.resourceRow}><MenuIcon section="marketing"/><div><strong>Zoé Mail</strong><p>No email workspace connection verified.</p></div><span className={styles.resourceStatus}>Not configured</span></div><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("marketing");}}>Email integrations</button></section>
         ) : section === "seo" ? (
-          <><NativeSeoSettings projectId={props.project.buildProjectId}/><section className={styles.page}><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("seo");}}>Analytics integrations</button></section></>
+          <><NativeSeoSettings projectId={props.project.buildProjectId} hosted={props.project.stackId === "tanstack-start-v1"}/><section className={styles.page}><button type="button" className={styles.control} onClick={()=>{navigate("integrations");setDirectoryCategory("seo");}}>Analytics integrations</button></section></>
         ) : section === "domains" ? (
           <DomainsPublishingSettings locale={props.locale} projectId={props.project.buildProjectId} />
         ) : (

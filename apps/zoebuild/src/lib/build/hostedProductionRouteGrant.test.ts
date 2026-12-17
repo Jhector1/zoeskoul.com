@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import {test,vi} from "vitest";
 vi.mock("server-only",()=>({}));
-const h=vi.hoisted(()=>({feature:vi.fn()}));
-vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
+const h=vi.hoisted(()=>({feature:vi.fn(),scope:vi.fn()}));
+vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature,readV1CapabilityScope:h.scope}));
 import {projectHostedProductionRouteGrants,validateHostedRouteGrant} from "./hostedProductionRouteGrant";
+import {parseBuilderCapabilityConfiguration,BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,withBuilderBrandingDefaults} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import {hostedRouteCoverage} from "./hostedRenewalCoverage";
 const env={ZOEBUILD_CUSTOM_DOMAINS_ENABLED:"1",NODE_ENV:"production",ZOEBUILD_PUBLISH_ENABLED:"false",ZOEBUILD_HOSTED_FENCED_PRODUCTION:"1",ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:"1",ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN:"https://example.site",ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN:"https://build.example.com",DATABASE_URL:"postgresql://zoeskoul_app:fixture@zoeskoul-postgres17:5432/zoeskoul?schema=public",ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:"987654",UPSTASH_REDIS_REST_URL:"https://fixture.example.com",UPSTASH_REDIS_REST_TOKEN:"fixture"};
 const row={projectId:"project-route",ownerId:"owner-route",hostname:"alpha.sites.zoebuild.test",operationId:"operation-route",deploymentId:"deployment-route",fence:"1",sourceVersion:1,artifactHash:"a".repeat(64),objectSha256:"b".repeat(64),snapshotSha256:"c".repeat(64),activatedAt:"2026-12-11T00:00:00.000000+00:00",databaseRequired:false,customHostnames:["www.customer.example"]};
 test("committed grant contains exact projected identity, no secret or extra fields",()=>{
@@ -54,4 +56,40 @@ test("renewal-only identity and projection counts distinguish policy failure fro
  h.feature.mockResolvedValue({status:403});assert.deepEqual(await projectHostedProductionRouteGrants(client,renewal,count=>{selected=count;}),[]);assert.equal(selected,1);
  h.feature.mockResolvedValue({status:503});await assert.rejects(projectHostedProductionRouteGrants(client,renewal),/HOSTED_RENEWAL_POLICY_UNAVAILABLE/);
  await assert.rejects(projectHostedProductionRouteGrants(client,{...renewal,ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS:undefined}));
+});
+
+ test("branding is opt-in and uses verified paid access, never browser input",async()=>{
+ h.feature.mockReset();h.feature.mockResolvedValue(null);h.scope.mockReset();
+ const client={$queryRaw:async()=>[row]} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ assert.equal((await projectHostedProductionRouteGrants(client,env))[0]?.showZoeBuildBranding,undefined);
+ assert.equal(h.scope.mock.calls.length,0);
+ const enabled={...env,ZOEBUILD_HOSTED_BRANDING_ENABLED:"1"};
+ h.scope.mockResolvedValue({kind:"paid_policy",access:null});
+ const free=await projectHostedProductionRouteGrants(client,enabled);
+ assert.equal(free[0]?.showZoeBuildBranding,true);
+ assert.notEqual(hostedRouteCoverage(free),hostedRouteCoverage(await projectHostedProductionRouteGrants(client,env)));
+ const switches=()=>Object.fromEntries(BUILDER_CAPABILITY_KEYS.map(k=>[k,true]));
+ const configuration=parseBuilderCapabilityConfiguration({schemaVersion:1,global:switches(),plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(p=>[p,switches()]))});
+ h.scope.mockResolvedValue({kind:"paid_policy",access:{packageKey:"basic"},configuration});
+ const paid=await projectHostedProductionRouteGrants(client,enabled);
+ assert.equal(paid[0]?.showZoeBuildBranding,false);
+ assert.notEqual(hostedRouteCoverage(free),hostedRouteCoverage(paid));
+ const extended=withBuilderBrandingDefaults(configuration);
+ h.scope.mockResolvedValue({kind:"paid_policy",access:{packageKey:"basic"},configuration:{...extended,plans:{...extended.plans,basic:{...extended.plans.basic,remove_branding:false}}}});
+ assert.equal((await projectHostedProductionRouteGrants(client,enabled))[0]?.showZoeBuildBranding,true);
+ h.scope.mockResolvedValue({kind:"paid_policy",access:{packageKey:"basic"}});
+ await assert.rejects(projectHostedProductionRouteGrants(client,enabled),/HOSTED_BRANDING_POLICY_UNAVAILABLE/);
+ h.scope.mockResolvedValue({kind:"unavailable"});
+ await assert.rejects(projectHostedProductionRouteGrants(client,enabled),/HOSTED_BRANDING_POLICY_UNAVAILABLE/);
+ const now=Date.now();
+ assert.throws(()=>validateHostedRouteGrant({...row,showZoeBuildBranding:"true"} as unknown as Parameters<typeof validateHostedRouteGrant>[0],now,now,env));
+ });
+
+test("sharing image projection is disabled by default and restricted to public paths",async()=>{
+ h.feature.mockReset();h.feature.mockResolvedValue(null);let data={...row,projectSocialImagePath:"/images/share.png"};let sql="";
+ const client={$queryRaw:async(strings:TemplateStringsArray,...values:unknown[])=>{sql=strings.join("?")+values.map(v=>v&&typeof v==="object"&&"sql" in v?String(v.sql):"").join(" ");return [data];}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ const old=await projectHostedProductionRouteGrants(client,env);assert.equal(old[0]?.socialImagePath,undefined);assert.ok(!sql.includes('p."seoSettings"'));
+ const enabled={...env,ZOEBUILD_HOSTED_SEO_ENABLED:"1"};const projected=await projectHostedProductionRouteGrants(client,enabled);assert.equal(projected[0]?.socialImagePath,"/images/share.png");assert.ok(sql.includes('p."seoSettings"'));assert.notEqual(hostedRouteCoverage(old),hostedRouteCoverage(projected));
+ data={...data,projectSocialImagePath:"https://private.example/secret.png"};assert.equal((await projectHostedProductionRouteGrants(client,enabled))[0]?.socialImagePath,undefined);
+ const now=Date.now();assert.throws(()=>validateHostedRouteGrant({...row,socialImagePath:"/../private.png"},now,now,env));
 });

@@ -98,6 +98,14 @@ describe("shared ZoeBuild preview leases",()=>{
     await registry.sweep(200,50,100);
     expect(registry.count()).toBe(0);
   });
+  it("rechecks recent activity after awaiting another lease's teardown",async()=>{
+    const registry=new SharedFullStackPreviewRegistry();let release!:()=>void;
+    registry.register({...lease("first","owner","a",()=>new Promise<void>(resolve=>{release=resolve;}),0),lastActivityAt:0});
+    registry.register({...lease("second","owner","b",async()=>{},0),lastActivityAt:0});
+    const sweep=registry.sweep(100,50,1000);
+    await Promise.resolve();registry.touch("second",99);release();await sweep;
+    expect(registry.get("first")).toBeNull();expect(registry.get("second")).not.toBeNull();
+  });
   it("keeps an active development lease across the immutable hard boundary but enforces its own hard cap",async()=>{
     const registry=new SharedFullStackPreviewRegistry(),stopped:string[]=[];
     registry.register({...lease("immutable","owner","one",async()=>{stopped.push("immutable")},0),mode:"immutable",lastActivityAt:190});

@@ -306,6 +306,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
     if policy is not None:
         import activation
         need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
+        need('preview_budget' not in policy or runner is not None,'UPDATE_PREVIEW_BUDGET_REQUIRES_RUNNER_REPLACEMENT')
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     if policy and policy.get('hosted_renewal'):
@@ -313,7 +314,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         # ingress signer. Host preparation and binding must still prove both
         # retained identities and the independent renewal owner before fencing.
         retained_combined=(activation.retained_ingress_ref(policy) is not None
-                           and policy['hosted_renewal'].get('paired_domains') is True
+                           and (policy['hosted_renewal'].get('paired_domains') is True or policy['hosted_renewal'].get('refresh_service') is True)
                            and migrations is None and hosting is None)
         need(app is not None and hosting is None and (runner is None or retained_combined),'UPDATE_OCCUPIED_RENEWAL_SCOPE')
     return result
@@ -530,7 +531,8 @@ def configure_signer(a,new,cfg,role):
     if role=='web' and a.ingress_ref(cfg.get('runtime_policy')):new['IMAGES']['signer']=a.ingress_ref(cfg['runtime_policy'])
 
 def plan_service(a,c,new,cfg,role,name,work,selected):
-    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {}))
+    policy=cfg.get('runtime_policy')
+    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':policy} if selected and policy and (role=='web' or 'preview_budget' in policy) else {}))
 
 def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
     settings=a.shared_web_settings(cfg.get('runtime_policy'))
@@ -825,7 +827,7 @@ def retire_ingress_host(role,m,cfg,tool,request):
     finally:os.close(fd)
 
 
-def prepare_infra(c,a,co,new,selected,plans,work):
+def prepare_infra(c,a,co,new,selected,plans,work,cfg=None):
     import runner_admission as admission
     svc=plans[0];row=c.inspect(c.D,'container',svc['name']);path=admission.old_path(row)
     marker=admission.old_marker(path);need(path==admission.HOST and marker is not None,'UPDATE_CANONICAL_ADMISSION_NOT_OPEN')
@@ -834,7 +836,7 @@ def prepare_infra(c,a,co,new,selected,plans,work):
     before=c.snapshot(executor)
     if selected:
         for mode in ('rollback','candidate'):
-            co.ops.exact_service(c,{'services':plans},svc,mode)
+            co.ops.exact_service(c,{'services':plans,**({'release':cfg} if cfg else {})},svc,mode)
             co.rehearse_image(work,svc,mode)
     need(c.snapshot(executor)==before and admission.old_marker(path)==marker,'UPDATE_EXECUTOR_OR_ADMISSION_CHANGED')
     admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
@@ -883,7 +885,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work,**({'cfg':cfg} if cfg.get('runtime_policy',{}).get('preview_budget') else {}))
             if role=='web':
                 evidence.update(ingress_evidence(a,c,configs,baseline))
                 if a.retained_ingress_ref(cfg.get('runtime_policy')):need(evidence.get('ingress_enrolled') is True and a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_NOT_ENROLLED')
@@ -1284,6 +1286,10 @@ def selftest():
     reject(lambda:stage_arguments(revision,None,runner,policy=retained))
     reject(lambda:stage_arguments(revision,reference,runner,policy=retained,migrations={}))
     reject(lambda:stage_arguments(revision,reference,runner,policy=retained,hosting={}))
+    refresh=copy.deepcopy(retained);refresh['custom_domains']=False;del refresh['hosted_renewal']['paired_domains'];refresh['hosted_renewal']['refresh_service']=True
+    assert stage_arguments(revision,reference,runner,policy=refresh)['runtime_policy']==refresh
+    reject(lambda:stage_arguments(revision,reference,runner,policy=refresh,migrations={}))
+    reject(lambda:stage_arguments(revision,reference,runner,policy=refresh,hosting={}))
     print('COMBINED_RETAINED_RENEWAL_ARGUMENT_SELF_TEST=PASS (stage/prepare/bind scope, three legacy app-only scopes, nine unsafe combinations denied; no host access)')
     print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
     ingress_retirement_selftest();retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()

@@ -3,6 +3,7 @@ export type FileOrganization=Readonly<{folderId:string|null;displayName:string|n
 export type ProjectFileFolder=Readonly<{id:string;parentId:string;name:string}>;
 export type TrashedProjectFileFolder=ProjectFileFolder & Readonly<{trashedAt:string}>;
 export type FileOrganizationCommand=
+ | {action:"replaceLibraryImage";sourceAssetId:string;replacementAssetId:string;sourceExpected:FileOrganization;replacementExpected:FileOrganization}
  | {action:"createFolder";parentId:string;name:string}
  | {action:"moveSelection";parentId:string;folders:readonly ProjectFileFolder[];assets:readonly {assetId:string;expected:FileOrganization}[]}
  | {action:"trashSelection";folders:readonly ProjectFileFolder[];assets:readonly {assetId:string;expected:FileOrganization}[]}
@@ -33,6 +34,16 @@ export function projectAssetDefaultName(asset:{id:string;mimeType:string;origina
  if(assetId.test(asset.id)&&ext)return `${asset.id}.${ext}`;
  throw Error("INVALID_PROJECT_ASSET_NAME");
 }
+/** Keep the visible name when possible; a different image format needs its own extension. */
+export function projectLibraryReplacementName(source:{id:string;mimeType:string;displayName:string|null},replacement:{id:string;mimeType:string}):string{
+ const old=source.displayName??projectAssetDefaultName(source);
+ if(!isProjectAssetNameForMime(old,source.mimeType))throw Error("INVALID_PROJECT_ASSET_NAME");
+ if(source.mimeType===replacement.mimeType)return old;
+ const extension=projectAssetDefaultName(replacement).split(".").at(-1)!;
+ const candidate=old.slice(0,old.lastIndexOf("."))+"."+extension;
+ if(!isProjectAssetNameForMime(candidate,replacement.mimeType))throw Error("INVALID_PROJECT_ASSET_NAME");
+ return candidate;
+}
 function record(value:unknown,keys:string):Record<string,unknown>|null{return value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).sort().join(",")===keys?value as Record<string,unknown>:null;}
 export function parseFileOrganization(value:unknown):FileOrganization|null{
  const row=record(value,"displayName,folderId");if(!row||(row.folderId!==null&&!isProjectFolderId(row.folderId))||(row.displayName!==null&&!isProjectDisplayName(row.displayName)))return null;
@@ -42,6 +53,12 @@ export function isProjectTrashTimestamp(value:unknown):value is string{
  return typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
 }
 export function parseFileOrganizationCommand(value:unknown):FileOrganizationCommand|null{
+ const replacement=record(value,"action,replacementAssetId,replacementExpected,sourceAssetId,sourceExpected");
+ if(replacement?.action==="replaceLibraryImage"){
+  if(typeof replacement.sourceAssetId!=="string"||typeof replacement.replacementAssetId!=="string"||!assetId.test(replacement.sourceAssetId)||!assetId.test(replacement.replacementAssetId)||replacement.sourceAssetId===replacement.replacementAssetId)return null;
+  const sourceExpected=parseFileOrganization(replacement.sourceExpected),replacementExpected=parseFileOrganization(replacement.replacementExpected);
+  return sourceExpected&&replacementExpected&&sourceExpected.folderId===replacementExpected.folderId?{action:"replaceLibraryImage",sourceAssetId:replacement.sourceAssetId,replacementAssetId:replacement.replacementAssetId,sourceExpected,replacementExpected}:null;
+ }
  const batch=record(value,"action,assets,folders,parentId")??record(value,"action,assets,folders");
  if(batch?.action==="moveSelection"||batch?.action==="trashSelection"){
   if((batch.action==="moveSelection"?!isProjectFolderParent(batch.parentId):Object.hasOwn(batch,"parentId"))||!Array.isArray(batch.folders)||!Array.isArray(batch.assets)||batch.folders.length+batch.assets.length<1||batch.folders.length+batch.assets.length>200)return null;

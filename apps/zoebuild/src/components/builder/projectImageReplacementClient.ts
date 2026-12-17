@@ -30,10 +30,13 @@ export function replacementMessage(code:unknown):string{
  default:return "Replacement could not be confirmed. The saved application is unchanged unless the durable status reports a successful revision.";
  }
 }
+export class ImageReplacementRequestError extends Error{
+ constructor(readonly code:unknown){super(replacementMessage(code));}
+}
 const endpoint=(projectId:string)=>`${privateMediaPath(projectId)}/replacement`;
 async function request(projectId:string,query:URLSearchParams,signal:AbortSignal,transport:typeof fetch,command?:ImageReplacementCommand){
  const response=await transport(endpoint(projectId)+(query.size?`?${query}`:""),{method:command?"POST":"GET",credentials:"same-origin",cache:"no-store",signal,...(command?{headers:{"Content-Type":"application/json"},body:JSON.stringify(command)}:{})});
- const payload=record(await response.json().catch(()=>null));if(!response.ok||payload?.ok!==true)throw Error(replacementMessage(payload?.code));return payload;
+ const payload=record(await response.json().catch(()=>null));if(!response.ok||payload?.ok!==true)throw new ImageReplacementRequestError(payload?.code);return payload;
 }
 export async function listReplacementCandidates(projectId:string,selection:ReplacementSelection,cursor:string|null,signal:AbortSignal,transport:typeof fetch=fetch){
  const params=new URLSearchParams();if("sourceAssetId" in selection)params.set("sourceAssetId",selection.sourceAssetId);else params.set("nodeId",selection.nodeId);if(selection.baseVersion!==undefined)params.set("baseVersion",String(selection.baseVersion));if(cursor)params.set("cursor",cursor);

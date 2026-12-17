@@ -3,7 +3,7 @@ import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase} from
 import {createHash,randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
-import type {TanstackWorkerBuildExecutionResponseV1} from "@zoeskoul/build-executor-contracts";
+import {isTanstackWorkerBrowserDiagnostic,type TanstackWorkerBuildExecutionResponseV1} from "@zoeskoul/build-executor-contracts";
 import {openRunnerRuntimeDependencyStream} from "@zoeskoul/platform-server/server/runnerClient";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
 import {requireRunnerActorKey} from "../server/runnerActorKey";
@@ -39,14 +39,20 @@ function view(s:Scope,row:Row){const m=decode(s,row);return {id:row.id,sourceVer
 export async function readHostedPublicationCommand(client:CommandReader,s:Scope){
  const row=await client.buildRun.findFirst({where:commandWhere(s)});return row?view(s,row):null;
 }
+/** The same admission barrier protects explicit retry and the build itself.
+ * A previous copied allocation must be retired before a command is replaced. */
+export async function hasUnresolvedHostedPublicationAllocation(client:Pick<PrismaClient,"$queryRaw">,projectId:string){
+ const rows=await client.$queryRaw<Array<{id:string}>>`SELECT id FROM "BuildResource" WHERE "buildProjectId"=${projectId} AND type='database' AND provider='zoebuild-independent-postgres-v1' AND status<>'deleted' AND config ? 'publicationOperationId' LIMIT 1`;
+ return rows.length>0;
+}
 function selected(s:Scope){return !!productionHostedScope(s.projectId,s.ownerId,process.env);}
-async function savedRequest(client:PrismaClient,s:Scope){
- need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
+async function savedRequest(client:PrismaClient,s:Scope,verificationOnly=false){
+ need((verificationOnly||selected(s))&&!await checkV1Feature(s.ownerId,"publish"));
  const p=await createPrismaBuildProjectReader(client).getOwnedBuildProject(s.ownerId,s.projectId);
  need(p?.specification&&p.stackId==="tanstack-start-v1"&&p.status!=="archived"&&p.sourceVersion>0&&!hasUnpublishedZoeMediaReferences(p.workspace));
  if(p.specification.requirements.database)need(!await checkV1Feature(s.ownerId,"database"));
  const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion});
- return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}))};
+ return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})),databaseRequired:p.specification.requirements.database===true,commerceRequired:p.specification.requirements.commerce===true};
 }
 // Only closed diagnostic categories may enter a customer-visible journal.
 const buildPrefix="HOSTED_PUBLICATION_PRODUCTION_BUILD_";
@@ -57,6 +63,7 @@ class PublicationBuildEvidenceError extends Error {
 }
 function buildFailureCode(error:unknown){
  if(error instanceof PublicationBuildEvidenceError)return buildPrefix+error.reason;
+ if(error instanceof Error&&error.message==="APP_DATABASE_PUBLICATION_RECONCILIATION_REQUIRED")return buildPrefix+"DATABASE_RECONCILIATION_REQUIRED";
  if(error&&typeof error==="object"&&"buildDiagnostic" in error){
   const d=error.buildDiagnostic;
   if(d&&typeof d==="object"&&"stage" in d&&"category" in d){
@@ -80,6 +87,8 @@ function verifiedExecution(response:unknown){
  if("runtimeSmoke" in result&&result.runtimeSmoke&&typeof result.runtimeSmoke==="object"&&"state" in result.runtimeSmoke&&result.runtimeSmoke.state==="failed"){
   const smoke=result.runtimeSmoke;
   const stage="stage" in smoke?smokeStages.find(s=>s===smoke.stage):undefined;
+  if(stage==="browser"&&"browserDiagnostic" in smoke&&isTanstackWorkerBrowserDiagnostic(smoke.browserDiagnostic))
+   throw new PublicationBuildEvidenceError("RUNTIME_SMOKE_"+smoke.browserDiagnostic);
   throw new PublicationBuildEvidenceError(stage?"RUNTIME_SMOKE_"+stage.toUpperCase().replaceAll("-","_"):"RUNTIME_SMOKE_UNCONFIRMED");
  }
  return response as TanstackWorkerBuildExecutionResponseV1;
@@ -92,6 +101,35 @@ function dependencyTicket(execution:TanstackWorkerBuildExecutionResponseV1){
  return {receipt,ticket};
 }
 const ownedWhere=(s:Scope,version:number)=>({id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived" as const},codeProject:{ownerId:s.ownerId,currentVersion:version,archivedAt:null}});
+/** Read-only build admission, not a database credential, allocation, or
+ * artifact grant. Only the current running command at the production-build
+ * phase may select the saved source. Recheck the exact row and generation
+ * after the potentially asynchronous source and entitlement read. */
+type ActiveBuildInput=Scope & Readonly<{operationId:string;sourceVersion:number;snapshotSha256:string}>;
+async function readActiveBuild(client:PrismaClient,input:ActiveBuildInput,verificationOnly:boolean){
+ try{
+  const s={ownerId:input.ownerId,projectId:input.projectId};
+  need((verificationOnly||selected(s))&&ID.test(input.operationId)&&Number.isSafeInteger(input.sourceVersion)&&input.sourceVersion>0&&SHA.test(input.snapshotSha256));
+  const where={...commandWhere(s),sourceVersion:input.sourceVersion,status:"running" as const,completedAt:null,errorCode:null,summary:publicationPhaseSummary("PRODUCTION_BUILD")};
+  const row=await client.buildRun.findFirst({where});need(row);
+  const meta=decode(s,row);need(meta.operationId===input.operationId&&meta.snapshotSha256===input.snapshotSha256);
+  const current=async()=>{
+   const project=await client.buildProject.findFirst({where:ownedWhere(s,input.sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
+   return !!project&&(project.hostedActivation?.generation??0n)===BigInt(meta.expectedGeneration)&&!!await client.buildRun.findFirst({where:{...where,meta:{equals:meta}},select:{id:true}});
+  };
+  need(await current());
+  const saved=await savedRequest(client,s,verificationOnly);
+  need(saved.sourceVersion===input.sourceVersion&&saved.snapshotSha256===input.snapshotSha256&&await current());
+  return Object.freeze({...saved,ownerId:s.ownerId,projectId:s.projectId,operationId:meta.operationId,expectedGeneration:meta.expectedGeneration});
+ }catch{return null;}
+}
+
+export function readActiveHostedPublicationBuild(client:PrismaClient,input:ActiveBuildInput){return readActiveBuild(client,input,false);}
+/** Private verification authority has deliberately disabled hosting mutation flags.
+ * This reader admits no publication, credentials, or provider operation; it
+ * rechecks the durable command selected by the hosting-enabled worker. */
+export function readActiveHostedPublicationVerification(client:PrismaClient,input:ActiveBuildInput){return readActiveBuild(client,input,true);}
+
 /** Only one publication command per project. The serializable transaction
  * and unique command ID arbitrate concurrent HTTP requests. No provider work
  * is done here, no browser-supplied source and no automatic replay of failures. */
@@ -106,6 +144,9 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
    need(p);const generation=p.hostedActivation?.generation??0n;
    const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID(),expectedGeneration:generation.toString()};
    const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status))return existing;
+   if(await hasUnresolvedHostedPublicationAllocation(tx,s.projectId)){
+    const retained=await tx.buildRun.findFirst({where:commandWhere(s)});need(retained);return view(s,retained);
+   }
    need(await publicationMutationGateAvailable(tx,s.projectId));
    const pending=await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true,requestedByOwnerId:true,action:true,expectedGeneration:true,targetSourceVersion:true}});
    if(pending){
@@ -162,11 +203,30 @@ export async function advanceHostedPublication(client:PrismaClient){
   const committed=await client.buildHostedPublicationOperation.findFirst({where:{id:operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration,targetSourceVersion:sourceVersion,completedAt:{not:null},activationToken:{not:null}},select:{id:true}});
   const exact={...commandWhere(s),sourceVersion,status:row.status,meta:{equals:meta}};
   let recovered=!!committed;
+  if(!recovered&&(row.status==="failed"||readPublicationPhase(row.summary)==="PRODUCTION_BUILD")){
+   // Preserve failed probe rotation even when allocation cleanup is blocked.
+   if(row.status==="failed"){
+    const probe=await client.buildRun.updateMany({where:{...exact,updatedAt:{lt:new Date(Date.now()-30_000)}},data:{updatedAt:new Date()}});
+    if(probe.count!==1)return;
+   }
+   // Seal the exact command before closing either verification role. Never
+   // restart the build or migrate again during recovery.
+   const terminal={...commandWhere(s),sourceVersion,status:"failed" as const,completedAt:{not:null},meta:{equals:meta}};
+   const noHostedOperation=async()=>!await client.buildHostedPublicationOperation.findFirst({where:{id:operationId},select:{id:true}});
+   const authorized=async()=>await noHostedOperation()&&!!await client.buildRun.findFirst({where:terminal,select:{id:true}});
+   const seal=async()=>{
+    if(!await noHostedOperation())return false;
+    if(row.status==="running"){
+     const changed=await client.buildRun.updateMany({where:{...running,summary:publicationPhaseSummary("PRODUCTION_BUILD"),errorCode:null},data:{status:"failed",completedAt:new Date(),errorCode:buildPrefix+"DATABASE_RECONCILIATION_REQUIRED",summary:"Interrupted database publication requires reconciliation; no preparation replay"}});
+     if(changed.count!==1)return false;
+    }
+    return authorized();
+   };
+   const {reconcileExpiredHostedPublicationDatabase}=await import("./hostedPublicationDatabaseRecovery");
+   if(await reconcileExpiredHostedPublicationDatabase(client,{...s,attemptId:operationId,sourceVersion,snapshotSha256:meta.snapshotSha256},meta.expectedGeneration,{seal,authorized}))return;
+  }
   if(!recovered&&row.status==="failed"){
-   // Rotate failed probes and bound their frequency without changing their
-   // terminal completion timestamp. Existing runtime claims are never redispatched.
-   const probe=await client.buildRun.updateMany({where:{...exact,updatedAt:{lt:new Date(Date.now()-30_000)}},data:{updatedAt:new Date()}});
-   if(probe.count!==1)return;
+   // Existing runtime claims are never redispatched. Probe rotated above.
    try{recovered=await recoverFailedFencedRelease(client,s,{operationId,sourceVersion,expectedGeneration,snapshotSha256:meta.snapshotSha256},createZoeBuildPrivateR2PublishBundleStore,async (expected:TanstackPublishArtifactReference)=>{
     const authorize=async()=>{
       need(await client.buildRun.findFirst({where:exact,select:{id:true}}));
@@ -174,6 +234,10 @@ export async function advanceHostedPublication(client:PrismaClient){
       return saved;
     };
     const saved=await authorize(),actorKey=await requireRunnerActorKey(s.ownerId);
+    // A failed database publication must not be rebuilt in the ordinary lane.
+    // Reconcile existing acknowledgments; an artifact reconstruction needs its
+    // own retained isolated verification proof, not a second migration.
+    need(!saved.databaseRequired);
     // Reuse Runner's original request identity; an expired result may be
     // rebuilt, but only a byte-identical, fully verified bundle can continue.
     const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));
@@ -218,7 +282,11 @@ export async function advanceHostedPublication(client:PrismaClient){
   // Inspect the actual wire discriminant, then use the canonical staging
   // validator for the full receipt before consuming the dependency handoff.
   await enterPhase("PRODUCTION_BUILD");
-  const execution=verifiedExecution(await executeTrustedProductionBuildAtRunner({actorKey,request:saved.request,requestId:operationId}));
+  const admitted=await readActiveHostedPublicationBuild(client,{...s,operationId,sourceVersion,snapshotSha256:meta.snapshotSha256});
+  need(admitted&&admitted.databaseRequired===saved.databaseRequired);
+  const execution=verifiedExecution(admitted.databaseRequired
+   ?await (await import("./hostedPublicationDatabaseBuild")).executeHostedPublicationDatabaseBuild(client,admitted)
+   :await executeTrustedProductionBuildAtRunner({actorKey,request:admitted.request,requestId:operationId}));
   const {receipt,ticket}=dependencyTicket(execution);
   await authorize();
   await enterPhase("ARTIFACT_STORAGE");

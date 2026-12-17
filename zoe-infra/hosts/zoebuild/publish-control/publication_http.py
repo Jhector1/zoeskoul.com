@@ -1,6 +1,8 @@
 """Shared bounded HTTP and subprocess transport; no development dispatch."""
 import base64
 import http.server
+from html import escape
+from html.parser import HTMLParser
 import threading
 import json
 import os
@@ -14,6 +16,73 @@ MAX_WORKERS=4
 MAX_REQUEST=app_http.MAX_FRAME
 ORIGIN_PROBE=object()
 
+# Server-owned presentation is separate from generated application source.
+# Do not buffer whole SSR responses, SSE, downloads or application API data.
+BRANDING_HEAD_LIMIT=65536
+BRANDING_SCRIPT='<script data-zoebuild-branding>(function(){var s=document.currentScript;if(s)s.remove();function mount(){if(!document.body||document.getElementById("zoebuild-hosted-branding"))return;var h=document.createElement("div");h.id="zoebuild-hosted-branding";h.style.cssText="position:fixed!important;bottom:12px!important;right:12px!important;z-index:2147483647!important;display:block!important;";var r=h.attachShadow({mode:"closed"});var a=document.createElement("a");a.href="https://build.zoeskoul.com";a.target="_blank";a.rel="noopener noreferrer";a.setAttribute("aria-label","Built with ZoeBuild (opens in a new tab)");a.style.cssText="display:inline-flex;align-items:center;gap:7px;padding:8px 12px;border:1px solid #404040;border-radius:7px;background:#171717;color:#fff;text-decoration:none;font:500 13px system-ui,sans-serif;box-shadow:0 2px 8px #0003;white-space:nowrap";var mark=document.createElement("span");mark.textContent="ZoeBuild";mark.style.cssText="font-weight:650;color:#fff";a.append(document.createTextNode("Built with "),mark);r.append(a);document.body.append(h);}function later(){requestAnimationFrame(function(){requestAnimationFrame(mount);});}if(document.readyState==="complete")later();else window.addEventListener("load",later,{once:true});})();</script>'.encode('ascii')
+
+class _BrandingHeadParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False);self.in_head=False;self.end=None;self.invalid=False;self.html=False;self.meta=[];self.title=False
+    def handle_starttag(self,tag,attrs):
+        if self.end is not None or self.title:return
+        if tag=='html':
+            if self.html:self.invalid=True
+            self.html=True
+        elif tag=='head':
+            if self.in_head or not self.html:self.invalid=True
+            else:self.in_head=True
+        elif self.in_head and tag=='title':self.title=True
+        elif self.in_head and tag=='meta':
+            names=[v.lower() for k,v in attrs if k in ('name','property') and isinstance(v,str)]
+            if any(v in ('og:image','og:image:url','og:image:secure_url','og:image:type','og:image:width','og:image:height','og:image:alt','twitter:image','twitter:image:src','twitter:image:alt','twitter:card') for v in names):
+                self.meta.append((self.getpos(),self.get_starttag_text()))
+        elif tag=='body' or self.in_head and tag in ('template','svg','math','noscript','textarea','iframe','xmp','plaintext','noembed','noframes'):
+            # Do not inject into ambiguous tokenizer/insertion contexts.
+            self.invalid=True
+    def handle_endtag(self,tag):
+        if self.title:
+            if tag=='title':self.title=False
+            return
+        if tag=='head' and self.in_head and not self.invalid and self.end is None:
+            self.end=self.getpos();self.in_head=False
+
+class BrandingHead:
+    def __init__(self,branding=True,image_url=None):self.pending=b'';self.done=False;self.parser=_BrandingHeadParser();self.parsed=0;self.branding=branding;self.image_url=image_url
+    def feed(self,part,final=False):
+        if self.done:return part
+        data=self.pending+part
+        # Latin-1 maps one character to one byte; never decode/re-encode the
+        # customer's UTF-8. Limit parsing and retain original streaming bytes.
+        prefix=data[:BRANDING_HEAD_LIMIT];p=self.parser
+        # Coalesce tiny upstream chunks to avoid repeatedly parsing an
+        # incomplete, arbitrarily long HTML token one byte at a time.
+        if not final and len(data)<BRANDING_HEAD_LIMIT and len(prefix)-self.parsed<1024 and b'</head>' not in prefix[max(0,self.parsed-6):].lower():
+            self.pending=data;return b''
+        try:p.feed(prefix[self.parsed:].decode('latin-1'));self.parsed=len(prefix)
+        except (ValueError,AssertionError):p.invalid=True
+        if p.end is not None and not p.invalid:
+            line,col=p.end;lines=prefix.split(b'\n');offset=sum(len(x)+1 for x in lines[:line-1])+col
+            if prefix[offset:offset+7].lower()==b'</head>':
+                insertion=BRANDING_SCRIPT if self.branding else b''
+                head=data[:offset]
+                if self.image_url is not None:
+                    # Only remove actual parsed metadata tags, never text in
+                    # scripts/comments. All offsets use the original bytes.
+                    spans=[]
+                    for (ml,mc),raw in p.meta:
+                        start=sum(len(x)+1 for x in lines[:ml-1])+mc;tag=raw.encode('latin-1')
+                        if start>=offset or head[start:start+len(tag)]!=tag:
+                            self.done=True;self.pending=b'';return data
+                        spans.append((start,start+len(tag)))
+                    for start,end in reversed(spans):head=head[:start]+head[end:]
+                    url=escape(self.image_url,quote=True)
+                    insertion+=f'<meta property="og:image" content="{url}"><meta name="twitter:image" content="{url}"><meta name="twitter:card" content="summary_large_image">'.encode('ascii')
+                self.done=True;self.pending=b'';return head+insertion+data[offset:]
+        if final or len(data)>=BRANDING_HEAD_LIMIT or p.invalid:
+            self.done=True;self.pending=b'';return data
+        self.pending=data;return b''
+
 class DomainRedirect:
     """Trusted result from the authenticated production hostname parser only."""
     def __init__(self,location):self.location=location
@@ -22,7 +91,7 @@ class Gateway(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, routes, fetch, lookup=None, guard=None, application_http=False, public_domain=None, host_parser=None, stream_fetch=None, websocket_fetch=None, request_host_parser=None):
+    def __init__(self, address, routes, fetch, lookup=None, guard=None, application_http=False, public_domain=None, host_parser=None, stream_fetch=None, websocket_fetch=None, request_host_parser=None, document_branding=None, document_social_image=None):
         runtime_core.require(not application_http or (lookup is not None and guard is not None), 'Application HTTP requires current committed authority')
         if public_domain is not None:
             runtime_core.require(application_http and address[0]=='127.0.0.1', 'HTTPS projection requires a private committed gateway')
@@ -35,6 +104,10 @@ class Gateway(http.server.ThreadingHTTPServer):
         self.stream_fetch=stream_fetch
         runtime_core.require(request_host_parser is None or (public_domain is not None and application_http and callable(request_host_parser)), "Authenticated host parser requires private production authority")
         self.request_host_parser=request_host_parser
+        runtime_core.require(document_branding is None or (stream_fetch is not None and callable(document_branding)), 'Branding requires committed streaming authority')
+        self.document_branding=document_branding
+        runtime_core.require(document_social_image is None or (stream_fetch is not None and callable(document_social_image)), "SEO requires committed streaming authority")
+        self.document_social_image=document_social_image
         self.host_parser=host_parser
         self.public_domain=public_domain
         self.application_http = application_http
@@ -232,12 +305,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.server.lookup(host)!=project or self.server.guard(host,project)!=before:raise PermissionError('APPLICATION_STREAM_REVOKED')
         channel=None;started=False
         try:
+            check();branding=bool(self.server.document_branding and self.server.document_branding(host,project,before))
+            image_path=self.server.document_social_image(host,project,before) if self.server.document_social_image and method in ('GET','HEAD') and frame['path'].split('?',1)[0]=='/' else None
+            image_url=frame['origin']+image_path if image_path is not None else None
+            if (branding or image_url) and method in ('GET','HEAD'):
+                # A cached unbranded document cannot bypass a renewed policy.
+                request_headers=dict(frame['headers'])
+                if image_url or 'text/html' in request_headers.get('accept','').lower() or request_headers.get('sec-fetch-dest')=='document':
+                    frame={**frame,'headers':[[k,v] for k,v in frame['headers'] if k not in ('if-none-match','if-modified-since')]}
             check();channel=self.server.stream_fetch(host,project,frame,before)
             if channel is None:self.send_error(404);return
             check();channel.send(frame)
             for part in app_http.stream_body(self.rfile,frame['length'],check):channel.send(base64.b64encode(part).decode('ascii'))
             check();channel.send(None)
             status,mime,location,headers=app_http.stream_response(channel.receive(),self.server.public_domain)
+            transformer=BrandingHead(branding,image_url) if (branding or image_url) and method=='GET' and status==200 and mime.split(';',1)[0].strip().lower()=='text/html' and not any(k=='content-disposition' for k,_ in headers) else None
+            if transformer is not None:headers=[[k,v] for k,v in headers if k not in ('etag','last-modified','accept-ranges','content-range')]
             check();self.protocol_version='HTTP/1.1';started=True
             self.send_response(status);self.send_header('Content-Type',mime);self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Connection','close')
@@ -252,8 +335,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if value is None:break
                 part=app_http.decode_bytes(value,app_http.STREAM_CHUNK);total+=len(part)
                 if no_body or not part or total>app_http.STREAM_RESPONSE:raise ValueError('APPLICATION_STREAM_RESPONSE_LIMIT')
-                self.wfile.write(('%x\r\n'%len(part)).encode()+part+b'\r\n');self.wfile.flush()
+                if transformer is not None:part=transformer.feed(part)
+                if part:self.wfile.write(('%x\r\n'%len(part)).encode()+part+b'\r\n');self.wfile.flush()
             check()
+            if transformer is not None:
+                part=transformer.feed(b'',final=True);check()
+                if part:self.wfile.write(('%x\r\n'%len(part)).encode()+part+b'\r\n');self.wfile.flush()
             if not no_body:self.wfile.write(b'0\r\n\r\n');self.wfile.flush()
         except Exception as e:
             # After response headers, abort without a terminal chunk: never

@@ -33,6 +33,9 @@ export type RemoteWebPreviewDescriptor = Readonly<{
      * control. Neither value is inferred from HTTP delivery or the HMR socket. */
     applicationRuntime?: "loading" | "hydrated" | "interactive";
     onRetry?: (() => void) | null;
+    /** Native preview admission is waiting, not a running application. */
+    waitingForCapacity?: true;
+    onCancelWaiting?: (() => void) | null;
     /** Optional explicit action label for the same preview control. */
     retryLabel?: string;
     /** Numeric-only browser diagnostics. No project, capability, URL, or user

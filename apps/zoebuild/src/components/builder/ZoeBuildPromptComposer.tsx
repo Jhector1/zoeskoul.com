@@ -22,6 +22,7 @@ import ZoeBillingActionLinks from "./ZoeBillingActionLinks";
 import MediaCreditReservationGuide,{type MediaCreditGuide} from "../../app/[locale]/billing/MediaCreditReservationGuide";
 import {formatCustomerCredits} from "../../app/[locale]/billing/customerCreditDisplay";
 import { syncZoeComposerLayout } from "./zoeComposerLayout";
+import {prepareZoePastedText,ZOE_PASTED_TEXT_INSTRUCTION} from "./zoePastedTextAttachment";
 import { shouldSubmitZoePromptOnEnter } from "@/lib/build/zoePromptEnterPolicy";
 import type { ZoeComposerRequestPhase } from "@/lib/build/zoeAssistantRequestControl";
 
@@ -97,6 +98,7 @@ export function ZoeBuildPromptComposer(props: {
 }) {
   const [value, setValue] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  const pastedTextFiles=useRef(new WeakSet<File>());
   const [busy, setBusy] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const requestActive = busy || Boolean(props.requestPhase);
@@ -328,7 +330,7 @@ export function ZoeBuildPromptComposer(props: {
 
     if (submitInFlightRef.current) return;
     if (props.requestPhase || props.promptLocked) return;
-    const prompt = value.trim();
+    const prompt = value.trim() || (files.some(file=>pastedTextFiles.current.has(file))?ZOE_PASTED_TEXT_INSTRUCTION:"");
     if (!prompt && files.length === 0) return;
     const submittedRevision = draftRevisionRef.current;
     const submittedValue = value;
@@ -394,6 +396,17 @@ export function ZoeBuildPromptComposer(props: {
         draftRevisionRef.current += 1;
         setValue(event.target.value);
       }}
+      onPaste={(event) => {
+        // The homepage still accepts only its existing multimodal inputs.
+        if(isHome||props.promptLocked||event.clipboardData.files.length)return;
+        const text=event.clipboardData.getData("text/plain");
+        const result=prepareZoePastedText(text,requestActive?0:ZOEBUILD_COMPOSER_MAX_MEDIA_FILES-files.length);
+        if(result.kind==="inline")return;
+        event.preventDefault();
+        if(result.kind==="blocked"){setPromptError(requestActive?"Finish the current request before attaching long pasted text. Your clipboard is unchanged.":result.message);return;}
+        pastedTextFiles.current.add(result.file);
+        addFiles([result.file]);
+      }}
       onKeyDown={(event) => {
         if (!shouldSubmitZoePromptOnEnter({
           key: event.key,
@@ -420,7 +433,7 @@ export function ZoeBuildPromptComposer(props: {
       ) : (
         <span className="zb-media-chip" key={`${file.name}-${file.size}-${index}`}>
           <span className="zb-media-chip-name" title={file.name}>
-            {file.type.startsWith("video/") ? "Video" : file.type.startsWith("audio/")?"Audio":"File"}: {file.name}
+            {pastedTextFiles.current.has(file)?"Pasted text":`${file.type.startsWith("video/")?"Video":file.type.startsWith("audio/")?"Audio":"File"}: ${file.name}`}
           </span>
           <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(index)}>
             ×

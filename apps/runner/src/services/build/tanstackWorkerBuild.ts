@@ -43,6 +43,7 @@ type VerificationRuntimePlan=Readonly<{
   scope:StandaloneVerificationExecutionScope;
   openRuntimeBinding(scope:StandaloneVerificationExecutionScope):Promise<StandaloneDatabaseSandbox>;
   apiChecks?:readonly StandalonePrivateApiCheck[];
+  capturePublicationBuild?:(receipt:import("@zoeskoul/build-executor-contracts").TanstackWorkerBuildExecutionResponseV1["result"])=>void;
   debugNext?:(observation:import("@zoeskoul/build-executor-contracts").BrowserDebugObservation)=>Promise<import("@zoeskoul/build-executor-contracts").BrowserDebugCommand>;
 }>;
 
@@ -93,7 +94,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
   const renderSmoke=!!verificationRuntime&&isStandaloneRenderSmokeChecks(request.browserChecks);
   if(verificationRuntime){
     const scope=verificationRuntime.scope;
-    if(verificationMigration||!general||!dependencyContext||(renderSmoke?!!verificationRuntime.debugNext:!request.browserChecks?.some(step=>step.op==="click"))||
+    if((verificationRuntime.capturePublicationBuild&&(!renderSmoke||request.sourceVersion<1||hasCandidateCommerceTransport(request.files)))||verificationMigration||!general||!dependencyContext||(renderSmoke?!!verificationRuntime.debugNext:!request.browserChecks?.some(step=>step.op==="click"))||
        !isStandaloneVerificationExecutionScope(scope)||scope.ownerKey!==ownerKey||scope.projectId!==request.buildProjectId||scope.sourceVersion!==request.sourceVersion||scope.snapshotSha256!==snapshotSha256)
       throw Error("APP_DATABASE_RUNTIME_ADMISSION_DENIED");
   }
@@ -254,6 +255,21 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       ...(verificationRuntime?{databaseRuntime:{...verificationRuntime,...(verificationRuntime.debugNext?{debug:true as const}:{})}}:{}),
       ...(dependencyContext ? {dependencies:{immutableImageId:dependencyContext.immutableImageId,...dependencyMount}} : {}),
     })) : undefined;
+    const attestRuntimeDependencies=async()=>{
+      let runtimeDependencies: import("@zoeskoul/build-executor-contracts").RuntimeDependencyReceiptV1 | undefined;
+    if (runtimeSmoke?.state === "passed" && dependencyContext && dependencyLease?.attestRuntimeTree) {
+      const tree = await dependencyLease.attestRuntimeTree();
+      if (!tree) throw new Error("Runtime dependency tree no longer matches its verified lease.");
+      const sourceHash = (name:string) => {
+        const f = request.files.filter(file => file.path === name);
+        if (f.length !== 1) throw new Error("Runtime dependency source identity missing.");
+        return createHash("sha256").update(f[0]!.content,"utf8").digest("hex");
+      };
+      runtimeDependencies = {...tree,layerKey:dependencyContext.key,runtimeImageId:dependencyContext.immutableImageId,
+        packageSha256:sourceHash("package.json"),lockSha256:sourceHash("pnpm-lock.yaml"),snapshotSha256,artifactSha256:artifact.sha256};
+    }
+      return runtimeDependencies;
+    };
     if(verificationRuntime?.debugNext){
       if(!runtimeSmoke?.debugClosed||runtimeSmoke.artifactSha256!==artifact.sha256)throw Error("APP_DATABASE_BROWSER_DEBUG_RECONCILIATION_REQUIRED");
       return {kind:"database-debug" as const,receipt:Object.freeze({state:"database-browser-debug-closed" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId:verificationRuntime.scope.attemptId,snapshotSha256,artifactSha256:artifact.sha256})};
@@ -272,6 +288,14 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
         throw new StandaloneRuntimeRelayFailure({artifactSha256:artifact.sha256,browserSha256:planSha256,code:"BROWSER_RELAY_FAILURE"});
       if(renderSmoke){
         if(runtimeSmoke?.state!=="passed"||runtimeSmoke.browserSmoke!=="passed"||runtimeSmoke.standaloneRenderSmoke!==true||runtimeSmoke.artifactSha256!==artifact.sha256||runtimeSmoke.homeStatus!==200||runtimeSmoke.healthStatus!==200||runtimeSmoke.verifiedClientAssets!==2||runtimeSmoke.functionalVerification!==undefined||runtimeSmoke.privateApiVerification!==undefined)throw Error("APP_DATABASE_RENDER_SMOKE_UNCONFIRMED");
+        if(verificationRuntime.capturePublicationBuild){
+          const runtimeDependencies=await attestRuntimeDependencies();
+          if(!runtimeDependencies)throw Error("APP_DATABASE_PUBLICATION_ARTIFACT_UNCONFIRMED");
+          // Project only actual passed smoke fields into the existing artifact
+          // contract. The distinct database receipt is still mandatory; the
+          // dispatcher alone can export after independent authority readback.
+          verificationRuntime.capturePublicationBuild({protocolVersion:request.protocolVersion,operation:"production-build",buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion,snapshotSha256,artifact,runtimeDependencies,runtimeSmoke:{state:runtimeSmoke.state,artifactSha256:runtimeSmoke.artifactSha256,homeStatus:runtimeSmoke.homeStatus,healthStatus:runtimeSmoke.healthStatus,verifiedClientAssets:runtimeSmoke.verifiedClientAssets,browserSmoke:runtimeSmoke.browserSmoke}});
+        }
         return {kind:"database-runtime" as const,receipt:Object.freeze({state:"database-runtime-smoke-verified-unpromoted" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId:verificationRuntime.scope.attemptId,snapshotSha256,artifactSha256:artifact.sha256,functionalVerification:null,smokeEvidence:standaloneRenderSmokeEvidence()})};
       }
       if(runtimeSmoke?.state!=="passed"||runtimeSmoke.browserSmoke!=="passed"||!runtimeSmoke.functionalVerification||!("stepsPassed" in runtimeSmoke.functionalVerification)||runtimeSmoke.functionalVerification.stepsPassed!==request.browserChecks?.length||runtimeSmoke.functionalVerification.planSha256!==planSha256||runtimeSmoke.artifactSha256!==artifact.sha256)
@@ -280,18 +304,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
         throw Error("APP_DATABASE_API_VERIFICATION_FAILED");
       return {kind:"database-runtime" as const,receipt:Object.freeze({state:"database-runtime-browser-verified-unpromoted" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId:verificationRuntime.scope.attemptId,snapshotSha256,artifactSha256:artifact.sha256,functionalVerification:runtimeSmoke.functionalVerification})};
     }
-    let runtimeDependencies: import("@zoeskoul/build-executor-contracts").RuntimeDependencyReceiptV1 | undefined;
-    if (runtimeSmoke?.state === "passed" && dependencyContext && dependencyLease?.attestRuntimeTree) {
-      const tree = await dependencyLease.attestRuntimeTree();
-      if (!tree) throw new Error("Runtime dependency tree no longer matches its verified lease.");
-      const sourceHash = (name:string) => {
-        const f = request.files.filter(file => file.path === name);
-        if (f.length !== 1) throw new Error("Runtime dependency source identity missing.");
-        return createHash("sha256").update(f[0]!.content,"utf8").digest("hex");
-      };
-      runtimeDependencies = {...tree,layerKey:dependencyContext.key,runtimeImageId:dependencyContext.immutableImageId,
-        packageSha256:sourceHash("package.json"),lockSha256:sourceHash("pnpm-lock.yaml"),snapshotSha256,artifactSha256:artifact.sha256};
-    }
+    const runtimeDependencies=await attestRuntimeDependencies();
     return {kind:"build" as const,receipt:{ protocolVersion: request.protocolVersion, operation: "production-build" as const,
       buildProjectId: request.buildProjectId, sourceVersion: request.sourceVersion,
       snapshotSha256, artifact, ...(runtimeSmoke ? {runtimeSmoke} : {}),
@@ -357,6 +370,16 @@ export async function executeTanstackWorkerVerificationRuntime(request:Productio
  const result=await executeTanstackWorkerBuildCore(request,true,ownerKey,reportProgress,undefined,plan,undefined,hasCandidateCommerceTransport(request.files)?plan.scope.attemptId:undefined);
  if(result.kind!=="database-runtime")throw Error("Missing database runtime verification result.");
  return result.receipt;
+}
+
+/** This private entry point never returns a dependency ticket. The caller
+ * must finish the authority's exact runtime journal before exporting. */
+export async function executeTanstackWorkerPublicationRuntime(request:ProductionBuildJobRequestV1,ownerKey:string,plan:VerificationRuntimePlan,reportProgress?:(stage:string,browserStep?:import("@zoeskoul/build-executor-contracts").BrowserProgressStep)=>void){
+ const capture:{build?:import("@zoeskoul/build-executor-contracts").TanstackWorkerBuildExecutionResponseV1["result"]}={};
+ const receipt=await executeTanstackWorkerVerificationRuntime(request,ownerKey,{...plan,capturePublicationBuild:value=>{capture.build=value;}},reportProgress);
+ const build=capture.build;
+ if(!build||receipt.state!=="database-runtime-smoke-verified-unpromoted")throw Error("APP_DATABASE_PUBLICATION_ARTIFACT_UNCONFIRMED");
+ return {receipt,build};
 }
 
 /** Exact scoped, signed full compilation; no database binding or runtime. */

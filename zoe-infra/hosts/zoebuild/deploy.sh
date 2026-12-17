@@ -8,6 +8,11 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/release_build.py" "$@"
     ;;
+  preview-resource-preflight|preview-resource-self-test)
+    ACTION="${1#preview-resource-}"
+    shift
+    exec python3 -B "$HERE/production/deployment/preview_resource_preflight.py" "$ACTION" "$@"
+    ;;
   hosting-resource-preflight)
     shift
     exec python3 -B "$HERE/production/deployment/hosting_upgrade.py" resource-preflight "$@"
@@ -102,6 +107,7 @@ case "${1:-}" in
     ;;
   deployment-self-test)
     test "$#" -eq 1
+    python3 -B "$HERE/production/deployment/preview_resource_preflight.py" self-test
     exec python3 -B "$HERE/production/deployment/deploy.py" self-test
     ;;
   release-build-self-test)

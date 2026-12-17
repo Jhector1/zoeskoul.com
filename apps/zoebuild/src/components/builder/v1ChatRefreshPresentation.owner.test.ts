@@ -19,7 +19,10 @@ describe("V1 chat refresh presentation", () => {
     expect(message).toContain('data-chat-role="assistant"');
   });
   it("shares a skeleton and uses restrained elevation in the editor", () => {
-    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain("waitingForPreview ? <span className={revealStyles.spinner}");
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('waitingForPreview ? <><strong>Preparing preview…</strong>');
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('role="progressbar" aria-label="Preparing preview"');
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).not.toContain('aria-valuenow');
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).not.toContain('revealStyles.spinner');
     expect(read("./ZoeBuildPromptComposer.module.css")).toMatch(/\.editorComposer \.composerRow\s*\{[^}]*box-shadow: var\(--zb-shadow-raised\)/);
     expect(read("../../app/globals.css")).toContain(".zb-project-chat-loading");
   });

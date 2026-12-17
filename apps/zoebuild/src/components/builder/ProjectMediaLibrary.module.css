@@ -105,3 +105,16 @@
 @container (max-width:280px) {.selectableRow {grid-template-columns:20px minmax(0,1fr) auto;}}
 
 .archiveForm { display: inline-flex; margin: 0; }
+
+/* Compact upload notification; progress never changes the height of Files. */
+.uploadToast {position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));z-index:70;box-sizing:border-box;width:min(340px,calc(100vw - 32px));display:grid;gap:8px;padding:10px 12px;border:1px solid var(--zb-border);border-radius:var(--zb-radius);background:var(--zb-bg,Canvas);color:var(--zb-text,CanvasText);box-shadow:var(--zb-shadow-dialog);font:inherit;font-size:12px;}
+.uploadToastHeader {display:flex;align-items:center;gap:8px;min-width:0;}
+.uploadToastIcon {display:grid;place-items:center;width:24px;height:24px;flex:none;color:#16834a;}
+.uploadToastText {flex:1;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere;}
+.uploadToastText strong {font-weight:600;line-height:1.35;}
+.uploadToastText span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--zb-muted);font-size:11px;}
+.uploadToast progress {display:block;width:100%;height:4px;accent-color:#16834a;}
+.uploadToastActions {display:flex;justify-content:flex-end;gap:6px;}
+
+.uploadToast[data-state="error"] .uploadToastIcon {color:#b91c1c;}
+:global(.dark) .uploadToast[data-state="error"] .uploadToastIcon {color:#fca5a5;}

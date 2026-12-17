@@ -12,7 +12,9 @@ import {
 const PATH = /^\/build\/previews\/(preview_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/development-hmr\/ws$/i;
 const MAX_CLIENT_BYTES = 4096;
 const MAX_CONNECTIONS = 32;
-const MAX_PER_PREVIEW = 2;
+// Up to four editors, each with a live and a rotating one-use connection.
+// Keep the existing global hard limit; no unauthenticated relay capacity.
+const MAX_PER_PREVIEW = 8;
 const HEARTBEAT_MS = 20_000;
 
 function deny(socket: Duplex, status: number) {

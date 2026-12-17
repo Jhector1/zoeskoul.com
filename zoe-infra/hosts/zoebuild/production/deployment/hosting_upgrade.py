@@ -126,6 +126,8 @@ for project,entry in sorted(cfg['projects'].items()):
         grant_path=root/'runtime-grants'/'route.json'
         if os.path.lexists(grant_path):
             raw=state.read_private(routes.grants.directory(root,False)/'route.json')
+            require('showZoeBuildBranding' not in raw,'RETAINED_BRANDING_HANDOFF_REVIEW_REQUIRED')
+            require('socialImagePath' not in raw,'RETAINED_SEO_HANDOFF_REVIEW_REQUIRED')
             if raw.get('customHostnames') or 'redirectCustomHostname' in raw:
                 g=routes.read(root,entry)
                 require(bool(g['customHostnames']),'RETAINED_CUSTOM_ROUTE_SCOPE')

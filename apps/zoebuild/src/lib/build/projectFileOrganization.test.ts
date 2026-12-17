@@ -191,3 +191,35 @@ it("moves folder and descendants to one reversible group without touching previo
  expect(restored).toEqual({action:"restoreFolder",folderId:folder.id,trashedAt:null});
  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenLastCalledWith({where:{...scope,visibility:"private",state:"ready",kind:{in:["image","video","file"]},folderTrashId:folder.id,trashedAt:new Date(result.trashedAt)},data:{folderTrashId:null,trashedAt:null}});
 });
+
+
+describe("library-only image replacement",()=>{
+ const source={id:assetId,mimeType:"image/jpeg",folderId,displayName:"Logo.jpg"},replacement={id:"asset_abcdefghij",mimeType:"image/png",folderId,displayName:"New.png"};
+ const replace={action:"replaceLibraryImage",sourceAssetId:source.id,replacementAssetId:replacement.id,sourceExpected:{folderId,displayName:source.displayName},replacementExpected:{folderId,displayName:replacement.displayName}} as const;
+ const setup=()=>{f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(source).mockResolvedValueOnce(replacement).mockResolvedValueOnce(null);};
+ it("swaps only active library metadata in one serializable transaction without source links",async()=>{
+  setup();const result=await organizeOwnedProjectFile(scope,replace);
+  expect(result).toMatchObject({action:replace.action,sourceAssetId:source.id,replacementAssetId:replacement.id,organization:{folderId,displayName:"Logo.png"},trashedAt:expect.any(String)});
+  expect(f.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function),{isolationLevel:"Serializable"});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(1,{where:{...scope,visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null,id:replacement.id,folderId,displayName:"New.png"},data:{folderId,displayName:"Logo.png"}});
+  expect(f.tx.buildMediaAsset.updateMany).toHaveBeenNthCalledWith(2,{where:{...scope,visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null,id:source.id,folderId,displayName:"Logo.jpg"},data:{trashedAt:expect.any(Date)}});
+ });
+ it("rejects same IDs, scope injection and cross-folder swaps",()=>{
+  expect(parseFileOrganizationCommand({...replace,replacementAssetId:source.id})).toBeNull();
+  expect(parseFileOrganizationCommand({...replace,ownerId:"other"})).toBeNull();
+  expect(parseFileOrganizationCommand({...replace,replacementExpected:{folderId:otherFolder,displayName:"New.png"}})).toBeNull();
+ });
+ it("rejects missing, stale and duplicate active names before metadata writes",async()=>{
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(replacement);
+  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:404});
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce({...source,displayName:"Changed.jpg"}).mockResolvedValueOnce(replacement);
+  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:409});
+  f.tx.buildMediaAsset.findFirst.mockResolvedValueOnce(source).mockResolvedValueOnce(replacement).mockResolvedValueOnce({id:"duplicate"});
+  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:409});
+  expect(f.tx.buildMediaAsset.updateMany).not.toHaveBeenCalled();
+ });
+ it("rejects a raced source retirement, relying on the existing transaction rollback",async()=>{
+  setup();f.tx.buildMediaAsset.updateMany.mockResolvedValueOnce({count:1}).mockResolvedValueOnce({count:0});
+  await expect(organizeOwnedProjectFile(scope,replace)).rejects.toMatchObject({status:409});
+ });
+});

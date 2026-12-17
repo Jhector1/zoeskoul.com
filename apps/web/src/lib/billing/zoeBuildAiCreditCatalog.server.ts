@@ -2,7 +2,7 @@ import "server-only";
 import {prisma} from "@/lib/prisma";
 import {getStripe} from "@/lib/stripe";
 import {verifyBuilderLivePlatformDatabase} from "./builderPlatformDatabaseIdentity";
-import {retrieveReviewedLiveCreditPrice} from "./zoeBuildAiCreditLivePrice.server";
+import {listReviewedLiveCreditPrices,retrieveReviewedLiveCreditPrice} from "./zoeBuildAiCreditLivePrice.server";
 import {publishPolicyRevision,type PolicyRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import {CREDIT_TOPUP_PRODUCT,parseCreditCatalogPolicy,publicCreditPack,sameCreditPackTerms,type CreditCatalogPolicy} from "./zoeBuildAiCreditCatalogPolicy";
 import {approvedZoeBuildCreditPacks,type ApprovedZoeBuildCreditPack,type CreditFundingMode} from "./zoeBuildAiCreditStripeFunding";
@@ -45,4 +45,11 @@ export async function publishCreditCatalog(input:{expectedRevisionId:string|null
     if(price.unit_amount!==pack.amountUsdMinor)throw Error("AI_CREDIT_PRICE_REVIEW_FAILED");
   }
   return publishPolicyRevision({client:prisma,...input,configuration},CREDIT_TOPUP_PRODUCT,parseCreditCatalogPolicy);
+}
+
+/** Admin-only caller must authorize the request; verify platform identity here too. */
+export async function discoverLiveCreditPrices(){
+  if(!await verifyBuilderLivePlatformDatabase(prisma))throw Error("AI_CREDIT_PLATFORM_DATABASE_NOT_VERIFIED");
+  if(!liveCreditProviderConfigured())throw Error("AI_CREDIT_PROVIDER_NOT_READY");
+  return listReviewedLiveCreditPrices(getStripe(),process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID);
 }

@@ -135,8 +135,9 @@ installs or remove existing resources to satisfy a preflight.
 
 ### Current source versus retained renewal archive
 
-The canonical source manifest pins the reviewed Python 3.10 loopback reuse-port
-correction. `deploy.sh hosting-bundle --output /absolute/path/current.tar.gz`
+The canonical source manifest pins the current candidate controller, including
+the branding-aware gateway. The earlier Python 3.10 loopback reuse-port
+correction is preserved as immutable historical recovery evidence. `deploy.sh hosting-bundle --output /absolute/path/current.tar.gz`
 packages this current closure. It does not install it or rebind a live service.
 Do not substitute its digest into an already approved retained renewal policy.
 
@@ -151,8 +152,8 @@ bash zoe-infra/hosts/zoebuild/deploy.sh hosting-bundle \
   --output /absolute/path/retained.tar.gz
 ```
 
-This offline path verifies the exact gateway-only delta and every other current
-controller pin; it rejects a reconstructed archive unless its digest equals the
+This offline path restores the exact historical recovered manifest and verifies
+every historical controller pin before reversing the reviewed gateway-only delta; it rejects a reconstructed archive unless its digest equals the
 already authorized historical digest. If that check fails, recover the original
 archive from reviewed release evidence instead. The existing
 `ZOEBUILD_RETAINED_HOSTING_BUNDLE` verification and retained controller, worker,

@@ -181,8 +181,8 @@ def credit_price_review(expected_host,expected_cluster,product_id,price_id,cents
 TOPUP_REVISION=re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 CREDIT_REVIEW_FIELDS={'stripeLivePrice','merchantProcessingFees','paymentMethodsAndTaxes','refundsDisputesReconciliation','requiredMeteringAndResultRecovery','alertsAuditAndIncidentResponse'}
 
-def live_credit_catalog(cluster,revision):
-    require(isinstance(revision,str) and TOPUP_REVISION.fullmatch(revision),'LIVE_CREDIT_CATALOG_REVISION_FORMAT')
+def credit_catalog_rows(cluster):
+    require(isinstance(cluster,str) and re.fullmatch(r'[1-9][0-9]{0,19}',cluster),'CATALOG_CLUSTER_PIN')
     sql='''BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='3s';
 SELECT json_build_object('db',current_database(),'system_id',(SELECT system_identifier::text FROM pg_control_system()),'major',current_setting('server_version_num')::int/10000,'read_only',current_setting('transaction_read_only'),'primary',NOT pg_is_in_recovery());
@@ -192,7 +192,11 @@ ROLLBACK;'''
     require(len(lines)==2,'LIVE_CREDIT_CATALOG_SQL_OUTPUT')
     ident,rows=map(json.loads,lines)
     require(ident=={'db':'zoeskoul','system_id':cluster,'major':17,'read_only':'on','primary':True},'LIVE_CREDIT_CATALOG_DB_IDENTITY')
-    return reviewed_credit_head(rows,revision)
+    return rows
+
+def live_credit_catalog(cluster,revision):
+    require(isinstance(revision,str) and TOPUP_REVISION.fullmatch(revision),'LIVE_CREDIT_CATALOG_REVISION_FORMAT')
+    return reviewed_credit_head(credit_catalog_rows(cluster),revision)
 
 def reviewed_credit_head(rows,revision):
     # The canonical Admin publisher validates economics, conversion and review
@@ -213,10 +217,8 @@ def reviewed_credit_head(rows,revision):
         seen.add(p['priceId'])
     return cfg
 
-def live_credit_funding_review(cluster,settings,env):
-    from activation import shared_web_funding_mode
-    require(shared_web_funding_mode(settings)=='live','LIVE_CREDIT_FUNDING_SCOPE')
-    revision=settings['credit_funding']['topup_revision_id'];product_id=settings['credit_product_id']
+def verify_live_credit_funding(cluster,revision,product_id,env):
+    require(isinstance(product_id,str) and re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',product_id),'LIVE_CREDIT_PRODUCT_FORMAT')
     require(env.get('NODE_ENV')=='production' and KEY.fullmatch(env.get('LEARNOIR_STRIPE_SECRET_KEY','')) and customer_readiness(env)['stripe_webhook_configured'],'LIVE_CREDIT_PROVIDER_NOT_CONFIGURED')
     require(env.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID','') in ('',product_id),'LIVE_CREDIT_PRODUCT_DRIFT')
     cfg=live_credit_catalog(cluster,revision)
@@ -224,8 +226,39 @@ def live_credit_funding_review(cluster,settings,env):
     for pack in cfg['packs']:
         verify_credit_price(product,retrieve('prices/'+pack['priceId']),product_id,pack['priceId'],pack['amountUsdMinor'])
     require(live_credit_catalog(cluster,revision)==cfg,'LIVE_CREDIT_CATALOG_CHANGED_DURING_REVIEW')
-    # Stable proof for stage/prepare parity; never emit secret values or review refs.
     return {'revision_id':revision,'pack_count':len(cfg['packs']),'stripe_live_prices_verified':True}
+
+
+def live_credit_funding_review(cluster,settings,env):
+    from activation import shared_web_funding_mode
+    require(shared_web_funding_mode(settings)=='live','LIVE_CREDIT_FUNDING_SCOPE')
+    return verify_live_credit_funding(cluster,settings['credit_funding']['topup_revision_id'],settings['credit_product_id'],env)
+
+
+def credit_funding_preflight(expected_host,cluster,product_id):
+    # Discover only the current immutable Admin-owned head; staging still
+    # requires the explicitly pinned revision and reviewed policy.
+    require(os.geteuid()==0 and socket.gethostname()==expected_host,'CREDIT_REVIEW_HOST_IDENTITY')
+    require(re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',product_id),'LIVE_CREDIT_PRODUCT_FORMAT')
+    rows=credit_catalog_rows(cluster)
+    require(isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict),'LIVE_CREDIT_CATALOG_MISSING')
+    revision=rows[0].get('id');require(isinstance(revision,str) and TOPUP_REVISION.fullmatch(revision),'LIVE_CREDIT_CATALOG_REVISION_FORMAT')
+    reviewed_credit_head(rows,revision)
+    def shared_web():
+        found=json.loads(out(D+['container','inspect',NAMES[2]]));require(isinstance(found,list) and len(found)==1,'CREDIT_REVIEW_WEB_CARDINALITY')
+        row=found[0];require(row['Name']=='/'+NAMES[2] and row['State']['Running'] is True and not any(row['State'].get(k) for k in ('Restarting','Paused','OOMKilled')),'CREDIT_REVIEW_WEB_IDENTITY')
+        env={}
+        for line in row['Config']['Env']:
+            k,sep,v=line.partition('=');require(sep and k not in env,'CREDIT_REVIEW_WEB_ENV_SCOPE');env[k]=v
+        return row,env
+    row,env=shared_web();proof=verify_live_credit_funding(cluster,revision,product_id,env)
+    after,after_env=shared_web()
+    require(after['Id']==row['Id'] and after['State']['StartedAt']==row['State']['StartedAt'] and after_env==env,'CREDIT_REVIEW_WEB_CHANGED')
+    require(credit_catalog_rows(cluster)==rows,'LIVE_CREDIT_CATALOG_CHANGED_DURING_REVIEW')
+    report={**proof,'funding_mode':customer_readiness(env)['credit_funding_mode'],'product_configured':env.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID')==product_id,'webhook_configured':True,'activation_authorized':False}
+    print('CREDIT_FUNDING_PREFLIGHT='+json.dumps(report,sort_keys=True),flush=True)
+    print('CREDIT_FUNDING_PREFLIGHT=PASS NO_PROVIDER_WRITES=YES NO_COMMERCIAL_APPROVAL=YES',flush=True)
+    return report
 
 
 def live_credit_funding_selftest():
@@ -256,8 +289,30 @@ def live_credit_funding_selftest():
     with patch(__name__+'.live_credit_catalog',side_effect=[cfg,{**cfg,'packs':[]}]),patch(__name__+'.stripe_reader',return_value=get):reject(lambda:live_credit_funding_review('123',settings,env))
     print('LIVE_CREDIT_FUNDING_REVIEW_SELF_TEST=PASS (immutable head, six review fields, exact provider reads, head drift; mocked DB and Stripe)')
 
+def credit_funding_preflight_selftest():
+    from unittest.mock import patch
+    import contextlib,io,copy
+    rev='12345678-1234-4123-8123-123456789abc';product='prod_fixture123';price='price_fixture123'
+    pack={'priceId':price,'amountUsdMinor':500,'creditUnits':'500000','processorFeeUpperBoundUsdNano':'750000000','evidenceRefs':{k:'review/'+k for k in CREDIT_REVIEW_FIELDS}}
+    rows=[{'id':rev,'published':True,'configuration':{'schemaVersion':1,'conversionVersionId':'zoebuild-v12j25-owner-approved-v1','packs':[pack]}}]
+    row={'Name':'/'+NAMES[2],'Id':'fixture','State':{'Running':True,'StartedAt':'fixture'},'Config':{'Env':['NODE_ENV=production','LEARNOIR_STRIPE_SECRET_KEY=sk_live_fixture','STRIPE_WEBHOOK_SECRET=whsec_fixture_secret','ZOEBUILD_AI_CREDIT_FUNDING_MODE=off']}}
+    expected={'revision_id':rev,'pack_count':1,'stripe_live_prices_verified':True}
+    def run(catalog,containers):
+        with patch(__name__+'.os.geteuid',return_value=0),patch(__name__+'.socket.gethostname',return_value='web'),patch(__name__+'.credit_catalog_rows',side_effect=catalog),patch(__name__+'.out',side_effect=[json.dumps([x]) for x in containers]),patch(__name__+'.verify_live_credit_funding',return_value=expected) as verify,contextlib.redirect_stdout(io.StringIO()) as cap:
+            result=credit_funding_preflight('web','123',product);assert verify.call_count==1
+            assert 'sk_live_fixture' not in cap.getvalue() and price not in cap.getvalue()
+            return result
+    assert run([rows,rows],[row,row])=={**expected,'funding_mode':'off','product_configured':False,'webhook_configured':True,'activation_authorized':False}
+    drift=copy.deepcopy(row);drift['Id']='replacement'
+    for catalogue,containers in (([[]],[]),([rows,[]],[row,row]),([rows],[row,drift])):
+        try:run(catalogue,containers)
+        except RuntimeError:pass
+        else:raise AssertionError('CREDIT_PREFLIGHT_NEGATIVE_ACCEPTED')
+    print('CREDIT_FUNDING_PREFLIGHT_SELF_TEST=PASS (active head, exact live review reuse, container drift, redaction; mocked host)')
+
 def selftest():
     live_credit_funding_selftest()
+    credit_funding_preflight_selftest()
     valid={'NODE_ENV':'production','ZOEBUILD_V1_LIVE_REVISION_ID':'a'*64,'LEARNOIR_STRIPE_SECRET_KEY':'sk_live_fixture'}
     assert classify(valid)['stripe_key_mode']=='live-format'
     assert classify(valid)['revision_state']=='valid-format'
@@ -325,6 +380,7 @@ def selftest():
 if __name__=='__main__':
     try:
         if len(sys.argv)==7 and sys.argv[1]=='credit-price-review':credit_price_review(*sys.argv[2:])
+        elif len(sys.argv)==5 and sys.argv[1]=='credit-funding-preflight':credit_funding_preflight(*sys.argv[2:])
         elif len(sys.argv)==3 and sys.argv[1]=='runner-thumbnails':runner_inventory(sys.argv[2])
         else:inventory(*sys.argv[1:],customer_detail=True)
     except (RuntimeError,subprocess.SubprocessError,OSError,ValueError,KeyError,TypeError,IndexError) as e:

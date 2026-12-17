@@ -58,18 +58,32 @@ def retained_equal(expected,observed,auth,auth_sha):
 
 ROUTE_IDENTITY_FIELDS=frozenset(('operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname'))
 CUSTOM_IDENTITY_FIELDS=frozenset(('customHostnames','redirectCustomHostname'))
+BRANDING_IDENTITY_FIELDS=frozenset(('showZoeBuildBranding',))
+SEO_IDENTITY_FIELDS=frozenset(('socialImagePath',))
 CUSTOM_HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z')
 
 
 def route_identity_fields(identity):
-    need(isinstance(identity,dict) and set(identity) in (ROUTE_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS),'ROUTINE_RETAINED_IDENTITY_FORMAT')
+    need(isinstance(identity,dict) and set(identity) in (ROUTE_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|BRANDING_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|SEO_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|BRANDING_IDENTITY_FIELDS|SEO_IDENTITY_FIELDS),'ROUTINE_RETAINED_IDENTITY_FORMAT')
+    branding='showZoeBuildBranding' in identity;seo='socialImagePath' in identity
+    if seo:
+        value=identity['socialImagePath'];need(isinstance(value,str) and len(value)<=512 and '..' not in value and re.fullmatch(r'/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif)',value,re.I|re.ASCII),'RENEWAL_SOCIAL_IMAGE_PATH')
+    if branding:need(type(identity['showZoeBuildBranding']) is bool,'RENEWAL_BRANDING_POLICY')
     if 'customHostnames' not in identity:return []
     hosts=identity['customHostnames'];redirect=identity['redirectCustomHostname']
-    need(isinstance(hosts,list) and 1<=len(hosts)<=2 and all(isinstance(h,str) and len(h)<=253 and CUSTOM_HOST.fullmatch(h) and not any(x.startswith('xn--') for x in h.split('.')) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in hosts) and hosts==sorted(set(hosts)),'RENEWAL_CUSTOM_HOSTS')
+    need(isinstance(hosts,list) and (0 if branding or seo else 1)<=len(hosts)<=2 and all(isinstance(h,str) and len(h)<=253 and CUSTOM_HOST.fullmatch(h) and not any(x.startswith('xn--') for x in h.split('.')) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in hosts) and hosts==sorted(set(hosts)),'RENEWAL_CUSTOM_HOSTS')
     if len(hosts)==2:
         a,b=hosts;need((a=='www.'+b and not b.startswith('www.')) or (b=='www.'+a and not a.startswith('www.')),'RENEWAL_CUSTOM_PAIR')
     need(redirect is None or len(hosts)==2 and redirect in hosts,'RENEWAL_CUSTOM_REDIRECT')
-    return [hosts,redirect]
+    if seo:return [hosts,redirect,identity.get('showZoeBuildBranding'),['seo-image-v1',identity['socialImagePath']]]
+    return [hosts,redirect,identity['showZoeBuildBranding']] if branding else [hosts,redirect]
+
+DATABASE_COVERAGE_FIELDS=('projectId','operationId','sourceOperationId','fence','deploymentId','sourceVersion','artifactHash','objectSha256','snapshotSha256','activationToken','resourceId','allocationId','database','clusterSystemId','ownerId','hostname')
+def database_coverage(grants):
+    # Input from canonical runtime-grant reader only; no credentials or times.
+    need(isinstance(grants,list) and len(grants)<=16 and all(isinstance(g,dict) and g.get('phase')=='committed' and all(k in g and g[k] is not None for k in DATABASE_COVERAGE_FIELDS) for g in grants),'RENEWAL_DATABASE_COVERAGE_SCOPE')
+    need(len({g['projectId'] for g in grants})==len(grants),'RENEWAL_DATABASE_COVERAGE_DUPLICATE')
+    return sha(canonical([[g[k] for k in DATABASE_COVERAGE_FIELDS] for g in sorted(grants,key=lambda g:g['projectId'])]))
 
 # Read the *actual* canonical route grant with the retained gateway's parser.
 # No Docker operation, no writes, no lease extension, no credential output.
@@ -82,10 +96,38 @@ result={}
 for project,identity in sorted(expected.items()):
  entry=cfg['projects'][project];require(not entry['databaseRequired'],'RENEWAL_CONTROL_DATABASE_SCOPE')
  _,_,root=r.roots(p.pw_dir,project);grant=g.read(root,entry)
- require(all(grant[k]==v for k,v in identity.items() if k not in ('customHostnames','redirectCustomHostname')) and grant['projectId']==project and sorted(grant['customHostnames'])==identity.get('customHostnames',[]) and grant.get('redirectCustomHostname')==identity.get('redirectCustomHostname'),'RENEWAL_CONTROL_GRANT_IDENTITY')
+ require(all(grant[k]==v for k,v in identity.items() if k not in ('customHostnames','redirectCustomHostname','showZoeBuildBranding','socialImagePath')) and grant['projectId']==project and sorted(grant['customHostnames'])==identity.get('customHostnames',[]) and grant.get('redirectCustomHostname')==identity.get('redirectCustomHostname') and ('showZoeBuildBranding' in grant)==('showZoeBuildBranding' in identity) and grant.get('showZoeBuildBranding')==identity.get('showZoeBuildBranding') and ('socialImagePath' in grant)==('socialImagePath' in identity) and grant.get('socialImagePath')==identity.get('socialImagePath'),'RENEWAL_CONTROL_GRANT_IDENTITY')
  result[project]={'issuedAtMs':grant['issuedAtMs'],'expiresAtMs':grant['expiresAtMs']}
 print(json.dumps(result,separators=(',',':')))
 '''
+
+# Read-only DB counterpart. The caller must obtain the expected project set
+# from the independently verified retained inventory, not from Web health.
+# Existing maintenance gates still reject DB selections until coordinated use.
+DATABASE_GRANT_READ=r'''import sys,json,hashlib
+sys.path.insert(0,sys.argv[1])
+import production_runtime as r,production_runtime_grants as g,production_route_grants as routes
+from fenced_state import require
+cfg,p=r.guard();expected=json.loads(sys.argv[2]);fields=json.loads(sys.argv[3]);rows=[];times={}
+require(isinstance(expected,list) and 0<len(expected)<=16 and expected==sorted(set(expected)),'RENEWAL_DATABASE_PROJECT_SET')
+require(set(expected)=={k for k,e in cfg['projects'].items() if e['databaseRequired']},'RENEWAL_DATABASE_PROJECT_DRIFT')
+for project in expected:
+ entry=cfg['projects'][project];_,_,root=r.roots(p.pw_dir,project);grant=g.read(root,entry);route=routes.read(root,entry)
+ require(grant['phase']=='committed' and route['databaseRequired'] is True and grant['activationToken']==route['activatedAt'] and all(grant[k]==route[k] for k in ('projectId','ownerId','hostname','operationId','fence','deploymentId','sourceVersion','artifactHash','objectSha256','snapshotSha256')),'RENEWAL_DATABASE_ROUTE_BINDING')
+ require(g.source_binding(grant)==g.retained_binding(root,entry),'RENEWAL_DATABASE_RETAINED_BINDING')
+ rows.append([grant[k] for k in fields]);times[project]={'issuedAtMs':grant['issuedAtMs'],'expiresAtMs':grant['expiresAtMs']}
+print(json.dumps({'count':len(rows),'sha256':hashlib.sha256(json.dumps(rows,separators=(',',':')).encode()).hexdigest(),'times':times},separators=(',',':')))
+'''
+
+def database_grant_proof(p,code,projects):
+    need(isinstance(projects,list) and 0<len(projects)<=16 and all(isinstance(k,str) and re.fullmatch('[A-Za-z0-9_-]{4,128}',k) for k in projects) and projects==sorted(set(projects)),'RENEWAL_DATABASE_PROJECT_SET')
+    args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',DATABASE_GRANT_READ,str(code),json.dumps(projects,separators=(',',':')),json.dumps(DATABASE_COVERAGE_FIELDS)]
+    raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+    need(len(raw)<=16384,'RENEWAL_DATABASE_PROOF_SIZE');value=json.loads(raw)
+    need(isinstance(value,dict) and set(value)=={'count','sha256','times'} and type(value['count']) is int and value['count']==len(projects) and isinstance(value['sha256'],str) and re.fullmatch('[a-f0-9]{64}',value['sha256']) and isinstance(value['times'],dict) and set(value['times'])==set(projects),'RENEWAL_DATABASE_PROOF_SHAPE')
+    now=time.time_ns()//1000000
+    need(all(isinstance(v,dict) and set(v)=={'issuedAtMs','expiresAtMs'} and type(v['issuedAtMs']) is int and type(v['expiresAtMs']) is int and v['expiresAtMs']-v['issuedAtMs']==10000 and v['expiresAtMs']>now+2000 for v in value['times'].values()),'RENEWAL_DATABASE_PROOF_WINDOW')
+    return value
 
 def grant_times(p,code,expected):
     for identity in expected.values():route_identity_fields(identity)

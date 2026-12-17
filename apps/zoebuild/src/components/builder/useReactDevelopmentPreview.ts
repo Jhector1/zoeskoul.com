@@ -5,6 +5,7 @@ import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
+import { externalPreviewOpenAction } from "@/lib/build/reactPreviewExternalTab";
 import { registeredTanstackPreviewRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
 import { developmentCapacityFailure, developmentFailureRequestId } from "@/lib/build/reactPreviewDevelopmentFailure";
 import { requestSavedPreviewDependencyPreparation } from "@/lib/build/sharedPreviewDependencyPreparation";
@@ -24,6 +25,7 @@ type Preview = RemoteWebPreviewDescriptor & {
   thumbnailStatus?: ThumbnailStatus;
   nativeAdmissionUrl?:string;
   nativeAdmissionChallenge?:string;
+  nativeOpenPreviewAction?:string;
 };
 const RENEW_CHECK_MS = 10_000;
 const HMR_RECOVERY_ATTEMPTS = 3;
@@ -135,7 +137,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     const recover = (reason = "lifecycle_failure") => {
       if (!alive || activeRef.current?.lifecycle !== lifecycle ||
           selectedRef.current.projectId !== buildProjectId || !selectedRef.current.active) return;
-      const decision = handoff.request(admissionCallbacksRef.current.maintenancePaused?.()===true);
+      const decision = handoff.request(document.visibilityState!=="visible" || admissionCallbacksRef.current.maintenancePaused?.()===true);
       if (!decision) return;
       if(decision.kind==="deferred"){
         const lease=controller.snapshot();
@@ -173,6 +175,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     };
     const lifecycle: Active = createDevelopmentPreviewEditorLifecycle({
       controller,
+      admissionPaused: () => document.visibilityState!=="visible",
       renewalPaused: () => healthBoundRef.current || admissionCallbacksRef.current.renewalPaused?.() === true,
       maintenancePaused: () => admissionCallbacksRef.current.maintenancePaused?.() === true,
       onDocument: ({ sourceVersion, documentUrl,admissionUrl,admissionChallenge, previewId }) => {
@@ -225,6 +228,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
           attempted: null,
         }));
       },
+      onCapacityWaiting: () => {
+        if(!alive || activeRef.current?.lifecycle!==lifecycle)return;
+        setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
+          preview:{src:null,state:"starting",revision:0,waitingForCapacity:true,
+            message:"Your project is saved. ZoeBuild will retry automatically while this tab is active."}});
+      },
       recoverAdmission: async (version,error) => {
         const current=()=>alive && activeRef.current?.lifecycle===lifecycle &&
           selectedRef.current.projectId===buildProjectId && selectedRef.current.active &&
@@ -264,6 +273,12 @@ export function useReactDevelopmentPreview(input: Readonly<{
             admissionCallbacksRef.current.onDevelopmentError?.(version,"startup");
           return;
         }
+        if(error?.code==="CAPACITY_WAIT_CANCELED"){
+          activeRef.current=null;handoff.close();setRecoveryPlan(null);
+          setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
+            preview:{src:null,state:"error",revision:0,message:"Preview waiting paused. Your project is saved.",retryLabel:"Resume preview"}});
+          return;
+        }
         const capacity = developmentCapacityFailure(error?.code);
         if (error?.code === "START_CONFLICT" || error?.code === "DEPENDENCY_PREPARATION_REQUIRED") {
           activeRef.current=null;
@@ -299,7 +314,18 @@ export function useReactDevelopmentPreview(input: Readonly<{
         preview: {src: null, state: "starting", message: "Preparing the saved development preview…", revision: 0},
         confirmed: null, attempted: null,
       });
+    const resumeVisible=()=>{
+      if(document.visibilityState!=="visible")return;
+      if(deferredRecovery){
+        if(admissionCallbacksRef.current.maintenancePaused?.()!==true)recover(deferredRecovery.reason);
+        return;
+      }
+      lifecycle.resume();
+      void lifecycle.renewIfDue();
+    };
+    document.addEventListener("visibilitychange",resumeVisible);
     const renewTimer = window.setInterval(() => {
+      if(document.visibilityState!=="visible")return;
       if(deferredRecovery){
         if(admissionCallbacksRef.current.maintenancePaused?.()!==true)recover(deferredRecovery.reason);
         return;
@@ -310,6 +336,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       alive = false;
       handoff.close();
       window.clearInterval(renewTimer);
+      document.removeEventListener("visibilitychange",resumeVisible);
       if (activeRef.current?.lifecycle === lifecycle) activeRef.current = null;
       lifecycle.dispose();
     };
@@ -434,7 +461,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       if(++healthFailures>=2)requestDevelopmentRecovery("native_http_health_unavailable");
     };
     const onHealthActivity=(event:Event)=>{if(event.isTrusted){lastActivity=Date.now();void healthTick();}};
-    const onHealthVisible=()=>{if(document.visibilityState==="visible"){lastActivity=Date.now();void healthTick();}};
+    const onHealthVisible=()=>{if(document.visibilityState==="visible"){lastActivity=Date.now();void healthTick();bridgeWakeRef.current?.();}};
     document.addEventListener("pointerdown",onHealthActivity,true);
     document.addEventListener("keydown",onHealthActivity,true);
     document.addEventListener("visibilitychange",onHealthVisible);
@@ -485,6 +512,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     };
     const connect=async () => {
       if (disposed || connecting || recoveryIssued) return;
+      if(document.visibilityState!=="visible"){rotationDeferred=true;return;}
       const version=readyVersion();
       if (version===null) {rotationDeferred=true;return;}
       rotationDeferred=false;
@@ -548,7 +576,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       } finally {connecting=null;}
     };
     const wake=()=>{
-      if(disposed)return;
+      if(disposed||document.visibilityState!=="visible")return;
       bridge.flushReady();
       if(readyVersion()===null)return;
       // A recovery timer may have fired while the revision was fenced.
@@ -665,9 +693,15 @@ export function useReactDevelopmentPreview(input: Readonly<{
       hmrConnection:!nativeHmrEnabled?"disabled":active && ready && hmrStatus?.projectId===input.buildProjectId && hmrStatus.url===preview.src ? hmrStatus.state : recovering?"reconnecting":"connecting",
       applicationRuntime:applicationStatus?.projectId===input.buildProjectId&&applicationStatus.url===preview.src
         ? applicationStatus.state : "loading",
+      nativeOpenPreviewAction: active && ready && preview.state==="ready" && resultForProject.previewId
+        ? externalPreviewOpenAction(input.buildProjectId,resultForProject.previewId) : undefined,
       confirmedSourceVersion: ready ? resultForProject.confirmed : null,
       attemptedSourceVersion: resultForProject.attempted,
       routes: registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes)),
+      onCancelWaiting: preview.waitingForCapacity ? () => {
+        const bound=activeRef.current;
+        if(bound?.projectId===input.buildProjectId)bound.lifecycle.cancelCapacityWait();
+      } : undefined,
       onRetry: () => {
         // Manual retry explicitly starts a fresh controller generation. Fence
         // late callbacks immediately; the saved-source admission remains unchanged.

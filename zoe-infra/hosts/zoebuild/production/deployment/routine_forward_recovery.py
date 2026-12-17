@@ -409,7 +409,14 @@ def source_package(directory=None):
         out=io.BytesIO()
         with zipfile.ZipFile(out,'w',method,compresslevel=9) as archive:
             for name in FILES:
-                raw=((root.parent.parent/'publish-control'/name) if name=='production_gateway.py' else root/name).read_bytes();info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=method;archive.writestr(info,raw,compresslevel=9)
+                # Historical forward recovery is pinned to the exact reviewed
+                # repair bytes, not to the evolving live controller source.
+                if name=='production_gateway.py':
+                    from forward_gateway_reconcile import CORRECTED_GATEWAY_SHA
+                    raw=(root/'recovery-evidence'/'production_gateway.437866a7.py').read_bytes()
+                    need(sha(raw)==CORRECTED_GATEWAY_SHA,'FORWARD_RECOVERY_GATEWAY_EVIDENCE_PIN')
+                else:raw=(root/name).read_bytes()
+                info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=method;archive.writestr(info,raw,compresslevel=9)
         return out.getvalue()
     raw=encode(zipfile.ZIP_DEFLATED)
     # The transport remains bounded by the Linux per-argument limit. Use

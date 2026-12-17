@@ -48,7 +48,9 @@ def mount(path=HOST):
 def overlay(svc,path=HOST):
     need(svc['name']==NAME and svc['project']=='zoebuild-runner' and svc['service']=='runner','RUNNER_ADMISSION_SERVICE_SCOPE')
     doc=copy.deepcopy(svc['overlays']['candidate'])
-    need(doc==activation.overlay('runner',svc['candidate_image']),'RUNNER_ADMISSION_BASE_OVERLAY')
+    base=activation.overlay('runner',svc['candidate_image'])
+    reviewed=activation.preview_runner_overlay(svc['candidate_image'],{'preview_budget':activation.PREVIEW_TRIAL_BUDGET})
+    need(doc in (base,reviewed),'RUNNER_ADMISSION_BASE_OVERLAY')
     doc['services']['runner']['volumes']=[mount(path)]
     return doc
 
@@ -89,6 +91,10 @@ def check_resolved(base,actual,svc,path=HOST):
     need(got==mount(path),'RUNNER_ADMISSION_MOUNT_SCOPE')
     need([v for v in after if v['target']!=TARGET]==[v for v in before if v['target']!=TARGET],'RUNNER_ADMISSION_UNRELATED_MOUNTS')
     s.update(image=svc['candidate_image'],pull_policy='never',volumes=after)
+    env=overlay(svc,path)['services']['runner'].get('environment')
+    if env:
+        s['environment']={**s.get('environment',{}),**env}
+        activation.check_preview_budget_inputs(s['environment'],{'preview_budget':activation.PREVIEW_TRIAL_BUDGET})
     need(wanted==actual,'RUNNER_ADMISSION_UNRELATED_CONFIGURATION')
 
 def verify_mount(row,svc,path=HOST):
@@ -262,6 +268,13 @@ def selftest():
     base={'services':{'runner':{'image':'old','environment':{'RUNNER_EXECUTION_POOL':'zoebuild'},'volumes':[{'type':'bind','source':'/socket','target':'/docker.sock'}]},'untouched':{'image':'other'}}}
     after=copy.deepcopy(base);after['services']['runner'].update(image='candidate',pull_policy='never');after['services']['runner']['volumes'].append(mount());check_resolved(base,after,svc)
     assert overlay(svc)['services']['runner']['volumes']==[mount()]
+    policy={'preview_budget':activation.PREVIEW_TRIAL_BUDGET}
+    trial=copy.deepcopy(svc);trial['overlays']['candidate']=activation.preview_runner_overlay('candidate',policy)
+    before_trial=copy.deepcopy(base);before_trial['services']['runner']['environment'].update(RUNNER_BUILD_MEMORY_LIMIT_MB='1024',RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB='1024',RUNNER_MAX_CONCURRENT_GLOBAL='3',RUNNER_MAX_CONCURRENT_PER_ACTOR='2')
+    after_trial=copy.deepcopy(before_trial);after_trial['services']['runner'].update(image='candidate',pull_policy='never');after_trial['services']['runner']['volumes'].append(mount());after_trial['services']['runner']['environment'].update(activation.preview_budget_environment(policy))
+    check_resolved(before_trial,after_trial,trial)
+    bad=copy.deepcopy(after_trial);bad['services']['runner']['environment']['RUNNER_PREVIEW_BUDGET_CPU_MILLIS']='1000';reject(lambda:check_resolved(before_trial,bad,trial))
+    bad=copy.deepcopy(trial);bad['overlays']['candidate']['services']['runner']['environment']['SECRET']='changed';reject(lambda:overlay(bad))
     for old_mount in (mount(),dict(mount(),source='/existing/admission',read_only=False,bind={'create_host_path':True})):
         old_base=copy.deepcopy(base);old_base['services']['runner']['volumes'].append(old_mount)
         check_resolved(old_base,after,svc)

@@ -38,3 +38,11 @@ it("validates folder rename, delete, trash and restore receipts",async()=>{
  expect(readPrivateProjectMediaPage({ok:true,items:[{...item,trashedAt:timestamp}],nextCursor:null},project).items[0]?.trashedAt).toBe(timestamp);
  expect(()=>readPrivateProjectMediaPage({ok:true,items:[{...item,trashedAt:"bad"}],nextCursor:null},project)).toThrow();
 });
+
+it("requires exact library replacement receipt and original folder",async()=>{
+ const command={action:"replaceLibraryImage",sourceAssetId:id,replacementAssetId:"asset_abcdefghij",sourceExpected:{folderId,displayName:"Old.jpg"},replacementExpected:{folderId,displayName:"New.png"}} as const;
+ const receipt={ok:true,action:command.action,sourceAssetId:id,replacementAssetId:command.replacementAssetId,organization:{folderId,displayName:"Old.png"},trashedAt:"2026-12-17T00:00:00.000Z"};
+ await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json(receipt))).resolves.toBeUndefined();
+ await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json({...receipt,replacementAssetId:"other_asset"}))).rejects.toThrow();
+ await expect(changeProjectFileOrganization(project,command,undefined,async()=>Response.json({...receipt,organization:{folderId:null,displayName:"Old.png"}}))).rejects.toThrow();
+});

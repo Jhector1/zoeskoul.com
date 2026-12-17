@@ -13,3 +13,22 @@ export async function retrieveReviewedLiveCreditPrice(stripe:Pick<Stripe,"prices
   assertLiveCreditPrice(price,id,productId);
   return price;
 }
+
+/** Read-only discovery. Publication still retrieves every selected price afresh. */
+export async function listReviewedLiveCreditPrices(stripe:Pick<Stripe,"prices">,productId:string|undefined):Promise<{priceId:string;amountUsdMinor:number}[]>{
+  if(!productId||!/^prod_[A-Za-z0-9_]+$/.test(productId))throw Error("AI_CREDIT_PROVIDER_NOT_READY");
+  const result:{priceId:string;amountUsdMinor:number}[]=[];
+  const seen=new Set<string>();let cursor:string|undefined;
+  for(let page=0;page<10;page++){
+    const response=await stripe.prices.list({product:productId,active:true,type:"one_time",currency:"usd",limit:100,expand:["data.product"],...(cursor?{starting_after:cursor}:{})});
+    for(const price of response.data){
+      if(!/^price_[A-Za-z0-9_]{1,150}$/.test(price.id)||seen.has(price.id))throw Error("AI_CREDIT_PRICE_DISCOVERY_INVALID");
+      seen.add(price.id);
+      try{assertLiveCreditPrice(price,price.id,productId);}catch{continue;}
+      result.push({priceId:price.id,amountUsdMinor:price.unit_amount!});
+    }
+    if(!response.has_more)return result.sort((a,b)=>a.amountUsdMinor-b.amountUsdMinor||a.priceId.localeCompare(b.priceId));
+    const next=response.data.at(-1)?.id;if(!next||next===cursor)throw Error("AI_CREDIT_PRICE_DISCOVERY_INVALID");cursor=next;
+  }
+  throw Error("AI_CREDIT_PRICE_DISCOVERY_LIMIT");
+}

@@ -14,6 +14,11 @@ export async function changeProjectFileOrganization(projectId:string,command:Fil
  const response=await transport(endpoint(projectId),{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(command),signal});
  const data=await response.json().catch(()=>null);
  if(!response.ok||data?.ok!==true||data.action!==command.action)throw Error(data?.code==="BUILD_PROJECT_FOLDER_NOT_EMPTY"?"Move all files (including trashed files) and remove subfolders before deleting this folder.":response.status===409?"File or folder changed. Refresh before trying again.":"File operation could not be confirmed. Refresh before retrying.");
+ if(command.action==="replaceLibraryImage"){
+  const organization=parseFileOrganization(data.organization);
+  if(data.sourceAssetId!==command.sourceAssetId||data.replacementAssetId!==command.replacementAssetId||!organization||organization.folderId!==command.sourceExpected.folderId||!organization.displayName||!isProjectTrashTimestamp(data.trashedAt))throw Error("Invalid library replacement receipt.");
+  return;
+ }
  if(command.action==="restoreFolder"){if(data.folderId!==command.expected.id||data.trashedAt!==null)throw Error("Invalid folder restore receipt.");return;}
  if(command.action==="trashSelection"){if(!isProjectTrashTimestamp(data.trashedAt)||JSON.stringify(data.folderIds)!==JSON.stringify(command.folders.map(x=>x.id))||JSON.stringify(data.assetIds)!==JSON.stringify(command.assets.map(x=>x.assetId)))throw Error("Invalid trash receipt.");return;}
  if(command.action==="moveSelection"){

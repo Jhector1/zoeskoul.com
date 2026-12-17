@@ -731,7 +731,7 @@ def bound_diagnostic_package_selftest():
     from unittest.mock import patch
     from types import SimpleNamespace
     import application_update as app
-    sources=(EXECUTOR_STATUS_SOURCE,GENERATION_STATUS_SOURCE,RUNTIME_RECOVERY_SOURCE)
+    sources=(EXECUTOR_STATUS_SOURCE,GENERATION_STATUS_SOURCE,RUNTIME_RECOVERY_SOURCE,PUBLICATION_BROWSER_STATUS_SOURCE)
     original_lstat=P.lstat
     def fixture_lstat(path):
         st=original_lstat(path)
@@ -773,7 +773,7 @@ def bound_diagnostic_package_selftest():
                     warnings.simplefilter('ignore',UserWarning)
                     with zipfile.ZipFile(code/'package.zip','a') as z:z.writestr(base[0],b'duplicate')
                 reject(verify,code,sha((code/'package.zip').read_bytes()),'FIXTURE_PACKAGE_INVENTORY')
-    print('BOUND_DIAGNOSTIC_PACKAGE_SELF_TEST=PASS (3 consumers; exact modules and renewal attachments; digest, tamper, extra, missing, duplicate, symlink and permission rejection; no host access)')
+    print('BOUND_DIAGNOSTIC_PACKAGE_SELF_TEST=PASS (4 consumers; exact modules and renewal attachments; digest, tamper, extra, missing, duplicate, symlink and permission rejection; no host access)')
 
 def executor_status_selftest():
     from unittest.mock import patch
@@ -1134,6 +1134,18 @@ def sample_project(c,authority,project):
     v=json.loads(raw);need(set(v)=={'project_exists','head','preview_origins','fly_allocated_count','publication_ops','upload_inventory','runs','checkpoints','media'} and type(v['fly_allocated_count']) is int and v['fly_allocated_count']>=0 and v['project_exists'] is True and isinstance(v['head'],dict) and all(isinstance(v[k],list) and len(v[k])<=limit for k,limit in (('runs',20),('checkpoints',12),('media',12),('preview_origins',4),('publication_ops',12),('upload_inventory',64))),'GENERATION_PROJECT_RESULT')
     return v
 
+PUBLICATION_SCOPE_SQL="""SELECT COALESCE((SELECT json_build_object('request_id',r.meta->>'operationId','project_id',p.id,'source_version',r."sourceVersion",'snapshot_sha256',r.meta->>'snapshotSha256') FROM public."BuildRun" r JOIN public."BuildProject" p ON p.id=r."buildProjectId" JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id='PROJECT_ID' AND r.id='COMMAND_ID' AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy' AND r.status='failed' AND r."errorCode"='HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER' AND r."sourceVersion"=c."currentVersion" AND r."sourceVersion">0 AND c."archivedAt" IS NULL AND r.meta->>'kind'=r.provider AND r.meta->>'ownerId'=c."ownerId" AND r.meta->>'projectId'=p.id AND r.meta->>'sourceVersion'=r."sourceVersion"::text AND r.meta->>'operationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'),'null'::json);"""
+
+def publication_browser_scope(c,authority,project):
+    need(isinstance(project,str) and re.fullmatch('[A-Za-z0-9_-]{1,48}',project),'GENERATION_PROJECT_ID')
+    command='hosted-command:'+hashlib.sha256(project.encode()).hexdigest()
+    sql=PUBLICATION_SCOPE_SQL.replace('COMMAND_ID',command).replace('PROJECT_ID',project)
+    raw=subprocess.check_output(c.D+['exec','-u','postgres',authority.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',"BEGIN READ ONLY; SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='2s'; "+sql+' COMMIT;'],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=20)
+    v=json.loads(raw)
+    if v is not None:
+        need(set(v)=={'request_id','project_id','source_version','snapshot_sha256'} and v['project_id']==project and type(v['source_version']) is int and v['source_version']>0 and re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',v['request_id']) and re.fullmatch('[a-f0-9]{64}',v['snapshot_sha256']),'PUBLICATION_BROWSER_SCOPE_INVALID')
+    return v
+
 def main(rid,tool,project=''):
     need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',tool),'GENERATION_STATUS_SCOPE')
     base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
@@ -1153,6 +1165,7 @@ def main(rid,tool,project=''):
             worker=act.routine_row(c,co,doc,name,'candidate' if doc['component_selected'] else 'old',journal)
             need(act.routine_healthy(worker),'GENERATION_PROJECT_WORKER_UNHEALTHY')
             v=sample_project(c,authority,project)
+            publication_scope=publication_browser_scope(c,authority,project)
         else:
             worker=c.inspect(c.D,'container',name);baseline=doc['baseline'][name]
             need(worker['Id']==baseline['id'] and worker['Image']==baseline['image_id'] and worker['State']['Running'] and worker['State']['StartedAt']==baseline['started_at'],'GENERATION_STATUS_WORKER_DRIFT')
@@ -1160,6 +1173,7 @@ def main(rid,tool,project=''):
         after=c.inspect(c.D,'container',name);need(after['Id']==worker['Id'] and after['State']['StartedAt']==worker['State']['StartedAt'] and after['State']['Running'],'GENERATION_STATUS_WORKER_CHANGED')
         print('GENERATION_WORKER_STATUS='+json.dumps({'running':True,'restart_count':after['RestartCount'],'started_at':after['State']['StartedAt']},sort_keys=True),flush=True)
         print(('GENERATION_PROJECT_STATUS=' if project else 'GENERATION_STATUS=')+json.dumps(v,sort_keys=True),flush=True)
+        if project:print('PUBLICATION_BROWSER_SCOPE='+json.dumps(publication_scope,sort_keys=True),flush=True)
         print('UPDATE_GENERATION_STATUS=PASS READ_ONLY=YES',flush=True)
     finally:os.close(fd)
 
@@ -1169,12 +1183,108 @@ if __name__=='__main__':
         print('GENERATION_STATUS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)
 '''
 
+
+# Read only an exact failed production-build receipt on the accepted Runner.
+# Never print the artifact, export ticket, actor identity, or candidate content.
+PUBLICATION_BROWSER_RECEIPT_NODE = r"""const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const [requestId,projectId,sourceVersionText,snapshot]=process.argv.slice(1);
+const hex=/^[a-f0-9]{64}$/;const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const allowed=new Set(["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RENDERER_BUSY","BROWSER_RENDERER_UNAVAILABLE","BROWSER_VERIFICATION_DEADLINE"]);
+const need=v=>{if(!v)throw Error('invalid');};const digest=v=>crypto.createHash('sha256').update(v,'utf8').digest('hex');
+const print=v=>process.stdout.write(JSON.stringify(v)+'\n');
+try{
+  const sourceVersion=Number(sourceVersionText),root=process.env.RUNNER_WORKSPACE_ROOT||'/workspaces';
+  need(uuid.test(requestId)&&/^[A-Za-z0-9_-]{1,48}$/.test(projectId)&&/^[1-9][0-9]*$/.test(sourceVersionText)&&Number.isSafeInteger(sourceVersion)&&hex.test(snapshot)&&path.isAbsolute(root));
+  const dir=path.join(root,'.zoebuild-worker-results-v1');
+  let ds;try{ds=fs.lstatSync(dir);}catch(e){if(e.code==='ENOENT'){print({state:'receipt-unavailable'});process.exit(0);}throw e;}
+  need(ds.isDirectory()&&!ds.isSymbolicLink()&&!(ds.mode&0o077));
+  let fd;try{fd=fs.openSync(path.join(dir,requestId+'.json'),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}catch(e){if(e.code==='ENOENT'){print({state:'receipt-unavailable'});process.exit(0);}throw e;}
+  let record;try{const st=fs.fstatSync(fd);need(st.isFile()&&!(st.mode&0o077)&&st.size>=2&&st.size<=64*1024*1024);record=JSON.parse(fs.readFileSync(fd,'utf8'));}finally{fs.closeSync(fd);}
+  need(record&&Object.keys(record).sort().join(',')==='actorSha256,createdAt,format,requestId,requestSha256,result,resultSha256'&&record.format===1&&record.requestId===requestId&&hex.test(record.actorSha256)&&hex.test(record.requestSha256)&&hex.test(record.resultSha256)&&Number.isSafeInteger(record.createdAt)&&record.createdAt>0&&record.createdAt<=Date.now()+60000&&digest(JSON.stringify(record.result))===record.resultSha256);
+  const r=record.result,smoke=r?.runtimeSmoke;
+  need(r?.operation==='production-build'&&r.buildProjectId===projectId&&r.sourceVersion===sourceVersion&&r.snapshotSha256===snapshot&&r.artifact?.type==='node-server-bundle'&&hex.test(r.artifact.sha256)&&smoke?.state==='failed'&&smoke.stage==='browser'&&smoke.artifactSha256===r.artifact.sha256);
+  need(smoke.browserDiagnostic===undefined||allowed.has(smoke.browserDiagnostic));
+  print({state:'failed-browser',browser_diagnostic:smoke.browserDiagnostic??null,receipt_created_ms:record.createdAt});
+}catch{print({state:'receipt-invalid'});process.exitCode=1;}
+"""
+PUBLICATION_BROWSER_STATUS_SOURCE = EXECUTOR_STATUS_SOURCE.split('def executor_row(',1)[0] + 'READER='+repr(PUBLICATION_BROWSER_RECEIPT_NODE)+'\n' + r'''
+# The existing logs lack a request ID on host-stage messages. Report them as
+# nearby observations, never as a receipt-bound root cause.
+RENDERER_STAGES={'sandbox-configuration','cleanup-fenced','wrong-pool','disabled','admission','engine-inspect','image-inspect','container-create','container-journal','container-attach','container-start','renderer-protocol','container-cleanup'}
+RENDERER_PHASES={'python_started','ready_acknowledged','chromium_launch','context_create','route_registration','page_create','navigation_start','navigation_return','stylesheet_mime_rejected','websocket_callback_entered','websocket_closed','functional_checks_start','functional_checks_complete','relay_drain_start','relay_drain_complete','terminal_ready','renderer_failed'}
+
+def renderer_log_summary(raw):
+    # Node's console can print the object on one or several lines. Strip no
+    # arbitrary content into the result; only accept fixed marker fields.
+    stages=[];phases=[]
+    if len(raw)>4*1024*1024:return {'state':'log-budget-exceeded','scope':'receipt-time-window-not-request-bound'}
+    for marker,body in re.findall(r'^\[ZOE-(RENDERER-HOST|WORKER-BROWSER-PHASE)\]\s*\{([^{}]{0,512})\}',raw,re.M):
+        if marker=='RENDERER-HOST':
+            mode=re.search(r"\bmode:\s*'([a-z]+)'",body);stage=re.search(r"\bstage:\s*'([a-z-]+)'",body);code=re.search(r"\bcode:\s*'(BROWSER_[A-Z_]+)'",body)
+            if mode and mode[1]=='verification' and stage and stage[1] in RENDERER_STAGES and code and code[1] in {'BROWSER_RENDERER_UNAVAILABLE','BROWSER_RENDERER_BUSY','BROWSER_VERIFICATION_DEADLINE'}:
+                status=re.search(r'\bdockerStatus:\s*([1-5][0-9]{2})\b',body)
+                stages.append({'stage':stage[1],'code':code[1],'docker_status':int(status[1]) if status else None})
+        else:
+            phase=re.search(r"\bphase:\s*'([a-z_]+)'",body)
+            if phase and phase[1] in RENDERER_PHASES:phases.append(phase[1])
+    return {'state':'observed' if stages or phases else 'no-matching-markers','scope':'receipt-time-window-not-request-bound','host_stages':stages[-20:],'renderer_phases':phases[-40:]}
+
+def renderer_log_window(c,row,created):
+    # Use the original receipt time, not a retry's later platform timestamp.
+    end=created//1000+15;start=max(0,created//1000-600)
+    try:
+        raw=subprocess.check_output(c.D+['logs','--since',str(start),'--until',str(end),'--tail','1200',row['Id']],stdin=subprocess.DEVNULL,stderr=subprocess.STDOUT,timeout=20).decode('utf-8','replace')
+        return renderer_log_summary(raw)
+    except (subprocess.SubprocessError,OSError):return {'state':'logs-unavailable','scope':'receipt-time-window-not-request-bound'}
+
+def main(rid,tool,request,project,version,snapshot):
+    need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',tool),'PUBLICATION_BROWSER_STATUS_SCOPE')
+    need(re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',request) and re.fullmatch('[A-Za-z0-9_-]{1,48}',project) and re.fullmatch('[1-9][0-9]{0,14}',version) and re.fullmatch('[a-f0-9]{64}',snapshot),'PUBLICATION_BROWSER_STATUS_IDENTITY')
+    base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
+    for p in (base,base/'runs',d,code):safe(p,True)
+    verify_bound_package(code,tool,'PUBLICATION_BROWSER_STATUS')
+    sys.path.insert(0,str(code))
+    import application_update_activation as act,deploy as engine,cutover_coordinator as co,checks as c,runner_admission as admission
+    directory,m,cfg,pins,role,scope,doc=act.routine_context()
+    need(directory==d and role=='infra' and scope['run_id']==rid,'PUBLICATION_BROWSER_STATUS_BOUND_ROLE')
+    fd=engine.lock(base/'deployment.lock')
+    try:
+        c.configure(m);journal=act.routine_state(d,scope,role)
+        need(journal['status']=='opened' and journal.get('phase')=='open' and not co.unit_active(act.routine_unit(scope,role,'open')),'PUBLICATION_BROWSER_STATUS_DEPLOYMENT_NOT_ACCEPTED')
+        row=act.routine_row(c,co,doc,admission.NAME,'candidate' if doc['component_selected'] else 'old',journal)
+        need(act.routine_healthy(row),'PUBLICATION_BROWSER_STATUS_RUNNER_UNHEALTHY')
+        raw=subprocess.check_output(c.D+['exec',row['Id'],'node','-e',READER,request,project,version,snapshot],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=30)
+        v=json.loads(raw);need(v=={'state':'receipt-unavailable'} or set(v)=={'state','browser_diagnostic','receipt_created_ms'} and v['state']=='failed-browser' and type(v['receipt_created_ms']) is int and 0<v['receipt_created_ms']<10**15 and (v['browser_diagnostic'] is None or re.fullmatch('BROWSER_[A-Z_]{1,64}',v['browser_diagnostic'])),'PUBLICATION_BROWSER_STATUS_RESULT')
+        if v.get('browser_diagnostic')=='BROWSER_RENDERER_UNAVAILABLE':
+            print('PUBLICATION_BROWSER_HOST_OBSERVATIONS='+json.dumps(renderer_log_window(c,row,v['receipt_created_ms']),sort_keys=True),flush=True)
+        v.pop('receipt_created_ms',None)
+        after=act.routine_row(c,co,doc,admission.NAME,'candidate' if doc['component_selected'] else 'old',journal)
+        need(after['Id']==row['Id'] and after['State']['StartedAt']==row['State']['StartedAt'] and act.routine_healthy(after),'PUBLICATION_BROWSER_STATUS_RUNNER_CHANGED')
+        print('PUBLICATION_BROWSER_STATUS='+json.dumps(v,sort_keys=True),flush=True)
+        print('PUBLICATION_BROWSER_READ_ONLY=YES',flush=True)
+    finally:os.close(fd)
+if __name__=='__main__':
+    try:main(*sys.argv[1:])
+    except (RuntimeError,OSError,ValueError,KeyError,TypeError,IndexError,subprocess.SubprocessError) as e:
+        print('PUBLICATION_BROWSER_STATUS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)
+'''
+
 def generation_status_local(m,cfg,pins,tool,project=None):
     import application_update_activation as act
     scope=act.routine_scope(m,cfg,pins,tool)
     print('ROUTINE_ID='+scope['run_id'],flush=True)
     require(project is None or re.fullmatch('[A-Za-z0-9_-]{1,48}',project),'GENERATION_PROJECT_ID')
-    ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(GENERATION_STATUS_SOURCE)+' '+shlex.quote(scope['run_id'])+' '+shlex.quote(tool)+(' '+shlex.quote(project) if project else ''))
+    cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(GENERATION_STATUS_SOURCE)+' '+shlex.quote(scope['run_id'])+' '+shlex.quote(tool)+(' '+shlex.quote(project) if project else '')
+    if project:
+        raw=status_ssh(m,'web',cmd,capture=True)
+        markers=[line[len(b'PUBLICATION_BROWSER_SCOPE='):] for line in raw.splitlines() if line.startswith(b'PUBLICATION_BROWSER_SCOPE=')]
+        require(len(markers)==1,'PUBLICATION_BROWSER_SCOPE_MISSING')
+        v=json.loads(markers[0])
+        if v is not None:
+            require(set(v)=={'request_id','project_id','source_version','snapshot_sha256'} and v['project_id']==project and type(v['source_version']) is int and 0<v['source_version']<10**15 and re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',v['request_id']) and re.fullmatch('[a-f0-9]{64}',v['snapshot_sha256']),'PUBLICATION_BROWSER_SCOPE_INVALID')
+            args=[scope['run_id'],tool,v['request_id'],project,str(v['source_version']),v['snapshot_sha256']]
+            status_ssh(m,'infra','sudo /usr/bin/python3 -I -B -c '+shlex.quote(PUBLICATION_BROWSER_STATUS_SOURCE)+' '+' '.join(shlex.quote(x) for x in args))
+    else:ssh(m,'web',cmd)
     print('ACTIVATION_AUTHORIZED=NO',flush=True)
 
 def generation_status_selftest():
@@ -1201,9 +1311,49 @@ def generation_status_selftest():
     with patch(__name__+'.ssh') as remote:
         local('update-generation-status',HERE/'release-v1.json',release_sha='a'*40,app_image='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64)
         require(remote.call_count==1 and remote.call_args.args[1]=='web','GENERATION_STATUS_DISPATCH')
+        remote.return_value=b'PUBLICATION_BROWSER_SCOPE=null\n'
         local('update-generation-status',HERE/'release-v1.json',release_sha='a'*40,app_image='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64,generation_project_id='project_1')
         require(remote.call_count==2 and remote.call_args.args[2].endswith(' project_1'),'GENERATION_PROJECT_DISPATCH')
-    print('UPDATE_GENERATION_STATUS_SELF_TEST=PASS (read-only query shape, runtime parent/allocation/checkpoint scope, bounded sample, bound web dispatch; mocked PostgreSQL and SSH)')
+        receipt_scope={'request_id':'12345678-1234-4234-8234-123456789abc','project_id':'project_1','source_version':2,'snapshot_sha256':'f'*64}
+        remote.return_value=('PUBLICATION_BROWSER_SCOPE='+json.dumps(receipt_scope)+'\n').encode()
+        local('update-generation-status',HERE/'release-v1.json',release_sha='a'*40,app_image='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64,generation_project_id='project_1')
+        require(remote.call_count==4 and remote.call_args.args[1]=='infra' and remote.call_args.args[2].endswith(receipt_scope['request_id']+' project_1 2 '+'f'*64),'PUBLICATION_BROWSER_BOUND_DISPATCH')
+        with patch('subprocess.check_output',return_value=json.dumps(receipt_scope)) as query:
+            require(env['publication_browser_scope'](SimpleNamespace(D=['docker']),SimpleNamespace(PG='pg'),'project_1')==receipt_scope,'PUBLICATION_BROWSER_SCOPE_SAMPLE')
+            sql=query.call_args.args[0][-1];require(sql.startswith('BEGIN READ ONLY;') and 'hosted-command:'+hashlib.sha256(b'project_1').hexdigest() in sql and 'r.meta->>\'ownerId\'=c."ownerId"' in sql and 'RUNTIME_SMOKE_BROWSER' in sql,'PUBLICATION_BROWSER_SCOPE_SQL')
+    # Real Node journal parsing, with synthetic artifacts only. No Docker/SSH.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp);directory=root/'.zoebuild-worker-results-v1';directory.mkdir(mode=0o700)
+        request_id=receipt_scope['request_id'];target=directory/(request_id+'.json')
+        env_vars=dict(os.environ,RUNNER_WORKSPACE_ROOT=tmp)
+        cmd=['node','-e',PUBLICATION_BROWSER_RECEIPT_NODE,request_id,'project_1','2','f'*64]
+        result={'operation':'production-build','buildProjectId':'project_1','sourceVersion':2,'snapshotSha256':'f'*64,'artifact':{'type':'node-server-bundle','sha256':'a'*64,'private':'SYNTHETIC_PRIVATE_CONTENT'},'runtimeSmoke':{'state':'failed','stage':'browser','artifactSha256':'a'*64,'browserDiagnostic':'BROWSER_REQUEST_POLICY_BLOCKED'}}
+        def write_result(value,**changes):
+            serialized=json.dumps(value,separators=(',',':'),ensure_ascii=False)
+            record={'format':1,'requestId':request_id,'actorSha256':'b'*64,'requestSha256':'c'*64,'createdAt':int(time.time()*1000)-900000,'resultSha256':hashlib.sha256(serialized.encode()).hexdigest(),'result':value}
+            record.update(changes);target.write_text(json.dumps(record));target.chmod(0o600);return record['createdAt']
+        def run_receipt(expected,code=0):
+            completed=subprocess.run(cmd,env=env_vars,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=10)
+            require(completed.returncode==code and json.loads(completed.stdout)==expected and not completed.stderr and 'SYNTHETIC_PRIVATE_CONTENT' not in completed.stdout,'PUBLICATION_BROWSER_RECEIPT_FIXTURE')
+        run_receipt({'state':'receipt-unavailable'})
+        created=write_result(result);before=target.read_bytes();run_receipt({'state':'failed-browser','browser_diagnostic':'BROWSER_REQUEST_POLICY_BLOCKED','receipt_created_ms':created});require(target.read_bytes()==before,'PUBLICATION_BROWSER_RECEIPT_CHANGED')
+        created=write_result(dict(result,runtimeSmoke={k:v for k,v in result['runtimeSmoke'].items() if k!='browserDiagnostic'}));run_receipt({'state':'failed-browser','browser_diagnostic':None,'receipt_created_ms':created})
+        for value in (dict(result,buildProjectId='other'),dict(result,sourceVersion=3),dict(result,snapshotSha256='d'*64),dict(result,runtimeSmoke=dict(result['runtimeSmoke'],browserDiagnostic='SYNTHETIC_PRIVATE_CONTENT')),dict(result,runtimeSmoke=dict(result['runtimeSmoke'],artifactSha256='e'*64))):
+            write_result(value);run_receipt({'state':'receipt-invalid'},1)
+        write_result(result,resultSha256='0'*64);run_receipt({'state':'receipt-invalid'},1)
+        write_result(result);target.chmod(0o644);run_receipt({'state':'receipt-invalid'},1)
+        target.unlink();other=root/'other.json';other.write_text('{}');target.symlink_to(other);run_receipt({'state':'receipt-invalid'},1)
+    logs={'__name__':'fixture'};exec(compile(PUBLICATION_BROWSER_STATUS_SOURCE,'renderer-host','exec'),logs)
+    sample="[ZOE-RENDERER-HOST] {\n  mode: 'verification',\n  stage: 'engine-inspect',\n  code: 'BROWSER_RENDERER_UNAVAILABLE',\n  dockerStatus: null\n}\n[ZOE-WORKER-BROWSER-PHASE] { containerId: 'private-id', phase: 'chromium_launch', elapsedMs: 4 }\n[ZOE-RENDERER-HOST] { mode: 'thumbnail', stage: 'image-inspect', code: 'BROWSER_RENDERER_UNAVAILABLE' }\n[ZOE-RENDERER-HOST] { mode: 'verification', stage: 'PRIVATE_VALUE', code: 'BROWSER_RENDERER_UNAVAILABLE' }"
+    summary=logs['renderer_log_summary'](sample)
+    require(summary['host_stages']==[{'stage':'engine-inspect','code':'BROWSER_RENDERER_UNAVAILABLE','docker_status':None}] and summary['renderer_phases']==['chromium_launch'] and 'private-id' not in json.dumps(summary) and 'PRIVATE_VALUE' not in json.dumps(summary),'RENDERER_LOG_REDACTION')
+    require(logs['renderer_log_summary']('unrelated')['state']=='no-matching-markers' and logs['renderer_log_summary']('a'*(4*1024*1024+1))['state']=='log-budget-exceeded','RENDERER_LOG_EMPTY_AND_BUDGET')
+    with patch('subprocess.check_output',return_value=sample.encode()) as p:
+        require(logs['renderer_log_window'](SimpleNamespace(D=['docker']),{'Id':'runner'},1700000000000)==summary and p.call_args.args[0]==['docker','logs','--since','1699999400','--until','1700000015','--tail','1200','runner'],'RENDERER_LOG_WINDOW')
+        p.side_effect=subprocess.CalledProcessError(1,['docker']);require(logs['renderer_log_window'](SimpleNamespace(D=['docker']),{'Id':'runner'},1700000000000)['state']=='logs-unavailable','RENDERER_LOG_UNAVAILABLE')
+    print('PUBLICATION_BROWSER_HOST_OBSERVATION_SELF_TEST=PASS (bounded historical window, closed stages, redaction, no host access)')
+    print('PUBLICATION_BROWSER_RECEIPT_SELF_TEST=PASS (exact result identity, historical receipt, missing receipt, closed diagnostic, integrity, mode and symlink denial; no host access)')
+    print('UPDATE_GENERATION_STATUS_SELF_TEST=PASS (read-only query shape, runtime parent/allocation/checkpoint scope, bounded sample, bound web and Runner dispatch; mocked PostgreSQL and SSH)')
 
 
 
@@ -1737,6 +1887,13 @@ def main():
     if sys.argv[1:2]==['v1-release-plan']:
         import v1_release_plan
         v1_release_plan.main(sys.modules[__name__],sys.argv[2:]);return
+    if sys.argv[1:2]==['credit-funding-preflight']:
+        parser=argparse.ArgumentParser(prog='deploy.sh credit-funding-preflight')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--product',required=True)
+        n=parser.parse_args(sys.argv[2:]);require(re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',n.product),'LIVE_CREDIT_PRODUCT_FORMAT')
+        m=manifest(n.manifest.resolve());args=('credit-funding-preflight',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.product)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
     if sys.argv[1:2]==['credit-price-review']:
         parser=argparse.ArgumentParser(prog='deploy.sh credit-price-review')
         parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')

@@ -9,9 +9,12 @@ from fenced_state import require, matches, ID, HEX, TOKEN
 FIELDS={'projectId','ownerId','hostname','operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','snapshotSha256','activatedAt','databaseRequired','customHostnames','issuedAtMs','expiresAtMs'}
 CUSTOM_HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z')
 
+def public_social_image_path(value):
+    return isinstance(value,str) and len(value)<=512 and '..' not in value and re.fullmatch(r'/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif)',value,re.I|re.ASCII) is not None
+
 def validate(g,entry,state,now=None):
     now=time.time_ns()//1000000 if now is None else now
-    require(isinstance(g,dict) and set(g) in (FIELDS,FIELDS|{'redirectCustomHostname'}),'HOSTING_ROUTE_GRANT_SHAPE')
+    require(isinstance(g,dict) and FIELDS<=set(g)<=FIELDS|{'redirectCustomHostname','showZoeBuildBranding','socialImagePath'},'HOSTING_ROUTE_GRANT_SHAPE')
     require(type(g['issuedAtMs']) is int and type(g['expiresAtMs']) is int and g['expiresAtMs']-g['issuedAtMs']==grants.TTL_MS and 0<g['issuedAtMs']<=now+grants.SKEW_MS and now<g['expiresAtMs'],'HOSTING_ROUTE_GRANT_EXPIRED')
     op=entry['operation'];target=op['target']
     require(matches(ID,g['ownerId']) and matches(TOKEN,g['activatedAt']) and g['fence']==state['fence'] and state['intent']==op and state_io.match_runtime(g,state),'HOSTING_ROUTE_FENCE')
@@ -21,6 +24,8 @@ def validate(g,entry,state,now=None):
     if len(custom)==2:
         a,b=custom
         require((a=='www.'+b and not b.startswith('www.')) or (b=='www.'+a and not a.startswith('www.')),'HOSTING_ROUTE_CUSTOM_PAIR')
+    if 'showZoeBuildBranding' in g:require(type(g['showZoeBuildBranding']) is bool,'HOSTING_ROUTE_BRANDING_POLICY')
+    if 'socialImagePath' in g:require(public_social_image_path(g['socialImagePath']),'HOSTING_ROUTE_SOCIAL_IMAGE_PATH')
     if 'redirectCustomHostname' in g:
         require(len(custom)==2 and isinstance(g['redirectCustomHostname'],str) and g['redirectCustomHostname'] in custom,'HOSTING_ROUTE_CUSTOM_REDIRECT')
     return g

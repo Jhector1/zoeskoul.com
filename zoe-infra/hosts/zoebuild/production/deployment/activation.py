@@ -276,17 +276,18 @@ def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
         if k in ('ingress_signer_image','retained_ingress_signer_image'):need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
         elif k=='shared_web':shared_web_policy(v)
         elif k=='hosted_renewal':renewal_handoff_policy(v)
+        elif k=='preview_budget':preview_budget_policy(v)
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
     if 'retained_ingress_signer_image' in value:
-        need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and value['hosted_renewal'].get('paired_domains') is True,'RETAINED_INGRESS_POLICY_SCOPE')
+        need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and (value['hosted_renewal'].get('paired_domains') is True or value['hosted_renewal'].get('refresh_service') is True),'RETAINED_INGRESS_POLICY_SCOPE')
     if 'hosted_renewal' in value:
         renewal=value['hosted_renewal'];paired=renewal.get('paired_domains') is True
         need(('ingress_signer_image' in value or 'retained_ingress_signer_image' in value) and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
@@ -296,8 +297,9 @@ def runtime_policy(value):
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
+    if 'refresh_service' in value:need(value['refresh_service'] is True,'RENEWAL_REFRESH_POLICY_MODE')
     v=value['compatibility'];need(isinstance(v,dict) and set(v)=={'schema','predecessor','candidate','canonical_transition','old_controller_revocation_required','paired_domains_require_gateway_upgrade'} and v['schema']==1 and v['canonical_transition']=='passed' and v['old_controller_revocation_required'] is True and v['paired_domains_require_gateway_upgrade'] is True,'RENEWAL_COMPATIBILITY_POLICY')
     for k in ('predecessor','candidate'):
         pins=v[k];need(isinstance(pins,dict) and len(pins)==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',n) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for n,h in pins.items()),'RENEWAL_COMPATIBILITY_PINS')
@@ -365,18 +367,75 @@ def verify_shared_web_runtime(row,settings):
     mounts=[x for x in row.get('Mounts',[]) if x.get('Destination')==SHARED_WEB_TARGET]
     need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'SHARED_WEB_MAINTENANCE_MOUNT_DRIFT')
 
+# First reviewed trial: the 4-vCPU / 7937-MiB host sample supports testing
+# two 1024-MiB, 1-CPU preview slots, not an unconditional capacity promise.
+# Keep larger budgets out of this rollout contract. A future reviewed change
+# can extend the supported envelope, not silently reinterpret this policy.
+PREVIEW_TRIAL_BUDGET={'memory_mib':2048,'cpu_millis':2000,'host_reserve_mib':3072}
+def preview_budget_policy(value):
+    need(isinstance(value,dict) and set(value)==set(PREVIEW_TRIAL_BUDGET) and all(type(v) is int for v in value.values()) and value==PREVIEW_TRIAL_BUDGET,'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
+    return value
+
+def preview_budget_environment(policy):
+    if not policy or 'preview_budget' not in policy:return {}
+    v=preview_budget_policy(policy['preview_budget'])
+    return {'RUNNER_PREVIEW_BUDGET_MEMORY_MIB':str(v['memory_mib']),'RUNNER_PREVIEW_BUDGET_CPU_MILLIS':str(v['cpu_millis'])}
+
+def check_preview_budget_inputs(env,policy):
+    expected=preview_budget_environment(policy)
+    if not expected:return
+    need(isinstance(env,dict) and env.get('RUNNER_EXECUTION_POOL')=='zoebuild' and all(env.get(k)==v for k,v in expected.items()),'UPDATE_PREVIEW_BUDGET_ENVIRONMENT')
+    def positive(key,default=None):
+        v=env.get(key,default);need(isinstance(v,str) and re.fullmatch(r'[1-9][0-9]{0,8}',v),'UPDATE_PREVIEW_BUDGET_INPUT:'+key);return int(v)
+    # Same defaults and units as Runner env.ts and resolveZoeBuildPreviewSlotLimit.
+    # The trial is pinned to the observed resource settings, not an inferred
+    # larger slot count on a different host or a changed sandbox configuration.
+    need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==3 and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==2,'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
+
+def preview_runner_overlay(ref,policy):
+    doc=overlay('runner',ref);env=preview_budget_environment(policy)
+    if env:doc['services']['runner']['environment']=env
+    return doc
+
+def check_preview_runner_overlay(base,actual,ref,policy):
+    wanted=copy.deepcopy(base);s=wanted['services']['runner'];env=preview_budget_environment(policy)
+    s.update(image=ref,pull_policy='never',environment={**s.get('environment',{}),**env})
+    check_preview_budget_inputs(s['environment'],policy)
+    need(wanted==actual,'UPDATE_PREVIEW_BUDGET_UNRELATED_CONFIGURATION')
+
+def verify_preview_budget_live(row,policy):
+    expected=preview_budget_environment(policy)
+    if not expected:return
+    keys=set(expected)|{'RUNNER_EXECUTION_POOL','RUNNER_BUILD_MEMORY_LIMIT_MB','RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','RUNNER_BUILD_CPU_QUOTA','RUNNER_MAX_CONCURRENT_GLOBAL','RUNNER_MAX_CONCURRENT_PER_ACTOR'}
+    env={}
+    for raw in row['Config']['Env']:
+        k,sep,v=raw.partition('=')
+        if k in keys:need(sep and k not in env,'UPDATE_PREVIEW_BUDGET_ENV_DUPLICATE');env[k]=v
+    check_preview_budget_inputs(env,policy)
+
+def check_preview_budget_headroom(policy,meminfo=None,cpu_count=None):
+    if not preview_budget_environment(policy):return
+    # Recheck only while the replacement Runner is fenced and executor empty.
+    # MemAvailable is an instantaneous guard, not a dedicated reservation.
+    v=policy['preview_budget'];raw=P('/proc/meminfo').read_text() if meminfo is None else meminfo
+    rows=re.findall(r'^MemAvailable:\s+([0-9]+) kB$',raw,re.M)
+    count=len(os.sched_getaffinity(0)) if cpu_count is None else cpu_count
+    need(len(rows)==1 and int(rows[0])//1024>=v['memory_mib']+v['host_reserve_mib'] and type(count) is int and count>=4,'UPDATE_PREVIEW_BUDGET_HEADROOM_REQUIRED')
+
 def runtime_environment(policy,service):
     if policy is None:return {}
     runtime_policy(policy)
+    if service=='runner':return preview_budget_environment(policy)
     if service not in GEMINI_SERVICES:return {}
     names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED'}
     # The server thumbnail gate compares against the literal string 'true'.
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
+    if (policy.get('hosted_renewal') or {}).get('refresh_service') is True:result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
         result.update(ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW='cloudflare-saas-2026-12-14',ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET='connect.zoebuild.site')
     return result
@@ -648,10 +707,12 @@ def service_plan(c,m,name,work,media=False,policy=None):
                 need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
         gated=name==INGRESS_NAME and mode=='candidate' and ingress_ref(policy)==im
         if gated:ingress_enrollment(service,row)
-        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
+        with_preview_budget=target=='runner' and mode=='candidate' and bool(preview_budget_environment(policy))
+        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else preview_runner_overlay(im,policy) if with_preview_budget else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         resolved=compose_json(c,cmd+['-f',str(p)])
         if gated:check_ingress_overlay(before,resolved,im)
         elif with_media:check_media_overlay(before,resolved,target,im,policy)
+        elif with_preview_budget:check_preview_runner_overlay(before,resolved,im,policy)
         else:check_overlay(before,resolved,target,im)
         overlays[mode]=doc
     print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
@@ -952,6 +1013,36 @@ def runtime_policy_selftest():
     assert app.stage_arguments('a'*40,ref,runner,policy=policy)['runtime_policy']==policy
     reject(lambda:app.stage_arguments('a'*40,None,runner,policy=policy))
     assert runtime_environment(policy,'runner')=={}
+    budget={'preview_budget':dict(PREVIEW_TRIAL_BUDGET)}
+    env=preview_budget_environment(budget)
+    assert runtime_policy(budget)==budget and runtime_environment(budget,'runner')==env and runtime_environment(budget,'zoebuild')=={}
+    assert app.stage_arguments('a'*40,ref,runner,policy=budget)['runtime_policy']==budget
+    reject(lambda:app.stage_arguments('a'*40,ref,None,policy=budget))
+    for bad in ({},dict(PREVIEW_TRIAL_BUDGET,memory_mib=4096),dict(PREVIEW_TRIAL_BUDGET,cpu_millis=True),dict(PREVIEW_TRIAL_BUDGET,host_reserve_mib=0),dict(PREVIEW_TRIAL_BUDGET,extra=1)):
+        reject(lambda:runtime_policy({'preview_budget':bad}))
+    settings={'RUNNER_EXECUTION_POOL':'zoebuild','RUNNER_BUILD_MEMORY_LIMIT_MB':'1024','RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB':'1024','RUNNER_MAX_CONCURRENT_GLOBAL':'3','RUNNER_MAX_CONCURRENT_PER_ACTOR':'2','SECRET':'fixture'}
+    before={'services':{'runner':{'image':'old','environment':settings},'retained':{'image':'same'}}}
+    after=copy.deepcopy(before);after['services']['runner'].update(image=runner,pull_policy='never',environment={**settings,**env})
+    check_preview_runner_overlay(before,after,runner,budget)
+    for k,value in (('SECRET','changed'),('RUNNER_PREVIEW_BUDGET_MEMORY_MIB','4096'),('RUNNER_BUILD_CPU_QUOTA','200000')):
+        bad=copy.deepcopy(after);bad['services']['runner']['environment'][k]=value;reject(lambda:check_preview_runner_overlay(before,bad,runner,budget))
+    row={'Config':{'Env':[k+'='+v for k,v in after['services']['runner']['environment'].items()]}}
+    verify_preview_budget_live(row,budget)
+    for bad in (row['Config']['Env']+['RUNNER_PREVIEW_BUDGET_MEMORY_MIB=2048'],[v for v in row['Config']['Env'] if not v.startswith('RUNNER_PREVIEW_BUDGET_CPU_MILLIS=')],row['Config']['Env']+['RUNNER_BUILD_CPU_QUOTA=200000']):
+        reject(lambda:verify_preview_budget_live({'Config':{'Env':bad}},budget))
+    check_preview_budget_headroom(budget,'MemAvailable: 5585920 kB',4)
+    for mem,cpu in (('MemAvailable: 5241856 kB',4),('MemAvailable: 5585920 kB',3),('unknown',4),('MemAvailable: 5585920 kB\nMemAvailable: 5585920 kB',4)):
+        reject(lambda:check_preview_budget_headroom(budget,mem,cpu))
+    from types import SimpleNamespace as NS
+    image_id='sha256:'+'b'*64;old_ref='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+    svc={'name':'zoebuild-runner-runner-1','service':'runner','candidate_image':runner,'candidate_image_id':image_id,'rollback_image':old_ref,'old_image_id':'old-id','overlays':{'candidate':preview_runner_overlay(runner,budget),'rollback':overlay('runner',old_ref)}}
+    plan={'services':[svc],'release':{'runtime_policy':budget}}
+    c=NS(D=[],inspect=lambda d,kind,ref:{'Id':image_id if ref==runner else 'old-id','RepoDigests':[ref]},valid_image=lambda *x:True)
+    assert ops.exact_service(c,plan,svc,'candidate')==(image_id,runner) and ops.exact_service(c,plan,svc,'rollback')==('old-id',old_ref)
+    ops.verify_runtime_env(row,svc,'candidate',plan)
+    reject(lambda:ops.exact_service(c,{'services':[svc]},svc,'candidate'))
+    reject(lambda:ops.verify_runtime_env({'Config':{'Env':[]}},svc,'candidate',plan))
+    print('PREVIEW_BUDGET_POLICY_SELF_TEST=PASS (exact reviewed budget, scoped overlay, live parity, headroom, rollback and fail-closed negatives; no host access)')
     for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
         env=runtime_environment(policy,service)
         assert bool(env)==(service!='zoebuild-private-authority')
@@ -1001,6 +1092,18 @@ def runtime_policy_selftest():
     assert INGRESS_NAME not in app.planned_names(__import__(__name__),{'runtime_policy':retention},'web')
     assert runtime_environment(retention,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']=='1'
     for bad in ({'retained_ingress_signer_image':signer},dict(retention,ingress_signer_image=signer),dict(retention,shared_web=settings),dict(retention,custom_domains=False),dict(retention,retained_ingress_signer_image=signer.split('@')[0]+':latest')):reject(lambda:runtime_policy(bad))
+    refresh={**retention,'custom_domains':False,'hosted_renewal':{k:v for k,v in renewal.items() if k!='paired_domains'}|{'refresh_service':True}}
+    assert runtime_policy(refresh)==refresh and retained_ingress_ref(refresh)==signer
+    import renewal_coordinator as coordinator
+    pins={k:v for k,v in renewal.items() if k not in ('paired_domains','retained_gateway_sha256')}
+    previous={**combined,'custom_domains':False,'hosted_renewal':{**pins,'retained_gateway_sha256':RECOVERED_GATEWAY_SHA256}}
+    reviewed=coordinator.refresh_runtime_policy(previous,pins,True,True,budget)
+    assert reviewed['retained_ingress_signer_image']==signer and 'shared_web' not in reviewed and 'ingress_signer_image' not in reviewed and reviewed['preview_budget']==budget['preview_budget'] and reviewed['hosted_renewal']['refresh_service'] is True
+    assert 'shared_web' in previous and 'ingress_signer_image' in previous and 'refresh_service' not in previous['hosted_renewal']
+    assert runtime_environment(reviewed,'zoebuild')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0' and runtime_environment(reviewed,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0'
+    for invoke in (lambda:coordinator.refresh_runtime_policy(previous,pins,True,False),lambda:coordinator.refresh_runtime_policy(previous,pins,False,True),lambda:coordinator.refresh_runtime_policy(previous,pins,False,False,budget),lambda:coordinator.refresh_runtime_policy(previous,{**pins,'bundle_sha256':'e'*64},True,True),lambda:coordinator.refresh_runtime_policy(previous,pins,True,True,{'preview_budget':{}})):reject(invoke)
+    print('RENEWAL_REFRESH_POLICY_SELF_TEST=PASS (original bundle and compose binding, explicit retained scopes, reviewed preview budget, branding disabled; no host access)')
+    for bad in (dict(refresh,custom_domains=True),dict(refresh,hosted_renewal={**refresh['hosted_renewal'],'refresh_service':False}),dict(refresh,hosted_renewal={**refresh['hosted_renewal'],'paired_domains':True}),dict(refresh,hosted_renewal={k:v for k,v in refresh['hosted_renewal'].items() if k!='retained_gateway_sha256'})):reject(lambda:runtime_policy(bad))
     image={'Id':'sha256:'+'e'*64,'RepoDigests':[signer],'Os':'linux','Architecture':'amd64','Config':{'Labels':{'org.opencontainers.image.revision':'f'*40}}}
     row={'Id':'1'*64,'Image':image['Id'],'State':{'Running':True,'StartedAt':'start','Health':{'Status':'healthy'}},'RestartCount':0,'Config':{'Env':[INGRESS_FLAG+'=1']},'Mounts':[{'Type':'bind','Source':str(INGRESS_HOST),'Destination':INGRESS_TARGET,'RW':False}]}
     c=NS(D=[],inspect=lambda *args:image)

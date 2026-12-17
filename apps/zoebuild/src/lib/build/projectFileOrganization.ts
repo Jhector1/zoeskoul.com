@@ -4,7 +4,7 @@ import type {Prisma,PrismaClient} from "@zoeskoul/db";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {requireWritableMediaProject} from "./prismaBuildMediaCatalog";
 import {MediaHttpError} from "./privateMediaTransport";
-import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,type FileOrganization} from "./projectFileOrganizationContract";
+import {parseFileOrganizationCommand,isProjectAssetNameForMime,isProjectFolderParent,isProjectFolderId,projectLibraryReplacementName,type FileOrganization} from "./projectFileOrganizationContract";
 export type OrganizationScope=Readonly<{ownerId:string;buildProjectId:string}>;
 const folderSelect={id:true,parentId:true,name:true} as const;
 const assetSelect={id:true,folderId:true,displayName:true,mimeType:true} as const;
@@ -28,6 +28,24 @@ export async function organizeOwnedProjectFileInTransaction(tx:Prisma.Transactio
   const where=scopeWhere(scope);
   const activeFolderWhere={...where,trashRootId:null};
   const folderExists=async(id:string)=>!!await tx.buildProjectFileFolder.findFirst({where:{...activeFolderWhere,id},select:{id:true}});
+  if(command.action==="replaceLibraryImage"){
+   // Library-only replacement: immutable bytes, source manifests and all pins
+   // are untouched. Both changes share the existing Serializable transaction.
+   const activeImages={...scopeWhere(scope),visibility:"private",state:"ready",kind:"image",trashedAt:null,folderTrashId:null};
+   const source=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.sourceAssetId},select:assetSelect});
+   const replacement=await tx.buildMediaAsset.findFirst({where:{...activeImages,id:command.replacementAssetId},select:assetSelect});
+   if(!source||!replacement)throw notFound();
+   if(!same(source,command.sourceExpected)||!same(replacement,command.replacementExpected)||source.folderId!==replacement.folderId)throw conflict();
+   if(source.folderId!==null&&!await folderExists(source.folderId))throw notFound();
+   let displayName:string;try{displayName=projectLibraryReplacementName(source,replacement);}catch{throw invalid();}
+   const organization={folderId:source.folderId,displayName};
+   // Do not introduce a second active file with the same visible name.
+   if(await tx.buildMediaAsset.findFirst({where:{...readyWhere(scope),folderId:source.folderId,trashedAt:null,id:{notIn:[source.id,replacement.id]},OR:[{displayName},{displayName:null,originalFileName:displayName}]},select:{id:true}}))throw conflict();
+   const stamp=new Date();
+   if((await tx.buildMediaAsset.updateMany({where:{...activeImages,id:replacement.id,...command.replacementExpected},data:organization})).count!==1)throw conflict();
+   if((await tx.buildMediaAsset.updateMany({where:{...activeImages,id:source.id,...command.sourceExpected},data:{trashedAt:stamp}})).count!==1)throw conflict();
+   return {action:command.action,sourceAssetId:source.id,replacementAssetId:replacement.id,organization,trashedAt:stamp.toISOString()} as const;
+  }
   if(command.action==="trashSelection"){
    const stamp=new Date();
    for(const expected of command.folders){

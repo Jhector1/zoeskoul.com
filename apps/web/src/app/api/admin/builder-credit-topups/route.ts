@@ -4,7 +4,7 @@ import {prisma} from "@/lib/prisma";
 import {verifyBuilderLivePlatformDatabase} from "@/lib/billing/builderPlatformDatabaseIdentity";
 import {appCorsJson,appCorsPreflight,applyAppCorsHeaders,isAppOriginAllowed,isAppMutationOriginAllowed} from "@/lib/http/appCors";
 import {readLimitedHandoffJson} from "@/lib/auth/buildHandoffBody";
-import {readCreditCatalogRevision,publishCreditCatalog,liveCreditProviderConfigured} from "@/lib/billing/zoeBuildAiCreditCatalog.server";
+import {readCreditCatalogRevision,publishCreditCatalog,liveCreditProviderConfigured,discoverLiveCreditPrices} from "@/lib/billing/zoeBuildAiCreditCatalog.server";
 import {CREDIT_REVIEW_FIELDS,parseCreditCatalogPolicy} from "@/lib/billing/zoeBuildAiCreditCatalogPolicy";
 import {ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET as target} from "@zoeskoul/platform-server/ai-credits/math";
 export const runtime="nodejs";
@@ -12,7 +12,7 @@ export const dynamic="force-dynamic";
 function json(req:Request,data:Record<string,unknown>,status=200){return appCorsJson(req,data,{status});}
 async function deny(req:Request){if(!isAppOriginAllowed(req))return json(req,{error:"Forbidden"},403);const denied=await requireAdmin(req);return denied?applyAppCorsHeaders(req,denied):null;}
 export function OPTIONS(req:Request){return appCorsPreflight(req);}
-export async function GET(req:Request){const denied=await deny(req);if(denied)return denied;try{const publicationAllowed=await verifyBuilderLivePlatformDatabase(prisma);return json(req,{active:publicationAllowed?await readCreditCatalogRevision():null,providerConfigured:liveCreditProviderConfigured(),fundingEnabled:process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live",publicationAllowed,conversionVersionId:target.conversion.versionId,creditUnitsPerCredit:target.conversion.creditUnitsPerCredit,evidenceFields:CREDIT_REVIEW_FIELDS});}catch{return json(req,{error:"Credit catalog unavailable"},503);}}
+export async function GET(req:Request){const denied=await deny(req);if(denied)return denied;try{const publicationAllowed=await verifyBuilderLivePlatformDatabase(prisma);if(new URL(req.url).searchParams.get("view")==="prices"){if(!publicationAllowed)return json(req,{error:"Platform database identity could not be verified"},403);if(!liveCreditProviderConfigured())return json(req,{error:"Payment provider configuration required"},409);const response=json(req,{prices:await discoverLiveCreditPrices()});response.headers.set("Cache-Control","no-store");return response;}return json(req,{active:publicationAllowed?await readCreditCatalogRevision():null,providerConfigured:liveCreditProviderConfigured(),fundingEnabled:process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live",publicationAllowed,conversionVersionId:target.conversion.versionId,creditUnitsPerCredit:target.conversion.creditUnitsPerCredit,evidenceFields:CREDIT_REVIEW_FIELDS,economics:{creditValueUsdNano:target.conversion.creditValueUsdNano,markupNumerator:target.conversion.markupNumerator,markupDenominator:target.conversion.markupDenominator,minimumRequiredMarginUsdNano:target.minimumRequiredMarginUsdNano}});}catch{return json(req,{error:"Credit catalog unavailable"},503);}}
 export async function POST(req:Request){
   if(!isAppMutationOriginAllowed(req))return json(req,{error:"Forbidden"},403);
   const denied=await deny(req);if(denied)return denied;

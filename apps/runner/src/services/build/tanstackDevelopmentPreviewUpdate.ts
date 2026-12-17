@@ -108,6 +108,24 @@ export async function coordinateTanstackDevelopmentPreviewUpdate(input: Readonly
       input.registry.assertDevelopmentUpdateOpen(
         input.previewId, lease.sourceVersion, lease.identity.fingerprint);
       advance("admission");
+      // Another tab may have committed this exact saved head while this
+      // request was queued. Acknowledge only the canonical, independently
+      // authorized identity and live workspace; never replay the write.
+      if(input.resolvePrevious && input.next.sourceVersion===lease.sourceVersion) {
+        const same=(request:ProductionBuildJobRequestV1)=>{
+          if(request.buildProjectId!==lease.buildProjectId || request.sourceVersion!==lease.sourceVersion)return false;
+          const candidate=createTanstackPreviewIdentity(request,lease.identity.runtimeImageId);
+          return candidate.fingerprint===lease.identity.fingerprint && candidate.sourceFingerprint===lease.identity.sourceFingerprint && candidate.dependencyFingerprint===lease.identity.dependencyFingerprint;
+        };
+        if(!same(previous)||!same(input.next))throw Error("Preview source is stale.");
+        advance("workspace_verify");
+        if(!await input.verifyLiveWorkspace(lease))throw Error("Preview not found.");
+        advance("post_write_authority");
+        await input.authorizeCurrentSavedSource(input.actorKey,input.next);
+        input.registry.assertDevelopmentUpdateOpen(input.previewId,lease.sourceVersion,lease.identity.fingerprint);
+        finishStage("ok");
+        return {action:"updated" as const,sourceVersion:lease.sourceVersion,reason:"already_committed",changedPaths:[]};
+      }
       const admission = assessTanstackDevelopmentPreviewUpdate({
         lease, actorKey: input.actorKey, previous, next: input.next,
         databaseHandoverAvailable:!!input.prepareDatabaseRevision&&input.databaseHandoverAvailable?.(lease)===true,

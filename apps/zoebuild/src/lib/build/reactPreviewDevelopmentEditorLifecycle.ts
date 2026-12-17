@@ -12,7 +12,7 @@ import { DevelopmentBrowserSessionError } from "./reactPreviewDevelopmentBrowser
 
 type SessionController = ReturnType<typeof createDevelopmentPreviewBrowserSession>;
 export type DevelopmentEditorLifecyclePhase="idle"|"waiting-for-save"|"starting"|
-  "updating"|"retrying-update"|"reconciling"|"renewing"|"ready"|"failed"|"closed";
+  "waiting-for-capacity"|"updating"|"retrying-update"|"reconciling"|"renewing"|"ready"|"failed"|"closed";
 
 export type DevelopmentEditorDocument = Readonly<{
   sourceVersion: number;
@@ -26,9 +26,13 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   controller: SessionController;
   onDocument: (session: DevelopmentEditorDocument) => void;
   onWaiting: () => void;
+  onCapacityWaiting?: () => void;
   onFailure: (failure?: DevelopmentBrowserSessionError) => void;
   recoverAdmission?: (version:number, failure:DevelopmentBrowserSessionError) =>
     Promise<"advanced" | "prepared" | "failed">;
+  /** Browser suspension is not a server-side failure. Keep the latest
+   * pending saved revision without dispatching recovery from hidden tabs. */
+  admissionPaused?: () => boolean;
   renewalPaused?: () => boolean;
   /** Defer failed current-head recovery while an authenticated generation/save is active. */
   maintenancePaused?: () => boolean;
@@ -44,6 +48,15 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   let selectedReady = false;
   let recoveryAttempts=0;
   let maintenanceWaits=0;
+  let capacityAttempts=0;
+  let capacityTimer:ReturnType<typeof setTimeout>|undefined;
+  let capacityWaiting=false;
+  // Only explicit pre-allocation 429s enter this bounded, jittered wait.
+  // The Runner remains the sole resource admission authority.
+  const clearCapacityWait=()=>{
+    if(capacityTimer!==undefined)clearTimeout(capacityTimer);
+    capacityTimer=undefined;capacityWaiting=false;
+  };
   let deferredMaintenanceVersion:number|null=null;
   let lastPublishedVersion:number|null=null;
   const maintenanceDelay=input.maintenanceDelay??(()=>new Promise<void>(resolve=>setTimeout(resolve,5000)));
@@ -61,6 +74,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
   function fail(failure?: DevelopmentBrowserSessionError) {
     if (disposed || failed) return;
     failed = true;
+    clearCapacityWait();
     phase="failed";
     pending = null;
     input.controller.close();
@@ -84,12 +98,12 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
     });
   }
   async function pump(): Promise<void> {
-    if (disposed || failed || running || pending === null) return;
+    if (disposed || failed || running || pending === null || capacityTimer!==undefined || input.admissionPaused?.()) return;
     running = true;
     let attemptedVersion:number|null=null;
     let attemptedAction:"start"|"update"|"restart"|"none"="none";
     try {
-      while (!disposed && !failed && pending !== null) {
+      while (!disposed && !failed && pending !== null && !input.admissionPaused?.()) {
         const version = pending;
         pending = null;
         attemptedVersion=version;
@@ -122,6 +136,8 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
           attemptedAction="update";
           session = await input.controller.update(version);
         } else {phase="reconciling";attemptedAction="restart";session = await input.controller.restart(version);}
+        clearCapacityWait();
+        capacityAttempts=0;
         recovering=false;
         recoveryAttempts=0;
         maintenanceWaits=0;
@@ -132,6 +148,20 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
         if (pending === null) publish(session);
       }
     } catch(error) {
+      if(disposed||failed)return;
+      if(error instanceof DevelopmentBrowserSessionError && error.code==="BUILD_PREVIEW_CAPACITY" &&
+          error.httpStatus===429 && error.preAllocationCapacity && (attemptedAction==="start"||attemptedAction==="restart")){
+        if(capacityAttempts>=40){fail(error);return;}
+        capacityAttempts++;
+        phase="waiting-for-capacity";capacityWaiting=true;
+        // Never retry an obsolete or unsaved head. A source change does not
+        // bypass the same controller's capacity backoff.
+        pending=selectedReady?selectedVersion:null;
+        const delay=Math.min(30_000,5_000*2**Math.min(3,capacityAttempts-1))+Math.floor(Math.random()*5_000);
+        capacityTimer=setTimeout(()=>{capacityTimer=undefined;void pump();},delay);
+        input.onCapacityWaiting?.();
+        return;
+      }
       if (error instanceof DevelopmentBrowserSessionError && developmentCapacityFailure(error.code)) {
         fail(error);
         return;
@@ -139,7 +169,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       const version=selectedVersion;
       // Only the explicit pre-allocation barrier denial is safe to retry.
       // Every attempt still reauthorizes the current saved head at both services.
-      // Never retry an unknown 503, capacity failure or destructive migration.
+      // Never retry an unknown 503, infrastructure capacity fault or destructive migration.
       if(error instanceof DevelopmentBrowserSessionError && error.code==="PROJECT_DRAINING" &&
           (attemptedAction==="start"||attemptedAction==="restart")){
         if(disposed||failed)return;
@@ -234,7 +264,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
     } finally {
       running = false;
       // Renewals may have been skipped while an update was in flight.
-      if (!disposed && !failed && pending !== null) void pump();
+      if (!disposed && !failed && pending !== null && !input.admissionPaused?.()) void pump();
     }
   }
   function savedRevision(sourceVersion: number, sourceIsSaved: boolean): void {
@@ -258,7 +288,7 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
     void pump();
   }
   async function renewIfDue(): Promise<void> {
-    if (disposed || failed || running || pending !== null || !selectedReady) return;
+    if (disposed || failed || running || pending !== null || !selectedReady || input.admissionPaused?.()) return;
     if(deferredMaintenanceVersion!==null){
       if(input.maintenancePaused?.())return;
       deferredMaintenanceVersion=null;
@@ -290,12 +320,13 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       } else fail();
     } finally {
       running = false;
-      if (!disposed && !failed && pending !== null) void pump();
+      if (!disposed && !failed && pending !== null && !input.admissionPaused?.()) void pump();
     }
   }
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearCapacityWait();
     phase="closed";
     pending = null;
     // Dispose this tab's browser controller, not the Runner's owned lease.
@@ -316,6 +347,10 @@ export function createDevelopmentPreviewEditorLifecycle(input: Readonly<{
       documentUrl:session.documentUrl,admissionUrl:session.admissionUrl,
       admissionChallenge:session.admissionChallenge};
   }
-  return {savedRevision,renewIfDue,dispose,readyDocument,snapshot:()=>({phase,recoveryAttempts,
+  function cancelCapacityWait(){
+    if(!capacityWaiting||disposed||failed)return;
+    fail(new DevelopmentBrowserSessionError("CAPACITY_WAIT_CANCELED","Preview waiting paused. Your project is saved."));
+  }
+  return {savedRevision,renewIfDue,resume:()=>{void pump();},dispose,cancelCapacityWait,readyDocument,snapshot:()=>({phase,recoveryAttempts,
     selectedVersion,selectedReady,pending,running}) as const};
 }
