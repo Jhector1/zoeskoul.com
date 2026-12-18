@@ -689,13 +689,20 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
     retain=cfg is not None and not cfg.get('hosting_plan')
     workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else act.retained_workload_sql(co.WORKLOAD_SQL) if retain else co.WORKLOAD_SQL
-    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+workload_sql+"; ROLLBACK;"
-    lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
-    ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
-    ledger=a.ledger_compare(expected,json.loads(lines[2]),pending_names(cfg or {}))
+    # PostgreSQL json_agg(composite) can insert literal newlines between rows.
+    # Frame all four observations in one JSONB object instead of treating
+    # physical psql output lines as result boundaries. Preserve the same MVCC
+    # snapshot, SQL read-only guard and existing identity/ledger checks.
+    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; SELECT jsonb_build_object('identity',("+rehearsal.IDENT+"),'read_only',current_setting('transaction_read_only'),'ledger',("+rehearsal.LEDGER+"),'sample',("+workload_sql+")); ROLLBACK;"
+    raw=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60)
+    try: snapshot=json.loads(raw)
+    except (ValueError,TypeError):raise RuntimeError('UPDATE_LEDGER_SQL_OUTPUT') from None
+    need(isinstance(snapshot,dict) and set(snapshot)=={'identity','read_only','ledger','sample'} and isinstance(snapshot['ledger'],list) and isinstance(snapshot['sample'],dict),'UPDATE_LEDGER_SQL_OUTPUT')
+    ident=snapshot['identity'];need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and snapshot['read_only']=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
+    ledger=a.ledger_compare(expected,snapshot['ledger'],pending_names(cfg or {}))
     if cfg and cfg.get('migration_plan'):
         need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
-    sample=json.loads(lines[3]);extra={}
+    sample=snapshot['sample'];extra={}
     if pending:
         counts,proof=act.pending_workload_evidence(sample,pending);extra['pending_publication_evidence']=proof
     elif retain:
@@ -1236,10 +1243,11 @@ def prepare_selftest():
     ident={'db':'zoeskoul','major':17,'system_id':'123','primary':True}
     new={'IMAGES':{'app':app},'PLATFORM_SYSTEM_ID':'123'}
     with patch.object(a,'migration_inventory',return_value=expected),patch.object(c,'receiver_check') as receiver,patch('subprocess.check_output') as query:
-        def result(identity=ident,rows=ledger,values=counts):return '\n'.join((json.dumps(identity),'on',json.dumps(rows),json.dumps(values)))
+        def result(identity=ident,rows=ledger,values=counts,readonly='on',**extra):return json.dumps({'identity':identity,'read_only':readonly,'ledger':rows,'sample':values,**extra},indent=2)+'\n'
         query.return_value=result();out=prepare_web(c,a,co,new,False,{},[]);assert out['ledger']=={'applied':2,'pending':[]} and out['idle_sample'] is True and receiver.call_count==1
         assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
-        for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False))):
+        assert "SELECT jsonb_build_object('identity'," in query.call_args.args[0][-1]
+        for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False)),result(readonly='off'),result(extra=True),result(rows=None),result(values=[]),result()+'{}',result()[:-3], 'unexpected output') :
             query.return_value=value;reject(lambda:prepare_web(c,a,co,new,False,{},[]))
         # Ordinary platform updates pin the exact committed selection instead
         # of interpreting an active published app as a running deployment.
@@ -1248,6 +1256,12 @@ def prepare_selftest():
         query.return_value=result(values=retained)
         out=prepare_web(c,a,co,new,False,{},[],{});assert out['idle_sample'] is True and out['retained_publications']=={'project-fixture':{'identity':identity,'sha256':'e'*64}}
         assert 'BuildHostedActivation' in query.call_args.args[0][-1] and 'BuildCustomDomain' in query.call_args.args[0][-1]
+        # Regression: two committed hosted selections, with multiline JSON.
+        second_identity=dict(identity,operationId='operation-second',deploymentId='deployment-second')
+        multi={'workloads':dict(counts,active_hosted_selections=2),'retained':[retained['retained'][0],{'project_id':'project-second','identity':second_identity,'fingerprint':'f'*64}]}
+        query.return_value=result(values=multi);out=prepare_web(c,a,co,new,False,{},[],{})
+        assert out['idle_sample'] is True and len(out['retained_publications'])==2 and out['retained_publications']['project-second']['identity']==second_identity
+        query.return_value=result(values=dict(multi,workloads=dict(counts,active_hosted_selections=1)));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
         query.return_value=result(values=dict(retained,retained=[]));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
         # New Web preparation binds a reviewed dormant operation using the
         # same atomic snapshot as the migration ledger and all other counts.
@@ -1289,7 +1303,7 @@ def prepare_selftest():
         assert transport.save_update_receipt.call_count==1
         assert len(calls)==3 and [r for r,cmd,tty in calls if tty]==['web']
         assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd and len(cmd.encode())<120000 for _,cmd,tty in calls if tty)
-    print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')
+    print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, structured multiline ledger and two-selection regression, malformed snapshot denials, isolated rehearsal sequence, package transfer; no host access)')
 
 
 def shared_web_plan_selftest():
