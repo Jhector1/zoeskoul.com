@@ -3,7 +3,15 @@ export type ProjectSeoSettings = Readonly<{
   description: string | null;
   robots: "index,follow" | "noindex,nofollow";
   sitemapEnabled: boolean;
+  socialImagePath?: string | null;
 }>;
+
+/** Only a same-site public raster image path, never a private media URL,
+ * presigned object, arbitrary external URL or path traversal. The gateway
+ * independently verifies the file in the selected immutable client artifact. */
+export function isPublicSocialImagePath(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 512 && /^\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif)$(?![\s\S])/i.test(value) && !value.includes("..");
+}
 
 function cleanText(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -28,7 +36,8 @@ export function readProjectSeoSettings(value: unknown, defaults: ProjectSeoSetti
   const description = record.description === null ? null : cleanText(record.description, 320) ?? defaults.description;
   const robots = record.robots === "noindex,nofollow" ? "noindex,nofollow" : "index,follow";
   const sitemapEnabled = typeof record.sitemapEnabled === "boolean" ? record.sitemapEnabled : defaults.sitemapEnabled;
-  return {title, description, robots, sitemapEnabled};
+  const socialImagePath = record.socialImagePath === null || isPublicSocialImagePath(record.socialImagePath) ? record.socialImagePath : undefined;
+  return {title, description, robots, sitemapEnabled, ...(socialImagePath === undefined ? {} : {socialImagePath})};
 }
 
 export function parseProjectSeoSettingsChange(value: unknown): {expected: ProjectSeoSettings; next: ProjectSeoSettings} | null {
@@ -36,11 +45,13 @@ export function parseProjectSeoSettingsChange(value: unknown): {expected: Projec
   const decode = (input: unknown): ProjectSeoSettings | null => {
     if (!input || typeof input !== "object" || Array.isArray(input)) return null;
     const record = input as Record<string, unknown>;
-    if (Object.keys(record).sort().join(",") !== "description,robots,sitemapEnabled,title") return null;
+    const keys = Object.keys(record).sort().join(",");
+    if (keys !== "description,robots,sitemapEnabled,title" && keys !== "description,robots,sitemapEnabled,socialImagePath,title") return null;
+    if ("socialImagePath" in record && record.socialImagePath !== null && !isPublicSocialImagePath(record.socialImagePath)) return null;
     const title = cleanText(record.title, 120);
     const description = record.description === null ? null : cleanText(record.description, 320);
     if (title === null || (record.description !== null && description === null) || (record.robots !== "index,follow" && record.robots !== "noindex,nofollow") || typeof record.sitemapEnabled !== "boolean") return null;
-    return {title, description, robots: record.robots, sitemapEnabled: record.sitemapEnabled};
+    return {title, description, robots: record.robots, sitemapEnabled: record.sitemapEnabled, ...("socialImagePath" in record ? {socialImagePath: record.socialImagePath as string | null} : {})};
   };
   const input = value as Record<string, unknown>;
   const expected = decode(input.expected);

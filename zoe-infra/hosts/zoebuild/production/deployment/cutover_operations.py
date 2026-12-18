@@ -31,7 +31,9 @@ def exact_service(c, plan, svc, mode):
     expected_overlay=activation.overlay(svc['service'],ref)
     if shared_web_selected(svc,mode,plan):expected_overlay=activation.shared_web_overlay(activation.shared_web_settings(planned_policy(plan)))
     if mode=='candidate' and activation.runtime_environment(planned_policy(plan),svc['service']):
-        need(has_media(svc,mode,plan),'CUTOVER_RUNTIME_POLICY_OVERLAY_REQUIRED')
+        if svc['name']==admission.NAME:
+            expected_overlay=activation.preview_runner_overlay(ref,planned_policy(plan))
+        else:need(has_media(svc,mode,plan),'CUTOVER_RUNTIME_POLICY_OVERLAY_REQUIRED')
     if has_media(svc,mode,plan):activation.media_host_ready();expected_overlay=activation.media_overlay(svc['service'],ref,planned_policy(plan))
     if gated_ingress(svc,mode,plan):expected_overlay=activation.ingress_overlay(ref)
     need(svc['overlays'][mode]==expected_overlay,'CUTOVER_OVERLAY_SCOPE')
@@ -54,6 +56,7 @@ def has_media(svc,mode,plan):
 def verify_runtime_env(row,svc,mode,plan):
     if shared_web_selected(svc,mode,plan):activation.verify_shared_web_runtime(row,activation.shared_web_settings(planned_policy(plan)))
     env=activation.runtime_environment(planned_policy(plan),svc['service']) if mode=='candidate' else {}
+    if mode=='candidate' and svc['name']==admission.NAME:activation.verify_preview_budget_live(row,planned_policy(plan))
     actual=row.get('Config',{}).get('Env',[])
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in env.items()),'CUTOVER_RUNTIME_POLICY_DRIFT')
 

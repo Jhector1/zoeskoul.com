@@ -33,10 +33,10 @@ export function checkV1CapabilityScope(scope:BuilderCapabilityScope,feature:Buil
 
 export async function checkV1Feature(userId:string,feature:BuilderCapability):Promise<BuilderCapabilityDenial|null>{
  const scope=await readV1CapabilityScope(userId);
- // Publishing and database runtime admission are not metered AI operations. An eligible Free account may
- // publish on the platform address even with an exhausted monthly balance.
- // The active policy and all ownership/runtime checks still apply.
- if((feature==="publish"||feature==="database"||feature==="full_stack")&&scope.kind==="paid_policy"&&!scope.access){
+ // Publishing, custom domain management and database runtime admission are not metered AI operations.
+ // Eligible Free accounts follow the active global and plan policy even with an exhausted monthly balance.
+ // Ownership, provider readiness, verified hostnames and runtime checks still apply at their callers.
+ if((feature==="publish"||feature==="database"||feature==="full_stack"||feature==="custom_domain")&&scope.kind==="paid_policy"&&!scope.access){
   try{
    const month=await readBuilderFreeMonth({client:prisma,userId});
    const {configuration}=await readBuilderCapabilityRevision(prisma);

@@ -54,6 +54,37 @@ def contents():
     return result
 
 
+# Historical recovered closure is independent of the current candidate.
+# These bytes are evidence for explicit offline reconstruction only and are
+# never included in a normal controller archive or imported by a runtime.
+RECOVERED_MANIFEST_SHA = '7bcea012fa2874d6ae74e371f6081629f34e7e8f2a22a1709b5bb6febcee2d82'
+RECOVERED_OVERRIDES = {
+    'controller/production_gateway.py': 'production_gateway.437866a7.py',
+    'controller/production_route_grants.py': 'production_route_grants.60c78100.py',
+    'controller/publication_http.py': 'publication_http.19ef0265.py',
+}
+
+
+def recovered_contents(files):
+    evidence = HERE / 'deployment' / 'recovery-evidence'
+    def read(name):
+        source = evidence / name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('Historical recovery evidence missing or linked: ' + name)
+        return source.read_bytes()
+    manifest = read('CONTROLLER.7bcea012.sha256')
+    if hashlib.sha256(manifest).hexdigest() != RECOVERED_MANIFEST_SHA:
+        raise ValueError('Historical recovered manifest mismatch')
+    result = {**files, 'CONTROLLER.sha256': manifest}
+    for line in manifest.decode('ascii').splitlines():
+        expected, name = line.split('  ')
+        if name in RECOVERED_OVERRIDES:
+            result[name] = read(RECOVERED_OVERRIDES[name])
+        if hashlib.sha256(result[name]).hexdigest() != expected:
+            raise ValueError('Historical recovered source mismatch: ' + name)
+    return result
+
+
 def retained_contents(files, gateway_source):
     """Reconstruct an *offline* historical bundle, never a serving fallback.
 
@@ -151,7 +182,7 @@ def main():
             raise ValueError('Invalid retained gateway source file')
         if not re.fullmatch(r'[0-9a-f]{64}', args.expected_bundle_sha256):
             raise ValueError('Invalid reviewed retained archive digest')
-        files = retained_contents(files, source.read_bytes())
+        files = retained_contents(recovered_contents(files), source.read_bytes())
     data = archive(files)
     if args.retained_gateway_source is not None:
         if hashlib.sha256(data).hexdigest() != args.expected_bundle_sha256:
@@ -161,6 +192,11 @@ def main():
         print('CANONICAL_HOSTING_SOURCE_BUNDLE=YES')
     if args.self_test:
         self_test(files, data)
+        if args.retained_gateway_source is None:
+            recovered = recovered_contents(files)
+            # Verify exact historical closure independently of candidate pins.
+            self_test(recovered, archive(recovered))
+            print('HISTORICAL_RECOVERED_CLOSURE=PASS OFFLINE_ONLY=YES')
     print(f'HOSTING_CONTROLLER_SOURCE={len(CONTROLLER_FILES)}/{len(CONTROLLER_FILES)}_PASS')
     print('HOSTING_BUNDLE_SHA256=' + hashlib.sha256(data).hexdigest())
     if args.output is not None:

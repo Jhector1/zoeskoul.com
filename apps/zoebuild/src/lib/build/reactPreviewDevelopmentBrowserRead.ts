@@ -5,6 +5,7 @@ import {RunnerHttpError} from "@zoeskoul/platform-server/server/runnerClient";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 import { createNativePreviewAdmissionChallenge, NATIVE_PREVIEW_ADMISSION_PATH } from "./reactPreviewApplicationAdmission";
 import { nativePreviewApplicationOrigin, resolveNativePreviewOriginConfig } from "./reactPreviewApplicationOrigin";
+import {isExternalPreviewRoute} from "./reactPreviewExternalTab";
 import {proxyNativeDevelopmentApplicationAtRunner} from "./reactPreviewRunnerClient";
 
 /** Mint the one-time POST admission challenge for the project's stable native
@@ -15,7 +16,11 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
   previewId:string;
   sourceVersion:number;
   requestId?:string;
+  requestedPath?:string;
 }>) {
+  const requestedPath=input.requestedPath??"/";
+  if(!isExternalPreviewRoute(requestedPath))
+    throw new ReactPreviewRequestError("BUILD_PREVIEW_INVALID","Invalid preview route.",400);
   if(!input.access.userId)
     throw new ReactPreviewRequestError("BUILD_AUTH_REQUIRED","Unauthorized.",401);
   const project=await requireOwnedReactPreviewHead({access:input.access,buildProjectId:input.buildProjectId});
@@ -67,7 +72,7 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     sourceVersion:input.sourceVersion,
     applicationHost:new URL(documentUrl).hostname,
     editorOrigin:config.editorOrigin,
-    requestedPath:"/",
+    requestedPath,
   });
   return {
     basePath:documentUrl,

@@ -276,17 +276,18 @@ def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
         if k in ('ingress_signer_image','retained_ingress_signer_image'):need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
         elif k=='shared_web':shared_web_policy(v)
         elif k=='hosted_renewal':renewal_handoff_policy(v)
+        elif k=='preview_budget':preview_budget_policy(v)
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
     if 'retained_ingress_signer_image' in value:
-        need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and value['hosted_renewal'].get('paired_domains') is True,'RETAINED_INGRESS_POLICY_SCOPE')
+        need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and (value['hosted_renewal'].get('paired_domains') is True or value['hosted_renewal'].get('refresh_service') is True),'RETAINED_INGRESS_POLICY_SCOPE')
     if 'hosted_renewal' in value:
         renewal=value['hosted_renewal'];paired=renewal.get('paired_domains') is True
         need(('ingress_signer_image' in value or 'retained_ingress_signer_image' in value) and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
@@ -296,8 +297,9 @@ def runtime_policy(value):
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
+    if 'refresh_service' in value:need(value['refresh_service'] is True,'RENEWAL_REFRESH_POLICY_MODE')
     v=value['compatibility'];need(isinstance(v,dict) and set(v)=={'schema','predecessor','candidate','canonical_transition','old_controller_revocation_required','paired_domains_require_gateway_upgrade'} and v['schema']==1 and v['canonical_transition']=='passed' and v['old_controller_revocation_required'] is True and v['paired_domains_require_gateway_upgrade'] is True,'RENEWAL_COMPATIBILITY_POLICY')
     for k in ('predecessor','candidate'):
         pins=v[k];need(isinstance(pins,dict) and len(pins)==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',n) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for n,h in pins.items()),'RENEWAL_COMPATIBILITY_PINS')
@@ -365,18 +367,77 @@ def verify_shared_web_runtime(row,settings):
     mounts=[x for x in row.get('Mounts',[]) if x.get('Destination')==SHARED_WEB_TARGET]
     need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'SHARED_WEB_MAINTENANCE_MOUNT_DRIFT')
 
+# First reviewed trial: the 4-vCPU / 7937-MiB host sample supports testing
+# two 1024-MiB, 1-CPU preview slots, not an unconditional capacity promise.
+# Keep larger budgets out of this rollout contract. A future reviewed change
+# can extend the supported envelope, not silently reinterpret this policy.
+PREVIEW_TRIAL_BUDGET={'memory_mib':2048,'cpu_millis':2000,'host_reserve_mib':3072}
+def preview_budget_policy(value):
+    need(isinstance(value,dict) and set(value) in (set(PREVIEW_TRIAL_BUDGET),set(PREVIEW_TRIAL_BUDGET)|{'max_concurrent_per_actor'}) and all(type(v) is int for v in value.values()) and all(value[k]==v for k,v in PREVIEW_TRIAL_BUDGET.items()) and 1<=value.get('max_concurrent_per_actor',2)<=3,'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
+    return value
+
+def preview_budget_environment(policy):
+    if not policy or 'preview_budget' not in policy:return {}
+    v=preview_budget_policy(policy['preview_budget'])
+    result={'RUNNER_PREVIEW_BUDGET_MEMORY_MIB':str(v['memory_mib']),'RUNNER_PREVIEW_BUDGET_CPU_MILLIS':str(v['cpu_millis'])}
+    if 'max_concurrent_per_actor' in v:result['RUNNER_MAX_CONCURRENT_PER_ACTOR']=str(v['max_concurrent_per_actor'])
+    return result
+
+def check_preview_budget_inputs(env,policy):
+    expected=preview_budget_environment(policy)
+    if not expected:return
+    need(isinstance(env,dict) and env.get('RUNNER_EXECUTION_POOL')=='zoebuild' and all(env.get(k)==v for k,v in expected.items()),'UPDATE_PREVIEW_BUDGET_ENVIRONMENT')
+    def positive(key,default=None):
+        v=env.get(key,default);need(isinstance(v,str) and re.fullmatch(r'[1-9][0-9]{0,8}',v),'UPDATE_PREVIEW_BUDGET_INPUT:'+key);return int(v)
+    # Same defaults and units as Runner env.ts and resolveZoeBuildPreviewSlotLimit.
+    # The trial is pinned to the observed resource settings, not an inferred
+    # larger slot count on a different host or a changed sandbox configuration.
+    need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==3 and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==policy['preview_budget'].get('max_concurrent_per_actor',2),'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
+
+def preview_runner_overlay(ref,policy):
+    doc=overlay('runner',ref);env=preview_budget_environment(policy)
+    if env:doc['services']['runner']['environment']=env
+    return doc
+
+def check_preview_runner_overlay(base,actual,ref,policy):
+    wanted=copy.deepcopy(base);s=wanted['services']['runner'];env=preview_budget_environment(policy)
+    s.update(image=ref,pull_policy='never',environment={**s.get('environment',{}),**env})
+    check_preview_budget_inputs(s['environment'],policy)
+    need(wanted==actual,'UPDATE_PREVIEW_BUDGET_UNRELATED_CONFIGURATION')
+
+def verify_preview_budget_live(row,policy):
+    expected=preview_budget_environment(policy)
+    if not expected:return
+    keys=set(expected)|{'RUNNER_EXECUTION_POOL','RUNNER_BUILD_MEMORY_LIMIT_MB','RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','RUNNER_BUILD_CPU_QUOTA','RUNNER_MAX_CONCURRENT_GLOBAL','RUNNER_MAX_CONCURRENT_PER_ACTOR'}
+    env={}
+    for raw in row['Config']['Env']:
+        k,sep,v=raw.partition('=')
+        if k in keys:need(sep and k not in env,'UPDATE_PREVIEW_BUDGET_ENV_DUPLICATE');env[k]=v
+    check_preview_budget_inputs(env,policy)
+
+def check_preview_budget_headroom(policy,meminfo=None,cpu_count=None):
+    if not preview_budget_environment(policy):return
+    # Recheck only while the replacement Runner is fenced and executor empty.
+    # MemAvailable is an instantaneous guard, not a dedicated reservation.
+    v=policy['preview_budget'];raw=P('/proc/meminfo').read_text() if meminfo is None else meminfo
+    rows=re.findall(r'^MemAvailable:\s+([0-9]+) kB$',raw,re.M)
+    count=len(os.sched_getaffinity(0)) if cpu_count is None else cpu_count
+    need(len(rows)==1 and int(rows[0])//1024>=v['memory_mib']+v['host_reserve_mib'] and type(count) is int and count>=4,'UPDATE_PREVIEW_BUDGET_HEADROOM_REQUIRED')
+
 def runtime_environment(policy,service):
     if policy is None:return {}
     runtime_policy(policy)
+    if service=='runner':return preview_budget_environment(policy)
     if service not in GEMINI_SERVICES:return {}
     names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED'}
     # The server thumbnail gate compares against the literal string 'true'.
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
+    if (policy.get('hosted_renewal') or {}).get('refresh_service') is True:result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
         result.update(ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW='cloudflare-saas-2026-12-14',ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET='connect.zoebuild.site')
     return result
@@ -566,19 +627,82 @@ def ingress_status_snapshot(c):
     return result
 
 
+def ingress_retirement_aborted(v):
+    expected=['historical-review-recorded','ingress-close-intent','historical-transport-wait','historical-transport-timeout','historical-retirement-abort-open-intent','historical-retirement-abort-open-verified']
+    events=v.get('events')
+    return (v.get('schema')==1 and v.get('status')=='aborted-before-stop' and v.get('historical_outcome')=='unknown' and isinstance(events,list)
+            and all(isinstance(e,dict) for e in events) and [e.get('event') for e in events]==expected
+            and events[1].get('details')=={'previously_closed':False}
+            and events[-1].get('details')=={'id':v.get('old_identity',[None])[0],'uncertain':True})
+
+
 def ingress_retirement_history(parent):
     if not os.path.lexists(parent):return []
     safe_root(parent,True);rows=[]
     for d in sorted(parent.iterdir()):
         safe_root(d,True);need(re.fullmatch('[a-f0-9]{64}',d.name),'INGRESS_RETIREMENT_JOURNAL_DIRECTORY')
         path=d/'journal.json';safe_root(path);v=read(path)
-        need(v.get('schema')==1 and v.get('historical_outcome')=='unknown' and v.get('status') in ('running','blocked','passed') and v.get('old_identity',[None])[0]==d.name,'INGRESS_RETIREMENT_JOURNAL_SCOPE')
+        need(v.get('schema')==1 and v.get('historical_outcome')=='unknown' and v.get('status') in ('running','blocked','passed','aborted-before-stop') and v.get('old_identity',[None])[0]==d.name,'INGRESS_RETIREMENT_JOURNAL_SCOPE')
+        need(v['status']!='aborted-before-stop' or ingress_retirement_aborted(v),'INGRESS_RETIREMENT_ABORT_UNPROVED')
+        prior=v.get('prior_attempts',[]);need(isinstance(prior,list) and all(isinstance(x,dict) and ingress_retirement_aborted(x) and x.get('old_identity')==v['old_identity'] for x in prior),'INGRESS_RETIREMENT_PRIOR_ATTEMPT_UNPROVED')
         rows.append({'container_id':d.name,'status':v['status'],'historical_outcome':'unknown','journal_sha256':sha(canonical(v))})
     return rows
 
 
 def ingress_retirement_history_guard(parent):
-    need(all(v['status']=='passed' for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
+    need(all(v['status'] in ('passed','aborted-before-stop') for v in ingress_retirement_history(parent)),'INGRESS_RETIREMENT_PREVIOUS_ATTEMPT_REVIEW_REQUIRED')
+
+
+def ingress_tcp_summary(tables, owned):
+    """Count signer-owned TCP sockets only; never emit endpoints or inodes."""
+    states={'01':'established','02':'syn_sent','03':'syn_recv','04':'fin_wait1','05':'fin_wait2','06':'time_wait','07':'closed','08':'close_wait','09':'last_ack','0A':'listen','0B':'closing','0C':'new_syn_recv'}
+    out={k:{} for k in ('upstream_3004','ingress_8090','other')};seen=set()
+    for table in tables:
+        for line in table.splitlines()[1:]:
+            fields=line.split();need(len(fields)>=10,'INGRESS_TCP_TABLE_INVALID')
+            inode=fields[9]
+            if inode not in owned or inode in seen:continue
+            seen.add(inode)
+            local=int(fields[1].rsplit(':',1)[1],16);remote=int(fields[2].rsplit(':',1)[1],16)
+            state=states.get(fields[3].upper(),'unknown')
+            group='ingress_8090' if local==8090 else 'upstream_3004' if remote==3004 else 'other'
+            out[group][state]=out[group].get(state,0)+1
+    return out
+
+
+def ingress_socket_sample(c,identity,proc=P('/proc')):
+    def check():
+        row=c.inspect(c.D,'container',INGRESS_NAME)
+        need(ingress_identity(row)==identity and row['State']['Running'] is True and not row['State'].get('Restarting') and ingress_enrolled(row),'INGRESS_SOCKET_PROCESS_DRIFT')
+        pid=row['State']['Pid'];need(type(pid) is int and pid>1,'INGRESS_SOCKET_PID_INVALID');return pid
+    pid=check();base=proc/str(pid)
+    argv=(base/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+    need(len(argv)==2 and argv[0].rsplit(b'/',1)[-1]==b'node' and argv[1]==b'/app/server.mjs','INGRESS_SOCKET_PROCESS_COMMAND')
+    def fds():
+        out=set()
+        for fd in (base/'fd').iterdir():
+            try:target=os.readlink(fd)
+            except FileNotFoundError:continue # concurrent request close
+            m=re.fullmatch(r'socket:\[([0-9]+)\]',target)
+            if m:out.add(m.group(1))
+        return out
+    # Check both sides of the socket inventory. A changing sample is evidence
+    # of activity, not evidence of zero or of an application's outcome.
+    before=fds();tables=[(base/'net'/name).read_text() for name in ('tcp','tcp6')];after=fds()
+    need(check()==pid,'INGRESS_SOCKET_PID_DRIFT')
+    return {'socket_counts':ingress_tcp_summary(tables,before&after),'fd_set_stable':before==after}
+
+
+def ingress_transport_diagnostics(c,result):
+    import time
+    row=c.inspect(c.D,'container',INGRESS_NAME);identity=ingress_identity(row)
+    need((identity[0],identity[1],identity[3])==(result['container_id'],result['image_id'],result['restart_count']),'INGRESS_SOCKET_PROCESS_DRIFT')
+    samples=[]
+    for i in range(3):
+        before=ingress_probe(c,identity);tcp=ingress_socket_sample(c,identity);after=ingress_probe(c,identity)
+        samples.append({'admission_before':before,'admission_after':after,**tcp})
+        if i<2:time.sleep(2)
+    return {'schema':1,'container_id':identity[0],'image_id':identity[1],'samples':samples,'historical_outcome':'unknown','retirement_authorized':False}
 
 
 def ingress_status_host(host):
@@ -590,10 +714,16 @@ def ingress_status_host(host):
         need(isinstance(rows,list) and len(rows)==1,'INGRESS_STATUS_INSPECT_CARDINALITY')
         return rows[0]
     result=ingress_status_snapshot(SimpleNamespace(D=docker,inspect=inspect))
-    history=ingress_retirement_history(P('/var/lib/zoebuild-deploy/ingress-retirement'));result['prepare_gate_ready']=result['prepare_gate_ready'] and all(v['status']=='passed' for v in history)
+    history=ingress_retirement_history(P('/var/lib/zoebuild-deploy/ingress-retirement'));result['prepare_gate_ready']=result['prepare_gate_ready'] and all(v['status'] in ('passed','aborted-before-stop') for v in history)
     print('INGRESS_HISTORICAL_RETIREMENTS='+json.dumps(history,sort_keys=True),flush=True)
     print('INGRESS_ADMISSION_STATUS='+json.dumps(result,sort_keys=True),flush=True)
     print('INGRESS_PREPARE_GATE_READY='+('YES' if result['prepare_gate_ready'] else 'NO'),flush=True)
+    if result['enrolled'] and (result['admission']['uncertain'] or result['admission']['inFlight']):
+        try:
+            diagnostic=ingress_transport_diagnostics(SimpleNamespace(D=docker,inspect=inspect),result)
+            print('INGRESS_TRANSPORT_DIAGNOSTICS='+json.dumps(diagnostic,sort_keys=True),flush=True)
+        except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            print('INGRESS_TRANSPORT_DIAGNOSTICS=UNAVAILABLE',flush=True)
     print('INGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO',flush=True)
 
 
@@ -616,6 +746,20 @@ def ingress_open(c,identity,guard,record,path=INGRESS_HOST):
         # An uncertain open is not success. Re-close if the canonical marker
         # is absent; the durable journal still demands operator reconciliation.
         ingress_close(record,path);raise
+
+def ingress_abort_retirement(c,identity,guard,record,path=INGRESS_HOST):
+    # Only a pre-stop abort on the original process, never normal drain.
+    guard();v=ingress_probe(c,identity,path)
+    need(v['status']=='closed' and v['uncertain'] is True,'INGRESS_RETIREMENT_ABORT_GATE')
+    record('historical-retirement-abort-open-intent',{'id':identity[0]});guard()
+    try:
+        (path/'closed').unlink();ingress_sync(path)
+        v=ingress_probe(c,identity,path)
+        need(v['status']=='open' and v['uncertain'] is True,'INGRESS_RETIREMENT_ABORT_OPEN_UNPROVED')
+        record('historical-retirement-abort-open-verified',{'id':identity[0],'uncertain':True})
+    except BaseException:
+        ingress_close(record,path);raise
+
 
 def ingress_image_probe(c,ref):
     # Run the real candidate entrypoint using only dummy credentials and an
@@ -648,10 +792,12 @@ def service_plan(c,m,name,work,media=False,policy=None):
                 need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
         gated=name==INGRESS_NAME and mode=='candidate' and ingress_ref(policy)==im
         if gated:ingress_enrollment(service,row)
-        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
+        with_preview_budget=target=='runner' and mode=='candidate' and bool(preview_budget_environment(policy))
+        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else preview_runner_overlay(im,policy) if with_preview_budget else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         resolved=compose_json(c,cmd+['-f',str(p)])
         if gated:check_ingress_overlay(before,resolved,im)
         elif with_media:check_media_overlay(before,resolved,target,im,policy)
+        elif with_preview_budget:check_preview_runner_overlay(before,resolved,im,policy)
         else:check_overlay(before,resolved,target,im)
         overlays[mode]=doc
     print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
@@ -952,6 +1098,44 @@ def runtime_policy_selftest():
     assert app.stage_arguments('a'*40,ref,runner,policy=policy)['runtime_policy']==policy
     reject(lambda:app.stage_arguments('a'*40,None,runner,policy=policy))
     assert runtime_environment(policy,'runner')=={}
+    budget={'preview_budget':dict(PREVIEW_TRIAL_BUDGET)}
+    env=preview_budget_environment(budget)
+    assert runtime_policy(budget)==budget and runtime_environment(budget,'runner')==env and runtime_environment(budget,'zoebuild')=={}
+    assert app.stage_arguments('a'*40,ref,runner,policy=budget)['runtime_policy']==budget
+    reject(lambda:app.stage_arguments('a'*40,ref,None,policy=budget))
+    for bad in ({},dict(PREVIEW_TRIAL_BUDGET,memory_mib=4096),dict(PREVIEW_TRIAL_BUDGET,cpu_millis=True),dict(PREVIEW_TRIAL_BUDGET,host_reserve_mib=0),dict(PREVIEW_TRIAL_BUDGET,extra=1)):
+        reject(lambda:runtime_policy({'preview_budget':bad}))
+    settings={'RUNNER_EXECUTION_POOL':'zoebuild','RUNNER_BUILD_MEMORY_LIMIT_MB':'1024','RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB':'1024','RUNNER_MAX_CONCURRENT_GLOBAL':'3','RUNNER_MAX_CONCURRENT_PER_ACTOR':'2','SECRET':'fixture'}
+    before={'services':{'runner':{'image':'old','environment':settings},'retained':{'image':'same'}}}
+    after=copy.deepcopy(before);after['services']['runner'].update(image=runner,pull_policy='never',environment={**settings,**env})
+    check_preview_runner_overlay(before,after,runner,budget)
+    for k,value in (('SECRET','changed'),('RUNNER_PREVIEW_BUDGET_MEMORY_MIB','4096'),('RUNNER_BUILD_CPU_QUOTA','200000')):
+        bad=copy.deepcopy(after);bad['services']['runner']['environment'][k]=value;reject(lambda:check_preview_runner_overlay(before,bad,runner,budget))
+    explicit={'preview_budget':dict(PREVIEW_TRIAL_BUDGET,max_concurrent_per_actor=2)}
+    for limit in (1,2,3):
+        explicit['preview_budget']['max_concurrent_per_actor']=limit
+        newenv=preview_budget_environment(explicit);assert newenv['RUNNER_MAX_CONCURRENT_PER_ACTOR']==str(limit)
+        candidate=copy.deepcopy(after);candidate['services']['runner']['environment'].update(newenv)
+        check_preview_runner_overlay(before,candidate,runner,explicit)
+    for limit in (0,4,True,'2'):
+        reject(lambda:preview_budget_policy(dict(PREVIEW_TRIAL_BUDGET,max_concurrent_per_actor=limit)))
+    row={'Config':{'Env':[k+'='+v for k,v in after['services']['runner']['environment'].items()]}}
+    verify_preview_budget_live(row,budget)
+    for bad in (row['Config']['Env']+['RUNNER_PREVIEW_BUDGET_MEMORY_MIB=2048'],[v for v in row['Config']['Env'] if not v.startswith('RUNNER_PREVIEW_BUDGET_CPU_MILLIS=')],row['Config']['Env']+['RUNNER_BUILD_CPU_QUOTA=200000']):
+        reject(lambda:verify_preview_budget_live({'Config':{'Env':bad}},budget))
+    check_preview_budget_headroom(budget,'MemAvailable: 5585920 kB',4)
+    for mem,cpu in (('MemAvailable: 5241856 kB',4),('MemAvailable: 5585920 kB',3),('unknown',4),('MemAvailable: 5585920 kB\nMemAvailable: 5585920 kB',4)):
+        reject(lambda:check_preview_budget_headroom(budget,mem,cpu))
+    from types import SimpleNamespace as NS
+    image_id='sha256:'+'b'*64;old_ref='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+    svc={'name':'zoebuild-runner-runner-1','service':'runner','candidate_image':runner,'candidate_image_id':image_id,'rollback_image':old_ref,'old_image_id':'old-id','overlays':{'candidate':preview_runner_overlay(runner,budget),'rollback':overlay('runner',old_ref)}}
+    plan={'services':[svc],'release':{'runtime_policy':budget}}
+    c=NS(D=[],inspect=lambda d,kind,ref:{'Id':image_id if ref==runner else 'old-id','RepoDigests':[ref]},valid_image=lambda *x:True)
+    assert ops.exact_service(c,plan,svc,'candidate')==(image_id,runner) and ops.exact_service(c,plan,svc,'rollback')==('old-id',old_ref)
+    ops.verify_runtime_env(row,svc,'candidate',plan)
+    reject(lambda:ops.exact_service(c,{'services':[svc]},svc,'candidate'))
+    reject(lambda:ops.verify_runtime_env({'Config':{'Env':[]}},svc,'candidate',plan))
+    print('PREVIEW_BUDGET_POLICY_SELF_TEST=PASS (exact reviewed budget, scoped overlay, live parity, headroom, rollback and fail-closed negatives; no host access)')
     for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
         env=runtime_environment(policy,service)
         assert bool(env)==(service!='zoebuild-private-authority')
@@ -1001,6 +1185,18 @@ def runtime_policy_selftest():
     assert INGRESS_NAME not in app.planned_names(__import__(__name__),{'runtime_policy':retention},'web')
     assert runtime_environment(retention,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']=='1'
     for bad in ({'retained_ingress_signer_image':signer},dict(retention,ingress_signer_image=signer),dict(retention,shared_web=settings),dict(retention,custom_domains=False),dict(retention,retained_ingress_signer_image=signer.split('@')[0]+':latest')):reject(lambda:runtime_policy(bad))
+    refresh={**retention,'custom_domains':False,'hosted_renewal':{k:v for k,v in renewal.items() if k!='paired_domains'}|{'refresh_service':True}}
+    assert runtime_policy(refresh)==refresh and retained_ingress_ref(refresh)==signer
+    import renewal_coordinator as coordinator
+    pins={k:v for k,v in renewal.items() if k not in ('paired_domains','retained_gateway_sha256')}
+    previous={**combined,'custom_domains':False,'hosted_renewal':{**pins,'retained_gateway_sha256':RECOVERED_GATEWAY_SHA256}}
+    reviewed=coordinator.refresh_runtime_policy(previous,pins,True,True,budget)
+    assert reviewed['retained_ingress_signer_image']==signer and 'shared_web' not in reviewed and 'ingress_signer_image' not in reviewed and reviewed['preview_budget']==budget['preview_budget'] and reviewed['hosted_renewal']['refresh_service'] is True
+    assert 'shared_web' in previous and 'ingress_signer_image' in previous and 'refresh_service' not in previous['hosted_renewal']
+    assert runtime_environment(reviewed,'zoebuild')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0' and runtime_environment(reviewed,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0'
+    for invoke in (lambda:coordinator.refresh_runtime_policy(previous,pins,True,False),lambda:coordinator.refresh_runtime_policy(previous,pins,False,True),lambda:coordinator.refresh_runtime_policy(previous,pins,False,False,budget),lambda:coordinator.refresh_runtime_policy(previous,{**pins,'bundle_sha256':'e'*64},True,True),lambda:coordinator.refresh_runtime_policy(previous,pins,True,True,{'preview_budget':{}})):reject(invoke)
+    print('RENEWAL_REFRESH_POLICY_SELF_TEST=PASS (original bundle and compose binding, explicit retained scopes, reviewed preview budget, branding disabled; no host access)')
+    for bad in (dict(refresh,custom_domains=True),dict(refresh,hosted_renewal={**refresh['hosted_renewal'],'refresh_service':False}),dict(refresh,hosted_renewal={**refresh['hosted_renewal'],'paired_domains':True}),dict(refresh,hosted_renewal={k:v for k,v in refresh['hosted_renewal'].items() if k!='retained_gateway_sha256'})):reject(lambda:runtime_policy(bad))
     image={'Id':'sha256:'+'e'*64,'RepoDigests':[signer],'Os':'linux','Architecture':'amd64','Config':{'Labels':{'org.opencontainers.image.revision':'f'*40}}}
     row={'Id':'1'*64,'Image':image['Id'],'State':{'Running':True,'StartedAt':'start','Health':{'Status':'healthy'}},'RestartCount':0,'Config':{'Env':[INGRESS_FLAG+'=1']},'Mounts':[{'Type':'bind','Source':str(INGRESS_HOST),'Destination':INGRESS_TARGET,'RW':False}]}
     c=NS(D=[],inspect=lambda *args:image)
@@ -1060,6 +1256,13 @@ def ingress_selftest():
                 reject(lambda:ingress_probe(c,identity,path))
             with patch(__name__+'.ingress_probe',side_effect=[{'drained':True},RuntimeError('fixture failed open')]):
                 reject(lambda:ingress_open(c,identity,lambda:None,record,path));assert ingress_dir(path)
+            def uncertain_response(*args,**kwargs):
+                closed=ingress_dir(path);return json.dumps({'status':'closed' if closed else 'open','inFlight':1,'uncertain':True,'drained':False})
+            with patch.object(subprocess,'check_output',side_effect=uncertain_response):
+                ingress_abort_retirement(c,identity,lambda:None,record,path);assert not ingress_dir(path) and ingress_probe(c,identity,path)['uncertain']
+                ingress_close(record,path)
+            with patch(__name__+'.ingress_probe',side_effect=[{'status':'closed','uncertain':True},RuntimeError('fixture failed abort reopen')]):
+                reject(lambda:ingress_abort_retirement(c,identity,lambda:None,record,path));assert ingress_dir(path)
             with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':True,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
             with patch(__name__+'.ingress_probe',return_value={'status':'closed','inFlight':1,'uncertain':False,'drained':False}):reject(lambda:ingress_drain(c,identity,record,0))
     print('INGRESS_ENROLLMENT_SELF_TEST=PASS (reviewed image and overlay, marker tampering, process drift, bounded drain and failed reopen; local filesystem, mocked Docker)')
@@ -1087,6 +1290,22 @@ def ingress_status_selftest():
     try:ingress_status_snapshot(c)
     except RuntimeError as e:assert str(e)=='INGRESS_STATUS_SERVICE_SCOPE'
     else:raise AssertionError('INGRESS_SCOPE_NOT_REJECTED')
+    table='header\n 0: 00000000:1F9A 00000000:0000 0A 0 0 0 0 0 11\n 1: 0100007F:8888 0200007F:0BBC 01 0 0 0 0 0 12\n 2: 0100007F:1F9A 0200007F:8888 08 0 0 0 0 0 13\n 3: 0100007F:9999 0200007F:0BBC 01 0 0 0 0 0 99\n'
+    summary=ingress_tcp_summary([table,table],{'11','12','13'})
+    assert summary=={'upstream_3004':{'established':1},'ingress_8090':{'listen':1,'close_wait':1},'other':{}}
+    assert '0100007F' not in json.dumps(summary)
+    row['Config']['Labels']['com.docker.compose.project']='zoebuild-web';row['Config']['Env']=[INGRESS_FLAG+'=1'];row['Mounts']=[{'Destination':INGRESS_TARGET,'Type':'bind','Source':str(INGRESS_HOST),'RW':False}];row['State']['Pid']=123
+    with tempfile.TemporaryDirectory() as tmp:
+        base=P(tmp)/'123';(base/'fd').mkdir(parents=True);(base/'net').mkdir()
+        (base/'cmdline').write_bytes(b'node\0/app/server.mjs\0')
+        (base/'fd'/'1').symlink_to('socket:[12]');(base/'fd'/'2').symlink_to('pipe:[99]')
+        (base/'net'/'tcp').write_text(table);(base/'net'/'tcp6').write_text('header\n')
+        sample=ingress_socket_sample(c,ingress_identity(row),P(tmp))
+        assert sample=={'socket_counts':{'upstream_3004':{'established':1},'ingress_8090':{},'other':{}},'fd_set_stable':True}
+        with patch(__name__+'.ingress_probe',return_value={'status':'open','inFlight':1,'uncertain':True,'drained':False}),patch(__name__+'.ingress_socket_sample',return_value=sample),patch('time.sleep'):
+            r=ingress_transport_diagnostics(c,{'container_id':row['Id'],'image_id':row['Image'],'restart_count':0})
+            assert len(r['samples'])==3 and r['retirement_authorized'] is False and r['historical_outcome']=='unknown'
+    print('INGRESS_TRANSPORT_DIAGNOSTICS_SELF_TEST=PASS (owned socket counts, state classification, redaction, three samples; no host access)')
     print('INGRESS_STATUS_SELF_TEST=PASS (open, closed, uncertainty, legacy, drift, scope and redaction; mocked Docker)')
 
 

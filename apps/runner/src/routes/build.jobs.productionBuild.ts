@@ -339,8 +339,8 @@ export const executeBuildVerificationRuntimeRoute:RequestHandler=async(req,res)=
   const scope={ownerKey,environment:"verification" as const,projectId:request.buildProjectId,sourceVersion:request.sourceVersion,attemptId,snapshotSha256:workerVerificationSnapshot(request)};
   if(!standaloneVerificationRuntimeAllowed(scope))return res.status(403).json({ok:false});
   sources=new Map(request.files.map(f=>[f.path,f.content]));
-  const debug=req.header("x-zoebuild-browser-debug");
-  if(debug!==undefined&&debug!=="1")return res.status(400).json({ok:false});
+  const debug=req.header("x-zoebuild-browser-debug"),publication=req.header("x-zoebuild-publication-runtime");
+  if((debug!==undefined&&debug!=="1")||(publication!==undefined&&(publication!=="1"||debug!==undefined)))return res.status(400).json({ok:false});
   if(debug==="1"){
     const progressScope={requestId:attemptId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion};
     const checks=parseBrowserFunctionalChecks(request.browserChecks);
@@ -352,7 +352,7 @@ export const executeBuildVerificationRuntimeRoute:RequestHandler=async(req,res)=
     }));
     return res.status(200).json({ok:true,result});
   }
-  const result=await withZoeBuildBuildSlot(()=>workerProgressRegistry.observe({requestId:attemptId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion},ownerKey,reportProgress=>dispatchScopedVerificationRuntime(request,scope,{workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`},{reportProgress}),true));
+  const result=await withZoeBuildBuildSlot(()=>workerProgressRegistry.observe({requestId:attemptId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion},ownerKey,reportProgress=>dispatchScopedVerificationRuntime(request,scope,{workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`},{reportProgress,...(publication==="1"?{publication:true as const}:{})}),true));
   return res.status(200).json({ok:true,result});
  }catch(error){if(sendScopedBuildFailure(res,error,new Set(sources.keys()),sources))return;return res.status(409).json({ok:false,code:"APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED"}); }
 };

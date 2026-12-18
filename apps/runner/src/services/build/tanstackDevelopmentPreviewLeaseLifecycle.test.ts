@@ -1,3 +1,4 @@
+import {previewCapacityWaitQueue} from "./tanstackPreviewCapacity.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,7 +73,7 @@ function makeDriver() {
 }
 afterEach(async()=>{
   for(const lease of sharedFullStackPreviews.list()) await sharedFullStackPreviews.close(lease.id);
-  sharedFullStackPreviews.resetForTests();
+  sharedFullStackPreviews.resetForTests();previewCapacityWaitQueue.resetForTests();
 });
 describe("development lease minting remains internal", () => {
   it("existing start path stays immutable and has no trusted writable handle",async()=>{
@@ -234,6 +235,15 @@ describe("Phase 4F5H3 authorized development lease reattachment",()=>{
     expect(sharedFullStackPreviews.snapshot().totalReserved).toBe(1);
     expect(firstDriver.destroy).not.toHaveBeenCalled();
     expect(unusedDriver.destroy).not.toHaveBeenCalled();
+  });
+  it("coalesces concurrent same-project starts and survives one transient readiness failure",async()=>{
+    const d=makeDriver(),factory=vi.fn(()=>d.driver);
+    const input={ownerKey:"actor",request:source,identity:exactIdentity,authorize:async()=>undefined,driverFactory:factory};
+    const [first,second]=await Promise.all([startAdmittedTanstackDevelopmentPreview(input),startAdmittedTanstackDevelopmentPreview(input)]);
+    expect(second).toEqual(first);expect(factory).toHaveBeenCalledOnce();
+    vi.mocked(fetchNativeApplicationHttpInsideSandbox).mockRejectedValueOnce(Error("transient readiness"));
+    expect(await startAdmittedTanstackDevelopmentPreview(input)).toEqual(first);
+    expect(factory).toHaveBeenCalledOnce();expect(d.destroy).not.toHaveBeenCalled();
   });
   it("replaces a mismatched saved revision only after authoritative admission",async()=>{
     const d=makeDriver();

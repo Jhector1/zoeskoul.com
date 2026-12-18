@@ -19,9 +19,19 @@ const MAX_LINE=720*1024;
 const MAX_TOTAL=32*1024*1024;
 const MAX_REPLY=9*1024*1024;
 const MAX_REQUESTS=192;
-const RENDERER_VERSION="17";
+const SUPPORTED_RENDERER_VERSIONS=new Set(["17","18"]);
 const acquireRenderer=createRendererAdmission();
 let cleanupUnverified=false;
+
+/** A refused GET is a policy rejection, not an unavailable renderer. Keep the
+ * original boundary and never include the requested path or payload in the error. */
+class RendererReadPolicyError extends Error {
+  readonly code="BROWSER_POLICY_ENDPOINT" as const;
+  constructor(){super("Renderer read denied.");this.name="RendererReadPolicyError";}
+}
+function rendererFailureCode(error:unknown):TanstackWorkerBrowserDiagnosticV1 {
+  return error instanceof RendererReadPolicyError||error instanceof RendererHostError?error.code:"BROWSER_RENDERER_UNAVAILABLE";
+}
 
 export function thumbnailContainerOptions(image:string) {
   if(!/^sha256:[a-f0-9]{64}$/.test(image))throw new Error("Thumbnail image must be pinned locally.");
@@ -56,7 +66,7 @@ export function parseThumbnailMessage(line:string):ThumbnailMessage {
     const path=normalizeDevelopmentPreviewRelativePath(m.path);
     // No RPC or API operation is part of a thumbnail. Static resources and SSR GET only.
     const first=decodeURIComponent(path.split("?",1)[0]!.split("/",1)[0]!).toLowerCase();
-    if(first==="_serverfn"||first==="api")throw new Error("Thumbnail read denied.");
+    if(first==="_serverfn"||first==="api")throw new RendererReadPolicyError();
     return {kind:"get",path,accept:m.accept};
   }
   if(m.kind==="jpeg"&&fields==="bodyBase64,kind"&&typeof m.bodyBase64==="string"&&m.bodyBase64.length<=Math.ceil(MAX_JPEG/3)*4){
@@ -257,7 +267,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="image-inspect";
     const inspected=await docker.getImage(image).inspect();
     const version=inspected.Config?.Labels?.["com.zoeskoul.thumbnail-renderer.version"]??"";
-    if(inspected.Id!==image || version!==RENDERER_VERSION)
+    if(inspected.Id!==image || !SUPPORTED_RENDERER_VERSIONS.has(version))
       throw new Error("Renderer image unavailable.");
     hostStage="container-create";createAttempted=true;
     container=await docker.createContainer(options);
@@ -290,7 +300,9 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
       let buffer=Buffer.alloc(0),total=0,busy=false,finished=false;
       const debugProtocol=input.debug?createDebugCandidateBrowserProtocol():undefined;
       const accept=debugProtocol?.accept??(input.mode==="verification"?createCandidateBrowserProtocol({stateful:!!input.statefulRead,commerce:!!input.commerceRead}):createThumbnailProtocol());
-      const fail=(code:RendererHostFailure="BROWSER_RENDERER_UNAVAILABLE")=>{if(!finished){finished=true;reject(new RendererHostError(code));}};
+      const fail=(failure:RendererHostFailure|RendererReadPolicyError="BROWSER_RENDERER_UNAVAILABLE")=>{
+        if(!finished){finished=true;reject(typeof failure==="string"?new RendererHostError(failure):failure);}
+      };
       timer=setTimeout(()=>fail("BROWSER_VERIFICATION_DEADLINE"),Math.max(1,deadline-performance.now()));
       channel.on("error",()=>fail());channel.on("close",()=>fail());stdout.on("error",()=>fail());stderr.on("error",()=>fail());
       stdout.on("data",(chunk:Buffer)=>{
@@ -361,7 +373,11 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
             if(Buffer.byteLength(frame)>MAX_REPLY)throw new Error("Thumbnail reply budget.");
             busy=false;
             channel.write(frame,(error?:Error|null)=>{if(error)fail();});
-          } catch {fail();}
+          } catch(error) {
+            // A valid but forbidden GET must never become a host availability
+            // error. Abort the exchange; do not reply with data or retry it.
+            fail(input.mode==="verification"&&error instanceof RendererReadPolicyError?error:undefined);
+          }
         })();
       });
       docker.modem.demuxStream(channel,stdout,stderr);
@@ -372,7 +388,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="container-start";await container.start();
     hostStage="renderer-protocol";return await result;
   } catch(error){
-    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:error instanceof RendererHostError?error.code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:dockerStatus(error)??null});throw error;
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null});throw error;
   } finally {
     if(timer)clearTimeout(timer);
     try {(stream as (NodeJS.ReadWriteStream & {destroy?:()=>void})|undefined)?.destroy?.();}catch{/* Docker removal remains mandatory. */}
@@ -416,7 +432,7 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
       const document=documents.has(path);
       // Defense in depth even when called outside the line protocol.
       if(path!=="" && /^(?:api|_serverfn)(?:\/|$)/i.test(path)) {
-        denied="BROWSER_REQUEST_POLICY_BLOCKED";throw new Error("Candidate browser read denied.");
+        denied="BROWSER_POLICY_ENDPOINT";throw new Error("Candidate browser read denied.");
       }
       if(!document && !asset) {denied="BROWSER_RESOURCE_UNAVAILABLE";throw new Error("Candidate browser read denied.");}
       const reply=await get("/"+path,document?"text/html":accept);
@@ -435,7 +451,9 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
       const request=parseStandaloneBrowserRequest(raw);
       const rpc=isStandaloneBrowserRpc(request.path),document=documents.has(request.path);
       if(!statefulGet||(readOnlySmoke&&request.method!=="GET")||(!rpc&&!document)||(!rpc&&request.method!=="GET")){
-        denied="BROWSER_REQUEST_POLICY_BLOCKED";throw Error("Stateful browser read denied.");
+        denied=readOnlySmoke&&request.method!=="GET"?"BROWSER_POLICY_METHOD":
+          statefulGet&&!rpc&&!document?"BROWSER_POLICY_NAVIGATION":"BROWSER_REQUEST_POLICY_BLOCKED";
+        throw Error("Stateful browser read denied.");
       }
       const reply=await statefulGet(request);
       if(document&&(reply.status!==200||!/^text\/html(?:\s*;|$)/i.test(reply.headers["content-type"]??""))){
@@ -491,7 +509,7 @@ export async function verifyTanstackWorkerBrowser(input:Readonly<{
       // classification, and never turn unverified cleanup into a receipt.
       const code=reader.failureCode();
       if(cleanupUnverified)throw error;
-      const classification=code??(error instanceof RendererHostError?error.code:"BROWSER_RENDERER_UNAVAILABLE");
+      const classification=code??rendererFailureCode(error);
       console.info("[ZOE-WORKER-BROWSER-FAILURE]",{code:classification});
       return {kind:"verification-rejected",code:classification} as const;
     });

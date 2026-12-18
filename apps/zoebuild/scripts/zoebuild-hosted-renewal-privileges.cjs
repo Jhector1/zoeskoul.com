@@ -31,11 +31,13 @@ const columns=Object.freeze(Object.fromEntries(Object.entries({
 }).map(([table,names])=>[table,Object.freeze(names.split(' '))])));
 // During the pre-migration handoff, domains are explicitly disabled. No
 // missing-column probes, broad table reads or silent privilege fallback.
-function hostedRenewalColumns(customDomainsEnabled){
- if(typeof customDomainsEnabled!=="boolean")throw Error('HOSTED_RENEWAL_DOMAIN_MODE_INVALID');
- if(customDomainsEnabled)return columns;
- const result={...columns,BuildProject:Object.freeze(columns.BuildProject.filter(c=>c!=="primaryCustomHostname"&&c!=="redirectCustomDomains"))};
- delete result.BuildCustomDomain;
+function hostedRenewalColumns(customDomainsEnabled,seoEnabled=false){
+ if(typeof customDomainsEnabled!=="boolean"||typeof seoEnabled!=="boolean")throw Error('HOSTED_RENEWAL_DOMAIN_MODE_INVALID');
+ if(customDomainsEnabled&&!seoEnabled)return columns;
+ const project=customDomainsEnabled?[...columns.BuildProject]:columns.BuildProject.filter(c=>c!=="primaryCustomHostname"&&c!=="redirectCustomDomains");
+ if(seoEnabled)project.push("seoSettings");
+ const result={...columns,BuildProject:Object.freeze(project)};
+ if(!customDomainsEnabled)delete result.BuildCustomDomain;
  return Object.freeze(result);
 }
 // PostgreSQL 17 effective ACLs, including inherited PUBLIC rights. A read-only
@@ -76,10 +78,10 @@ function verifyHostedRenewalObservation(rows){
  }
  return true;
 }
-async function verifyHostedRenewalPrivileges(db,{customDomainsEnabled=true}={}){
+async function verifyHostedRenewalPrivileges(db,{customDomainsEnabled=true,seoEnabled=false}={}){
  const rows=await db.$transaction(async tx=>{
   await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-  return tx.$queryRawUnsafe(SQL,JSON.stringify(hostedRenewalColumns(customDomainsEnabled)));
+  return tx.$queryRawUnsafe(SQL,JSON.stringify(hostedRenewalColumns(customDomainsEnabled,seoEnabled)));
  },{timeout:15000});
  return verifyHostedRenewalObservation(rows);
 }

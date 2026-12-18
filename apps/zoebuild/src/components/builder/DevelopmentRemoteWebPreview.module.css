@@ -8,6 +8,7 @@
 .loadingState { display:grid; justify-items:center; gap:8px; max-width:340px; padding:12px; color:var(--zb-muted); }
 .loadingState strong { color:var(--zb-text); font-size:13px; font-weight:600; }
 .loadingState p { margin:0; line-height:1.5; overflow-wrap:anywhere; }
-.spinner { display:block; width:26px; height:26px; border:2px solid var(--zb-border); border-top-color:var(--zb-accent, #15803d); border-radius:50%; animation:previewSpin .9s linear infinite; }
-@keyframes previewSpin { to { transform:rotate(360deg); } }
-@media(prefers-reduced-motion:reduce) { .spinner { animation:none; } }
+.progressTrack { display:block; width:152px; height:4px; overflow:hidden; border-radius:999px; background:var(--zb-border); }
+.progressSegment { display:block; width:40%; height:100%; border-radius:inherit; background:var(--zb-accent, #15803d); animation:previewProgress 1.35s ease-in-out infinite; }
+@keyframes previewProgress { from { transform:translateX(-100%); } to { transform:translateX(250%); } }
+@media(prefers-reduced-motion:reduce) { .progressSegment { animation:none; transform:translateX(75%); } }

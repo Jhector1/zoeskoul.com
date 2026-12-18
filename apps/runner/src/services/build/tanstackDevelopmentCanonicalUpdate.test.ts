@@ -116,10 +116,11 @@ describe("canonical development preview source CAS (not routed)",()=>{
     expect(vi.mocked(applySuspendedTanstackDevelopmentSource).mock.calls[1][0].previous).toEqual(next);
   });
 
-  it("rejects stale duplicate updates without a second write",async()=>{
+  it("acknowledges the exact already committed head without a second write",async()=>{
     const f=fixture();const next=request(8,"second");
     await f.update(next);
-    await expect(f.update(next)).rejects.toThrow("Preview source is stale.");
+    await expect(f.update(next)).resolves.toMatchObject({action:"updated",sourceVersion:8,reason:"already_committed"});
+    await expect(f.update(request(8,"different bytes"))).rejects.toThrow("Preview source is stale.");
     expect(applySuspendedTanstackDevelopmentSource).toHaveBeenCalledTimes(1);
     expect(f.sources.resolve(f.registry.get(f.previewId)!)).toEqual(next);
   });

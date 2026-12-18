@@ -1,6 +1,7 @@
 "use client";
 
 import {DEVELOPMENT_PREVIEW_SANDBOX} from "@/lib/build/reactPreviewDevelopmentSandboxPolicy";
+import {isExternalPreviewRoute} from "@/lib/build/reactPreviewExternalTab";
 import {attachPreviewExternalNavigation} from "@/lib/build/reactPreviewExternalNavigation";
 import {useCallback, useEffect, useId, useRef, useState} from "react";
 
@@ -34,7 +35,7 @@ export default function DevelopmentRemoteWebPreview({preview}: Readonly<{preview
 function DevelopmentPreviewDocument({preview}: Readonly<{
   preview: RemoteWebPreviewDescriptor;
 }>) {
-  const native=preview as RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string};
+  const native=preview as RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string;nativeOpenPreviewAction?:string;confirmedSourceVersion?:number|null};
   const frameName=`zoebuild-preview-${useId().replace(/:/g,"")}`;
   const admissionForm=useRef<HTMLFormElement|null>(null);
   const submittedChallenge=useRef<string|null>(null);
@@ -152,7 +153,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     delivery === "loading" ? "Loading saved development preview…" :
     !hmrOff && applicationRuntime === "loading" ? "Development document delivered. Client hydration has not yet been confirmed." :
     "Development document delivered.";
-  const status = preview.state === "error" || delivery === "unavailable" ? "Preview error" :
+  const status = preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
     preview.hmrConnection === "disabled" ? "HMR off" :
     preview.hmrConnection === "reconnecting" ? "Reconnecting" :
     preview.hmrConnection === "live" && delivery === "delivered" && applicationRuntime === "interactive" ? "Interactive" :
@@ -168,6 +169,8 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   // A verified document may scroll, navigate and use native controls before React hydrates.
   // Keep the authentication/delivery gate, never freeze a verified frame waiting for telemetry.
   const interactionReady=revealReady;
+  const externalOpenReady=Boolean(interactionReady&&native.nativeOpenPreviewAction&&
+    Number.isSafeInteger(native.confirmedSourceVersion)&&Number(native.confirmedSourceVersion)>0&&isExternalPreviewRoute(page));
 
   return <div data-development-web-preview data-preview-state={preview.state}
     data-document-delivery={delivery} data-hmr-connection={preview.hmrConnection??"connecting"}
@@ -180,6 +183,17 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
       <button type="button" className={buttonClass} aria-label="Refresh development preview"
         disabled={!root && (!preview.onRetry || !retryReady)} onClick={reload}>↻</button>
       <PreviewAddressBar routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
+      <form action={externalOpenReady?native.nativeOpenPreviewAction:undefined} method="post" target="_blank" rel="noopener" className="shrink-0"
+        onSubmit={event=>{if(!externalOpenReady)event.preventDefault();}}>
+        <input type="hidden" name="sourceVersion" value={native.confirmedSourceVersion??""}/>
+        <input type="hidden" name="path" value={page}/>
+        <button type="submit" className={buttonClass} title="Open preview in new tab" aria-label="Open preview in new tab" disabled={!externalOpenReady}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 5h6v6M19 5l-9 9M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+        </button>
+      </form>
+      {preview.onStopPreview ? <button type="button" className="shrink-0 whitespace-nowrap rounded-md border border-neutral-200 px-2 py-1 text-xs dark:border-white/20"
+        title="Release this preview slot without changing the saved project"
+        onClick={()=>preview.onStopPreview?.()}>Stop preview</button> : null}
       <span role="status" title={message}
         data-preview-runtime-status={status}
         className={`flex shrink-0 items-center gap-1 text-[11px] font-medium ${status === "Hydrated" || status === "Interactive" ? "text-green-700 dark:text-green-400" : status === "Preview error" ? "text-red-600 dark:text-red-400" : status === "Reconnecting" || status === "HMR connected" ? "text-amber-700 dark:text-amber-400" : "text-neutral-500"}`}>
@@ -211,8 +225,8 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
       {(!documentUrl || waitingForPreview || retryReady) ? <div
         role="status" className="absolute inset-0 grid place-items-center bg-white/95 p-3 text-center text-xs text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">
         <div className={revealStyles.loadingState} aria-busy={waitingForPreview}>
-          {waitingForPreview ? <span className={revealStyles.spinner} aria-hidden="true"/> : retryReady ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
-          <strong>{waitingForPreview?"Preparing preview":retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p>
+          {waitingForPreview ? null : retryReady ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
+          {preview.waitingForCapacity ? <><strong>Waiting for preview capacity</strong><p>{message}</p><span className={revealStyles.progressTrack} role="progressbar" aria-label="Waiting for preview capacity"><span className={revealStyles.progressSegment} aria-hidden="true"/></span>{preview.onCancelWaiting ? <button type="button" className="rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={preview.onCancelWaiting}>Cancel waiting</button> : null}</> : waitingForPreview ? <><strong>Preparing preview…</strong><span className={revealStyles.progressTrack} role="progressbar" aria-label="Preparing preview"><span className={revealStyles.progressSegment} aria-hidden="true"/></span></> : <><strong>{retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p></>}
           {retryReady && preview.onRetry ? <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={() => preview.onRetry?.()}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"/></svg>{preview.retryLabel ?? "Retry preview"}</button> : null}
         </div>
       </div> : null}

@@ -175,10 +175,14 @@ def load_password(raw,expected):
     need(match is not None,'RENEWAL_EXISTING_CREDENTIAL_FORMAT');password=match.group(1).decode()
     need(hmac.compare_digest(raw,env_bytes(expected,password)),'RENEWAL_EXISTING_CREDENTIAL_DRIFT');return password
 
-def projection(lines,count,coverage):
+def projection(lines,count,coverage,*,database_count=None,database_coverage=None):
     prefix='HOSTED_RENEWAL_READ_ONLY_PROJECTION='
     values=[json.loads(line[len(prefix):]) for line in lines.splitlines() if line.startswith(prefix)]
-    need(len(values)==1 and values[0]=={'runtimeScopes':0,'runtimeProjected':0,'routeSelected':count,'routeProjected':count,'routeCoverageSha256':coverage},'RENEWAL_PROJECTION_COVERAGE_MISMATCH')
+    need(type(count) is int and 1<=count<=16 and isinstance(coverage,str) and re.fullmatch(HEX,coverage),'RENEWAL_PROJECTION_SCOPE')
+    need((database_count is None and database_coverage is None) or (type(database_count) is int and 1<=database_count<=count and isinstance(database_coverage,str) and re.fullmatch(HEX,database_coverage)),'RENEWAL_PROJECTION_DATABASE_SCOPE')
+    expected={'runtimeScopes':database_count or 0,'runtimeProjected':database_count or 0,'routeSelected':count,'routeProjected':count,'routeCoverageSha256':coverage}
+    if database_count is not None:expected['databaseCoverageSha256']=database_coverage
+    need(len(values)==1 and isinstance(values[0],dict) and all(type(values[0].get(k)) is int for k in ('runtimeScopes','runtimeProjected','routeSelected','routeProjected')) and values[0]==expected,'RENEWAL_PROJECTION_COVERAGE_MISMATCH')
     need('HOSTED_RENEWAL_RESTRICTED_ROLE=PASS' in lines.splitlines() and 'HOSTED_RENEWAL_PROJECTION_CHECK=PASS' in lines.splitlines(),'RENEWAL_CANDIDATE_CHECK_MISSING')
     return values[0]
 

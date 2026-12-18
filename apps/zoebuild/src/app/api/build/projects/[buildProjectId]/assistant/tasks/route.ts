@@ -104,24 +104,25 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
     const taskRows=async(sourceVersion:number)=>(await listOwnedZoeAgentCheckpoints(scope)).map(row=>({id:row.operationId.slice(prefix.length),sourceVersion:row.sourceVersion,
       nextStep:row.nextStep,phase:row.phase,stagedFileCount:row.stagedFileCount,updatedAt:row.updatedAt.toISOString(),
       resumable:row.sourceVersion===sourceVersion&&(row.phase==="proposal-ready"||row.phase==="verification-pending"||row.phase==="media-pending"||row.nextStep<ZOE_AGENT_MAX_NEXT_STEP)}));
-    const initialRequest=async(sourceVersion:number,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>):Promise<{initialGeneration:InitialBuildGeneration|null;initialQueued:boolean}>=>{
-      if(sourceVersion!==0||execution.state!=="idle")return {initialGeneration:null,initialQueued:false};
+    const initialRequest=async(sourceVersion:number,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>):Promise<{initialGeneration:InitialBuildGeneration|null;initialQueued:boolean;applicationRequested:boolean}>=>{
+      if(sourceVersion!==0)return {initialGeneration:null,initialQueued:false,applicationRequested:true};
       const receipt=await readOwnedInitialBuildGeneration(prisma,{ownerId:scope.userId,buildProjectId,codeProjectId:project.codeProjectId},prisma);
-      return {initialGeneration:receipt?.queued??receipt?.retry??null,initialQueued:!!receipt?.queued};
+      return {initialGeneration:execution.state==="idle"?receipt?.queued??receipt?.retry??null:null,
+        initialQueued:execution.state==="idle"&&!!receipt?.queued,applicationRequested:receipt?.applicationRequested===true};
     };
     const recoveryTarget=(sourceVersion:number,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>)=>execution.state==="running"&&execution.stage!=="queued"&&execution.continuationRequested&&execution.executionId?readRetainedGenerationReauthorization(prisma,{userId:scope.userId,projectId:buildProjectId,executionId:execution.executionId,sourceVersion}):Promise.resolve(null);
     const snapshot=(sourceVersion:number,tasks:Awaited<ReturnType<typeof taskRows>>,execution:Awaited<ReturnType<typeof readZoeAgentExecution>>,initial:Awaited<ReturnType<typeof initialRequest>>,reauthorization:Awaited<ReturnType<typeof recoveryTarget>>)=>({ok:true,tasks,sourceVersion,...initial,executionState:execution.state,executionId:execution.executionId,executionContinuationRequested:execution.continuationRequested,executionAutoApplyRequested:execution.autoApplyRequested,executionRevision:execution.revision,executionStage:execution.stage,reauthorization});
     if(watch){
       const release=acquireZoeTaskWatch(`${access.userId}:${buildProjectId}`);
       if(!release){const response=reply({ok:false,code:"BUILD_RATE_LIMITED"},429);response.headers.set("Retry-After","15");return response;}
-      let cached:Awaited<ReturnType<typeof taskRows>>=[],cachedAt=0,cachedKey:string|null=null,cachedInitial:Awaited<ReturnType<typeof initialRequest>>={initialGeneration:null,initialQueued:false},cachedReauthorization:Awaited<ReturnType<typeof recoveryTarget>>=null;
+      let cached:Awaited<ReturnType<typeof taskRows>>=[],cachedAt=0,cachedKey:string|null=null,cachedInitial:Awaited<ReturnType<typeof initialRequest>>={initialGeneration:null,initialQueued:false,applicationRequested:false},cachedReauthorization:Awaited<ReturnType<typeof recoveryTarget>>=null;
       return createZoeTaskWatchResponse({signal:req.signal,release,read:async()=>{
         const owned=await prisma.buildProject.findFirst({where:{id:buildProjectId,status:{not:"archived"},codeProject:{ownerId:scope.userId,archivedAt:null}},select:{codeProject:{select:{currentVersion:true}}}});
         if(!owned)return null;
         const sourceVersion=owned.codeProject.currentVersion;
         const execution=await readZoeAgentExecution(scope),executionKey=JSON.stringify([sourceVersion,execution.state,execution.revision]);
         if(executionKey!==cachedKey||Date.now()-cachedAt>=12_000){cached=await taskRows(sourceVersion);cachedInitial=await initialRequest(sourceVersion,execution);cachedReauthorization=await recoveryTarget(sourceVersion,execution);cachedKey=executionKey;cachedAt=Date.now();}
-        const key=JSON.stringify([executionKey,cachedReauthorization]);
+        const key=JSON.stringify([executionKey,cachedReauthorization,cachedInitial.applicationRequested]);
         return {key,active:execution.state!=="idle",payload:snapshot(sourceVersion,cached,execution,cachedInitial,cachedReauthorization)};
       }});
     }

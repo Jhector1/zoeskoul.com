@@ -118,7 +118,11 @@ def history(v,role,doc,cfg):
             return intent=={'name':name,'id':baseline['id'],'restart_policy':baseline['restart_policy']} and set(stopped)=={'name','id','exit_code'} and stopped['name']==name and stopped['id']==baseline['id'] and type(stopped['exit_code']) is int
         need(events[0]['details']=={} and stop_pair(1,names[0]) and events[3]['details']==events[4]['details']=={'phase':'fence'} and events[5]['details']=={'coverage':handoff['coverage']} and events[6]['details']=={'image':cfg['app']} and events[7]['details']=={'container':handoff['container']} and events[8]['details']==handoff and events[9]['details']=={} and stop_pair(10,names[1]) and stop_pair(12,names[2]) and stop_pair(14,names[3]) and events[16]['details']=={} and events[17]['details']=={'previously_closed':False} and stop_pair(18,names[4]) and events[20]['details']=={'first_enrollment':True},'FORWARD_RECOVERY_WEB_EVIDENCE')
         need(events[-3]['details']=={'backup':events[-4]['details']['backup'],'pending':pending} and events[-2]['details']=={'count':len(pending),'pending':pending} and events[-1]['details']=={'phase':'replace'} and events[-4]['event']=='fresh-backup-verified' and events[-4]['details'].get('backup') and events[-6]['details']==checkpoint,'FORWARD_RECOVERY_WEB_MIGRATION_EVIDENCE')
-        need(isinstance(checkpoint,dict) and set(checkpoint)=={'count','fingerprint'} and type(checkpoint['count']) is int and checkpoint['count']>=0 and re.fullmatch(r'[0-9a-f]{32}',checkpoint['fingerprint']),'FORWARD_RECOVERY_WEB_CHECKPOINT')
+        fly='fly_retained_sample' in doc.get('evidence',{})
+        need(isinstance(checkpoint,dict) and set(checkpoint)==({'count','fingerprint','fly'} if fly else {'count','fingerprint'}) and type(checkpoint['count']) is int and checkpoint['count']>=0 and re.fullmatch(r'[0-9a-f]{32}',checkpoint['fingerprint']),'FORWARD_RECOVERY_WEB_CHECKPOINT')
+        if fly:
+            f=checkpoint['fly']
+            need(isinstance(f,dict) and set(f)=={'count','fingerprint'} and type(f['count']) is int and f['count']>=0 and isinstance(f['fingerprint'],str) and HEX.fullmatch(f['fingerprint']),'FORWARD_RECOVERY_FLY_CHECKPOINT')
 
 
 def state(engine,run_id,tool,role,original_tool=None):
@@ -228,7 +232,7 @@ def web_preflight(tx,d,m,cfg,pins,role,s,doc,v,require_infra=True):
     need(selected and signer_selected and not enrolled and 'retained_publications' in doc.get('evidence',{}),'FORWARD_RECOVERY_WEB_SCOPE')
     targets=(co.AUTH,co.WORKER,co.WEB,co.SIGNER);stopped=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH,co.SIGNER)
     tx.routine_plan_files(c,co,doc);tx.routine_retained(c,doc,stopped);need(all(co.stopped(tx.routine_row(c,co,doc,n)) for n in stopped),'FORWARD_RECOVERY_WEB_FENCE')
-    need(tx.routine_workload_idle(co,doc) and tx.checkpoint(co)==v['checkpoint'],'FORWARD_RECOVERY_CHECKPOINT_OR_WORKLOAD_DRIFT');tx.routine_ledger(c,co,a,new,doc,True)
+    need(tx.routine_workload_idle(co,doc) and (tx.routine_checkpoint(co,doc) if 'fly_retained_sample' in doc.get('evidence',{}) else tx.checkpoint(co))==v['checkpoint'],'FORWARD_RECOVERY_CHECKPOINT_OR_WORKLOAD_DRIFT');tx.routine_ledger(c,co,a,new,doc,True)
     backup=v['events'][-4]['details']['backup'];need(engine.verify_backup('web',backup)==backup,'FORWARD_RECOVERY_BACKUP_DRIFT')
     if require_infra:
         remote=tx.routine_rpc(d,m,s);need(remote['status']=='ready' and not remote['active'] and remote['phase_ready'],'FORWARD_RECOVERY_INFRA_NOT_READY')
@@ -409,7 +413,14 @@ def source_package(directory=None):
         out=io.BytesIO()
         with zipfile.ZipFile(out,'w',method,compresslevel=9) as archive:
             for name in FILES:
-                raw=((root.parent.parent/'publish-control'/name) if name=='production_gateway.py' else root/name).read_bytes();info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=method;archive.writestr(info,raw,compresslevel=9)
+                # Historical forward recovery is pinned to the exact reviewed
+                # repair bytes, not to the evolving live controller source.
+                if name=='production_gateway.py':
+                    from forward_gateway_reconcile import CORRECTED_GATEWAY_SHA
+                    raw=(root/'recovery-evidence'/'production_gateway.437866a7.py').read_bytes()
+                    need(sha(raw)==CORRECTED_GATEWAY_SHA,'FORWARD_RECOVERY_GATEWAY_EVIDENCE_PIN')
+                else:raw=(root/name).read_bytes()
+                info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=method;archive.writestr(info,raw,compresslevel=9)
         return out.getvalue()
     raw=encode(zipfile.ZIP_DEFLATED)
     # The transport remains bounded by the Linux per-argument limit. Use

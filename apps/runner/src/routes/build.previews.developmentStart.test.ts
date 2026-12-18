@@ -7,6 +7,7 @@ import { makeTanstackDevelopmentStartRoute, parseTanstackDevelopmentStartSource 
 import type { startAdmittedTanstackDevelopmentPreview } from
   "../services/build/tanstackPreviewSharedLifecycle.js";
 
+import { ZoeBuildPreviewCapacityError, ZoeBuildPreviewOwnerLimitError } from "../services/build/zoeBuildPreviewCapacity.js";
 import { RunnerWorkspaceCapacityError } from "../services/workspace/workspacePolicy.js";
 import { previewObservability } from "../services/build/previewObservability.js";
 
@@ -53,6 +54,14 @@ beforeEach(()=>{vi.spyOn(admission,"assertZoebuildPreviewAdmissionOpen").mockImp
 afterEach(()=>{vi.restoreAllMocks();});
 
 describe("Canonical V1 private development lease startup gate",()=>{
+  it("reports bounded capacity without generic startup failure",async()=>{
+    const h=setup({start:async()=>{throw new ZoeBuildPreviewCapacityError();}});
+    expect(await h.call()).toEqual({status:429,payload:{ok:false,code:"PREVIEW_CAPACITY"}});
+  });
+  it("reports owner quota independently of global capacity",async()=>{
+    const h=setup({start:async()=>{throw new ZoeBuildPreviewOwnerLimitError(2);}});
+    expect(await h.call()).toEqual({status:429,payload:{ok:false,code:"PREVIEW_OWNER_LIMIT"}});
+  });
   it("denies startup outside the admitted execution pool",async()=>{
     const a=setup({enabled:()=>false});
     expect(await a.call()).toEqual({status:404,payload:{ok:false,code:"NOT_FOUND"}});

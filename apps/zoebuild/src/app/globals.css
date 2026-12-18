@@ -722,25 +722,6 @@ a {
     );
 }
 
-.zb-project-assistant-avatar {
-  display: grid;
-  place-items: center;
-
-  width: 28px;
-  height: 28px;
-
-  flex: none;
-
-  border-radius: var(--zb-radius);
-
-  background: #166534;
-
-  color: #fff;
-
-  font-size: 0.82rem;
-  font-weight: 900;
-}
-
 .zb-project-assistant-header strong {
   display: block;
 
@@ -2382,3 +2363,13 @@ a {
 .zb-maintenance-overlay[data-phase="attention"] .zb-maintenance-notice > svg, .zb-maintenance-overlay[data-phase="unknown"] .zb-maintenance-notice > svg { color: #d97706; }
 .zb-maintenance-notice[data-phase="completed"], .zb-maintenance-notice[data-phase="restored"] { border-color: #39825d; }
 .zb-maintenance-notice[data-phase="completed"] > svg, .zb-maintenance-notice[data-phase="restored"] > svg { width: 22px; height: 22px; }
+
+/* Milestone progress: native semantics, no simulated timer or animated fill. */
+.zb-maintenance-progress { width: 100%; margin: 10px auto; text-align: start; }
+.zb-maintenance-overlay .zb-maintenance-progress { width: min(260px, 100%); margin: 16px auto; }
+.zb-maintenance-progress-label { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.zb-maintenance-progress progress { display: block; width: 100%; height: 5px; margin-top: 7px; appearance: none; border: 0; border-radius: 4px; background: var(--zb-border, #64748b); color: #b7791f; accent-color: currentColor; overflow: hidden; }
+.zb-maintenance-progress progress::-webkit-progress-bar { background: var(--zb-border, #64748b); border-radius: 4px; }
+.zb-maintenance-progress progress::-webkit-progress-value { background: currentColor; border-radius: 4px; }
+.zb-maintenance-progress progress::-moz-progress-bar { background: currentColor; border-radius: 4px; }
+.zb-maintenance-notice[data-phase="completed"] .zb-maintenance-progress progress { color: #39825d; }

@@ -3,10 +3,11 @@ import type {PrismaClient} from "@zoeskoul/db";
 import {projectHostedProductionRuntimeGrant,readHostedRuntimeGrantScopes} from "./hostedProductionRuntimeGrant";
 import {projectHostedProductionRouteGrants} from "./hostedProductionRouteGrant";
 import {invokeHostedRouteGrant,invokeHostedRuntimeGrant} from "./privatePublishControl";
-import {hostedRouteCoverage} from "./hostedRenewalCoverage";
+import {hostedRouteCoverage,hostedDatabaseCoverage} from "./hostedRenewalCoverage";
+import type {HostedProductionRuntimeGrant} from "./hostedProductionRuntimeGrant";
 import type {HostedProductionRouteGrant} from "./hostedProductionRouteGrant";
 
-type Cycle=Readonly<{selected:number|null;projected:number;acknowledged:number;minimumExpiryMs:number|null;routeCoverageSha256?:string}>;
+type Cycle=Readonly<{selected:number|null;projected:number;acknowledged:number;minimumExpiryMs:number|null;routeCoverageSha256?:string;databaseCoverageSha256?:string|null}>;
 type Health={lastSuccess:number;lastFailure:number;lastCycle:Cycle|null};
 /** Independent renewal loops share the worker lifetime, not each other's
  * failure or delay. No replay or extension of an old lease on error. */
@@ -25,14 +26,15 @@ export function startHostedRuntimeGrantSupervisor(client:PrismaClient){
  const database=loop(async()=>{
   const scopes=await readHostedRuntimeGrantScopes(client);
   let projected=0,acknowledged=0,minimumExpiryMs:number|null=null;
+  const acknowledgedDatabases:HostedProductionRuntimeGrant[]=[];
   const results=await Promise.allSettled(scopes.map(async scope=>{
    const grant=await projectHostedProductionRuntimeGrant(client,scope);
    if(!grant)return;
    projected++;
-   if(!stopped){await invokeHostedRuntimeGrant(grant);acknowledged++;minimumExpiryMs=minimumExpiryMs===null?grant.expiresAtMs:Math.min(minimumExpiryMs,grant.expiresAtMs);}
+   if(!stopped){await invokeHostedRuntimeGrant(grant);acknowledgedDatabases.push(grant);acknowledged++;minimumExpiryMs=minimumExpiryMs===null?grant.expiresAtMs:Math.min(minimumExpiryMs,grant.expiresAtMs);}
   }));
   if(results.some(r=>r.status==="rejected"))throw Error("HOSTED_RUNTIME_GRANT_RENEWAL_UNAVAILABLE");
-  return {selected:scopes.length,projected,acknowledged,minimumExpiryMs};
+  return {selected:scopes.length,projected,acknowledged,minimumExpiryMs,databaseCoverageSha256:hostedDatabaseCoverage(acknowledgedDatabases)};
  },"HOSTED_RUNTIME_GRANT_RENEWAL_UNAVAILABLE","database");
  const routes=loop(async()=>{
   let selected:number|null=null,acknowledged=0,minimumExpiryMs:number|null=null;

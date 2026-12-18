@@ -59,6 +59,7 @@ it.runIf(enabled)("browses actual allocated PostgreSQL tables with bounded read-
    await s.query("CREATE TABLE public.child_record (id integer PRIMARY KEY, parent_id integer REFERENCES public.parent_record(id) ON DELETE CASCADE)");
    await s.query("INSERT INTO public.parent_record VALUES (1,'parent')");
    await s.query("INSERT INTO public.child_record VALUES (1,1)");
+   await s.query('CREATE TABLE public.automatic_record (id uuid PRIMARY KEY, name text NOT NULL, parent_id integer NOT NULL REFERENCES public.parent_record(id), "createdAt" timestamptz NOT NULL DEFAULT now(), "updatedAt" timestamptz NOT NULL)');
    await s.query("CREATE TABLE public.restricted (id integer PRIMARY KEY)");
    await s.query("ALTER TABLE public.restricted ENABLE ROW LEVEL SECURITY");
    await s.query(`CREATE VIEW public.order_view AS SELECT id FROM ${quoted}`);
@@ -69,7 +70,7 @@ it.runIf(enabled)("browses actual allocated PostgreSQL tables with bounded read-
   await assertIndependentRuntimePrivileges(connect,fence,plan);
   await sessionAs(plan.database,plan.runtimeRole,plan.runtimePassword,async s=>{
    const tables=await browseProjectDatabase(s,plan,{action:"tables"});
-   expect(tables).toEqual({kind:"tables",tables:[{name:"child_record",readable:true},{name:"insert_defaults",readable:true},{name:table,readable:true},{name:"parent_record",readable:true},{name:"restricted",readable:false}],truncated:false});
+   expect(tables).toEqual({kind:"tables",tables:[{name:"automatic_record",readable:true},{name:"child_record",readable:true},{name:"insert_defaults",readable:true},{name:table,readable:true},{name:"parent_record",readable:true},{name:"restricted",readable:false}],truncated:false});
    const page=await browseProjectDatabase(s,plan,{action:"rows",table,offset:0});
    const next=await browseProjectDatabase(s,plan,{action:"rows",table,offset:20});
    if(page.kind!=="rows"||next.kind!=="rows")throw Error("DATABASE_BROWSER_RESULT_INVALID");
@@ -175,6 +176,22 @@ it.runIf(enabled)("browses actual allocated PostgreSQL tables with bounded read-
    expect(parent.editing.deletable).toBeUndefined();
    expect(await mutateProjectDatabaseRecord(s,plan,{action:"delete",table:"parent_record",token:parent.editing.tokens[0]},editing)).toEqual({kind:"delete",changed:false});
    expect((await s.query("SELECT count(*)::text AS n FROM public.child_record")).rows).toEqual([{n:"1"}]);
+   const automatic=await browseProjectDatabase(s,plan,{action:"rows",table:"automatic_record",offset:0},editing);
+   if(automatic.kind!=="rows"||!automatic.inserting)throw Error("AUTOMATIC_INSERT_REQUIRED");
+   expect(automatic.inserting.columns.find(c=>c.name==="id")).toMatchObject({automatic:"uuid",required:false});
+   expect(automatic.inserting.columns.find(c=>c.name==="updatedAt")).toMatchObject({automatic:"timestamp",required:false});
+   expect(automatic.inserting.columns.find(c=>c.name==="parent_id")).toMatchObject({reference:true,required:true});
+   const choices=await browseProjectDatabase(s,plan,{action:"rows",table:"automatic_record",offset:0,referenceColumn:"parent_id",referenceValue:"1"},editing);
+   if(choices.kind!=="rows")throw Error("REFERENCE_CHOICES_REQUIRED");expect(choices.referenceChoices).toEqual({table:"parent_record",keyColumn:"id",labelColumn:"name",options:[{value:"1",label:"parent"}],selected:{value:"1",label:"parent"},more:false});
+   const values=[{column:"name",value:"Auto"},{column:"parent_id",value:"1"}];
+   expect(await mutateProjectDatabaseRecord(s,plan,{action:"insert",table:"automatic_record",token:automatic.inserting.token,values},editing)).toEqual({kind:"insert",changed:true});
+   const stored=await s.query('SELECT id::text AS id, "createdAt"::text AS created, "updatedAt"::text AS updated FROM public.automatic_record');expect(stored.rows[0]?.id).toMatch(/^[a-f0-9-]{36}$/);expect(stored.rows[0]?.created).toBeTruthy();expect(stored.rows[0]?.updated).toBeTruthy();
+   const automaticEditable=await browseProjectDatabase(s,plan,{action:"rows",table:"automatic_record",offset:0},editing);if(automaticEditable.kind!=="rows"||!automaticEditable.editing?.tokens[0])throw Error("AUTOMATIC_EDIT_REQUIRED");
+   await s.query("SELECT pg_catalog.pg_sleep(0.02)");
+   expect(await updateProjectDatabaseRecord(s,plan,{action:"update",table:"automatic_record",column:"name",token:automaticEditable.editing.tokens[0],value:"Changed",touchUpdatedAt:true},editing)).toEqual({kind:"update",updated:true});
+   expect((await s.query('SELECT "createdAt"::text AS created, "updatedAt" > $1::timestamptz AS newer FROM public.automatic_record',[stored.rows[0]?.updated])).rows).toEqual([{created:stored.rows[0]?.created,newer:true}]);
+   await expect(mutateProjectDatabaseRecord(s,plan,{action:"insert",table:"automatic_record",token:automatic.inserting.token,values:[{column:"name",value:"Invalid"},{column:"parent_id",value:"999"}]},editing)).rejects.toThrow();
+   console.log("DATABASE_BROWSER_POSTGRES_AUTOMATIC_VALUES_AND_REFERENCES=PASS");
    console.log("DATABASE_BROWSER_POSTGRES_CRUD_ACCEPTANCE=PASS");
    // All rejections above must leave the original session usable.
    expect((await s.query(`SELECT count(*)::text AS n FROM ${quoted}`)).rows).toEqual([{n:"25"}]);

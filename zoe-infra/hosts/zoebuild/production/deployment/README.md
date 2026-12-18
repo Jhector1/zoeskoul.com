@@ -43,27 +43,41 @@ The preparation job records evidence, **not** authorization to activate. The V1-
 
 ## Shared image retention policy
 
-`zoe-infra/production/image_retention.py` is the shared, read-only retention
-planner. The steady-state target is one current healthy and one previous
-compatible healthy image per managed service family, per Docker engine.
-During preparation, retain the incoming candidate as well. The current V1
-Web, worker and authority actually use two distinct older image identities;
-protect both until coordinated activation and compatible rollback are verified.
+`zoe-infra/production/image_retention.py` is the shared retention planner and
+rootful routine-deployment executor. Normal steady state is current plus the
+previous verified production image, with the incoming candidate kept during
+staging. The two-image target is not a destructive hard cap: historical
+recovery references, all running/stopped containers, cross-repository aliases,
+active renewal handoff references and still-valid staged/bound candidates are
+protected. No image is selected by age or mutable tag.
 
-`bash zoe-infra/hosts/zoebuild/deploy.sh cleanup --dry-run` inventories the
-four managed registry families on the appropriate engines, protecting all
-running/stopped container references and the incoming candidate. It reports
-no deletion eligibility before accepted activation. `cleanup` without
-`--dry-run` fails closed. The pure planner also tests accepted-release
-eligibility, but there is intentionally no removal executor yet. The future
-activation journal must supply exact current/previous and retained/in-flight
-pins, including shared Runner consumers and hosted releases, then revalidate
-under the deployment lock before targeted non-force removal. Never use a
-blanket Docker prune, infer rollback from image age, or prune volumes.
-PostgreSQL, Redis, Judge0, customer runtime images and other unrelated or
-unidentified image families are out of this ZoeBuild cleanup preview. The
-shared planner is available for future ZoeSkoul/Learning integration; their
-existing deployment and workspace cleanup commands are unchanged.
+`bash zoe-infra/hosts/zoebuild/deploy.sh cleanup --dry-run` produces an
+executable-eligibility review and actual Docker filesystem/storage totals.
+Omit `--dry-run` to apply the guarded plan under the canonical deployment lock.
+The executor requires a root-owned, content-addressed prepared receipt and
+terminal routine journal, exact current container identity, a healthy live
+service, and an immutable locally available predecessor. Infra also requires
+matching Web acceptance over authenticated operator transport. Missing or
+ambiguous evidence skips or blocks cleanup. Each removal is revalidated and
+audited at `/var/lib/zoebuild-deploy/image-retention-audit.jsonl`; Docker is
+called by full image ID without force, with parent pruning disabled. Refused
+removals are reported; shared layers mean summed image sizes are not reclaimable
+bytes. Actual free space is measured before and after.
+
+Routine `update-stage` attempts cleanup after validating the accepted source
+and before pulling, and foreground `update-activate` attempts cleanup after the
+existing successful terminal monitor. A detached update runs the same cleanup
+on successful `update-wait`; it does not yet have unattended post-activation
+cleanup. Failed activation does not run post-deployment cleanup. Any cleanup
+failure is reported without weakening staging or activation safeguards.
+
+Scope: ZoeBuild app, signer, rootful Runner and shared Web when their own
+accepted routine evidence is sufficient. Runner/shared Web families with
+additional container consumers are skipped until their rollback contracts
+are enrolled. Customer-hosted runtimes, rootless executors, Learning and
+other legacy deployment entrypoints are not authorized for removal by this
+adapter; they still require their own proven retention adapters. No volume,
+container, database or Docker-wide prune operation is performed.
 
 ## Recover a failed submission before installation
 
@@ -1542,6 +1556,30 @@ deploy.sh ingress-retire "$BASELINE_MANIFEST" \
   --confirm-historical-transport-retirement --accept-no-auto-rollback
 ```
 
+For routine operator use, choose `--auto-review --baseline-revision "$RUNNING_APP_REVISION"`
+instead of `--review-file`. This collects the canonical live baseline and migration
+inventory, workload and ingress transport observations, and a bounded read-only
+platform ledger snapshot (checkout attempts, scoped subscription webhook receipts,
+paid periods, upload journals, provider request receipts and held reservations).
+It generates the incident identifier, uses the local operator identity (or
+`--reviewer`), saves hash-bound evidence under
+`~/.local/state/zoebuild-deploy/ingress-reviews/`, and requests one terminal
+confirmation. `--auto-review --review-only` with neither confirmation flag
+collects evidence without changing production. Missing tables, unavailable
+transport evidence, ledger mismatch, active work, unmatched checkout attempts,
+unprocessed known builder subscription webhooks, incomplete upload intents or
+held reservations block automatic review. The host repeats the database snapshot
+under the deployment lock and requires exact parity before closing admission.
+The approved evidence is retained in the retirement journal. If retirement fails,
+read-only ingress status is collected without retrying the mutation.
+
+The automated review is of **local records and transport only**: it makes no
+Stripe, R2 or AI-provider API calls, does not establish external transaction
+outcomes, and cannot match an unidentified legacy request to a specific operation.
+The historical outcome is still `unknown`; the operator must explicitly decide
+that transport-only retirement is safe with that limitation. No retry or
+reconciliation of payments, uploads or provider operations is performed.
+
 The review document has exact keys `schema` (1), `container_id`, `image_id`,
 `restart_count`, `incident_reference`, `reviewed_by`, `historical_outcome`
 (`unknown`), `disposition` (`retire-transport-only-preserve-unknown-no-replay`),
@@ -1558,3 +1596,25 @@ preparation and activation refuse incomplete retirement journals. A successful
 retirement allows a fresh normal ingress preparation check; it does not prove
 all upstream operations have completed or waive other deployment fences. Stage
 again with the complete reviewed runtime policy for the full application update.
+
+
+### Unresolved Fly preview workloads
+
+`deploy.sh fly-preview-status` samples the exact platform database read-only,
+then observes existing app/machine/IP state with GET requests from the existing
+generation worker. It prints bounded journal phases, lease/scheduling state,
+configuration parity, coarse provider binding and worker error marker counts.
+No raw provider responses, credentials, or secret references are printed.
+A 404 is **unverified absence**, not retirement evidence. The existing Fly
+supervisor remains solely responsible for checkpointing and completing the
+provisioning or retirement operation. Do not change resource status to pass
+an ingress or deployment gate. `deploy.sh fly-preview-self-test` checks local
+dispatch and redaction without production access.
+
+The older operator-only named Machine create helper is intentionally not
+installed. It did not acquire the supervisor's operation lease; checking an
+expired lease before a direct provider POST cannot fence a concurrent
+supervisor claim. Keep provider writes and recovery in the existing durable
+supervisor. The maintenance retention and observation-wait proofs remain
+unchanged. The historical helper is preserved in the Fly checkpoint commit,
+not exposed as a deployment command.

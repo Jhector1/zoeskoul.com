@@ -144,3 +144,12 @@ describe(
     );
   },
 );
+
+it("uses the canonical product logo and attaches long plain-text pastes through the existing composer",()=>{
+ expect(shell).toContain('<ZoeBuildLogoMark size={28} />');
+ expect(shell).not.toContain('className="zb-project-assistant-avatar"');
+ expect(composer).toContain('onPaste={(event) => {');
+ expect(composer).toContain('prepareZoePastedText(text,');
+ expect(composer).toContain('addFiles([result.file]);');
+ expect(composer).toContain('files.some(file=>pastedTextFiles.current.has(file))');
+});

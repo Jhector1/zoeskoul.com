@@ -136,7 +136,44 @@ class Routes:
         return self.grant_guard(cfg,g)
     def grant_guard(self,cfg,g):
         # Stable binding across a valid renewal. Expiry is checked on every read.
-        return ('fenced',cfg['image'],cfg['revision'],self.domain,*[g[k] for k in sorted(route_grants.FIELDS-{'issuedAtMs','expiresAtMs'})],g.get('redirectCustomHostname'))
+        return ('fenced',cfg['image'],cfg['revision'],self.domain,*[g[k] for k in sorted(route_grants.FIELDS-{'issuedAtMs','expiresAtMs'})],g.get('redirectCustomHostname'),g.get('showZoeBuildBranding'),g.get('socialImagePath'))
+    def document_branding(self,host,project,before):
+        selected=self.selected(host,project)
+        if selected is None:return False
+        cfg,_,g=selected
+        require(self.grant_guard(cfg,g)==before,'HOSTING_ROUTE_BRANDING_CHANGED')
+        return g.get('showZoeBuildBranding') is True
+    def document_social_image(self,host,project,before):
+        selected=self.selected(host,project)
+        if selected is None:return None
+        cfg,root,g=selected
+        require(self.grant_guard(cfg,g)==before,'HOSTING_ROUTE_SOCIAL_IMAGE_CHANGED')
+        path=g.get('socialImagePath')
+        if path is None:return None
+        require(route_grants.public_social_image_path(path),'HOSTING_ROUTE_SOCIAL_IMAGE_PATH')
+        # Never fetch a URL or private object. Only a file already included in
+        # the selected immutable public client artifact can become metadata.
+        # Publication has verified the exact artifact and its immutable modes.
+        release=root/g['objectSha256'];client=release/'dist'/'client';target=client/path[1:]
+        try:
+            for parent in [release,release/'dist',client,*reversed([p for p in target.parents if p!=client and client in p.parents])]:
+                st=parent.lstat()
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid!=self.uid or stat.S_IMODE(st.st_mode)!=(0o700 if parent==release else 0o555):return None
+            st=target.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=self.uid or stat.S_IMODE(st.st_mode)!=0o444 or st.st_nlink!=1 or not 0<st.st_size<=runtime.runtime_core.MAX_FILE:return None
+            # Only inspect the small image signature; do not read the whole
+            # artifact per request. No public data is exposed by this check.
+            fd=os.open(target,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                if runtime.runtime_core.file_identity(os.fstat(f.fileno()))!=runtime.runtime_core.file_identity(st):return None
+                prefix=f.read(16)
+                if runtime.runtime_core.file_identity(os.fstat(f.fileno()))!=runtime.runtime_core.file_identity(st):return None
+            ext=target.suffix.lower()
+            valid=(ext=='.png' and prefix.startswith(b'\x89PNG\r\n\x1a\n') or ext in ('.jpg','.jpeg') and prefix.startswith(b'\xff\xd8\xff') or ext=='.gif' and prefix[:6] in (b'GIF87a',b'GIF89a') or ext=='.webp' and prefix[:4]==b'RIFF' and prefix[8:12]==b'WEBP')
+            if not valid:return None
+        except (FileNotFoundError,NotADirectoryError,OSError):return None
+        require(self.guard(host,project)==before,'HOSTING_ROUTE_SOCIAL_IMAGE_CHANGED')
+        return path
     def bound_runtime(self,host,project,before):
         selected=self.selected(host,project)
         if selected is None:return None
@@ -194,7 +231,7 @@ def serve():
     cfg,p=runtime.guard();routes=Routes(cfg['publicDomain'],p.pw_dir,p.pw_uid,read_edge_key())
     # Only the operator can launch this listener, never the restricted SSH key.
     # The existing handler bounds request/response bytes and concurrent workers.
-    with CommittedGateway(('127.0.0.1',PORT),{},fetch=routes.fetch,lookup=routes.lookup,guard=routes.guard,application_http=True,public_domain=routes.domain,host_parser=routes.resolve,stream_fetch=routes.stream_fetch,websocket_fetch=routes.websocket_fetch,request_host_parser=routes.resolve_request) as server:
+    with CommittedGateway(('127.0.0.1',PORT),{},fetch=routes.fetch,lookup=routes.lookup,guard=routes.guard,application_http=True,public_domain=routes.domain,host_parser=routes.resolve,stream_fetch=routes.stream_fetch,websocket_fetch=routes.websocket_fetch,request_host_parser=routes.resolve_request,document_branding=routes.document_branding,document_social_image=routes.document_social_image) as server:
         print('PRODUCTION_COMMITTED_GATEWAY_READY=127.0.0.1:'+str(PORT),flush=True)
         server.serve_forever()
 

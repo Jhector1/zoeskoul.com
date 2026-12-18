@@ -4,9 +4,10 @@ import type { Prisma, PrismaClient } from "@zoeskoul/db";
 // A stable feature vocabulary, not an authorization or a commercial catalog.
 export const BUILDER_CAPABILITY_KEYS = ["chat", "website", "image", "video", "full_stack", "database", "publish", "custom_domain", "team", "advanced_deploy", "ai_edit", "live_preview"] as const;
 export const BUILDER_CAPABILITY_PLANS = ["free", "basic", "intermediate", "advanced"] as const;
-export type BuilderCapabilityKey = typeof BUILDER_CAPABILITY_KEYS[number];
+export const BUILDER_BRANDING_CAPABILITY_KEYS = [...BUILDER_CAPABILITY_KEYS,"remove_branding"] as const;
+export type BuilderCapabilityKey = typeof BUILDER_BRANDING_CAPABILITY_KEYS[number];
 export type BuilderCapabilityPlan = typeof BUILDER_CAPABILITY_PLANS[number];
-export type CapabilitySwitches = Readonly<Record<BuilderCapabilityKey, boolean>>;
+export type CapabilitySwitches = Readonly<Record<typeof BUILDER_CAPABILITY_KEYS[number], boolean> & {remove_branding?:boolean}>;
 export type BuilderCapabilityConfiguration = Readonly<{
   schemaVersion: 1;
   global: CapabilitySwitches;
@@ -20,21 +21,36 @@ function exact(value:unknown, keys:readonly string[]):Record<string,unknown> {
      Object.keys(value).length!==keys.length || keys.some(k=>!Object.prototype.hasOwnProperty.call(value,k))) return invalid();
   return value as Record<string,unknown>;
 }
-function switches(value:unknown):CapabilitySwitches {
-  const record=exact(value,BUILDER_CAPABILITY_KEYS);
-  for(const key of BUILDER_CAPABILITY_KEYS) if(typeof record[key]!=="boolean") return invalid();
-  return Object.freeze(Object.fromEntries(BUILDER_CAPABILITY_KEYS.map(k=>[k,record[k]])) as Record<BuilderCapabilityKey,boolean>);
+function switches(value:unknown,extended:boolean):CapabilitySwitches {
+  const keys=extended?BUILDER_BRANDING_CAPABILITY_KEYS:BUILDER_CAPABILITY_KEYS;
+  const record=exact(value,keys);
+  for(const key of keys) if(typeof record[key]!=="boolean") return invalid();
+  return Object.freeze(Object.fromEntries(keys.map(k=>[k,record[k]])) as CapabilitySwitches);
+}
+export function hasBuilderBrandingPolicy(configuration:BuilderCapabilityConfiguration):boolean {
+  return configuration.global.remove_branding!==undefined;
+}
+/** Historical revisions retain their original shape. Admin can load them as
+ * drafts with the initial paid-only branding defaults after coordinated rollout. */
+export function withBuilderBrandingDefaults(configuration:BuilderCapabilityConfiguration):BuilderCapabilityConfiguration {
+  if(hasBuilderBrandingPolicy(configuration))return configuration;
+  return parseBuilderCapabilityConfiguration({schemaVersion:1,global:{...configuration.global,remove_branding:true},plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(plan=>[plan,{...configuration.plans[plan],remove_branding:plan!=="free"}]))});
 }
 /** Strict validation. Unknown/missing keys fail closed; no truthy coercion. */
 export function parseBuilderCapabilityConfiguration(value:unknown):BuilderCapabilityConfiguration {
   const record=exact(value,["schemaVersion","global","plans"]);
   if(record.schemaVersion!==1) return invalid();
   const plans=exact(record.plans,BUILDER_CAPABILITY_PLANS);
-  return Object.freeze({schemaVersion:1,global:switches(record.global),plans:Object.freeze(Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(p=>[p,switches(plans[p])])) as Record<BuilderCapabilityPlan,CapabilitySwitches>)});
+  const extended=!!record.global&&typeof record.global==="object"&&Object.prototype.hasOwnProperty.call(record.global,"remove_branding");
+  const global=switches(record.global,extended);
+  const parsed=Object.freeze(Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(p=>[p,switches(plans[p],extended)])) as Record<BuilderCapabilityPlan,CapabilitySwitches>);
+  if(extended&&parsed.free.remove_branding!==false)return invalid();
+  return Object.freeze({schemaVersion:1,global,plans:parsed});
 }
 /** Configuration is one prerequisite, never proof of eligibility, payment,
  * implementation readiness, project ownership, balance or metering. */
 export function builderCapabilityConfigured(configuration:BuilderCapabilityConfiguration,plan:BuilderCapabilityPlan,feature:BuilderCapabilityKey):boolean {
+  if(feature==="remove_branding")return plan!=="free" && (!hasBuilderBrandingPolicy(configuration) || configuration.global.remove_branding===true && configuration.plans[plan]?.remove_branding===true);
   return configuration.global[feature]===true && configuration.plans[plan]?.[feature]===true;
 }
 export function resolveBuilderCapability(input:{configuration:BuilderCapabilityConfiguration;plan:BuilderCapabilityPlan;feature:BuilderCapabilityKey;eligible:boolean;operationReady:boolean}):boolean {

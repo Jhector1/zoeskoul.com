@@ -91,6 +91,43 @@ class ProductionGateway(unittest.TestCase):
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_REPLAY'):grants.install(self.root,self.entry,added)
         with self.assertRaisesRegex(Exception,'HOSTING_GRANT_BINDING_CHANGED'):grants.install(self.root,self.entry,{**removed,'ownerId':'different-owner','issuedAtMs':self.now+3,'expiresAtMs':self.now+10003})
 
+    def test_branding_policy_is_renewable_and_fenced(self):
+        self.commit();grants.install(self.root,self.entry,self.grant)
+        before=self.routes.guard(self.host,self.project)
+        self.assertFalse(self.routes.document_branding(self.host,self.project,before))
+        branded={**self.grant,'showZoeBuildBranding':True,'issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+        grants.install(self.root,self.entry,branded)
+        current=self.routes.guard(self.host,self.project)
+        self.assertNotEqual(before,current);self.assertTrue(self.routes.document_branding(self.host,self.project,current))
+        with self.assertRaisesRegex(Exception,'HOSTING_ROUTE_BRANDING_CHANGED'):self.routes.document_branding(self.host,self.project,before)
+        with self.assertRaisesRegex(Exception,'HOSTING_ROUTE_BRANDING_POLICY'):grants.validate({**branded,'showZoeBuildBranding':1},self.entry,committed.read_runtime(self.root,self.project),self.now)
+        paid={**branded,'showZoeBuildBranding':False,'issuedAtMs':self.now+2,'expiresAtMs':self.now+10002}
+        grants.install(self.root,self.entry,paid)
+        self.assertFalse(self.routes.document_branding(self.host,self.project,self.routes.guard(self.host,self.project)))
+        with self.assertRaisesRegex(Exception,'HOSTING_GRANT_BINDING_CHANGED'):grants.install(self.root,self.entry,{**paid,'ownerId':'foreign-owner','issuedAtMs':self.now+3,'expiresAtMs':self.now+10003})
+
+    def test_social_image_requires_committed_public_raster_and_exact_grant(self):
+        self.commit();grants.install(self.root,self.entry,self.grant)
+        old=self.routes.guard(self.host,self.project)
+        for invalid in ('https://example.com/x.png','/../x.png','/private.svg','/x.png?token=secret','/x.png\n'):
+            with self.subTest(invalid=invalid),self.assertRaises(Exception):
+                grants.validate({**self.grant,'socialImagePath':invalid},self.entry,committed.read_runtime(self.root,self.project),self.now)
+        new={**self.grant,'socialImagePath':'/images/share.png','issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+        grants.install(self.root,self.entry,new);guard=self.routes.guard(self.host,self.project)
+        self.assertNotEqual(old,guard)
+        with self.assertRaisesRegex(Exception,'HOSTING_ROUTE_SOCIAL_IMAGE_CHANGED'):self.routes.document_social_image(self.host,self.project,old)
+        self.assertIsNone(self.routes.document_social_image(self.host,self.project,guard))
+        release=self.root/new['objectSha256'];release.mkdir(mode=0o700)
+        pilot.materialize(release/'dist',{'client/images/share.png':b'\x89PNG\r\n\x1a\nfixture'})
+        image=release/'dist/client/images/share.png'
+        self.addCleanup(lambda: [p.chmod(0o700) for p in [release/'dist',release/'dist/client',image.parent]])
+        self.assertEqual(self.routes.document_social_image(self.host,self.project,guard),'/images/share.png')
+        image.chmod(0o644);self.assertIsNone(self.routes.document_social_image(self.host,self.project,guard))
+        image.chmod(0o444);image.parent.chmod(0o700);image.unlink();image.symlink_to('/etc/passwd');image.parent.chmod(0o555)
+        self.assertIsNone(self.routes.document_social_image(self.host,self.project,guard))
+        removed={**self.grant,'issuedAtMs':self.now+2,'expiresAtMs':self.now+10002};grants.install(self.root,self.entry,removed)
+        self.assertIsNone(self.routes.document_social_image(self.host,self.project,self.routes.guard(self.host,self.project)))
+
     def test_committed_route_rotates_without_waiting_for_prior_expiry(self):
         self.commit();grants.install(self.root,self.entry,self.grant)
         new=copy.deepcopy(self.entry);op=new['operation'];op.update(operationId='operation-next',expectedGeneration='1')
@@ -267,6 +304,12 @@ class ProductionStreaming(unittest.TestCase):
                 owner.received.append((count,data.hexdigest(),self.headers.get('Authorization'),self.headers.get('X-Zoebuild-Application-Origin')))
                 self.send_response(201);self.send_header('Content-Type','text/plain');self.send_header('Set-Cookie','sid=1; Secure; Path=/');self.send_header('Content-Length','2');self.end_headers();self.wfile.write(b'ok')
             def do_GET(self):
+                if self.path in ('/','/document','/download'):
+                    raw=b'<!doctype html><html><head><title>Site</title></head><body>Content</body></html>'
+                    owner.received.append(self.headers.get('If-None-Match'))
+                    self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('ETag','"fixture"');self.send_header('Content-Length',str(len(raw)))
+                    if self.path=='/download':self.send_header('Content-Disposition','attachment; filename="site.html"')
+                    self.end_headers();self.wfile.write(raw);return
                 if self.path=='/bad-cookie':
                     self.send_response(200);self.send_header('Set-Cookie','sid=x; Domain=.fixture.app; Secure');self.send_header('Content-Length','0');self.end_headers();return
                 self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Transfer-Encoding','chunked');self.end_headers()
@@ -294,6 +337,23 @@ class ProductionStreaming(unittest.TestCase):
             c=self.connection();c.request('POST','/upload',body=iter([part]*33) if chunked else data,headers={'Host':'alpha.fixture.app','Origin':'https://alpha.fixture.app','Authorization':'Bearer app','Content-Type':'application/octet-stream'},encode_chunked=chunked)
             r=c.getresponse();self.assertEqual(r.status,201);self.assertEqual(r.read(),b'ok');self.assertEqual(r.getheader('Set-Cookie'),'sid=1; Secure; Path=/');c.close()
             self.assertEqual(self.received[-1],(len(data),hashlib.sha256(data).hexdigest(),'Bearer app','https://alpha.fixture.app'))
+    def test_real_document_branding_does_not_change_downloads_or_paid_documents(self):
+        self.server.document_branding=lambda *_:True
+        c=self.connection();c.request('GET','/document',headers={'Host':'alpha.fixture.app','Accept':'text/html','If-None-Match':'"fixture"'})
+        r=c.getresponse();data=r.read();self.assertEqual(r.status,200);self.assertEqual(data.count(gateway.BRANDING_SCRIPT),1);self.assertIsNone(r.getheader('ETag'));self.assertIsNone(self.received[-1]);c.close()
+        c=self.connection();c.request('GET','/download',headers={'Host':'alpha.fixture.app'});r=c.getresponse();self.assertNotIn(gateway.BRANDING_SCRIPT,r.read());self.assertEqual(r.getheader('ETag'),'"fixture"');c.close()
+        self.server.document_branding=lambda *_:False
+        c=self.connection();c.request('GET','/document',headers={'Host':'alpha.fixture.app'});r=c.getresponse();self.assertNotIn(gateway.BRANDING_SCRIPT,r.read());self.assertEqual(r.getheader('ETag'),'"fixture"');c.close()
+
+    def test_real_social_image_is_home_only_and_uses_public_origin(self):
+        self.server.document_social_image=lambda *_:'/images/share.png'
+        for path in ('/','/document','/download'):
+            c=self.connection();c.request('GET',path,headers={'Host':'alpha.fixture.app','If-None-Match':'"fixture"'});r=c.getresponse();data=r.read();self.assertEqual(r.status,200)
+            if path=='/':
+                self.assertIn(b'content="https://alpha.fixture.app/images/share.png"',data);self.assertIsNone(r.getheader('ETag'));self.assertIsNone(self.received[-1])
+            else:self.assertNotIn(b'og:image',data);self.assertEqual(r.getheader('ETag'),'"fixture"')
+            self.assertNotIn(gateway.BRANDING_SCRIPT,data);c.close()
+
     def test_real_stream_first_chunk_before_completion(self):
         c=self.connection();c.request('GET','/events',headers={'Host':'alpha.fixture.app'});r=c.getresponse()
         self.assertEqual(r.status,200);self.assertEqual(r.read(5),b'first');self.assertFalse(self.gate.is_set());self.gate.set();self.assertEqual(r.read(),b'second')
@@ -371,3 +431,22 @@ class ProductionWebSocket(unittest.TestCase):
         self.assertEqual([x[0] for x in self.seen],['/wrong','/denied'])
     def test_websocket_quota_preserves_http_slots(self):
         a,h=self.handshake();self.assertIn(b'101 ',h);b,h=self.handshake();self.assertIn(b'101 ',h);c,h=self.handshake();self.assertIn(b'503 ',h);c.close();a.close();b.close()
+
+class BrandingHeadTests(unittest.TestCase):
+    def test_every_chunk_boundary_preserves_original_bytes(self):
+        raw='<!doctype html><html><head><!-- </head> --><script>var t="</head>";</script><title>Zoé</title></HEAD><body>Hi</body></html>'.encode('utf-8')
+        expected=raw.replace(b'</HEAD>',gateway.BRANDING_SCRIPT+b'</HEAD>')
+        for i in range(len(raw)+1):
+            with self.subTest(split=i):
+                transform=gateway.BrandingHead();result=transform.feed(raw[:i])+transform.feed(raw[i:])+transform.feed(b'',True)
+                self.assertEqual(result,expected)
+    def test_missing_or_oversize_head_preserves_original(self):
+        for raw in (b'<body>Plain fragment</body>',b'<html><head>'+b'x'*65536+b'</head>',b'<html><head><script>missing end'):
+            transform=gateway.BrandingHead();self.assertEqual(transform.feed(raw)+transform.feed(b'',True),raw)
+
+    def test_social_metadata_replaces_tags_not_script_or_title_text(self):
+        raw=b'<html><head><title>literal <meta property="og:image" content="title"> </title><script>var m="<meta property=og:image>";</script><meta property="og:image" content="old"><meta name="twitter:card" content="summary"></head><body>ok</body></html>'
+        url='https://alpha.fixture.app/images/share.png'
+        for i in range(len(raw)+1):
+            transform=gateway.BrandingHead(False,url);data=transform.feed(raw[:i])+transform.feed(raw[i:])+transform.feed(b'',True)
+            self.assertIn(b'content="title"',data);self.assertIn(b'var m="<meta property=og:image>";',data);self.assertNotIn(b'content="old"',data);self.assertNotIn(b'content="summary"',data);self.assertEqual(data.count(url.encode()),2);self.assertNotIn(gateway.BRANDING_SCRIPT,data)

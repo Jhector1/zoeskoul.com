@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BUILDER_CAPABILITY_KEYS, BUILDER_CAPABILITY_PLANS } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import { withBuilderBrandingDefaults,parseBuilderCapabilityConfiguration,BUILDER_BRANDING_CAPABILITY_KEYS,BUILDER_CAPABILITY_KEYS, BUILDER_CAPABILITY_PLANS } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 const m=vi.hoisted(()=>({admin:vi.fn(),auth:vi.fn(),query:vi.fn(),read:vi.fn(),history:vi.fn(),publish:vi.fn()}));
 vi.mock("@/lib/admin/requireAdmin",()=>({requireAdmin:m.admin}));
 vi.mock("@/lib/auth",()=>({auth:m.auth}));
@@ -14,7 +14,7 @@ function req(payload:unknown=body,origin:string|null="http://localhost:3001",met
 }
 describe("Admin capability configuration",()=>{
  beforeEach(()=>{
-  vi.resetAllMocks();vi.stubEnv("NODE_ENV","development");vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID",undefined);vi.stubEnv("DATABASE_URL","postgresql://localhost:55432/learnoir_db?schema=public");
+  vi.resetAllMocks();vi.stubEnv("ZOEBUILD_BRANDING_POLICY_WRITE_ENABLED",undefined);vi.stubEnv("NODE_ENV","development");vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID",undefined);vi.stubEnv("DATABASE_URL","postgresql://localhost:55432/learnoir_db?schema=public");
   m.admin.mockResolvedValue(null);m.auth.mockResolvedValue({user:{id:"actual-admin"}});m.query.mockResolvedValue([{db:"learnoir_db",schema:"public",addr:"127.0.0.1",port:55432,replica:false}]);
   m.read.mockResolvedValue({id:"r1",configuration});m.history.mockResolvedValue([]);m.publish.mockResolvedValue({id:"r2",configuration});
  });
@@ -42,6 +42,21 @@ describe("Admin capability configuration",()=>{
   vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID","7710090622432636966");
   m.query.mockResolvedValueOnce([{ok:false}]);expect((await POST(req())).status).toBe(403);expect(m.publish).not.toHaveBeenCalled();
   m.query.mockResolvedValueOnce([{ok:true}]);expect((await POST(req())).status).toBe(200);expect(m.publish).toHaveBeenCalledTimes(1);
+ });
+ it("gates expanded branding writes and prevents legacy downgrade",async()=>{
+  const extended=withBuilderBrandingDefaults(parseBuilderCapabilityConfiguration(configuration));
+  expect((await POST(req({...body,configuration:extended}))).status).toBe(403);
+  expect(m.publish).not.toHaveBeenCalled();
+  vi.stubEnv("ZOEBUILD_BRANDING_POLICY_WRITE_ENABLED","1");
+  const report=await (await GET(req(null,undefined,"GET"))).json();
+  expect(report.features).toEqual(BUILDER_BRANDING_CAPABILITY_KEYS);
+  expect(report.active.configuration).toEqual(extended);
+  expect((await POST(req())).status).toBe(409);
+  expect((await POST(req({...body,configuration:extended}))).status).toBe(200);
+  vi.stubEnv("ZOEBUILD_BRANDING_POLICY_WRITE_ENABLED",undefined);
+  m.read.mockResolvedValue({id:"r1",configuration:extended});
+  expect((await POST(req())).status).toBe(403);
+  expect((await (await GET(req(null,undefined,"GET"))).json()).publicationAllowed).toBe(false);
  });
  it("reports stale publication and unavailable service without leaking details",async()=>{
   m.publish.mockRejectedValueOnce(Error("BUILDER_CAPABILITY_REVISION_CONFLICT"));expect((await POST(req())).status).toBe(409);m.publish.mockRejectedValueOnce(Error("private database details"));const res=await POST(req());expect(res.status).toBe(503);expect(await res.text()).not.toContain("private database details");

@@ -1,5 +1,9 @@
 /** Public, allowlisted persistent capacity failures. Never render upstream text. */
 export function developmentCapacityFailure(code: unknown) {
+  if (code === "BUILD_PREVIEW_OWNER_LIMIT") return {code, message:
+    "You have reached your active preview limit. Open an existing preview tab, click Stop preview, then retry here. Your saved projects are unchanged."} as const;
+  if (code === "BUILD_PREVIEW_CAPACITY") return {code, message:
+    "All preview slots are currently in use. Your saved project is unchanged. Retry when preview capacity is available."} as const;
   if (code === "RUNNER_DISK_LOW") return {code, message:
     "The preview server is low on disk space. Your saved project is unchanged. Retry after an administrator frees storage."} as const;
   if (code === "RUNNER_WORKSPACE_STORAGE_LIMIT") return {code, message:

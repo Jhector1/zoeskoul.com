@@ -1,6 +1,7 @@
 import type {AdminSession} from "@zoeskoul/db";
 import {DATABASE_PAGE_SIZE,DATABASE_EDIT_VALUE_BYTES,validDatabaseIdentifier,parseDatabaseRowQuery,parseDatabaseRecordTarget,type DatabaseBrowseRequest,type DatabaseBrowseResult,type DatabaseRecordUpdate,type DatabaseRecordUpdateResult,type DatabaseRecordMutation,type DatabaseRecordMutationResult} from "./projectDatabaseBrowserContract";
 import {databaseEditMetadata,sealDatabaseRow,updateDatabaseCell,quoteDatabaseIdentifier as q,requireDatabaseBrowser as need,type DatabaseEditContext,type DatabaseMutationOutcome} from "./projectDatabaseRecordEdit";
+import {databaseReferenceChoices} from "./projectDatabaseReferenceChoices";
 import {captureProductionTransactionProof} from "./projectProductionTransactionProof";
 import {canDeleteDatabaseRow,databaseInsertPage,deleteDatabaseRow,insertDatabaseRow} from "./projectDatabaseRecordCrud";
 // Fixed built-in types only. Never invoke generated type output functions,
@@ -51,6 +52,11 @@ export async function browseProjectDatabase(session:AdminSession,identity:Identi
    need(validDatabaseIdentifier(c.name)&&typeof c.type==="string"&&typeof c.type_id==="number");
    return {name:c.name as string,type:c.type as string,preview:SAFE_TYPES.has(c.type_id as number)&&c.generated!=="v"};
   });
+  if(request.referenceColumn!==undefined){
+   need(editing&&columns.some(c=>c.name===request.referenceColumn&&c.preview));
+   const referenceChoices=await databaseReferenceChoices(session,{oid,column:request.referenceColumn,migrationRole:identity.migrationRole,offset:request.offset,...(request.referenceSearch?{search:request.referenceSearch}:{}),...(request.referenceValue?{selected:request.referenceValue}:{})},table=>lockTable(session,identity,table));
+   return {kind:"rows",table:request.table,columns,rows:[],offset:request.offset,more:false,columnsTruncated:metadata.rows.length>24,...(referenceChoices?{referenceChoices}:{})};
+  }
   // Schema inspection is a catalog-only operation: never fetch record values,
   // tuple references or insertion tokens for model context.
   if(request.schemaOnly===true){need(request.offset===0&&request.query===undefined);return {kind:"rows",table:request.table,columns,rows:[],offset:0,more:false,columnsTruncated:metadata.rows.length>24};}
@@ -96,7 +102,7 @@ export async function browseProjectDatabase(session:AdminSession,identity:Identi
   const page=data.rows.slice(0,DATABASE_PAGE_SIZE);
   const deletable=editing&&edit&&editable.length?await canDeleteDatabaseRow(session,oid):false;
   const inserting=editing&&(!editing.production||editing.claimInsert)?await databaseInsertPage(session,oid,request.table,editing):undefined;
-  const editPage=editing&&edit&&editable.length?{columns:editable,tokens:page.map(r=>typeof r.row_key==="string"&&typeof r.row_version==="string"&&typeof r.row_tuple==="string"?sealDatabaseRow(editing,{oid,table:request.table,keyColumn:edit.key.name,keyValue:r.row_key,version:r.row_version,tuple:r.row_tuple,schema:edit.schema}):null),complete:page.map(r=>columns.map((_,i)=>Array.isArray(r.complete)&&r.complete[i]===true)),...(deletable?{deletable:true}:{})}:undefined;
+  const editPage=editing&&edit&&editable.length?{columns:editable,tokens:page.map(r=>typeof r.row_key==="string"&&typeof r.row_version==="string"&&typeof r.row_tuple==="string"?sealDatabaseRow(editing,{oid,table:request.table,keyColumn:edit.key.name,keyValue:r.row_key,version:r.row_version,tuple:r.row_tuple,schema:edit.schema}):null),complete:page.map(r=>columns.map((_,i)=>Array.isArray(r.complete)&&r.complete[i]===true)),...(deletable?{deletable:true}:{}),...(edit.automaticUpdatedAt?{automaticUpdatedAt:edit.automaticUpdatedAt}:{}),...(edit.referenceColumns?{referenceColumns:edit.referenceColumns}:{})}:undefined;
   return {kind:"rows",table:request.table,columns,rows:page.map(r=>r.cells as (string|null)[]),offset:request.offset,more:data.rows.length>DATABASE_PAGE_SIZE&&request.offset<10000,columnsTruncated:metadata.rows.length>24,...(editPage?{editing:editPage}:{}),...(inserting?{inserting}:{})};
  } finally {await session.query("ROLLBACK");}
 }

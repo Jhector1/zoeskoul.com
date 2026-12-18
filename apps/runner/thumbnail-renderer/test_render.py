@@ -260,6 +260,20 @@ class RenderTest(unittest.TestCase):
         self.assertIsNone(relay_path("https://external.invalid/", "GET", False, True))
         self.assertEqual(relay_path(origin + BASE, "GET", True), "")
 
+    def test_closed_policy_categories(self):
+        from render import blocked_request_code, browser_failure_code
+        origin = "http://preview.invalid"
+        for url, method, navigation, expected in (
+            (origin + "/private?secret=fixture", "GET", True, "BROWSER_POLICY_NAVIGATION"),
+            (origin + "/private", "POST", False, "BROWSER_POLICY_METHOD"),
+            (origin + "/private", "GET", False, "BROWSER_POLICY_REQUEST_SHAPE"),
+            ("https://external.invalid/private", "GET", True, "BROWSER_EXTERNAL_RESOURCE_BLOCKED"),
+        ):
+            self.assertEqual(blocked_request_code(url, method, navigation), expected)
+        self.assertEqual(browser_failure_code({"BROWSER_POLICY_NAVIGATION","BROWSER_NAVIGATION_UNVERIFIED"}), "BROWSER_POLICY_NAVIGATION")
+        self.assertEqual(browser_failure_code({"BROWSER_POLICY_NAVIGATION","BROWSER_RELAY_FAILURE"}), "BROWSER_RELAY_FAILURE")
+        self.assertIsNone(browser_failure_code({"untrusted private value"}))
+
     def test_candidate_verified(self):
         self.assertEqual(self.verify("<html><body><h1>Ready</h1></body></html>"), {"kind": "verified"})
 

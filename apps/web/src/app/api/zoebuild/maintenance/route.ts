@@ -19,7 +19,10 @@ export async function GET(request: Request) {
       if(bytesRead!==st.size || bytesRead>4096)throw new Error("invalid status size");
       const v=JSON.parse(bytes.subarray(0,bytesRead).toString("utf8"));
       if(v?.schema!==1 || typeof v.updateId!=="string" || !/^[0-9a-f]{16}$/.test(v.updateId) || !phases.has(v.phase) || typeof v.updatedAt!=="string" || !Number.isFinite(Date.parse(v.updatedAt))) throw new Error("invalid status");
-      return appCorsJson(request,{schema:1,updateId:v.updateId,phase:v.phase,updatedAt:v.updatedAt});
+      // Additive schema-1 field; old projections and clients remain compatible.
+      const progress=v.progress;
+      if(progress!==undefined && (!Number.isInteger(progress) || (v.phase==="completed"?progress!==100:(!["preparing","draining","updating","verifying"].includes(v.phase)||progress<0||progress>=100))))throw new Error("invalid progress");
+      return appCorsJson(request,{schema:1,updateId:v.updateId,phase:v.phase,updatedAt:v.updatedAt,...(progress===undefined?{}:{progress})});
     } finally { await file.close(); }
   } catch {return appCorsJson(request,{phase:"unknown"},{status:503});}
 }

@@ -10,7 +10,7 @@ describe("TanStack-only preview capacity ownership", () => {
     const coordinator = lifecycle.indexOf("sharedPreviewStartCoordinator.run(");
     const authorize = lifecycle.indexOf("await input.authorize(ownerKey,request)", coordinator);
     const reclaim = lifecycle.indexOf("await reclaimTanstackPreviewCapacity(ownerKey,request.buildProjectId)", authorize);
-    const reserve = lifecycle.indexOf("reserveTanstackPreviewCapacity(ownerKey)", reclaim);
+    const reserve = lifecycle.indexOf("reserveTanstackPreviewCapacity(ownerKey,request.buildProjectId,projectLeases.length>0)", reclaim);
     expect(coordinator).toBeGreaterThan(-1);
     expect(authorize).toBeGreaterThan(coordinator);
     expect(reclaim).toBeGreaterThan(authorize);
@@ -26,12 +26,12 @@ describe("TanStack-only preview capacity ownership", () => {
     expect(lifecycle).toContain('basePath: `/quarantined/${id}/`');
     expect(lifecycle).toContain("close: error.recover");
   });
-  it("enforces one-preview admission, hard expiry and idle eviction without React/Vite", () => {
+  it("enforces reviewed preview admission, hard expiry and idle eviction without React/Vite", () => {
     const capacity = read("src/services/build/tanstackPreviewCapacity.ts");
     const lifecycle = read("src/services/build/tanstackPreviewSharedLifecycle.ts");
-    expect(capacity).toContain("assertZoeBuildPreviewCapacity(sharedFullStackPreviews.count(), pendingGlobal)");
+    expect(capacity).toContain("assertZoeBuildPreviewCapacity(sharedFullStackPreviews.count(), pendingGlobal, slotLimit())");
     expect(capacity).toContain("TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS");
-    expect(capacity).toContain("countActiveSessionsForActor(ownerKey)");
+    expect(capacity).toContain("countActiveSessionsForActor(owner)");
     expect(capacity).toContain("countActiveSessionsGlobal()");
     expect(lifecycle).toContain("if (prior.sourceVersion > request.sourceVersion)");
     expect(lifecycle).toContain("await closeAfterFreshAuthority(prior.id)");

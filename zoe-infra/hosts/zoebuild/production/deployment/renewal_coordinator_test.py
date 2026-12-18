@@ -115,6 +115,39 @@ class Coordinator(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'RETAINED_ONLY'):
             r.infra_mode(cfg,{'evidence':{'renewal_retained_infra':False}},q)
 
+    def test_canonical_refresh_requires_worker_before_replacement_and_new_owner_after(self):
+        from types import SimpleNamespace
+        cfg={'runtime_policy':{'hosted_renewal':{'refresh_service':True}}};m={'HOSTING_UID':123}
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}
+        routes={'project':identity};expected={'active':routes,'controller':'/reviewed/gateway'};doc={'evidence':{'renewal_retained_infra':True,'retained_hosting':expected}}
+        coverage=r.owner.route_coverage(routes);q=r.initial_request({'release':'fixture'},'a'*64,PUBLIC,coverage,1,'canonical-refresh')
+        for failed in (False,True):
+            events=[];mode='independent';old={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0};new={**old,'id':'c'*64,'started_at':'new'};replacement=False
+            def ask(action,data=None,timeout=30):
+                nonlocal replacement
+                if action in ('fenced','worker'):return True
+                if action=='worker-protocol':return data=={'owner':mode}
+                if action=='paired-standby':
+                    self.assertEqual(mode,'worker');events.append('replace')
+                    if failed:raise RuntimeError('fixture replacement unknown')
+                    replacement=True;return {'schema':1,'container':new,'mode':'standby','routes':None,'coverage_sha256':None}
+                self.assertEqual(action,'active');self.assertEqual(mode,'independent');return {'schema':1,'container':new if replacement else old,'mode':'active','routes':1,'coverage_sha256':coverage}
+            def switch(p,code,expected,before,after,guard,prove,record,prove_restored=None):
+                nonlocal mode
+                self.assertEqual(mode,before.decode().strip());guard();mode=after.decode().strip();events.append(mode);prove(time.monotonic()+3)
+            server=Mock();server.ask.side_effect=ask
+            with patch.object(r,'settings',return_value={'fixture':True}),patch.object(r,'retained_gateway_pins',return_value={'fixture':True}),patch.object(r,'retained_gateway_control',return_value=Path(expected['controller'])),patch.object(r,'candidate_control',return_value=Path('/reviewed/control')),patch.object(r,'existing_infra'),patch.object(r.a,'rootless',return_value=(SimpleNamespace(pw_uid=123),[])),patch.object(r.owner,'switch_existing_owner',side_effect=switch):
+                invoke=lambda:r.infra_handoff(Path('/fixture'),m,cfg,doc,q,server,lambda:None,lambda *args:None,lambda proof:events.append(proof['phase']))
+                if failed:
+                    with self.assertRaisesRegex(RuntimeError,'replacement unknown'):invoke()
+                    self.assertEqual(events,['worker','replace']);server.finish.assert_not_called()
+                else:
+                    self.assertEqual(invoke()['phase'],'independent-proved');self.assertEqual(events,['worker','replace','independent','independent-proved']);self.assertEqual(server.finish.call_args.args[0]['container'],new)
+        with self.assertRaisesRegex(RuntimeError,'EXISTING_CUSTOM_ROUTES'):
+            r.canonical_routes({'project':{**identity,'customHostnames':['example.net'],'redirectCustomHostname':None}})
+        with self.assertRaisesRegex(RuntimeError,'RETAINED_ONLY'):
+            r.infra_mode(cfg,{'evidence':{'renewal_retained_infra':False}},q)
+
     def test_retained_request_mode_binding(self):
         expected={'fixture':{}};scope={'release':'fixture'}
         with patch.object(r.owner,'route_coverage',return_value='b'*64):
@@ -201,7 +234,7 @@ class Coordinator(unittest.TestCase):
         with patch.object(r.enrollment,'out',return_value=b'fixture\n') as listed,patch.object(r,'worker_identity',return_value={}),patch.object(r.web,'original_worker',return_value=worker),patch.object(r,'settings',return_value={}),patch.object(r.enrollment,'inspect',side_effect=[row,image]),patch.object(r.web,'identity',return_value=ident),patch.object(r.enrollment,'env_from_worker',return_value={'env':'fixture'}),patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r.web,'retained_probe',return_value=proof) as probe,patch.object(r,'public_key',return_value=PUBLIC):
             result=r.existing_web(m,{'app':'unrelated-new-image'},doc,expected)
             self.assertEqual(result,{'image':ref,'revision':rev,'container':ident,'key_sha256':r.sha(PUBLIC.encode())});r.check_retained_web_receipt(result)
-            probe.assert_called_once_with(ref,rev,{'env':'fixture'},ident,1,coverage)
+            probe.assert_called_once_with(ref,rev,{'env':'fixture'},ident,1,coverage,timeout=5)
             listed.return_value=b''
             with self.assertRaisesRegex(RuntimeError,'SERVICE_MISSING'):r.existing_web(m,{},doc,expected)
             worker['Config']['Env']=[];self.assertIsNone(r.existing_web(m,{},doc,expected))
@@ -248,6 +281,88 @@ class Coordinator(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'fixture grant failure'):r.infra_preflight({'HOSTING_UID':123},cfg,doc,q,server,lambda:None)
             server.finish.assert_not_called();switch.assert_not_called();sql.assert_not_called()
 
+    def test_canonical_refresh_preflight_has_no_mutating_callbacks(self):
+        cfg={'runtime_policy':{'hosted_renewal':{'refresh_service':True}}}
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}
+        routes={'project':identity};expected={'active':routes,'controller':'/reviewed/gateway'}
+        doc={'evidence':{'renewal_retained_infra':True,'retained_hosting':expected}};coverage=r.owner.route_coverage(routes)
+        container={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0}
+        server=Mock();server.ask.side_effect=lambda action,*args,**kw: {'schema':1,'container':container,'mode':'active','routes':1,'coverage_sha256':coverage} if action=='active' else True
+        q=r.initial_request({},'a'*64,PUBLIC,coverage,1,'canonical-refresh',True)
+        with patch.object(r,'settings',return_value={}),patch.object(r,'retained_gateway_pins',return_value={'fixture':True}),patch.object(r,'retained_gateway_control',return_value=Path('/reviewed/gateway')),patch.object(r,'existing_infra'),patch.object(r.a,'rootless',return_value=(type('P',(),{'pw_uid':123})(),[])),patch.object(r,'candidate_control',return_value=Path('/candidate')),patch.object(r.owner,'fresh_existing_window') as grants,patch.object(r.owner,'switch_existing_owner') as switch,patch.object(r.enrollment,'psql') as sql:
+            grants.return_value.__enter__.return_value=(Mock(),r.owner.milliseconds()+9500)
+            r.infra_preflight({'HOSTING_UID':123},cfg,doc,q,server,lambda:None)
+            server.finish.assert_called_once_with({'preflight':'passed','coverage':coverage,'container':container})
+            self.assertEqual(set(c.args[0] for c in server.ask.call_args_list),{'fenced','worker','active','worker-protocol'})
+            grants.assert_called_once();switch.assert_not_called();sql.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,'REQUEST_SCOPE'):r.infra_preflight({'HOSTING_UID':123},cfg,doc,{**q,'operation':'renewal-handoff'},server,lambda:None)
+            server.reset_mock();grants.side_effect=RuntimeError('fixture grant failure')
+            with self.assertRaisesRegex(RuntimeError,'fixture grant failure'):r.infra_preflight({'HOSTING_UID':123},cfg,doc,q,server,lambda:None)
+            server.finish.assert_not_called();switch.assert_not_called();sql.assert_not_called()
+
+    def test_refresh_contract_and_projection_require_same_acl_and_exact_coverage(self):
+        cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True}}};prior={'image':'old','revision':'old-rev','domain_mode':'canonical'}
+        self.assertEqual(r.replacement_mode(cfg,prior),'canonical-refresh')
+        self.assertIsNone(r.replacement_mode(cfg,{**prior,'image':'new'}))
+        self.assertIsNone(r.replacement_mode(cfg,{**prior,'domain_mode':'paired'}))
+        with patch.object(r.enrollment,'image_contract',side_effect=[{'acl':1},{'acl':1}]) as contract:
+            self.assertEqual(r.refresh_contract(prior,cfg),{'acl':1});self.assertEqual([c.args for c in contract.call_args_list],[('old','old-rev',False),('new','new-rev',False)])
+        with patch.object(r.enrollment,'image_contract',side_effect=[{'acl':1},{'acl':2}]):
+            with self.assertRaisesRegex(RuntimeError,'CONTRACT_DRIFT'):r.refresh_contract(prior,cfg)
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}
+        expected={'project':identity};coverage=r.owner.route_coverage(expected);env={'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'}
+        import json
+        result={'runtimeScopes':0,'runtimeProjected':0,'routeSelected':1,'routeProjected':1,'routeCoverageSha256':coverage}
+        def lines(value):return ('HOSTED_RENEWAL_READ_ONLY_PROJECTION='+json.dumps(value)+'\nHOSTED_RENEWAL_RESTRICTED_ROLE=PASS\nHOSTED_RENEWAL_PROJECTION_CHECK=PASS\n').encode()
+        with patch.object(r.enrollment,'read_private',return_value=b'fixture') as read,patch.object(r.enrollment,'load_password'),patch.object(r.enrollment,'out',return_value=lines(result)) as command,patch.object(r.enrollment,'psql') as sql,patch.object(r.peer,'atomic_bytes') as write:
+            r.refresh_projection(cfg,env,expected);self.assertIn('--hosted-grants-check',command.call_args.args[0]);sql.assert_not_called();write.assert_not_called()
+            for bad in ({**result,'runtimeScopes':1,'runtimeProjected':1},{**result,'routeCoverageSha256':'e'*64},{**result,'routeProjected':0}):
+                command.return_value=lines(bad)
+                with self.assertRaisesRegex(RuntimeError,'PROJECTION_COVERAGE_MISMATCH'):r.refresh_projection(cfg,env,expected)
+            command.return_value=lines(result);read.side_effect=[b'fixture',b'changed']
+            with self.assertRaisesRegex(RuntimeError,'CREDENTIAL_DRIFT'):r.refresh_projection(cfg,env,expected)
+
+    def test_refresh_replaces_only_restricted_service_and_never_changes_acl(self):
+        from contextlib import ExitStack
+        cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True}}};m={'PLATFORM_SYSTEM_ID':'123'}
+        old={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0};new={**old,'id':'c'*64,'started_at':'new'}
+        prior={'image':'old','revision':'old-rev','domain_mode':'canonical','container':old,'key_sha256':r.sha(PUBLIC.encode())}
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test'}
+        expected={'project':identity};env={'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'}
+        standby={'schema':1,'container':old,'mode':'standby','routes':None,'coverage_sha256':None};new_standby={**standby,'container':new}
+        old_row={'Id':old['id']};stopped={'Id':old['id'],'State':{'Running':False,'Status':'exited','ExitCode':0,'OOMKilled':False},'HostConfig':{'RestartPolicy':{'Name':'no'}}}
+        for failure in ('projection','stop','second-projection','start',None):
+            events=[];commands=[];projections=[]
+            def projection(*args):
+                projections.append(True)
+                if failure=='projection' or failure=='second-projection' and len(projections)==2:raise RuntimeError('fixture projection')
+            def dispatch(args,**kw):commands.append(args[len(r.enrollment.D):]);return b''
+            def inspect(kind,name,**kw):
+                if kind=='image':return {'fixture':True}
+                if name==r.web.SERVICE:return old_row
+                if failure=='stop':return {**stopped,'State':{**stopped['State'],'ExitCode':1}}
+                return stopped
+            with ExitStack() as stack:
+                for obj,name,value in ((r,'worker_identity',Mock(return_value={})),(r.web,'original_worker',Mock(return_value={})),(r,'public_key',Mock(return_value=PUBLIC)),(r,'worker_protocol',Mock(return_value=True)),(r,'refresh_contract',Mock()),(r.enrollment,'env_from_worker',Mock(return_value=env)),(r.enrollment,'safe_directory',Mock()),(r.enrollment,'read_private',Mock(return_value=b'fixture')),(r,'refresh_projection',Mock(side_effect=projection)),(r.web,'probe',Mock(return_value=standby)),(r.enrollment,'inspect',Mock(side_effect=inspect)),(r.web,'verify',Mock(return_value=old)),(r.web,'protected_environment',Mock(return_value=env)),(r.enrollment,'out',Mock(side_effect=dispatch)),(r.web,'identity',Mock(return_value=old)),(r,'start_standby',Mock(side_effect=RuntimeError('fixture start') if failure=='start' else None,return_value=new_standby))):stack.enter_context(patch.object(obj,name,value))
+                sql=stack.enter_context(patch.object(r.enrollment,'psql'));write=stack.enter_context(patch.object(r.peer,'atomic_bytes'));acl=stack.enter_context(patch.object(r.enrollment,'paired_candidate_contracts'))
+                invoke=lambda:r.replace_retained_standby(Path('/fixture'),m,cfg,{},prior,expected,lambda:None,lambda name,details:events.append(name),time.monotonic()+30,'canonical-refresh')
+                if failure:
+                    with self.assertRaises(RuntimeError):invoke()
+                    self.assertNotIn('renewal-refresh-standby-proved',events)
+                else:
+                    self.assertEqual(invoke(),new_standby);self.assertEqual(events,['renewal-refresh-projection-preflight-proved','renewal-refresh-stop-intent','renewal-refresh-predecessor-stopped','renewal-refresh-projection-proved','renewal-refresh-remove-intent','renewal-refresh-standby-proved']);self.assertFalse(r.start_standby.call_args.kwargs['paired_transition'])
+                sql.assert_not_called();write.assert_not_called();acl.assert_not_called()
+                if failure=='projection':self.assertEqual(commands,[])
+                elif failure in ('stop','second-projection'):self.assertEqual([a[0] for a in commands],['update','stop'])
+                else:self.assertEqual([a[0] for a in commands],['update','stop','rm'])
+
+    def test_refresh_guard_uses_new_service_and_unchanged_environment(self):
+        ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64;new_ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'e'*64;rev='b'*40;new_rev='d'*40
+        old={'id':'c'*64,'image_id':'sha256:'+'a'*64,'started_at':'old','restart_count':0};new={**old,'id':'f'*64,'image_id':'sha256:'+'e'*64,'started_at':'new'};coverage='d'*64;expected={'fixture':{}};prior={'image':ref,'revision':rev,'container':old,'key_sha256':r.sha(PUBLIC.encode()),'domain_mode':'canonical'};doc={'evidence':{'renewal_retained_web':prior}};cfg={'app':new_ref,'release':new_rev,'runtime_policy':{'hosted_renewal':{'refresh_service':True}}};env={'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'};proof={'schema':1,'container':new,'mode':'active','routes':1,'coverage_sha256':coverage};handoff={'owner':'independent','coverage':coverage,'container':new,'gateway_replaced':False}
+        with patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r,'worker_identity',return_value={}),patch.object(r.web,'original_worker',return_value={}),patch.object(r.enrollment,'env_from_worker',return_value=env),patch.object(r.web,'retained_probe',return_value=proof) as probe,patch.object(r,'public_key',return_value=PUBLIC):
+            guard=r.retained_web_guard({'PLATFORM_SYSTEM_ID':'123'},cfg,doc,expected,handoff);self.assertTrue(guard());self.assertEqual(probe.call_args.args,(new_ref,new_rev,env,new,1,coverage))
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_WEB_HANDOFF'):r.retained_web_guard({'PLATFORM_SYSTEM_ID':'123'},cfg,doc,expected,{**handoff,'container':old})
+
     def test_diagnostics_never_persist_raw_exception_values(self):
         import json
         with tempfile.TemporaryDirectory() as tmp:
@@ -262,6 +377,37 @@ class Coordinator(unittest.TestCase):
             self.assertEqual(doc['entries'][0]['failure']['code'],'RENEWAL_PREFLIGHT_MODE')
             self.assertEqual(doc['entries'][1]['failure']['code'],'RuntimeError')
             self.assertNotIn('postgres://',raw);self.assertNotIn('secret@',raw);self.assertNotIn('RENEWAL_FAKE_SECRET_TOKEN',raw)
+
+    def test_retained_probe_retry_transient_only(self):
+        args=('ref','revision',{}, {},2,'a'*64)
+        with patch.object(r.web,'retained_probe',side_effect=[RuntimeError('RENEWAL_COMMAND_FAILED'),{'proof':True}]) as probe:
+            self.assertEqual(r.retained_probe_retry(*args),{'proof':True})
+            self.assertEqual(probe.call_count,2)
+        with patch.object(r.web,'retained_probe',side_effect=RuntimeError('RENEWAL_WEB_SERVICE_DRIFT')) as probe:
+            with self.assertRaisesRegex(RuntimeError,'SERVICE_DRIFT'):r.retained_probe_retry(*args)
+            probe.assert_called_once()
+        with patch.object(r.web,'retained_probe') as probe:
+            with self.assertRaisesRegex(RuntimeError,'PROBE_DEADLINE'):r.retained_probe_retry(*args,deadline=time.monotonic()-1)
+            probe.assert_not_called()
+
+    def test_retained_review_requires_exact_receipt(self):
+        trace=Mock();doc={'evidence':{'renewal_retained_web':{'fixture':1}}}
+        with patch.object(r,'check_retained_web_receipt'),patch.object(r,'existing_web',return_value={'fixture':1}):
+            self.assertEqual(r.retained_web_review(None,{}, {},doc,{},trace),{'fixture':1})
+        with patch.object(r,'check_retained_web_receipt'),patch.object(r,'existing_web',return_value={'fixture':2}):
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_WEB_DRIFT'):r.retained_web_review(None,{}, {},doc,{},trace)
+            self.assertEqual(trace.call_args.args[0],'retained-web-review-failed')
+
+    def test_retained_preflight_runs_without_handoff(self):
+        import application_update_activation as act
+        doc={'evidence':{'renewal_retained_web':{'fixture':1},'retained_publications':{'fixture':2}}}
+        with patch.object(r,'replacement_mode',return_value=None),patch.object(act,'retained_active',return_value={'p':{}}),patch.object(r,'retained_web_review') as review,patch.object(r,'web_handoff') as handoff:
+            act.routine_paired_preflight(None,{}, {},{},'web',{},doc)
+            review.assert_called_once_with(None,{}, {},doc,{'p':{}})
+            handoff.assert_not_called()
+            review.side_effect=RuntimeError('RENEWAL_RETAINED_WEB_DRIFT')
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_WEB_DRIFT'):act.routine_paired_preflight(None,{}, {},{},'web',{},doc)
+            handoff.assert_not_called()
 
     def test_profile(self):
         data=r.source_profile();self.assertIn(b'zoebuild-hosted-renewal:',data);self.assertNotIn(b'zoebuild-generation-worker:',data);self.assertEqual(data.count(b'external: true'),2);self.assertEqual(data,r.source_profile())

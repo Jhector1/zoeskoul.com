@@ -120,6 +120,24 @@ describe("native-origin development browser session",()=>{
       expect(recoveryDelay).not.toHaveBeenCalled();
     }finally{lifecycle.dispose();}
   });
+  it("waits on typed preview slot capacity without immediate restart",async()=>{
+    const fetchClient=vi.fn(async()=>json({ok:false,code:"BUILD_PREVIEW_CAPACITY",message:"private"},429));
+    const session=createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient});
+    const onFailure=vi.fn(),onCapacityWaiting=vi.fn(),lifecycle=createDevelopmentPreviewEditorLifecycle({controller:session,onDocument:vi.fn(),onWaiting:vi.fn(),onFailure,onCapacityWaiting});
+    try{lifecycle.savedRevision(7,true);await vi.waitFor(()=>expect(onCapacityWaiting).toHaveBeenCalledOnce());
+      expect(lifecycle.snapshot().phase).toBe("waiting-for-capacity");
+      expect(onFailure).not.toHaveBeenCalled();expect(fetchClient).toHaveBeenCalledOnce();
+    }finally{lifecycle.dispose();}
+  });
+  it("denies the owner limit immediately with explicit stop guidance",async()=>{
+    const fetchClient=vi.fn(async()=>json({ok:false,code:"BUILD_PREVIEW_OWNER_LIMIT",message:"private"},429));
+    const session=createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient});
+    const error=await session.start(7).catch(value=>value);
+    expect(error).toMatchObject({code:"BUILD_PREVIEW_OWNER_LIMIT",httpStatus:429,preAllocationCapacity:false});
+    expect(error.message).toContain("Stop preview");
+    expect(error.message).not.toContain("private");
+    expect(fetchClient).toHaveBeenCalledOnce();
+  });
   it("preserves typed infrastructure failures without remote text",async()=>{
     const fetchClient=vi.fn(async()=>json({ok:false,code:"RUNNER_DISK_LOW",message:"secret"},503));
     const error=await createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient}).start(7).catch(value=>value);

@@ -3,9 +3,11 @@ import {TrustedProductionBuildStepFailure} from "./productionBuildStepFailure.js
 import {StandaloneRuntimeBrowserRejection,StandaloneRuntimeRelayFailure} from "./standaloneRuntimeBrowserRejection.js";
 import {describe,it,expect,vi} from "vitest";
 import {createHash} from "node:crypto";
-import type {ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
+import type {TanstackWorkerBuildExecutionResponseV1,ProductionBuildJobRequestV1} from "@zoeskoul/build-executor-contracts";
 vi.mock("./tanstackWorkerBuild.js",()=>({executeTanstackWorkerVerificationMigration:vi.fn(),executeTanstackWorkerVerificationRuntime:vi.fn()}));
 import {dispatchScopedVerificationRuntime} from "./standaloneVerificationRuntimeDispatch.js";
+import {authorizeDependencyExport} from "./runtimeDependencyExport.js";
+import {env as runnerEnv} from "../../lib/env.js";
 import {workerVerificationSnapshot} from "./tanstackWorkerRuntimePolicy.js";
 const request:ProductionBuildJobRequestV1={protocolVersion:1,operation:"production-build",buildProjectId:"project-1",sourceVersion:2,stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",files:[{path:"prisma/schema.prisma",content:"fixture"}],browserChecks:[{op:"click",role:"button",name:"Save"},{op:"assert-text",text:"Inventory"}]};
 const scope={ownerKey:"u:"+"a".repeat(64),projectId:request.buildProjectId,sourceVersion:2,environment:"verification" as const,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:workerVerificationSnapshot(request)};
@@ -64,4 +66,29 @@ it("returns a distinct smoke-only receipt and rejects cross-mode evidence or fak
  expect(f.authority).not.toHaveBeenCalled();
  f.authority.mockResolvedValueOnce({ok:true,readback:{...ack.readback,checksPassed:1}});
  await expect(dispatchScopedVerificationRuntime(smokeRequest,scope,runner,{...f,execute})).rejects.toThrow();
+});
+
+it("exports a publication artifact and exact dependency ticket only after matching independent readback",async()=>{
+ const smokeRequest={...request,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS};
+ const smokeReceipt={...receipt,state:"database-runtime-smoke-verified-unpromoted" as const,functionalVerification:null,smokeEvidence:standaloneRenderSmokeEvidence()};
+ const build:TanstackWorkerBuildExecutionResponseV1["result"]={protocolVersion:1,operation:"production-build",buildProjectId:scope.projectId,sourceVersion:2,snapshotSha256:scope.snapshotSha256,artifact:{type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:receipt.artifactSha256,totalBytes:1,files:[{path:"server/server.js",encoding:"base64",data:"YQ=="}]},runtimeDependencies:{format:"zoebuild-dependency-tree-v1",artifactSha256:receipt.artifactSha256,snapshotSha256:scope.snapshotSha256,runtimeImageId:"sha256:"+"a".repeat(64),layerKey:"b".repeat(64),lockSha256:"c".repeat(64),packageSha256:"d".repeat(64),treeSha256:"e".repeat(64),treeBytes:1,treeEntries:1},runtimeSmoke:{state:"passed",artifactSha256:receipt.artifactSha256,homeStatus:200,healthStatus:200,verifiedClientAssets:2,browserSmoke:"passed"}};
+ const f=fixture(),executePublication=vi.fn(async()=>({receipt:smokeReceipt,build}));
+ const ack={ok:true,readback:{readbackSha256:STANDALONE_SKIPPED_READBACK_SHA256,checksPassed:0,state:"skipped"},publicationExport:{operationId:scope.attemptId,snapshotSha256:scope.snapshotSha256,artifactSha256:receipt.artifactSha256}};
+ const options={...f,publication:true as const,executePublication};
+ for(const denial of [{...ack,publicationExport:undefined},{...ack,publicationExport:{...ack.publicationExport,operationId:"other"}},{...ack,publicationExport:{...ack.publicationExport,artifactSha256:"f".repeat(64)}},{...ack,readback:{...ack.readback,checksPassed:1}}]){
+  f.authority.mockResolvedValueOnce(denial);await expect(dispatchScopedVerificationRuntime(smokeRequest,scope,runner,options)).rejects.toThrow();
+ }
+ f.authority.mockResolvedValue(ack);
+ const result=await dispatchScopedVerificationRuntime(smokeRequest,scope,runner,options);
+ if(!("publicationBuild" in result))throw Error("missing publication build");
+ const published=result.publicationBuild;
+ if(!published||typeof published!=="object"||!("artifact" in published)||!("dependencyExportTicket" in published))throw Error("invalid publication build");
+ expect(published.artifact).toEqual(build.artifact);
+ expect(authorizeDependencyExport(scope.ownerKey,{scope:{buildProjectId:scope.projectId,sourceVersion:2,receipt:build.runtimeDependencies},ticket:published.dependencyExportTicket},runnerEnv.runnerSharedSecret)).toEqual({buildProjectId:scope.projectId,sourceVersion:2,receipt:build.runtimeDependencies});
+ executePublication.mockResolvedValueOnce({receipt:smokeReceipt,build:{...build,runtimeDependencies:{...build.runtimeDependencies!,artifactSha256:"f".repeat(64)}}});
+ await expect(dispatchScopedVerificationRuntime(smokeRequest,scope,runner,options)).rejects.toThrow();
+ expect(f.execute).not.toHaveBeenCalled();
+ // An ordinary editor smoke must never export even with a publication-shaped ACK.
+ const normal=await dispatchScopedVerificationRuntime(smokeRequest,scope,runner,{...f,execute:vi.fn(async()=>smokeReceipt)});
+ expect("publicationBuild" in normal).toBe(false);
 });

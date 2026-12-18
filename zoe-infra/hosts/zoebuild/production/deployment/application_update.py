@@ -306,6 +306,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
     if policy is not None:
         import activation
         need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
+        need('preview_budget' not in policy or runner is not None,'UPDATE_PREVIEW_BUDGET_REQUIRES_RUNNER_REPLACEMENT')
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     if policy and policy.get('hosted_renewal'):
@@ -313,7 +314,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         # ingress signer. Host preparation and binding must still prove both
         # retained identities and the independent renewal owner before fencing.
         retained_combined=(activation.retained_ingress_ref(policy) is not None
-                           and policy['hosted_renewal'].get('paired_domains') is True
+                           and (policy['hosted_renewal'].get('paired_domains') is True or policy['hosted_renewal'].get('refresh_service') is True)
                            and migrations is None and hosting is None)
         need(app is not None and hosting is None and (runner is None or retained_combined),'UPDATE_OCCUPIED_RENEWAL_SCOPE')
     return result
@@ -448,6 +449,8 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         allowed.add(RENEWAL_COMPOSE_SOURCE)
         print('RENEWAL_COMPOSE_SOURCE_DELTA=PASS IMAGE_REBUILD_REQUIRED=NO',flush=True)
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
+    if not (preparing or binding or retiring):
+        engine.retention_local(m,'apply',cfg,tuple(role for role,key in (('web','app'),('infra','runner')) if cfg[key]),strict=False)
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
             renewal=(policy or {}).get('hosted_renewal')
@@ -530,7 +533,8 @@ def configure_signer(a,new,cfg,role):
     if role=='web' and a.ingress_ref(cfg.get('runtime_policy')):new['IMAGES']['signer']=a.ingress_ref(cfg['runtime_policy'])
 
 def plan_service(a,c,new,cfg,role,name,work,selected):
-    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':cfg['runtime_policy']} if role=='web' and selected and 'runtime_policy' in cfg else {}))
+    policy=cfg.get('runtime_policy')
+    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':policy} if selected and policy and (role=='web' or 'preview_budget' in policy) else {}))
 
 def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
     settings=a.shared_web_settings(cfg.get('runtime_policy'))
@@ -685,26 +689,36 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
     retain=cfg is not None and not cfg.get('hosting_plan')
     workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else act.retained_workload_sql(co.WORKLOAD_SQL) if retain else co.WORKLOAD_SQL
-    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; "+rehearsal.IDENT+"; SELECT current_setting('transaction_read_only'); "+rehearsal.LEDGER+"; "+workload_sql+"; ROLLBACK;"
-    lines=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60).splitlines();need(len(lines)==4,'UPDATE_LEDGER_SQL_OUTPUT')
-    ident=json.loads(lines[0]);need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and lines[1]=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
-    ledger=a.ledger_compare(expected,json.loads(lines[2]),pending_names(cfg or {}))
+    if cfg is not None:workload_sql=act.fly_workload_sql(workload_sql)
+    # PostgreSQL json_agg(composite) can insert literal newlines between rows.
+    # Frame all four observations in one JSONB object instead of treating
+    # physical psql output lines as result boundaries. Preserve the same MVCC
+    # snapshot, SQL read-only guard and existing identity/ledger checks.
+    sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='20s'; SET LOCAL lock_timeout='3s'; SELECT jsonb_build_object('identity',("+rehearsal.IDENT+"),'read_only',current_setting('transaction_read_only'),'ledger',("+rehearsal.LEDGER+"),'sample',("+workload_sql+")); ROLLBACK;"
+    raw=subprocess.check_output(c.D+['exec','-u','postgres',rehearsal.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql],stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60)
+    try: snapshot=json.loads(raw)
+    except (ValueError,TypeError):raise RuntimeError('UPDATE_LEDGER_SQL_OUTPUT') from None
+    need(isinstance(snapshot,dict) and set(snapshot)=={'identity','read_only','ledger','sample'} and isinstance(snapshot['ledger'],list) and isinstance(snapshot['sample'],dict),'UPDATE_LEDGER_SQL_OUTPUT')
+    ident=snapshot['identity'];need(ident=={'db':'zoeskoul','major':17,'system_id':new['PLATFORM_SYSTEM_ID'],'primary':True} and snapshot['read_only']=='on','UPDATE_PLATFORM_DATABASE_IDENTITY')
+    ledger=a.ledger_compare(expected,snapshot['ledger'],pending_names(cfg or {}))
     if cfg and cfg.get('migration_plan'):
         need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
-    sample=json.loads(lines[3]);extra={}
+    sample=snapshot['sample'];extra={}
+    if cfg is not None:sample,extra['fly_retained_sample']=act.fly_workload_sample(sample)
     if pending:
         counts,proof=act.pending_workload_evidence(sample,pending);extra['pending_publication_evidence']=proof
     elif retain:
         counts,proof=act.retained_workload_evidence(sample);extra['retained_publications']=proof
     else:counts=sample
     need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
+    adjusted=act.fly_adjusted_counts(counts,extra['fly_retained_sample']) if cfg is not None else counts
     c.receiver_check()
     if selected:
         rows=co.engine.catalog.inventory(new['HOSTS']['web'][1],new['PLATFORM_SYSTEM_ID'])
         commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
         policy=(cfg or {}).get('runtime_policy')
         c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
-    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(counts,proof) if retain else act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(adjusted,proof) if retain else act.pending_aware_idle(adjusted,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
 
 
 def ingress_evidence(a,c,configs,baseline):
@@ -715,10 +729,120 @@ def ingress_evidence(a,c,configs,baseline):
     return {'ingress_enrolled':enrolled}
 
 
+# Local ledger observations, not proof of historical provider outcomes.
+INGRESS_REVIEW_AREAS=('upstream','generation','payments','uploads','database','provider','publication')
+# A machine-pending journal is deliberately observation-only in the existing
+# supervisor. Only a well-bound journal with an explicitly released lease is
+# eligible. All other Fly states (including expired/unknown leases) stay busy.
+FLY_RETAINED_COUNT_SQL = """SELECT count(*) FROM public."BuildResource" r
+ WHERE r.provider='zoebuild-fly-preview-v1' AND r.type::text='preview_origin'
+ AND r.status='provisioning' AND r.config->'schemaVersion'='1'::jsonb
+ AND r.config->>'phase'='machine-pending' AND r.config->'leaseUntil'='0'::jsonb
+ AND r.config->>'hostname' ~ '^p-[a-z2-7]{2,50}-[a-f0-9]{10}[.]fly[.]dev$'
+ AND r.config->>'operationId' ~ '^[a-f0-9-]{36}$'
+ AND jsonb_typeof(r.config->'organizationId')='number'
+ AND r.config->>'organizationId' ~ '^[1-9][0-9]{0,15}$'
+ AND r.config->>'organizationSlug' ~ '^[a-z0-9][a-z0-9-]{0,62}$'
+ AND r.config->>'image' ~ '^registry[.]fly[.]io/[a-z0-9][a-z0-9-]{0,62}@sha256:[a-f0-9]{64}$'
+ AND r.config->>'region' ~ '^[a-z]{3}$' AND r.region=r.config->>'region'
+ AND r.config->>'receiverOrigin' ~ '^https://[a-z0-9]+([.-][a-z0-9]+)+$'
+ AND r."providerRef"=r.config->>'appReceiptId'
+ AND r."providerRef" ~ '^[a-zA-Z0-9_-]{1,128}$'
+ AND r."providerRef"<>split_part(r.config->>'hostname','.',1)
+ AND jsonb_typeof(r.config->'appNumericId')='number'
+ AND r.config->>'appNumericId' ~ '^[1-9][0-9]{0,15}$'
+ AND (NOT (r.config ? 'lease') OR (jsonb_typeof(r.config->'lease')='string' AND r.config->>'lease' ~ '^[a-f0-9-]{36}$'))
+ AND (NOT (r.config ? 'nextAt') OR (jsonb_typeof(r.config->'nextAt')='number' AND r.config->>'nextAt' ~ '^[0-9]{1,16}$'))
+ AND (NOT (r.config ? 'secretVersion') OR (jsonb_typeof(r.config->'secretVersion')='number' AND r.config->>'secretVersion' ~ '^[0-9]{1,16}$'))
+ AND NOT (r.config ?| ARRAY['machineId','retirementOperationId','retirementPhase','retirementAttemptedAt','retirementAbsentSince','retirementObservedAt'])
+ AND r."secretRef" ~ '^zoebuild-secret:v1:[a-f0-9-]{36}$'
+ AND EXISTS (SELECT 1 FROM public."BuildSecret" b WHERE b.id=substring(r."secretRef" FROM 20) AND b."buildProjectId"=r."buildProjectId")"""
+
+FLY_CHECKPOINT_SQL = """SELECT json_build_object('count',count(*),'fingerprint',
+ encode(sha256(convert_to(COALESCE(string_agg(
+ encode(sha256(convert_to(jsonb_build_array(to_jsonb(r),to_jsonb(b))::text,'UTF8')),'hex'),
+ '' ORDER BY r.id),''),'UTF8')),'hex'))
+ FROM public."BuildResource" r LEFT JOIN public."BuildSecret" b
+ ON b.id=substring(r."secretRef" FROM 20) AND b."buildProjectId"=r."buildProjectId"
+ WHERE r.provider='zoebuild-fly-preview-v1'"""
+
+INGRESS_REVIEW_COUNTS={
+    'fly': {'retained_machine_pending': FLY_RETAINED_COUNT_SQL},
+    'payments': {
+        'checkout_attempts': 'SELECT count(*) FROM public."ZoeBuildAiCreditCheckoutAttempt"',
+        'checkout_without_session': 'SELECT count(*) FROM public."ZoeBuildAiCreditCheckoutAttempt" WHERE "stripeSessionId" IS NULL',
+        'period_payments': 'SELECT count(*) FROM public."PlatformBuilderPeriodPayment"',
+        'upgrade_payments': 'SELECT count(*) FROM public."PlatformBuilderUpgradePayment"',
+        'payment_risk_events': 'SELECT count(*) FROM public."AiCreditPaymentRiskEvent"',
+        'payment_risk_barriers': 'SELECT count(*) FROM public."PlatformBuilderPaymentRiskBarrier"',
+        'builder_subscription_webhooks_unprocessed': "SELECT count(*) FROM public.\"StripeEvent\" e WHERE e.livemode AND e.status <> 'processed' AND EXISTS (SELECT 1 FROM public.\"Subscription\" s WHERE s.\"billingProduct\"='builder_ai' AND s.\"stripeSubscriptionId\"=e.\"subscriptionId\")",
+    },
+    'uploads': {
+        'multipart_active': "SELECT count(*) FROM public.\"BuildMediaMultipartUpload\" WHERE phase NOT IN ('ready','rejected')",
+        'managed_uncommitted': "SELECT count(*) FROM public.\"BuildManagedBinaryUploadIntent\" WHERE state <> 'committed'",
+    },
+    'provider': {
+        'requests': 'SELECT count(*) FROM public."AiCreditProviderRequest"',
+        'requests_without_receipt': 'SELECT count(*) FROM public."AiCreditProviderRequest" WHERE "receiptRecordedAt" IS NULL',
+        'held_reservations': "SELECT count(*) FROM public.\"AiCreditReservation\" WHERE status='reserved'",
+        'reconciliation_cases': 'SELECT count(*) FROM public."AiCreditReconciliationCase"',
+    },
+}
+INGRESS_REVIEW_WORKLOADS={'queued_runs','running_runs','pending_publications','active_hosted_selections','checkpoints','inflight_media','inflight_deployments','inflight_fly'}
+
+def ingress_review_sql():
+    import rehearsal,cutover_coordinator as co
+    parts=["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "SET LOCAL statement_timeout='20s'", "SET LOCAL lock_timeout='3s'", rehearsal.IDENT,"SELECT current_setting('transaction_read_only')",rehearsal.LEDGER,co.WORKLOAD_SQL]
+    for queries in INGRESS_REVIEW_COUNTS.values():
+        parts.append('SELECT json_build_object('+','.join("'"+k+"',("+v+")" for k,v in queries.items())+')')
+    return '; '.join(parts+['ROLLBACK'])+';'
+
+def ingress_review_database_snapshot(host,cluster,sql):
+    # Self-contained fixed read-only probe; shipped via the existing SSH status transport.
+    import json,os,socket,subprocess
+    if os.geteuid()!=0 or socket.gethostname()!=host:raise RuntimeError('INGRESS_REVIEW_HOST_IDENTITY')
+    args=['/usr/bin/docker','--host','unix:///var/run/docker.sock','exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql]
+    lines=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=60).splitlines()
+    if len(lines)!=4+len(INGRESS_REVIEW_COUNTS) or json.loads(lines[0])!={'db':'zoeskoul','major':17,'system_id':cluster,'primary':True} or lines[1]!='on':raise RuntimeError('INGRESS_REVIEW_DATABASE_IDENTITY_OR_OUTPUT')
+    return dict(zip(('ledger','workloads',*INGRESS_REVIEW_COUNTS),map(json.loads,lines[2:])))
+
+def ingress_review_database_proof(snapshot):
+    need(isinstance(snapshot,dict) and set(snapshot)=={'ledger','workloads',*INGRESS_REVIEW_COUNTS},'INGRESS_REVIEW_DATABASE_SCHEMA')
+    rows=snapshot['ledger'];need(isinstance(rows,list) and bool(rows) and all(isinstance(r,dict) and set(r)=={'name','sha','state'} and isinstance(r['name'],str) and re.fullmatch(r'[A-Za-z0-9_-]+',r['name']) and isinstance(r['sha'],str) and HEX.fullmatch(r['sha']) and r['state'] in ('applied','rolled_back','unfinished') for r in rows),'INGRESS_REVIEW_LEDGER_ROWS')
+    for area,keys in [('workloads',INGRESS_REVIEW_WORKLOADS),*((a,set(q)) for a,q in INGRESS_REVIEW_COUNTS.items())]:
+        v=snapshot[area];need(isinstance(v,dict) and set(v)==keys and all(type(n) is int and n>=0 for n in v.values()),'INGRESS_REVIEW_COUNTS:'+area)
+    return {**{k:v for k,v in snapshot.items() if k!='ledger'},'database':{'ledger_sha256':sha(canonical(sorted(rows,key=lambda r:(r['name'],r['sha'],r['state'])))),'applied':sum(r['state']=='applied' for r in rows)}}
+
+def ingress_review_blockers(proof):
+    from application_update_activation import fly_adjusted_counts
+    counts=fly_adjusted_counts(proof['workloads'],proof['fly']['retained_machine_pending'])
+    return {**{k:v for k,v in counts.items() if k not in ('active_hosted_selections','checkpoints') and v},**{k:v for area,keys in [('payments',('checkout_without_session','builder_subscription_webhooks_unprocessed')),('uploads',('multipart_active','managed_uncommitted')),('provider',('held_reservations',))] for k in keys if (v:=proof[area][k])}}
+
+def ingress_review_references(evidence):
+    # The whole snapshot is retained and bound in the root-owned retirement journal.
+    pin=sha(canonical(evidence));return {area:'sha256:'+pin+':'+area for area in INGRESS_REVIEW_AREAS}
+
+def validate_auto_ingress_evidence(request):
+    e=request['auto_evidence'];r=request['review']
+    need(isinstance(e,dict) and set(e)=={'schema','stage_sha256','baseline_revision','observed_at','upstream','database_proof','historical_outcome','external_provider_outcomes_verified'} and e['schema']==1 and e['stage_sha256']==request['stage_sha256'] and isinstance(e['baseline_revision'],str) and REV.fullmatch(e['baseline_revision']) and e['historical_outcome']=='unknown' and e['external_provider_outcomes_verified'] is False,'INGRESS_AUTO_REVIEW_SCOPE')
+    from datetime import datetime,timezone
+    at=datetime.fromisoformat(e['observed_at']);need(at.tzinfo is not None and -30<=(datetime.now(timezone.utc)-at).total_seconds()<=600,'INGRESS_AUTO_REVIEW_EXPIRED')
+    u=e['upstream'];need(isinstance(u,dict) and set(u)=={'admission','diagnostics','history'},'INGRESS_AUTO_REVIEW_TRANSPORT_SCHEMA')
+    a=u['admission'];d=u['diagnostics'];h=u['history']
+    need(a['container_id']==d['container_id']==r['container_id'] and a['image_id']==d['image_id']==r['image_id'] and a['restart_count']==r['restart_count'] and a['enrolled'] is True and a['admission']['status']=='open' and a['admission']['uncertain'] is True and a['prepare_gate_ready'] is False,'INGRESS_AUTO_REVIEW_TRANSPORT_IDENTITY')
+    need(d['historical_outcome']=='unknown' and d['retirement_authorized'] is False and len(d['samples'])==3 and all(x['fd_set_stable'] is True and x['admission_before']['status']==x['admission_after']['status']=='open' and x['admission_before']['uncertain'] is x['admission_after']['uncertain'] is True for x in d['samples']),'INGRESS_AUTO_REVIEW_TRANSPORT_UNAVAILABLE')
+    need(isinstance(h,list) and all(x['status'] in ('passed','aborted-before-stop') for x in h),'INGRESS_AUTO_REVIEW_HISTORY')
+    p=e['database_proof'];need(isinstance(p,dict) and set(p)=={'database','workloads',*INGRESS_REVIEW_COUNTS} and set(p['database'])=={'ledger_sha256','applied'} and HEX.fullmatch(p['database']['ledger_sha256']) and type(p['database']['applied']) is int and p['database']['applied']>0,'INGRESS_AUTO_REVIEW_DATABASE_PROOF')
+    for area,keys in [('workloads',INGRESS_REVIEW_WORKLOADS),*((a,set(q)) for a,q in INGRESS_REVIEW_COUNTS.items())]:
+        need(set(p[area])==keys and all(type(n) is int and n>=0 for n in p[area].values()),'INGRESS_AUTO_REVIEW_COUNTS')
+    need(not ingress_review_blockers(p),'INGRESS_AUTO_REVIEW_ACTIVE_OR_UNRESOLVED_LOCAL_WORK')
+    need(r['authority_evidence']==ingress_review_references(e),'INGRESS_AUTO_REVIEW_HASH_BINDING')
+    return e
+
 def validate_ingress_retirement(cfg,request):
     import activation as a
     need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{}))=={'ingress_signer_image'},'INGRESS_RETIREMENT_COMPONENT_SCOPE')
-    need(isinstance(request,dict) and set(request)=={'stage_sha256','review'} and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
+    need(isinstance(request,dict) and set(request) in ({'stage_sha256','review'},{'stage_sha256','review','auto_evidence'}) and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
     r=request['review'];keys={'schema','container_id','image_id','restart_count','incident_reference','reviewed_by','disposition','historical_outcome','authority_evidence'}
     need(isinstance(r,dict) and set(r)==keys and type(r['schema']) is int and r['schema']==1 and isinstance(r['container_id'],str) and HEX.fullmatch(r['container_id']) and isinstance(r['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',r['image_id']) and type(r['restart_count']) is int and r['restart_count']>=0,'INGRESS_RETIREMENT_REVIEW_IDENTITY')
     need(r['historical_outcome']=='unknown' and r['disposition']=='retire-transport-only-preserve-unknown-no-replay','INGRESS_RETIREMENT_DISPOSITION')
@@ -727,6 +851,7 @@ def validate_ingress_retirement(cfg,request):
     e=r['authority_evidence'];need(isinstance(e,dict) and set(e)=={'upstream','generation','payments','uploads','database','provider','publication'} and all(ref(v) for v in e.values()),'INGRESS_RETIREMENT_AUTHORITY_REVIEW_REQUIRED')
     # The references are a human review, NOT cryptographic proof of an old
     # HTTP outcome. The actual operation below never stops an upstream service.
+    if 'auto_evidence' in request:validate_auto_ingress_evidence(request)
     return r
 
 
@@ -736,37 +861,67 @@ def ingress_retirement_zero(a,c,identity,closed):
     return v
 
 
-def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d):
+def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,drain_timeout=90,auto_evidence=None):
     import time,application_update_activation as act
     svc=co.service(doc,a.INGRESS_NAME);name=a.INGRESS_NAME
     old=c.inspect(c.D,'container',name);identity=a.ingress_identity(old)
     need((identity[0],identity[1],identity[3])==(review['container_id'],review['image_id'],review['restart_count']) and svc['old_container_id']==identity[0] and svc['old_image_id']==identity[1] and svc['candidate_image_id']!=identity[1],'INGRESS_RETIREMENT_PREDECESSOR_DRIFT')
     need(a.ingress_enrolled(old) and act.routine_healthy(old),'INGRESS_RETIREMENT_PREDECESSOR_HEALTH')
     policy=old['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int,'INGRESS_RETIREMENT_RESTART_POLICY')
-    ingress_retirement_zero(a,c,identity,False)
+    initial=a.ingress_probe(c,identity)
+    need(initial['status']=='open' and initial['uncertain'] is True,'INGRESS_RETIREMENT_OPEN_UNCERTAIN_REQUIRED')
+    need(type(drain_timeout) is int and 0<=drain_timeout<=180,'INGRESS_RETIREMENT_WAIT_BOUND')
     co.ops.verify_files(c,doc);co.ops.exact_service(c,doc,svc,'candidate')
     inventory=c.snapshot(c.D);others={k:v for k,v in inventory.items() if k!=identity[0]}
-    # A unique, write-once attempt directory retains the actual unknown
-    # historical result even after Docker removes the old stateless proxy.
-    need(not os.path.lexists(d),'INGRESS_RETIREMENT_EXISTING_ATTEMPT_REVIEW_REQUIRED');d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
-    overlays=d/'overlays';overlays.mkdir(mode=0o700);a.ingress_sync(d)
-    state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown'}
+    # Preserve unknown historical outcome and each verified pre-stop abort.
+    # Only an exact original-process reopen permits another attempt.
+    overlays=d/'overlays';prior=[]
+    if os.path.lexists(d):
+        a.safe_root(d,True);a.safe_root(d/'journal.json');a.safe_root(overlays,True)
+        previous=engine.read(d/'journal.json')
+        need(a.ingress_retirement_aborted(previous) and previous['old_identity']==list(identity) and not any(overlays.iterdir()),'INGRESS_RETIREMENT_EXISTING_ATTEMPT_REVIEW_REQUIRED')
+        prior=previous.get('prior_attempts',[])
+        need(isinstance(prior,list) and len(prior)<20 and all(isinstance(x,dict) and a.ingress_retirement_aborted(x) and x['old_identity']==list(identity) for x in prior),'INGRESS_RETIREMENT_PRIOR_ATTEMPT_UNPROVED')
+        prior=[*prior,{k:v for k,v in previous.items() if k!='prior_attempts'}]
+    else:
+        d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
+        overlays.mkdir(mode=0o700);a.ingress_sync(d)
+    state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown','prior_attempts':prior}
+    if auto_evidence is not None:state['auto_evidence']=auto_evidence
     path=d/'journal.json';engine.atomic(path,state)
     def record(event,details=None):
         state['events'].append({'time':engine.now(),'event':event,'details':details or {}});engine.atomic(path,state)
         print('INGRESS_RETIREMENT_EVENT='+event,flush=True)
-    def guard():
+    def guard(require_zero=True):
         co.ops.verify_files(c,doc)
         row=c.inspect(c.D,'container',name)
         need({k:v for k,v in c.snapshot(c.D).items() if k!=row['Id']}==others,'INGRESS_RETIREMENT_UNRELATED_PROCESS_CHANGED')
         need(a.ingress_dir(),'INGRESS_RETIREMENT_MARKER_OPEN')
-        if row['Id']==identity[0] and row['State']['Running']:ingress_retirement_zero(a,c,identity,True)
+        if not require_zero:need(a.ingress_identity(row)==identity and act.routine_healthy(row) and row['HostConfig']['RestartPolicy']==policy,'INGRESS_RETIREMENT_WAIT_PREDECESSOR_DRIFT')
+        if row['Id']==identity[0] and row['State']['Running']:
+            if require_zero:ingress_retirement_zero(a,c,identity,True)
+            else:
+                v=a.ingress_probe(c,identity)
+                need(v['status']=='closed' and v['uncertain'] is True,'INGRESS_RETIREMENT_WAIT_GATE')
         elif row['Id']==identity[0]:need(a.ingress_identity(row)==identity and co.stopped(row) and not row['State'].get('OOMKilled',False),'INGRESS_RETIREMENT_OLD_STOP_UNPROVED')
         else:need(row['Image']==svc['candidate_image_id'] and co.ops.service_labels(row,svc),'INGRESS_RETIREMENT_CANDIDATE_DRIFT')
     opening=False
     try:
         record('historical-review-recorded',{'outcome':'unknown','review_sha256':sha(canonical(review))})
         a.ingress_close(record)
+        record('historical-transport-wait',{'timeout_seconds':drain_timeout})
+        deadline=time.monotonic()+drain_timeout
+        while True:
+            guard(False);v=a.ingress_probe(c,identity)
+            need(v['status']=='closed' and v['uncertain'] is True,'INGRESS_RETIREMENT_WAIT_GATE')
+            if v['inFlight']==0:break
+            if time.monotonic()>=deadline:
+                record('historical-transport-timeout',{'inFlight':v['inFlight']})
+                a.ingress_abort_retirement(c,identity,lambda:guard(False),record)
+                state.update(status='aborted-before-stop',finished=engine.now());engine.atomic(path,state)
+                print('INGRESS_RETIREMENT=ABORTED_BEFORE_STOP',flush=True)
+                return False
+            time.sleep(1)
         # Not drained: the old uncertainty must remain true. This is only
         # transport quiescence after admission closure, not application drain.
         for i in range(3):
@@ -793,6 +948,7 @@ def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d):
         state.update(status='passed',candidate_identity=list(candidate),finished=engine.now());engine.atomic(path,state)
         print('INGRESS_RETIREMENT_SHA256='+sha(canonical(state)),flush=True)
         print('INGRESS_RETIREMENT=PASS',flush=True)
+        return True
     except BaseException as e:
         if opening:
             try:
@@ -821,11 +977,17 @@ def retire_ingress_host(role,m,cfg,tool,request):
         # Refuse a second attempt after an interrupted/ambiguous operation,
         # even when the operator supplies a different review or stage pin.
         a.ingress_retirement_history_guard(parent)
-        doc={**stage,'services':[signer]};retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id'])
+        evidence=request.get('auto_evidence')
+        if evidence is not None:
+            validate_auto_ingress_evidence(request)
+            actual=ingress_review_database_proof(ingress_review_database_snapshot(m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],ingress_review_sql()))
+            need(actual==evidence['database_proof'] and not ingress_review_blockers(actual),'INGRESS_AUTO_REVIEW_DATABASE_DRIFT')
+            print('INGRESS_AUTO_REVIEW_LIVE_PARITY=PASS',flush=True)
+        doc={**stage,'services':[signer]};need(retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id'],auto_evidence=evidence),'INGRESS_RETIREMENT_WAIT_TIMEOUT_ORIGINAL_REOPENED')
     finally:os.close(fd)
 
 
-def prepare_infra(c,a,co,new,selected,plans,work):
+def prepare_infra(c,a,co,new,selected,plans,work,cfg=None):
     import runner_admission as admission
     svc=plans[0];row=c.inspect(c.D,'container',svc['name']);path=admission.old_path(row)
     marker=admission.old_marker(path);need(path==admission.HOST and marker is not None,'UPDATE_CANONICAL_ADMISSION_NOT_OPEN')
@@ -834,7 +996,7 @@ def prepare_infra(c,a,co,new,selected,plans,work):
     before=c.snapshot(executor)
     if selected:
         for mode in ('rollback','candidate'):
-            co.ops.exact_service(c,{'services':plans},svc,mode)
+            co.ops.exact_service(c,{'services':plans,**({'release':cfg} if cfg else {})},svc,mode)
             co.rehearse_image(work,svc,mode)
     need(c.snapshot(executor)==before and admission.old_marker(path)==marker,'UPDATE_EXECUTOR_OR_ADMISSION_CHANGED')
     admission.probe(c,dict(svc,candidate_image_id=svc['old_image_id']),row['Id'],True)
@@ -883,7 +1045,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work)
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work,**({'cfg':cfg} if cfg.get('runtime_policy',{}).get('preview_budget') else {}))
             if role=='web':
                 evidence.update(ingress_evidence(a,c,configs,baseline))
                 if a.retained_ingress_ref(cfg.get('runtime_policy')):need(evidence.get('ingress_enrolled') is True and a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_NOT_ENROLLED')
@@ -938,9 +1100,9 @@ def ingress_retirement_selftest():
     reject(lambda:validate_ingress_retirement(dict(cfg,runtime_policy={**cfg['runtime_policy'],'custom_domains':True}),req))
     svc={'name':name,'old_container_id':old_id,'old_image_id':old_image,'candidate_image_id':candidate_image,'candidate_image':signer,'compose_files':['/fixture/base.json']}
     doc={'services':[svc]};new={'SERVICES':{name:{}}}
-    for fail in (None,'inflight','uncertainty-lost','unrelated','stop','create','start','candidate-drift','reopen'):
+    for fail in (None,'converges','inflight','uncertainty-lost','unrelated','stop','create','start','candidate-drift','reopen'):
         with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
-            parent=P(tmp);d=parent/old_id;gate={'closed':False};calls=[];other={'other':('image','start',True,0)};policy={'Name':'unless-stopped','MaximumRetryCount':0}
+            parent=P(tmp);d=parent/old_id;gate={'closed':False,'probes':0};calls=[];other={'other':('image','start',True,0)};policy={'Name':'unless-stopped','MaximumRetryCount':0}
             # The production validator requires uid 0. Local self-tests also run
             # as the unprivileged Mac/Linux operator, never with sudo. Adapt
             # only the mocked host's private fixture tree, keeping type, mode,
@@ -965,7 +1127,8 @@ def ingress_retirement_selftest():
             def probe(c,identity):
                 assert a.ingress_identity(row)==identity
                 uncertain=row['Id']==old_id and not (fail=='uncertainty-lost' and gate['closed'])
-                inflight=int(fail=='inflight' and gate['closed'])
+                gate['probes']+=1
+                inflight=int(row['Id']==old_id and (fail=='inflight' or (fail=='converges' and gate['probes']<3)))
                 return {'status':'closed' if gate['closed'] else 'open','uncertain':uncertain,'inFlight':inflight,'drained':gate['closed'] and not uncertain and not inflight}
             def close(rec):
                 rec('ingress-close-intent',{'previously_closed':gate['closed']});gate['closed']=True
@@ -987,20 +1150,26 @@ def ingress_retirement_selftest():
                 guard();calls.append('open')
                 if fail=='reopen':raise RuntimeError('FIXTURE_REOPEN_UNKNOWN')
                 gate['closed']=False
+            def abort_gate(c,identity,guard,rec):
+                guard();rec('historical-retirement-abort-open-intent',{'id':identity[0]});guard();gate['closed']=False;rec('historical-retirement-abort-open-verified',{'id':identity[0],'uncertain':True})
             ops=types.SimpleNamespace(verify_files=lambda *args:None,exact_service=lambda *args:None,service_labels=lambda *args:True,recreate_stopped=recreate,start_prepared=start)
             co=types.SimpleNamespace(service=lambda doc,n:svc,ops=ops,stop_old=stop,stopped=lambda r:not r['State']['Running'])
-            for k,v in {'ingress_enrolled':lambda *args:True,'ingress_probe':probe,'ingress_dir':lambda:gate['closed'],'ingress_close':close,'ingress_open':open_gate}.items():stack.enter_context(patch.object(a,k,v))
+            for k,v in {'ingress_enrolled':lambda *args:True,'ingress_probe':probe,'ingress_dir':lambda:gate['closed'],'ingress_close':close,'ingress_open':open_gate,'ingress_abort_retirement':abort_gate}.items():stack.enter_context(patch.object(a,k,v))
             stack.enter_context(patch.object(act,'routine_policy',side_effect=lambda co,c,r,p,record:r['HostConfig'].update(RestartPolicy=p)))
             stack.enter_context(patch.object(engine,'health'));stack.enter_context(patch('time.sleep'));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            run=lambda:retire_ingress_transaction(a,c,co,engine,new,doc,review,req['stage_sha256'],'b'*64,d)
-            if fail:
+            run=lambda:retire_ingress_transaction(a,c,co,engine,new,doc,review,req['stage_sha256'],'b'*64,d,drain_timeout=0)
+            if fail=='inflight':
+                assert run() is False and not gate['closed'] and not calls
+                result=engine.read(d/'journal.json');assert a.ingress_retirement_aborted(result);a.ingress_retirement_history_guard(parent)
+                assert run() is False and len(engine.read(d/'journal.json')['prior_attempts'])==1
+            elif fail and fail!='converges':
                 reject(run);assert gate['closed'] and engine.read(d/'journal.json')['status']=='blocked'
                 reject(lambda:a.ingress_retirement_history_guard(parent))
                 if fail in ('inflight','uncertainty-lost','unrelated'):assert not calls
                 if fail!='reopen':assert 'open' not in calls
             else:
                 run();result=engine.read(d/'journal.json');assert result['status']=='passed' and result['historical_outcome']=='unknown' and not gate['closed'] and calls==['stop','create','start','open'];assert not any(e['event']=='ingress-drained' for e in result['events']);a.ingress_retirement_history_guard(parent);reject(run)
-    print('HISTORICAL_INGRESS_RETIREMENT_SELF_TEST=PASS (exact review scope, zero-only transport retirement, upstream identity preserved, eight fault paths, no historical drain claim; mocked hosts)')
+    print('HISTORICAL_INGRESS_RETIREMENT_SELF_TEST=PASS (exact review scope, fence-before-wait, timeout reopen and retry, upstream identity preserved, fault paths, no historical drain claim; mocked hosts)')
 
 
 def stage_selftest():
@@ -1115,10 +1284,13 @@ def prepare_selftest():
     ident={'db':'zoeskoul','major':17,'system_id':'123','primary':True}
     new={'IMAGES':{'app':app},'PLATFORM_SYSTEM_ID':'123'}
     with patch.object(a,'migration_inventory',return_value=expected),patch.object(c,'receiver_check') as receiver,patch('subprocess.check_output') as query:
-        def result(identity=ident,rows=ledger,values=counts):return '\n'.join((json.dumps(identity),'on',json.dumps(rows),json.dumps(values)))
+        def result(identity=ident,rows=ledger,values=counts,readonly='on',**extra):
+            if isinstance(values,dict) and 'workloads' in values:values={'sample':values,'fly_retained':0}
+            return json.dumps({'identity':identity,'read_only':readonly,'ledger':rows,'sample':values,**extra},indent=2)+'\n'
         query.return_value=result();out=prepare_web(c,a,co,new,False,{},[]);assert out['ledger']=={'applied':2,'pending':[]} and out['idle_sample'] is True and receiver.call_count==1
         assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
-        for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False))):
+        assert "SELECT jsonb_build_object('identity'," in query.call_args.args[0][-1]
+        for value in (result(dict(ident,system_id='456')),result(rows=ledger[:1]),result(rows=[dict(ledger[0],state='unfinished'),ledger[1]]),result(values=dict(counts,running_runs=False)),result(readonly='off'),result(extra=True),result(rows=None),result(values=[]),result()+'{}',result()[:-3], 'unexpected output') :
             query.return_value=value;reject(lambda:prepare_web(c,a,co,new,False,{},[]))
         # Ordinary platform updates pin the exact committed selection instead
         # of interpreting an active published app as a running deployment.
@@ -1127,6 +1299,12 @@ def prepare_selftest():
         query.return_value=result(values=retained)
         out=prepare_web(c,a,co,new,False,{},[],{});assert out['idle_sample'] is True and out['retained_publications']=={'project-fixture':{'identity':identity,'sha256':'e'*64}}
         assert 'BuildHostedActivation' in query.call_args.args[0][-1] and 'BuildCustomDomain' in query.call_args.args[0][-1]
+        # Regression: two committed hosted selections, with multiline JSON.
+        second_identity=dict(identity,operationId='operation-second',deploymentId='deployment-second')
+        multi={'workloads':dict(counts,active_hosted_selections=2),'retained':[retained['retained'][0],{'project_id':'project-second','identity':second_identity,'fingerprint':'f'*64}]}
+        query.return_value=result(values=multi);out=prepare_web(c,a,co,new,False,{},[],{})
+        assert out['idle_sample'] is True and len(out['retained_publications'])==2 and out['retained_publications']['project-second']['identity']==second_identity
+        query.return_value=result(values=dict(multi,workloads=dict(counts,active_hosted_selections=1)));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
         query.return_value=result(values=dict(retained,retained=[]));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
         # New Web preparation binds a reviewed dormant operation using the
         # same atomic snapshot as the migration ledger and all other counts.
@@ -1168,7 +1346,7 @@ def prepare_selftest():
         assert transport.save_update_receipt.call_count==1
         assert len(calls)==3 and [r for r,cmd,tty in calls if tty]==['web']
         assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd and len(cmd.encode())<120000 for _,cmd,tty in calls if tty)
-    print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, four ledger denials, isolated rehearsal sequence, package transfer; no host access)')
+    print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, structured multiline ledger and two-selection regression, malformed snapshot denials, isolated rehearsal sequence, package transfer; no host access)')
 
 
 def shared_web_plan_selftest():
@@ -1284,6 +1462,10 @@ def selftest():
     reject(lambda:stage_arguments(revision,None,runner,policy=retained))
     reject(lambda:stage_arguments(revision,reference,runner,policy=retained,migrations={}))
     reject(lambda:stage_arguments(revision,reference,runner,policy=retained,hosting={}))
+    refresh=copy.deepcopy(retained);refresh['custom_domains']=False;del refresh['hosted_renewal']['paired_domains'];refresh['hosted_renewal']['refresh_service']=True
+    assert stage_arguments(revision,reference,runner,policy=refresh)['runtime_policy']==refresh
+    reject(lambda:stage_arguments(revision,reference,runner,policy=refresh,migrations={}))
+    reject(lambda:stage_arguments(revision,reference,runner,policy=refresh,hosting={}))
     print('COMBINED_RETAINED_RENEWAL_ARGUMENT_SELF_TEST=PASS (stage/prepare/bind scope, three legacy app-only scopes, nine unsafe combinations denied; no host access)')
     print('COMBINED_APPLICATION_RUNNER_POLICY_SELF_TEST=PASS')
     ingress_retirement_selftest();retained_bundle_selftest();renewal_compose_delta_selftest();stage_selftest();prepare_selftest()

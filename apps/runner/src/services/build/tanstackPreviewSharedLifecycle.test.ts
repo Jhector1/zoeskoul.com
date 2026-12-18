@@ -1,3 +1,7 @@
+import { env } from "../../lib/env.js";
+import { ZoeBuildPreviewOwnerLimitError } from "./zoeBuildPreviewCapacity.js";
+import { sharedPreviewStartCoordinator } from "./sharedPreviewRuntimeState.js";
+import {previewCapacityWaitQueue} from "./tanstackPreviewCapacity.js";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
 import {mkdtempSync,writeFileSync,unlinkSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
@@ -41,13 +45,36 @@ afterEach(async()=>{
   try {
     for(const lease of sharedFullStackPreviews.list()) await sharedFullStackPreviews.close(lease.id);
   } finally {
-    sharedFullStackPreviews.resetForTests(); steps.length=0;
+    sharedFullStackPreviews.resetForTests();previewCapacityWaitQueue.resetForTests(); steps.length=0;
     vi.restoreAllMocks();
     if(directory) rmSync(directory,{recursive:true,force:true});
     directory=marker="";
   }
 });
 describe("TanStack preview uses the shared Runner admission",()=>{
+  it("rejects a third project as owner-limited even when the startup queue is full",async()=>{
+    const oldOwner=env.maxConcurrentPerActor;
+    env.maxConcurrentPerActor=2;
+    const now=Date.now(),close=vi.fn(async()=>{});
+    for(const id of ["first","second"])sharedFullStackPreviews.register({
+      id,ownerKey:"owner",buildProjectId:id,sourceVersion:4,identity,
+      containerId:id,basePath:`/content/${id}/`,createdAt:now,lastActivityAt:now,close,
+    });
+    let unblock!:()=>void;
+    const blocked=new Promise<void>(resolve=>{unblock=resolve;});
+    const queue=Array.from({length:8},()=>sharedPreviewStartCoordinator.run(()=>blocked));
+    try{
+      const authorize=vi.fn(async()=>{});
+      await expect(startAdmittedTanstackPreview({ownerKey:"owner",request,identity,authorize,driverFactory:()=>driver}))
+        .rejects.toThrow(ZoeBuildPreviewOwnerLimitError);
+      expect(authorize).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(sharedFullStackPreviews.count()).toBe(2);
+    }finally{
+      unblock();await Promise.all(queue);env.maxConcurrentPerActor=oldOwner;
+    }
+  });
+
   it("refuses new and queued starts and reuse while preserving cancellation",async()=>{
     const input={ownerKey:"owner",request,identity,authorize:async()=>{},driverFactory:()=>driver};
     const first=await startAdmittedTanstackPreview(input);

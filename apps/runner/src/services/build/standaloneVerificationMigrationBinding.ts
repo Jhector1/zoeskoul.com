@@ -4,7 +4,7 @@ import {parseBrowserFunctionalChecks} from "@zoeskoul/build-executor-contracts";
 import { requestStandaloneDatabaseVerificationAuthority } from "./tanstackSavedSourceAuthorityClient.js";
 import { openStandaloneDatabaseSandbox, isStandaloneVerificationExecutionScope, type StandaloneVerificationExecutionScope } from "./standaloneDatabaseSandbox.js";
 import { workerVerificationSnapshot } from "./tanstackWorkerRuntimePolicy.js";
-import { executeTanstackWorkerVerificationMigration, executeTanstackWorkerVerificationRuntime,executeTanstackWorkerBrowserDebug } from "./tanstackWorkerBuild.js";
+import { executeTanstackWorkerVerificationMigration, executeTanstackWorkerVerificationRuntime,executeTanstackWorkerPublicationRuntime,executeTanstackWorkerBrowserDebug } from "./tanstackWorkerBuild.js";
 import type {StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
 import type { ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 
@@ -72,6 +72,14 @@ export async function executeScopedStandaloneVerificationRuntime(request:Product
  const {checks:browser}=parseStandaloneRuntimeChecks(request.browserChecks);
  const browserSha256=createHash("sha256").update(JSON.stringify(browser),"utf8").digest("hex");
  return executeTanstackWorkerVerificationRuntime({...request,browserChecks:browser},scope.ownerKey,{scope,openRuntimeBinding:makeStandaloneVerificationRuntimeBinding(scope,runner,browserSha256)},reportProgress);
+}
+
+export async function executeScopedStandalonePublicationRuntime(request:ProductionBuildJobRequestV1,scope:StandaloneVerificationExecutionScope,runner:RunnerScope,reportProgress?:(stage:string,browserStep?:import("@zoeskoul/build-executor-contracts").BrowserProgressStep)=>void){
+ check(standaloneVerificationRuntimeAllowed(scope)&&scope.projectId===request.buildProjectId&&scope.sourceVersion===request.sourceVersion&&scope.sourceVersion>0&&scope.snapshotSha256===workerVerificationSnapshot(request));
+ const {checks:browser,renderSmoke}=parseStandaloneRuntimeChecks(request.browserChecks);
+ check(renderSmoke);
+ const browserSha256=createHash("sha256").update(JSON.stringify(browser),"utf8").digest("hex");
+ return executeTanstackWorkerPublicationRuntime({...request,browserChecks:browser},scope.ownerKey,{scope,openRuntimeBinding:makeStandaloneVerificationRuntimeBinding(scope,runner,browserSha256)},reportProgress);
 }
 
 export async function executeScopedStandaloneBrowserDebug(request:ProductionBuildJobRequestV1,scope:StandaloneVerificationExecutionScope,runner:RunnerScope,nextCommand:(observation:import("@zoeskoul/build-executor-contracts").BrowserDebugObservation)=>Promise<import("@zoeskoul/build-executor-contracts").BrowserDebugCommand>){

@@ -183,6 +183,7 @@ SSH_COMMAND_TIMEOUT=1800
 SSH_SUDO_PROMPT_TIMEOUT=120
 _RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_SHA256|INGRESS_RETIREMENT_SHA256)=([a-f0-9]{64})')
 _RETIREMENT_RESULT=re.compile(rb'(INGRESS_RETIREMENT)=(PASS)')
+_MONITOR_OUTCOME=re.compile(rb'(ROUTINE_MONITOR_OUTCOME)=(deployed|rolled-back)')
 _RECEIPT_ROLE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_ROLE)=PASS (web|infra)')
 _SUDO_PROMPT=re.compile(rb'(?:\[sudo\]|ZoeBuild sudo) password for [^\r\n:]{1,128}: ?$')
 
@@ -196,7 +197,7 @@ class TransportOutput:
             if not self.overflow:self.line+=piece
             if i<len(pieces)-1:
                 if not self.overflow:
-                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line) or _RETIREMENT_RESULT.fullmatch(line)
+                    line=self.line.strip();match=_RECEIPT_LINE.fullmatch(line) or _RECEIPT_ROLE.fullmatch(line) or _RETIREMENT_RESULT.fullmatch(line) or _MONITOR_OUTCOME.fullmatch(line)
                     if match:
                         k,v=(x.decode('ascii') for x in match.groups())
                         if k in self.markers:self.duplicates.add(k)
@@ -731,7 +732,7 @@ def bound_diagnostic_package_selftest():
     from unittest.mock import patch
     from types import SimpleNamespace
     import application_update as app
-    sources=(EXECUTOR_STATUS_SOURCE,GENERATION_STATUS_SOURCE,RUNTIME_RECOVERY_SOURCE)
+    sources=(EXECUTOR_STATUS_SOURCE,GENERATION_STATUS_SOURCE,RUNTIME_RECOVERY_SOURCE,PUBLICATION_BROWSER_STATUS_SOURCE)
     original_lstat=P.lstat
     def fixture_lstat(path):
         st=original_lstat(path)
@@ -773,7 +774,7 @@ def bound_diagnostic_package_selftest():
                     warnings.simplefilter('ignore',UserWarning)
                     with zipfile.ZipFile(code/'package.zip','a') as z:z.writestr(base[0],b'duplicate')
                 reject(verify,code,sha((code/'package.zip').read_bytes()),'FIXTURE_PACKAGE_INVENTORY')
-    print('BOUND_DIAGNOSTIC_PACKAGE_SELF_TEST=PASS (3 consumers; exact modules and renewal attachments; digest, tamper, extra, missing, duplicate, symlink and permission rejection; no host access)')
+    print('BOUND_DIAGNOSTIC_PACKAGE_SELF_TEST=PASS (4 consumers; exact modules and renewal attachments; digest, tamper, extra, missing, duplicate, symlink and permission rejection; no host access)')
 
 def executor_status_selftest():
     from unittest.mock import patch
@@ -840,8 +841,9 @@ def monitor(sample,peer,scope,timeout,expected=None,colored=False,clock=time.mon
                 r=peer();need(r.get('scope')==scope and type(r.get('active')) is bool,'WATCH_PEER_SCOPE')
                 allowed=('opened',) if status=='passed' else ('rolled-back','new','drain-aborted')
                 need(r.get('status') in allowed and not r['active'],'WATCH_PEER_TERMINAL_UNVERIFIED')
-                if status=='passed':return finish('DEPLOYMENT SUCCESSFUL | web=passed infra=opened',0)
-                return finish('ROLLBACK SUCCESSFUL | web=rolled-back infra='+r['status'],0)
+                if status=='passed':
+                    code=finish('DEPLOYMENT SUCCESSFUL | web=passed infra=opened',0);print('ROUTINE_MONITOR_OUTCOME=deployed',flush=True);return code
+                code=finish('ROLLBACK SUCCESSFUL | web=rolled-back infra='+r['status'],0);print('ROUTINE_MONITOR_OUTCOME=rolled-back',flush=True);return code
             if status in ('blocked','aborted-before-maintenance'):
                 error=v.get('error','UNSPECIFIED');error=error if isinstance(error,str) and re.fullmatch('[A-Za-z0-9_:.-]{1,160}',error) else 'UNSPECIFIED'
                 return finish('DEPLOYMENT FAILED | '+status+' | '+error+' | inspect update-status; no automatic retry or rollback',20)
@@ -880,7 +882,11 @@ def routine_wait_local(m,cfg,pins,tool,timeout=3900,expected='auto'):
     color='1' if sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.environ.get('TERM')!='dumb' else '0'
     cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(ROUTINE_WATCH_SOURCE)+' '+ ' '.join(shlex.quote(x) for x in (json.dumps(scope,sort_keys=True),tool,str(timeout),expected,color))
     print('Monitoring durable deployment '+scope['run_id']+' (Ctrl-C detaches the monitor only)',flush=True)
-    try:ssh(m,'web',cmd,timeout=timeout+120)
+    try:
+        markers=ssh(m,'web',cmd,timeout=timeout+120)
+        outcome=markers.get('ROUTINE_MONITOR_OUTCOME') if isinstance(markers,dict) else None
+        require(outcome in ('deployed','rolled-back') and (expected=='auto' or outcome==('deployed' if expected=='deploy' else 'rolled-back')),'WATCH_TERMINAL_OUTCOME_UNVERIFIED')
+        return outcome
     except KeyboardInterrupt:
         print('MONITOR_DETACHED: deployment job may still be running; use update-wait',file=sys.stderr,flush=True);raise SystemExit(130) from None
     except subprocess.CalledProcessError as e:
@@ -911,7 +917,7 @@ def routine_wait_selftest():
         else:raise RuntimeError('WATCH_UNSAFE_SUCCESS')
     m=manifest(HERE/'release-v1.json');import application_update as app
     cfg=app.stage_arguments('a'*40,None,'ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64)
-    with patch(__name__+'.ssh') as remote:
+    with patch(__name__+'.ssh',return_value={'ROUTINE_MONITOR_OUTCOME':'deployed'}) as remote:
         routine_wait_local(m,cfg,{'web':'c'*64,'infra':'d'*64},'e'*64,42,'auto');args=remote.call_args.args
         require(args[1]=='web' and args[2].startswith('sudo /usr/bin/python3 -I -B -c ') and '42 auto' in args[2],'WATCH_DISPATCH')
         for rc,want in ((20,1),(21,2),(255,2)):
@@ -921,11 +927,18 @@ def routine_wait_selftest():
             else:raise RuntimeError('WATCH_EXIT_REQUIRED')
     import application_update_activation as act
     common=dict(release_sha=cfg['release'],runner_image=cfg['runner'],web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64)
-    with patch.object(act,'routine_peer_local') as mutate,patch(__name__+'.routine_wait_local') as observe:
-        local('update-wait',HERE/'release-v1.json',**common);require(not mutate.called and observe.called,'WATCH_ATTACH_NO_SUBMIT')
-        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==1 and observe.call_args.args[-1]=='deploy','WATCH_DEFAULT_ACTIVATE')
-        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,detach=True,**common);require(mutate.call_count==2 and not observe.called,'WATCH_DETACH')
-        local('update-rollback',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==3 and observe.call_args.args[-1]=='rollback','WATCH_DEFAULT_ROLLBACK')
+    with patch.object(act,'routine_peer_local') as mutate,patch(__name__+'.routine_wait_local',return_value='deployed') as observe,patch(__name__+'.retention_local') as retention:
+        local('update-wait',HERE/'release-v1.json',**common);require(not mutate.called and observe.called and retention.call_count==1,'WATCH_ATTACH_NO_SUBMIT')
+        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==1 and observe.call_args.args[-1]=='deploy' and retention.call_count==2,'WATCH_DEFAULT_ACTIVATE')
+        observe.reset_mock();local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,detach=True,**common);require(mutate.call_count==2 and not observe.called and retention.call_count==2,'WATCH_DETACH')
+        local('update-rollback',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common);require(mutate.call_count==3 and observe.call_args.args[-1]=='rollback' and retention.call_count==2,'WATCH_DEFAULT_ROLLBACK')
+        observe.return_value='rolled-back'
+        local('update-wait',HERE/'release-v1.json',**common);require(retention.call_count==2,'WATCH_RESTORED_NO_RETENTION')
+        observe.side_effect=SystemExit(1)
+        try:local('update-activate',HERE/'release-v1.json',confirm_maintenance=True,accept_no_auto_rollback=True,**common)
+        except SystemExit:pass
+        else:raise RuntimeError('WATCH_FAILURE_EXPECTED')
+        require(retention.call_count==2,'WATCH_FAILED_NO_RETENTION')
     print('ROUTINE_FOREGROUND_WATCH_SELF_TEST=PASS (terminal proof, progress, rollback, failure/unknown, journal drift, timeout, attach/default/detach and read-only dispatch; no host access)')
 
 
@@ -1134,6 +1147,18 @@ def sample_project(c,authority,project):
     v=json.loads(raw);need(set(v)=={'project_exists','head','preview_origins','fly_allocated_count','publication_ops','upload_inventory','runs','checkpoints','media'} and type(v['fly_allocated_count']) is int and v['fly_allocated_count']>=0 and v['project_exists'] is True and isinstance(v['head'],dict) and all(isinstance(v[k],list) and len(v[k])<=limit for k,limit in (('runs',20),('checkpoints',12),('media',12),('preview_origins',4),('publication_ops',12),('upload_inventory',64))),'GENERATION_PROJECT_RESULT')
     return v
 
+PUBLICATION_SCOPE_SQL="""SELECT COALESCE((SELECT json_build_object('request_id',r.meta->>'operationId','project_id',p.id,'source_version',r."sourceVersion",'snapshot_sha256',r.meta->>'snapshotSha256') FROM public."BuildRun" r JOIN public."BuildProject" p ON p.id=r."buildProjectId" JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id='PROJECT_ID' AND r.id='COMMAND_ID' AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy' AND r.status='failed' AND r."errorCode" IN ('HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_PAGE_EXCEPTION','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_HYDRATION_MISMATCH','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_EXTERNAL_RESOURCE_BLOCKED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_REQUEST_POLICY_BLOCKED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RESOURCE_UNAVAILABLE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RESOURCE_CONTENT_TYPE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RELAY_FAILURE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_WEBSOCKET_BLOCKED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_NAVIGATION_UNVERIFIED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_DOCUMENT_INCOMPLETE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_FUNCTIONAL_STEP_FAILED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RENDERER_BUSY','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RENDERER_UNAVAILABLE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_VERIFICATION_DEADLINE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_NAVIGATION','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_METHOD','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_ENDPOINT','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_REQUEST_SHAPE') AND r."sourceVersion"=c."currentVersion" AND r."sourceVersion">0 AND c."archivedAt" IS NULL AND r.meta->>'kind'=r.provider AND r.meta->>'ownerId'=c."ownerId" AND r.meta->>'projectId'=p.id AND r.meta->>'sourceVersion'=r."sourceVersion"::text AND r.meta->>'operationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'),'null'::json);"""
+
+def publication_browser_scope(c,authority,project):
+    need(isinstance(project,str) and re.fullmatch('[A-Za-z0-9_-]{1,48}',project),'GENERATION_PROJECT_ID')
+    command='hosted-command:'+hashlib.sha256(project.encode()).hexdigest()
+    sql=PUBLICATION_SCOPE_SQL.replace('COMMAND_ID',command).replace('PROJECT_ID',project)
+    raw=subprocess.check_output(c.D+['exec','-u','postgres',authority.PG,'psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',"BEGIN READ ONLY; SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='2s'; "+sql+' COMMIT;'],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=20)
+    v=json.loads(raw)
+    if v is not None:
+        need(set(v)=={'request_id','project_id','source_version','snapshot_sha256'} and v['project_id']==project and type(v['source_version']) is int and v['source_version']>0 and re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',v['request_id']) and re.fullmatch('[a-f0-9]{64}',v['snapshot_sha256']),'PUBLICATION_BROWSER_SCOPE_INVALID')
+    return v
+
 def main(rid,tool,project=''):
     need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',tool),'GENERATION_STATUS_SCOPE')
     base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
@@ -1153,6 +1178,7 @@ def main(rid,tool,project=''):
             worker=act.routine_row(c,co,doc,name,'candidate' if doc['component_selected'] else 'old',journal)
             need(act.routine_healthy(worker),'GENERATION_PROJECT_WORKER_UNHEALTHY')
             v=sample_project(c,authority,project)
+            publication_scope=publication_browser_scope(c,authority,project)
         else:
             worker=c.inspect(c.D,'container',name);baseline=doc['baseline'][name]
             need(worker['Id']==baseline['id'] and worker['Image']==baseline['image_id'] and worker['State']['Running'] and worker['State']['StartedAt']==baseline['started_at'],'GENERATION_STATUS_WORKER_DRIFT')
@@ -1160,6 +1186,7 @@ def main(rid,tool,project=''):
         after=c.inspect(c.D,'container',name);need(after['Id']==worker['Id'] and after['State']['StartedAt']==worker['State']['StartedAt'] and after['State']['Running'],'GENERATION_STATUS_WORKER_CHANGED')
         print('GENERATION_WORKER_STATUS='+json.dumps({'running':True,'restart_count':after['RestartCount'],'started_at':after['State']['StartedAt']},sort_keys=True),flush=True)
         print(('GENERATION_PROJECT_STATUS=' if project else 'GENERATION_STATUS=')+json.dumps(v,sort_keys=True),flush=True)
+        if project:print('PUBLICATION_BROWSER_SCOPE='+json.dumps(publication_scope,sort_keys=True),flush=True)
         print('UPDATE_GENERATION_STATUS=PASS READ_ONLY=YES',flush=True)
     finally:os.close(fd)
 
@@ -1169,12 +1196,108 @@ if __name__=='__main__':
         print('GENERATION_STATUS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)
 '''
 
+
+# Read only an exact failed production-build receipt on the accepted Runner.
+# Never print the artifact, export ticket, actor identity, or candidate content.
+PUBLICATION_BROWSER_RECEIPT_NODE = r"""const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const [requestId,projectId,sourceVersionText,snapshot]=process.argv.slice(1);
+const hex=/^[a-f0-9]{64}$/;const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const allowed=new Set(["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RENDERER_BUSY","BROWSER_RENDERER_UNAVAILABLE","BROWSER_VERIFICATION_DEADLINE","BROWSER_POLICY_NAVIGATION","BROWSER_POLICY_METHOD","BROWSER_POLICY_ENDPOINT","BROWSER_POLICY_REQUEST_SHAPE"]);
+const need=v=>{if(!v)throw Error('invalid');};const digest=v=>crypto.createHash('sha256').update(v,'utf8').digest('hex');
+const print=v=>process.stdout.write(JSON.stringify(v)+'\n');
+try{
+  const sourceVersion=Number(sourceVersionText),root=process.env.RUNNER_WORKSPACE_ROOT||'/workspaces';
+  need(uuid.test(requestId)&&/^[A-Za-z0-9_-]{1,48}$/.test(projectId)&&/^[1-9][0-9]*$/.test(sourceVersionText)&&Number.isSafeInteger(sourceVersion)&&hex.test(snapshot)&&path.isAbsolute(root));
+  const dir=path.join(root,'.zoebuild-worker-results-v1');
+  let ds;try{ds=fs.lstatSync(dir);}catch(e){if(e.code==='ENOENT'){print({state:'receipt-unavailable'});process.exit(0);}throw e;}
+  need(ds.isDirectory()&&!ds.isSymbolicLink()&&!(ds.mode&0o077));
+  let fd;try{fd=fs.openSync(path.join(dir,requestId+'.json'),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}catch(e){if(e.code==='ENOENT'){print({state:'receipt-unavailable'});process.exit(0);}throw e;}
+  let record;try{const st=fs.fstatSync(fd);need(st.isFile()&&!(st.mode&0o077)&&st.size>=2&&st.size<=64*1024*1024);record=JSON.parse(fs.readFileSync(fd,'utf8'));}finally{fs.closeSync(fd);}
+  need(record&&Object.keys(record).sort().join(',')==='actorSha256,createdAt,format,requestId,requestSha256,result,resultSha256'&&record.format===1&&record.requestId===requestId&&hex.test(record.actorSha256)&&hex.test(record.requestSha256)&&hex.test(record.resultSha256)&&Number.isSafeInteger(record.createdAt)&&record.createdAt>0&&record.createdAt<=Date.now()+60000&&digest(JSON.stringify(record.result))===record.resultSha256);
+  const r=record.result,smoke=r?.runtimeSmoke;
+  need(r?.operation==='production-build'&&r.buildProjectId===projectId&&r.sourceVersion===sourceVersion&&r.snapshotSha256===snapshot&&r.artifact?.type==='node-server-bundle'&&hex.test(r.artifact.sha256)&&smoke?.state==='failed'&&smoke.stage==='browser'&&smoke.artifactSha256===r.artifact.sha256);
+  need(smoke.browserDiagnostic===undefined||allowed.has(smoke.browserDiagnostic));
+  print({state:'failed-browser',browser_diagnostic:smoke.browserDiagnostic??null,receipt_created_ms:record.createdAt});
+}catch{print({state:'receipt-invalid'});process.exitCode=1;}
+"""
+PUBLICATION_BROWSER_STATUS_SOURCE = EXECUTOR_STATUS_SOURCE.split('def executor_row(',1)[0] + 'READER='+repr(PUBLICATION_BROWSER_RECEIPT_NODE)+'\n' + r'''
+# The existing logs lack a request ID on host-stage messages. Report them as
+# nearby observations, never as a receipt-bound root cause.
+RENDERER_STAGES={'sandbox-configuration','cleanup-fenced','wrong-pool','disabled','admission','engine-inspect','image-inspect','container-create','container-journal','container-attach','container-start','renderer-protocol','container-cleanup'}
+RENDERER_PHASES={'python_started','ready_acknowledged','chromium_launch','context_create','route_registration','page_create','navigation_start','navigation_return','stylesheet_mime_rejected','websocket_callback_entered','websocket_closed','functional_checks_start','functional_checks_complete','relay_drain_start','relay_drain_complete','terminal_ready','renderer_failed'}
+
+def renderer_log_summary(raw):
+    # Node's console can print the object on one or several lines. Strip no
+    # arbitrary content into the result; only accept fixed marker fields.
+    stages=[];phases=[]
+    if len(raw)>4*1024*1024:return {'state':'log-budget-exceeded','scope':'receipt-time-window-not-request-bound'}
+    for marker,body in re.findall(r'^\[ZOE-(RENDERER-HOST|WORKER-BROWSER-PHASE)\]\s*\{([^{}]{0,512})\}',raw,re.M):
+        if marker=='RENDERER-HOST':
+            mode=re.search(r"\bmode:\s*'([a-z]+)'",body);stage=re.search(r"\bstage:\s*'([a-z-]+)'",body);code=re.search(r"\bcode:\s*'(BROWSER_[A-Z_]+)'",body)
+            if mode and mode[1]=='verification' and stage and stage[1] in RENDERER_STAGES and code and code[1] in {'BROWSER_RENDERER_UNAVAILABLE','BROWSER_RENDERER_BUSY','BROWSER_VERIFICATION_DEADLINE'}:
+                status=re.search(r'\bdockerStatus:\s*([1-5][0-9]{2})\b',body)
+                stages.append({'stage':stage[1],'code':code[1],'docker_status':int(status[1]) if status else None})
+        else:
+            phase=re.search(r"\bphase:\s*'([a-z_]+)'",body)
+            if phase and phase[1] in RENDERER_PHASES:phases.append(phase[1])
+    return {'state':'observed' if stages or phases else 'no-matching-markers','scope':'receipt-time-window-not-request-bound','host_stages':stages[-20:],'renderer_phases':phases[-40:]}
+
+def renderer_log_window(c,row,created):
+    # Use the original receipt time, not a retry's later platform timestamp.
+    end=created//1000+15;start=max(0,created//1000-600)
+    try:
+        raw=subprocess.check_output(c.D+['logs','--since',str(start),'--until',str(end),'--tail','1200',row['Id']],stdin=subprocess.DEVNULL,stderr=subprocess.STDOUT,timeout=20).decode('utf-8','replace')
+        return renderer_log_summary(raw)
+    except (subprocess.SubprocessError,OSError):return {'state':'logs-unavailable','scope':'receipt-time-window-not-request-bound'}
+
+def main(rid,tool,request,project,version,snapshot):
+    need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',tool),'PUBLICATION_BROWSER_STATUS_SCOPE')
+    need(re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',request) and re.fullmatch('[A-Za-z0-9_-]{1,48}',project) and re.fullmatch('[1-9][0-9]{0,14}',version) and re.fullmatch('[a-f0-9]{64}',snapshot),'PUBLICATION_BROWSER_STATUS_IDENTITY')
+    base=pathlib.Path('/var/lib/zoebuild-deploy');d=base/'runs'/rid;code=d/('routine-code-'+tool)
+    for p in (base,base/'runs',d,code):safe(p,True)
+    verify_bound_package(code,tool,'PUBLICATION_BROWSER_STATUS')
+    sys.path.insert(0,str(code))
+    import application_update_activation as act,deploy as engine,cutover_coordinator as co,checks as c,runner_admission as admission
+    directory,m,cfg,pins,role,scope,doc=act.routine_context()
+    need(directory==d and role=='infra' and scope['run_id']==rid,'PUBLICATION_BROWSER_STATUS_BOUND_ROLE')
+    fd=engine.lock(base/'deployment.lock')
+    try:
+        c.configure(m);journal=act.routine_state(d,scope,role)
+        need(journal['status']=='opened' and journal.get('phase')=='open' and not co.unit_active(act.routine_unit(scope,role,'open')),'PUBLICATION_BROWSER_STATUS_DEPLOYMENT_NOT_ACCEPTED')
+        row=act.routine_row(c,co,doc,admission.NAME,'candidate' if doc['component_selected'] else 'old',journal)
+        need(act.routine_healthy(row),'PUBLICATION_BROWSER_STATUS_RUNNER_UNHEALTHY')
+        raw=subprocess.check_output(c.D+['exec',row['Id'],'node','-e',READER,request,project,version,snapshot],stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=30)
+        v=json.loads(raw);need(v=={'state':'receipt-unavailable'} or set(v)=={'state','browser_diagnostic','receipt_created_ms'} and v['state']=='failed-browser' and type(v['receipt_created_ms']) is int and 0<v['receipt_created_ms']<10**15 and (v['browser_diagnostic'] is None or re.fullmatch('BROWSER_[A-Z_]{1,64}',v['browser_diagnostic'])),'PUBLICATION_BROWSER_STATUS_RESULT')
+        if v.get('browser_diagnostic')=='BROWSER_RENDERER_UNAVAILABLE':
+            print('PUBLICATION_BROWSER_HOST_OBSERVATIONS='+json.dumps(renderer_log_window(c,row,v['receipt_created_ms']),sort_keys=True),flush=True)
+        v.pop('receipt_created_ms',None)
+        after=act.routine_row(c,co,doc,admission.NAME,'candidate' if doc['component_selected'] else 'old',journal)
+        need(after['Id']==row['Id'] and after['State']['StartedAt']==row['State']['StartedAt'] and act.routine_healthy(after),'PUBLICATION_BROWSER_STATUS_RUNNER_CHANGED')
+        print('PUBLICATION_BROWSER_STATUS='+json.dumps(v,sort_keys=True),flush=True)
+        print('PUBLICATION_BROWSER_READ_ONLY=YES',flush=True)
+    finally:os.close(fd)
+if __name__=='__main__':
+    try:main(*sys.argv[1:])
+    except (RuntimeError,OSError,ValueError,KeyError,TypeError,IndexError,subprocess.SubprocessError) as e:
+        print('PUBLICATION_BROWSER_STATUS_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)
+'''
+
 def generation_status_local(m,cfg,pins,tool,project=None):
     import application_update_activation as act
     scope=act.routine_scope(m,cfg,pins,tool)
     print('ROUTINE_ID='+scope['run_id'],flush=True)
     require(project is None or re.fullmatch('[A-Za-z0-9_-]{1,48}',project),'GENERATION_PROJECT_ID')
-    ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(GENERATION_STATUS_SOURCE)+' '+shlex.quote(scope['run_id'])+' '+shlex.quote(tool)+(' '+shlex.quote(project) if project else ''))
+    cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(GENERATION_STATUS_SOURCE)+' '+shlex.quote(scope['run_id'])+' '+shlex.quote(tool)+(' '+shlex.quote(project) if project else '')
+    if project:
+        raw=status_ssh(m,'web',cmd,capture=True)
+        markers=[line[len(b'PUBLICATION_BROWSER_SCOPE='):] for line in raw.splitlines() if line.startswith(b'PUBLICATION_BROWSER_SCOPE=')]
+        require(len(markers)==1,'PUBLICATION_BROWSER_SCOPE_MISSING')
+        v=json.loads(markers[0])
+        if v is not None:
+            require(set(v)=={'request_id','project_id','source_version','snapshot_sha256'} and v['project_id']==project and type(v['source_version']) is int and 0<v['source_version']<10**15 and re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',v['request_id']) and re.fullmatch('[a-f0-9]{64}',v['snapshot_sha256']),'PUBLICATION_BROWSER_SCOPE_INVALID')
+            args=[scope['run_id'],tool,v['request_id'],project,str(v['source_version']),v['snapshot_sha256']]
+            status_ssh(m,'infra','sudo /usr/bin/python3 -I -B -c '+shlex.quote(PUBLICATION_BROWSER_STATUS_SOURCE)+' '+' '.join(shlex.quote(x) for x in args))
+    else:ssh(m,'web',cmd)
     print('ACTIVATION_AUTHORIZED=NO',flush=True)
 
 def generation_status_selftest():
@@ -1201,9 +1324,49 @@ def generation_status_selftest():
     with patch(__name__+'.ssh') as remote:
         local('update-generation-status',HERE/'release-v1.json',release_sha='a'*40,app_image='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64)
         require(remote.call_count==1 and remote.call_args.args[1]=='web','GENERATION_STATUS_DISPATCH')
+        remote.return_value=b'PUBLICATION_BROWSER_SCOPE=null\n'
         local('update-generation-status',HERE/'release-v1.json',release_sha='a'*40,app_image='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64,generation_project_id='project_1')
         require(remote.call_count==2 and remote.call_args.args[2].endswith(' project_1'),'GENERATION_PROJECT_DISPATCH')
-    print('UPDATE_GENERATION_STATUS_SELF_TEST=PASS (read-only query shape, runtime parent/allocation/checkpoint scope, bounded sample, bound web dispatch; mocked PostgreSQL and SSH)')
+        receipt_scope={'request_id':'12345678-1234-4234-8234-123456789abc','project_id':'project_1','source_version':2,'snapshot_sha256':'f'*64}
+        remote.return_value=('PUBLICATION_BROWSER_SCOPE='+json.dumps(receipt_scope)+'\n').encode()
+        local('update-generation-status',HERE/'release-v1.json',release_sha='a'*40,app_image='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'b'*64,web_prepare_sha='c'*64,infra_prepare_sha='d'*64,coordinator_sha='e'*64,generation_project_id='project_1')
+        require(remote.call_count==4 and remote.call_args.args[1]=='infra' and remote.call_args.args[2].endswith(receipt_scope['request_id']+' project_1 2 '+'f'*64),'PUBLICATION_BROWSER_BOUND_DISPATCH')
+        with patch('subprocess.check_output',return_value=json.dumps(receipt_scope)) as query:
+            require(env['publication_browser_scope'](SimpleNamespace(D=['docker']),SimpleNamespace(PG='pg'),'project_1')==receipt_scope,'PUBLICATION_BROWSER_SCOPE_SAMPLE')
+            sql=query.call_args.args[0][-1];require(sql.startswith('BEGIN READ ONLY;') and 'hosted-command:'+hashlib.sha256(b'project_1').hexdigest() in sql and 'r.meta->>\'ownerId\'=c."ownerId"' in sql and 'RUNTIME_SMOKE_BROWSER_REQUEST_POLICY_BLOCKED' in sql and all(('RUNTIME_SMOKE_'+code) in sql for code in ('BROWSER_POLICY_NAVIGATION','BROWSER_POLICY_METHOD','BROWSER_POLICY_ENDPOINT','BROWSER_POLICY_REQUEST_SHAPE')),'PUBLICATION_BROWSER_SCOPE_SQL')
+    # Real Node journal parsing, with synthetic artifacts only. No Docker/SSH.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp);directory=root/'.zoebuild-worker-results-v1';directory.mkdir(mode=0o700)
+        request_id=receipt_scope['request_id'];target=directory/(request_id+'.json')
+        env_vars=dict(os.environ,RUNNER_WORKSPACE_ROOT=tmp)
+        cmd=['node','-e',PUBLICATION_BROWSER_RECEIPT_NODE,request_id,'project_1','2','f'*64]
+        result={'operation':'production-build','buildProjectId':'project_1','sourceVersion':2,'snapshotSha256':'f'*64,'artifact':{'type':'node-server-bundle','sha256':'a'*64,'private':'SYNTHETIC_PRIVATE_CONTENT'},'runtimeSmoke':{'state':'failed','stage':'browser','artifactSha256':'a'*64,'browserDiagnostic':'BROWSER_REQUEST_POLICY_BLOCKED'}}
+        def write_result(value,**changes):
+            serialized=json.dumps(value,separators=(',',':'),ensure_ascii=False)
+            record={'format':1,'requestId':request_id,'actorSha256':'b'*64,'requestSha256':'c'*64,'createdAt':int(time.time()*1000)-900000,'resultSha256':hashlib.sha256(serialized.encode()).hexdigest(),'result':value}
+            record.update(changes);target.write_text(json.dumps(record));target.chmod(0o600);return record['createdAt']
+        def run_receipt(expected,code=0):
+            completed=subprocess.run(cmd,env=env_vars,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=10)
+            require(completed.returncode==code and json.loads(completed.stdout)==expected and not completed.stderr and 'SYNTHETIC_PRIVATE_CONTENT' not in completed.stdout,'PUBLICATION_BROWSER_RECEIPT_FIXTURE')
+        run_receipt({'state':'receipt-unavailable'})
+        created=write_result(result);before=target.read_bytes();run_receipt({'state':'failed-browser','browser_diagnostic':'BROWSER_REQUEST_POLICY_BLOCKED','receipt_created_ms':created});require(target.read_bytes()==before,'PUBLICATION_BROWSER_RECEIPT_CHANGED')
+        created=write_result(dict(result,runtimeSmoke={k:v for k,v in result['runtimeSmoke'].items() if k!='browserDiagnostic'}));run_receipt({'state':'failed-browser','browser_diagnostic':None,'receipt_created_ms':created})
+        for value in (dict(result,buildProjectId='other'),dict(result,sourceVersion=3),dict(result,snapshotSha256='d'*64),dict(result,runtimeSmoke=dict(result['runtimeSmoke'],browserDiagnostic='SYNTHETIC_PRIVATE_CONTENT')),dict(result,runtimeSmoke=dict(result['runtimeSmoke'],artifactSha256='e'*64))):
+            write_result(value);run_receipt({'state':'receipt-invalid'},1)
+        write_result(result,resultSha256='0'*64);run_receipt({'state':'receipt-invalid'},1)
+        write_result(result);target.chmod(0o644);run_receipt({'state':'receipt-invalid'},1)
+        target.unlink();other=root/'other.json';other.write_text('{}');target.symlink_to(other);run_receipt({'state':'receipt-invalid'},1)
+    logs={'__name__':'fixture'};exec(compile(PUBLICATION_BROWSER_STATUS_SOURCE,'renderer-host','exec'),logs)
+    sample="[ZOE-RENDERER-HOST] {\n  mode: 'verification',\n  stage: 'engine-inspect',\n  code: 'BROWSER_RENDERER_UNAVAILABLE',\n  dockerStatus: null\n}\n[ZOE-WORKER-BROWSER-PHASE] { containerId: 'private-id', phase: 'chromium_launch', elapsedMs: 4 }\n[ZOE-RENDERER-HOST] { mode: 'thumbnail', stage: 'image-inspect', code: 'BROWSER_RENDERER_UNAVAILABLE' }\n[ZOE-RENDERER-HOST] { mode: 'verification', stage: 'PRIVATE_VALUE', code: 'BROWSER_RENDERER_UNAVAILABLE' }"
+    summary=logs['renderer_log_summary'](sample)
+    require(summary['host_stages']==[{'stage':'engine-inspect','code':'BROWSER_RENDERER_UNAVAILABLE','docker_status':None}] and summary['renderer_phases']==['chromium_launch'] and 'private-id' not in json.dumps(summary) and 'PRIVATE_VALUE' not in json.dumps(summary),'RENDERER_LOG_REDACTION')
+    require(logs['renderer_log_summary']('unrelated')['state']=='no-matching-markers' and logs['renderer_log_summary']('a'*(4*1024*1024+1))['state']=='log-budget-exceeded','RENDERER_LOG_EMPTY_AND_BUDGET')
+    with patch('subprocess.check_output',return_value=sample.encode()) as p:
+        require(logs['renderer_log_window'](SimpleNamespace(D=['docker']),{'Id':'runner'},1700000000000)==summary and p.call_args.args[0]==['docker','logs','--since','1699999400','--until','1700000015','--tail','1200','runner'],'RENDERER_LOG_WINDOW')
+        p.side_effect=subprocess.CalledProcessError(1,['docker']);require(logs['renderer_log_window'](SimpleNamespace(D=['docker']),{'Id':'runner'},1700000000000)['state']=='logs-unavailable','RENDERER_LOG_UNAVAILABLE')
+    print('PUBLICATION_BROWSER_HOST_OBSERVATION_SELF_TEST=PASS (bounded historical window, closed stages, redaction, no host access)')
+    print('PUBLICATION_BROWSER_RECEIPT_SELF_TEST=PASS (exact result identity, historical receipt, missing receipt, closed diagnostic, integrity, mode and symlink denial; no host access)')
+    print('UPDATE_GENERATION_STATUS_SELF_TEST=PASS (read-only query shape, runtime parent/allocation/checkpoint scope, bounded sample, bound web and Runner dispatch; mocked PostgreSQL and SSH)')
 
 
 
@@ -1488,7 +1651,7 @@ function fixture(negative){
 
 
 
-def ingress_status_local(m):
+def ingress_status_local(m,capture=False):
     import base64,zlib
     name='zoebuild-web-zoebuild-ingress-signer-1'
     svc=m['SERVICES'][name]
@@ -1498,7 +1661,8 @@ def ingress_status_local(m):
     payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
     bootstrap="import base64,zlib,hashlib,sys;raw=zlib.decompress(base64.b64decode(sys.argv[1]));assert hashlib.sha256(raw).hexdigest()==sys.argv[2];g={'__name__':'ingress_status'};exec(compile(raw,'activation.py','exec'),g);g['ingress_status_host'](sys.argv[3])"
     args=(bootstrap,payload,sha(raw),m['HOSTS']['web'][1])
-    status_ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args))
+    cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args)
+    return status_ssh(m,'web',cmd,**({'capture':True} if capture else {}))
 
 
 def ingress_status_dispatch_selftest():
@@ -1555,6 +1719,27 @@ def live_credit_confirmation_selftest():
     print('LIVE_CREDIT_CONFIRMATION_SELF_TEST=PASS (explicit activation, stage/rollback scope, no host access)')
 
 
+def retention_local(m, mode, extra=None, roles=('web','infra'), *, strict=True):
+    # Web's terminal journal independently authorizes the matching Infra run.
+    # Do not accept Infra's local "opened" as a complete cross-host release.
+    web_accepted=[]
+    for role in ('web','infra'):
+        if role not in roles and not (role=='web' and 'infra' in roles):continue
+        payload={'release':extra or {},'web_accepted':web_accepted}
+        args=(role,json.dumps(m,separators=(',',':')),mode if role in roles else 'proof',json.dumps(payload,separators=(',',':')))
+        cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(retention_source().read_text())+' '+' '.join(shlex.quote(x) for x in args)
+        try:
+            raw=ssh(m,role,cmd,capture=role=='web')
+            if role=='web':
+                markers=[line.split('=',1)[1] for line in raw.decode().splitlines() if line.startswith('RETENTION_WEB_ACCEPTED_RUNS=')]
+                require(len(markers)==1,'RETENTION_WEB_ACCEPTED_RECEIPT')
+                web_accepted=json.loads(markers[0]);require(isinstance(web_accepted,list) and all(isinstance(i,str) and re.fullmatch('[a-f0-9]{64}',i) for i in web_accepted),'RETENTION_WEB_ACCEPTED_SCOPE')
+        except (RuntimeError,OSError,ValueError,subprocess.SubprocessError) as e:
+            if strict:raise
+            print('IMAGE_RETENTION_DEFERRED='+role+':'+type(e).__name__,flush=True)
+            if role=='web':break
+
+
 def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_plan_sha=None,infra_plan_sha=None,confirm_maintenance=False,accept_no_auto_rollback=False,release_sha=None,app_image=None,runner_image=None,web_stage_sha=None,infra_stage_sha=None,web_prepare_sha=None,infra_prepare_sha=None,coordinator_sha=None,detach=False,wait_timeout=3900,media_secret_file=None,runtime_run_id=None,media_secret_kind="r2",migration_plan=None,generation_project_id=None,runtime_policy=None,hosting_plan=None,confirm_live_credit_funding=False,confirm_custom_domains=False):
     require_live_credit_confirmation(action,runtime_policy,confirm_live_credit_funding)
     require_custom_domain_confirmation(action,runtime_policy,confirm_custom_domains)
@@ -1572,10 +1757,15 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         elif action=='update-generation-status':generation_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,generation_project_id)
         elif action=='update-executor-status':executor_status_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha)
         elif action=='update-bind':app.stage_local(sys.modules[__name__],m,release_sha,app_image,runner_image,prepare_pins=pins,migrations=migration_plan,policy=runtime_policy,hosting=hosting_plan)
-        elif action=='update-wait':routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,wait_timeout)
+        elif action=='update-wait':
+            cfg=app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan)
+            if routine_wait_local(m,cfg,pins,coordinator_sha,wait_timeout)=='deployed':retention_local(m,'apply',cfg,strict=False)
         else:
             act.routine_peer_local(sys.modules[__name__],m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,{'update-peer-status':'status','update-peer-revoke':'revoke','update-activate':'activate','update-status':'transaction-status','update-rollback':'rollback'}[action])
-            if action in ('update-activate','update-rollback') and not detach:routine_wait_local(m,app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan),pins,coordinator_sha,wait_timeout,'deploy' if action=='update-activate' else 'rollback')
+            if action in ('update-activate','update-rollback') and not detach:
+                cfg=app.stage_arguments(release_sha,app_image,runner_image,migration_plan,runtime_policy,hosting_plan)
+                outcome=routine_wait_local(m,cfg,pins,coordinator_sha,wait_timeout,'deploy' if action=='update-activate' else 'rollback')
+                if action=='update-activate' and outcome=='deployed':retention_local(m,'apply',cfg,strict=False)
         return
     if action in ('update-stage','update-prepare'):
         import application_update
@@ -1611,9 +1801,7 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         receipt=read(r);require(receipt['release']==m['SHA'] and receipt['manifest_sha256']==sha(mpath.read_bytes()),'PREPARED_RECEIPT_IDENTITY')
         coordinator_peer.local(sys.modules[__name__],m,receipt,run_id(web_plan_sha or ''),run_id(infra_plan_sha or ''),action);return
     if action=='cleanup':
-        require(dry_run,'IMAGE_CLEANUP_BLOCKED_UNTIL_ACCEPTED_ACTIVATION_JOURNAL')
-        for role in ('web','infra'):
-            ssh(m,role,'sudo /usr/bin/python3 -B -c '+shlex.quote(retention_source().read_text())+' '+role+' '+shlex.quote(json.dumps(m)))
+        retention_local(m,'plan' if dry_run else 'apply',m['IMAGES'])
         return
     if action=='ingress-status':
         ingress_status_local(m);return
@@ -1680,7 +1868,7 @@ def selftest():
     import pre_migration_recovery, application_update, application_update_activation, routine_forward_recovery
     import migration_key_configuration, initial_journal_migration, baseline_inventory
     import v1_release_plan
-    v1_release_plan.selftest();baseline_inventory.selftest();ingress_status_dispatch_selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
+    v1_release_plan.selftest();baseline_inventory.selftest();ingress_status_dispatch_selftest();ingress_auto_review_selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
     initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();bound_diagnostic_package_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();routine_forward_recovery.selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
     m=manifest(HERE/'release-v1.json');c.configure(m);c.selftest();c.profile_self_test();catalog.selftest();subprocess.run([sys.executable,'-B',str(retention_source()),'--self-test'],check=True)
     with tempfile.TemporaryDirectory() as work:
@@ -1723,20 +1911,239 @@ def selftest():
         finally:globals()['inspect_remote']=probe
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
+def ingress_review_marker(raw,key):
+    require(isinstance(raw,bytes),'INGRESS_AUTO_REVIEW_CAPTURE')
+    rows=[line[len(key)+1:] for line in raw.decode().splitlines() if line.startswith(key+'=')]
+    require(len(rows)==1,'INGRESS_AUTO_REVIEW_MARKER:'+key)
+    return json.loads(rows[0])
+
+
+def ingress_review_database_local(m,expected):
+    import inspect,application_update as app,activation as a
+    # Same immutable source functions as the remote locked pre-retirement recheck.
+    source='import re,json,hashlib,collections,sys\n'+ '\n'.join(f'{k}={getattr(app,k)!r}' for k in ('INGRESS_REVIEW_COUNTS','INGRESS_REVIEW_WORKLOADS'))+"\nHEX=re.compile(r'[a-f0-9]{64}')\n"
+    source+='\n'.join(inspect.getsource(f) for f in (app.need,app.sha,app.canonical,app.ingress_review_database_snapshot,app.ingress_review_database_proof,a.ledger_compare))
+    source+="\nraw=ingress_review_database_snapshot(*sys.argv[1:4]);ledger_compare(json.loads(sys.argv[4]),raw['ledger'],[]);print('INGRESS_AUTO_REVIEW_DATABASE='+json.dumps(ingress_review_database_proof(raw),sort_keys=True),flush=True)\n"
+    args=(source,m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],app.ingress_review_sql(),json.dumps(expected,separators=(',',':')))
+    command='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(x) for x in args)
+    require(len(command.encode())<120000,'INGRESS_AUTO_REVIEW_TRANSPORT_SIZE')
+    return ingress_review_marker(status_ssh(m,'web',command,capture=True),'INGRESS_AUTO_REVIEW_DATABASE')
+
+
+def ingress_review_request(m,cfg,stage,baseline,reviewer,d):
+    import application_update as app,v1_release_plan
+    root=HERE.parents[4]
+    require(app.REV.fullmatch(baseline) and not subprocess.check_output(['git','status','--porcelain'],cwd=root),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
+    subprocess.run(['git','merge-base','--is-ancestor',baseline,cfg['release']],cwd=root,check=True)
+    subprocess.run(['git','merge-base','--is-ancestor',cfg['release'],'HEAD'],cwd=root,check=True)
+    expected=app.git_migration_inventory(root,baseline)
+    require(bool(expected),'INGRESS_AUTO_REVIEW_BASELINE_INVENTORY')
+    # Existing live planner checks the exact baseline app containers and DB ledger.
+    live=v1_release_plan.live_review(sys.modules[__name__],m,baseline,expected,[])
+    proof=ingress_review_database_local(m,expected)
+    require(live['workloads']==proof['workloads'] and live['ledger']=={'applied':proof['database']['applied'],'pending':[]},'INGRESS_AUTO_REVIEW_LIVE_SNAPSHOT_DRIFT')
+    raw=ingress_status_local(m,capture=True)
+    upstream={k:ingress_review_marker(raw,marker) for k,marker in [('admission','INGRESS_ADMISSION_STATUS'),('diagnostics','INGRESS_TRANSPORT_DIAGNOSTICS'),('history','INGRESS_HISTORICAL_RETIREMENTS')]}
+    a=upstream['admission'];e={'schema':1,'stage_sha256':stage,'baseline_revision':baseline,'observed_at':now(),'upstream':upstream,'database_proof':proof,'historical_outcome':'unknown','external_provider_outcomes_verified':False}
+    review={'schema':1,'container_id':a['container_id'],'image_id':a['image_id'],'restart_count':a['restart_count'],'incident_reference':'ZB-INGRESS-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8],'reviewed_by':reviewer,'disposition':'retire-transport-only-preserve-unknown-no-replay','historical_outcome':'unknown','authority_evidence':app.ingress_review_references(e)}
+    request={'stage_sha256':stage,'review':review,'auto_evidence':e}
+    # Retain evidence even if validation/approval fails. Never save an approved
+    # review document before the explicit operator decision.
+    atomic(d/'evidence.json',e)
+    with (d/'evidence.sha256').open('x') as f:f.write(sha((d/'evidence.json').read_bytes())+'  evidence.json\n')
+    print('INGRESS_AUTO_REVIEW_SUMMARY='+json.dumps({'incident':review['incident_reference'],'reviewer':reviewer,'historical_outcome':'unknown','external_provider_outcomes_verified':False,'local_ledger':proof,'blockers':app.ingress_review_blockers(proof)},sort_keys=True),flush=True)
+    app.validate_ingress_retirement(cfg,request)
+    return request
+
+
+def ingress_review_confirm(request,d):
+    import application_update as app
+    print('Local snapshots do not establish historical Stripe, AI, R2 or other provider outcomes. No external outcome is verified; no request replay, payment change or data mutation is authorized. Do not approve if unresolved operations make transport retirement unsafe. The signer may be briefly unavailable; no automatic rollback is authorized.',flush=True)
+    with open('/dev/tty','r') as inp,open('/dev/tty','w') as out:
+        out.write('Type RETIRE-TRANSPORT-ONLY to approve the collected transport-only review: ');out.flush();decision=inp.readline().strip()
+    require(decision=='RETIRE-TRANSPORT-ONLY','INGRESS_RETIREMENT_NOT_AUTHORIZED')
+    app.validate_auto_ingress_evidence(request)
+    require(read(d/'evidence.json')==request['auto_evidence'] and (d/'evidence.sha256').read_text()==sha((d/'evidence.json').read_bytes())+'  evidence.json\n','INGRESS_AUTO_REVIEW_LOCAL_EVIDENCE_DRIFT')
+    atomic(d/'approved-request.json',request)
+    pins={name:sha((d/name).read_bytes()) for name in ('evidence.json','approved-request.json')}
+    with (d/'manifest.sha256').open('x') as f:
+        for name,pin in sorted(pins.items()):f.write(pin+'  '+name+'\n')
+    print('INGRESS_AUTO_REVIEW_APPROVED=YES',flush=True)
+
+
+def fly_retention_selftest():
+    from unittest.mock import Mock,patch
+    import application_update as app,application_update_activation as act
+    counts=dict.fromkeys(act.COUNTS,0);counts['inflight_fly']=1
+    doc={'evidence':{'fly_retained_sample':1}}
+    co=Mock();co.WORKLOAD_SQL='SELECT NULL'
+    co.admin.return_value=json.dumps({'sample':counts,'fly_retained':1})
+    assert act.routine_workload_idle(co,doc)
+    sql=co.admin.call_args.args[0]
+    assert 'READ ONLY' in sql and app.FLY_RETAINED_COUNT_SQL in sql and sql.endswith('ROLLBACK;')
+    assert "r.config->'leaseUntil'='0'::jsonb" in sql and "r.config->>'phase'='machine-pending'" in sql
+    assert 'BuildSecret' in sql and 'providerRef' in sql and 'retirementPhase' in sql
+    # No retention for active/invalid Fly journals; every other busy counter stays strict.
+    for retained in (0,):
+        co.admin.return_value=json.dumps({'sample':counts,'fly_retained':retained})
+        assert not act.routine_workload_idle(co,doc)
+    for key in act.COUNTS-{'inflight_fly','checkpoints'}:
+        co.admin.return_value=json.dumps({'sample':dict(counts,**{key:1}),'fly_retained':1})
+        assert not act.routine_workload_idle(co,doc)
+    for bad in (-1,2,True,'1',None):
+        co.admin.return_value=json.dumps({'sample':counts,'fly_retained':bad})
+        try:act.routine_workload_idle(co,doc)
+        except RuntimeError:pass
+        else:raise AssertionError('invalid retention count')
+    co.workloads.return_value=counts
+    assert not act.routine_workload_idle(co,{'evidence':{}}) # historical receipts remain strict
+    # A periodic observation lease may coincide with a guard sample. Wait
+    # only on Fly-only busy snapshots, and still require strict idle afterward.
+    busy=json.dumps({'sample':counts,'fly_retained':0})
+    quiet=json.dumps({'sample':counts,'fly_retained':1})
+    co.admin.reset_mock();co.admin.side_effect=[busy,quiet]
+    with patch.object(act.time,'sleep') as sleep:
+        act.routine_wait_fly_observation(co,doc,False,'fixture-busy')
+        assert co.admin.call_count==2 and sleep.call_count==1
+    def rejected_wait(d):
+        try:act.routine_wait_fly_observation(co,d,False,'fixture-busy')
+        except RuntimeError as e:assert str(e)=='fixture-busy'
+        else:raise AssertionError('busy guard opened')
+    co.admin.side_effect=None
+    co.admin.return_value=json.dumps({'sample':dict(counts,running_runs=1),'fly_retained':0})
+    with patch.object(act.time,'sleep') as sleep:
+        rejected_wait(doc);assert not sleep.called
+    co.admin.return_value=busy
+    with patch.object(act.time,'monotonic',side_effect=[0,21]),patch.object(act.time,'sleep') as sleep:
+        rejected_wait(doc);assert not sleep.called
+    rejected_wait({'evidence':{}})
+    cp={'count':8,'fingerprint':'a'*32};fly={'count':1,'fingerprint':'b'*64}
+    co.admin.return_value=json.dumps(fly)
+    with patch.object(act,'checkpoint',return_value=cp):
+        before=act.routine_checkpoint(co,doc)
+        assert before==dict(cp,fly=fly)
+        co.admin.return_value=json.dumps(dict(fly,fingerprint='c'*64))
+        assert act.routine_checkpoint(co,doc)!=before
+        assert act.routine_checkpoint(co,{'evidence':{}})==cp
+    proof={'workloads':counts,**{area:dict.fromkeys(keys,0) for area,keys in app.INGRESS_REVIEW_COUNTS.items()}}
+    assert app.ingress_review_blockers(proof)=={'inflight_fly':1}
+    proof['fly']['retained_machine_pending']=1
+    assert not app.ingress_review_blockers(proof)
+    proof['payments']['checkout_without_session']=1
+    assert app.ingress_review_blockers(proof)=={'checkout_without_session':1}
+    print('ROUTINE_FLY_RETENTION_SELF_TEST=PASS (same snapshot, lease/receipt predicate, other work blockers, legacy strictness, journal fingerprint drift; mocked DB)')
+
+
+def ingress_auto_review_selftest():
+    fly_retention_selftest()
+    import application_update as app,unittest.mock as mock
+    from copy import deepcopy
+    proof={'database':{'ledger_sha256':'1'*64,'applied':1},'workloads':dict.fromkeys(app.INGRESS_REVIEW_WORKLOADS,0),**{k:dict.fromkeys(v,0) for k,v in app.INGRESS_REVIEW_COUNTS.items()}}
+    a={'container_id':'a'*64,'image_id':'sha256:'+'b'*64,'restart_count':0,'enrolled':True,'admission':{'status':'open','inFlight':1,'uncertain':True,'drained':False},'prepare_gate_ready':False}
+    d={'container_id':a['container_id'],'image_id':a['image_id'],'historical_outcome':'unknown','retirement_authorized':False,'samples':[{'fd_set_stable':True,'admission_before':a['admission'],'admission_after':a['admission']} for _ in range(3)]}
+    e={'schema':1,'stage_sha256':'c'*64,'baseline_revision':'d'*40,'observed_at':now(),'upstream':{'admission':a,'diagnostics':d,'history':[]},'database_proof':proof,'historical_outcome':'unknown','external_provider_outcomes_verified':False}
+    r={'schema':1,'container_id':a['container_id'],'image_id':a['image_id'],'restart_count':0,'incident_reference':'fixture-incident','reviewed_by':'fixture-admin','historical_outcome':'unknown','disposition':'retire-transport-only-preserve-unknown-no-replay','authority_evidence':app.ingress_review_references(e)}
+    request={'stage_sha256':e['stage_sha256'],'review':r,'auto_evidence':e}
+    assert app.validate_auto_ingress_evidence(request)==e
+    assert ingress_review_marker(b'X=1\n','X')==1
+    def rejected(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('unsafe review accepted')
+    for marker in (b'X=1\nX=2\n',b'Y=1\n'):rejected(lambda:ingress_review_marker(marker,'X'))
+    for area,k in [('workloads','running_runs'),('payments','checkout_without_session'),('payments','builder_subscription_webhooks_unprocessed'),('uploads','managed_uncommitted'),('uploads','multipart_active'),('provider','held_reservations')]:
+        bad=deepcopy(request);bad['auto_evidence']['database_proof'][area][k]=1;bad['review']['authority_evidence']=app.ingress_review_references(bad['auto_evidence']);rejected(lambda:app.validate_auto_ingress_evidence(bad))
+    for field,value in [('external_provider_outcomes_verified',True),('observed_at','2000-01-01T00:00:00+00:00')]:
+        bad=deepcopy(request);bad['auto_evidence'][field]=value;bad['review']['authority_evidence']=app.ingress_review_references(bad['auto_evidence']);rejected(lambda:app.validate_auto_ingress_evidence(bad))
+    bad=deepcopy(request);bad['review']['authority_evidence']['payments']='fake-ref';rejected(lambda:app.validate_auto_ingress_evidence(bad))
+    sql=app.ingress_review_sql();assert sql.startswith('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;') and sql.endswith('ROLLBACK;')
+    snapshot={'ledger':[{'name':'migration_1','sha':'1'*64,'state':'applied'}],**{k:v for k,v in proof.items() if k!='database'}}
+    assert app.ingress_review_database_proof(snapshot)['database']['applied']==1
+    bad=deepcopy(snapshot);bad['uploads'].pop('multipart_active');rejected(lambda:app.ingress_review_database_proof(bad))
+    # Verify exact command source is executable and uses the existing status transport.
+    with mock.patch(__name__+'.status_ssh',return_value=('INGRESS_AUTO_REVIEW_DATABASE='+json.dumps(proof)).encode()) as dispatch:
+        assert ingress_review_database_local(manifest(HERE/'release-v1.json'),{'migration_1':'1'*64})==proof
+        words=shlex.split(dispatch.call_args.args[2]);compile(words[5],'<review>','exec');assert dispatch.call_args.kwargs=={'capture':True}
+        sql_lines=[json.dumps({'db':'zoeskoul','major':17,'system_id':words[7],'primary':True}),'on',json.dumps(snapshot['ledger']),*(json.dumps(snapshot[k]) for k in ('workloads',*app.INGRESS_REVIEW_COUNTS))]
+        with mock.patch('os.geteuid',return_value=0),mock.patch('socket.gethostname',return_value=words[6]),mock.patch('subprocess.check_output',return_value='\n'.join(sql_lines)),mock.patch.object(sys,'argv',['-c',*words[6:]]),contextlib.redirect_stdout(io.StringIO()) as captured:
+            exec(compile(words[5],'<review>','exec'),{})
+        assert ingress_review_marker(captured.getvalue().encode(),'INGRESS_AUTO_REVIEW_DATABASE')==app.ingress_review_database_proof(snapshot)
+    with tempfile.TemporaryDirectory() as tmp:
+        path=P(tmp);atomic(path/'evidence.json',e);(path/'evidence.sha256').write_text(sha((path/'evidence.json').read_bytes())+'  evidence.json\n')
+        with mock.patch('builtins.open',side_effect=lambda name,*args,**kw:io.StringIO('NO\n') if name=='/dev/tty' else __import__('io').open(name,*args,**kw)):
+            rejected(lambda:ingress_review_confirm(request,path))
+        assert not (path/'approved-request.json').exists()
+        with mock.patch('builtins.open',side_effect=lambda name,*args,**kw:io.StringIO('RETIRE-TRANSPORT-ONLY\n') if name=='/dev/tty' else __import__('io').open(name,*args,**kw)):
+            ingress_review_confirm(request,path)
+        assert read(path/'approved-request.json')==request and (path/'manifest.sha256').is_file()
+    print('INGRESS_AUTO_REVIEW_SELF_TEST=PASS (read-only source, exact counts, blockers, hash/expiry, single approval and denial; mocked hosts)')
+
+
 def main():
     if sys.argv[1:2]==['ingress-retire']:
         import application_update as app
         parser=argparse.ArgumentParser(prog='deploy.sh ingress-retire')
-        parser.add_argument('manifest',type=P);parser.add_argument('--release-sha',required=True);parser.add_argument('--app-image',required=True);parser.add_argument('--runtime-policy',required=True,type=P);parser.add_argument('--migration-plan',type=P);parser.add_argument('--web-stage-sha',required=True);parser.add_argument('--review-file',required=True,type=P);parser.add_argument('--confirm-historical-transport-retirement',action='store_true');parser.add_argument('--accept-no-auto-rollback',action='store_true')
-        n=parser.parse_args(sys.argv[2:]);require(n.confirm_historical_transport_retirement and n.accept_no_auto_rollback,'INGRESS_RETIREMENT_EXPLICIT_APPROVAL_REQUIRED')
+        parser.add_argument('manifest',type=P);parser.add_argument('--release-sha',required=True);parser.add_argument('--app-image',required=True);parser.add_argument('--runtime-policy',required=True,type=P);parser.add_argument('--migration-plan',type=P);parser.add_argument('--web-stage-sha',required=True);group=parser.add_mutually_exclusive_group(required=True);group.add_argument('--review-file',type=P);group.add_argument('--auto-review',action='store_true');parser.add_argument('--baseline-revision');parser.add_argument('--reviewer');parser.add_argument('--review-only',action='store_true');parser.add_argument('--confirm-historical-transport-retirement',action='store_true');parser.add_argument('--accept-no-auto-rollback',action='store_true')
+        n=parser.parse_args(sys.argv[2:]);require((n.auto_review and n.baseline_revision is not None) or (not n.auto_review and n.baseline_revision is None and n.reviewer is None and not n.review_only),'INGRESS_AUTO_REVIEW_ARGUMENT_SCOPE');require((n.review_only and not n.confirm_historical_transport_retirement and not n.accept_no_auto_rollback) or (not n.review_only and n.confirm_historical_transport_retirement and n.accept_no_auto_rollback),'INGRESS_RETIREMENT_EXPLICIT_APPROVAL_REQUIRED')
         def document(path,limit):
             require(path.is_file() and not path.is_symlink() and path.stat().st_size<=limit,'INGRESS_RETIREMENT_INPUT_FILE');return read(path)
         policy=document(n.runtime_policy,4096);migration=document(n.migration_plan,65536) if n.migration_plan else None
-        cfg=app.stage_arguments(n.release_sha,n.app_image,None,migration,policy);request={'stage_sha256':n.web_stage_sha,'review':document(n.review_file,8192)};app.validate_ingress_retirement(cfg,request)
-        app.stage_local(sys.modules[__name__],manifest(n.manifest.resolve()),n.release_sha,n.app_image,None,migrations=migration,policy=policy,retirement=request);return
+        cfg=app.stage_arguments(n.release_sha,n.app_image,None,migration,policy);m=manifest(n.manifest.resolve())
+        if n.auto_review:
+            import getpass
+            require(app.HEX.fullmatch(n.web_stage_sha) and set(policy)=={'ingress_signer_image'},'INGRESS_AUTO_REVIEW_SCOPE')
+            reviewer=n.reviewer or getpass.getuser()
+            parent=P.home()/'.local/state/zoebuild-deploy/ingress-reviews';parent.mkdir(parents=True,mode=0o700,exist_ok=True)
+            d=P(tempfile.mkdtemp(prefix='review-',dir=parent));print('INGRESS_AUTO_REVIEW_EVIDENCE_DIRECTORY='+str(d),flush=True)
+            request=ingress_review_request(m,cfg,n.web_stage_sha,n.baseline_revision,reviewer,d)
+            if n.review_only:print('INGRESS_AUTO_REVIEW_ONLY=PASS PRODUCTION_MUTATED=NO',flush=True);return
+            ingress_review_confirm(request,d)
+        else:request={'stage_sha256':n.web_stage_sha,'review':document(n.review_file,8192)}
+        app.validate_ingress_retirement(cfg,request)
+        try:app.stage_local(sys.modules[__name__],m,n.release_sha,n.app_image,None,migrations=migration,policy=policy,retirement=request)
+        except Exception:
+            if n.auto_review:
+                print('INGRESS_AUTO_REVIEW_RETIREMENT_NOT_CONFIRMED=YES NO_AUTOMATIC_RETRY=YES',flush=True)
+                with contextlib.suppress(Exception):ingress_status_local(m)
+            raise
+        if n.auto_review:ingress_status_local(m)
+        return
     if sys.argv[1:2]==['v1-release-plan']:
         import v1_release_plan
         v1_release_plan.main(sys.modules[__name__],sys.argv[2:]);return
+    if sys.argv[1:2]==['legacy-subscription-review']:
+        parser=argparse.ArgumentParser(prog='deploy.sh legacy-subscription-review')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--email',required=True)
+        n=parser.parse_args(sys.argv[2:]);catalog.billing_account_sql(n.email)
+        m=manifest(n.manifest.resolve());args=('legacy-subscription-review',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.email)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
+    if sys.argv[1:2]==['billing-account-status']:
+        parser=argparse.ArgumentParser(prog='deploy.sh billing-account-status')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--email',required=True)
+        n=parser.parse_args(sys.argv[2:]);catalog.billing_account_sql(n.email)
+        m=manifest(n.manifest.resolve());args=('billing-account-status',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.email)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
+    if sys.argv[1:2]==['credit-price-discovery']:
+        parser=argparse.ArgumentParser(prog='deploy.sh credit-price-discovery')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--product',default='')
+        parser.add_argument('--self-test',action='store_true')
+        n=parser.parse_args(sys.argv[2:])
+        require(not n.product or re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',n.product),'CREDIT_REVIEW_PRODUCT_FORMAT')
+        if n.self_test:
+            require(not n.product,'CREDIT_DISCOVERY_SELF_TEST_SCOPE')
+            catalog.credit_price_discovery_selftest();return
+        m=manifest(n.manifest.resolve());args=('credit-price-discovery',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.product)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
+    if sys.argv[1:2]==['credit-funding-preflight']:
+        parser=argparse.ArgumentParser(prog='deploy.sh credit-funding-preflight')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--product',required=True)
+        n=parser.parse_args(sys.argv[2:]);require(re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',n.product),'LIVE_CREDIT_PRODUCT_FORMAT')
+        m=manifest(n.manifest.resolve());args=('credit-funding-preflight',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.product)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
     if sys.argv[1:2]==['credit-price-review']:
         parser=argparse.ArgumentParser(prog='deploy.sh credit-price-review')
         parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
@@ -1811,7 +2218,7 @@ def main():
     elif n.action=='ingress-status-self-test':
         require(not n.args,'INGRESS_STATUS_SELF_TEST_ARGUMENT_SCOPE')
         import activation
-        activation.ingress_selftest();activation.ingress_status_selftest();ingress_status_dispatch_selftest()
+        activation.ingress_selftest();activation.ingress_status_selftest();ingress_status_dispatch_selftest();ingress_auto_review_selftest()
     elif n.action=='ingress-status':
         require(len(n.args)==1,'INGRESS_STATUS_MANIFEST_REQUIRED')
         local(n.action,P(n.args[0]).resolve())

@@ -1340,9 +1340,26 @@ model Subscription {
 
   @@index([userId])
   @@index([stripeCustomerId])
+  legacyHistoryReview PlatformSubscriptionHistoryReview?
+
   @@index([userId, billingProduct])
   @@index([status])
 }
+
+// Operator-reviewed history, not a billing product or an entitlement.
+model PlatformSubscriptionHistoryReview {
+  subscriptionId String @id
+  ownerId String
+  historicalCustomerId String
+  reviewedCurrentCustomerId String
+  reviewedPriceId String?
+  subscriptionUpdatedAt DateTime
+  reviewedAt DateTime @default(now())
+  reviewedBy String
+  evidenceReference String
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+}
+
 
 model BillingPromotionCampaign {
   id                   String                         @id @default(cuid())

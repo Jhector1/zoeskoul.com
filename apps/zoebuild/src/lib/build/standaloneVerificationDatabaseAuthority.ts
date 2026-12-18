@@ -3,6 +3,7 @@ import "server-only";
 import {configuredStandaloneDatabaseTransport} from "./standaloneDatabaseTransport";
 import {assertIndependentRuntimePrivileges} from "@zoeskoul/db";
 import {isDeepStrictEqual} from "node:util";
+import type {RuntimeRunScope} from "./standaloneVerificationRuntimeJournal";
 import type {ExistingDataCopyPlan} from "./standaloneExistingDataVerification";
 import { timingSafeEqual } from "node:crypto";
 import { prisma } from "@zoeskoul/platform-server/prisma";
@@ -49,16 +50,21 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
  const runtimeEnabled=()=>standaloneVerificationDatabaseAllowed(input,env);
  try{
   const admin=configuredStandaloneDatabaseAdmin(env),secret=env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET!;
+  const awaitPublicationPlan=async(scope:VerificationDatabaseScope)=>(await import("./hostedPublicationDatabasePlan")).readHostedPublicationDatabasePlan(prisma,scope);
   const readBinding=async()=>{
    if(!standaloneVerificationDatabaseAllowed(input,env)||(runtime&&!runtimeEnabled()))return null;
    const platformIdentity=resolveAuthorityPlatformIdentity(env);if(!platformIdentity)return null;
    const [identity]=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()=${platformIdentity.database} AND current_schema()='public' AND inet_server_port()=${platformIdentity.port} AND (${platformIdentity.role}::text IS NULL OR (current_user::text=${platformIdentity.role}::text AND current_setting('server_version_num')::integer>=170000 AND current_setting('server_version_num')::integer<180000)) AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${admin.fence.platformSystemId} FROM pg_control_system()) AND (SELECT count(*)=2 FROM "_prisma_migrations" WHERE migration_name IN ('20261204200000_zoebuild_independent_database_journal','20261205010000_zoebuild_verification_database_journal') AND finished_at IS NOT NULL AND rolled_back_at IS NULL) AS ok`;
    if(identity?.ok!==true)return null;
-   const project=await prisma.buildProject.findFirst({where:{id:input.projectId,stackId:"tanstack-start-v1",status:"draft",codeProject:{visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:input.sourceVersion}},select:{codeProject:{select:{ownerId:true}},resources:{where:{type:"database",provider:PROVIDER,config:{path:["environment"],equals:"verification"},AND:[{config:{path:["attemptId"],equals:input.attemptId}}]},select:{id:true,status:true,providerRef:true,secretRef:true,config:true}}}});
+   const project=await prisma.buildProject.findFirst({where:{id:input.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{visibility:"private",scopeKind:"personal",archivedAt:null,currentVersion:input.sourceVersion}},select:{status:true,codeProject:{select:{ownerId:true}},resources:{where:{type:"database",provider:PROVIDER,config:{path:["environment"],equals:"verification"},AND:[{config:{path:["attemptId"],equals:input.attemptId}}]},select:{id:true,status:true,providerRef:true,secretRef:true,config:true}}}});
    if(!project||!equal(input.actorKey,await requireRunnerActorKey(project.codeProject.ownerId))||project.resources.length!==1||!standaloneVerificationDatabaseAllowed(input,env)||(runtime&&!runtimeEnabled()))return null;
    const row=project.resources[0]!,c=row.config;
    if(row.status!=="ready"||typeof row.providerRef!=="string"||!/^[a-f0-9]{32}$/.test(row.providerRef)||typeof row.secretRef!=="string"||!row.secretRef.startsWith("zoebuild-secret:v1:")||!c||typeof c!=="object"||Array.isArray(c)||c.schemaVersion!==1||c.environment!=="verification"||c.ownerId!==project.codeProject.ownerId||c.clusterSystemId!==admin.fence.applicationSystemId||c.allocationId!==row.providerRef||c.attemptId!==input.attemptId||c.snapshotSha256!==input.snapshotSha256||c.sourceVersion!==input.sourceVersion||typeof c.expiresAtMs!=="number"||!Number.isSafeInteger(c.expiresAtMs)||c.expiresAtMs<=Date.now()||typeof c.database!=="string"||!/^zb_[a-f0-9]{40}$/.test(c.database)||typeof c.migrationSecretRef!=="string"||!c.migrationSecretRef.startsWith("zoebuild-secret:v1:")||c.migrationSecretRef===row.secretRef)return null;
    const scope:VerificationDatabaseScope={ownerId:project.codeProject.ownerId,projectId:input.projectId,sourceVersion:input.sourceVersion,attemptId:input.attemptId,snapshotSha256:input.snapshotSha256};
+   const publication="publicationOperationId" in c;
+   if(publication&&(scope.sourceVersion<1||c.publicationOperationId!==scope.attemptId||!("existingDataVerification" in c)||"syntheticBrowserDebug" in c))return null;
+   if(!publication&&project.status!=="draft")return null;
+   const activeForScope=()=>publication?(awaitPublicationPlan(scope)):readActiveStandaloneRuntimePlan(prisma,scope,env);
    if(scope.sourceVersion===0){
     if(!await (await import("./initialWorkspaceAuthority")).readActiveInitialWorkspaceExecution(prisma,{ownerId:scope.ownerId,buildProjectId:scope.projectId}))return null;
     // The zero-head candidate must have the exact funded, sealed plan and HMAC
@@ -68,7 +74,7 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
     // A synthetic child is admitted below through its exact rejected parent,
     // sealed checkpoint and live child journal, never the ordinary plan ID.
    }
-   let copyPlan:ExistingDataCopyPlan|null=null;
+   let copyPlan:ExistingDataCopyPlan|null=null,publicationBindingSha256:string|undefined;
    const debug="syntheticBrowserDebug" in c?parseSyntheticDebugMarker(c.syntheticBrowserDebug):null;
    if("syntheticBrowserDebug" in c&&(!debug||"existingDataVerification" in c||!await readSyntheticDebugAdmission(prisma,scope,debug,env)))return null;
    // Never grant ordinary verification credentials or completion for a debug allocation.
@@ -78,14 +84,15 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
    if("existingDataVerification" in c){
     const {parseExistingDataCopyPlan,readExistingDataCopy}=await import("./standaloneExistingDataVerification");
     copyPlan=parseExistingDataCopyPlan(c.existingDataVerification);
-    const active=await readActiveStandaloneRuntimePlan(prisma,scope,env);
-    if(!copyPlan||!active||!await readExistingDataCopy(prisma,scope,row.id,row.providerRef,copyPlan,env)||!isDeepStrictEqual(active,await readActiveStandaloneRuntimePlan(prisma,scope,env)))return null;
+    const active=await activeForScope();
+    if(!copyPlan||!active||(publication&&(!("publicationBindingSha256" in active)||!isDeepStrictEqual(copyPlan,active.copyPlan)))||!await readExistingDataCopy(prisma,scope,row.id,row.providerRef,copyPlan,env)||!isDeepStrictEqual(active,await activeForScope()))return null;
+    if(publication){if(!("publicationBindingSha256" in active)||!/^[a-f0-9]{64}$/.test(active.publicationBindingSha256))return null;publicationBindingSha256=active.publicationBindingSha256;}
    }
-   const fingerprint=verificationMigrationBindingFingerprint(scope,{id:row.id,providerRef:row.providerRef,secretRef:row.secretRef,migrationSecretRef:c.migrationSecretRef,database:c.database,clusterSystemId:c.clusterSystemId,expiresAtMs:c.expiresAtMs},secret,copyPlan??undefined);
-   return {scope,resourceId:row.id,allocationId:row.providerRef,database:c.database,expiresAtMs:c.expiresAtMs,fingerprint,copyPlan,debug};
+   const fingerprint=verificationMigrationBindingFingerprint(scope,{id:row.id,providerRef:row.providerRef,secretRef:row.secretRef,migrationSecretRef:c.migrationSecretRef,database:c.database,clusterSystemId:c.clusterSystemId,expiresAtMs:c.expiresAtMs},secret,copyPlan??undefined,publicationBindingSha256);
+   return {scope,resourceId:row.id,allocationId:row.providerRef,database:c.database,expiresAtMs:c.expiresAtMs,fingerprint,copyPlan,debug,publication};
   };
   const initial=await readBinding();if(!initial)return null;
-  const activeFor=async()=>initial.debug?(await readSyntheticDebugAdmission(prisma,initial.scope,initial.debug,env))?.active??null:readActiveStandaloneRuntimePlan(prisma,initial.scope,env);
+  const activeFor=async()=>initial.publication?awaitPublicationPlan(initial.scope):initial.debug?(await readSyntheticDebugAdmission(prisma,initial.scope,initial.debug,env))?.active??null:readActiveStandaloneRuntimePlan(prisma,initial.scope,env);
   const activePlan=runtime?await activeFor():null;
   const runtimePlan=activePlan?.plan??null;
   if(runtime&&(!runtimePlan||(debugRuntime&&(runtimePlan.commerceRequired||runtimePlan.verificationMode))||((input.action==="runtime-resolve"||input.action==="runtime-debug-resolve")&&runtimePlan.browserSha256!==input.browserSha256)))return null;
@@ -97,13 +104,13 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
    const {pathOf}=await import("@zoeskoul/learner-workspace/ide/fsTree");
    const {expectedStandaloneDevelopmentHistory}=await import("./standaloneDevelopmentSchemaAdmission");
    const saved=await createPrismaBuildProjectReader(prisma,{allowUncommitted:true}).getOwnedBuildProject(initial.scope.ownerId,initial.scope.projectId);
-   if(!saved||saved.buildProjectId!==initial.scope.projectId||saved.sourceVersion!==initial.scope.sourceVersion||saved.status!=="draft"||saved.stackId!=="tanstack-start-v1"||saved.specification?.stackId!=="tanstack-start-v1")return null;
+   if(!saved||saved.buildProjectId!==initial.scope.projectId||saved.sourceVersion!==initial.scope.sourceVersion||(initial.publication?saved.status==="archived":saved.status!=="draft")||saved.stackId!=="tanstack-start-v1"||saved.specification?.stackId!=="tanstack-start-v1")return null;
    const files=saved.workspace.nodes.flatMap(n=>n.kind==="file"&&!n.binary?[{path:pathOf(saved.workspace.nodes,n.id),content:n.content}]:[]);
    const baseline=files.some(f=>f.path.startsWith("prisma/migrations/")&&f.path.endsWith("/migration.sql"))?expectedStandaloneDevelopmentHistory(files):[];
    // The synthetic child runs the full candidate history on an empty DB.
    // Only the immutable, active rejected-parent binding above permits this exception.
    if(!initial.debug&&!isDeepStrictEqual(baseline,initial.copyPlan?.baseline??[]))return null;
-   const current=await readBinding();if(!current||!equal(current.fingerprint,initial.fingerprint)||!isDeepStrictEqual(current.copyPlan,initial.copyPlan))return null;
+   const current=await readBinding();if(!current||current.publication!==initial.publication||!equal(current.fingerprint,initial.fingerprint)||!isDeepStrictEqual(current.copyPlan,initial.copyPlan))return null;
   }
   const runScope={...initial.scope,resourceId:initial.resourceId,bindingFingerprint:initial.fingerprint};
   if(input.action==="admit"){
@@ -112,7 +119,7 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
    return {ok:true as const};
   }
   if(input.action==="complete"){
-   const authorize=async()=>{const current=await readBinding();return !!current&&equal(current.fingerprint,initial.fingerprint)&&isDeepStrictEqual(current.copyPlan,initial.copyPlan);};
+   const authorize=async()=>{const current=await readBinding();return !!current&&current.publication===initial.publication&&equal(current.fingerprint,initial.fingerprint)&&isDeepStrictEqual(current.copyPlan,initial.copyPlan);};
    if(initial.copyPlan){
     const run=await readVerificationMigrationRun(prisma,runScope,"running");
     if(!run||!isDeepStrictEqual(run.history,initial.copyPlan.target))return null;
@@ -128,9 +135,9 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
   // Migration and runtime share the endpoint, but the latter requires the
   // exact running execution and checkpoint in its durable journal identity.
   const runtimeFingerprint=verificationRuntimeBindingFingerprint(initial.fingerprint,runtimePlan,secret);
-  const runtimeRunScope={...runScope,bindingFingerprint:runtimeFingerprint,executionId:activePlan?.executionId??"",checkpointSha256:activePlan?.checkpointSha256??"",operationId:activePlan?.operationId??""};
+  const runtimeRunScope:RuntimeRunScope=activePlan&&"publicationBindingSha256" in activePlan?{...runScope,bindingFingerprint:runtimeFingerprint,publicationBindingSha256:activePlan.publicationBindingSha256,operationId:activePlan.operationId}:{...runScope,bindingFingerprint:runtimeFingerprint,executionId:activePlan?.executionId??"",checkpointSha256:activePlan?.checkpointSha256??"",operationId:activePlan?.operationId??""};
   const commerceCurrent=async(requireRead=false)=>!runtimePlan?.commerceRequired||(await (await import("../commerce/candidateCommerceAuthority")).candidateCommerceGrantCurrent({actorKey:input.actorKey,projectId:input.projectId,sourceVersion:input.sourceVersion,verificationId:input.attemptId,snapshotSha256:input.snapshotSha256},initial.scope.ownerId,requireRead));
-  const runtimeCurrent=async()=>{const current=await readBinding();const plan=await activeFor();return !!current&&equal(current.fingerprint,initial.fingerprint)&&!!activePlan&&!!plan&&isDeepStrictEqual(plan,activePlan)&&!!await readVerificationMigrationRun(prisma,runScope,"succeeded")&&await commerceCurrent();};
+  const runtimeCurrent=async()=>{const current=await readBinding();const plan=await activeFor();return !!current&&current.publication===initial.publication&&equal(current.fingerprint,initial.fingerprint)&&!!activePlan&&!!plan&&isDeepStrictEqual(plan,activePlan)&&!!await readVerificationMigrationRun(prisma,runScope,"succeeded")&&await commerceCurrent();};
   if(runtime){
    if(!await readVerificationMigrationRun(prisma,runScope,"succeeded"))return null;
    if(!runtimePlan)return null;
@@ -159,6 +166,10 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
     if(!await commerceCurrent(true))return null;
     const evidence=runtimePlan.commerceRequired?{...input.evidence,commerceReadVerified:true as const}:input.evidence;
     const readback=await completeVerificationRuntime(prisma,runtimeRunScope,runtimePlan,evidence,admin,initial.database,initial.allocationId,async()=>await runtimeCurrent()&&await commerceCurrent(true));
+    if(initial.publication){
+     if(!await runtimeCurrent()||!("publicationBindingSha256" in runtimeRunScope)||!runtimeRunScope.publicationBindingSha256)return null;
+     return {ok:true as const,readback,publicationExport:{operationId:initial.scope.attemptId,snapshotSha256:initial.scope.snapshotSha256,artifactSha256:evidence.artifactSha256}};
+    }
     return {ok:true as const,readback};
    }
   }
@@ -174,7 +185,7 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
   }else return null;
   const authorize=async(scope:DatabaseScope,purpose:"runtime"|"migration")=>{
    if(purpose!==(runtime?"runtime":"migration")||scope.ownerId!==initial.scope.ownerId||scope.projectId!==initial.scope.projectId||scope.sourceVersion!==initial.scope.sourceVersion||!("attemptId" in scope)||scope.attemptId!==initial.scope.attemptId||!("snapshotSha256" in scope)||scope.snapshotSha256!==initial.scope.snapshotSha256)return false;
-   const current=await readBinding();return !!current&&equal(current.fingerprint,initial.fingerprint)&&!!await readVerificationMigrationRun(prisma,runScope,runtime?"succeeded":"running")&&(!runtime||!!runtimePlan&&await runtimeCurrent()&&await verificationRuntimeRunning(prisma,runtimeRunScope,runtimePlan));
+   const current=await readBinding();return !!current&&current.publication===initial.publication&&equal(current.fingerprint,initial.fingerprint)&&!!await readVerificationMigrationRun(prisma,runScope,runtime?"succeeded":"running")&&(!runtime||!!runtimePlan&&await runtimeCurrent()&&await verificationRuntimeRunning(prisma,runtimeRunScope,runtimePlan));
   };
   const resolver=createStandaloneDatabaseCredentialResolver(prisma);
   const consume=async(credential:Parameters<Parameters<typeof resolver.withRuntimeCredential>[1]>[0])=>{

@@ -5,6 +5,7 @@ import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageRepl
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
 
 import Link from "next/link";
+import {ZoeBuildLogoMark} from "@/components/chrome/ZoeBuildLogoMark";
 import {ZoeBuildSettingsMenu} from "@/components/chrome/ZoeBuildSettingsMenu";
 
 import {
@@ -128,6 +129,7 @@ export default function ProjectBuilderShell(props: {
   initialDeployment?: PublishedDeploymentView | null;
   privateHydrationAllowed?: boolean;
   initialGeneration?:InitialBuildGeneration|null;
+  initialApplicationRequested?:boolean;
   initialHomepageAttemptScope?:string;
   initialReceiptOperation?:string|null;
 }) {
@@ -781,6 +783,7 @@ export default function ProjectBuilderShell(props: {
   const [reviewRecoveryNotice, setReviewRecoveryNotice] = useState<string | null>(null);
   // Discover private server checkpoints, independent of the temporary browser
   // billing journal. Never automatically resume a previously admitted paid run.
+  const [applicationRequested,setApplicationRequested]=useState(props.initialApplicationRequested===true);
   const [savedTaskList,setSavedTaskList]=useState<{projectId:string;sourceVersion:number;tasks:SavedGenerationTask[];executionState?:"idle"|"running"|"stopping";executionId:string|null;continuationRequested:boolean;autoApplyRequested:boolean;stage:"saving"|"recovering-verification"|"waiting-authorization"|"queued"|null;initialGeneration:InitialBuildGeneration|null;initialQueued:boolean;reauthorization:RetainedGenerationTarget|null}|null>(null);
   const [savedTaskId,setSavedTaskId]=useState("");
   const [savedTaskRefresh,setSavedTaskRefresh]=useState(0);
@@ -807,6 +810,9 @@ export default function ProjectBuilderShell(props: {
   const savedExecutionState=savedTaskList?.projectId===props.project.buildProjectId?savedTaskList.executionState:undefined;
   const retainedAuthorization=savedTaskList?.projectId===props.project.buildProjectId&&savedExecutionState==="running"&&savedTaskList.reauthorization?.sourceVersion===previewSourceVersion?savedTaskList.reauthorization:null;
   const retainedInitial=savedTaskList?.projectId===props.project.buildProjectId?savedTaskList.initialGeneration:props.initialGeneration;
+  // This sticky flag is set only by the server's persisted build handoff,
+  // never by chat/standalone media or a queued, unclassified prompt.
+  const showApplicationPanel=previewSourceVersion>0||applicationRequested||savedTasks.length>0;
   const initialPresentation=initialApplicationPresentation({sourceVersion:previewSourceVersion,executionState:savedExecutionState,
     executionStage:savedTaskList?.projectId===props.project.buildProjectId?savedTaskList.stage:null,
     taskPhase:selectedSavedTask?.phase,assistantBusy:assistantChecking});
@@ -875,9 +881,10 @@ export default function ProjectBuilderShell(props: {
     const statusUrl=`/api/build/projects/${encodeURIComponent(projectId)}/assistant/tasks`;
     const consume=async(value:unknown)=>{
       if(controller.signal.aborted||currentChatProjectRef.current!==projectId)return;
-      const payload=value as {ok?:boolean;tasks?:SavedGenerationTask[];sourceVersion?:number;executionState?:"idle"|"running"|"stopping";executionId?:string;executionContinuationRequested?:boolean;executionAutoApplyRequested?:boolean;executionRevision?:string|null;executionStage?:"saving"|"recovering-verification"|"waiting-authorization"|"queued"|null;initialGeneration?:unknown;initialQueued?:boolean;reauthorization?:unknown};
+      const payload=value as {ok?:boolean;tasks?:SavedGenerationTask[];sourceVersion?:number;executionState?:"idle"|"running"|"stopping";executionId?:string;executionContinuationRequested?:boolean;executionAutoApplyRequested?:boolean;executionRevision?:string|null;executionStage?:"saving"|"recovering-verification"|"waiting-authorization"|"queued"|null;initialGeneration?:unknown;initialQueued?:boolean;applicationRequested?:boolean;reauthorization?:unknown};
       if(!payload?.ok||!Array.isArray(payload.tasks)||typeof payload.sourceVersion!=="number"||!Number.isSafeInteger(payload.sourceVersion)||payload.sourceVersion<0||!payload.executionState||!["idle","running","stopping"].includes(payload.executionState))throw Error("Generation status invalid");
       const tasks=payload.tasks;
+      if(payload.applicationRequested===true)setApplicationRequested(true);
       setSavedTaskList({projectId,sourceVersion:payload.sourceVersion,tasks,executionState:payload.executionState,executionId:isZoeOperationUuid(payload.executionId)?payload.executionId:null,continuationRequested:payload.executionContinuationRequested===true,autoApplyRequested:payload.executionAutoApplyRequested===true,stage:payload.executionStage==="saving"?"saving":payload.executionStage==="recovering-verification"?"recovering-verification":payload.executionStage==="queued"?"queued":payload.executionStage==="waiting-authorization"?"waiting-authorization":null,initialGeneration:parseInitialBuildGeneration(payload.initialGeneration),initialQueued:payload.initialQueued===true,reauthorization:payload.executionState==="running"?readRetainedGenerationTarget(payload.reauthorization,payload.executionId,payload.sourceVersion):null});
       const view=taskWatchInput.current;
       setSavedTaskId(prior=>tasks.some(task=>task.id===prior&&task.sourceVersion===view.previewSourceVersion)?prior:preferredSavedGenerationTaskId(tasks,view.previewSourceVersion));
@@ -1708,8 +1715,8 @@ export default function ProjectBuilderShell(props: {
     <div
       ref={chatFrameRef}
       className={`zb-project-frame ${resizeStyles.frame}`}
-      data-zoe-layout={viewportWidth===0?"pending":viewportWidth>=ZOE_CHAT_DESKTOP_MIN_WIDTH?"desktop":"compact"}
-      style={viewportWidth >= ZOE_CHAT_DESKTOP_MIN_WIDTH ? {
+      data-zoe-layout={!showApplicationPanel?"chat":viewportWidth===0?"pending":viewportWidth>=ZOE_CHAT_DESKTOP_MIN_WIDTH?"desktop":"compact"}
+      style={showApplicationPanel && viewportWidth >= ZOE_CHAT_DESKTOP_MIN_WIDTH ? {
         display: "grid",
         gridTemplateColumns: `${effectiveChatWidth}px 8px minmax(0, 1fr)`,
         gridTemplateRows: "minmax(0, 1fr)",
@@ -1748,12 +1755,7 @@ export default function ProjectBuilderShell(props: {
             </svg>
           </Link>
 
-            <div
-              className="zb-project-assistant-avatar"
-              aria-hidden="true"
-            >
-              Z
-            </div>
+            <ZoeBuildLogoMark size={28} />
 
 
             <div>
@@ -1770,7 +1772,7 @@ export default function ProjectBuilderShell(props: {
               </p>
             </div>
           </header>
-          {(props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") ? (
+          {previewSourceVersion>0&&(props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") ? (
             <ProjectRevisionHistory
               buildProjectId={props.project.buildProjectId}
               stackId={props.project.stackId}
@@ -1958,7 +1960,7 @@ export default function ProjectBuilderShell(props: {
                     const draft = chatDraftForTurn(messages, index);
                     if (draft) setMessageDraft(draft);
                   } : undefined}
-                  onOpenHistory={props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1" ? () => {
+                  onOpenHistory={previewSourceVersion>0&&(props.project.stackId === "react-vite-v1" || props.project.stackId === "tanstack-start-v1") ? () => {
                     chatFollowRef.current = false;
                     setHistoryFocusVersion(message.savedVersion!==undefined&&message.savedVersion>0?message.savedVersion:null);
                     setHistoryOpenRequest(value => value + 1);
@@ -2218,6 +2220,7 @@ export default function ProjectBuilderShell(props: {
         </div>
       </aside>
 
+      {showApplicationPanel ? <>
       <div
         className={resizeStyles.grip}
         role="separator"
@@ -2466,6 +2469,7 @@ export default function ProjectBuilderShell(props: {
     </main>
         </div>
       </section>
+      </> : null}
     </div>
     </ProjectPublishingProvider>
   );

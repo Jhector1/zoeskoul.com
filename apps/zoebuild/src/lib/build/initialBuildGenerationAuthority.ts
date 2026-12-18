@@ -95,7 +95,7 @@ export function initialHomepageAttemptScope(ownerId:string):string {
   return `home-${digest(ownerId).slice(0,32)}`;
 }
 /** Find the owner-verified initial receipt and, separately, its still-queued request. */
-export async function readOwnedInitialBuildGeneration(client:Reader & Pick<Prisma.TransactionClient,"codeProject">,scope:{ownerId:string;buildProjectId:string;codeProjectId:string},recoveryClient?:Reader & Pick<Prisma.TransactionClient,"zoeBuildAgentCheckpoint">):Promise<{operationId:string;queued:InitialBuildGeneration|null;retry?:InitialBuildGeneration}|null>{
+export async function readOwnedInitialBuildGeneration(client:Reader & Pick<Prisma.TransactionClient,"codeProject">,scope:{ownerId:string;buildProjectId:string;codeProjectId:string},recoveryClient?:Reader & Pick<Prisma.TransactionClient,"zoeBuildAgentCheckpoint">):Promise<{operationId:string;queued:InitialBuildGeneration|null;retry?:InitialBuildGeneration;applicationRequested?:true}|null>{
   const row=await client.codeProject.findFirst({where:{id:scope.codeProjectId,ownerId:scope.ownerId,archivedAt:null,
     buildProject:{is:{id:scope.buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1"}}},select:{creationRequestKey:true,currentVersion:true}});
   const key=row?.creationRequestKey;
@@ -118,7 +118,7 @@ export async function readOwnedInitialBuildGeneration(client:Reader & Pick<Prism
   const target=isZoeOperationUuid(priorId)&&priorId===priorId.toLowerCase()?priorId:newest;
   const queued=row?.currentVersion===0?await readQueuedInitialBuildGeneration(client,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,operationId:newest}):null;
   const retry=!queued&&row?.currentVersion===0&&recoveryClient?await readRecoverableInitialBuildGeneration(recoveryClient,{ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,operationId:target}):null;
-  return {operationId,queued,...(retry?{retry}:{})};
+  return {operationId,queued,...(retry?{retry}:{}),...(handedOff?{applicationRequested:true as const}:{})};
 }
 
 /** Private read-only fence for independent saved-source dependency bootstrap.

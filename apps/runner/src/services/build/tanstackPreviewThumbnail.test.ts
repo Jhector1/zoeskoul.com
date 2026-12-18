@@ -1,10 +1,13 @@
 import { describe,expect,it,vi } from "vitest";
 import { createHash } from "node:crypto";
 import { THUMBNAIL_SECCOMP_PROFILE } from "./thumbnailSeccompProfile.js";
-vi.mock("../docker/dockerClient.js",()=>({docker:{}}));
+import { EventEmitter } from "node:events";
+import { browserVerificationWindowMs } from "./tanstackBrowserVerificationPolicy.js";
+const rendererDocker=vi.hoisted(()=>({version:vi.fn(),getImage:vi.fn(),createContainer:vi.fn(),modem:{demuxStream:vi.fn()}}));
+vi.mock("../docker/dockerClient.js",()=>({docker:rendererDocker}));
 vi.mock("./sharedPreviewRegistry.js",()=>({sharedFullStackPreviews:{}}));
 vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchTanstackHttpInsideSandbox:vi.fn()}));
-import {parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader} from "./tanstackPreviewThumbnail.js";
+import {parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader,verifyTanstackWorkerBrowser} from "./tanstackPreviewThumbnail.js";
 
 describe("private thumbnail worker boundary",()=>{
   it("requires an exact local image and a credential-free isolated worker",()=>{
@@ -115,7 +118,7 @@ describe("isolated candidate browser protocol",()=>{
     }
   });
   it("accepts bounded resource failure codes without leaking URLs or treating them as success",()=>{
-    for(const code of ["BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE"]){
+    for(const code of ["BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_POLICY_NAVIGATION","BROWSER_POLICY_METHOD","BROWSER_POLICY_ENDPOINT","BROWSER_POLICY_REQUEST_SHAPE","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE"]){
       const protocol=createCandidateBrowserProtocol();protocol('{"kind":"ready"}');protocol('{"kind":"get","path":"","accept":"*/*"}');
       expect(()=>protocol(JSON.stringify({kind:"verification-rejected",code,url:"https://private.invalid"}))).toThrow();
       expect(protocol(JSON.stringify({kind:"verification-rejected",code}))).toEqual({kind:"verification-rejected",code});
@@ -139,7 +142,7 @@ describe("isolated candidate browser protocol",()=>{
     expect(get.mock.calls.map(call=>call[0])).toEqual(["/","/assets/app.js"]);
     await expect(reader.read("api/health","*/*")).rejects.toThrow();
     expect(get).toHaveBeenCalledTimes(2);
-    expect(reader.failureCode()).toBe("BROWSER_REQUEST_POLICY_BLOCKED");
+    expect(reader.failureCode()).toBe("BROWSER_POLICY_ENDPOINT");
     expect(()=>reader.verifyTerminal({kind:"verified"})).toThrow();
   });
   it("refuses arbitrary paths, query strings and corrupted artifact bytes",async()=>{
@@ -245,6 +248,20 @@ it("binds source-free renderer activity to actual plan indices",async()=>{
   for(const line of ["ZOE_BROWSER_STEP=2:running","ZOE_BROWSER_STEP=00:running","ZOE_BROWSER_STEP=0:running:secret","ZOE_BROWSER_STEP=0:passed","application log"]){expect(browserProgressMarker(line,checks)).toBeNull();}
 });
 
+it("classifies denied publication-smoke POST and unplanned GET without calling the runtime",async()=>{
+ const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:0,files:[]} as const;
+ const get=vi.fn(); const stateful=vi.fn();
+ const checks=[{op:"navigate",path:"/"},{op:"assert-route",path:"/"}] as const;
+ const frame={kind:"browser-request",accept:"*/*",cookie:"",bodyBase64:"",contentType:"",method:"GET",path:"login"} as const;
+ const reader=createCandidateBrowserReader(artifact,get,checks,stateful,undefined,true);
+ await expect(reader.statefulRead(frame)).rejects.toThrow();
+ expect(reader.failureCode()).toBe("BROWSER_POLICY_NAVIGATION");
+ const fresh=createCandidateBrowserReader(artifact,get,checks,stateful,undefined,true);
+ await expect(fresh.statefulRead({...frame,path:"_serverFn/"+"a".repeat(64),method:"POST",contentType:"application/json",bodyBase64:Buffer.from("{}").toString("base64")})).rejects.toThrow();
+ expect(fresh.failureCode()).toBe("BROWSER_POLICY_METHOD");
+ expect(stateful).not.toHaveBeenCalled();expect(get).not.toHaveBeenCalled();
+});
+
 it("requires real authorized commerce response before a candidate browser receipt",async()=>{
  const js=Buffer.from("export {};").toString("base64");
  const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"a".repeat(64),totalBytes:10,files:[{path:"client/assets/app.js",encoding:"base64",data:js}]} as const;
@@ -258,4 +275,53 @@ it("requires real authorized commerce response before a candidate browser receip
  expect(commerce).toHaveBeenCalledTimes(1);
  const denied=createCandidateBrowserReader(artifact,get);await denied.read("","*/*");await expect(denied.commerceRead(frame)).rejects.toThrow();
  expect(denied.failureCode()).toBe("BROWSER_REQUEST_POLICY_BLOCKED");
+});
+
+
+describe("candidate renderer policy failure propagation",()=>{
+  it.each(["_serverFn/"+"a".repeat(64)+"?payload=private-fixture", "api/health", "%5FserverFn/"+"b".repeat(64)])("refuses forbidden GET without reporting renderer unavailability: %s",async(path)=>{
+    const image="sha256:"+"a".repeat(64);
+    const arch=Object.getOwnPropertyDescriptor(process,"arch")!;
+    Object.defineProperty(process,"arch",{...arch,value:"x64"});
+    vi.stubEnv("RUNNER_EXECUTION_POOL","zoebuild");
+    vi.stubEnv("ZOEBUILD_PROJECT_THUMBNAILS_ENABLED","true");
+    vi.stubEnv("ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID",image);
+    const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+    try{
+      const js=Buffer.from("export {};").toString("base64");
+      const artifact={type:"node-server-bundle",serverOutputPath:"dist/server",assetsOutputPath:"dist/client",entrypoint:"server.js",sha256:"c".repeat(64),totalBytes:10,files:[{path:"client/assets/app.js",encoding:"base64",data:js}]} as const;
+      const get=vi.fn(async(route:string)=>({status:200,headers:{"content-type":route==="/"?"text/html":"text/javascript"},bodyBase64:route==="/"?Buffer.from("<html/>").toString("base64"):js}));
+      const frames=[{kind:"ready"},{kind:"get",path:"",accept:"*/*"},{kind:"get",path:"assets/app.js",accept:"*/*"},{kind:"get",path,accept:"*/*"}];
+      let stdout:NodeJS.WritableStream;
+      const emitNext=()=>{const frame=frames.shift();if(frame)stdout.write(Buffer.from(JSON.stringify(frame)+"\n"));};
+      const channel=Object.assign(new EventEmitter(),{
+        write:vi.fn((_value:string,callback?: (error?:Error|null)=>void)=>{callback?.(null);setImmediate(emitNext);return true;}),
+        destroy:vi.fn(()=>{}),
+      });
+      const container={id:"synthetic-renderer",attach:vi.fn(async()=>channel),start:vi.fn(async()=>{setImmediate(emitNext);}),inspect:vi.fn(async()=>{throw {statusCode:404};}),remove:vi.fn()};
+      rendererDocker.version.mockResolvedValue({Version:"29.5.3",Arch:"amd64"});
+      rendererDocker.getImage.mockReturnValue({inspect:async()=>({Id:image,Config:{Labels:{"com.zoeskoul.thumbnail-renderer.version":"17"}}})});
+      rendererDocker.createContainer.mockResolvedValue(container);
+      rendererDocker.modem.demuxStream.mockImplementation((_channel:unknown,out:NodeJS.WritableStream)=>{stdout=out;});
+      const created=vi.fn(async(_id:string)=>{}),removed=vi.fn(async()=>{});
+      const result=await verifyTanstackWorkerBrowser({artifact,get,windowMs:browserVerificationWindowMs(0),onContainerCreated:created,onContainerRemoved:removed});
+      expect(result).toEqual({kind:"verification-rejected",code:"BROWSER_POLICY_ENDPOINT"});
+      expect(get.mock.calls.map(call=>call[0])).toEqual(["/","/assets/app.js"]);
+      expect(channel.write).toHaveBeenCalledTimes(3); // handshake and two allowed reads, no forbidden reply
+      expect(channel.destroy).toHaveBeenCalledOnce();
+      expect(container.inspect).toHaveBeenCalledOnce();
+      expect(removed).toHaveBeenCalledOnce();
+      expect(created).toHaveBeenCalledWith("synthetic-renderer");
+      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",{mode:"verification",stage:"renderer-protocol",code:"BROWSER_POLICY_ENDPOINT",dockerStatus:null});
+      expect(JSON.stringify(log.mock.calls)).not.toContain(path);
+    }finally{
+      log.mockRestore();vi.unstubAllEnvs();Object.defineProperty(process,"arch",arch);
+    }
+  });
+  it("retains denial of malformed frames and host-impersonation",()=>{
+    const protocol=createCandidateBrowserProtocol();protocol('{"kind":"ready"}');protocol('{"kind":"get","path":"","accept":"*/*"}');
+    expect(()=>protocol('{"kind":"get","path":"../private","accept":"*/*"}')).toThrow();
+    expect(()=>protocol('{"kind":"verification-rejected","code":"BROWSER_RENDERER_UNAVAILABLE"}')).toThrow();
+    expect(()=>protocol('{"kind":"get","path":"api/private","accept":"*/*"}')).toThrow();
+  });
 });

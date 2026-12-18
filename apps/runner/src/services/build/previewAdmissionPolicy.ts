@@ -1,32 +1,4 @@
-/** Shared Runner admission queue and verified LRU reclamation for TanStack previews.
- * Not a distributed admission controller. Keep one authoritative runner until
- * shared leases and session routing are implemented.
- */
-export type PreviewReclaimCandidate = Readonly<{
-  ownerKey: string;
-  buildProjectId: string;
-  lastActivityAt: number;
-}>;
-
-/** Never steal a recent preview from another actor. An owner's other project
- * may yield immediately, allowing normal project navigation with one slot.
- */
-export function choosePreviewsToReclaim<T extends PreviewReclaimCandidate>(
-  previews: readonly T[], actorKey: string, projectId: string,
-  now: number, crossActorIdleMs: number,
-): T[] {
-  if (!Number.isFinite(now) || !Number.isFinite(crossActorIdleMs) || crossActorIdleMs < 0)
-    throw new Error("Invalid preview reclamation clock.");
-  return previews.filter(preview =>
-    !(preview.ownerKey === actorKey && preview.buildProjectId === projectId) &&
-    (preview.ownerKey === actorKey ||
-      (Number.isFinite(preview.lastActivityAt) && now - preview.lastActivityAt >= crossActorIdleMs)),
-  ).sort((a, b) => {
-    const aOwn = a.ownerKey === actorKey ? 0 : 1;
-    const bOwn = b.ownerKey === actorKey ? 0 : 1;
-    return aOwn - bOwn || a.lastActivityAt - b.lastActivityAt;
-  });
-}
+import { ZoeBuildPreviewCapacityError } from "./zoeBuildPreviewCapacity.js";
 
 /** Limits both pending connections and how long they may wait for startup.
  * The request at the front owns the queue until it finishes, including Docker
@@ -43,7 +15,7 @@ export class PreviewStartCoordinator {
 
   async run<T>(work: () => Promise<T>): Promise<T> {
     if (this.admitted >= this.maxAdmitted)
-      throw new Error("Runner is busy. Preview queue is full.");
+      throw new ZoeBuildPreviewCapacityError("Runner is busy. Preview queue is full.");
     this.admitted += 1;
     let release!: () => void;
     const turn = new Promise<void>(resolve => { release = resolve; });
@@ -54,7 +26,7 @@ export class PreviewStartCoordinator {
       await Promise.race([
         ahead,
         new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error("Runner is busy. Preview wait timed out.")),
+          timer = setTimeout(() => reject(new ZoeBuildPreviewCapacityError("Runner is busy. Preview wait timed out.")),
             this.maxWaitMs);
         }),
       ]);

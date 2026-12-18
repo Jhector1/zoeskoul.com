@@ -17,6 +17,10 @@ export function browserError(requestId:string,error:unknown) {
   if (error instanceof ReactPreviewRequestError)
     return response(requestId,{ok:false,code:error.code,message:error.message},error.status);
   if (error instanceof RunnerHttpError) {
+    if(error.status===429 && error.code==="PREVIEW_OWNER_LIMIT")
+      return response(requestId,{ok:false,...developmentCapacityFailure("BUILD_PREVIEW_OWNER_LIMIT")},429);
+    if(error.status===429 && error.code==="PREVIEW_CAPACITY")
+      return response(requestId,{ok:false,...developmentCapacityFailure("BUILD_PREVIEW_CAPACITY")},429);
     const capacity = error.status === 503 ? developmentCapacityFailure(error.code) : null;
     if (capacity) return response(requestId,{ok:false,...capacity},503);
     const status=error.status===404?404:error.status===409?409:503;

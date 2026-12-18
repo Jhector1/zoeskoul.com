@@ -75,7 +75,7 @@ describe("Phase 4C disabled-by-default development update HTTP boundary", () => 
     }
   });
   it("rejects stale versions, bad actor identities and malformed preview IDs", async () => {
-    const stale = setup({parse: () => ({...next,sourceVersion:7})});
+    const stale = setup({parse: () => ({...next,sourceVersion:6})});
     expect((await stale.call()).code).toBe(409);
     expect(stale.commit).not.toHaveBeenCalled();
     const invalidActor = setup({actorKey: () => "fake"});
@@ -155,7 +155,7 @@ describe("detached saved-source development update boundary",()=>{
   it("does not resolve bytes before the ownership and stale revision gates",async()=>{
     const resolveDetached=vi.fn(async()=>next);
     for (const lease of [null,{mode:"development",ownerKey:"foreign",buildProjectId:next.buildProjectId,sourceVersion:7,basePath:"/preview/"},
-      {mode:"development",ownerKey:actorKey,buildProjectId:next.buildProjectId,sourceVersion:8,basePath:"/preview/"}]) {
+      {mode:"development",ownerKey:actorKey,buildProjectId:next.buildProjectId,sourceVersion:9,basePath:"/preview/"}]) {
       const h=setup({parse:()=>manifest,readLease:()=>lease,resolveDetached});
       expect([404,409]).toContain((await h.call()).code);
       expect(h.commit).not.toHaveBeenCalled();

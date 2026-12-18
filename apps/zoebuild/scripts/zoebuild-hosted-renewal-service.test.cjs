@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {assertRenewalServiceEnvironment,startHostedRenewalService,checkRenewalObservation,checkRetainedCoverage}=require('./zoebuild-hosted-renewal-service.cjs');
+const {assertRenewalServiceEnvironment,startHostedRenewalService,checkRenewalObservation,checkRetainedCoverage,checkRetainedDatabaseCoverage}=require('./zoebuild-hosted-renewal-service.cjs');
 const env={NODE_ENV:'production',ZOEBUILD_HOSTED_RENEWAL_SERVICE:'1',ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:'123',ZOEBUILD_APP_DB_SYSTEM_ID:'456',ZOEBUILD_CUSTOM_DOMAINS_ENABLED:'0',DATABASE_URL:'fixture'};
 test('renewal environment refuses shared app credentials and mismatched cluster identity',()=>{
  a.doesNotThrow(()=>assertRenewalServiceEnvironment(env));
@@ -54,4 +54,15 @@ test('retained coverage requires exact acknowledged route identity, not merely h
  for(const delta of [{selected:2},{projected:0,acknowledged:0,minimumExpiryMs:null},{minimumExpiryMs:now+2000},{routeCoverageSha256:undefined}])a.throws(()=>checkRetainedCoverage({...active,supervisor:{...active.supervisor,routes:{...routes,lastCycle:{...routes.lastCycle,...delta}}}},expected,now));
  a.throws(()=>checkRetainedCoverage({...active,owner:'worker',supervisor:null},expected,now));
  a.throws(()=>checkRetainedCoverage({...active,supervisor:{...active.supervisor,database:cycle(now)}},expected,now));
+});
+
+test('database coverage requires exact committed allocation digest and fresh complete cycles',()=>{
+ const now=Date.now(),expected={routes:2,sha256:'a'.repeat(64),databases:1,databaseSha256:'b'.repeat(64)};
+ const routes=cycle(now,2),database=cycle(now);routes.lastCycle={...routes.lastCycle,routeCoverageSha256:expected.sha256,minimumExpiryMs:now+5000};database.lastCycle={...database.lastCycle,databaseCoverageSha256:expected.databaseSha256,minimumExpiryMs:now+5000};
+ const active={schema:1,checkedAt:now,owner:'independent',supervisor:{stopped:false,database,routes}};
+ a.equal(checkRetainedDatabaseCoverage(active,expected,now),true);
+ a.throws(()=>checkRetainedCoverage(active,expected,now));
+ for(const delta of [{databases:0},{databases:3},{databases:2},{sha256:'c'.repeat(64)},{databaseSha256:'d'.repeat(64)}])a.throws(()=>checkRetainedDatabaseCoverage(active,{...expected,...delta},now));
+ for(const delta of [{selected:2},{projected:0,acknowledged:0,minimumExpiryMs:null},{databaseCoverageSha256:null},{databaseCoverageSha256:undefined},{minimumExpiryMs:now+2000}])a.throws(()=>checkRetainedDatabaseCoverage({...active,supervisor:{...active.supervisor,database:{...database,lastCycle:{...database.lastCycle,...delta}}}},expected,now));
+ a.throws(()=>checkRetainedDatabaseCoverage({...active,supervisor:{...active.supervisor,database:{...database,lastFailure:now}}},expected,now));
 });

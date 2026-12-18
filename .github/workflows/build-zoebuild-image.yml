@@ -60,10 +60,14 @@ jobs:
         run: |
           set -Eeuo pipefail
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            if [[ "$NATIVE_HMR" != true || ( "$GITHUB_REF" != refs/heads/release/zoebuild-v1-candidate-20261212 && "$GITHUB_REF" != refs/heads/release/zoebuild-v1.1-refinement-20261217 ) ]]; then
+            if [[ "$NATIVE_HMR" != true || ( "$GITHUB_REF" != refs/heads/release/zoebuild-v1-candidate-20261212 && "$GITHUB_REF" != refs/heads/release/zoebuild-v1.1-refinement-20261217 && "$GITHUB_REF" != refs/heads/release/zoebuild-v1.2-commercial-20261217 ) ]]; then
               echo "::error::unapproved release ref"
               exit 1
             fi
+          fi
+          if [[ "$GITHUB_REF" == refs/heads/release/zoebuild-v1.2-commercial-20261217 && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
+            echo "::error::V1.2 requires application-only release scope"
+            exit 1
           fi
           if [[ "$INCLUDE_RUNNER" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
             echo "::error::include_runner requires application_only and excludes runner_only"
@@ -95,7 +99,7 @@ jobs:
 
   images:
     needs: selection
-    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217') && inputs.native_hmr == true)) }}
+    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217' || github.ref == 'refs/heads/release/zoebuild-v1.2-commercial-20261217') && inputs.native_hmr == true)) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -189,7 +193,7 @@ jobs:
 
   runner:
     needs: selection
-    if: ${{ (!inputs.application_only || inputs.include_runner) && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217') && inputs.native_hmr == true)) }}
+    if: ${{ (!inputs.application_only || inputs.include_runner) && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217' || github.ref == 'refs/heads/release/zoebuild-v1.2-commercial-20261217') && inputs.native_hmr == true)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 85
     steps:

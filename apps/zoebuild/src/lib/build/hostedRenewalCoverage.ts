@@ -11,9 +11,28 @@ export function hostedRouteCoverage(grants:readonly HostedProductionRouteGrant[]
   const domains=[...g.customHostnames].sort();
   const redirect=g.redirectCustomHostname??null;
   if(domains.length>2||new Set(domains).size!==domains.length||redirect!==null&&(domains.length!==2||!domains.includes(redirect)))throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
+  if(g.socialImagePath!==undefined){
+   if(typeof g.socialImagePath!=="string"||g.socialImagePath.length>512||g.socialImagePath.includes("..")||!/^\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif)$(?![\s\S])/i.test(g.socialImagePath)||g.showZoeBuildBranding!==undefined&&typeof g.showZoeBuildBranding!=="boolean")throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
+   return [...row,domains,redirect,g.showZoeBuildBranding??null,["seo-image-v1",g.socialImagePath]] as const;
+  }
+  if(g.showZoeBuildBranding!==undefined){
+   if(typeof g.showZoeBuildBranding!=="boolean")throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
+   return [...row,domains,redirect,g.showZoeBuildBranding] as const;
+  }
   return domains.length?[...row,domains,redirect] as const:row;
  });
  if(rows.length>16||new Set(rows.map(r=>r[0])).size!==rows.length||rows.some(r=>r.slice(0,10).some(v=>v===undefined||v===null)))throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
  rows.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+ return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
+
+// Separate DB coverage protocol: no secrets or lease timestamps; pending
+// grants are deliberately not eligible for retained maintenance coverage.
+import type {HostedProductionRuntimeGrant} from "./hostedProductionRuntimeGrant";
+export function hostedDatabaseCoverage(grants:readonly HostedProductionRuntimeGrant[]):string|null {
+ if(grants.some(g=>g.phase!=="committed"))return null;
+ const rows=grants.map(g=>[g.projectId,g.operationId,g.sourceOperationId,g.fence,g.deploymentId,g.sourceVersion,g.artifactHash,g.objectSha256,g.snapshotSha256,g.activationToken,g.resourceId,g.allocationId,g.database,g.clusterSystemId,g.ownerId,g.hostname]);
+ if(rows.length>16||new Set(grants.map(g=>g.projectId)).size!==rows.length||rows.some(r=>r.some(v=>v===undefined||v===null)))throw Error("HOSTED_DATABASE_COVERAGE_INVALID");
+ rows.sort((a,b)=>String(a[0])<String(b[0])?-1:String(a[0])>String(b[0])?1:0);
  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }

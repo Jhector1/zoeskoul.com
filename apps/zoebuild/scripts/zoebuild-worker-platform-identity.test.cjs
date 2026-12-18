@@ -53,7 +53,7 @@ test('dedicated renewal check reads exact role ACLs and does not enroll or dispa
  a.ok(Object.isFrozen(columns.User));
  a.deepEqual(hostedRenewalColumns(false).BuildProject,['id','codeProjectId','status','stackId']);
  a.ok(!Object.hasOwn(hostedRenewalColumns(false),'BuildCustomDomain'));
- a.equal(hostedRenewalColumns(true),columns);a.throws(()=>hostedRenewalColumns(undefined));a.ok(!Object.hasOwn(columns,'BuildResourceSecret'));
+ a.deepEqual(hostedRenewalColumns(false,true).BuildProject,["id","codeProjectId","status","stackId","seoSettings"]);a.deepEqual(hostedRenewalColumns(true,true).BuildProject,[...columns.BuildProject,"seoSettings"]);a.equal(hostedRenewalColumns(true),columns);a.throws(()=>hostedRenewalColumns(undefined));a.ok(!Object.hasOwn(columns,'BuildResourceSecret'));
  a.match(SQL,/has_any_column_privilege/);a.match(SQL,/pg_auth_members/);a.match(SQL,/p\.prosecdef/);a.match(SQL,/has_sequence_privilege/);
  const calls=[];const db={$transaction:async(fn,options)=>{a.equal(options.timeout,15000);return fn({$executeRawUnsafe:async(sql)=>calls.push(sql),$queryRawUnsafe:async(sql,param)=>{a.equal(sql,SQL);a.deepEqual(JSON.parse(param),columns);calls.push('read');return [row];}})}};
  a.equal(await verifyHostedRenewalPrivileges(db),true);a.deepEqual(calls,['SET TRANSACTION READ ONLY','read']);
