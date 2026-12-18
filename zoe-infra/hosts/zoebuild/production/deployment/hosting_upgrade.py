@@ -162,7 +162,7 @@ def renewal_only(args,env,code):
     return command==b'renewal-owner-status renewal-service' or re.fullmatch(rb'(renew-runtime-grant|renew-route-grant) [A-Za-z0-9_][A-Za-z0-9_-]{3,127}',command) is not None
 
 
-def no_publication_mutation_inflight(uid,code,additional_control=None):
+def _check_no_publication_mutation_inflight(uid,code,additional_control=None):
     allowed=(code,) if additional_control is None else (code,additional_control)
     for proc in P('/proc').iterdir():
         if not proc.name.isdigit():continue
@@ -173,6 +173,23 @@ def no_publication_mutation_inflight(uid,code,additional_control=None):
                 env=(proc/'environ').read_bytes() if args[-1:] in ([b'--ssh'],[b'--ssh-renewal']) else b''
                 need(any(renewal_only(args,env,selected) for selected in allowed),'HOSTING_RETAINED_MUTATION_IN_FLIGHT')
         except (FileNotFoundError,ProcessLookupError):pass
+
+
+def no_publication_mutation_inflight(uid,code,additional_control=None,*,timeout=30):
+    # A short-lived control process can exit between the inventory and the
+    # next check. Resample only the read-only guard. Never ignore a process
+    # that remains in flight, or retry a mutation.
+    deadline=time.monotonic()+timeout
+    while True:
+        try:
+            return _check_no_publication_mutation_inflight(uid,code,additional_control)
+        except RuntimeError as exc:
+            if str(exc)!='HOSTING_RETAINED_MUTATION_IN_FLIGHT':
+                raise
+            remaining=deadline-time.monotonic()
+            if remaining<=0:
+                raise
+            time.sleep(min(1,remaining))
 
 
 def retained_platform_snapshot(c,m,verify=False,additional_control=None):
@@ -484,6 +501,20 @@ def retained_platform_selftest():
     import contextlib,io,sys
     from unittest.mock import patch
     from types import SimpleNamespace as NS
+    # Only the known transient condition can be resampled.
+    with patch(__name__+'._check_no_publication_mutation_inflight',side_effect=[RuntimeError('HOSTING_RETAINED_MUTATION_IN_FLIGHT'),None]) as check, patch.object(time,'sleep') as sleep:
+        no_publication_mutation_inflight(123,P('/opt/fixture'))
+        assert check.call_count==2 and sleep.call_count==1
+    with patch(__name__+'._check_no_publication_mutation_inflight',side_effect=RuntimeError('OTHER')) as check, patch.object(time,'sleep') as sleep:
+        try:no_publication_mutation_inflight(123,P('/opt/fixture'))
+        except RuntimeError as exc:assert str(exc)=='OTHER'
+        else:raise AssertionError('unexpected success')
+        assert check.call_count==1 and not sleep.called
+    with patch(__name__+'._check_no_publication_mutation_inflight',side_effect=RuntimeError('HOSTING_RETAINED_MUTATION_IN_FLIGHT')) as check:
+        try:no_publication_mutation_inflight(123,P('/opt/fixture'),timeout=0)
+        except RuntimeError as exc:assert str(exc)=='HOSTING_RETAINED_MUTATION_IN_FLIGHT'
+        else:raise AssertionError('unexpected success')
+        assert check.call_count==1
     code=P('/opt/zoebuild-hosting-'+'a'*16);script=os.fsencode(str(code/'production_hosted_control.py'))
     args=[b'/usr/bin/python3',b'-B',script,b'--ssh']
     assert renewal_only(args,b'X=private\0SSH_ORIGINAL_COMMAND=renew-route-grant project-fixture\0',code)
