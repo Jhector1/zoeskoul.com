@@ -719,10 +719,82 @@ def ingress_evidence(a,c,configs,baseline):
     return {'ingress_enrolled':enrolled}
 
 
+# Local ledger observations, not proof of historical provider outcomes.
+INGRESS_REVIEW_AREAS=('upstream','generation','payments','uploads','database','provider','publication')
+INGRESS_REVIEW_COUNTS={
+    'payments': {
+        'checkout_attempts': 'SELECT count(*) FROM public."ZoeBuildAiCreditCheckoutAttempt"',
+        'checkout_without_session': 'SELECT count(*) FROM public."ZoeBuildAiCreditCheckoutAttempt" WHERE "stripeSessionId" IS NULL',
+        'period_payments': 'SELECT count(*) FROM public."PlatformBuilderPeriodPayment"',
+        'upgrade_payments': 'SELECT count(*) FROM public."PlatformBuilderUpgradePayment"',
+        'payment_risk_events': 'SELECT count(*) FROM public."AiCreditPaymentRiskEvent"',
+        'payment_risk_barriers': 'SELECT count(*) FROM public."PlatformBuilderPaymentRiskBarrier"',
+        'builder_subscription_webhooks_unprocessed': "SELECT count(*) FROM public.\"StripeEvent\" e WHERE e.livemode AND e.status <> 'processed' AND EXISTS (SELECT 1 FROM public.\"Subscription\" s WHERE s.\"billingProduct\"='builder_ai' AND s.\"stripeSubscriptionId\"=e.\"subscriptionId\")",
+    },
+    'uploads': {
+        'multipart_active': "SELECT count(*) FROM public.\"BuildMediaMultipartUpload\" WHERE phase NOT IN ('ready','rejected')",
+        'managed_uncommitted': "SELECT count(*) FROM public.\"BuildManagedBinaryUploadIntent\" WHERE state <> 'committed'",
+    },
+    'provider': {
+        'requests': 'SELECT count(*) FROM public."AiCreditProviderRequest"',
+        'requests_without_receipt': 'SELECT count(*) FROM public."AiCreditProviderRequest" WHERE "receiptRecordedAt" IS NULL',
+        'held_reservations': "SELECT count(*) FROM public.\"AiCreditReservation\" WHERE status='reserved'",
+        'reconciliation_cases': 'SELECT count(*) FROM public."AiCreditReconciliationCase"',
+    },
+}
+INGRESS_REVIEW_WORKLOADS={'queued_runs','running_runs','pending_publications','active_hosted_selections','checkpoints','inflight_media','inflight_deployments','inflight_fly'}
+
+def ingress_review_sql():
+    import rehearsal,cutover_coordinator as co
+    parts=["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "SET LOCAL statement_timeout='20s'", "SET LOCAL lock_timeout='3s'", rehearsal.IDENT,"SELECT current_setting('transaction_read_only')",rehearsal.LEDGER,co.WORKLOAD_SQL]
+    for queries in INGRESS_REVIEW_COUNTS.values():
+        parts.append('SELECT json_build_object('+','.join("'"+k+"',("+v+")" for k,v in queries.items())+')')
+    return '; '.join(parts+['ROLLBACK'])+';'
+
+def ingress_review_database_snapshot(host,cluster,sql):
+    # Self-contained fixed read-only probe; shipped via the existing SSH status transport.
+    import json,os,socket,subprocess
+    if os.geteuid()!=0 or socket.gethostname()!=host:raise RuntimeError('INGRESS_REVIEW_HOST_IDENTITY')
+    args=['/usr/bin/docker','--host','unix:///var/run/docker.sock','exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql]
+    lines=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=60).splitlines()
+    if len(lines)!=7 or json.loads(lines[0])!={'db':'zoeskoul','major':17,'system_id':cluster,'primary':True} or lines[1]!='on':raise RuntimeError('INGRESS_REVIEW_DATABASE_IDENTITY_OR_OUTPUT')
+    return dict(zip(('ledger','workloads','payments','uploads','provider'),map(json.loads,lines[2:])))
+
+def ingress_review_database_proof(snapshot):
+    need(isinstance(snapshot,dict) and set(snapshot)=={'ledger','workloads',*INGRESS_REVIEW_COUNTS},'INGRESS_REVIEW_DATABASE_SCHEMA')
+    rows=snapshot['ledger'];need(isinstance(rows,list) and bool(rows) and all(isinstance(r,dict) and set(r)=={'name','sha','state'} and isinstance(r['name'],str) and re.fullmatch(r'[A-Za-z0-9_-]+',r['name']) and isinstance(r['sha'],str) and HEX.fullmatch(r['sha']) and r['state'] in ('applied','rolled_back','unfinished') for r in rows),'INGRESS_REVIEW_LEDGER_ROWS')
+    for area,keys in [('workloads',INGRESS_REVIEW_WORKLOADS),*((a,set(q)) for a,q in INGRESS_REVIEW_COUNTS.items())]:
+        v=snapshot[area];need(isinstance(v,dict) and set(v)==keys and all(type(n) is int and n>=0 for n in v.values()),'INGRESS_REVIEW_COUNTS:'+area)
+    return {**{k:v for k,v in snapshot.items() if k!='ledger'},'database':{'ledger_sha256':sha(canonical(sorted(rows,key=lambda r:(r['name'],r['sha'],r['state'])))),'applied':sum(r['state']=='applied' for r in rows)}}
+
+def ingress_review_blockers(proof):
+    return {**{k:v for k,v in proof['workloads'].items() if k not in ('active_hosted_selections','checkpoints') and v},**{k:v for area,keys in [('payments',('checkout_without_session','builder_subscription_webhooks_unprocessed')),('uploads',('multipart_active','managed_uncommitted')),('provider',('held_reservations',))] for k in keys if (v:=proof[area][k])}}
+
+def ingress_review_references(evidence):
+    # The whole snapshot is retained and bound in the root-owned retirement journal.
+    pin=sha(canonical(evidence));return {area:'sha256:'+pin+':'+area for area in INGRESS_REVIEW_AREAS}
+
+def validate_auto_ingress_evidence(request):
+    e=request['auto_evidence'];r=request['review']
+    need(isinstance(e,dict) and set(e)=={'schema','stage_sha256','baseline_revision','observed_at','upstream','database_proof','historical_outcome','external_provider_outcomes_verified'} and e['schema']==1 and e['stage_sha256']==request['stage_sha256'] and isinstance(e['baseline_revision'],str) and REV.fullmatch(e['baseline_revision']) and e['historical_outcome']=='unknown' and e['external_provider_outcomes_verified'] is False,'INGRESS_AUTO_REVIEW_SCOPE')
+    from datetime import datetime,timezone
+    at=datetime.fromisoformat(e['observed_at']);need(at.tzinfo is not None and -30<=(datetime.now(timezone.utc)-at).total_seconds()<=600,'INGRESS_AUTO_REVIEW_EXPIRED')
+    u=e['upstream'];need(isinstance(u,dict) and set(u)=={'admission','diagnostics','history'},'INGRESS_AUTO_REVIEW_TRANSPORT_SCHEMA')
+    a=u['admission'];d=u['diagnostics'];h=u['history']
+    need(a['container_id']==d['container_id']==r['container_id'] and a['image_id']==d['image_id']==r['image_id'] and a['restart_count']==r['restart_count'] and a['enrolled'] is True and a['admission']['status']=='open' and a['admission']['uncertain'] is True and a['prepare_gate_ready'] is False,'INGRESS_AUTO_REVIEW_TRANSPORT_IDENTITY')
+    need(d['historical_outcome']=='unknown' and d['retirement_authorized'] is False and len(d['samples'])==3 and all(x['fd_set_stable'] is True and x['admission_before']['status']==x['admission_after']['status']=='open' and x['admission_before']['uncertain'] is x['admission_after']['uncertain'] is True for x in d['samples']),'INGRESS_AUTO_REVIEW_TRANSPORT_UNAVAILABLE')
+    need(isinstance(h,list) and all(x['status'] in ('passed','aborted-before-stop') for x in h),'INGRESS_AUTO_REVIEW_HISTORY')
+    p=e['database_proof'];need(isinstance(p,dict) and set(p)=={'database','workloads',*INGRESS_REVIEW_COUNTS} and set(p['database'])=={'ledger_sha256','applied'} and HEX.fullmatch(p['database']['ledger_sha256']) and type(p['database']['applied']) is int and p['database']['applied']>0,'INGRESS_AUTO_REVIEW_DATABASE_PROOF')
+    for area,keys in [('workloads',INGRESS_REVIEW_WORKLOADS),*((a,set(q)) for a,q in INGRESS_REVIEW_COUNTS.items())]:
+        need(set(p[area])==keys and all(type(n) is int and n>=0 for n in p[area].values()),'INGRESS_AUTO_REVIEW_COUNTS')
+    need(not ingress_review_blockers(p),'INGRESS_AUTO_REVIEW_ACTIVE_OR_UNRESOLVED_LOCAL_WORK')
+    need(r['authority_evidence']==ingress_review_references(e),'INGRESS_AUTO_REVIEW_HASH_BINDING')
+    return e
+
 def validate_ingress_retirement(cfg,request):
     import activation as a
     need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{}))=={'ingress_signer_image'},'INGRESS_RETIREMENT_COMPONENT_SCOPE')
-    need(isinstance(request,dict) and set(request)=={'stage_sha256','review'} and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
+    need(isinstance(request,dict) and set(request) in ({'stage_sha256','review'},{'stage_sha256','review','auto_evidence'}) and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
     r=request['review'];keys={'schema','container_id','image_id','restart_count','incident_reference','reviewed_by','disposition','historical_outcome','authority_evidence'}
     need(isinstance(r,dict) and set(r)==keys and type(r['schema']) is int and r['schema']==1 and isinstance(r['container_id'],str) and HEX.fullmatch(r['container_id']) and isinstance(r['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',r['image_id']) and type(r['restart_count']) is int and r['restart_count']>=0,'INGRESS_RETIREMENT_REVIEW_IDENTITY')
     need(r['historical_outcome']=='unknown' and r['disposition']=='retire-transport-only-preserve-unknown-no-replay','INGRESS_RETIREMENT_DISPOSITION')
@@ -731,6 +803,7 @@ def validate_ingress_retirement(cfg,request):
     e=r['authority_evidence'];need(isinstance(e,dict) and set(e)=={'upstream','generation','payments','uploads','database','provider','publication'} and all(ref(v) for v in e.values()),'INGRESS_RETIREMENT_AUTHORITY_REVIEW_REQUIRED')
     # The references are a human review, NOT cryptographic proof of an old
     # HTTP outcome. The actual operation below never stops an upstream service.
+    if 'auto_evidence' in request:validate_auto_ingress_evidence(request)
     return r
 
 
@@ -740,7 +813,7 @@ def ingress_retirement_zero(a,c,identity,closed):
     return v
 
 
-def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,drain_timeout=90):
+def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,drain_timeout=90,auto_evidence=None):
     import time,application_update_activation as act
     svc=co.service(doc,a.INGRESS_NAME);name=a.INGRESS_NAME
     old=c.inspect(c.D,'container',name);identity=a.ingress_identity(old)
@@ -766,6 +839,7 @@ def retire_ingress_transaction(a,c,co,engine,new,doc,review,stage_pin,tool,d,dra
         d.mkdir(mode=0o700);a.safe_root(d,True);a.ingress_sync(d.parent)
         overlays.mkdir(mode=0o700);a.ingress_sync(d)
     state={'schema':1,'status':'running','review':review,'old_identity':list(identity),'candidate_image':svc['candidate_image'],'stage_sha256':stage_pin,'tool_sha256':tool,'events':[],'historical_outcome':'unknown','prior_attempts':prior}
+    if auto_evidence is not None:state['auto_evidence']=auto_evidence
     path=d/'journal.json';engine.atomic(path,state)
     def record(event,details=None):
         state['events'].append({'time':engine.now(),'event':event,'details':details or {}});engine.atomic(path,state)
@@ -855,7 +929,13 @@ def retire_ingress_host(role,m,cfg,tool,request):
         # Refuse a second attempt after an interrupted/ambiguous operation,
         # even when the operator supplies a different review or stage pin.
         a.ingress_retirement_history_guard(parent)
-        doc={**stage,'services':[signer]};need(retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id']),'INGRESS_RETIREMENT_WAIT_TIMEOUT_ORIGINAL_REOPENED')
+        evidence=request.get('auto_evidence')
+        if evidence is not None:
+            validate_auto_ingress_evidence(request)
+            actual=ingress_review_database_proof(ingress_review_database_snapshot(m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],ingress_review_sql()))
+            need(actual==evidence['database_proof'] and not ingress_review_blockers(actual),'INGRESS_AUTO_REVIEW_DATABASE_DRIFT')
+            print('INGRESS_AUTO_REVIEW_LIVE_PARITY=PASS',flush=True)
+        doc={**stage,'services':[signer]};need(retire_ingress_transaction(a,c,co,engine,new,doc,review,request['stage_sha256'],tool,parent/review['container_id'],auto_evidence=evidence),'INGRESS_RETIREMENT_WAIT_TIMEOUT_ORIGINAL_REOPENED')
     finally:os.close(fd)
 
 

@@ -1651,7 +1651,7 @@ function fixture(negative){
 
 
 
-def ingress_status_local(m):
+def ingress_status_local(m,capture=False):
     import base64,zlib
     name='zoebuild-web-zoebuild-ingress-signer-1'
     svc=m['SERVICES'][name]
@@ -1661,7 +1661,8 @@ def ingress_status_local(m):
     payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
     bootstrap="import base64,zlib,hashlib,sys;raw=zlib.decompress(base64.b64decode(sys.argv[1]));assert hashlib.sha256(raw).hexdigest()==sys.argv[2];g={'__name__':'ingress_status'};exec(compile(raw,'activation.py','exec'),g);g['ingress_status_host'](sys.argv[3])"
     args=(bootstrap,payload,sha(raw),m['HOSTS']['web'][1])
-    status_ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args))
+    cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args)
+    return status_ssh(m,'web',cmd,**({'capture':True} if capture else {}))
 
 
 def ingress_status_dispatch_selftest():
@@ -1867,7 +1868,7 @@ def selftest():
     import pre_migration_recovery, application_update, application_update_activation, routine_forward_recovery
     import migration_key_configuration, initial_journal_migration, baseline_inventory
     import v1_release_plan
-    v1_release_plan.selftest();baseline_inventory.selftest();ingress_status_dispatch_selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
+    v1_release_plan.selftest();baseline_inventory.selftest();ingress_status_dispatch_selftest();ingress_auto_review_selftest();transport_selftest();c.maintenance_manifest_selftest((HERE.parents[2]/'web'/'docker-compose.yml').read_bytes())
     initial_journal_migration.selftest();migration_key_configuration.selftest();application_update_activation.selftest();application_update_activation.routine_selftest();application_update_activation.routine_transaction_selftest();application_update_activation.routine_migration_selftest();application_update_activation.routine_infra_transaction_selftest();application_update_activation.routine_web_rollback_selftest();application_update_activation.routine_preview_maintenance_selftest();bound_diagnostic_package_selftest();executor_status_selftest();generation_status_selftest();runtime_recovery_selftest();application_update_activation.routine_early_stop_selftest();routine_wait_selftest();media_status_selftest();media_provision_selftest();routine_forward_recovery.selftest();application_update.selftest();pre_migration_recovery.selftest();activation.selftest();rehearsal.selftest();migration_authority.selftest();cutover_operations.selftest();runner_admission.selftest();coordinator_peer.selftest();hosting_upgrade.selftest();cutover_coordinator.selftest()
     m=manifest(HERE/'release-v1.json');c.configure(m);c.selftest();c.profile_self_test();catalog.selftest();subprocess.run([sys.executable,'-B',str(retention_source()),'--self-test'],check=True)
     with tempfile.TemporaryDirectory() as work:
@@ -1910,17 +1911,139 @@ def selftest():
         finally:globals()['inspect_remote']=probe
     print('DETACHED_BOOTSTRAP_AND_RECEIPT_SELF_TEST=PASS (copied engine, shallow path, receipt protection; no host access)')
 
+def ingress_review_marker(raw,key):
+    require(isinstance(raw,bytes),'INGRESS_AUTO_REVIEW_CAPTURE')
+    rows=[line[len(key)+1:] for line in raw.decode().splitlines() if line.startswith(key+'=')]
+    require(len(rows)==1,'INGRESS_AUTO_REVIEW_MARKER:'+key)
+    return json.loads(rows[0])
+
+
+def ingress_review_database_local(m,expected):
+    import inspect,application_update as app,activation as a
+    # Same immutable source functions as the remote locked pre-retirement recheck.
+    source='import re,json,hashlib,collections,sys\n'+ '\n'.join(f'{k}={getattr(app,k)!r}' for k in ('INGRESS_REVIEW_COUNTS','INGRESS_REVIEW_WORKLOADS'))+"\nHEX=re.compile(r'[a-f0-9]{64}')\n"
+    source+='\n'.join(inspect.getsource(f) for f in (app.need,app.sha,app.canonical,app.ingress_review_database_snapshot,app.ingress_review_database_proof,a.ledger_compare))
+    source+="\nraw=ingress_review_database_snapshot(*sys.argv[1:4]);ledger_compare(json.loads(sys.argv[4]),raw['ledger'],[]);print('INGRESS_AUTO_REVIEW_DATABASE='+json.dumps(ingress_review_database_proof(raw),sort_keys=True),flush=True)\n"
+    args=(source,m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],app.ingress_review_sql(),json.dumps(expected,separators=(',',':')))
+    command='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(x) for x in args)
+    require(len(command.encode())<120000,'INGRESS_AUTO_REVIEW_TRANSPORT_SIZE')
+    return ingress_review_marker(status_ssh(m,'web',command,capture=True),'INGRESS_AUTO_REVIEW_DATABASE')
+
+
+def ingress_review_request(m,cfg,stage,baseline,reviewer,d):
+    import application_update as app,v1_release_plan
+    root=HERE.parents[4]
+    require(app.REV.fullmatch(baseline) and not subprocess.check_output(['git','status','--porcelain'],cwd=root),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
+    subprocess.run(['git','merge-base','--is-ancestor',baseline,cfg['release']],cwd=root,check=True)
+    subprocess.run(['git','merge-base','--is-ancestor',cfg['release'],'HEAD'],cwd=root,check=True)
+    expected=app.git_migration_inventory(root,baseline)
+    require(bool(expected),'INGRESS_AUTO_REVIEW_BASELINE_INVENTORY')
+    # Existing live planner checks the exact baseline app containers and DB ledger.
+    live=v1_release_plan.live_review(sys.modules[__name__],m,baseline,expected,[])
+    proof=ingress_review_database_local(m,expected)
+    require(live['workloads']==proof['workloads'] and live['ledger']=={'applied':proof['database']['applied'],'pending':[]},'INGRESS_AUTO_REVIEW_LIVE_SNAPSHOT_DRIFT')
+    raw=ingress_status_local(m,capture=True)
+    upstream={k:ingress_review_marker(raw,marker) for k,marker in [('admission','INGRESS_ADMISSION_STATUS'),('diagnostics','INGRESS_TRANSPORT_DIAGNOSTICS'),('history','INGRESS_HISTORICAL_RETIREMENTS')]}
+    a=upstream['admission'];e={'schema':1,'stage_sha256':stage,'baseline_revision':baseline,'observed_at':now(),'upstream':upstream,'database_proof':proof,'historical_outcome':'unknown','external_provider_outcomes_verified':False}
+    review={'schema':1,'container_id':a['container_id'],'image_id':a['image_id'],'restart_count':a['restart_count'],'incident_reference':'ZB-INGRESS-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8],'reviewed_by':reviewer,'disposition':'retire-transport-only-preserve-unknown-no-replay','historical_outcome':'unknown','authority_evidence':app.ingress_review_references(e)}
+    request={'stage_sha256':stage,'review':review,'auto_evidence':e}
+    # Retain evidence even if validation/approval fails. Never save an approved
+    # review document before the explicit operator decision.
+    atomic(d/'evidence.json',e)
+    with (d/'evidence.sha256').open('x') as f:f.write(sha((d/'evidence.json').read_bytes())+'  evidence.json\n')
+    print('INGRESS_AUTO_REVIEW_SUMMARY='+json.dumps({'incident':review['incident_reference'],'reviewer':reviewer,'historical_outcome':'unknown','external_provider_outcomes_verified':False,'local_ledger':proof,'blockers':app.ingress_review_blockers(proof)},sort_keys=True),flush=True)
+    app.validate_ingress_retirement(cfg,request)
+    return request
+
+
+def ingress_review_confirm(request,d):
+    import application_update as app
+    print('Local snapshots do not establish historical Stripe, AI, R2 or other provider outcomes. No external outcome is verified; no request replay, payment change or data mutation is authorized. Do not approve if unresolved operations make transport retirement unsafe. The signer may be briefly unavailable; no automatic rollback is authorized.',flush=True)
+    with open('/dev/tty','r') as inp,open('/dev/tty','w') as out:
+        out.write('Type RETIRE-TRANSPORT-ONLY to approve the collected transport-only review: ');out.flush();decision=inp.readline().strip()
+    require(decision=='RETIRE-TRANSPORT-ONLY','INGRESS_RETIREMENT_NOT_AUTHORIZED')
+    app.validate_auto_ingress_evidence(request)
+    require(read(d/'evidence.json')==request['auto_evidence'] and (d/'evidence.sha256').read_text()==sha((d/'evidence.json').read_bytes())+'  evidence.json\n','INGRESS_AUTO_REVIEW_LOCAL_EVIDENCE_DRIFT')
+    atomic(d/'approved-request.json',request)
+    pins={name:sha((d/name).read_bytes()) for name in ('evidence.json','approved-request.json')}
+    with (d/'manifest.sha256').open('x') as f:
+        for name,pin in sorted(pins.items()):f.write(pin+'  '+name+'\n')
+    print('INGRESS_AUTO_REVIEW_APPROVED=YES',flush=True)
+
+
+def ingress_auto_review_selftest():
+    import application_update as app,unittest.mock as mock
+    from copy import deepcopy
+    proof={'database':{'ledger_sha256':'1'*64,'applied':1},'workloads':dict.fromkeys(app.INGRESS_REVIEW_WORKLOADS,0),**{k:dict.fromkeys(v,0) for k,v in app.INGRESS_REVIEW_COUNTS.items()}}
+    a={'container_id':'a'*64,'image_id':'sha256:'+'b'*64,'restart_count':0,'enrolled':True,'admission':{'status':'open','inFlight':1,'uncertain':True,'drained':False},'prepare_gate_ready':False}
+    d={'container_id':a['container_id'],'image_id':a['image_id'],'historical_outcome':'unknown','retirement_authorized':False,'samples':[{'fd_set_stable':True,'admission_before':a['admission'],'admission_after':a['admission']} for _ in range(3)]}
+    e={'schema':1,'stage_sha256':'c'*64,'baseline_revision':'d'*40,'observed_at':now(),'upstream':{'admission':a,'diagnostics':d,'history':[]},'database_proof':proof,'historical_outcome':'unknown','external_provider_outcomes_verified':False}
+    r={'schema':1,'container_id':a['container_id'],'image_id':a['image_id'],'restart_count':0,'incident_reference':'fixture-incident','reviewed_by':'fixture-admin','historical_outcome':'unknown','disposition':'retire-transport-only-preserve-unknown-no-replay','authority_evidence':app.ingress_review_references(e)}
+    request={'stage_sha256':e['stage_sha256'],'review':r,'auto_evidence':e}
+    assert app.validate_auto_ingress_evidence(request)==e
+    assert ingress_review_marker(b'X=1\n','X')==1
+    def rejected(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('unsafe review accepted')
+    for marker in (b'X=1\nX=2\n',b'Y=1\n'):rejected(lambda:ingress_review_marker(marker,'X'))
+    for area,k in [('workloads','running_runs'),('payments','checkout_without_session'),('payments','builder_subscription_webhooks_unprocessed'),('uploads','managed_uncommitted'),('uploads','multipart_active'),('provider','held_reservations')]:
+        bad=deepcopy(request);bad['auto_evidence']['database_proof'][area][k]=1;bad['review']['authority_evidence']=app.ingress_review_references(bad['auto_evidence']);rejected(lambda:app.validate_auto_ingress_evidence(bad))
+    for field,value in [('external_provider_outcomes_verified',True),('observed_at','2000-01-01T00:00:00+00:00')]:
+        bad=deepcopy(request);bad['auto_evidence'][field]=value;bad['review']['authority_evidence']=app.ingress_review_references(bad['auto_evidence']);rejected(lambda:app.validate_auto_ingress_evidence(bad))
+    bad=deepcopy(request);bad['review']['authority_evidence']['payments']='fake-ref';rejected(lambda:app.validate_auto_ingress_evidence(bad))
+    sql=app.ingress_review_sql();assert sql.startswith('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;') and sql.endswith('ROLLBACK;')
+    snapshot={'ledger':[{'name':'migration_1','sha':'1'*64,'state':'applied'}],**{k:v for k,v in proof.items() if k!='database'}}
+    assert app.ingress_review_database_proof(snapshot)['database']['applied']==1
+    bad=deepcopy(snapshot);bad['uploads'].pop('multipart_active');rejected(lambda:app.ingress_review_database_proof(bad))
+    # Verify exact command source is executable and uses the existing status transport.
+    with mock.patch(__name__+'.status_ssh',return_value=('INGRESS_AUTO_REVIEW_DATABASE='+json.dumps(proof)).encode()) as dispatch:
+        assert ingress_review_database_local(manifest(HERE/'release-v1.json'),{'migration_1':'1'*64})==proof
+        words=shlex.split(dispatch.call_args.args[2]);compile(words[5],'<review>','exec');assert dispatch.call_args.kwargs=={'capture':True}
+        sql_lines=[json.dumps({'db':'zoeskoul','major':17,'system_id':words[7],'primary':True}),'on',json.dumps(snapshot['ledger']),*(json.dumps(snapshot[k]) for k in ('workloads','payments','uploads','provider'))]
+        with mock.patch('os.geteuid',return_value=0),mock.patch('socket.gethostname',return_value=words[6]),mock.patch('subprocess.check_output',return_value='\n'.join(sql_lines)),mock.patch.object(sys,'argv',['-c',*words[6:]]),contextlib.redirect_stdout(io.StringIO()) as captured:
+            exec(compile(words[5],'<review>','exec'),{})
+        assert ingress_review_marker(captured.getvalue().encode(),'INGRESS_AUTO_REVIEW_DATABASE')==app.ingress_review_database_proof(snapshot)
+    with tempfile.TemporaryDirectory() as tmp:
+        path=P(tmp);atomic(path/'evidence.json',e);(path/'evidence.sha256').write_text(sha((path/'evidence.json').read_bytes())+'  evidence.json\n')
+        with mock.patch('builtins.open',side_effect=lambda name,*args,**kw:io.StringIO('NO\n') if name=='/dev/tty' else __import__('io').open(name,*args,**kw)):
+            rejected(lambda:ingress_review_confirm(request,path))
+        assert not (path/'approved-request.json').exists()
+        with mock.patch('builtins.open',side_effect=lambda name,*args,**kw:io.StringIO('RETIRE-TRANSPORT-ONLY\n') if name=='/dev/tty' else __import__('io').open(name,*args,**kw)):
+            ingress_review_confirm(request,path)
+        assert read(path/'approved-request.json')==request and (path/'manifest.sha256').is_file()
+    print('INGRESS_AUTO_REVIEW_SELF_TEST=PASS (read-only source, exact counts, blockers, hash/expiry, single approval and denial; mocked hosts)')
+
+
 def main():
     if sys.argv[1:2]==['ingress-retire']:
         import application_update as app
         parser=argparse.ArgumentParser(prog='deploy.sh ingress-retire')
-        parser.add_argument('manifest',type=P);parser.add_argument('--release-sha',required=True);parser.add_argument('--app-image',required=True);parser.add_argument('--runtime-policy',required=True,type=P);parser.add_argument('--migration-plan',type=P);parser.add_argument('--web-stage-sha',required=True);parser.add_argument('--review-file',required=True,type=P);parser.add_argument('--confirm-historical-transport-retirement',action='store_true');parser.add_argument('--accept-no-auto-rollback',action='store_true')
-        n=parser.parse_args(sys.argv[2:]);require(n.confirm_historical_transport_retirement and n.accept_no_auto_rollback,'INGRESS_RETIREMENT_EXPLICIT_APPROVAL_REQUIRED')
+        parser.add_argument('manifest',type=P);parser.add_argument('--release-sha',required=True);parser.add_argument('--app-image',required=True);parser.add_argument('--runtime-policy',required=True,type=P);parser.add_argument('--migration-plan',type=P);parser.add_argument('--web-stage-sha',required=True);group=parser.add_mutually_exclusive_group(required=True);group.add_argument('--review-file',type=P);group.add_argument('--auto-review',action='store_true');parser.add_argument('--baseline-revision');parser.add_argument('--reviewer');parser.add_argument('--review-only',action='store_true');parser.add_argument('--confirm-historical-transport-retirement',action='store_true');parser.add_argument('--accept-no-auto-rollback',action='store_true')
+        n=parser.parse_args(sys.argv[2:]);require((n.auto_review and n.baseline_revision is not None) or (not n.auto_review and n.baseline_revision is None and n.reviewer is None and not n.review_only),'INGRESS_AUTO_REVIEW_ARGUMENT_SCOPE');require((n.review_only and not n.confirm_historical_transport_retirement and not n.accept_no_auto_rollback) or (not n.review_only and n.confirm_historical_transport_retirement and n.accept_no_auto_rollback),'INGRESS_RETIREMENT_EXPLICIT_APPROVAL_REQUIRED')
         def document(path,limit):
             require(path.is_file() and not path.is_symlink() and path.stat().st_size<=limit,'INGRESS_RETIREMENT_INPUT_FILE');return read(path)
         policy=document(n.runtime_policy,4096);migration=document(n.migration_plan,65536) if n.migration_plan else None
-        cfg=app.stage_arguments(n.release_sha,n.app_image,None,migration,policy);request={'stage_sha256':n.web_stage_sha,'review':document(n.review_file,8192)};app.validate_ingress_retirement(cfg,request)
-        app.stage_local(sys.modules[__name__],manifest(n.manifest.resolve()),n.release_sha,n.app_image,None,migrations=migration,policy=policy,retirement=request);return
+        cfg=app.stage_arguments(n.release_sha,n.app_image,None,migration,policy);m=manifest(n.manifest.resolve())
+        if n.auto_review:
+            import getpass
+            require(app.HEX.fullmatch(n.web_stage_sha) and set(policy)=={'ingress_signer_image'},'INGRESS_AUTO_REVIEW_SCOPE')
+            reviewer=n.reviewer or getpass.getuser()
+            parent=P.home()/'.local/state/zoebuild-deploy/ingress-reviews';parent.mkdir(parents=True,mode=0o700,exist_ok=True)
+            d=P(tempfile.mkdtemp(prefix='review-',dir=parent));print('INGRESS_AUTO_REVIEW_EVIDENCE_DIRECTORY='+str(d),flush=True)
+            request=ingress_review_request(m,cfg,n.web_stage_sha,n.baseline_revision,reviewer,d)
+            if n.review_only:print('INGRESS_AUTO_REVIEW_ONLY=PASS PRODUCTION_MUTATED=NO',flush=True);return
+            ingress_review_confirm(request,d)
+        else:request={'stage_sha256':n.web_stage_sha,'review':document(n.review_file,8192)}
+        app.validate_ingress_retirement(cfg,request)
+        try:app.stage_local(sys.modules[__name__],m,n.release_sha,n.app_image,None,migrations=migration,policy=policy,retirement=request)
+        except Exception:
+            if n.auto_review:
+                print('INGRESS_AUTO_REVIEW_RETIREMENT_NOT_CONFIRMED=YES NO_AUTOMATIC_RETRY=YES',flush=True)
+                with contextlib.suppress(Exception):ingress_status_local(m)
+            raise
+        if n.auto_review:ingress_status_local(m)
+        return
     if sys.argv[1:2]==['v1-release-plan']:
         import v1_release_plan
         v1_release_plan.main(sys.modules[__name__],sys.argv[2:]);return
@@ -2005,7 +2128,7 @@ def main():
     elif n.action=='ingress-status-self-test':
         require(not n.args,'INGRESS_STATUS_SELF_TEST_ARGUMENT_SCOPE')
         import activation
-        activation.ingress_selftest();activation.ingress_status_selftest();ingress_status_dispatch_selftest()
+        activation.ingress_selftest();activation.ingress_status_selftest();ingress_status_dispatch_selftest();ingress_auto_review_selftest()
     elif n.action=='ingress-status':
         require(len(n.args)==1,'INGRESS_STATUS_MANIFEST_REQUIRED')
         local(n.action,P(n.args[0]).resolve())

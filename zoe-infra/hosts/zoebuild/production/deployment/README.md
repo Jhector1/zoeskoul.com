@@ -1556,6 +1556,30 @@ deploy.sh ingress-retire "$BASELINE_MANIFEST" \
   --confirm-historical-transport-retirement --accept-no-auto-rollback
 ```
 
+For routine operator use, choose `--auto-review --baseline-revision "$RUNNING_APP_REVISION"`
+instead of `--review-file`. This collects the canonical live baseline and migration
+inventory, workload and ingress transport observations, and a bounded read-only
+platform ledger snapshot (checkout attempts, scoped subscription webhook receipts,
+paid periods, upload journals, provider request receipts and held reservations).
+It generates the incident identifier, uses the local operator identity (or
+`--reviewer`), saves hash-bound evidence under
+`~/.local/state/zoebuild-deploy/ingress-reviews/`, and requests one terminal
+confirmation. `--auto-review --review-only` with neither confirmation flag
+collects evidence without changing production. Missing tables, unavailable
+transport evidence, ledger mismatch, active work, unmatched checkout attempts,
+unprocessed known builder subscription webhooks, incomplete upload intents or
+held reservations block automatic review. The host repeats the database snapshot
+under the deployment lock and requires exact parity before closing admission.
+The approved evidence is retained in the retirement journal. If retirement fails,
+read-only ingress status is collected without retrying the mutation.
+
+The automated review is of **local records and transport only**: it makes no
+Stripe, R2 or AI-provider API calls, does not establish external transaction
+outcomes, and cannot match an unidentified legacy request to a specific operation.
+The historical outcome is still `unknown`; the operator must explicitly decide
+that transport-only retirement is safe with that limitation. No retry or
+reconciliation of payments, uploads or provider operations is performed.
+
 The review document has exact keys `schema` (1), `container_id`, `image_id`,
 `restart_count`, `incident_reference`, `reviewed_by`, `historical_outcome`
 (`unknown`), `disposition` (`retire-transport-only-preserve-unknown-no-replay`),
