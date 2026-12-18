@@ -32,6 +32,15 @@ describe("global maintenance status",()=>{
   assert.deepEqual(readMaintenanceStatus({...status("updating"),secret:"private"},now),status("updating"));
   for(const value of [null,{},status("fake"),status("updating",now,"invalid"),status("completed",now-120001),status("draining",now-1800001),status("updating",now+120001),{...status("updating"),schema:2}])assert.equal(readMaintenanceStatus(value,now),null);
  });
+ it("accepts optional verified progress and never treats recovery as 100%",()=>{
+  assert.deepEqual(readMaintenanceStatus({...status("updating"),progress:65},now),{...status("updating"),progress:65});
+  assert.equal(readMaintenanceStatus({...status("completed"),progress:100},now)?.progress,100);
+  assert.equal(readMaintenanceStatus(status("updating"),now)?.progress,undefined);
+  for(const [phase,progress] of [["updating",100],["completed",95],["recovering",50],["restored",100],["attention",35],["updating",-1],["updating",1.5],["updating","65"],["updating",null]])assert.equal(readMaintenanceStatus({...status(phase as string),progress},now),null);
+ });
+ it("suppresses regressing progress and retains recovery status",async()=>{
+  const f=fixture();try{f.run();await f.respond({...status("updating"),progress:65});f.run();await f.respond({...status("updating"),progress:45});assert.equal(f.states.at(-1)?.status,null);f.run();await f.respond(status("recovering"));assert.equal(f.states.at(-1)?.status?.phase,"recovering");assert.equal(f.states.at(-1)?.status?.progress,undefined);}finally{f.stop();}
+ });
  it("keeps every active phase visible and pauses previews only after preparing",()=>{
   for(const phase of ["preparing","draining","updating","verifying","recovering","attention"]){
    const v={status:decode(phase),uncertainUpdateId:null};const result=maintenancePresentation(v,`${a}:${phase}`);

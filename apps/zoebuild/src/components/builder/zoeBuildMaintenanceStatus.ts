@@ -12,17 +12,32 @@ export const maintenanceMessages = {
   recovering: "Restoring platform services.",
 } as const;
 export type MaintenancePhase=keyof typeof maintenanceMessages;
-export type MaintenanceStatus=Readonly<{schema:1;updateId:string;phase:MaintenancePhase;updatedAt:string}>;
+export type MaintenanceStatus=Readonly<{schema:1;updateId:string;phase:MaintenancePhase;updatedAt:string;progress?:number}>;
 export type MaintenanceObservation=Readonly<{status:MaintenanceStatus|null;uncertainUpdateId:string|null;uncertainPaused?:boolean}>;
 export const emptyMaintenanceObservation:MaintenanceObservation={status:null,uncertainUpdateId:null};
 export const maintenanceActive=(p:MaintenancePhase)=>["preparing","draining","updating","verifying","recovering","attention"].includes(p);
+// Legacy shared Web omits progress; never substitute a fabricated percentage.
+export function validMaintenanceProgress(phase:MaintenancePhase,value:unknown):value is number {
+  if(typeof value!=="number"||!Number.isInteger(value))return false;
+  if(phase==="completed")return value===100;
+  return ["preparing","draining","updating","verifying"].includes(phase)&&value>=0&&value<100;
+}
+const milestoneMessages:Readonly<Record<number,string>>={
+  0:"Preparing the update",5:"Securing development sessions",15:"Preparing platform infrastructure",
+  25:"Securing hosted applications",35:"Checking saved work",40:"Verifying database backup",45:"Installing platform services",
+  65:"Preparing application services",70:"Reconnecting infrastructure",80:"Starting and verifying services",95:"Finalizing the update",
+};
+export function maintenanceProgressMessage(status:MaintenanceStatus):string {
+  return status.progress!==undefined?milestoneMessages[status.progress]??maintenanceMessages[status.phase]:maintenanceMessages[status.phase];
+}
 export function readMaintenanceStatus(value:unknown,now=Date.now()):MaintenanceStatus|null {
   if(!value||typeof value!=="object")return null;
   const v=value as Partial<MaintenanceStatus>;
   if(v.schema!==1||typeof v.updateId!=="string"||!(/^[0-9a-f]{16}$/.test(v.updateId))||typeof v.phase!=="string"||!Object.hasOwn(maintenanceMessages,v.phase)||typeof v.updatedAt!=="string")return null;
   const age=now-Date.parse(v.updatedAt);
   if(!Number.isFinite(age)||age< -120000||age>(maintenanceActive(v.phase)?30*60_000:2*60_000))return null;
-  return {schema:1,updateId:v.updateId,phase:v.phase,updatedAt:v.updatedAt};
+  if(v.progress!==undefined&&!validMaintenanceProgress(v.phase,v.progress))return null;
+  return {schema:1,updateId:v.updateId,phase:v.phase,updatedAt:v.updatedAt,...(v.progress===undefined?{}:{progress:v.progress})};
 }
 export function maintenancePresentation(observation:MaintenanceObservation,dismissed:string|null){
   const {status,uncertainUpdateId}=observation;
@@ -54,7 +69,10 @@ export function observeMaintenanceStatus(apiOrigin:string,publish:(value:Mainten
       if(response.ok)next=readMaintenanceStatus(await response.json(),clock.now());
       if(current.signal.aborted)next=null;
       // Do not display an older projection from the same deployment.
-      if(next&&last&&next.updateId===last.updateId&&Date.parse(next.updatedAt)<Date.parse(last.updatedAt))next=null;
+      if(next&&last&&next.updateId===last.updateId){
+        if(Date.parse(next.updatedAt)<Date.parse(last.updatedAt))next=null;
+        else if(next.progress!==undefined&&last.progress!==undefined&&next.progress<last.progress)next=null;
+      }
     } catch { /* An unavailable projection is not a completion signal. */ }
     finally { if(deadline!==undefined)clock.cancel(deadline);deadline=undefined;controller=undefined; }
     if(disposed)return;

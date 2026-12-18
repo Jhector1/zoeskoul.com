@@ -703,7 +703,18 @@ def public_maintenance_status(v,now):
     elif any(e['event']=='infra-phase-verified' and e['details'].get('phase')=='fence' for e in events):phase='updating'
     elif 'maintenance-started' in names:phase='draining'
     else:phase='preparing'
-    return {'schema':1,'updateId':sha(('public-maintenance-v1:'+v['scope']['run_id']).encode())[:16],'phase':phase,'updatedAt':now}
+    result={'schema':1,'updateId':sha(('public-maintenance-v1:'+v['scope']['run_id']).encode())[:16],'phase':phase,'updatedAt':now}
+    # Milestone weights are presentation only, never time estimates or admission evidence.
+    # Only durable completed events contribute; terminal recovery is not a successful update.
+    if phase=='completed':result['progress']=100
+    elif phase in ('preparing','draining','updating','verifying'):
+        milestones={'maintenance-started':5,'ingress-drained':15,'renewal-retained-before-worker-stop':35,
+                    'checkpoint-before':40,'fresh-backup-verified':45,'checkpoint-preserved':70,
+                    'ingress-open-verified':95,'technical-health-passed':95}
+        infra_weights={'fence':25,'replace':65,'open':80}
+        result['progress']=max([0]+[milestones.get(e['event'],0) for e in events]+[
+            infra_weights.get(e.get('details',{}).get('phase'),0) for e in events if e['event']=='infra-phase-verified'])
+    return result
 
 
 def create_public_maintenance_directory(directory):
@@ -735,15 +746,27 @@ def publish_public_maintenance(d,v,now):
 
 def public_maintenance_selftest():
     v={'scope':{'run_id':'a'*64},'status':'submitted','role':'web','events':[]}
-    def phase(expected):
-        p=public_maintenance_status(v,'fixture');assert p['phase']==expected and set(p)=={'schema','updateId','phase','updatedAt'} and len(p['updateId'])==16
-    phase('preparing');v['status']='running';v['events'].append({'event':'maintenance-started','details':{'secret':'not-public'}});phase('draining')
-    v['events'].append({'event':'infra-phase-verified','details':{'phase':'fence'}});phase('updating')
-    v['events'].append({'event':'infra-phase-verified','details':{'phase':'open'}});phase('verifying')
-    v['status']='passed';phase('attention');v['events'].append({'event':'technical-health-passed','details':{}});phase('completed')
+    def phase(expected,progress=None):
+        p=public_maintenance_status(v,'fixture');assert p['phase']==expected and len(p['updateId'])==16
+        assert set(p)=={'schema','updateId','phase','updatedAt'}|({'progress'} if progress is not None else set())
+        assert p.get('progress')==progress
+    def event(name,**details):v['events'].append({'event':name,'details':details})
+    phase('preparing',0);v['status']='running';event('maintenance-started',secret='not-public');phase('draining',5)
+    event('ingress-close-intent');phase('draining',5);event('ingress-drained');phase('draining',15)
+    event('infra-phase-submit',phase='fence');phase('draining',15);event('infra-phase-verified',phase='fence');phase('updating',25)
+    event('renewal-retained-before-worker-stop');phase('updating',35);event('checkpoint-before');phase('updating',40)
+    event('fresh-backup-intent');phase('updating',40);event('fresh-backup-verified');phase('updating',45)
+    event('infra-phase-submit',phase='replace');phase('updating',45);event('infra-phase-verified',phase='replace');phase('updating',65)
+    event('checkpoint-preserved');phase('updating',70);event('infra-phase-verified',phase='open');phase('verifying',80)
+    event('ingress-open-verified');phase('verifying',95);event('technical-health-passed');phase('verifying',95)
+    v['status']='passed';phase('completed',100)
     v['status']='blocked';phase('attention');v['status']='running';v['phase']='rollback';phase('recovering')
-    v['status']='rolled-back';phase('attention');v['events'].append({'event':'rollback-health-passed','details':{}});phase('restored')
+    v['status']='rolled-back';phase('attention');event('rollback-health-passed');phase('restored')
     v['status']='aborted-before-maintenance';phase('cancelled')
+    # Missing ingress/renewal events in other scopes may skip milestones but cannot invent them.
+    v['status']='running';v.pop('phase');v['events']=[];event('maintenance-started');event('checkpoint-before');phase('draining',40)
+    event('infra-phase-verified',phase='fence');phase('updating',40)
+    v['status']='passed';phase('attention')
     with tempfile.TemporaryDirectory() as tmp:
         directory=P(tmp)/'public';old_umask=os.umask(0o077)
         try:
