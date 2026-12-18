@@ -55,18 +55,11 @@ jobs:
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
           INCLUDE_WEB: ${{ inputs.include_web }}
           INCLUDE_RUNNER: ${{ inputs.include_runner }}
-          NATIVE_HMR: ${{ inputs.native_hmr }}
         shell: bash
         run: |
           set -Eeuo pipefail
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            if [[ "$NATIVE_HMR" != true || ( "$GITHUB_REF" != refs/heads/release/zoebuild-v1-candidate-20261212 && "$GITHUB_REF" != refs/heads/release/zoebuild-v1.1-refinement-20261217 && "$GITHUB_REF" != refs/heads/release/zoebuild-v1.2-commercial-20261217 ) ]]; then
-              echo "::error::unapproved release ref"
-              exit 1
-            fi
-          fi
-          if [[ "$GITHUB_REF" == refs/heads/release/zoebuild-v1.2-commercial-20261217 && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
-            echo "::error::V1.2 requires application-only release scope"
+            echo "::error::ZoeBuild image builds require main"
             exit 1
           fi
           if [[ "$INCLUDE_RUNNER" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
@@ -99,7 +92,7 @@ jobs:
 
   images:
     needs: selection
-    if: ${{ !inputs.runner_only && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217' || github.ref == 'refs/heads/release/zoebuild-v1.2-commercial-20261217') && inputs.native_hmr == true)) }}
+    if: ${{ !inputs.runner_only && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -193,7 +186,7 @@ jobs:
 
   runner:
     needs: selection
-    if: ${{ (!inputs.application_only || inputs.include_runner) && (github.ref == 'refs/heads/main' || ((github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' || github.ref == 'refs/heads/release/zoebuild-v1.1-refinement-20261217' || github.ref == 'refs/heads/release/zoebuild-v1.2-commercial-20261217') && inputs.native_hmr == true)) }}
+    if: ${{ (!inputs.application_only || inputs.include_runner) && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 85
     steps:
@@ -245,8 +238,3 @@ jobs:
           RUNNER_DIGEST="$(docker buildx imagetools inspect "$IMAGE" | awk '/^Digest:/ {print $2}')"
           [[ "$RUNNER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'Source: %s\nRunner: %s\nLinux disk accounting: 11/11 PASS\n' "$GITHUB_SHA" "$RUNNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
-
-  hosted-runtime:
-    needs: selection
-    if: ${{ !inputs.application_only && !inputs.runner_only && github.ref == 'refs/heads/release/zoebuild-v1-candidate-20261212' && inputs.native_hmr == true }}
-    uses: ./.github/workflows/zoebuild-hosted-runtime.yml

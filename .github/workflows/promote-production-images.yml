@@ -30,6 +30,7 @@ concurrency:
 
 jobs:
   promote:
+    if: github.ref == 'refs/heads/main'
     name: Promote ${{ inputs.component }} from ${{ inputs.commit_sha }}
     runs-on: ubuntu-latest
     environment: production

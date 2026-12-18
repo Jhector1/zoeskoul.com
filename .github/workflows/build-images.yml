@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   prepare-node-base:
+    if: github.ref == 'refs/heads/main'
     name: Prepare shared Node base mirror
     runs-on: ubuntu-latest
     steps:

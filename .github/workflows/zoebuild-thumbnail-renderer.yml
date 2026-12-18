@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   candidate:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release/zoebuild-v1.2-commercial-20261217'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
