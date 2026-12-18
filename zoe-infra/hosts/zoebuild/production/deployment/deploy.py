@@ -1971,7 +1971,51 @@ def ingress_review_confirm(request,d):
     print('INGRESS_AUTO_REVIEW_APPROVED=YES',flush=True)
 
 
+def fly_retention_selftest():
+    from unittest.mock import Mock,patch
+    import application_update as app,application_update_activation as act
+    counts=dict.fromkeys(act.COUNTS,0);counts['inflight_fly']=1
+    doc={'evidence':{'fly_retained_sample':1}}
+    co=Mock();co.WORKLOAD_SQL='SELECT NULL'
+    co.admin.return_value=json.dumps({'sample':counts,'fly_retained':1})
+    assert act.routine_workload_idle(co,doc)
+    sql=co.admin.call_args.args[0]
+    assert 'READ ONLY' in sql and app.FLY_RETAINED_COUNT_SQL in sql and sql.endswith('ROLLBACK;')
+    assert "r.config->'leaseUntil'='0'::jsonb" in sql and "r.config->>'phase'='machine-pending'" in sql
+    assert 'BuildSecret' in sql and 'providerRef' in sql and 'retirementPhase' in sql
+    # No retention for active/invalid Fly journals; every other busy counter stays strict.
+    for retained in (0,):
+        co.admin.return_value=json.dumps({'sample':counts,'fly_retained':retained})
+        assert not act.routine_workload_idle(co,doc)
+    for key in act.COUNTS-{'inflight_fly','checkpoints'}:
+        co.admin.return_value=json.dumps({'sample':dict(counts,**{key:1}),'fly_retained':1})
+        assert not act.routine_workload_idle(co,doc)
+    for bad in (-1,2,True,'1',None):
+        co.admin.return_value=json.dumps({'sample':counts,'fly_retained':bad})
+        try:act.routine_workload_idle(co,doc)
+        except RuntimeError:pass
+        else:raise AssertionError('invalid retention count')
+    co.workloads.return_value=counts
+    assert not act.routine_workload_idle(co,{'evidence':{}}) # historical receipts remain strict
+    cp={'count':8,'fingerprint':'a'*32};fly={'count':1,'fingerprint':'b'*64}
+    co.admin.return_value=json.dumps(fly)
+    with patch.object(act,'checkpoint',return_value=cp):
+        before=act.routine_checkpoint(co,doc)
+        assert before==dict(cp,fly=fly)
+        co.admin.return_value=json.dumps(dict(fly,fingerprint='c'*64))
+        assert act.routine_checkpoint(co,doc)!=before
+        assert act.routine_checkpoint(co,{'evidence':{}})==cp
+    proof={'workloads':counts,**{area:dict.fromkeys(keys,0) for area,keys in app.INGRESS_REVIEW_COUNTS.items()}}
+    assert app.ingress_review_blockers(proof)=={'inflight_fly':1}
+    proof['fly']['retained_machine_pending']=1
+    assert not app.ingress_review_blockers(proof)
+    proof['payments']['checkout_without_session']=1
+    assert app.ingress_review_blockers(proof)=={'checkout_without_session':1}
+    print('ROUTINE_FLY_RETENTION_SELF_TEST=PASS (same snapshot, lease/receipt predicate, other work blockers, legacy strictness, journal fingerprint drift; mocked DB)')
+
+
 def ingress_auto_review_selftest():
+    fly_retention_selftest()
     import application_update as app,unittest.mock as mock
     from copy import deepcopy
     proof={'database':{'ledger_sha256':'1'*64,'applied':1},'workloads':dict.fromkeys(app.INGRESS_REVIEW_WORKLOADS,0),**{k:dict.fromkeys(v,0) for k,v in app.INGRESS_REVIEW_COUNTS.items()}}
@@ -2000,7 +2044,7 @@ def ingress_auto_review_selftest():
     with mock.patch(__name__+'.status_ssh',return_value=('INGRESS_AUTO_REVIEW_DATABASE='+json.dumps(proof)).encode()) as dispatch:
         assert ingress_review_database_local(manifest(HERE/'release-v1.json'),{'migration_1':'1'*64})==proof
         words=shlex.split(dispatch.call_args.args[2]);compile(words[5],'<review>','exec');assert dispatch.call_args.kwargs=={'capture':True}
-        sql_lines=[json.dumps({'db':'zoeskoul','major':17,'system_id':words[7],'primary':True}),'on',json.dumps(snapshot['ledger']),*(json.dumps(snapshot[k]) for k in ('workloads','payments','uploads','provider'))]
+        sql_lines=[json.dumps({'db':'zoeskoul','major':17,'system_id':words[7],'primary':True}),'on',json.dumps(snapshot['ledger']),*(json.dumps(snapshot[k]) for k in ('workloads',*app.INGRESS_REVIEW_COUNTS))]
         with mock.patch('os.geteuid',return_value=0),mock.patch('socket.gethostname',return_value=words[6]),mock.patch('subprocess.check_output',return_value='\n'.join(sql_lines)),mock.patch.object(sys,'argv',['-c',*words[6:]]),contextlib.redirect_stdout(io.StringIO()) as captured:
             exec(compile(words[5],'<review>','exec'),{})
         assert ingress_review_marker(captured.getvalue().encode(),'INGRESS_AUTO_REVIEW_DATABASE')==app.ingress_review_database_proof(snapshot)

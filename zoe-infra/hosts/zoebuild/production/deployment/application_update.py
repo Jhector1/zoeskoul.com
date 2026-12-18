@@ -689,6 +689,7 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
     retain=cfg is not None and not cfg.get('hosting_plan')
     workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else act.retained_workload_sql(co.WORKLOAD_SQL) if retain else co.WORKLOAD_SQL
+    if cfg is not None:workload_sql=act.fly_workload_sql(workload_sql)
     # PostgreSQL json_agg(composite) can insert literal newlines between rows.
     # Frame all four observations in one JSONB object instead of treating
     # physical psql output lines as result boundaries. Preserve the same MVCC
@@ -703,19 +704,21 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     if cfg and cfg.get('migration_plan'):
         need(ledger['pending']==cfg['migration_plan']['pending'],'UPDATE_PENDING_SQL_DRIFT')
     sample=snapshot['sample'];extra={}
+    if cfg is not None:sample,extra['fly_retained_sample']=act.fly_workload_sample(sample)
     if pending:
         counts,proof=act.pending_workload_evidence(sample,pending);extra['pending_publication_evidence']=proof
     elif retain:
         counts,proof=act.retained_workload_evidence(sample);extra['retained_publications']=proof
     else:counts=sample
     need(set(counts)==act.COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'UPDATE_WORKLOAD_SAMPLE_SCHEMA')
+    adjusted=act.fly_adjusted_counts(counts,extra['fly_retained_sample']) if cfg is not None else counts
     c.receiver_check()
     if selected:
         rows=co.engine.catalog.inventory(new['HOSTS']['web'][1],new['PLATFORM_SYSTEM_ID'])
         commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
         policy=(cfg or {}).get('runtime_policy')
         c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
-    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(counts,proof) if retain else act.pending_aware_idle(counts,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(adjusted,proof) if retain else act.pending_aware_idle(adjusted,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
 
 
 def ingress_evidence(a,c,configs,baseline):
@@ -728,7 +731,43 @@ def ingress_evidence(a,c,configs,baseline):
 
 # Local ledger observations, not proof of historical provider outcomes.
 INGRESS_REVIEW_AREAS=('upstream','generation','payments','uploads','database','provider','publication')
+# A machine-pending journal is deliberately observation-only in the existing
+# supervisor. Only a well-bound journal with an explicitly released lease is
+# eligible. All other Fly states (including expired/unknown leases) stay busy.
+FLY_RETAINED_COUNT_SQL = """SELECT count(*) FROM public."BuildResource" r
+ WHERE r.provider='zoebuild-fly-preview-v1' AND r.type::text='preview_origin'
+ AND r.status='provisioning' AND r.config->'schemaVersion'='1'::jsonb
+ AND r.config->>'phase'='machine-pending' AND r.config->'leaseUntil'='0'::jsonb
+ AND r.config->>'hostname' ~ '^p-[a-z2-7]{2,50}-[a-f0-9]{10}[.]fly[.]dev$'
+ AND r.config->>'operationId' ~ '^[a-f0-9-]{36}$'
+ AND jsonb_typeof(r.config->'organizationId')='number'
+ AND r.config->>'organizationId' ~ '^[1-9][0-9]{0,15}$'
+ AND r.config->>'organizationSlug' ~ '^[a-z0-9][a-z0-9-]{0,62}$'
+ AND r.config->>'image' ~ '^registry[.]fly[.]io/[a-z0-9][a-z0-9-]{0,62}@sha256:[a-f0-9]{64}$'
+ AND r.config->>'region' ~ '^[a-z]{3}$' AND r.region=r.config->>'region'
+ AND r.config->>'receiverOrigin' ~ '^https://[a-z0-9]+([.-][a-z0-9]+)+$'
+ AND r."providerRef"=r.config->>'appReceiptId'
+ AND r."providerRef" ~ '^[a-zA-Z0-9_-]{1,128}$'
+ AND r."providerRef"<>split_part(r.config->>'hostname','.',1)
+ AND jsonb_typeof(r.config->'appNumericId')='number'
+ AND r.config->>'appNumericId' ~ '^[1-9][0-9]{0,15}$'
+ AND (NOT (r.config ? 'lease') OR (jsonb_typeof(r.config->'lease')='string' AND r.config->>'lease' ~ '^[a-f0-9-]{36}$'))
+ AND (NOT (r.config ? 'nextAt') OR (jsonb_typeof(r.config->'nextAt')='number' AND r.config->>'nextAt' ~ '^[0-9]{1,16}$'))
+ AND (NOT (r.config ? 'secretVersion') OR (jsonb_typeof(r.config->'secretVersion')='number' AND r.config->>'secretVersion' ~ '^[0-9]{1,16}$'))
+ AND NOT (r.config ?| ARRAY['machineId','retirementOperationId','retirementPhase','retirementAttemptedAt','retirementAbsentSince','retirementObservedAt'])
+ AND r."secretRef" ~ '^zoebuild-secret:v1:[a-f0-9-]{36}$'
+ AND EXISTS (SELECT 1 FROM public."BuildSecret" b WHERE b.id=substring(r."secretRef" FROM 20) AND b."buildProjectId"=r."buildProjectId")"""
+
+FLY_CHECKPOINT_SQL = """SELECT json_build_object('count',count(*),'fingerprint',
+ encode(sha256(convert_to(COALESCE(string_agg(
+ encode(sha256(convert_to(jsonb_build_array(to_jsonb(r),to_jsonb(b))::text,'UTF8')),'hex'),
+ '' ORDER BY r.id),''),'UTF8')),'hex'))
+ FROM public."BuildResource" r LEFT JOIN public."BuildSecret" b
+ ON b.id=substring(r."secretRef" FROM 20) AND b."buildProjectId"=r."buildProjectId"
+ WHERE r.provider='zoebuild-fly-preview-v1'"""
+
 INGRESS_REVIEW_COUNTS={
+    'fly': {'retained_machine_pending': FLY_RETAINED_COUNT_SQL},
     'payments': {
         'checkout_attempts': 'SELECT count(*) FROM public."ZoeBuildAiCreditCheckoutAttempt"',
         'checkout_without_session': 'SELECT count(*) FROM public."ZoeBuildAiCreditCheckoutAttempt" WHERE "stripeSessionId" IS NULL',
@@ -764,8 +803,8 @@ def ingress_review_database_snapshot(host,cluster,sql):
     if os.geteuid()!=0 or socket.gethostname()!=host:raise RuntimeError('INGRESS_REVIEW_HOST_IDENTITY')
     args=['/usr/bin/docker','--host','unix:///var/run/docker.sock','exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',sql]
     lines=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=60).splitlines()
-    if len(lines)!=7 or json.loads(lines[0])!={'db':'zoeskoul','major':17,'system_id':cluster,'primary':True} or lines[1]!='on':raise RuntimeError('INGRESS_REVIEW_DATABASE_IDENTITY_OR_OUTPUT')
-    return dict(zip(('ledger','workloads','payments','uploads','provider'),map(json.loads,lines[2:])))
+    if len(lines)!=4+len(INGRESS_REVIEW_COUNTS) or json.loads(lines[0])!={'db':'zoeskoul','major':17,'system_id':cluster,'primary':True} or lines[1]!='on':raise RuntimeError('INGRESS_REVIEW_DATABASE_IDENTITY_OR_OUTPUT')
+    return dict(zip(('ledger','workloads',*INGRESS_REVIEW_COUNTS),map(json.loads,lines[2:])))
 
 def ingress_review_database_proof(snapshot):
     need(isinstance(snapshot,dict) and set(snapshot)=={'ledger','workloads',*INGRESS_REVIEW_COUNTS},'INGRESS_REVIEW_DATABASE_SCHEMA')
@@ -775,7 +814,9 @@ def ingress_review_database_proof(snapshot):
     return {**{k:v for k,v in snapshot.items() if k!='ledger'},'database':{'ledger_sha256':sha(canonical(sorted(rows,key=lambda r:(r['name'],r['sha'],r['state'])))),'applied':sum(r['state']=='applied' for r in rows)}}
 
 def ingress_review_blockers(proof):
-    return {**{k:v for k,v in proof['workloads'].items() if k not in ('active_hosted_selections','checkpoints') and v},**{k:v for area,keys in [('payments',('checkout_without_session','builder_subscription_webhooks_unprocessed')),('uploads',('multipart_active','managed_uncommitted')),('provider',('held_reservations',))] for k in keys if (v:=proof[area][k])}}
+    from application_update_activation import fly_adjusted_counts
+    counts=fly_adjusted_counts(proof['workloads'],proof['fly']['retained_machine_pending'])
+    return {**{k:v for k,v in counts.items() if k not in ('active_hosted_selections','checkpoints') and v},**{k:v for area,keys in [('payments',('checkout_without_session','builder_subscription_webhooks_unprocessed')),('uploads',('multipart_active','managed_uncommitted')),('provider',('held_reservations',))] for k in keys if (v:=proof[area][k])}}
 
 def ingress_review_references(evidence):
     # The whole snapshot is retained and bound in the root-owned retirement journal.
@@ -1243,7 +1284,9 @@ def prepare_selftest():
     ident={'db':'zoeskoul','major':17,'system_id':'123','primary':True}
     new={'IMAGES':{'app':app},'PLATFORM_SYSTEM_ID':'123'}
     with patch.object(a,'migration_inventory',return_value=expected),patch.object(c,'receiver_check') as receiver,patch('subprocess.check_output') as query:
-        def result(identity=ident,rows=ledger,values=counts,readonly='on',**extra):return json.dumps({'identity':identity,'read_only':readonly,'ledger':rows,'sample':values,**extra},indent=2)+'\n'
+        def result(identity=ident,rows=ledger,values=counts,readonly='on',**extra):
+            if isinstance(values,dict) and 'workloads' in values:values={'sample':values,'fly_retained':0}
+            return json.dumps({'identity':identity,'read_only':readonly,'ledger':rows,'sample':values,**extra},indent=2)+'\n'
         query.return_value=result();out=prepare_web(c,a,co,new,False,{},[]);assert out['ledger']=={'applied':2,'pending':[]} and out['idle_sample'] is True and receiver.call_count==1
         assert 'READ ONLY' in query.call_args.args[0][-1] and 'ROLLBACK;' in query.call_args.args[0][-1] and query.call_args.kwargs['timeout']==60
         assert "SELECT jsonb_build_object('identity'," in query.call_args.args[0][-1]
