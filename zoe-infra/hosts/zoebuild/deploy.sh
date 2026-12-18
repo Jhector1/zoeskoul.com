@@ -13,6 +13,17 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/preview_resource_preflight.py" "$ACTION" "$@"
     ;;
+  fly-preview-recover|fly-preview-recovery-self-test)
+    ACTION="recover"
+    if [ "$1" = "fly-preview-recovery-self-test" ]; then ACTION="self-test"; fi
+    shift
+    exec python3 -B "$HERE/production/deployment/fly_preview_recover.py" "$ACTION" "$@"
+    ;;
+  fly-preview-status|fly-preview-self-test)
+    ACTION="${1#fly-preview-}"
+    shift
+    exec python3 -B "$HERE/production/deployment/fly_preview_status.py" "$ACTION" "$@"
+    ;;
   preview-project-stop)
     shift
     exec python3 -B "$HERE/production/deployment/preview_project_stop.py" "$@"

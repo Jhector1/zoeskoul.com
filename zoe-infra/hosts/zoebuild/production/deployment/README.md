@@ -1596,3 +1596,26 @@ preparation and activation refuse incomplete retirement journals. A successful
 retirement allows a fresh normal ingress preparation check; it does not prove
 all upstream operations have completed or waive other deployment fences. Stage
 again with the complete reviewed runtime policy for the full application update.
+
+### Unresolved Fly preview workloads
+
+`deploy.sh fly-preview-status` samples the exact platform database read-only,
+then observes existing app/machine/IP state with GET requests from the existing
+generation worker. It prints bounded journal phases, lease/scheduling state,
+configuration parity, coarse provider binding and worker error marker counts.
+No raw provider responses, credentials, or secret references are printed.
+A 404 is **unverified absence**, not retirement evidence. The existing Fly
+supervisor remains solely responsible for checkpointing and completing the
+provisioning or retirement operation. Do not change resource status to pass
+an ingress or deployment gate. `deploy.sh fly-preview-self-test` checks local
+dispatch and redaction without production access.
+
+For a specifically identified `machine-pending` resource only, use
+`deploy.sh fly-preview-recover --project-id ID --resource-id ID --baseline-revision SHA`.
+The default is read-only review. With explicit `--confirm-named-machine-create`,
+the command may perform one provider create using the exact original canonical
+payload and unique Machine name, after checking live source parity, database
+identity, app/organization receipt, worker configuration and empty Machine
+inventory. Never use it for IP allocation, unknown names, or retirement.
+No journal transition or secret mutation occurs; the existing supervisor owns
+all subsequent verification and checkpointing. No automatic retry is performed.
