@@ -172,7 +172,7 @@ def routine_retained_hosting(c,co,new,doc,handoff=None):
 def reviewed_pending(doc):return doc.get('release',{}).get('hosting_plan',{}).get('pendingPublications')
 
 
-def routine_workload_idle(co,doc):
+def routine_workload_idle(co,doc,*,fly_wait=False):
     reviewed=reviewed_pending(doc)
     retained='retained_publications' in doc.get('evidence',{})
     if retained:need(not reviewed,'ROUTINE_RETAINED_AND_HOSTING_PLAN')
@@ -190,7 +190,23 @@ def routine_workload_idle(co,doc):
         need(evidence==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
     else:counts=sample
     if fly_policy(doc):counts=fly_adjusted_counts(counts,fly)
-    return retained_aware_idle(counts,evidence) if retained else pending_aware_idle(counts,reviewed)
+    def acceptable(v):return retained_aware_idle(v,evidence) if retained else pending_aware_idle(v,reviewed)
+    if not fly_wait:return acceptable(counts)
+    if acceptable(counts):return 'idle'
+    return 'fly-only' if counts['inflight_fly']>0 and acceptable(dict(counts,inflight_fly=0)) else 'busy'
+
+
+def routine_wait_fly_observation(co,doc,ready,error):
+    # Only repeat read-only observations on a receipt that retained Fly work.
+    # No lease is changed, and an active/invalid journal is never treated as idle.
+    if ready:return
+    need(fly_policy(doc) and doc['evidence']['fly_retained_sample']>0,error)
+    deadline=time.monotonic()+20
+    while True:
+        state=routine_workload_idle(co,doc,fly_wait=True)
+        if state=='idle':return
+        need(state=='fly-only' and time.monotonic()<deadline,error)
+        time.sleep(.5)
 
 
 def routine_hosting_snapshot(doc):
@@ -1177,7 +1193,7 @@ def routine_paired_preflight(d,m,cfg,pins,role,s,doc):
     engine,c,co,admission,a,app=routine_modules();routine_current(d,m,cfg,pins,role,s,doc)
     def ready():
         routine_plan_files(c,co,doc);routine_retained(c,doc)
-        need(routine_workload_idle(co,doc),'ROUTINE_RENEWAL_PREFLIGHT_BUSY')
+        routine_wait_fly_observation(co,doc,routine_workload_idle(co,doc),'ROUTINE_RENEWAL_PREFLIGHT_BUSY')
         if doc['evidence'].get('ingress_enrolled'):
             row=routine_row(c,co,doc,co.SIGNER);need(a.ingress_probe(c,a.ingress_identity(row))['status']=='open','ROUTINE_RENEWAL_PREFLIGHT_INGRESS')
     renewal.web_handoff(d,m,cfg,s,doc,retained_active(doc['evidence']['retained_publications']),ready,lambda *args:None,preflight=True)
@@ -1395,7 +1411,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     targets=(co.AUTH,co.WORKER,co.WEB)+((co.SIGNER,) if signer_selected else ());stopped_names=(co.WEB,co.WORKER,co.RECEIVER,co.AUTH)+((co.SIGNER,) if signer_selected else ())
     gate_identity=None
     renewal_guard=lambda:None
-    need(routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY');r=routine_rpc(d,m,s);need(r['status']=='new' and r['phase_ready'] and not r['active'],'ROUTINE_INFRA_BUSY')
+    routine_wait_fly_observation(co,doc,routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY');r=routine_rpc(d,m,s);need(r['status']=='new' and r['phase_ready'] and not r['active'],'ROUTINE_INFRA_BUSY')
     co.cli_preflight();w=routine_row(c,co,doc,co.WORKER)
     need(w['Config'].get('Entrypoint')==['node','scripts/zoebuild-generation-worker.cjs'] and w['Config'].get('Cmd')==['--run'],'ROUTINE_WORKER_ENTRYPOINT')
     js="const s=require('fs').readFileSync('scripts/zoebuild-generation-worker.cjs','utf8');if(!s.includes('SIGTERM')||!s.includes('ZOEBUILD_GENERATION_WORKER=STOPPED')||!s.includes('await worker.stop()'))process.exit(1)"
@@ -1418,7 +1434,8 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
         # published runtime remain running. The peer reuses its original key.
         routine_remote_phase(d,m,s,'fence',record)
         def web_fence():
-            routine_plan_files(c,co,doc);need(co.stopped(routine_row(c,co,doc,co.WEB)) and routine_workload_idle(co,doc),'ROUTINE_RENEWAL_PUBLIC_FENCE')
+            routine_plan_files(c,co,doc);need(co.stopped(routine_row(c,co,doc,co.WEB)),'ROUTINE_RENEWAL_PUBLIC_FENCE')
+            routine_wait_fly_observation(co,doc,routine_workload_idle(co,doc),'ROUTINE_RENEWAL_PUBLIC_FENCE')
             need(routine_healthy(routine_row(c,co,doc,co.WORKER)),'ROUTINE_RENEWAL_WORKER_NOT_RUNNING')
             if enrolled:need(a.ingress_probe(c,gate_identity)['drained'],'ROUTINE_RENEWAL_INGRESS_FENCE')
         evidence=renewal.web_handoff(d,m,cfg,s,doc,retained_active(retained_routes),web_fence,record);routine_save(d,v,renewal_handoff=evidence)
@@ -1574,7 +1591,9 @@ def routine_transaction_entry(mode,extra=''):
     try:
         v=routine_state(d,s,role);routine_assert_no_other(engine,d)
         if mode=='transaction-approve':
-            need(not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_APPROVAL_PRIOR_ATTEMPT');need(routine_live(m,cfg,role,doc)['maintenance_ready' if role=='infra' else 'idle'],'ROUTINE_MAINTENANCE_BUSY')
+            need(not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_APPROVAL_PRIOR_ATTEMPT');live=routine_live(m,cfg,role,doc)
+            if role=='infra':need(live['maintenance_ready'],'ROUTINE_MAINTENANCE_BUSY')
+            else:routine_wait_fly_observation(co,doc,live['idle'],'ROUTINE_MAINTENANCE_BUSY')
             if role=='infra':co.cli_preflight()
             peer.install_exact(d/'routine-approval.json',canonical(routine_approval(s,cfg))+b'\n');print('ROUTINE_MAINTENANCE_APPROVED='+role,flush=True);return
         routine_require_approval(d,s,cfg)
@@ -1588,7 +1607,7 @@ def routine_transaction_entry(mode,extra=''):
             need(('checkpoint' in v or ingress_only) and not any(e['event'] in ('start-requested','original-start-intent') and (e['details'].get('service') or e['details'].get('name'))==co.WEB for e in v['events']),'ROUTINE_ROLLBACK_PUBLIC_OUTCOME_REVIEW')
             print('DURABLE_ROUTINE_ROLLBACK_SUBMITTED='+routine_submit(d,s,role,'rollback',v),flush=True);return
         if mode=='transaction-submit':
-            need(role=='web' and not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_SUBMIT_STATE');need(routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY')
+            need(role=='web' and not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_SUBMIT_STATE');routine_wait_fly_observation(co,doc,routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY')
             r=routine_rpc(d,m,s);need(r['status']=='new' and r['phase_ready'] and not r['active'],'ROUTINE_INFRA_BUSY')
             if v['status']=='aborted-before-maintenance':
                 need(not v['events'] and not co.unit_active(routine_unit(s,role,'deploy')),'ROUTINE_ABORTED_RETRY_EVIDENCE');raw=(d/'routine-journal.json').read_bytes();peer.install_exact(d/('routine-aborted-'+sha(raw)+'.json'),raw);v={'schema':1,'scope':s,'role':role,'status':'new','events':[]}

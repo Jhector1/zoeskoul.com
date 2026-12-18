@@ -1997,6 +1997,26 @@ def fly_retention_selftest():
         else:raise AssertionError('invalid retention count')
     co.workloads.return_value=counts
     assert not act.routine_workload_idle(co,{'evidence':{}}) # historical receipts remain strict
+    # A periodic observation lease may coincide with a guard sample. Wait
+    # only on Fly-only busy snapshots, and still require strict idle afterward.
+    busy=json.dumps({'sample':counts,'fly_retained':0})
+    quiet=json.dumps({'sample':counts,'fly_retained':1})
+    co.admin.reset_mock();co.admin.side_effect=[busy,quiet]
+    with patch.object(act.time,'sleep') as sleep:
+        act.routine_wait_fly_observation(co,doc,False,'fixture-busy')
+        assert co.admin.call_count==2 and sleep.call_count==1
+    def rejected_wait(d):
+        try:act.routine_wait_fly_observation(co,d,False,'fixture-busy')
+        except RuntimeError as e:assert str(e)=='fixture-busy'
+        else:raise AssertionError('busy guard opened')
+    co.admin.side_effect=None
+    co.admin.return_value=json.dumps({'sample':dict(counts,running_runs=1),'fly_retained':0})
+    with patch.object(act.time,'sleep') as sleep:
+        rejected_wait(doc);assert not sleep.called
+    co.admin.return_value=busy
+    with patch.object(act.time,'monotonic',side_effect=[0,21]),patch.object(act.time,'sleep') as sleep:
+        rejected_wait(doc);assert not sleep.called
+    rejected_wait({'evidence':{}})
     cp={'count':8,'fingerprint':'a'*32};fly={'count':1,'fingerprint':'b'*64}
     co.admin.return_value=json.dumps(fly)
     with patch.object(act,'checkpoint',return_value=cp):
