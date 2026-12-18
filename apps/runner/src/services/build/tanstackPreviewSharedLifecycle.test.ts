@@ -54,7 +54,7 @@ afterEach(async()=>{
 describe("TanStack preview uses the shared Runner admission",()=>{
   it("rejects a third project as owner-limited even when the startup queue is full",async()=>{
     const oldOwner=env.maxConcurrentPerActor;
-    env.maxConcurrentPerActor=2;
+    Object.assign(env,{maxConcurrentPerActor:2});
     const now=Date.now(),close=vi.fn(async()=>{});
     for(const id of ["first","second"])sharedFullStackPreviews.register({
       id,ownerKey:"owner",buildProjectId:id,sourceVersion:4,identity,
@@ -71,7 +71,7 @@ describe("TanStack preview uses the shared Runner admission",()=>{
       expect(close).not.toHaveBeenCalled();
       expect(sharedFullStackPreviews.count()).toBe(2);
     }finally{
-      unblock();await Promise.all(queue);env.maxConcurrentPerActor=oldOwner;
+      unblock();await Promise.all(queue);Object.assign(env,{maxConcurrentPerActor:oldOwner});
     }
   });
 

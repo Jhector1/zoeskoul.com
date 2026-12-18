@@ -30,7 +30,8 @@ describe("V1 chat refresh presentation", () => {
 
 it("keeps first-paint workspace and full-height conversation loading in explicit tracks",()=>{
   const css=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShellResize.module.css");
-  expect(shell).toContain('data-zoe-layout={viewportWidth===0?"pending"');
+  expect(shell).toContain('data-zoe-layout={!showApplicationPanel?"chat":viewportWidth===0?"pending"');
+  expect(shell).toContain('const showApplicationPanel=previewSourceVersion>0||applicationRequested||savedTasks.length>0;');
   expect(shell).toContain('gridTemplateRows: "minmax(0, 1fr)"');
   expect(shell).toContain('useLayoutEffect(() => {\n    const applyFrameSize');
   expect(shell).toContain('Array.from({length:6}');
