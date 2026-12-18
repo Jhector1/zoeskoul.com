@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { env } from "../../lib/env.js";
+import { reserveSessionSlot } from "../sessions/sessionStore.js";
 import { ZoeBuildPreviewOwnerLimitError } from "./zoeBuildPreviewCapacity.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
 import { previewCapacityWaitQueue, reclaimTanstackPreviewCapacity, reserveTanstackPreviewCapacity } from "./tanstackPreviewCapacity.js";
@@ -101,6 +102,23 @@ describe("P3B7D6 TanStack-only preview capacity", () => {
       Object.assign(env,{maxConcurrentGlobal:oldGlobal,maxConcurrentPerActor:oldOwner});
     }
   });
+  it("classifies a shared actor limit before global pressure and removes the waiter",()=>{
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","2048");
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_CPU_MILLIS","2000");
+    const oldGlobal=env.maxConcurrentGlobal,oldOwner=env.maxConcurrentPerActor;
+    Object.assign(env,{maxConcurrentGlobal:2,maxConcurrentPerActor:2});
+    const releaseSession=reserveSessionSlot("mixed-owner");
+    addLease("mixed-owner","first",1000);
+    try {
+      expect(()=>reserveTanstackPreviewCapacity("mixed-owner","second")).toThrow(ZoeBuildPreviewOwnerLimitError);
+      expect(()=>reserveTanstackPreviewCapacity("foreign-owner","other")).toThrow(/Runner is busy/);
+      expect(sharedFullStackPreviews.count()).toBe(1);
+    } finally {
+      releaseSession();
+      Object.assign(env,{maxConcurrentGlobal:oldGlobal,maxConcurrentPerActor:oldOwner});
+    }
+  });
+
   it("reclaims an idle foreign preview only after the idle threshold", async () => {
     let closed = 0;
     addLease("owner-d6-idle", "stale-project", 601_000, async () => {closed++;});

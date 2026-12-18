@@ -34,6 +34,27 @@ function activeForActor(ownerKey: string): number {
 }
 
 
+/** Check the same counters for both early rejection and final reservation.
+ * A same-project reattachment or replacement is checked only at reservation,
+ * after the canonical lifecycle has reused or verified teardown of its lease. */
+export function tanstackPreviewOwnerAtLimit(owner: string, freshOnly=false): boolean {
+  const now=Date.now();
+  const active=freshOnly
+    ? sharedFullStackPreviews.list().filter(lease=>lease.ownerKey===owner &&
+        now-lease.lastActivityAt<IDLE_MS &&
+        now-lease.createdAt<(lease.mode==="development"?TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS:TANSTACK_PREVIEW_HARD_LIFETIME_MS)).length
+      +(pendingByActor.get(owner)??0)
+    : activeForActor(owner);
+  return countActiveSessionsForActor(owner)+active>=env.maxConcurrentPerActor;
+}
+
+export function assertTanstackPreviewOwnerCapacity(ownerKey: string, projectId: string): void {
+  if (tanstackPreviewOwnerAtLimit(ownerKey)) {
+    previewCapacityWaitQueue.forget(ownerKey,projectId);
+    throw new ZoeBuildPreviewOwnerLimitError(env.maxConcurrentPerActor);
+  }
+}
+
 /** Reclaim only verifiedly closed idle leases, never an active foreign preview.
  * Failed Docker/workspace teardown MUST propagate and retain its lease.
  * This also retries expiration cleanup on every admitted preview start.
@@ -53,11 +74,8 @@ export async function reclaimTanstackPreviewCapacity(ownerKey: string, buildProj
 export function reserveTanstackPreviewCapacity(ownerKey: string, projectId: string,
   replacingExistingLease = false): () => void {
   if (!ownerKey || !projectId) throw new Error("Preview identity required.");
-  if (activeForActor(ownerKey) >= env.maxConcurrentPerActor) {
-    previewCapacityWaitQueue.forget(ownerKey,projectId);
-    throw new ZoeBuildPreviewOwnerLimitError(env.maxConcurrentPerActor);
-  }
-  const eligible=(owner:string)=>countActiveSessionsForActor(owner)+activeForActor(owner)<env.maxConcurrentPerActor;
+  assertTanstackPreviewOwnerCapacity(ownerKey,projectId);
+  const eligible=(owner:string)=>!tanstackPreviewOwnerAtLimit(owner);
   const globalCount = countActiveSessionsGlobal() + sharedFullStackPreviews.count() + pendingGlobal;
   const limit=slotLimit();
   const available=globalCount<env.maxConcurrentGlobal && sharedFullStackPreviews.count()+pendingGlobal<limit;
@@ -65,7 +83,7 @@ export function reserveTanstackPreviewCapacity(ownerKey: string, projectId: stri
   // with cold projects. All hard resource and per-owner limits still apply.
   if (!(replacingExistingLease && available && eligible(ownerKey)) &&
       !previewCapacityWaitQueue.mayAdmit(ownerKey,projectId,available,eligible)) {
-    if(!eligible(ownerKey))throw new ZoeBuildPreviewCapacityError(`Too many active sessions. Limit is ${env.maxConcurrentPerActor} per user.`);
+    assertTanstackPreviewOwnerCapacity(ownerKey,projectId);
     throw new ZoeBuildPreviewCapacityError("Runner is busy. Preview capacity is temporarily full.");
   }
   assertZoeBuildPreviewCapacity(sharedFullStackPreviews.count(), pendingGlobal, slotLimit());

@@ -373,13 +373,15 @@ def verify_shared_web_runtime(row,settings):
 # can extend the supported envelope, not silently reinterpret this policy.
 PREVIEW_TRIAL_BUDGET={'memory_mib':2048,'cpu_millis':2000,'host_reserve_mib':3072}
 def preview_budget_policy(value):
-    need(isinstance(value,dict) and set(value)==set(PREVIEW_TRIAL_BUDGET) and all(type(v) is int for v in value.values()) and value==PREVIEW_TRIAL_BUDGET,'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
+    need(isinstance(value,dict) and set(value) in (set(PREVIEW_TRIAL_BUDGET),set(PREVIEW_TRIAL_BUDGET)|{'max_concurrent_per_actor'}) and all(type(v) is int for v in value.values()) and all(value[k]==v for k,v in PREVIEW_TRIAL_BUDGET.items()) and 1<=value.get('max_concurrent_per_actor',2)<=3,'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
     return value
 
 def preview_budget_environment(policy):
     if not policy or 'preview_budget' not in policy:return {}
     v=preview_budget_policy(policy['preview_budget'])
-    return {'RUNNER_PREVIEW_BUDGET_MEMORY_MIB':str(v['memory_mib']),'RUNNER_PREVIEW_BUDGET_CPU_MILLIS':str(v['cpu_millis'])}
+    result={'RUNNER_PREVIEW_BUDGET_MEMORY_MIB':str(v['memory_mib']),'RUNNER_PREVIEW_BUDGET_CPU_MILLIS':str(v['cpu_millis'])}
+    if 'max_concurrent_per_actor' in v:result['RUNNER_MAX_CONCURRENT_PER_ACTOR']=str(v['max_concurrent_per_actor'])
+    return result
 
 def check_preview_budget_inputs(env,policy):
     expected=preview_budget_environment(policy)
@@ -390,7 +392,7 @@ def check_preview_budget_inputs(env,policy):
     # Same defaults and units as Runner env.ts and resolveZoeBuildPreviewSlotLimit.
     # The trial is pinned to the observed resource settings, not an inferred
     # larger slot count on a different host or a changed sandbox configuration.
-    need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==3 and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==2,'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
+    need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==3 and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==policy['preview_budget'].get('max_concurrent_per_actor',2),'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
 
 def preview_runner_overlay(ref,policy):
     doc=overlay('runner',ref);env=preview_budget_environment(policy)
@@ -1109,6 +1111,14 @@ def runtime_policy_selftest():
     check_preview_runner_overlay(before,after,runner,budget)
     for k,value in (('SECRET','changed'),('RUNNER_PREVIEW_BUDGET_MEMORY_MIB','4096'),('RUNNER_BUILD_CPU_QUOTA','200000')):
         bad=copy.deepcopy(after);bad['services']['runner']['environment'][k]=value;reject(lambda:check_preview_runner_overlay(before,bad,runner,budget))
+    explicit={'preview_budget':dict(PREVIEW_TRIAL_BUDGET,max_concurrent_per_actor=2)}
+    for limit in (1,2,3):
+        explicit['preview_budget']['max_concurrent_per_actor']=limit
+        newenv=preview_budget_environment(explicit);assert newenv['RUNNER_MAX_CONCURRENT_PER_ACTOR']==str(limit)
+        candidate=copy.deepcopy(after);candidate['services']['runner']['environment'].update(newenv)
+        check_preview_runner_overlay(before,candidate,runner,explicit)
+    for limit in (0,4,True,'2'):
+        reject(lambda:preview_budget_policy(dict(PREVIEW_TRIAL_BUDGET,max_concurrent_per_actor=limit)))
     row={'Config':{'Env':[k+'='+v for k,v in after['services']['runner']['environment'].items()]}}
     verify_preview_budget_live(row,budget)
     for bad in (row['Config']['Env']+['RUNNER_PREVIEW_BUDGET_MEMORY_MIB=2048'],[v for v in row['Config']['Env'] if not v.startswith('RUNNER_PREVIEW_BUDGET_CPU_MILLIS=')],row['Config']['Env']+['RUNNER_BUILD_CPU_QUOTA=200000']):

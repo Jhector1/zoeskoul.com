@@ -3,8 +3,9 @@ import {prisma} from "@/lib/prisma";
 import {getStripe} from "@/lib/stripe";
 import {verifyBuilderLivePlatformDatabase} from "./builderPlatformDatabaseIdentity";
 import {listReviewedLiveCreditPrices,retrieveReviewedLiveCreditPrice} from "./zoeBuildAiCreditLivePrice.server";
-import {publishPolicyRevision,type PolicyRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import {publishPolicyRevision,publishPolicyRevisionInTransaction,readOptionalPolicyRevision,type PolicyRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import {CREDIT_TOPUP_PRODUCT,parseCreditCatalogPolicy,publicCreditPack,sameCreditPackTerms,type CreditCatalogPolicy} from "./zoeBuildAiCreditCatalogPolicy";
+import {CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy,createCreditReviewPolicy,creditReviewReady,creditReviewFeeCeiling,assembleReviewedCreditCatalog,parseCreditOfferDrafts} from "./zoeBuildAiCreditReviewPolicy";
 import {approvedZoeBuildCreditPacks,type ApprovedZoeBuildCreditPack,type CreditFundingMode} from "./zoeBuildAiCreditStripeFunding";
 
 export function liveCreditProviderConfigured():boolean{
@@ -31,20 +32,44 @@ export async function activeCreditPacks(mode:CreditFundingMode):Promise<readonly
   if(!liveCreditProviderConfigured()||!await verifyBuilderLivePlatformDatabase(prisma))return [];
   return (await readCreditCatalogRevision())?.configuration.packs.map(publicCreditPack)??[];
 }
-export async function publishCreditCatalog(input:{expectedRevisionId:string|null;actorId:string;configuration:unknown}){
-  const configuration=parseCreditCatalogPolicy(input.configuration);
+export async function readCreditReviewRevision(){
+  return readOptionalPolicyRevision(prisma,CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy);
+}
+export async function creditReviewStatus(){
+  const revision=await readCreditReviewRevision();
+  return {revision,ready:!!revision&&creditReviewReady(revision.configuration,process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID,new Date())};
+}
+export async function publishCreditReview(input:{expectedRevisionId:string|null;actorId:string;draft:unknown}){
   if(!await verifyBuilderLivePlatformDatabase(prisma))throw Error("AI_CREDIT_PLATFORM_DATABASE_NOT_VERIFIED");
-  if(configuration.packs.length&&!liveCreditProviderConfigured())throw Error("AI_CREDIT_PROVIDER_NOT_READY");
-  // Read the exact reviewed head before the history/Stripe checks. The shared
-  // CAS transaction rejects a competing publication, including initial creation.
+  if(!liveCreditProviderConfigured())throw Error("AI_CREDIT_PROVIDER_NOT_READY");
+  const configuration=createCreditReviewPolicy(input.draft,process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID,new Date());
+  return publishPolicyRevision({client:prisma,expectedRevisionId:input.expectedRevisionId,actorId:input.actorId,configuration},CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy);
+}
+export async function publishCreditCatalog(input:{expectedRevisionId:string|null;expectedReviewRevisionId:string|null;actorId:string;offers:unknown}){
+  const offers=parseCreditOfferDrafts(input.offers);
+  if(!await verifyBuilderLivePlatformDatabase(prisma))throw Error("AI_CREDIT_PLATFORM_DATABASE_NOT_VERIFIED");
+  if(offers.length&&!liveCreditProviderConfigured())throw Error("AI_CREDIT_PROVIDER_NOT_READY");
   if((await readCreditCatalogRevision())?.id!==(input.expectedRevisionId??undefined))throw Error("BUILDER_CAPABILITY_REVISION_CONFLICT");
-  for(const pack of configuration.packs){
+  for(const pack of offers){
     const historical=await historicalCreditPack(pack.priceId);
     if(historical&&!sameCreditPackTerms(historical,pack))throw Error("AI_CREDIT_CATALOG_HISTORY_CONFLICT");
     const price=await retrieveReviewedLiveCreditPrice(getStripe(),pack.priceId,process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID);
     if(price.unit_amount!==pack.amountUsdMinor)throw Error("AI_CREDIT_PRICE_REVIEW_FAILED");
   }
-  return publishPolicyRevision({client:prisma,...input,configuration},CREDIT_TOPUP_PRODUCT,parseCreditCatalogPolicy);
+  // Serialize against replacement of the reusable review head only while
+  // publishing; never hold a database transaction across a Stripe request.
+  return prisma.$transaction(async tx=>{
+    if(offers.length)await tx.$queryRaw`SELECT "revisionId" FROM "PlatformCapabilityPolicyHead" WHERE product=${CREDIT_REVIEW_PRODUCT} FOR SHARE`;
+    const review=offers.length?await readOptionalPolicyRevision(tx,CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy):null;
+    if(offers.length&&(!review||review.id!==input.expectedReviewRevisionId))throw Error("AI_CREDIT_REVIEW_REQUIRED");
+    const configuration=assembleReviewedCreditCatalog(offers,review,process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID,new Date());
+    return publishPolicyRevisionInTransaction({client:tx,expectedRevisionId:input.expectedRevisionId,actorId:input.actorId,configuration},CREDIT_TOPUP_PRODUCT,parseCreditCatalogPolicy);
+  });
+}
+export async function discoverCreditOfferOptions(){
+  const prices=await discoverLiveCreditPrices();
+  const {revision,ready}=await creditReviewStatus();
+  return {reviewRevisionId:ready?revision!.id:null,prices:prices.map(price=>({...price,feeCeilingUsdNano:ready?creditReviewFeeCeiling(revision!.configuration,price.amountUsdMinor):null}))};
 }
 
 /** Admin-only caller must authorize the request; verify platform identity here too. */

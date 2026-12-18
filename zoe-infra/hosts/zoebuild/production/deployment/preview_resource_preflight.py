@@ -10,7 +10,7 @@ REMOTE=r'''import json,os,pathlib,pwd,re,socket,stat,subprocess,sys
 P=pathlib.Path
 ROOT=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
 NAME='zoebuild-runner-runner-1'
-KEYS=('RUNNER_MAX_CONCURRENT_PER_ACTOR','RUNNER_MAX_CONCURRENT_GLOBAL','RUNNER_BUILD_MEMORY_LIMIT_MB','RUNNER_BUILD_CPU_QUOTA','RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','RUNNER_PREVIEW_BUDGET_MEMORY_MIB','RUNNER_PREVIEW_BUDGET_CPU_MILLIS')
+KEYS=('MAX_ACTIVE_SESSIONS_PER_USER','RUNNER_MAX_CONCURRENT_PER_ACTOR','RUNNER_MAX_CONCURRENT_GLOBAL','RUNNER_BUILD_MEMORY_LIMIT_MB','RUNNER_BUILD_CPU_QUOTA','RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','RUNNER_PREVIEW_BUDGET_MEMORY_MIB','RUNNER_PREVIEW_BUDGET_CPU_MILLIS')
 REF=r'ghcr.io/jhector1/zoeskoul-runner@sha256:[a-f0-9]{64}'
 
 def need(ok,code):
@@ -64,10 +64,19 @@ def allocations(d,items):
   if (row['Config'].get('Labels') or {}).get('com.zoeskoul.runner.purpose')=='tanstack-start-preview':preview+=1
  return {'running':len(items),'previewLabelCount':preview,'memoryLimitMiB':mem,'cpuLimitMillis':cpu,'withoutMemoryLimit':unknown_mem,'withoutCpuLimit':unknown_cpu}
 
+def resolve_image(row,ref):
+ image=inspect(ROOT,'image',row['Image'])
+ need(image['Id']==row['Image'],'PREVIEW_RESOURCE_IMAGE_PIN')
+ refs=sorted(set(r for r in (image.get('RepoDigests') or []) if isinstance(r,str) and re.fullmatch(REF,r)))
+ if ref=='current':
+  configured=row['Config'].get('Image')
+  ref=configured if configured in refs else refs[0] if len(refs)==1 else None
+ need(ref in refs,'PREVIEW_RESOURCE_IMAGE_PIN')
+ return ref
+
 def main(host,ref):
- need(os.geteuid()==0 and socket.gethostname()==host and re.fullmatch(REF,ref),'PREVIEW_RESOURCE_HOST_SCOPE')
- row=inspect(ROOT,'container',NAME);before=identity(row);image=inspect(ROOT,'image',ref)
- need(image['Id']==row['Image'] and ref in image['RepoDigests'],'PREVIEW_RESOURCE_IMAGE_PIN')
+ need(os.geteuid()==0 and socket.gethostname()==host and (ref=='current' or re.fullmatch(REF,ref)),'PREVIEW_RESOURCE_HOST_SCOPE')
+ row=inspect(ROOT,'container',NAME);before=identity(row);ref=resolve_image(row,ref)
  settings=policy(row);p=pwd.getpwnam('zoebuild-exec');need(p.pw_uid>0,'PREVIEW_RESOURCE_EXECUTOR_UID')
  sock=P('/run/user')/str(p.pw_uid)/'docker.sock';st=sock.lstat();need(stat.S_ISSOCK(st.st_mode) and st.st_uid==p.pw_uid,'PREVIEW_RESOURCE_EXECUTOR_SOCKET')
  executor=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/docker','--host','unix://'+str(sock)]
@@ -76,7 +85,7 @@ def main(host,ref):
  diskpath=P(output(executor+['info','--format','{{.DockerRootDir}}']));need(diskpath.is_absolute() and diskpath.is_dir(),'PREVIEW_RESOURCE_STORAGE')
  fs=os.statvfs(diskpath);host_memory=memory(P('/proc/meminfo').read_text());cpu=len(os.sched_getaffinity(0));need(cpu>0,'PREVIEW_RESOURCE_CPU')
  after=inspect(ROOT,'container',NAME);need(identity(after)==before and policy(after)==settings and ids(ROOT)==root and ids(executor)==children,'PREVIEW_RESOURCE_SAMPLE_CHANGED')
- report={'runnerImage':ref,'host':{**host_memory,'logicalCpuCount':cpu,'loadAverage1m':round(os.getloadavg()[0],2)},'rootfulRunningLimits':root_summary,'executorRunningLimits':child_summary,'executorFilesystem':{'availableMiB':fs.f_bavail*fs.f_frsize//1048576,'availableInodes':fs.f_favail},'configuredPolicy':settings,'budgetApproved':False,'activationAuthorized':False}
+ report={'runnerImage':ref,'host':{**host_memory,'logicalCpuCount':cpu,'loadAverage1m':round(os.getloadavg()[0],2)},'rootfulRunningLimits':root_summary,'executorRunningLimits':child_summary,'executorFilesystem':{'availableMiB':fs.f_bavail*fs.f_frsize//1048576,'availableInodes':fs.f_favail},'configuredPolicy':settings,'effectivePerActorLimit':settings['RUNNER_MAX_CONCURRENT_PER_ACTOR'] or settings['MAX_ACTIVE_SESSIONS_PER_USER'] or 4,'budgetApproved':False,'activationAuthorized':False}
  print('PREVIEW_RESOURCE_EVIDENCE='+json.dumps(report,sort_keys=True),flush=True)
  print('PREVIEW_RESOURCE_PREFLIGHT=PASS NO_PRODUCTION_MUTATIONS=YES',flush=True)
 
@@ -87,7 +96,7 @@ if __name__=='__main__':
 '''
 
 def preflight(ref):
- engine.require(re.fullmatch(r'ghcr.io/jhector1/zoeskoul-runner@sha256:[a-f0-9]{64}',ref),'PREVIEW_RESOURCE_IMAGE_PIN')
+ engine.require(ref=='current' or re.fullmatch(r'ghcr.io/jhector1/zoeskoul-runner@sha256:[a-f0-9]{64}',ref),'PREVIEW_RESOURCE_IMAGE_PIN')
  m=engine.manifest(engine.HERE/'release-v1.json')
  args=[REMOTE,m['HOSTS']['infra'][1],ref]
  cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(x) for x in args)
@@ -110,10 +119,31 @@ def selftest():
  ref='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'b'*64
  with patch.object(engine,'ssh') as ssh:
   preflight(ref);args=ssh.call_args.args;assert args[1]=='infra';tokens=shlex.split(args[2]);assert tokens[:5]==['sudo','/usr/bin/python3','-I','-B','-c'] and tokens[-1]==ref;compile(tokens[5],'remote-preflight','exec')
+  preflight('current');assert shlex.split(ssh.call_args.args[2])[-1]=='current'
   try:preflight('latest')
   except RuntimeError:pass
   else:raise AssertionError('unpinned image accepted')
-  assert ssh.call_count==1
+  assert ssh.call_count==2
+ # Discover exclusively from the live container's exact local image identity.
+ other='ghcr.io/jhector1/zoeskoul-runner@sha256:'+'c'*64
+ live={'Image':'sha256:'+'d'*64,'Config':{'Image':ref}}
+ local={'Id':live['Image'],'RepoDigests':[ref,other,'other/image@sha256:'+'d'*64]}
+ env['inspect']=lambda d,kind,value:local
+ assert env['resolve_image'](live,'current')==ref
+ assert env['resolve_image'](live,other)==other
+ live['Config']['Image']='mutable:tag'
+ try:env['resolve_image'](live,'current')
+ except RuntimeError:pass
+ else:raise AssertionError('ambiguous current image accepted')
+ local['RepoDigests']=[ref]
+ assert env['resolve_image'](live,'current')==ref
+ try:env['resolve_image'](live,other)
+ except RuntimeError:pass
+ else:raise AssertionError('other image accepted')
+ local['Id']='sha256:'+'e'*64
+ try:env['resolve_image'](live,'current')
+ except RuntimeError:pass
+ else:raise AssertionError('wrong image identity accepted')
  print('PREVIEW_RESOURCE_SELF_TEST=PASS (redacted policy, host memory, limits, unknown caps, exact image, canonical read-only dispatch; no host access)')
 
 if __name__=='__main__':

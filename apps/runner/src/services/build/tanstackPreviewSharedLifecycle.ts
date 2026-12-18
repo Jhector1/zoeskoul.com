@@ -13,7 +13,7 @@ import { isTanstackSsrReady, tanstackInternalPreviewPath, tanstackNativePreviewA
 import { probeNativeApplicationReadiness } from "./tanstackNativeApplicationReadiness.js";
 import { sharedFullStackPreviews, type FullStackPreviewLease } from "./sharedPreviewRegistry.js";
 import { sharedPreviewStartCoordinator, sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
-import { previewCapacityWaitQueue, reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
+import { assertTanstackPreviewOwnerCapacity, tanstackPreviewOwnerAtLimit, previewCapacityWaitQueue, reserveTanstackPreviewCapacity, reclaimTanstackPreviewCapacity, TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS, TANSTACK_PREVIEW_HARD_LIFETIME_MS } from "./tanstackPreviewCapacity.js";
 import { fetchTanstackHttpInsideSandbox, probeStandaloneDatabaseInsideSandbox } from "./tanstackPreviewDockerTransport.js";
 import { previewObservability, type PreviewOperationTelemetry } from "./previewObservability.js";
 import type { TanstackPreviewIdentity } from "./tanstackPreviewIdentity.js";
@@ -123,6 +123,17 @@ async function startAdmittedPreviewWithMode(
   if(mode==="development") {
     const reused=await tryDevelopmentReattachOutsideQueue(input);
     if(reused){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return reused;}
+  }
+  // Owner-limit denial must not get masked by a full or timed-out startup
+  // queue. Reauthorize before rejecting; the final reservation repeats this
+  // check atomically after teardown and expiry reconciliation. Same-project
+  // reuse/replacement (including a start in flight) remains canonical.
+  const newProject=()=>sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)==="idle";
+  if(newProject() && tanstackPreviewOwnerAtLimit(ownerKey,true)) {
+    await input.authorize(ownerKey,request);
+    if(input.signal?.aborted)throw Error("Preview cancelled.");
+    assertZoebuildPreviewAdmissionOpen();
+    if(newProject() && tanstackPreviewOwnerAtLimit(ownerKey,true))assertTanstackPreviewOwnerCapacity(ownerKey,request.buildProjectId);
   }
   const endQueue = input.telemetry?.begin("queue_wait");
   try { return await sharedPreviewStartCoordinator.run(async () => {
