@@ -3,7 +3,7 @@ import { env } from "../../lib/env.js";
 import { countActiveSessionsForActor, countActiveSessionsGlobal } from "../sessions/sessionStore.js";
 import { consumeStartToken } from "../sessions/startRateLimit.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
-import { assertZoeBuildPreviewCapacity, resolveZoeBuildPreviewSlotLimit, ZoeBuildPreviewCapacityError } from "./zoeBuildPreviewCapacity.js";
+import { assertZoeBuildPreviewCapacity, resolveZoeBuildPreviewSlotLimit, ZoeBuildPreviewCapacityError, ZoeBuildPreviewOwnerLimitError } from "./zoeBuildPreviewCapacity.js";
 
 /** Admission for the sole supported TanStack Start preview runtime.
  * A reservation counts from startup until verified container/workspace teardown.
@@ -53,6 +53,10 @@ export async function reclaimTanstackPreviewCapacity(ownerKey: string, buildProj
 export function reserveTanstackPreviewCapacity(ownerKey: string, projectId: string,
   replacingExistingLease = false): () => void {
   if (!ownerKey || !projectId) throw new Error("Preview identity required.");
+  if (activeForActor(ownerKey) >= env.maxConcurrentPerActor) {
+    previewCapacityWaitQueue.forget(ownerKey,projectId);
+    throw new ZoeBuildPreviewOwnerLimitError(env.maxConcurrentPerActor);
+  }
   const eligible=(owner:string)=>countActiveSessionsForActor(owner)+activeForActor(owner)<env.maxConcurrentPerActor;
   const globalCount = countActiveSessionsGlobal() + sharedFullStackPreviews.count() + pendingGlobal;
   const limit=slotLimit();

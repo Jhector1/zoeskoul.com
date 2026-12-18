@@ -71,3 +71,18 @@
 }
 .frame:global(.zb-project-frame)[data-zoe-layout] :global(.zb-project-chat-loading) > .skeletonTurn:nth-child(even) { justify-self: end; width: 65%; }
 .skeletonTurn > div { width: 100%; margin-inline: 0; }
+
+/* A conversation with no application uses the entire frame on every viewport.
+   No workspace, separator or empty preview is mounted in this layout. */
+.frame:global(.zb-project-frame)[data-zoe-layout="chat"] {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  height: 100dvh; min-height: 0; overflow: hidden;
+}
+.frame:global(.zb-project-frame)[data-zoe-layout="chat"] > :global(.zb-project-assistant-rail) {
+  grid-column: 1; width: 100%; max-width: none; height: 100%; min-height: 0; max-height: none;
+  border: 0; overflow: hidden;
+}
+.frame:global(.zb-project-frame)[data-zoe-layout="chat"] :global(.zb-project-assistant-thread),
+.frame:global(.zb-project-frame)[data-zoe-layout="chat"] :global(.zb-project-assistant-composer) {
+  box-sizing: border-box; width: 100%; max-width: 960px; margin-inline: auto;
+}

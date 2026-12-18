@@ -188,9 +188,12 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     };
     if((isExplicitDatabaseRecordRequest(prompt)||isExplicitDatabaseRecordConfirmation(prompt))&&(connectorResume||!execution||!binding||!editOperationId||initialLaunch))return result(requestId,{ok:false,code:"DATABASE_COMMAND_SCOPE_REQUIRED",message:"This command requires an admitted saved project task. No data was changed."},409);
     if(connectorResume)return handoff(connectorResume.pagePath,false,connectorResume.imageRequired);
-    const mediaScope=execution&&binding&&editOperationId&&!initialLaunch?{userId,projectId:buildProjectId,operationId:editOperationId}:null;
+    // Standalone media needs an owned conversation, not a saved source revision.
+    // Keep the original saved-source scope for database, file and placement commands.
+    const standaloneMediaScope=execution&&binding&&editOperationId?{userId,projectId:buildProjectId,operationId:editOperationId,sourceVersion:project.sourceVersion}:null;
+    const mediaScope=initialLaunch?null:standaloneMediaScope;
     const checkMediaExecution=async()=>{
-      if(!execution||!mediaScope)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
+      if(!execution||!standaloneMediaScope)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
       await execution.check();
       const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true}).catch(error=>{authorityUnavailable=true;throw error;});
       if(fresh.userId!==userId||(fresh.entitlements.length===0)!==freeFunding)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
@@ -199,6 +202,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
     const persistMediaReceipt=async(receipt:NonNullable<Awaited<ReturnType<typeof recoverDurableMediaIntent>>>)=>{
       await checkMediaExecution();
       const storedReply=await execution!.appendAnswer(receipt.text);
+      if(initialLaunch&&receipt.ok)initialConversationCompleted=true;
       return receipt.ok?result(requestId,{ok:true,storedReply}):result(requestId,{ok:false,code:receipt.code,message:receipt.text,storedReply},409);
     };
     const finishReadOnlyAnswer=async(intent:Pick<ZoeSemanticIntent,"action"|"pagePath"|"provider"|"reply">)=>{
@@ -221,9 +225,11 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       if(initialLaunch)initialConversationCompleted=true;
       return result(requestId,{ok:true,intent,storedReply});
     };
-    if(mediaScope){
-      const existingMedia=await recoverDurableMediaIntent(req,mediaScope,checkMediaExecution);
+    if(standaloneMediaScope){
+      const existingMedia=await recoverDurableMediaIntent(req,standaloneMediaScope,checkMediaExecution);
       if(existingMedia)return persistMediaReceipt(existingMedia);
+    }
+    if(mediaScope){
       if(readZoeComposerFileAttachments("user",prompt)||parseExplicitProjectFileRead(prompt)){
         if(typeof binding?.grant.body.prompt!=="string"||binding.grant.body.prompt.trim()!==prompt)throw new ZoeAgentExecutionError("AGENT_EXECUTION_SCOPE_CHANGED");
         await checkMediaExecution();
@@ -342,7 +348,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       schemaName: "ZoeSemanticIntentV1", responseJsonSchema: zoeSemanticIntentSchema(mediaEnabled,videoEnabled,videoPlacementEnabled,imageReferencePlacementEnabled,imageEnabled,creditMedia,agentImageGenerationAvailable,standaloneDraftAvailable,Boolean(mediaScope),databaseProposalAvailable),
       system: [
         "You are Zoé, an assistant working in the authorized active ZoeBuild project.",
-        "Before the first saved application, greetings, general questions, brainstorming, and discussions are answer or clarify actions. Only an explicit implementation request starts a build. Use earlier conversation to understand the request; no saved application exists at sourceVersion zero.",
+        "Before the first saved application, greetings, general questions, brainstorming, and discussions are answer or clarify actions. Only an explicit application implementation request starts a build. Standalone text, images, image edits and video requests never require or authorize creating an application. Use earlier conversation to understand the request; no saved application exists at sourceVersion zero.",
         ZOE_CAPABILITY_CONVERSATION_POLICY,
         ZOE_NATURAL_CONVERSATION_POLICY,
         "Distinguish an application's visual content requirements from a separate media provider operation. A request to build a store, website or application with product images, photos, illustrations, icons or hero imagery is an ordinary source edit when the user does not require a standalone media deliverable. For a complete application select edit with pagePath=none and conversationMode=act. The authorized project agent may use its metered image-generation tool as part of the requested application when appropriate; do not infer a separate billable image request from the application's visual requirements or ask for unnecessary clarification. Respect instructions to avoid paid images.",
@@ -514,8 +520,8 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       await checkMediaExecution();
       return handoff(null,false,false,{assetId,usage});
     }
-    if(mediaScope){
-      const media=await dispatchDurableMediaIntent(req,mediaScope,intent,checkMediaExecution);
+    if(standaloneMediaScope){
+      const media=await dispatchDurableMediaIntent(req,standaloneMediaScope,intent,checkMediaExecution);
       if(media)return persistMediaReceipt(media);
     }
     // Remaining non-edit actions still need a durable backend handler. Never
@@ -524,7 +530,7 @@ export async function executeZoeIntent(req: Request, ctx: {params: Promise<{buil
       // A supervisor has no browser to consume a semantic response. Preserve
       // the existing presentation-only Shopify/clarification interaction.
       let message=initialLaunch?"There is no saved application yet. Tell Zoé what you want to build, or ask a question.":"This action is not available in the current project. Your saved application has not changed.";
-      if(intent.action==="generate_image"||intent.action==="edit_image"||intent.action==="generate_video")message=initialLaunch?"Standalone media generation in a new project is not available before the first application is saved. We can discuss the media or start building the application first.":"This media request could not be started. No new media was created.";
+      if(intent.action==="generate_image"||intent.action==="edit_image"||intent.action==="generate_video")message="This media request could not be started. No new media was created.";
       if(intent.action==="place_image"||intent.action==="place_video")message="Media placement needs a saved application and an available asset. No source was changed.";
       if(intent.action==="file_inventory")message="There is no saved application file inventory yet.";
         if(intent.action==="full_rebuild")message="Full replacement is not yet available through verified generation. Your saved application and its data are unchanged. You can request a non-destructive edit instead.";

@@ -11,7 +11,7 @@ import {visibleVideoJob} from "./zoeVideoTransport";
 import {zoeVideoChatReceipt} from "./zoeChatVideoGeneration";
 import type {ZoeSemanticIntent} from "./zoeSemanticIntent";
 
-type Scope=Readonly<{userId:string;projectId:string;operationId:string}>;
+type Scope=Readonly<{userId:string;projectId:string;operationId:string;sourceVersion:number}>;
 type Fence=()=>Promise<void>;
 type Receipt=Readonly<{ok:true;text:string}|{ok:false;text:string;code:"MEDIA_DISPATCH_UNCONFIRMED"}>;
 type Job=Readonly<{id:string;assetId:string;state:string}>;
@@ -19,7 +19,10 @@ function requestIdentity(req:Request,scope:Scope){
   const bound=durableGenerationBinding(req);
   const prefix=`zb:edit:${scope.projectId}:`;
   const id=scope.operationId.slice(prefix.length);
-  if(!bound||bound.scope.sourceVersion<=0||bound.grant.route!=="intent"||bound.scope.userId!==scope.userId||bound.scope.projectId!==scope.projectId||bound.scope.operationId!==scope.operationId||
+  if(!bound||!Number.isSafeInteger(scope.sourceVersion)||scope.sourceVersion<0||
+    bound.scope.sourceVersion!==scope.sourceVersion||bound.grant.body.baseVersion!==scope.sourceVersion||
+    (scope.sourceVersion===0)!==(bound.grant.body.initialGeneration===true)||
+    bound.grant.body.autoContinue!==true||bound.grant.route!=="intent"||bound.scope.userId!==scope.userId||bound.scope.projectId!==scope.projectId||bound.scope.operationId!==scope.operationId||
     scope.operationId!==prefix+id||!isZoeOperationUuid(id)||id!==id.toLowerCase())throw new MediaGenerationError("BUILD_FORBIDDEN",403);
   return id;
 }
@@ -31,7 +34,7 @@ function receipt(kind:"image"|"video",id:string,job:Job):Receipt{
   }
   if(job.state==="completed")return {ok:true,text:`Generated image saved to project assets.\n\nAsset: ${job.assetId}\n\nApplication source is unchanged.`};
   if(!["dispatching","uncertain","failed"].includes(job.state))throw new MediaGenerationError("MEDIA_REQUEST_CONFLICT",409);
-  return {ok:false,code:"MEDIA_DISPATCH_UNCONFIRMED",text:"Image generation was not confirmed. Check Code → Assets before retrying. The provider may already have charged for the attempt. Application source is unchanged."};
+  return {ok:false,code:"MEDIA_DISPATCH_UNCONFIRMED",text:"Image generation was not confirmed. Review the previous media request before retrying. The provider may already have charged for the attempt. Application source is unchanged."};
 }
 /** A crash after the paid job claim must never lead to a different model
  * classification or provider start. The original globally unique logical

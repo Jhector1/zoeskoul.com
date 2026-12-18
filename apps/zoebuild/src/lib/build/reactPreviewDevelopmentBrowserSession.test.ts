@@ -129,6 +129,15 @@ describe("native-origin development browser session",()=>{
       expect(onFailure).not.toHaveBeenCalled();expect(fetchClient).toHaveBeenCalledOnce();
     }finally{lifecycle.dispose();}
   });
+  it("denies the owner limit immediately with explicit stop guidance",async()=>{
+    const fetchClient=vi.fn(async()=>json({ok:false,code:"BUILD_PREVIEW_OWNER_LIMIT",message:"private"},429));
+    const session=createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient});
+    const error=await session.start(7).catch(value=>value);
+    expect(error).toMatchObject({code:"BUILD_PREVIEW_OWNER_LIMIT",httpStatus:429,preAllocationCapacity:false});
+    expect(error.message).toContain("Stop preview");
+    expect(error.message).not.toContain("private");
+    expect(fetchClient).toHaveBeenCalledOnce();
+  });
   it("preserves typed infrastructure failures without remote text",async()=>{
     const fetchClient=vi.fn(async()=>json({ok:false,code:"RUNNER_DISK_LOW",message:"secret"},503));
     const error=await createDevelopmentPreviewBrowserSession({buildProjectId:project,fetchClient}).start(7).catch(value=>value);

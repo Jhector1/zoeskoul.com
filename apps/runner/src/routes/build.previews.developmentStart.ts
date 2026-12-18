@@ -16,7 +16,7 @@ import { resolveTanstackPreviewIdentity } from
 import { startAdmittedTanstackDevelopmentPreview } from
   "../services/build/tanstackPreviewSharedLifecycle.js";
 
-import { ZoeBuildPreviewCapacityError } from "../services/build/zoeBuildPreviewCapacity.js";
+import { ZoeBuildPreviewCapacityError, ZoeBuildPreviewOwnerLimitError } from "../services/build/zoeBuildPreviewCapacity.js";
 import { RunnerWorkspaceCapacityError } from "../services/workspace/workspacePolicy.js";
 import { previewObservability } from "../services/build/previewObservability.js";
 
@@ -158,6 +158,8 @@ export function makeTanstackDevelopmentStartRoute(
         return res.status(503).json({ok:false,code:"PREVIEW_PROJECT_DRAINING"});
       if (error instanceof ZoebuildPreviewMaintenanceError)
         return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE"});
+      if (error instanceof ZoeBuildPreviewOwnerLimitError)
+        return res.status(429).json({ok:false,code:"PREVIEW_OWNER_LIMIT"});
       if (error instanceof ZoeBuildPreviewCapacityError)
         return res.status(429).json({ok:false,code:"PREVIEW_CAPACITY"});
       if (error instanceof RunnerWorkspaceCapacityError) {

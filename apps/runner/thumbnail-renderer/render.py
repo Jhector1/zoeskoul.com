@@ -1,4 +1,4 @@
-"""Offline renderer v17: isolated artifact, database and bounded commerce verification."""
+"""Offline renderer v18: isolated artifact, database and bounded commerce verification."""
 import asyncio
 import base64
 import json
@@ -309,7 +309,9 @@ def stylesheet_mime_ok(resource_type, content_type):
 # Fixed priority: infrastructure/relay problems take precedence over source-like evidence.
 # Never send URLs, headers, page content, exception text or arbitrary messages.
 BROWSER_FAILURE_PRIORITY = (
-    "BROWSER_RELAY_FAILURE", "BROWSER_NAVIGATION_UNVERIFIED",
+    "BROWSER_RELAY_FAILURE",
+    "BROWSER_POLICY_NAVIGATION", "BROWSER_POLICY_METHOD", "BROWSER_POLICY_ENDPOINT", "BROWSER_POLICY_REQUEST_SHAPE",
+    "BROWSER_NAVIGATION_UNVERIFIED",
     "BROWSER_REQUEST_POLICY_BLOCKED", "BROWSER_WEBSOCKET_BLOCKED",
     "BROWSER_EXTERNAL_RESOURCE_BLOCKED", "BROWSER_RESOURCE_UNAVAILABLE",
     "BROWSER_RESOURCE_CONTENT_TYPE", "BROWSER_HYDRATION_MISMATCH", "BROWSER_PAGE_EXCEPTION", "BROWSER_DOCUMENT_INCOMPLETE",
@@ -327,11 +329,17 @@ def is_hydration_diagnostic(text):
         r"(?:A tree hydrated but some attributes of the server rendered HTML|Hydration failed because the server rendered|Text content does not match server-rendered HTML|Minified React error #418(?:[;\s]|$))", text, re.I))
 
 
-def blocked_request_code(url):
+def blocked_request_code(url, method="GET", navigation=False):
+    # Classify a request that has ALREADY been denied. Never return its URL,
+    # headers, query, credentials, or body, and never use this to admit traffic.
     parsed = urlsplit(url)
-    return ("BROWSER_EXTERNAL_RESOURCE_BLOCKED"
-            if (parsed.scheme, parsed.netloc) != ("http", "preview.invalid")
-            else "BROWSER_REQUEST_POLICY_BLOCKED")
+    if (parsed.scheme, parsed.netloc) != ("http", "preview.invalid"):
+        return "BROWSER_EXTERNAL_RESOURCE_BLOCKED"
+    if method != "GET":
+        return "BROWSER_POLICY_METHOD"
+    if navigation:
+        return "BROWSER_POLICY_NAVIGATION"
+    return "BROWSER_POLICY_REQUEST_SHAPE"
 
 
 # Interactive debugging uses the same offline context and relay. No raw scripts,
@@ -534,7 +542,9 @@ async def render():
                         if not local:
                             fail_browser("BROWSER_EXTERNAL_RESOURCE_BLOCKED"); await route.abort(); return
                         if not stateful and (req.method != "GET" or re.match(r"/(?:api|_serverfn|\.well-known)(?:/|$)",u.path,re.I) or (req.is_navigation_request() and (req.frame != page.main_frame or u.path not in document_paths or u.query))):
-                            fail_browser("BROWSER_REQUEST_POLICY_BLOCKED"); await route.abort(); return
+                            fail_browser("BROWSER_POLICY_METHOD" if req.method != "GET" else
+                                         "BROWSER_POLICY_ENDPOINT" if re.match(r"/(?:api|_serverfn|\.well-known)(?:/|$)",u.path,re.I) else
+                                         "BROWSER_POLICY_NAVIGATION"); await route.abort(); return
                         relative=u.path.lstrip("/")+("?"+u.query if u.query else "")
                     if stateful:
                         # Fresh context, fixed virtual HTTPS origin, no real network.
@@ -546,10 +556,10 @@ async def render():
                         rpc = re.fullmatch(r"_serverFn/[a-f0-9]{64}(?:\?payload=[^&#]*)?", relative) is not None
                         document = req.is_navigation_request()
                         if document and (req.frame != page.main_frame or req.method != "GET" or u.path not in document_paths or u.query):
-                            fail_browser("BROWSER_REQUEST_POLICY_BLOCKED"); await route.abort(); return
+                            fail_browser("BROWSER_POLICY_METHOD" if req.method != "GET" else "BROWSER_POLICY_NAVIGATION"); await route.abort(); return
                         if rpc or document:
                             if req.method not in ("GET", "POST") or len(relative) > 4096:
-                                fail_browser("BROWSER_REQUEST_POLICY_BLOCKED"); await route.abort(); return
+                                fail_browser("BROWSER_POLICY_METHOD" if req.method not in ("GET", "POST") else "BROWSER_POLICY_REQUEST_SHAPE"); await route.abort(); return
                             if rpc:
                                 rpc_progress.begin()
                             try:
@@ -578,18 +588,18 @@ async def render():
                                     rpc_progress.end()
                             return
                         if req.method != "GET" or re.match(r"(?:api|_serverfn|\.well-known)(?:/|$)",relative,re.I):
-                            fail_browser("BROWSER_REQUEST_POLICY_BLOCKED"); await route.abort(); return
+                            fail_browser("BROWSER_POLICY_METHOD" if req.method != "GET" else "BROWSER_POLICY_ENDPOINT"); await route.abort(); return
                     if verification and not stateful and not commerce and req.is_navigation_request() and req.frame.parent_frame is None:
                         # The trusted wrapper is not application data and never
                         # forwarded to the runtime. Only the original main frame.
                         if page is not None and req.frame == page.main_frame and req.method == "GET" and req.url == ORIGIN + HOST:
                             await route.fulfill(status=200, headers={"Content-Type":"text/html", "Content-Security-Policy":"default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'", "Referrer-Policy":"no-referrer"}, body=HOST_DOCUMENT)
                             return
-                        fail_browser("BROWSER_REQUEST_POLICY_BLOCKED")
+                        fail_browser("BROWSER_POLICY_METHOD" if req.method != "GET" else "BROWSER_POLICY_NAVIGATION")
                         await route.abort(); return
                     relative = relative if stateful or commerce else relay_path(req.url, req.method, req.is_navigation_request(), verification, document_paths)
                     if relative is None:
-                        if verification: fail_browser(blocked_request_code(req.url))
+                        if verification: fail_browser(blocked_request_code(req.url, req.method, req.is_navigation_request()))
                         await route.abort(); return
                     try:
                         # Preserve exactly one in-flight GET/reply; no protocol multiplexing.

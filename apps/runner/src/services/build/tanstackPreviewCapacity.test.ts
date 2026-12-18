@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { env } from "../../lib/env.js";
+import { ZoeBuildPreviewOwnerLimitError } from "./zoeBuildPreviewCapacity.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
 import { previewCapacityWaitQueue, reclaimTanstackPreviewCapacity, reserveTanstackPreviewCapacity } from "./tanstackPreviewCapacity.js";
 
@@ -71,6 +73,33 @@ describe("P3B7D6 TanStack-only preview capacity", () => {
     const release=reserveTanstackPreviewCapacity("owner-d6-multi","project");
     try {expect(sharedFullStackPreviews.count()).toBe(1);expect(()=>reserveTanstackPreviewCapacity("other","project")).toThrow(/Runner is busy/);}
     finally{release();}
+  });
+  it("enforces two per owner independently of a larger global budget, without eviction",async()=>{
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","8192");
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_CPU_MILLIS","4000");
+    const oldGlobal=env.maxConcurrentGlobal,oldOwner=env.maxConcurrentPerActor;
+    Object.assign(env,{maxConcurrentGlobal:4,maxConcurrentPerActor:2});
+    const releases:(()=>void)[]=[];
+    try {
+      const close=vi.fn(async()=>{});
+      const first=addLease("limit-a","a1",1000,close);
+      releases.push(reserveTanstackPreviewCapacity("limit-a","a2"));
+      expect(()=>reserveTanstackPreviewCapacity("limit-a","a3")).toThrow(ZoeBuildPreviewOwnerLimitError);
+      releases.push(reserveTanstackPreviewCapacity("limit-b","b1"));
+      releases.push(reserveTanstackPreviewCapacity("limit-b","b2"));
+      expect(()=>reserveTanstackPreviewCapacity("limit-b","b3")).toThrow(ZoeBuildPreviewOwnerLimitError);
+      expect(()=>reserveTanstackPreviewCapacity("limit-c","c1")).toThrow(/Runner is busy/);
+      expect(close).not.toHaveBeenCalled();
+      expect(sharedFullStackPreviews.get(first)).not.toBeNull();
+      await sharedFullStackPreviews.close(first);
+      expect(close).toHaveBeenCalledOnce();
+      // The existing global queue is fair; the waiting owner can take the freed slot.
+      const c=reserveTanstackPreviewCapacity("limit-c","c1");c();
+      releases.push(reserveTanstackPreviewCapacity("limit-a","a3"));
+    } finally {
+      for(const release of releases)release();
+      Object.assign(env,{maxConcurrentGlobal:oldGlobal,maxConcurrentPerActor:oldOwner});
+    }
   });
   it("reclaims an idle foreign preview only after the idle threshold", async () => {
     let closed = 0;

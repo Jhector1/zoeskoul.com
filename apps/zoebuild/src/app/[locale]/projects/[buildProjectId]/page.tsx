@@ -115,6 +115,7 @@ export default async function ZoeBuildWorkspacePage({
       privateHydrationAllowed={project.sourceVersion>0 && productionHostedUiAllowed(project.buildProjectId,access.userId,project.stackId,process.env)}
       initialDeployment={initialDeployment}
       initialGeneration={initialGeneration}
+      initialApplicationRequested={initialReceipt?.applicationRequested===true}
       initialHomepageAttemptScope={initialHomepageAttemptScope(access.userId)}
       initialReceiptOperation={initialReceipt?.operationId??null}
     />

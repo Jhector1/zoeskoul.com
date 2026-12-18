@@ -307,6 +307,46 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
   }finally{await db.$disconnect();}
  },30000);
 
+ it("requires a reviewed orphan receipt and invalidates it on drift or new Stripe evidence",async()=>{
+  const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`legacy-review-${nonce}`;
+  const current=`cus_current_${nonce}`,prior=`cus_prior_${nonce}`,now=new Date();
+  const rollback=new Error("LEGACY_REVIEW_FIXTURE_ROLLBACK");
+  try{
+   await expect(db.$transaction(async tx=>{
+    await tx.user.create({data:{id:userId,email:`${nonce}@example.invalid`,stripeCustomerId:current}});
+    const sub=await tx.subscription.create({data:{userId,stripeCustomerId:prior,stripeSubscriptionId:`sub_legacy_${nonce}`,status:"canceled"}});
+    const applies=async()=>Boolean((await tx.$queryRaw<Array<{applies:boolean}>>`SELECT public.zoebuild_reviewed_legacy_subscription(${sub.id}) AS applies`)[0]?.applies);
+    expect(await applies()).toBe(false);
+    await tx.$executeRaw`INSERT INTO "PlatformSubscriptionHistoryReview" ("subscriptionId","ownerId","historicalCustomerId","reviewedCurrentCustomerId","subscriptionUpdatedAt","reviewedBy","evidenceReference") VALUES (${sub.id},${userId},${prior},${current},${sub.updatedAt},'fixture','fixture-reviewed-no-live-object')`;
+    expect(await applies()).toBe(true);
+    await tx.stripeEvent.create({data:{id:`evt_legacy_${nonce}`,type:"customer.subscription.updated",livemode:true,created:1,customerId:prior,subscriptionId:sub.stripeSubscriptionId,status:"processed"}});
+    expect(await applies()).toBe(false);
+    await tx.stripeEvent.delete({where:{id:`evt_legacy_${nonce}`}});
+    expect(await applies()).toBe(true);
+    await tx.subscription.update({where:{id:sub.id},data:{status:"active"}});
+    expect(await applies()).toBe(false);
+    throw rollback;
+   })).rejects.toThrow(rollback);
+  }finally{await db.$disconnect();}
+ },30000);
+
+ it("uses the reviewed-history rule in Free presentation and funding",async()=>{
+  const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId="legacy-free-"+nonce;
+  const current="cus_current_"+nonce,prior="cus_prior_"+nonce,now=new Date();
+  try{
+   await db.user.create({data:{id:userId,email:nonce+"@example.invalid",stripeCustomerId:current}});
+   const sub=await db.subscription.create({data:{userId,stripeCustomerId:prior,stripeSubscriptionId:"sub_legacy_"+nonce,status:"canceled"}});
+   await expect(readBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await expect(fundBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await db.$executeRaw`INSERT INTO "PlatformSubscriptionHistoryReview" ("subscriptionId","ownerId","historicalCustomerId","reviewedCurrentCustomerId","subscriptionUpdatedAt","reviewedBy","evidenceReference") VALUES (${sub.id},${userId},${prior},${current},${sub.updatedAt},'fixture','fixture-reviewed-no-live-object')`;
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"eligible"});
+   expect(await fundBuilderFreeMonth({client:db,userId,now})).toMatchObject({created:true});
+   await db.stripeEvent.create({data:{id:"evt_legacy_"+nonce,type:"customer.subscription.updated",livemode:true,created:1,customerId:prior,subscriptionId:sub.stripeSubscriptionId,status:"processed"}});
+   await expect(readBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await expect(fundBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+  }finally{await db.$disconnect();}
+ },30000);
+
  it("transitions Free to paid only after verified payment, preserves usage and isolates funding",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),f=fixture(nonce),userId=`builder-free-paid-${nonce}`;
   const now=new Date(),start=new Date(now.getTime()-1000),end=new Date(start.getTime()+30*86400000);

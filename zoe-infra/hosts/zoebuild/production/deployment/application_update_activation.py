@@ -1127,8 +1127,13 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
 
 def routine_paired_preflight(d,m,cfg,pins,role,s,doc):
     import renewal_coordinator as renewal
-    if not renewal.replacement_mode(cfg,doc.get('evidence',{}).get('renewal_retained_web')):return
+    prior=doc.get('evidence',{}).get('renewal_retained_web')
+    if prior is None:return
     need(role=='web','ROUTINE_RENEWAL_PREFLIGHT_ROLE')
+    if not renewal.replacement_mode(cfg,prior):
+        renewal.retained_web_review(d,m,cfg,doc,retained_active(doc['evidence']['retained_publications']))
+        print('ROUTINE_RETAINED_RENEWAL_PREFLIGHT=PASS NO_OWNER_OR_ACL_WRITES=YES',flush=True)
+        return
     engine,c,co,admission,a,app=routine_modules();routine_current(d,m,cfg,pins,role,s,doc)
     def ready():
         routine_plan_files(c,co,doc);routine_retained(c,doc)

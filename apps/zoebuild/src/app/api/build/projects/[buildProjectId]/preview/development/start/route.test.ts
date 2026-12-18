@@ -81,6 +81,15 @@ describe("Phase 4E1 owner-authenticated development-start HTTP",()=>{
     expect(payload).toMatchObject({ok:false,code:"BUILD_PREVIEW_CAPACITY"});
     expect(JSON.stringify(payload)).not.toContain("private details");
   });
+  it("gives an authenticated owner explicit preview-stop instructions",async()=>{
+    vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockRejectedValueOnce(new RunnerHttpError(429,"private details","PREVIEW_OWNER_LIMIT"));
+    const result=await POST(req(),ctx);
+    expect(result.status).toBe(429);
+    const payload=await result.json();
+    expect(payload).toMatchObject({ok:false,code:"BUILD_PREVIEW_OWNER_LIMIT"});
+    expect(payload.message).toContain("Stop preview");
+    expect(JSON.stringify(payload)).not.toContain("private details");
+  });
   it("fails closed on unexpected upstream preview identity",async()=>{
     vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockResolvedValueOnce({
       previewId:id,buildProjectId:"another-project",sourceVersion:9,basePath:"secret",port:5173,

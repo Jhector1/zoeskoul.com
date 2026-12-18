@@ -234,7 +234,7 @@ class Coordinator(unittest.TestCase):
         with patch.object(r.enrollment,'out',return_value=b'fixture\n') as listed,patch.object(r,'worker_identity',return_value={}),patch.object(r.web,'original_worker',return_value=worker),patch.object(r,'settings',return_value={}),patch.object(r.enrollment,'inspect',side_effect=[row,image]),patch.object(r.web,'identity',return_value=ident),patch.object(r.enrollment,'env_from_worker',return_value={'env':'fixture'}),patch.object(r.owner,'route_coverage',return_value=coverage),patch.object(r.web,'retained_probe',return_value=proof) as probe,patch.object(r,'public_key',return_value=PUBLIC):
             result=r.existing_web(m,{'app':'unrelated-new-image'},doc,expected)
             self.assertEqual(result,{'image':ref,'revision':rev,'container':ident,'key_sha256':r.sha(PUBLIC.encode())});r.check_retained_web_receipt(result)
-            probe.assert_called_once_with(ref,rev,{'env':'fixture'},ident,1,coverage)
+            probe.assert_called_once_with(ref,rev,{'env':'fixture'},ident,1,coverage,timeout=5)
             listed.return_value=b''
             with self.assertRaisesRegex(RuntimeError,'SERVICE_MISSING'):r.existing_web(m,{},doc,expected)
             worker['Config']['Env']=[];self.assertIsNone(r.existing_web(m,{},doc,expected))
@@ -377,6 +377,37 @@ class Coordinator(unittest.TestCase):
             self.assertEqual(doc['entries'][0]['failure']['code'],'RENEWAL_PREFLIGHT_MODE')
             self.assertEqual(doc['entries'][1]['failure']['code'],'RuntimeError')
             self.assertNotIn('postgres://',raw);self.assertNotIn('secret@',raw);self.assertNotIn('RENEWAL_FAKE_SECRET_TOKEN',raw)
+
+    def test_retained_probe_retry_transient_only(self):
+        args=('ref','revision',{}, {},2,'a'*64)
+        with patch.object(r.web,'retained_probe',side_effect=[RuntimeError('RENEWAL_COMMAND_FAILED'),{'proof':True}]) as probe:
+            self.assertEqual(r.retained_probe_retry(*args),{'proof':True})
+            self.assertEqual(probe.call_count,2)
+        with patch.object(r.web,'retained_probe',side_effect=RuntimeError('RENEWAL_WEB_SERVICE_DRIFT')) as probe:
+            with self.assertRaisesRegex(RuntimeError,'SERVICE_DRIFT'):r.retained_probe_retry(*args)
+            probe.assert_called_once()
+        with patch.object(r.web,'retained_probe') as probe:
+            with self.assertRaisesRegex(RuntimeError,'PROBE_DEADLINE'):r.retained_probe_retry(*args,deadline=time.monotonic()-1)
+            probe.assert_not_called()
+
+    def test_retained_review_requires_exact_receipt(self):
+        trace=Mock();doc={'evidence':{'renewal_retained_web':{'fixture':1}}}
+        with patch.object(r,'check_retained_web_receipt'),patch.object(r,'existing_web',return_value={'fixture':1}):
+            self.assertEqual(r.retained_web_review(None,{}, {},doc,{},trace),{'fixture':1})
+        with patch.object(r,'check_retained_web_receipt'),patch.object(r,'existing_web',return_value={'fixture':2}):
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_WEB_DRIFT'):r.retained_web_review(None,{}, {},doc,{},trace)
+            self.assertEqual(trace.call_args.args[0],'retained-web-review-failed')
+
+    def test_retained_preflight_runs_without_handoff(self):
+        import application_update_activation as act
+        doc={'evidence':{'renewal_retained_web':{'fixture':1},'retained_publications':{'fixture':2}}}
+        with patch.object(r,'replacement_mode',return_value=None),patch.object(act,'retained_active',return_value={'p':{}}),patch.object(r,'retained_web_review') as review,patch.object(r,'web_handoff') as handoff:
+            act.routine_paired_preflight(None,{}, {},{},'web',{},doc)
+            review.assert_called_once_with(None,{}, {},doc,{'p':{}})
+            handoff.assert_not_called()
+            review.side_effect=RuntimeError('RENEWAL_RETAINED_WEB_DRIFT')
+            with self.assertRaisesRegex(RuntimeError,'RETAINED_WEB_DRIFT'):act.routine_paired_preflight(None,{}, {},{},'web',{},doc)
+            handoff.assert_not_called()
 
     def test_profile(self):
         data=r.source_profile();self.assertIn(b'zoebuild-hosted-renewal:',data);self.assertNotIn(b'zoebuild-generation-worker:',data);self.assertEqual(data.count(b'external: true'),2);self.assertEqual(data,r.source_profile())

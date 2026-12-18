@@ -19,14 +19,14 @@ const MAX_LINE=720*1024;
 const MAX_TOTAL=32*1024*1024;
 const MAX_REPLY=9*1024*1024;
 const MAX_REQUESTS=192;
-const RENDERER_VERSION="17";
+const SUPPORTED_RENDERER_VERSIONS=new Set(["17","18"]);
 const acquireRenderer=createRendererAdmission();
 let cleanupUnverified=false;
 
 /** A refused GET is a policy rejection, not an unavailable renderer. Keep the
  * original boundary and never include the requested path or payload in the error. */
 class RendererReadPolicyError extends Error {
-  readonly code="BROWSER_REQUEST_POLICY_BLOCKED" as const;
+  readonly code="BROWSER_POLICY_ENDPOINT" as const;
   constructor(){super("Renderer read denied.");this.name="RendererReadPolicyError";}
 }
 function rendererFailureCode(error:unknown):TanstackWorkerBrowserDiagnosticV1 {
@@ -267,7 +267,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="image-inspect";
     const inspected=await docker.getImage(image).inspect();
     const version=inspected.Config?.Labels?.["com.zoeskoul.thumbnail-renderer.version"]??"";
-    if(inspected.Id!==image || version!==RENDERER_VERSION)
+    if(inspected.Id!==image || !SUPPORTED_RENDERER_VERSIONS.has(version))
       throw new Error("Renderer image unavailable.");
     hostStage="container-create";createAttempted=true;
     container=await docker.createContainer(options);
@@ -432,7 +432,7 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
       const document=documents.has(path);
       // Defense in depth even when called outside the line protocol.
       if(path!=="" && /^(?:api|_serverfn)(?:\/|$)/i.test(path)) {
-        denied="BROWSER_REQUEST_POLICY_BLOCKED";throw new Error("Candidate browser read denied.");
+        denied="BROWSER_POLICY_ENDPOINT";throw new Error("Candidate browser read denied.");
       }
       if(!document && !asset) {denied="BROWSER_RESOURCE_UNAVAILABLE";throw new Error("Candidate browser read denied.");}
       const reply=await get("/"+path,document?"text/html":accept);
@@ -451,7 +451,9 @@ export function createCandidateBrowserReader(artifact:TanstackWorkerArtifactV1,
       const request=parseStandaloneBrowserRequest(raw);
       const rpc=isStandaloneBrowserRpc(request.path),document=documents.has(request.path);
       if(!statefulGet||(readOnlySmoke&&request.method!=="GET")||(!rpc&&!document)||(!rpc&&request.method!=="GET")){
-        denied="BROWSER_REQUEST_POLICY_BLOCKED";throw Error("Stateful browser read denied.");
+        denied=readOnlySmoke&&request.method!=="GET"?"BROWSER_POLICY_METHOD":
+          statefulGet&&!rpc&&!document?"BROWSER_POLICY_NAVIGATION":"BROWSER_REQUEST_POLICY_BLOCKED";
+        throw Error("Stateful browser read denied.");
       }
       const reply=await statefulGet(request);
       if(document&&(reply.status!==200||!/^text\/html(?:\s*;|$)/i.test(reply.headers["content-type"]??""))){

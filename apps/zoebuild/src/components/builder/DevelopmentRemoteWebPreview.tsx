@@ -191,6 +191,9 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 5h6v6M19 5l-9 9M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
         </button>
       </form>
+      {preview.onStopPreview ? <button type="button" className="shrink-0 whitespace-nowrap rounded-md border border-neutral-200 px-2 py-1 text-xs dark:border-white/20"
+        title="Release this preview slot without changing the saved project"
+        onClick={()=>preview.onStopPreview?.()}>Stop preview</button> : null}
       <span role="status" title={message}
         data-preview-runtime-status={status}
         className={`flex shrink-0 items-center gap-1 text-[11px] font-medium ${status === "Hydrated" || status === "Interactive" ? "text-green-700 dark:text-green-400" : status === "Preview error" ? "text-red-600 dark:text-red-400" : status === "Reconnecting" || status === "HMR connected" ? "text-amber-700 dark:text-amber-400" : "text-neutral-500"}`}>

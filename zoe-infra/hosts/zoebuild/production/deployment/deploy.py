@@ -1147,7 +1147,7 @@ def sample_project(c,authority,project):
     v=json.loads(raw);need(set(v)=={'project_exists','head','preview_origins','fly_allocated_count','publication_ops','upload_inventory','runs','checkpoints','media'} and type(v['fly_allocated_count']) is int and v['fly_allocated_count']>=0 and v['project_exists'] is True and isinstance(v['head'],dict) and all(isinstance(v[k],list) and len(v[k])<=limit for k,limit in (('runs',20),('checkpoints',12),('media',12),('preview_origins',4),('publication_ops',12),('upload_inventory',64))),'GENERATION_PROJECT_RESULT')
     return v
 
-PUBLICATION_SCOPE_SQL="""SELECT COALESCE((SELECT json_build_object('request_id',r.meta->>'operationId','project_id',p.id,'source_version',r."sourceVersion",'snapshot_sha256',r.meta->>'snapshotSha256') FROM public."BuildRun" r JOIN public."BuildProject" p ON p.id=r."buildProjectId" JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id='PROJECT_ID' AND r.id='COMMAND_ID' AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy' AND r.status='failed' AND r."errorCode"='HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER' AND r."sourceVersion"=c."currentVersion" AND r."sourceVersion">0 AND c."archivedAt" IS NULL AND r.meta->>'kind'=r.provider AND r.meta->>'ownerId'=c."ownerId" AND r.meta->>'projectId'=p.id AND r.meta->>'sourceVersion'=r."sourceVersion"::text AND r.meta->>'operationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'),'null'::json);"""
+PUBLICATION_SCOPE_SQL="""SELECT COALESCE((SELECT json_build_object('request_id',r.meta->>'operationId','project_id',p.id,'source_version',r."sourceVersion",'snapshot_sha256',r.meta->>'snapshotSha256') FROM public."BuildRun" r JOIN public."BuildProject" p ON p.id=r."buildProjectId" JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id='PROJECT_ID' AND r.id='COMMAND_ID' AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy' AND r.status='failed' AND r."errorCode" IN ('HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_PAGE_EXCEPTION','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_HYDRATION_MISMATCH','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_EXTERNAL_RESOURCE_BLOCKED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_REQUEST_POLICY_BLOCKED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RESOURCE_UNAVAILABLE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RESOURCE_CONTENT_TYPE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RELAY_FAILURE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_WEBSOCKET_BLOCKED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_NAVIGATION_UNVERIFIED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_DOCUMENT_INCOMPLETE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_FUNCTIONAL_STEP_FAILED','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RENDERER_BUSY','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_RENDERER_UNAVAILABLE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_VERIFICATION_DEADLINE','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_NAVIGATION','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_METHOD','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_ENDPOINT','HOSTED_PUBLICATION_PRODUCTION_BUILD_RUNTIME_SMOKE_BROWSER_POLICY_REQUEST_SHAPE') AND r."sourceVersion"=c."currentVersion" AND r."sourceVersion">0 AND c."archivedAt" IS NULL AND r.meta->>'kind'=r.provider AND r.meta->>'ownerId'=c."ownerId" AND r.meta->>'projectId'=p.id AND r.meta->>'sourceVersion'=r."sourceVersion"::text AND r.meta->>'operationId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'),'null'::json);"""
 
 def publication_browser_scope(c,authority,project):
     need(isinstance(project,str) and re.fullmatch('[A-Za-z0-9_-]{1,48}',project),'GENERATION_PROJECT_ID')
@@ -1202,7 +1202,7 @@ if __name__=='__main__':
 PUBLICATION_BROWSER_RECEIPT_NODE = r"""const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const [requestId,projectId,sourceVersionText,snapshot]=process.argv.slice(1);
 const hex=/^[a-f0-9]{64}$/;const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const allowed=new Set(["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RENDERER_BUSY","BROWSER_RENDERER_UNAVAILABLE","BROWSER_VERIFICATION_DEADLINE"]);
+const allowed=new Set(["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_EXTERNAL_RESOURCE_BLOCKED","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_RESOURCE_UNAVAILABLE","BROWSER_RESOURCE_CONTENT_TYPE","BROWSER_RELAY_FAILURE","BROWSER_WEBSOCKET_BLOCKED","BROWSER_NAVIGATION_UNVERIFIED","BROWSER_DOCUMENT_INCOMPLETE","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RENDERER_BUSY","BROWSER_RENDERER_UNAVAILABLE","BROWSER_VERIFICATION_DEADLINE","BROWSER_POLICY_NAVIGATION","BROWSER_POLICY_METHOD","BROWSER_POLICY_ENDPOINT","BROWSER_POLICY_REQUEST_SHAPE"]);
 const need=v=>{if(!v)throw Error('invalid');};const digest=v=>crypto.createHash('sha256').update(v,'utf8').digest('hex');
 const print=v=>process.stdout.write(JSON.stringify(v)+'\n');
 try{
@@ -1333,7 +1333,7 @@ def generation_status_selftest():
         require(remote.call_count==4 and remote.call_args.args[1]=='infra' and remote.call_args.args[2].endswith(receipt_scope['request_id']+' project_1 2 '+'f'*64),'PUBLICATION_BROWSER_BOUND_DISPATCH')
         with patch('subprocess.check_output',return_value=json.dumps(receipt_scope)) as query:
             require(env['publication_browser_scope'](SimpleNamespace(D=['docker']),SimpleNamespace(PG='pg'),'project_1')==receipt_scope,'PUBLICATION_BROWSER_SCOPE_SAMPLE')
-            sql=query.call_args.args[0][-1];require(sql.startswith('BEGIN READ ONLY;') and 'hosted-command:'+hashlib.sha256(b'project_1').hexdigest() in sql and 'r.meta->>\'ownerId\'=c."ownerId"' in sql and 'RUNTIME_SMOKE_BROWSER' in sql,'PUBLICATION_BROWSER_SCOPE_SQL')
+            sql=query.call_args.args[0][-1];require(sql.startswith('BEGIN READ ONLY;') and 'hosted-command:'+hashlib.sha256(b'project_1').hexdigest() in sql and 'r.meta->>\'ownerId\'=c."ownerId"' in sql and 'RUNTIME_SMOKE_BROWSER_REQUEST_POLICY_BLOCKED' in sql and all(('RUNTIME_SMOKE_'+code) in sql for code in ('BROWSER_POLICY_NAVIGATION','BROWSER_POLICY_METHOD','BROWSER_POLICY_ENDPOINT','BROWSER_POLICY_REQUEST_SHAPE')),'PUBLICATION_BROWSER_SCOPE_SQL')
     # Real Node journal parsing, with synthetic artifacts only. No Docker/SSH.
     with tempfile.TemporaryDirectory() as tmp:
         root=P(tmp);directory=root/'.zoebuild-worker-results-v1';directory.mkdir(mode=0o700)
@@ -2047,6 +2047,32 @@ def main():
     if sys.argv[1:2]==['v1-release-plan']:
         import v1_release_plan
         v1_release_plan.main(sys.modules[__name__],sys.argv[2:]);return
+    if sys.argv[1:2]==['legacy-subscription-review']:
+        parser=argparse.ArgumentParser(prog='deploy.sh legacy-subscription-review')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--email',required=True)
+        n=parser.parse_args(sys.argv[2:]);catalog.billing_account_sql(n.email)
+        m=manifest(n.manifest.resolve());args=('legacy-subscription-review',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.email)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
+    if sys.argv[1:2]==['billing-account-status']:
+        parser=argparse.ArgumentParser(prog='deploy.sh billing-account-status')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--email',required=True)
+        n=parser.parse_args(sys.argv[2:]);catalog.billing_account_sql(n.email)
+        m=manifest(n.manifest.resolve());args=('billing-account-status',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.email)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
+    if sys.argv[1:2]==['credit-price-discovery']:
+        parser=argparse.ArgumentParser(prog='deploy.sh credit-price-discovery')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--product',default='')
+        parser.add_argument('--self-test',action='store_true')
+        n=parser.parse_args(sys.argv[2:])
+        require(not n.product or re.fullmatch(r'prod_[A-Za-z0-9_]{1,150}',n.product),'CREDIT_REVIEW_PRODUCT_FORMAT')
+        if n.self_test:
+            require(not n.product,'CREDIT_DISCOVERY_SELF_TEST_SCOPE')
+            catalog.credit_price_discovery_selftest();return
+        m=manifest(n.manifest.resolve());args=('credit-price-discovery',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.product)
+        status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
     if sys.argv[1:2]==['credit-funding-preflight']:
         parser=argparse.ArgumentParser(prog='deploy.sh credit-funding-preflight')
         parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')

@@ -134,7 +134,8 @@ async function writeAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput | F
 /** The Stripe subscription projection is written only by verified Web billing.
  * Terminal status alone is not sufficient: prove the canonical customer and
  * immutable reviewed price, and wait for the entire reported paid period.
- * Unknown subscriptions, missing end evidence and pending checkout fail closed. */
+ * Unknown subscriptions, missing end evidence and pending checkout fail closed,
+ * except for explicitly reviewed orphan history with unchanged evidence. */
 async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemptId?:string) {
     const user=await tx.user.findUnique({where:{id:userId},select:{stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
     // The authenticated platform owner ID is sufficient; email is not an entitlement.
@@ -144,6 +145,7 @@ async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemp
       throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
     const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
       SELECT 1 FROM "Subscription" s WHERE s."userId"=${userId} AND s."billingProduct" IS DISTINCT FROM 'learning'
+      AND NOT public.zoebuild_reviewed_legacy_subscription(s.id)
       AND NOT COALESCE(s."billingProduct"='builder_ai' AND s."stripeCustomerId"=${user.stripeCustomerId}
         AND s.status IN ('canceled','incomplete_expired') AND NOT s."cancelAtPeriodEnd"
         AND (s."currentPeriodEnd"<=${now} OR (s.status='incomplete_expired' AND s."currentPeriodEnd" IS NULL))

@@ -71,6 +71,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   // Never persist a grant in browser storage. Only the same mounted editor
   // may carry a confirmed session across one automatic recovery handoff.
   const warmRecoveryRef=useRef<{projectId:string;lease:DevelopmentBrowserSession}|null>(null);
+  const stopInFlightRef = useRef<{projectId:string;previewId:string}|null>(null);
   const [retryGeneration, setRetryGeneration] = useState(0);
   const [recoveryPlan, setRecoveryPlan] = useState<{projectId:string;delayMs:number} | null>(null);
   if (!recoveryCircuitRef.current) recoveryCircuitRef.current=createDevelopmentRecoveryCircuit({
@@ -686,6 +687,38 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const preview = resultForProject?.preview;
   if (!input.enabled || !preview || !resultForProject) return null;
   const ready = resultForProject.confirmed === input.sourceVersion && input.savedSourceReady;
+  const stopPending = stopInFlightRef.current?.projectId===input.buildProjectId;
+  // Only an explicit, exact-ID stop releases capacity. Closing a browser tab
+  // alone must not cancel a preview still being used in another tab.
+  const stopPreview = async () => {
+    const projectId=input.buildProjectId, previewId=resultForProject.previewId;
+    if (!previewId || stopInFlightRef.current || selectedRef.current.projectId!==projectId) return;
+    const prior=activeRef.current;
+    if (prior?.projectId===projectId && prior.lifecycle.snapshot().running) return;
+    const request={projectId,previewId};
+    stopInFlightRef.current=request;
+    activeRef.current=null;
+    prior?.lifecycle.dispose();
+    warmRecoveryRef.current=null;
+    setRecoveryPlan(null);
+    setResult({projectId,previewId,confirmed:null,attempted:null,
+      preview:{src:null,state:"error",revision:0,message:"Stopping preview…"}});
+    let stopped=false;
+    try {
+      const response=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/preview/${encodeURIComponent(previewId)}/cancel`,
+        {method:"POST",credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}});
+      stopped=response.ok && (await response.json()).ok===true;
+    } catch { /* unknown teardown retains the exact ID for a manual stop retry */ }
+    if (stopInFlightRef.current!==request) return;
+    stopInFlightRef.current=null;
+    if (selectedRef.current.projectId!==projectId) return;
+    setResult(current=>current?.projectId===projectId && current.previewId===previewId
+      ? {projectId,previewId:stopped?null:previewId,confirmed:null,attempted:null,
+          preview:{src:null,state:"error",revision:0,
+            message:stopped?"Preview stopped. Your saved project is unchanged.":"Could not confirm preview was stopped. Retry stopping it before starting another.",
+            retryLabel:stopped?"Resume preview":"Retry stop"}}
+      : current);
+  };
   return {
       ...preview,
       runtimeMode:"native",
@@ -702,7 +735,10 @@ export function useReactDevelopmentPreview(input: Readonly<{
         const bound=activeRef.current;
         if(bound?.projectId===input.buildProjectId)bound.lifecycle.cancelCapacityWait();
       } : undefined,
-      onRetry: () => {
+      onStopPreview: !stopPending && active && ready && preview.state==="ready" && resultForProject.previewId
+        ? () => { void stopPreview(); } : undefined,
+      onRetry: stopPending ? undefined : () => {
+        if (blocked && resultForProject.previewId) { void stopPreview(); return; }
         // Manual retry explicitly starts a fresh controller generation. Fence
         // late callbacks immediately; the saved-source admission remains unchanged.
         if (!selectedRef.current.active && !blocked && !recovering) return;

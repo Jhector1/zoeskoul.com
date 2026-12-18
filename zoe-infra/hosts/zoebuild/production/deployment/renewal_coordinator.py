@@ -275,6 +275,36 @@ def infra_preparation(c,m,cfg):
     return result
 
 
+def retained_probe_retry(ref,revision,env,identity,count,coverage,deadline=None):
+    # A renewal cycle can temporarily make the exact coverage proof unavailable.
+    # Retry only the read-only command/deadline failures, never identity drift.
+    deadline=min(time.monotonic()+6,deadline) if deadline is not None else time.monotonic()+6
+    while True:
+        left=deadline-time.monotonic()
+        need(left>0,'RENEWAL_WEB_PROBE_DEADLINE')
+        try:
+            return web.retained_probe(ref,revision,env,identity,count,coverage,timeout=min(5,left))
+        except (RuntimeError,subprocess.TimeoutExpired) as exc:
+            if isinstance(exc,RuntimeError) and exc.args not in (('RENEWAL_COMMAND_FAILED',),('RENEWAL_WEB_PROBE_DEADLINE',)):raise
+            if deadline-time.monotonic()<=.1:raise
+            time.sleep(.1)
+
+
+def retained_web_review(d,m,cfg,doc,expected,trace=None):
+    # The same prepared receipt must be proved before maintenance and again
+    # after fencing. All operations here are read-only.
+    if trace is None:trace=diagnostics(d,'preflight')
+    trace('retained-web-review-begin')
+    try:
+        prior=doc['evidence']['renewal_retained_web']
+        check_retained_web_receipt(prior)
+        need(existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
+    except Exception as exc:
+        trace('retained-web-review-failed',exc);raise
+    trace('retained-web-review-passed')
+    return prior
+
+
 def existing_web(m,cfg,doc,expected):
     """Pin the running independent service, not the new Builder candidate."""
     rows=enrollment.out(enrollment.D+['ps','-a','--filter','name=^/'+web.SERVICE+'$','--format','{{.ID}}']).decode().splitlines()
@@ -290,7 +320,7 @@ def existing_web(m,cfg,doc,expected):
     mode=env.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0');need(mode=='0' or paired_policy(cfg),'RENEWAL_PAIRED_POLICY_REQUIRED')
     if refresh_policy(cfg):need(mode=='0','RENEWAL_REFRESH_CANONICAL_ONLY')
     if replacement_policy(cfg) and mode=='0':canonical_routes(expected)
-    proof=web.retained_probe(ref,revision,env,identity,len(expected),coverage)
+    proof=retained_probe_retry(ref,revision,env,identity,len(expected),coverage)
     owner.web_proof(proof,'active',expected,identity);web.original_worker(worker_identity(doc))
     receipt={'image':ref,'revision':revision,'container':identity,'key_sha256':sha(public_key().encode())}
     if replacement_policy(cfg):receipt['domain_mode']='paired' if mode=='1' else 'canonical'
@@ -426,14 +456,21 @@ def replace_retained_standby(d,m,cfg,doc,prior,expected,assert_fenced,record,dea
 
 def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     """Called by the detached Web routine after editor/Runner fencing."""
-    identity=worker_identity(doc);nonce=secrets.token_hex(32);public=public_key();prior=doc['evidence'].get('renewal_retained_web');mode=replacement_mode(cfg,prior) or ('retained' if prior else 'initial')
-    if replacement_policy(cfg):need(prior is not None and prior.get('domain_mode') in ('canonical','paired'),'RENEWAL_PAIRED_PREPARED_SCOPE')
-    if refresh_policy(cfg):need(prior.get('domain_mode')=='canonical','RENEWAL_REFRESH_CANONICAL_ONLY')
-    if prior:
-        check_retained_web_receipt(prior);need(prior['key_sha256']==sha(public.encode()) and existing_web(m,cfg,doc,expected)==prior,'RENEWAL_RETAINED_WEB_DRIFT')
-    need(not preflight or mode in REPLACEMENT_MODES,'RENEWAL_PREFLIGHT_MODE')
-    request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode,preflight);standby=None;replacement_started=False
     trace=diagnostics(d,'preflight' if preflight else 'handoff')
+    trace('handoff-initial-proof-begin')
+    try:
+        identity=worker_identity(doc);nonce=secrets.token_hex(32);public=public_key();prior=doc['evidence'].get('renewal_retained_web');mode=replacement_mode(cfg,prior) or ('retained' if prior else 'initial')
+        if replacement_policy(cfg):need(prior is not None and prior.get('domain_mode') in ('canonical','paired'),'RENEWAL_PAIRED_PREPARED_SCOPE')
+        if refresh_policy(cfg):need(prior.get('domain_mode')=='canonical','RENEWAL_REFRESH_CANONICAL_ONLY')
+        if prior:
+            check_retained_web_receipt(prior);need(prior['key_sha256']==sha(public.encode()),'RENEWAL_RETAINED_WEB_DRIFT')
+            retained_web_review(d,m,cfg,doc,expected,trace)
+        need(not preflight or mode in REPLACEMENT_MODES,'RENEWAL_PREFLIGHT_MODE')
+        request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode,preflight)
+    except Exception as exc:
+        trace('handoff-initial-proof-failed',exc);raise
+    trace('handoff-initial-proof-passed')
+    standby=None;replacement_started=False
     def handle(action,data,deadline):
         nonlocal standby,replacement_started
         if preflight:need(action in ('fenced','worker','active') or action=='worker-protocol' and data=={'owner':'independent'},'RENEWAL_PREFLIGHT_CALLBACK_SCOPE')
@@ -462,7 +499,7 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
         if mode=='retained':
             need(action=='active' and data=={'routes':len(expected),'coverage':owner.route_coverage(expected)},'RENEWAL_RETAINED_CALLBACK_SCOPE')
             env=enrollment.env_from_worker(web.original_worker(identity),m['PLATFORM_SYSTEM_ID'])
-            return web.retained_probe(prior['image'],prior['revision'],env,prior['container'],len(expected),data['coverage'],timeout=min(5,max(.001,deadline-time.monotonic())))
+            return retained_probe_retry(prior['image'],prior['revision'],env,prior['container'],len(expected),data['coverage'],deadline)
         if action=='worker-protocol':need(data is None,'RENEWAL_CALLBACK_DATA');return worker_protocol(m,identity)
         if action=='standby':
             need(data is None,'RENEWAL_CALLBACK_DATA')

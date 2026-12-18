@@ -33,6 +33,8 @@ export type RemoteWebPreviewDescriptor = Readonly<{
      * control. Neither value is inferred from HTTP delivery or the HMR socket. */
     applicationRuntime?: "loading" | "hydrated" | "interactive";
     onRetry?: (() => void) | null;
+    /** Explicitly release this preview only; never delete the saved project. */
+    onStopPreview?: (() => void) | null;
     /** Native preview admission is waiting, not a running application. */
     waitingForCapacity?: true;
     onCancelWaiting?: (() => void) | null;

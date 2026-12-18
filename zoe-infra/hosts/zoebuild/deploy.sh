@@ -13,6 +13,10 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/preview_resource_preflight.py" "$ACTION" "$@"
     ;;
+  preview-project-stop)
+    shift
+    exec python3 -B "$HERE/production/deployment/preview_project_stop.py" "$@"
+    ;;
   hosting-resource-preflight)
     shift
     exec python3 -B "$HERE/production/deployment/hosting_upgrade.py" resource-preflight "$@"

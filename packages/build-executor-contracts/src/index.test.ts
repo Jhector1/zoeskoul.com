@@ -271,7 +271,7 @@ it("classifies only failed browser host outcomes as retryable",()=>{
     expect(classifyTanstackBrowserHostRecovery({state:"passed",stage:"browser",browserDiagnostic:code})).toBeNull();
     expect(classifyTanstackBrowserHostRecovery({state:"failed",stage:"ssr",browserDiagnostic:code})).toBeNull();
   }
-  for(const code of ["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RELAY_FAILURE","BROWSER_RESOURCE_UNAVAILABLE",null])
+  for(const code of ["BROWSER_PAGE_EXCEPTION","BROWSER_HYDRATION_MISMATCH","BROWSER_REQUEST_POLICY_BLOCKED","BROWSER_POLICY_NAVIGATION","BROWSER_POLICY_METHOD","BROWSER_POLICY_ENDPOINT","BROWSER_POLICY_REQUEST_SHAPE","BROWSER_FUNCTIONAL_STEP_FAILED","BROWSER_RELAY_FAILURE","BROWSER_RESOURCE_UNAVAILABLE",null])
     expect(classifyTanstackBrowserHostRecovery({state:"failed",stage:"browser",browserDiagnostic:code})).toBeNull();
   expect(classifyTanstackBrowserHostRecovery(null)).toBeNull();
 });

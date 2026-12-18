@@ -549,7 +549,298 @@ def retained_review_selftest():
     print('RETAINED_RENEWAL_REVIEW_SELF_TEST=PASS positive=2 negative='+str(count)+' sql=1 redaction=2 NO_HOST_ACCESS=YES')
 
 
+def early_history(v,role,doc):
+    need(v.get('schema')==1 and v.get('role')==role and doc['component_selected'] is True and not any(k in v for k in ('checkpoint','containers','overlays','overlay_hashes','renewal_handoff','restored','restored_mode')),'EARLY_RESTORE_SCOPE')
+    events=v['events'];names=[e['event'] for e in events];base=doc['baseline']
+    runner='zoebuild-runner-runner-1';web='zoebuild-web-zoebuild-1';signer='zoebuild-web-zoebuild-ingress-signer-1'
+    def exact(i,x):need(events[i]['details']==x,'EARLY_RESTORE_EVENT')
+    if role=='infra':
+        prefix=['old-runner-admission-close-intent','old-runner-admission-closed']
+        tail=['old-runner-drain-verified','old-runner-stop-deferred-for-retained-renewal']
+        idle=names==prefix+tail
+        need(v['status']=='fenced' and v['phase']=='fence' and v['prior']=='new' and (idle or names==prefix+['preview-drain-progress']+tail) and doc['evidence'].get('renewal_retained_infra') is True,'EARLY_RESTORE_INFRA')
+        ident=base[runner]['id'];path='/var/lib/zoebuild-deploy/runner-admission'
+        exact(0,{'id':ident,'path':path,'marker':{'uid':0,'gid':0,'mode':0o444}})
+        exact(1,{'id':ident,'path':path})
+        if not idle:exact(2,{'remaining':0,'state':'drained'})
+        exact(len(events)-2,{'id':ident,'zero_samples':3});exact(len(events)-1,{'id':ident})
+    else:
+        need(role=='web' and v['status']=='blocked' and v['phase']=='deploy' and v['prior']=='new' and v['error']=='RENEWAL_COMMAND_FAILED' and doc['evidence'].get('ingress_enrolled') is True and isinstance(doc['evidence'].get('renewal_retained_web'),dict) and names==['maintenance-started','ingress-close-intent','ingress-drained','stop-intent','stopped','infra-phase-submit','infra-phase-verified'],'EARLY_RESTORE_WEB')
+        exact(0,{});exact(1,{'previously_closed':False});exact(2,{'id':base[signer]['id']})
+        b=base[web];exact(3,{'name':web,'id':b['id'],'restart_policy':b['restart_policy']})
+        x=events[4]['details'];need(set(x)=={'name','id','exit_code'} and x['name']==web and x['id']==b['id'] and type(x['exit_code']) is int,'EARLY_RESTORE_STOP')
+        exact(5,{'phase':'fence'});exact(6,{'phase':'fence'})
+
+def early_remote(role,action,rid,tool,expected=''):
+    need(role=='web' and action in ('review','restore') and (not expected if action=='review' else HEX.fullmatch(expected)),'EARLY_RESTORE_ACTION')
+    need(os.geteuid()==0,'EARLY_RESTORE_ROOT');os.umask(0o077)
+    code=bound_package(rid,tool);sys.path.insert(0,str(code))
+    import application_update_activation as tx, renewal_coordinator as renewal, coordinator_peer as peer
+
+    import renewal_enrollment as enrollment
+    original_out = enrollment.out
+    def diagnostic_out(args, stdin=None, timeout=45):
+        try:
+            return original_out(args, stdin, timeout)
+        except Exception as exc:
+            category = "other"
+            if args[:1] == ["/usr/bin/docker"]:
+                if "inspect" in args:
+                    category = "docker-inspect"
+                elif "exec" in args:
+                    category = "docker-exec"
+                else:
+                    category = "docker"
+            elif args[:1] == ["/usr/bin/ssh-keygen"]:
+                category = "ssh-keygen"
+            print("RENEWAL_DIAGNOSTIC=" + category + "|" + type(exc).__name__, flush=True)
+            raise
+    enrollment.out = diagnostic_out
+    d,m,cfg,pins,actual,s,doc=tx.routine_context()
+    need(actual==role and s['run_id']==rid and renewal.settings(cfg) is not None and not cfg.get('migration_plan') and not cfg.get('hosting_plan') and cfg.get('runner') is not None,'EARLY_RESTORE_BOUND')
+    engine,c,co,admission,a,app=tx.routine_modules()
+    need(not a.ingress_ref(cfg.get('runtime_policy')),'EARLY_RESTORE_SIGNER_SCOPE')
+    tx.safe(engine.BASE/'deployment.lock');fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        tx.routine_assert_no_other(engine,d);tx.routine_require_approval(d,s,cfg)
+        v=tx.routine_state(d,s,role);early_history(v,role,doc);tx.routine_rollback_migration_guard(v)
+        need(not any(co.unit_active(tx.routine_unit(s,role,p)) for p in ('deploy','rollback')),'EARLY_RESTORE_UNIT_ACTIVE')
+        raw=(d/'routine-journal.json').read_bytes();need(json.loads(raw)==v,'EARLY_RESTORE_JOURNAL_DRIFT');digest=tx.sha(raw)
+        if action=='restore':need(digest==expected,'EARLY_RESTORE_REVIEW_DRIFT')
+        new=tx.routine_current(d,m,cfg,pins,role,s,doc)
+        active=tx.retained_active(doc['evidence']['retained_publications'])
+        prior=doc['evidence']['renewal_retained_web'];need(renewal.replacement_mode(cfg,prior) is None,'EARLY_RESTORE_RENEWAL_REPLACEMENT')
+        signer=doc['baseline'][co.SIGNER];gate=(signer['id'],signer['image_id'],signer['started_at'],signer['restart_count'])
+        record=tx.routine_record(d,v)
+        def remote(status):
+            r=tx.routine_rpc(d,m,s);need(r['status']==status and not r['active'],'EARLY_RESTORE_INFRA_STATE')
+        def stable(web_running=False):
+            tx.routine_plan_files(c,co,doc);tx.routine_retained(c,doc,(co.WEB,))
+            row=tx.routine_row(c,co,doc,co.WEB);b=doc['baseline'][co.WEB];st=row['State']
+            need(st['Running'] is web_running and not st.get('Restarting') and not st.get('OOMKilled') and not st.get('Paused') and row['RestartCount']==b['restart_count'],'EARLY_RESTORE_WEB_STATE')
+            if not web_running:
+                need(co.stopped(row) and st['Status']=='exited' and st['StartedAt']==b['started_at'] and st['ExitCode']==v['events'][4]['details']['exit_code'],'EARLY_RESTORE_WEB_STOP')
+            need(a.ingress_probe(c,gate)['drained'],'EARLY_RESTORE_INGRESS')
+            need(tx.routine_workload_idle(co,doc),'EARLY_RESTORE_WORKLOAD')
+            tx.routine_ledger(c,co,a,new,doc)
+            need(renewal.existing_web(new,cfg,doc,active)==prior,'EARLY_RESTORE_RENEWAL_WEB')
+            return row
+        remote('fenced');stable();cp=tx.checkpoint(co)
+        need(tx.checkpoint(co)==cp,'EARLY_RESTORE_CHECKPOINT_DRIFT')
+        if action=='review':
+            need(tx.routine_state(d,s,role)==v,'EARLY_RESTORE_JOURNAL_DRIFT')
+            print('EARLY_RESTORE_REVIEW='+json.dumps({'run_id':rid,'journal_sha256':digest}),flush=True);return
+        stable();remote('fenced')
+        peer.install_exact(d/('routine-early-renewal-'+digest+'.json'),raw)
+        record('early-renewal-restore-intent',{'archive_sha256':digest})
+        tx.routine_remote_phase(d,m,s,'restore',record)
+        remote('restored');stable()
+        tx.routine_remote_phase(d,m,s,'restore-open',record)
+        remote('rolled-back');stable()
+        need(tx.checkpoint(co)==cp,'EARLY_RESTORE_CHECKPOINT_DRIFT')
+        tx.routine_start_original(c,co,doc,co.WEB,record)
+        def guard():
+            tx.routine_retained(c,doc,(co.WEB,));tx.routine_plan_files(c,co,doc);engine.health('web')
+            row=tx.routine_row(c,co,doc,co.WEB);need(tx.routine_healthy(row) and row['HostConfig']['RestartPolicy']==doc['baseline'][co.WEB]['restart_policy'],'EARLY_RESTORE_WEB_HEALTH')
+            tx.routine_live_config(c,co,new,doc,co.WEB,'old',v)
+            need(tx.routine_workload_idle(co,doc) and tx.checkpoint(co)==cp,'EARLY_RESTORE_CHECKPOINT_DRIFT')
+            tx.routine_ledger(c,co,a,new,doc);remote('rolled-back')
+            need(renewal.existing_web(new,cfg,doc,active)==prior,'EARLY_RESTORE_RENEWAL_WEB')
+        def close():
+            if not a.ingress_dir():a.ingress_close(record)
+        def commit():
+            record('rollback-health-passed',{'migrations_applied':0,'images_removed':False,'customer_acceptance':False,'renewal_prewrite_archive_sha256':digest})
+            tx.routine_save(d,v,status='rolled-back',finished=engine.now())
+        retained_gate_commit(lambda:a.ingress_open(c,gate,guard,record),
+            lambda:need(a.ingress_probe(c,gate)['status']=='open','EARLY_RESTORE_INGRESS_FINAL'),
+            commit,close)
+        print('EARLY_RESTORE_WEB=PASS',flush=True)
+    finally:os.close(fd)
+
+def early_local(argv):
+    p=argparse.ArgumentParser();p.add_argument('manifest',type=P);p.add_argument('--run-id',required=True);p.add_argument('--coordinator-sha',required=True);p.add_argument('--confirm-restore-original',action='store_true');n=p.parse_args(argv)
+    need(HEX.fullmatch(n.run_id) and HEX.fullmatch(n.coordinator_sha),'EARLY_RESTORE_ARGS')
+    import deploy
+    m=deploy.manifest(n.manifest.resolve());source=P(__file__).read_text()
+    def command(action,*extra):
+        return 'sudo '+shlex.join(['/usr/bin/python3','-I','-B','-c',source,'--early-renewal-remote','web',action,n.run_id,n.coordinator_sha,*extra])
+    raw=deploy.status_ssh(m,'web',command('review'),capture=True)
+    rows=[json.loads(x.split('=',1)[1]) for x in raw.decode().splitlines() if x.startswith('EARLY_RESTORE_REVIEW=')]
+    need(len(rows)==1 and rows[0]['run_id']==n.run_id and HEX.fullmatch(rows[0]['journal_sha256']),'EARLY_RESTORE_RECEIPT')
+    print('EARLY_RESTORE_REVIEW=PASS',flush=True)
+    if n.confirm_restore_original:
+        raw=deploy.ssh(m,'web',command('restore',rows[0]['journal_sha256']),capture=True)
+        need('EARLY_RESTORE_WEB=PASS' in raw.decode().splitlines(),'EARLY_RESTORE_OUTCOME_REVIEW')
+        print('ORIGINAL_PRODUCTION_RESTORED=PASS NO_MIGRATIONS=YES NO_IMAGE_REPLACEMENT=YES',flush=True)
+
+
+def early_selftest():
+    import copy
+    runner='zoebuild-runner-runner-1';web='zoebuild-web-zoebuild-1';signer='zoebuild-web-zoebuild-ingress-signer-1'
+    policy={'Name':'unless-stopped','MaximumRetryCount':0}
+    base={n:{'id':str(i+1)*64,'restart_policy':policy} for i,n in enumerate((runner,web,signer))}
+    def ev(n,d=None):return {'event':n,'details':d or {},'time':'fixture'}
+    ident=base[runner]['id'];path='/var/lib/zoebuild-deploy/runner-admission'
+    infra={'schema':1,'role':'infra','status':'fenced','phase':'fence','prior':'new','events':[ev('old-runner-admission-close-intent',{'id':ident,'path':path,'marker':{'uid':0,'gid':0,'mode':292}}),ev('old-runner-admission-closed',{'id':ident,'path':path}),ev('preview-drain-progress',{'remaining':0,'state':'drained'}),ev('old-runner-drain-verified',{'id':ident,'zero_samples':3}),ev('old-runner-stop-deferred-for-retained-renewal',{'id':ident})]}
+    ident=base[web]['id']
+    webj={'schema':1,'role':'web','status':'blocked','phase':'deploy','prior':'new','error':'RENEWAL_COMMAND_FAILED','events':[ev('maintenance-started'),ev('ingress-close-intent',{'previously_closed':False}),ev('ingress-drained',{'id':base[signer]['id']}),ev('stop-intent',{'name':web,'id':ident,'restart_policy':policy}),ev('stopped',{'name':web,'id':ident,'exit_code':1}),ev('infra-phase-submit',{'phase':'fence'}),ev('infra-phase-verified',{'phase':'fence'})]}
+    doc={'component_selected':True,'baseline':base,'evidence':{'renewal_retained_infra':True,'ingress_enrolled':True,'renewal_retained_web':{}}}
+    rejects=0
+    for v in (infra,webj):
+        early_history(v,v['role'],doc)
+        for edit in (lambda x:x.update(checkpoint={}),lambda x:x.update(renewal_handoff={}),lambda x:x['events'].append(ev('stop-intent')),lambda x:x['events'].pop(),lambda x:x.update(status='running')):
+            bad=copy.deepcopy(v);edit(bad)
+            try:early_history(bad,v['role'],doc)
+            except RuntimeError:rejects+=1
+            else:raise AssertionError('accepted changed history')
+    print('EARLY_RENEWAL_SELF_TEST=PASS positive=2 negative='+str(rejects)+' NO_HOST_ACCESS=YES')
+
+def post_restore_history(v,doc,archived):
+    early_history(archived,'web',doc)
+    prefix=archived['events'];tail=v['events'][len(prefix):]
+    b=doc['baseline']['zoebuild-web-zoebuild-1'];signer=doc['baseline']['zoebuild-web-zoebuild-ingress-signer-1']
+    expected=[
+        ('early-renewal-restore-intent',None),
+        ('infra-phase-submit',{'phase':'restore'}),('infra-phase-verified',{'phase':'restore'}),
+        ('infra-phase-submit',{'phase':'restore-open'}),('infra-phase-verified',{'phase':'restore-open'}),
+        ('original-start-intent',{'name':'zoebuild-web-zoebuild-1','id':b['id']}),
+        ('restart-policy-intent',{'id':b['id'],'policy':b['restart_policy']}),
+        ('original-started',{'name':'zoebuild-web-zoebuild-1','id':b['id']}),
+        ('ingress-open-intent',{'id':signer['id']}),('ingress-open-verified',{'id':signer['id']})
+    ]
+    completed=len(tail)==len(expected)+1
+    need(v['status']=='rolled-back' and v.get('finished') and v['events'][:len(prefix)]==prefix and len(tail) in (len(expected),len(expected)+1),'POST_RESTORE_HISTORY')
+    need({k:x for k,x in v.items() if k not in ('events','status','finished')}=={k:x for k,x in archived.items() if k not in ('events','status','finished')},'POST_RESTORE_JOURNAL_SCOPE')
+    need(all(e['event']==name and (details is None or e['details']==details) for e,(name,details) in zip(tail,expected)),'POST_RESTORE_EVENT_SCOPE')
+    if completed:
+        need(tail[-1]['event']=='rollback-health-passed' and tail[-1]['details']==post_restore_health_details(tail[0]['details']['archive_sha256']),'POST_RESTORE_HEALTH_EVENT')
+    return completed
+
+
+def post_restore_health_details(digest):
+    return {'migrations_applied':0,'images_removed':False,'customer_acceptance':False,'renewal_prewrite_archive_sha256':digest,'post_restore_review':True}
+
+
+def post_restore_remote(role,rid,tool,action,coverage=''):
+    need(role in ('infra','web') and action in ('review','record') and (role=='web' if action=='record' else True),'POST_RESTORE_ACTION')
+    code=bound_package(rid,tool);sys.path.insert(0,str(code))
+    import application_update_activation as tx, renewal_coordinator as renewal
+    import renewal_owner_transition as owner
+    d,m,cfg,pins,actual,s,doc=tx.routine_context()
+    need(actual==role and s['run_id']==rid and cfg.get('runner') is not None and not cfg.get('migration_plan') and not cfg.get('hosting_plan'),'POST_RESTORE_BOUND')
+    engine,c,co,admission,a,app=tx.routine_modules()
+    tx.safe(engine.BASE/'deployment.lock');fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        tx.routine_assert_no_other(engine,d);tx.routine_require_approval(d,s,cfg)
+        v=tx.routine_state(d,s,role);need(v['status']=='rolled-back','POST_RESTORE_NOT_ROLLED_BACK')
+        tx.routine_rollback_migration_guard(v)
+        need(not any(co.unit_active(tx.routine_unit(s,role,p)) for p in ('deploy','rollback','fence','replace','open','restore','restore-open')),'POST_RESTORE_UNIT_ACTIVE')
+        new=tx.routine_current(d,m,cfg,pins,role,s,doc)
+        if role=='infra':
+            need(v.get('restored_mode')=='old','POST_RESTORE_RUNNER_MODE')
+            status,active,_=tx.routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
+            need(status=='rolled-back' and not active,'POST_RESTORE_INFRA_PROOF')
+            observed=renewal.existing_infra(c,new,cfg)
+            route_hash=owner.route_coverage(observed['active'])
+            print('POST_RESTORE_INFRA='+json.dumps({'coverage':route_hash,'active_publications':len(observed['active']),'runner_admission_open':True}),flush=True)
+            return
+        need(HEX.fullmatch(coverage),'POST_RESTORE_COVERAGE_PIN')
+        intent=[e for e in v['events'] if e['event']=='early-renewal-restore-intent']
+        need(len(intent)==1 and set(intent[0]['details'])=={'archive_sha256'},'POST_RESTORE_ARCHIVE_INTENT')
+        digest=intent[0]['details']['archive_sha256'];need(HEX.fullmatch(digest),'POST_RESTORE_ARCHIVE_SHA')
+        path=d/('routine-early-renewal-'+digest+'.json');tx.safe(path)
+        raw=path.read_bytes();need(tx.sha(raw)==digest,'POST_RESTORE_ARCHIVE_DRIFT')
+        archived=json.loads(raw);completed=post_restore_history(v,doc,archived)
+        def healthy():
+            tx.routine_plan_files(c,co,doc);tx.routine_retained(c,doc,(co.WEB,));engine.health('web')
+            row=tx.routine_row(c,co,doc,co.WEB);b=doc['baseline'][co.WEB]
+            need(tx.routine_healthy(row) and row['HostConfig']['RestartPolicy']==b['restart_policy'],'POST_RESTORE_WEB_HEALTH')
+            tx.routine_live_config(c,co,new,doc,co.WEB,'old',v)
+            signer=doc['baseline'][co.SIGNER];gate=(signer['id'],signer['image_id'],signer['started_at'],signer['restart_count'])
+            ingress=a.ingress_probe(c,gate);need(ingress['status']=='open' and not ingress['uncertain'],'POST_RESTORE_INGRESS')
+            tx.routine_ledger(c,co,a,new,doc)
+            active=tx.retained_active(doc['evidence']['retained_publications'])
+            need(owner.route_coverage(active)==coverage,'POST_RESTORE_RETAINED_COVERAGE')
+            need(renewal.existing_web(new,cfg,doc,active)==doc['evidence']['renewal_retained_web'],'POST_RESTORE_RENEWAL_WEB')
+            r=tx.routine_rpc(d,m,s);need(r['status']=='rolled-back' and not r['active'],'POST_RESTORE_PEER')
+            need(tx.routine_state(d,s,role)==v,'POST_RESTORE_JOURNAL_DRIFT')
+        healthy()
+        projection=engine.BASE/'public-maintenance'/'status.json'
+        st=projection.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o644 and projection.resolve()==projection,'POST_RESTORE_PROJECTION_FILE')
+        shown=json.loads(projection.read_bytes())
+        before=tx.public_maintenance_status(v,engine.now())
+        need(shown['updateId']==before['updateId'] and before['phase']==('restored' if completed else 'attention') and shown['phase'] in (('attention','restored') if completed else ('attention',)),'POST_RESTORE_PROJECTION_SCOPE')
+        print('POST_RESTORE_WEB_HEALTH=PASS PUBLIC_PHASE='+shown['phase'],flush=True)
+        if action=='record':
+            healthy()
+            need(json.loads(projection.read_bytes())==shown,'POST_RESTORE_PROJECTION_DRIFT')
+            if not completed:tx.routine_record(d,v)('rollback-health-passed',post_restore_health_details(digest))
+            elif shown['phase']!='restored':tx.publish_public_maintenance(d,v,engine.now())
+            result=json.loads(projection.read_bytes())
+            need(result['updateId']==shown['updateId'] and result['phase']=='restored','POST_RESTORE_PROJECTION_NOT_RESTORED')
+            print('POST_RESTORE_RECONCILED=PASS PUBLIC_PHASE=restored NO_RESTARTS=YES NO_MIGRATIONS=YES NO_IMAGE_REPLACEMENT=YES',flush=True)
+    finally:os.close(fd)
+
+
+def post_restore_local(argv):
+    p=argparse.ArgumentParser();p.add_argument('manifest',type=P);p.add_argument('--run-id',required=True);p.add_argument('--coordinator-sha',required=True);p.add_argument('--confirm-record-restored-health',action='store_true');n=p.parse_args(argv)
+    need(HEX.fullmatch(n.run_id) and HEX.fullmatch(n.coordinator_sha),'POST_RESTORE_ARGS')
+    import deploy
+    m=deploy.manifest(n.manifest.resolve());source=P(__file__).read_text()
+    def command(role,action,coverage=''):
+        return 'sudo '+shlex.join(['/usr/bin/python3','-I','-B','-c',source,'--post-restore-remote',role,n.run_id,n.coordinator_sha,action,coverage])
+    raw=deploy.status_ssh(m,'infra',command('infra','review'),capture=True)
+    rows=[json.loads(line.split('=',1)[1]) for line in raw.decode().splitlines() if line.startswith('POST_RESTORE_INFRA=')]
+    need(len(rows)==1 and HEX.fullmatch(rows[0]['coverage']) and rows[0]['runner_admission_open'] is True,'POST_RESTORE_INFRA_RECEIPT')
+    coverage=rows[0]['coverage']
+    raw=deploy.status_ssh(m,'web',command('web','review',coverage),capture=True)
+    need(any(line in ('POST_RESTORE_WEB_HEALTH=PASS PUBLIC_PHASE=attention','POST_RESTORE_WEB_HEALTH=PASS PUBLIC_PHASE=restored') for line in raw.decode().splitlines()),'POST_RESTORE_WEB_RECEIPT')
+    print('POST_RESTORE_REVIEW=PASS',flush=True)
+    if n.confirm_record_restored_health:
+        raw=deploy.ssh(m,'web',command('web','record',coverage),capture=True)
+        need(any(line.startswith('POST_RESTORE_RECONCILED=PASS ') for line in raw.decode().splitlines()),'POST_RESTORE_RECORD_OUTCOME')
+        print('RECOVERY_STATUS_RECONCILIATION=PASS CUSTOMER_ACCEPTANCE=PENDING',flush=True)
+
+
+def post_restore_selftest():
+    import copy
+    runner='zoebuild-runner-runner-1';web='zoebuild-web-zoebuild-1';signer='zoebuild-web-zoebuild-ingress-signer-1'
+    policy={'Name':'unless-stopped','MaximumRetryCount':0}
+    base={n:{'id':str(i+1)*64,'restart_policy':policy} for i,n in enumerate((runner,web,signer))}
+    def ev(n,d=None):return {'event':n,'details':d or {},'time':'fixture'}
+    ident=base[web]['id']
+    archived={'schema':1,'role':'web','status':'blocked','phase':'deploy','prior':'new','error':'RENEWAL_COMMAND_FAILED','events':[ev('maintenance-started'),ev('ingress-close-intent',{'previously_closed':False}),ev('ingress-drained',{'id':base[signer]['id']}),ev('stop-intent',{'name':web,'id':ident,'restart_policy':policy}),ev('stopped',{'name':web,'id':ident,'exit_code':1}),ev('infra-phase-submit',{'phase':'fence'}),ev('infra-phase-verified',{'phase':'fence'})]}
+    doc={'component_selected':True,'baseline':base,'evidence':{'ingress_enrolled':True,'renewal_retained_web':{}}}
+    v=copy.deepcopy(archived);v.update(status='rolled-back',finished='fixture')
+    v['events'] += [ev('early-renewal-restore-intent',{'archive_sha256':'a'*64}),ev('infra-phase-submit',{'phase':'restore'}),ev('infra-phase-verified',{'phase':'restore'}),ev('infra-phase-submit',{'phase':'restore-open'}),ev('infra-phase-verified',{'phase':'restore-open'}),ev('original-start-intent',{'name':web,'id':ident}),ev('restart-policy-intent',{'id':ident,'policy':policy}),ev('original-started',{'name':web,'id':ident}),ev('ingress-open-intent',{'id':base[signer]['id']}),ev('ingress-open-verified',{'id':base[signer]['id']})]
+    need(post_restore_history(v,doc,archived) is False,'POST_RESTORE_TEST')
+    rejected=0
+    for edit in (lambda x:x.update(status='blocked'),lambda x:x['events'].pop(),lambda x:x['events'][-1]['details'].update(id='f'*64),lambda x:x.update(checkpoint={}),lambda x:x['events'].append(ev('platform-migration-intent'))):
+        bad=copy.deepcopy(v);edit(bad)
+        try:post_restore_history(bad,doc,archived)
+        except RuntimeError:rejected+=1
+        else:raise AssertionError('accepted altered rollback history')
+    v['events'].append(ev('rollback-health-passed',post_restore_health_details('a'*64)))
+    need(post_restore_history(v,doc,archived) is True,'POST_RESTORE_IDEMPOTENCE_TEST')
+    print('POST_RESTORE_SELF_TEST=PASS positive=2 negative='+str(rejected)+' NO_HOST_ACCESS=YES')
+
+
 def main():
+    if sys.argv[1:]==['--post-restore-self-test']:post_restore_selftest();return
+    if sys.argv[1:2]==['--post-restore-reconcile']:post_restore_local(sys.argv[2:]);return
+    if len(sys.argv)==7 and sys.argv[1]=='--post-restore-remote':
+        try:post_restore_remote(*sys.argv[2:])
+        except Exception as exc:
+            print('POST_RESTORE_BLOCKED='+retained_review_error(exc),flush=True);sys.exit(1)
+        return
+    if sys.argv[1:2]==['--early-renewal']:early_local(sys.argv[2:]);return
+    if len(sys.argv) in (6,7) and sys.argv[1]=='--early-renewal-remote':
+        try:early_remote(*sys.argv[2:])
+        except Exception as exc:
+            print('EARLY_RESTORE_BLOCKED='+retained_review_error(exc),flush=True);sys.exit(1)
+        return
+    if sys.argv[1:]==['--early-renewal-self-test']:early_selftest();return
+
     if sys.argv[1:]==['--retained-restore-self-test']:retained_restore_selftest();return
     if sys.argv[1:2]==['--retained-restore']:retained_review_local(sys.argv[2:],restore=True);return
     if len(sys.argv)==8 and sys.argv[1]=='--retained-restore-remote':

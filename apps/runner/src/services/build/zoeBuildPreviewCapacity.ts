@@ -9,6 +9,14 @@ export class ZoeBuildPreviewCapacityError extends Error {
   }
 }
 
+/** Distinct from global capacity: do not queue or evict another project. */
+export class ZoeBuildPreviewOwnerLimitError extends ZoeBuildPreviewCapacityError {
+  constructor(limit: number) {
+    super(`Too many active sessions. Stop an existing preview before starting another (limit: ${limit}).`);
+    this.name = "ZoeBuildPreviewOwnerLimitError";
+  }
+}
+
 /** Operator-reviewed resources dedicated to previews, AFTER other workloads
  * and host reserves are accounted for. Budget every slot at the larger of
  * install and runtime memory bounds, even though cold starts are serialized.

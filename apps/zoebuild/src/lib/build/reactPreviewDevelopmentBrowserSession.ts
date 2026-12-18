@@ -34,7 +34,7 @@ export class DevelopmentBrowserSessionError extends Error {
   constructor(readonly code: "INVALID_REVISION" | "RESTART_REQUIRED" |
     "RETRYABLE_UPDATE" | "BUSY" | "UNAVAILABLE" | "CLOSED" |
     "START_CONFLICT" | "DEPENDENCY_PREPARATION_REQUIRED" | "START_UNAVAILABLE" | "PROJECT_DRAINING" |
-    "BUILD_PREVIEW_CAPACITY" | "CAPACITY_WAIT_CANCELED" | "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "FLY_PREVIEW_CAPACITY_FULL" | "ORIGIN_PROVISIONING", message: string,
+    "BUILD_PREVIEW_CAPACITY" | "BUILD_PREVIEW_OWNER_LIMIT" | "CAPACITY_WAIT_CANCELED" | "RUNNER_DISK_LOW" | "RUNNER_WORKSPACE_STORAGE_LIMIT" | "FLY_PREVIEW_CAPACITY_FULL" | "ORIGIN_PROVISIONING", message: string,
     readonly httpStatus?: number, readonly requestId?: string, readonly sourceVersion?: number,
     readonly preAllocationCapacity=false) {
     super(message);
@@ -93,10 +93,10 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
   }
   if(operation==="read-access"&&response.status===202&&exactKeys(body,["ok","code"])&&body.ok===false&&body.code==="BUILD_PREVIEW_ORIGIN_PROVISIONING")
     throw new DevelopmentBrowserSessionError("ORIGIN_PROVISIONING","Preparing isolated preview origin.",202);
-  if (response.status === 429 && exactKeys(body,["ok","code"]) && body.ok === false && body.code==="BUILD_PREVIEW_CAPACITY") {
+  if (response.status === 429 && exactKeys(body,["ok","code"]) && body.ok === false && (body.code==="BUILD_PREVIEW_CAPACITY" || body.code==="BUILD_PREVIEW_OWNER_LIMIT")) {
     const capacity=developmentCapacityFailure(body.code)!;
     throw new DevelopmentBrowserSessionError(capacity.code,capacity.message,429,
-      developmentFailureRequestId(body.requestId ?? response.headers.get("X-Request-Id")) ?? undefined,sourceVersion,operation==="start");
+      developmentFailureRequestId(body.requestId ?? response.headers.get("X-Request-Id")) ?? undefined,sourceVersion,operation==="start" && body.code==="BUILD_PREVIEW_CAPACITY");
   }
   if (response.status === 503 && exactKeys(body,["ok","code"]) && body.ok === false) {
     const failure = developmentCapacityFailure(body.code);
