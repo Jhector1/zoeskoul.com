@@ -5,56 +5,125 @@ import {creditTopUpEconomics,type CreditEconomics} from "./creditTopUpEconomics"
 import {USD_CENTS,USD_NANODOLLARS,formatDisplayUnits} from "./billingDisplayUnits";
 import "./builderBillingPlans.css";
 
-type Pack={priceId:string;amountUsdMinor:number;creditUnits:string;processorFeeUpperBoundUsdNano:string;evidenceRefs:Record<string,string>};
-type Policy={schemaVersion:1;conversionVersionId:string;packs:Pack[]};
-type Revision={id:string;configuration:Policy};
-type Result={active:Revision|null;providerConfigured:boolean;fundingEnabled:boolean;publicationAllowed:boolean;conversionVersionId:string;creditUnitsPerCredit:string;evidenceFields:string[];economics?:CreditEconomics};
-type PriceOption={priceId:string;amountUsdMinor:number};
+type Offer={priceId:string;amountUsdMinor:number;creditUnits:string};
+type Pack=Offer&{processorFeeUpperBoundUsdNano:string;evidenceRefs:Record<string,string>};
+type Revision={id:string;configuration:{schemaVersion:1;conversionVersionId:string;packs:Pack[]}};
+type ReviewDraft={fixedFeeUsdNano:string;feeRateBps:number;maximumAmountUsdMinor:number;evidenceRefs:Record<string,string>};
+type ReviewRevision={id:string;configuration:ReviewDraft&{reviewedAt:string;expiresAt:string;stripeProductId:string}};
+type ReviewStatus={revision:ReviewRevision|null;ready:boolean};
+type Result={active:Revision|null;review:ReviewStatus;providerConfigured:boolean;fundingEnabled:boolean;publicationAllowed:boolean;conversionVersionId:string;creditUnitsPerCredit:string;evidenceFields:string[];economics?:CreditEconomics};
+type PriceOption={priceId:string;amountUsdMinor:number;feeCeilingUsdNano:string|null};
+type PriceResult={prices:PriceOption[];reviewRevisionId:string|null};
 const dollars=(v:bigint)=>`${v<0n?"−":""}$${formatDisplayUnits(String(v<0n?-v:v),USD_NANODOLLARS)}`;
 const path="/api/admin/builder-credit-topups";
-const evidenceLabels:Record<string,string>={stripeLivePrice:"Live Stripe price",merchantProcessingFees:"Merchant processing fees",paymentMethodsAndTaxes:"Payment methods and taxes",refundsDisputesReconciliation:"Refunds, disputes and reconciliation",requiredMeteringAndResultRecovery:"Metering and result recovery",alertsAuditAndIncidentResponse:"Alerts, audit and incident response"};
+const evidenceLabels:Record<string,string>={merchantProcessingFees:"Merchant processing fees",paymentMethodsAndTaxes:"Payment methods and taxes",refundsDisputesReconciliation:"Refunds, disputes and reconciliation",requiredMeteringAndResultRecovery:"Metering and result recovery",alertsAuditAndIncidentResponse:"Alerts, audit and incident response"};
+const emptyReview=():ReviewDraft=>({fixedFeeUsdNano:"",feeRateBps:-1,maximumAmountUsdMinor:0,evidenceRefs:{}});
+function draftFrom(review:ReviewRevision|null):ReviewDraft{
+  if(!review)return emptyReview();
+  const {fixedFeeUsdNano,feeRateBps,maximumAmountUsdMinor,evidenceRefs}=review.configuration;
+  return {fixedFeeUsdNano,feeRateBps,maximumAmountUsdMinor,evidenceRefs:{...evidenceRefs}};
+}
+const offersFrom=(revision:Revision|null):Offer[]=>(revision?.configuration.packs??[]).map(({priceId,amountUsdMinor,creditUnits})=>({priceId,amountUsdMinor,creditUnits}));
+const money=(cents:number)=>`$${(cents/100).toFixed(2)}`;
+
 export function BuilderCreditTopUpManager({apiOrigin}:{apiOrigin:string}){
- const [data,setData]=useState<Result|null>(null),[packs,setPacks]=useState<Pack[]>([]),[busy,setBusy]=useState(true),[message,setMessage]=useState("");
- const [prices,setPrices]=useState<PriceOption[]|null>(null),[priceBusy,setPriceBusy]=useState(false),[priceMessage,setPriceMessage]=useState("");
+ const [data,setData]=useState<Result|null>(null),[offers,setOffers]=useState<Offer[]>([]),[busy,setBusy]=useState(true),[message,setMessage]=useState("");
+ const [priceResult,setPriceResult]=useState<PriceResult|null>(null),[priceBusy,setPriceBusy]=useState(false),[priceMessage,setPriceMessage]=useState("");
  const [reload,setReload]=useState(0),[confirm,setConfirm]=useState(false),[uncertain,setUncertain]=useState(false),[rowEpoch,setRowEpoch]=useState(0);
- useEffect(()=>{const c=new AbortController();setBusy(true);setConfirm(false);setUncertain(false);setData(null);setMessage("");void createApiClient({baseOrigin:apiOrigin}).request<Result>(path,{method:"GET",cache:"no-store",signal:c.signal}).then(v=>{if(!c.signal.aborted){setData(v);setPacks(v.active?.configuration.packs??[]);}}).catch(()=>{if(!c.signal.aborted)setMessage("Unable to load credit catalog.");}).finally(()=>{if(!c.signal.aborted)setBusy(false);});return()=>c.abort();},[apiOrigin,reload]);
- useEffect(()=>{const c=new AbortController();setPrices(null);setPriceMessage("");setPriceBusy(false);if(!data?.providerConfigured||!data.publicationAllowed)return()=>c.abort();setPriceBusy(true);void createApiClient({baseOrigin:apiOrigin}).request<{prices:PriceOption[]}>(`${path}?view=prices`,{method:"GET",cache:"no-store",signal:c.signal}).then(v=>{if(c.signal.aborted)return;if(!Array.isArray(v.prices))throw Error();setPrices(v.prices);setPriceMessage(v.prices.length?"":"No eligible active one-time USD Stripe prices found.");}).catch(()=>{if(!c.signal.aborted)setPriceMessage("Stripe price discovery unavailable. You may enter a price ID for server verification at publication.");}).finally(()=>{if(!c.signal.aborted)setPriceBusy(false);});return()=>c.abort();},[apiOrigin,data?.providerConfigured,data?.publicationAllowed,reload]);
+ const [reviewOpen,setReviewOpen]=useState(false),[reviewDraft,setReviewDraft]=useState<ReviewDraft>(emptyReview),[reviewConfirm,setReviewConfirm]=useState(false);
+ useEffect(()=>{
+   const c=new AbortController();setBusy(true);setConfirm(false);setReviewConfirm(false);setUncertain(false);setData(null);setMessage("");
+   void createApiClient({baseOrigin:apiOrigin}).request<Result>(path,{method:"GET",cache:"no-store",signal:c.signal}).then(v=>{
+     if(!c.signal.aborted){if(!v.review||!Array.isArray(v.evidenceFields))throw Error();setData(v);setOffers(offersFrom(v.active));setReviewDraft(draftFrom(v.review.revision));setReviewOpen(!v.review.ready);}
+   }).catch(()=>{if(!c.signal.aborted)setMessage("Unable to load credit catalog. Reload to retry.");}).finally(()=>{if(!c.signal.aborted)setBusy(false);});
+   return()=>c.abort();
+ },[apiOrigin,reload]);
+ useEffect(()=>{
+   const c=new AbortController();setPriceResult(null);setPriceMessage("");setPriceBusy(false);
+   if(!data?.providerConfigured||!data.publicationAllowed)return()=>c.abort();
+   setPriceBusy(true);
+   void createApiClient({baseOrigin:apiOrigin}).request<PriceResult>(`${path}?view=prices`,{method:"GET",cache:"no-store",signal:c.signal}).then(v=>{
+     if(c.signal.aborted)return;if(!Array.isArray(v.prices))throw Error();setPriceResult(v);setPriceMessage(v.prices.length?"":"No eligible active one-time USD Stripe prices found.");
+   }).catch(()=>{if(!c.signal.aborted)setPriceMessage("Stripe price discovery unavailable. Reload to retry.");}).finally(()=>{if(!c.signal.aborted)setPriceBusy(false);});
+   return()=>c.abort();
+ },[apiOrigin,data?.providerConfigured,data?.publicationAllowed,data?.review.revision?.id,reload]);
  const editable=!!data?.publicationAllowed&&!busy&&!uncertain;
- const dirty=!!data&&JSON.stringify(packs)!==JSON.stringify(data.active?.configuration.packs??[]);
- function change(rows:(previous:Pack[])=>Pack[]){setConfirm(false);setPacks(rows);}
- function update(i:number,patch:Partial<Pack>){change(rows=>rows.map((p,j)=>i===j?{...p,...patch}:p));}
- function selectPrice(i:number,id:string){const selected=prices?.find(p=>p.priceId===id);if(!selected)return;change(rows=>rows.map((p,j)=>j!==i?p:p.priceId===id?{...p,amountUsdMinor:selected.amountUsdMinor}:{priceId:id,amountUsdMinor:selected.amountUsdMinor,creditUnits:"",processorFeeUpperBoundUsdNano:"",evidenceRefs:{}}));}
- const economicsFor=(p:Pack)=>data?creditTopUpEconomics(p.amountUsdMinor,p.creditUnits,p.processorFeeUpperBoundUsdNano,data.creditUnitsPerCredit,data.economics):null;
- const insufficient=packs.some(p=>economicsFor(p)?.covered===false);
- const priceMismatch=packs.some(p=>prices?.some(price=>price.priceId===p.priceId&&price.amountUsdMinor!==p.amountUsdMinor));
- async function publish(){if(!data||!editable||!dirty||!confirm||insufficient||priceMismatch||packs.length>0&&!data.providerConfigured)return;setBusy(true);setConfirm(false);setMessage("");try{const {active}=await createApiClient({baseOrigin:apiOrigin}).request<{active:Revision}>(path,{method:"POST",json:{expectedRevisionId:data.active?.id??null,configuration:{schemaVersion:1,conversionVersionId:data.conversionVersionId,packs}}});setData({...data,active});setPacks(active.configuration.packs);setMessage("Reviewed credit catalog published. Historical purchases are unchanged. Live sales still depend on funding readiness.");}catch(error){if(error instanceof ApiClientError&&error.status===400){setMessage("Invalid offer. Verify the price, credit amount, fee ceiling and six distinct evidence references.");}else if(error instanceof ApiClientError&&error.status===409&&error.payload&&typeof error.payload==="object"&&"code" in error.payload){setMessage("Provider price, historical terms or readiness failed review. Correct the offer before retrying.");}else{setUncertain(true);setMessage("Publication not confirmed. Reload the catalog to verify the active revision before retrying.");}}finally{setBusy(false);}}
+ const dirty=!!data&&JSON.stringify(offers)!==JSON.stringify(offersFrom(data.active));
+ const reviewDirty=!!data&&JSON.stringify(reviewDraft)!==JSON.stringify(draftFrom(data.review.revision));
+ const prices=priceResult?.prices??[];
+ const reviewReady=!!data?.review.ready&&priceResult?.reviewRevisionId===data.review.revision?.id&&!!data.review.revision&&!priceBusy;
+ const selectedPrice=(p:Offer)=>prices.find(price=>price.priceId===p.priceId&&price.amountUsdMinor===p.amountUsdMinor);
+ const economicsFor=(p:Offer)=>data&&reviewReady?creditTopUpEconomics(p.amountUsdMinor,p.creditUnits,selectedPrice(p)?.feeCeilingUsdNano??"",data.creditUnitsPerCredit,data.economics):null;
+ const offerReady=offers.every(p=>!!selectedPrice(p)&&economicsFor(p)?.covered===true);
+ const canPublish=editable&&dirty&&confirm&&(offers.length===0||!!data?.providerConfigured&&reviewReady&&offerReady);
+ const canSaveReview=editable&&!!data?.providerConfigured&&reviewConfirm&&reviewDraft.fixedFeeUsdNano!==""&&reviewDraft.feeRateBps>=0&&reviewDraft.maximumAmountUsdMinor>=500&&!!data&&data.evidenceFields.every(k=>/^[A-Za-z0-9][A-Za-z0-9._:/#-]{7,199}$/.test(reviewDraft.evidenceRefs[k]??""))&&new Set(Object.values(reviewDraft.evidenceRefs)).size===data.evidenceFields.length;
+ function change(rows:(previous:Offer[])=>Offer[]){setConfirm(false);setOffers(rows);}
+ function update(i:number,patch:Partial<Offer>){change(rows=>rows.map((p,j)=>i===j?{...p,...patch}:p));}
+ function changeReview(patch:Partial<ReviewDraft>){setReviewConfirm(false);setConfirm(false);setReviewDraft(d=>({...d,...patch}));}
+ function publicationError(error:unknown){
+   if(error instanceof ApiClientError&&(error.status===400||error.status===409)){
+     setMessage("Review, price, historical terms or coverage failed verification. Check the fields or reload before retrying.");
+   }else{setUncertain(true);setMessage("Publication not confirmed. Reload to verify the active revisions before retrying.");}
+ }
+ async function saveReview(){
+   if(!data||!canSaveReview)return;
+   setBusy(true);setReviewConfirm(false);setConfirm(false);setMessage("");
+   try{
+     const {review}=await createApiClient({baseOrigin:apiOrigin}).request<{review:ReviewStatus}>(path,{method:"POST",json:{action:"review",expectedRevisionId:data.review.revision?.id??null,confirmed:true,draft:reviewDraft}});
+     setData({...data,review});setReviewDraft(draftFrom(review.revision));setReviewOpen(false);setMessage("Commercial review saved. Offer fees will be calculated from this review.");
+   }catch(error){publicationError(error);}finally{setBusy(false);}
+ }
+ async function publish(){
+   if(!data||!canPublish)return;
+   setBusy(true);setConfirm(false);setMessage("");
+   try{
+     const {active}=await createApiClient({baseOrigin:apiOrigin}).request<{active:Revision}>(path,{method:"POST",json:{action:"publish",expectedRevisionId:data.active?.id??null,expectedReviewRevisionId:offers.length?data.review.revision?.id??null:null,confirmed:true,offers}});
+     setData({...data,active});setOffers(offersFrom(active));setMessage("Credit catalog published. Historical purchases are unchanged. Live payments depend on funding activation.");
+   }catch(error){publicationError(error);}finally{setBusy(false);}
+ }
  return <section className="builder-capability-admin builder-credit-admin" aria-label="One-time credit purchases">
-  <div className="builder-capability-heading"><h2>One-time credit purchases</h2><button type="button" className="button button-secondary" disabled={busy} onClick={()=>{if(!dirty||window.confirm("Reload catalog and discard unsaved changes?"))setReload(n=>n+1);}}>Reload catalog</button></div>
-  <p>Review one-time USD Stripe prices. Changing a price or credit amount requires a new Stripe price ID. Removing an offer preserves its payment history.</p>
-  <p role="status">{busy?"Working…":message}</p>
+  <header className="builder-credit-header"><div><h2>Credit top-ups</h2><p>Manage one-time purchases using live Stripe prices.</p></div><button type="button" className="button button-secondary" disabled={busy} onClick={()=>{if((!dirty&&!reviewDirty)||window.confirm("Reload and discard unsaved changes?"))setReload(n=>n+1);}}>Reload</button></header>
+  <p className="builder-credit-message" role="status">{busy?"Working…":message}</p>
   {data&&<>
-   <div className="builder-credit-status"><span>{data.providerConfigured?"Payment provider configured":"Payment provider configuration required"}</span><strong className={data.fundingEnabled?"builder-state-good":"builder-state-warn"}>{data.fundingEnabled?"Live funding enabled":"Live sales disabled"}</strong></div>
-   <p><small>Catalog revision: <code>{data.active?.id??"No reviewed offers"}</code></small></p>
-   {!data.publicationAllowed&&<p>Verified platform database identity required to publish.</p>}
-   {!data.fundingEnabled&&<p>Publishing a reviewed catalog does not enable live payments.</p>}
-   {data.providerConfigured&&<p role="status">{priceBusy?"Reading eligible Stripe prices…":priceMessage}</p>}
-   {priceMismatch&&<p role="alert">A stored amount differs from Stripe. Review the offer and select the correct price before publishing.</p>}
-   <form onSubmit={e=>{e.preventDefault();void publish();}}>
-    {packs.map((p,i)=>{const selected=prices?.find(price=>price.priceId===p.priceId);const economics=economicsFor(p);return <fieldset key={`${rowEpoch}:${i}`} disabled={!editable} className="builder-credit-offer"><legend>Credit package {i+1}</legend>
-     <div className="builder-form-grid">
-      <label className="builder-field-wide">Stripe price {prices&&prices.length>0?<select required value={p.priceId} onChange={e=>selectPrice(i,e.target.value)}><option value="">Select a verified live Stripe price</option>{p.priceId&&!selected&&<option value={p.priceId}>{p.priceId} (not in current discovery)</option>}{prices.map(price=><option key={price.priceId} value={price.priceId} disabled={packs.some((other,j)=>j!==i&&other.priceId===price.priceId)}>${formatDisplayUnits(String(price.amountUsdMinor),USD_CENTS)} USD · {price.priceId}</option>)}</select>:<input required pattern="price_[A-Za-z0-9_]+" maxLength={156} placeholder="price_…" value={p.priceId} onChange={e=>update(i,{priceId:e.target.value,creditUnits:"",processorFeeUpperBoundUsdNano:"",evidenceRefs:{}})}/>}</label>
-      <label>Price (USD){selected&&selected.amountUsdMinor===p.amountUsdMinor?<input readOnly value={formatDisplayUnits(String(selected.amountUsdMinor),USD_CENTS)}/>:<BillingDisplayInput label={`Package ${i+1} price in USD`} units={p.amountUsdMinor?String(p.amountUsdMinor):""} scale={USD_CENTS} min={500n} max={50000n} onChange={v=>update(i,{amountUsdMinor:Number(v)})}/>}<small>{selected&&selected.amountUsdMinor===p.amountUsdMinor?"Read from Stripe; checked again on publication":"$5–$500 per offer"}</small></label>
-      <label>Customer credits<BillingDisplayInput label={`Package ${i+1} customer credits`} units={p.creditUnits} whole scale={BigInt(data.creditUnitsPerCredit)} onChange={v=>update(i,{creditUnits:v})}/><small>Whole customer credits</small></label>
-      <label>Reviewed fee ceiling (USD)<BillingDisplayInput label={`Package ${i+1} reviewed fee ceiling in USD`} units={p.processorFeeUpperBoundUsdNano} scale={USD_NANODOLLARS} onChange={v=>update(i,{processorFeeUpperBoundUsdNano:v})}/><small>Actual reviewed maximum fee per purchase</small></label>
-     </div>
-     {economics&&<div className="builder-credit-status"><span>Modeled maximum provider cost: {dollars(economics.liability)} · Contribution after reviewed fees: {dollars(economics.contribution)} · Required minimum: {dollars(economics.minimum)}</span><strong className={economics.covered?"builder-state-good":"builder-state-warn"}>{economics.covered?"Coverage sufficient":"Insufficient coverage"}</strong></div>}
-     <p className="builder-field-hint">Contribution excludes other operating expenses and does not certify actual merchant fees.</p>
-     <h3>Required review evidence</h3><p className="builder-field-hint">Enter distinct references to actual review records. Do not enter payment credentials or invent evidence.</p>
-     <div className="builder-form-grid">{data.evidenceFields.map(k=><label key={k}>{evidenceLabels[k]??k}<input required minLength={8} maxLength={200} placeholder="Evidence reference" value={p.evidenceRefs[k]??""} onChange={e=>update(i,{evidenceRefs:{...p.evidenceRefs,[k]:e.target.value}})}/></label>)}</div>
-     <div className="builder-capability-actions"><button type="button" className="button button-secondary" onClick={()=>{setRowEpoch(n=>n+1);change(rows=>rows.filter((_,j)=>j!==i));}}>Remove offer</button></div>
-    </fieldset>;})}
-    <div className="builder-capability-actions"><button type="button" className="button button-secondary" disabled={!editable||packs.length>=16} onClick={()=>change(rows=>[...rows,{priceId:"",amountUsdMinor:500,creditUnits:"",processorFeeUpperBoundUsdNano:"",evidenceRefs:{}}])}>Add offer</button><label><input type="checkbox" checked={confirm} disabled={!editable||!dirty} onChange={e=>setConfirm(e.target.checked)}/> Confirm reviewed catalog publication</label><button type="submit" className="button button-secondary" disabled={!editable||!dirty||!confirm||insufficient||priceMismatch||packs.length>0&&!data.providerConfigured}>Verify and publish catalog</button></div>
-   </form>
+    <div className="builder-credit-summary">
+     <div><span>Payment provider</span><strong className={data.providerConfigured?"builder-state-good":"builder-state-warn"}>{data.providerConfigured?"Connected":"Not configured"}</strong></div>
+     <div><span>Live sales</span><strong className={data.fundingEnabled?"builder-state-good":"builder-state-warn"}>{data.fundingEnabled?"Enabled":"Disabled"}</strong></div>
+     <div><span>Published offers</span><strong>{data.active?.configuration.packs.length??0}</strong></div>
+    </div>
+    {!data.publicationAllowed&&<p role="alert">Verified platform database identity required to publish.</p>}
+    {!data.fundingEnabled&&<p className="builder-field-hint">Publishing a reviewed catalog does not enable live payments.</p>}
+    <div className="builder-credit-review-card">
+      <div className="builder-credit-section-head"><div><h3>Commercial review</h3><p>{data.review.ready&&data.review.revision?`Valid until ${new Date(data.review.revision.configuration.expiresAt).toLocaleDateString()}. Reusable for new covered offers.`:"Review merchant terms and operational evidence once, then reuse it across covered offers."}</p></div><span className={data.review.ready?"builder-credit-pill good":"builder-credit-pill warn"}>{data.review.ready?"Ready":"Review required"}</span><button type="button" className="button button-secondary" aria-expanded={reviewOpen} onClick={()=>setReviewOpen(v=>!v)}>{reviewOpen?"Hide review":data.review.ready?"View / renew":"Complete review"}</button></div>
+      {reviewOpen&&<form onSubmit={e=>{e.preventDefault();void saveReview();}}><fieldset disabled={!editable||!data.providerConfigured} className="builder-credit-review-fields">
+        <div className="builder-credit-fields">
+          <label>Maximum fixed fee (USD)<BillingDisplayInput label="Reviewed maximum fixed fee USD" units={reviewDraft.fixedFeeUsdNano} scale={USD_NANODOLLARS} min={0n} onChange={v=>changeReview({fixedFeeUsdNano:v})}/></label>
+          <label>Maximum percentage fee (%)<BillingDisplayInput label="Reviewed maximum percentage fee" units={reviewDraft.feeRateBps<0?"":String(reviewDraft.feeRateBps)} scale={100n} min={0n} max={9999n} onChange={v=>changeReview({feeRateBps:v===""?-1:Number(v)})}/></label>
+          <label>Maximum reviewed purchase (USD)<BillingDisplayInput label="Reviewed maximum purchase USD" units={reviewDraft.maximumAmountUsdMinor?String(reviewDraft.maximumAmountUsdMinor):""} scale={USD_CENTS} min={500n} max={50000n} onChange={v=>changeReview({maximumAmountUsdMinor:Number(v)})}/></label>
+        </div>
+        <p className="builder-field-hint">Use a conservative upper bound covering all enabled payment methods and applicable fees. No default fee is assumed. Each reference must identify a distinct actual review.</p>
+        <div className="builder-credit-evidence">{data.evidenceFields.map(k=><label key={k}>{evidenceLabels[k]??k}<input required minLength={8} maxLength={200} placeholder="Actual review record reference" value={reviewDraft.evidenceRefs[k]??""} onChange={e=>changeReview({evidenceRefs:{...reviewDraft.evidenceRefs,[k]:e.target.value}})}/></label>)}</div>
+        <label className="builder-credit-confirm"><input type="checkbox" checked={reviewConfirm} onChange={e=>setReviewConfirm(e.target.checked)}/> I verified the account-specific fee ceiling and referenced operational reviews.</label>
+        <div className="builder-credit-actions"><span className="builder-field-hint">Reusable for new publications for 30 days.</span><button className="button button-secondary" type="submit" disabled={!canSaveReview}>Save reviewed terms</button></div>
+      </fieldset></form>}
+    </div>
+    <form onSubmit={e=>{e.preventDefault();void publish();}}>
+      <div className="builder-credit-section-head builder-credit-offer-heading"><div><h3>Credit packages</h3><p>{priceBusy?"Reading Stripe prices…":priceMessage||"Choose a price and enter the number of credits."}</p></div><button type="button" className="button button-secondary" disabled={!editable||offers.length>=16||!prices.some(p=>!offers.some(o=>o.priceId===p.priceId))} onClick={()=>change(rows=>{const p=prices.find(x=>!rows.some(o=>o.priceId===x.priceId));return p?[...rows,{priceId:p.priceId,amountUsdMinor:p.amountUsdMinor,creditUnits:""}]:rows;})}>+ Add offer</button></div>
+      {!offers.length&&<div className="builder-credit-empty">No credit packages yet. Add an eligible Stripe price to get started.</div>}
+      {offers.map((p,i)=>{const selected=selectedPrice(p),economics=economicsFor(p);return <fieldset key={`${rowEpoch}:${i}`} disabled={!editable} className="builder-credit-offer builder-credit-compact-offer">
+       <legend className="builder-credit-sr-only">Credit package {i+1}</legend>
+       <div className="builder-credit-offer-top"><div><strong>{money(p.amountUsdMinor)}</strong><span className="builder-credit-pill">{selected?"Stripe price verified":"Price unavailable"}</span></div><button type="button" className="button button-secondary" aria-label={`Remove credit package ${i+1}`} onClick={()=>{setRowEpoch(n=>n+1);change(rows=>rows.filter((_,j)=>j!==i));}}>Remove</button></div>
+       <div className="builder-credit-offer-inputs">
+         <label>Stripe price<select required value={p.priceId} onChange={e=>{const next=prices.find(v=>v.priceId===e.target.value);if(next)update(i,{priceId:next.priceId,amountUsdMinor:next.amountUsdMinor,creditUnits:next.priceId===p.priceId?p.creditUnits:""});}}>{!selected&&<option value={p.priceId}>{p.priceId} (unavailable)</option>}{prices.map(price=><option key={price.priceId} value={price.priceId} disabled={offers.some((other,j)=>j!==i&&other.priceId===price.priceId)}>{money(price.amountUsdMinor)} USD · {price.priceId}</option>)}</select><small>Read from Stripe; checked again on publication</small></label>
+         <label>Customer credits<BillingDisplayInput label={`Package ${i+1} customer credits`} units={p.creditUnits} whole scale={BigInt(data.creditUnitsPerCredit)} onChange={v=>update(i,{creditUnits:v})}/></label>
+         <div className="builder-credit-readout"><span>Reviewed fee ceiling</span><strong>{reviewReady&&selected?.feeCeilingUsdNano?dollars(BigInt(selected.feeCeilingUsdNano)):"—"}</strong><small>{reviewReady&&selected?.feeCeilingUsdNano?"Calculated from reviewed terms":"Complete a matching review"}</small></div>
+       </div>
+       {economics&&<div className="builder-credit-metrics"><div><span>Max. provider cost</span><strong>{dollars(economics.liability)}</strong></div><div><span>Contribution</span><strong className={economics.covered?"builder-state-good":"builder-state-warn"}>{dollars(economics.contribution)}</strong></div><div><span>Required minimum</span><strong>{dollars(economics.minimum)}</strong></div><span className={economics.covered?"builder-credit-pill good":"builder-credit-pill warn"}>{economics.covered?"Coverage sufficient":"Insufficient coverage"}</span></div>}
+       {reviewReady&&selected&&!selected.feeCeilingUsdNano&&<p role="alert">This price falls outside the reviewed fee coverage.</p>}
+      </fieldset>;})}
+      {economicsFor(offers[0]??{priceId:"",amountUsdMinor:0,creditUnits:""})&&<p className="builder-field-hint">Contribution excludes other operating expenses.</p>}
+      <footer className="builder-credit-publish"><label className="builder-credit-confirm"><input type="checkbox" checked={confirm} disabled={!editable||!dirty} onChange={e=>setConfirm(e.target.checked)}/> Confirm catalog publication</label><button type="submit" className="button builder-credit-primary" disabled={!canPublish}>Verify and publish catalog</button></footer>
+    </form>
+    <p className="builder-credit-footer-note">Price and credit terms are immutable after publication. Retiring an offer preserves its payment history.</p>
   </>}
  </section>;
 }

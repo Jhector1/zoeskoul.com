@@ -44,3 +44,54 @@
 .builder-confirm-row { display:flex; align-items:center; gap:6px; }
 
 .builder-plan-table table { min-width: 540px; }
+
+/* Credit top-up management: compact, responsive and theme-native. */
+.builder-credit-admin { display:grid; gap:12px; }
+.builder-credit-admin p { margin:4px 0; }
+.builder-credit-header, .builder-credit-section-head, .builder-credit-offer-top, .builder-credit-actions, .builder-credit-publish { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.builder-credit-header h2, .builder-credit-section-head h3 { margin:0; font-size:15px; font-weight:650; }
+.builder-credit-header p,.builder-credit-section-head p,.builder-credit-footer-note { color:var(--muted-strong); font-size:12px; }
+.builder-credit-header .button,.builder-credit-section-head .button,.builder-credit-offer-top .button { min-height:32px; padding:6px 11px; font-size:12px; }
+.builder-credit-message:empty { display:none; }
+.builder-credit-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+.builder-credit-summary > div { display:grid; gap:4px; padding:12px 14px; min-width:0; }
+.builder-credit-summary > div+div { border-inline-start:1px solid var(--border); }
+.builder-credit-summary span,.builder-credit-metrics div span,.builder-credit-readout span { color:var(--muted-strong); font-size:11px; font-weight:500; }
+.builder-credit-summary strong { font-size:15px; }
+.builder-credit-review-card { border:1px solid var(--border); border-radius:10px; padding:14px; background:var(--surface); }
+.builder-credit-section-head > div { flex:1; min-width:170px; }
+.builder-credit-pill { display:inline-flex; align-items:center; max-width:100%; border:1px solid var(--border); border-radius:999px; padding:3px 8px; font-size:11px; font-weight:600; white-space:normal; color:var(--muted-strong); background:var(--surface-soft); }
+.builder-credit-pill.good { color:var(--good); border-color:color-mix(in srgb,var(--good) 25%,var(--border)); background:color-mix(in srgb,var(--good) 8%,var(--surface)); }
+.builder-credit-pill.warn { color:var(--warn); border-color:color-mix(in srgb,var(--warn) 25%,var(--border)); background:color-mix(in srgb,var(--warn) 8%,var(--surface)); }
+.builder-credit-review-fields { border:0; padding:12px 0 0; margin:12px 0 0; border-top:1px solid var(--border); min-width:0; }
+.builder-credit-fields,.builder-credit-evidence { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:8px 0; }
+.builder-credit-evidence { grid-template-columns:repeat(2,minmax(0,1fr)); margin:12px 0; }
+.builder-credit-admin label:not(.builder-credit-confirm) { display:grid; align-content:start; min-width:0; gap:5px; font-size:12px; font-weight:550; }
+.builder-credit-admin input:not([type="checkbox"]),.builder-credit-admin select { width:100%; min-width:0; min-height:35px; border-radius:7px; font-size:12px; }
+.builder-credit-admin select { text-overflow:ellipsis; }
+.builder-credit-confirm { display:flex; align-items:flex-start; gap:8px; font-size:12px; line-height:1.45; }
+.builder-credit-confirm input { margin:2px 0 0; flex:none; width:15px; height:15px; accent-color:var(--good); }
+.builder-credit-offer-heading { margin-bottom:8px; }
+.builder-credit-empty { padding:16px; border:1px dashed var(--border-strong); border-radius:10px; color:var(--muted-strong); text-align:center; }
+.builder-credit-compact-offer { padding:12px; border-radius:10px; margin:8px 0; }
+.builder-credit-offer-top > div { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.builder-credit-offer-top strong { font-size:20px; font-weight:650; font-variant-numeric:tabular-nums; }
+.builder-credit-offer-inputs { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr); gap:10px; align-items:start; margin-top:12px; }
+.builder-credit-offer-inputs small,.builder-credit-readout small { color:var(--muted-strong); font-size:11px; font-weight:400; }
+.builder-credit-readout { display:grid; align-content:start; gap:5px; min-width:0; }
+.builder-credit-readout strong { font-size:16px; padding:8px 0 6px; line-height:1.2; font-variant-numeric:tabular-nums; }
+.builder-credit-metrics { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; background:var(--surface-soft); border-radius:7px; margin-top:12px; padding:10px; }
+.builder-credit-metrics div { display:grid; gap:4px; min-width:95px; font-variant-numeric:tabular-nums; }
+.builder-credit-metrics strong { font-size:14px; }
+.builder-credit-publish { padding:12px 0 0; margin-top:8px; border-top:1px solid var(--border); }
+.builder-credit-primary { background:#166b50; color:#fff; border:1px solid #166b50; border-radius:7px; padding:9px 15px; font-weight:600; }
+.builder-credit-primary:not(:disabled):hover { background:#125640; }
+.builder-credit-primary:disabled { opacity:.5; cursor:not-allowed; }
+.builder-credit-sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+@media(max-width:620px) {
+  .builder-credit-fields,.builder-credit-evidence,.builder-credit-offer-inputs { grid-template-columns:minmax(0,1fr); }
+  .builder-credit-summary > div { padding:8px; }
+  .builder-credit-summary strong { font-size:13px; }
+  .builder-credit-section-head > div { min-width:100%; }
+  .builder-credit-publish > button { width:100%; }
+}

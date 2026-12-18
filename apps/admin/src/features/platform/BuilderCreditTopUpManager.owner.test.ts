@@ -4,28 +4,28 @@ const source=readFileSync(new URL("./BuilderCreditTopUpManager.tsx",import.meta.
 const subscriptions=readFileSync(new URL("./BuilderLiveCatalogManager.tsx",import.meta.url),"utf8");
 const capability=readFileSync(new URL("./BuilderCapabilityManager.tsx",import.meta.url),"utf8");
 describe("Admin catalog presentation and authority",()=>{
- it("keeps the existing catalog endpoint and integer API contract",()=>{
+ it("keeps the existing endpoint with integer terms and pinned review revision",()=>{
   expect(source).toContain('"/api/admin/builder-credit-topups"');
   expect(source).toContain("expectedRevisionId:data.active?.id??null");
-  expect(source).toContain("conversionVersionId:data.conversionVersionId,packs");
-  expect(source).toContain("scale={USD_CENTS}");
-  expect(source).toContain("scale={USD_NANODOLLARS}");
+  expect(source).toContain("expectedReviewRevisionId:offers.length?data.review.revision?.id??null:null");
   expect(source).toContain("whole scale={BigInt(data.creditUnitsPerCredit)}");
+  expect(source).toContain('action:"publish"');
  });
- it("requires explicit publication and does not claim to enable funding",()=>{
-  expect(source).toContain("!editable||!dirty||!confirm");
+ it("requires explicit review and catalog confirmation, handles uncertain writes",()=>{
+  expect(source).toContain("editable&&dirty&&confirm");
   expect(source).toContain("data.evidenceFields.map");
+  expect(source).toContain("reviewConfirm");
   expect(source).toContain("Publishing a reviewed catalog does not enable live payments.");
   expect(source).toContain("setUncertain(true)");
  });
- it("separates subscription activation and credit discovery without approving reviews",()=>{
+ it("uses server-derived fee ceilings with automatic Stripe selection",()=>{
   expect(subscriptions).toContain("Paid subscription catalog activation");
   expect(subscriptions).toContain("This does not apply to one-time credit purchases.");
   expect(source).toContain("?view=prices");
   expect(source).toContain("Read from Stripe; checked again on publication");
   expect(source).toContain("creditTopUpEconomics(");
-  expect(source).toContain("evidenceRefs:{}");
-  expect(source).toContain("Actual reviewed maximum fee per purchase");
+  expect(source).toContain("Calculated from reviewed terms");
+  expect(source).not.toContain("Package ${i+1} reviewed fee ceiling");
  });
  it("uses the existing capability publication rather than adding a domain policy",()=>{
   expect(capability).toContain('f==="custom_domain"');
