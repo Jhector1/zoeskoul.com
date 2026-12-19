@@ -4,7 +4,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {readCustomHostnameCredentialFile,cloudflareCustomHostnameConfig,createCloudflareCustomHostnameProvider} from "./cloudflareCustomHostnameProvider";
 
-const id="a".repeat(32),host="www.customer.example";
+const id="0d89c70d-ad9f-4843-b99f-6cc0252067e9",host="www.customer.example";
 const config={zoneId:"b".repeat(32),apiToken:"domain_token_abcdefghijklmnopqrstuvwxyz",allowWrites:true,cnameTarget:"connect.zoebuild.site"};
 const result={id,hostname:host,status:"pending",ownership_verification:{type:"txt",name:"_cf-custom-hostname.www.customer.example",value:"owner-token"},ssl:{status:"pending_validation",validation_records:[{txt_name:"_acme-challenge.www.customer.example",txt_value:"cert-token"}]}};
 const response=(value:unknown,status=200)=>new Response(JSON.stringify(status===200?{success:true,result:value}:{success:false,errors:[]}),{status,headers:{"content-type":"application/json"}});

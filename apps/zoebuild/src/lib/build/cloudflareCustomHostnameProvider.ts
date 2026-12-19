@@ -7,7 +7,7 @@ import {join} from "node:path";
 
 const API="https://api.cloudflare.com/client/v4";
 const ZONE=/^[a-f0-9]{32}$/;
-const PROVIDER_ID=/^[a-f0-9]{32}$/;
+const PROVIDER_ID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const TOKEN=/^[A-Za-z0-9._-]{20,512}$/;
 const LABEL=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STATUS=/^[a-z][a-z0-9_]{1,31}$/;
