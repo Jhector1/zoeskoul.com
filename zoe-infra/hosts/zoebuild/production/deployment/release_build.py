@@ -193,9 +193,11 @@ def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, w
     need(validate_run(row, revision, branch) == rid and row['status'] == 'completed'
          and row['conclusion'] == 'success', 'RELEASE_WORKFLOW_NOT_SUCCESSFUL')
     jobs = {j['name']: j for j in row['jobs']}
-    need(jobs.get('images', {}).get('conclusion') == 'success' and
-         jobs.get('runner', {}).get('conclusion') == ('success' if with_runner else 'skipped') and
-         jobs.get('hosted-runtime', {}).get('conclusion') == 'skipped', 'RELEASE_APPLICATION_ONLY_JOBS')
+    current = set(jobs) == {'selection', 'images', 'runner'} and jobs['selection'].get('conclusion') == 'success'
+    legacy = set(jobs) == {'images', 'runner', 'hosted-runtime'} and jobs['hosted-runtime'].get('conclusion') == 'skipped'
+    need(len(jobs) == len(row['jobs']) and (current or legacy) and
+         jobs.get('images', {}).get('conclusion') == 'success' and
+         jobs.get('runner', {}).get('conclusion') == ('success' if with_runner else 'skipped'), 'RELEASE_APPLICATION_ONLY_JOBS')
     if with_runner:
         runner_steps = {s['name']: s['conclusion'] for s in jobs['runner']['steps']}
         need(all(runner_steps.get(k) == 'success' for k in (RUNNER_DISK_STEP, RUNNER_PUBLISH_STEP)), 'RELEASE_RUNNER_ACCEPTANCE_STEPS')

@@ -24,6 +24,9 @@ class Fake(rb.Commands):
         self.digest = DIGEST
         self.lose_dispatch = False
         self.bad_jobs = False
+        self.legacy_jobs = False
+        self.selection_conclusion = 'success'
+        self.extra_job = False
         self.with_signer = False
         self.signer_digest = 'c'*64
         self.with_web = False
@@ -65,7 +68,10 @@ class Fake(rb.Commands):
                     {'name':'runner','conclusion':'success' if self.bad_jobs or self.with_runner else 'skipped','steps':[
                         {'name':rb.RUNNER_DISK_STEP,'conclusion':'failure' if self.bad_runner_steps else 'success'},
                         {'name':rb.RUNNER_PUBLISH_STEP,'conclusion':'success'}]},
-                    {'name':'hosted-runtime','conclusion':'skipped'}])
+                    {'name':'hosted-runtime','conclusion':'skipped'} if self.legacy_jobs else
+                    {'name':'selection','conclusion':self.selection_conclusion}])
+                if self.extra_job:
+                    row['jobs'].append({'name':'unexpected','conclusion':'success'})
                 return json.dumps(row).encode()
             raise AssertionError(args)
         if args[0] == 'docker':
@@ -235,6 +241,23 @@ class Tests(unittest.TestCase):
     def test_wrong_run_revision(self):
         self.c.rows=[self.c.row('b'*40)]
         with self.assertRaisesRegex(RuntimeError,'WORKFLOW_IDENTITY'):self.build(self.args(run_id=RID))
+
+    def test_legacy_job_layout(self):
+        self.c.legacy_jobs = True
+        self.c.rows = [self.c.row(self.base)]
+        self.build(self.args(run_id=RID))
+
+    def test_failed_selection_rejected(self):
+        self.c.selection_conclusion = 'failure'
+        self.c.rows = [self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError, 'APPLICATION_ONLY_JOBS'):
+            self.build(self.args(run_id=RID))
+
+    def test_unexpected_job_rejected(self):
+        self.c.extra_job = True
+        self.c.rows = [self.c.row(self.base)]
+        with self.assertRaisesRegex(RuntimeError, 'APPLICATION_ONLY_JOBS'):
+            self.build(self.args(run_id=RID))
 
     def test_wrong_job_selection(self):
         self.c.rows=[self.c.row(self.base)];self.c.bad_jobs=True
