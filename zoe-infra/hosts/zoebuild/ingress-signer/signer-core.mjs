@@ -63,10 +63,12 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       res.writeHead(code, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", connection: "close" });
       res.end(message);
     };
-    if(req.url==="/_zoebuild_internal/admission"){
+    if(req.url==="/_zoebuild_internal/admission"||req.url==="/_zoebuild_internal/admission-diagnostics"){
       if(req.method!=="GET"||req.socket.remoteAddress!=="127.0.0.1"||!admission){reject(404,"Not found");return;}
       res.writeHead(200,{"content-type":"application/json","cache-control":"no-store"});
-      res.end(JSON.stringify(admission.snapshot()));return;
+      const diagnostic=req.url.endsWith("-diagnostics");
+      if(diagnostic&&typeof admission.diagnostics!=="function"){res.end(JSON.stringify({schema:0}));return;}
+      res.end(JSON.stringify(diagnostic?admission.diagnostics():admission.snapshot()));return;
     }
     const incomingHost=soleHeader(req,"host");
     const hasCloudflareHeaders=[EDGE_AUTH,EDGE_HOST,EDGE_IP].some(name=>req.headersDistinct?.[name]!==undefined);
@@ -140,7 +142,12 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     forwarded["x-forwarded-host"] = host;
     forwarded["x-zoebuild-original-target"] = path;
 
-    const finish=admission?.begin();
+    const scope=viaCloudflare?"preview":
+      pathname.startsWith("/api/billing/")?"billing":
+      pathname.startsWith("/api/auth/")?"auth":
+      pathname.startsWith("/api/build/")?"build":
+      pathname.startsWith("/_next/static/")?"static":"other";
+    const finish=admission?.begin(scope);
     if(admission&&!finish){
       // Never replace API, asset, preview transport or mutation responses with HTML.
       if(!viaCloudflare && equalSecret(edgeAuth,edgeSecret) && isMaintenanceDocument(req,pathname)){
@@ -150,8 +157,19 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     }
     // A fresh TCP connection refused before connect cannot have dispatched HTTP.
     // Once a connection exists, retain uncertainty on every ambiguous outcome.
-    let freshConnectingSocket=false,connected=false;
-    const upstream = http.request({
+    let freshConnectingSocket=false,connected=false,timedOut=false,uploadAborted=false;
+    let clientGone=res.destroyed, incomingResponse=null;
+    // Install the downstream close handler before dispatch. Even when the
+    // browser goes away before headers, consume the eventual upstream response.
+    // Never confuse a client disconnect with an upstream completion.
+    res.once("close",()=>{
+      if(!res.writableFinished){
+        clientGone=true;
+        if(incomingResponse){incomingResponse.unpipe(res);incomingResponse.resume();}
+      }
+    });
+    let upstream;
+    try { upstream = http.request({
       hostname: upstreamHost,
       port: upstreamPort,
       method: req.method,
@@ -160,6 +178,7 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       timeout: 30_000,
       agent: false,
     }, upstreamResponse => {
+      incomingResponse=upstreamResponse;
       const responseHeaders = { ...upstreamResponse.headers };
       for (const header of ["connection", "keep-alive", "transfer-encoding", "upgrade"]) delete responseHeaders[header];
       if(viaCloudflare){
@@ -167,30 +186,41 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
         responseHeaders["cache-control"]="private, no-store";
       }
       if(!res.destroyed)res.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
-      upstreamResponse.once("end",()=>finish?.(upstreamResponse.complete&&req.complete));
-      upstreamResponse.once("aborted",()=>finish?.(false));
-      upstreamResponse.once("error",()=>finish?.(false));
-      upstreamResponse.once("close",()=>{if(!upstreamResponse.complete)finish?.(false);});
-      // A disconnected browser does not prove the upstream handler stopped.
-      // Drain its response rather than equate client close with completion.
-      res.once("close",()=>{if(!res.writableFinished){upstreamResponse.unpipe(res);upstreamResponse.resume();}});
-      if(res.destroyed)upstreamResponse.resume();else upstreamResponse.pipe(res);
-    });
+      upstreamResponse.once("end",()=>finish?.(
+        upstreamResponse.complete&&req.complete,
+        upstreamResponse.complete&&req.complete?"upstream-complete":"request-incomplete"));
+      upstreamResponse.once("aborted",()=>finish?.(false,timedOut?"upstream-timeout":"upstream-aborted"));
+      upstreamResponse.once("error",()=>finish?.(false,timedOut?"upstream-timeout":"upstream-response-error"));
+      upstreamResponse.once("close",()=>{if(!upstreamResponse.complete)finish?.(false,timedOut?"upstream-timeout":"upstream-response-close");});
+      if(clientGone||res.destroyed)upstreamResponse.resume();else upstreamResponse.pipe(res);
+    }); } catch {
+      finish?.(false,"proxy-setup-error");
+      if(!res.destroyed)reject(502,"Upstream unavailable");
+      return;
+    }
     upstream.on("socket", socket => {
       freshConnectingSocket=socket.connecting===true&&!upstream.reusedSocket;
       connected=!socket.connecting;
       socket.once("connect",()=>{connected=true;});
     });
-    upstream.on("timeout", () => upstream.destroy(new Error("Upstream timeout")));
+    upstream.on("timeout", () => {timedOut=true;upstream.destroy(new Error("Upstream timeout"));});
     upstream.on("error", error => {
-      const refusedBeforeDispatch=freshConnectingSocket&&!connected&&!upstream.reusedSocket&&!upstream.res&&error.code==="ECONNREFUSED"&&error.syscall==="connect";
-      finish?.(refusedBeforeDispatch);
+      // A refused fresh connect cannot have
+      // dispatched HTTP. Never infer no-dispatch from a timeout, reset,
+      // browser abort, or method name.
+      const noTransport=freshConnectingSocket&&!connected&&!upstream.reusedSocket&&!upstream.res&&!timedOut&&!uploadAborted;
+      const noDispatch=noTransport&&error.code==="ECONNREFUSED"&&error.syscall==="connect";
+      finish?.(noDispatch,noDispatch?"not-dispatched":timedOut?"upstream-timeout":uploadAborted?"client-upload-aborted":"upstream-request-error");
       if(res.destroyed)return;
       if (!res.headersSent) reject(502, "Upstream unavailable");
       else res.destroy();
     });
-    req.on("aborted", () => upstream.destroy());
-    upstream.on("close",()=>{if(!upstream.res)finish?.(false);});
+    req.on("aborted", () => {
+      // If the incoming request is complete, the upstream may still commit.
+      // Let it settle; a partial upload remains an ambiguous outcome.
+      if(!req.complete){uploadAborted=true;upstream.destroy();}
+    });
+    upstream.on("close",()=>{if(!upstream.res)finish?.(false,timedOut?"upstream-timeout":uploadAborted?"client-upload-aborted":"upstream-no-response");});
     req.pipe(upstream);
   };
 }

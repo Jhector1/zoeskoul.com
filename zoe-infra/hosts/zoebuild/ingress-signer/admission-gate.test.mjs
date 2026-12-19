@@ -48,3 +48,67 @@ test('accepted upstream request with lost response retains uncertainty',async()=
  const signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate}));const port=await listen(signer);
  try{assert.equal((await request(port,'/api/build','POST')).status,502);assert.equal(calls,1);f.close();assert.deepEqual(f.gate.snapshot(),{status:'closed',inFlight:0,uncertain:true,drained:false});}finally{await close(signer);await close(upstream);f.cleanup();}
 });
+
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function waitFor(condition){
+ for(let i=0;i<100;i++){if(condition())return;await delay(10);}
+ assert.fail("condition did not settle");
+}
+function disconnectingRequest(port,path,method='GET',headers={}){
+ const req=http.request({host:'127.0.0.1',port,path,method,headers:{
+  host:'build.zoeskoul.com','x-zoebuild-edge-auth':edgeSecret,'x-zoebuild-edge-ip':'192.0.2.1',...headers}});
+ req.on('error',()=>{});
+ return req;
+}
+test('client disconnect before headers keeps upstream accounted for until complete',async()=>{
+ const f=fixture();let arrived,reply;const ready=new Promise(r=>arrived=r);
+ const upstream=http.createServer((req,res)=>{req.resume();req.on('end',()=>{reply=res;arrived();});});
+ const up=await listen(upstream),signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate}));
+ const port=await listen(signer);
+ try{
+  const client=disconnectingRequest(port,'/api/build/private-project?secret=not-for-logs','POST');
+  client.end('complete');await ready;client.destroy();await delay(30);
+  f.close();assert.equal(f.gate.snapshot().inFlight,1);assert.equal(f.gate.snapshot().drained,false);
+  reply.end(Buffer.alloc(1024*1024));await waitFor(()=>f.gate.snapshot().inFlight===0);
+  assert.deepEqual(f.gate.snapshot(),{status:'closed',inFlight:0,uncertain:false,drained:true});
+  const d=JSON.parse((await request(port,'/_zoebuild_internal/admission-diagnostics')).body);
+  assert.equal(d.completed,1);assert.equal(d.notDispatched,0);
+  assert.doesNotMatch(JSON.stringify(d),/private-project|not-for-logs/);
+ }finally{reply?.destroy();signer.closeAllConnections();upstream.closeAllConnections();await close(signer);await close(upstream);f.cleanup();}
+});
+test('client disconnect after headers drains the upstream body rather than declaring premature completion',async()=>{
+ const f=fixture();let reply;
+ const upstream=http.createServer((req,res)=>{reply=res;res.writeHead(200);res.write('first');});
+ const up=await listen(upstream),signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate})),port=await listen(signer);
+ try{
+  const client=disconnectingRequest(port,'/api/build/fixture');
+  const seen=new Promise(resolve=>client.on('response',res=>{res.once('data',()=>{res.destroy();client.destroy();resolve();});}));client.end();await seen;
+  f.close();assert.equal(f.gate.snapshot().inFlight,1);
+  reply.end(Buffer.alloc(1024*1024));await waitFor(()=>f.gate.snapshot().inFlight===0);
+  assert.equal(f.gate.snapshot().drained,true);
+  assert.equal(f.gate.diagnostics().completed,1);
+ }finally{reply?.destroy();signer.closeAllConnections();upstream.closeAllConnections();await close(signer);await close(upstream);f.cleanup();}
+});
+test('GET with lost upstream response remains uncertain and exposes only bounded diagnostic buckets',async()=>{
+ const f=fixture();const upstream=http.createServer((req)=>req.socket.destroy());
+ const up=await listen(upstream),signer=http.createServer(createSignerHandler({edgeSecret,signingKey,upstreamHost:'127.0.0.1',upstreamPort:up,admission:f.gate})),port=await listen(signer);
+ try{
+  assert.equal((await request(port,'/api/auth/callback?code=private-value')).status,502);
+  f.close();assert.equal(f.gate.snapshot().drained,false);assert.equal(f.gate.snapshot().uncertain,true);
+  const d=JSON.parse((await request(port,'/_zoebuild_internal/admission-diagnostics')).body);
+  assert.equal(Object.values(d.ambiguous.auth).reduce((a,b)=>a+b,0),1);
+  assert.doesNotMatch(JSON.stringify(d),/private-value|callback/);
+  assert.equal((await request(port,'/_zoebuild_internal/admission-diagnostics','POST')).status,404);
+ }finally{signer.closeAllConnections();upstream.closeAllConnections();await close(signer);await close(upstream);f.cleanup();}
+});
+test('diagnostics are exactly once, bounded vocabulary, and snapshots remain backward compatible',()=>{
+ const f=fixture();try{
+  const a=f.gate.begin('secret-project-id');a(false,'sensitive exception text');a(true);
+  f.gate.begin('billing')(true,'not-dispatched');
+  f.gate.begin('build')(true,'upstream-complete');
+  const d=f.gate.diagnostics();assert.equal(d.completed,1);assert.equal(d.notDispatched,1);assert.equal(d.ambiguous.other.unknown,1);
+  d.ambiguous.other.unknown=0;assert.equal(f.gate.diagnostics().ambiguous.other.unknown,1);
+  assert.doesNotMatch(JSON.stringify(d),/secret-project-id|sensitive exception text/);
+  f.close();assert.deepEqual(f.gate.snapshot(),{status:'closed',inFlight:0,uncertain:true,drained:false});
+ }finally{f.cleanup();}
+});

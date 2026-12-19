@@ -6,6 +6,16 @@ import {join} from 'node:path';
 // In-flight accounting covers upstream HTTP, not durable background work.
 export function createIngressAdmissionGate(directory,{ownerUid=0}={}){
  let active=0,uncertain=false;
+ // Aggregate, process-scoped evidence only: never retain URL, identity, body,
+ // credentials or arbitrary error strings. Historical uncertainty is sticky.
+ const scopes=['billing','auth','build','preview','static','other'];
+ const reasons=['request-incomplete','upstream-aborted','upstream-response-error',
+  'upstream-response-close','upstream-timeout','upstream-request-error',
+  'upstream-no-response','client-upload-aborted','proxy-setup-error','unknown'];
+ const ambiguous=Object.fromEntries(scopes.map(scope=>[scope,
+  Object.fromEntries(reasons.map(reason=>[reason,0]))]));
+ let completed=0,notDispatched=0;
+ const increment=value=>Math.min(Number.MAX_SAFE_INTEGER,value+1);
  function state(){
   try{
    const d=lstatSync(directory);
@@ -22,10 +32,25 @@ export function createIngressAdmissionGate(directory,{ownerUid=0}={}){
  }
  return Object.freeze({
   snapshot(){const status=state();return {status,inFlight:active,uncertain,drained:status==='closed'&&active===0&&!uncertain};},
-  begin(){
+  diagnostics(){
+   return {schema:1,completed,notDispatched,
+    ambiguous:Object.fromEntries(scopes.map(scope=>[scope,{...ambiguous[scope]}]))};
+  },
+  begin(scope='other'){
    if(state()!=='open')return null;
+   if(!scopes.includes(scope))scope='other';
    active++;let ended=false;
-   return (completed)=>{if(ended)return;ended=true;active--;if(completed!==true)uncertain=true;};
+   return (confirmed,reason)=>{
+    if(ended)return;ended=true;active--;
+    if(confirmed===true){
+     if(reason==='not-dispatched')notDispatched=increment(notDispatched);
+     else completed=increment(completed);
+    }else{
+     uncertain=true;
+     const key=reasons.includes(reason)?reason:'unknown';
+     ambiguous[scope][key]=increment(ambiguous[scope][key]);
+    }
+   };
   }
  });
 }
