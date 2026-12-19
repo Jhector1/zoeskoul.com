@@ -35,7 +35,7 @@ def exact_service(c, plan, svc, mode):
             expected_overlay=activation.preview_runner_overlay(ref,planned_policy(plan))
         else:need(has_media(svc,mode,plan),'CUTOVER_RUNTIME_POLICY_OVERLAY_REQUIRED')
     if has_media(svc,mode,plan):activation.media_host_ready();expected_overlay=activation.media_overlay(svc['service'],ref,planned_policy(plan))
-    if gated_ingress(svc,mode,plan):expected_overlay=activation.ingress_overlay(ref)
+    if gated_ingress(svc,mode,plan):expected_overlay=activation.ingress_overlay(ref,planned_policy(plan))
     need(svc['overlays'][mode]==expected_overlay,'CUTOVER_OVERLAY_SCOPE')
     return expected,ref
 
@@ -111,7 +111,7 @@ def recreate_stopped(c,plan,svc,overlay_dir,mode,assert_fenced,record):
         need(activation.sha(activation.canonical(before))==svc['base_config_sha256'],'SHARED_WEB_BASE_CONFIGURATION_DRIFT')
         activation.check_shared_web_overlay(before,resolved,activation.shared_web_settings(planned_policy(plan)))
     elif gated_runner:admission.check_resolved(before,resolved,svc)
-    elif gated_ingress(svc,mode,plan):activation.check_ingress_overlay(before,resolved,ref)
+    elif gated_ingress(svc,mode,plan):activation.check_ingress_overlay(before,resolved,ref,planned_policy(plan))
     elif has_media(svc,mode,plan):activation.check_media_overlay(before,resolved,svc['service'],ref,planned_policy(plan))
     else:activation.check_overlay(before,resolved,svc['service'],ref)
     if old['Image']==expected:
@@ -150,7 +150,9 @@ def start_prepared(c,plan,svc,cid,mode,assert_fenced,record,timeout=300):
     gated_runner=mode=='candidate' and svc['name']==admission.NAME
     if gated_runner:
         admission.verify_mount(row,svc);need(not admission.check_dir(admission.HOST),'RUNNER_START_ADMISSION_OPEN')
-    if gated_ingress(svc,mode,plan):need(activation.ingress_enrolled(row) and activation.ingress_dir(),'INGRESS_CANDIDATE_START_NOT_CLOSED')
+    if gated_ingress(svc,mode,plan):
+        need(activation.ingress_enrolled(row) and activation.ingress_dir(),'INGRESS_CANDIDATE_START_NOT_CLOSED')
+        if activation.ingress_progress_requested(planned_policy(plan)):activation.verify_ingress_progress_mount(row,True)
     if has_media(svc,mode,plan):activation.verify_media_mount(row)
     record('start-requested',{'service':svc['name'],'id':cid,'mode':mode})
     if not row['State']['Running']:

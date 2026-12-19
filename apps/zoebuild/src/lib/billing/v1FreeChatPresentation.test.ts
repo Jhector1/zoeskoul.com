@@ -4,6 +4,7 @@ vi.mock("server-only",()=>({}));
 vi.mock("@/lib/build/currentBuildAccess",()=>({loadCurrentBuildAccessSnapshot:m.access}));
 vi.mock("@/lib/build/buildAccessSnapshot",()=>({loadBuildAccessSnapshot:m.loginAccess}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
+vi.mock("./legacyBuilderAccountReconciliation",()=>({reconcileLegacyBuilderAccount:vi.fn(async()=>{})}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:m.read,fundBuilderFreeMonth:m.fund}));
 import {loadOrActivateV1FreeAccount,activateV1FreeAccountForVerifiedLogin} from "./v1FreeChatPresentation";
 beforeEach(()=>{vi.resetAllMocks();m.access.mockResolvedValue({userId:"free",entitlements:[]});m.read.mockResolvedValue({kind:"active",availableUnits:"49995",monthlyUnits:"50000",storageBytes:"1073741824",expiresAt:"2027-01-01T00:00:00.000Z"});});

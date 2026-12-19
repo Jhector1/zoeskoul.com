@@ -81,6 +81,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const nativeHmrEnabled=true;
   const [hmrStatus,setHmrStatus]=useState<{projectId:string;url:string;state:"connecting"|"live"|"reconnecting"}|null>(null);
   const [applicationStatus,setApplicationStatus]=useState<{projectId:string;url:string;state:"loading"|"hydrated"|"interactive"}|null>(null);
+  const [startup,setStartup]=useState<{projectId:string;sourceVersion:number;percent:number}|null>(null);
   const [result, setResult] = useState<{
     projectId: string;
     preview: (RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string}) | null;
@@ -121,9 +122,15 @@ export function useReactDevelopmentPreview(input: Readonly<{
     }
     let alive = true;
     const buildProjectId = input.buildProjectId;
+    setStartup(null);
     const controller = createDevelopmentPreviewBrowserSession({
       buildProjectId,
       fetchClient: (path, init) => fetch(path, init),
+      onStartupProgress:(sourceVersion,percent)=>{
+        if(!alive||activeRef.current?.lifecycle!==lifecycle||!selectedRef.current.active||
+            selectedRef.current.projectId!==buildProjectId||selectedRef.current.sourceVersion!==sourceVersion)return;
+        setStartup({projectId:buildProjectId,sourceVersion,percent});
+      },
       takeRecoverySession: () => {
         const candidate=warmRecoveryRef.current;
         warmRecoveryRef.current=null;
@@ -721,6 +728,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   };
   return {
       ...preview,
+      startupProgress:startup?.projectId===input.buildProjectId&&startup.sourceVersion===input.sourceVersion?startup.percent:undefined,
       runtimeMode:"native",
       thumbnailStatus:thumbnailReady && thumbnailState?.key===thumbnailKey ? thumbnailState.status : undefined,
       hmrConnection:!nativeHmrEnabled?"disabled":active && ready && hmrStatus?.projectId===input.buildProjectId && hmrStatus.url===preview.src ? hmrStatus.state : recovering?"reconnecting":"connecting",

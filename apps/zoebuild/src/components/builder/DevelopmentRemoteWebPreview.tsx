@@ -1,5 +1,6 @@
 "use client";
 
+import { nativePreviewProgressLabel } from "@/lib/build/reactPreviewStartupProgress";
 import {DEVELOPMENT_PREVIEW_SANDBOX} from "@/lib/build/reactPreviewDevelopmentSandboxPolicy";
 import {isExternalPreviewRoute} from "@/lib/build/reactPreviewExternalTab";
 import {attachPreviewExternalNavigation} from "@/lib/build/reactPreviewExternalNavigation";
@@ -165,6 +166,12 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   // Reveal only after the existing authenticated document check and native readiness.
   // This is a presentation transition, not evidence of React hydration.
   const revealReady=preview.state==="ready" && delivery==="delivered";
+  const progressPercent=revealReady?100:preview.state==="ready"&&root?90:preview.startupProgress??0;
+  const progress=<><span className={revealStyles.progressValue}>{progressPercent}%</span>
+    <span className={revealStyles.progressTrack} role="progressbar" aria-label="Preparing preview"
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
+      <span className={revealStyles.progressSegment} style={{width:`${progressPercent}%`}} aria-hidden="true"/>
+    </span></>;
   // Hydration is diagnostic evidence, not a browser input permission.
   // A verified document may scroll, navigate and use native controls before React hydrates.
   // Keep the authentication/delivery gate, never freeze a verified frame waiting for telemetry.
@@ -173,7 +180,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     Number.isSafeInteger(native.confirmedSourceVersion)&&Number(native.confirmedSourceVersion)>0&&isExternalPreviewRoute(page));
 
   return <div data-development-web-preview data-preview-state={preview.state}
-    data-document-delivery={delivery} data-hmr-connection={preview.hmrConnection??"connecting"}
+    data-preview-progress={progressPercent} data-document-delivery={delivery} data-hmr-connection={preview.hmrConnection??"connecting"}
     data-application-runtime={applicationRuntime} className="flex h-full min-h-0 flex-col bg-white dark:bg-black/40">
     <div className="flex shrink-0 items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-2 py-1.5 dark:border-white/10 dark:bg-neutral-950">
       <button type="button" className={buttonClass} aria-label="Preview back"
@@ -226,7 +233,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         role="status" className="absolute inset-0 grid place-items-center bg-white/95 p-3 text-center text-xs text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">
         <div className={revealStyles.loadingState} aria-busy={waitingForPreview}>
           {waitingForPreview ? null : retryReady ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
-          {preview.waitingForCapacity ? <><strong>Waiting for preview capacity</strong><p>{message}</p><span className={revealStyles.progressTrack} role="progressbar" aria-label="Waiting for preview capacity"><span className={revealStyles.progressSegment} aria-hidden="true"/></span>{preview.onCancelWaiting ? <button type="button" className="rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={preview.onCancelWaiting}>Cancel waiting</button> : null}</> : waitingForPreview ? <><strong>Preparing preview…</strong><span className={revealStyles.progressTrack} role="progressbar" aria-label="Preparing preview"><span className={revealStyles.progressSegment} aria-hidden="true"/></span></> : <><strong>{retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p></>}
+          {preview.waitingForCapacity ? <><strong>Waiting for preview capacity</strong><p>{message}</p>{progress}{preview.onCancelWaiting ? <button type="button" className="rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={preview.onCancelWaiting}>Cancel waiting</button> : null}</> : waitingForPreview ? <><strong>Preparing preview…</strong><p>{nativePreviewProgressLabel(progressPercent)}</p>{progress}</> : <><strong>{retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p>{retryReady&&(preview.startupProgress!==undefined||root)?progress:null}</>}
           {retryReady && preview.onRetry ? <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={() => preview.onRetry?.()}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"/></svg>{preview.retryLabel ?? "Retry preview"}</button> : null}
         </div>
       </div> : null}

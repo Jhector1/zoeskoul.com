@@ -2091,7 +2091,7 @@ def main():
         cfg=app.stage_arguments(n.release_sha,n.app_image,None,migration,policy);m=manifest(n.manifest.resolve())
         if n.auto_review:
             import getpass
-            require(app.HEX.fullmatch(n.web_stage_sha) and set(policy)=={'ingress_signer_image'},'INGRESS_AUTO_REVIEW_SCOPE')
+            require(app.HEX.fullmatch(n.web_stage_sha) and set(policy) in ({'ingress_signer_image'},{'ingress_signer_image','ingress_maintenance_progress'}),'INGRESS_AUTO_REVIEW_SCOPE')
             reviewer=n.reviewer or getpass.getuser()
             parent=P.home()/'.local/state/zoebuild-deploy/ingress-reviews';parent.mkdir(parents=True,mode=0o700,exist_ok=True)
             d=P(tempfile.mkdtemp(prefix='review-',dir=parent));print('INGRESS_AUTO_REVIEW_EVIDENCE_DIRECTORY='+str(d),flush=True)

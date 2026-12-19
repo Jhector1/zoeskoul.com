@@ -26,6 +26,7 @@ import { executeBuildProductionRoute, guardDetachedWorkerBody, readWorkerProgres
 import { startBuildPreviewOperationRoute, statusBuildPreviewOperationRoute, cancelBuildPreviewOperationRoute } from "./routes/build.previews.operations.js";
 import { syncBuildPreviewRoute } from "./routes/build.previews.sync.js";
 import { updateTanstackDevelopmentPreviewRoute } from "./routes/build.previews.developmentUpdate.js";
+import { readTanstackDevelopmentPreviewProgress } from "./routes/build.previews.developmentProgress.js";
 import { startTanstackDevelopmentPreviewRoute } from "./routes/build.previews.developmentStart.js";
 import { capturePreviewThumbnailRoute } from "./routes/build.previews.thumbnail.js";
 import { fetchNativeDevelopmentApplicationRoute } from "./routes/build.previews.developmentNativeFetch.js";
@@ -214,6 +215,7 @@ app.post("/build/previews/operations/:operationId/cancel", cancelBuildPreviewOpe
 // Phase 4D: private authenticated startup, disabled by default and never
 // served by immutable capability proxy routes.
 app.post("/build/previews/development/start", startTanstackDevelopmentPreviewRoute);
+app.post("/build/previews/development/progress", readTanstackDevelopmentPreviewProgress);
 app.post("/build/previews/:previewId/sync", syncBuildPreviewRoute);
 // Phase 4C: disabled-by-default, service-authenticated development update gate.
 // Immutable preview synchronization is unchanged; this endpoint cannot start leases.

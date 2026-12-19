@@ -4,10 +4,11 @@ import type Stripe from "stripe";
 
 import { prisma } from "@/lib/prisma";
 import { getStripe } from "@/lib/stripe";
+import {resolvePlatformBillingCatalog,resolvePlatformProductForPrice} from "@zoeskoul/platform-server/billing/productCatalog";
 import { reconcileV1PaidInvoiceFromStripe } from "./zoeBuildV1PaidInvoice.server";
 import { upsertFromStripeSubscription } from "@/lib/billing/stripeService";
 import { isCheckoutAttemptId } from "@/lib/billing/checkoutAttempt";
-import { releaseBillingCheckoutReservation } from "@/lib/billing/billingCheckoutReservation";
+import { releaseVerifiedProductCheckout } from "@/lib/billing/billingCheckoutReservation";
 import { reconcileBuilderAiBillingForUser } from "@/lib/billing/reconcileBuilderAiBillingForUser";
 import { isZoeBuildAiCreditCheckoutEvent } from "@/lib/billing/zoeBuildAiCreditStripeFunding";
 import { reconcileZoeBuildAiCreditCheckoutEvent } from "@/lib/billing/zoeBuildAiCreditStripeFunding.server";
@@ -96,6 +97,7 @@ export type StripeWebhookReconciliationDeps = {
   releaseBillingCheckoutReservation(
     userId: string,
     checkoutAttemptId: string,
+    product?: "learning"|"builder_ai"|null,
   ): Promise<boolean>;
   reconcileV1PaidInvoice?: typeof reconcileV1PaidInvoiceFromStripe;
   cancelDeletedCustomer(customerId: string): Promise<{
@@ -264,7 +266,7 @@ const defaultDeps: StripeWebhookReconciliationDeps = {
   retrieveSubscription: async (subscriptionId) =>
     getStripe().subscriptions.retrieve(subscriptionId),
   upsertSubscription: upsertFromStripeSubscription,
-  releaseBillingCheckoutReservation,
+  releaseBillingCheckoutReservation:(userId,attemptId,product)=>releaseVerifiedProductCheckout(userId,attemptId,product??null),
   cancelDeletedCustomer: defaultCancelDeletedCustomer,
   reconcileV1PaidInvoice: reconcileV1PaidInvoiceFromStripe,
 };
@@ -467,10 +469,10 @@ export async function reconcileStripeBillingEvent(
       };
     }
 
-    const released = await deps.releaseBillingCheckoutReservation(
-      userId,
-      checkoutAttemptId,
-    );
+    const mapped=typeof metadata?.priceId==="string"?resolvePlatformProductForPrice(resolvePlatformBillingCatalog(process.env),metadata.priceId)?.product:null;
+    const product=mapped==="learning"&&(!metadata?.billingProduct||metadata.billingProduct==="learning")?"learning":
+      mapped==="builder_ai"&&metadata?.billingProduct==="builder_ai"?"builder_ai":null;
+    const released = product?await deps.releaseBillingCheckoutReservation(userId,checkoutAttemptId,product):await deps.releaseBillingCheckoutReservation(userId,checkoutAttemptId);
 
     return released
       ? { kind: "processed", action: "checkout_released" }

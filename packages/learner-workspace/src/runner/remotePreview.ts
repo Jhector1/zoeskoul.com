@@ -37,6 +37,8 @@ export type RemoteWebPreviewDescriptor = Readonly<{
     onStopPreview?: (() => void) | null;
     /** Native preview admission is waiting, not a running application. */
     waitingForCapacity?: true;
+    /** Verified startup milestone, never inferred from elapsed time. */
+    startupProgress?: number;
     onCancelWaiting?: (() => void) | null;
     /** Optional explicit action label for the same preview control. */
     retryLabel?: string;

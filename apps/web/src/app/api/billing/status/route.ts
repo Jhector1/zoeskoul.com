@@ -17,6 +17,7 @@ import { toIntlLocale } from "@/i18n/money";
 import {resolveBillingCurrency} from "@/lib/billing/currency";
 import { futureBillingPeriodIsoOrNull } from "@/lib/billing/period";
 import { resolveRoleCapabilities } from "@/lib/access/roleCapabilities";
+import {readLearningCheckoutReservation} from "@/lib/billing/billingCheckoutReservation";
 import { isCheckoutAttemptId } from "@/lib/billing/checkoutAttempt";
 import {getStripe} from "@/lib/stripe";
 import {projectStripeNextInvoice} from "@zoeskoul/platform-server/billing/platformNextInvoice";
@@ -95,7 +96,7 @@ export async function GET() {
     plan: "monthly" | "yearly";
     useTrial: boolean;
   } | null = null;
-  const pendingCheckoutAttemptId = u?.billingCheckoutAttemptId ?? null;
+  const pendingCheckoutAttemptId = (await readLearningCheckoutReservation(userId).catch(()=>null))?.billingCheckoutAttemptId ?? null;
 
   if (
     !billingExempt &&

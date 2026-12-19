@@ -1618,3 +1618,51 @@ supervisor claim. Keep provider writes and recovery in the existing durable
 supervisor. The maintenance retention and observation-wait proofs remain
 unchanged. The historical helper is preserved in the Fly checkpoint commit,
 not exposed as a deployment command.
+
+
+### Ingress request counter diagnostics
+
+The read-only ingress-status command also prints INGRESS_REQUEST_COUNTERS for
+a signer providing the process-local admission diagnostics endpoint. The
+operator probe verifies the exact running container identity before and after
+reading the strictly bounded counter schema. Legacy signers and unavailable or
+invalid results are reported as UNAVAILABLE, never as zero. The existing
+INGRESS_ADMISSION_STATUS and INGRESS_TRANSPORT_DIAGNOSTICS formats and their
+retirement/preparation predicates are unchanged. Counters are neither durable
+operation receipts nor authority to clear uncertainty.
+
+### Independent deployment boundary (not yet enabled)
+
+Runner-only staging already exists, but routine activation still coordinates a
+Web ingress drain and stops dispatchers before Runner fencing. Removing that
+sequence requires proving a separate dispatcher/Runner admission contract:
+no lost or duplicated generation, migration, upload, payment or publication
+operation; all active grant renewal independent across the replacement; exact
+candidate/old Runner compatibility and rollback contracts; and preservation of
+preview sessions or an explicit bounded maintenance policy. Until those tests
+and live proofs exist, do not bypass the current coordinated fences.
+
+
+### Verified maintenance percentage in the ingress wall
+
+The routine coordinator already publishes completed-event milestones in the
+root-owned public-maintenance/status.json projection (0 through 100).
+Opt in when staging a new signer by adding `"ingress_maintenance_progress": true`
+to the reviewed runtime policy with `ingress_signer_image`. The only additional
+mount is the existing sanitized public projection, read-only at
+/run/zoebuild-maintenance. Existing policies and historical receipts retain
+their prior overlay shape. The host directory must already exist and pass
+ownership/mode validation; staging does not create it. The isolated candidate
+image probe verifies the real 45% fixture before any activation. Signer-only
+reviewed historical retirement may carry this optional display mount, but it
+cannot authorize app, Runner, provider, credit or migration changes.
+
+The wall renders the latest verified numeric milestone only when the status
+belongs to the current closed interval; malformed, stale, unavailable or
+contradictory status renders an honest unknown-progress message. This is
+milestone completion, not elapsed time or a predicted finish time. The status
+projection reaches 100 only at the coordinator's technical-health-passed
+terminal success. HTTP document refresh resumes navigation when admission
+opens; the last displayed wall value may be below 100 because the wall is no
+longer served after reopening. All admission, rollback, health and retirement
+conditions remain unchanged. API and mutation responses remain plain 503.

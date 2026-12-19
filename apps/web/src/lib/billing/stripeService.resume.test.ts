@@ -19,8 +19,8 @@ vi.mock("@/lib/billing/reconcileBuilderAiBillingForUser", () => ({
   reconcileBuilderAiBillingForUser: mocks.reconcileBuilderAiBilling,
 }));
 vi.mock("@/lib/billing/billingCheckoutReservation", () => ({
-  releaseBillingCheckoutReservation:
-    mocks.releaseBillingCheckoutReservation,
+  releaseVerifiedProductCheckout:mocks.releaseBillingCheckoutReservation,
+  confirmLearningBillingIdentity:vi.fn(async()=>{}),confirmBuilderBillingIdentity:vi.fn(async()=>{}),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {

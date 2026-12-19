@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ couponCreate: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
-vi.mock("@/lib/billing/billingCheckoutReservation", () => ({ releaseBillingCheckoutReservation: vi.fn() }));
+vi.mock("@/lib/billing/billingCheckoutReservation", () => ({ releaseVerifiedProductCheckout: vi.fn(),confirmLearningBillingIdentity:vi.fn(async()=>{}),confirmBuilderBillingIdentity:vi.fn(async()=>{}) }));
 vi.mock("@/lib/stripe", () => ({ getStripe: () => ({ coupons: { create: mocks.couponCreate } }) }));
 import { createBillingPromotionCoupon } from "./stripeService";
 

@@ -20,7 +20,8 @@ import { activePlatformProductSubscription } from "@zoeskoul/platform-server/bil
 import type { PlatformStripeCustomerDeps } from "@zoeskoul/platform-server/billing/platformStripeCustomer";
 import { resolveZoeBuildOrigins } from "@/lib/appOrigins";
 import { requirePlatformPriceForProduct } from "@zoeskoul/platform-server/billing/productCatalog";
-import { reservePlatformBillingCheckout, releasePlatformBillingCheckoutReservation, BILLING_CHECKOUT_SESSION_LIFETIME_MS } from "@zoeskoul/platform-server/billing/platformCheckoutReservation";
+import { BILLING_CHECKOUT_SESSION_LIFETIME_MS } from "@zoeskoul/platform-server/billing/platformCheckoutReservation";
+import { createProductCheckoutAdapter } from "@zoeskoul/platform-server/billing/platformProductCheckout";
 import { prepareReservedPlatformCheckout } from "@zoeskoul/platform-server/billing/platformReservedCheckoutGate";
 import { createOrRecoverPlatformSubscriptionCheckout, findPlatformCheckoutAttemptSession, expirePlatformCheckoutSession } from "@zoeskoul/platform-server/billing/platformCheckoutLifecycle";
 import { withValidPlatformStripeCustomer } from "@zoeskoul/platform-server/billing/platformStripeCustomer";
@@ -46,6 +47,15 @@ function platformStripe(): Stripe {
   client ??= new Stripe(secret);
   return client;
 }
+
+// Shared provider, product-scoped checkout authority. No separate customer
+// is created for an existing verified platform account.
+const builderCheckout=createProductCheckoutAdapter({client:prisma,product:"builder_ai",stripe:{
+  account:()=>platformStripe().accounts.retrieve(),
+  sessions:customer=>collectPlatformSubscriptionPages({listPage:cursor=>platformStripe().checkout.sessions.list({
+    customer,limit:100,expand:["data.line_items"],...(cursor?{starting_after:cursor}:{})})}),
+}});
+export const readBuilderProductCheckout=builderCheckout.read;
 
 export async function listBuilderPlatformPlans() {
   const catalog = resolvePlatformBillingCatalog(process.env);
@@ -439,7 +449,7 @@ async function verifyBuilderCheckoutPrice(userId:string,priceId:string) {
 /** Reuse the existing account eligibility and exact pending-session evidence
  * for both test and live plan presentation. */
 async function readBuilderCheckoutOfferState(userId:string,livemode:boolean){
-  const owner=await prisma.user.findUnique({where:{id:userId},select:{email:true,stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
+  const owner=await builderCheckout.read(userId);
   if(!owner?.email?.trim()||Boolean(owner.billingCheckoutAttemptId)!==Boolean(owner.billingCheckoutReservedAt))return null;
   let selectedPrice:string|null=null;
   let action:"choose"|"resume"|"replace"="choose";
@@ -507,12 +517,11 @@ export async function cancelBuilderPendingCheckout(input:Readonly<{userId:string
   if(!state?.pending||!state.selectedPrice||state.pending.attemptId!==input.checkoutAttemptId)return false;
   const stripe=platformStripe();
   const retrieve=(id:string)=>stripe.checkout.sessions.retrieve(id,{expand:["line_items"]});
-  const reservationClient=prisma as unknown as import("@zoeskoul/platform-server/billing/platformCheckoutReservation").PlatformBillingCheckoutReservationClient;
   return retireVerifiedBuilderCheckout({
     owner:{userId:input.userId,customerId:state.pending.customerId,attemptId:state.pending.attemptId},
     sessionId:state.pending.sessionId,priceId:state.selectedPrice,retrieve,
     expire:id=>expirePlatformCheckoutSession({sessionId:id,expire:s=>stripe.checkout.sessions.expire(s),retrieve}),
-    release:(u,a)=>releasePlatformBillingCheckoutReservation(u,a,{client:reservationClient}),
+    release:(u,a)=>builderCheckout.release(u,a),
   });
 }
 
@@ -536,7 +545,7 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
     if(!await cancelBuilderPendingCheckout({userId,checkoutAttemptId:input.replacePendingAttemptId}))return {kind:"conflict"};
   }
   if(live){
-    const owner=await prisma.user.findUnique({where:{id:userId},select:{email:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
+    const owner=await builderCheckout.read(userId);
     if(!owner?.email?.trim()||Boolean(owner.billingCheckoutAttemptId)!==Boolean(owner.billingCheckoutReservedAt))throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
     if(!owner.billingCheckoutAttemptId)await readBuilderFreeMonth({client:prisma,userId});
     else if(owner.billingCheckoutAttemptId!==checkoutAttemptId){
@@ -544,9 +553,8 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
       if(!state||state.selectedPrice!==priceId)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
     }
   }
-  const reservationClient=prisma as unknown as import("@zoeskoul/platform-server/billing/platformCheckoutReservation").PlatformBillingCheckoutReservationClient;
-  const reserve=(u:string,a:string)=>reservePlatformBillingCheckout(u,a,{client:reservationClient,requireVerifiedRetirement:true});
-  const release=(u:string,a:string)=>releasePlatformBillingCheckoutReservation(u,a,{client:reservationClient});
+  const reserve=(u:string,a:string)=>builderCheckout.reserve(u,a);
+  const release=(u:string,a:string)=>builderCheckout.release(u,a);
   const findSession=async(u:string,a:string)=>{
     const bound=await prisma.user.findUnique({where:{id:u},select:{stripeCustomerId:true}});
     if(!bound?.stripeCustomerId)return null;
@@ -586,6 +594,7 @@ export async function startBuilderPlatformCheckout(input: Readonly<{
   let deterministicCheckoutRejection=false;
   try {
     const out=await withValidPlatformStripeCustomer({userId,deps:customerDeps,operate:async(customerId)=>{
+      await builderCheckout.confirmIdentity(userId,customerId);
       // Stripe is authoritative. Local webhook lag must not create duplicate paid plans.
       const subscriptions=await collectPlatformSubscriptionPages({
         listPage:async(cursor)=>stripe.subscriptions.list({customer:customerId,status:"all",limit:100,

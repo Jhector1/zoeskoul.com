@@ -1,0 +1,41 @@
+import {describe,it,expect} from "vitest";
+import {PreviewObservability} from "./previewObservability.js";
+import {createNativePreviewStartupProgress} from "./nativePreviewStartupProgress.js";
+const scope={requestId:"2a84b8c4-5372-47f8-85fc-56e728c96720",buildProjectId:"project",sourceVersion:1};
+describe("native preview startup evidence",()=>{
+  it("advances only on completed milestones, including verified dependency cache",()=>{
+    const telemetry=new PreviewObservability().beginNativeStartup();
+    const registry=createNativePreviewStartupProgress();
+    const writer=registry.begin("a",scope,()=>telemetry.snapshot())!;
+    const read=()=>registry.read("a",scope);
+    expect(read()).toBe(0);
+    writer.sourceVerified();expect(read()).toBe(10);
+    writer.capacityReserved();expect(read()).toBe(20);
+    const workspace=telemetry.begin("workspace_create");
+    telemetry.skipped("dependency_install","cache_hit");expect(read()).toBe(20);
+    workspace("ok");expect(read()).toBe(50);
+    const launch=telemetry.begin("container_launch");expect(read()).toBe(50);
+    launch("ok");expect(read()).toBe(60);
+    telemetry.begin("vite_readiness")("ok");expect(read()).toBe(70);
+    telemetry.begin("first_ssr")("ok");expect(read()).toBe(75);
+    telemetry.finish("ok");writer.finish();expect(read()).toBe(75);
+  });
+  it("isolates attempts and owners, freezes failure, expires terminal entries",()=>{
+    let now=0;
+    const registry=createNativePreviewStartupProgress(()=>now,2);
+    const telemetry=new PreviewObservability().beginNativeStartup();
+    const writer=registry.begin("a",scope,()=>telemetry.snapshot())!;
+    writer.sourceVerified();
+    expect(registry.read("b",scope)).toBeNull();
+    expect(registry.read("a",{...scope,sourceVersion:2})).toBeNull();
+    expect(registry.read("a",{...scope,buildProjectId:"other"})).toBeNull();
+    expect(registry.begin("a",scope,()=>telemetry.snapshot())).toBeNull();
+    const other={...scope,requestId:"2a84b8c4-5372-47f8-85fc-56e728c96721"};
+    registry.begin("a",other,()=>new PreviewObservability().beginNativeStartup().snapshot());
+    expect(registry.read("a",other)).toBe(0);
+    telemetry.begin("reuse_health_check")("ok");
+    telemetry.finish("error");writer.finish();
+    expect(registry.read("a",scope)).toBe(10);
+    now=90_001;expect(registry.read("a",scope)).toBeNull();
+  });
+});

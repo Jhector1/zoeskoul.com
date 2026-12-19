@@ -45,7 +45,7 @@ describe("V1 compact ZoeBuild UI", () => {
     expect(read("./ZoeBuildSkeleton.module.css")).toContain("prefers-reduced-motion: reduce");
     expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('waitingForPreview ? <><strong>Preparing preview…</strong>');
     expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('role="progressbar" aria-label="Preparing preview"');
-    expect(read("./DevelopmentRemoteWebPreview.tsx")).not.toContain('aria-valuenow');
+    expect(read("./DevelopmentRemoteWebPreview.tsx")).toContain('aria-valuenow={progressPercent}');
     expect(read("./DevelopmentRemoteWebPreview.tsx")).not.toContain('revealStyles.spinner');
     expect(read("./ProjectHomepageThumbnail.tsx")).toContain('enabled && (loading || capturing) ? <ZoeBuildSkeleton variant="thumbnail"');
     const history = read("../../app/[locale]/projects/[buildProjectId]/HistoryPreviewTransition.tsx");

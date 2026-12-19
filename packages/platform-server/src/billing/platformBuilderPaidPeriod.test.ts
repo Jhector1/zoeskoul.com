@@ -1,3 +1,4 @@
+import {createProductCheckoutAdapter} from "./platformProductCheckout";
 import {readBuilderLiveCatalogSelection,resolveBuilderLiveCatalogRevision,publishBuilderLiveCatalog} from "./platformBuilderLiveCatalog";
 import {readBuilderCommercialRevision,publishBuilderCommercialRevision,reviewBuilderCommercialOffers} from "./platformBuilderCommercialPolicy";
 import {readBuilderCapabilityRevision,publishBuilderCapabilityRevision,resolveBuilderCapability} from "./platformCapabilityPolicy";
@@ -81,6 +82,119 @@ async function localClient(){
  return db;}catch(e){await db.$disconnect();throw e;}
 }
 describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
+
+ it("isolates product billing identities and checkouts without changing legacy subscriptions",async()=>{
+  const db=await localClient();
+  const nonce=randomBytes(12).toString("hex");
+  const userId=`billing-isolation-${nonce}`;
+  const customerId=`cus_${nonce}`;
+  const accountId=`acct_${nonce}`;
+  const otherAccountId=`acct_other_${nonce}`;
+  const rollback=new Error("BILLING_ISOLATION_FIXTURE_ROLLBACK");
+
+  try {
+   await expect(db.$transaction(async tx=>{
+    await tx.user.create({
+     data:{id:userId,stripeCustomerId:customerId}
+    });
+
+    for(const product of ["learning","builder_ai"]){
+     await tx.subscription.create({
+      data:{
+       userId,
+       stripeCustomerId:customerId,
+       stripeSubscriptionId:`sub_${product}_${nonce}`,
+       billingProduct:product,
+       status:"active",
+       currentPeriodEnd:new Date(Date.now()+86400000)
+      }
+     });
+    }
+
+    const before=await tx.subscription.findMany({
+     where:{userId},orderBy:{id:"asc"}
+    });
+
+    const originalUser=await tx.user.findUnique({
+     where:{id:userId}
+    });
+
+    for(const product of ["learning","builder_ai"]){
+     await tx.$executeRaw`
+      INSERT INTO "PlatformBillingIdentity" (
+       "userId","product","provider","providerAccountId",
+       "providerCustomerId","livemode","updatedAt"
+      )
+      VALUES (
+       ${userId},${product},'stripe',${accountId},
+       ${customerId},true,now()
+      )`;
+
+     await tx.$executeRaw`
+      INSERT INTO "PlatformProductCheckoutReservation" (
+       "userId","product","provider","providerAccountId",
+       "livemode","attemptId","reservedAt"
+      )
+      VALUES (
+       ${userId},${product},'stripe',${accountId},
+       true,${randomUUID()},now()
+      )`;
+    }
+
+    // A different merchant account may have a different customer identity.
+    await tx.$executeRaw`
+     INSERT INTO "PlatformBillingIdentity" (
+      "userId","product","provider","providerAccountId",
+      "providerCustomerId","livemode","updatedAt"
+     )
+     VALUES (
+      ${userId},'builder_ai','stripe',${otherAccountId},
+      ${`cus_other_${nonce}`},true,now()
+     )`;
+
+    // Changing merchant account cannot bypass an existing Builder reservation.
+    const duplicate=await tx.$executeRaw`
+     INSERT INTO "PlatformProductCheckoutReservation" (
+      "userId","product","provider","providerAccountId",
+      "livemode","attemptId","reservedAt"
+     )
+     VALUES (
+      ${userId},'builder_ai','stripe',${otherAccountId},
+      true,${randomUUID()},now()
+     )
+     ON CONFLICT DO NOTHING`;
+
+    expect(duplicate).toBe(0);
+
+    const identities=await tx.$queryRaw<Array<{total:number}>>`
+     SELECT count(*)::int AS total
+     FROM "PlatformBillingIdentity"
+     WHERE "userId"=${userId}`;
+
+    const reservations=await tx.$queryRaw<Array<{total:number}>>`
+     SELECT count(*)::int AS total
+     FROM "PlatformProductCheckoutReservation"
+     WHERE "userId"=${userId}`;
+
+    expect(identities[0]?.total).toBe(3);
+    expect(reservations[0]?.total).toBe(2);
+
+    expect(await tx.subscription.findMany({
+     where:{userId},orderBy:{id:"asc"}
+    })).toEqual(before);
+
+    expect(await tx.user.findUnique({
+     where:{id:userId}
+    })).toEqual(originalUser);
+
+    throw rollback;
+   })).rejects.toThrow("BILLING_ISOLATION_FIXTURE_ROLLBACK");
+  }finally{
+   await db.$disconnect();
+  }
+ },30000);
+
+
  it.runIf(process.env.RESOURCE_PG_ACCEPTANCE==="ISOLATED_DISPOSABLE")("enforces recorded retained storage on new media reservations without rewriting usage or denying settlement",async()=>{
   const db=await localClient(),id=randomUUID(),owner=`retained-${id}`,code=`code-${id}`,build=`build-${id}`;
   const rollback=new Error("RETAINED_ADMISSION_FIXTURE_ROLLBACK");
@@ -159,6 +273,34 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    await expect(db.$executeRaw`UPDATE "PlatformCapabilityPolicyRevision" SET "publishedBy"='forged' WHERE id=${selected.id}`).rejects.toThrow("Capability policy revisions are immutable");
   }finally{await db.$disconnect();}
  },90000);
+ it("keeps legacy Learning subscriptions and simultaneous product reservations isolated",async()=>{
+  const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId="product-checkout-"+nonce,now=new Date();
+  const data={userId,provider:"stripe",providerAccountId:"acct_"+nonce,livemode:true,reservedAt:now};
+  try{
+   const customerId="cus_"+nonce;
+   await db.user.create({data:{id:userId,stripeCustomerId:customerId}});
+   const learning=await db.subscription.create({data:{userId,stripeCustomerId:customerId,stripeSubscriptionId:"sub_learning_"+nonce,status:"active",billingProduct:"learning"}});
+   const stripe={account:async()=>({id:data.providerAccountId}),sessions:async()=>[]};
+   const env={LEARNOIR_STRIPE_SECRET_KEY:"sk_live_fixture"};
+   const learningCheckout=createProductCheckoutAdapter({client:db,product:"learning",stripe,env});
+   const builderCheckout=createProductCheckoutAdapter({client:db,product:"builder_ai",stripe,env});
+   const learningAttempt=randomUUID();
+   expect(await learningCheckout.reserve(userId,learningAttempt)).toMatchObject({kind:"reserved"});
+   const first=await db.platformProductCheckoutReservation.findUniqueOrThrow({where:{userId_product_livemode:{userId,product:"learning",livemode:true}}});
+   expect(await fundBuilderFreeMonth({client:db,userId,now})).toMatchObject({created:true});
+   const attemptId=randomUUID();
+   expect(await builderCheckout.reserve(userId,attemptId)).toMatchObject({kind:"reserved"});
+   expect(await builderCheckout.release(userId,learningAttempt)).toBe(false);
+   await expect(readBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   await expect(assertBuilderFreeCheckoutRecovery({client:db,userId,now,attemptId})).resolves.toBeUndefined();
+   await expect(assertBuilderFreeCheckoutRecovery({client:db,userId,now,attemptId:first.attemptId})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+   expect(await builderCheckout.release(userId,attemptId)).toBe(true);
+   expect(await readBuilderFreeMonth({client:db,userId,now})).toMatchObject({kind:"active"});
+   expect(await db.platformProductCheckoutReservation.findMany({where:{userId}})).toEqual([first]);
+   expect(await db.subscription.findUnique({where:{id:learning.id}})).toEqual(learning);
+  }finally{await db.$disconnect();}
+ },30000);
+
  it("changes future Free grants through a commercial revision while preserving issued monthly lots",async()=>{
   const db=await localClient(),nonce=randomBytes(12).toString("hex"),userId=`builder-free-policy-${nonce}`;
   const grantTime=new Date();
@@ -432,7 +574,7 @@ describe.runIf(enabled)("Builder paid period isolated PostgreSQL",()=>{
    expect(await db.platformResourceGrant.findUnique({where:{id:grant.id}})).toEqual(grant);
    expect(await db.aiCreditLot.findUnique({where:{id:paid.id}})).toMatchObject({grantedUnits:500000n,availableUnits:0n,reservedUnits:0n,expiredUnits:500000n});
    expect((await readPlatformResourceCapacity(db,scope,async()=>{throw Error("EXPECTED_ACCOUNT");})).capacity).toMatchObject({limit:String(gib),used:String(2n*gib),state:"over_limit"});
-   const attemptId=randomUUID();await db.user.update({where:{id:userId},data:{billingCheckoutAttemptId:attemptId,billingCheckoutReservedAt:now}});
+   const attemptId=randomUUID();await db.platformProductCheckoutReservation.create({data:{userId,product:"builder_ai",provider:"stripe",providerAccountId:"acct_"+nonce,livemode:true,attemptId,reservedAt:now}});
    await expect(readBuilderFreeMonth({client:db,userId,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
    await expect(assertBuilderFreeCheckoutRecovery({client:db,userId,now,attemptId:randomUUID()})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
    await expect(assertBuilderFreeCheckoutRecovery({client:db,userId,now,attemptId})).resolves.toBeUndefined();

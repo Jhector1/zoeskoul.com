@@ -1189,6 +1189,8 @@ model User {
   subjectAccessGrants                 SubjectAccessGrant[]
   subjectEnrollments                  SubjectEnrollment[]
   subscriptions                       Subscription[]
+  billingIdentities PlatformBillingIdentity[]
+  productCheckoutReservations PlatformProductCheckoutReservation[]
   onboardingProfile                   UserOnboardingProfile?
   practiceChallengeLinks              PracticeChallengeLink[]       @relation("UserPracticeChallengeLinks")
   learningOrganizationsOwned          LearningOrganization[]        @relation("LearningOrganizationOwner")
@@ -3357,4 +3359,38 @@ model ZoeBuildCandidateCommerceGrant {
   busyToken String? @db.VarChar(36)
   project BuildProject @relation(fields:[projectId], references:[id], onDelete:Cascade)
   @@index([expiresAt])
+}
+
+
+// Product-scoped billing identity. Legacy User billing fields remain intact.
+model PlatformBillingIdentity {
+  userId             String
+  product            String
+  provider           String
+  providerAccountId  String
+  providerCustomerId String
+  livemode           Boolean
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, product, provider, providerAccountId, livemode])
+  @@unique([provider, providerAccountId, livemode, product, providerCustomerId], map: "PlatformBillingIdentity_customer_scope_key")
+}
+
+// One checkout per product and environment, independent of other products.
+// Changing merchant accounts must not allow concurrent checkout attempts.
+model PlatformProductCheckoutReservation {
+  userId            String
+  product           String
+  provider          String
+  providerAccountId String
+  livemode          Boolean
+  attemptId         String
+  reservedAt        DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, product, livemode])
 }

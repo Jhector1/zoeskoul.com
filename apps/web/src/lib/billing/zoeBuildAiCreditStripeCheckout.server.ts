@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getStripe } from "@/lib/stripe";
 import {assertLiveCreditPrice} from "./zoeBuildAiCreditLivePrice.server";
 import {getOrCreateStripeCustomerId} from "./stripeService";
+import {confirmBuilderBillingIdentity} from "./billingCheckoutReservation";
 import {
   approvedZoeBuildSandboxCreditPacks,
   creditFundingIsLive,
@@ -51,6 +52,10 @@ const deps: ZoeBuildCustomCheckoutDeps = {
     const [bound,risk]=await Promise.all([prisma.user.findUnique({where:{id:userId},select:{stripeCustomerId:true}}),prisma.aiCreditWallet.findUnique({where:{userId},select:{riskFrozenAt:true}})]);
     if(risk?.riskFrozenAt)throw Error("AI_CREDIT_WALLET_RISK_FROZEN");
     if(bound?.stripeCustomerId!==customerId)throw Error("AI_CREDIT_CUSTOMER_BINDING_CHANGED");
+    const verified=await getStripe().customers.retrieve(customerId);
+    if(verified.deleted||verified.id!==customerId||!("livemode" in verified)||
+       verified.livemode!==(process.env.LEARNOIR_STRIPE_SECRET_KEY?.startsWith("sk_live_")??false))throw Error("AI_CREDIT_CUSTOMER_BINDING_CHANGED");
+    await confirmBuilderBillingIdentity(userId,customerId);
     return customerId;
   },
   async retrieveCustomer(id) {

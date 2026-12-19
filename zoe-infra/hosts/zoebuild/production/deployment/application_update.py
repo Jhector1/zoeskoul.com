@@ -605,7 +605,12 @@ def stage_host(role,m,cfg,tool):
         hashes=dict(m['CONFIGS'][role]);retained={}
         refresh_services(c,m,new,role,names,hashes)
         c.configure(new);c.stage(c.D,key)
-        if a.INGRESS_NAME in names:c.stage(c.D,'signer');a.ingress_image_probe(c,new['IMAGES']['signer'])
+        if a.INGRESS_NAME in names:
+            c.stage(c.D,'signer')
+            if a.ingress_progress_requested(cfg.get('runtime_policy')):
+                a.ingress_progress_host_ready()
+                a.ingress_image_probe(c,new['IMAGES']['signer'],progress=True)
+            else:a.ingress_image_probe(c,new['IMAGES']['signer'])
         with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
             plans=[plan_service(a,c,new,cfg,role,name,P(temp),True) for name in names]
             if role=='web':
@@ -841,7 +846,7 @@ def validate_auto_ingress_evidence(request):
 
 def validate_ingress_retirement(cfg,request):
     import activation as a
-    need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{}))=={'ingress_signer_image'},'INGRESS_RETIREMENT_COMPONENT_SCOPE')
+    need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{})) in ({'ingress_signer_image'},{'ingress_signer_image','ingress_maintenance_progress'}),'INGRESS_RETIREMENT_COMPONENT_SCOPE')
     need(isinstance(request,dict) and set(request) in ({'stage_sha256','review'},{'stage_sha256','review','auto_evidence'}) and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
     r=request['review'];keys={'schema','container_id','image_id','restart_count','incident_reference','reviewed_by','disposition','historical_outcome','authority_evidence'}
     need(isinstance(r,dict) and set(r)==keys and type(r['schema']) is int and r['schema']==1 and isinstance(r['container_id'],str) and HEX.fullmatch(r['container_id']) and isinstance(r['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',r['image_id']) and type(r['restart_count']) is int and r['restart_count']>=0,'INGRESS_RETIREMENT_REVIEW_IDENTITY')

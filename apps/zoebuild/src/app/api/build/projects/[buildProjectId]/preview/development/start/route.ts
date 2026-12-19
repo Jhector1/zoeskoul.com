@@ -12,9 +12,12 @@ export const dynamic="force-dynamic";
 /** Phase 4E1 experiment. Never returns capability/basePath, and does NOT
  * connect the browser iframe to the mutable lease. No UI calls this yet. */
 export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:string}>}) {
-  const requestId=crypto.randomUUID();
+  const attempt=req.headers.get("x-zoe-preview-attempt");
+  const validAttempt=attempt!==null&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(attempt);
+  const requestId=validAttempt&&attempt!==null?attempt:crypto.randomUUID();
   if(!enforceSameOriginPost(req))
     return response(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+  if(attempt!==null&&!validAttempt)return response(requestId,{ok:false,code:"BUILD_PREVIEW_INVALID"},400);
   let stage:"session"|"revision"|"startup"|"response_identity"="session";
   try {
     const access=await loadCurrentBuildAccessSnapshot();

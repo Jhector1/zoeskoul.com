@@ -19,8 +19,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/billing/billingCheckoutReservation", () => ({
-  releaseBillingCheckoutReservation:
-    mocks.releaseBillingCheckoutReservation,
+  releaseVerifiedProductCheckout:mocks.releaseBillingCheckoutReservation,
+  confirmLearningBillingIdentity:vi.fn(async()=>{}),confirmBuilderBillingIdentity:vi.fn(async()=>{}),
 }));
 vi.mock("@/lib/prisma", () => ({
   prisma: {
@@ -339,6 +339,7 @@ describe("createCheckoutSession", () => {
     expect(mocks.releaseBillingCheckoutReservation).toHaveBeenCalledWith(
       "user_1",
       ATTEMPT_ID,
+      "learning",
     );
   });
 

@@ -11,6 +11,7 @@
  * browser's host-only application session. WebSocket HMR is not handled here.
  */
 
+import { observeNativePreviewProgress } from "./reactPreviewStartupProgress";
 import { developmentCapacityFailure, developmentFailureRequestId } from "./reactPreviewDevelopmentFailure";
 import { mayAutoRecoverReactPreviewDependencies } from "./reactPreviewDependencyRecovery";
 
@@ -59,7 +60,7 @@ function publicReadPath(project: string, preview: string, url: unknown): url is 
     parsed.pathname==="/"&&!parsed.search&&!parsed.hash&&/^p-[a-z2-7]{2,50}-[a-f0-9]{10}\.[a-z0-9.-]+$/.test(parsed.hostname);}
   catch{return false;}
 }
-async function postRevision(fetchClient: FetchClient, path: string, sourceVersion: number): Promise<ResponseObject> {
+async function postRevision(fetchClient: FetchClient, path: string, sourceVersion: number, attemptId?:string): Promise<ResponseObject> {
   const started = Date.now();
   const suffix = path.split("/").pop();
   const operation = suffix && ["start", "read-access", "update"].includes(suffix)
@@ -73,7 +74,7 @@ async function postRevision(fetchClient: FetchClient, path: string, sourceVersio
   try {
     response = await fetchClient(path, {
     method: "POST", credentials: "same-origin", cache: "no-store",
-    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+    headers: { "Content-Type": "application/json", "Accept": "application/json", ...(attemptId?{"x-zoe-preview-attempt":attemptId}:{}) },
     body: JSON.stringify({ sourceVersion }),
     });
   } catch (error) {
@@ -155,6 +156,7 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
   buildProjectId: string;
   fetchClient: FetchClient;
   now?: () => number;
+  onStartupProgress?: (sourceVersion:number,percent:number)=>void;
   /** One-shot, in-memory handoff from this mounted editor's retired controller. */
   takeRecoverySession?: () => DevelopmentBrowserSession | null;
 }>) {
@@ -168,6 +170,7 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
   let busy = false;
   let closed = false;
   let generation = 0;
+  let stopProgress:(()=>void)|null=null;
 
   function begin() {
     if (closed) throw new DevelopmentBrowserSessionError("CLOSED", "Preview session closed.");
@@ -210,13 +213,26 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
       admissionChallenge:data.challengeToken,grantIssuedAt: now() };
   }
   async function admit(sourceVersion:number,snapshot:number):Promise<DevelopmentBrowserSession> {
-    const data = await postRevision(input.fetchClient, `${root}/development/start`, sourceVersion);
+    const report=(percent:number)=>{
+      if(!closed&&generation===snapshot)input.onStartupProgress?.(sourceVersion,percent);
+    };
+    report(0);
+    const attemptId=input.onStartupProgress&&typeof globalThis.crypto?.randomUUID==="function"
+      ?globalThis.crypto.randomUUID():undefined;
+    const stop=attemptId?observeNativePreviewProgress({fetchClient:input.fetchClient,
+      path:`${root}/development/progress`,requestId:attemptId,sourceVersion,report}):()=>{};
+    stopProgress=stop;
+    let data:ResponseObject;
+    try{data=await postRevision(input.fetchClient,`${root}/development/start`,sourceVersion,attemptId);}
+    finally{stop();if(stopProgress===stop)stopProgress=null;}
     assertActive(snapshot);
     if (data.sourceVersion !== sourceVersion || typeof data.previewId !== "string" ||
         !PREVIEW_ID.test(data.previewId))
       throw new DevelopmentBrowserSessionError("UNAVAILABLE", "Invalid Runner preview identity.");
+    report(80);
     const granted = await readGrant(data.previewId, sourceVersion, snapshot);
     assertActive(snapshot);
+    report(90);
     current = granted;
     return current;
   }
@@ -308,6 +324,6 @@ export function createDevelopmentPreviewBrowserSession(input: Readonly<{
     snapshot: (): DevelopmentBrowserSession | null => current ? { ...current } : null,
     renewalDue: (): boolean => !!current && now() >= current.grantIssuedAt &&
       now() - current.grantIssuedAt >= DEVELOPMENT_BROWSER_GRANT_RENEW_MS,
-    close: () => { closed = true; generation++; current = null; retry=null; },
+    close: () => { stopProgress?.();stopProgress=null;closed = true; generation++; current = null; retry=null; },
   };
 }

@@ -3,7 +3,8 @@ const mocks = vi.hoisted(() => ({ couponCreate: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 vi.mock("@/lib/billing/billingCheckoutReservation", () => ({
-  releaseBillingCheckoutReservation: vi.fn(),
+  releaseVerifiedProductCheckout: vi.fn(),
+  confirmLearningBillingIdentity:vi.fn(async()=>{}),confirmBuilderBillingIdentity:vi.fn(async()=>{}),
 }));
 vi.mock("@/lib/stripe", () => ({
   getStripe: () => ({ coupons: { create: mocks.couponCreate } }),

@@ -1,0 +1,49 @@
+/** Fixed presentation weights, not elapsed time or an estimate of remaining work. */
+export function parseNativePreviewProgress(v:unknown):number|null {
+  return typeof v==="number"&&[0,10,20,35,50,60,70,75].includes(v)?v:null;
+}
+export function nativePreviewProgressLabel(percent:number):string {
+  switch(percent){
+    case 0:return "Verifying saved source";
+    case 10:return "Waiting for preview admission";
+    case 20:return "Preparing workspace";
+    case 35:return "Preparing dependencies";
+    case 50:return "Starting application runtime";
+    case 60:return "Checking application server";
+    case 70:return "Verifying server response";
+    case 75:return "Confirming preview lease";
+    case 80:return "Preparing isolated preview access";
+    case 90:return "Verifying preview document";
+    case 100:return "Preview document verified";
+    default:return "Preparing saved preview";
+  }
+}
+
+/** Polls evidence only. Neither a missed poll nor elapsed time advances progress. */
+export function observeNativePreviewProgress(input:{
+  fetchClient:(path:string,init:RequestInit)=>Promise<Response>;
+  path:string;requestId:string;sourceVersion:number;report:(percent:number)=>void;
+}):()=>void {
+  let stopped=false, last=0;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  let inFlight:AbortController|undefined;
+  const schedule=()=>{if(!stopped)timer=setTimeout(()=>{void poll();},750);};
+  async function poll(){
+    if(stopped)return;
+    const abort=new AbortController();
+    inFlight=abort;
+    const timeout=setTimeout(()=>abort.abort(),3000);
+    try{
+      const res=await input.fetchClient(input.path,{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json","Accept":"application/json"},
+        body:JSON.stringify({requestId:input.requestId,sourceVersion:input.sourceVersion}),signal:abort.signal});
+      if(!res.ok)return;
+      const body=await res.json();
+      const value=body?.ok===true?parseNativePreviewProgress(body.percent):null;
+      if(!stopped&&value!==null&&value>last){last=value;input.report(value);}
+    }catch{/* Observability failure cannot interrupt the preview. */}
+    finally{clearTimeout(timeout);inFlight=undefined;schedule();}
+  }
+  schedule();
+  return ()=>{stopped=true;clearTimeout(timer);inFlight?.abort();};
+}

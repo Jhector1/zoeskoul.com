@@ -12,13 +12,7 @@ vi.mock("@/lib/auth", () => ({
   auth: mocks.auth,
 }));
 
-vi.mock("@/lib/prisma", () => ({
-  prisma: {
-    user: {
-      findUnique: mocks.userFindUnique,
-    },
-  },
-}));
+vi.mock("@/lib/billing/billingCheckoutReservation",()=>({readLearningCheckoutReservation:mocks.userFindUnique}));
 
 vi.mock("@/lib/billing/stripeService", () => ({
   findExistingCheckoutSessionForAttempt:

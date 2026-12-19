@@ -248,7 +248,7 @@ WITH owners AS (
  AND (s."currentPeriodEnd"<=now() OR (s.status='incomplete_expired' AND s."currentPeriodEnd" IS NULL))
  AND EXISTS (SELECT 1 FROM "PlatformBuilderCatalogPriceBinding" b WHERE b."priceId"=s."priceId"),false)
 )
-SELECT json_build_object('owner_count',(SELECT count(*) FROM owners),'checkout_attempt_present',EXISTS(SELECT 1 FROM owners WHERE "billingCheckoutAttemptId" IS NOT NULL),'checkout_reservation_present',EXISTS(SELECT 1 FROM owners WHERE "billingCheckoutReservedAt" IS NOT NULL),'stripe_customer_present',EXISTS(SELECT 1 FROM owners WHERE "stripeCustomerId" IS NOT NULL),'blocking_subscription_count',(SELECT count(*) FROM blocked),'unclassified_subscription_count',(SELECT count(*) FROM "Subscription" s JOIN owners u ON u.id=s."userId" WHERE s."billingProduct" IS NULL OR s."billingProduct" NOT IN ('learning','builder_ai')));
+SELECT json_build_object('owner_count',(SELECT count(*) FROM owners),'checkout_attempt_present',EXISTS(SELECT 1 FROM owners WHERE "billingCheckoutAttemptId" IS NOT NULL),'checkout_reservation_present',EXISTS(SELECT 1 FROM owners WHERE "billingCheckoutReservedAt" IS NOT NULL),'stripe_customer_present',EXISTS(SELECT 1 FROM owners WHERE "stripeCustomerId" IS NOT NULL),'builder_checkout_present',EXISTS(SELECT 1 FROM "PlatformProductCheckoutReservation" r JOIN owners u ON u.id=r."userId" WHERE r.product='builder_ai'),'learning_checkout_present',EXISTS(SELECT 1 FROM "PlatformProductCheckoutReservation" r JOIN owners u ON u.id=r."userId" WHERE r.product='learning'),'blocking_subscription_count',(SELECT count(*) FROM blocked),'unclassified_subscription_count',(SELECT count(*) FROM "Subscription" s JOIN owners u ON u.id=s."userId" WHERE s."billingProduct" IS NULL OR s."billingProduct" NOT IN ('learning','builder_ai')));
 ROLLBACK;""".replace('EMAIL_HEX',encoded)
 
 
@@ -260,10 +260,10 @@ def billing_account_status(expected_host,cluster,email):
     ident,result=map(json.loads,raw)
     require(ident=={'db':'zoeskoul','system_id':cluster,'major':17,'read_only':'on','primary':True},'CATALOG_DB_IDENTITY')
     counts={'owner_count','blocking_subscription_count','unclassified_subscription_count'}
-    flags={'checkout_attempt_present','checkout_reservation_present','stripe_customer_present'}
+    flags={'checkout_attempt_present','checkout_reservation_present','stripe_customer_present','builder_checkout_present','learning_checkout_present'}
     require(set(result)==counts|flags and all(type(result[k]) is int and result[k]>=0 for k in counts) and all(type(result[k]) is bool for k in flags),'BILLING_ACCOUNT_RESULT_INVALID')
     require(result['owner_count']==1,'BILLING_ACCOUNT_NOT_UNIQUE')
-    eligible=not (result['checkout_attempt_present'] or result['checkout_reservation_present'] or result['blocking_subscription_count'])
+    eligible=not (result['checkout_attempt_present'] or result['checkout_reservation_present'] or result['builder_checkout_present'] or result['blocking_subscription_count'])
     print('BILLING_ACCOUNT_STATUS='+json.dumps({**result,'free_eligibility_predicate':eligible,'funding_and_storage_verified':False},sort_keys=True),flush=True)
     print('BILLING_ACCOUNT_STATUS=PASS NO_DATABASE_MUTATIONS=YES',flush=True)
 
@@ -362,7 +362,7 @@ def credit_price_discovery_selftest():
     from unittest.mock import patch
     import contextlib,io
     ident={'db':'zoeskoul','system_id':'123','major':17,'read_only':'on','primary':True}
-    row={'owner_count':1,'blocking_subscription_count':1,'unclassified_subscription_count':1,'checkout_attempt_present':False,'checkout_reservation_present':False,'stripe_customer_present':True}
+    row={'owner_count':1,'blocking_subscription_count':1,'unclassified_subscription_count':1,'checkout_attempt_present':False,'checkout_reservation_present':False,'stripe_customer_present':True,'builder_checkout_present':False,'learning_checkout_present':True}
     with patch(__name__+'.os.geteuid',return_value=0),patch(__name__+'.socket.gethostname',return_value='web'),patch(__name__+'.out',return_value=json.dumps(ident)+'\n'+json.dumps(row)),contextlib.redirect_stdout(io.StringIO()) as cap:
         billing_account_status('web','123','x@example.com')
         assert '"free_eligibility_predicate": false' in cap.getvalue() and 'x@example.com' not in cap.getvalue()

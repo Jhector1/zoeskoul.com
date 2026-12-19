@@ -18,6 +18,7 @@ import { startAdmittedTanstackDevelopmentPreview } from
 
 import { ZoeBuildPreviewCapacityError, ZoeBuildPreviewOwnerLimitError } from "../services/build/zoeBuildPreviewCapacity.js";
 import { RunnerWorkspaceCapacityError } from "../services/workspace/workspacePolicy.js";
+import { nativePreviewStartupProgress } from "../services/build/nativePreviewStartupProgress.js";
 import { previewObservability } from "../services/build/previewObservability.js";
 
 const ACTOR_KEY = /^u:[0-9a-f]{64}$/;
@@ -110,6 +111,7 @@ export function makeTanstackDevelopmentStartRoute(
     if (requestId !== undefined && !REQUEST_ID.test(requestId))
       return res.status(400).json({ok:false,code:"INVALID_REQUEST"});
     const telemetry = previewObservability.beginNativeStartup();
+    const progress=requestId?nativePreviewStartupProgress.begin(actorKey,{requestId,buildProjectId:submitted.buildProjectId,sourceVersion:submitted.sourceVersion},()=>telemetry.snapshot()):null;
     let outcome: "ok" | "error" = "error";
     let stage: FailureStage = "dependency_authorization";
     try {
@@ -134,6 +136,7 @@ export function makeTanstackDevelopmentStartRoute(
         stage = "saved_source_authority";
         await previewObservability.measureStartupDetail("native_source_authority", () => deps.assertSavedSource(actorKey, request));
       }
+      progress?.sourceVerified();
       stage = "runtime_identity";
       const identity = await previewObservability.measureStartupDetail("native_runtime_identity", () => deps.resolveIdentity(request));
       // The lifecycle rechecks the DB before launch AND after readiness.
@@ -147,7 +150,11 @@ export function makeTanstackDevelopmentStartRoute(
           await previewObservability.measureStartupDetail("native_source_recheck", () => deps.assertSavedSource(ownerKey,candidate));
           stage = "lease_admission";
         },
-        onPhase:(phase) => { stage = phase === "queued" ? "lease_admission" : phase; },
+        onPhase:(phase) => {
+          stage = phase === "queued" ? "lease_admission" : phase;
+          // driver_validation is reached only after the real capacity reservation.
+          if(phase==="driver_validation")progress?.capacityReserved();
+        },
       });
       // This remains private to the service-to-service client. The legacy
       // browser capability routes explicitly exclude development leases.
@@ -179,6 +186,7 @@ export function makeTanstackDevelopmentStartRoute(
       return res.status(503).json({ok:false,code:"DEVELOPMENT_START_UNAVAILABLE"});
     } finally {
       telemetry.finish(outcome);
+      progress?.finish();
       // One redacted timing record for the exact Web request. Do not include
       // source, owner/project/preview IDs, capabilities, or runtime logs.
       if (requestId) console.info("RUNNER development preview timing", {

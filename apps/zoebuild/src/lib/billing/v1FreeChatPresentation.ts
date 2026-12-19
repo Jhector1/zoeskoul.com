@@ -1,4 +1,5 @@
 import "server-only";
+import {reconcileLegacyBuilderAccount} from "./legacyBuilderAccountReconciliation";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {fundBuilderFreeMonth,readBuilderFreeMonth} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
@@ -25,6 +26,7 @@ async function activateFromAccess(userId:string,access:BuildAccessSnapshot):Prom
  if(access.userId!==userId||access.entitlements.length!==0)return null;
  try{
   const input={client:prisma,userId,now:new Date()};
+  await reconcileLegacyBuilderAccount(userId).catch(()=>{});
   const current=await readBuilderFreeMonth(input);
   if(current.kind==="active")return current;
   // Both concurrent page entries and a first chat can request this grant.

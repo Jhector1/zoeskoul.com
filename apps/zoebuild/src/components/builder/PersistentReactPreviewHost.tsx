@@ -200,6 +200,10 @@ export function PersistentReactPreviewProvider(props:Readonly<{children:ReactNod
            boxShadow:"var(--zb-shadow-raised)"}}>
            {warmUpdate ? "Updating preview… Previous version shown until confirmed." :
              "Opening version… Previous preview is read-only."}
+           {!warmUpdate&&entry.preview.startupProgress!==undefined? <span style={{display:"grid",gap:5,marginTop:6}}>
+             <span>{entry.preview.startupProgress}%</span>
+             <span role="progressbar" aria-label="Preparing preview" aria-valuemin={0} aria-valuemax={100} aria-valuenow={entry.preview.startupProgress} className={revealStyles.progressTrack}><span className={revealStyles.progressSegment} style={{width:`${entry.preview.startupProgress}%`}}/></span>
+           </span>:null}
          </span>
        </div> : null}
     </div>:null}

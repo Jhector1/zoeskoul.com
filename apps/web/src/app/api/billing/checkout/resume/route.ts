@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isCheckoutAttemptId } from "@/lib/billing/checkoutAttempt";
 import { findExistingCheckoutSessionForAttempt } from "@/lib/billing/stripeService";
-import { prisma } from "@/lib/prisma";
+import {readLearningCheckoutReservation} from "@/lib/billing/billingCheckoutReservation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,10 +46,7 @@ export async function GET(req: Request) {
     );
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { billingCheckoutAttemptId: true },
-  });
+  const user=await readLearningCheckoutReservation(userId).catch(()=>null);
 
   const checkoutAttemptId = user?.billingCheckoutAttemptId ?? null;
   if (!isCheckoutAttemptId(checkoutAttemptId)) {

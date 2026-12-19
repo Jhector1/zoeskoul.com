@@ -139,9 +139,14 @@ async function writeAiCreditLotInTransaction(tx: Tx, input: CreditGrantInput | F
 async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemptId?:string) {
     const user=await tx.user.findUnique({where:{id:userId},select:{stripeCustomerId:true,billingCheckoutAttemptId:true,billingCheckoutReservedAt:true}});
     // The authenticated platform owner ID is sufficient; email is not an entitlement.
-    if(!user || (pendingAttemptId===undefined
-      ? Boolean(user.billingCheckoutAttemptId||user.billingCheckoutReservedAt)
-      : !pendingAttemptId||user.billingCheckoutAttemptId!==pendingAttemptId||!user.billingCheckoutReservedAt))
+    // Legacy global reservations remain fenced until independently classified.
+    // Only Builder-scoped pending Checkout can block Builder funding.
+    if(!user || user.billingCheckoutAttemptId || user.billingCheckoutReservedAt)
+      throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
+    const pending=await tx.platformProductCheckoutReservation.findMany({
+      where:{userId,product:"builder_ai"},select:{attemptId:true,reservedAt:true}});
+    if(pendingAttemptId===undefined ? pending.length!==0 :
+      pending.length!==1||pending[0]?.attemptId!==pendingAttemptId||!pending[0]?.reservedAt)
       throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
     const rows=await tx.$queryRaw<Array<{blocked:boolean}>>`SELECT EXISTS (
       SELECT 1 FROM "Subscription" s WHERE s."userId"=${userId} AND s."billingProduct" IS DISTINCT FROM 'learning'

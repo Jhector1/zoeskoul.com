@@ -26,7 +26,7 @@ import {
   buildStripeCheckoutIdempotencyKey,
   isCheckoutAttemptId,
 } from "@/lib/billing/checkoutAttempt";
-import { releaseBillingCheckoutReservation } from "@/lib/billing/billingCheckoutReservation";
+import { releaseVerifiedProductCheckout, confirmLearningBillingIdentity,confirmBuilderBillingIdentity } from "@/lib/billing/billingCheckoutReservation";
 import { reconcileBuilderAiBillingForUser } from "@/lib/billing/reconcileBuilderAiBillingForUser";
 import {registeredBuilderStripeProducts,stripePriceProductId,verifiedStripePlatformProduct} from "@zoeskoul/platform-server/billing/platformStripeProductIdentity";
 
@@ -285,6 +285,7 @@ export async function createCheckoutSession(args: {
     );
 
     const checkout = await withValidCustomer(args.userId, async (customerId) => {
+        await confirmLearningBillingIdentity(args.userId,customerId);
         const stripe = getStripe();
 
         return createOrRecoverPlatformSubscriptionCheckout({
@@ -318,6 +319,7 @@ export async function createCheckoutSession(args: {
                     : {}),
                 metadata: {
                     userId: args.userId,
+                    billingProduct:"learning",
                     checkoutAttemptId: args.checkoutAttemptId,
                     priceId: args.priceId,
                     useTrial: args.useTrial ? "true" : "false",
@@ -332,6 +334,7 @@ export async function createCheckoutSession(args: {
                         : {}),
                     metadata: {
                         userId: args.userId,
+                        billingProduct:"learning",
                         priceId: args.priceId,
                         currency: args.currency ?? "",
                         checkoutAttemptId: args.checkoutAttemptId,
@@ -520,6 +523,8 @@ export async function upsertFromStripeSubscription(sub: Stripe.Subscription, hin
         stripeProductId:stripePriceProductId(sub.items.data[0]?.price?.product),
         subscriptionProductHint:sub.metadata?.billingProduct ?? null,
     }) : null;
+    if(billingProduct==="learning")await confirmLearningBillingIdentity(user.id,customerId);
+    if(billingProduct==="builder_ai")await confirmBuilderBillingIdentity(user.id,customerId);
     const currentPeriodEnd = toDate(subscriptionPeriodEndSec(sub));
     const trialEnd = toDate(sub.trial_end);
 
@@ -552,10 +557,7 @@ export async function upsertFromStripeSubscription(sub: Stripe.Subscription, hin
 
     const checkoutAttemptId = sub.metadata?.checkoutAttemptId;
     if (isCheckoutAttemptId(checkoutAttemptId)) {
-        await releaseBillingCheckoutReservation(
-            user.id,
-            checkoutAttemptId,
-        );
+        await releaseVerifiedProductCheckout(user.id,checkoutAttemptId,billingProduct);
     }
 
     if (billingProduct === "learning" && !user.trialUsedAt && sub.status === "trialing") {

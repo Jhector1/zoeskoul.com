@@ -276,7 +276,7 @@ def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_
 def media_mounts(service):
     return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -286,6 +286,7 @@ def runtime_policy(value):
         elif k=='preview_budget':preview_budget_policy(v)
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
+    if 'ingress_maintenance_progress' in value:need(value['ingress_maintenance_progress'] is True and 'ingress_signer_image' in value,'INGRESS_PROGRESS_POLICY_SCOPE')
     if 'retained_ingress_signer_image' in value:
         need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and (value['hosted_renewal'].get('paired_domains') is True or value['hosted_renewal'].get('refresh_service') is True),'RETAINED_INGRESS_POLICY_SCOPE')
     if 'hosted_renewal' in value:
@@ -530,14 +531,27 @@ def verify_retained_ingress(c,policy,row):
 def ingress_mount(path=INGRESS_HOST):
     return {'type':'bind','source':str(path),'target':INGRESS_TARGET,'read_only':True,'bind':{'create_host_path':False}}
 
-def ingress_overlay(ref):
-    doc=overlay(INGRESS_SERVICE,ref);doc['services'][INGRESS_SERVICE].update(environment={INGRESS_FLAG:'1'},volumes=[ingress_mount()]);return doc
+def ingress_progress_requested(policy):return (policy or {}).get('ingress_maintenance_progress') is True
+
+def ingress_progress_host_ready(path=SHARED_WEB_HOST):
+    st=path.lstat();need(path.resolve()==path and stat.S_ISDIR(st.st_mode) and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o755,'INGRESS_PROGRESS_HOST_DIRECTORY')
+
+def verify_ingress_progress_mount(row,required=False):
+    mounts=[v for v in row.get('Mounts',[]) if v.get('Destination')==SHARED_WEB_TARGET]
+    if not required and not mounts:return False
+    need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'INGRESS_PROGRESS_LIVE_MOUNT')
+    return True
+
+def ingress_overlay(ref,policy=None):
+    doc=overlay(INGRESS_SERVICE,ref);mounts=[ingress_mount()]
+    if ingress_progress_requested(policy):mounts.append(shared_web_mount())
+    doc['services'][INGRESS_SERVICE].update(environment={INGRESS_FLAG:'1'},volumes=mounts);return doc
 
 def ingress_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) and P(v['target']).is_absolute() for v in rows),'INGRESS_VOLUME_FORMAT')
-    target=P(INGRESS_TARGET)
-    for v in rows:
-        p=P(v['target']);need(p==target or (p not in target.parents and target not in p.parents),'INGRESS_CONFLICTING_MOUNT')
+    for target in (P(INGRESS_TARGET),P(SHARED_WEB_TARGET)):
+        for v in rows:
+            p=P(v['target']);need(p==target or (p not in target.parents and target not in p.parents),'INGRESS_CONFLICTING_MOUNT')
     return rows
 
 def ingress_enrolled(row):
@@ -552,14 +566,20 @@ def ingress_enrollment(service,row):
     flag=(service.get('environment') or {}).get(INGRESS_FLAG)
     enrolled=ingress_enrolled(row)
     need((flag=='1' and mounts==[ingress_mount()]) if enrolled else (flag is None and not mounts),'INGRESS_BASE_ENROLLMENT_DRIFT')
+    projection=[normalize_media_mount(v) for v in ingress_volumes(service) if v['target']==SHARED_WEB_TARGET]
+    need(projection in ([],[shared_web_mount()]) and verify_ingress_progress_mount(row)==bool(projection),'INGRESS_PROGRESS_BASE_MOUNT')
     return enrolled
 
-def check_ingress_overlay(base,actual,ref):
+def check_ingress_overlay(base,actual,ref,policy=None):
     wanted=copy.deepcopy(base);before=wanted['services'][INGRESS_SERVICE];after=actual['services'][INGRESS_SERVICE]
     old=ingress_volumes(before);new=ingress_volumes(after)
     need([normalize_media_mount(v) for v in new if v['target']==INGRESS_TARGET]==[ingress_mount()],'INGRESS_CANDIDATE_MOUNT')
     need(all(normalize_media_mount(v)==ingress_mount() for v in old if v['target']==INGRESS_TARGET),'INGRESS_BASE_MOUNT')
-    need([v for v in old if v['target']!=INGRESS_TARGET]==[v for v in new if v['target']!=INGRESS_TARGET],'INGRESS_UNRELATED_MOUNTS')
+    projection=[normalize_media_mount(v) for v in old if v['target']==SHARED_WEB_TARGET]
+    need(projection in ([],[shared_web_mount()]),'INGRESS_PROGRESS_BASE_MOUNT')
+    need([normalize_media_mount(v) for v in new if v['target']==SHARED_WEB_TARGET]==([shared_web_mount()] if ingress_progress_requested(policy) else projection),'INGRESS_PROGRESS_CANDIDATE_MOUNT')
+    targets={INGRESS_TARGET,SHARED_WEB_TARGET}
+    need([v for v in old if v['target'] not in targets]==[v for v in new if v['target'] not in targets],'INGRESS_UNRELATED_MOUNTS')
     before.update(image=ref,pull_policy='never',volumes=new,environment={**(before.get('environment') or {}),INGRESS_FLAG:'1'})
     need(wanted==actual,'INGRESS_UNRELATED_CONFIGURATION')
 
@@ -705,6 +725,43 @@ def ingress_transport_diagnostics(c,result):
     return {'schema':1,'container_id':identity[0],'image_id':identity[1],'samples':samples,'historical_outcome':'unknown','retirement_authorized':False}
 
 
+# The transport counters added by the signer are process-local diagnostics.
+# Do not change the existing retirement evidence schema or admission decision.
+INGRESS_COUNTER_SCOPES=('billing','auth','build','preview','static','other')
+INGRESS_COUNTER_REASONS=('request-incomplete','upstream-aborted','upstream-response-error',
+    'upstream-response-close','upstream-timeout','upstream-request-error','upstream-no-response',
+    'client-upload-aborted','proxy-setup-error','unknown')
+INGRESS_COUNTER_PROBE=INGRESS_PROBE.replace("path:'/_zoebuild_internal/admission'","path:'/_zoebuild_internal/admission-diagnostics'").replace('b.length>1024','b.length>8192')
+
+
+def ingress_counter_schema(v):
+    need(isinstance(v,dict) and set(v)=={'schema','completed','notDispatched','ambiguous'}
+        and type(v['schema']) is int and v['schema']==1,'INGRESS_COUNTER_SCHEMA')
+    integer=lambda n:type(n) is int and 0<=n<=9007199254740991
+    need(integer(v['completed']) and integer(v['notDispatched']),'INGRESS_COUNTER_TOTALS')
+    a=v['ambiguous'];need(isinstance(a,dict) and set(a)==set(INGRESS_COUNTER_SCOPES),'INGRESS_COUNTER_SCOPE')
+    for scope in INGRESS_COUNTER_SCOPES:
+        r=a[scope];need(isinstance(r,dict) and set(r)==set(INGRESS_COUNTER_REASONS)
+            and all(integer(n) for n in r.values()),'INGRESS_COUNTER_REASON')
+    return v
+
+
+def ingress_request_counters(c,result):
+    def observe():
+        row=c.inspect(c.D,'container',INGRESS_NAME);identity=ingress_identity(row)
+        need((identity[0],identity[1],identity[3])==(result['container_id'],result['image_id'],result['restart_count'])
+            and row['Name']=='/'+INGRESS_NAME and row['State']['Running'] is True
+            and not row['State'].get('Restarting') and ingress_enrolled(row),'INGRESS_COUNTER_PROCESS_DRIFT')
+        return identity
+    identity=observe()
+    raw=subprocess.check_output(c.D+['exec',identity[0],'node','-e',INGRESS_COUNTER_PROBE],
+        stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,text=True,timeout=10)
+    need(len(raw)<=8192,'INGRESS_COUNTER_OUTPUT_LIMIT')
+    v=ingress_counter_schema(json.loads(raw));need(observe()==identity,'INGRESS_COUNTER_PROCESS_DRIFT')
+    return {'schema':1,'container_id':identity[0],'image_id':identity[1],
+        'restart_count':identity[3],'process_local':True,'retirement_authorized':False,'counters':v}
+
+
 def ingress_status_host(host):
     from types import SimpleNamespace
     need(os.geteuid()==0 and socket.gethostname()==host,'INGRESS_STATUS_HOST_IDENTITY')
@@ -724,6 +781,13 @@ def ingress_status_host(host):
             print('INGRESS_TRANSPORT_DIAGNOSTICS='+json.dumps(diagnostic,sort_keys=True),flush=True)
         except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
             print('INGRESS_TRANSPORT_DIAGNOSTICS=UNAVAILABLE',flush=True)
+    if result['enrolled']:
+        try:
+            counters=ingress_request_counters(SimpleNamespace(D=docker,inspect=inspect),result)
+            print('INGRESS_REQUEST_COUNTERS='+json.dumps(counters,sort_keys=True),flush=True)
+        except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            # Legacy signer or unavailable probe; never infer zero counters.
+            print('INGRESS_REQUEST_COUNTERS=UNAVAILABLE',flush=True)
     print('INGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO',flush=True)
 
 
@@ -761,13 +825,22 @@ def ingress_abort_retirement(c,identity,guard,record,path=INGRESS_HOST):
         ingress_close(record,path);raise
 
 
-def ingress_image_probe(c,ref):
+def ingress_image_probe(c,ref,progress=False):
     # Run the real candidate entrypoint using only dummy credentials and an
     # isolated closed marker. Never join a live Docker network or mount secrets.
     js="""const {spawn}=require('node:child_process');const assert=require('node:assert/strict');const child=spawn(process.execPath,['/app/server.mjs'],{stdio:'ignore',env:{NODE_ENV:'production',ZOEBUILD_INGRESS_ADMISSION_REQUIRED:'1',ZOEBUILD_EDGE_SHARED_SECRET:'a'.repeat(32),ZOEBUILD_BUYER_IP_SIGNING_KEY:'b'.repeat(32)}});const base='http://127.0.0.1:8090';const signal=()=>AbortSignal.timeout(1500);(async()=>{let ready=false;for(let i=0;i<30;i++){try{const r=await fetch(base+'/_zoebuild_internal/health',{signal:signal()});if(r.status===204){ready=true;break}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,250))}assert(ready);const check=async()=>{const r=await fetch(base+'/_zoebuild_internal/admission',{signal:signal()});assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'closed',inFlight:0,uncertain:false,drained:true})};await check();for(const method of ['GET','POST']){const r=await fetch(base+'/fixture',{method,headers:{'x-zoebuild-edge-auth':'a'.repeat(32),'x-zoebuild-edge-ip':'192.0.2.1'},signal:signal()});assert.equal(r.status,503);await r.text()}await check()})().then(()=>{child.kill();process.exit(0)},()=>{child.kill();process.exit(1)});"""
     with tempfile.TemporaryDirectory(prefix='zb-ingress-image-check-') as tmp:
         path=P(tmp).resolve()/'admission';ingress_close(lambda *args:None,path,create=True)
-        subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,source='+str(path)+',target='+INGRESS_TARGET+',readonly','--entrypoint','node',ref,'-e',js],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+        mounts=['--mount','type=bind,source='+str(path)+',target='+INGRESS_TARGET+',readonly']
+        if progress:
+            import datetime
+            projection=P(tmp).resolve()/'projection';projection.mkdir(mode=0o755);projection.chmod(0o755)
+            file=projection/'status.json';file.write_bytes(canonical({'schema':1,'updateId':'a'*16,'phase':'updating','progress':45,'updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()})+b'\n');file.chmod(0o644)
+            mounts+=['--mount','type=bind,source='+str(projection)+',target='+SHARED_WEB_TARGET+',readonly']
+            fixture='const progress=await fetch(base+\'/fixture\',{headers:{\'x-zoebuild-edge-auth\':\'a\'.repeat(32),\'x-zoebuild-edge-ip\':\'192.0.2.1\',\'sec-fetch-dest\':\'document\',\'accept\':\'text/html\'},signal:signal()});assert.equal(progress.status,503);assert((await progress.text()).includes(\'max="100" value="45"\'));'
+            need(js.count('await check();for')==1,'INGRESS_PROGRESS_IMAGE_FIXTURE')
+            js=js.replace('await check();for','await check();'+fixture+'for',1)
+        subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m',*mounts,'--entrypoint','node',ref,'-e',js],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
     print('INGRESS_CANDIDATE_GATE=PASS',flush=True)
 
 def service_plan(c,m,name,work,media=False,policy=None):
@@ -791,11 +864,13 @@ def service_plan(c,m,name,work,media=False,policy=None):
                 key=media_config(read_media_secret(GEMINI_HOST,MEDIA_UID,'gemini'),'gemini')['apiKey']
                 need(len(configured)<=1 and (not configured or not configured[0] or configured[0]==key),'VIDEO_EXISTING_CREDENTIAL_CONFLICT')
         gated=name==INGRESS_NAME and mode=='candidate' and ingress_ref(policy)==im
-        if gated:ingress_enrollment(service,row)
+        if gated:
+            ingress_enrollment(service,row)
+            if ingress_progress_requested(policy):ingress_progress_host_ready()
         with_preview_budget=target=='runner' and mode=='candidate' and bool(preview_budget_environment(policy))
-        doc=ingress_overlay(im) if gated else media_overlay(target,im,policy) if with_media else preview_runner_overlay(im,policy) if with_preview_budget else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
+        doc=ingress_overlay(im,policy) if gated else media_overlay(target,im,policy) if with_media else preview_runner_overlay(im,policy) if with_preview_budget else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         resolved=compose_json(c,cmd+['-f',str(p)])
-        if gated:check_ingress_overlay(before,resolved,im)
+        if gated:check_ingress_overlay(before,resolved,im,policy)
         elif with_media:check_media_overlay(before,resolved,target,im,policy)
         elif with_preview_budget:check_preview_runner_overlay(before,resolved,im,policy)
         else:check_overlay(before,resolved,target,im)
@@ -1227,6 +1302,21 @@ def ingress_selftest():
         bad=copy.deepcopy(candidate);mutate(bad);reject(lambda:check_ingress_overlay(base,bad,ref))
     row={'Id':'signer-fixture','Image':'sha256:fixture','State':{'Running':True,'StartedAt':'fixture'},'RestartCount':0,'Config':{'Env':[INGRESS_FLAG+'=1']},'Mounts':[{'Type':'bind','Source':str(INGRESS_HOST),'Destination':INGRESS_TARGET,'RW':False}]}
     assert ingress_enrollment(candidate['services'][INGRESS_SERVICE],row)
+    progress_policy={**policy,'ingress_maintenance_progress':True}
+    assert runtime_policy(progress_policy)==progress_policy and ingress_overlay(ref,policy)['services'][INGRESS_SERVICE]['volumes']==[ingress_mount()]
+    reject(lambda:runtime_policy({'ingress_maintenance_progress':True}))
+    reject(lambda:runtime_policy({**policy,'ingress_maintenance_progress':False}))
+    projected=copy.deepcopy(candidate);projected['services'][INGRESS_SERVICE]['volumes'].append(shared_web_mount())
+    check_ingress_overlay(base,projected,ref,progress_policy)
+    reject(lambda:check_ingress_overlay(base,projected,ref,policy))
+    reject(lambda:check_ingress_overlay(base,candidate,ref,progress_policy))
+    assert ingress_overlay(ref,progress_policy)['services'][INGRESS_SERVICE]['volumes']==[ingress_mount(),shared_web_mount()]
+    live=copy.deepcopy(row);live['Mounts'].append({'Type':'bind','Source':str(SHARED_WEB_HOST),'Destination':SHARED_WEB_TARGET,'RW':False})
+    assert ingress_enrollment(projected['services'][INGRESS_SERVICE],live)
+    assert verify_ingress_progress_mount(live,True)
+    reject(lambda:verify_ingress_progress_mount(row,True))
+    live['Mounts'][-1]['RW']=True;reject(lambda:verify_ingress_progress_mount(live,True))
+    print('INGRESS_PROGRESS_MOUNT_SELF_TEST=PASS (opt-in policy and exact read-only mount)')
     assert not ingress_enrollment(base['services'][INGRESS_SERVICE],{'Config':{'Env':[]},'Mounts':[]})
     bad=copy.deepcopy(row);bad['Mounts'][0]['RW']=True;reject(lambda:ingress_enrolled(bad))
     bad=copy.deepcopy(row);bad['Config']['Env']=[];reject(lambda:ingress_enrolled(bad))
@@ -1305,6 +1395,31 @@ def ingress_status_selftest():
         with patch(__name__+'.ingress_probe',return_value={'status':'open','inFlight':1,'uncertain':True,'drained':False}),patch(__name__+'.ingress_socket_sample',return_value=sample),patch('time.sleep'):
             r=ingress_transport_diagnostics(c,{'container_id':row['Id'],'image_id':row['Image'],'restart_count':0})
             assert len(r['samples'])==3 and r['retirement_authorized'] is False and r['historical_outcome']=='unknown'
+    counters={'schema':1,'completed':7,'notDispatched':1,
+        'ambiguous':{k:{r:0 for r in INGRESS_COUNTER_REASONS} for k in INGRESS_COUNTER_SCOPES}}
+    counters['ambiguous']['build']['upstream-timeout']=2
+    result={'container_id':row['Id'],'image_id':row['Image'],'restart_count':0}
+    with patch('subprocess.check_output',return_value=json.dumps(counters)) as execute:
+        result2=ingress_request_counters(c,result)
+        assert result2['counters']==counters and result2['process_local'] is True and result2['retirement_authorized'] is False
+        assert execute.call_args.args[0]==['docker','exec',row['Id'],'node','-e',INGRESS_COUNTER_PROBE]
+        assert 'not-for-output' not in json.dumps(result2)
+    for mutate in (lambda v:v.update(schema=0),lambda v:v.update(completed=True),
+            lambda v:v.update(notDispatched=-1),lambda v:v.update(extra='secret'),
+            lambda v:v['ambiguous']['build'].update(rawUrl='secret'),
+            lambda v:v['ambiguous']['build'].update(unknown=9007199254740992),
+            lambda v:v['ambiguous'].pop('auth')):
+        bad=copy.deepcopy(counters);mutate(bad)
+        with patch('subprocess.check_output',return_value=json.dumps(bad)):
+            try:ingress_request_counters(c,result)
+            except RuntimeError:pass
+            else:raise AssertionError('INGRESS_COUNTER_BAD_SCHEMA_ACCEPTED')
+    drift=copy.deepcopy(row);drift['State']['StartedAt']='changed'
+    with patch.object(c,'inspect',side_effect=[row,drift]),patch('subprocess.check_output',return_value=json.dumps(counters)):
+        try:ingress_request_counters(c,result)
+        except RuntimeError as e:assert str(e)=='INGRESS_COUNTER_PROCESS_DRIFT'
+        else:raise AssertionError('INGRESS_COUNTER_PROCESS_DRIFT_ACCEPTED')
+    print('INGRESS_REQUEST_COUNTERS_SELF_TEST=PASS (exact schema, redaction, identity drift, read-only probe)')
     print('INGRESS_TRANSPORT_DIAGNOSTICS_SELF_TEST=PASS (owned socket counts, state classification, redaction, three samples; no host access)')
     print('INGRESS_STATUS_SELF_TEST=PASS (open, closed, uncertainty, legacy, drift, scope and redaction; mocked Docker)')
 

@@ -34,6 +34,7 @@
     "./ai-credits/provider-request": "./src/ai-credits/aiCreditProviderRequest.ts",
     "./billing/platformSubscriptionLifecycle": "./src/billing/platformSubscriptionLifecycle.ts",
     "./billing/platformPortalLifecycle": "./src/billing/platformPortalLifecycle.ts",
+    "./billing/platformProductCheckout": "./src/billing/platformProductCheckout.ts",
     "./billing/platformCheckoutReservation": "./src/billing/platformCheckoutReservation.ts",
     "./billing/platformBillingRequest": "./src/billing/platformBillingRequest.ts",
     "./billing/platformBuilderCommercialPolicy": "./src/billing/platformBuilderCommercialPolicy.ts",

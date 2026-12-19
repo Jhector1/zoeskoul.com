@@ -56,7 +56,8 @@ describe.runIf(process.env.ZOEBUILD_V1_FREE_CHECKOUT_ACCEPTANCE==="RECOVER_ONE_E
    expect(url.protocol).toBe("https:");expect(url.hostname).toBe("checkout.stripe.com");
    const after=await client.user.findUniqueOrThrow({where:{id:userId}});
    expect(after.stripeCustomerId).toBe(customerId);
-   expect(after.billingCheckoutAttemptId).toBe(REPLACEMENT_ATTEMPT);
+   expect(after.billingCheckoutAttemptId).toBeNull();
+   expect(await client.platformProductCheckoutReservation.findUnique({where:{userId_product_livemode:{userId,product:"builder_ai",livemode:false}}})).toMatchObject({attemptId:REPLACEMENT_ATTEMPT});
    expect(await client.aiCreditLedgerEntry.count({where:{userId}})).toBe(ledgerCount);
    expect(await client.aiCreditLot.count({where:{userId,kind:{not:"free_monthly"}}})).toBe(0);
    expect(await client.platformResourceAccount.findUniqueOrThrow({where:{userId_resource:{userId,resource:"build_managed_binary_bytes"}}})).toEqual(storage);
