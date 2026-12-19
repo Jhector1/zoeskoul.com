@@ -49,7 +49,20 @@ describe.runIf(enabled)("restricted renewal role on real disposable PostgreSQL",
    await admin.user.create({data:{id:owner,email:`${owner}@example.invalid`}});
    expect(await readBuilderPaidAccess({client:restricted,userId:owner,now})).toBeNull();
    expect(await readBuilderCapabilityRevision(restricted)).toEqual(await readBuilderCapabilityRevision(admin));
+   // Keep the composite primary-key field denied: the projection must not
+   // silently grow its privileges to satisfy Prisma's implicit selection.
+   await expect(restricted.$queryRaw`SELECT livemode FROM "PlatformProductCheckoutReservation" WHERE "userId"=${owner}`).rejects.toThrow();
    expect(await readBuilderFreeMonth({client:restricted,userId:owner,now})).toMatchObject({kind:"eligible"});
+   const reservation={userId:owner,provider:"stripe",providerAccountId:"acct_"+randomBytes(12).toString("hex"),reservedAt:now};
+   await admin.platformProductCheckoutReservation.create({data:{...reservation,product:"learning",livemode:true,attemptId:"learning-"+owner}});
+   expect(await readBuilderFreeMonth({client:restricted,userId:owner,now})).toMatchObject({kind:"eligible"});
+   for(const livemode of [false,true]){
+    await admin.platformProductCheckoutReservation.create({data:{...reservation,product:"builder_ai",livemode,attemptId:"builder-"+owner}});
+    await expect(readBuilderFreeMonth({client:restricted,userId:owner,now})).rejects.toThrow("V1_FREE_ELIGIBILITY_REQUIRED");
+    await admin.platformProductCheckoutReservation.delete({where:{userId_product_livemode:{userId:owner,product:"builder_ai",livemode}}});
+    expect(await readBuilderFreeMonth({client:restricted,userId:owner,now})).toMatchObject({kind:"eligible"});
+   }
+   await admin.platformProductCheckoutReservation.delete({where:{userId_product_livemode:{userId:owner,product:"learning",livemode:true}}});
    await fundBuilderFreeMonth({client:admin,userId:owner,now});
    expect(await readBuilderFreeMonth({client:restricted,userId:owner,now})).toMatchObject({kind:"active"});
    // Prove ACL enforcement independently of the role's default read-only mode.

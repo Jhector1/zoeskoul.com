@@ -825,7 +825,334 @@ def post_restore_selftest():
     print('POST_RESTORE_SELF_TEST=PASS positive=2 negative='+str(rejected)+' NO_HOST_ACCESS=YES')
 
 
+
+# The billing refresh has a different irreversible boundary from prewrite
+# recovery. This operation only diagnoses that exact committed checkpoint.
+BILLING_REFRESH_WEB_EVENTS=(
+    'maintenance-started','ingress-close-intent','ingress-drained','stop-intent','stopped',
+    'infra-phase-submit','infra-phase-verified','renewal-handoff-requested',
+    'renewal-refresh-acl-preflight-proved','renewal-refresh-stop-intent',
+    'renewal-refresh-predecessor-stopped','renewal-refresh-billing-acl-intent',
+    'renewal-refresh-billing-acl-committed')
+BILLING_REFRESH_INFRA_EVENTS=(
+    'old-runner-admission-close-intent','old-runner-admission-closed',
+    'old-runner-drain-verified','old-runner-stop-deferred-for-retained-renewal',
+    'renewal-handoff-infra-intent','renewal-paired-owner-switch-intent',
+    'renewal-paired-owner-selected','renewal-paired-owner-proved')
+
+
+def billing_refresh_history(v,role,doc,coverage):
+    need(role in ('web','infra') and v.get('schema')==1 and v.get('role')==role and v.get('status')=='blocked' and v.get('prior')=='new','BILLING_REFRESH_JOURNAL_STATE')
+    need(not any(k in v for k in ('checkpoint','containers','overlays','overlay_hashes','restored','restored_mode','shared_web_process')),'BILLING_REFRESH_LATER_MUTATION')
+    need(doc['component_selected'] is True and HEX.fullmatch(coverage),'BILLING_REFRESH_COMPONENT_SCOPE')
+    base=doc['baseline'];events=v['events'];names=tuple(e['event'] for e in events)
+    if role=='infra':
+        expected=BILLING_REFRESH_INFRA_EVENTS
+        if 'preview-drain-progress' in names:expected=expected[:2]+('preview-drain-progress',)+expected[2:]
+        need(names==expected and v['phase']=='fence' and v['error']=='ROUTINE_RENEWAL_HANDOFF_REVIEW' and v.get('renewal_handoff')=={'phase':'running'} and doc['evidence'].get('renewal_retained_infra') is True,'BILLING_REFRESH_INFRA_HISTORY')
+        ident=base['zoebuild-runner-runner-1']['id'];path='/var/lib/zoebuild-deploy/runner-admission'
+        e={x['event']:x['details'] for x in events}
+        need(e[expected[0]]=={'id':ident,'path':path,'marker':{'uid':0,'gid':0,'mode':292}} and e[expected[1]]=={'id':ident,'path':path} and e['old-runner-drain-verified']=={'id':ident,'zero_samples':3} and e['old-runner-stop-deferred-for-retained-renewal']=={'id':ident} and e['renewal-handoff-infra-intent']=={},'BILLING_REFRESH_INFRA_EVIDENCE')
+        if 'preview-drain-progress' in e:need(e['preview-drain-progress']=={'remaining':0,'state':'drained'},'BILLING_REFRESH_DRAIN')
+        need(e['renewal-paired-owner-switch-intent']=={'before':'independent','after':'worker','coverage':coverage} and e['renewal-paired-owner-proved']=={'owner':'worker','coverage':coverage},'BILLING_REFRESH_OWNER_EVIDENCE')
+        selected=e['renewal-paired-owner-selected'];need(set(selected)=={'owner','switched_at_ms'} and selected['owner']=='worker' and type(selected['switched_at_ms']) is int and selected['switched_at_ms']>0,'BILLING_REFRESH_OWNER_SELECTED')
+        return
+    need(names==BILLING_REFRESH_WEB_EVENTS and v['phase']=='deploy' and v['error']=='RENEWAL_PEER_CLOSED' and 'renewal_handoff' not in v and doc['evidence'].get('ingress_enrolled') is True,'BILLING_REFRESH_WEB_HISTORY')
+    b=base['zoebuild-web-zoebuild-1'];signer=base['zoebuild-web-zoebuild-ingress-signer-1'];prior=doc['evidence']['renewal_retained_web']
+    need([e['details'] for e in events[:4]]==[{}, {'previously_closed':False},{'id':signer['id']},{'name':'zoebuild-web-zoebuild-1','id':b['id'],'restart_policy':b['restart_policy']}],'BILLING_REFRESH_WEB_EVIDENCE')
+    stop=events[4]['details'];need(set(stop)=={'name','id','exit_code'} and stop['name']=='zoebuild-web-zoebuild-1' and stop['id']==b['id'] and type(stop['exit_code']) is int,'BILLING_REFRESH_WEB_STOP')
+    need([e['details'] for e in events[5:11]]==[{'phase':'fence'},{'phase':'fence'},{'coverage':coverage},{},{'container':prior['container']},{'container':prior['container']}],'BILLING_REFRESH_WEB_PREFIX')
+    contract=events[11]['details'];need(set(contract)=={'before_sha256','after_sha256'} and all(HEX.fullmatch(x) for x in contract.values()) and contract['before_sha256']!=contract['after_sha256'] and events[12]['details']=={},'BILLING_REFRESH_ACL_RECEIPT')
+
+
+def billing_projection_diagnostic(stdout,stderr,returncode):
+    # Do not print arbitrary stderr, Prisma query text, stack traces, paths,
+    # environment values, module names, or raw projection/customer records.
+    markers=('WORKER_NODE_MODULE_HOOKS','WORKER_PRODUCTION_DATABASE_CONFIGURATION',
+             'WORKER_TYPESCRIPT_RUNTIME','HOSTED_RENEWAL_RESTRICTED_ROLE',
+             'HOSTED_RENEWAL_PROJECTION_CHECK')
+    phases=('runtime','env','server-marker','typescript-runtime','hosted-grants')
+    codes=('HOSTED_RENEWAL_PRIVILEGES_DENIED','ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND',
+           'ERR_PACKAGE_PATH_NOT_EXPORTED','ERR_REQUIRE_ESM')
+    lines=stderr.decode('utf-8','replace').splitlines()
+    phase=[x for x in phases if 'WORKER_RUNTIME_IMPORT_GATE=FAIL PHASE='+x in lines]
+    code=[x for x in codes if 'WORKER_ERROR_CODE='+x in lines]
+    code.extend(x[18:] for x in lines if re.fullmatch(r'WORKER_ERROR_CODE=P[0-9]{4}',x))
+    # A PostgreSQL/Prisma code is a finite-shape label, never a message.
+    return {'returncode':returncode,'phase':phase[0] if len(phase)==1 else 'unknown',
+            'codes':sorted(set(code)),'passed':[x for x in markers if x+'=PASS' in stdout.decode('utf-8','replace').splitlines()]}
+
+
+
+# Execute the candidate's actual exported read functions, in the same
+# isolated restricted-role container. No customer identifiers or raw
+# errors are returned to the operator.
+BILLING_DETAIL_JS=r'''
+const {createRequire,registerHooks}=require('node:module');
+const {resolve}=require('node:path');
+const {pathToFileURL}=require('node:url');
+const app=process.cwd();
+const load=createRequire(resolve(app,'package.json'));
+const dbRequire=createRequire(resolve(app,'../../packages/db/package.json'));
+const stages=[];
+const roles=['config','identity','privileges','owner_lookup','paid_access','capability_policy','free_month','feature_publish','feature_database','feature_custom_domain','runtime_scopes','runtime_projection','route_projection'];
+const freeSteps=['free_user','free_reservation','free_subscription_guard','free_wallet','free_funding_guard','free_account','free_storage_guard','free_lot','free_count','free_commercial_policy','free_purchased','free_month_traced','free_month_explicit_reservation'];
+roles.push(...freeSteps);
+const labels=['HOSTED_RENEWAL_POLICY_UNAVAILABLE','HOSTED_RENEWAL_PRIVILEGES_DENIED','WORKER_RUNTIME_ASSERTION_FAILED','HOSTED_RUNTIME_GRANT_DENIED','HOSTED_ROUTE_GRANT_DENIED','V1_FREE_ELIGIBILITY_REQUIRED','V1_FREE_FUNDING_CONFLICT','V1_FREE_STORAGE_CONFLICT'];
+const safe=(e)=>{
+ const codes=[e?.code,e?.meta?.code,e?.meta?.driverAdapterError?.cause?.originalCode,e?.cause?.code].filter(x=>typeof x==='string'&&(/^(?:P[0-9]{4}|[0-9A-Z]{5})$/.test(x)||labels.includes(x)));
+ const msgs=[e?.message,e?.meta?.message,e?.meta?.driverAdapterError?.cause?.originalMessage,e?.cause?.message].filter(x=>typeof x==='string');
+ const categories=['permission denied','read-only transaction','does not exist','function','timeout','connection','invalid input','transaction'].filter(x=>msgs.some(m=>m.toLowerCase().includes(x)));
+ const known=labels.filter(x=>msgs.some(m=>m===x));
+ return {codes:[...new Set([...codes,...known])],categories};
+};
+async function step(stage,fn){
+ if(!roles.includes(stage))throw Error('unexpected stage');
+ try{const v=await fn();stages.push({stage,status:'pass'});return {ok:true,v};}
+ catch(e){stages.push({stage,status:'fail',...safe(e)});return {ok:false};}
+}
+function ensure(ok){if(!ok)throw Error('WORKER_RUNTIME_ASSERTION_FAILED');}
+// Expose only the exact read operations that the accepted free-month
+// function uses. No writes, no generic Prisma passthrough and no raw
+// argument values in output. A second transaction can use an explicit
+// two-column reservation read to test the suspected implicit PK selection.
+function freeReadClient(db,explicitReservation){
+ function traced(stage,fn){
+  return async (...args)=>{
+   const result=await step(stage,()=>fn(...args));
+   if(!result.ok)throw Error('FREE_READ_STAGE_FAILED');
+   return result.v;
+  };
+ }
+ return {$transaction:(fn,options)=>db.$transaction(tx=>{
+  const delegate=(name,methods)=>Object.fromEntries(Object.entries(methods).map(([method,stage])=>[method,traced(stage,(...args)=>tx[name][method](...args))]));
+  const reservation=delegate('platformProductCheckoutReservation',{findMany:'free_reservation'});
+  if(explicitReservation)reservation.findMany=traced('free_reservation',async args=>{
+    ensure(args&&Object.keys(args).sort().join(',')==='select,where'&&Object.keys(args.where).sort().join(',')==='product,userId'&&typeof args.where.userId==='string'&&args.where.product==='builder_ai'&&Object.keys(args.select).sort().join(',')==='attemptId,reservedAt'&&args.select.attemptId===true&&args.select.reservedAt===true);
+    return tx.$queryRawUnsafe('SELECT "attemptId","reservedAt" FROM "PlatformProductCheckoutReservation" WHERE "userId"=$1 AND product=$2',args.where.userId,args.where.product);
+  });
+  // Tagged SQL is classified by its reviewed static FROM clauses;
+  // parameters (customer IDs, dates and values) are never inspected.
+  const raw=async (...args)=>{
+   const text=Array.isArray(args[0])?args[0].join('?'):'';
+   let label;
+   if(text.includes('FROM "Subscription" s WHERE'))label='free_subscription_guard';
+   else if(text.includes('FROM "AiCreditLot" l WHERE'))label='free_funding_guard';
+   else if(text.includes('FROM "PlatformResourceGrant" g WHERE'))label='free_storage_guard';
+   else if(text.includes('FROM "PlatformCapabilityPolicyHead" h'))label='free_commercial_policy';
+   else throw Error('unreviewed free-month read');
+   return traced(label,(...values)=>tx.$queryRaw(...values))(...args);
+  };
+  return fn({
+   user:delegate('user',{findUnique:'free_user'}),
+   platformProductCheckoutReservation:reservation,
+   aiCreditWallet:delegate('aiCreditWallet',{findUnique:'free_wallet'}),
+   platformResourceAccount:delegate('platformResourceAccount',{findUnique:'free_account'}),
+   aiCreditLot:delegate('aiCreditLot',{findUnique:'free_lot',count:'free_count',aggregate:'free_purchased'}),
+   $queryRaw:raw
+  });
+ },options)};
+}
+
+async function run(){
+ const marker=load.resolve('next/dist/compiled/server-only/empty.js');
+ registerHooks({resolve(specifier,context,nextResolve){return specifier==='server-only'?{url:pathToFileURL(marker).href,shortCircuit:true}:nextResolve(specifier,context);}});
+ const tsconfig=resolve(app,'tsconfig.json');
+ dbRequire('tsx/cjs/api').register({tsconfig});
+ (await import(pathToFileURL(dbRequire.resolve('tsx/esm/api')).href)).register({tsconfig});
+ globalThis.fetch=async()=>{throw Error('HOSTED_RENEWAL_HTTP_FORBIDDEN');};
+ const {resolveWorkerPlatformIdentity,verifyWorkerPlatformObservation}=load('./scripts/zoebuild-worker-platform-identity.cjs');
+ const config=await step('config',async()=>{ensure(load('./src/lib/build/hostedProductionPolicy.ts').productionHostedConfig(process.env));return resolveWorkerPlatformIdentity(process.env,{renewalOnly:true});});
+ if(!config.ok)return;
+ const db=load('@zoeskoul/db').getPrismaClient();
+ try{
+ const identity=await step('identity',async()=>{
+  const {rows,productionRows}=await db.$transaction(async tx=>{
+    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+    const rows=await tx.$queryRawUnsafe("SELECT current_database() AS db,current_setting('transaction_read_only') AS ro,to_regclass('public.\"BuildRun\"') IS NOT NULL AS journal,to_regclass('public.\"ZoeBuildAgentCheckpoint\"') IS NOT NULL AS checkpoint,(to_regclass('public.\"ZoeBuildGenerationSessionAuthority\"') IS NOT NULL AND to_regclass('public.\"ZoeBuildGenerationAccountAuthority\"') IS NOT NULL) AS authority,to_regclass('public.\"ZoeBuildCandidateCommerceGrant\"') IS NOT NULL AS commerce_authority");
+    const productionRows=await tx.$queryRawUnsafe("SELECT current_user::text AS role,current_schema()::text AS schema,inet_server_port()::integer AS port,current_setting('server_version_num')::integer AS version,NOT pg_is_in_recovery() AS primary,(SELECT system_identifier::text FROM pg_control_system()) AS system_id");
+    return {rows,productionRows};
+  },{timeout:15000});
+  verifyWorkerPlatformObservation(config.v,rows,productionRows);
+ });
+ if(!identity.ok)return;
+ const privileges=await step('privileges',()=>load('./scripts/zoebuild-hosted-renewal-privileges.cjs').verifyHostedRenewalPrivileges(db,{customDomainsEnabled:process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==='1',seoEnabled:process.env.ZOEBUILD_HOSTED_SEO_ENABLED==='1'}));
+ if(!privileges.ok)return;
+ process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS='1';
+ const ids=JSON.parse(process.argv[1]);ensure(Array.isArray(ids)&&ids.length>0&&ids.length<=16&&ids.every(x=>typeof x==='string'&&/^[A-Za-z0-9_-]{4,128}$/.test(x)));
+ const owners=await step('owner_lookup',async()=>{
+  const result=[];
+  for(const id of ids){const rows=await db.$queryRawUnsafe('SELECT c."ownerId" FROM "BuildProject" p JOIN "CodeProject" c ON c.id=p."codeProjectId" WHERE p.id=$1',id);ensure(rows.length===1&&typeof rows[0].ownerId==='string');result.push(rows[0].ownerId);}
+  return [...new Set(result)];
+ });
+ if(!owners.ok)return;
+ for(const userId of owners.v){
+   const paid=await step('paid_access',()=>load('@zoeskoul/platform-server/billing/platformBuilderPaidAccess').readBuilderPaidAccess({client:db,userId}));
+   await step('capability_policy',()=>load('@zoeskoul/platform-server/billing/platformCapabilityPolicy').readBuilderCapabilityRevision(db));
+   if(paid.ok&&!paid.v){
+     const read=load('@zoeskoul/platform-server/ai-credits/ledger').readBuilderFreeMonth;
+     const free=await step('free_month',()=>read({client:db,userId}));
+     if(!free.ok){
+       const start=stages.length;
+       await step('free_month_traced',()=>read({client:freeReadClient(db,false),userId}));
+       if(stages.slice(start).some(x=>x.stage==='free_reservation'&&x.status==='fail'&&x.codes?.includes('42501')))
+         await step('free_month_explicit_reservation',()=>read({client:freeReadClient(db,true),userId}));
+     }
+   }
+   for(const feature of ['publish','database','custom_domain'])await step('feature_'+feature,async()=>{
+      const d=await load('./src/lib/billing/v1FeatureAccess.ts').checkV1Feature(userId,feature);
+      if(d?.status===503)throw Error('HOSTED_RENEWAL_POLICY_UNAVAILABLE');
+   });
+ }
+ const runtime=load('./src/lib/build/hostedProductionRuntimeGrant.ts');
+ const scopes=await step('runtime_scopes',()=>runtime.readHostedRuntimeGrantScopes(db));
+ if(scopes.ok)await step('runtime_projection',()=>Promise.all(scopes.v.map(x=>runtime.projectHostedProductionRuntimeGrant(db,x))));
+ await step('route_projection',()=>load('./src/lib/build/hostedProductionRouteGrant.ts').projectHostedProductionRouteGrants(db,process.env));
+ }finally{await db.$disconnect();}
+}
+run().catch(()=>{process.exitCode=1;}).finally(()=>console.log('BILLING_DETAIL='+JSON.stringify(stages)));
+'''
+
+BILLING_DETAIL_STAGES=frozenset(('config','identity','privileges','owner_lookup','paid_access','capability_policy','free_month','feature_publish','feature_database','feature_custom_domain','runtime_scopes','runtime_projection','route_projection'))|frozenset(('free_user','free_reservation','free_subscription_guard','free_wallet','free_funding_guard','free_account','free_storage_guard','free_lot','free_count','free_commercial_policy','free_purchased','free_month_traced','free_month_explicit_reservation'))
+BILLING_DETAIL_CODES=frozenset(('HOSTED_RENEWAL_POLICY_UNAVAILABLE','HOSTED_RENEWAL_PRIVILEGES_DENIED','WORKER_RUNTIME_ASSERTION_FAILED','HOSTED_RUNTIME_GRANT_DENIED','HOSTED_ROUTE_GRANT_DENIED','V1_FREE_ELIGIBILITY_REQUIRED','V1_FREE_FUNDING_CONFLICT','V1_FREE_STORAGE_CONFLICT'))
+BILLING_DETAIL_CATEGORIES=frozenset(('permission denied','read-only transaction','does not exist','function','timeout','connection','invalid input','transaction'))
+
+def billing_detail_result(raw):
+    lines=[x[15:] for x in raw.decode('utf-8','replace').splitlines() if x.startswith('BILLING_DETAIL=')]
+    need(len(lines)==1,'BILLING_DETAIL_RECEIPT')
+    rows=json.loads(lines[0]);need(isinstance(rows,list) and len(rows)<=500,'BILLING_DETAIL_COUNT')
+    for r in rows:
+        need(isinstance(r,dict) and r.get('stage') in BILLING_DETAIL_STAGES and r.get('status') in ('pass','fail'),'BILLING_DETAIL_STAGE')
+        if r['status']=='pass':need(set(r)=={'stage','status'},'BILLING_DETAIL_PASS_SHAPE')
+        else:
+            need(set(r)=={'stage','status','codes','categories'} and isinstance(r['codes'],list) and isinstance(r['categories'],list) and len(r['codes'])<=12 and len(r['categories'])<=8,'BILLING_DETAIL_FAILURE_SHAPE')
+            need(all(isinstance(x,str) and (x in BILLING_DETAIL_CODES or re.fullmatch(r'(?:P[0-9]{4}|[0-9A-Z]{5})',x)) for x in r['codes']) and all(isinstance(x,str) and x in BILLING_DETAIL_CATEGORIES for x in r['categories']),'BILLING_DETAIL_REDACTION')
+    return rows
+
+def billing_refresh_review_remote(role,rid,tool,expected_coverage=''):
+    import subprocess
+    need(role in ('infra','web') and (role=='infra' and not expected_coverage or role=='web' and HEX.fullmatch(expected_coverage)),'BILLING_REFRESH_REVIEW_ARGS')
+    need(os.geteuid()==0,'BILLING_REFRESH_ROOT');os.umask(0o077)
+    code=bound_package(rid,tool);sys.path.insert(0,str(code))
+    import application_update_activation as tx, renewal_coordinator as renewal
+    import renewal_enrollment as enrollment, renewal_web_proof as web, renewal_owner_transition as owner
+    d,m,cfg,pins,actual,scope,doc=tx.routine_context()
+    need(actual==role and scope['run_id']==rid and renewal.billing_upgrade(cfg) and renewal.paired_policy(cfg) and renewal.refresh_policy(cfg) and cfg.get('runner') and not cfg.get('migration_plan') and not cfg.get('hosting_plan'),'BILLING_REFRESH_BOUND_SCOPE')
+    engine,c,co,admission,a,app=tx.routine_modules()
+    tx.safe(engine.BASE/'deployment.lock');fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        tx.routine_assert_no_other(engine,d);tx.routine_require_approval(d,scope,cfg)
+        v=tx.routine_state(d,scope,role)
+        active=doc['evidence']['retained_hosting']['active'] if role=='infra' else tx.retained_active(doc['evidence']['retained_publications'])
+        coverage=owner.route_coverage(active)
+        billing_refresh_history(v,role,doc,coverage)
+        phases=('fence','replace','open','restore','restore-open') if role=='infra' else ('deploy','rollback')
+        need(not any(co.unit_active(tx.routine_unit(scope,role,p)) for p in phases),'BILLING_REFRESH_UNIT_ACTIVE')
+        new=tx.routine_current(d,m,cfg,pins,role,scope,doc);tx.routine_plan_files(c,co,doc)
+        if role=='infra':
+            tx.routine_retained(c,doc)
+            row=tx.routine_row(c,co,doc,co.RUNNER)
+            need(admission.old_path(row)==admission.HOST and not admission.check_dir(admission.HOST) and admission.old_snapshot(c,row,False),'BILLING_REFRESH_RUNNER_FENCE')
+            renewal.existing_infra(c,new,cfg,doc['evidence']['retained_hosting'],owner_mode=b'worker\n')
+            need(tx.routine_state(d,scope,role)==v,'BILLING_REFRESH_JOURNAL_DRIFT')
+            print('BILLING_REFRESH_INFRA_REVIEW='+json.dumps({'coverage':coverage,'owner':'worker','runner_admission':'closed'},sort_keys=True),flush=True)
+            return
+        need(coverage==expected_coverage,'BILLING_REFRESH_CROSS_HOST_COVERAGE')
+        prior=doc['evidence']['renewal_retained_web'];renewal.check_retained_web_receipt(prior)
+        need(renewal.replacement_mode(cfg,prior)=='paired-refresh','BILLING_REFRESH_POLICY')
+        identity=renewal.worker_identity(doc);cluster=m['PLATFORM_SYSTEM_ID']
+        signer=doc['baseline'][co.SIGNER];gate=tuple(signer[k] for k in ('id','image_id','started_at','restart_count'))
+        def fence():
+            tx.routine_retained(c,doc,(co.WEB,web.SERVICE))
+            row=tx.routine_row(c,co,doc,co.WEB);b=doc['baseline'][co.WEB];st=row['State']
+            need(co.stopped(row) and st['StartedAt']==b['started_at'] and st['ExitCode']==v['events'][4]['details']['exit_code'] and row['RestartCount']==b['restart_count'],'BILLING_REFRESH_EDITOR_FENCE')
+            probe=a.ingress_probe(c,gate);need(probe['status']=='closed' and probe['drained'],'BILLING_REFRESH_INGRESS_FENCE')
+            stopped=enrollment.inspect('container',web.SERVICE);st=stopped['State']
+            need(web.identity(stopped)==prior['container'] and not st['Running'] and st['Status']=='exited' and st['ExitCode']==0 and not st.get('OOMKilled') and stopped['HostConfig']['RestartPolicy']['Name'] in ('','no'),'BILLING_REFRESH_STANDBY_FENCE')
+            web.original_worker(identity);renewal.worker_protocol(new,identity,'worker')
+            need(tx.routine_state(d,scope,role)==v,'BILLING_REFRESH_JOURNAL_DRIFT')
+        fence()
+        before,after=renewal.refresh_contract(prior,cfg)
+        receipt=v['events'][11]['details'];need(receipt=={'before_sha256':tx.sha(tx.canonical(before)),'after_sha256':tx.sha(tx.canonical(after))},'BILLING_REFRESH_CONTRACT_RECEIPT_DRIFT')
+        old_acl=enrollment.psql(retained_review_acl_sql(before,enrollment.ROLE,enrollment.FLAGS))
+        new_acl=enrollment.psql(retained_review_acl_sql(after,enrollment.ROLE,enrollment.FLAGS))
+        need(old_acl=='f' and new_acl=='t','BILLING_REFRESH_COMMITTED_ACL_DRIFT')
+        print('BILLING_REFRESH_COMMITTED_ACL=PASS',flush=True)
+        env=enrollment.env_from_worker(web.original_worker(identity),cluster)
+        path=enrollment.ROOT/'application.env';raw=enrollment.read_private(path);enrollment.load_password(raw,env)
+        command=enrollment.isolated_candidate_command()+['--network','zoeskoul_db_private','--env-file',str(path),cfg['app'],'scripts/zoebuild-generation-worker.cjs','--hosted-grants-check']
+        try:
+            result=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+            diagnostic=billing_projection_diagnostic(result.stdout,result.stderr,result.returncode)
+            if result.returncode==0:
+                try:enrollment.projection(result.stdout.decode(),len(active),coverage);diagnostic['coverage']='match'
+                except Exception:diagnostic['coverage']='mismatch'
+        except subprocess.TimeoutExpired:
+            diagnostic={'returncode':None,'phase':'timeout','codes':[],'passed':[]}
+        need(enrollment.read_private(path)==raw,'BILLING_REFRESH_CREDENTIAL_DRIFT')
+        fence()
+        print('BILLING_REFRESH_PROJECTION_DIAGNOSTIC='+json.dumps(diagnostic,sort_keys=True),flush=True)
+        if diagnostic['returncode']!=0:
+            fence()
+            deep=enrollment.isolated_candidate_command()+['--network','zoeskoul_db_private','--env-file',str(path),cfg['app'],'-e',BILLING_DETAIL_JS,json.dumps(sorted(active))]
+            try:
+                result=subprocess.run(deep,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120)
+                detail={'returncode':result.returncode,'stages':billing_detail_result(result.stdout)}
+            except subprocess.TimeoutExpired:
+                detail={'returncode':None,'stages':[],'timeout':True}
+            need(enrollment.read_private(path)==raw,'BILLING_REFRESH_CREDENTIAL_DRIFT');fence()
+            print('BILLING_REFRESH_DETAILED_DIAGNOSTIC='+json.dumps(detail,sort_keys=True),flush=True)
+        print('BILLING_REFRESH_REVIEW=COMPLETE NO_ACL_WRITES=YES NO_OWNER_WRITES=YES NO_SERVICE_REPLACEMENT=YES',flush=True)
+    finally:os.close(fd)
+
+
+def billing_refresh_review_local(argv):
+    p=argparse.ArgumentParser();p.add_argument('manifest',type=P);p.add_argument('--run-id',required=True);p.add_argument('--coordinator-sha',required=True);n=p.parse_args(argv)
+    need(HEX.fullmatch(n.run_id) and HEX.fullmatch(n.coordinator_sha),'BILLING_REFRESH_REVIEW_PIN')
+    import deploy
+    m=deploy.manifest(n.manifest.resolve());source=P(__file__).read_text()
+    def command(role,*extra):return 'sudo '+shlex.join(['/usr/bin/python3','-I','-B','-c',source,'--billing-refresh-review-remote',role,n.run_id,n.coordinator_sha,*extra])
+    raw=deploy.status_ssh(m,'infra',command('infra'),capture=True)
+    rows=[json.loads(x.split('=',1)[1]) for x in raw.decode().splitlines() if x.startswith('BILLING_REFRESH_INFRA_REVIEW=')]
+    need(len(rows)==1 and set(rows[0])=={'coverage','owner','runner_admission'} and HEX.fullmatch(rows[0]['coverage']) and rows[0]['owner']=='worker' and rows[0]['runner_admission']=='closed','BILLING_REFRESH_INFRA_RECEIPT')
+    deploy.status_ssh(m,'web',command('web',rows[0]['coverage']))
+
+
+def billing_refresh_review_selftest():
+    import copy
+    def ev(n,d):return {'event':n,'details':d,'time':'fixture'}
+    cov='a'*64;runner='1'*64;editor='2'*64;signer='3'*64;prior={'container':{'id':'4'*64}}
+    policy={'Name':'unless-stopped','MaximumRetryCount':0}
+    doc={'component_selected':True,'baseline':{'zoebuild-runner-runner-1':{'id':runner},'zoebuild-web-zoebuild-1':{'id':editor,'restart_policy':policy},'zoebuild-web-zoebuild-ingress-signer-1':{'id':signer}},'evidence':{'renewal_retained_infra':True,'ingress_enrolled':True,'renewal_retained_web':prior}}
+    path='/var/lib/zoebuild-deploy/runner-admission'
+    infra=[{'id':runner,'path':path,'marker':{'uid':0,'gid':0,'mode':292}},{'id':runner,'path':path},{'id':runner,'zero_samples':3},{'id':runner},{},{'before':'independent','after':'worker','coverage':cov},{'owner':'worker','switched_at_ms':1},{'owner':'worker','coverage':cov}]
+    web=[{}, {'previously_closed':False},{'id':signer},{'name':'zoebuild-web-zoebuild-1','id':editor,'restart_policy':policy},{'name':'zoebuild-web-zoebuild-1','id':editor,'exit_code':1},{'phase':'fence'},{'phase':'fence'},{'coverage':cov},{},{'container':prior['container']},{'container':prior['container']},{'before_sha256':'b'*64,'after_sha256':'c'*64},{}]
+    rejects=0
+    for role,names,details,error,phase in [('infra',BILLING_REFRESH_INFRA_EVENTS,infra,'ROUTINE_RENEWAL_HANDOFF_REVIEW','fence'),('web',BILLING_REFRESH_WEB_EVENTS,web,'RENEWAL_PEER_CLOSED','deploy')]:
+        v={'schema':1,'role':role,'status':'blocked','prior':'new','phase':phase,'error':error,'events':[ev(n,d) for n,d in zip(names,details)]}
+        if role=='infra':v['renewal_handoff']={'phase':'running'}
+        billing_refresh_history(v,role,doc,cov)
+        for edit in (lambda z:z.update(status='running'),lambda z:z['events'].pop(),lambda z:z['events'].append(ev('unreviewed',{})),lambda z:z.update(checkpoint={}),lambda z:z['events'][-1]['details'].update(unreviewed=True)):
+            bad=copy.deepcopy(v);edit(bad)
+            try:billing_refresh_history(bad,role,doc,cov)
+            except RuntimeError:rejects+=1
+            else:raise AssertionError('accepted altered checkpoint')
+    redacted=billing_projection_diagnostic(b'WORKER_TYPESCRIPT_RUNTIME=PASS\nsecret\n',b'WORKER_RUNTIME_IMPORT_GATE=FAIL PHASE=hosted-grants\nWORKER_ERROR_CODE=P2010\nsecret password\n',1)
+    need(redacted=={'returncode':1,'phase':'hosted-grants','codes':['P2010'],'passed':['WORKER_TYPESCRIPT_RUNTIME']},'BILLING_REFRESH_DIAGNOSTIC_REDACTION')
+    need(billing_detail_result(b'BILLING_DETAIL=[{"stage":"identity","status":"pass"}]')==[{'stage':'identity','status':'pass'}],'BILLING_DETAIL_TEST')
+    try:billing_detail_result(b'BILLING_DETAIL=[{"stage":"identity","status":"fail","codes":["secret password"],"categories":[]}]')
+    except RuntimeError:pass
+    else:raise AssertionError('accepted unreviewed diagnostic')
+    print('BILLING_REFRESH_REVIEW_SELF_TEST=PASS positive=3 negative='+str(rejects+1)+' redaction=2 NO_HOST_ACCESS=YES')
+
 def main():
+    if sys.argv[1:]==['--billing-refresh-review-self-test']:billing_refresh_review_selftest();return
+    if sys.argv[1:2]==['--billing-refresh-review']:billing_refresh_review_local(sys.argv[2:]);return
+    if len(sys.argv) in (5,6) and sys.argv[1]=='--billing-refresh-review-remote':
+        try:billing_refresh_review_remote(*sys.argv[2:])
+        except Exception as exc:
+            print('BILLING_REFRESH_REVIEW_BLOCKED='+retained_review_error(exc),flush=True);sys.exit(1)
+        return
     if sys.argv[1:]==['--post-restore-self-test']:post_restore_selftest();return
     if sys.argv[1:2]==['--post-restore-reconcile']:post_restore_local(sys.argv[2:]);return
     if len(sys.argv)==7 and sys.argv[1]=='--post-restore-remote':

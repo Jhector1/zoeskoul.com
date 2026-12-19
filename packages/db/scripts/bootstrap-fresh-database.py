@@ -167,6 +167,27 @@ MANIFEST = {
     '20261212230000_zoebuild_preview_origin_resource/migration.sql': 'b26396f71c92fa573b526fa3bf4bfc755c175b7bb9a55858cff84bf83c625d90',
     '20261212231000_zoebuild_fly_origin_retirement_guard/migration.sql': 'bc3fa5f21e51436a9112ea66bebaa5dc2d4b11ef34ac4a2b1f0374654e942c0e',
     '20261213030000_zoebuild_fly_retirement_completion/migration.sql': 'ac751faf5b66ff84b716800c5fd67a37f17ebe00872f1aa62269a5e44f7bc2f5',
+    '20261213130000_zoebuild_initial_verification_journal/migration.sql': '23362d1c00471bd9a5e3f871e8ab08a30429451642374f1b5c48dd47024fb7c4',
+    '20261214060000_zoebuild_project_file_original_name/migration.sql': '21fe3f5419e51e3960b76881ad400214ab508baf9ebfe2c8eb4c79a2395be434',
+    '20261214063000_zoebuild_project_file_organization/migration.sql': '635f9f1acf980754727e26d3420a8094cf58ce72cda267f3d81b2a9d9cfb9f60',
+    '20261214070000_zoebuild_project_file_trash/migration.sql': 'bcf0aa189da6b5e92c188d14d2293ead6c1fd82f20c3e315083d42df6f61847c',
+    '20261214173000_zoebuild_original_media_bigint/migration.sql': '1d2ccffb6421427614cc86e6b10cde97d3339f9f0b3c6ee2b06843e452db5181',
+    '20261214180000_zoebuild_multipart_upload_journal/migration.sql': 'c94a94889eef382d6464af0cdf7cd58ee005195764f341f84c516ebcc78bd956',
+    '20261214190000_zoebuild_multipart_cancel_and_reject/migration.sql': 'd156001b235b5fd4cd87feee96edaafc1f5aba346cdeaded3c5af45f580bd85c',
+    '20261214200000_zoebuild_original_purge_fence/migration.sql': 'cff9979130b1cb3172c97945c4ef52f4ecb3c938db77602ad931ccc226588a51',
+    '20261214210000_zoebuild_free_platform_publish/migration.sql': '244aaf512759088f96de8b4e6bc55898216b79ce87105db7f2b327277da2abf6',
+    '20261214220000_zoebuild_v1_database_access/migration.sql': 'f4e03ab63929c9cf1ca808669e4783bdbab326ec12dc7616a052f2cf6a631352',
+    '20261214230000_zoebuild_commercial_policy/migration.sql': '69be8b0d91329c2393a853f0f0f19c699303e57491e096a2e19bdfe39f88317e',
+    '20261215010000_zoebuild_custom_domain_lifecycle/migration.sql': '2e71c4435a284e81583dfa4e11eae7f1bc3d1eb31132bf511da466467577bc49',
+    '20261215020000_zoebuild_publication_supersession/migration.sql': '2e25c31f4a77ebeaadaf7747fdea3624fe549f17a0ac9cc6f080342f2b74954f',
+    '20261215030000_zoebuild_folder_trash/migration.sql': '5cea21aa34156d48a78e198ff875bdd5388516468b518ff14d4013db4dec9c18',
+    '20261215150000_zoebuild_custom_domain_pairs/migration.sql': '75919f60107df5f3758b86d6004805c101d6d333085a7d33ab482da86514a06e',
+    '20261216134500_zoebuild_production_record_insert_receipt/migration.sql': '91c71ba7ea112a4efc024c7fcc86082614a85d85bffdbc3fd78945b360b30ef0',
+    '20261216141000_zoebuild_production_record_rollback_outcome/migration.sql': 'be0ee16c89610b0e19b746dd79f63d46e3c8b1f68a82950189f2ac2b67b738d2',
+    '20261216142500_zoebuild_production_record_transaction_proof/migration.sql': '926aa534e52b943f0db3d45f514a69eea655144287cc934aa3b7f5ed2b925d78',
+    '20261216150000_zoebuild_native_seo_settings/migration.sql': '3a2fccded8d4d230a83974ccc86875dda940686d59d4db88fc9ebceb5c73abb2',
+    '20261218110000_reviewed_legacy_subscription_history/migration.sql': '4d5f976af8218ef0132c2a9eea4d191371ec9d775e4483c067dfbe471914d359',
+    '20261218233000_product_billing_identity/migration.sql': '13179eae627ccdec3d7814422867f3aeefcc64f48c4baf52b6a7c365022e7180',
     'migration_lock.toml': '99836963713b4f5b269ad49af0ed3d7b0b2e336115c2f92dc9ac683d139d0900',
 }
 FAILED='20260724045456_production_hardeing'
@@ -181,7 +202,7 @@ def need(ok,msg):
     if not ok: raise RuntimeError(msg)
 def digest(raw): return hashlib.sha256(raw).hexdigest()
 def parse(url, db):
-    need(re.fullmatch(r'zoe_fresh_[a-z0-9_]{8,40}',db) is not None,'Use a unique new database name beginning zoe_fresh_')
+    need(re.fullmatch(r'(?:zoe_fresh_[a-z0-9_]{8,40}|zoe_billing_accept_[a-f0-9]{24})',db) is not None,'Use a unique new database name beginning zoe_fresh_ or an exact disposable billing acceptance name')
     u=urlsplit(url)
     need(u.scheme in ('postgresql','postgres') and u.hostname=='127.0.0.1' and u.port and u.path=='/postgres' and not u.query and not u.fragment and u.username and u.password,'Explicit loopback maintenance URL to /postgres required; no query options')
     user=unquote(u.username); password=unquote(u.password)
@@ -195,7 +216,7 @@ def migrations(root):
         if p.is_file(): files[p.relative_to(root/'prisma/migrations').as_posix()]=p.read_bytes()
     need({k:digest(v) for k,v in files.items()}==MANIFEST,'Migration manifest mismatch; review and rehearse new history')
     names=sorted(P(k).parent.name for k in files if k.endswith('/migration.sql'))
-    need(len(names)==159 and len(set(names))==159 and names[44:47]==[FAILED,NEXT,FIX],'Unexpected historical sequence')
+    need(len(names)==180 and len(set(names))==180 and names[44:47]==[FAILED,NEXT,FIX],'Unexpected historical sequence')
     need('\n'.join(x for x in files[FAILED+'/migration.sql'].decode().splitlines() if not x.strip().startswith('--')).strip()==SQL,'Historical statement changed')
     return files,names
 
@@ -259,20 +280,21 @@ def bootstrap(root,db,url,psql,expected_system_id):
         # do not synthesize ledger entries or rename migration directories.
         materialize({FAILED});prisma('execute-premature-rename','migrate','deploy');ledger(names[:46])
         need(query(db,f"SELECT (to_regclass('public.\"{OLD}\"') IS NULL), (to_regclass('public.\"{NEW}\"') IS NOT NULL)")== 't|t','Historical rename postcondition failed')
-        materialize(set(names[46:]));prisma('remaining-113','migrate','deploy');ledger(names)
+        materialize(set(names[46:]));prisma(f'remaining-{len(names)-46}','migrate','deploy');ledger(names)
         index_sql=f'''SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname='public' AND t.relname='TutoringSessionDocument' AND c.relname='{NEW}' AND i.indisunique AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts=5 AND (SELECT array_agg(a.attname::text ORDER BY k.ord) FROM unnest(i.indkey) WITH ORDINALITY k(attnum,ord) JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum WHERE k.ord<=i.indnkeyatts)=ARRAY['sessionId','ownerKey','moduleKey','cardKey','toolId'];'''
         need(query(db,index_sql)=='1','Final unique index invalid')
         prisma('migration-status','migrate','status');prisma('schema-diff','migrate','diff','--from-config-datasource','--to-schema',str(cfgdir/'schema.prisma'),'--exit-code');prisma('repeat-deploy','migrate','deploy');ledger(names)
         migrations(root)
-        print('MIGRATION_CHECKSUMS=PASS (159/159)\nCANONICAL_MIGRATION_NAMES=PASS\nFRESH_BOOTSTRAP=PASS',flush=True)
+        print('MIGRATION_CHECKSUMS=PASS (180/180)\nCANONICAL_MIGRATION_NAMES=PASS\nFRESH_BOOTSTRAP=PASS',flush=True)
 
 def selftest():
     parse('postgresql://tester:password@127.0.0.1:55433/postgres','zoe_fresh_test1234')
+    parse('postgresql://tester:password@127.0.0.1:55433/postgres','zoe_billing_accept_'+'a'*24)
     for u,d in [('postgresql://x:y@localhost:1/postgres','zoe_fresh_test1234'),('postgresql://x:y@127.0.0.1:1/learnoir_db','zoe_fresh_test1234'),('postgresql://x:y@127.0.0.1:1/postgres','learnoir_db'),('postgresql://x:y@127.0.0.1:1/postgres?host=other','zoe_fresh_test1234')]:
         try:parse(u,d)
         except (RuntimeError,ValueError):pass
         else:raise RuntimeError('Unsafe target accepted')
-    need(len([p for p in MANIFEST if p.endswith('/migration.sql')])==159,'Manifest missing entries')
+    need(len([p for p in MANIFEST if p.endswith('/migration.sql')])==180,'Manifest missing entries')
     migrations(P(__file__).resolve().parents[1])
     print('BOOTSTRAP_SELF_TEST=PASS (URL and name guards, migration manifest; no database access)')
 

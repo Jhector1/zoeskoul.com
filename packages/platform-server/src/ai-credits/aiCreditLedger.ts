@@ -143,8 +143,12 @@ async function assertEligibleFreeUser(tx:Tx,userId:string,now:Date,pendingAttemp
     // Only Builder-scoped pending Checkout can block Builder funding.
     if(!user || user.billingCheckoutAttemptId || user.billingCheckoutReservedAt)
       throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
-    const pending=await tx.platformProductCheckoutReservation.findMany({
-      where:{userId,product:"builder_ai"},select:{attemptId:true,reservedAt:true}});
+    // Prisma can implicitly read the composite primary key (including
+    // livemode), which the hosted-renewal role intentionally cannot SELECT.
+    // Read exactly the reviewed columns, across both checkout modes.
+    const pending=await tx.$queryRaw<Array<{attemptId:string;reservedAt:Date}>>`
+      SELECT "attemptId","reservedAt" FROM "PlatformProductCheckoutReservation"
+      WHERE "userId"=${userId} AND product='builder_ai'`;
     if(pendingAttemptId===undefined ? pending.length!==0 :
       pending.length!==1||pending[0]?.attemptId!==pendingAttemptId||!pending[0]?.reservedAt)
       throw new AiCreditError("V1_FREE_ELIGIBILITY_REQUIRED");
