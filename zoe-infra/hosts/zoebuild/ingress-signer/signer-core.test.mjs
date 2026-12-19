@@ -110,3 +110,39 @@ test("keeps the admin monitor off public ingress and strips its credential from 
   assert.equal((await request("/api/build/checkout", {headers})).status, 200);
   assert.equal(last.headers["x-zoebuild-admin-monitor-secret"], undefined);
 });
+
+
+test("uses bounded idle budgets for exact long-running routes", async () => {
+  const { upstreamIdleTimeoutMs } =
+    await import("./signer-core.mjs");
+
+  const base = "/api/build/projects/project123";
+
+  for (const suffix of [
+    "/preview/development/start",
+    "/media/generate",
+    "/media/video"
+  ]) {
+    assert.equal(
+      upstreamIdleTimeoutMs("POST", base + suffix),
+      300_000
+    );
+    assert.equal(
+      upstreamIdleTimeoutMs("GET", base + suffix),
+      30_000
+    );
+  }
+
+  for (const path of [
+    "/api/billing/checkout",
+    "/api/auth/session",
+    base + "/custom-domain",
+    base + "/media/video/other",
+    "/api/build/projects/foreign/path/media/generate"
+  ]) {
+    assert.equal(
+      upstreamIdleTimeoutMs("POST", path),
+      30_000
+    );
+  }
+});

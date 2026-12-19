@@ -19,6 +19,17 @@ const HOP_FIELDS = new Set([
   "x-zoebuild-admin-monitor-secret",
 ]);
 
+
+// Keep ordinary ingress bounded while allowing known
+// long-running build operations their execution budget.
+export function upstreamIdleTimeoutMs(method, pathname) {
+  if (method === "POST" &&
+      /^\/api\/build\/projects\/[A-Za-z0-9_-]{1,128}\/(?:preview\/development\/start|media\/generate|media\/video)$/.test(pathname)) {
+    return 300_000;
+  }
+  return 30_000;
+}
+
 function equalSecret(supplied, expected) {
   if (typeof supplied !== "string") return false;
   const a = Buffer.from(supplied, "utf8");
@@ -175,7 +186,7 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
       method: req.method,
       path,
       headers: forwarded,
-      timeout: 30_000,
+      timeout: upstreamIdleTimeoutMs(req.method, pathname),
       agent: false,
     }, upstreamResponse => {
       incomingResponse=upstreamResponse;
