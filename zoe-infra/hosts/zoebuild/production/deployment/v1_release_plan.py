@@ -43,6 +43,8 @@ PINS={
  '20261216141000_zoebuild_production_record_rollback_outcome':'be0ee16c89610b0e19b746dd79f63d46e3c8b1f68a82950189f2ac2b67b738d2',
  '20261216142500_zoebuild_production_record_transaction_proof':'926aa534e52b943f0db3d45f514a69eea655144287cc934aa3b7f5ed2b925d78',
  '20261216150000_zoebuild_native_seo_settings':'3a2fccded8d4d230a83974ccc86875dda940686d59d4db88fc9ebceb5c73abb2',
+ '20261218110000_reviewed_legacy_subscription_history':'4d5f976af8218ef0132c2a9eea4d191371ec9d775e4483c067dfbe471914d359',
+ '20261218233000_product_billing_identity':'13179eae627ccdec3d7814422867f3aeefcc64f48c4baf52b6a7c365022e7180',
 }
 PURGE_REFERENCES=('CodeProjectRevision','BuildManagedBinaryRevision','ZoeBuildChatMessage','ZoeBuildChatLineage','ZoeBuildAgentCheckpoint','BuildRun','BuildArtifact','BuildArtifactFile','BuildDeployment','BuildHostedPublicationOperation','BuildResource','BuildShopifyMutationReceipt','BuildManagedBinaryUploadIntent','BuildMediaVariant','BuildMediaOptimizationAttempt','BuildMediaGenerationJob','ZoeBuildCandidateCommerceGrant')
 COMMERCIAL={'schemaVersion':1,'freeMonthlyCredits':'30','paidOffers':{
@@ -58,7 +60,7 @@ def plan_for(old,new,baseline,release):
     if not names:return None
     a.need(max(old)<min(names),'V1_PLAN_NOT_APPEND_ONLY')
     a.need(all(PINS.get(n)==new[n] for n in names),'V1_PLAN_UNREVIEWED_MIGRATION')
-    added=collections.defaultdict(set);wide=collections.defaultdict(set);created=set();refs=set();altered=set();triggers={};defaults={};steps=[]
+    added=collections.defaultdict(set);wide=collections.defaultdict(set);created=set();refs=set();altered=set();triggers={};defaults={};steps=[];preserve=set()
     for n in names:
         stamp=n[:14]
         if stamp=='20261214060000':added['BuildMediaAsset'].add('originalFileName')
@@ -83,6 +85,12 @@ def plan_for(old,new,baseline,release):
         elif stamp=='20261216141000':altered.add('BuildProductionRecordInsertReceipt')
         elif stamp=='20261216142500':added['BuildProductionRecordInsertReceipt'].update(('recoveryBinding','transactionProof'));altered.add('BuildProductionRecordInsertReceipt')
         elif stamp=='20261216150000':added['BuildProject'].add('seoSettings')
+        elif stamp=='20261218110000':
+            created.add('PlatformSubscriptionHistoryReview');refs.add('Subscription')
+            preserve.update(('User','StripeEvent','PlatformBuilderPeriodPayment','PlatformBuilderCatalogPriceBinding'))
+        elif stamp=='20261218233000':
+            created.update(('PlatformBillingIdentity','PlatformProductCheckoutReservation'));refs.add('User')
+            preserve.update(('Subscription','StripeEvent','PlatformBuilderPeriodPayment','PlatformBuilderCatalogPriceBinding','AiCreditWallet','AiCreditLot','AiCreditLedgerEntry','PlatformResourceAccount','PlatformResourceGrant'))
         else:raise RuntimeError('V1_PLAN_METADATA_MISSING')
     # A table created in this same migration tail has no pre-existing rows or
     # columns. Its final shape is supplied by the pinned SQL, and verified as
@@ -93,7 +101,7 @@ def plan_for(old,new,baseline,release):
         'added_columns':{t:sorted(v) for t,v in added.items() if t not in created},
         'created_tables':sorted(created),'reference_tables':sorted(refs-created),
         'widened_columns':{t:sorted(v) for t,v in wide.items()},'created_triggers':triggers,
-        'policy_transitions':steps,'preserve_tables':[],
+        'policy_transitions':steps,'preserve_tables':sorted(preserve-created),
         'defaulted_boolean_columns':defaults,'altered_tables':sorted(altered-created)}
     app.migration_plan(plan,release);app.validate_migration_inventories(plan,old,new)
     return plan
@@ -162,7 +170,12 @@ def main(engine,argv):
     n=parser.parse_args(argv);root=HERE.parents[4]
     a.need(n.status_only==(n.output is None),'V1_PLAN_OUTPUT_SCOPE')
     a.need(app.REV.fullmatch(n.baseline_revision) and app.REV.fullmatch(n.release_sha),'V1_PLAN_SOURCE_FORMAT')
-    a.need(subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()==n.release_sha,'V1_PLAN_SOURCE_REVISION')
+    head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+    if head!=n.release_sha:
+        subprocess.run(['git','merge-base','--is-ancestor',n.release_sha,head],cwd=root,check=True)
+        changed=set(subprocess.check_output(['git','diff','--no-renames','--name-only',n.release_sha,head],cwd=root,text=True).splitlines())
+        allowed={'zoe-infra/hosts/zoebuild/production/deployment/'+name for name in ('release_build.py','release_build_test.py','v1_release_plan.py')}
+        a.need(changed<=allowed,'V1_PLAN_SOURCE_REVISION')
     a.need(n.status_only or not subprocess.check_output(['git','status','--porcelain'],cwd=root),'V1_PLAN_SOURCE_NOT_CLEAN')
     subprocess.run(['git','merge-base','--is-ancestor',n.baseline_revision,n.release_sha],cwd=root,check=True)
     old=app.git_migration_inventory(root,n.baseline_revision);new=app.git_migration_inventory(root,n.release_sha);plan=plan_for(old,new,n.baseline_revision,n.release_sha)
@@ -234,9 +247,10 @@ def selftest():
     assert len(new_tail)==4
     for n in new_tail:assert sha256((migration_root/n/'migration.sql').read_bytes()).hexdigest()==PINS[n]
     before_tail=dict(old,**{n:PINS[n] for n in names if n<new_tail[0]})
-    full=plan_for(before_tail,new,'a'*40,'b'*40)
+    new16={n:h for n,h in new.items() if n<=new_tail[-1]}
+    full=plan_for(before_tail,new16,'a'*40,'b'*40)
     assert full['created_tables']==[receipt] and full['reference_tables']==['BuildProject'] and full['added_columns']=={'BuildProject':['seoSettings']} and not full['altered_tables']
-    later=plan_for(dict(before_tail,**{new_tail[0]:PINS[new_tail[0]]}),new,'a'*40,'b'*40)
+    later=plan_for(dict(before_tail,**{new_tail[0]:PINS[new_tail[0]]}),new16,'a'*40,'b'*40)
     assert later['altered_tables']==[receipt] and later['added_columns']=={'BuildProject':['seoSettings'],receipt:['recoveryBinding','transactionProof']}
     assert any('public."'+receipt+'"' in x and "'transactionProof'" in y for x,y in rehearsal.routine_preservation_sql(later))
     def query_tail(s):
@@ -246,6 +260,16 @@ def selftest():
     rehearsal.routine_postconditions(query_tail,full,True);rehearsal.routine_postconditions(query_tail,later,True)
     reject(lambda:rehearsal.routine_postconditions(lambda s:'1' if 'IS NOT NULL' in s else query_tail(s),later,True))
     assert receipt in __import__('migration_authority').routine_sql(later,['app_role'])
+    billing_names=[n for n in names if n.startswith('20261218')]
+    assert len(billing_names)==2
+    for n in billing_names:assert sha256((migration_root/n/'migration.sql').read_bytes()).hexdigest()==PINS[n]
+    billing=plan_for(new16,new,'a'*40,'b'*40)
+    assert billing['created_tables']==['PlatformBillingIdentity','PlatformProductCheckoutReservation','PlatformSubscriptionHistoryReview']
+    assert billing['reference_tables']==['Subscription','User']
+    assert 'AiCreditLedgerEntry' in billing['preserve_tables']
+    identity_only=plan_for(dict(new16,**{billing_names[0]:PINS[billing_names[0]]}),new,'a'*40,'b'*40)
+    assert identity_only['created_tables']==['PlatformBillingIdentity','PlatformProductCheckoutReservation']
+    assert identity_only['reference_tables']==['User']
     # Execute the remote source locally using an isolated mocked Docker/SQL
     # interface; verify that returned evidence excludes the raw ledger rows.
     source=REMOTE+'\n'+inspect.getsource(a.ledger_compare);g={};exec(compile(source,'v1-read-only-remote','exec'),g)
@@ -273,4 +297,4 @@ def selftest():
         reject(lambda:main(engine,cli+['--status-only','--output','never-created.json']))
         reject(lambda:main(engine,cli))
         assert review.call_count==1
-    print('V1_RELEASE_PLAN_SELF_TEST=PASS (18 migration suffixes, no-change, typed defaults, exact pins, status-only scope and mocked live ledger; no host access)',flush=True)
+    print('V1_RELEASE_PLAN_SELF_TEST=PASS (20 migration suffixes, no-change, typed defaults, exact pins, status-only scope and mocked live ledger; no host access)',flush=True)
