@@ -2045,11 +2045,15 @@ def ingress_auto_review_selftest():
     r={'schema':1,'container_id':a['container_id'],'image_id':a['image_id'],'restart_count':0,'incident_reference':'fixture-incident','reviewed_by':'fixture-admin','historical_outcome':'unknown','disposition':'retire-transport-only-preserve-unknown-no-replay','authority_evidence':app.ingress_review_references(e)}
     request={'stage_sha256':e['stage_sha256'],'review':r,'auto_evidence':e}
     assert app.validate_auto_ingress_evidence(request)==e
+    d['samples'][0]['fd_set_stable']=False
+    r['authority_evidence']=app.ingress_review_references(e)
+    assert app.validate_auto_ingress_evidence(request)==e
     assert ingress_review_marker(b'X=1\n','X')==1
     def rejected(fn):
         try:fn()
         except RuntimeError:return
         raise AssertionError('unsafe review accepted')
+    bad=deepcopy(request);bad['auto_evidence']['upstream']['diagnostics']['samples'][0]['fd_set_stable']='false';bad['review']['authority_evidence']=app.ingress_review_references(bad['auto_evidence']);rejected(lambda:app.validate_auto_ingress_evidence(bad))
     for marker in (b'X=1\nX=2\n',b'Y=1\n'):rejected(lambda:ingress_review_marker(marker,'X'))
     for area,k in [('workloads','running_runs'),('payments','checkout_without_session'),('payments','builder_subscription_webhooks_unprocessed'),('uploads','managed_uncommitted'),('uploads','multipart_active'),('provider','held_reservations')]:
         bad=deepcopy(request);bad['auto_evidence']['database_proof'][area][k]=1;bad['review']['authority_evidence']=app.ingress_review_references(bad['auto_evidence']);rejected(lambda:app.validate_auto_ingress_evidence(bad))

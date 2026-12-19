@@ -651,7 +651,7 @@ def ingress_retirement_aborted(v):
     expected=['historical-review-recorded','ingress-close-intent','historical-transport-wait','historical-transport-timeout','historical-retirement-abort-open-intent','historical-retirement-abort-open-verified']
     events=v.get('events')
     return (v.get('schema')==1 and v.get('status')=='aborted-before-stop' and v.get('historical_outcome')=='unknown' and isinstance(events,list)
-            and all(isinstance(e,dict) for e in events) and [e.get('event') for e in events]==expected
+            and all(isinstance(e,dict) for e in events) and [e.get('event') for e in events] in (expected,expected[:3]+['historical-transport-review-drift']+expected[4:])
             and events[1].get('details')=={'previously_closed':False}
             and events[-1].get('details')=={'id':v.get('old_identity',[None])[0],'uncertain':True})
 
