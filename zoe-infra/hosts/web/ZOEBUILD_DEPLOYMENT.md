@@ -242,3 +242,60 @@ project ownership, or live lifecycle acceptance. The current source has empty
 model and operational approval registries. Do not fill these with fixture data,
 change NODE_ENV, bypass billing, or use direct Compose up to ship around a gate.
 Production activation remains blocked until these requirements are proven.
+
+## AI approval expiry and reviewed same-terms renewal
+
+Verified plan discovery is independent of AI execution readiness. A stale or
+missing AI review pauses new checkout and plan-change mutations; it does not
+hide independently verified published plan prices. The actual checkout and AI
+execution guards remain strict. Existing customer credit balances, webhooks,
+Stripe portal access and subscription verification are unchanged. No purchase
+or model call is authorized by a status observation.
+
+The protected internal readiness endpoint accepts `?scope=billing` (same
+server-only monitor authentication as the original endpoint). It returns
+`zoebuild.billing-readiness.v1`, observed time, earliest expiry and state only.
+No provider secrets, raw registry, price evidence or customer data is returned.
+A future admin proxy must validate the schema, freshness and allowed fields;
+never send the monitor secret to a browser or mount the approval registry into
+shared Web solely for display. Existing runtime-readiness payload is unchanged.
+
+The host-side `billing-approval/approval.py status` command reports the earliest
+of the three immutable seven-day deadlines and the current file SHA-256. Status
+0 = dates current, 2 = renewal due within 72 hours, 3 = expired, 4 = invalid or
+unavailable. Current dates are not proof that the provider account or operational
+evidence is valid. Install the reviewed script root-owned and non-writable by
+non-root at `/opt/zoebuild-billing-approval-tools/approval.py`, and install the
+two reviewed `zoebuild-approval-expiry` systemd units using the normal operator
+change procedure. Nonzero status is observable in the journal and systemd;
+**external alert delivery and receipt still require separately configured and
+verified monitoring.** Do not enable these units automatically in a release.
+
+For same-terms renewal, the operator must verify published source rates,
+account/region, model limits, actual billing operations and all six evidence
+categories, and prepare a root-owned candidate registry (same schema). Use
+three independently reviewed, fresh timestamps, distinct new evidence files
+under the existing protected billing-evidence directory and the correct
+reviewer/verifier IDs. Each new `<field>.json` must contain `reviewedAt` matching
+the operational review, matching `reviewerId`, `operatorApproval` equal to
+`APPROVE REVIEWED METERED V1 RENEWAL`, and an `evidence` object with the actual
+reviewed evidence and retained limitations. Do not generate attestations from
+a timer or simply change dates. New prices or conversion terms require a new
+reviewed economic revision, not this renewal tool.
+
+Use the exact reviewed current and candidate SHA-256 values:
+
+```
+sudo python3 -B /opt/zoebuild-billing-approval-tools/approval.py renew \
+  --candidate /absolute/protected/candidate.json \
+  --current-sha256 "$CURRENT_SHA" --candidate-sha256 "$CANDIDATE_SHA"
+```
+
+The preflight validates unchanged terms, independent fresh dates and protected
+new evidence, then uses the running candidate-era ZoeBuild application image's
+read-only runtime registry validator. It never invokes Stripe, DB or model APIs.
+It fails closed if the new validator script is not installed in that image.
+Only after reviewing that output, repeat with `--confirm-reviewed` to publish
+atomically after retaining both old and new registry bytes. This is explicit
+operator authorization, not a replacement for independent pricing/operations
+review. No automatic renewal or expiration extension is included.

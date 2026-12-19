@@ -116,7 +116,7 @@ describe("V1 subscription package presentation",()=>{
  });
  it("allows a mode-matched verified upgrade confirmation, never a new checkout",()=>{
   const page=read("BuilderBillingClient.tsx");const cards=read("BuilderPackageCards.tsx");
-  expect(page).toContain('reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode}');
+  expect(page).toContain('reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode&&plans?.checkoutAvailability!=="temporarily_unavailable"}');
   expect(cards).toContain('/api/billing/plan-change/review?target=');
   expect(cards).toContain('typeof data.confirmationEnabled!=="boolean"');
   expect(cards).toContain('data.blocker==="UPGRADE_CONFIRMATION_READY"');

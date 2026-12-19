@@ -1,0 +1,13 @@
+[Unit]
+Description=ZoeBuild AI approval expiration monitor (read only)
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I -B /opt/zoebuild-billing-approval-tools/approval.py status
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=20

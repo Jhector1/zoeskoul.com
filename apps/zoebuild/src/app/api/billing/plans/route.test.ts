@@ -43,3 +43,12 @@ it("delegates selected production catalogs to the shared live admission and neve
  expect(m.live).toHaveBeenCalledWith("me",true);expect(m.revision).not.toHaveBeenCalled();expect(m.offers).not.toHaveBeenCalled();
  m.live.mockRejectedValue(Error("private provider details"));const denied=await GET(request);expect(denied.status).toBe(503);expect(await denied.json()).not.toHaveProperty("freeCheckoutOffers");
 });
+
+it("keeps verified published prices visible when new paid operations are paused",async()=>{
+ vi.stubEnv("NODE_ENV","production");vi.stubEnv("ZOEBUILD_V1_LIVE_REVISION_ID","a".repeat(64));
+ const packagePreview=[{key:"basic",state:"published",unitAmountMinor:1500}];
+ m.live.mockResolvedValue({configured:true,checkoutMode:"live",checkoutAvailability:"temporarily_unavailable",packagePreview,freeCheckoutOffers:[]});
+ const response=await GET(new Request("https://zoebuild.test/api/billing/plans"));
+ expect(response.status).toBe(200);
+ expect(await response.json()).toMatchObject({checkoutAvailability:"temporarily_unavailable",packagePreview,freeCheckoutOffers:[]});
+});

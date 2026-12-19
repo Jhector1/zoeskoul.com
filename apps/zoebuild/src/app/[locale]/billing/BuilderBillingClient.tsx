@@ -14,7 +14,7 @@ import BuilderPackageCards, {type PackagePreview} from "./BuilderPackageCards";
 import {freeCheckoutOfferFor,type BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
 import {trustedStripeCheckoutUrl} from "./customAiCreditTopUpPolicy";
 import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
-type Plans={freeOffer?:{monthlyUnits:string;storageBytes:string}|null;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
+type Plans={checkoutAvailability?:"ready"|"temporarily_unavailable";freeOffer?:{monthlyUnits:string;storageBytes:string}|null;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;configured:boolean;packagePreview?:PackagePreview[]|null;freeCheckoutOffers?:BuilderFreeCheckoutOffer[]};
 function safeStripeDestination(raw:string,expectedHost:"billing.stripe.com"){
   const link=new URL(raw);
   if(link.protocol!=="https:"||link.hostname!==expectedHost||link.username||link.password)
@@ -129,7 +129,7 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
   const isLoading=!verification&&!verificationUnavailable;
   const offerFor=(key:BuilderFreeCheckoutOffer["key"])=>freeCheckoutOfferFor({offers:plans?.freeCheckoutOffers,key,
     verifiedMode:verification?.mode,offerMode:plans?.checkoutMode,subscriptionActive:subscribed,returnPending:returnState==="success",
-    loading:isLoading||refreshing||!plans,unavailable:verificationUnavailable||plansError});
+    loading:isLoading||refreshing||!plans,unavailable:verificationUnavailable||plansError||plans?.checkoutAvailability==="temporarily_unavailable"});
   const freeCheckoutOffers=(["basic","intermediate","advanced"] as const).map(offerFor).filter((offer):offer is BuilderFreeCheckoutOffer=>offer!==null);
   const choosePackage=async(offer:BuilderFreeCheckoutOffer)=>{
     const authorized=offerFor(offer.key);
@@ -194,7 +194,8 @@ export default function BuilderBillingClient({locale,freeStatus:initialFreeStatu
       <button type="button" disabled={busy||refreshing} onClick={()=>void cancelCheckout()} className={`${actionButton} border border-current/20`}>Cancel checkout</button>
     </div>}
     {checkoutMessage&&<div role="alert" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">{checkoutMessage} <button type="button" className="underline" onClick={()=>window.location.reload()}>Refresh billing</button></div>}
-    <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} onManageSubscription={manageSubscription} cancellationScheduled={Boolean(verification?.cancelAtPeriodEnd||verification?.cancellationDate)} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
+    {plans?.checkoutAvailability==="temporarily_unavailable"&&!plansError&&!verificationUnavailable&&<div role="status" className="rounded-md border border-amber-500/30 px-2 py-1.5 text-xs">New subscriptions and plan changes are temporarily paused while AI service readiness is reviewed. Your existing subscription and credits are unchanged. <button type="button" disabled={refreshing} className="underline disabled:opacity-50" onClick={()=>void refresh(returnedSession)}>Refresh billing</button></div>}
+    <BuilderPackageCards checkoutMode={plans?.checkoutMode} capabilityPolicy={plansError||verificationUnavailable?null:plans?.capabilityPolicy??null} freeCheckoutOffers={freeCheckoutOffers} checkoutBusy={busy} checkoutAttemptPrice={attemptPrice} onChoosePackage={choosePackage} onManageSubscription={manageSubscription} cancellationScheduled={Boolean(verification?.cancelAtPeriodEnd||verification?.cancellationDate)} locale={locale} freeOffer={plansError||verificationUnavailable?null:plans?.freeOffer??null} freeStatus={freeStatus} currentPackageKey={subscribed?verification?.currentPackageKey??null:null} reviewEnabled={subscribed&&Boolean(verification?.currentPackageKey)&&Boolean(plans?.checkoutMode)&&verification?.mode===plans?.checkoutMode&&plans?.checkoutAvailability!=="temporarily_unavailable"} preview={plans?.packagePreview??null} loading={!plans&&!plansError&&!verificationUnavailable} unavailable={plansError||verificationUnavailable}/>
 
     <AiCreditsPanel locale={locale} onAddCredits={returnState!=="success"||subscribed?()=>setCreditPurchaseOpen(true):undefined} onFreeAccount={setLedgerFreeStatus}/>
     {!freeStatus&&<section aria-labelledby="builder-plan-heading" className={summaryCard}>

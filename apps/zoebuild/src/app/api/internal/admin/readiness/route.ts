@@ -1,3 +1,7 @@
+import { readProductionAiBillingRegistry } from "@/lib/build/productionAiBillingRegistry";
+import { assertZoeProductionBillingReady } from "@/lib/build/zoeProductionBillingGate";
+import { PROJECT_TEXT_CANDIDATE } from "@/lib/build/projectTextPolicyBounds";
+import { summarizeBillingApprovalHealth } from "@/lib/build/billingApprovalHealth";
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { readBuilderCapabilityRevision } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
@@ -17,6 +21,19 @@ function authorized(value:string|null):boolean {
 export async function GET(request:Request) {
   if(!authorized(request.headers.get("x-zoebuild-admin-monitor-secret")))
     return NextResponse.json({ok:false},{status:403,headers});
+  // Separate, versioned observation; leave the existing runtime schema unchanged.
+  if(new URL(request.url).searchParams.get("scope")==="billing"){
+    const now=Date.now();
+    let timestamps:string[]=[];
+    let gateReady=false;
+    try {
+      const registry=readProductionAiBillingRegistry();
+      timestamps=[registry.profiles[0]!.evidence.verifiedAt,registry.priceReviews[0]!.observedAt,registry.operationalReviews[0]!.reviewedAt];
+      assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE,new Date(now));
+      gateReady=true;
+    } catch { /* fail closed, never expose a private diagnostic */ }
+    return NextResponse.json({schema:"zoebuild.billing-readiness.v1",...summarizeBillingApprovalHealth(timestamps,now,gateReady)},{headers});
+  }
   const prisma=getPrismaClient();
   const [runner,policy]=await Promise.allSettled([
     readRunnerReadinessSnapshot(),

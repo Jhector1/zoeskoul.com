@@ -1,0 +1,8 @@
+[Unit]
+Description=Hourly ZoeBuild AI approval expiration check
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=zoebuild-approval-expiry.service
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,6 @@
 import { assertZoeCommercialConversion } from "@zoeskoul/platform-server/ai-credits/math";
 import type { BuildModelCandidate } from "@zoeskoul/build-routing";
-import { readProductionAiBillingRegistry } from "./productionAiBillingRegistry";
+import { readProductionAiBillingRegistry, type ProductionAiBillingRegistry } from "./productionAiBillingRegistry";
 import { assertPublishedZoeBuildStandardPrice } from "./publishedModelPriceReviews";
 import { assertZoeBuildOperationalBillingReadiness } from "./productionAiBillingReadiness";
 import {
@@ -76,7 +76,16 @@ export function resolveProductionZoeBuildBillingProfile(
   candidate: BuildModelCandidate,
   occurredAt: Date = new Date(),
 ): ZoeBuildVerifiedAttemptPolicy {
-  const registry = readProductionAiBillingRegistry();
+  return validateProductionZoeBuildBillingRegistry(readProductionAiBillingRegistry(),candidate,occurredAt);
+}
+
+/** The operator's offline candidate validator shares the exact runtime checks.
+ * An explicitly supplied candidate is not a runtime approval or spending grant. */
+export function validateProductionZoeBuildBillingRegistry(
+  registry: ProductionAiBillingRegistry,
+  candidate: BuildModelCandidate,
+  occurredAt: Date = new Date(),
+): ZoeBuildVerifiedAttemptPolicy {
   const policy = resolveReviewedZoeBuildBillingProfile({
     registry: { profiles: registry.profiles },
     candidate,

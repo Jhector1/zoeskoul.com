@@ -36,6 +36,7 @@ import {selectedLiveBuilderRevision,assertLiveBuilderCatalog} from "./production
 import {resolveBuilderLiveCatalogRevision} from "@zoeskoul/platform-server/billing/platformBuilderLiveCatalog";
 import {createHash} from "node:crypto";
 import {assertZoeProductionBillingReady} from "../build/zoeProductionBillingGate";
+import {readLiveCheckoutPresentation} from "./liveCheckoutPresentation";
 import {PROJECT_TEXT_CANDIDATE} from "../build/projectTextPolicyBounds";
 import {readBuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 
@@ -388,10 +389,9 @@ export async function createBuilderPlatformBillingPortal(userId:string,locale:st
 /** Read-only publication admission shared by the plans endpoint and Checkout.
  * The selected revision is explicit, never the latest draft. No price creation,
  * grant, provider model dispatch, or subscription mutation occurs here. */
-async function readLiveBuilderCheckoutCatalog() {
+async function readLiveBuilderCatalog() {
   const bootstrap=selectedLiveBuilderRevision(process.env);
   if(!bootstrap)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
-  assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE);
   const systemId=process.env.ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID;
   const rows=await prisma.$queryRaw<Array<{ok:boolean}>>`SELECT current_database()='zoeskoul' AND current_schema()='public' AND inet_server_port()=5432 AND current_user='zoeskoul_app' AND session_user='zoeskoul_app' AND current_setting('server_version_num')::integer>=170000 AND current_setting('server_version_num')::integer<180000 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text=${systemId} FROM pg_control_system()) AS ok`;
   if(rows.length!==1||rows[0]?.ok!==true)throw Error("BUILDER_V1_DRAFT_CHECKOUT_DISABLED");
@@ -417,6 +417,12 @@ async function readLiveBuilderCheckoutCatalog() {
   }));
   assertLiveBuilderCatalog({revisionId,plans,bindings,prices});
   return {revisionId,catalog,stripe,plans,bindings,capabilityPolicy};
+}
+
+/** All paid mutations continue to require current AI spending approval. */
+async function readLiveBuilderCheckoutCatalog() {
+  assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE);
+  return readLiveBuilderCatalog();
 }
 
 /** The same price, product, and bound authorization used for real checkout. */
@@ -502,10 +508,14 @@ export async function readBuilderV1FreeCheckoutOffers(userId:string,revisionId:s
 /** Production plan presentation is derived from the same verified catalog as
  * the write path. An unavailable account simply has no selectable offer. */
 export async function readBuilderLiveBillingPlans(userId:string,canChoose:boolean){
-  const live=await readLiveBuilderCheckoutCatalog();
-  const state=canChoose?await readBuilderCheckoutOfferState(userId,true).catch(()=>null):null;
-  const freeCheckoutOffers:BuilderFreeCheckoutOffer[]=state?projectLiveCheckoutOffers(live.plans,state):[];
-  return {configured:true,plans:live.plans.map(({priceId,label,currency,unitAmountMinor,interval,intervalCount})=>({priceId,label,currency,unitAmountMinor,interval,intervalCount})),
+  const live=await readLiveBuilderCatalog();
+  const {checkoutAvailability,freeCheckoutOffers}=await readLiveCheckoutPresentation<BuilderFreeCheckoutOffer>(
+    ()=>assertZoeProductionBillingReady(PROJECT_TEXT_CANDIDATE),
+    async()=>{
+      const state=canChoose?await readBuilderCheckoutOfferState(userId,true).catch(()=>null):null;
+      return state?projectLiveCheckoutOffers(live.plans,state):[];
+    });
+  return {configured:true,checkoutAvailability,plans:live.plans.map(({priceId,label,currency,unitAmountMinor,interval,intervalCount})=>({priceId,label,currency,unitAmountMinor,interval,intervalCount})),
     capabilityPolicy:live.capabilityPolicy,checkoutMode:"live" as const,freeCheckoutOffers,packagePreviewStatus:"READY",
     packagePreview:live.plans.map(({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features})=>({key,monthlyCredits,nativeStorageBytes,currency,unitAmountMinor,features:[...features],state:"published" as const}))};
 }
