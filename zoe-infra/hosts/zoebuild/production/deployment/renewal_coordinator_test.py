@@ -446,6 +446,83 @@ class Coordinator(unittest.TestCase):
                 elif failure in ('stop','second-projection'):self.assertEqual([a[0] for a in commands],['update','stop'])
                 else:self.assertEqual([a[0] for a in commands],['update','stop','rm'])
 
+    def test_billing_refresh_acl_failure_and_projection_failure_keep_worker(self):
+        from contextlib import ExitStack
+        cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True,'paired_domains':True,'billing_acl_upgrade':True}}};m={'PLATFORM_SYSTEM_ID':'123'}
+        old={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0};new={**old,'id':'c'*64,'started_at':'new'}
+        prior={'image':'old','revision':'old-rev','domain_mode':'paired','container':old,'key_sha256':r.sha(PUBLIC.encode())}
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test','customHostnames':['example.net','www.example.net'],'redirectCustomHostname':'www.example.net'}
+        expected={'project':identity};env={'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'}
+        standby={'schema':1,'container':old,'mode':'standby','routes':None,'coverage_sha256':None};new_standby={**standby,'container':new}
+        old_row={'Id':old['id']};stopped={'Id':old['id'],'State':{'Running':False,'Status':'exited','ExitCode':0,'OOMKilled':False},'HostConfig':{'RestartPolicy':{'Name':'no'}}}
+        for failure in ('preflight','stop','acl','projection','start',None):
+            events=[];commands=[];projections=[]
+            def projection(*args):
+                projections.append(True)
+                if failure=='projection':raise RuntimeError('fixture projection')
+            def dispatch(args,**kw):commands.append(args[len(r.enrollment.D):]);return b''
+            def inspect(kind,name,**kw):
+                if kind=='image':return {'fixture':True}
+                if name==r.web.SERVICE:return old_row
+                if failure=='stop':return {**stopped,'State':{**stopped['State'],'ExitCode':1}}
+                return stopped
+            with ExitStack() as stack:
+                for obj,name,value in ((r,'worker_identity',Mock(return_value={})),(r.web,'original_worker',Mock(return_value={})),(r,'public_key',Mock(return_value=PUBLIC)),(r,'worker_protocol',Mock(return_value=True)),(r,'refresh_preflight',Mock(side_effect=RuntimeError('fixture preflight') if failure=='preflight' else None,return_value=({'old':1},{'new':1}))),(r.enrollment,'env_from_worker',Mock(return_value=env)),(r.enrollment,'safe_directory',Mock()),(r.enrollment,'read_private',Mock(return_value=b'fixture')),(r,'refresh_projection',Mock(side_effect=projection)),(r.web,'probe',Mock(return_value=standby)),(r.enrollment,'inspect',Mock(side_effect=inspect)),(r.web,'verify',Mock(return_value=old)),(r.web,'protected_environment',Mock(return_value=env)),(r.enrollment,'out',Mock(side_effect=dispatch)),(r.web,'identity',Mock(return_value=old)),(r,'start_standby',Mock(side_effect=RuntimeError('fixture start') if failure=='start' else None,return_value=new_standby))):stack.enter_context(patch.object(obj,name,value))
+                sql=stack.enter_context(patch.object(r.enrollment,'psql',side_effect=RuntimeError('fixture ACL') if failure=='acl' else None));stack.enter_context(patch.object(r.enrollment,'billing_acl_sql',return_value='fixture ACL'));write=stack.enter_context(patch.object(r.peer,'atomic_bytes'));acl=stack.enter_context(patch.object(r.enrollment,'paired_candidate_contracts'))
+                invoke=lambda:r.replace_retained_standby(Path('/fixture'),m,cfg,{},prior,expected,lambda:None,lambda name,details:events.append(name),time.monotonic()+30,'paired-refresh')
+                if failure:
+                    with self.assertRaises(RuntimeError):invoke()
+                    self.assertNotIn('renewal-refresh-standby-proved',events)
+                else:
+                    self.assertEqual(invoke(),new_standby);self.assertEqual(events,['renewal-refresh-acl-preflight-proved','renewal-refresh-stop-intent','renewal-refresh-predecessor-stopped','renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed','renewal-refresh-projection-proved','renewal-refresh-remove-intent','renewal-refresh-standby-proved']);self.assertFalse(r.start_standby.call_args.kwargs['paired_transition']);self.assertTrue(r.start_standby.call_args.kwargs['paired_refresh'])
+                self.assertEqual(sql.call_count,0 if failure in ('preflight','stop') else 1);write.assert_not_called();acl.assert_not_called()
+                if failure in ('acl','projection'):r.start_standby.assert_not_called()
+                if failure=='preflight':self.assertEqual(commands,[])
+                elif failure in ('stop','acl','projection'):self.assertEqual([a[0] for a in commands],['update','stop'])
+                else:self.assertEqual([a[0] for a in commands],['update','stop','rm'])
+
+    def test_billing_contract_exact_delta_and_read_only_preflight(self):
+        import copy,json,subprocess
+        e=r.enrollment
+        script=Path(__file__).resolve().parents[5]/'apps/zoebuild/scripts/zoebuild-hosted-renewal-privileges.cjs'
+        code="const m=require(process.argv[1]);console.log(JSON.stringify({columns:m.hostedRenewalColumns(true),sql:m.SQL,flags:m.flags}))"
+        after=json.loads(subprocess.check_output(['node','-e',code,str(script)]))
+        before=copy.deepcopy(after)
+        for table,cols in e.BILLING_ACL_DELTA.items():
+            before['columns'][table]=[c for c in before['columns'][table] if c not in cols]
+            if not before['columns'][table]:del before['columns'][table]
+        self.assertEqual(e.billing_contract_delta(before,after),e.BILLING_ACL_DELTA)
+        self.assertEqual(sum(map(len,e.BILLING_ACL_DELTA.values())),17)
+        readonly=e.billing_acl_sql(before,after,'123')
+        self.assertIn('BEGIN READ ONLY;',readonly);self.assertIn('ROLLBACK;',readonly)
+        self.assertNotIn('GRANT SELECT',readonly);self.assertNotIn('COMMIT;',readonly)
+        sql=e.billing_acl_sql(before,after,'123',commit=True)
+        self.assertEqual(sql.count('GRANT SELECT ('),4);self.assertIn('COMMIT;',sql)
+        self.assertIn(e.BILLING_HISTORY_BODY_SHA,sql);self.assertIn('NOT p.prosecdef',sql)
+        for name,checksum in e.BILLING_MIGRATIONS.items():
+            self.assertIn(name,sql);self.assertIn(checksum,sql)
+        for forbidden in ('GRANT ALL','SECURITY DEFINER','ALTER ROLE','reviewedBy','evidenceReference','payload'):
+            self.assertNotIn(forbidden,sql)
+        for table,col in [('StripeEvent','payload'),('User','password')]:
+            bad=copy.deepcopy(after);bad['columns'][table].append(col)
+            with self.assertRaisesRegex(RuntimeError,'CONTRACT_DELTA'):e.billing_contract_delta(before,bad)
+        bad=copy.deepcopy(after);bad['columns']['Subscription'].remove('trialEnd')
+        with self.assertRaisesRegex(RuntimeError,'CONTRACT_DELTA'):e.billing_contract_delta(before,bad)
+        with self.assertRaisesRegex(RuntimeError,'BASELINE_SCOPE'):e.billing_contract_delta(after,after)
+        cfg={'runtime_policy':{'hosted_renewal':{'billing_acl_upgrade':True,'paired_domains':True,'refresh_service':True}}}
+        with patch.object(r,'refresh_contract',return_value=(before,after)),patch.object(e,'read_private',return_value=b'fixture'),patch.object(e,'load_password'),patch.object(e,'psql') as dispatch,patch.object(r,'refresh_projection') as projection:
+            self.assertEqual(r.refresh_preflight({},cfg,{'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'},{},'123'),(before,after))
+            dispatch.assert_called_once_with(readonly,timeout=45);projection.assert_not_called()
+
+    def test_billing_refresh_journal_requires_complete_ordered_handoff(self):
+        import application_update_activation as a
+        names=['renewal-refresh-acl-preflight-proved','renewal-refresh-stop-intent','renewal-refresh-predecessor-stopped','renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed','renewal-refresh-projection-proved','renewal-refresh-remove-intent','renewal-refresh-standby-proved','renewal-handoff-proved']
+        def state(events,owner='independent'):return {'events':[{'event':e} for e in events],'renewal_handoff':{'owner':owner}}
+        a.routine_migration_dispatch_guard(state(names))
+        for bad in (state(names[:-1]),state(list(reversed(names))),state(names+[names[3]]),state(names,'worker'),state(names+['renewal-refresh-projection-preflight-proved'])):
+            with self.assertRaises(RuntimeError):a.routine_migration_dispatch_guard(bad)
+        with self.assertRaises(RuntimeError):a.routine_rollback_migration_guard(state(names))
+
     def test_paired_refresh_rechecks_projection_before_peer_dispatch(self):
         cfg={'app':'new','release':'new-rev','runtime_policy':{'hosted_renewal':{'refresh_service':True,'paired_domains':True}}}
         prior={'image':'old','revision':'old-rev','domain_mode':'paired','key_sha256':r.sha(PUBLIC.encode())}

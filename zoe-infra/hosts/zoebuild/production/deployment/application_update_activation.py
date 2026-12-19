@@ -946,8 +946,10 @@ def routine_apply_migrations(c,co,a,new,doc,cfg,v,backup,fence,record):
 def routine_migration_dispatch_guard(v):
     events=[e['event'] for e in v['events']]
     need(not any(e in ('platform-migration-intent','platform-migrations-applied') for e in events),'ROUTINE_MIGRATION_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
-    if 'renewal-refresh-stop-intent' in events:
-        ordered=('renewal-refresh-projection-preflight-proved','renewal-refresh-stop-intent','renewal-refresh-predecessor-stopped','renewal-refresh-projection-proved','renewal-refresh-remove-intent','renewal-refresh-standby-proved','renewal-handoff-proved')
+    if any(e in events for e in ('renewal-refresh-stop-intent','renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed')):
+        billing=any(e in events for e in ('renewal-refresh-acl-preflight-proved','renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed'))
+        need(not billing or 'renewal-refresh-projection-preflight-proved' not in events,'ROUTINE_RENEWAL_REFRESH_MIXED_PREFLIGHT')
+        ordered=(('renewal-refresh-acl-preflight-proved' if billing else 'renewal-refresh-projection-preflight-proved'),'renewal-refresh-stop-intent','renewal-refresh-predecessor-stopped',*(('renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed') if billing else ()),'renewal-refresh-projection-proved','renewal-refresh-remove-intent','renewal-refresh-standby-proved','renewal-handoff-proved')
         need(all(events.count(e)==1 for e in ordered) and [events.index(e) for e in ordered]==sorted(events.index(e) for e in ordered) and v.get('renewal_handoff',{}).get('owner')=='independent','ROUTINE_RENEWAL_REFRESH_OUTCOME_UNCONFIRMED')
     if 'renewal-paired-acl-intent' in events:
         ordered=('renewal-paired-acl-intent','renewal-paired-acl-committed','renewal-paired-environment-installed','renewal-paired-projection-proved','renewal-paired-standby-proved','renewal-handoff-proved')
@@ -955,7 +957,7 @@ def routine_migration_dispatch_guard(v):
 
 
 def routine_rollback_migration_guard(v):
-    need(not any(e['event']=='renewal-refresh-stop-intent' for e in v['events']),'ROUTINE_RENEWAL_REFRESH_STOPPED_FORWARD_REVIEW_REQUIRED')
+    need(not any(e['event'] in ('renewal-refresh-stop-intent','renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed') for e in v['events']),'ROUTINE_RENEWAL_REFRESH_STOPPED_FORWARD_REVIEW_REQUIRED')
     need(not any(e['event']=='renewal-paired-acl-intent' for e in v['events']),'ROUTINE_PAIRED_ACL_DISPATCHED_FORWARD_RECOVERY_REQUIRED')
     routine_migration_dispatch_guard(v)
 

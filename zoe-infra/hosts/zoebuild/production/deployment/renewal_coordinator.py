@@ -91,6 +91,9 @@ def paired_upgrade(cfg,prior):
 def refresh_policy(cfg):
     return (cfg.get('runtime_policy') or {}).get('hosted_renewal',{}).get('refresh_service') is True
 
+def billing_upgrade(cfg):
+    return (cfg.get('runtime_policy') or {}).get('hosted_renewal',{}).get('billing_acl_upgrade') is True
+
 def refresh_domain_mode(cfg):
     return 'paired' if paired_policy(cfg) else 'canonical'
 
@@ -334,12 +337,12 @@ def existing_web(m,cfg,doc,expected):
 def retained_web_preparation(m,cfg,doc,expected):
     proof=existing_web(m,cfg,doc,expected)
     mode=replacement_mode(cfg,proof)
+    need(not billing_upgrade(cfg) or mode=='paired-refresh','RENEWAL_BILLING_REFRESH_REQUIRED')
     if mode=='paired-upgrade':enrollment.paired_candidate_contracts(proof['image'],proof['revision'],cfg['app'],cfg['release'])
     elif mode in ('canonical-refresh','paired-refresh'):
         if mode=='canonical-refresh':canonical_routes(expected)
-        refresh_contract(proof,cfg)
         env=enrollment.env_from_worker(web.original_worker(worker_identity(doc)),m['PLATFORM_SYSTEM_ID'])
-        refresh_projection(cfg,env,expected)
+        refresh_preflight(proof,cfg,env,expected,m['PLATFORM_SYSTEM_ID'])
     return {'renewal_retained_web':proof} if proof is not None else {}
 
 
@@ -348,8 +351,22 @@ def refresh_contract(prior,cfg):
     need(prior.get('domain_mode')==refresh_domain_mode(cfg),'RENEWAL_REFRESH_DOMAIN_MODE')
     before=enrollment.image_contract(prior['image'],prior['revision'],paired)
     after=enrollment.image_contract(cfg['app'],cfg['release'],paired)
+    if billing_upgrade(cfg):
+        need(paired and refresh_policy(cfg),'RENEWAL_BILLING_REFRESH_SCOPE')
+        enrollment.billing_contract_delta(before,after);return before,after
     need(before==after,'RENEWAL_REFRESH_CONTRACT_DRIFT')
     return after
+
+def refresh_preflight(prior,cfg,env,expected,cluster,timeout=45):
+    contracts=refresh_contract(prior,cfg)
+    if billing_upgrade(cfg):
+        need(env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1','RENEWAL_BILLING_PAIRED_MODE')
+        enrollment.load_password(enrollment.read_private(enrollment.ROOT/'application.env'),env)
+        enrollment.psql(enrollment.billing_acl_sql(*contracts,cluster),timeout=timeout)
+        return contracts
+    if timeout==45:refresh_projection(cfg,env,expected)
+    else:refresh_projection(cfg,env,expected,timeout)
+    return None
 
 def refresh_projection(cfg,env,expected,timeout=45):
     paired=paired_policy(cfg)
@@ -425,13 +442,13 @@ def replace_retained_standby(d,m,cfg,doc,prior,expected,assert_fenced,record,dea
     if paired:
         before,after=enrollment.paired_candidate_contracts(prior['image'],prior['revision'],ref,revision)
         sql=enrollment.paired_upgrade_sql(before,after,cluster)
-    else:refresh_contract(prior,cfg)
     old_env=enrollment.env_from_worker(web.original_worker(identity),cluster);need(old_env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']==('1' if mode=='paired-refresh' else '0'),'RENEWAL_PAIRED_ORIGINAL_MODE')
     path=enrollment.ROOT/'application.env';enrollment.safe_directory(enrollment.ROOT);raw=enrollment.read_private(path)
     if paired:
         new_env={**old_env,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'};new_raw=enrollment.env_bytes(new_env,enrollment.load_password(raw,old_env))
     else:
-        refresh_projection(cfg,old_env,expected,remaining(45));guard();record(prefix+'projection-preflight-proved',{})
+        contracts=refresh_preflight(prior,cfg,old_env,expected,cluster,remaining(45));guard()
+        record(prefix+('acl-preflight-proved' if billing_upgrade(cfg) else 'projection-preflight-proved'),{})
     # Wait for the previous independent supervisor to acknowledge its own
     # drain. A marker alone does not prove the old writer has stopped.
     while True:
@@ -460,6 +477,12 @@ def replace_retained_standby(d,m,cfg,doc,prior,expected,assert_fenced,record,dea
         enrollment.projection(lines,len(expected),owner.route_coverage(expected));guard();record('renewal-paired-projection-proved',{})
     else:
         need(enrollment.read_private(path)==raw,'RENEWAL_REFRESH_CREDENTIAL_DRIFT');del raw
+        if billing_upgrade(cfg):
+            need(contracts is not None,'RENEWAL_BILLING_CONTRACTS_MISSING')
+            before,after=contracts
+            sql=enrollment.billing_acl_sql(before,after,cluster,commit=True)
+            record('renewal-refresh-billing-acl-intent',{'before_sha256':sha(canonical(before)),'after_sha256':sha(canonical(after))})
+            enrollment.psql(sql,timeout=remaining(45));guard();record('renewal-refresh-billing-acl-committed',{})
         refresh_projection(cfg,old_env,expected,remaining(45));guard();record(prefix+'projection-proved',{})
     stopped=enrollment.inspect('container',cid,timeout=remaining(5));need(web.identity(stopped)==prior['container'] and not stopped['State']['Running'] and stopped['State']['Status']=='exited','RENEWAL_PAIRED_PREDECESSOR_DRIFT')
     record(prefix+'remove-intent',{'id':cid});enrollment.out(enrollment.D+['rm',cid],timeout=remaining(10));guard()
@@ -473,6 +496,7 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     trace('handoff-initial-proof-begin')
     try:
         identity=worker_identity(doc);nonce=secrets.token_hex(32);public=public_key();prior=doc['evidence'].get('renewal_retained_web');mode=replacement_mode(cfg,prior) or ('retained' if prior else 'initial')
+        need(not billing_upgrade(cfg) or mode=='paired-refresh','RENEWAL_BILLING_REFRESH_REQUIRED')
         if replacement_policy(cfg):need(prior is not None and prior.get('domain_mode') in ('canonical','paired'),'RENEWAL_PAIRED_PREPARED_SCOPE')
         if refresh_policy(cfg):need(prior.get('domain_mode')==refresh_domain_mode(cfg),'RENEWAL_REFRESH_DOMAIN_MODE')
         if prior:
@@ -482,7 +506,7 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
             # Preflight again before the owner changes, not just after the
             # original restricted service has been stopped.
             env=enrollment.env_from_worker(web.original_worker(identity),m['PLATFORM_SYSTEM_ID'])
-            refresh_contract(prior,cfg);refresh_projection(cfg,env,expected)
+            refresh_preflight(prior,cfg,env,expected,m['PLATFORM_SYSTEM_ID'])
         need(not preflight or mode in REPLACEMENT_MODES,'RENEWAL_PREFLIGHT_MODE')
         request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode,preflight)
     except Exception as exc:
@@ -745,12 +769,13 @@ def retained_proof(c,m,doc,handoff):
             existing_infra(c,m,doc['release'],observed)
     else:control.fresh_grants(p,P(expected['controller']),expected['active'],min_remaining=1000,timeout=6)
 
-def refresh_runtime_policy(value,pins,retain_ingress=False,retain_shared_web=False,preview_budget=None):
+def refresh_runtime_policy(value,pins,retain_ingress=False,retain_shared_web=False,preview_budget=None,billing_acl_upgrade=False):
     prior=value.get('hosted_renewal')
     paired=value.get('custom_domains') is True
     expected={**pins,'retained_gateway_sha256':a.RECOVERED_GATEWAY_SHA256,**({'paired_domains':True} if paired else {})}
     need(type(value.get('custom_domains')) is bool and prior==expected,'RENEWAL_REFRESH_RETAINED_POLICY_PIN')
-    value={**value,'hosted_renewal':{**prior,'refresh_service':True}}
+    need(type(billing_acl_upgrade) is bool and (not billing_acl_upgrade or paired),'RENEWAL_BILLING_REFRESH_POLICY_SCOPE')
+    value={**value,'hosted_renewal':{**prior,'refresh_service':True,**({'billing_acl_upgrade':True} if billing_acl_upgrade else {})}}
     need(not retain_shared_web or retain_ingress,'RENEWAL_REFRESH_SHARED_WEB_SCOPE')
     if retain_ingress:
         if retain_shared_web:value.pop('shared_web',None)
@@ -766,11 +791,11 @@ def refresh_runtime_policy(value,pins,retain_ingress=False,retain_shared_web=Fal
 
 if __name__=='__main__':
     import argparse
-    p=argparse.ArgumentParser();p.add_argument('--policy',required=True);p.add_argument('--compatibility');p.add_argument('--bundle',required=True);p.add_argument('--output',required=True);modes=p.add_mutually_exclusive_group();modes.add_argument('--paired-retained',action='store_true');modes.add_argument('--refresh-retained',action='store_true');p.add_argument('--retain-ingress',action='store_true');p.add_argument('--retain-shared-web',action='store_true');p.add_argument('--preview-budget-fragment');n=p.parse_args()
-    need(n.refresh_retained or (n.compatibility and not n.retain_ingress and not n.retain_shared_web and not n.preview_budget_fragment),'RENEWAL_REFRESH_OPTION_SCOPE')
+    p=argparse.ArgumentParser();p.add_argument('--policy',required=True);p.add_argument('--compatibility');p.add_argument('--bundle',required=True);p.add_argument('--output',required=True);modes=p.add_mutually_exclusive_group();modes.add_argument('--paired-retained',action='store_true');modes.add_argument('--refresh-retained',action='store_true');p.add_argument('--retain-ingress',action='store_true');p.add_argument('--retain-shared-web',action='store_true');p.add_argument('--preview-budget-fragment');p.add_argument('--billing-acl-upgrade',action='store_true');n=p.parse_args()
+    need(n.refresh_retained or (n.compatibility and not n.retain_ingress and not n.retain_shared_web and not n.preview_budget_fragment and not n.billing_acl_upgrade),'RENEWAL_REFRESH_OPTION_SCOPE')
     value=json.loads(P(n.policy).read_text());review=json.loads(P(n.compatibility).read_text()) if n.compatibility else value.get('hosted_renewal',{}).get('compatibility');pins={'bundle_sha256':sha(P(n.bundle).read_bytes()),'compose_sha256':sha(source_profile()),'compatibility':review}
     if n.refresh_retained:
-        value=refresh_runtime_policy(value,pins,n.retain_ingress,n.retain_shared_web,json.loads(P(n.preview_budget_fragment).read_text()) if n.preview_budget_fragment else None)
+        value=refresh_runtime_policy(value,pins,n.retain_ingress,n.retain_shared_web,json.loads(P(n.preview_budget_fragment).read_text()) if n.preview_budget_fragment else None,n.billing_acl_upgrade)
         hosting.bundle_files(P(n.bundle),{'BUNDLE_SHA':pins['bundle_sha256']},{'controller_pins':review['candidate'],'new_controller':str(candidate_control(pins))})
     elif n.paired_retained:
         prior=value.get('hosted_renewal');need(value.get('custom_domains') is False and prior=={**pins,'retained_gateway_sha256':a.RECOVERED_GATEWAY_SHA256},'RENEWAL_PAIRED_RETAINED_POLICY_PIN')

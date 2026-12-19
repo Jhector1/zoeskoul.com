@@ -292,15 +292,17 @@ def runtime_policy(value):
     if 'hosted_renewal' in value:
         renewal=value['hosted_renewal'];paired=renewal.get('paired_domains') is True
         need(('ingress_signer_image' in value or 'retained_ingress_signer_image' in value) and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
+        if renewal.get('billing_acl_upgrade') is True:need('retained_ingress_signer_image' in value,'RENEWAL_BILLING_RETAINED_INGRESS_REQUIRED')
         if paired:need(renewal.get('retained_gateway_sha256')==RECOVERED_GATEWAY_SHA256,'RENEWAL_PAIRED_REQUIRES_REVIEWED_RETAINED_GATEWAY')
     return value
 
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service','billing_acl_upgrade'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
     if 'refresh_service' in value:need(value['refresh_service'] is True,'RENEWAL_REFRESH_POLICY_MODE')
+    if 'billing_acl_upgrade' in value:need(value['billing_acl_upgrade'] is True and value.get('paired_domains') is True and value.get('refresh_service') is True,'RENEWAL_BILLING_ACL_POLICY_MODE')
     v=value['compatibility'];need(isinstance(v,dict) and set(v)=={'schema','predecessor','candidate','canonical_transition','old_controller_revocation_required','paired_domains_require_gateway_upgrade'} and v['schema']==1 and v['canonical_transition']=='passed' and v['old_controller_revocation_required'] is True and v['paired_domains_require_gateway_upgrade'] is True,'RENEWAL_COMPATIBILITY_POLICY')
     for k in ('predecessor','candidate'):
         pins=v[k];need(isinstance(pins,dict) and len(pins)==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',n) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for n,h in pins.items()),'RENEWAL_COMPATIBILITY_PINS')

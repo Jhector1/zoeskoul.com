@@ -143,6 +143,75 @@ SELECT 1/0;
 '''
 
 
+
+# Exact dependency set of the reviewed Free eligibility and invoker history
+# predicate. Never include raw provider events, review evidence or credentials.
+BILLING_ACL_DELTA={
+    'Subscription':['id','trialEnd','updatedAt'],
+    'PlatformProductCheckoutReservation':['userId','product','attemptId','reservedAt'],
+    'PlatformSubscriptionHistoryReview':['subscriptionId','ownerId','historicalCustomerId','reviewedCurrentCustomerId','reviewedPriceId','subscriptionUpdatedAt'],
+    'StripeEvent':['subscriptionId','objectId','customerId','livemode'],
+}
+BILLING_MIGRATIONS={
+    '20261218110000_reviewed_legacy_subscription_history':'4d5f976af8218ef0132c2a9eea4d191371ec9d775e4483c067dfbe471914d359',
+    '20261218233000_product_billing_identity':'13179eae627ccdec3d7814422867f3aeefcc64f48c4baf52b6a7c365022e7180',
+}
+BILLING_HISTORY_BODY_SHA='8459fe8b5fef1dc761b2e39928f10e0d9ea0cbe256430a79587ab66ef3b30f93'
+
+def billing_contract_delta(before,after):
+    old=contract_check(before,paired=True);new=contract_check(after,paired=True)
+    need(old['sql']==new['sql'] and old['flags']==new['flags'],'RENEWAL_BILLING_CONTRACT_QUERY_DRIFT')
+    expected={k:list(v) for k,v in old['columns'].items()}
+    need('Subscription' in expected,'RENEWAL_BILLING_SUBSCRIPTION_SCOPE')
+    for table,cols in BILLING_ACL_DELTA.items():
+        need((table=='Subscription' or table not in expected) and not set(cols)&set(expected.get(table,[])),'RENEWAL_BILLING_BASELINE_SCOPE')
+        expected[table]=expected.get(table,[])+cols
+    need(new['columns']==expected,'RENEWAL_BILLING_CONTRACT_DELTA')
+    return BILLING_ACL_DELTA
+
+def billing_acl_sql(before,after,cluster,*,commit=False):
+    """Read-only preflight or one explicit, fenced, transactional ACL change.
+    Preflight proves the old ACL and dependency shape; candidate restricted
+    login and exact route coverage are proved after commit, before handoff.
+    """
+    delta=billing_contract_delta(before,after)
+    need(re.fullmatch(r'[1-9][0-9]{0,19}',cluster) and type(commit) is bool,'RENEWAL_BILLING_SQL_INPUT')
+    migration_checks=' AND '.join(f"EXISTS(SELECT FROM public.\"_prisma_migrations\" WHERE migration_name='{name}' AND checksum='{checksum}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL)" for name,checksum in BILLING_MIGRATIONS.items())
+    column_checks=' AND '.join(f"EXISTS(SELECT FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('public.\"{table}\"') AND attname='{col}' AND attnum>0 AND NOT attisdropped)" for table,cols in delta.items() for col in cols)
+    flags=[k for k in FLAGS if k not in ('default_read_only','transaction_read_only')]
+    acl=' AND '.join([f"role='{ROLE}'",*flags])
+    def proof(contract):return contract['sql'].replace('$1',"'"+json.dumps(contract['columns'],separators=(',',':'))+"'")
+    before_check=proof(before);after_check=proof(after)
+    grants='\n'.join('GRANT SELECT ('+', '.join('"'+col+'"' for col in cols)+') ON TABLE public."'+table+'" TO '+ROLE+';' for table,cols in sorted(delta.items()))
+    # No SECURITY DEFINER exception. The historical predicate must match the
+    # reviewed invoker body as well as the immutable migration receipts.
+    sql=('BEGIN;\n' if commit else 'BEGIN READ ONLY;\n')+fr"""SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='20s';
+DO $$BEGIN IF current_database()<>'zoeskoul' OR current_user<>'postgres' OR pg_is_in_recovery() OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 OR (SELECT system_identifier::text FROM pg_control_system())<>'{cluster}' OR NOT ({migration_checks}) OR NOT ({column_checks}) OR NOT EXISTS(
+ SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+ WHERE p.oid=to_regprocedure('public.zoebuild_reviewed_legacy_subscription(text)') AND NOT p.prosecdef AND p.provolatile='s' AND l.lanname='sql' AND p.prorettype='boolean'::regtype AND p.proconfig=ARRAY['search_path=pg_catalog, public'] AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='{BILLING_HISTORY_BODY_SHA}'
+) THEN RAISE EXCEPTION 'renewal billing dependency identity'; END IF; END$$;
+SET LOCAL ROLE {ROLE};
+SELECT ({acl} AND has_function_privilege(current_user,'public.zoebuild_reviewed_legacy_subscription(text)','EXECUTE')) IS TRUE AS old_acl_ok FROM ({before_check}) reviewed
+\gset
+\if :old_acl_ok
+RESET ROLE;
+"""
+    if commit:
+        sql+=fr"""{grants}
+SET LOCAL ROLE {ROLE};
+SELECT ({acl} AND has_function_privilege(current_user,'public.zoebuild_reviewed_legacy_subscription(text)','EXECUTE')) IS TRUE AS new_acl_ok FROM ({after_check}) reviewed
+\gset
+\if :new_acl_ok
+RESET ROLE;
+COMMIT;
+\else
+SELECT 1/0;
+\endif
+"""
+    else:
+        sql+='ROLLBACK;\n'
+    return sql+"\\else\nSELECT 1/0;\n\\endif\n"
+
 def _env_from_worker(row,cluster,running):
     labels=row['Config']['Labels'];state=row['State']
     need(row['Name']=='/'+WORKER and state['Running'] is running and not state.get('Restarting') and not state.get('Paused') and not state.get('OOMKilled') and labels['com.docker.compose.project']=='zoebuild-web' and labels['com.docker.compose.service']=='zoebuild-generation-worker','RENEWAL_WORKER_SCOPE')
