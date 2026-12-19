@@ -146,6 +146,25 @@ class OwnerTransition(unittest.TestCase):
         self.assertEqual(events[-1],'renewal-paired-owner-recovery-required');self.assertNotIn('renewal-paired-owner-proved',events)
         self.assertEqual(mk(),b'worker\n')
 
+    def test_paired_acquisition_accepts_healthy_multi_route_window_without_relaxing_lock_guard(self):
+        p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)
+        expected={'first':{},'second':{}}
+        clock=100000
+        fresh={'first':{'issuedAtMs':clock-2192,'expiresAtMs':clock+7808},
+               'second':{'issuedAtMs':clock-2000,'expiresAtMs':clock+8000}}
+        locked={'first':{'issuedAtMs':clock-2900,'expiresAtMs':clock+7100},
+                'second':fresh['second']}
+        with patch.object(t,'marker',return_value=b'independent\n'),patch.object(t,'milliseconds',return_value=clock),patch.object(t.control,'fresh_grants',return_value=fresh) as sample,patch.object(t.control,'grant_times',return_value=locked),patch.object(t,'set_marker') as switch:
+            with t.fresh_existing_window(p,self.root,expected,b'independent\n',lambda:None) as (check,expiry):
+                check();self.assertEqual(expiry,clock+7100)
+            sample.assert_called_once_with(p,self.root,expected,min_remaining=7500)
+            switch.assert_not_called()
+        locked['first']={'issuedAtMs':clock-3000,'expiresAtMs':clock+7000}
+        with patch.object(t,'marker',return_value=b'independent\n'),patch.object(t,'milliseconds',return_value=clock),patch.object(t.control,'fresh_grants',return_value=fresh),patch.object(t.control,'grant_times',return_value=locked),patch.object(t,'set_marker') as switch:
+            with self.assertRaisesRegex(RuntimeError,'RENEWAL_OWNER_GRANT_WINDOW'):
+                with t.fresh_existing_window(p,self.root,expected,b'independent\n',lambda:None):self.fail('locked guard must reject')
+            switch.assert_not_called()
+
     def test_paired_freshness_sample_after_remote_fences(self):
         from unittest.mock import Mock
         events=[];p=SimpleNamespace(pw_dir=str(self.root),pw_uid=self.uid)

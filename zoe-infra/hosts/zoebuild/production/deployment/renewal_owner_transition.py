@@ -112,7 +112,10 @@ def fresh_existing_window(p,code,expected,before,assert_fenced):
     need(before in (b'independent\n',b'worker\n'),'RENEWAL_PAIRED_OWNER_SCOPE')
     assert_fenced();need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
     # Complete remote checks before sampling the 10-second lease.
-    assert_fenced();control.fresh_grants(p,code,expected,min_remaining=8000)
+    # This is an optimistic acquisition threshold, not switch authorization.
+    # A healthy multi-route cycle may deliver all grants with 7.5–8s left.
+    # Preserve the locked 7s guard and the final 6.5s switch guard below.
+    assert_fenced();control.fresh_grants(p,code,expected,min_remaining=7500)
     with exclusive(p.pw_dir,p.pw_uid) as check:
         need(marker()==before,'RENEWAL_PAIRED_OWNER_DRIFT')
         previous=control.grant_times(p,code,expected);expiry=grant_window(previous,expected,milliseconds(),7000)
