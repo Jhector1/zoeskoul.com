@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Request, Response, NextFunction } from "express";
 import * as admission from "../services/build/zoebuildPreviewAdmission.js";
+import { PreviewUserPausedError } from "../services/build/sharedPreviewRegistry.js";
 import { PreviewProjectDrainingError } from "../services/build/previewProjectDrainPolicy.js";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { makeTanstackDevelopmentStartRoute, parseTanstackDevelopmentStartSource } from "./build.previews.developmentStart.js";
@@ -61,6 +62,10 @@ describe("Canonical V1 private development lease startup gate",()=>{
   it("reports owner quota independently of global capacity",async()=>{
     const h=setup({start:async()=>{throw new ZoeBuildPreviewOwnerLimitError(2);}});
     expect(await h.call()).toEqual({status:429,payload:{ok:false,code:"PREVIEW_OWNER_LIMIT"}});
+  });
+  it("reports an explicitly stopped project without retryable maintenance semantics",async()=>{
+    const h=setup({start:async()=>{throw new PreviewUserPausedError();}});
+    expect(await h.call()).toEqual({status:503,payload:{ok:false,code:"PREVIEW_USER_PAUSED"}});
   });
   it("denies startup outside the admitted execution pool",async()=>{
     const a=setup({enabled:()=>false});

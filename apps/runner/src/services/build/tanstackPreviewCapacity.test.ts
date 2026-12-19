@@ -102,6 +102,15 @@ describe("P3B7D6 TanStack-only preview capacity", () => {
       Object.assign(env,{maxConcurrentGlobal:oldGlobal,maxConcurrentPerActor:oldOwner});
     }
   });
+  it("caps preview sessions at two even with a larger operator actor ceiling",()=>{
+    const oldOwner=env.maxConcurrentPerActor;
+    Object.assign(env,{maxConcurrentPerActor:4});
+    try {
+      addLease("owner-cap","one",1000);
+      addLease("owner-cap","two",1000);
+      expect(()=>reserveTanstackPreviewCapacity("owner-cap","three")).toThrow(ZoeBuildPreviewOwnerLimitError);
+    } finally {Object.assign(env,{maxConcurrentPerActor:oldOwner});}
+  });
   it("classifies a shared actor limit before global pressure and removes the waiter",()=>{
     vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","2048");
     vi.stubEnv("RUNNER_PREVIEW_BUDGET_CPU_MILLIS","2000");

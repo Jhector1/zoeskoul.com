@@ -7,6 +7,7 @@ import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { externalPreviewOpenAction } from "@/lib/build/reactPreviewExternalTab";
 import { registeredTanstackPreviewRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
+import type { PreviewOwnerControl } from "@/lib/build/previewOwnerSessions";
 import { developmentCapacityFailure, developmentFailureRequestId } from "@/lib/build/reactPreviewDevelopmentFailure";
 import { requestSavedPreviewDependencyPreparation } from "@/lib/build/sharedPreviewDependencyPreparation";
 import { createDevelopmentPreviewBrowserSession, type DevelopmentBrowserSession } from "@/lib/build/reactPreviewDevelopmentBrowserSession";
@@ -26,6 +27,7 @@ type Preview = RemoteWebPreviewDescriptor & {
   nativeAdmissionUrl?:string;
   nativeAdmissionChallenge?:string;
   nativeOpenPreviewAction?:string;
+  ownerControl?:PreviewOwnerControl;
 };
 const RENEW_CHECK_MS = 10_000;
 const HMR_RECOVERY_ATTEMPTS = 3;
@@ -84,7 +86,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
   const [startup,setStartup]=useState<{projectId:string;sourceVersion:number;percent:number}|null>(null);
   const [result, setResult] = useState<{
     projectId: string;
-    preview: (RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string}) | null;
+    preview: (RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string;ownerControl?:PreviewOwnerControl}) | null;
     previewId: string | null;
     confirmed: number | null;
     attempted: number | null;
@@ -306,7 +308,9 @@ export function useReactDevelopmentPreview(input: Readonly<{
           const requestId = developmentFailureRequestId(error?.requestId);
           setResult({projectId:buildProjectId,previewId:null,confirmed:null,attempted:null,
             preview:{src:null,state:"error",revision:0,
-              message:`${capacity.message} (${capacity.code}${requestId ? `; request ${requestId}` : ""})`}});
+              message:`${capacity.message} (${capacity.code}${requestId ? `; request ${requestId}` : ""})`,
+              ...(capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"||capacity.code==="BUILD_PREVIEW_USER_PAUSED"?
+                {ownerControl:{kind:capacity.code==="BUILD_PREVIEW_OWNER_LIMIT"?"limit":"paused",buildProjectId} as PreviewOwnerControl}:{})}});
           return;
         }
         if(process.env.NODE_ENV==="development") console.info("[ZOE-HMR]",JSON.stringify({event:"lifecycle_failure"}));
@@ -709,7 +713,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     warmRecoveryRef.current=null;
     setRecoveryPlan(null);
     setResult({projectId,previewId,confirmed:null,attempted:null,
-      preview:{src:null,state:"error",revision:0,message:"Stopping preview…"}});
+      preview:{src:null,state:"error",revision:0,message:"Stopping preview…",ownerControl:{kind:"stopping",buildProjectId:projectId}}});
     let stopped=false;
     try {
       const response=await fetch(`/api/build/projects/${encodeURIComponent(projectId)}/preview/${encodeURIComponent(previewId)}/cancel`,

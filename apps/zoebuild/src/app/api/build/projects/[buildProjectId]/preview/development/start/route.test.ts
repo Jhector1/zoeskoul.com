@@ -90,6 +90,12 @@ describe("Phase 4E1 owner-authenticated development-start HTTP",()=>{
     expect(payload.message).toContain("Stop preview");
     expect(JSON.stringify(payload)).not.toContain("private details");
   });
+  it("reports a user pause without leaking Runner details",async()=>{
+    vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockRejectedValueOnce(new RunnerHttpError(503,"private","PREVIEW_USER_PAUSED"));
+    const result=await POST(req(),ctx);
+    expect(result.status).toBe(503);
+    expect(await result.json()).toMatchObject({ok:false,code:"BUILD_PREVIEW_USER_PAUSED"});
+  });
   it("fails closed on unexpected upstream preview identity",async()=>{
     vi.mocked(startOwnedReactDevelopmentPreviewFromSavedSource).mockResolvedValueOnce({
       previewId:id,buildProjectId:"another-project",sourceVersion:9,basePath:"secret",port:5173,

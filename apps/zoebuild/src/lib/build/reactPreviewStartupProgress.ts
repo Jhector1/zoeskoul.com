@@ -24,10 +24,18 @@ export function observeNativePreviewProgress(input:{
   fetchClient:(path:string,init:RequestInit)=>Promise<Response>;
   path:string;requestId:string;sourceVersion:number;report:(percent:number)=>void;
 }):()=>void {
-  let stopped=false, last=0;
+  let stopped=false, last=0, failures=0, delayMs=750;
   let timer:ReturnType<typeof setTimeout>|undefined;
   let inFlight:AbortController|undefined;
-  const schedule=()=>{if(!stopped)timer=setTimeout(()=>{void poll();},750);};
+  const schedule=()=>{if(!stopped)timer=setTimeout(()=>{void poll();},delayMs);};
+  function unavailable(){
+    // A missing route (mixed release), auth failure or unavailable observer
+    // should never generate an endless stream of failing requests. This
+    // terminates telemetry only, not the authoritative startup request.
+    failures++;
+    delayMs=Math.min(5000,750*2**failures);
+    if(failures>=4)stopped=true;
+  }
   async function poll(){
     if(stopped)return;
     const abort=new AbortController();
@@ -37,11 +45,16 @@ export function observeNativePreviewProgress(input:{
       const res=await input.fetchClient(input.path,{method:"POST",credentials:"same-origin",cache:"no-store",
         headers:{"Content-Type":"application/json","Accept":"application/json"},
         body:JSON.stringify({requestId:input.requestId,sourceVersion:input.sourceVersion}),signal:abort.signal});
-      if(!res.ok)return;
+      if(res.status===202){
+        // Pending registration is normal. Reduce polling while no proof exists.
+        failures=0;delayMs=Math.min(5000,Math.max(1500,delayMs*2));return;
+      }
+      if(!res.ok){unavailable();return;}
+      failures=0;delayMs=750;
       const body=await res.json();
       const value=body?.ok===true?parseNativePreviewProgress(body.percent):null;
       if(!stopped&&value!==null&&value>last){last=value;input.report(value);}
-    }catch{/* Observability failure cannot interrupt the preview. */}
+    }catch{if(!stopped)unavailable();/* Observability failure cannot interrupt the preview. */}
     finally{clearTimeout(timeout);inFlight=undefined;schedule();}
   }
   schedule();

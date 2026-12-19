@@ -28,7 +28,7 @@ function make(recoverAdmission?: Parameters<typeof createDevelopmentPreviewEdito
 const flush=async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();};
 
 describe("Phase 4E3B saved-revision editor integration",()=>{
-  it.each(["BUILD_PREVIEW_CAPACITY","BUILD_PREVIEW_OWNER_LIMIT","RUNNER_DISK_LOW","RUNNER_WORKSPACE_STORAGE_LIMIT"] as const)("stops automatic restart for %s",async(code)=>{
+  it.each(["BUILD_PREVIEW_CAPACITY","BUILD_PREVIEW_OWNER_LIMIT","BUILD_PREVIEW_USER_PAUSED","RUNNER_DISK_LOW","RUNNER_WORKSPACE_STORAGE_LIMIT"] as const)("stops automatic restart for %s",async(code)=>{
     const f=make();
     const error=new DevelopmentBrowserSessionError(code,"capacity",503);
     f.controller.start.mockRejectedValueOnce(error);

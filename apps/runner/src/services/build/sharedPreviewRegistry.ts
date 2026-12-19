@@ -30,6 +30,10 @@ export class DevelopmentPreviewRevisionTransitionError extends Error {
   constructor() { super("Preview not found."); this.name="DevelopmentPreviewRevisionTransitionError"; }
 }
 
+/** Explicit user stop is different from idle expiry or infrastructure recovery. */
+export class PreviewUserPausedError extends Error {
+  constructor() { super("Preview paused by user."); this.name="PreviewUserPausedError"; }
+}
 export class SharedFullStackPreviewRegistry {
   private readonly live = new Map<string, FullStackPreviewLease>();
   private readonly closing = new Map<string, Promise<void>>();
@@ -43,6 +47,39 @@ export class SharedFullStackPreviewRegistry {
   private readonly updates = new Map<string, Promise<void>>();
   private readonly activeUpdates = new Set<string>();
   private readonly startingProjects = new Set<string>();
+  // Process-local like the canonical leases. Bound lifetime and size; no
+  // persisted credentials or production runtime state is involved.
+  private readonly userPaused = new Map<string,{previewId:string;expiresAt:number}>();
+  private pruneUserPauses(now=Date.now()) {
+    for(const [key,pause] of this.userPaused)
+      if(pause.expiresAt<=now && !this.live.has(pause.previewId))this.userPaused.delete(key);
+  }
+  assertProjectNotUserPaused(ownerKey:string,buildProjectId:string) {
+    const key=this.projectKey(ownerKey,buildProjectId);
+    if(this.userPaused.has(key)){this.pruneUserPauses();if(this.userPaused.has(key))throw new PreviewUserPausedError();}
+  }
+  async stopForOwner(ownerKey:string,buildProjectId:string,previewId:string) {
+    const lease=this.live.get(previewId),key=this.projectKey(ownerKey,buildProjectId);
+    if(!lease){
+      // An identical completed request is idempotent, not permission to
+      // pause an arbitrary project or to stop a replacement lease.
+      if(this.userPaused.get(key)?.previewId===previewId)return;
+      throw Error("Preview not found.");
+    }
+    if(lease.ownerKey!==ownerKey||lease.buildProjectId!==buildProjectId)throw Error("Preview not found.");
+    if(this.startingProjects.has(key))throw Error("Preview transition active.");
+    this.pruneUserPauses();
+    if(!this.userPaused.has(key)&&this.userPaused.size>=10_000)throw Error("Preview pause capacity unavailable.");
+    this.userPaused.set(key,{previewId,expiresAt:Date.now()+12*60*60_000});
+    // Close intent and pause are published before any await. Failed cleanup
+    // keeps both the lease and its pause; no replacement may overcommit.
+    await this.close(previewId);
+  }
+  resumeForOwner(ownerKey:string,buildProjectId:string) {
+    const key=this.projectKey(ownerKey,buildProjectId),pause=this.userPaused.get(key);
+    if(pause&&this.live.has(pause.previewId))throw Error("Preview teardown unconfirmed.");
+    this.userPaused.delete(key);
+  }
 
   private projectKey(ownerKey: string, buildProjectId: string) {
     if (!ownerKey || !buildProjectId) throw new Error("Preview identity required.");
@@ -50,6 +87,7 @@ export class SharedFullStackPreviewRegistry {
   }
   beginProjectStart(ownerKey: string, buildProjectId: string): () => void {
     const key = this.projectKey(ownerKey,buildProjectId);
+    this.assertProjectNotUserPaused(ownerKey,buildProjectId);
     if (this.startingProjects.has(key)) throw new Error("Preview project transition already active.");
     this.startingProjects.add(key);
     let finished=false;
@@ -361,6 +399,7 @@ export class SharedFullStackPreviewRegistry {
     return removed;
   }
   async sweep(now: number, idleMs: number, hardMs: number, developmentHardMs=hardMs) {
+    this.pruneUserPauses(now);
     for (const candidate of this.list()) {
       // Earlier teardown awaits may have allowed this lease to be touched or
       // advanced. Re-read the live entry immediately before publishing close.
@@ -380,6 +419,7 @@ export class SharedFullStackPreviewRegistry {
       throw new Error("Cannot reset active preview cleanup.");
     this.live.clear();
     this.generations.clear();
+    this.userPaused.clear();
   }
 }
 export const sharedFullStackPreviews = new SharedFullStackPreviewRegistry();

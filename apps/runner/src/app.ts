@@ -1,3 +1,4 @@
+import { ownerPreviewSessionsRoute } from "./routes/build.previews.ownerSessions.js";
 import express from "express";
 import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, DETACHED_WORKER_CONTENT_TYPE } from "@zoeskoul/build-executor-contracts";
 import { requireServiceAuth } from "./middleware/serviceAuth.js";
@@ -209,6 +210,7 @@ app.post("/build/jobs/verification-runtime", guardDetachedWorkerBody,
 app.post("/build/jobs/verification-runtime", executeBuildVerificationRuntimeRoute);
 app.post("/build/jobs/production-build/progress", readWorkerProgressRoute);
 app.post("/build/jobs/production-build/dependencies", exportRuntimeDependencyRoute);
+app.post("/build/previews/owner-sessions", ownerPreviewSessionsRoute);
 app.post("/build/previews/operations/start", startBuildPreviewOperationRoute);
 app.post("/build/previews/operations/:operationId/status", statusBuildPreviewOperationRoute);
 app.post("/build/previews/operations/:operationId/cancel", cancelBuildPreviewOperationRoute);

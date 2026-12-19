@@ -68,6 +68,7 @@ async function reattachExactDevelopmentLease(input:AdmittedPreviewStartInput,pri
   await input.authorize(ownerKey,request);
   if(input.signal?.aborted)throw Error("Preview cancelled.");
   assertZoebuildPreviewAdmissionOpen();
+  sharedFullStackPreviews.assertProjectNotUserPaused(ownerKey,request.buildProjectId);
   if(outsideQueue && sharedFullStackPreviews.stateForProject(ownerKey,request.buildProjectId)!=="ready")
     throw Error("Development reattachment identity changed.");
   const current=sharedFullStackPreviews.assertDevelopmentReadOpen({
@@ -120,6 +121,7 @@ async function startAdmittedPreviewWithMode(
   if (typeof input.authorize !== "function") throw new Error("Preview authorization required.");
   assertZoebuildPreviewAdmissionOpen();
   const {request,ownerKey} = input;
+  sharedFullStackPreviews.assertProjectNotUserPaused(ownerKey,request.buildProjectId);
   if(mode==="development") {
     const reused=await tryDevelopmentReattachOutsideQueue(input);
     if(reused){previewCapacityWaitQueue.forget(ownerKey,request.buildProjectId);return reused;}

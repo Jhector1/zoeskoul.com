@@ -6,6 +6,8 @@ import {isExternalPreviewRoute} from "@/lib/build/reactPreviewExternalTab";
 import {attachPreviewExternalNavigation} from "@/lib/build/reactPreviewExternalNavigation";
 import {useCallback, useEffect, useId, useRef, useState} from "react";
 
+import PreviewOwnerControlPanel from "./PreviewOwnerControlPanel";
+import type {PreviewOwnerControl} from "@/lib/build/previewOwnerSessions";
 import revealStyles from "./DevelopmentRemoteWebPreview.module.css";
 import {isDevelopmentPreviewDeliveryAck} from "@/lib/build/reactDevelopmentPreviewDocumentVerification";
 import type {ThumbnailStatus} from "@/lib/build/projectThumbnailRetry";
@@ -36,7 +38,7 @@ export default function DevelopmentRemoteWebPreview({preview}: Readonly<{preview
 function DevelopmentPreviewDocument({preview}: Readonly<{
   preview: RemoteWebPreviewDescriptor;
 }>) {
-  const native=preview as RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string;nativeOpenPreviewAction?:string;confirmedSourceVersion?:number|null};
+  const native=preview as RemoteWebPreviewDescriptor&{nativeAdmissionUrl?:string;nativeAdmissionChallenge?:string;nativeOpenPreviewAction?:string;confirmedSourceVersion?:number|null;ownerControl?:PreviewOwnerControl};
   const frameName=`zoebuild-preview-${useId().replace(/:/g,"")}`;
   const admissionForm=useRef<HTMLFormElement|null>(null);
   const submittedChallenge=useRef<string|null>(null);
@@ -154,7 +156,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     delivery === "loading" ? "Loading saved development preview…" :
     !hmrOff && applicationRuntime === "loading" ? "Development document delivered. Client hydration has not yet been confirmed." :
     "Development document delivered.";
-  const status = preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
+  const status = native.ownerControl?.kind==="limit" ? "Preview limit" : native.ownerControl?.kind==="paused" ? "Stopped" : native.ownerControl?.kind==="stopping" ? "Stopping…" : preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
     preview.hmrConnection === "disabled" ? "HMR off" :
     preview.hmrConnection === "reconnecting" ? "Reconnecting" :
     preview.hmrConnection === "live" && delivery === "delivered" && applicationRuntime === "interactive" ? "Interactive" :
@@ -188,7 +190,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
       <button type="button" className={buttonClass} aria-label="Preview forward"
         disabled={!root || (hmrOff?staticHistory.index>=staticHistory.routes.length-1:!navigation?.canGoForward)} onClick={()=>step("forward")}>→</button>
       <button type="button" className={buttonClass} aria-label="Refresh development preview"
-        disabled={!root && (!preview.onRetry || !retryReady)} onClick={reload}>↻</button>
+        disabled={Boolean(native.ownerControl)||(!root && (!preview.onRetry || !retryReady))} onClick={reload}>↻</button>
       <PreviewAddressBar routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
       <form action={externalOpenReady?native.nativeOpenPreviewAction:undefined} method="post" target="_blank" rel="noopener" className="shrink-0"
         onSubmit={event=>{if(!externalOpenReady)event.preventDefault();}}>
@@ -230,12 +232,12 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         onError={() => {cancelProbe();setDelivery("unavailable");}}
       /> : null}
       {(!documentUrl || waitingForPreview || retryReady) ? <div
-        role="status" className="absolute inset-0 grid place-items-center bg-white/95 p-3 text-center text-xs text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">
-        <div className={revealStyles.loadingState} aria-busy={waitingForPreview}>
+        role={native.ownerControl?undefined:"status"} className="absolute inset-0 grid place-items-center overflow-auto bg-white/95 p-3 text-center text-xs text-neutral-700 dark:bg-neutral-950/95 dark:text-neutral-200">
+        {native.ownerControl?<PreviewOwnerControlPanel key={native.ownerControl.buildProjectId+":"+native.ownerControl.kind} control={native.ownerControl} onRetry={preview.onRetry??undefined}/>:<div className={revealStyles.loadingState} aria-busy={waitingForPreview}>
           {waitingForPreview ? null : retryReady ? <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M12 3 2 20h20L12 3Z M12 9v5 M12 17h.01"/></svg> : null}
           {preview.waitingForCapacity ? <><strong>Waiting for preview capacity</strong><p>{message}</p>{progress}{preview.onCancelWaiting ? <button type="button" className="rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={preview.onCancelWaiting}>Cancel waiting</button> : null}</> : waitingForPreview ? <><strong>Preparing preview…</strong><p>{nativePreviewProgressLabel(progressPercent)}</p>{progress}</> : <><strong>{retryReady?"Preview needs attention":"Development preview"}</strong><p>{message}</p>{retryReady&&(preview.startupProgress!==undefined||root)?progress:null}</>}
           {retryReady && preview.onRetry ? <button type="button" className="inline-flex items-center gap-1.5 rounded-md border border-neutral-300 px-2.5 py-1.5 dark:border-white/20" onClick={() => preview.onRetry?.()}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M20 12a8 8 0 1 0-2.34 5.66 M20 6v6h-6"/></svg>{preview.retryLabel ?? "Retry preview"}</button> : null}
-        </div>
+        </div>}
       </div> : null}
       {thumbnailMessage && delivery === "delivered" ? <div role="status" className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-neutral-950/80 px-2 py-1 text-xs text-white">{thumbnailMessage}</div> : null}
       {navigationError && delivery === "delivered" ? <div role="status" className="absolute bottom-2 left-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">Navigation unavailable. Retry or refresh.</div> : null}

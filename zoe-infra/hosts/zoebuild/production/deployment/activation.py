@@ -298,7 +298,7 @@ def runtime_policy(value):
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
     if 'refresh_service' in value:need(value['refresh_service'] is True,'RENEWAL_REFRESH_POLICY_MODE')
     v=value['compatibility'];need(isinstance(v,dict) and set(v)=={'schema','predecessor','candidate','canonical_transition','old_controller_revocation_required','paired_domains_require_gateway_upgrade'} and v['schema']==1 and v['canonical_transition']=='passed' and v['old_controller_revocation_required'] is True and v['paired_domains_require_gateway_upgrade'] is True,'RENEWAL_COMPATIBILITY_POLICY')
@@ -438,7 +438,7 @@ def runtime_environment(policy,service):
             if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild')}
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
-    if (policy.get('hosted_renewal') or {}).get('refresh_service') is True:result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
+    if (policy.get('hosted_renewal') or {}).get('refresh_service') is True and not (policy.get('hosted_renewal') or {}).get('paired_domains'):result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
         result.update(ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW='cloudflare-saas-2026-12-14',ZOEBUILD_CUSTOM_DOMAIN_CNAME_TARGET='connect.zoebuild.site')
     return result
@@ -1262,12 +1262,16 @@ def runtime_policy_selftest():
     for bad in ({'retained_ingress_signer_image':signer},dict(retention,ingress_signer_image=signer),dict(retention,shared_web=settings),dict(retention,custom_domains=False),dict(retention,retained_ingress_signer_image=signer.split('@')[0]+':latest')):reject(lambda:runtime_policy(bad))
     refresh={**retention,'custom_domains':False,'hosted_renewal':{k:v for k,v in renewal.items() if k!='paired_domains'}|{'refresh_service':True}}
     assert runtime_policy(refresh)==refresh and retained_ingress_ref(refresh)==signer
+    paired_refresh={**retention,'hosted_renewal':{**renewal,'refresh_service':True}}
+    assert runtime_policy(paired_refresh)==paired_refresh and retained_ingress_ref(paired_refresh)==signer
+    assert runtime_environment(paired_refresh,'zoebuild')['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1' and 'ZOEBUILD_HOSTED_BRANDING_ENABLED' not in runtime_environment(paired_refresh,'zoebuild')
     import renewal_coordinator as coordinator
     pins={k:v for k,v in renewal.items() if k not in ('paired_domains','retained_gateway_sha256')}
     previous={**combined,'custom_domains':False,'hosted_renewal':{**pins,'retained_gateway_sha256':RECOVERED_GATEWAY_SHA256}}
     reviewed=coordinator.refresh_runtime_policy(previous,pins,True,True,budget)
     assert reviewed['retained_ingress_signer_image']==signer and 'shared_web' not in reviewed and 'ingress_signer_image' not in reviewed and reviewed['preview_budget']==budget['preview_budget'] and reviewed['hosted_renewal']['refresh_service'] is True
     assert 'shared_web' in previous and 'ingress_signer_image' in previous and 'refresh_service' not in previous['hosted_renewal']
+    assert coordinator.refresh_runtime_policy(retention,pins)==paired_refresh
     assert runtime_environment(reviewed,'zoebuild')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0' and runtime_environment(reviewed,'zoebuild-generation-worker')['ZOEBUILD_HOSTED_BRANDING_ENABLED']=='0'
     for invoke in (lambda:coordinator.refresh_runtime_policy(previous,pins,True,False),lambda:coordinator.refresh_runtime_policy(previous,pins,False,True),lambda:coordinator.refresh_runtime_policy(previous,pins,False,False,budget),lambda:coordinator.refresh_runtime_policy(previous,{**pins,'bundle_sha256':'e'*64},True,True),lambda:coordinator.refresh_runtime_policy(previous,pins,True,True,{'preview_budget':{}})):reject(invoke)
     print('RENEWAL_REFRESH_POLICY_SELF_TEST=PASS (original bundle and compose binding, explicit retained scopes, reviewed preview budget, branding disabled; no host access)')

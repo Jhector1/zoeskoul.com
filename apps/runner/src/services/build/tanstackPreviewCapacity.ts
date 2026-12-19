@@ -29,6 +29,15 @@ function slotLimit() {
   });
 }
 
+export function previewOwnerLimit():number {
+  // Preserve the operator's ability to impose a lower limit and the shared
+  // code-session budget, but no owner may reserve a third TanStack preview.
+  return Math.min(2,env.maxConcurrentPerActor);
+}
+export function previewOwnerUsage(ownerKey:string) {
+  return {limit:previewOwnerLimit(),pendingStarts:pendingByActor.get(ownerKey)??0,
+    otherSessions:countActiveSessionsForActor(ownerKey)};
+}
 function activeForActor(ownerKey: string): number {
   return sharedFullStackPreviews.countForOwner(ownerKey) + (pendingByActor.get(ownerKey) ?? 0);
 }
@@ -45,13 +54,13 @@ export function tanstackPreviewOwnerAtLimit(owner: string, freshOnly=false): boo
         now-lease.createdAt<(lease.mode==="development"?TANSTACK_DEVELOPMENT_PREVIEW_HARD_LIFETIME_MS:TANSTACK_PREVIEW_HARD_LIFETIME_MS)).length
       +(pendingByActor.get(owner)??0)
     : activeForActor(owner);
-  return countActiveSessionsForActor(owner)+active>=env.maxConcurrentPerActor;
+  return countActiveSessionsForActor(owner)+active>=previewOwnerLimit();
 }
 
 export function assertTanstackPreviewOwnerCapacity(ownerKey: string, projectId: string): void {
   if (tanstackPreviewOwnerAtLimit(ownerKey)) {
     previewCapacityWaitQueue.forget(ownerKey,projectId);
-    throw new ZoeBuildPreviewOwnerLimitError(env.maxConcurrentPerActor);
+    throw new ZoeBuildPreviewOwnerLimitError(previewOwnerLimit());
   }
 }
 

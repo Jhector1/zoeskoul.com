@@ -488,8 +488,8 @@ def routine_prepared(m,cfg,pins,role):
                 rc.check_retained_web_receipt(e['renewal_retained_web'])
                 need(('domain_mode' in e['renewal_retained_web'])==rc.replacement_policy(cfg),'ROUTINE_RENEWAL_PAIRED_RECEIPT_SCOPE')
             if renewal.get('paired_domains') is True or renewal.get('refresh_service') is True:need('renewal_retained_web' in e,'ROUTINE_RENEWAL_PAIRED_RETAINED_REQUIRED')
-            if renewal.get('refresh_service') is True:need(e['renewal_retained_web'].get('domain_mode')=='canonical','ROUTINE_RENEWAL_REFRESH_CANONICAL_ONLY')
-            if cfg.get('runner'):need(e.get('renewal_retained_web',{}).get('domain_mode')==('canonical' if renewal.get('refresh_service') is True else 'paired'),'ROUTINE_COMBINED_RENEWAL_NOT_PAIRED')
+            if renewal.get('refresh_service') is True:need(e['renewal_retained_web'].get('domain_mode')==rc.refresh_domain_mode(cfg),'ROUTINE_RENEWAL_REFRESH_DOMAIN_MODE')
+            if cfg.get('runner'):need(e.get('renewal_retained_web',{}).get('domain_mode')==('canonical' if renewal.get('refresh_service') is True and renewal.get('paired_domains') is not True else 'paired'),'ROUTINE_COMBINED_RENEWAL_NOT_PAIRED')
         else:
             from renewal_coordinator import predecessor_control,retained_gateway_control,retained_gateway_pins
             h=e['retained_hosting'];need(bool(h.get('active')),'ROUTINE_RENEWAL_OCCUPIED_ONLY')

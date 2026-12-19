@@ -1,0 +1,308 @@
+/* Domain settings belong to the host editor, never to the published site. */
+.root {
+  --domain-green: #15734d;
+  --domain-amber: #94600f;
+  --domain-red: #b42935;
+  --domain-radius: 8px;
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  padding: 3px;
+  color: var(--zb-text);
+  container-type: inline-size;
+}
+:global(.dark) .root {
+  --domain-green: #78dba9;
+  --domain-amber: #f0c075;
+  --domain-red: #f3a4a8;
+}
+.toolbar, .toolbarActions, .domainHeader, .domainActions, .hostnameRow,
+.badgeRow, .formHeading, .formActions, .validationRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+}
+.toolbar { justify-content: space-between; flex-wrap: wrap; }
+.root .toolbar h3 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
+.toolbarActions { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
+.button, .iconButton {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 9px;
+  min-block-size: 29px;
+  border: 1px solid var(--zb-border);
+  border-radius: 6px;
+  background: var(--zb-surface);
+  color: var(--zb-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.25;
+  cursor: pointer;
+  text-decoration: none;
+}
+.button:not(:disabled):hover, .iconButton:not(:disabled):hover {
+  background: color-mix(in srgb, var(--zb-text) 5%, var(--zb-surface));
+  border-color: color-mix(in srgb, var(--zb-text) 24%, var(--zb-border));
+}
+.button:disabled, .iconButton:disabled { opacity: .45; cursor: not-allowed; }
+.button:focus-visible, .iconButton:focus-visible, .dnsToggle:focus-visible,
+.root input:focus-visible, .root select:focus-visible {
+  outline: 2px solid var(--zb-accent); outline-offset: 2px;
+}
+.button svg, .iconButton svg { flex: 0 0 auto; }
+.addButton:not(:disabled) {
+  background: var(--zb-text);
+  border-color: var(--zb-text);
+  color: var(--zb-bg);
+}
+.addButton:not(:disabled):hover {
+  background: color-mix(in srgb, var(--zb-text) 83%, var(--zb-bg));
+  border-color: var(--zb-text);
+}
+.iconButton {
+  flex: 0 0 auto;
+  padding: 0;
+  inline-size: 28px;
+  min-block-size: 28px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--zb-muted);
+}
+.iconButton:not(:disabled):hover { color: var(--zb-text); }
+.iconButton[data-copied="true"] { color: var(--domain-green); }
+.removeButton:not(:disabled):hover {
+  color: var(--domain-red);
+  background: color-mix(in srgb, var(--domain-red) 8%, var(--zb-surface));
+  border-color: transparent;
+}
+.domainList { display: grid; gap: 8px; min-inline-size: 0; }
+.domainList:empty { display: none; }
+.domainCard {
+  min-inline-size: 0;
+  border: 1px solid var(--zb-border);
+  border-radius: var(--domain-radius);
+  overflow: visible;
+}
+.domainHeader { padding: 10px; gap: 9px; }
+.domainIcon {
+  display: grid;
+  flex: 0 0 34px;
+  inline-size: 34px;
+  block-size: 34px;
+  place-items: center;
+  border: 1px solid var(--zb-border);
+  border-radius: 8px;
+  background: var(--zb-bg);
+  color: var(--zb-muted);
+}
+.domainIcon svg { width: 18px; height: 18px; }
+.domainIdentity { flex: 1; min-inline-size: 0; display: grid; gap: 3px; }
+.hostnameRow { gap: 2px; align-items: center; }
+.hostnameRow strong { min-inline-size: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 650; letter-spacing: -.015em; }
+.hostnameRow .iconButton { inline-size: 24px; min-block-size: 24px; }
+.hostnameRow .iconButton svg { width: 13px; height: 13px; }
+.domainActions { flex: 0 0 auto; gap: 1px; align-self: flex-start; }
+.badgeRow { gap: 5px; flex-wrap: wrap; font-size: 11px; line-height: 1.35; }
+.statusBadge, .primaryBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 5px;
+  padding: 2px 6px;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.statusBadge[data-tone="success"] { --status-color: var(--domain-green); }
+.statusBadge[data-tone="pending"] { --status-color: var(--domain-amber); }
+.statusBadge[data-tone="error"] { --status-color: var(--domain-red); }
+.statusBadge { color: var(--status-color,var(--zb-muted)); background: color-mix(in srgb, var(--status-color,var(--zb-muted)) 9%, var(--zb-surface)); }
+.statusDot { inline-size: 6px; block-size: 6px; border-radius: 50%; flex: 0 0 6px; background: currentColor; }
+.primaryBadge { border: 1px solid var(--zb-border); color: var(--zb-muted); padding-block: 1px; }
+.muted { color: var(--zb-muted); overflow-wrap: anywhere; }
+.dnsToggle {
+  inline-size: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-block-start: 1px solid var(--zb-border);
+  border-radius: 0 0 8px 8px;
+  padding: 8px 10px;
+  color: var(--zb-text);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  text-align: start;
+}
+.dnsToggle:hover { background: color-mix(in srgb,var(--zb-text) 3%,var(--zb-surface)); }
+.count { color: var(--zb-muted); font-weight: 400; margin-inline-start: 4px; }
+.disclosureIcon { display: inline-flex; color: var(--zb-muted); transition: transform 150ms ease; }
+.disclosureIcon[data-open="true"] { transform: rotate(180deg); }
+.dnsPanel { display: grid; gap: 8px; padding: 0 10px 10px; min-inline-size: 0; }
+.dnsPanel[hidden] { display: none; }
+.validationRow { flex-wrap: wrap; gap: 4px 16px; font-size: 11px; color: var(--zb-muted); }
+.validationRow span { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.validationRow strong { font-weight: 550; color: var(--zb-text); }
+.dnsTable {
+  display: grid;
+  min-inline-size: 0;
+  border: 1px solid var(--zb-border);
+  border-radius: 6px;
+  background: var(--zb-bg);
+}
+.dnsHeading, .dnsRow {
+  display: grid;
+  grid-template-columns: 44px minmax(0,1fr) minmax(0,1.15fr);
+  gap: 8px;
+  align-items: start;
+  padding: 6px 8px;
+  min-inline-size: 0;
+}
+.dnsHeading { color: var(--zb-muted); font-size: 10.5px; font-weight: 600; border-bottom: 1px solid var(--zb-border); }
+.dnsRow { align-items: center; font-size: 11px; }
+.dnsRow + .dnsRow { border-block-start: 1px solid var(--zb-border); }
+.recordType { font-size: 10px; font-weight: 650; color: var(--zb-muted); }
+.recordCell {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.recordCell code {
+  display: block;
+  min-inline-size: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--zb-text);
+  user-select: text;
+}
+.mobileLabel { display: none; font-size: 10px; color: var(--zb-muted); }
+.copyWrap { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
+.copyFeedback {
+  position: absolute;
+  z-index: 3;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 2px);
+  white-space: nowrap;
+  padding: 4px 6px;
+  border: 1px solid var(--zb-border);
+  border-radius: 4px;
+  background: var(--zb-surface);
+  color: var(--zb-text);
+  box-shadow: var(--zb-shadow-raised);
+  font-size: 10px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.root .dnsHelp { margin: 0; font-size: 11px; line-height: 1.5; color: var(--zb-muted); }
+.addForm, .routingCard {
+  display: grid;
+  gap: 9px;
+  min-inline-size: 0;
+  padding: 10px;
+  border: 1px solid var(--zb-border);
+  border-radius: var(--domain-radius);
+  background: color-mix(in srgb,var(--zb-bg) 35%,var(--zb-surface));
+}
+.formHeading { justify-content: space-between; }
+.formHeading strong, .routingCard h4 { font-size: 12px; font-weight: 650; }
+.routingCard h4 { margin: 0; }
+.addForm label, .routingCard label { display: grid; gap: 4px; font-size: 11.5px; color: var(--zb-text); font-weight: 550; min-inline-size: 0; }
+.addForm input, .routingCard select {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 33px;
+  padding: 7px 9px;
+  border: 1px solid var(--zb-border);
+  border-radius: 6px;
+  background: var(--zb-surface);
+  color: var(--zb-text);
+  font: inherit;
+  font-size: 12px;
+}
+.addForm input::placeholder { color: var(--zb-muted); }
+.addForm input:disabled, .routingCard select:disabled { opacity: .55; }
+.routingCard .checkbox { display: flex; gap: 7px; align-items: flex-start; font-weight: 450; }
+.checkbox input { margin: 2px 0 0; accent-color: var(--zb-accent); flex: 0 0 auto; }
+.root .addForm p, .root .routingCard p { font-size: 11px; line-height: 1.5; margin: 0; }
+.formActions { justify-content: flex-end; flex-wrap: wrap; }
+.emptyState {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px;
+  border: 1px dashed var(--zb-border);
+  border-radius: var(--domain-radius);
+  color: var(--zb-text);
+  min-inline-size: 0;
+}
+.emptyState strong { font-size: 12px; font-weight: 600; }
+.root .emptyState p { margin: 3px 0 0; font-size: 11px; }
+.errorNotice, .successNotice, .notice, .errorLine {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.root .notice { margin: 0; color: var(--zb-muted); }
+.notice a { color: var(--zb-text); font-weight: 600; }
+.errorNotice, .successNotice { border: 1px solid var(--zb-border); padding: 6px 8px; border-radius: 6px; }
+.errorNotice, .errorLine { color: var(--domain-red); }
+.successNotice { color: var(--domain-green); }
+.successNotice span, .errorNotice span { flex: 1; min-inline-size: 0; }
+.errorLine { padding: 0 10px 8px; justify-content: space-between; }
+.errorLine span { display: flex; align-items: center; gap: 5px; min-inline-size: 0; overflow-wrap: anywhere; }
+.errorLine svg { flex: 0 0 auto; }
+.button[data-refreshing="true"] svg { animation: domainRefresh 1s linear infinite; }
+@keyframes domainRefresh { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .button[data-refreshing="true"] svg { animation: none; }
+  .disclosureIcon { transition: none; }
+}
+@container (max-width: 480px) {
+  .dnsHeading { display: none; }
+  .dnsRow { grid-template-columns: 36px minmax(0,1fr); gap: 3px 6px; padding: 7px; }
+  .recordType { grid-row: span 2; align-self: start; padding-block-start: 3px; }
+  .recordCell { grid-column: 2; }
+  .mobileLabel { display: block; grid-column: 1/-1; }
+}
+@container (max-width: 325px) {
+  .domainHeader { gap: 6px; padding: 8px; }
+  .domainIcon { flex-basis: 28px; inline-size: 28px; block-size: 28px; }
+  .domainIcon svg { width: 15px; height: 15px; }
+  .toolbarActions { margin-inline-start: 0; }
+}
+@media (pointer: coarse) {
+  .button, .iconButton, .hostnameRow .iconButton { min-block-size: 40px; }
+  .iconButton, .hostnameRow .iconButton { inline-size: 40px; }
+  .dnsToggle { min-block-size: 40px; }
+}

@@ -2362,7 +2362,7 @@ export default function ProjectBuilderShell(props: {
           aria-hidden={settingsOpen || mode !== "preview"}
           style={{position:"relative"}}
         >
-            {historySwitch ? <HistoryPreviewTransition
+            {historySwitch && (historySwitch.restoreError || !reactPreview?.ownerControl) ? <HistoryPreviewTransition
               target={historySwitch.target}
               sourceVersion={historySwitch.sourceVersion}
               restoreError={historySwitch.restoreError}

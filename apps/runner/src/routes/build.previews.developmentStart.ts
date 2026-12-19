@@ -1,3 +1,4 @@
+import { PreviewUserPausedError } from "../services/build/sharedPreviewRegistry.js";
 import type { Request, RequestHandler } from "express";
 import { PreviewProjectDrainingError } from "../services/build/previewProjectDrainPolicy.js";
 import { assertZoebuildPreviewAdmissionOpen, ZoebuildPreviewMaintenanceError } from "../services/build/zoebuildPreviewAdmission.js";
@@ -165,6 +166,8 @@ export function makeTanstackDevelopmentStartRoute(
         return res.status(503).json({ok:false,code:"PREVIEW_PROJECT_DRAINING"});
       if (error instanceof ZoebuildPreviewMaintenanceError)
         return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE"});
+      if (error instanceof PreviewUserPausedError)
+        return res.status(503).json({ok:false,code:"PREVIEW_USER_PAUSED"});
       if (error instanceof ZoeBuildPreviewOwnerLimitError)
         return res.status(429).json({ok:false,code:"PREVIEW_OWNER_LIMIT"});
       if (error instanceof ZoeBuildPreviewCapacityError)
