@@ -123,6 +123,7 @@
 .statusBadge[data-tone="pending"] { --status-color: var(--domain-amber); }
 .statusBadge[data-tone="error"] { --status-color: var(--domain-red); }
 .statusBadge { color: var(--status-color,var(--zb-muted)); background: color-mix(in srgb, var(--status-color,var(--zb-muted)) 9%, var(--zb-surface)); }
+.verificationSpinner { inline-size: 10px; block-size: 10px; box-sizing: border-box; flex: 0 0 10px; border: 1.5px solid currentColor; border-inline-end-color: transparent; border-radius: 50%; animation: domainRefresh 1s linear infinite; }
 .statusDot { inline-size: 6px; block-size: 6px; border-radius: 50%; flex: 0 0 6px; background: currentColor; }
 .primaryBadge { border: 1px solid var(--zb-border); color: var(--zb-muted); padding-block: 1px; }
 .muted { color: var(--zb-muted); overflow-wrap: anywhere; }
@@ -285,7 +286,7 @@
 .button[data-refreshing="true"] svg { animation: domainRefresh 1s linear infinite; }
 @keyframes domainRefresh { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .button[data-refreshing="true"] svg { animation: none; }
+  .button[data-refreshing="true"] svg, .verificationSpinner { animation: none; }
   .disclosureIcon { transition: none; }
 }
 @container (max-width: 480px) {

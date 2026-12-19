@@ -206,6 +206,7 @@ export async function runnerPost<T>(
     reportBuildTransport("fetch-failed",{code:buildTransportErrorCode(error)});
     // Preserve the original error contract for all other Runner operations.
     if(buildStarted!==null)throw new Error("Runner fetch failed for /build/jobs/production-build");
+    if(path==="/build/jobs/dependency-lock-bootstrap")throw new Error("Runner fetch failed for /build/jobs/dependency-lock-bootstrap");
     if(path==="/build/jobs/verification-compile")throw new Error("APP_DATABASE_COMPILER_UNCONFIRMED");
     if(path==="/build/jobs/verification-runtime")throw new Error("APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED");
     if(path==="/build/jobs/development-migration")throw new Error("APP_DATABASE_DEVELOPMENT_MIGRATION_RECONCILIATION_REQUIRED");

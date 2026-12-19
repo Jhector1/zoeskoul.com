@@ -3,7 +3,7 @@ import { env } from "../../lib/env.js";
 import { reserveSessionSlot } from "../sessions/sessionStore.js";
 import { ZoeBuildPreviewOwnerLimitError } from "./zoeBuildPreviewCapacity.js";
 import { sharedFullStackPreviews } from "./sharedPreviewRegistry.js";
-import { previewCapacityWaitQueue, reclaimTanstackPreviewCapacity, reserveTanstackPreviewCapacity } from "./tanstackPreviewCapacity.js";
+import { previewCapacityWaitQueue, previewOwnerLimit, previewOwnerUsage, reclaimTanstackPreviewCapacity, reserveTanstackPreviewCapacity } from "./tanstackPreviewCapacity.js";
 
 const identity={sourceFingerprint:"source",dependencyFingerprint:"dependencies",
   runtimeImageId:`sha256:${"a".repeat(64)}`,fingerprint:"identity"} as const;
@@ -79,6 +79,7 @@ describe("P3B7D6 TanStack-only preview capacity", () => {
     vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","8192");
     vi.stubEnv("RUNNER_PREVIEW_BUDGET_CPU_MILLIS","4000");
     const oldGlobal=env.maxConcurrentGlobal,oldOwner=env.maxConcurrentPerActor;
+    vi.stubEnv("RUNNER_MAX_CONCURRENT_PER_ACTOR","2");
     Object.assign(env,{maxConcurrentGlobal:4,maxConcurrentPerActor:2});
     const releases:(()=>void)[]=[];
     try {
@@ -102,7 +103,35 @@ describe("P3B7D6 TanStack-only preview capacity", () => {
       Object.assign(env,{maxConcurrentGlobal:oldGlobal,maxConcurrentPerActor:oldOwner});
     }
   });
-  it("caps preview sessions at two even with a larger operator actor ceiling",()=>{
+  it("admits six independent owners with two previews each when twelve slots are reviewed",()=>{
+    vi.stubEnv("RUNNER_MAX_CONCURRENT_PER_ACTOR","2");
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","12288");
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_CPU_MILLIS","12000");
+    const old={maxConcurrentGlobal:env.maxConcurrentGlobal,maxConcurrentPerActor:env.maxConcurrentPerActor,
+      previewInstallMemoryLimitBytes:env.previewInstallMemoryLimitBytes,buildMemoryLimitBytes:env.buildMemoryLimitBytes,
+      buildCpuQuota:env.buildCpuQuota};
+    Object.assign(env,{maxConcurrentGlobal:13,maxConcurrentPerActor:2,previewInstallMemoryLimitBytes:1024**3,
+      buildMemoryLimitBytes:1024**3,buildCpuQuota:100000});
+    const releases:(()=>void)[]=[];
+    try{
+      for(let i=0;i<6;i++){
+        const owner=`scale-owner-${i}`;
+        expect(previewOwnerUsage(owner).pendingStarts).toBe(0);
+        releases.push(reserveTanstackPreviewCapacity(owner,"one"),reserveTanstackPreviewCapacity(owner,"two"));
+        expect(previewOwnerUsage(owner).pendingStarts).toBe(2);
+        expect(()=>reserveTanstackPreviewCapacity(owner,"three")).toThrow(ZoeBuildPreviewOwnerLimitError);
+      }
+      expect(previewOwnerUsage("scale-owner-6").pendingStarts).toBe(0);
+      expect(()=>reserveTanstackPreviewCapacity("scale-owner-6","first")).toThrow(/Runner is busy/);
+      releases[0]();
+      releases.push(reserveTanstackPreviewCapacity("scale-owner-6","first"));
+    }finally{
+      for(const release of releases)release();
+      Object.assign(env,old);
+    }
+  });
+  it("defaults to two when the operator has not configured an explicit actor limit",()=>{
+    vi.stubEnv("RUNNER_MAX_CONCURRENT_PER_ACTOR",undefined);
     const oldOwner=env.maxConcurrentPerActor;
     Object.assign(env,{maxConcurrentPerActor:4});
     try {
@@ -110,6 +139,30 @@ describe("P3B7D6 TanStack-only preview capacity", () => {
       addLease("owner-cap","two",1000);
       expect(()=>reserveTanstackPreviewCapacity("owner-cap","three")).toThrow(ZoeBuildPreviewOwnerLimitError);
     } finally {Object.assign(env,{maxConcurrentPerActor:oldOwner});}
+  });
+  it("honors the configured limit of three per owner, with independent pending and live usage",async()=>{
+    vi.stubEnv("RUNNER_MAX_CONCURRENT_PER_ACTOR","3");
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","12288");
+    vi.stubEnv("RUNNER_PREVIEW_BUDGET_CPU_MILLIS","6000");
+    const oldGlobal=env.maxConcurrentGlobal,oldOwner=env.maxConcurrentPerActor;
+    Object.assign(env,{maxConcurrentGlobal:6,maxConcurrentPerActor:3});
+    const releases:(()=>void)[]=[];
+    try{
+      expect(previewOwnerLimit()).toBe(3);
+      const a=addLease("configured-a","one",1000);
+      releases.push(reserveTanstackPreviewCapacity("configured-a","two"));
+      releases.push(reserveTanstackPreviewCapacity("configured-a","three"));
+      expect(previewOwnerUsage("configured-a")).toEqual({limit:3,pendingStarts:2,otherSessions:0});
+      expect(()=>reserveTanstackPreviewCapacity("configured-a","four")).toThrow(ZoeBuildPreviewOwnerLimitError);
+      expect(previewOwnerUsage("configured-b")).toEqual({limit:3,pendingStarts:0,otherSessions:0});
+      for(const p of ["one","two","three"])releases.push(reserveTanstackPreviewCapacity("configured-b",p));
+      expect(()=>reserveTanstackPreviewCapacity("configured-b","four")).toThrow(ZoeBuildPreviewOwnerLimitError);
+      await sharedFullStackPreviews.close(a);
+      releases.push(reserveTanstackPreviewCapacity("configured-a","four"));
+    }finally{
+      for(const release of releases)release();
+      Object.assign(env,{maxConcurrentGlobal:oldGlobal,maxConcurrentPerActor:oldOwner});
+    }
   });
   it("classifies a shared actor limit before global pressure and removes the waiter",()=>{
     vi.stubEnv("RUNNER_PREVIEW_BUDGET_MEMORY_MIB","2048");

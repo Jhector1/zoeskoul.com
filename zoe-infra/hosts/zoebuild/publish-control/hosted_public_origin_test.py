@@ -13,6 +13,7 @@ import socket
 import hosted_application_http as app
 import hosted_gateway as gateway
 from hosted_fast_gateway import LineProcess, WorkerPool
+from publication_http import Gateway as PublicationGateway
 
 DOMAIN='fixture.app'
 HOST='alpha.sites.zoebuild.test'
@@ -68,7 +69,9 @@ class Gateway(unittest.TestCase):
             seen.append((host,project,f))
             cookie='sid=x; Secure; Path=/' if path!='/bad' else 'sid=x; Path=/'
             return 200,'text/plain','',b'ok',[['set-cookie',cookie]]
-        server=gateway.Gateway(('127.0.0.1',0),{},fetch=fetch,lookup=lambda h:PROJECT if h==HOST else None,guard=lambda *_:('fenced','v1'),application_http=True,public_domain=DOMAIN)
+        # Public-origin projection belongs to the shared publication HTTP
+        # adapter. The development gateway installs a private-only host parser.
+        server=PublicationGateway(('127.0.0.1',0),{},fetch=fetch,lookup=lambda h:PROJECT if h==HOST else None,guard=lambda *_:('fenced','v1'),application_http=True,public_domain=DOMAIN)
         thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
         def req(host=PUBLIC,origin=ORIGIN,path='/api'):
             c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=2)

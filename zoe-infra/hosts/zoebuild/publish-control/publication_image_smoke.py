@@ -1,5 +1,7 @@
 """Synthetic artifact and isolated image smoke for CI only."""
 import argparse
+import hosted_application_http as app_http
+from hosted_fast_gateway import LineProcess
 import base64
 import hashlib
 import json
@@ -54,18 +56,41 @@ def fixture_failure_diagnostics(d,name):
         print("FIXTURE_DIAGNOSTICS_FAILED="+type(exc).__name__,flush=True)
 
 def image_smoke(image):
-    d=docker();raw,files=fixture();digest=sha(raw);validate_bundle(raw,digest)
+    d=docker();_,files=fixture()
+    # Extend only the synthetic CI fixture, never a real customer bundle.
+    files["server/server.js"]=files["server/server.js"].replace(
+        b"fetch(request){",b"async fetch(request){if(new URL(request.url).pathname==='/api/origin')return Response.json({url:request.url,method:request.method,body:await request.text(),forwarded:request.headers.get('x-zoebuild-application-origin')},{headers:{'set-cookie':'sid=fixture; Secure; HttpOnly; Path=/'}});",1)
+    raw=encode_fixture(files);digest=sha(raw);validate_bundle(raw,digest)
+    canonical="https://alpha.zoebuild.site"
+    custom="https://www.customer.com"
     name="zoebuild-publish-smoke-"+uuid.uuid4().hex[:20]
     directory=Path(tempfile.mkdtemp(prefix="zoebuild-pilot-smoke-"));dist=directory/"dist"
     try:
         materialize(dist,files)
         image_id=json.loads(command(d+["image","inspect",image]).stdout)[0]["Id"]
-        command(d+container_options(name,image,dist,digest),timeout=60)
-        verify_container(inspect(d,name),dist,digest,image_id,False)
-        smoke(d,name,files,fixture_diagnostics=True)
-        status,mime,_,body=fetch(d,name,"/api/health")
+        command(d+container_options(name,image,dist,digest,hosted_origin=canonical),timeout=60)
+        verify_container(inspect(d,name),dist,digest,image_id,False,hosted_origin=canonical)
+        smoke(d,name,files,fixture_diagnostics=True,hosted_origin=canonical)
+        status,mime,_,body=fetch(d,name,"/api/health",hosted_origin=canonical)
         require(status==200 and mime.startswith("application/json") and json.loads(body)=={"ok":True},"Dynamic Node health failed")
+        for origin in (canonical,custom):
+            for method in ("GET","HEAD","POST"):
+                body=b"synthetic request" if method=="POST" else b""
+                frame={"method":method,"path":"/api/origin?probe=1","origin":origin,
+                       "headers":[["origin",origin]] if method=="POST" else [],
+                       "body":base64.b64encode(body).decode()}
+                relay=LineProcess(d+["exec","-i",name,"node","-e",app_http.RELAY_PROGRAM,origin],app_http.MAX_REPLY,15)
+                try:result=app_http.decode_response(relay.exchange(frame),"zoebuild.site")
+                finally:relay.close()
+                require(result[0]==200,"Hosted origin relay failed")
+                require(["set-cookie","sid=fixture; Secure; HttpOnly; Path=/"] in result[4],"Hosted cookie contract failed")
+                if method=="HEAD":require(result[3]==b"","Hosted HEAD returned a body")
+                else:require(json.loads(result[3])=={"url":origin+"/api/origin?probe=1","method":method,"body":body.decode(),"forwarded":None},"Hosted origin projection failed")
+        for origin in ("https://beta.zoebuild.site","http://www.customer.com","https://www.customer.com:443"):
+            status,_,_,_=fetch(d,name,"/api/origin",hosted_origin=origin)
+            require(status==400,"Unexpected hosted origin accepted")
         print("REAL_NODE_IMAGE_SMOKE=PASS")
+        print("CUSTOM_DOMAIN_IMAGE_SMOKE=PASS")
     except Exception:
         fixture_failure_diagnostics(d,name)
         raise

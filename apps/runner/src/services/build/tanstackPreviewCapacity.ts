@@ -30,9 +30,12 @@ function slotLimit() {
 }
 
 export function previewOwnerLimit():number {
-  // Preserve the operator's ability to impose a lower limit and the shared
-  // code-session budget, but no owner may reserve a third TanStack preview.
-  return Math.min(2,env.maxConcurrentPerActor);
+  // The reviewed Runner actor setting is the single operator control for
+  // concurrent previews (including shared code sessions). Unconfigured
+  // installations keep the conservative default of two; host/global limits
+  // and verified teardown remain separate hard admission constraints.
+  return process.env.RUNNER_MAX_CONCURRENT_PER_ACTOR===undefined
+    ? Math.min(2,env.maxConcurrentPerActor) : env.maxConcurrentPerActor;
 }
 export function previewOwnerUsage(ownerKey:string) {
   return {limit:previewOwnerLimit(),pendingStarts:pendingByActor.get(ownerKey)??0,

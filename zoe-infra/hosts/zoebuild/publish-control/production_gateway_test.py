@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import socketserver
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -182,6 +183,76 @@ class ProductionGateway(unittest.TestCase):
                     self.assertEqual(req('/api')[0],404)
                     self.assertEqual(len(seen),3)
                 finally:server.shutdown();thread.join(2)
+    def test_committed_custom_origin_real_hosting_launcher_and_stream_relay(self):
+        # Real canonical launcher and HTTP wrapper, real committed grant and
+        # signed edge path, real streaming relay. Only Docker isolation and
+        # the fixture filesystem/listener address are substituted.
+        self.commit();self.grant['customHostnames']=['my.customer.com'];grants.install(self.root,self.entry,self.grant)
+        self.routes.edge_key=b'b'*64
+        repo=Path(__file__).resolve().parents[4]
+        ts=repo/'apps/runner/src/services/build/tanstackWorkerRuntimePolicy.ts'
+        with tempfile.TemporaryDirectory() as td:
+            fixture=Path(td);dist=fixture/'dist';(dist/'server').mkdir(parents=True);(dist/'client').mkdir()
+            (dist/'package.json').write_text('{"type":"module"}')
+            (dist/'server'/'server.js').write_text("export default {async fetch(r){return Response.json({url:r.url,body:await r.text(),forwarded:r.headers.get('x-zoebuild-application-origin')},{headers:{'set-cookie':'sid=x; Secure; Path=/'}})}}")
+            with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
+            (fixture/ts.name).write_text(ts.read_text().replace("'/workspace/dist'",repr(str(dist))).replace('const port=5173;',f'const port={port};'))
+            launch=fixture/'launch.mjs'
+            launch.write_text(Path(__file__).with_name('launch.mjs').read_text().replace("cwd:'/workspace'","cwd:"+json.dumps(str(fixture))))
+            process=subprocess.Popen(['node','--experimental-strip-types',str(launch)],env={**os.environ,'ZOEBUILD_HOSTED_APPLICATION_ORIGIN':'https://alpha.fixture.app'},stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            try:
+                deadline=time.monotonic()+5
+                while True:
+                    if process.poll() is not None:self.fail(process.stderr.read().decode())
+                    try:
+                        with socket.create_connection(('127.0.0.1',port),timeout=.1):break
+                    except OSError:
+                        if time.monotonic()>deadline:self.fail('hosting launcher did not start')
+                        time.sleep(.03)
+                cid='d'*64;real_stream=gateway.StreamProcess;seen=[]
+                def stream(argv):
+                    self.assertEqual(argv[:4],['docker-fixture','exec','-i',cid])
+                    self.assertEqual(argv[4:6],['node','-e']);seen.append(argv[-1])
+                    return real_stream(['node','-e',argv[6].replace('port:5173',f'port:{port}'),argv[7]])
+                with patch.object(runtime,'docker',return_value=['docker-fixture']),patch.object(runtime,'verify_retained_runtime',return_value=({'Id':cid},None)),patch.object(gateway,'StreamProcess',side_effect=stream):
+                    with gateway.Gateway(('127.0.0.1',0),{},fetch=self.routes.fetch,lookup=self.routes.lookup,guard=self.routes.guard,application_http=True,public_domain=self.domain,request_host_parser=self.routes.resolve_request,stream_fetch=self.routes.stream_fetch) as server:
+                        thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
+                        def req(host,method='GET',spoof=None):
+                            path='/api';origin='publish-origin.'+self.domain;stamp=str(int(time.time()))
+                            headers={'Host':origin,prod.EDGE_HOST:host,prod.EDGE_TIME:stamp,prod.EDGE_PROOF:hmac.new(self.routes.edge_key,prod.edge_message(origin,host,method,path,stamp,False),hashlib.sha256).hexdigest()}
+                            if spoof:headers['X-ZoeBuild-Application-Origin']=spoof
+                            body=b'abc' if method=='POST' else None
+                            if body:headers['Origin']='https://'+host
+                            c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+                            try:
+                                c.request(method,path,body=body,headers=headers);r=c.getresponse();return r.status,r.read(),r.getheader('Set-Cookie')
+                            finally:c.close()
+                        try:
+                            for host in ('alpha.fixture.app','my.customer.com'):
+                                for method in ('GET','POST'):
+                                    status,body,cookie=req(host,method,'https://forged.customer.com')
+                                    self.assertEqual(status,200);self.assertEqual(json.loads(body),{'url':'https://'+host+'/api','body':'abc' if method=='POST' else '','forwarded':None})
+                                    self.assertEqual(cookie,'sid=x; Secure; Path=/')
+                                self.assertEqual(req(host,'HEAD')[:2],(200,b''))
+                            self.assertEqual(req('unowned.customer.com')[0],404)
+                            self.assertEqual(len(seen),6)
+                            removed={**self.grant,'customHostnames':[],'issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+                            grants.install(self.root,self.entry,removed)
+                            self.assertEqual(req('my.customer.com')[0],404)
+                            self.assertEqual(req('alpha.fixture.app')[0],200)
+                            self.assertEqual(len(seen),7)
+                        finally:server.shutdown();thread.join(2)
+                # The wrapper is not a public listener. Even its private
+                # projection rejects platform siblings and malformed origins.
+                for origin in ('https://beta.fixture.app','https://other.zoebuild.site','https://zoeskoul.com','https://xn--bad.customer.com','https://customer.com:443','http://my.customer.com','https://my.customer.com/','https://127.0.0.1'):
+                    with self.subTest(origin=origin):
+                        c=http.client.HTTPConnection('127.0.0.1',port,timeout=2)
+                        try:
+                            c.request('GET','/',headers={'X-ZoeBuild-Application-Origin':origin});r=c.getresponse();self.assertEqual(r.status,400);r.read()
+                        finally:c.close()
+            finally:
+                process.terminate();process.communicate(timeout=5)
+
     def test_custom_hostname_resolves_only_from_current_grant_and_preserves_public_origin(self):
         self.commit();self.grant['customHostnames']=['www.customer.com'];grants.install(self.root,self.entry,self.grant)
         self.assertEqual(self.routes.resolve(['www.customer.com'],443),(self.host,'https://www.customer.com'))

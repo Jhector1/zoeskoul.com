@@ -1,6 +1,8 @@
 "use client";
 
 import {useEffect,useId,useRef,useState} from "react";
+import {useProjectPublishing} from "@/components/builder/PublishProjectButton";
+import {customDomainNeedsVerification} from "@/lib/build/customDomainPublicLink";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import {
   canConnectDomain,displayDomainStatus,domainCommandBody,domainStatus,getCounterpart,getDomainRecords,
@@ -64,7 +66,7 @@ function DnsRecord({record}:{record:CustomDomainDnsRecord}){
   </div>;
 }
 
-function DomainCard({domain,primaryHostname,redirectEnabled,canRemove,canRetry,onRemove,onRetry}:{domain:CustomDomainView;primaryHostname:string|null;redirectEnabled:boolean;canRemove:boolean;canRetry:boolean;onRemove:()=>void;onRetry:()=>void}){
+function DomainCard({domain,primaryHostname,redirectEnabled,canRemove,canRetry,onRemove,onRetry,autoVerifying}:{domain:CustomDomainView;primaryHostname:string|null;redirectEnabled:boolean;canRemove:boolean;canRetry:boolean;onRemove:()=>void;onRetry:()=>void;autoVerifying:boolean}){
   const status=domainStatus(domain);
   const [dnsOpen,setDnsOpen]=useState(domain.state!=="ready");
   const dnsId=useId();
@@ -76,7 +78,7 @@ function DomainCard({domain,primaryHostname,redirectEnabled,canRemove,canRetry,o
       <div className={styles.domainIdentity}>
         <div className={styles.hostnameRow}><strong>{domain.hostname}</strong><CopyButton value={domain.hostname} label={`Copy domain ${domain.hostname}`}/></div>
         <div className={styles.badgeRow}>
-          <span className={styles.statusBadge} data-tone={status.tone}><span className={styles.statusDot}/>{status.label}</span>
+          <span className={styles.statusBadge} data-tone={status.tone}><span aria-hidden="true" className={autoVerifying?styles.verificationSpinner:styles.statusDot}/>{status.label}</span>
           {primary?<span className={styles.primaryBadge}>Primary</span>:redirectEnabled&&primaryHostname&&status.canVisit?<span className={styles.muted}>Redirect to {primaryHostname}</span>:null}
         </div>
       </div>
@@ -113,8 +115,10 @@ function EmptyState(){
 }
 
 export default function CustomDomainSettings({projectId,locale}:{projectId:string;locale:string}){
+  const {refreshCustomDomainLink}=useProjectPublishing();
   const [settings,setSettings]=useState<CustomDomainSettingsView>({domains:[],primaryHostname:null,preferredHostname:null,redirectEnabled:true});
   const [hostname,setHostname]=useState("");
+  const [backgroundChecking,setBackgroundChecking]=useState(false);
   const [loading,setLoading]=useState(true),[pending,setPending]=useState<DomainAction|null>(null);
   const [message,setMessage]=useState(""),[error,setError]=useState("");
   const [providerAvailable,setProviderAvailable]=useState(false),[connectAllowed,setConnectAllowed]=useState(false),[denialCode,setDenialCode]=useState<string|null>(null);
@@ -130,19 +134,26 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
     setSelected(data.primaryHostname??data.domains.find(d=>domainStatus(d).canVisit)?.hostname??"");
     setRedirect(data.redirectEnabled);
   }
-  async function load(){
+  async function load(background=false){
     if(inFlight.current)return;
-    inFlight.current=true;setLoading(true);setError("");setMessage("");
+    inFlight.current=true;if(background)setBackgroundChecking(true);else{setLoading(true);setError("");setMessage("");}
     try{
-      const response=await fetch(endpoint,{credentials:"same-origin",cache:"no-store"}),data=await response.json().catch(()=>null);
+      const response=await fetch(endpoint,{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(30000)}),data=await response.json().catch(()=>null);
       if(!response.ok||data?.ok!==true)throw Error("Custom domain status could not be loaded.");
       accept(data);
+      refreshCustomDomainLink();
       setProviderAvailable(data.providerAvailable===true);setConnectAllowed(data.connectAllowed===true);
       setDenialCode(typeof data.denialCode==="string"?data.denialCode:null);
     }catch(e){setError(e instanceof Error?e.message:"Custom domain status could not be loaded.");}
-    finally{inFlight.current=false;setLoading(false);}
+    finally{inFlight.current=false;if(background)setBackgroundChecking(false);else setLoading(false);}
   }
   useEffect(()=>{void load();},[projectId]);
+  const autoVerifying=providerAvailable&&connectAllowed&&!error&&settings.domains.some(customDomainNeedsVerification);
+  useEffect(()=>{
+    if(!autoVerifying)return;
+    const timer=setInterval(()=>{if(document.visibilityState!=="hidden")void load(true);},20000);
+    return ()=>clearInterval(timer);
+  },[projectId,autoVerifying]);
   useEffect(()=>{if(adding)input.current?.focus();},[adding]);
   async function command(action:DomainAction,target?:string){
     if(inFlight.current)return;
@@ -157,13 +168,13 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
       if(!response.ok||data?.ok!==true)throw Error(typeof data?.code==="string"?data.code:"Custom domain operation was not confirmed.");
       accept(data);
       if(action==="connect"){setHostname("");setAdding(false);}
-      setMessage(action==="connect"?"Domain saved. Review the DNS records and refresh status.":action==="remove"?(data.domains.some((d:CustomDomainView)=>d.hostname===target)?"Removal is not yet confirmed. Refresh or retry removal.":"Domain removed. You can now remove its DNS records."):action==="configure"?"Settings saved. Routing changes take effect as authorization renews.":"DNS and SSL status refreshed.");
+      setMessage(action==="connect"?"Domain saved. Review the DNS records; verification status updates automatically.":action==="remove"?(data.domains.some((d:CustomDomainView)=>d.hostname===target)?"Removal is not yet confirmed. Refresh or retry removal.":"Domain removed. You can now remove its DNS records."):action==="configure"?"Settings saved. Routing changes take effect as authorization renews.":"DNS and SSL status refreshed.");
     }catch(e){setError(e instanceof Error?e.message:"Custom domain operation was not confirmed.");}
-    finally{inFlight.current=false;setPending(null);}
+    finally{inFlight.current=false;setPending(null);refreshCustomDomainLink();}
   }
   const {domains,primaryHostname,redirectEnabled}=settings;
   const ready=domains.filter(d=>domainStatus(d).canVisit);
-  const counterpart=getCounterpart(domains),busy=loading||pending!==null;
+  const counterpart=getCounterpart(domains),busy=loading||backgroundChecking||pending!==null;
   const addAllowed=!busy&&providerAvailable&&connectAllowed&&domains.length<2;
   const configureAllowed=!busy&&providerAvailable&&connectAllowed&&ready.length===2;
   const settingsChanged=selected!==(settings.primaryHostname??ready[0]?.hostname??"")||redirect!==redirectEnabled;
@@ -177,8 +188,9 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
         {domains.length<2?<button type="button" className={`${styles.button} ${styles.addButton}`} disabled={!addAllowed||adding} aria-expanded={adding} aria-controls={adding?addId:undefined} onClick={openAdd}><Icon name="plus"/> Add domain</button>:null}
       </div>
     </div>
-    {loading&&domains.length===0&&!error?<p role="status" className={styles.notice}>Checking custom domain status…</p>:null}
+    {loading&&domains.length===0&&!error?<p role="status" className={styles.notice}><span aria-hidden="true" className={styles.verificationSpinner}/> Checking custom domain status…</p>:null}
     {!loading&&!error&&!providerAvailable?<p role="status" className={styles.notice}><Icon name="info"/> Custom-domain provider is unavailable. Refresh to check again.</p>:null}
+    {autoVerifying?<p role="status" className={styles.notice}>Checking DNS and SSL automatically while this panel is open.</p>:null}
     {providerAvailable&&denialCode==="BUILDER_V1_FEATURE_NOT_INCLUDED"?<p className={styles.notice}><a href={zoeBillingUrl(locale,"billing")} target="_blank" rel="noopener noreferrer">Manage plan</a> to enable custom domains.</p>:null}
     {providerAvailable&&denialCode==="BUILDER_V1_ACCESS_UNAVAILABLE"?<p role="status" className={styles.notice}>Domain eligibility could not be confirmed. Refresh and try again.</p>:null}
     {error?<div className={styles.errorNotice} role="alert"><Icon name="alert"/><span>{error}</span></div>:null}
@@ -191,7 +203,7 @@ export default function CustomDomainSettings({projectId,locale}:{projectId:strin
       <div className={styles.formActions}><button className={styles.button} type="button" disabled={pending==="connect"} onClick={cancelAdd}>Cancel</button><button className={`${styles.button} ${styles.addButton}`} type="submit" disabled={!canConnectDomain(hostname,domains,providerAvailable,connectAllowed,busy)}>{pending==="connect"?"Connecting…":"Connect domain"}</button></div>
     </form>:null}
     <div className={styles.domainList}>
-      {domains.map(domain=><DomainCard key={domain.hostname} domain={domain} primaryHostname={primaryHostname} redirectEnabled={connectAllowed&&ready.length===2&&redirectEnabled} canRemove={!busy&&providerAvailable} canRetry={!busy&&providerAvailable&&connectAllowed} onRemove={()=>void command("remove",domain.hostname)} onRetry={()=>void command("connect",domain.hostname)}/>)}
+      {domains.map(domain=><DomainCard key={domain.hostname} domain={domain} autoVerifying={autoVerifying&&customDomainNeedsVerification(domain)} primaryHostname={primaryHostname} redirectEnabled={connectAllowed&&ready.length===2&&redirectEnabled} canRemove={!busy&&providerAvailable} canRetry={!busy&&providerAvailable&&connectAllowed} onRemove={()=>void command("remove",domain.hostname)} onRetry={()=>void command("connect",domain.hostname)}/>)}
     </div>
     {!loading&&!error&&domains.length===0&&!adding?<EmptyState/>:null}
     {domains.length===2?<section className={styles.routingCard} aria-label="Domain routing">

@@ -1,6 +1,7 @@
 "use client";
 
 import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,type PublicationPhase} from "@/lib/build/publicationProgress";
+import {verifiedCustomDomainUrl} from "@/lib/build/customDomainPublicLink";
 import styles from "./PublishProjectDialog.module.css";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
 import {publicationAttemptMessage, publicationCommandInProgress, type PublicationCommandStatus} from "./publicationCommandState";
@@ -11,6 +12,7 @@ import {
 
 import {
   useState,
+  useCallback,
   useEffect,
   useRef,
   createContext,
@@ -127,6 +129,38 @@ function usePublishingController(
   const canReadPrivate=()=>props.privateHydrationAllowed===true;
   const fencedProject=props.privateHydrationAllowed===true;
   const managementUrl=`/api/build/projects/${encodeURIComponent(props.buildProjectId)}/publish/manage`;
+  const [customLink,setCustomLink]=useState<{deploymentId:string;url:string}|null>(null);
+  const [domainLinkRefresh,setDomainLinkRefresh]=useState(0);
+  const refreshCustomDomainLink=useCallback(()=>{
+    setCustomLink(null);
+    setDomainLinkRefresh(value=>value+1);
+  },[]);
+  const hostedDeploymentId=props.privateHydrationAllowed===true&&deployment?.fenced&&history?.publicHosting?deployment.deploymentId:null;
+  useEffect(()=>{
+    if(!hostedDeploymentId){setCustomLink(null);return;}
+    const controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const refresh=async()=>{
+      if(controller.signal.aborted)return;
+      if(document.visibilityState!=="hidden"){
+        try{
+          const response=await fetch(`/api/build/projects/${encodeURIComponent(props.buildProjectId)}/custom-domain?view=link`,{
+            credentials:"same-origin",cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])
+          });
+          const data=await response.json().catch(()=>null);
+          if(controller.signal.aborted)return;
+          const url=response.ok&&data?.ok===true&&typeof data.customDomainUrl==="string"?new URL(data.customDomainUrl):null;
+          const safe=url&&verifiedCustomDomainUrl(url.hostname)===url.href?url.href:null;
+          setCustomLink(safe?{deploymentId:hostedDeploymentId,url:safe}:null);
+        }catch{if(!controller.signal.aborted)setCustomLink(null);}
+      }
+      if(!controller.signal.aborted)timer=setTimeout(()=>void refresh(),30000);
+    };
+    void refresh();
+    return ()=>{controller.abort();if(timer!==undefined)clearTimeout(timer);};
+  },[props.buildProjectId,hostedDeploymentId,domainLinkRefresh]);
+  const siteUrl=deployment?.publicUrl?(hostedDeploymentId&&customLink?.deploymentId===hostedDeploymentId?customLink.url:deployment.publicUrl):null;
+
 
   async function fetchHistory(signal?:AbortSignal):Promise<HistoryView|null> {
     if (!canReadPrivate()) return null;
@@ -345,7 +379,7 @@ function usePublishingController(
   return { publishing, deployment, message, publishError, history, managing, managementMessage, checking,
     privateManagementAvailable: props.privateHydrationAllowed===true && (fencedProject || privateManagementAvailable || history !== null),
     publishBlocked, publishBlockReason,
-    refreshHistory, manage, publish };
+    refreshHistory, manage, publish, siteUrl, refreshCustomDomainLink };
 }
 
 const PublishingContext = createContext<ReturnType<typeof usePublishingController> | null>(null);
@@ -395,7 +429,7 @@ export function PrivateDeploymentHistory() {
 }
 
 export function PublishProjectButton({initialRevisionPending=false,locale="en",onDomains,leadingControl}:Readonly<{initialRevisionPending?:boolean;locale?:string;onDomains?:()=>void;leadingControl?:ReactNode}>={}) {
-  const {publishError,deployment,publishing,managing,checking,message,managementMessage,publishBlocked,publishBlockReason,publish,history,manage,refreshHistory,privateManagementAvailable}=useProjectPublishing();
+  const {publishError,deployment,publishing,managing,checking,message,managementMessage,publishBlocked,publishBlockReason,publish,history,manage,refreshHistory,privateManagementAvailable,siteUrl}=useProjectPublishing();
   const dialog=useRef<HTMLDialogElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
   const recovering=!!history?.pending&&!history.supersessionAvailable&&!publicationCommandInProgress(history?.command?.status);
@@ -410,7 +444,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
   function close(){dialog.current?.close();}
   return <div className="zb-project-modebar-actions">
     {leadingControl}
-    {deployment?.publicUrl?<a className="zb-project-published-link" href={deployment.publicUrl} target="_blank" rel="noopener noreferrer" aria-label="View site" title="View site" style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.5" ry="9.5"/><path d="M2.5 12h19"/></svg></a>:null}
+    {siteUrl?<a className="zb-project-published-link" href={siteUrl} target="_blank" rel="noopener noreferrer" aria-label="View site" title="View site" style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.5" ry="9.5"/><path d="M2.5 12h19"/></svg></a>:null}
     <button ref={trigger} type="button" className="zb-project-publish-button" aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}><ProjectPublishIcon className="zb-project-publish-icon" />{busy?"Publishing…": "Publish"}</button>
     <dialog ref={dialog} className={styles.dialog} aria-label="Publish project" onClose={()=>trigger.current?.focus()}>
       <header className={styles.header}><div><h2>Publish project</h2></div><button type="button" className="ui-btn-ide-ghost" aria-label="Close publishing" onClick={close}>×</button></header>
@@ -418,7 +452,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
         <section className={styles.section}>
           <div className={styles.row}><strong>Website</strong><span>{deployment?(history?.pending?"Last committed":"Committed"):checking?"Checking…":"No confirmed release"}</span></div>
           {deployment?<p>{publishedDeploymentLabel(deployment)} · Source revision {deployment.sourceVersion}</p>:null}
-          {deployment?.publicUrl?<a className={styles.address} href={deployment.publicUrl} target="_blank" rel="noopener noreferrer">{deployment.publicUrl}</a>:history?.publicHostname?<p className={styles.address}>{history.publicHostname} · Reserved address</p>:<p>A website address will be assigned during publication.</p>}
+          {siteUrl?<a className={styles.address} href={siteUrl} target="_blank" rel="noopener noreferrer">{siteUrl}</a>:history?.publicHostname?<p className={styles.address}>{history.publicHostname} · Reserved address</p>:<p>A website address will be assigned during publication.</p>}
           {onDomains?<button type="button" className="ui-btn-ide-border" onClick={()=>{close();onDomains();}}>Custom domains &amp; deployments</button>:null}
         </section>
         <section className={styles.section} aria-label="Publication progress" aria-live="polite">

@@ -36,6 +36,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
  const client=input.client;
  await input.assertDatabaseAuthorization();
  const prepared=await prepareOwnedStandaloneDraftDependencies(input);
+ input.onPreparationStage?.("migration-plan");
  need(prepared.state==="dependencies-prepared-unverified"&&prepared.workspaceSha256===candidateCommitRequestDigest(prepared.workspace));
  const assertAuthorizedCandidate=async()=>{await input.assertDatabaseAuthorization();await prepared.assertCurrent();};
  const request=prepared.request;
@@ -54,6 +55,7 @@ export async function prepareOwnedStandaloneDraftMigration(input:Parameters<type
  if(copyPlan){try{const {compilePendingAdditiveMigrations}=await import("./standaloneAdditiveMigrationPolicy");compilePendingAdditiveMigrations(request.files,baseline,history);existingDevelopmentEligible=true;}catch{/* Unsupported migrations remain private. */}}
  const snapshotSha256=sha(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]}));
  need(snapshotSha256===prepared.snapshotSha256);
+ input.onPreparationStage?.("candidate-recheck");
  await assertAuthorizedCandidate();
  let started=false;
  let compilerStarted=false;

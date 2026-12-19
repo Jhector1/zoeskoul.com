@@ -1,3 +1,4 @@
+import type {StandalonePreparationObserver} from "./zoeStandalonePreparationDiagnostic";
 import {requiresCandidateCommerceVerification} from "@zoeskoul/build-executor-contracts";
 import {bindStandaloneDraftVerificationPlan,readStandaloneDraftVerificationPlan} from "./standaloneDraftVerificationPlan";
 import {agentCommitEditsDigest} from "./zoeAgentCommitOutcome";
@@ -32,10 +33,12 @@ export async function prepareOwnedStandaloneDraftDependencies(input:Readonly<{
   executionId:string;
   /** Server-owned diagnostic correlation only; never part of an approval or metered request. */
   performanceRequestId?:string;
+  onPreparationStage?:StandalonePreparationObserver;
   execute:BuildDependencyLockExecutor;
 }>){
   // Keep the exact execution/access scope stable for the private recheck handle.
   input=Object.freeze({...input,access:Object.freeze({...input.access,entitlements:Object.freeze([...input.access.entitlements])})});
+  input.onPreparationStage?.("scope");
   const fail=()=>new BuildPreparationError("BUILD_PREPARATION_INVALID", "Standalone draft approval or source scope changed.");
   const userId=input.access.userId?.trim();
   if(!userId || !input.operationId.startsWith(`zb:edit:${input.buildProjectId}:`) || !Number.isSafeInteger(input.baseVersion) || input.baseVersion<0 ||
@@ -62,6 +65,7 @@ export async function prepareOwnedStandaloneDraftDependencies(input:Readonly<{
     !state.stagedEdits.length || last?.action!=="standalone-draft-prepared" ||
     last.arguments.draftSha256!==candidateCommitRequestDigest([...state.stagedEdits].sort((a,b)=>a.path.localeCompare(b.path))) ||
     completion?.state!=="unverified-draft" || typeof completion.summary!=="string" || completion.stagedFileCount!==state.stagedEdits.length)throw fail();
+  input.onPreparationStage?.("draft-assembly");
   const prepared=prepareTanstackReviewedEdit({workspace:project.workspace,baseVersion:project.sourceVersion,summary:completion.summary,
     drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths,requestedPage:stored.draft.requestedPage,sourceScope:"standalone-draft"});
   const editsSha256=agentCommitEditsDigest(prepared.edits);if(!editsSha256)throw fail();
@@ -94,9 +98,11 @@ export async function prepareOwnedStandaloneDraftDependencies(input:Readonly<{
   const reused=previous==="already-approved"&&sameManifest;
   const dependencyMode=reused?"reused" as const:"resolved" as const;
   if(retained&&retained.dependencyMode!==dependencyMode)throw fail();
+  input.onPreparationStage?.("dependency-bootstrap");
   const workspace=reused?candidate:await prepareDependencyLockWorkspace(project,candidate,{
     actorKey,execute:input.execute,nodeId:randomUUID(),now:Date.now(),reconcileExisting:true,approvalSecret:secret,...(input.baseVersion===0?{allowUncommitted:true as const}:{}),
     ...(retained?{retainedLock:{lockfile:retained.lockfile,approval:retained.approval}}:{})});
+  input.onPreparationStage?.("dependency-validation");
   if(inspectProjectOwnedDependencyPreparation({projectId:project.buildProjectId,files:textFiles(workspace),secret})!=="already-approved")throw fail();
   const request=createRegisteredWorkerVerificationJob({workspace,specification:project.specification,sourceVersion:project.sourceVersion,buildProjectId:project.buildProjectId});
   const snapshotSha256=candidateCommitRequestDigest({files:request.files,binaryFiles:request.binaryFiles??[]});
@@ -104,6 +110,7 @@ export async function prepareOwnedStandaloneDraftDependencies(input:Readonly<{
   if(typeof lockfile!=="string"||typeof approval!=="string")throw fail();
   const commerceRequired=requiresCandidateCommerceVerification(request.files,project.specification.requirements.commerce);
   const preparation:ZoeStandaloneDependencyPreparation={format:1,sourceSha256,specificationSha256,draftSha256,snapshotSha256,dependencyMode,lockfile,approval,...(commerceRequired?{commerceRequired:true as const}:{})};
+  input.onPreparationStage?.("checkpoint-retention");
   await recheck();
   if(retained){
     if(JSON.stringify(retained)!==JSON.stringify(preparation))throw fail();

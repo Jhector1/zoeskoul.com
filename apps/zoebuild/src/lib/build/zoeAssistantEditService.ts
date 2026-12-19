@@ -45,6 +45,8 @@ import {generateTanstackAgentProposal,generateStandaloneApplicationDraft} from "
 import {bindStandaloneDraftVerificationPlan} from "@/lib/build/standaloneDraftVerificationPlan";
 import {reconcileExpiredSyntheticBrowserDebug,StandaloneRuntimeRecoveryPending} from "@/lib/build/standaloneSyntheticBrowserDebug";
 import {standaloneDraftEnabled,readStandaloneApplicationIdentity,readStandaloneDraftProject,selectStandaloneDraftLane,approvedStandaloneDevelopmentApplyAttempt,approvedStandaloneMigrationAttempt,approvedStandaloneRuntimePlan,approvedStandaloneBrowserRepair,resolveStandaloneRecoveryGeneration} from "@/lib/build/zoeStandaloneDraftAuthority";
+import {BuildDependencyLockExecutionError} from "./bootstrapBuildProjectLockfile";
+import {standalonePreparationDiagnostic,standaloneDependencyTransportRetry,type StandalonePreparationStage} from "./zoeStandalonePreparationDiagnostic";
 import {prepareOwnedStandaloneDraftMigration} from "@/lib/build/zoeStandaloneDraftMigration";
 import {executeTrustedDependencyLockBootstrapAtRunner} from "@/lib/build/buildExecutorValidation";
 import {resolveTanstackRequestedPage} from "@/lib/build/zoeTanstackEditProposal";
@@ -924,18 +926,27 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
             // Re-read the owned checkpoint; the existing preparation/dispatch service
             // independently enforces exact source, active execution and migration scope.
             let candidate:Awaited<ReturnType<typeof prepareOwnedStandaloneDraftMigration>>;
+            let preparationStage:StandalonePreparationStage="scope";
             try{
               candidate=await measureZoeAssistantPhase("dependency_prepare",()=>prepareOwnedStandaloneDraftMigration({client:prisma,access,buildProjectId,
                 reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),operationId:meteringOperationId,baseVersion:project.sourceVersion,
-                approvedCheckpointSha256:checkpoint.contentSha256,executionId,assertDatabaseAuthorization:recheckFundingAuthority,performanceRequestId:requestId,execute:async args=>{
+                approvedCheckpointSha256:checkpoint.contentSha256,executionId,assertDatabaseAuthorization:recheckFundingAuthority,performanceRequestId:requestId,onPreparationStage:stage=>{preparationStage=stage;},execute:async args=>{
                   await recheckFundingAuthority();
                   return executeTrustedDependencyLockBootstrapAtRunner(args);
                 }}),{requestId});
             }catch(error){
               if(error instanceof ZoeAgentExecutionError)throw error;
+              const dependencyCause=error instanceof BuildDependencyLockExecutionError?error.cause:undefined;
+              const diagnostic=standalonePreparationDiagnostic(error,dependencyCause);
+              const retry=error instanceof BuildDependencyLockExecutionError
+                ? standaloneDependencyTransportRetry(dependencyCause,recoverableVerificationFailure)
+                : recoverableVerificationFailure(error);
+              console.warn("[ZOE-CANDIDATE-PREPARATION]",JSON.stringify({requestId,stage:preparationStage,...diagnostic,retry:retry??null}));
               await recheckFundingAuthority();
-              if(recoverableVerificationFailure(error)&&await deferCurrent())return pause(recoveryMessage);
-              return pause("Your application source is preserved privately. Dependency or migration candidate preparation could not finish. Resume the same task to recover retained signed dependencies or complete preparation without regenerating completed source. No source was saved.");
+              if(retry&&await deferCurrent())return pause(recoveryMessage);
+              if(diagnostic.code==="APP_DATABASE_MIGRATION_SOURCE_DENIED"||diagnostic.code==="APP_DATABASE_DEVELOPMENT_SCHEMA_DENIED")
+                return pause("Your application draft is preserved, but database verification requires a valid schema and migrations. The draft needs the correct verification path or source correction before a version can be saved.");
+              return pause("Your application draft is preserved. Preparation could not finish. Resume this saved task to continue without regenerating completed source. No version was saved.");
             }
             await recheckFundingAuthority();
             if(previouslyRejectedStandaloneSnapshot(checkpoint.draft.state,candidate.snapshotSha256,candidate.verificationPlan?.plan.browserSha256))return pause("This exact candidate already failed verification. The private draft is retained; source or browser-plan correction is required before another dispatch.");

@@ -1,3 +1,4 @@
+import {preferredCustomDomainUrl} from "@/lib/build/customDomainPublicLink";
 import {NextResponse} from "next/server";
 import {enforceSameOriginPost} from "@zoeskoul/platform-server/http";
 import {prisma} from "@zoeskoul/platform-server/prisma";
@@ -29,6 +30,13 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
  const {buildProjectId}=await ctx.params,owned=await scope(req,buildProjectId);if(!owned)return reply({ok:false,code:"BUILD_FORBIDDEN"},403);
  const denial=await checkV1Feature(owned.ownerId,"custom_domain");
  try{
+  // The globe reads the existing owner-scoped projection without reconciling
+  // Cloudflare or writing domain operation state on every editor load.
+  if(new URL(req.url).searchParams.get("view")==="link"){
+   if(denial||process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED!=="1")return reply({ok:true,customDomainUrl:null});
+   const settings=await readHostedCustomDomains(prisma,owned);
+   return reply({ok:true,customDomainUrl:preferredCustomDomainUrl(settings.domains,settings.primaryHostname,true)});
+  }
   let provider,providerAvailable=true;
   try{const config=cloudflareCustomHostnameConfig(process.env);provider=createCloudflareCustomHostnameProvider(config);}catch{providerAvailable=false;}
   let settings;

@@ -16,7 +16,9 @@ describe("preview owner controls",()=>{
     expect(parseRunnerOwnerPreviewUsage({...usage,sessions:[{...row,containerId:"internal",basePath:"private"}]}).sessions)
       .toEqual([{buildProjectId:"project-a",previewId,state:"ready"}]);
     expect(parseOwnerPreviewUsage(usage).sessions).toEqual([row]);
-    expect(()=>parseRunnerOwnerPreviewUsage({...usage,limit:3})).toThrow();
+    expect(parseRunnerOwnerPreviewUsage({...usage,limit:3}).limit).toBe(3);
+    expect(parseOwnerPreviewUsage({...usage,limit:4}).limit).toBe(4);
+    for(const limit of [0,-1,2.5,"3",NaN,Infinity])expect(()=>parseRunnerOwnerPreviewUsage({...usage,limit})).toThrow();
     expect(()=>parseRunnerOwnerPreviewUsage({...usage,sessions:[{...row,state:"secret"}]})).toThrow();
     expect(()=>parseOwnerPreviewUsage({...usage,unavailableSessions:-1})).toThrow();
   });

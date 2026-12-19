@@ -50,11 +50,19 @@ def overlay_preview_budget(doc):
     # candidate overlay. The application transaction independently validates
     # its full runtime policy and image identity.
     env=doc['services']['runner'].get('environment',{})
-    budget=dict(activation.PREVIEW_TRIAL_BUDGET)
-    if 'RUNNER_MAX_CONCURRENT_PER_ACTOR' in env:
-        raw=env['RUNNER_MAX_CONCURRENT_PER_ACTOR']
-        need(isinstance(raw,str) and raw in ('1','2','3'),'RUNNER_ADMISSION_OWNER_LIMIT')
-        budget['max_concurrent_per_actor']=int(raw)
+    if 'RUNNER_MAX_CONCURRENT_GLOBAL' in env:
+        global_limit=env['RUNNER_MAX_CONCURRENT_GLOBAL']
+        owner=env.get('RUNNER_MAX_CONCURRENT_PER_ACTOR')
+        need(isinstance(global_limit,str) and isinstance(owner,str) and
+            global_limit in tuple(str(n) for n in range(3,activation.PREVIEW_SCALE_MAX_SLOTS+2)) and
+            owner in tuple(str(n) for n in range(1,activation.PREVIEW_SCALE_MAX_SLOTS+1)),'RUNNER_ADMISSION_SCALE_LIMIT')
+        budget={'slots':int(global_limit)-1,'max_concurrent_per_actor':int(owner)}
+    else:
+        budget=dict(activation.PREVIEW_TRIAL_BUDGET)
+        if 'RUNNER_MAX_CONCURRENT_PER_ACTOR' in env:
+            raw=env['RUNNER_MAX_CONCURRENT_PER_ACTOR']
+            need(isinstance(raw,str) and raw in ('1','2','3'),'RUNNER_ADMISSION_OWNER_LIMIT')
+            budget['max_concurrent_per_actor']=int(raw)
     return {'preview_budget':activation.preview_budget_policy(budget)}
 
 def overlay(svc,path=HOST):

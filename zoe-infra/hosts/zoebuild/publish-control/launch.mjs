@@ -5,7 +5,7 @@ import { workerSmokeCommand } from './tanstackWorkerRuntimePolicy.ts';
 const artifact={type:'node-server-bundle',serverOutputPath:'dist/server',assetsOutputPath:'dist/client',entrypoint:'server.js',files:[{path:'server/server.js',encoding:'base64',data:'YQ=='}]};
 const [cmd,...args]=workerSmokeCommand(artifact);
 const hostedOrigin=process.env.ZOEBUILD_HOSTED_APPLICATION_ORIGIN;
-const child=spawn(cmd,hostedOrigin===undefined?args:[...args,hostedOrigin],{stdio:'inherit',cwd:'/workspace'});
+const child=spawn(cmd,hostedOrigin===undefined?args:[...args,hostedOrigin,'committed-gateway-v1'],{stdio:'inherit',cwd:'/workspace'});
 for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>child.kill(signal));
 child.on('error',()=>{process.exitCode=1});
 child.on('exit',(code)=>{process.exitCode=code===0?0:1});

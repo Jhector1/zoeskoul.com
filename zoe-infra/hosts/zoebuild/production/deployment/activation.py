@@ -370,20 +370,39 @@ def verify_shared_web_runtime(row,settings):
     mounts=[x for x in row.get('Mounts',[]) if x.get('Destination')==SHARED_WEB_TARGET]
     need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'SHARED_WEB_MAINTENANCE_MOUNT_DRIFT')
 
-# First reviewed trial: the 4-vCPU / 7937-MiB host sample supports testing
-# two 1024-MiB, 1-CPU preview slots, not an unconditional capacity promise.
-# Keep larger budgets out of this rollout contract. A future reviewed change
-# can extend the supported envelope, not silently reinterpret this policy.
+# Preserve the original signed trial policy byte-for-byte. A separate explicit
+# scalable policy uses one slot count and an independent per-actor limit.
+# Neither form changes the pinned per-container resource limits.
 PREVIEW_TRIAL_BUDGET={'memory_mib':2048,'cpu_millis':2000,'host_reserve_mib':3072}
+PREVIEW_SCALE_MAX_SLOTS=24
+PREVIEW_SCALE_MEMORY_PER_SLOT_MIB=1024
+PREVIEW_SCALE_CPU_PER_SLOT_MILLIS=1000
+PREVIEW_SCALE_HOST_RESERVE_MIB=3072
+PREVIEW_SCALE_HOST_RESERVE_CPUS=2
+
 def preview_budget_policy(value):
-    need(isinstance(value,dict) and set(value) in (set(PREVIEW_TRIAL_BUDGET),set(PREVIEW_TRIAL_BUDGET)|{'max_concurrent_per_actor'}) and all(type(v) is int for v in value.values()) and all(value[k]==v for k,v in PREVIEW_TRIAL_BUDGET.items()) and 1<=value.get('max_concurrent_per_actor',2)<=3,'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
+    need(isinstance(value,dict) and all(type(v) is int for v in value.values()),'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
+    if set(value)=={'slots','max_concurrent_per_actor'}:
+        need(2<=value['slots']<=PREVIEW_SCALE_MAX_SLOTS and 1<=value['max_concurrent_per_actor']<=value['slots'],'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
+    else:
+        need(set(value) in (set(PREVIEW_TRIAL_BUDGET),set(PREVIEW_TRIAL_BUDGET)|{'max_concurrent_per_actor'}) and all(value[k]==v for k,v in PREVIEW_TRIAL_BUDGET.items()) and 1<=value.get('max_concurrent_per_actor',2)<=3,'UPDATE_PREVIEW_BUDGET_REVIEW_SCOPE')
     return value
+
+def preview_budget_resources(value):
+    v=preview_budget_policy(value)
+    if 'slots' not in v:return dict(PREVIEW_TRIAL_BUDGET,global_limit=3,owner_limit=v.get('max_concurrent_per_actor',2),cpu_count=4)
+    slots=v['slots']
+    return {'memory_mib':slots*PREVIEW_SCALE_MEMORY_PER_SLOT_MIB,'cpu_millis':slots*PREVIEW_SCALE_CPU_PER_SLOT_MILLIS,
+        'host_reserve_mib':PREVIEW_SCALE_HOST_RESERVE_MIB,'global_limit':slots+1,
+        'owner_limit':v['max_concurrent_per_actor'],'cpu_count':slots+PREVIEW_SCALE_HOST_RESERVE_CPUS}
 
 def preview_budget_environment(policy):
     if not policy or 'preview_budget' not in policy:return {}
     v=preview_budget_policy(policy['preview_budget'])
-    result={'RUNNER_PREVIEW_BUDGET_MEMORY_MIB':str(v['memory_mib']),'RUNNER_PREVIEW_BUDGET_CPU_MILLIS':str(v['cpu_millis'])}
-    if 'max_concurrent_per_actor' in v:result['RUNNER_MAX_CONCURRENT_PER_ACTOR']=str(v['max_concurrent_per_actor'])
+    resources=preview_budget_resources(v)
+    result={'RUNNER_PREVIEW_BUDGET_MEMORY_MIB':str(resources['memory_mib']),'RUNNER_PREVIEW_BUDGET_CPU_MILLIS':str(resources['cpu_millis'])}
+    if 'max_concurrent_per_actor' in v:result['RUNNER_MAX_CONCURRENT_PER_ACTOR']=str(resources['owner_limit'])
+    if 'slots' in v:result['RUNNER_MAX_CONCURRENT_GLOBAL']=str(resources['global_limit'])
     return result
 
 def check_preview_budget_inputs(env,policy):
@@ -392,10 +411,10 @@ def check_preview_budget_inputs(env,policy):
     need(isinstance(env,dict) and env.get('RUNNER_EXECUTION_POOL')=='zoebuild' and all(env.get(k)==v for k,v in expected.items()),'UPDATE_PREVIEW_BUDGET_ENVIRONMENT')
     def positive(key,default=None):
         v=env.get(key,default);need(isinstance(v,str) and re.fullmatch(r'[1-9][0-9]{0,8}',v),'UPDATE_PREVIEW_BUDGET_INPUT:'+key);return int(v)
-    # Same defaults and units as Runner env.ts and resolveZoeBuildPreviewSlotLimit.
-    # The trial is pinned to the observed resource settings, not an inferred
-    # larger slot count on a different host or a changed sandbox configuration.
-    need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==1024 and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==3 and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==policy['preview_budget'].get('max_concurrent_per_actor',2),'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
+    resources=preview_budget_resources(policy['preview_budget'])
+    # All slot calculations rely on these exact resource limits. The global
+    # ceiling still independently counts other code sessions.
+    need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==PREVIEW_SCALE_MEMORY_PER_SLOT_MIB and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==PREVIEW_SCALE_MEMORY_PER_SLOT_MIB and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==resources['global_limit'] and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==resources['owner_limit'],'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
 
 def preview_runner_overlay(ref,policy):
     doc=overlay('runner',ref);env=preview_budget_environment(policy)
@@ -422,10 +441,10 @@ def check_preview_budget_headroom(policy,meminfo=None,cpu_count=None):
     if not preview_budget_environment(policy):return
     # Recheck only while the replacement Runner is fenced and executor empty.
     # MemAvailable is an instantaneous guard, not a dedicated reservation.
-    v=policy['preview_budget'];raw=P('/proc/meminfo').read_text() if meminfo is None else meminfo
+    v=preview_budget_resources(policy['preview_budget']);raw=P('/proc/meminfo').read_text() if meminfo is None else meminfo
     rows=re.findall(r'^MemAvailable:\s+([0-9]+) kB$',raw,re.M)
     count=len(os.sched_getaffinity(0)) if cpu_count is None else cpu_count
-    need(len(rows)==1 and int(rows[0])//1024>=v['memory_mib']+v['host_reserve_mib'] and type(count) is int and count>=4,'UPDATE_PREVIEW_BUDGET_HEADROOM_REQUIRED')
+    need(len(rows)==1 and int(rows[0])//1024>=v['memory_mib']+v['host_reserve_mib'] and type(count) is int and count>=v['cpu_count'],'UPDATE_PREVIEW_BUDGET_HEADROOM_REQUIRED')
 
 def runtime_environment(policy,service):
     if policy is None:return {}

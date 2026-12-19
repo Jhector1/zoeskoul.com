@@ -20,7 +20,7 @@ export function parseRunnerOwnerPreviewUsage(value:unknown) {
   if(!value||typeof value!=="object")throw Error("Invalid preview usage");
   const data=value as Record<string,unknown>;
   const validCount=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
-  if(data.ok!==true||!validCount(data.limit)||data.limit<1||data.limit>2||!validCount(data.pendingStarts)||!validCount(data.otherSessions)||!Array.isArray(data.sessions)||data.sessions.length>100)
+  if(data.ok!==true||!validCount(data.limit)||data.limit<1||!validCount(data.pendingStarts)||!validCount(data.otherSessions)||!Array.isArray(data.sessions)||data.sessions.length>100)
     throw Error("Invalid preview usage");
   const sessions:Omit<OwnerPreviewSession,"title">[]=data.sessions.map((value:unknown)=>{
     if(!value||typeof value!=="object")throw Error("Invalid preview session");
