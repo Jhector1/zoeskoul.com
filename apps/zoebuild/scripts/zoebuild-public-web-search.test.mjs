@@ -56,3 +56,59 @@ test("wrong model, private query, provider errors and oversized bodies fail clos
  await assert.rejects(requestZoePublicWebSearch(question,"gpt-6-luna","secret",async()=>new Response("secret provider message",{status:403})),/^Error: ZOE_WEB_SEARCH_UNAVAILABLE$/);
  await assert.rejects(requestZoePublicWebSearch(question,"gpt-6-luna","secret",async()=>new Response("x".repeat(1024*1024+1))),/ZOE_WEB_SEARCH_UNAVAILABLE/);
 });
+
+test("public search keeps clean Markdown and canonical sources without duplicate provider links",()=>{
+ const f=fixture(),c=f.output[1].content[0];
+ const paragraph="As of **December 20, 2026**, the election is pending. ([rm.coe.int](https://unverified.example))";
+ c.text="## Election update\n\n"+paragraph+"\n\n- **First round:** July 18, 2027\n- *Second round:* October 4, 2027\n\n| Round | Date |\n| --- | --- |\n| First | July 18 |\n\n**Sources:** a duplicate list ([apnews.com](https://other.example))";
+ c.annotations[0].start_index=Array.from("## Election update\n\n").length;
+ c.annotations[0].end_index=c.annotations[0].start_index+Array.from(paragraph).length;
+ c.annotations[0].title="Report　　on\n  elections";
+ const result=renderZoeSearchResponse(f);
+ assert.match(result,/## Election update/);
+ assert.match(result,/\*\*December 20, 2026\*\*/);
+ assert.match(result,/- \*\*First round&#58;\*\* July 18, 2027/);
+ assert.match(result,/\| Round \| Date \|\n\| --- \| --- \|/);
+ assert.match(result,/pending\. \[1\]\(<https:\/\/react.dev\/blog>\)/);
+ assert.doesNotMatch(result,/rm\.coe\.int|unverified\.example|other\.example|duplicate list|\\\*\\\*/);
+ assert.equal(result.match(/\*\*Sources\*\*/g)?.length,1);
+ assert.match(result,/\[Report on elections\]/);
+});
+
+test("ordinary inline and display mathematics survive and citations stay outside math and emphasis",()=>{
+ const f=fixture(),c=f.output[1].content[0];
+ c.text=String.raw`📐 **The result is \(x^2 + 1\).**
+
+\[
+\frac{1}{2} + \sqrt{4} = 2.5
+\]
+
+A comparison: $x < y$.`;
+ c.annotations[0].end_index=Array.from("📐 **The result is").length;
+ const result=renderZoeSearchResponse(f);
+ assert.match(result,/\*\*The result is \$x\^2 \+ 1\$\.\*\* \[1\]/);
+ assert.ok(result.includes(String.raw`$$
+\frac{1}{2} + \sqrt{4} = 2.5
+$$`));
+ assert.ok(result.includes(String.raw`$x \lt  y$`));
+});
+
+test("formatting does not restore provider HTML, reference links, images or unsafe math commands",()=>{
+ const f=fixture(),c=f.output[1].content[0];
+ c.text+=String.raw`
+
+<script>alert(1)</script>
+[click][ref]
+[ref]: javascript:alert(1)
+![pixel][ref]
+&lbrack;fake&rbrack;(javascript:alert(1))
+$\href{https://evil.example}{click}$
+$\htmlClass{external}{x}$
+$\includegraphics{https://evil.example}$
+<user@example.com>`;
+ const result=renderZoeSearchResponse(f);
+ assert.doesNotMatch(result,/<script>|\[click\]\[ref\]|\[ref\]:|!\[pixel\]|https:\/\/evil.example|\$\\(?:href|htmlClass|includegraphics)|<user@example.com>/);
+ assert.match(result,/&lt;script&gt;/);
+ assert.match(result,/&#91;click&#93;&#91;ref&#93;/);
+ assert.match(result,/\[1\]\(<https:\/\/react.dev\/blog>\)/);
+});
