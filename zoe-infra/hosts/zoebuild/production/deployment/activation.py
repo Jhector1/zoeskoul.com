@@ -76,10 +76,19 @@ DATABASE_BROWSER_FILE='zoebuild-database-browser.json'
 DATABASE_BROWSER_HOST=MEDIA_ROOT/DATABASE_BROWSER_FILE
 DATABASE_BROWSER_TARGET='/home/node/.zoeskoul/secrets/'+DATABASE_BROWSER_FILE
 DATABASE_BROWSER_SERVICES=('zoebuild','zoebuild-private-authority')
-SECRET_KINDS=('r2','gemini','publish','custom-domain','database-browser')
+PAGES_TOKEN_HOST=MEDIA_ROOT/'zoebuild-cloudflare-pages-token.json'
+PAGES_TOKEN_TARGET='/run/zoebuild-cloudflare-pages-token.json'
+PAGES_WORKER_SERVICE='zoebuild-generation-worker'
+PREVIEW_EDGE_HOST=MEDIA_ROOT/'zoebuild-cloudflare-preview.json'
+PREVIEW_EDGE_TARGET='/run/zoebuild-cloudflare-preview.json'
+PREVIEW_EDGE_FLAG='ZOEBUILD_CLOUDFLARE_PREVIEW_CONFIG_FILE'
+PREVIEW_EDGE_LEGACY=('ZOEBUILD_CLOUDFLARE_PREVIEW_DOMAIN','ZOEBUILD_CLOUDFLARE_PREVIEW_ORIGIN_HOST','ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET')
+SECRET_KINDS=('r2','gemini','publish','custom-domain','database-browser','cloudflare-preview','cloudflare-pages-token')
 
 def secret_fields(kind):
     need(kind in SECRET_KINDS,'MEDIA_SECRET_KIND')
+    if kind=='cloudflare-preview':return {'secret':r'[a-f0-9]{64}'}
+    if kind=='cloudflare-pages-token':return {'apiToken':r'[A-Za-z0-9_-]{20,512}'}
     if kind=='database-browser':return {'secret':r'[a-f0-9]{64}','url':r'https://[0-9.]+:33004/api/internal/build/preview-source-authority','caB64':r'[A-Za-z0-9+/]+={0,2}'}
     if kind=='custom-domain':return {'zoneId':r'[a-f0-9]{32}','apiToken':r'[A-Za-z0-9._-]{20,512}'}
     return MEDIA_FIELDS if kind in ('r2','publish') else {'apiKey':r'[A-Za-z0-9_.-]{20,512}'}
@@ -96,6 +105,7 @@ def media_config(raw,kind="r2"):
     try:v=json.loads(raw,object_pairs_hook=unique)
     except (ValueError,UnicodeError):raise RuntimeError('MEDIA_SECRET_INVALID') from None
     need(isinstance(v,dict) and set(v)==set(fields) and all(isinstance(v[k],str) and re.fullmatch(p,v[k]) for k,p in fields.items()),'MEDIA_SECRET_INVALID')
+    if kind in ('cloudflare-preview','cloudflare-pages-token'):need(raw==canonical(v),'CLOUDFLARE_PREVIEW_SECRET_CANONICAL_FORMAT')
     if kind=='database-browser':
         import base64,ssl
         ip=urllib.parse.urlsplit(v['url']).hostname
@@ -143,6 +153,7 @@ def media_host_ready():
     if os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(media,read_media_secret(PUBLISH_HOST,MEDIA_UID,"publish"))
     if os.path.lexists(DOMAIN_HOST):read_media_secret(DOMAIN_HOST,MEDIA_UID,"custom-domain")
     if os.path.lexists(DATABASE_BROWSER_HOST):read_media_secret(DATABASE_BROWSER_HOST,MEDIA_UID,'database-browser')
+    if os.path.lexists(PAGES_TOKEN_HOST):read_media_secret(PAGES_TOKEN_HOST,MEDIA_UID,'cloudflare-pages-token')
 
 def install_media_secret(host,staging,kind="r2"):
     secret_fields(kind)
@@ -173,8 +184,10 @@ def install_media_raw(kind,raw_factory):
         if kind=='r2' and os.path.lexists(PUBLISH_HOST):distinct_publish_bucket(raw,read_media_secret(PUBLISH_HOST,MEDIA_UID,'publish'))
         if not os.path.lexists(MEDIA_ROOT):MEDIA_ROOT.mkdir(mode=0o700)
         media_parent(MEDIA_ROOT);safe_root(MEDIA_ROOT,True)
-        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST,'custom-domain':DOMAIN_HOST,'database-browser':DATABASE_BROWSER_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
+        write_media_secret({'r2':MEDIA_HOST,'gemini':GEMINI_HOST,'publish':PUBLISH_HOST,'custom-domain':DOMAIN_HOST,'database-browser':DATABASE_BROWSER_HOST,'cloudflare-preview':PREVIEW_EDGE_HOST,'cloudflare-pages-token':PAGES_TOKEN_HOST}[kind],raw,MEDIA_UID,MEDIA_UID,kind)
         media_host_ready();print('MEDIA_SECRET_PROVISIONED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
+        if kind=='cloudflare-preview':print('CLOUDFLARE_PREVIEW_SECRET_STAGED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
+        if kind=='cloudflare-pages-token':print('CLOUDFLARE_PAGES_TOKEN_STAGED=PASS CONFIGURATION_ACTIVATED=NO',flush=True)
         if kind=='gemini':print('VIDEO_PROVIDER_SECRET_PROVISIONED=PASS',flush=True)
         if kind=='publish':print('PUBLISH_R2_SECRET_PROVISIONED=PASS',flush=True)
         if kind=='custom-domain':print('CUSTOM_DOMAIN_SECRET_PROVISIONED=PASS PROVIDER_REVIEW_REQUIRED=YES',flush=True)
@@ -273,10 +286,20 @@ def gemini_mount():return secret_mount(GEMINI_HOST,GEMINI_TARGET)
 def publish_mount():return secret_mount(PUBLISH_HOST,PUBLISH_TARGET)
 def domain_mount():return secret_mount(DOMAIN_HOST,DOMAIN_TARGET)
 def database_browser_mount():return secret_mount(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET)
-def media_mounts(service):
-    return [media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
+def pages_worker_requested(policy):return (policy or {}).get("cloudflare_pages_worker") is True
+
+def pages_worker_mounts(service,policy=None):
+    if service!=PAGES_WORKER_SERVICE or not pages_worker_requested(policy):return []
+    pages_worker_host_ready()
+    return [secret_mount(PREVIEW_EDGE_HOST,PREVIEW_EDGE_TARGET),secret_mount(PAGES_TOKEN_HOST,PAGES_TOKEN_TARGET)]
+
+def pages_worker_host_ready():
+    preview_edge_host_ready();read_media_secret(PAGES_TOKEN_HOST,MEDIA_UID,"cloudflare-pages-token")
+
+def media_mounts(service,policy=None):
+    return pages_worker_mounts(service,policy)+[media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -286,6 +309,8 @@ def runtime_policy(value):
         elif k=='preview_budget':preview_budget_policy(v)
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
+    if 'cloudflare_preview_signer' in value:need(value['cloudflare_preview_signer'] is True and ('ingress_signer_image' in value or 'retained_ingress_signer_image' in value),'CLOUDFLARE_PREVIEW_SIGNER_POLICY_SCOPE')
+    if 'cloudflare_pages_worker' in value:need(value['cloudflare_pages_worker'] is True and value.get('cloudflare_preview_signer') is True,'CLOUDFLARE_PAGES_WORKER_POLICY_SCOPE')
     if 'ingress_maintenance_progress' in value:need(value['ingress_maintenance_progress'] is True and 'ingress_signer_image' in value,'INGRESS_PROGRESS_POLICY_SCOPE')
     if 'retained_ingress_signer_image' in value:
         need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and (value['hosted_renewal'].get('paired_domains') is True or value['hosted_renewal'].get('refresh_service') is True),'RETAINED_INGRESS_POLICY_SCOPE')
@@ -451,13 +476,13 @@ def runtime_environment(policy,service):
     runtime_policy(policy)
     if service=='runner':return preview_budget_environment(policy)
     if service not in GEMINI_SERVICES:return {}
-    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED'}
+    names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED','live_web_search':'ZOEBUILD_LIVE_WEB_SEARCH'}
     # The server thumbnail gate compares against the literal string 'true'.
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
-            and (k!='project_thumbnails' or service=='zoebuild')}
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
     if (policy.get('hosted_renewal') or {}).get('refresh_service') is True and not (policy.get('hosted_renewal') or {}).get('paired_domains'):result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
@@ -465,7 +490,7 @@ def runtime_environment(policy,service):
     return result
 
 def media_overlay(service,ref,policy=None):
-    doc=overlay(service,ref);target=doc['services'][service];target['volumes']=media_mounts(service)
+    doc=overlay(service,ref);target=doc['services'][service];target['volumes']=media_mounts(service,policy)
     env=runtime_environment(policy,service)
     if service in DOMAIN_SERVICES and (policy or {}).get('custom_domains'):
         need(os.path.lexists(DOMAIN_HOST),'CUSTOM_DOMAIN_SECRET_REQUIRED')
@@ -476,7 +501,7 @@ def media_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) for v in rows),'MEDIA_VOLUME_FORMAT')
     for v in rows:
         target=P(v['target']);need(target.is_absolute(),'MEDIA_VOLUME_FORMAT')
-        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET),P(DOMAIN_TARGET),P(DATABASE_BROWSER_TARGET)):
+        for wanted in (P(MEDIA_TARGET),P(GEMINI_TARGET),P(PUBLISH_TARGET),P(DOMAIN_TARGET),P(DATABASE_BROWSER_TARGET),P(PREVIEW_EDGE_TARGET),P(PAGES_TOKEN_TARGET)):
             need(target==wanted or (target not in wanted.parents and wanted not in target.parents),'MEDIA_CONFLICTING_MOUNT')
     return rows
 
@@ -486,8 +511,8 @@ def normalize_media_mount(v):
     return v
 
 def check_media_overlay(base,actual,service,ref,policy=None):
-    wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service)}
-    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET}
+    wanted=copy.deepcopy(base);s=wanted['services'][service];before=media_volumes(s);after=media_volumes(actual['services'][service]);expected={v['target']:v for v in media_mounts(service,policy)}
+    targets={MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET,PREVIEW_EDGE_TARGET,PAGES_TOKEN_TARGET}
     for target in targets:
         old=[v for v in before if v['target']==target];new=[v for v in after if v['target']==target];mount=expected.get(target)
         need(len(old)<=1 and all(normalize_media_mount(v)==mount for v in old),'MEDIA_EXISTING_MOUNT_SCOPE')
@@ -498,9 +523,11 @@ def check_media_overlay(base,actual,service,ref,policy=None):
     if env:s['environment']={**(s.get('environment') or {}),**env}
     need(wanted==actual,'MEDIA_UNRELATED_CONFIGURATION')
 
-def verify_media_mount(row):
-    service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service)}
-    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET):
+def verify_media_mount(row,policy=None):
+    service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service');expected={v['target']:v for v in media_mounts(service,policy)}
+    if pages_worker_requested(policy):
+        need(not any(v.split('=',1)[0] in ('ZOEBUILD_PAGES_API_TOKEN','CLOUDFLARE_PAGES_API_TOKEN','ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET') and v.partition('=')[2] for v in row.get('Config',{}).get('Env',[])),'PAGES_WORKER_LEGACY_SECRET_ENV')
+    for target in (MEDIA_TARGET,GEMINI_TARGET,PUBLISH_TARGET,DOMAIN_TARGET,DATABASE_BROWSER_TARGET,PREVIEW_EDGE_TARGET,PAGES_TOKEN_TARGET):
         matches=[v for v in row.get('Mounts',[]) if v.get('Destination')==target];mount=expected.get(target)
         need(len(matches)==(1 if mount else 0) and all(v.get('Type')=='bind' and v.get('Source')==mount['source'] and v.get('RW') is False for v in matches),'MEDIA_LIVE_MOUNT_SCOPE')
 
@@ -513,16 +540,27 @@ DOMAIN_RUNTIME_PROBE="""const fs=require('node:fs'),p='/home/node/.zoeskoul/secr
 
 DATABASE_BROWSER_RUNTIME_PROBE="const fs=require('node:fs'),{X509Certificate}=require('node:crypto'),{isIP}=require('node:net');const p='/home/node/.zoeskoul/secrets/zoebuild-database-browser.json';const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);try{const s=fs.fstatSync(fd);if(!s.isFile()||s.uid!==process.getuid()||(s.mode&511)!==384||s.nlink!==1||s.size<1||s.size>4096)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,'utf8'));if(Object.keys(v).sort().join(',')!=='caB64,secret,url'||typeof v.secret!=='string'||!/^[a-f0-9]{64}$/.test(v.secret)||v.secret===process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET||v.secret===process.env.ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET)process.exit(1);const u=new URL(v.url),[a,b]=u.hostname.split('.').map(Number);if(isIP(u.hostname)!==4||!(a===10||a===172&&b>=16&&b<=31||a===192&&b===168)||v.url!=='https://'+u.hostname+':33004/api/internal/build/preview-source-authority')process.exit(1);const ca=Buffer.from(v.caB64,'base64');if(ca.toString('base64')!==v.caB64||!new X509Certificate(ca).ca)process.exit(1)}finally{fs.closeSync(fd)}"
 
-def media_image_probe(c,ref):
+def pages_secret_probe(path,key,pattern):
+    return ("const fs=require('node:fs');const fd=fs.openSync("+repr(path)+",fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);"
+            "try{const s=fs.fstatSync(fd);if(!s.isFile()||s.nlink!==1||s.uid!==process.getuid()||(s.mode&511)!==384||s.size<1||s.size>1024)process.exit(1);"
+            "const raw=fs.readFileSync(fd,'utf8'),v=JSON.parse(raw);if(Object.keys(v).join(',')!=="+repr(key)+"||typeof v["+repr(key)+"]!=='string'||!/"+pattern+"/.test(v["+repr(key)+"])||JSON.stringify(v)!==raw)process.exit(1)}finally{fs.closeSync(fd)}")
+
+def pages_worker_probes(policy):
+    if not pages_worker_requested(policy):return []
+    pages_worker_host_ready()
+    return [(PREVIEW_EDGE_HOST,PREVIEW_EDGE_TARGET,pages_secret_probe(PREVIEW_EDGE_TARGET,'secret','^[a-f0-9]{64}$')),
+            (PAGES_TOKEN_HOST,PAGES_TOKEN_TARGET,pages_secret_probe(PAGES_TOKEN_TARGET,'apiToken','^[A-Za-z0-9_-]{20,512}$'))]
+
+def media_image_probe(c,ref,policy=None):
     media_host_ready()
-    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else [])+([(DOMAIN_HOST,DOMAIN_TARGET,DOMAIN_RUNTIME_PROBE)] if os.path.lexists(DOMAIN_HOST) else [])+([(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET,DATABASE_BROWSER_RUNTIME_PROBE)] if os.path.lexists(DATABASE_BROWSER_HOST) else []):
+    for host,target,probe in [(MEDIA_HOST,MEDIA_TARGET,MEDIA_RUNTIME_PROBE)]+([(GEMINI_HOST,GEMINI_TARGET,GEMINI_RUNTIME_PROBE)] if os.path.lexists(GEMINI_HOST) else [])+([(PUBLISH_HOST,PUBLISH_TARGET,PUBLISH_RUNTIME_PROBE)] if os.path.lexists(PUBLISH_HOST) else [])+([(DOMAIN_HOST,DOMAIN_TARGET,DOMAIN_RUNTIME_PROBE)] if os.path.lexists(DOMAIN_HOST) else [])+([(DATABASE_BROWSER_HOST,DATABASE_BROWSER_TARGET,DATABASE_BROWSER_RUNTIME_PROBE)] if os.path.lexists(DATABASE_BROWSER_HOST) else [])+pages_worker_probes(policy):
         subprocess.run(c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','128m','--mount','type=bind,src='+str(host)+',dst='+target+',readonly','--entrypoint','node',ref,'-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
     print('MEDIA_CANDIDATE_SECRET_READ=PASS NO_PROVIDER_WRITES=YES',flush=True)
 
-def media_live_probe(c,row):
-    media_host_ready();verify_media_mount(row)
+def media_live_probe(c,row,policy=None):
+    media_host_ready();verify_media_mount(row,policy)
     service=row.get('Config',{}).get('Labels',{}).get('com.docker.compose.service')
-    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([DOMAIN_RUNTIME_PROBE] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([DATABASE_BROWSER_RUNTIME_PROBE] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else []):
+    for probe in [MEDIA_RUNTIME_PROBE]+([GEMINI_RUNTIME_PROBE] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([PUBLISH_RUNTIME_PROBE] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([DOMAIN_RUNTIME_PROBE] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([DATABASE_BROWSER_RUNTIME_PROBE] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])+([x[2] for x in pages_worker_probes(policy)] if service==PAGES_WORKER_SERVICE else []):
         subprocess.run(c.D+['exec',row['Id'],'node','-e',probe],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
 
 
@@ -547,6 +585,7 @@ def verify_retained_ingress(c,policy,row):
     labels=image.get('Config',{}).get('Labels') or {}
     need(ref in (image.get('RepoDigests') or []) and image['Id']==row['Image'] and image.get('Os')=='linux' and image.get('Architecture')=='amd64' and re.fullmatch('[a-f0-9]{40}',labels.get('org.opencontainers.image.revision','')),'RETAINED_INGRESS_IMAGE_IDENTITY')
     need(row['State']['Running'] is True and row['State'].get('Health',{}).get('Status')=='healthy' and ingress_enrolled(row),'RETAINED_INGRESS_NOT_ENROLLED_HEALTHY')
+    if preview_edge_requested(policy):preview_edge_host_ready();verify_preview_edge_mount(row,True)
     proof=ingress_probe(c,ingress_identity(row));need(proof['status']=='open' and not proof['uncertain'],'RETAINED_INGRESS_NOT_READY')
 
 def ingress_mount(path=INGRESS_HOST):
@@ -563,14 +602,36 @@ def verify_ingress_progress_mount(row,required=False):
     need(len(mounts)==1 and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(SHARED_WEB_HOST) and mounts[0].get('RW') is False,'INGRESS_PROGRESS_LIVE_MOUNT')
     return True
 
+def preview_edge_requested(policy):return (policy or {}).get('cloudflare_preview_signer') is True
+
+def preview_edge_mount():return secret_mount(PREVIEW_EDGE_HOST,PREVIEW_EDGE_TARGET)
+
+def preview_edge_host_ready():
+    media_parent(MEDIA_ROOT);safe_root(MEDIA_ROOT,True)
+    return read_media_secret(PREVIEW_EDGE_HOST,MEDIA_UID,'cloudflare-preview')
+
+def verify_preview_edge_mount(row,required=False):
+    env=row.get('Config',{}).get('Env',[])
+    flags=[v for v in env if v.startswith(PREVIEW_EDGE_FLAG+'=')]
+    mounts=[v for v in row.get('Mounts',[]) if v.get('Destination')==PREVIEW_EDGE_TARGET]
+    need(not any(v.partition('=')[0] in PREVIEW_EDGE_LEGACY and v.partition('=')[2] for v in env),'CLOUDFLARE_PREVIEW_LEGACY_ENV_CONFLICT')
+    if not required and not flags and not mounts:return False
+    need(flags==[PREVIEW_EDGE_FLAG+'='+PREVIEW_EDGE_TARGET] and len(mounts)==1
+         and mounts[0].get('Type')=='bind' and mounts[0].get('Source')==str(PREVIEW_EDGE_HOST)
+         and mounts[0].get('RW') is False,'CLOUDFLARE_PREVIEW_LIVE_MOUNT')
+    return True
+
 def ingress_overlay(ref,policy=None):
     doc=overlay(INGRESS_SERVICE,ref);mounts=[ingress_mount()]
     if ingress_progress_requested(policy):mounts.append(shared_web_mount())
-    doc['services'][INGRESS_SERVICE].update(environment={INGRESS_FLAG:'1'},volumes=mounts);return doc
+    env={INGRESS_FLAG:'1'}
+    if preview_edge_requested(policy):
+        mounts.append(preview_edge_mount());env[PREVIEW_EDGE_FLAG]=PREVIEW_EDGE_TARGET
+    doc['services'][INGRESS_SERVICE].update(environment=env,volumes=mounts);return doc
 
 def ingress_volumes(service):
     rows=service.get('volumes',[]);need(isinstance(rows,list) and all(isinstance(v,dict) and isinstance(v.get('target'),str) and P(v['target']).is_absolute() for v in rows),'INGRESS_VOLUME_FORMAT')
-    for target in (P(INGRESS_TARGET),P(SHARED_WEB_TARGET)):
+    for target in (P(INGRESS_TARGET),P(SHARED_WEB_TARGET),P(PREVIEW_EDGE_TARGET)):
         for v in rows:
             p=P(v['target']);need(p==target or (p not in target.parents and target not in p.parents),'INGRESS_CONFLICTING_MOUNT')
     return rows
@@ -589,6 +650,11 @@ def ingress_enrollment(service,row):
     need((flag=='1' and mounts==[ingress_mount()]) if enrolled else (flag is None and not mounts),'INGRESS_BASE_ENROLLMENT_DRIFT')
     projection=[normalize_media_mount(v) for v in ingress_volumes(service) if v['target']==SHARED_WEB_TARGET]
     need(projection in ([],[shared_web_mount()]) and verify_ingress_progress_mount(row)==bool(projection),'INGRESS_PROGRESS_BASE_MOUNT')
+    preview=[normalize_media_mount(v) for v in ingress_volumes(service) if v['target']==PREVIEW_EDGE_TARGET]
+    env=service.get('environment') or {}
+    need(not any(env.get(k) for k in PREVIEW_EDGE_LEGACY),'CLOUDFLARE_PREVIEW_LEGACY_ENV_CONFLICT')
+    need(preview in ([],[preview_edge_mount()]) and verify_preview_edge_mount(row)==bool(preview)
+         and (env.get(PREVIEW_EDGE_FLAG)==PREVIEW_EDGE_TARGET if preview else PREVIEW_EDGE_FLAG not in env),'CLOUDFLARE_PREVIEW_BASE_MOUNT')
     return enrolled
 
 def check_ingress_overlay(base,actual,ref,policy=None):
@@ -599,9 +665,17 @@ def check_ingress_overlay(base,actual,ref,policy=None):
     projection=[normalize_media_mount(v) for v in old if v['target']==SHARED_WEB_TARGET]
     need(projection in ([],[shared_web_mount()]),'INGRESS_PROGRESS_BASE_MOUNT')
     need([normalize_media_mount(v) for v in new if v['target']==SHARED_WEB_TARGET]==([shared_web_mount()] if ingress_progress_requested(policy) else projection),'INGRESS_PROGRESS_CANDIDATE_MOUNT')
-    targets={INGRESS_TARGET,SHARED_WEB_TARGET}
+    preview=[normalize_media_mount(v) for v in old if v['target']==PREVIEW_EDGE_TARGET]
+    env=before.get('environment') or {}
+    need(not any(env.get(k) for k in PREVIEW_EDGE_LEGACY),'CLOUDFLARE_PREVIEW_LEGACY_ENV_CONFLICT')
+    need(preview in ([],[preview_edge_mount()]) and (env.get(PREVIEW_EDGE_FLAG)==PREVIEW_EDGE_TARGET if preview else PREVIEW_EDGE_FLAG not in env),'CLOUDFLARE_PREVIEW_BASE_MOUNT')
+    need(not preview or preview_edge_requested(policy),'CLOUDFLARE_PREVIEW_REPLACEMENT_POLICY_REQUIRED')
+    want_preview=[preview_edge_mount()] if preview_edge_requested(policy) else []
+    need([normalize_media_mount(v) for v in new if v['target']==PREVIEW_EDGE_TARGET]==want_preview,'CLOUDFLARE_PREVIEW_CANDIDATE_MOUNT')
+    if want_preview:env={**env,PREVIEW_EDGE_FLAG:PREVIEW_EDGE_TARGET}
+    targets={INGRESS_TARGET,SHARED_WEB_TARGET,PREVIEW_EDGE_TARGET}
     need([v for v in old if v['target'] not in targets]==[v for v in new if v['target'] not in targets],'INGRESS_UNRELATED_MOUNTS')
-    before.update(image=ref,pull_policy='never',volumes=new,environment={**(before.get('environment') or {}),INGRESS_FLAG:'1'})
+    before.update(image=ref,pull_policy='never',volumes=new,environment={**env,INGRESS_FLAG:'1'})
     need(wanted==actual,'INGRESS_UNRELATED_CONFIGURATION')
 
 def ingress_dir(path=INGRESS_HOST):
@@ -846,13 +920,23 @@ def ingress_abort_retirement(c,identity,guard,record,path=INGRESS_HOST):
         ingress_close(record,path);raise
 
 
-def ingress_image_probe(c,ref,progress=False):
+def ingress_image_probe(c,ref,progress=False,cloudflare_preview=False):
     # Run the real candidate entrypoint using only dummy credentials and an
     # isolated closed marker. Never join a live Docker network or mount secrets.
     js="""const {spawn}=require('node:child_process');const assert=require('node:assert/strict');const child=spawn(process.execPath,['/app/server.mjs'],{stdio:'ignore',env:{NODE_ENV:'production',ZOEBUILD_INGRESS_ADMISSION_REQUIRED:'1',ZOEBUILD_EDGE_SHARED_SECRET:'a'.repeat(32),ZOEBUILD_BUYER_IP_SIGNING_KEY:'b'.repeat(32)}});const base='http://127.0.0.1:8090';const signal=()=>AbortSignal.timeout(1500);(async()=>{let ready=false;for(let i=0;i<30;i++){try{const r=await fetch(base+'/_zoebuild_internal/health',{signal:signal()});if(r.status===204){ready=true;break}}catch{}if(child.exitCode!==null)break;await new Promise(r=>setTimeout(r,250))}assert(ready);const check=async()=>{const r=await fetch(base+'/_zoebuild_internal/admission',{signal:signal()});assert.equal(r.status,200);assert.deepEqual(await r.json(),{status:'closed',inFlight:0,uncertain:false,drained:true})};await check();for(const method of ['GET','POST']){const r=await fetch(base+'/fixture',{method,headers:{'x-zoebuild-edge-auth':'a'.repeat(32),'x-zoebuild-edge-ip':'192.0.2.1'},signal:signal()});assert.equal(r.status,503);await r.text()}await check()})().then(()=>{child.kill();process.exit(0)},()=>{child.kill();process.exit(1)});"""
     with tempfile.TemporaryDirectory(prefix='zb-ingress-image-check-') as tmp:
         path=P(tmp).resolve()/'admission';ingress_close(lambda *args:None,path,create=True)
         mounts=['--mount','type=bind,source='+str(path)+',target='+INGRESS_TARGET+',readonly']
+        if cloudflare_preview:
+            fixture=P(tmp).resolve()/'preview-edge.json'
+            write_media_secret(fixture,canonical({'secret':'c'*64}),MEDIA_UID,MEDIA_UID,'cloudflare-preview')
+            mounts+=['--mount','type=bind,source='+str(fixture)+',target='+PREVIEW_EDGE_TARGET+',readonly']
+            js=js.replace("NODE_ENV:'production',","NODE_ENV:'production',"+PREVIEW_EDGE_FLAG+":"+repr(PREVIEW_EDGE_TARGET)+",",1)
+            # Node fetch normalizes Host. Use HTTP directly to exercise the
+            # dedicated Tunnel host and full nonce-bound Pages proof.
+            proof_test=r"""const crypto=require('node:crypto'),http=require('node:http');const host='p-pjxwkytvnfwgillfmrtwklldmfxgc4tz-4363e91b59.pages.dev',nonce='d'.repeat(32),origin='preview-origin.zoeskoul.com';const mac=(key,msg)=>crypto.createHmac('sha256',key).update(msg).digest('hex');const key=mac('c'.repeat(64),'pages-preview-edge-v1\n'+host);const path='/_zoebuild_internal/preview-transport-probe/v1?nonce='+nonce;const probe=(headers)=>new Promise((resolve,reject)=>{const q=http.get(base+path,{headers:{host:origin,...headers},signal:signal()},r=>{let b='';r.on('data',s=>{b+=s;if(b.length>128)q.destroy()});r.on('end',()=>resolve([r.statusCode,b]));r.on('error',reject)});q.on('error',reject)});assert.equal((await probe({}))[0],403);assert.deepEqual(await probe({'x-zoebuild-cloudflare-preview-auth':key,'x-zoebuild-cloudflare-preview-host':host,'x-zoebuild-cloudflare-preview-ip':'192.0.2.1'}),[200,mac(key,['preview-transport-v1',origin,host,nonce].join('\n'))]);"""
+            need(js.count('await check();for')==1,'CLOUDFLARE_PREVIEW_IMAGE_FIXTURE')
+            js=js.replace('await check();for','await check();'+proof_test+'await check();for',1)
         if progress:
             import datetime
             projection=P(tmp).resolve()/'projection';projection.mkdir(mode=0o755);projection.chmod(0o755)
@@ -888,6 +972,7 @@ def service_plan(c,m,name,work,media=False,policy=None):
         if gated:
             ingress_enrollment(service,row)
             if ingress_progress_requested(policy):ingress_progress_host_ready()
+            if preview_edge_requested(policy):preview_edge_host_ready()
         with_preview_budget=target=='runner' and mode=='candidate' and bool(preview_budget_environment(policy))
         doc=ingress_overlay(im,policy) if gated else media_overlay(target,im,policy) if with_media else preview_runner_overlay(im,policy) if with_preview_budget else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         resolved=compose_json(c,cmd+['-f',str(p)])
@@ -1194,6 +1279,12 @@ def runtime_policy_selftest():
     assert app.stage_arguments('a'*40,ref,runner,policy=policy)['runtime_policy']==policy
     reject(lambda:app.stage_arguments('a'*40,None,runner,policy=policy))
     assert runtime_environment(policy,'runner')=={}
+    assert runtime_environment({'live_web_search':True},'zoebuild-generation-worker')=={'ZOEBUILD_LIVE_WEB_SEARCH':'1'}
+    assert runtime_environment({'live_web_search':False},'zoebuild-generation-worker')=={'ZOEBUILD_LIVE_WEB_SEARCH':'0'}
+    for service in ('runner','zoebuild','zoebuild-publication-worker'):
+        assert runtime_environment({'live_web_search':True},service)=={}
+    reject(lambda:runtime_policy({'live_web_search':'true'}))
+
     budget={'preview_budget':dict(PREVIEW_TRIAL_BUDGET)}
     env=preview_budget_environment(budget)
     assert runtime_policy(budget)==budget and runtime_environment(budget,'runner')==env and runtime_environment(budget,'zoebuild')=={}
@@ -1311,6 +1402,49 @@ def runtime_policy_selftest():
     print('RUNTIME_POLICY_SELF_TEST=PASS (scope, reviewed overlay, retained secret, live environment verification; mocked host operations)')
 
 
+def pages_worker_mount_selftest():
+    from unittest.mock import patch
+    from types import SimpleNamespace as NS
+    def reject(fn):
+        try:fn()
+        except (RuntimeError,OSError,ValueError):return
+        raise AssertionError('PAGES_WORKER_EXPECTED_REJECTION')
+    ref='ghcr.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:'+'b'*64
+    policy={'ingress_signer_image':ref,'cloudflare_preview_signer':True,'cloudflare_pages_worker':True}
+    assert runtime_policy(policy)==policy
+    reject(lambda:runtime_policy({'cloudflare_pages_worker':True}))
+    reject(lambda:runtime_policy({**policy,'cloudflare_pages_worker':False}))
+    assert all(runtime_environment(policy,service)=={} for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority','runner'))
+    def live(service,mounts):
+        return {'Config':{'Labels':{'com.docker.compose.service':service}},'Mounts':[{'Type':'bind','Source':v['source'],'Destination':v['target'],'RW':False} for v in mounts]}
+    with patch(__name__+'.pages_worker_host_ready') as ready,patch('os.path.lexists',return_value=False):
+        assert pages_worker_mounts('zoebuild-generation-worker')==[]
+        assert not ready.called
+        for service in ('zoebuild','zoebuild-private-authority','runner'):
+            assert pages_worker_mounts(service,policy)==[]
+        expected=[secret_mount(PREVIEW_EDGE_HOST,PREVIEW_EDGE_TARGET),secret_mount(PAGES_TOKEN_HOST,PAGES_TOKEN_TARGET)]
+        assert pages_worker_mounts(PAGES_WORKER_SERVICE,policy)==expected
+        worker=live(PAGES_WORKER_SERVICE,media_mounts(PAGES_WORKER_SERVICE,policy))
+        verify_media_mount(worker,policy)
+        reject(lambda:verify_media_mount(worker))
+        for field,value in (('RW',True),('Source','/tmp/wrong')):
+            bad=copy.deepcopy(worker);bad['Mounts'][0][field]=value;reject(lambda:verify_media_mount(bad,policy))
+        bad=copy.deepcopy(worker);bad['Mounts'].pop(0);reject(lambda:verify_media_mount(bad,policy))
+        reject(lambda:verify_media_mount(live('zoebuild',[media_mount(),*expected]),policy))
+        bad=copy.deepcopy(worker);bad['Config']['Env']=['ZOEBUILD_PAGES_API_TOKEN=fixture'];reject(lambda:verify_media_mount(bad,policy))
+        b={'services':{PAGES_WORKER_SERVICE:{'image':'old','environment':{'ZOEBUILD_PREVIEW_ORIGIN_PROVIDER':'fly'}}}}
+        actual=copy.deepcopy(b);actual['services'][PAGES_WORKER_SERVICE].update(image='new',pull_policy='never',volumes=media_mounts(PAGES_WORKER_SERVICE,policy))
+        check_media_overlay(b,actual,PAGES_WORKER_SERVICE,'new',policy)
+        assert actual['services'][PAGES_WORKER_SERVICE]['environment']['ZOEBUILD_PREVIEW_ORIGIN_PROVIDER']=='fly'
+        reject(lambda:check_media_overlay(b,actual,PAGES_WORKER_SERVICE,'new'))
+        with patch(__name__+'.media_host_ready'),patch('subprocess.run') as run:
+            media_image_probe(NS(D=['docker']),'candidate',policy)
+            assert run.call_count==3
+            for call in run.call_args_list:
+                cmd=call.args[0];assert cmd[cmd.index('--network')+1]=='none' and '--read-only' in cmd
+            assert PREVIEW_EDGE_TARGET in str(run.call_args_list) and PAGES_TOKEN_TARGET in str(run.call_args_list)
+    print('PAGES_WORKER_MOUNT_SELF_TEST=PASS (explicit policy, isolated candidate probes, worker-only mounts, no provider selection)')
+
 def ingress_selftest():
     from unittest.mock import patch
     from types import SimpleNamespace as NS
@@ -1342,6 +1476,37 @@ def ingress_selftest():
     reject(lambda:verify_ingress_progress_mount(row,True))
     live['Mounts'][-1]['RW']=True;reject(lambda:verify_ingress_progress_mount(live,True))
     print('INGRESS_PROGRESS_MOUNT_SELF_TEST=PASS (opt-in policy and exact read-only mount)')
+    edge_policy={**progress_policy,'cloudflare_preview_signer':True}
+    assert runtime_policy(edge_policy)==edge_policy and runtime_environment(edge_policy,'zoebuild')=={}
+    reject(lambda:runtime_policy({'cloudflare_preview_signer':True}))
+    reject(lambda:runtime_policy({**policy,'cloudflare_preview_signer':False}))
+    edge=copy.deepcopy(projected)
+    edge['services'][INGRESS_SERVICE]['environment'][PREVIEW_EDGE_FLAG]=PREVIEW_EDGE_TARGET
+    edge['services'][INGRESS_SERVICE]['volumes'].append(preview_edge_mount())
+    check_ingress_overlay(base,edge,ref,edge_policy)
+    reject(lambda:check_ingress_overlay(base,edge,ref,progress_policy))
+    reject(lambda:check_ingress_overlay(base,projected,ref,edge_policy))
+    live_edge=copy.deepcopy(row)
+    live_edge['Config']['Env'].append(PREVIEW_EDGE_FLAG+'='+PREVIEW_EDGE_TARGET)
+    live_edge['Mounts'].extend([{'Type':'bind','Source':str(SHARED_WEB_HOST),'Destination':SHARED_WEB_TARGET,'RW':False},
+                                {'Type':'bind','Source':str(PREVIEW_EDGE_HOST),'Destination':PREVIEW_EDGE_TARGET,'RW':False}])
+    assert ingress_enrollment(edge['services'][INGRESS_SERVICE],live_edge)
+    assert verify_preview_edge_mount(live_edge,True)
+    bad_edge=copy.deepcopy(live_edge);bad_edge['Mounts'][-1]['RW']=True
+    reject(lambda:verify_preview_edge_mount(bad_edge,True))
+    bad_edge=copy.deepcopy(live_edge);bad_edge['Config']['Env'].append(PREVIEW_EDGE_LEGACY[-1]+'=old')
+    reject(lambda:verify_preview_edge_mount(bad_edge,True))
+    # Subsequent replacement of an enrolled signer must rehearse the same transport.
+    check_ingress_overlay(edge,edge,ref,edge_policy)
+    reject(lambda:check_ingress_overlay(edge,edge,ref,progress_policy))
+    assert media_config(canonical({'secret':'a'*64}),'cloudflare-preview')=={'secret':'a'*64}
+    assert media_config(canonical({'apiToken':'Z'*40}),'cloudflare-pages-token')=={'apiToken':'Z'*40}
+    reject(lambda:media_config(canonical({'apiToken':'Z'*40})+b'\n','cloudflare-pages-token'))
+    reject(lambda:media_config(canonical({'apiToken':'short'}),'cloudflare-pages-token'))
+    reject(lambda:media_config(canonical({'secret':'short'}),'cloudflare-preview'))
+    reject(lambda:media_config(canonical({'secret':'a'*64})+b'\n','cloudflare-preview'))
+    print('CLOUDFLARE_PREVIEW_SIGNER_POLICY_SELF_TEST=PASS (protected mount, opt-in, retention, conflict denials)')
+
     assert not ingress_enrollment(base['services'][INGRESS_SERVICE],{'Config':{'Env':[]},'Mounts':[]})
     bad=copy.deepcopy(row);bad['Mounts'][0]['RW']=True;reject(lambda:ingress_enrolled(bad))
     bad=copy.deepcopy(row);bad['Config']['Env']=[];reject(lambda:ingress_enrolled(bad))
@@ -1452,6 +1617,7 @@ def ingress_status_selftest():
 def selftest():
     runtime_policy_selftest()
     ingress_selftest()
+    pages_worker_mount_selftest()
     ingress_status_selftest()
     def reject(f):
         try:f()

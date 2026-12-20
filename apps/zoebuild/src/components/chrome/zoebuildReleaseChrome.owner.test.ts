@@ -15,6 +15,11 @@ describe("ZoeBuild shared header and publication dialog",()=>{
   const source=read("../builder/PublishProjectButton.tsx"),shell=read("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx"),manage=read("../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx");
   expect(source).toContain('onClick={()=>dialog.current?.showModal()}');expect(source).toContain('if(blocked)return;if(recovering)void manage("recover",null);else void publish()');expect(source).toContain("disabled={blocked}");expect(source).toContain("PUBLICATION_PHASE_LABELS[phase]");expect(source).toContain("detailed stage not reported");expect(source).toContain("Public HTTPS is not confirmed");expect(source).toContain("publicationAttemptMessage({status:");
   const attempt=read("../builder/publicationCommandState.ts");expect(attempt).toContain('if (input.status === "succeeded") return "Deployment committed. Verify public access separately."');
-  expect(shell).toContain('setAssistantSettingsSection("domains")');expect(manage).toContain("<PublishProjectButton locale={locale}/>");expect(manage).toContain("disabled={busy||!providerAvailable||!connectAllowed");
+  expect(shell).toContain('setAssistantSettingsSection("domains")');expect(manage).toContain("<PublishProjectButton locale={locale}/>");expect(manage).toContain('<CustomDomainSettings key={projectId} projectId={projectId} locale={locale}/>');
+  const domains=read("../../app/[locale]/projects/[buildProjectId]/CustomDomainSettings.tsx");
+  expect(domains).toContain("disabled={busy||!providerAvailable||!connectAllowed}");
+  expect(domains).toContain("disabled={!canConnectDomain(hostname,domains,providerAvailable,connectAllowed,busy)}");
+  expect(domains).toContain('if(action==="connect"&&(!providerAvailable||!connectAllowed))return;');
+  expect(domains).toContain('if(action==="connect"&&!target&&!canConnectDomain(hostname,settings.domains,providerAvailable,connectAllowed,false))return;');
  });
 });

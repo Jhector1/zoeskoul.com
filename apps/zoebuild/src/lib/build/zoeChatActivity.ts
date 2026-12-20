@@ -91,8 +91,8 @@ export type ZoeChatActivity =
   | Readonly<{kind:"browser";executionId:string;attemptId:string;step:BrowserProgressStep;debug?:undefined}>
   | Readonly<{kind:"browser";executionId:string;attemptId:string;step:DebugActivityStep;debug:true}>
   | Readonly<{kind:"image";assetId:string;stepId?:string}>
-  | Readonly<{kind:"step";stage:"model"|"verification"|"image";executionId:string;state:"running";startedAt:number;workerProgress?:WorkerProgress}>
-  | Readonly<{kind:"step";stage:"model"|"verification"|"image";executionId:string;state:"completed"|"failed"|"rejected";startedAt:number;elapsedMs:number;checks?:readonly ZoeVerificationActivityCheck[];action?:ZoeAgentActivityAction;publicUpdate?:string}>;
+  | Readonly<{kind:"step";stage:"model"|"verification"|"image"|"web-search"|"source-read";executionId:string;state:"running";startedAt:number;workerProgress?:WorkerProgress}>
+  | Readonly<{kind:"step";stage:"model"|"verification"|"image"|"web-search"|"source-read";executionId:string;state:"completed"|"failed"|"rejected";startedAt:number;elapsedMs:number;checks?:readonly ZoeVerificationActivityCheck[];action?:ZoeAgentActivityAction;publicUpdate?:string}>;
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const integer=(v:unknown):v is number=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0;
 export function parseZoeChatActivity(value:unknown):ZoeChatActivity|null {
@@ -110,7 +110,7 @@ export function parseZoeChatActivity(value:unknown):ZoeChatActivity|null {
     if(v.stepId!==undefined&&!uuid(v.stepId))return null;
     return {kind:"image",assetId:v.assetId,...(v.stepId!==undefined?{stepId:v.stepId}:{})};
   }
-  if(v.kind!=="step"||(v.stage!=="model"&&v.stage!=="verification"&&v.stage!=="image")||!uuid(v.executionId)||!integer(v.startedAt)||v.startedAt<1)return null;
+  if(v.kind!=="step"||(v.stage!=="model"&&v.stage!=="verification"&&v.stage!=="image"&&v.stage!=="web-search"&&v.stage!=="source-read")||!uuid(v.executionId)||!integer(v.startedAt)||v.startedAt<1)return null;
   if(v.state==="running"){
     const progress=v.workerProgress===undefined?undefined:parseWorkerProgress(v.workerProgress);
     if(v.workerProgress!==undefined&&(v.stage!=="verification"||!progress||progress.browserStep!==undefined))return null;

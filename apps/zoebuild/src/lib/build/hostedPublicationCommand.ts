@@ -16,6 +16,7 @@ import {productionHostedConfig,productionHostedScope} from "./hostedProductionPo
 import {reserveHostedHostname} from "./hostedHostname";
 import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRelease";
 import {publicationMutationGateAvailable} from "./projectProductionRecordInsertJournal";
+import {advanceHostedManagement,hostedManagementBusy} from "./hostedManagementCommand";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
 
 const PROVIDER="zoebuild-hosted-publication-command-v1";
@@ -143,6 +144,7 @@ export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
    const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{hostedActivation:{select:{generation:true}}}});
    need(p);const generation=p.hostedActivation?.generation??0n;
    const meta:Meta={kind:PROVIDER,...s,sourceVersion,snapshotSha256,operationId:randomUUID(),expectedGeneration:generation.toString()};
+   need(!await hostedManagementBusy(tx,s));
    const existing=await readHostedPublicationCommand(tx,s);if(existing&&["queued","running"].includes(existing.status))return existing;
    if(await hasUnresolvedHostedPublicationAllocation(tx,s.projectId)){
     const retained=await tx.buildRun.findFirst({where:commandWhere(s)});need(retained);return view(s,retained);
@@ -308,6 +310,6 @@ export async function advanceHostedPublication(client:PrismaClient){
 }
 export function startHostedPublicationSupervisor(client:PrismaClient){
  let stopped=false,timer:ReturnType<typeof setTimeout>|undefined,inFlight:Promise<void>|undefined;
- const tick=()=>{if(stopped)return;inFlight=advanceHostedPublication(client).catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
+ const tick=()=>{if(stopped)return;inFlight=(async()=>{if(!await advanceHostedManagement(client))await advanceHostedPublication(client);})().catch(()=>{console.warn("HOSTED_PUBLICATION_COMMAND_UNAVAILABLE");}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
  tick();return {async stop(){stopped=true;if(timer)clearTimeout(timer);await inFlight;}};
 }

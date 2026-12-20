@@ -5,7 +5,7 @@ vi.mock("./prismaBuildMediaCatalog",()=>({createPrismaBuildMediaCatalog:()=>({ow
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:f.store}));
 vi.mock("./zoeUploadedImage",()=>({reserveUploadedProjectAsset:f.reserve,settleUploadedProjectAsset:f.settle,uploadedImageInspector:()=>({inspect:f.inspect}),uploadedImageId:f.imageId}));
 vi.mock("@zoeskoul/build-application",async(importOriginal)=>({...await importOriginal<typeof import("@zoeskoul/build-application")>(),ingestPrivateBuildProjectFile:f.ingest,ingestPrivateBuildMediaImage:f.ingestImage}));
-import {uploadOwnedProjectFile,uploadOwnedProjectImage} from "./zoeUploadedProjectFile";
+import {uploadOwnedProjectFile,uploadOwnedProjectImage,retainOwnedGeneratedProjectFile,generatedProjectFileId} from "./zoeUploadedProjectFile";
 const input={userId:"owner_test",buildProjectId:"project_test",bytes:new TextEncoder().encode("name,quantity\napple,3"),mimeType:"text/csv",originalFileName:"Inventory.csv"};
 beforeEach(()=>{
  vi.resetAllMocks();f.owner.mockResolvedValue(input.userId);f.store.mockReturnValue({});
@@ -55,3 +55,13 @@ it("shares storage admission and settlement for decoded image uploads",async()=>
  f.reserve.mockClear();f.inspect.mockRejectedValueOnce(Error("bad image"));
  await expect(uploadOwnedProjectImage(img)).rejects.toThrow("bad image");expect(f.reserve).not.toHaveBeenCalled();
 });
+
+ it("retains generated documents in the same private storage and charges storage once per task",async()=>{
+ const document={...input,operationId:"document-operation",originalFileName:"resume.pdf",mimeType:"application/pdf",bytes:new TextEncoder().encode("%PDF-1.4\n")};
+ const a=await retainOwnedGeneratedProjectFile(document);
+ expect(a.id).toBe(generatedProjectFileId(document));
+ expect(generatedProjectFileId({...document,operationId:"another-operation"})).not.toBe(a.id);
+ expect(f.reserve).toHaveBeenCalledWith(input.userId,a.id,document.bytes.length);
+ expect(f.settle).toHaveBeenCalledWith(input.userId,input.buildProjectId,a.id,a.sha256,document.bytes.length,"file");
+ expect(f.ingest.mock.calls[0][0]).toMatchObject({originalFileName:"resume.pdf",mimeType:"application/pdf"});
+ });

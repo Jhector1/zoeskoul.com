@@ -1,3 +1,4 @@
+import {requiredPreviewCookieBoundaries} from "./reactPreviewPublicSuffix";
 import {describe,expect,it} from "vitest";
 import {assertNativePreviewIngressHeaders,isNativePreviewPrivateAuthority,nativePreviewApplicationOrigin,nativePreviewProjectFromHost,
   nativePreviewProjectLabel,resolveNativePreviewEditorConfig,resolveNativePreviewOriginConfig,tryResolveNativePreviewOriginConfig} from "./reactPreviewApplicationOrigin";
@@ -66,4 +67,12 @@ it("keeps the editor and private authority configurable while preview admission 
  const request={host:"10.203.1.1:33004",forwardedHost:null,forwardedProto:null,
   pathname:"/api/internal/build/preview-source-authority",method:"POST"};
  expect(isNativePreviewPrivateAuthority(request,editor,{...production,ZOEBUILD_INTERNAL_AUTHORITY_HOST:request.host})).toBe(true);
+});
+
+it("requires both the nested preview suffix and its registrable parent boundary",()=>{
+ expect(requiredPreviewCookieBoundaries("preview.zoebuild.site")).toEqual(["preview.zoebuild.site","zoebuild.site"]);
+ expect(requiredPreviewCookieBoundaries("zoebuild.dev")).toEqual(["zoebuild.dev"]);
+ expect(requiredPreviewCookieBoundaries("p.preview.example.co.uk")).toEqual(["p.preview.example.co.uk","preview.example.co.uk","example.co.uk"]);
+ expect(requiredPreviewCookieBoundaries("site")).toEqual([]);
+ expect(()=>resolveNativePreviewOriginConfig({NODE_ENV:"production",ZOEBUILD_EDITOR_ORIGIN:"https://build.zoeskoul.com",ZOEBUILD_APPLICATION_PREVIEW_ORIGIN:"https://preview.zoebuild.site"})).toThrow("NATIVE_PREVIEW_PUBLIC_SUFFIX_BOUNDARY_REQUIRED");
 });

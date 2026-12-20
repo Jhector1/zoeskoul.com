@@ -71,3 +71,8 @@
 .evidenceDisclosure { margin: 2px 0; font-size: 10px; }
 .evidenceDisclosure summary { cursor: pointer; width: fit-content; }
 .evidenceDisclosure summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* Animate only genuine active operations, not old or failed journal rows. */
+.runningIcon > .activityIcon { animation: zoeOperationPulse 2.4s ease-in-out infinite; }
+@keyframes zoeOperationPulse { 0%, 100% { opacity: .72; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce), (forced-colors: active) { .runningIcon > .activityIcon { animation: none; } }

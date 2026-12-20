@@ -22,10 +22,21 @@ function icannSite(host:string):string|null{
  const count=suffix.split(".").length;
  return labels.length>count?labels.slice(-(count+1)).join("."):null;
 }
+/** Require every parent through the registrable domain to be a private
+ * suffix, not only the preview namespace. Otherwise Domain=parent may
+ * affect sibling applications outside that namespace. */
+export function requiredPreviewCookieBoundaries(previewDomain:string):readonly string[]{
+ const site=icannSite(previewDomain);
+ if(site===null)return [];
+ const labels=previewDomain.split(".");
+ const count=site.split(".").length;
+ return labels.slice(0,labels.length-count+1).map((_,i)=>labels.slice(i).join("."));
+}
 /** Public multi-tenant deployment requires an actual exact PRIVATE PSL rule.
  * An ordinary owned wildcard domain is not a browser cookie boundary. */
 export function publicPreviewIsolationAllowed(editorHost:string,previewDomain:string):boolean{
- if(!privateRules.has(previewDomain)||previewDomain.includes("*")||previewDomain.includes("!"))return false;
+ const boundaries=requiredPreviewCookieBoundaries(previewDomain);
+ if(!boundaries.length||boundaries.some(rule=>!privateRules.has(rule))||previewDomain.includes("*")||previewDomain.includes("!"))return false;
  if(editorHost===previewDomain||editorHost.endsWith("."+previewDomain)||previewDomain.endsWith("."+editorHost))return false;
  const editorSite=icannSite(editorHost),previewSite=icannSite(previewDomain);
  return editorSite!==null&&previewSite!==null&&editorSite!==previewSite;

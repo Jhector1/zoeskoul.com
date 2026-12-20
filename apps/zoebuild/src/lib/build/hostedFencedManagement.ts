@@ -9,7 +9,7 @@ import {checkV1Feature} from "../billing/v1FeatureAccess";
 import { loadCurrentBuildAccessSnapshot } from "./currentBuildAccess";
 import { productionHostedSelection, productionHostedRequest, productionHostedScope } from "./hostedProductionPolicy";
 import { pendingIntent } from "./hostedFencedRelease";
-import { executeOwnedFencedPublication, recoverOwnedFencedPublication,retryOwnedFencedRollback } from "./hostedFencedPublication";
+import {enqueueHostedManagement,readHostedManagementCommand} from "./hostedManagementCommand";
 import { HOSTED_RUNTIME_KIND, HOSTED_RUNTIME_PROVIDER } from "./hostedActivationEvidence";
 import {readRetainedHostedEvidence,readLatestHostedEvidence,compatibleRetainedHostedEvidence,HostedManagementAdmissionError} from "./hostedRetainedReleaseAdmission";
 import { isValidReservation } from "./hostedHostname";
@@ -57,11 +57,13 @@ async function snapshot(s:Scope){
   if(pending){need(hostname&&pending.expectedGeneration===generation);pendingIntent({...s,hostname},pending);}
   const command=await (await import("./hostedPublicationCommand")).readHostedPublicationCommand(tx,s);
   const supersessionAvailable=!!(pending&&generation===0n&&!active&&command?.status==="failed"&&p.codeProject.currentVersion>=command.sourceVersion&&await readSupersessionPredecessor(tx,s,pending.id,p.codeProject.currentVersion));
-  const managementAvailable=!pending&&command?.status!=="queued"&&command?.status!=="running";
+  const managementCommand=await readHostedManagementCommand(tx,s);
+  const managementBusy=managementCommand?.status==="queued"||managementCommand?.status==="running";
+  const managementAvailable=!managementBusy&&!pending&&command?.status!=="queued"&&command?.status!=="running";
   const last=releases[0]?.evidence??null;
   const latestEvidence=last?.kind==="database"?await readLatestHostedEvidence(tx,s,true):last;
   const retained=releases.map(({evidence,...release})=>({...release,publishedVersion:versions.get(release.recordDeploymentId)!,restoreAvailable:managementAvailable&&compatibleRetainedHostedEvidence(last,latestEvidence)&&compatibleRetainedHostedEvidence(evidence,latestEvidence)&&active?.deploymentId!==release.deploymentId}));
-  return {hostname,generation,pending,history:{active,releases:retained,nextPublishedVersion,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,...(supersessionAvailable?{supersessionAvailable:true}:{}),fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
+  return {hostname,generation,pending,history:{active,releases:retained,managementCommand,nextPublishedVersion,unpublishAvailable:managementAvailable&&!!active,generation:generation.toString(),hostname,publicHostname:hostname?new URL(publicUrl(hostname,s.publicOrigin)).hostname:null,command,pending:pending?{operationId:pending.id,action:pending.action}:null,...(supersessionAvailable?{supersessionAvailable:true}:{}),fenced:true as const,publicHosting:true,retentionLimit:3,browserAccess:true}};
  },{isolationLevel:"RepeatableRead"});
 }
 export function parseFencedManagement(headers:Headers){
@@ -103,24 +105,24 @@ export async function manageHostedPublication(req:Request,ctx:{params:Promise<{b
   if((m.action==="restore"||m.action==="retry")&&denial)return fail(denial.code,denial.status);
   const limited=await rateLimit(`zoebuild-fenced-management:${s.ownerId}:${projectId}`,{bucket:"zoebuild-fenced-management",limit:30,window:"1 h"});if(!limited.ok)return fail("BUILD_RATE_LIMITED",429);
   if(m.generation!==current.generation)return fail("BUILD_FENCED_STALE_GENERATION",409);
+  if(current.history.managementCommand?.status==="queued"||current.history.managementCommand?.status==="running")return fail("BUILD_HOSTED_MANAGEMENT_BUSY",409);
   if(!current.hostname)return fail("BUILD_HOSTED_RESERVATION_REQUIRED",409);
   const scope={...s,hostname:current.hostname};
   if(m.action==="recover"||m.action==="retry"){
    if(!current.pending||current.pending.id!==m.operationId)return fail("BUILD_FENCED_PENDING_MISMATCH",409);
    const intent=pendingIntent(scope,current.pending);
-   if(m.action==="retry")await retryOwnedFencedRollback(prisma,intent);
-   else await recoverOwnedFencedPublication(prisma,intent);
+   await enqueueHostedManagement(prisma,m.action,intent);
   }else{
    if(current.pending||current.history.command?.status==="queued"||current.history.command?.status==="running")return fail("BUILD_FENCED_OPERATION_PENDING",409);
    if(m.action==="unpublish"){
     if(!current.history.active)return fail("BUILD_FENCED_NOT_ACTIVE",409);
-    await executeOwnedFencedPublication(prisma,{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"unpublish",target:null});
+    await enqueueHostedManagement(prisma,"unpublish",{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"unpublish",target:null});
    }else{
     const target=current.history.releases.find(release=>release.deploymentId===m.target);
-    if(!target||current.history.active?.deploymentId===target.deploymentId)return fail("BUILD_FENCED_TARGET_INVALID",409);
-    await executeOwnedFencedPublication(prisma,{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"rollback",target:{deploymentId:target.recordDeploymentId,sourceVersion:target.sourceVersion,artifactHash:target.artifactHash,objectSha256:target.deploymentId}});
+    if(!target||!target.restoreAvailable||current.history.active?.deploymentId===target.deploymentId)return fail("BUILD_FENCED_TARGET_INVALID",409);
+    await enqueueHostedManagement(prisma,"restore",{...s,operationId:randomUUID(),expectedGeneration:m.generation,action:"rollback",target:{deploymentId:target.recordDeploymentId,sourceVersion:target.sourceVersion,artifactHash:target.artifactHash,objectSha256:target.deploymentId}});
    }
   }
-  const after=await snapshot(s);return reply({ok:!after.pending,history:visibleHistory(after),...(after.pending?{code:"BUILD_FENCED_OPERATION_PENDING"}:{})},after.pending?409:200);
- }catch(error){if(error instanceof HostedManagementAdmissionError)return fail(error.code,409);return fail("BUILD_FENCED_MANAGEMENT_UNCONFIRMED",503);}
+  const after=await snapshot(s);return reply({ok:true,history:visibleHistory(after)},202);
+ }catch(error){if(error instanceof Error&&error.message==="HOSTED_MANAGEMENT_COMMAND_BUSY")return fail("BUILD_HOSTED_MANAGEMENT_BUSY",409);if(error instanceof HostedManagementAdmissionError)return fail(error.code,409);return fail("BUILD_FENCED_MANAGEMENT_UNCONFIRMED",503);}
 }

@@ -288,6 +288,8 @@ services:
       # Independent credential used only by the WireGuard native-preview edge.
       ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET: ${ZOEBUILD_PRIVATE_EDGE_SHARED_SECRET:-}
       ZOEBUILD_BUYER_IP_SIGNING_KEY: ${ZOEBUILD_BUYER_IP_SIGNING_KEY:?required}
+      # Cloudflare preview is enrolled by the reviewed ingress overlay;
+      # the protected key file is never embedded in the Compose environment.
     expose:
       - "8090"
     ports:

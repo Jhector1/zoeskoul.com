@@ -1,11 +1,10 @@
 import http from "node:http";
-import { createSignerHandler } from "./signer-core.mjs";
+import { createSignerHandler, readCloudflarePreviewConfig } from "./signer-core.mjs";
 import {createIngressAdmissionGate} from "./admission-gate.mjs";
 
-// Never start a partially configured ingress. Secrets are only read from the
-// server process environment and must not be included in logs or responses.
-const cloudflareValues=[process.env.ZOEBUILD_CLOUDFLARE_PREVIEW_DOMAIN,process.env.ZOEBUILD_CLOUDFLARE_PREVIEW_ORIGIN_HOST,process.env.ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET];
-const cloudflarePreview=cloudflareValues.some(v=>v!==undefined)?{domain:cloudflareValues[0],originHost:cloudflareValues[1],secret:cloudflareValues[2]}:undefined;
+// Read the protected mount before listening. Partial or legacy credential
+// configuration fails closed, with no secret values in the exception.
+const cloudflarePreview=readCloudflarePreviewConfig();
 // Enroll only with the reviewed read-only host mount. Existing images keep
 // their current behavior until the canonical deployer enrolls this gate.
 const admissionMode=process.env.ZOEBUILD_INGRESS_ADMISSION_REQUIRED;

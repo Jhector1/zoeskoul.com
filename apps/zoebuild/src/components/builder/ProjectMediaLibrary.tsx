@@ -11,6 +11,7 @@ import {SHOPIFY_PUBLISH_SHOP} from "@/lib/commerce/shopifyFilePublishContract";
 import styles from "./ProjectMediaLibrary.module.css";
 import {ZoeFileAction,ZoeFileDownload,ZoeFileGlyph} from "./ZoeFileAction";
 import ZoeProjectPopup from "./ZoeProjectPopup";
+import ProjectDocumentPreview,{canPreviewProjectDocument} from "./ProjectDocumentPreview";
 import ProjectImageViewer from "./ProjectImageViewer";
 import ProjectImageReplacementPopup,{ProjectImageReplacementActivity} from "./ProjectImageReplacementPopup";
 import ProjectFileFolderPicker from "./ProjectFileFolderPicker";
@@ -359,12 +360,12 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
       <ProjectImageReplacementActivity projectId={buildProjectId}/>
       {replacementAsset?<ProjectImageReplacementPopup key={replacementAsset.id} projectId={buildProjectId} selection={{sourceAssetId:replacementAsset.id}} libraryAsset={replacementAsset} libraryMultipart={multipartAvailable===true} blocked={replacementBlocked} onLibrarySaved={message=>{setUploadName(label(replacementAsset));setUploadNotice({kind:"success",message});clearSelection();}} onDismiss={()=>setReplacementAsset(null)}/>:null}
       {fileDialog?.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset)?<ProjectImageViewer open title={popupTitle} previewPath={fileDialog.asset.previewPath} altText={fileDialog.asset.altText} details={`${fileDialog.asset.mimeType} · ${formatNativeStorageBytes(String(fileDialog.asset.byteLength))}`} onDismiss={dismissFileDialog}/>:null}
-      {fileDialog&&!(fileDialog.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset))?<ZoeProjectPopup open title={popupTitle} onDismiss={dismissFileDialog} busy={organizing} wide={fileDialog.type==="preview"&&fileDialog.asset.kind!=="file"}>
+      {fileDialog&&!(fileDialog.type==="preview"&&fileDialog.asset.kind==="image"&&!isOriginalOnlyImage(fileDialog.asset))?<ZoeProjectPopup open title={popupTitle} onDismiss={dismissFileDialog} busy={organizing} wide={fileDialog.type==="preview"&&(fileDialog.asset.kind!=="file"||canPreviewProjectDocument(fileDialog.asset.mimeType))}>
         {fileDialog.type==="preview"?<div className={styles.popupBody}>
           {fileDialog.asset.kind==="video"&&!previewFailed?<video className={styles.dialogImage} src={fileDialog.asset.previewPath} controls playsInline preload="metadata" onError={()=>setPreviewFailed(true)}/>:null}
           {previewFailed?<p className={styles.error} role="alert">Preview unavailable. You can try downloading the original.</p>:null}
           {isOriginalOnlyImage(fileDialog.asset)?<><p className={styles.note}>Full-resolution original retained. Website optimization uses a separate derivative; download for full resolution.</p>{fileDialog.asset.thumbnailPath?<img src={fileDialog.asset.thumbnailPath} className={styles.dialogImage} alt={fileDialog.asset.altText??"Image preview"}/>:null}</>:null}
-          {fileDialog.asset.kind==="file"?<p className={styles.documentPreview}><ZoeFileGlyph name="file"/> Download the original document to open it securely.</p>:null}
+          {fileDialog.asset.kind==="file"?<ProjectDocumentPreview key={fileDialog.asset.id} previewPath={fileDialog.asset.previewPath} mimeType={fileDialog.asset.mimeType}/>:null}
           <div className={styles.popupFooter}><span className={styles.note}>{fileDialog.asset.mimeType} · {formatNativeStorageBytes(String(fileDialog.asset.byteLength))}</span><a className={styles.button} href={`${fileDialog.asset.previewPath}?download=1`} download>Download</a></div>
         </div>:null}
         {renameDialog?<form className={styles.popupBody} onSubmit={event=>{event.preventDefault();submitName();}}><label className={styles.fieldLabel}>{renameDialog.type==="renameFile"?"File name":"Folder name"}<input data-popup-initial-focus className={styles.search} maxLength={renameDialog.type==="renameFile"?240:80} value={renameDialog.name} disabled={organizing} onChange={event=>setFileDialog({...renameDialog,name:event.target.value})}/></label><div className={styles.popupFooter}><button type="button" className={styles.button} disabled={organizing} onClick={dismissFileDialog}>Cancel</button><button type="submit" className={styles.primaryButton} disabled={organizing||!validName}>{organizing?"Saving…":renameDialog.type==="newFolder"?"Create folder":"Save name"}</button></div></form>:null}

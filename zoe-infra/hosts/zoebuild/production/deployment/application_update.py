@@ -607,14 +607,17 @@ def stage_host(role,m,cfg,tool):
         c.configure(new);c.stage(c.D,key)
         if a.INGRESS_NAME in names:
             c.stage(c.D,'signer')
-            if a.ingress_progress_requested(cfg.get('runtime_policy')):
-                a.ingress_progress_host_ready()
-                a.ingress_image_probe(c,new['IMAGES']['signer'],progress=True)
+            policy=cfg.get('runtime_policy')
+            if a.ingress_progress_requested(policy):a.ingress_progress_host_ready()
+            if a.preview_edge_requested(policy):
+                a.preview_edge_host_ready()
+                a.ingress_image_probe(c,new['IMAGES']['signer'],progress=a.ingress_progress_requested(policy),cloudflare_preview=True)
+            elif a.ingress_progress_requested(policy):a.ingress_image_probe(c,new['IMAGES']['signer'],progress=True)
             else:a.ingress_image_probe(c,new['IMAGES']['signer'])
         with tempfile.TemporaryDirectory(prefix='zb-update-stage-plan-') as temp:
             plans=[plan_service(a,c,new,cfg,role,name,P(temp),True) for name in names]
             if role=='web':
-                a.media_image_probe(c,cfg[key]);shared=shared_web_plan(c,a,new,cfg,P(temp),hashes,stage=True)
+                a.media_image_probe(c,cfg[key],cfg.get("runtime_policy"));shared=shared_web_plan(c,a,new,cfg,P(temp),hashes,stage=True)
                 if shared is not None:retained['shared_web_candidate']=shared
         if role=='web':
             retained.update(schema_contract(c,a,cfg,cfg[key],plans))

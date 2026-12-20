@@ -28,19 +28,26 @@ export async function issueOwnedDevelopmentPreviewBrowserRead(input:Readonly<{
     throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Preview source is stale.",409);
   const config=resolveNativePreviewOriginConfig();
   const documentUrl=nativePreviewApplicationOrigin(input.buildProjectId,config)+"/";
-  if(config.provider==="fly"){
+  if(config.provider==="fly"||config.provider==="cloudflare-pages"){
     try {
-      const {assertOwnedFlyPreviewOriginReady}=await import("./reactPreviewFlyOriginAuthority");
-      const {requestOwnedFlyOrigin}=await import("./reactPreviewFlyProvision");
-      const admission=await requestOwnedFlyOrigin(input.buildProjectId,input.access.userId);
+      const provider=config.provider==="fly"?{
+        request:(await import("./reactPreviewFlyProvision")).requestOwnedFlyOrigin,
+        assertReady:(await import("./reactPreviewFlyOriginAuthority")).assertOwnedFlyPreviewOriginReady,
+        capacityCode:"FLY_PREVIEW_CAPACITY_FULL",
+      }:{
+        request:(await import("./reactPreviewPagesProvision")).requestOwnedPagesOrigin,
+        assertReady:(await import("./reactPreviewPagesProvision")).assertOwnedPagesPreviewOriginReady,
+        capacityCode:"BUILD_PREVIEW_ORIGIN_CAPACITY",
+      };
+      const admission=await provider.request(input.buildProjectId,input.access.userId);
       if(admission==="capacity")
-        throw new ReactPreviewRequestError("FLY_PREVIEW_CAPACITY_FULL","Preview capacity is temporarily full. Your saved project is unchanged.",503);
+        throw new ReactPreviewRequestError(provider.capacityCode,"Preview capacity is temporarily full. Your saved project is unchanged.",503);
       if(admission==="pending")
         throw new ReactPreviewRequestError("BUILD_PREVIEW_ORIGIN_PROVISIONING","Preparing isolated preview origin.",202);
-      await assertOwnedFlyPreviewOriginReady(input.buildProjectId, new URL(documentUrl).hostname);
+      await provider.assertReady(input.buildProjectId, new URL(documentUrl).hostname);
     } catch(error) {
-      if(error instanceof ReactPreviewRequestError&&["BUILD_PREVIEW_ORIGIN_PROVISIONING","FLY_PREVIEW_CAPACITY_FULL"].includes(error.code))throw error;
-      console.warn("[zoebuild preview admission]",{requestId:input.requestId,stage:"fly-origin"});
+      if(error instanceof ReactPreviewRequestError&&["BUILD_PREVIEW_ORIGIN_PROVISIONING","FLY_PREVIEW_CAPACITY_FULL","BUILD_PREVIEW_ORIGIN_CAPACITY"].includes(error.code))throw error;
+      console.warn("[zoebuild preview admission]",{requestId:input.requestId,stage:"preview-origin"});
       throw new ReactPreviewRequestError("BUILD_PREVIEW_UNAVAILABLE","Development preview is not ready.",503);
     }
   }

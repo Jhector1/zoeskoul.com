@@ -263,3 +263,26 @@ An already committed customer's site will become unavailable during rollback.
 A positive saved-revision publication and authenticated browser acceptance
 remain separate gates. The first pilot intentionally retains bounded HTTP and
 disabled published WebSockets and custom-hostname mode.
+
+### Zoé public live web search
+
+The authorized durable conversation worker can perform one bounded public web
+search per eligible question, using the existing OpenAI conversation model.
+Ordinary conversation stays platform-funded. Set the reviewed release runtime
+policy field `live_web_search: true` to expose `ZOEBUILD_LIVE_WEB_SEARCH=1` only
+to the generation worker. Explicit false disables search. Do not put provider
+credentials in the reviewed runtime policy; use the existing secret mechanism.
+The public lookup sends only the latest eligible question (not source, history,
+attachments, project identity or credentials from server context). Private
+questions and combined document-generation requests are refused by conservative
+input checks; these checks are not a general-purpose DLP system. A separate
+per-user (4/minute) and platform (60/minute) limiter bounds provider traffic.
+A missing/failed live result is not presented as verified information. Sources
+are rendered from validated provider URL citations.
+
+Run `bash zoe-infra/hosts/zoebuild/deploy.sh live-web-search-self-test` and the
+application conversation/typecheck suite before release. After reviewed
+activation, test a public question using an authenticated account (including
+zero build credits), inspect clickable sources and durable reconnect, and
+confirm private/attached-file queries and rate limits do not dispatch a search.
+The unit test does not call the live provider.

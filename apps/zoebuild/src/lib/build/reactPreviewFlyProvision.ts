@@ -10,9 +10,9 @@ import {advanceFlyProvision,advanceFlyRetirement,createFlyProvisionApi,createFly
 
 const unavailable=()=>Error("FLY_ORIGIN_PROVISIONING_UNAVAILABLE");
 const where={type:"preview_origin" as const,provider:FLY_PREVIEW_PROVIDER};
-function configFor(projectId:string,env=process.env){
+function configFor(projectId:string,env=process.env,allowInactive=false){
  const capacity=Number(env.ZOEBUILD_FLY_MAX_GATEWAYS);
- if(env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER!=="fly"||!Number.isSafeInteger(capacity)||capacity<1)throw unavailable();
+ if((!allowInactive&&env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER!=="fly")||!Number.isSafeInteger(capacity)||capacity<1)throw unavailable();
  const config=validateFlyProvisionConfig({schemaVersion:1,hostname:nativePreviewProjectLabel(projectId)+".fly.dev",organizationId:Number(env.ZOEBUILD_FLY_ORGANIZATION_ID),organizationSlug:env.ZOEBUILD_FLY_ORGANIZATION,image:env.ZOEBUILD_FLY_GATEWAY_IMAGE,region:env.ZOEBUILD_FLY_REGION,receiverOrigin:env.ZOEBUILD_FLY_RECEIVER_ORIGIN,operationId:randomUUID(),phase:"app"},projectId);
  return {config,capacity};
 }
@@ -68,7 +68,7 @@ export function startFlyPreviewOriginSupervisor(client:PrismaClient){
  const token=process.env.ZOEBUILD_FLY_WRITE_TOKEN??"";
  const readToken=token; // worker already has the write credential; editor has a separate read-only token
  if(!validFlyToken(token))throw unavailable();
- configFor("validation");
+ configFor("validation",process.env,true);
  const api=createFlyProvisionApi(token),retirementApi=createFlyRetirementApi(token);const vault=createBuildSecretStore({prisma:client});
  let stopping=false,timer:ReturnType<typeof setTimeout>|undefined,inFlight:Promise<void>|undefined;
  async function scan(){
@@ -78,7 +78,8 @@ export function startFlyPreviewOriginSupervisor(client:PrismaClient){
    let cfg:FlyProvisionConfig;
    try{cfg=validateFlyProvisionConfig(row.config,row.buildProjectId);}catch{continue;}
    const now=Date.now();if((cfg.nextAt??0)>now||(cfg.leaseUntil??0)>now)continue;
-   const desired=configFor(row.buildProjectId).config;
+   if(row.status==="provisioning"&&process.env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER!=="fly")continue;
+   const desired=configFor(row.buildProjectId,process.env,true).config;
    if(cfg.organizationId!==desired.organizationId||cfg.organizationSlug!==desired.organizationSlug)continue;
    if(row.status!=="deleting"&&(cfg.image!==desired.image||cfg.region!==desired.region||cfg.receiverOrigin!==desired.receiverOrigin))continue;
    const prior=cfg;const lease=randomUUID();cfg={...cfg,lease,leaseUntil:now+120000};

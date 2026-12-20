@@ -1,9 +1,11 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import http from "node:http";
+import fs from "node:fs";
 import { isMaintenanceDocument, sendMaintenanceDocument } from "./maintenance-page.mjs";
 import { isIP } from "node:net";
 import {EDGE_AUTH,EDGE_HOST,EDGE_IP,METHODS,allowedTarget,previewHostIdentity,strippedPreviewHeader,validatePreviewEdgeConfig} from "./preview-edge-contract.mjs";
 
+const PREVIEW_PROBE_PATH = "/_zoebuild_internal/preview-transport-probe/v1";
 const SIGNED_FIELDS = [
   "x-zoebuild-buyer-ip",
   "x-zoebuild-buyer-ip-timestamp",
@@ -41,6 +43,31 @@ function soleHeader(req, name) {
   const values = req.headersDistinct?.[name];
   if (!Array.isArray(values) || values.length !== 1) return null;
   return values[0];
+}
+
+// One immutable, read-only credential file provisioned by the canonical
+// deployment system. No master secret in environment, Compose or image.
+export const PREVIEW_EDGE_CONFIG_PATH="/run/zoebuild-cloudflare-preview.json";
+export function readCloudflarePreviewConfig(env=process.env,readFile=readPreviewEdgeFile) {
+  const flag=env.ZOEBUILD_CLOUDFLARE_PREVIEW_CONFIG_FILE;
+  const old=["ZOEBUILD_CLOUDFLARE_PREVIEW_DOMAIN","ZOEBUILD_CLOUDFLARE_PREVIEW_ORIGIN_HOST","ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET"];
+  if(old.some(name=>env[name]))throw Error("CLOUDFLARE_PREVIEW_LEGACY_ENV_CONFLICT");
+  if(flag===undefined||flag==="")return undefined;
+  if(flag!==PREVIEW_EDGE_CONFIG_PATH)throw Error("CLOUDFLARE_PREVIEW_CONFIG_PATH");
+  try {
+    const raw=readFile(flag),value=JSON.parse(raw);
+    // Require the single canonical serialized field, including no duplicates.
+    if(!value||Object.keys(value).join()!=="secret"||raw!==JSON.stringify(value))throw Error("shape");
+    return validatePreviewEdgeConfig({domain:"pages.dev",originHost:"preview-origin.zoeskoul.com",secret:value.secret});
+  } catch {throw Error("CLOUDFLARE_PREVIEW_CONFIG_INVALID");}
+}
+function readPreviewEdgeFile(path) {
+  const fd=fs.openSync(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try {
+    const stat=fs.fstatSync(fd);
+    if(!stat.isFile()||stat.uid!==1000||(stat.mode&0o777)!==0o600||stat.nlink!==1||stat.size!==77)throw Error("unsafe");
+    return fs.readFileSync(fd,"utf8");
+  } finally {fs.closeSync(fd);}
 }
 
 export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflarePreview, signingKey, upstreamHost, upstreamPort = 3004, now = Date.now, admission = null }) {
@@ -87,13 +114,16 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     // The Tunnel endpoint accepts only its dedicated credential and a canonical
     // preview host. It cannot become an editor or private-authority ingress.
     if(hasCloudflareHeaders&&!viaCloudflare){reject(403,"Forbidden");return;}
-    let previewHost=null;
+    let previewHost=null,previewCredential=null;
     if(viaCloudflare){
       const host=soleHeader(req,EDGE_HOST), identity=previewHostIdentity(host,shared.domain);
-      if(!equalSecret(soleHeader(req,EDGE_AUTH),shared.secret)||!identity||
+      // Pages has one exact project proxy; never give a Pages deployment
+      // the master credential that would authorize other project hosts.
+      const credential=shared.domain==="pages.dev"&&identity?createHmac("sha256",shared.secret).update("pages-preview-edge-v1\n"+host).digest("hex"):shared.secret;
+      if(!equalSecret(soleHeader(req,EDGE_AUTH),credential)||!identity||
          createHash("sha256").update(identity.id).digest("hex").slice(0,10)!==identity.checksum||
          !METHODS.has(req.method)||!allowedTarget(req.url)||req.headers.upgrade){reject(403,"Forbidden");return;}
-      previewHost=host;
+      previewHost=host;previewCredential=credential;
     }
     if (!viaCloudflare && req.method === "GET" && req.url === "/_zoebuild_internal/health") {
       // This path must be blocked from the public Caddy route.
@@ -126,6 +156,19 @@ export function createSignerHandler({ edgeSecret, privateEdgeSecret, cloudflareP
     if (pathname === "/api/internal/admin/feature-flags" || pathname.startsWith("/api/internal/admin/feature-flags/")) {
       reject(404, "Not found");
       return;
+    }
+    // Fixed transport-only proof: no database, Next, Runner, customer app,
+    // session or publication dispatch. The operator can prove the exact
+    // Worker -> Tunnel -> signer path even before browser cutover.
+    if(pathname===PREVIEW_PROBE_PATH){
+      const nonce=/^\?nonce=([a-f0-9]{32})$/.exec(path.slice(PREVIEW_PROBE_PATH.length));
+      if(!viaCloudflare||req.method!=="GET"||!nonce||req.headers.cookie||req.headers.authorization||
+        req.headers["transfer-encoding"]||req.headers.expect||![undefined,"0"].includes(req.headers["content-length"])){
+        reject(404,"Not found");return;
+      }
+      const proof=createHmac("sha256",previewCredential).update(["preview-transport-v1",shared.originHost,previewHost,nonce[1]].join("\n")).digest("hex");
+      res.writeHead(200,{"content-type":"text/plain; charset=utf-8","cache-control":"private, no-store"});
+      res.end(proof);return;
     }
     const timestamp = String(Math.floor(now() / 1000));
     const payload = `v1\n${req.method}\n${pathname}\n${timestamp}\n${edgeIp}`;

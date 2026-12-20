@@ -90,6 +90,8 @@ import ZoeChatGeneratedVideo from "./ZoeChatGeneratedVideo";
 import {readZoeVideoChatReceipt, videoChatRejectionAt, videoChatRejectionMessage, isZoeVideoChatReceiptRejected} from "@/lib/build/zoeChatVideoGeneration";
 import ZoeChatGeneratedImage from "./ZoeChatGeneratedImage";
 import ZoeChatActivityRow from "./ZoeChatActivityRow";
+import ZoeGeneratedDocumentCard from "@/components/builder/ZoeGeneratedDocumentCard";
+import {readZoeChatGeneratedDocument} from "@/lib/build/zoeChatGeneratedDocument";
 import {readZoeChatGeneratedImage} from "@/lib/build/zoeChatGeneratedImage";
 import {chatDraftForTurn, type ZoeChatDraft} from "@/lib/build/zoeChatMessageActions";
 import {ZOE_MEDIA_IMPORT,ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
@@ -1704,6 +1706,12 @@ export default function ProjectBuilderShell(props: {
 
   // The receipt and subsequent authoritative watcher snapshots own busy presentation.
   // Do not show provider commentary from the previous local request during reconnect.
+  // While a fresh observed answer operation is active, its journal row owns the
+  // status and icon. Keep reconnect, stop and receipt notices visible.
+  const activeAnswerActivity=backgroundActive&&!watchUnavailable&&!pendingWatchHandoff&&!stopRequested&&savedExecutionState==="running"&&messages.some(message=>{
+    const activity=message.activity;
+    return activity?.kind==="step"&&activity.state==="running"&&activity.executionId===savedTaskList?.executionId&&(activity.stage==="web-search"||activity.stage==="source-read");
+  });
   const durableActivityMessage=pendingWatchHandoff&&!assistantChecking
     ? (watchUnavailable?"Request receipt confirmed. Reconnecting to server status…":pendingWatchHandoff.kind==="generation"?"Request receipt confirmed. Synchronizing generation status…":"Verification command confirmed. Synchronizing status; no new AI generation was authorized.")
     : backgroundActive && savedTaskList?.executionId && !assistantChecking && !pendingWatchHandoff
@@ -1931,6 +1939,7 @@ export default function ProjectBuilderShell(props: {
                 const rejectedVideo=videoReceipt&&isZoeVideoChatReceiptRejected(messages,index,props.project.buildProjectId);
                 if(duplicateVideo||rejectedVideo)return null;
                 const submittingVideo=videoReceipt&&videoActivity?.submitting&&videoActivity.projectId===props.project.buildProjectId&&videoActivity.jobId===videoReceipt.jobId;
+                const generatedDocument=readZoeChatGeneratedDocument(message.role,message.text,props.project.buildProjectId);
                 const generatedImage = readZoeChatGeneratedImage(message.role,message.text,props.project.buildProjectId);
                 const interaction=readZoeChatInteraction(message.role,message.text,props.project.buildProjectId);
                 const productionQuery=readZoeProductionQueryCard(message.role,message.text,props.project.buildProjectId);
@@ -1948,7 +1957,7 @@ export default function ProjectBuilderShell(props: {
                   {uploadedFiles.references.map((ref,i)=><a key={ref.assetId} className="zb-media-chip" href={`${privateMediaPath(props.project.buildProjectId,ref.assetId)}?download=1`} title="Download retained project attachment">{ref.kind==="image"?"Image":ref.kind==="video"?"Video":"File"} {i+1} ↓</a>)}
                 </div>}
                 {((!uploadedImages&&!uploadedFiles)||uploadedImages?.text||uploadedFiles?.text) && <ZoeAssistantMessage
-                  message={productionQuery?PRODUCTION_DATABASE_QUERY_CONTEXT_TEXT:interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? uploadedImages?.text ?? uploadedFiles?.text ?? message.text}
+                  message={productionQuery?PRODUCTION_DATABASE_QUERY_CONTEXT_TEXT:interaction?(interaction.type==="clarification"?interaction.question:"Authorize the required connection to continue."):rejection?videoChatRejectionMessage(rejection):videoReceipt?.displayText ?? generatedImage?.displayText ?? (generatedDocument?"Document saved to project files.":undefined) ?? uploadedImages?.text ?? uploadedFiles?.text ?? message.text}
                   savedVersion={message.savedVersion}
                   role={message.role}
                   locale={props.locale}
@@ -1970,6 +1979,7 @@ export default function ProjectBuilderShell(props: {
                 {interaction && <ZoeChatInteractionCard interaction={interaction} waitingForAuthorization={savedTaskList?.stage==="waiting-authorization"&&savedExecutionState==="running"&&!stopRequested} activeAuthorizationId={savedTaskList?.stage==="waiting-authorization"&&savedExecutionState==="running"&&!stopRequested?savedTaskList.executionId:null} disabled={assistantChecking||applyingFileEdit||applyingPlan||backgroundActive||hasDeferredAssistantSubmission} onChoose={text=>setMessageDraft({text,reattachMedia:false})}
                   /> }
                 {videoReceipt && !submittingVideo ? <ZoeChatGeneratedVideo key={`${props.project.buildProjectId}:${videoReceipt.jobId}`} projectId={props.project.buildProjectId} jobId={videoReceipt.jobId}/> : null}
+                {generatedDocument?<ZoeGeneratedDocumentCard projectId={props.project.buildProjectId} {...generatedDocument}/>:null}
                 {generatedImage ? <ZoeChatGeneratedImage key={generatedImage.previewPath} previewPath={generatedImage.previewPath}/> : null}
                 </Fragment>;
               },
@@ -2040,7 +2050,7 @@ export default function ProjectBuilderShell(props: {
           ) : null}
           {!durableActivityMessage&&videoActivity?.projectId===props.project.buildProjectId ? (
             assistantChecking&&videoActivity.submitting?<p role="status" className={activityStyles.shimmer}>Submitting video generation…</p>:null
-          ) : <ZoeThinkingPanel busy={assistantChecking||Boolean(durableActivityMessage)}
+          ) : activeAnswerActivity ? null : <ZoeThinkingPanel busy={assistantChecking||Boolean(durableActivityMessage)}
             phase={durableActivityMessage?"checking":thinkingPhase} summary={durableActivityMessage?"":thinkingSummary}
             statusMessage={durableActivityMessage??undefined}
             commentary={!durableActivityMessage&&thinkingCommentary?.projectId===props.project.buildProjectId && thinkingCommentary.sourceVersion===previewSourceVersion ? thinkingCommentary.text : ""}/>}

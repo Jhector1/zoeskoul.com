@@ -712,12 +712,14 @@ URLs. Proposed origin `preview-origin.zoeskoul.com` is not an existing verified
 DNS name. Future Tunnel setup must preserve its Host at the internal signer and
 never expose the signer directly to the public internet. A new distinct random
 64-hex-character secret must be provided through protected Worker/host secret
-configuration (`PREVIEW_EDGE_SECRET` / `ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET`),
-with matching `PREVIEW_DOMAIN` / `ZOEBUILD_CLOUDFLARE_PREVIEW_DOMAIN` and
-`PREVIEW_ORIGIN_HOST` / `ZOEBUILD_CLOUDFLARE_PREVIEW_ORIGIN_HOST`. Do not reuse
-any existing signer or Fly secret. The signer is unchanged in behavior when
-all three new settings are absent. This patch does not deploy the Worker, build
-the signer, set the environment, create a tunnel, or switch the app provider.
+configuration. The Pages signer reads the master from the reviewed protected
+file mount described below; each Pages project receives only its own derived
+`PREVIEW_EDGE_SECRET`. The Pages transport uses `pages.dev` and fixed origin
+`preview-origin.zoeskoul.com`. Do not reuse any existing signer or Fly secret.
+When the file enrollment flag is absent the signer keeps the existing ingress
+behavior; nonempty legacy Cloudflare preview environment credentials are refused.
+This tooling does not itself deploy a Worker, build the signer, create a tunnel,
+or switch the app provider.
 
 Do not attach a wildcard Worker route yet: release-v1.json already assigns
 `zoebuild.site` to production publication. A single domain requires explicit
@@ -1666,3 +1668,280 @@ terminal success. HTTP document refresh resumes navigation when admission
 opens; the last displayed wall value may be below 100 because the wall is no
 longer served after reopening. All admission, rollback, health and retirement
 conditions remain unchanged. API and mutation responses remain plain 503.
+
+### Exact preview transport canary (no customer traffic)
+
+The preview transport canary is a deliberate intermediate step. It enables
+only a synthetic project-shaped hostname and the nonce-based transport proof;
+all application URLs are denied. The signer returns a host-bound HMAC only
+after authenticating the fixed Tunnel origin credential and canonical project
+host. It never calls Next, the Runner or the database on this endpoint.
+
+Generate the route-free candidate (the default name is not a release pin):
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-preview-canary config \
+  --domain preview.zoebuild.site
+```
+
+The output is configuration evidence, not deployment authorization. Do not
+attach a wildcard route. The exact candidate needs a verified TLS hostname,
+a distinct protected edge secret, an enrolled private connector-to-signer
+route preserving the fixed origin Host, and an immutable tested signer image.
+All three signer environment variables must be absent or set together; empty
+defaults are treated as disabled. Existing Fly preview remains untouched.
+Only after a separately reviewed exact canary route is enrolled, run:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-preview-canary check \
+  --domain preview.zoebuild.site
+```
+
+The check verifies HTTPS, unauthenticated direct-origin denial, the exact
+public hostname's fresh HMAC proof and no-store response, and denial of
+ordinary application requests. It does not certify public suffix isolation,
+authenticated browser navigation, HMR, or release readiness. A successful
+canary must never be treated as authorization to enable customer traffic.
+
+### Cloudflare Pages preview proxy (bounded V1 candidate)
+
+For the approved Pages pilot, use `pages.dev` as the transport domain, not
+the shared publishing domain. Generate an exact synthetic Pages project:
+
+```bash
+D="$HOME/Downloads/zoebuild-pages-canary"
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-pages-preview package --output "$D"
+```
+
+The package has one Worker entrypoint, no customer source, no secrets, and a
+single all-path Functions route. The function authenticates only its exact
+hostname, rejects branch/hashed aliases and uses the existing bounded HTTP
+proxy. The canary rejects every path except the nonce proof. For Pages only,
+the signer derives each project credential with HMAC from the master and
+canonical hostname. A Pages project never receives the master and its
+credential cannot authorize a sibling host. To check the transport, configure
+the signer with domain `pages.dev`, fixed origin and distinct master secret,
+then use the exact generated Pages project with a host-derived
+`PREVIEW_EDGE_SECRET` secret binding. The operator credential command prompts
+for the master without echo and only writes the derived key into a pipe.
+Do not use it until a reviewed signer image and the private exact Tunnel origin
+are enrolled. A Pages deployment must be verified at its expected exact
+hostname, not a provider-selected suffix or a branch alias.
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-preview-canary check --domain pages.dev
+```
+
+The package command also supports explicit application-mode packaging for
+an exact actual project ID; do not deploy those packages yet. This is a
+transport implementation and pilot packaging step, not the automatic Pages
+provider. Durable owner-authorized provisioning, resource admission/retirement,
+provider inventory, live grant/hydration and HMR acceptance, and application
+environment cutover are still required. Do not alter the published site Worker,
+disable Fly, or change any browser origin configuration before these gates.
+
+
+### Exact Pages preview origin enrollment (no provider cutover)
+
+Run from the real Git checkout using the canonical entrypoint:
+
+```bash
+D=zoe-infra/hosts/zoebuild/deploy.sh
+bash "$D" cloudflare-preview-origin status
+bash "$D" cloudflare-preview-origin provider-plan
+```
+
+The inventory returns the exact current tunnel/config/DNS fingerprint, a
+review-plan SHA, and the deployed signer configuration state. A read token
+requires account Tunnel Read, zone Read and zone DNS Read. No writes occur.
+
+Before enrollment, stage a distinct random 64-hex-character master in a
+canonical JSON object with exactly one field, `secret`, using the existing
+private credential provisioning command:
+
+```bash
+bash "$D" update-media-provision "$BASELINE_MANIFEST" \
+  --media-secret-kind cloudflare-preview --media-secret-file "$PRIVATE_FILE"
+```
+
+The source file must have mode 0600 and exactly the compact JSON bytes (no
+trailing newline); retain the original in protected operator storage for the
+canary. This operation stores the immutable file under the existing protected
+media-secret directory; it does not configure or restart the signer or contact
+Cloudflare. A different key cannot replace the staged key implicitly.
+
+The next consolidated release must build the signer with `release-build
+--with-signer` and add `"cloudflare_preview_signer": true` along with the exact
+new `ingress_signer_image` digest to the existing reviewed runtime policy.
+Preserve all other approved policy settings. The normal stage/prepare/bind
+and activate transaction mounts the credential read-only at
+`/run/zoebuild-cloudflare-preview.json` only in the existing signer. It runs a
+network-isolated candidate image proof with fake credentials, requiring an
+unsigned denial and the exact signed Pages nonce result while the admission
+gate is closed. Do not modify the running container or reviewed Compose files
+outside that transaction. Any future signer replacement must explicitly
+retain and rehearse this Pages signer policy; a retained signer is not
+replaced. No master secret is embedded in the runtime-policy JSON,
+Compose environment, image, or release receipts.
+
+When the configured signer has been deployed, use its reviewed immutable image
+reference and install the bridge-only relay:
+
+```bash
+bash "$D" cloudflare-preview-origin install --signer-image "$SIGNER_IMAGE" --confirm
+bash "$D" cloudflare-preview-origin verify --signer-image "$SIGNER_IMAGE"
+bash "$D" cloudflare-preview-origin provider-plan
+```
+
+Use the new `PREVIEW_ORIGIN_PLAN_SHA256` and explicitly authorize the exact
+route/DNS enrollment, with a separate restricted Tunnel Write and DNS Write token:
+
+```bash
+bash "$D" cloudflare-preview-origin provider-apply --signer-image "$SIGNER_IMAGE" \
+  --plan-sha "$REVIEWED_PLAN_SHA" --confirm
+```
+
+The apply re-reads inventory before and after live host verification, requires
+the image and the signed nonce proof from the selected signer, preserves the
+existing publication listener and publication ingress rule, and adds only
+the exact preview route and proxied CNAME. Never run concurrent Cloudflare
+tunnel configuration changes: Cloudflare configuration PUT replaces the full
+object and is not a compare-and-swap. A lost or ambiguous response is not
+retried; run a fresh read-only plan and explicitly review the observed state.
+No wildcard, Pages project, customer route, production release, Fly retirement,
+or preview cutover is authorized by this operation. Live Pages canary, browser
+authentication/isolation and HMR tests are still mandatory.
+
+
+### Pages preview provider core (not activated)
+
+V1 uses an exact project hostname on `pages.dev`. The editor, Runner,
+saved source authority, native application sessions, and published customer
+sites retain their existing roles. A later dedicated `zoebuild.dev` preview
+domain is a provider-boundary migration, subject to PSL and live browser
+isolation acceptance; it is not a customer-source migration.
+
+The provider core in `reactPreviewPagesProvisionCore.ts` reuses the canonical
+Pages proxy source. Regenerate its checked-in template after reviewed proxy
+changes with `deploy.sh cloudflare-pages-preview sync-runtime-template`.
+Run the local, no-network regression (Node 24 or newer):
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh cloudflare-pages-provision-self-test
+```
+
+The application wiring reserves preview resources under authenticated ownership,
+then uses the existing BuildResource journal and worker CAS lease for all provider
+writes. The browser receives only the per-project readiness proof, never a
+provider token or shared master. The provider is not selected in production.
+A single lost create or deploy response becomes observation-only, not a
+replayed mutation. Retirement requires exact provider identity, no attached
+custom domain, and repeated absence evidence. Provider project capacity is
+not simultaneous preview-runtime capacity.
+
+Before selection of the new provider, require the reviewed signer activation,
+exact origin enrollment, a real Pages direct-upload canary (including actual
+Cloudflare response-shape and empty asset-manifest compatibility), authenticated
+browser session and HMR/isolation tests, worker credential provisioning,
+automatic ownership-scoped reservation/retirement and a complete release
+typecheck/build. Do not retire Fly or change the preview domain in production
+until all gates pass.
+
+
+The Pages-only API credential can be staged through the existing private
+transport, with a canonical mode-0600 JSON file containing only `apiToken`:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh update-media-provision "$BASELINE_MANIFEST" \
+  --media-secret-kind cloudflare-pages-token --media-secret-file "$PRIVATE_PAGES_TOKEN_FILE"
+```
+
+The staged token is not automatically mounted. The future reviewed activation
+must provide `/run/zoebuild-cloudflare-pages-token.json` and the existing preview
+master mount to the worker only, set the non-secret Pages account and capacity
+settings consistently, and run the exact Pages canary before authorizing the
+provider change. Keep old provider credentials and configuration until every
+retained resource has been retired. Zero unresolved provisioning rows are
+required before switching providers; existing browser admission remains
+isolated by the selected provider. No manual Compose or environment edits.
+
+
+### Exact direct-upload Pages canary
+
+The operator canary uses the same Pages provider core and generated bundle
+as the worker, but a fixed fixture identity with application routing denied.
+It reads the staged local credential files without logging secrets. Use Node 24.
+The read-only plan binds the account, inventory, exact hostname and bundle digest:
+
+```bash
+D=zoe-infra/hosts/zoebuild/deploy.sh
+bash "$D" cloudflare-pages-canary-self-test
+bash "$D" cloudflare-pages-canary plan --account-id "$PAGES_ACCOUNT_ID"
+```
+
+Review the returned fingerprint and confirm only the exact fixture:
+
+```bash
+bash "$D" cloudflare-pages-canary prepare --account-id "$PAGES_ACCOUNT_ID" \
+  --plan-sha "$REVIEWED_CANARY_PLAN_SHA" --confirm
+```
+
+This creates at most one new exact Pages project, sets its HOST-DERIVED
+credential (not the master), and submits the canary bundle. It checkpoints
+before create/deploy in the protected local `~/.zoeskoul/pages-preview-canary`
+journal. A lost result is observation-only. For interrupted execution use
+`cloudflare-pages-canary resume --account-id "$PAGES_ACCOUNT_ID" --confirm`;
+do not remove the journal to replay a request. An operator lock left after a
+crash requires separate review that no process is running before removal.
+No existing Pages project, customer source, published route, DNS or Tunnel
+configuration is modified by this command.
+
+After the reviewed signer activation and exact origin enrollment, run:
+
+```bash
+bash "$D" cloudflare-pages-canary verify --account-id "$PAGES_ACCOUNT_ID"
+```
+
+This requires current canonical deployment identity, signed nonce proof,
+direct origin denial and denial of ordinary application routes. It does not
+authorize browser cutover; live authenticated application and HMR tests are
+still separate requirements.
+
+### Prepare the reviewed worker credential mounts (no provider cutover)
+
+For the next consolidated application and signer release, explicitly add
+`"cloudflare_pages_worker": true` to the reviewed runtime policy alongside
+`"cloudflare_preview_signer": true` and the reviewed signer digest. Preserve
+all other accepted runtime/commercial/renewal settings. Staging will validate
+both staged private files and run network-isolated candidate file-schema
+probes. The exact current worker instance is replaced through the existing
+coordinator; no new service is introduced.
+
+Only the generation worker receives both read-only mounts
+`/run/zoebuild-cloudflare-preview.json` and
+`/run/zoebuild-cloudflare-pages-token.json`. The ingress signer receives
+only the preview master; the editor and authority receive neither.
+No policy setting in this change selects Pages, sets the preview hostname,
+changes Fly credentials, or permits preview cutover. It must be retained
+in later reviewed worker replacements until the Pages resources are retired.
+
+Local regression:
+
+```bash
+cd zoe-infra/hosts/zoebuild/production/deployment
+python3 -B - <<'PY'
+import activation, cutover_operations, application_update, deploy
+activation.pages_worker_mount_selftest()
+activation.ingress_selftest()
+activation.runtime_policy_selftest()
+cutover_operations.media_replacement_selftest()
+application_update.selftest()
+deploy.media_provision_selftest()
+PY
+```
+
+Build only from a reviewed exact source manifest. The subsequent activation
+must still use fresh host stage/prepare/bind receipts and the existing
+coordinator. After signer activation, enroll the exact bridge-only preview
+origin then verify the canary. Do not change the live preview-domain/provider
+settings before the separate authenticated cutover review.

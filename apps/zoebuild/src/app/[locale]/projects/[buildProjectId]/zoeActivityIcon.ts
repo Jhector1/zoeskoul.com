@@ -1,7 +1,7 @@
 import type { ZoeAgentActivityAction, ZoeChatActivity, ZoeVerificationActivityCheck } from "@/lib/build/zoeChatActivity";
 import type { WorkerProgress } from "@zoeskoul/build-executor-contracts";
 
-export type ZoeActivityIconName = "commentary" | "inspect" | "files" | "code" | "revise" | "image" | "package" | "terminal" | "browser" | "verify" | "cleanup" | "success" | "warning" | "prepare" | "pointer" | "keyboard" | "database";
+export type ZoeActivityIconName = "commentary" | "inspect" | "files" | "code" | "revise" | "image" | "package" | "terminal" | "browser" | "verify" | "cleanup" | "success" | "warning" | "prepare" | "pointer" | "keyboard" | "database" | "brain" | "globe" | "source-read";
 
 // Model actions describe intent, not completed tool execution. Keep this mapping
 // exhaustive so new activity types are deliberately presented rather than guessed.
@@ -12,7 +12,7 @@ const modelIcons = {
 } as const satisfies Record<ZoeAgentActivityAction, ZoeActivityIconName>;
 const workerIcons = {
   journal: "prepare", workspace: "files", "workspace-permissions": "files",
-  "dependency-prepare": "package", "dependency-install": "package", "vite-build": "terminal",
+  "dependency-prepare": "package", "dependency-install": "package", "vite-build": "code",
   typescript: "code", artifact: "inspect", startup: "terminal", ssr: "browser", health: "verify",
   "client-assets": "inspect", browser: "browser", "database-readback":"database", cleanup: "cleanup", "workspace-cleanup": "cleanup",
 } as const satisfies Record<WorkerProgress["stage"], ZoeActivityIconName>;
@@ -33,7 +33,9 @@ export function zoeActivityIcon(activity: ZoeChatActivity): ZoeActivityIconName 
   if (activity.state === "failed") return "warning";
   if (activity.state === "rejected") return activity.stage === "model" ? "prepare" : "warning";
   if (activity.state === "running" && activity.workerProgress) return workerIcons[activity.workerProgress.stage];
+  if (activity.stage === "web-search") return "globe";
+  if (activity.stage === "source-read") return "source-read";
   if (activity.stage === "image") return "image";
   if (activity.stage === "verification") return "verify";
-  return activity.state === "completed" && activity.action ? modelIcons[activity.action] : "commentary";
+  return activity.state === "completed" && activity.action ? modelIcons[activity.action] : "brain";
 }

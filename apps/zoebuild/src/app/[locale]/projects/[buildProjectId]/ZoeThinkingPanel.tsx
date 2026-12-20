@@ -32,7 +32,7 @@ export default function ZoeThinkingPanel({ busy, phase, summary, commentary, sta
       data-state={activity.state}>
       <div className={styles.head}>
         <span className={busy ? styles.activity : styles.success} aria-hidden="true">
-          {busy ? <span className={styles.orbit} /> : "✓"}
+          {busy ? (statusMessage || phase==="checking" ? <span className={styles.orbit} /> : <ZoeActivityIcon name={phase==="build_verification"?"verify":phase==="model_requested"?"code":"brain"}/>) : <ZoeActivityIcon name="success"/>}
         </span>
         <div className={styles.content}>
           <span className={styles.phase} role="status" aria-live="polite" aria-atomic="true">

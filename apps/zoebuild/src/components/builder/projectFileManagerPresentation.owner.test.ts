@@ -51,7 +51,15 @@ describe("compact private project file manager",()=>{
     expect(viewer).toContain('<ZoeProjectPopup open title={title}');
     expect(viewer).toContain('src={previewPath}');
     expect(manager).toContain('src={fileDialog.asset.previewPath}');
-    expect(manager).toContain('Download the original document to open it securely.');
+    expect(manager).toContain('<ProjectDocumentPreview key={fileDialog.asset.id} previewPath={fileDialog.asset.previewPath} mimeType={fileDialog.asset.mimeType}/>');
+    const document=read("ProjectDocumentPreview.tsx");
+    expect(document).toContain('if(!supported)return');
+    expect(document).toContain('Download the original file to open it.');
+    expect(document).toContain('fetch(previewPath+"/document-preview",{cache:"no-store",signal:controller.signal})');
+    expect(document).toContain('src={previewPath+"/document-preview?page="+page}');
+    expect(document).toContain('<article className={styles.documentText} aria-label="Document text">{preview.text}</article>');
+    expect(document).not.toContain('<iframe');
+    expect(document).not.toContain('dangerouslySetInnerHTML');
     expect(manager).toContain('onError={()=>setPreviewFailed(true)}');
     expect(manager).not.toContain('<iframe');
   });

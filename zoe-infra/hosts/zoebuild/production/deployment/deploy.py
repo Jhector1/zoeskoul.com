@@ -989,13 +989,39 @@ def review_custom_domain_secret(raw,request=None):
     require(fallback=={'origin':canary.SAAS_CONNECT,'status':'active'},'CUSTOM_DOMAIN_FALLBACK_NOT_ACTIVE')
     print('CUSTOM_DOMAIN_PROVIDER_READ_REVIEW=PASS WRITE_PERMISSION_VERIFIED=NO NO_PROVIDER_WRITES=YES',flush=True)
 
+def activation_source_command(entry,args):
+    """Bounded, digest-bound canonical activation dispatch (no secret payload)."""
+    import base64,zlib
+    allowed={'install_media_secret':'MEDIA_PROVISION_BLOCKED',
+             'enroll_database_browser':'DATABASE_BROWSER_ENROLLMENT_BLOCKED',
+             'ingress_status_host':'INGRESS_STATUS_BLOCKED'}
+    require(entry in allowed,'ACTIVATION_SOURCE_ENTRY_SCOPE')
+    raw=(HERE/'activation.py').read_bytes()
+    require(0<len(raw)<=1048576,'ACTIVATION_SOURCE_SIZE')
+    payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
+    bootstrap=("import base64,zlib,hashlib,sys\n"
+               "try:\n"
+               " raw=zlib.decompress(base64.b64decode(sys.argv[1],validate=True))\n"
+               " if hashlib.sha256(raw).hexdigest()!=sys.argv[2]:raise RuntimeError('ACTIVATION_SOURCE_DIGEST')\n"
+               " ns={'__name__':'activation_dispatch'}\n"
+               " exec(compile(raw,'activation.py','exec'),ns)\n"
+               " ns["+repr(entry)+"](*sys.argv[3:])\n"
+               "except Exception as e:\n"
+               " print("+repr(allowed[entry]+'=')+"+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True)\n"
+               " sys.exit(1)")
+    cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in (bootstrap,payload,sha(raw),*args))
+    # Linux execve limits each argument to ~128 KiB even if ARG_MAX is larger.
+    # Keep margin for SSH and sudo wrappers; fail before any credential transfer.
+    require(len(cmd.encode('utf-8'))<=96*1024,'ACTIVATION_SOURCE_COMMAND_LIMIT')
+    return cmd
+
+
 def media_provision_local(m,path,kind="r2"):
     import activation as a
     if kind=='database-browser':
         require(path is None,'DATABASE_BROWSER_HOST_ENROLLMENT_ONLY')
-        source=P(a.__file__).read_text()
-        loader="import sys\nns={'__name__':'database_browser_enrollment'}\nexec(compile("+repr(source)+",'database-browser-enrollment','exec'),ns)\ntry:ns['enroll_database_browser'](*sys.argv[1:])\nexcept Exception as e:\n print('DATABASE_BROWSER_ENROLLMENT_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)"
-        ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+shlex.quote(m['HOSTS']['web'][1]));return
+        cmd=activation_source_command('enroll_database_browser',(m['HOSTS']['web'][1],))
+        ssh(m,'web',cmd);return
     require(path is not None,'MEDIA_SECRET_FILE_REQUIRED')
     raw=a.read_media_secret(P(path).expanduser(),os.getuid(),kind)
     if kind=='custom-domain':review_custom_domain_secret(raw)
@@ -1005,13 +1031,12 @@ def media_provision_local(m,path,kind="r2"):
     require(re.fullmatch(r'/tmp/zb-media\.[A-Za-z0-9]{8}',remote),'MEDIA_REMOTE_STAGING')
     target=remote+'/secret.json'
     try:
+        cmd=activation_source_command('install_media_secret',(m['HOSTS']['web'][1],target,kind))
         with tempfile.TemporaryDirectory(prefix='zb-media-transfer-') as td:
             p=P(td)/'secret.json';fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             with os.fdopen(fd,'wb') as f:f.write(raw)
             subprocess.run(['scp','-p',*SSH_OPTIONS,str(p),'deploy@'+m['HOSTS']['web'][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
-        source=P(a.__file__).read_text()
-        loader="import sys\nns={'__name__':'media_provision'}\nexec(compile("+repr(source)+",'media-provision','exec'),ns)\ntry:ns['install_media_secret'](*sys.argv[1:])\nexcept Exception as e:\n print('MEDIA_PROVISION_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)"
-        ssh(m,'web','sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+shlex.quote(m['HOSTS']['web'][1])+' '+shlex.quote(target)+' '+shlex.quote(kind))
+        ssh(m,'web',cmd)
     finally:
         # Do not silently leave an operator-readable credential copy behind.
         ssh(m,'web','rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
@@ -1019,11 +1044,36 @@ def media_provision_local(m,path,kind="r2"):
 
 def media_provision_selftest():
     import activation as a
+    import base64,zlib
     from unittest.mock import patch
     m=manifest(HERE/'release-v1.json');raw=a.canonical({'accountId':'1'*32,'bucket':'fixture-media','accessKeyId':'2'*32,'secretAccessKey':'3'*64})
+    def check_command(cmd,entry,args):
+        words=shlex.split(cmd)
+        assert words[:5]==['sudo','/usr/bin/python3','-I','-B','-c']
+        source=zlib.decompress(base64.b64decode(words[6],validate=True))
+        assert source==(HERE/'activation.py').read_bytes() and sha(source)==words[7]
+        assert words[8:]==list(args) and repr(entry) in words[5]
+        assert len(cmd.encode())<=96*1024
+        compile(words[5],'<activation-dispatch>','exec')
+        return words
+    # Real shell/exec test with the complete current source. The deliberately
+    # invalid target host is rejected before any privileged filesystem action.
+    bad_host='invalid-selftest-host-'+uuid.uuid4().hex
+    words=check_command(activation_source_command('enroll_database_browser',(bad_host,)),
+                        'enroll_database_browser',(bad_host,))
+    local_command=' '.join(shlex.quote(v) for v in (sys.executable,*words[2:]))
+    result=subprocess.run(['/bin/bash','-c',local_command],capture_output=True,timeout=15)
+    assert result.returncode==1 and result.stderr.strip()==b'DATABASE_BROWSER_ENROLLMENT_BLOCKED=DATABASE_BROWSER_ENROLLMENT_HOST'
+    words[7]='0'*64
+    local_command=' '.join(shlex.quote(v) for v in (sys.executable,*words[2:]))
+    result=subprocess.run(['/bin/bash','-c',local_command],capture_output=True,timeout=15)
+    assert result.returncode==1 and result.stderr.strip()==b'DATABASE_BROWSER_ENROLLMENT_BLOCKED=ACTIVATION_SOURCE_DIGEST'
+    print('ACTIVATION_SOURCE_TRANSPORT_SELF_TEST=PASS bytes='+str(len(local_command.encode())))
+
     with patch(__name__+'.ssh') as remote,patch('subprocess.run') as transfer:
         media_provision_local(m,None,'database-browser');remote.assert_called_once();assert not transfer.called
         args=remote.call_args.args;assert args[1]=='web' and args[2].startswith('sudo /usr/bin/python3 -I -B -c ') and 'enroll_database_browser' in args[2]
+        check_command(args[2],'enroll_database_browser',(m['HOSTS']['web'][1],))
         try:media_provision_local(m,'/unsafe/local/credential','database-browser')
         except RuntimeError:pass
         else:raise AssertionError('DATABASE_BROWSER_LOCAL_CREDENTIAL_ACCEPTED')
@@ -1046,6 +1096,25 @@ def media_provision_selftest():
         with patch(__name__+'.ssh',side_effect=remote),patch('subprocess.run',side_effect=transfer),patch(__name__+'.review_custom_domain_secret') as review:media_provision_local(m,p,'custom-domain')
         review.assert_called_once_with(raw)
         assert len(calls)==3 and calls[1][0].endswith(' custom-domain') and 'a'*32 not in str(calls)
+        prior_raw=raw
+        raw=a.canonical({'secret':'f'*64});p.write_bytes(raw);calls.clear()
+        with patch(__name__+'.ssh',side_effect=remote),patch('subprocess.run',side_effect=transfer):media_provision_local(m,p,'cloudflare-preview')
+        assert len(calls)==3 and calls[1][0].endswith(' cloudflare-preview') and 'f'*64 not in str(calls)
+        check_command(calls[1][0],'install_media_secret',(m['HOSTS']['web'][1],'/tmp/zb-media.ABCDEFGH/secret.json','cloudflare-preview'))
+        calls.clear()
+        with patch(__name__+'.ssh',side_effect=remote),patch('subprocess.run') as notransfer,patch(__name__+'.activation_source_command',side_effect=RuntimeError('ACTIVATION_SOURCE_COMMAND_LIMIT')):
+            try:media_provision_local(m,p,'cloudflare-preview')
+            except RuntimeError as e:assert str(e)=='ACTIVATION_SOURCE_COMMAND_LIMIT'
+            else:raise AssertionError('OVERSIZED_SOURCE_DISPATCHED')
+            assert not notransfer.called
+        assert len(calls)==2 and 'rm -f -- /tmp/zb-media.ABCDEFGH/secret.json' in calls[1][0]
+
+        raw=a.canonical({'apiToken':'Z'*40});p.write_bytes(raw);calls.clear()
+        with patch(__name__+'.ssh',side_effect=remote),patch('subprocess.run',side_effect=transfer):media_provision_local(m,p,'cloudflare-pages-token')
+        assert len(calls)==3 and calls[1][0].endswith(' cloudflare-pages-token') and 'Z'*40 not in str(calls)
+        check_command(calls[1][0],'install_media_secret',(m['HOSTS']['web'][1],'/tmp/zb-media.ABCDEFGH/secret.json','cloudflare-pages-token'))
+
+        raw=prior_raw;p.write_bytes(raw)
         with patch(__name__+'.ssh') as remote,patch(__name__+'.review_custom_domain_secret',side_effect=RuntimeError('CUSTOM_DOMAIN_REVIEW_REFUSED')):
             try:media_provision_local(m,p,'custom-domain')
             except RuntimeError:pass
@@ -1652,16 +1721,10 @@ function fixture(negative){
 
 
 def ingress_status_local(m,capture=False):
-    import base64,zlib
     name='zoebuild-web-zoebuild-ingress-signer-1'
     svc=m['SERVICES'][name]
     require(svc['compose_project']=='zoebuild-web' and svc['compose_service']=='zoebuild-ingress-signer','INGRESS_STATUS_MANIFEST_SCOPE')
-    raw=(HERE/'activation.py').read_bytes()
-    # Ship the canonical probe without installing a host script or controller.
-    payload=base64.b64encode(zlib.compress(raw)).decode('ascii')
-    bootstrap="import base64,zlib,hashlib,sys;raw=zlib.decompress(base64.b64decode(sys.argv[1]));assert hashlib.sha256(raw).hexdigest()==sys.argv[2];g={'__name__':'ingress_status'};exec(compile(raw,'activation.py','exec'),g);g['ingress_status_host'](sys.argv[3])"
-    args=(bootstrap,payload,sha(raw),m['HOSTS']['web'][1])
-    cmd='sudo /usr/bin/python3 -I -B -c '+' '.join(shlex.quote(v) for v in args)
+    cmd=activation_source_command('ingress_status_host',(m['HOSTS']['web'][1],))
     return status_ssh(m,'web',cmd,**({'capture':True} if capture else {}))
 
 
@@ -2175,7 +2238,7 @@ def main():
         require(n.confirm_shared_sudo_window==(n.operation in ('configure','remove')),'OPERATOR_POLICY_EXPLICIT_CONFIRMATION_REQUIRED')
         require(n.operation not in ('configure','remove') or operator_sudo_mode() in ('auto','interactive'),'OPERATOR_POLICY_INTERACTIVE_SUDO_REQUIRED')
         operator_auth(manifest(n.manifest.resolve()),n.operation);return
-    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','ingress-status','ingress-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--confirm-live-credit-funding',action='store_true');a.add_argument('--confirm-custom-domains',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish','custom-domain','database-browser'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision' and n.media_secret_kind!='database-browser') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
+    a=argparse.ArgumentParser();a.add_argument('action',choices=['prepare','resume','status','logs','deploy','activate','rollback','catalog-status','baseline-status','baseline-status-self-test','ingress-status','ingress-status-self-test','transport-self-test','cleanup','activation-plan','migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','coordinator-enroll','coordinator-peer-status','coordinator-revoke','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile','update-media-status','update-media-provision','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status','self-test','_install','_run','_status','_logs']);a.add_argument('args',nargs='*');a.add_argument('--dry-run',action='store_true');a.add_argument('--replace-unsubmitted',metavar='OLD_RUN_ID');a.add_argument('--plan-sha');a.add_argument('--web-plan-sha');a.add_argument('--infra-plan-sha');a.add_argument('--release-sha');a.add_argument('--app-image');a.add_argument('--runner-image');a.add_argument('--web-stage-sha');a.add_argument('--infra-stage-sha');a.add_argument('--web-prepare-sha');a.add_argument('--infra-prepare-sha');a.add_argument('--coordinator-sha');a.add_argument('--confirm-maintenance',action='store_true');a.add_argument('--accept-no-auto-rollback',action='store_true');a.add_argument('--detach',action='store_true',help='submit routine update without foreground monitoring');a.add_argument('--wait-timeout',type=int,help='routine monitor deadline in seconds (default 3900)');a.add_argument('--migration-plan',help='reviewed append-only platform migration JSON');a.add_argument('--runtime-policy',help='reviewed non-secret application runtime policy JSON');a.add_argument('--hosting-plan',help='reviewed admission-only hosting controller plan JSON');a.add_argument('--confirm-platform-migrations',action='store_true');a.add_argument('--confirm-live-credit-funding',action='store_true');a.add_argument('--confirm-custom-domains',action='store_true');a.add_argument('--media-secret-file');a.add_argument('--media-secret-kind',choices=('r2','gemini','publish','custom-domain','database-browser','cloudflare-preview','cloudflare-pages-token'));a.add_argument('--runtime-run-id');a.add_argument('--confirm-runtime-reconciliation',action='store_true');a.add_argument('--generation-project-id');n=a.parse_args();require(n.generation_project_id is None or n.action=='update-generation-status' and re.fullmatch('[A-Za-z0-9_-]{1,48}',n.generation_project_id),'GENERATION_PROJECT_ARGUMENT_SCOPE');require((n.runtime_run_id is not None)==n.confirm_runtime_reconciliation==(n.action=='update-runtime-reconcile') and (n.runtime_run_id is None or RUNTIME_ID.fullmatch(n.runtime_run_id)),'RUNTIME_RECOVERY_EXPLICIT_SCOPE');require((n.media_secret_file is not None)==(n.action=='update-media-provision' and n.media_secret_kind!='database-browser') and (n.action!='update-media-provision' or len(n.args)==1),'MEDIA_PROVISION_ARGUMENT_SCOPE');require(n.media_secret_kind is None or n.action=='update-media-provision','MEDIA_SECRET_KIND_SCOPE');require(not n.detach or n.action in ('update-activate','update-rollback'),'DETACH_ONLY_FOR_ROUTINE_SUBMISSION');require(n.wait_timeout is None or (n.action in ('update-activate','update-rollback','update-wait') and not n.detach and 1<=n.wait_timeout<=7200),'WAIT_TIMEOUT_SCOPE');require(n.confirm_maintenance==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')) and n.accept_no_auto_rollback==(n.action in ('deploy','cutover-retry','application-update-activate','migration-key-configure','initial-journal-apply','update-activate','update-rollback')),'EXPLICIT_MAINTENANCE_AND_NO_AUTO_ROLLBACK_AUTHORIZATION_REQUIRED_FOR_DEPLOY_OR_RETRY_ONLY');require((n.web_plan_sha is not None)==(n.infra_plan_sha is not None)==(n.action in ('coordinator-enroll','coordinator-peer-status','coordinator-revoke','deploy','cutover-retry','cutover-status','cutover-lifecycle-rehearsal','cutover-recover-unsubmitted','cutover-recover-pre-migration','cutover-recovery-status','application-update-prepare','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'COORDINATOR_PLAN_HASHES_REQUIRED');require((n.plan_sha is not None)==(n.action in ('migration-rehearsal','rehearsal-status','migration-authority','repair-migration-guard-owner','application-update-activate','application-update-status','migration-key-configure','migration-key-status','initial-journal-apply','initial-journal-status')),'PLAN_SHA_REQUIRED_FOR_REHEARSAL_OR_AUTHORITY_ONLY');require(not n.dry_run or n.action=='cleanup','DRY_RUN_ONLY_FOR_CLEANUP');require(not n.replace_unsubmitted or n.action=='prepare','REPLACE_UNSUBMITTED_ONLY_FOR_PREPARE')
     migration_actions=('update-stage','update-prepare','update-bind','update-peer-status','update-peer-revoke','update-activate','update-status','update-rollback','update-wait','update-executor-status','update-generation-status','update-runtime-reconcile')
     require(n.migration_plan is None or n.action in migration_actions and n.app_image is not None and n.runner_image is None,'MIGRATION_PLAN_COMMAND_SCOPE')
     require(n.confirm_platform_migrations==(n.action=='update-activate' and n.migration_plan is not None),'EXPLICIT_PLATFORM_MIGRATION_CONFIRMATION_REQUIRED_FOR_ACTIVATION_ONLY')

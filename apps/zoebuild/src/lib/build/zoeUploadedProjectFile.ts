@@ -1,5 +1,5 @@
 import "server-only";
-import {assertPrivateProjectFile,ingestPrivateBuildProjectFile,ingestPrivateBuildMediaImage,ingestPrivateBuildMediaVideo,projectFileMimeForName} from "@zoeskoul/build-application";
+import {buildMediaObjectKey,readPrivateBuildMedia,assertPrivateProjectFile,ingestPrivateBuildProjectFile,ingestPrivateBuildMediaImage,ingestPrivateBuildMediaVideo,projectFileMimeForName} from "@zoeskoul/build-application";
 import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
 import {reserveUploadedProjectAsset,settleUploadedProjectAsset,uploadedImageInspector,uploadedImageId} from "./zoeUploadedImage";
@@ -57,4 +57,40 @@ export async function uploadOwnedProjectVideo(input:UploadScope&{originalFileNam
   const decoded=inspectPrivateMp4(bytes,"uploaded");
   const assetId=projectUploadAssetId(["zoe-video-upload-v1",userId,buildProjectId,folderId??"",originalFileName,mimeType],bytes);
   return retainOwnedUpload({...input,bytes},assetId,"video",ports=>ingestPrivateBuildMediaVideo({...ports,origin:"uploaded",providerId:null,modelId:null,originalFileName,inspector:{inspect:async()=>decoded}}));
+}
+
+/** A locally rendered assistant artifact is a regular managed file, not a
+ * provider image/video job. Use the durable task identity rather than model
+ * content to avoid multiple assets when the same operation is resumed. */
+export function generatedProjectFileId(input:{userId:string;buildProjectId:string;operationId:string}){
+  return projectUploadAssetId(["zoe-generated-document-v1",input.userId,input.buildProjectId,input.operationId],new Uint8Array());
+}
+export async function recoverOwnedGeneratedProjectFile(input:{userId:string;buildProjectId:string;operationId:string;mimeType:string}){
+  const assetId=generatedProjectFileId(input);
+  const bound=createPrismaBuildMediaCatalog();
+  const existing=await bound.catalog.find({ownerId:input.userId,buildProjectId:input.buildProjectId},assetId);
+  if(!existing){
+    // A PUT may have succeeded before the ready receipt committed. Recover
+    // the exact journaled bytes only; never replace a pending immutable file.
+    const {prisma}=await import("@zoeskoul/platform-server/prisma");
+    const pending=await prisma.buildMediaAsset.findFirst({where:{id:assetId,ownerId:input.userId,buildProjectId:input.buildProjectId,kind:"file",origin:"uploaded",visibility:"private",state:"pending"},select:{sha256:true,objectKey:true,mimeType:true,originalFileName:true,byteLength:true}});
+    if(!pending)return null;
+    if(pending.mimeType!==input.mimeType||!pending.originalFileName||pending.objectKey!==buildMediaObjectKey({ownerId:input.userId,buildProjectId:input.buildProjectId},assetId,pending.sha256)||pending.byteLength>20n*1024n*1024n)throw Error("BUILD_DOCUMENT_SCOPE_CONFLICT");
+    const bytes=await createZoeBuildPrivateR2ObjectStore().read(pending.objectKey);
+    if(!bytes||BigInt(bytes.byteLength)!==pending.byteLength||
+      (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex")!==pending.sha256)throw Error("BUILD_DOCUMENT_STORAGE_UNCONFIRMED");
+    return retainOwnedGeneratedProjectFile({...input,bytes,originalFileName:pending.originalFileName});
+  }
+  if(existing.kind!=="file"||existing.mimeType!==input.mimeType||existing.origin!=="uploaded")throw Error("BUILD_DOCUMENT_SCOPE_CONFLICT");
+  const stored=await readPrivateBuildMedia({actorUserId:input.userId,buildProjectId:input.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,assetId,store:createZoeBuildPrivateR2ObjectStore()},"file");
+  if(!stored||stored.asset.kind!=="file")throw Error("BUILD_DOCUMENT_STORAGE_UNCONFIRMED");
+  await settleUploadedProjectAsset(input.userId,input.buildProjectId,assetId,stored.asset.sha256,stored.asset.byteLength,"file");
+  return stored.asset;
+}
+export async function retainOwnedGeneratedProjectFile(input:UploadScope&{operationId:string;originalFileName:string;mimeType:string}){
+  if(projectFileMimeForName(input.originalFileName)!==input.mimeType)throw new MediaHttpError(415,"BUILD_MEDIA_UPLOAD_TYPE_UNSUPPORTED");
+  const bytes=Uint8Array.from(input.bytes);
+  assertPrivateProjectFile(bytes,input.originalFileName,input.mimeType);
+  const assetId=generatedProjectFileId(input);
+  return retainOwnedUpload({...input,bytes},assetId,"file",ports=>ingestPrivateBuildProjectFile({...ports,originalFileName:input.originalFileName,mimeType:input.mimeType}),input.originalFileName);
 }

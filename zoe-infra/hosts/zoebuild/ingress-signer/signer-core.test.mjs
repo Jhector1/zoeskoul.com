@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import http from "node:http";
 import { after, before, test } from "node:test";
-import { createSignerHandler } from "./signer-core.mjs";
+import { createSignerHandler, readCloudflarePreviewConfig, PREVIEW_EDGE_CONFIG_PATH } from "./signer-core.mjs";
 
 const edgeSecret = "edge-authentication-secret-very-long-xyz-2026";
 const signingKey = "buyer-ip-signature-key-long-and-distinct-2026";
@@ -145,4 +145,19 @@ test("uses bounded idle budgets for exact long-running routes", async () => {
       30_000
     );
   }
+});
+
+
+test("Pages signer uses one protected credential-file contract and rejects legacy or ambiguous configuration",()=>{
+  const flag={ZOEBUILD_CLOUDFLARE_PREVIEW_CONFIG_FILE:PREVIEW_EDGE_CONFIG_PATH};
+  const secret="c".repeat(64),raw=JSON.stringify({secret});
+  assert.equal(readCloudflarePreviewConfig({},()=>{throw Error("unused")}),undefined);
+  assert.deepEqual(readCloudflarePreviewConfig(flag,path=>{assert.equal(path,PREVIEW_EDGE_CONFIG_PATH);return raw;}),
+    {domain:"pages.dev",originHost:"preview-origin.zoeskoul.com",secret});
+  assert.throws(()=>readCloudflarePreviewConfig({...flag,ZOEBUILD_CLOUDFLARE_PREVIEW_EDGE_SECRET:secret},()=>raw),/LEGACY_ENV_CONFLICT/);
+  assert.throws(()=>readCloudflarePreviewConfig({ZOEBUILD_CLOUDFLARE_PREVIEW_CONFIG_FILE:"/tmp/other"},()=>raw),/CONFIG_PATH/);
+  for(const bad of [raw+"\n",JSON.stringify({secret,extra:true}),JSON.stringify({secret:"short"}),'{"secret":"'+secret+'","secret":"'+secret+'"}']){
+    assert.throws(()=>readCloudflarePreviewConfig(flag,()=>bad),/CONFIG_INVALID/);
+  }
+  assert.throws(()=>readCloudflarePreviewConfig(flag,()=>{throw Error(secret)}),e=>e.message==="CLOUDFLARE_PREVIEW_CONFIG_INVALID");
 });

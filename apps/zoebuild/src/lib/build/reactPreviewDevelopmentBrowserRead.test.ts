@@ -10,6 +10,8 @@ vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:vi.fn()}));
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
 vi.mock("./reactPreviewRunnerClient",()=>({proxyNativeDevelopmentApplicationAtRunner:vi.fn()}));
 import {proxyNativeDevelopmentApplicationAtRunner} from "./reactPreviewRunnerClient";
+vi.mock("./reactPreviewPagesProvision",()=>({requestOwnedPagesOrigin:vi.fn(),assertOwnedPagesPreviewOriginReady:vi.fn()}));
+import {requestOwnedPagesOrigin,assertOwnedPagesPreviewOriginReady} from "./reactPreviewPagesProvision";
 vi.mock("./reactPreviewFlyOriginAuthority",()=>({assertOwnedFlyPreviewOriginReady:vi.fn()}));
 import {assertOwnedFlyPreviewOriginReady} from "./reactPreviewFlyOriginAuthority";
 vi.mock("./reactPreviewFlyProvision",()=>({requestOwnedFlyOrigin:vi.fn()}));
@@ -36,6 +38,15 @@ describe("native browser admission issuance",()=>{
  it("does not mint a Fly challenge until durable origin readiness is verified",async()=>{vi.stubEnv("ZOEBUILD_PREVIEW_ORIGIN_PROVIDER","fly");vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_ORIGIN","https://fly.dev");vi.mocked(assertOwnedFlyPreviewOriginReady).mockRejectedValueOnce(Error("not ready"));await expect(issueOwnedDevelopmentPreviewBrowserRead(input)).rejects.toMatchObject({status:503});expect(createNativePreviewAdmissionChallenge).not.toHaveBeenCalled();vi.mocked(assertOwnedFlyPreviewOriginReady).mockResolvedValueOnce(undefined);await issueOwnedDevelopmentPreviewBrowserRead(input);expect(assertOwnedFlyPreviewOriginReady).toHaveBeenCalledWith(input.buildProjectId,new URL(nativePreviewApplicationOrigin(input.buildProjectId)).hostname);expect(createNativePreviewAdmissionChallenge).toHaveBeenCalledTimes(1);});
  it("returns pending without issuing a credential while the durable worker provisions",async()=>{vi.stubEnv("ZOEBUILD_PREVIEW_ORIGIN_PROVIDER","fly");vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_ORIGIN","https://fly.dev");vi.mocked(requestOwnedFlyOrigin).mockResolvedValueOnce("pending");await expect(issueOwnedDevelopmentPreviewBrowserRead(input)).rejects.toMatchObject({status:202,code:"BUILD_PREVIEW_ORIGIN_PROVISIONING"});expect(requestOwnedFlyOrigin).toHaveBeenCalledWith(input.buildProjectId,input.access.userId);expect(assertOwnedFlyPreviewOriginReady).not.toHaveBeenCalled();expect(createNativePreviewAdmissionChallenge).not.toHaveBeenCalled();});
  it("reports exhausted Fly capacity without issuing a credential or probing Runner",async()=>{vi.stubEnv("ZOEBUILD_PREVIEW_ORIGIN_PROVIDER","fly");vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_ORIGIN","https://fly.dev");vi.mocked(requestOwnedFlyOrigin).mockResolvedValueOnce("capacity");await expect(issueOwnedDevelopmentPreviewBrowserRead(input)).rejects.toMatchObject({status:503,code:"FLY_PREVIEW_CAPACITY_FULL"});expect(assertOwnedFlyPreviewOriginReady).not.toHaveBeenCalled();expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();expect(createNativePreviewAdmissionChallenge).not.toHaveBeenCalled();});
+ it("provisions Pages through the owned worker journal before minting the native challenge",async()=>{
+  vi.stubEnv("ZOEBUILD_PREVIEW_ORIGIN_PROVIDER","cloudflare-pages");vi.stubEnv("ZOEBUILD_APPLICATION_PREVIEW_ORIGIN","https://pages.dev");vi.stubEnv("NODE_ENV","production");
+  vi.mocked(requestOwnedPagesOrigin).mockResolvedValueOnce("pending").mockResolvedValueOnce("capacity").mockResolvedValueOnce("ready");
+  await expect(issueOwnedDevelopmentPreviewBrowserRead(input)).rejects.toMatchObject({status:202,code:"BUILD_PREVIEW_ORIGIN_PROVISIONING"});
+  await expect(issueOwnedDevelopmentPreviewBrowserRead(input)).rejects.toMatchObject({status:503,code:"BUILD_PREVIEW_ORIGIN_CAPACITY"});
+  expect(createNativePreviewAdmissionChallenge).not.toHaveBeenCalled();expect(proxyNativeDevelopmentApplicationAtRunner).not.toHaveBeenCalled();
+  const result=await issueOwnedDevelopmentPreviewBrowserRead(input);expect(new URL(result.documentUrl).hostname).toMatch(/\.pages\.dev$/);
+  expect(assertOwnedPagesPreviewOriginReady).toHaveBeenCalledTimes(1);expect(requestOwnedFlyOrigin).not.toHaveBeenCalled();expect(createNativePreviewAdmissionChallenge).toHaveBeenCalledTimes(1);
+ });
  it("does not mint on ownership failure",async()=>{vi.mocked(requireOwnedReactPreviewHead).mockRejectedValueOnce(Error("ownership denied"));await expect(issueOwnedDevelopmentPreviewBrowserRead(input)).rejects.toThrow("ownership denied");expect(createNativePreviewAdmissionChallenge).not.toHaveBeenCalled();});
  it("preserves only the trusted stale-route class for bounded readmission",async()=>{
   vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockRejectedValueOnce(new RunnerHttpError(410,"private runner details","PREVIEW_ROUTE_STALE"));

@@ -14,7 +14,7 @@ const toDatabase=(row:MediaCatalogRecord)=>({...row,byteLength:originalMediaByte
 export async function requireWritableMediaProject(tx:Prisma.TransactionClient,row:Pick<MediaCatalogRecord,"buildProjectId"|"ownerId">) {
   const project=await tx.buildProject.findFirst({where:{id:row.buildProjectId,status:{not:"archived"},
     codeProject:{ownerId:row.ownerId,archivedAt:null},
-    resources:{none:{type:"preview_origin",provider:"zoebuild-fly-preview-v1",status:{in:["deleting","deleted"]}}}},
+    resources:{none:{type:"preview_origin",provider:{in:["zoebuild-fly-preview-v1","zoebuild-cloudflare-pages-preview-v1"]},status:{in:["deleting","deleted"]}}}},
     select:{id:true}});
   if(!project)throw new BuildMediaStorageError("BUILD_MEDIA_ACCESS_DENIED");
 }

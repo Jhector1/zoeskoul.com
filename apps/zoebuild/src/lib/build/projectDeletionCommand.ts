@@ -7,6 +7,8 @@ import {drainTrustedReactProjectPreviewsAtRunner} from "./reactPreviewRunnerClie
 import {assessOwnedBuildProjectDeletion,BuildProjectDeleteBlockedError,finalizeOwnedBuildProjectDeletion} from "./deleteOwnedBuildProject";
 import {thumbnailKey} from "./projectThumbnailIdentity";
 import {createZoeBuildThumbnailReclamationStore} from "./cloudflareR2MediaServer";
+import {requestPagesOriginRetirementInTransaction} from "./reactPreviewPagesProvision";
+import {PAGES_PREVIEW_PROVIDER} from "./reactPreviewPagesProvisionCore";
 import {requestFlyOriginRetirementInTransaction} from "./reactPreviewFlyProvision";
 
 export const PROJECT_DELETION_PROVIDER="zoebuild-project-deletion-v1";
@@ -62,6 +64,7 @@ export async function requestOwnedProjectDeletion(client:PrismaClient,input:Inpu
    const meta:Command={kind:PROJECT_DELETION_PROVIDER,...input,operationId:randomUUID(),sourceVersion:current.codeProject.currentVersion,thumbnailNextVersion:1};
    await tx.buildRun.create({data:{...identity(input.buildProjectId),status:"queued",summary:"Project deletion requested",sourceVersion:meta.sourceVersion,meta}});
    await requestFlyOriginRetirementInTransaction(tx,input.buildProjectId);
+   await requestPagesOriginRetirementInTransaction(tx,input.buildProjectId);
    await lock.check();
    return "pending" as const;
   },{isolationLevel:"Serializable",timeout:15000});
@@ -95,7 +98,7 @@ export async function advanceOwnedProjectDeletion(client:PrismaClient,projectId:
    // No remote work is admitted while an independent resource or run remains.
    const checked=await assessOwnedBuildProjectDeletion(tx,cmd,{allowFlyRetirement:true,deletionRunId:row.id});
    if(checked.status!=="safe")throw Error("BUILD_DELETE_IDENTITY_CHANGED");
-   return !checked.project.resources.some(r=>r.type==="preview_origin"&&r.provider==="zoebuild-fly-preview-v1"&&r.status!=="deleted");
+   return !checked.project.resources.some(r=>r.type==="preview_origin"&&[ "zoebuild-fly-preview-v1",PAGES_PREVIEW_PROVIDER].includes(r.provider)&&r.status!=="deleted");
   },{isolationLevel:"Serializable"});}catch(error){
    if(!(error instanceof BuildProjectDeleteBlockedError))throw error;
    await client.buildRun.updateMany({where,data:{errorCode:error.code}});

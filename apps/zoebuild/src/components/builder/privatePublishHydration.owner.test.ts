@@ -17,6 +17,7 @@ describe("owner-scoped publishing hydration wiring",()=>{
   expect(provider).toContain("if (!canReadPrivate()) return null;");
   expect(provider).toContain("if (!canReadPrivate()) {\n      setChecking(false);");
   expect(provider).toContain("if (!canReadPrivate() || operation.current) return;");
-  expect(provider).toContain("if (!canReadPrivate() || !history || operation.current) return;");
+  expect(provider).toContain("if (!canReadPrivate() || !history || operation.current || managementBusy(history)) return;");
+  expect(provider).toContain("if(!canReadPrivate() || publishing || managing || (!history?.pending && !publicationCommandInProgress(history?.command?.status)&&!managementBusy(history)))return;");
  });
 });

@@ -236,12 +236,16 @@ async function main(){
     phase='worker';
     // Set only in the validated standalone entrypoint, never in shared env files.
     process.env.ZOEBUILD_GENERATION_WORKER_PROCESS="1";
-    let worker,stopHeartbeat,hostedGrants,hostedPublications,flyOrigins,projectDeletions;
+    let worker,stopHeartbeat,hostedGrants,hostedPublications,flyOrigins,pagesOrigins,projectDeletions;
     try{
       stopHeartbeat=serviceConfig?.startHeartbeat();
-      if(process.env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER==='fly'){
+      if(process.env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER==='fly'||await db.buildResource.count({where:{type:'preview_origin',provider:'zoebuild-fly-preview-v1',status:{not:'deleted'}}})){
         flyOrigins=load('src/lib/build/reactPreviewFlyProvision.ts').startFlyPreviewOriginSupervisor(db);
         ensure(typeof flyOrigins?.stop==='function');
+      }
+      if(process.env.ZOEBUILD_PREVIEW_ORIGIN_PROVIDER==='cloudflare-pages'||await db.buildResource.count({where:{type:'preview_origin',provider:'zoebuild-cloudflare-pages-preview-v1',status:{not:'deleted'}}})){
+        pagesOrigins=load('src/lib/build/reactPreviewPagesProvision.ts').startPagesPreviewOriginSupervisor(db);
+        ensure(typeof pagesOrigins?.stop==='function');
       }
       projectDeletions=deletion.startProjectDeletionSupervisor(db);
       ensure(typeof projectDeletions?.stop==='function');
@@ -259,14 +263,14 @@ async function main(){
         }
         hostedPublications=load('src/lib/build/hostedPublicationCommand.ts').startHostedPublicationSupervisor(db);
       }
-    }catch(error){stopHeartbeat?.();await projectDeletions?.stop();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}
+    }catch(error){stopHeartbeat?.();await projectDeletions?.stop();await flyOrigins?.stop();await pagesOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker?.stop();await db.$disconnect();throw error;}
     let closing=false;
     const shutdown=async()=>{
       if(closing)return;
       closing=true;
       stopHeartbeat?.();
       console.log('ZOEBUILD_GENERATION_WORKER=DRAINING');
-      try{await projectDeletions?.stop();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect();console.log('ZOEBUILD_GENERATION_WORKER=STOPPED');process.exit(0);}
+      try{await projectDeletions?.stop();await flyOrigins?.stop();await pagesOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect();console.log('ZOEBUILD_GENERATION_WORKER=STOPPED');process.exit(0);}
       catch{console.error('ZOEBUILD_GENERATION_WORKER=STOP_FAILED');process.exit(1);}
     };
     process.on('SIGTERM',()=>void shutdown());

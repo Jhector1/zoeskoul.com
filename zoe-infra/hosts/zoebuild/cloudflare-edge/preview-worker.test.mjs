@@ -3,6 +3,7 @@ import {createHash,createHmac} from 'node:crypto';
 import http from 'node:http';
 import {test,before,after} from 'node:test';
 import {previewFetch,sharedFetch} from './preview-worker.mjs';
+import {previewCanaryFetch,PREVIEW_PROBE_PATH} from './preview-transport-canary.mjs';
 import {createSignerHandler} from '../ingress-signer/signer-core.mjs';
 import {EDGE_AUTH,EDGE_HOST,EDGE_IP,MAX_BODY} from '../ingress-signer/preview-edge-contract.mjs';
 const secret='a'.repeat(64), signing='s'.repeat(64), old='e'.repeat(64);
@@ -159,4 +160,74 @@ test('general SaaS mode retains only the strict authenticated canary and denies 
  assert.equal((await sharedFetch(input(path,{},h),cfg,upstream)).status,204);
  for(const req of [input('/',{},h),input(path,{headers:{cookie:'app=x'}},h),input(path,{headers:{authorization:'Bearer app'}},h),input(path,{headers:{expect:'100-continue'}},h),input(path,{method:'HEAD'},h),input(path+'&x=1',{},h),input('/',{},domain),input('/',{},'zoebuild.site'),input('/',{},'zoeskoul.com'),input('/',{},'zoebuild.test'),input('/',{},'foo.zoeskoul.com'),input('/',{},'connect.'+domain),input('/',{},'publish-origin.'+domain)])assert.equal((await sharedFetch(req,cfg,upstream)).status,421);
  assert.equal(calls,1);
+});
+
+test('preview-only worker admits a configurable namespace without touching publication hosts',async()=>{
+ for(const suffix of ['preview.zoebuild.site','zoebuild.dev']){
+  const candidate={...env,PREVIEW_DOMAIN:suffix,PUBLISHED_ROUTING_MODE:'disabled',
+   CUSTOM_HOSTNAME_MODE:'disabled',PREVIEW_ROUTING_MODE:'authenticated'};
+  const intended=label('project_1')+'.'+suffix;
+  let calls=0;
+  const fetcher=async(url,opts)=>{
+   calls++;assert.equal(url,'https://'+originHost+'/');assert.equal(opts.headers.get(EDGE_HOST),intended);
+   return new Response('preview');
+  };
+  assert.equal((await sharedFetch(input('/',{},intended),candidate,fetcher)).status,200);
+  for(const hostname of ['new-project.zoebuild.site','my.ziledigital.com','build.zoeskoul.com',
+   'preview.zoebuild.site',label('project_1')+'.zoebuild.site',label('project_1')+'.other.'+suffix])
+   assert.equal((await sharedFetch(input('/',{},hostname),candidate,fetcher)).status,421);
+  assert.equal(calls,1);
+ }
+});
+
+test('transport-only probe verifies exact public host without dispatching to the application',async()=>{
+ const nonce='a'.repeat(32),target=PREVIEW_PROBE_PATH+'?nonce='+nonce,before=seen;
+ const candidate={...env,PREVIEW_EXACT_HOST:host,PREVIEW_ROUTING_MODE:'transport-canary-v1'};
+ const valid=await previewCanaryFetch(input(target),candidate,through);
+ assert.equal(valid.status,200);
+ assert.equal(await valid.text(),createHmac('sha256',secret).update(['preview-transport-v1',originHost,host,nonce].join('\n')).digest('hex'));
+ assert.equal(valid.headers.get('cache-control'),'private, no-store');
+ const another=await previewCanaryFetch(input(target,{},other),{...candidate,PREVIEW_EXACT_HOST:other},through);
+ assert.notEqual(await another.text(),createHmac('sha256',secret).update(['preview-transport-v1',originHost,host,nonce].join('\n')).digest('hex'));
+ assert.equal((await direct(target)).status,403);
+ assert.equal((await direct(target,{host:'editor.example.net','x-zoebuild-edge-auth':old,'x-zoebuild-edge-ip':'203.0.113.15'})).status,404);
+ assert.equal((await previewCanaryFetch(input(target,{headers:{cookie:'session=bad'}}),candidate,through)).status,400);
+ assert.equal((await previewCanaryFetch(input(PREVIEW_PROBE_PATH+'?nonce=bad'),candidate,through)).status,400);
+ assert.equal(seen,before);
+});
+test('transport-only mode requires an exact host and does not forward application requests',async()=>{
+ const candidate={...env,PREVIEW_ROUTING_MODE:'transport-canary-v1',PREVIEW_EXACT_HOST:host};
+ let calls=0;const unexpected=()=>{calls++;throw Error('unexpected');};
+ assert.equal((await previewCanaryFetch(input('/'),candidate,unexpected)).status,421);
+ assert.equal((await previewCanaryFetch(input(PREVIEW_PROBE_PATH+'?nonce='+'a'.repeat(32),{},other),candidate,unexpected)).status,421);
+ assert.equal((await previewCanaryFetch(input('/'),{...candidate,PREVIEW_EXACT_HOST:undefined},unexpected)).status,503);
+ assert.equal(calls,0);
+ assert.equal((await previewCanaryFetch(input(PREVIEW_PROBE_PATH+'?nonce='+'a'.repeat(32)),candidate,through)).status,200);
+});
+
+test('Pages per-host credentials cannot authenticate a sibling project and aliases cannot reach the signer',async()=>{
+ const {pagesPreviewFetch}=await import('./pages-preview-proxy.mjs');
+ const a=label('project_1')+'.pages.dev',b=label('project_2')+'.pages.dev';
+ const key=h=>createHmac('sha256',secret).update('pages-preview-edge-v1\n'+h).digest('hex');
+ let calls=0;const backend=http.createServer((_req,res)=>{calls++;res.end('application');});
+ const appPort=await listen(backend);
+ const transport=http.createServer(createSignerHandler({edgeSecret:old,signingKey:signing,upstreamHost:'127.0.0.1',upstreamPort:appPort,cloudflarePreview:{domain:'pages.dev',originHost,secret}}));
+ const transportPort=await listen(transport);
+ const forward=async(url,opts)=>{
+  const u=new URL(url);assert.equal(u.hostname,originHost);
+  return new Promise((resolve,reject)=>{const req=http.request({hostname:'127.0.0.1',port:transportPort,path:u.pathname+u.search,headers:{...Object.fromEntries(opts.headers),host:originHost}},res=>{const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve(new Response(Buffer.concat(chunks),{status:res.statusCode,headers:res.headers})));});req.on('error',reject);req.end();});
+ };
+ try{
+  const cfg={host:a,originHost,mode:'application'};
+  assert.equal((await pagesPreviewFetch(input('/',{},a),{PREVIEW_EDGE_SECRET:key(a)},cfg,forward)).status,200);
+  assert.equal((await pagesPreviewFetch(input('/',{},b),{PREVIEW_EDGE_SECRET:key(a)}, {...cfg,host:b},forward)).status,403);
+  assert.equal((await pagesPreviewFetch(input('/',{},a),{PREVIEW_EDGE_SECRET:secret},cfg,forward)).status,403);
+  assert.equal((await pagesPreviewFetch(input('/',{},'branch.'+a),{PREVIEW_EDGE_SECRET:key(a)},cfg,forward)).status,421);
+  assert.equal((await pagesPreviewFetch(input('/',{},a),{PREVIEW_EDGE_SECRET:key(a)},{...cfg,mode:'canary'},forward)).status,421);
+  const nonce='a'.repeat(32);
+  const proof=await pagesPreviewFetch(input(PREVIEW_PROBE_PATH+'?nonce='+nonce,{},a),{PREVIEW_EDGE_SECRET:key(a)},{...cfg,mode:'canary'},forward);
+  assert.equal(proof.status,200);
+  assert.equal(await proof.text(),createHmac('sha256',key(a)).update(['preview-transport-v1',originHost,a,nonce].join('\n')).digest('hex'));
+  assert.equal(calls,1);
+ }finally{await close(transport);await close(backend);}
 });

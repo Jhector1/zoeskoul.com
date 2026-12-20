@@ -16,7 +16,7 @@ const asset=parseBuildMediaAsset({id,scope,kind:"image",origin:"uploaded",visibi
 const {scope:_scope,...fields}=asset;
 const pending={...fields,byteLength:BigInt(fields.byteLength),ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,state:"pending"};
 const writableWhere={id:scope.buildProjectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null},
- resources:{none:{type:"preview_origin",provider:"zoebuild-fly-preview-v1",status:{in:["deleting","deleted"]}}}};
+ resources:{none:{type:"preview_origin",provider:{in:["zoebuild-fly-preview-v1","zoebuild-cloudflare-pages-preview-v1"]},status:{in:["deleting","deleted"]}}}};
 beforeEach(()=>{
  vi.resetAllMocks();
  f.prisma.$transaction.mockImplementation(async(fn)=>fn(f.tx));

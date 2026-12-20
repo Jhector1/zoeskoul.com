@@ -77,6 +77,9 @@ case "${1:-}" in
   cloudflare-edge-self-test)
     test "$#" -eq 1
     node --test "$HERE/ingress-signer/signer-core.test.mjs" "$HERE/cloudflare-edge/preview-worker.test.mjs" "$HERE/ingress-signer/admission-gate.test.mjs"
+    (cd "$HERE/cloudflare-edge" && python3 -B -m unittest preview_origin_enrollment_test)
+    python3 -B "$HERE/cloudflare-edge/pages_preview_package.py" self-test
+    python3 -B "$HERE/cloudflare-edge/preview_transport_canary.py" self-test
     python3 -B "$HERE/cloudflare-edge/preflight.py" --self-test
     python3 -B "$HERE/cloudflare-edge/publication_canary.py" self-test
     python3 -B "$HERE/cloudflare-edge/tunnel_connector.py" self-test
@@ -104,6 +107,35 @@ case "${1:-}" in
   cloudflare-publication-exact)
     shift
     exec python3 -B "$HERE/cloudflare-edge/publication_canary.py" "$@"
+    ;;
+  cloudflare-preview-origin)
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/preview_origin_enrollment.py" "$@"
+    ;;
+  cloudflare-pages-provision-self-test)
+    test "$#" -eq 1
+    python3 -B "$HERE/cloudflare-edge/pages_preview_package.py" check-runtime-template
+    exec node --test "$HERE/../../../apps/zoebuild/scripts/zoebuild-pages-provision-core.test.mjs"
+    ;;
+  live-web-search-self-test)
+    test "$#" -eq 1
+    exec node --test "$HERE/../../../apps/zoebuild/scripts/zoebuild-public-web-search.test.mjs"
+    ;;
+  cloudflare-pages-canary-self-test)
+    test "$#" -eq 1
+    exec node --test "$HERE/../../../apps/zoebuild/scripts/zoebuild-pages-canary.test.mjs"
+    ;;
+  cloudflare-pages-canary)
+    shift
+    exec node "$HERE/../../../apps/zoebuild/scripts/zoebuild-pages-canary.mjs" "$@"
+    ;;
+  cloudflare-pages-preview)
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/pages_preview_package.py" "$@"
+    ;;
+  cloudflare-preview-canary)
+    shift
+    exec python3 -B "$HERE/cloudflare-edge/preview_transport_canary.py" "$@"
     ;;
   cloudflare-edge-preflight)
     shift

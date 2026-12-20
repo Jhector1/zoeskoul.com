@@ -8,7 +8,7 @@ ENV PNPM_HOME=/pnpm \
 WORKDIR /app
 RUN corepack enable \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client ffmpeg curl gpg python3 poppler-utils \
+    && apt-get install -y --no-install-recommends ca-certificates openssl openssh-client ffmpeg curl gpg python3 poppler-utils fonts-dejavu-core \
     && /usr/bin/python3 --version \
     && /usr/bin/pdftotext -v \
     && install -d -m 0755 /usr/share/keyrings \

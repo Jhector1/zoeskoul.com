@@ -90,7 +90,7 @@ export async function assessOwnedBuildProjectDeletion(
         conn.provider !== "zoestore" || Boolean(conn.externalAccountRef || conn.credentialsSecretRef ||
           conn.storefrontSecretRef || conn.webhookSecretRef)),
       hasExternalResources: managedRevisions > 0 || managedIntents > 0 || mediaAssets > 0 || artifacts > 0 || project.resources.some(resource =>
-        !(options.allowFlyRetirement && resource.type === "preview_origin" && resource.provider === "zoebuild-fly-preview-v1") &&
+        !(options.allowFlyRetirement && resource.type === "preview_origin" && ["zoebuild-fly-preview-v1","zoebuild-cloudflare-pages-preview-v1"].includes(resource.provider)) &&
         resource.status !== "deleted" && (Boolean(resource.providerRef || resource.secretRef) ||
           ["requested", "provisioning", "ready", "deleting"].includes(resource.status))) ||
         project.deployments.some(deployment => Boolean(deployment.providerRef)),

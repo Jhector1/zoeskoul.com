@@ -192,3 +192,17 @@ describe("First verified conversation continuity",()=>{
     expect(readZoeChatTimelinePayload({ok:true,timeline:rows},0)).toBeNull();
   });
 });
+
+it("restores real search and source-reading steps without accepting verification claims",()=>{
+  for(const stage of ["web-search","source-read"] as const){
+    const running={kind:"step",stage,state:"running",executionId:id,startedAt:1000} as const;
+    const completed={...running,state:"completed",elapsedMs:12} as const;
+    expect(parseZoeChatActivity(running)).toEqual(running);
+    expect(parseZoeChatActivity(completed)).toEqual(completed);
+    expect(canCompleteZoeChatActivity(running,completed)).toBe(true);
+    expect(canCompleteZoeChatActivity(running,{...completed,stage:"model"})).toBe(false);
+    expect(parseZoeChatActivity({...completed,checks:["build-passed"]})).toBeNull();
+    expect(parseZoeChatActivity({...completed,action:"search"})).toBeNull();
+    expect(decodeZoeChatActivityRow({clientTurnId:id,role:"activity",savedVersion:0,text:JSON.stringify(running)})?.activity).toEqual(running);
+  }
+});

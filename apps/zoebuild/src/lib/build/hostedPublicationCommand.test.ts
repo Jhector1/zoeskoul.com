@@ -17,6 +17,7 @@ vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleSt
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
 vi.mock("./hostedHostname",()=>({reserveHostedHostname:h.hostname}));
 vi.mock("./hostedFencedRelease",()=>({publishFencedRelease:h.publish,recoverFailedFencedRelease:h.recover}));
+vi.mock("./hostedManagementCommand",()=>({advanceHostedManagement:async()=>false,hostedManagementBusy:async()=>false}));
 vi.mock("./hostedPublicationSupersession",()=>({readSupersessionPredecessor:h.predecessor}));
 import {enqueueHostedPublication,advanceHostedPublication,readHostedPublicationCommand,startHostedPublicationSupervisor,readActiveHostedPublicationBuild} from "./hostedPublicationCommand";
 const s={ownerId:"owner-fixture",projectId:"project-fixture"};

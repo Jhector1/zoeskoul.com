@@ -18,7 +18,9 @@ test("pending publication stays visible and can recover from the modebar without
  expect(source).toContain('(publishBlocked&&!recovering)');
  expect(source).toContain('onClick={()=>dialog.current?.showModal()}');
  expect(source).toContain('history?.pending?.operationId,publishing,managing');
- expect(source).toContain('if(!state.pending&&!publicationCommandInProgress(state.command?.status))return;');
+ expect(source).toContain('if(!state.pending&&!publicationCommandInProgress(state.command?.status)&&!managementBusy(state))return;');
+ expect(source).toContain('history?.managementCommand?.status,history?.pending?.operationId,publishing,managing');
+ expect(source).toContain('function managementBusy(history:HistoryView|null|undefined){return publicationCommandInProgress(history?.managementCommand?.status);}');
 });
 
 test("publication history presents the reserved public address rather than its internal hostname",()=>{

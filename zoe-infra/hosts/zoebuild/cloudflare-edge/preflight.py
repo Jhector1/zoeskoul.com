@@ -537,7 +537,122 @@ def origin_apply_self_test():
     assert not all(initial_config_evidence({**initial_candidate(),'originRequest':{'httpHostHeader':'wrong'}}).values())
     print('CLOUDFLARE_ORIGIN_APPLY_SELF_TEST=PASS (20 scenarios, strict provider default equivalence, raw drift, exact dispatch, no automatic replay; no network)')
 
+def preview_namespace(domain, hosting, bundled, current, token=None, read=read_url):
+    """Read-only evidence for a separate tenant namespace; never cutover authority."""
+    def valid(name):
+        return (isinstance(name,str) and len(name)<=189 and len(name.split('.'))>=2
+                and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x)
+                        and not x.startswith('xn--') for x in name.split('.'))
+                and not name.split('.')[-1].isdigit())
+    def overlaps(a,b):
+        return a==b or a.endswith('.'+b) or b.endswith('.'+a)
+    if not valid(domain) or not valid(hosting):
+        raise ValueError('PREVIEW_NAMESPACE_FORMAT')
+    reserved_child=domain=='preview.'+hosting
+    if (overlaps(domain,hosting) and not reserved_child
+            or any(overlaps(domain,z) for z in (ORIGIN_ZONE,'fly.dev','workers.dev'))):
+        raise ValueError('PREVIEW_NAMESPACE_NOT_DEDICATED')
+    # The shared parent also needs an exact PSL rule: otherwise an untrusted
+    # preview can attempt to set a Domain cookie on the publication parent.
+    required=[domain,hosting] if reserved_child else [domain]
+    zone_name=hosting if reserved_child else domain
+    result={'domain':domain,'publishedDomain':hosting,'cloudflareZone':zone_name,
+            'bundledExactPrivateRule':domain in bundled,
+            'currentExactPrivateRule':None if current is None else domain in current,
+            'requiredExactPrivateRules':required,
+            'bundledMissingRules':[r for r in required if r not in bundled],
+            'currentMissingRules':None if current is None else [r for r in required if r not in current],
+            'wildcardTlsName':'*.'+domain,
+            'secondLevelWildcard':reserved_child,
+            'candidateConfig':{
+                'name':'zoebuild-preview-transport','main':'preview-worker.mjs',
+                'compatibility_date':'2026-12-14','workers_dev':False,'preview_urls':False,
+                'vars':{'PREVIEW_DOMAIN':domain,'PREVIEW_ORIGIN_HOST':ORIGIN_HOST,
+                        'PUBLISHED_ROUTING_MODE':'disabled','CUSTOM_HOSTNAME_MODE':'disabled',
+                        'PREVIEW_ROUTING_MODE':'authenticated'}},
+            'intendedRoute':{'pattern':'*.'+domain+'/*','zone_name':zone_name},
+            'providerInventory':None,'cutoverAuthorized':False}
+    if token is not None:
+        z=zone(zone_name,token,read)
+        p='/zones/'+z['id']
+        def inventory(endpoint):
+            rows=[]
+            for page in range(1,21):
+                data=get_api(p+endpoint+'?'+urllib.parse.urlencode({'per_page':50,'page':page}),token,read)
+                part=data['result']
+                rows.extend(part)
+                info=data.get('result_info',{})
+                total=info.get('total_count')
+                pages=info.get('total_pages')
+                if type(pages) is int and 1<=pages<=20 and type(total) is int and total>=0:
+                    if page==pages and len(rows)==total:return rows
+                    if page>=pages:raise ValueError('PREVIEW_NAMESPACE_INVENTORY_INCOMPLETE')
+                elif endpoint=='/workers/routes' and not info:
+                    # Cloudflare's routes API returns the full unpaginated list.
+                    return rows
+                else:
+                    raise ValueError('PREVIEW_NAMESPACE_INVENTORY_INCOMPLETE')
+            raise ValueError('PREVIEW_NAMESPACE_INVENTORY_INCOMPLETE')
+        dns=inventory('/dns_records')
+        routes=inventory('/workers/routes')
+        custom=inventory('/custom_hostnames')
+        result['providerInventory']={'active':z.get('status')=='active','dnsRecords':len(dns),
+                                     'workerRoutes':len(routes),'customHostnames':len(custom),
+                                     'namespaceDnsRecords':sum(isinstance(r.get('name'),str) and
+                                         (r['name']==domain or r['name'].endswith('.'+domain)) for r in dns)}
+        # Counts are zone-wide for route and custom hostname collision review.
+        # Never infer a clean namespace merely from an empty exact DNS query.
+    return result
+
+
+def preview_namespace_self_test():
+    d='isolated-preview.example'
+    expected=preview_namespace(d,PREVIEW_ZONE,{d},set())
+    assert expected['domain']==d and expected['cloudflareZone']==d
+    assert expected['bundledMissingRules']==[] and expected['currentMissingRules']==[d]
+    assert expected['cutoverAuthorized'] is False
+    child='preview.'+PREVIEW_ZONE
+    shared=preview_namespace(child,PREVIEW_ZONE,{child},{child})
+    assert shared['cloudflareZone']==PREVIEW_ZONE and shared['secondLevelWildcard'] is True
+    assert shared['bundledMissingRules']==[PREVIEW_ZONE] and shared['currentMissingRules']==[PREVIEW_ZONE]
+    assert shared['intendedRoute']=={'pattern':'*.'+child+'/*','zone_name':PREVIEW_ZONE}
+    assert shared['candidateConfig']['vars']['PREVIEW_DOMAIN']==child
+    assert shared['candidateConfig']['vars']['PUBLISHED_ROUTING_MODE']=='disabled'
+    assert 'routes' not in shared['candidateConfig'] and 'PUBLISH_ORIGIN_HOST' not in shared['candidateConfig']['vars']
+    assert shared['cutoverAuthorized'] is False
+    fully_listed=preview_namespace(child,PREVIEW_ZONE,{child,PREVIEW_ZONE},{child,PREVIEW_ZONE})
+    assert fully_listed['bundledMissingRules']==[] and fully_listed['currentMissingRules']==[]
+    assert fully_listed['cutoverAuthorized'] is False
+    future=preview_namespace('zoebuild.dev',PREVIEW_ZONE,set(),set())
+    assert future['candidateConfig']['vars']['PREVIEW_DOMAIN']=='zoebuild.dev'
+    assert future['intendedRoute']['zone_name']=='zoebuild.dev'
+    assert future['publishedDomain']==PREVIEW_ZONE
+    assert preview_namespace(d,PREVIEW_ZONE,{'*.'+d},None)['bundledExactPrivateRule'] is False
+    for name in (PREVIEW_ZONE,'foo.'+PREVIEW_ZONE,'p.preview.'+PREVIEW_ZONE,ORIGIN_ZONE,'preview.'+ORIGIN_ZONE,'fly.dev','workers.dev','https://example.net','example.net.','127.0.0.1'):
+        try:preview_namespace(name,PREVIEW_ZONE,set(),set())
+        except ValueError:pass
+        else:raise AssertionError('UNSAFE_PREVIEW_NAMESPACE')
+    def fake(url,token):
+        assert token=='read-only-fixture'
+        if url.startswith(API+'/zones?'):rows=[{'id':'a'*32,'name':d,'status':'active'}]
+        elif '/dns_records?' in url:rows=[{'name':d}]
+        elif '/workers/routes?' in url:return json.dumps({'success':True,'result':[]})
+        elif '/custom_hostnames?' in url:rows=[]
+        else:raise AssertionError('UNEXPECTED_API_SCOPE')
+        return json.dumps({'success':True,'result':rows,'result_info':{'total_pages':1,'total_count':len(rows)}})
+    observed=preview_namespace(d,PREVIEW_ZONE,{d},{d},'read-only-fixture',fake)
+    assert observed['providerInventory']=={'active':True,'dnsRecords':1,'workerRoutes':0,'customHostnames':0,'namespaceDnsRecords':1}
+    assert observed['cutoverAuthorized'] is False
+    def incomplete(url,token):
+        if '/dns_records?' in url:return json.dumps({'success':True,'result':[],'result_info':{'total_pages':1,'total_count':1}})
+        return fake(url,token)
+    try:preview_namespace(d,PREVIEW_ZONE,{d},{d},'read-only-fixture',incomplete)
+    except ValueError:pass
+    else:raise AssertionError('PARTIAL_PREVIEW_NAMESPACE_INVENTORY')
+
+
 def self_test():
+    preview_namespace_self_test()
     fixture='// ===BEGIN ICANN DOMAINS===\nsite\n// ===END ICANN DOMAINS===\n// ===BEGIN PRIVATE DOMAINS===\n// zoebuild.site\n*.other.site\nfly.dev\n// ===END PRIVATE DOMAINS===\n'
     assert private_psl(fixture)=={'*.other.site','fly.dev'}
     assert PREVIEW_ZONE not in private_psl(fixture)
@@ -559,7 +674,24 @@ def self_test():
     print('CLOUDFLARE_PREFLIGHT_SELF_TEST=PASS (PSL exact rule, local snapshot, DNS and zone fixtures; no network)')
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--provider',action='store_true',help='optional authenticated GET-only inventory; prompt for scoped read token');ap.add_argument('--self-test',action='store_true');ap.add_argument('--origin-enrollment-plan',metavar='TUNNEL_UUID',help='GET-only exact publication origin enrollment inventory');ap.add_argument('--origin-enrollment-apply',metavar='TUNNEL_UUID');ap.add_argument('--plan-sha256');ap.add_argument('--confirm',action='store_true');ap.add_argument('--origin-https-check',action='store_true',help='read-only fixed public origin TLS and negative HTTP probe');ap.add_argument('--publication-authenticated-check',action='store_true');ap.add_argument('--publication-canary-check',action='store_true');ap.add_argument('--publication-key-file');ap.add_argument('--publication-canary-config',action='store_true');ap.add_argument('--publication-canary-inventory',action='store_true');ap.add_argument('--publication-canary-deploy',action='store_true');ap.add_argument('--publication-canary-remove',metavar='ROUTE_ID');ap.add_argument('--publication-canary-resume',action='store_true');ap.add_argument('--publication-canary-repair',action='store_true');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--provider',action='store_true',help='optional authenticated GET-only inventory; prompt for scoped read token');ap.add_argument('--self-test',action='store_true');ap.add_argument('--origin-enrollment-plan',metavar='TUNNEL_UUID',help='GET-only exact publication origin enrollment inventory');ap.add_argument('--origin-enrollment-apply',metavar='TUNNEL_UUID');ap.add_argument('--plan-sha256');ap.add_argument('--confirm',action='store_true');ap.add_argument('--origin-https-check',action='store_true',help='read-only fixed public origin TLS and negative HTTP probe');ap.add_argument('--publication-authenticated-check',action='store_true');ap.add_argument('--publication-canary-check',action='store_true');ap.add_argument('--publication-key-file');ap.add_argument('--publication-canary-config',action='store_true');ap.add_argument('--publication-canary-inventory',action='store_true');ap.add_argument('--publication-canary-deploy',action='store_true');ap.add_argument('--publication-canary-remove',metavar='ROUTE_ID');ap.add_argument('--publication-canary-resume',action='store_true');ap.add_argument('--publication-canary-repair',action='store_true');ap.add_argument('--preview-domain',help='read-only dedicated preview namespace evidence');a=ap.parse_args()
+    if a.preview_domain is not None:
+        if any(value for key,value in vars(a).items() if key not in ('provider','preview_domain')):
+            raise ValueError('PREVIEW_NAMESPACE_ARGUMENT_SCOPE')
+        hosting=json.loads(MANIFEST.read_text())['HOSTING_DOMAIN']
+        bundled=bundled_psl(SNAPSHOT.read_text())
+        preview_namespace(a.preview_domain,hosting,bundled,None)
+        try:current=private_psl(read_url(PSL))
+        except ValueError:current=None
+        token=None
+        if a.provider:
+            if not sys.stdin.isatty():raise ValueError('INTERACTIVE_TERMINAL_REQUIRED')
+            token=getpass.getpass('Cloudflare scoped Zone/DNS/Worker routes/custom hostnames READ API token (not saved): ')
+            if not re.fullmatch(r'[A-Za-z0-9_-]{20,256}',token):raise ValueError('TOKEN_FORMAT')
+        print('PREVIEW_NAMESPACE='+json.dumps(preview_namespace(a.preview_domain,hosting,bundled,current,token)))
+        print('PREVIEW_CUTOVER_AUTHORIZED=NO')
+        print('PROVIDER_MUTATED=NO PRODUCTION_MUTATED=NO')
+        return
     if a.publication_canary_inventory or a.publication_canary_deploy or a.publication_canary_remove or a.publication_canary_resume or a.publication_canary_repair:
         if sum(bool(v) for v in (a.publication_canary_inventory,a.publication_canary_deploy,a.publication_canary_remove,a.publication_canary_resume,a.publication_canary_repair))!=1 or any((a.self_test,a.provider,a.origin_enrollment_plan,a.origin_enrollment_apply,a.origin_https_check,a.plan_sha256,a.confirm,a.publication_authenticated_check,a.publication_canary_check,a.publication_canary_config)) or bool(a.publication_key_file)!=(a.publication_canary_deploy or a.publication_canary_resume or a.publication_canary_repair):raise ValueError('CANARY_ARGUMENT_SCOPE')
         import publication_canary as canary

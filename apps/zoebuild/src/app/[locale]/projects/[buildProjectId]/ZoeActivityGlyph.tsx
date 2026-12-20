@@ -4,6 +4,9 @@ import styles from "./ZoeActivityText.module.css";
 // Static, dependency-free SVGs follow the existing ProjectTopbarIcons convention.
 // Decorative only: the adjacent activity label is the accessible source of truth.
 const paths = {
+  brain: "M12 5a3 3 0 0 0-5.8-1A4 4 0 0 0 4 11a4 4 0 0 0 2 7 3 3 0 0 0 6 1V5Z M12 5a3 3 0 0 1 5.8-1A4 4 0 0 1 20 11a4 4 0 0 1-2 7 3 3 0 0 1-6 1 M7 4v4 M4 11h3 M6 18l2-3 M17 4v4 M20 11h-3 M18 18l-2-3",
+  globe: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z M2 12h20 M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20Z",
+  "source-read": "M13 3H5v18h14v-8 M13 3v6h6l-6-6 M8 12h3 M8 16h2 M16 12a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z M18 17l3 3",
   commentary: "M4 5h16v11H9l-5 4V5Z M8 9h8 M8 12h5",
   inspect: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Z M15 15l5 5",
   files: "M3 6h7l2 2h9v12H3Z M3 6V4h8",

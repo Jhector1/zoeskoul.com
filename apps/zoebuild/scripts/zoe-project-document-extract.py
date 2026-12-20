@@ -190,6 +190,11 @@ def main():
     limit_resources()
     kind, budget_arg = sys.argv[1:]
     budget = int(budget_arg)
+    if kind == 'pdf-page':
+        if not 1 <= budget <= MAX_PDF_PAGES:
+            raise ValueError('invalid page')
+        binary = next(path for path in ('/usr/bin/pdftoppm', '/opt/homebrew/bin/pdftoppm', '/usr/local/bin/pdftoppm') if os.path.isfile(path) and os.access(path, os.X_OK))
+        os.execv(binary, ['pdftoppm', '-f', str(budget), '-l', str(budget), '-singlefile', '-scale-to', '1400', '-png', '-'])
     if not 0 < budget <= 48 * 1024:
         raise ValueError('invalid budget')
     if kind == 'pdf':

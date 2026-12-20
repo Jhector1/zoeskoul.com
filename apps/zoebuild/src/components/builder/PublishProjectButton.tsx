@@ -33,11 +33,14 @@ export type PublishedDeploymentView =
   }>;
 
 type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null;phase?:PublicationPhase|null};
-type HistoryView={nextPublishedVersion?:string;publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;publishedVersion?:string;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;supersessionAvailable?:boolean;pending?:{operationId:string;action:string}|null};
+type HostedManagementCommandView={id:string;operationId:string;action:"unpublish"|"restore"|"recover"|"retry";status:PublicationCommandStatus;errorCode:string|null};
+type HistoryView={managementCommand?:HostedManagementCommandView|null; nextPublishedVersion?:string;publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;publishedVersion?:string;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;supersessionAvailable?:boolean;pending?:{operationId:string;action:string}|null};
 export function publishedDeploymentLabel(deployment:Pick<PublishedDeploymentView,"sourceVersion"|"publishedVersion">){
   return deployment.publishedVersion?`Version ${deployment.publishedVersion}`:`Published source revision ${deployment.sourceVersion}`;
 }
+function managementBusy(history:HistoryView|null|undefined){return publicationCommandInProgress(history?.managementCommand?.status);}
 function historyMessage(state:HistoryView) {
+  if(managementBusy(state))return state.managementCommand?.action==="unpublish"?"Unpublishing site…":"Updating deployment…";
   return publicationAttemptMessage({status:state.command?.status,pending:!!state.pending,
     supersessionAvailable:!!state.supersessionAvailable,hasActive:!!state.active})??
     (state.active ? publishedDeploymentLabel(state.active) : "Site unpublished");
@@ -223,7 +226,7 @@ function usePublishingController(
 
   // Poll only the durable read model; closing the editor never stops a job.
   useEffect(()=>{
-    if(!canReadPrivate() || publishing || managing || (!history?.pending && !publicationCommandInProgress(history?.command?.status)))return;
+    if(!canReadPrivate() || publishing || managing || (!history?.pending && !publicationCommandInProgress(history?.command?.status)&&!managementBusy(history)))return;
     const controller=new AbortController();
     const attempt=publishAttempt.current;
     let timer:ReturnType<typeof setTimeout>|undefined;
@@ -238,13 +241,13 @@ function usePublishingController(
           state=null;
         }
         if(controller.signal.aborted||attempt!==publishAttempt.current)return;
-        if(state){applyHistory(state);setMessage(historyMessage(state));if(!state.pending&&!publicationCommandInProgress(state.command?.status))return;}
+        if(state){applyHistory(state);setMessage(historyMessage(state));if(state.managementCommand?.status==="failed")setManagementMessage("Release operation not confirmed. Refresh deployments or recover the pending operation.");else if(state.managementCommand?.status==="succeeded")setManagementMessage(state.managementCommand.action==="unpublish"?"Site unpublished. Retained releases were kept.":"Deployment operation completed.");if(!state.pending&&!publicationCommandInProgress(state.command?.status)&&!managementBusy(state))return;}
       }
       timer=setTimeout(()=>void poll(),history?.command?.status==="failed"?10000:2000);
     };
     timer=setTimeout(()=>void poll(),history?.command?.status==="failed"?10000:2000);
     return ()=>{controller.abort();if(timer!==undefined)clearTimeout(timer);};
-  },[props.buildProjectId,props.privateHydrationAllowed,history?.command?.status,history?.pending?.operationId,publishing,managing]);
+  },[props.buildProjectId,props.privateHydrationAllowed,history?.command?.status,history?.managementCommand?.status,history?.pending?.operationId,publishing,managing]);
 
   async function refreshHistory() {
     if (!canReadPrivate() || operation.current) return;
@@ -264,7 +267,7 @@ function usePublishingController(
   }
 
   async function manage(action:"restore"|"unpublish"|"recover"|"retry",target:string|null) {
-    if (!canReadPrivate() || !history || operation.current) return;
+    if (!canReadPrivate() || !history || operation.current || managementBusy(history)) return;
     if (history.pending && action!=="recover" && action!=="retry") return;
     if ((action==="recover"||action==="retry") && (!history.fenced||!history.pending)) return;
     if (action==="restore" && !history.releases.some(release=>release.deploymentId===target && release.restoreAvailable===true && history.active?.deploymentId!==target)) return;
@@ -291,7 +294,7 @@ function usePublishingController(
       if (!response.ok || !payload?.ok || !payload.history) throw new Error("Release operation not confirmed. Refresh the deployment list before retrying.");
       applyHistory(payload.history);
       setMessage(historyMessage(payload.history));
-      setManagementMessage(action==="recover"||action==="retry"?"Pending operation resolved.":action==="unpublish"?"Site unpublished. Retained releases were kept.":"Retained deployment activated without recompiling.");
+      setManagementMessage(managementBusy(payload.history)?"Deployment operation queued.":payload.history.managementCommand?.status==="succeeded"?(action==="unpublish"?"Site unpublished. Retained releases were kept.":"Deployment operation completed."):"Release operation not confirmed. Refresh deployments.");
     } catch(error) {
       setManagementMessage(error instanceof Error?error.message:"Release operation not confirmed.");
       const state=await fetchHistory().catch(()=>null);
@@ -300,7 +303,7 @@ function usePublishingController(
     } finally {operation.current=false;setManaging(false);}
   }
 
-  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : history.pending && !history.supersessionAvailable ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : history.publishDenialCode ? privatePublishMessage(history.publishDenialCode) : null) : null;
+  const publishBlockReason=fencedProject ? (checking ? "Checking deployment status…" : !history ? (managementMessage??"Refresh deployments to verify publishing readiness.") : managementBusy(history) ? "Deployment management is running on the backend." : history.pending && !history.supersessionAvailable ? "Recover the pending publication before starting another." : publicationCommandInProgress(history.command?.status) ? "Publication is running on the backend." : history.publishDenialCode ? privatePublishMessage(history.publishDenialCode) : null) : null;
   const publishBlocked=publishBlockReason!==null;
   async function publish() {
     if (operation.current || publishBlocked) {
@@ -403,7 +406,7 @@ export function useProjectPublishing() {
 
 export function PrivateDeploymentHistory() {
   const {history, publishing, managing, managementMessage, refreshHistory, manage} = useProjectPublishing();
-  const busy = publishing || managing;
+  const busy = publishing || managing || managementBusy(history);
   return <>
     <button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void refreshHistory()}>
       {history ? "Refresh deployments" : "Load deployments"}
@@ -423,6 +426,7 @@ export function PrivateDeploymentHistory() {
       })}
       {history.active ? <button type="button" className="zb-project-published-link" style={{marginTop:12}} disabled={busy||history.unpublishAvailable!==true} onClick={()=>void manage("unpublish",null)}>Unpublish</button>:null}
     </> : null}
+    {managementBusy(history)?<p role="status"> {history?.managementCommand?.action==="unpublish"?"Unpublishing site…":"Updating deployment…"}</p>:null}
     {managing?<p role="status">{history?"Updating deployment…":"Loading deployments…"}</p>:null}
     {managementMessage?<p role="status" style={{fontSize:12}}>{managementMessage}</p>:null}
   </>;
@@ -432,8 +436,9 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
   const {publishError,deployment,publishing,managing,checking,message,managementMessage,publishBlocked,publishBlockReason,publish,history,manage,refreshHistory,privateManagementAvailable,siteUrl}=useProjectPublishing();
   const dialog=useRef<HTMLDialogElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
-  const recovering=!!history?.pending&&!history.supersessionAvailable&&!publicationCommandInProgress(history?.command?.status);
-  const inProgress=publicationCommandInProgress(history?.command?.status);
+  const managingInWorker=managementBusy(history);
+  const recovering=!managingInWorker&&!!history?.pending&&!history.supersessionAvailable&&!publicationCommandInProgress(history?.command?.status);
+  const inProgress=managingInWorker||publicationCommandInProgress(history?.command?.status);
   const busy=publishing||managing||inProgress;
   const command=history?.command;
   const attemptMessage=history?publicationAttemptMessage({status:command?.status,pending:!!history.pending,supersessionAvailable:!!history.supersessionAvailable,hasActive:!!history.active}):null;
@@ -445,7 +450,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
   return <div className="zb-project-modebar-actions">
     {leadingControl}
     {siteUrl?<a className="zb-project-published-link" href={siteUrl} target="_blank" rel="noopener noreferrer" aria-label="View site" title="View site" style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.5" ry="9.5"/><path d="M2.5 12h19"/></svg></a>:null}
-    <button ref={trigger} type="button" className="zb-project-publish-button" aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}><ProjectPublishIcon className="zb-project-publish-icon" />{busy?"Publishing…": "Publish"}</button>
+    <button ref={trigger} type="button" className="zb-project-publish-button" aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}><ProjectPublishIcon className="zb-project-publish-icon" />{managingInWorker?"Updating…":busy?"Publishing…": "Publish"}</button>
     <dialog ref={dialog} className={styles.dialog} aria-label="Publish project" onClose={()=>trigger.current?.focus()}>
       <header className={styles.header}><div><h2>Publish project</h2></div><button type="button" className="ui-btn-ide-ghost" aria-label="Close publishing" onClick={close}>×</button></header>
       <div className={styles.body}>
@@ -457,7 +462,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
         </section>
         <section className={styles.section} aria-label="Publication progress" aria-live="polite">
           <strong>{busy?"Publication progress":"Latest publication"}</strong>
-          {publishing?<p role="status">Submitting publication request…</p>:managing?<p role="status">Checking or recovering deployment…</p>:checking?<p role="status">Checking deployment status…</p>:command?.status==="queued"?<p role="status">Queued · waiting for the generation worker</p>:command?.status==="running"?<><p role="status">{phase?PUBLICATION_PHASE_LABELS[phase]:"Worker is running · detailed stage not reported"}</p>{phase?<ol className={styles.steps}>{PUBLICATION_PHASES.map((item,index)=>{const current=PUBLICATION_PHASES.indexOf(phase);return <li key={item} data-state={index<current?"complete":index===current?"current":"pending"} aria-current={index===current?"step":undefined}><span aria-hidden="true">{index<current?"✓":index===current?"●":"○"}</span>{PUBLICATION_PHASE_LABELS[item]}</li>;})}</ol>:null}</>:attemptMessage?<p role={command?.status==="failed"?"alert":"status"}>{attemptMessage}</p>:message?<p role="status">{message}</p>:<p>No publication attempt reported.</p>}
+          {publishing?<p role="status">Submitting publication request…</p>:managing?<p role="status">Checking or recovering deployment…</p>:checking?<p role="status">Checking deployment status…</p>:managingInWorker?<p role="status">{historyMessage(history!)}</p>:command?.status==="queued"?<p role="status">Queued · waiting for the generation worker</p>:command?.status==="running"?<><p role="status">{phase?PUBLICATION_PHASE_LABELS[phase]:"Worker is running · detailed stage not reported"}</p>{phase?<ol className={styles.steps}>{PUBLICATION_PHASES.map((item,index)=>{const current=PUBLICATION_PHASES.indexOf(phase);return <li key={item} data-state={index<current?"complete":index===current?"current":"pending"} aria-current={index===current?"step":undefined}><span aria-hidden="true">{index<current?"✓":index===current?"●":"○"}</span>{PUBLICATION_PHASE_LABELS[item]}</li>;})}</ol>:null}</>:attemptMessage?<p role={command?.status==="failed"?"alert":"status"}>{attemptMessage}</p>:message?<p role="status">{message}</p>:<p>No publication attempt reported.</p>}
           {managementMessage?<p>{managementMessage}</p>:null}
           {publishError?<p role="alert">{publishError}</p>:null}
           {reason&&!inProgress&&!checking&&!history?.pending?<p role="status">{reason}</p>:null}
@@ -466,7 +471,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
           {command?.status==="failed"&&command.errorCode&&/^[A-Z][A-Z0-9_]{0,95}$/.test(command.errorCode)?<details className={styles.diagnostics}><summary>Technical details</summary><code>{command.errorCode}</code></details>:null}
         </section>
       </div>
-      <footer className={styles.footer}><button type="button" className="ui-btn-ide-ghost" disabled={!privateManagementAvailable||publishing||managing||checking||inProgress} onClick={()=>void refreshHistory()}>Refresh status</button><button type="button" className="zb-project-publish-button" disabled={blocked} onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}>{busy?"Publishing…":label}</button></footer>
+      <footer className={styles.footer}><button type="button" className="ui-btn-ide-ghost" disabled={!privateManagementAvailable||publishing||managing||checking||inProgress} onClick={()=>void refreshHistory()}>Refresh status</button><button type="button" className="zb-project-publish-button" disabled={blocked} onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}>{managingInWorker?"Updating…":busy?"Publishing…":label}</button></footer>
     </dialog>
   </div>;
 }
