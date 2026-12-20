@@ -252,12 +252,120 @@ def atomic_receipt(path, value):
         if os.path.exists(temporary): os.unlink(temporary)
 
 
+# Automatic mode is an explicit operator authorization to release the discovered
+# ZoeBuild source. It never widens the original exact-manifest mode or calls a
+# host activation endpoint. Unknown paths and non-linear histories require review.
+AUTO_PREFIXES = ('apps/zoebuild/', 'apps/runner/', 'apps/web/', 'packages/',
+                 'zoe-infra/', 'docs/', '.github/workflows/')
+AUTO_ROOT_FILES = {'package.json','pnpm-lock.yaml','pnpm-workspace.yaml',
+                   'tsconfig.json','turbo.json','vitest.config.ts','README.md'}
+
+def automatic_path(name):
+    path=PurePosixPath(name)
+    need(name and name==path.as_posix() and not path.is_absolute() and
+         not any(part in ('.git','..') or part.lower().startswith('.env') for part in path.parts)
+         and not any(ord(ch)<32 or ord(ch)==127 for ch in name) and '\\' not in name,
+         'RELEASE_AUTO_UNSAFE_PATH')
+    need(name in AUTO_ROOT_FILES or name.startswith(AUTO_PREFIXES),
+         'RELEASE_AUTO_UNREVIEWED_PATH:'+name)
+    need(not any(part.lower() in ('secrets','credentials','node_modules','.next','.cache') for part in path.parts)
+         and not re.search(r'(?i)(?:^|[./_-])(?:credentials?|secret|private[-_]key)(?:[./_-]|$)',path.name)
+         and path.suffix.lower() not in ('.pem','.key','.p12','.pfx','.jks','.sqlite','.db','.zip','.tar','.gz'),
+         'RELEASE_AUTO_SENSITIVE_PATH:'+name)
+
+def automatic_entries(c, base):
+    paths=c.paths('diff','--name-only','--no-renames','-z',base,'--') | c.paths('ls-files','--others','--exclude-standard','-z')
+    entries={}
+    for name in sorted(paths):
+        automatic_path(name)
+        path=c.root/name
+        need(path.resolve()==path and not path.is_symlink(),'RELEASE_AUTO_PATH_IDENTITY:'+name)
+        if path.exists():
+            need(path.is_file() and path.stat().st_size<=32*1024*1024,'RELEASE_AUTO_FILE_SCOPE:'+name)
+            entries[name]=sha(path.read_bytes())
+        else:
+            entry=tree_entry(c,base,name)
+            need(re.fullmatch(rb'100(?:644|755) blob [0-9a-f]{40}\t'+re.escape(name.encode())+rb'\x00',entry) is not None,
+                 'RELEASE_AUTO_DELETION_SCOPE:'+name)
+            entries[name]=DeletedFile(sha(c.run(['git','show',base+':'+name],capture=True)))
+    return entries
+
+def automatic_history(c, remote, local):
+    need(c.git('merge-base',remote,local)==remote,'RELEASE_AUTO_DIVERGED_OR_BEHIND')
+    commits=c.git('rev-list','--reverse','--parents',remote+'..'+local).splitlines()
+    need(len(commits)<=64,'RELEASE_AUTO_HISTORY_LIMIT')
+    parent=remote
+    for line in commits:
+        fields=line.split()
+        need(len(fields)==2 and fields[1]==parent and SHA.fullmatch(fields[0]),'RELEASE_AUTO_NONLINEAR_HISTORY')
+        revision=fields[0]
+        for name in c.paths('diff','--name-only','--no-renames','-z',parent,revision,'--'):
+            automatic_path(name)
+            tree=tree_entry(c,revision,name)
+            need(not tree or re.fullmatch(rb'100(?:644|755) blob [0-9a-f]{40}\t'+re.escape(name.encode())+rb'\x00',tree) is not None,
+                 'RELEASE_AUTO_HISTORY_FILE_SCOPE:'+name)
+        parent=revision
+    need(parent==local,'RELEASE_AUTO_HISTORY_DRIFT')
+    return [line.split()[0] for line in commits]
+
+def automatic_regression(c):
+    # The existing host-free gates are the authority. Never dispatch production
+    # or provider writes merely to validate a candidate.
+    for args in (
+        ['pnpm','--dir','apps/zoebuild','exec','vitest','run','apps/zoebuild/src'],
+        ['pnpm','--dir','apps/zoebuild','typecheck'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','hosting-resource-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','cloudflare-edge-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','deployment-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-build-self-test'],
+    ):c.run(args)
+    print('AUTOMATIC_RELEASE_REGRESSION=PASS',flush=True)
+
+def automatic_source(c,n,state_dir):
+    branch=n.branch
+    need(c.git('branch','--show-current')==branch,'RELEASE_BRANCH_MISMATCH')
+    need(not c.paths('diff','--cached','--name-only','-z','HEAD','--'),'RELEASE_AUTO_STAGED_CHANGES')
+    local=c.git('rev-parse','HEAD');remote=remote_head(c,branch)
+    c.run(['git','fetch','--no-tags','origin','refs/heads/'+branch])
+    need(remote_head(c,branch)==remote,'RELEASE_AUTO_REMOTE_DRIFT')
+    need(SHA.fullmatch(local) and SHA.fullmatch(remote),'RELEASE_AUTO_BASE_FORMAT')
+    common=c.git('merge-base',local,remote)
+    if common==local and local!=remote:
+        # Only a clean, behind-only checkout can be advanced automatically.
+        need(not c.git('status','--porcelain'),'RELEASE_AUTO_BEHIND_DIRTY')
+        c.run(['git','merge','--ff-only',remote])
+        need(c.git('rev-parse','HEAD')==remote and not c.git('status','--porcelain'),'RELEASE_AUTO_FAST_FORWARD_DRIFT')
+        local=remote
+    commits=automatic_history(c,remote,local)
+    entries=automatic_entries(c,local)
+    # Snapshot both the already-committed history and the dirty-file bytes
+    # before tests. Re-sample after tests; no generated or concurrent change
+    # is silently included. A clean rerun can adopt the existing CI receipt.
+    raw=''.join(('DELETE '+v.base_digest if isinstance(v,DeletedFile) else v)+'  '+k+'\n' for k,v in sorted(entries.items())).encode()
+    scope={'schema':1,'branch':branch,'remote':remote,'local':local,'ahead':commits,
+           'manifest':raw.decode(),'manifest_sha256':sha(raw)}
+    source_id=sha(json.dumps(scope,sort_keys=True,separators=(',',':')).encode())
+    source_receipt=state_dir/('source-'+source_id+'.json')
+    print('AUTOMATIC_SOURCE_DISCOVERY='+json.dumps({'local':local,'remote':remote,'ahead':len(commits),'paths':sorted(entries),'sourceId':source_id},sort_keys=True),flush=True)
+    automatic_regression(c)
+    need(c.git('rev-parse','HEAD')==local and c.git('branch','--show-current')==branch and
+         remote_head(c,branch)==remote and automatic_entries(c,local)==entries and
+         not c.paths('diff','--cached','--name-only','-z','HEAD','--'),'RELEASE_AUTO_SOURCE_DRIFT')
+    atomic_receipt(source_receipt,scope)
+    revision=accepted_commit(c,local,branch,entries,n.message or 'chore(zoebuild): automated reviewed release') if entries else local
+    # The exact approved history and at most one newly verified source commit
+    # are the only allowed fast-forward push. Never force, rebase or reset.
+    need(automatic_history(c,remote,revision)==commits+([revision] if entries else []),'RELEASE_AUTO_APPROVED_HISTORY_DRIFT')
+    return revision,remote
+
 def build(c, n, state_dir, *, sleep=time.sleep):
     with_signer = getattr(n, 'with_signer', False)
     with_web = getattr(n, 'with_web', False)
     with_runner = getattr(n, 'with_runner', False)
     with_hosted_runtime = getattr(n, 'with_hosted_runtime', False)
     commit_only = getattr(n, 'commit_only', False)
+    auto = getattr(n, 'auto', False)
+    need(type(auto) is bool and (not auto or not n.manifest and not n.revision and not n.run_id and not commit_only),'RELEASE_AUTO_MODE')
     need(type(with_signer) is bool and type(with_web) is bool and type(with_runner) is bool and type(with_hosted_runtime) is bool and type(commit_only) is bool and
          (not commit_only or (n.manifest and not with_signer and not with_web and not with_runner and not with_hosted_runtime and not n.run_id)), 'RELEASE_BUILD_MODE')
     need(c.git('check-ref-format', '--branch', n.branch) == n.branch, 'RELEASE_INVALID_BRANCH')
@@ -266,7 +374,10 @@ def build(c, n, state_dir, *, sleep=time.sleep):
     need(not state_dir.is_symlink(), 'RELEASE_RECEIPT_DIRECTORY')
     with (state_dir/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if n.manifest:
+        auto_remote=None
+        if auto:
+            revision,auto_remote=automatic_source(c,n,state_dir)
+        elif n.manifest:
             need(remote_head(c, n.branch) == n.base, 'RELEASE_REMOTE_BASE_MISMATCH')
             entries = parse_manifest(Path(n.manifest).read_bytes(), n.manifest_sha)
             revision = accepted_commit(c, n.base, n.branch, entries, n.message)
@@ -275,6 +386,18 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         need(SHA.fullmatch(revision), 'RELEASE_REVISION_FORMAT')
         receipt = state_dir/(revision+'.json')
         prior = json.loads(receipt.read_text()) if receipt.exists() else None
+        if auto and not any((with_signer,with_web,with_runner,with_hosted_runtime)):
+            # The Git baseline is not the deployed baseline. Until a verified
+            # live component inventory is bound, conservatively build every
+            # candidate rather than infer that an older production image is
+            # current. Reuse the exact previously selected scope on resume.
+            if prior:
+                with_signer,with_web,with_runner,with_hosted_runtime=(
+                    prior.get(key,False) for key in ('with_signer','with_web','with_runner','with_hosted_runtime'))
+                need(all(type(x) is bool for x in (with_signer,with_web,with_runner,with_hosted_runtime)),'RELEASE_RECEIPT_BUILD_SCOPE')
+            else:with_signer=with_web=with_runner=with_hosted_runtime=True
+        if auto:
+            print('AUTOMATIC_BUILD_SCOPE='+json.dumps({'app':True,'signer':with_signer,'web':with_web,'runner':with_runner,'hostedRuntime':with_hosted_runtime},sort_keys=True),flush=True)
         if prior:
             need(not n.run_id or not prior.get('run_id') or n.run_id == prior['run_id'], 'RELEASE_RECEIPT_RUN_MISMATCH')
             need(prior['revision'] == revision and prior['branch'] == n.branch, 'RELEASE_RECEIPT_IDENTITY')
@@ -289,7 +412,8 @@ def build(c, n, state_dir, *, sleep=time.sleep):
                  and not c.git('status', '--porcelain'), 'RELEASE_COMMITTED_SOURCE_REQUIRED')
             old = remote_head(c, n.branch)
             if old != revision:
-                need(c.git('rev-parse', 'HEAD^') == old, 'RELEASE_PUSH_NOT_SINGLE_APPROVED_COMMIT')
+                if auto:need(old==auto_remote,'RELEASE_AUTO_REMOTE_DRIFT')
+                else:need(c.git('rev-parse', 'HEAD^') == old, 'RELEASE_PUSH_NOT_SINGLE_APPROVED_COMMIT')
                 c.run(['git', 'push', 'origin', revision+':refs/heads/'+n.branch])
                 need(remote_head(c, n.branch) == revision, 'RELEASE_PUSH_IDENTITY')
         if commit_only:
@@ -344,9 +468,10 @@ def build(c, n, state_dir, *, sleep=time.sleep):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--branch', required=True)
+    p.add_argument('--branch', default='main')
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest'); mode.add_argument('--revision')
+    mode.add_argument('--auto', action='store_true', help='discover ZoeBuild source, run all local regression gates and build approved fast-forward release')
     p.add_argument('--manifest-sha'); p.add_argument('--base'); p.add_argument('--message'); p.add_argument('--run-id')
     p.add_argument('--with-signer', action='store_true', help='also build ingress signer')
     p.add_argument('--with-web', action='store_true', help='also build shared Web at the same revision')
@@ -355,6 +480,7 @@ def main():
     p.add_argument('--commit-only', action='store_true', help='commit and push reviewed manifest without dispatching CI')
     n = p.parse_args()
     need((bool(n.manifest_sha) and bool(n.base) and bool(n.message) and not n.run_id) if n.manifest
+         else (n.branch=='main' and not any((n.manifest_sha,n.base,n.run_id,n.commit_only))) if n.auto
          else not any((n.manifest_sha, n.base, n.message)), 'RELEASE_ARGUMENT_SCOPE')
     if n.revision: need(SHA.fullmatch(n.revision), 'RELEASE_REVISION_FORMAT')
     if n.base: need(SHA.fullmatch(n.base), 'RELEASE_BASE_FORMAT')

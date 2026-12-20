@@ -38,6 +38,9 @@ class Fake(rb.Commands):
         self.hosted_digest='f'*64
         self.hosted_bad_step=False
         self.hosted_bad_job=False
+        self.auto_gate_failure=False
+        self.auto_gate_mutation=False
+        self.auto_fetch_drift=False
         self.hosted_skipped_job=None
         self.hosted_log='smoke\t2026-01-01T01:00:00Z REAL_NODE_IMAGE_SMOKE=PASS\nsmoke\t2026-01-01T01:00:01Z CUSTOM_DOMAIN_IMAGE_SMOKE=PASS\n'
 
@@ -45,6 +48,14 @@ class Fake(rb.Commands):
         self.calls.append(tuple(args))
         if args[:2] == ['git', 'ls-remote']:
             return (self.remote+'\trefs/heads/'+BRANCH+'\n').encode()
+        if args[:2] == ['git','fetch']:
+            if self.auto_fetch_drift:self.remote='b'*40
+            return None
+        if args[0] in ('pnpm','bash'):
+            if self.auto_gate_failure:raise RuntimeError('FIXTURE_GATE_FAILED')
+            if self.auto_gate_mutation:
+                (self.root/'apps/zoebuild/reviewed.ts').write_text('concurrent change')
+            return None
         if args[:2] == ['git', 'push']:
             self.pushes += 1
             self.remote = args[-1].split(':', 1)[0]
@@ -451,6 +462,107 @@ class Tests(unittest.TestCase):
         n=self.prepare();n.commit_only=True;n.with_hosted_runtime=True
         with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
         self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def auto_args(self, **kwargs):
+        n=self.args(**kwargs);n.revision=None;n.auto=True
+        return n
+
+    def auto_file(self, name='apps/zoebuild/reviewed.ts', value='const value = 1;\n'):
+        path=self.root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(value)
+        return path
+
+    def auto_commit(self,name,value='const value = 1;\n'):
+        self.auto_file(name,value);self.c.run(['git','add',name]);self.c.run(['git','commit','-qm','reviewed change']);return self.c.git('rev-parse','HEAD')
+
+    def test_auto_discovers_ahead_history_and_dirty_source(self):
+        first=self.auto_commit('zoe-infra/hosts/zoebuild/first.py')
+        second=self.auto_commit('zoe-infra/hosts/zoebuild/second.py')
+        self.auto_file()
+        n=self.auto_args(with_hosted_runtime=True)
+        self.build(n)
+        revision=self.c.git('rev-parse','HEAD')
+        self.assertEqual(self.c.git('rev-parse','HEAD^'),second)
+        self.assertEqual(self.c.remote,revision)
+        source=list(self.state.glob('source-*.json'))
+        self.assertEqual(len(source),1)
+        record=json.loads(source[0].read_text());self.assertEqual(record['ahead'],[first,second])
+        self.assertIn('apps/zoebuild/reviewed.ts',record['manifest'])
+        self.assertEqual(self.c.dispatches,1)
+        self.assertEqual(len([call for call in self.c.calls if call[0] in ('pnpm','bash')]),6)
+        self.build(self.auto_args(with_hosted_runtime=True))
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_auto_defaults_to_complete_candidate_scope_and_resumes_existing_scope(self):
+        self.build(self.auto_args())
+        self.assertTrue(all((self.c.with_signer,self.c.with_web,self.c.with_runner,self.c.with_hosted_runtime)))
+        self.assertEqual(self.c.dispatches,1)
+        self.build(self.auto_args())
+        self.assertEqual(self.c.dispatches,1)
+
+    def test_auto_resumes_previously_narrow_scope(self):
+        self.build(self.auto_args(with_hosted_runtime=True))
+        self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,1))
+        self.assertTrue(self.c.with_hosted_runtime)
+        self.assertFalse(self.c.with_runner)
+
+    def test_auto_failed_gate_preserves_dirty_source(self):
+        self.auto_file();self.c.auto_gate_failure=True
+        with self.assertRaisesRegex(RuntimeError,'FIXTURE_GATE_FAILED'):self.build(self.auto_args())
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_refuses_source_drift_during_gates(self):
+        self.auto_file();self.c.auto_gate_mutation=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_AUTO_SOURCE_DRIFT'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_denies_unknown_and_secret_paths(self):
+        path=self.auto_file('unreviewed.txt')
+        with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATH'):self.build(self.auto_args())
+        path.unlink()
+        self.auto_file('apps/zoebuild/.env.production')
+        with self.assertRaisesRegex(RuntimeError,'UNSAFE_PATH'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_denies_prior_unreviewed_commit(self):
+        self.auto_commit('unreviewed.txt')
+        with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATH'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_refuses_remote_drift(self):
+        self.c.auto_fetch_drift=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_AUTO_REMOTE_DRIFT'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_clean_behind_fast_forwards(self):
+        remote=self.auto_commit('apps/zoebuild/remote.ts');self.c.remote=remote
+        self.c.run(['git','reset','--hard',self.base]) # disposable fixture only
+        self.build(self.auto_args())
+        self.assertEqual(self.c.git('rev-parse','HEAD'),remote)
+        self.assertEqual(self.c.pushes,0)
+
+    def test_auto_dirty_behind_and_divergence_stop(self):
+        remote=self.auto_commit('apps/zoebuild/remote.ts');self.c.remote=remote
+        self.c.run(['git','reset','--hard',self.base]) # disposable fixture only
+        path=self.auto_file()
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_AUTO_BEHIND_DIRTY'):self.build(self.auto_args())
+        path.unlink()
+        self.auto_commit('apps/zoebuild/local.ts')
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_AUTO_DIVERGED_OR_BEHIND'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_staged_changes_are_not_silently_released(self):
+        self.auto_file();self.c.run(['git','add','apps/zoebuild/reviewed.ts'])
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_AUTO_STAGED_CHANGES'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_auto_deletion_retains_original_pin(self):
+        previous=self.auto_commit('apps/zoebuild/old.ts');self.c.remote=previous
+        (self.root/'apps/zoebuild/old.ts').unlink()
+        self.build(self.auto_args())
+        self.assertEqual(self.c.git('ls-tree','--name-only','HEAD','apps/zoebuild/old.ts'),'')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
 
     def test_multiple_runs_require_id(self):
         self.c.rows=[self.c.row(self.base),dict(self.c.row(self.base),databaseId=23456,url=f'https://github.com/{rb.REPO}/actions/runs/23456')]

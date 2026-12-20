@@ -1981,3 +1981,37 @@ package digest. Historical bound packages retain their original inventory for
 read-only diagnostics. Package inclusion alone does not authorize a runtime
 switch; a candidate image, plan review, coordinator fence and route proof are
 still required.
+
+
+### Automatic source discovery and candidate build
+
+`bash zoe-infra/hosts/zoebuild/deploy.sh release-build --auto` is an explicit
+operator authorization to release the discovered ZoeBuild source from local
+`main`. The existing release builder owns source discovery, full host-free
+regression, the immutable commit, an ordinary fast-forward push and the
+durable CI receipt. No externally prepared manifest or revision is required.
+
+The source scope includes tracked changes, new non-ignored source files and
+linear local commits not present on origin. Sensitive paths, unreviewed
+directories, symlinks, a dirty behind-only checkout, divergence, staged
+changes and pre/post-regression source drift block the release. A clean
+behind-only checkout may be fast-forwarded. Unknown CI dispatch outcomes
+retain the existing no-replay guard. The source snapshot and build receipt
+remain in the existing Git-private release receipt directory.
+
+Without explicit component flags, a new automatic build conservatively
+builds all five candidate images because Git HEAD is not evidence of what
+production is running. A clean resume inherits the exact prior receipt
+scope; existing explicit component flags can narrow a build when the
+operator has already reviewed the required component scope.
+
+For the reviewed application + hosted runtime repair use:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh release-build --auto --with-hosted-runtime
+```
+
+This mode does not perform stage/prepare/bind, open production admission,
+change Cloudflare or database state, or request production activation.
+The existing coordinator must prove the occupied runtime rollout and
+production component identities before automatic activation is enabled.
