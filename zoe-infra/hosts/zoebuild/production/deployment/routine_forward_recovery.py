@@ -5,7 +5,7 @@ authenticates the immutable bound routine, retains its journals, reuses its
 locks/contracts, and resumes only the exact gateway reuse-port interruption.
 The platform migration command is intentionally unreachable from this module.
 """
-import argparse,base64,fcntl,hashlib,importlib.util,io,json,os,pathlib,re,shlex,stat,sys,time,zipfile
+import argparse,contextlib,subprocess,tempfile,fcntl,hashlib,importlib.util,io,json,os,pathlib,re,shlex,stat,sys,time,zipfile
 
 P=pathlib.Path
 BASE=P('/var/lib/zoebuild-deploy')
@@ -423,19 +423,39 @@ def source_package(directory=None):
                 info=zipfile.ZipInfo(name,(1980,1,1,0,0,0));info.external_attr=0o600<<16;info.compress_type=method;archive.writestr(info,raw,compresslevel=9)
         return out.getvalue()
     raw=encode(zipfile.ZIP_DEFLATED)
-    # The transport remains bounded by the Linux per-argument limit. Use
-    # the standard-library ZIP LZMA decoder only when deflate cannot fit.
-    # Archive inventory, file digests and history gates remain unchanged.
-    if len(base64.b64encode(raw))+len(READONLY)+1024>=131072:raw=encode(zipfile.ZIP_LZMA)
+    need(len(raw)<=1048576,'FORWARD_RECOVERY_PACKAGE_SIZE')
     return raw
 
 
-UPLOAD=r'''import base64,hashlib,io,os,pathlib,re,stat,sys,tempfile,zipfile
-rid,pin,encoded=sys.argv[1:];P=pathlib.Path;need=lambda ok:ok or (_ for _ in ()).throw(RuntimeError('FORWARD_RECOVERY_INSTALL'))
+# Like the canonical stage and media transports, use a private operator-owned
+# SCP directory, then verify bounded bytes against the reviewed digest as root.
+# No package content enters the remote command line.
+READ_PACKAGE=r"""
+def read_package(path,pin):
+ import pwd
+ need(re.fullmatch(r'/tmp/zb-forward\.[A-Za-z0-9]{8}/package\.zip',path) and re.fullmatch('[a-f0-9]{64}',pin))
+ uid=pwd.getpwnam('deploy').pw_uid
+ directory=os.open(str(P(path).parent),os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+ try:
+  st=os.fstat(directory);need(st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o700)
+  fd=os.open('package.zip',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+  try:
+   st=os.fstat(fd);need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and 0<st.st_size<=1048576)
+   with os.fdopen(fd,'rb',closefd=False) as f:raw=f.read(1048577)
+   need(len(raw)==st.st_size and hashlib.sha256(raw).hexdigest()==pin)
+   return raw
+  finally:os.close(fd)
+ finally:os.close(directory)
+"""
+
+
+UPLOAD=r'''import hashlib,io,os,pathlib,re,stat,sys,tempfile,zipfile
+rid,pin,package=sys.argv[1:];P=pathlib.Path;need=lambda ok:ok or (_ for _ in ()).throw(RuntimeError('FORWARD_RECOVERY_INSTALL'))
 need(os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',pin));os.umask(0o077);d=P('/var/lib/zoebuild-deploy/runs')/rid;target=d/('routine-forward-code-'+pin)
 for p in (P('/var/lib/zoebuild-deploy'),P('/var/lib/zoebuild-deploy/runs'),d):
  s=p.lstat();need(p.resolve()==p and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o077)
-raw=base64.b64decode(encoded,validate=True);need(len(raw)<=1048576 and hashlib.sha256(raw).hexdigest()==pin)
+''' + READ_PACKAGE + r'''
+raw=read_package(package,pin)
 with zipfile.ZipFile(io.BytesIO(raw)) as z:
  names=tuple(sorted(z.namelist()));expected=('application_update_activation.py','forward_gateway_reconcile.py','production_gateway.py','renewal_coordinator.py','renewal_enrollment.py','renewal_gateway_transition.py','routine_forward_recovery.py');need(names==expected)
  if target.exists():
@@ -457,12 +477,13 @@ if not p.exists():print(json.dumps({'status':'not-installed','role':role,'system
 s=p.lstat();assert os.geteuid()==0 and re.fullmatch('[a-f0-9]{64}',rid) and re.fullmatch('[a-f0-9]{64}',original) and re.fullmatch('[a-f0-9]{64}',pin) and role in ('infra','web') and stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode&0o077
 os.execv('/usr/bin/python3',['/usr/bin/python3','-I','-B',str(p),rid,original,pin,role,'status'])'''
 
-READONLY=r'''import base64,hashlib,io,json,os,pathlib,re,stat,sys,types,zipfile
-rid,original,pin,role,encoded=sys.argv[1:6];extra=sys.argv[6:];P=pathlib.Path;need=lambda ok:ok or (_ for _ in ()).throw(RuntimeError('FORWARD_RECOVERY_READONLY_PREFLIGHT'))
+READONLY=r'''import hashlib,io,json,os,pathlib,re,stat,sys,types,zipfile
+rid,original,pin,role,package=sys.argv[1:6];extra=sys.argv[6:];P=pathlib.Path;need=lambda ok:ok or (_ for _ in ()).throw(RuntimeError('FORWARD_RECOVERY_READONLY_PREFLIGHT'))
 need(os.geteuid()==0 and role in ('infra','web') and all(re.fullmatch('[a-f0-9]{64}',x) for x in (rid,original,pin)));d=P('/var/lib/zoebuild-deploy/runs')/rid;code=d/('routine-code-'+original)
 for p in (P('/var/lib/zoebuild-deploy'),P('/var/lib/zoebuild-deploy/runs'),d,code):
  s=p.lstat();need(p.resolve()==p and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o077)
-raw=base64.b64decode(encoded,validate=True);need(len(raw)<=1048576 and hashlib.sha256(raw).hexdigest()==pin)
+''' + READ_PACKAGE + r'''
+raw=read_package(package,pin)
 oldraw=(code/'package.zip').read_bytes();need(len(oldraw)<=2097152 and hashlib.sha256(oldraw).hexdigest()==original)
 with zipfile.ZipFile(io.BytesIO(oldraw)) as oldz:
  ns=oldz.namelist();need(len(ns)==len(set(ns)) and all(re.fullmatch('[a-zA-Z0-9_.-]+',n) for n in ns) and set(x.name for x in code.iterdir())==set(ns)|{'package.zip'})
@@ -487,9 +508,33 @@ def remote_status(deploy,m,role,run_id,original,pin):
     raw=deploy.ssh(m,role,cmd,True,capture=True);value=json.loads(raw.strip().splitlines()[-1]);need(value.get('role')==role,'FORWARD_RECOVERY_REMOTE_STATUS');return value
 
 
-def remote_preflight(deploy,m,role,run_id,original,pin,encoded):
-    cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(READONLY)+' '+' '.join(shlex.quote(x) for x in (run_id,original,pin,role,encoded))
-    raw=deploy.ssh(m,role,cmd,True,capture=True,timeout=240);value=json.loads(raw.strip().splitlines()[-1]);need(value=={**value,'role':role,'status':'pass','migration_replayed':False} and type(value.get('events')) is int and HEX.fullmatch(value.get('original_journal_sha256','')),'FORWARD_RECOVERY_READONLY_PREFLIGHT');return value
+@contextlib.contextmanager
+def staged_package(deploy,m,role,raw):
+    need(0<len(raw)<=1048576,'FORWARD_RECOVERY_PACKAGE_SIZE')
+    remote=deploy.ssh(m,role,'umask 077; mktemp -d /tmp/zb-forward.XXXXXXXX',False)
+    need(re.fullmatch(r'/tmp/zb-forward\.[A-Za-z0-9]{8}',remote),'FORWARD_RECOVERY_REMOTE_STAGING')
+    target=remote+'/package.zip'
+    try:
+        with tempfile.TemporaryDirectory(prefix='zb-forward-transfer-') as tmp:
+            p=P(tmp)/'package.zip';fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,'wb') as f:f.write(raw)
+            subprocess.run(['scp','-p',*deploy.SSH_OPTIONS,str(p),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
+        yield target
+    finally:
+        deploy.ssh(m,role,'rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
+
+
+def package_command(source,args):
+    cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(source)+' '+' '.join(shlex.quote(x) for x in args)
+    need(len(cmd.encode())<16384,'FORWARD_RECOVERY_SSH_COMMAND_SIZE')
+    return cmd
+
+
+def remote_preflight(deploy,m,role,run_id,original,pin,raw):
+    with staged_package(deploy,m,role,raw) as path:
+        cmd=package_command(READONLY,(run_id,original,pin,role,path))
+        result=deploy.ssh(m,role,cmd,True,capture=True,timeout=240)
+    value=json.loads(result.strip().splitlines()[-1]);need(value=={**value,'role':role,'status':'pass','migration_replayed':False} and type(value.get('events')) is int and HEX.fullmatch(value.get('original_journal_sha256','')),'FORWARD_RECOVERY_READONLY_PREFLIGHT');return value
 
 
 def wait_role(deploy,m,role,run_id,original,pin,timeout=3700):
@@ -512,21 +557,21 @@ def local_main(argv):
     need(n.manifest is not None and isinstance(n.run_id,str) and HEX.fullmatch(n.run_id) and isinstance(n.coordinator_sha,str) and HEX.fullmatch(n.coordinator_sha),'FORWARD_RECOVERY_LOCAL_SCOPE')
     authorized=n.confirm_forward_recovery and n.confirm_maintenance and n.accept_no_auto_rollback
     need(authorized==(n.action=='recover'),'FORWARD_RECOVERY_EXPLICIT_AUTHORIZATION_REQUIRED')
-    import deploy;manifest=deploy.manifest(n.manifest.resolve());raw=source_package();pin=sha(raw);need((n.action=='recover' and n.expected_package_sha==pin) or (n.action!='recover' and n.expected_package_sha is None),'FORWARD_RECOVERY_APPROVED_PACKAGE_PIN');need(len(base64.b64encode(raw))+len(READONLY)+1024<131072,'FORWARD_RECOVERY_SSH_PAYLOAD_SIZE');print('FORWARD_RECOVERY_TOOL_SHA256='+pin,flush=True);print('ORIGINAL_COORDINATOR_SHA256='+n.coordinator_sha,flush=True)
+    import deploy;manifest=deploy.manifest(n.manifest.resolve());raw=source_package();pin=sha(raw);need((n.action=='recover' and n.expected_package_sha==pin) or (n.action!='recover' and n.expected_package_sha is None),'FORWARD_RECOVERY_APPROVED_PACKAGE_PIN');need(0<len(raw)<=1048576,'FORWARD_RECOVERY_PACKAGE_SIZE');print('FORWARD_RECOVERY_TOOL_SHA256='+pin,flush=True);print('ORIGINAL_COORDINATOR_SHA256='+n.coordinator_sha,flush=True)
     if n.action=='quiesce':
-        encoded=base64.b64encode(raw).decode()
-        cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(READONLY)+' '+' '.join(shlex.quote(x) for x in (n.run_id,n.coordinator_sha,pin,'infra',encoded,'quiesce',n.attempt_sha))
-        deploy.ssh(manifest,'infra',cmd,True,timeout=240)
+        with staged_package(deploy,manifest,'infra',raw) as path:
+            cmd=package_command(READONLY,(n.run_id,n.coordinator_sha,pin,'infra',path,'quiesce',n.attempt_sha))
+            deploy.ssh(manifest,'infra',cmd,True,timeout=240)
         return
     if n.action=='preflight':
-        encoded=base64.b64encode(raw).decode()
-        for role in ('infra','web'):print('FORWARD_RECOVERY_PREFLIGHT_'+role.upper()+'='+json.dumps(remote_preflight(deploy,manifest,role,n.run_id,n.coordinator_sha,pin,encoded),sort_keys=True),flush=True)
+        for role in ('infra','web'):print('FORWARD_RECOVERY_PREFLIGHT_'+role.upper()+'='+json.dumps(remote_preflight(deploy,manifest,role,n.run_id,n.coordinator_sha,pin,raw),sort_keys=True),flush=True)
         print('PRODUCTION_MUTATED=NO FORWARD_RECOVERY_PREFLIGHT=PASS',flush=True);return
     if n.action=='status':
         for role in ('infra','web'):print('FORWARD_RECOVERY_STATUS_'+role.upper()+'='+json.dumps(remote_status(deploy,manifest,role,n.run_id,n.coordinator_sha,pin),sort_keys=True),flush=True)
         print('PRODUCTION_MUTATED=NO',flush=True);return
-    encoded=base64.b64encode(raw).decode();install='sudo /usr/bin/python3 -I -B -c '+shlex.quote(UPLOAD)+' '+' '.join(shlex.quote(x) for x in (n.run_id,pin,encoded))
-    for role in ('infra','web'):deploy.ssh(manifest,role,install)
+    for role in ('infra','web'):
+        with staged_package(deploy,manifest,role,raw) as path:
+            deploy.ssh(manifest,role,package_command(UPLOAD,(n.run_id,pin,path)))
     for role in ('infra','web'):
         value=remote_status(deploy,manifest,role,n.run_id,n.coordinator_sha,pin)
         if value['status']=='new':
@@ -538,12 +583,63 @@ def local_main(argv):
     print('FORWARD_RECOVERY_TECHNICAL_ACTIVATION=PASS',flush=True)
 
 
+def transport_selftest(raw):
+    from unittest.mock import patch
+    import types
+    calls=[];remote='/tmp/zb-forward.ABCDef12';target=remote+'/package.zip'
+    def ssh(m,role,cmd,tty=True,**kw):
+        calls.append(cmd)
+        if cmd.startswith('umask'):return remote
+        if cmd.startswith('rm -f'):return ''
+        raise AssertionError('unexpected remote operation')
+    deploy=types.SimpleNamespace(ssh=ssh,SSH_OPTIONS=['-o','StrictHostKeyChecking=yes'])
+    m={'HOSTS':{'web':['192.0.2.1','fixture']}}
+    payload=raw+b'X'*200000
+    def copy(args,**kw):
+        assert args[:2]==['scp','-p'] and args[-1]=='deploy@192.0.2.1:'+target
+        assert P(args[-2]).read_bytes()==payload and stat.S_IMODE(P(args[-2]).stat().st_mode)==0o600
+    with patch.object(subprocess,'run',side_effect=copy):
+        with staged_package(deploy,m,'web',payload) as path:
+            assert path==target
+            for source,args in ((UPLOAD,('a'*64,'b'*64,path)),(READONLY,('a'*64,'b'*64,'c'*64,'web',path)),(READONLY,('a'*64,'b'*64,'c'*64,'infra',path,'quiesce','d'*64))):
+                cmd=package_command(source,args);assert len(cmd.encode())<16384 and shlex.split(cmd)[-len(args):]==list(args)
+        assert len(calls)==2 and calls[-1]=='rm -f -- '+target+'; rmdir -- '+remote
+    with patch.object(subprocess,'run',side_effect=subprocess.CalledProcessError(1,['scp'])):
+        try:
+            with staged_package(deploy,m,'web',payload):raise AssertionError('failed transfer yielded package')
+        except subprocess.CalledProcessError:pass
+        else:raise AssertionError('failed transfer accepted')
+        assert len(calls)==4 and calls[-1].startswith('rm -f')
+    # Execute the same bounded file reader used in the remote bootstrap.
+    # Mock only the deploy-account uid; all file opens, modes and digests
+    # are real, including the symlink and wrong-pin denials.
+    import pwd
+    namespace={'P':P,'os':os,'re':re,'stat':stat,'hashlib':hashlib,'need':lambda ok:need(ok,'FIXTURE_PACKAGE_REJECTED')}
+    exec(READ_PACKAGE,namespace);reader=namespace['read_package']
+    directory='/tmp/zb-forward.'+os.urandom(4).hex();os.mkdir(directory,0o700)
+    try:
+        file=P(directory)/'package.zip';file.write_bytes(raw);file.chmod(0o600)
+        with patch.object(pwd,'getpwnam',return_value=types.SimpleNamespace(pw_uid=os.getuid())):
+            assert reader(str(file),sha(raw))==raw
+            def reject(pin):
+                try:reader(str(file),pin)
+                except (RuntimeError,OSError):return
+                raise AssertionError('invalid package accepted')
+            reject('0'*64)
+            file.chmod(0o644);reject(sha(raw));file.chmod(0o600)
+            file.unlink();file.symlink_to('/dev/null');reject(sha(raw))
+    finally:
+        import shutil
+        shutil.rmtree(directory)
+    print('FORWARD_RECOVERY_SCP_TRANSPORT_SELF_TEST=PASS (oversized argv payload, bounded command, private file, cleanup and failed transfer; no host access)')
+
+
 def selftest():
     import copy,tempfile
     import forward_gateway_reconcile as reconcile
     raw=source_package();need(raw==source_package() and sha(raw)==sha(source_package()),'FORWARD_RECOVERY_PACKAGE_NONDETERMINISTIC')
     with zipfile.ZipFile(io.BytesIO(raw)) as z:need(tuple(sorted(z.namelist()))==FILES and all(z.read(n) for n in FILES) and sha(z.read('production_gateway.py'))==reconcile.CORRECTED_GATEWAY_SHA,'FORWARD_RECOVERY_PACKAGE_SELF_TEST')
-    need(len(base64.b64encode(raw))+len(READONLY)+1024<131072,'FORWARD_RECOVERY_SSH_PAYLOAD_SIZE')
+    transport_selftest(raw)
     compile(UPLOAD,'forward-upload','exec');compile(STATUS,'forward-status','exec');compile(READONLY,'forward-readonly','exec')
     ident='a'*64;policy={'Name':'unless-stopped','MaximumRetryCount':0};runner={'id':ident};doc={'component_selected':False,'baseline':{'zoebuild-runner-runner-1':runner},'evidence':{}}
     infra={'schema':1,'role':'infra','status':'blocked','prior':'fenced','phase':'replace','error':'GATEWAY_REUSEPORT_SELECTOR_UNAVAILABLE','renewal_handoff':{'phase':'independent-proved'},'events':[{'event':name,'details':({} if i>2 else ({'id':ident,'path':'/var/lib/zoebuild-deploy/runner-admission','marker':{'gid':0,'uid':0,'mode':0o444}} if i==0 else {'id':ident,'path':'/var/lib/zoebuild-deploy/runner-admission'} if i==1 else {'id':ident,'zero_samples':3}))} for i,name in enumerate(INFRA_EVENTS)]}

@@ -299,7 +299,7 @@ def pages_worker_host_ready():
 def media_mounts(service,policy=None):
     return pages_worker_mounts(service,policy)+[media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -307,10 +307,15 @@ def runtime_policy(value):
         elif k=='shared_web':shared_web_policy(v)
         elif k=='hosted_renewal':renewal_handoff_policy(v)
         elif k=='preview_budget':preview_budget_policy(v)
+        elif k=='cloudflare_pages_preview':
+            need(isinstance(v,dict) and set(v)=={'account_id','max_projects'} and v['account_id']=='2fc9ab68e709b1df1979a185b8f49040' and type(v['max_projects']) is int and 1<=v['max_projects']<=100,'CLOUDFLARE_PAGES_PREVIEW_POLICY')
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
     need('shared_web' not in value or 'ingress_signer_image' in value,'SHARED_WEB_REQUIRES_INGRESS_FENCE')
     if 'cloudflare_preview_signer' in value:need(value['cloudflare_preview_signer'] is True and ('ingress_signer_image' in value or 'retained_ingress_signer_image' in value),'CLOUDFLARE_PREVIEW_SIGNER_POLICY_SCOPE')
     if 'cloudflare_pages_worker' in value:need(value['cloudflare_pages_worker'] is True and value.get('cloudflare_preview_signer') is True,'CLOUDFLARE_PAGES_WORKER_POLICY_SCOPE')
+    if 'cloudflare_pages_preview' in value:
+        need(value.get('cloudflare_pages_worker') is True and value.get('cloudflare_preview_signer') is True and 'retained_ingress_signer_image' in value,'CLOUDFLARE_PAGES_CUTOVER_REQUIRES_RETAINED_SIGNER')
+    if 'cloudflare_pages_runner' in value:need(value['cloudflare_pages_runner'] is True and 'cloudflare_pages_preview' in value,'CLOUDFLARE_PAGES_RUNNER_REQUIRES_PAGES_POLICY')
     if 'ingress_maintenance_progress' in value:need(value['ingress_maintenance_progress'] is True and 'ingress_signer_image' in value,'INGRESS_PROGRESS_POLICY_SCOPE')
     if 'retained_ingress_signer_image' in value:
         need('ingress_signer_image' not in value and 'shared_web' not in value and 'hosted_renewal' in value and (value['hosted_renewal'].get('paired_domains') is True or value['hosted_renewal'].get('refresh_service') is True),'RETAINED_INGRESS_POLICY_SCOPE')
@@ -441,13 +446,25 @@ def check_preview_budget_inputs(env,policy):
     # ceiling still independently counts other code sessions.
     need(positive('RUNNER_BUILD_MEMORY_LIMIT_MB','384')==PREVIEW_SCALE_MEMORY_PER_SLOT_MIB and positive('RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB','384')==PREVIEW_SCALE_MEMORY_PER_SLOT_MIB and positive('RUNNER_BUILD_CPU_QUOTA','100000')==100000 and positive('RUNNER_MAX_CONCURRENT_GLOBAL')==resources['global_limit'] and positive('RUNNER_MAX_CONCURRENT_PER_ACTOR')==resources['owner_limit'],'UPDATE_PREVIEW_BUDGET_INPUT_DRIFT')
 
+def preview_runner_environment(policy):
+    env=preview_budget_environment(policy)
+    if (policy or {}).get('cloudflare_pages_runner') is True:
+        env['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='pages.dev'
+    return env
+
+def verify_preview_runner_live(row,policy):
+    verify_preview_budget_live(row,policy)
+    expected=preview_runner_environment(policy)
+    actual=row.get('Config',{}).get('Env',[])
+    need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in expected.items()),'UPDATE_RUNNER_PREVIEW_ENVIRONMENT_DRIFT')
+
 def preview_runner_overlay(ref,policy):
-    doc=overlay('runner',ref);env=preview_budget_environment(policy)
+    doc=overlay('runner',ref);env=preview_runner_environment(policy)
     if env:doc['services']['runner']['environment']=env
     return doc
 
 def check_preview_runner_overlay(base,actual,ref,policy):
-    wanted=copy.deepcopy(base);s=wanted['services']['runner'];env=preview_budget_environment(policy)
+    wanted=copy.deepcopy(base);s=wanted['services']['runner'];env=preview_runner_environment(policy)
     s.update(image=ref,pull_policy='never',environment={**s.get('environment',{}),**env})
     check_preview_budget_inputs(s['environment'],policy)
     need(wanted==actual,'UPDATE_PREVIEW_BUDGET_UNRELATED_CONFIGURATION')
@@ -474,15 +491,20 @@ def check_preview_budget_headroom(policy,meminfo=None,cpu_count=None):
 def runtime_environment(policy,service):
     if policy is None:return {}
     runtime_policy(policy)
-    if service=='runner':return preview_budget_environment(policy)
-    if service not in GEMINI_SERVICES:return {}
+    if service=='runner':return preview_runner_environment(policy)
+    pages=(policy or {}).get('cloudflare_pages_preview')
+    preview_env={}
+    if pages and service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+        preview_env={'ZOEBUILD_PREVIEW_ORIGIN_PROVIDER':'cloudflare-pages','ZOEBUILD_APPLICATION_PREVIEW_ORIGIN':'https://pages.dev','ZOEBUILD_PAGES_ACCOUNT_ID':pages['account_id'],'ZOEBUILD_PAGES_MAX_PROJECTS':str(pages['max_projects'])}
+    if service not in GEMINI_SERVICES:return preview_env
     names={'fly_max_gateways':'ZOEBUILD_FLY_MAX_GATEWAYS','multipart_customer_upload':'ZOEBUILD_MULTIPART_CUSTOMER_UPLOAD','managed_replacement':'ZOEBUILD_MANAGED_REPLACEMENT','runtime_dependency_export':'ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT','project_thumbnails':'ZOEBUILD_PROJECT_THUMBNAILS_ENABLED','retained_storage_admission':'ZOEBUILD_RETAINED_STORAGE_ADMISSION','custom_domains':'ZOEBUILD_CUSTOM_DOMAINS_ENABLED','live_web_search':'ZOEBUILD_LIVE_WEB_SEARCH'}
     # The server thumbnail gate compares against the literal string 'true'.
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
+    result.update(preview_env)
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
     if (policy.get('hosted_renewal') or {}).get('refresh_service') is True and not (policy.get('hosted_renewal') or {}).get('paired_domains'):result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
@@ -973,7 +995,7 @@ def service_plan(c,m,name,work,media=False,policy=None):
             ingress_enrollment(service,row)
             if ingress_progress_requested(policy):ingress_progress_host_ready()
             if preview_edge_requested(policy):preview_edge_host_ready()
-        with_preview_budget=target=='runner' and mode=='candidate' and bool(preview_budget_environment(policy))
+        with_preview_budget=target=='runner' and mode=='candidate' and bool(preview_runner_environment(policy))
         doc=ingress_overlay(im,policy) if gated else media_overlay(target,im,policy) if with_media else preview_runner_overlay(im,policy) if with_preview_budget else overlay(target,im);p=work/(name+'-'+mode+'.json');p.write_bytes(canonical(doc)+b'\n');os.chmod(p,0o600)
         resolved=compose_json(c,cmd+['-f',str(p)])
         if gated:check_ingress_overlay(before,resolved,im,policy)
@@ -1376,6 +1398,25 @@ def runtime_policy_selftest():
     assert runtime_policy(refresh)==refresh and retained_ingress_ref(refresh)==signer
     paired_refresh={**retention,'hosted_renewal':{**renewal,'refresh_service':True}}
     assert runtime_policy(paired_refresh)==paired_refresh and retained_ingress_ref(paired_refresh)==signer
+    pages={**paired_refresh,'cloudflare_preview_signer':True,'cloudflare_pages_worker':True,'cloudflare_pages_preview':{'account_id':'2fc9ab68e709b1df1979a185b8f49040','max_projects':90}}
+    assert runtime_policy(pages)==pages
+    expected_pages={'ZOEBUILD_PREVIEW_ORIGIN_PROVIDER':'cloudflare-pages','ZOEBUILD_APPLICATION_PREVIEW_ORIGIN':'https://pages.dev','ZOEBUILD_PAGES_ACCOUNT_ID':'2fc9ab68e709b1df1979a185b8f49040','ZOEBUILD_PAGES_MAX_PROJECTS':'90'}
+    for service in ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'):
+        env=runtime_environment(pages,service)
+        assert all(env[k]==v for k,v in expected_pages.items())
+        assert not any(k.endswith('TOKEN') or k.endswith('SECRET') for k in env)
+    assert runtime_environment(pages,'runner')=={} and runtime_environment(pages,'zoebuild-ingress-signer')=={}
+    pages_runner={**pages,'cloudflare_pages_runner':True}
+    expected_runner={'ZOEBUILD_APPLICATION_PREVIEW_DOMAIN':'pages.dev'}
+    assert runtime_environment(pages_runner,'runner')==expected_runner
+    assert runtime_environment(pages_runner,'zoebuild')==runtime_environment(pages,'zoebuild')
+    reject(lambda:runtime_policy({'cloudflare_pages_runner':True}))
+    reject(lambda:runtime_policy({**pages,'cloudflare_pages_runner':False}))
+    verify_preview_runner_live({'Config':{'Env':['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN=pages.dev']}},pages_runner)
+    for env in ([],['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN=fly.dev'],['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN=pages.dev']*2):
+        reject(lambda:verify_preview_runner_live({'Config':{'Env':env}},pages_runner))
+    for bad in ({**pages,'cloudflare_pages_worker':False},{**pages,'cloudflare_pages_preview':{**pages['cloudflare_pages_preview'],'max_projects':101}},{**pages,'cloudflare_pages_preview':{**pages['cloudflare_pages_preview'],'account_id':'0'*32}},{**{k:v for k,v in pages.items() if k!='retained_ingress_signer_image'},'ingress_signer_image':signer}):
+        reject(lambda:runtime_policy(bad))
     assert runtime_environment(paired_refresh,'zoebuild')['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1' and 'ZOEBUILD_HOSTED_BRANDING_ENABLED' not in runtime_environment(paired_refresh,'zoebuild')
     import renewal_coordinator as coordinator
     pins={k:v for k,v in renewal.items() if k not in ('paired_domains','retained_gateway_sha256')}

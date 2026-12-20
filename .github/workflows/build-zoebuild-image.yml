@@ -32,6 +32,12 @@ on:
         default: false
         required: false
 
+      include_hosted_runtime:
+        description: "Also build and real-image smoke-test the hosted application runtime"
+        type: boolean
+        default: false
+        required: false
+
       runner_only:
         description: "Rebuild only Runner; reuse application, signer and hosted runtime"
         type: boolean
@@ -55,6 +61,7 @@ jobs:
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
           INCLUDE_WEB: ${{ inputs.include_web }}
           INCLUDE_RUNNER: ${{ inputs.include_runner }}
+          INCLUDE_HOSTED_RUNTIME: ${{ inputs.include_hosted_runtime }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -64,6 +71,10 @@ jobs:
           fi
           if [[ "$INCLUDE_RUNNER" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
             echo "::error::include_runner requires application_only and excludes runner_only"
+            exit 1
+          fi
+          if [[ "$INCLUDE_HOSTED_RUNTIME" == true && ( "$APPLICATION_ONLY" != true || "$RUNNER_ONLY" == true ) ]]; then
+            echo "::error::include_hosted_runtime requires application_only and excludes runner_only"
             exit 1
           fi
           if [[ "$APPLICATION_ONLY" == true && "$RUNNER_ONLY" == true ]]; then
@@ -159,6 +170,7 @@ jobs:
           INCLUDE_SIGNER: ${{ inputs.include_signer }}
           INCLUDE_WEB: ${{ inputs.include_web }}
           INCLUDE_RUNNER: ${{ inputs.include_runner }}
+          INCLUDE_HOSTED_RUNTIME: ${{ inputs.include_hosted_runtime }}
         run: |
           set -euo pipefail
           [[ "$APP_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -168,13 +180,18 @@ jobs:
             printf 'Shared Web: %s\n' "$WEB_DIGEST" >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$APPLICATION_ONLY" == true && "$INCLUDE_SIGNER" != true ]]; then
-            printf 'ZoeBuild signer and hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'ZoeBuild signer reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
           else
             [[ "$SIGNER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
             printf 'Signer: %s\n' "$SIGNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
             if [[ "$APPLICATION_ONLY" == true ]]; then
-              printf 'Application and signer build: hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
+              printf 'Application and signer build\n' >> "$GITHUB_STEP_SUMMARY"
             fi
+          fi
+          if [[ "$INCLUDE_HOSTED_RUNTIME" == true ]]; then
+            printf 'Hosted runtime selected for reusable tested build job\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Hosted runtime reused (not built)\n' >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "$APPLICATION_ONLY" == true ]]; then
             if [[ "$INCLUDE_RUNNER" == true ]]; then
@@ -238,3 +255,9 @@ jobs:
           RUNNER_DIGEST="$(docker buildx imagetools inspect "$IMAGE" | awk '/^Digest:/ {print $2}')"
           [[ "$RUNNER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'Source: %s\nRunner: %s\nLinux disk accounting: 11/11 PASS\n' "$GITHUB_SHA" "$RUNNER_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+
+  hosted-runtime:
+    needs: selection
+    if: ${{ inputs.include_hosted_runtime && !inputs.runner_only && github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/zoebuild-hosted-runtime.yml

@@ -35,8 +35,8 @@ def project_services(manifest):
 # Mirror the current native Fly admission prerequisites, without returning
 # tokens, encryption keys, organization identifiers, or provider URLs.
 FLY_PATTERNS = {
-    'ZOEBUILD_PREVIEW_ORIGIN_PROVIDER': r'fly',
-    'ZOEBUILD_APPLICATION_PREVIEW_ORIGIN': r'https://fly[.]dev',
+    'ZOEBUILD_PREVIEW_ORIGIN_PROVIDER': r'(?:fly|cloudflare-pages)',
+    'ZOEBUILD_APPLICATION_PREVIEW_ORIGIN': r'https://(?:fly|pages)[.]dev',
     'ZOEBUILD_FLY_ORGANIZATION_ID': r'[1-9][0-9]{0,15}',
     'ZOEBUILD_FLY_ORGANIZATION': r'[a-z0-9][a-z0-9-]{0,62}',
     'ZOEBUILD_FLY_GATEWAY_IMAGE': r'registry[.]fly[.]io/[a-z0-9][a-z0-9-]{0,62}@sha256:[a-f0-9]{64}',
@@ -70,6 +70,11 @@ def fly_configuration(raw_env):
             if valid: value = base64.b64encode(decoded).decode('ascii')
         statuses[key] = 'valid-format' if valid else 'invalid'
         if valid: values[key] = value
+    provider=values.get('ZOEBUILD_PREVIEW_ORIGIN_PROVIDER')
+    origin=values.get('ZOEBUILD_APPLICATION_PREVIEW_ORIGIN')
+    if provider and origin and origin!={'fly':'https://fly.dev','cloudflare-pages':'https://pages.dev'}[provider]:
+        for key in ('ZOEBUILD_PREVIEW_ORIGIN_PROVIDER','ZOEBUILD_APPLICATION_PREVIEW_ORIGIN'):
+            statuses[key]='invalid';values.pop(key,None)
     capacity = values.get('ZOEBUILD_FLY_MAX_GATEWAYS')
     return statuses, values, int(capacity) if capacity is not None else None
 
@@ -118,7 +123,14 @@ def snapshot(name, project, service, get):
         ('ZOEBUILD_HOSTED_FENCED_PRODUCTION','1','0'),
         ('ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY','1','0'))}
     fly_status, fly_values, capacity = fly_configuration(raw_env)
-    return ({'service':name, 'container_id':cid, 'image_id':iid, 'revision':revision, 'repo_digests':refs, 'confirmed_image':selected, 'running':state['Running'], 'health':health, 'feature_switches':flags, 'fly_configuration':fly_status, 'fly_capacity':capacity}, state['StartedAt'], fly_values)
+    provider=fly_values.get('ZOEBUILD_PREVIEW_ORIGIN_PROVIDER')
+    expected_origin={'fly':'https://fly.dev','cloudflare-pages':'https://pages.dev'}.get(provider)
+    provider=provider if expected_origin and fly_values.get('ZOEBUILD_APPLICATION_PREVIEW_ORIGIN')==expected_origin else None
+    pages={}
+    for key,pattern in (('ZOEBUILD_PAGES_ACCOUNT_ID',r'[a-f0-9]{32}'),('ZOEBUILD_PAGES_MAX_PROJECTS',r'(?:[1-9]|[1-9][0-9]|100)')):
+        matches=[v[len(key)+1:] for v in raw_env if isinstance(v,str) and v.startswith(key+'=')]
+        pages[key]='missing' if not matches or matches==[''] else 'valid-format' if len(matches)==1 and re.fullmatch(pattern,matches[0]) else 'invalid'
+    return ({'service':name, 'container_id':cid, 'image_id':iid, 'revision':revision, 'repo_digests':refs, 'confirmed_image':selected, 'running':state['Running'], 'health':health, 'feature_switches':flags, 'fly_configuration':fly_status, 'fly_capacity':capacity, 'preview_provider':provider, 'pages_configuration':pages}, state['StartedAt'], fly_values)
 
 
 def collect(services, get=inspect):
@@ -173,6 +185,13 @@ def selftest():
     assert r['fly_capacity']==7 and r['fly_configuration']['ZOEBUILD_FLY_READ_TOKEN']=='valid-format'
     assert r['fly_configuration_parity']['vault_key_all_application_services']=='match'
     assert 'DO_NOT_PRINT' not in json.dumps(r) and key not in json.dumps(r)
+    pages_env=['ZOEBUILD_PREVIEW_ORIGIN_PROVIDER=cloudflare-pages','ZOEBUILD_APPLICATION_PREVIEW_ORIGIN=https://pages.dev','ZOEBUILD_PAGES_ACCOUNT_ID='+'a1'*16,'ZOEBUILD_PAGES_MAX_PROJECTS=90']
+    assert fly_configuration(pages_env)[0]['ZOEBUILD_PREVIEW_ORIGIN_PROVIDER']=='valid-format'
+    assert fly_configuration(['ZOEBUILD_PREVIEW_ORIGIN_PROVIDER=cloudflare-pages','ZOEBUILD_APPLICATION_PREVIEW_ORIGIN=https://fly.dev'])[0]['ZOEBUILD_PREVIEW_ORIGIN_PROVIDER']=='invalid'
+    containers[NAMES[0]]['Config']['Env'] += pages_env
+    p=collect(services,get)[0][0]
+    assert p['preview_provider']=='cloudflare-pages' and all(v=='valid-format' for v in p['pages_configuration'].values()) and 'a1'*16 not in json.dumps(p)
+    del containers[NAMES[0]]['Config']['Env'][-len(pages_env):]
     assert fly_configuration(['ZOEBUILD_FLY_MAX_GATEWAYS=9007199254740992'])[0]['ZOEBUILD_FLY_MAX_GATEWAYS']=='invalid'
     assert fly_configuration(['ZOEBUILD_FLY_MAX_GATEWAYS=1','ZOEBUILD_FLY_MAX_GATEWAYS=2'])[0]['ZOEBUILD_FLY_MAX_GATEWAYS']=='invalid'
     assert fly_configuration(['ZOEBUILD_SECRET_MASTER_KEY_B64=AAAA'])[0]['ZOEBUILD_SECRET_MASTER_KEY_B64']=='invalid'

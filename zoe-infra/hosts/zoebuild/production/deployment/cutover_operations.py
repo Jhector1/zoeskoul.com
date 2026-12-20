@@ -58,7 +58,7 @@ def has_media(svc,mode,plan):
 def verify_runtime_env(row,svc,mode,plan):
     if shared_web_selected(svc,mode,plan):activation.verify_shared_web_runtime(row,activation.shared_web_settings(planned_policy(plan)))
     env=activation.runtime_environment(planned_policy(plan),svc['service']) if mode=='candidate' else {}
-    if mode=='candidate' and svc['name']==admission.NAME:activation.verify_preview_budget_live(row,planned_policy(plan))
+    if mode=='candidate' and svc['name']==admission.NAME:activation.verify_preview_runner_live(row,planned_policy(plan))
     if gated_ingress(svc,mode,plan) and activation.preview_edge_requested(planned_policy(plan)):activation.verify_preview_edge_mount(row,True)
     actual=row.get('Config',{}).get('Env',[])
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in env.items()),'CUTOVER_RUNTIME_POLICY_DRIFT')

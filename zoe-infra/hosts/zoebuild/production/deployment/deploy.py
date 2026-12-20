@@ -1803,10 +1803,48 @@ def retention_local(m, mode, extra=None, roles=('web','infra'), *, strict=True):
             if role=='web':break
 
 
+def verify_pages_cutover_local(action,policy):
+    # Local operator credential files stay local. The existing exact canary
+    # checks deployment identity, origin denial, HMAC and canary route denial.
+    # Status/rollback never depend on external canary availability.
+    pages=(policy or {}).get('cloudflare_pages_preview')
+    if pages is None or action not in ('update-stage','update-prepare','update-bind','update-activate'):return
+    import activation
+    activation.runtime_policy(policy)
+    script=HERE.parents[4]/'apps'/'zoebuild'/'scripts'/'zoebuild-pages-canary.mjs'
+    require(script.is_file(),'CLOUDFLARE_PAGES_CANARY_SOURCE_REQUIRED')
+    subprocess.run(['node',str(script),'verify','--account-id',pages['account_id']],check=True,stdin=subprocess.DEVNULL,timeout=180)
+    print('CLOUDFLARE_PAGES_CUTOVER_LIVE_CANARY=PASS',flush=True)
+
+
+def pages_cutover_local_selftest():
+    import activation
+    from unittest.mock import patch
+    policy={'cloudflare_pages_preview':{'account_id':'2fc9ab68e709b1df1979a185b8f49040','max_projects':90}}
+    with patch.object(activation,'runtime_policy') as validate,patch.object(subprocess,'run') as run:
+        for action in ('update-status','update-rollback','update-peer-status'):
+            verify_pages_cutover_local(action,policy)
+        verify_pages_cutover_local('update-stage',None)
+        assert run.call_count==0
+        for action in ('update-stage','update-prepare','update-bind','update-activate'):
+            verify_pages_cutover_local(action,policy)
+        assert run.call_count==validate.call_count==4
+        for call in run.call_args_list:
+            args=call.args[0]
+            assert args[0]=='node' and args[1].endswith('zoebuild-pages-canary.mjs') and args[2:]==['verify','--account-id',policy['cloudflare_pages_preview']['account_id']]
+            assert call.kwargs['check'] is True and call.kwargs['timeout']==180
+        run.side_effect=subprocess.CalledProcessError(1,['node'])
+        try:verify_pages_cutover_local('update-activate',policy)
+        except subprocess.CalledProcessError:pass
+        else:raise AssertionError('failed live canary must block activation')
+    print('PAGES_CUTOVER_LOCAL_SELF_TEST=PASS (fresh proof gates stage/prepare/bind/activate; no host or provider access)')
+
+
 def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_plan_sha=None,infra_plan_sha=None,confirm_maintenance=False,accept_no_auto_rollback=False,release_sha=None,app_image=None,runner_image=None,web_stage_sha=None,infra_stage_sha=None,web_prepare_sha=None,infra_prepare_sha=None,coordinator_sha=None,detach=False,wait_timeout=3900,media_secret_file=None,runtime_run_id=None,media_secret_kind="r2",migration_plan=None,generation_project_id=None,runtime_policy=None,hosting_plan=None,confirm_live_credit_funding=False,confirm_custom_domains=False):
     require_live_credit_confirmation(action,runtime_policy,confirm_live_credit_funding)
     require_custom_domain_confirmation(action,runtime_policy,confirm_custom_domains)
     m=manifest(mpath);r=receipt_path(m)
+    verify_pages_cutover_local(action,runtime_policy)
     if action=='update-media-provision':
         media_provision_local(m,media_secret_file,media_secret_kind);return
     if action=='update-media-status':
@@ -1925,6 +1963,7 @@ def local(action,mpath,dry_run=False,replace_unsubmitted=None,plan_sha=None,web_
         for role in ('web','infra'):inspect_remote(m,role,id,action)
 
 def selftest():
+    pages_cutover_local_selftest()
     live_credit_confirmation_selftest()
     custom_domain_confirmation_selftest()
     import activation,rehearsal,migration_authority,cutover_operations,runner_admission,coordinator_peer,hosting_upgrade,cutover_coordinator

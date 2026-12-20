@@ -18,6 +18,11 @@ IMAGE = 'ghcr.io/jhector1/zoeskoul-zoebuild'
 SIGNER_IMAGE = IMAGE+'-ingress-signer'
 WEB_IMAGE = 'ghcr.io/jhector1/zoeskoul-web'
 RUNNER_IMAGE = 'ghcr.io/jhector1/zoeskoul-runner'
+HOSTED_RUNTIME_IMAGE = 'ghcr.io/jhector1/zoeskoul-publish-pilot'
+HOSTED_RUNTIME_JOB = 'hosted-runtime / build'
+HOSTED_RUNTIME_BUILD_STEP = 'Build immutable hosted runtime locally on GitHub'
+HOSTED_RUNTIME_TEST_STEP = 'Test artifact policy and real isolated Node execution'
+HOSTED_RUNTIME_PUBLISH_STEP = 'Publish tested candidate (no prod tags or deployment)'
 RUNNER_DISK_STEP = 'Test Linux disk accounting inside the built image'
 RUNNER_PUBLISH_STEP = 'Publish tested Runner and record digest'
 WORKFLOW = 'build-zoebuild-image.yml'
@@ -184,7 +189,7 @@ def validate_run(row, revision, branch):
     return rid
 
 
-def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, with_runner=False):
+def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, with_runner=False, with_hosted_runtime=False):
     rows = run_list(c, revision, branch)
     need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
     print('GITHUB_RUN_ID='+rid, flush=True)
@@ -193,14 +198,30 @@ def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, w
     need(validate_run(row, revision, branch) == rid and row['status'] == 'completed'
          and row['conclusion'] == 'success', 'RELEASE_WORKFLOW_NOT_SUCCESSFUL')
     jobs = {j['name']: j for j in row['jobs']}
-    current = set(jobs) == {'selection', 'images', 'runner'} and jobs['selection'].get('conclusion') == 'success'
-    legacy = set(jobs) == {'images', 'runner', 'hosted-runtime'} and jobs['hosted-runtime'].get('conclusion') == 'skipped'
+    core = {'selection', 'images', 'runner'}
+    extra = set(jobs) - core
+    if with_hosted_runtime:
+        hosted_ok = extra == {HOSTED_RUNTIME_JOB} and jobs[HOSTED_RUNTIME_JOB].get('conclusion') == 'success'
+    else:
+        # GitHub may report a skipped reusable workflow by its caller job
+        # name or the expanded job name; old receipts may have no such job.
+        hosted_ok = not extra or (extra in ({'hosted-runtime'},{HOSTED_RUNTIME_JOB}) and jobs[next(iter(extra))].get('conclusion') == 'skipped')
+    current = core <= set(jobs) and hosted_ok and jobs['selection'].get('conclusion') == 'success'
+    legacy = not with_hosted_runtime and set(jobs) == {'images', 'runner', 'hosted-runtime'} and jobs['hosted-runtime'].get('conclusion') == 'skipped'
     need(len(jobs) == len(row['jobs']) and (current or legacy) and
          jobs.get('images', {}).get('conclusion') == 'success' and
          jobs.get('runner', {}).get('conclusion') == ('success' if with_runner else 'skipped'), 'RELEASE_APPLICATION_ONLY_JOBS')
     if with_runner:
         runner_steps = {s['name']: s['conclusion'] for s in jobs['runner']['steps']}
         need(all(runner_steps.get(k) == 'success' for k in (RUNNER_DISK_STEP, RUNNER_PUBLISH_STEP)), 'RELEASE_RUNNER_ACCEPTANCE_STEPS')
+    if with_hosted_runtime:
+        steps = {s['name']: s['conclusion'] for s in jobs[HOSTED_RUNTIME_JOB]['steps']}
+        need(all(steps.get(k)=='success' for k in (HOSTED_RUNTIME_BUILD_STEP,HOSTED_RUNTIME_TEST_STEP,HOSTED_RUNTIME_PUBLISH_STEP)), 'RELEASE_HOSTED_RUNTIME_ACCEPTANCE_STEPS')
+        # Require the real custom-origin smoke result, not just a generic
+        # successful container build. The reusable workflow owns the fixture.
+        logs = c.gh('run','view',rid,'--log',capture=True).decode('utf-8',errors='replace')
+        for marker in ('REAL_NODE_IMAGE_SMOKE=PASS','CUSTOM_DOMAIN_IMAGE_SMOKE=PASS'):
+            need(re.search(r'(?:^|[ \t])'+re.escape(marker)+r'[ \t]*$',logs,re.M) is not None,'RELEASE_HOSTED_RUNTIME_SMOKE_MISSING:'+marker)
     steps = {s['name']: s['conclusion'] for s in jobs['images']['steps']}
     need(steps.get(APP_STEP) == 'success' and steps.get(SIGNER_STEP) == ('success' if with_signer else 'skipped'), 'RELEASE_IMAGE_SELECTION_STEPS')
     need(steps.get(WEB_STEP) == 'success' if with_web else steps.get(WEB_STEP) in (None,'skipped'), 'RELEASE_SHARED_WEB_SELECTION_STEP')
@@ -213,6 +234,7 @@ def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, w
     if with_signer: images['signer_image'] = image_digest(SIGNER_IMAGE, revision)
     if with_web: images['web_image'] = image_digest(WEB_IMAGE, revision)
     if with_runner: images['runner_image'] = image_digest(RUNNER_IMAGE, 'sha-'+revision)
+    if with_hosted_runtime: images['hosted_runtime_image'] = image_digest(HOSTED_RUNTIME_IMAGE, revision)
     return images
 
 
@@ -234,9 +256,10 @@ def build(c, n, state_dir, *, sleep=time.sleep):
     with_signer = getattr(n, 'with_signer', False)
     with_web = getattr(n, 'with_web', False)
     with_runner = getattr(n, 'with_runner', False)
+    with_hosted_runtime = getattr(n, 'with_hosted_runtime', False)
     commit_only = getattr(n, 'commit_only', False)
-    need(type(with_signer) is bool and type(with_web) is bool and type(with_runner) is bool and type(commit_only) is bool and
-         (not commit_only or (n.manifest and not with_signer and not with_web and not with_runner and not n.run_id)), 'RELEASE_BUILD_MODE')
+    need(type(with_signer) is bool and type(with_web) is bool and type(with_runner) is bool and type(with_hosted_runtime) is bool and type(commit_only) is bool and
+         (not commit_only or (n.manifest and not with_signer and not with_web and not with_runner and not with_hosted_runtime and not n.run_id)), 'RELEASE_BUILD_MODE')
     need(c.git('check-ref-format', '--branch', n.branch) == n.branch, 'RELEASE_INVALID_BRANCH')
     check_origin(c)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -259,7 +282,8 @@ def build(c, n, state_dir, *, sleep=time.sleep):
             # selected scope cannot be silently changed for an immutable tag.
             need(prior.get('with_signer', False) is with_signer and
                  (with_signer or 'signer_image' not in prior) and prior.get('with_web', False) is with_web and (with_web or 'web_image' not in prior) and
-                 prior.get('with_runner', False) is with_runner and (with_runner or 'runner_image' not in prior), 'RELEASE_RECEIPT_BUILD_SCOPE')
+                 prior.get('with_runner', False) is with_runner and (with_runner or 'runner_image' not in prior) and
+                 prior.get('with_hosted_runtime', False) is with_hosted_runtime and (with_hosted_runtime or 'hosted_runtime_image' not in prior), 'RELEASE_RECEIPT_BUILD_SCOPE')
         if not n.run_id:
             need(c.git('rev-parse', 'HEAD') == revision and c.git('branch', '--show-current') == n.branch
                  and not c.git('status', '--porcelain'), 'RELEASE_COMMITTED_SOURCE_REQUIRED')
@@ -280,13 +304,14 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         if not rid:
             need(not prior, 'RELEASE_DISPATCH_OUTCOME_UNKNOWN_USE_RUN_ID')
             need(remote_head(c, n.branch) == revision, 'RELEASE_BRANCH_CHANGED_BEFORE_DISPATCH')
-            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching', 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner})
+            atomic_receipt(receipt, {'revision': revision, 'branch': n.branch, 'phase': 'dispatching', 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner, 'with_hosted_runtime':with_hosted_runtime})
             # A lost response must not result in an automatic duplicate build.
             c.gh('workflow', 'run', WORKFLOW, '--ref', n.branch, '-f', 'native_hmr=true',
                  '-f', 'application_only=true', '-f', 'runner_only=false',
                  *(['-f', 'include_signer=true'] if with_signer else []),
                  *(['-f', 'include_web=true'] if with_web else []),
-                 *(['-f', 'include_runner=true'] if with_runner else []))
+                 *(['-f', 'include_runner=true'] if with_runner else []),
+                 *(['-f', 'include_hosted_runtime=true'] if with_hosted_runtime else []))
             for _ in range(30):
                 rows = run_list(c, revision, n.branch)
                 if rows: break
@@ -295,15 +320,15 @@ def build(c, n, state_dir, *, sleep=time.sleep):
             rid = str(rows[0]['databaseId'])
         need(RUN.fullmatch(rid), 'RELEASE_RUN_ID_FORMAT')
         need(any(str(r['databaseId']) == rid for r in rows), 'RELEASE_RUN_NOT_IN_WORKFLOW')
-        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid, 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner}
-        for key in ('app_image', 'signer_image', 'web_image', 'runner_image'):
+        watching = {'revision': revision, 'branch': n.branch, 'phase': 'watching', 'run_id': rid, 'with_signer': with_signer, 'with_web': with_web, 'with_runner': with_runner, 'with_hosted_runtime':with_hosted_runtime}
+        for key in ('app_image', 'signer_image', 'web_image', 'runner_image','hosted_runtime_image'):
             if prior and key in prior: watching[key] = prior[key]
         # A previously dispatched run already has a durable intent. An
         # unrecorded, explicitly adopted run must first prove its requested
         # scope; a wrong-scope inspection must not poison its future receipt.
         if receipt.exists(): atomic_receipt(receipt, watching)
-        images = confirm_build(c, revision, n.branch, rid, with_signer, with_web, with_runner)
-        for key in ('app_image', 'signer_image', 'web_image', 'runner_image'):
+        images = confirm_build(c, revision, n.branch, rid, with_signer, with_web, with_runner, with_hosted_runtime)
+        for key in ('app_image', 'signer_image', 'web_image', 'runner_image','hosted_runtime_image'):
             if prior and key in prior:
                 need(images.get(key) == prior[key], 'RELEASE_IMAGE_DIGEST_DRIFT:'+key)
         atomic_receipt(receipt, {**watching, **images, 'phase': 'built'})
@@ -311,6 +336,7 @@ def build(c, n, state_dir, *, sleep=time.sleep):
               ('\nSIGNER_IMAGE='+images['signer_image']+'\nSIGNER_BUILD=PASS' if with_signer else '')+
               ('\nWEB_IMAGE='+images['web_image']+'\nSHARED_WEB_BUILD=PASS' if with_web else '')+
               ('\nRUNNER_IMAGE='+images['runner_image']+'\nRUNNER_BUILD=PASS' if with_runner else '')+
+              ('\nHOSTED_RUNTIME_IMAGE='+images['hosted_runtime_image']+'\nCUSTOM_DOMAIN_IMAGE_SMOKE=PASS\nHOSTED_RUNTIME_BUILD=PASS' if with_hosted_runtime else '')+
               '\nAPPLICATION_BUILD=PASS\nRECEIPT='+str(receipt)+
               '\nDATABASE_MIGRATION_APPLIED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO', flush=True)
         return images['app_image']
@@ -322,9 +348,10 @@ def main():
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest'); mode.add_argument('--revision')
     p.add_argument('--manifest-sha'); p.add_argument('--base'); p.add_argument('--message'); p.add_argument('--run-id')
-    p.add_argument('--with-signer', action='store_true', help='also build ingress signer; retain hosted runtime')
-    p.add_argument('--with-web', action='store_true', help='also build shared Web at the same revision; retain hosted runtime')
-    p.add_argument('--with-runner', action='store_true', help='also build and Linux-test Runner at the same revision; retain hosted runtime')
+    p.add_argument('--with-signer', action='store_true', help='also build ingress signer')
+    p.add_argument('--with-web', action='store_true', help='also build shared Web at the same revision')
+    p.add_argument('--with-runner', action='store_true', help='also build and Linux-test Runner at the same revision')
+    p.add_argument('--with-hosted-runtime', action='store_true', help='also build and smoke-test hosted runtime at the same reviewed revision')
     p.add_argument('--commit-only', action='store_true', help='commit and push reviewed manifest without dispatching CI')
     n = p.parse_args()
     need((bool(n.manifest_sha) and bool(n.base) and bool(n.message) and not n.run_id) if n.manifest

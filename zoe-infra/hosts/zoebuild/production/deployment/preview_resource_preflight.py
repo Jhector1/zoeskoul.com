@@ -34,6 +34,14 @@ def policy(row):
   v=env.get(k);need(v is None or re.fullmatch(r'[1-9][0-9]{0,8}',v),'PREVIEW_RESOURCE_ENV_INVALID');result[k]=int(v) if v is not None else None
  return result
 
+def preview_domain(row):
+ # Report only known public suffixes, never arbitrary environment values.
+ values=[raw.partition('=')[2] for raw in row['Config']['Env']
+         if raw.partition('=')[0]=='ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']
+ need(len(values)<=1,'PREVIEW_RESOURCE_DOMAIN_DUPLICATE')
+ if not values:return 'missing'
+ return values[0] if values[0] in ('pages.dev','fly.dev') else 'other'
+
 def identity(row):
  s=row['State'];need(row['Name']=='/'+NAME and s['Running'] is True and not any(s.get(k) for k in ('Paused','Restarting','OOMKilled')) and s.get('Health',{}).get('Status')=='healthy','PREVIEW_RESOURCE_RUNNER_UNHEALTHY')
  need(re.fullmatch('[a-f0-9]{64}',row['Id']) and re.fullmatch('sha256:[a-f0-9]{64}',row['Image']),'PREVIEW_RESOURCE_RUNNER_IDENTITY')
@@ -77,15 +85,15 @@ def resolve_image(row,ref):
 def main(host,ref):
  need(os.geteuid()==0 and socket.gethostname()==host and (ref=='current' or re.fullmatch(REF,ref)),'PREVIEW_RESOURCE_HOST_SCOPE')
  row=inspect(ROOT,'container',NAME);before=identity(row);ref=resolve_image(row,ref)
- settings=policy(row);p=pwd.getpwnam('zoebuild-exec');need(p.pw_uid>0,'PREVIEW_RESOURCE_EXECUTOR_UID')
+ settings=policy(row);domain=preview_domain(row);p=pwd.getpwnam('zoebuild-exec');need(p.pw_uid>0,'PREVIEW_RESOURCE_EXECUTOR_UID')
  sock=P('/run/user')/str(p.pw_uid)/'docker.sock';st=sock.lstat();need(stat.S_ISSOCK(st.st_mode) and st.st_uid==p.pw_uid,'PREVIEW_RESOURCE_EXECUTOR_SOCKET')
  executor=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/docker','--host','unix://'+str(sock)]
  sec=json.loads(output(executor+['info','--format','{{json .SecurityOptions}}']));need(any(x.split(',')[0]=='name=rootless' for x in sec),'PREVIEW_RESOURCE_EXECUTOR_NOT_ROOTLESS')
  root=ids(ROOT);children=ids(executor);root_summary=allocations(ROOT,root);child_summary=allocations(executor,children)
  diskpath=P(output(executor+['info','--format','{{.DockerRootDir}}']));need(diskpath.is_absolute() and diskpath.is_dir(),'PREVIEW_RESOURCE_STORAGE')
  fs=os.statvfs(diskpath);host_memory=memory(P('/proc/meminfo').read_text());cpu=len(os.sched_getaffinity(0));need(cpu>0,'PREVIEW_RESOURCE_CPU')
- after=inspect(ROOT,'container',NAME);need(identity(after)==before and policy(after)==settings and ids(ROOT)==root and ids(executor)==children,'PREVIEW_RESOURCE_SAMPLE_CHANGED')
- report={'runnerImage':ref,'host':{**host_memory,'logicalCpuCount':cpu,'loadAverage1m':round(os.getloadavg()[0],2)},'rootfulRunningLimits':root_summary,'executorRunningLimits':child_summary,'executorFilesystem':{'availableMiB':fs.f_bavail*fs.f_frsize//1048576,'availableInodes':fs.f_favail},'configuredPolicy':settings,'effectivePerActorLimit':settings['RUNNER_MAX_CONCURRENT_PER_ACTOR'] or settings['MAX_ACTIVE_SESSIONS_PER_USER'] or 4,'budgetApproved':False,'activationAuthorized':False}
+ after=inspect(ROOT,'container',NAME);need(identity(after)==before and policy(after)==settings and preview_domain(after)==domain and ids(ROOT)==root and ids(executor)==children,'PREVIEW_RESOURCE_SAMPLE_CHANGED')
+ report={'runnerImage':ref,'runnerPreviewDomain':domain,'host':{**host_memory,'logicalCpuCount':cpu,'loadAverage1m':round(os.getloadavg()[0],2)},'rootfulRunningLimits':root_summary,'executorRunningLimits':child_summary,'executorFilesystem':{'availableMiB':fs.f_bavail*fs.f_frsize//1048576,'availableInodes':fs.f_favail},'configuredPolicy':settings,'effectivePerActorLimit':settings['RUNNER_MAX_CONCURRENT_PER_ACTOR'] or settings['MAX_ACTIVE_SESSIONS_PER_USER'] or 4,'budgetApproved':False,'activationAuthorized':False}
  print('PREVIEW_RESOURCE_EVIDENCE='+json.dumps(report,sort_keys=True),flush=True)
  print('PREVIEW_RESOURCE_PREFLIGHT=PASS NO_PRODUCTION_MUTATIONS=YES',flush=True)
 
@@ -107,6 +115,13 @@ def selftest():
  env={'__name__':'fixture'};exec(compile(REMOTE,'preview-resource','exec'),env)
  row={'Config':{'Env':['RUNNER_EXECUTION_POOL=zoebuild','RUNNER_MAX_CONCURRENT_GLOBAL=3','DATABASE_URL=private-value']}}
  settings=env['policy'](row);assert settings['RUNNER_MAX_CONCURRENT_GLOBAL']==3 and settings['RUNNER_PREVIEW_BUDGET_MEMORY_MIB'] is None and 'private-value' not in json.dumps(settings)
+ assert env['preview_domain'](row)=='missing'
+ for value,want in [('pages.dev','pages.dev'),('fly.dev','fly.dev'),('private-value','other')]:
+  sample={'Config':{'Env':['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN='+value]}}
+  assert env['preview_domain'](sample)==want
+ try:env['preview_domain']({'Config':{'Env':['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN=pages.dev','ZOEBUILD_APPLICATION_PREVIEW_DOMAIN=fly.dev']}})
+ except RuntimeError:pass
+ else:raise AssertionError('duplicate preview domain accepted')
  row['Config']['Env'].append('RUNNER_MAX_CONCURRENT_GLOBAL=4')
  try:env['policy'](row)
  except RuntimeError:pass

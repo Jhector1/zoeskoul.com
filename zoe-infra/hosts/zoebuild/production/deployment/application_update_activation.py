@@ -671,6 +671,8 @@ def routine_peer_entry(mode,extra=''):
             peer.install_infra(s,extra,source,directory_fn)
         elif mode=='verify' and role=='web' and not extra:
             live=routine_live(m,cfg,role,doc);print('ROUTINE_WEB_READINESS='+json.dumps(live,sort_keys=True),flush=True)
+            import checks as c,cutover_coordinator as co
+            routine_verify_worker_shutdown(c,co,doc)
             peer.check_transport(s,directory_fn,peer.request,validate_response,timeout=180)
             routine_paired_preflight(d,m,cfg,pins,role,s,doc)
             print('ROUTINE_CROSS_HOST_BINDING=PASS',flush=True)
@@ -1074,7 +1076,7 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
         if status=='fenced' and doc['component_selected'] and not deferred:need(co.stopped(row),'ROUTINE_INFRA_NOT_FENCED')
         else:
             need(routine_healthy(row),'ROUTINE_INFRA_UNHEALTHY');routine_live_config(c,co,new,doc,co.RUNNER,mode,v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],opened)
-        if mode=='candidate' and cfg.get('runtime_policy',{}).get('preview_budget'):a.verify_preview_budget_live(row,cfg['runtime_policy'])
+        if mode=='candidate' and a.preview_runner_environment(cfg.get('runtime_policy')):a.verify_preview_runner_live(row,cfg['runtime_policy'])
         if not opened:
             if handoff:routine_executor(c,co,a,new,doc,handoff)
             else:routine_executor(c,co,a,new,doc)
@@ -1170,9 +1172,9 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
         row=routine_row(c,co,doc,co.RUNNER,'candidate' if selected else 'old',v);need(routine_healthy(row),'ROUTINE_RUNNER_OPEN_HEALTH')
         def ready_to_open():
             closed()
-            if selected and cfg.get('runtime_policy',{}).get('preview_budget'):
+            if selected and a.preview_runner_environment(cfg.get('runtime_policy')):
                 current=routine_row(c,co,doc,co.RUNNER,'candidate',v)
-                a.verify_preview_budget_live(current,cfg['runtime_policy'])
+                a.verify_preview_runner_live(current,cfg['runtime_policy'])
                 a.check_preview_budget_headroom(cfg['runtime_policy'])
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,ready_to_open,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
@@ -1401,6 +1403,24 @@ def routine_web_finish(d,m,cfg,pins,role,s,doc,v,record,new,selected,signer_sele
     if a.shared_web_settings(cfg.get('runtime_policy')):routine_shared_web_proof(c,co,a,cfg,doc,v)
     record('technical-health-passed',{'customer_acceptance':False,'migrations_applied':len(cfg.get('migration_plan',{}).get('pending',[])),'images_removed':False,**({'shared_web_replaced':True} if a.shared_web_settings(cfg.get('runtime_policy')) else {})});routine_save(d,v,status='passed',finished=engine.now())
 
+def routine_worker_shutdown_js(retain_fly):
+    # The running worker may already contain both supervisors even when its
+    # current provider is Fly. Prove every present supervisor is drained.
+    js="const fs=require('fs');const s=fs.readFileSync('scripts/zoebuild-generation-worker.cjs','utf8');if(!s.includes('SIGTERM')||!s.includes('ZOEBUILD_GENERATION_WORKER=STOPPED')||!s.includes('await worker.stop()'))process.exit(1)"
+    js+=";const drain='async stop(){stopping=true;if(timer)clearTimeout(timer);await inFlight;}';const pages=s.includes('pagesOrigins');const shutdown='await projectDeletions?.stop();await flyOrigins?.stop();'+(pages?'await pagesOrigins?.stop();':'')+'await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect()';if(pages&&(!s.includes(shutdown)||!fs.readFileSync('src/lib/build/reactPreviewPagesProvision.ts','utf8').includes(drain)))process.exit(1)"
+    if retain_fly:
+        js+=";const f=fs.readFileSync('src/lib/build/reactPreviewFlyProvision.ts','utf8');const core=fs.readFileSync('src/lib/build/reactPreviewFlyProvisionCore.ts','utf8');if(!s.includes(shutdown)||!f.includes(drain)||!core.includes('if(c.phase===\"machine-pending\")return;'))process.exit(1)"
+    return js
+
+
+def routine_verify_worker_shutdown(c,co,doc):
+    w=routine_row(c,co,doc,co.WORKER)
+    need(w['Config'].get('Entrypoint')==['node','scripts/zoebuild-generation-worker.cjs'] and w['Config'].get('Cmd')==['--run'],'ROUTINE_WORKER_ENTRYPOINT')
+    try:co.command(c.D+['exec',w['Id'],'node','-e',routine_worker_shutdown_js(fly_policy(doc))],20)
+    except subprocess.SubprocessError:raise RuntimeError('ROUTINE_WORKER_SHUTDOWN_PROOF_FAILED') from None
+    print('ROUTINE_WORKER_SHUTDOWN_PROOF=PASS',flush=True)
+
+
 def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     # Until the independent renewal service owns all active grants, stopping
     # the generation worker can expire public routes within seconds. Retained
@@ -1414,12 +1434,7 @@ def routine_web_run(d,m,cfg,pins,role,s,doc,v,record):
     gate_identity=None
     renewal_guard=lambda:None
     routine_wait_fly_observation(co,doc,routine_live(m,cfg,role,doc)['idle'],'ROUTINE_WEB_BUSY');r=routine_rpc(d,m,s);need(r['status']=='new' and r['phase_ready'] and not r['active'],'ROUTINE_INFRA_BUSY')
-    co.cli_preflight();w=routine_row(c,co,doc,co.WORKER)
-    need(w['Config'].get('Entrypoint')==['node','scripts/zoebuild-generation-worker.cjs'] and w['Config'].get('Cmd')==['--run'],'ROUTINE_WORKER_ENTRYPOINT')
-    js="const s=require('fs').readFileSync('scripts/zoebuild-generation-worker.cjs','utf8');if(!s.includes('SIGTERM')||!s.includes('ZOEBUILD_GENERATION_WORKER=STOPPED')||!s.includes('await worker.stop()'))process.exit(1)"
-    if fly_policy(doc):
-        js+=";const fs=require('fs');const f=fs.readFileSync('src/lib/build/reactPreviewFlyProvision.ts','utf8');const core=fs.readFileSync('src/lib/build/reactPreviewFlyProvisionCore.ts','utf8');if(!s.includes('await projectDeletions?.stop();await flyOrigins?.stop();await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect()')||!f.includes('async stop(){stopping=true;if(timer)clearTimeout(timer);await inFlight;}')||!core.includes('if(c.phase===\"machine-pending\")return;'))process.exit(1)"
-    co.command(c.D+['exec',w['Id'],'node','-e',js],20)
+    co.cli_preflight();routine_verify_worker_shutdown(c,co,doc)
     # Recheck the exact paired callbacks before any customer downtime.
     routine_paired_preflight(d,m,cfg,pins,role,s,doc)
     # The Web stays fenced until compatible private dependencies and Runner are healthy.
@@ -2328,7 +2343,29 @@ def retained_workload_selftest():
     print('ROUTINE_RETAINED_WORKLOAD_SELF_TEST=PASS (exact committed DB evidence and peer identity, all busy counters and drift denied; mocked hosts)')
 
 
+def routine_worker_shutdown_selftest():
+    drain='async stop(){stopping=true;if(timer)clearTimeout(timer);await inFlight;}'
+    base="SIGTERM ZOEBUILD_GENERATION_WORKER=STOPPED await projectDeletions?.stop();await flyOrigins?.stop();"
+    tail='await hostedPublications?.stop();await hostedGrants?.stop();await worker.stop();await db.$disconnect()'
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp);(root/'scripts').mkdir();lib=root/'src/lib/build';lib.mkdir(parents=True)
+        worker=root/'scripts/zoebuild-generation-worker.cjs'
+        fly=lib/'reactPreviewFlyProvision.ts';fly.write_text(drain)
+        core=lib/'reactPreviewFlyProvisionCore.ts';core.write_text('if(c.phase==="machine-pending")return;')
+        pages=lib/'reactPreviewPagesProvision.ts';pages.write_text(drain)
+        def proof(retain=True):
+            return subprocess.run(['node','-e',routine_worker_shutdown_js(retain)],cwd=root,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10).returncode==0
+        worker.write_text(base+tail);assert proof()
+        worker.write_text(base+'await pagesOrigins?.stop();'+tail);assert proof() and proof(False)
+        worker.write_text(base+'pagesOrigins;'+tail);assert not proof() and not proof(False)
+        worker.write_text(base+'await pagesOrigins?.stop();'+tail);pages.write_text('');assert not proof() and not proof(False)
+        pages.write_text(drain);core.write_text('');assert not proof()
+        core.write_text('if(c.phase==="machine-pending")return;');fly.write_text('');assert not proof()
+    print('ROUTINE_WORKER_SHUTDOWN_SELF_TEST=PASS (Fly-only and Pages-aware shutdown, missing drain or unsafe retained replay denied)')
+
+
 def routine_selftest():
+    routine_worker_shutdown_selftest()
     public_maintenance_selftest()
     retained_workload_selftest()
     import contextlib,struct,socket,types

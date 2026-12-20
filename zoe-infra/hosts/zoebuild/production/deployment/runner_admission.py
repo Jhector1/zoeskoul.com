@@ -69,8 +69,15 @@ def overlay(svc,path=HOST):
     need(svc['name']==NAME and svc['project']=='zoebuild-runner' and svc['service']=='runner','RUNNER_ADMISSION_SERVICE_SCOPE')
     doc=copy.deepcopy(svc['overlays']['candidate'])
     base=activation.overlay('runner',svc['candidate_image'])
-    reviewed=activation.preview_runner_overlay(svc['candidate_image'],overlay_preview_budget(doc))
-    need(doc in (base,reviewed),'RUNNER_ADMISSION_BASE_OVERLAY')
+    # Validate the domain independently of budget; no arbitrary environment
+    # override or legacy suffix is permitted in a candidate domain overlay.
+    reviewed_doc=copy.deepcopy(doc)
+    env=reviewed_doc['services']['runner'].get('environment',{})
+    if 'ZOEBUILD_APPLICATION_PREVIEW_DOMAIN' in env:
+        need(env.pop('ZOEBUILD_APPLICATION_PREVIEW_DOMAIN')=='pages.dev','RUNNER_ADMISSION_PREVIEW_DOMAIN')
+        if not env:reviewed_doc['services']['runner'].pop('environment')
+    reviewed=activation.preview_runner_overlay(svc['candidate_image'],overlay_preview_budget(reviewed_doc))
+    need(reviewed_doc in (base,reviewed),'RUNNER_ADMISSION_BASE_OVERLAY')
     doc['services']['runner']['volumes']=[mount(path)]
     return doc
 
@@ -114,7 +121,8 @@ def check_resolved(base,actual,svc,path=HOST):
     env=overlay(svc,path)['services']['runner'].get('environment')
     if env:
         s['environment']={**s.get('environment',{}),**env}
-        activation.check_preview_budget_inputs(s['environment'],overlay_preview_budget(svc['overlays']['candidate']))
+        if any(k.startswith('RUNNER_') for k in env):
+            activation.check_preview_budget_inputs(s['environment'],overlay_preview_budget(svc['overlays']['candidate']))
     need(wanted==actual,'RUNNER_ADMISSION_UNRELATED_CONFIGURATION')
 
 def verify_mount(row,svc,path=HOST):
@@ -288,11 +296,21 @@ def selftest():
     base={'services':{'runner':{'image':'old','environment':{'RUNNER_EXECUTION_POOL':'zoebuild'},'volumes':[{'type':'bind','source':'/socket','target':'/docker.sock'}]},'untouched':{'image':'other'}}}
     after=copy.deepcopy(base);after['services']['runner'].update(image='candidate',pull_policy='never');after['services']['runner']['volumes'].append(mount());check_resolved(base,after,svc)
     assert overlay(svc)['services']['runner']['volumes']==[mount()]
+    domain=copy.deepcopy(svc);domain['overlays']['candidate']=activation.preview_runner_overlay('candidate',{'cloudflare_pages_runner':True})
+    before_domain=copy.deepcopy(base);before_domain['services']['runner']['environment']['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='fly.dev'
+    after_domain=copy.deepcopy(after);after_domain['services']['runner']['environment']['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='pages.dev'
+    check_resolved(before_domain,after_domain,domain)
+    bad=copy.deepcopy(domain);bad['overlays']['candidate']['services']['runner']['environment']['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='fly.dev';reject(lambda:overlay(bad))
+    bad=copy.deepcopy(after_domain);bad['services']['runner']['environment']['RUNNER_MAX_CONCURRENT_PER_ACTOR']='99';reject(lambda:check_resolved(before_domain,bad,domain))
     policy={'preview_budget':activation.PREVIEW_TRIAL_BUDGET}
     trial=copy.deepcopy(svc);trial['overlays']['candidate']=activation.preview_runner_overlay('candidate',policy)
     before_trial=copy.deepcopy(base);before_trial['services']['runner']['environment'].update(RUNNER_BUILD_MEMORY_LIMIT_MB='1024',RUNNER_PREVIEW_INSTALL_MEMORY_LIMIT_MB='1024',RUNNER_MAX_CONCURRENT_GLOBAL='3',RUNNER_MAX_CONCURRENT_PER_ACTOR='2')
     after_trial=copy.deepcopy(before_trial);after_trial['services']['runner'].update(image='candidate',pull_policy='never');after_trial['services']['runner']['volumes'].append(mount());after_trial['services']['runner']['environment'].update(activation.preview_budget_environment(policy))
     check_resolved(before_trial,after_trial,trial)
+    combined=copy.deepcopy(trial);combined['overlays']['candidate']=activation.preview_runner_overlay('candidate',{**policy,'cloudflare_pages_runner':True})
+    combined_before=copy.deepcopy(before_trial);combined_before['services']['runner']['environment']['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='fly.dev'
+    combined_after=copy.deepcopy(after_trial);combined_after['services']['runner']['environment']['ZOEBUILD_APPLICATION_PREVIEW_DOMAIN']='pages.dev'
+    check_resolved(combined_before,combined_after,combined)
     for limit in (1,2,3):
         explicit={'preview_budget':dict(activation.PREVIEW_TRIAL_BUDGET,max_concurrent_per_actor=limit)}
         chosen=copy.deepcopy(trial);chosen['overlays']['candidate']=activation.preview_runner_overlay('candidate',explicit)

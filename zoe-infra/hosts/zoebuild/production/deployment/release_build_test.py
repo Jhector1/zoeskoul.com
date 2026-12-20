@@ -34,6 +34,12 @@ class Fake(rb.Commands):
         self.with_runner = False
         self.runner_digest = 'e'*64
         self.bad_runner_steps = False
+        self.with_hosted_runtime=False
+        self.hosted_digest='f'*64
+        self.hosted_bad_step=False
+        self.hosted_bad_job=False
+        self.hosted_skipped_job=None
+        self.hosted_log='smoke\t2026-01-01T01:00:00Z REAL_NODE_IMAGE_SMOKE=PASS\nsmoke\t2026-01-01T01:00:01Z CUSTOM_DOMAIN_IMAGE_SMOKE=PASS\n'
 
     def run(self, args, *, capture=False, data=None):
         self.calls.append(tuple(args))
@@ -53,6 +59,7 @@ class Fake(rb.Commands):
                 self.with_signer = 'include_signer=true' in args
                 self.with_web = 'include_web=true' in args
                 self.with_runner = 'include_runner=true' in args
+                self.with_hosted_runtime = 'include_hosted_runtime=true' in args
                 if self.lose_dispatch:
                     raise RuntimeError('fake lost response')
                 self.rows = [self.row(self.remote)]
@@ -60,6 +67,7 @@ class Fake(rb.Commands):
             if args[1:3] == ['run', 'watch']:
                 return None
             if args[1:3] == ['run', 'view']:
+                if '--log' in args:return self.hosted_log.encode()
                 row = dict(self.rows[0], jobs=[
                     {'name':'images','conclusion':'success','steps':[
                         {'name':rb.APP_STEP,'conclusion':'success'},
@@ -70,13 +78,19 @@ class Fake(rb.Commands):
                         {'name':rb.RUNNER_PUBLISH_STEP,'conclusion':'success'}]},
                     {'name':'hosted-runtime','conclusion':'skipped'} if self.legacy_jobs else
                     {'name':'selection','conclusion':self.selection_conclusion}])
+                if self.with_hosted_runtime:
+                    row['jobs'].append({'name':rb.HOSTED_RUNTIME_JOB,
+                        'conclusion':'failure' if self.hosted_bad_job else 'success',
+                        'steps':[{'name':k,'conclusion':'failure' if self.hosted_bad_step and k==rb.HOSTED_RUNTIME_TEST_STEP else 'success'} for k in (rb.HOSTED_RUNTIME_BUILD_STEP,rb.HOSTED_RUNTIME_TEST_STEP,rb.HOSTED_RUNTIME_PUBLISH_STEP)]})
+                elif self.hosted_skipped_job:
+                    row['jobs'].append({'name':self.hosted_skipped_job,'conclusion':'skipped'})
                 if self.extra_job:
                     row['jobs'].append({'name':'unexpected','conclusion':'success'})
                 return json.dumps(row).encode()
             raise AssertionError(args)
         if args[0] == 'docker':
             assert args[:4] == ['docker','buildx','imagetools','inspect']
-            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.web_digest if args[4].startswith(rb.WEB_IMAGE+':') else self.runner_digest if args[4].startswith(rb.RUNNER_IMAGE+':') else self.digest
+            digest = self.signer_digest if args[4].startswith(rb.SIGNER_IMAGE+':') else self.web_digest if args[4].startswith(rb.WEB_IMAGE+':') else self.runner_digest if args[4].startswith(rb.RUNNER_IMAGE+':') else self.hosted_digest if args[4].startswith(rb.HOSTED_RUNTIME_IMAGE+':') else self.digest
             return ('Name: '+args[4]+'\nDigest: sha256:'+digest+'\n').encode()
         return super().run(args, capture=capture, data=data)
 
@@ -102,11 +116,11 @@ class Tests(unittest.TestCase):
         self.base = self.c.git('rev-parse','HEAD'); self.c.remote = self.base
         self.manifest = Path(self.tmp.name)/'manifest.sha256'
 
-    def args(self, *, manifest=False, run_id=None, with_signer=False, with_web=False, with_runner=False, commit_only=False):
+    def args(self, *, manifest=False, run_id=None, with_signer=False, with_web=False, with_runner=False, commit_only=False, with_hosted_runtime=False):
         return argparse.Namespace(branch=BRANCH,manifest=str(self.manifest) if manifest else None,
             manifest_sha=rb.sha(self.manifest.read_bytes()) if manifest else None,base=self.base if manifest else None,
             message='accepted release' if manifest else None,revision=None if manifest else self.c.git('rev-parse','HEAD'),run_id=run_id,
-            with_signer=with_signer,with_web=with_web,with_runner=with_runner,commit_only=commit_only)
+            with_signer=with_signer,with_web=with_web,with_runner=with_runner,commit_only=commit_only,with_hosted_runtime=with_hosted_runtime)
 
     def prepare(self):
         (self.root/'file.txt').write_text('new\n')
@@ -378,6 +392,64 @@ class Tests(unittest.TestCase):
     def test_runner_commit_only_exclusion(self):
         n=self.prepare();n.commit_only=True;n.with_runner=True
         with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'): self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_consolidated_hosted_runtime_and_runner(self):
+        n=self.prepare();n.with_runner=True;n.with_hosted_runtime=True
+        self.build(n)
+        revision=self.c.git('rev-parse','HEAD')
+        path=self.state/(revision+'.json')
+        accepted=json.loads(path.read_text())
+        self.assertEqual(accepted['hosted_runtime_image'],rb.HOSTED_RUNTIME_IMAGE+'@sha256:'+self.c.hosted_digest)
+        self.assertTrue(accepted['with_hosted_runtime'])
+        self.assertEqual(accepted['phase'],'built')
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+        self.build(self.args(with_runner=True,with_hosted_runtime=True))
+        self.assertEqual(self.c.dispatches,1)
+        self.c.hosted_digest='b'*64
+        with self.assertRaisesRegex(RuntimeError,'DIGEST_DRIFT:hosted_runtime_image'):
+            self.build(self.args(with_runner=True,with_hosted_runtime=True))
+        self.assertEqual(json.loads(path.read_text())['hosted_runtime_image'],accepted['hosted_runtime_image'])
+
+    def test_hosted_smoke_missing_stops_release(self):
+        self.c.hosted_log='REAL_NODE_IMAGE_SMOKE=PASS\n'
+        with self.assertRaisesRegex(RuntimeError,'HOSTED_RUNTIME_SMOKE_MISSING:CUSTOM_DOMAIN_IMAGE_SMOKE'):
+            self.build(self.args(with_hosted_runtime=True))
+        path=self.state/(self.base+'.json')
+        self.assertNotEqual(json.loads(path.read_text())['phase'],'built')
+        self.assertFalse(any(rb.HOSTED_RUNTIME_IMAGE+':'+self.base in c for c in self.c.calls))
+        self.c.hosted_log+='CUSTOM_DOMAIN_IMAGE_SMOKE=PASS\n'
+        self.build(self.args(with_hosted_runtime=True))
+        self.assertEqual(self.c.dispatches,1)
+
+    def test_hosted_requires_exact_ci_job_steps(self):
+        self.c.rows=[self.c.row(self.base)]
+        self.c.with_hosted_runtime=True
+        self.c.hosted_bad_step=True
+        with self.assertRaisesRegex(RuntimeError,'HOSTED_RUNTIME_ACCEPTANCE_STEPS'):
+            self.build(self.args(run_id=RID,with_hosted_runtime=True))
+        self.c.hosted_bad_step=False
+        self.c.hosted_bad_job=True
+        with self.assertRaisesRegex(RuntimeError,'APPLICATION_ONLY_JOBS'):
+            self.build(self.args(run_id=RID,with_hosted_runtime=True))
+        self.assertFalse((self.state/(self.base+'.json')).exists())
+        self.c.hosted_bad_job=False
+        with self.assertRaisesRegex(RuntimeError,'APPLICATION_ONLY_JOBS'):
+            self.build(self.args(run_id=RID))
+        self.c.with_hosted_runtime=False
+        with self.assertRaisesRegex(RuntimeError,'APPLICATION_ONLY_JOBS'):
+            self.build(self.args(run_id=RID,with_hosted_runtime=True))
+
+    def test_hosted_reusable_job_skipped(self):
+        self.c.rows=[self.c.row(self.base)]
+        for name in ('hosted-runtime',rb.HOSTED_RUNTIME_JOB):
+            self.c.hosted_skipped_job=name
+            self.build(self.args(run_id=RID))
+        self.assertEqual(self.c.dispatches,0)
+
+    def test_hosted_scope_and_commit_only_exclusion(self):
+        n=self.prepare();n.commit_only=True;n.with_hosted_runtime=True
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_BUILD_MODE'):self.build(n)
         self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
 
     def test_multiple_runs_require_id(self):

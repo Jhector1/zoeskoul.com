@@ -307,6 +307,7 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         import activation
         need(app is not None,'UPDATE_RUNTIME_POLICY_APPLICATION_ONLY');result['runtime_policy']=activation.runtime_policy(policy)
         need('preview_budget' not in policy or runner is not None,'UPDATE_PREVIEW_BUDGET_REQUIRES_RUNNER_REPLACEMENT')
+        need('cloudflare_pages_runner' not in policy or runner is not None,'UPDATE_PAGES_DOMAIN_REQUIRES_RUNNER_REPLACEMENT')
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     if policy and policy.get('hosted_renewal'):
@@ -534,7 +535,7 @@ def configure_signer(a,new,cfg,role):
 
 def plan_service(a,c,new,cfg,role,name,work,selected):
     policy=cfg.get('runtime_policy')
-    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':policy} if selected and policy and (role=='web' or 'preview_budget' in policy) else {}))
+    return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':policy} if selected and policy and (role=='web' or a.preview_runner_environment(policy)) else {}))
 
 def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
     settings=a.shared_web_settings(cfg.get('runtime_policy'))
@@ -1073,7 +1074,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 policy=row['HostConfig']['RestartPolicy'];need(policy['Name'] in ('','no','always','unless-stopped','on-failure') and type(policy['MaximumRetryCount']) is int and policy['MaximumRetryCount']>=0,'UPDATE_RESTART_POLICY:'+name)
                 baseline[name]={'id':row['Id'],'image_id':row['Image'],'started_at':row['State']['StartedAt'],'restart_count':row['RestartCount'],'restart_policy':policy,'compose':new['SERVICES'].get(name)}
                 if name in retained:need(retained[name]=={'id':row['Id'],'image_id':row['Image']},'UPDATE_RETAINED_IDENTITY_CHANGED:'+name)
-            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work,**({'cfg':cfg} if cfg.get('runtime_policy',{}).get('preview_budget') else {}))
+            evidence=prepare_web(c,a,co,new,selected,configs,plans,cfg) if role=='web' else prepare_infra(c,a,co,new,selected,plans,work,**({'cfg':cfg} if a.preview_runner_environment(cfg.get('runtime_policy')) else {}))
             if role=='web':
                 evidence.update(ingress_evidence(a,c,configs,baseline))
                 if a.retained_ingress_ref(cfg.get('runtime_policy')):need(evidence.get('ingress_enrolled') is True and a.INGRESS_NAME in retained,'UPDATE_RETAINED_INGRESS_NOT_ENROLLED')
@@ -1482,6 +1483,9 @@ def selftest():
     assert combined=={'release':revision,'app':reference,'runner':runner,'runtime_policy':retained}
     assert stage_arguments(combined['release'],combined['app'],combined['runner'],policy=combined['runtime_policy'])==combined
     pins={'web':'6'*64,'infra':'7'*64};validate_stage_pins(combined,pins);act.routine_scope({},combined,pins,'8'*64)
+    pages={**retained,'cloudflare_preview_signer':True,'cloudflare_pages_worker':True,'cloudflare_pages_preview':{'account_id':'2fc9ab68e709b1df1979a185b8f49040','max_projects':90},'cloudflare_pages_runner':True}
+    assert stage_arguments(revision,reference,runner,policy=pages)['runtime_policy']==pages
+    reject(lambda:stage_arguments(revision,reference,None,policy=pages))
     selected={'hosted_renewal':renewal,'custom_domains':True,'ingress_signer_image':signer}
     canonical=copy.deepcopy(selected);canonical['custom_domains']=False;del canonical['hosted_renewal']['paired_domains']
     initial=copy.deepcopy(canonical);del initial['hosted_renewal']['retained_gateway_sha256']
