@@ -299,21 +299,103 @@ def free_bytes(docker):
     return shutil.disk_usage(root).free
 
 
+def docker_timestamp(value):
+    # Python 3.10's fromisoformat rejects Docker RFC3339Nano fractions.
+    # Parse whole seconds and nanoseconds independently for exact ordering.
+    match=re.fullmatch(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})',value) if isinstance(value,str) else None
+    require(match is not None,'RETENTION_DOCKER_TIMESTAMP_INVALID')
+    second,fraction,zone=match.groups()
+    try:
+        utc=datetime.datetime.fromisoformat(second+zone.replace('Z','+00:00')).astimezone(datetime.timezone.utc)
+    except ValueError:
+        raise RuntimeError('RETENTION_DOCKER_TIMESTAMP_INVALID') from None
+    return utc,int((fraction or '').ljust(9,'0'))
+
+
+def shared_consumer_pins(registry, host, repo, images, consumers, owned):
+    """Root-owned enrollment; frozen consumers retain all possible historical
+    rollback images and all images not proved to be deployment candidates."""
+    require(registry.get('schema')==1 and registry.get('host')==host
+            and isinstance(registry.get('consumers'),dict), 'RETENTION_CONSUMER_REGISTRY_SCOPE')
+    pins=set(); evidence={}
+    for name,row in sorted(consumers.items()):
+        entry=registry['consumers'].get(name)
+        require(isinstance(entry,dict) and entry.get('repository')==repo,
+                'RETENTION_SHARED_CONSUMER_REVIEW_REQUIRED')
+        require(row['State']['Running'] and not row['State'].get('Restarting')
+                and not row['State'].get('OOMKilled')
+                and row['State'].get('Health',{}).get('Status')=='healthy',
+                'RETENTION_SHARED_CONSUMER_UNHEALTHY')
+        current=entry.get('current')
+        require(isinstance(current,str) and current.startswith(repo+'@sha256:')
+                and row['Config']['Image']==current and resolve(images,current)==row['Image'],
+                'RETENTION_SHARED_CONSUMER_DRIFT')
+        pins.add(row['Image'])
+        if entry.get('mode')=='pair':
+            rollback=entry.get('rollback')
+            require(set(entry)=={'repository','mode','current','rollback'}
+                    and isinstance(rollback,str) and rollback.startswith(repo+'@sha256:'),
+                    'RETENTION_SHARED_ROLLBACK_REQUIRED')
+            previous=resolve(images,rollback)
+            require(previous!=row['Image'],'RETENTION_SHARED_ROLLBACK_REQUIRED')
+            pins.add(previous)
+        elif entry.get('mode')=='frozen':
+            require(set(entry)=={'repository','mode','current','container_id','created'}
+                    and entry['container_id']==row['Id'] and entry['created']==row['Created'],
+                    'RETENTION_SHARED_CONSUMER_DRIFT')
+            cutoff=docker_timestamp(row['Created'])
+            for image in images:
+                # Never guess the previous image by tag or image age. Age is
+                # only an additional conservative exclusion for frozen consumers.
+                # Docker may expose the immutable identity itself in RepoTags.
+                # Only actual tags/other aliases constitute additional protection.
+                extra_aliases=any(ref not in ('<none>:<none>',repo+'@'+image['Id'])
+                                  for ref in (image.get('RepoTags') or []))
+                if (image['Id'] not in owned or extra_aliases
+                    or docker_timestamp(image['Created'])<=cutoff):
+                    pins.add(image['Id'])
+        else:
+            raise RuntimeError('RETENTION_SHARED_CONSUMER_MODE')
+        evidence[name]=entry
+    return pins,evidence
+
+
+def owned_candidates(routines,names,images,repo):
+    local={row['Id'] for row in images}; result=set()
+    for _,doc,journal in routines:
+        if not journal or journal['status'] not in TERMINAL:
+            continue
+        for row in plans(doc):
+            if row['name'] in names and row['candidate_image_id'] in local and repo_of(row['candidate_image'])==repo:
+                require(resolve(images,row['candidate_image'])==row['candidate_image_id'],
+                        'RETENTION_CANDIDATE_IDENTITY')
+                result.add(row['candidate_image_id'])
+    return result
+
+
 def executable_plan(base, role, host, repo, names, extra, web_accepted=(), docker=D):
     images,refs=inventory(docker);live=service_rows(docker,names)
     routines=read_routines(base,role,host)
+    shared_pins=set();shared_evidence={}
     if repo.endswith(('/zoeskoul-runner','/zoeskoul-web')):
-        family={r['Id'] for r in images if any(repo_of(ref)==repo for ref in (r.get('RepoTags') or [])+(r.get('RepoDigests') or []))}
-        # Shared consumers may have an independent rollback contract. Until
-        # all of those consumers are enrolled, do not prune their family.
+        family={r['Id'] for r in images if any(repo_of(x)==repo for x in (r.get('RepoTags') or [])+(r.get('RepoDigests') or []))}
+        consumers={}
         containers=output(docker+['ps','-aq','--no-trunc']).splitlines()
         for offset in range(0,len(containers),100):
             for row in json.loads(output(docker+['container','inspect']+containers[offset:offset+100])):
-                require(row['Image'] not in family or row['Name'].lstrip('/') in live,'RETENTION_SHARED_CONSUMER_REVIEW_REQUIRED')
+                name=row['Name'].lstrip('/')
+                if row['Image'] in family and name not in live:
+                    consumers[name]=row
+        if consumers:
+            registry=base/'image-retention-consumers.json'
+            require(registry.exists(),'RETENTION_SHARED_CONSUMER_REVIEW_REQUIRED')
+            shared_pins,shared_evidence=shared_consumer_pins(
+                safe_json(registry),host,repo,images,consumers,
+                owned_candidates(routines,names,images,repo))
     current,rollback,proof=accepted_pair(routines,live,role,images,repo,web_accepted)
-    protected=pending_pins(base,role,host,images,live,routines,extra)
+    protected=pending_pins(base,role,host,images,live,routines,extra) | shared_pins
     result=plan(repo,images,refs,current,rollback,protected,accepted=True)
-    result.update(accepted_runs=proof,current=sorted(current),rollback=sorted(rollback),
+    result.update(accepted_runs=proof,current=sorted(current),rollback=sorted(rollback),shared_consumers=shared_evidence,
                   family_image_bytes={r['Id']:r.get('Size') for r in images if r['Id'] in {x['image_id'] for x in result['images']}})
     return result
 
@@ -326,7 +408,7 @@ def execute_plan(review, refresh, remove, audit):
     for row in review['images']:
         if row['action']!='eligible-after-revalidation':continue
         image_id=row['image_id'];fresh=refresh()
-        require(all(fresh[k]==review[k] for k in ('repository','current','rollback','accepted_runs')),'RETENTION_ACCEPTED_PAIR_DRIFT')
+        require(all(fresh[k]==review[k] for k in ('repository','current','rollback','accepted_runs')) and fresh.get('shared_consumers')==review.get('shared_consumers'),'RETENTION_ACCEPTED_PAIR_DRIFT')
         match=[x for x in fresh['images'] if x['image_id']==image_id]
         require(len(match)==1 and match[0]['action']=='eligible-after-revalidation','RETENTION_IMAGE_PROTECTION_DRIFT')
         audit('remove-intent',image_id)
@@ -381,7 +463,7 @@ def cleanup(role, manifest, mode, extra):
         finish=free_bytes(D)
         print('RETENTION_RESULT='+json.dumps({'role':role,'mode':mode,'removed':removed,'refused':refused,'skipped_families':skipped,'free_before':start,'free_after':finish,'reclaimed_bytes':finish-start},sort_keys=True),flush=True)
         print('DOCKER_STORAGE_SUMMARY_AFTER\n'+output(D+['system','df']),flush=True)
-        print('IMAGE_RETENTION_COMPLETE=PASS',flush=True)
+        print('IMAGE_RETENTION_COMPLETE='+('DEFERRED' if skipped or refused else 'PASS'),flush=True)
     finally:os.close(fd)
 
 
@@ -465,10 +547,56 @@ def execution_selftest():
     print('IMAGE_RETENTION_EXECUTION_SELF_TEST=PASS (accepted journal identity, matching container, cross-host proof, pending candidate, protected refs, drift and non-force refusal; no Docker access)',flush=True)
 
 
+def shared_consumer_selftest():
+    # Exact failing production timestamp, plus ordering within one microsecond.
+    assert docker_timestamp('2026-11-01T18:56:53.555261331Z') < docker_timestamp('2026-11-01T18:56:53.555261332Z')
+    assert docker_timestamp('2026-11-01T18:56:53.555261331+00:00') == docker_timestamp('2026-11-01T13:56:53.555261331-05:00')
+    assert docker_timestamp('2026-11-01T18:56:53Z') == docker_timestamp('2026-11-01T18:56:53.000000000Z')
+    for invalid in ('2026-11-01T18:56:53','2026-11-01T18:56:53.1234567890Z','bad'):
+        try:docker_timestamp(invalid)
+        except RuntimeError:pass
+        else:raise AssertionError('RETENTION_INVALID_TIMESTAMP_ACCEPTED')
+
+    repo='ghcr.io/example/runner'
+    ids=['sha256:'+format(i,'064x') for i in range(1,7)]
+    before='2026-01-01T00:00:00Z';after='2026-01-03T00:00:00Z'
+    rows=[{'Id':i,'RepoDigests':[repo+'@'+i],'RepoTags':[],
+           'Created':before if n<2 else after} for n,i in enumerate(ids)]
+    # Reproduce the production Docker response: digest-only refs in RepoTags.
+    for image in rows:
+        image['RepoTags']=[repo+'@'+image['Id']]
+    rows[3]['RepoTags'].append(repo+':prod')
+    name='learning';current=repo+'@'+ids[0]
+    row={'Id':'container','Image':ids[0],'Created':'2026-01-02T00:00:00Z',
+         'Config':{'Image':current},'State':{'Running':True,'Health':{'Status':'healthy'}}}
+    entry={'repository':repo,'current':current,'mode':'frozen','container_id':'container','created':row['Created']}
+    def check(e=entry,r=row):
+        return shared_consumer_pins({'schema':1,'host':'infra','consumers':{name:e}},
+            'infra',repo,rows,{name:r},{ids[1],ids[2],ids[3],ids[4]})
+    assert check()[0]=={ids[0],ids[1],ids[3],ids[5]}
+    rows[2]['RepoTags'].append('ghcr.io/example/other@'+ids[2])
+    assert ids[2] in check()[0]
+    rows[2]['RepoTags'].pop()
+    rows[2]['RepoTags'].append('<none>:<none>')
+    assert ids[2] not in check()[0]
+    rows[2]['RepoTags'].pop()
+
+    exact={'repository':repo,'mode':'pair','current':current,'rollback':repo+'@'+ids[1]}
+    assert check(exact)[0]=={ids[0],ids[1]}
+    for e,r in [(dict(entry,container_id='changed'),row),(dict(entry,current=repo+'@'+ids[1]),row),
+                (dict(exact,rollback=current),row),({},row),
+                (entry,dict(row,State={'Running':False})),(dict(exact,rollback=repo+':prod'),row)]:
+        try:check(e,r)
+        except RuntimeError:pass
+        else:raise AssertionError('RETENTION_SHARED_NEGATIVE_ACCEPTED')
+    print('IMAGE_RETENTION_SHARED_CONSUMER_SELF_TEST=PASS',flush=True)
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         selftest()
         execution_selftest()
+        shared_consumer_selftest()
     elif len(sys.argv)==5:
         cleanup(sys.argv[1],json.loads(sys.argv[2]),sys.argv[3],json.loads(sys.argv[4]))
     else:
