@@ -18,6 +18,12 @@ import publication_image_smoke as runtime_fixture
 import publication_state as fenced
 import production_runtime as runtime
 import dependency_transfer as transfer
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'production'/'deployment'))
+try:
+    import hosting_static_rollout as rollout
+finally:
+    sys.path.pop(0)
 
 class ProductionRuntime(unittest.TestCase):
     def setUp(self):
@@ -62,6 +68,141 @@ class ProductionRuntime(unittest.TestCase):
             result=runtime.prepare(self.cfg,self.project,self.base,self.parent,self.root,self.d,stream or self.stream())
             smoke.assert_called_once_with(self.d,self.name,self.files,hosted_origin='https://fixture.example.com')
             return result
+    def static_rollout_fixture(self):
+        import time
+        import production_route_grants as routes
+        self.run_prepare()
+        runtime.write_admission(self.root,self.cfg['projects'][self.project])
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke'):
+            runtime.commit(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(self.op).encode()+b'\n'+self.raw))
+        self.container['Id']='e'*64
+        selected=control.read_runtime(self.root,self.project);entry=self.cfg['projects'][self.project]
+        now=time.time_ns()//1000000
+        routes.install(self.root,entry,{**self.op['target'],'projectId':self.project,'ownerId':'owner-fixture','hostname':entry['host'],'operationId':self.op['operationId'],'fence':selected['fence'],'snapshotSha256':entry['snapshotSha256'],'activatedAt':selected['activation']['activatedAt'],'databaseRequired':False,'customHostnames':['my.customer.com'],'issuedAtMs':now,'expiresAtMs':now+10000})
+        # A retained rollback artifact has no container and preserves all the
+        # original materialized bytes and exact dependency tree.
+        b=json.loads(self.raw);b['sourceVersion']=2;raw=json.dumps(b,separators=(',',':')).encode()
+        digest=pilot.sha(raw);identity,files=pilot.validate_bundle(raw,digest)
+        directory=runtime.private_dir(self.root/digest,True)
+        dep=io.BytesIO();transfer.emit_tree(self.src,identity['runtimeDependencies'],dep);dep.seek(0)
+        pilot.materialize_verified_release(directory,identity,files,dep)
+        receipt={**identity,'runtimeKind':'node-server-bundle-v1','image':self.cfg['image'],'imageId':self.image_id,'revision':self.cfg['revision'],'container':pilot.deployment_name(digest),'hostedOrigin':'https://fixture.example.com'}
+        (directory/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');(directory/'receipt.json').chmod(0o600)
+        runtime.write_lifecycle(directory,'reclaimed',self.op,'inactive-release')
+        self.rollout_image='ghcr.io/jhector1/zoeskoul-publish-pilot@sha256:'+'f'*64
+        self.rollout_revision='d'*40;self.rollout_id='sha256:'+'f'*64
+        return digest
+
+    def rollout_command(self,args,**kwargs):
+        if args[1:3]==['container','ls'] and '--filter' in args:
+            name=args[args.index('--filter')+1]
+            self.commands.append(args)
+            return SimpleNamespace(stdout=(self.name+'\n').encode() if self.container is not None and name=='name=^/'+self.name+'$' else b'',returncode=0)
+        if args[1:3]==['rm','-f']:
+            self.assertIsNotNone(self.container);self.assertEqual(args[3],self.container['Id'])
+            return self.command([args[0],'rm','-f',self.name],**kwargs)
+        if args[1]=='run':
+            result=self.command(args,**kwargs)
+            new=args[-1]==self.rollout_image
+            self.container['Image']=self.rollout_id if new else self.image_id
+            self.container['Id']='f'*64 if new else 'e'*64
+            return result
+        return self.command(args,**kwargs)
+
+    def rollout_identity(self,d,image,revision,production=False):
+        self.assertTrue(production)
+        if image==self.rollout_image:
+            self.assertEqual(revision,self.rollout_revision);return self.rollout_id
+        self.assertEqual(image,self.cfg['image']);self.assertEqual(revision,self.cfg['revision']);return self.image_id
+
+    def test_static_rollout_retains_active_and_reclaimed_release_and_restores_exact_receipts(self):
+        inactive=self.static_rollout_fixture()
+        events=[];seen=[]
+        def record(event,detail):events.append((event,detail))
+        def smoke(d,name,files,hosted_origin=None):seen.append(hosted_origin)
+        old_state=control.read_runtime(self.root,self.project)
+        original={x:rollout._rollout_receipt_bytes(self.root/x) for x in (self.digest,inactive)}
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.rollout_command),patch.object(pilot,'verify_image',side_effect=self.rollout_identity),patch.object(pilot,'smoke',side_effect=smoke):
+            plan=rollout.static_rollout_plan(self.cfg,self.parent,self.d,self.rollout_image,self.rollout_revision)
+            self.assertEqual(len(plan['projects'][0]['releases']),2)
+            digest=rollout.static_rollout_digest(plan)
+            commands=len(self.commands)
+            with self.assertRaisesRegex(Exception,'closed required'):
+                rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:(_ for _ in ()).throw(RuntimeError('closed required')),record)
+            self.assertEqual(len(self.commands),commands);self.assertEqual(events,[])
+            rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,record)
+            self.assertEqual(self.container['Image'],self.rollout_id)
+            self.assertEqual(seen,['https://fixture.example.com','https://my.customer.com'])
+            for release in plan['projects'][0]['releases']:
+                self.assertEqual(rollout._rollout_receipt_bytes(self.root/release['digest']),release['newReceipt'])
+                a=json.loads(release['oldReceipt']);b=json.loads(release['newReceipt'])
+                self.assertEqual({k:v for k,v in a.items() if k not in ('image','revision','imageId')},{k:v for k,v in b.items() if k not in ('image','revision','imageId')})
+            self.assertEqual(control.read_runtime(self.root,self.project),old_state)
+            with self.assertRaisesRegex(Exception,'HOSTING_ROLLOUT_POLICY_NOT_SELECTED'):
+                rollout.verify_static_rollout_selected(plan,digest,self.parent,self.d)
+            with patch.object(runtime,'read_config',return_value=plan['newConfig']):
+                self.assertEqual(rollout.verify_static_rollout_selected(plan,digest,self.parent,self.d)['activeProjects'],1)
+            attempts={(e['projectId'],e['objectSha256']) for event,e in events if event=='static-runtime-release-intent'}
+            self.assertEqual(attempts,{(self.project,self.digest),(self.project,inactive)})
+            with self.assertRaises(Exception):rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,record)
+            rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,record,restore=True,attempted=attempts)
+            self.assertEqual(self.container['Image'],self.image_id)
+            self.assertEqual({x:rollout._rollout_receipt_bytes(self.root/x) for x in original},original)
+            self.assertEqual(control.read_runtime(self.root,self.project),old_state)
+            self.assertEqual(seen[-1],'https://fixture.example.com')
+            self.assertTrue(rollout.verify_static_rollout_selected(plan,digest,self.parent,self.d,restored=True)['restored'])
+
+    def test_static_rollout_failed_smoke_requires_journaled_restore(self):
+        inactive=self.static_rollout_fixture();events=[]
+        def record(event,detail):events.append((event,detail))
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.rollout_command),patch.object(pilot,'verify_image',side_effect=self.rollout_identity),patch.object(pilot,'smoke') as smoke:
+            plan=rollout.static_rollout_plan(self.cfg,self.parent,self.d,self.rollout_image,self.rollout_revision)
+            digest=rollout.static_rollout_digest(plan)
+            smoke.side_effect=RuntimeError('candidate smoke failed')
+            with self.assertRaisesRegex(RuntimeError,'candidate smoke failed'):
+                rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,record)
+            self.assertEqual(self.container['Image'],self.rollout_id)
+            attempts={(e['projectId'],e['objectSha256']) for event,e in events if event=='static-runtime-release-intent'}
+            smoke.side_effect=None
+            with self.assertRaises(Exception):rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,record,restore=True,attempted=())
+            rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,record,restore=True,attempted=attempts)
+            self.assertEqual(self.container['Image'],self.image_id)
+            for release in plan['projects'][0]['releases']:self.assertEqual(rollout._rollout_receipt_bytes(self.root/release['digest']),release['oldReceipt'])
+
+    def test_static_rollout_interrupted_remove_restores_only_journaled_release(self):
+        self.static_rollout_fixture();events=[]
+        def command(args,**kwargs):
+            result=self.rollout_command(args,**kwargs)
+            if args[1:3]==['rm','-f']:raise RuntimeError('lost removal acknowledgement')
+            return result
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=command),patch.object(pilot,'verify_image',side_effect=self.rollout_identity),patch.object(pilot,'smoke'):
+            plan=rollout.static_rollout_plan(self.cfg,self.parent,self.d,self.rollout_image,self.rollout_revision)
+            digest=rollout.static_rollout_digest(plan)
+            with self.assertRaisesRegex(RuntimeError,'lost removal acknowledgement'):
+                rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,lambda *e:events.append(e))
+            self.assertIsNone(self.container)
+            attempts={(e['projectId'],e['objectSha256']) for event,e in events if event=='static-runtime-release-intent'}
+            with self.assertRaisesRegex(Exception,'HOSTING_ROLLOUT_ACTIVE_MISSING'):
+                rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,lambda *e:events.append(e),restore=True,attempted=())
+            with patch.object(pilot,'command',side_effect=self.rollout_command):
+                rollout.execute_static_rollout(plan,digest,self.base,self.parent,self.d,lambda:None,lambda *e:events.append(e),restore=True,attempted=attempts)
+            self.assertEqual(self.container['Image'],self.image_id)
+            self.assertTrue(rollout.verify_static_rollout_selected(plan,digest,self.parent,self.d,restored=True)['restored'])
+
+    def test_static_rollout_rejects_database_and_plan_drift_before_mutation(self):
+        self.static_rollout_fixture();events=[]
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.rollout_command),patch.object(pilot,'verify_image',side_effect=self.rollout_identity),patch.object(pilot,'smoke'):
+            self.cfg['projects'][self.project]['databaseRequired']=True
+            with self.assertRaisesRegex(Exception,'HOSTING_ROLLOUT_DATABASE_DENIED'):
+                rollout.static_rollout_plan(self.cfg,self.parent,self.d,self.rollout_image,self.rollout_revision)
+            self.cfg['projects'][self.project]['databaseRequired']=False
+            plan=rollout.static_rollout_plan(self.cfg,self.parent,self.d,self.rollout_image,self.rollout_revision)
+            with self.assertRaises(Exception):rollout.execute_static_rollout(plan,'0'*64,self.base,self.parent,self.d,lambda:None,lambda *e:events.append(e))
+            self.assertEqual(events,[]);self.assertEqual(self.container['Image'],self.image_id)
+            with patch.object(runtime,'read_lifecycle',return_value=None):
+                with self.assertRaises(Exception):rollout.static_rollout_plan(self.cfg,self.parent,self.d,self.rollout_image,self.rollout_revision)
+            self.assertEqual(self.container['Image'],self.image_id)
+
     def no_activation(self):self.assertEqual(fenced.status(self.pcfg),{'fence':'0','acknowledgement':None})
     def test_real_materialization_and_private_candidate(self):
         runtime.parse_config(self.cfg);result=self.run_prepare();self.assertEqual(result,{'state':'private-runtime-ready','projectId':self.project,'operationId':self.op['operationId'],'objectSha256':self.digest,'publicRouting':False,'databaseAdmitted':False})

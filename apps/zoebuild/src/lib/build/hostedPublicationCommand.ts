@@ -18,6 +18,7 @@ import {publishFencedRelease,recoverFailedFencedRelease} from "./hostedFencedRel
 import {publicationMutationGateAvailable} from "./projectProductionRecordInsertJournal";
 import {advanceHostedManagement,hostedManagementBusy} from "./hostedManagementCommand";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
+import {hostedPublicationRequiresDatabase} from "./hostedPublicationArchitecture";
 
 const PROVIDER="zoebuild-hosted-publication-command-v1";
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
@@ -51,9 +52,10 @@ async function savedRequest(client:PrismaClient,s:Scope,verificationOnly=false){
  need((verificationOnly||selected(s))&&!await checkV1Feature(s.ownerId,"publish"));
  const p=await createPrismaBuildProjectReader(client).getOwnedBuildProject(s.ownerId,s.projectId);
  need(p?.specification&&p.stackId==="tanstack-start-v1"&&p.status!=="archived"&&p.sourceVersion>0&&!hasUnpublishedZoeMediaReferences(p.workspace));
- if(p.specification.requirements.database)need(!await checkV1Feature(s.ownerId,"database"));
  const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion});
- return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})),databaseRequired:p.specification.requirements.database===true,commerceRequired:p.specification.requirements.commerce===true};
+ const databaseRequired=hostedPublicationRequiresDatabase(p.specification.requirements.database,request.files);
+ if(databaseRequired)need(!await checkV1Feature(s.ownerId,"database"));
+ return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})),databaseRequired,commerceRequired:p.specification.requirements.commerce===true};
 }
 // Only closed diagnostic categories may enter a customer-visible journal.
 const buildPrefix="HOSTED_PUBLICATION_PRODUCTION_BUILD_";

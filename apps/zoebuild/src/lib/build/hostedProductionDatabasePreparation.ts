@@ -2,7 +2,7 @@ import "server-only";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {initialProductionRuntimeFenceBinding,observeProductionRuntimeFence,type PrismaClient} from "@zoeskoul/db";
-import {createRegisteredProductionBuildJob,REGISTERED_FULLSTACK_MANIFEST} from "@zoeskoul/build-preparation";
+import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
 import {configuredStandaloneDatabaseAdmin,createStandaloneDatabaseCredentialResolver,createStandaloneDatabaseJournal,ensureProductionDatabase,readOwnedProductionDatabaseBinding,verifyStandaloneDatabaseAdmission,type ProductionDatabaseScope,type DevelopmentDatabaseCredential} from "@zoeskoul/platform-server/projects/standaloneDatabaseCoordinator";
 import {resolveAuthorityPlatformIdentity} from "../../../scripts/zoebuild-worker-platform-identity.cjs";
 import {checkV1Feature} from "../billing/v1FeatureAccess";
@@ -19,6 +19,7 @@ import {parseExpectedMigrationHistory,reconcileProductionMigrationHistory,reopen
 import {invokeHostedPrivateRuntime,type HostedDependencySource} from "./privatePublishControl";
 import {encodeFencedOperation} from "./hostedFencedProtocol";
 import {readSupersessionPredecessor} from "./hostedPublicationSupersession";
+import {hostedPublicationRequiresDatabase} from "./hostedPublicationArchitecture";
 
 const PROVIDER="zoebuild-hosted-production-database-v1";
 const RUNTIME_PROVIDER="zoebuild-hosted-private-runtime-v1";
@@ -61,7 +62,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);
  // Never treat a missing Prisma configuration as a database-free application
  // when the saved specification or registered full-stack profile requires it.
- const databaseRequired=saved.specification.requirements.database||request.files.some(f=>f.path==="prisma.config.ts"||f.path.startsWith("prisma/")||f.path==="package.json"&&f.content===REGISTERED_FULLSTACK_MANIFEST);
+ const databaseRequired=hostedPublicationRequiresDatabase(saved.specification.requirements.database,request.files);
  const history=databaseRequired?expectedStandaloneDevelopmentHistory(request.files):[];
  const predecessor=supersedes?await readSupersessionPredecessor(client,{ownerId,projectId},supersedes,target.sourceVersion):null;
  if(supersedes)need(input.expectedGeneration===0n&&predecessor&&(predecessor.evidence.kind==="database")===databaseRequired&&(predecessor.evidence.kind!=="database"||isDeepStrictEqual(predecessor.evidence.history,history)));

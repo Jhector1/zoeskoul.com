@@ -49,10 +49,18 @@ describe("Zoé semantic intent validation", () => {
     expect(parseZoeSemanticIntent({action:"provider_settings",pagePath:"none",provider:"payments:stripe",reply:"",conversationMode:"act"}).action)
       .toBe("provider_settings");
   });
+  it("retains the search hint only for an original answer action", () => {
+    const answer={action:"answer",pagePath:"none",provider:"",reply:"",conversationMode:"discuss"};
+    expect(parseZoeSemanticIntent({...answer,publicResearch:true}).publicResearch).toBe(true);
+    expect(parseZoeSemanticIntent({...answer,publicResearch:false}).publicResearch).toBeUndefined();
+    expect(parseZoeSemanticIntent({...answer,publicResearch:"true"}).publicResearch).toBeUndefined();
+    expect(parseZoeSemanticIntent({...edit,publicResearch:true}).publicResearch).toBeUndefined();
+    expect(parseZoeSemanticIntent({...edit,conversationMode:"discuss",publicResearch:true}).publicResearch).toBeUndefined();
+  });
   it("publishes a closed structured-output schema", () => {
     const schema = zoeSemanticIntentSchema();
     expect(schema.additionalProperties).toBe(false);
-    expect(schema.required).toEqual(["action","pagePath","provider","reply","runtimeSupport","conversationMode","clarificationChoices","connectorRequirements"]);
+    expect(schema.required).toEqual(["action","pagePath","provider","reply","runtimeSupport","conversationMode","clarificationChoices","connectorRequirements","publicResearch"]);
     expect(schema.properties.conversationMode.enum).toEqual(["discuss","act"]);
     expect(schema.properties.action.enum).toContain("clarify");
   });

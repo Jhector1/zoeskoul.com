@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn()}));
 vi.mock("server-only",()=>({}));
-vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build}));
+vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build,REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack"}));
 vi.mock("@zoeskoul/platform-server/server/runnerClient",()=>({openRunnerRuntimeDependencyStream:h.stream}));
 vi.mock("../billing/v1FeatureAccess",()=>({checkV1Feature:h.feature}));
 vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwnedBuildProject:h.saved})}));
@@ -256,6 +256,34 @@ test("active build admission binds the exact running publication and saved datab
   return execution;
  });
  await advanceHostedPublication(client);assert.equal(row?.status,"succeeded");assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.compile.mock.calls.length,0);assert.equal(await readActiveHostedPublicationBuild(client,input),null);
+});
+test("saved Prisma source overrides stale false planning metadata and uses the isolated lane",async()=>{
+ const files=[...request.files,{path:"prisma.config.ts",content:"config"},{path:"prisma/schema.prisma",content:"schema"},{path:"prisma/migrations/init/migration.sql",content:"migration"}];
+ h.build.mockReturnValue({...request,files});
+ await enqueueHostedPublication(client,s);
+ const digest=sha(JSON.stringify({files,binaryFiles:[]}));
+ h.stage.mockResolvedValue({...ref,snapshotSha256:digest});
+ h.databaseCompile.mockImplementationOnce(async()=>{
+  const admitted=await readActiveHostedPublicationBuild(client,{...s,operationId:row!.meta.operationId,sourceVersion:version,snapshotSha256:digest});
+  assert.equal(admitted?.databaseRequired,true);
+  assert.deepEqual(admitted?.request.files,files);
+  return execution;
+ });
+ await advanceHostedPublication(client);
+ assert.equal(row?.status,"succeeded");assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.compile.mock.calls.length,0);
+});
+test("database entitlement is still required for a stale false full-stack specification",async()=>{
+ h.build.mockReturnValue({...request,files:[...request.files,{path:"package.json",content:"fixture-fullstack"}]});
+ h.feature.mockImplementation(async(_owner,feature)=>feature==="database"?{code:"denied"}:null);
+ await assert.rejects(enqueueHostedPublication(client,s));
+ assert.equal(row,null);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.databaseCompile.mock.calls.length,0);
+});
+test("failed inferred database build cannot fall back to the ordinary lane",async()=>{
+ h.build.mockReturnValue({...request,files:[...request.files,{path:"prisma/schema.prisma",content:"schema"}]});
+ await enqueueHostedPublication(client,s);
+ h.databaseCompile.mockRejectedValueOnce(Error("isolated verification failed"));
+ await advanceHostedPublication(client);
+ assert.equal(row?.status,"failed");assert.equal(h.databaseCompile.mock.calls.length,1);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.stage.mock.calls.length,0);
 });
 test("rechecks publication identity after the saved source is read",async()=>{
  await enqueueHostedPublication(client,s);

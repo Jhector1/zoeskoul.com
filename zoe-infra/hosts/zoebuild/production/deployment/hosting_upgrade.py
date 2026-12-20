@@ -450,7 +450,223 @@ def switch_controller(c,m,details,run_dir,p,quiescent,record,policy_changes,cand
     quiescent();record('hosting-switch-verified',{'controller':str(target),'runtime':details['new_runtime'],'files':{k:sha(raw) for k,raw in new.items()},**evidence})
     return str(target)
 
-def resource_preflight_local(budget_file=None):
+# Internal rootless migration bridge. The trusted child must receive an
+# acknowledgement after the root coordinator has durably recorded an intent.
+# It is never exposed through a customer or SSH forced-command endpoint.
+STATIC_ROLLOUT_WORKER=r"""import sys,json
+sys.path.insert(0,sys.argv[1])
+ns={'__name__':'static_rollout_worker'}
+exec(compile(sys.argv[2],'hosting_static_rollout.py','exec'),ns)
+def send(value):print(json.dumps(value,separators=(',',':')),flush=True)
+def ack(value):
+    send(value)
+    if sys.stdin.buffer.readline(8)!=b'ACK\n':raise RuntimeError('HOSTING_ROLLOUT_COORDINATOR_ACK')
+def fenced():ack({'kind':'fence'})
+def record(event,detail):ack({'kind':'event','event':event,'detail':detail})
+try:
+    request=json.loads(sys.stdin.buffer.readline(2097153));mode=request['mode']
+    r=ns['runtime'];cfg,p=r.guard();d=r.docker(p.pw_uid)
+    base=r.private_dir(r.private_dir(r.Path(p.pw_dir)/'.zoeskoul')/'production-publish-v1')
+    parent=r.private_dir(base/'projects')
+    if mode=='plan':
+        result=ns['static_rollout_plan'](cfg,parent,d,request['image'],request['revision'])
+    elif mode in ('apply','restore'):
+        result=ns['execute_static_rollout'](request['plan'],request['sha256'],base,parent,d,fenced,record,restore=mode=='restore',attempted=request.get('attempted',[]))
+    elif mode=='proof':
+        fenced();result=ns['verify_static_rollout_selected'](request['plan'],request['sha256'],parent,d,restored=request['restored'])
+    else:raise RuntimeError('HOSTING_ROLLOUT_WORKER_SCOPE')
+    send({'kind':'result','value':result})
+except Exception:
+    # Never export a raw exception, generated response, credentials or env.
+    send({'kind':'blocked'});sys.exit(1)
+"""
+
+
+def static_rollout_exchange(args,request,assert_fenced,record,*,timeout=1800):
+    """Root side of the acknowledged, bounded worker protocol.
+    A lost or incomplete response is review-required, never auto-replayed.
+    """
+    import select
+    need(request['mode'] in ('plan','apply','restore','proof') and callable(assert_fenced) and callable(record),'HOSTING_ROLLOUT_BRIDGE_SCOPE')
+    payload=json.dumps(request,separators=(',',':'),ensure_ascii=True).encode()+b'\n'
+    need(len(payload)<=2097152,'HOSTING_ROLLOUT_BRIDGE_SIZE')
+    plan=request.get('plan');keys={(p['project'],r['digest']) for p in plan['projects'] for r in p['releases']} if plan else set()
+    events={'static-runtime-release-intent','static-runtime-container-remove-intent','static-runtime-container-create-intent','static-runtime-container-start-intent','static-runtime-receipt-replace-intent','static-runtime-release-completed','static-runtime-rollout-verified'}
+    deadline=time.monotonic()+timeout
+    process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+    pending=b''
+    def line():
+        nonlocal pending
+        while b'\n' not in pending:
+            left=deadline-time.monotonic();need(left>0 and bool(select.select([process.stdout],[],[],left)[0]),'HOSTING_ROLLOUT_WORKER_TIMEOUT')
+            chunk=os.read(process.stdout.fileno(),65536)
+            need(bool(chunk),'HOSTING_ROLLOUT_WORKER_UNCONFIRMED');pending+=chunk;need(len(pending)<=2097152,'HOSTING_ROLLOUT_BRIDGE_SIZE')
+        raw,pending=pending.split(b'\n',1);return json.loads(raw)
+    def send(raw):
+        view=memoryview(raw)
+        while view:
+            left=deadline-time.monotonic();need(left>0 and bool(select.select([],[process.stdin],[],left)[1]),'HOSTING_ROLLOUT_WORKER_TIMEOUT')
+            n=os.write(process.stdin.fileno(),view[:4096]);need(n>0,'HOSTING_ROLLOUT_WORKER_UNCONFIRMED');view=view[n:]
+    try:
+        assert_fenced();send(payload)
+        for _ in range(16384):
+            message=line();need(isinstance(message,dict),'HOSTING_ROLLOUT_WORKER_FRAME')
+            kind=message.get('kind')
+            if kind=='fence':
+                need(set(message)=={'kind'} and request['mode']!='plan','HOSTING_ROLLOUT_WORKER_FRAME')
+                assert_fenced();send(b'ACK\n')
+            elif kind=='event':
+                need(set(message)=={'kind','event','detail'} and request['mode'] in ('apply','restore') and message['event'] in events and isinstance(message['detail'],dict),'HOSTING_ROLLOUT_WORKER_EVENT')
+                event=message['event'];detail=message['detail'];restoring=request['mode']=='restore'
+                need(detail.get('restore') is restoring,'HOSTING_ROLLOUT_WORKER_EVENT')
+                if event=='static-runtime-rollout-verified':
+                    need(set(detail)=={'restore','planSha256'} and detail['planSha256']==request['sha256'],'HOSTING_ROLLOUT_WORKER_EVENT')
+                else:
+                    fields={'projectId','objectSha256','restore'}|({'containerId'} if event in ('static-runtime-container-remove-intent','static-runtime-container-start-intent') else set())
+                    need(set(detail)==fields and (detail.get('projectId'),detail.get('objectSha256')) in keys,'HOSTING_ROLLOUT_WORKER_EVENT')
+                    if 'containerId' in fields:need(isinstance(detail['containerId'],str) and re.fullmatch('[a-f0-9]{64}',detail['containerId']),'HOSTING_ROLLOUT_WORKER_EVENT')
+                # Journal failure or a lost fence withholds permission.
+                assert_fenced();record(event,detail);send(b'ACK\n')
+            elif kind=='result':
+                need(set(message)=={'kind','value'} and isinstance(message['value'],dict) and not pending,'HOSTING_ROLLOUT_WORKER_FRAME')
+                process.stdin.close();need(process.wait(timeout=max(.1,deadline-time.monotonic()))==0,'HOSTING_ROLLOUT_WORKER_UNCONFIRMED')
+                need(process.stdout.read()==b'','HOSTING_ROLLOUT_WORKER_TRAILING')
+                assert_fenced();return message['value']
+            else:raise RuntimeError('HOSTING_ROLLOUT_WORKER_BLOCKED')
+        raise RuntimeError('HOSTING_ROLLOUT_WORKER_EVENT_LIMIT')
+    finally:
+        if process.poll() is None:
+            # A Docker operation interrupted after acknowledgement stays
+            # ambiguous in the outer journal; do not retry it here.
+            process.kill();process.wait()
+        if not process.stdin.closed:process.stdin.close()
+        process.stdout.close()
+
+
+def static_rollout_worker(c,m,request,assert_fenced,record):
+    """Run the migration under the exact current hosting service identity.
+    The implementation comes from the root-owned deployment code, importing
+    only the installed immutable production controller.
+    """
+    need(os.geteuid()==0,'HOSTING_ROLLOUT_ROOT_REQUIRED')
+    p,d=activation.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'HOSTING_ROLLOUT_UID')
+    code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']))
+    pins=old_controller_pins(code)
+    source=P(__file__).resolve().with_name('hosting_static_rollout.py');safe_file(source,(0,))
+    args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',STATIC_ROLLOUT_WORKER,str(code),source.read_text()]
+    result=static_rollout_exchange(args,request,assert_fenced,record)
+    need(old_controller_pins(code)==pins,'HOSTING_ROLLOUT_CONTROLLER_DRIFT')
+    return result
+
+
+def static_rollout_switch(c,m,plan,expected_digest,run_dir,assert_fenced,record,verify_routes,*,restore=False,attempted=()):
+    """Internal policy selection transaction for an occupied static executor.
+    External coordinator owns both deployment locks, drained public gateway
+    traffic and the publication/Runner fences. A failed or ambiguous write
+    keeps the original bytes and requires explicit journal-based restoration.
+    """
+    assert_fenced()
+    need(os.geteuid()==0 and callable(record) and callable(verify_routes) and type(restore) is bool,'HOSTING_ROLLOUT_SWITCH_SCOPE')
+    raw_plan=json.dumps(plan,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
+    need(sha(raw_plan)==expected_digest and plan['version']==1 and (restore or not attempted),'HOSTING_ROLLOUT_PLAN_PIN')
+    old,new=plan['oldConfig'],plan['newConfig']
+    need(old=={**new,'image':old['image'],'revision':old['revision']} and old['hostname']==m['HOSTS']['infra'][1] and old['publicDomain']==m['HOSTING_DOMAIN'] and bool(old['projects']),'HOSTING_ROLLOUT_POLICY_SCOPE')
+    need(all(not e['databaseRequired'] for e in old['projects'].values()),'HOSTING_ROLLOUT_DATABASE_DENIED')
+    activation.safe_root(run_dir,True)
+    code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']));pins=old_controller_pins(code)
+    need(c.out(['systemctl','show',SERVICE,'-p','FragmentPath','--value'])==str(UNIT),'HOSTING_ROLLOUT_GATEWAY_IDENTITY')
+    def fence():
+        assert_fenced();need(old_controller_pins(code)==pins and c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value'])==str(code),'HOSTING_ROLLOUT_CONTROLLER_DRIFT')
+    work=run_dir/'static-runtime-originals'
+    safe_file(POLICY,(0,))
+    old_policy={k:v for k,v in old.items() if k!='projects'};new_policy={k:v for k,v in new.items() if k!='projects'}
+    if not restore:
+        original=POLICY.read_bytes();need(json.loads(original)==old_policy and not os.path.lexists(work),'HOSTING_ROLLOUT_ORIGINAL_DRIFT')
+        candidate=(json.dumps(new_policy,sort_keys=True,indent=2)+'\n').encode()
+        fresh=static_rollout_worker(c,m,{'mode':'plan','image':new['image'],'revision':new['revision']},fence,record)
+        need(fresh==plan,'HOSTING_ROLLOUT_LIVE_PLAN_DRIFT')
+        fence();work.mkdir(mode=0o700);sync_dir(run_dir)
+        for name,data in (('policy',original),('candidate-policy',candidate),('plan.json',raw_plan)):
+            fd=os.open(work/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            with os.fdopen(fd,'wb') as f:os.fchmod(f.fileno(),0o600);f.write(data);f.flush();os.fsync(f.fileno())
+        sync_dir(work);record('static-runtime-originals-retained',{'planSha256':expected_digest,'policySha256':sha(original),'candidatePolicySha256':sha(candidate)})
+    else:
+        activation.safe_root(work,True)
+        for name in ('policy','candidate-policy','plan.json'):activation.safe_root(work/name)
+        original=(work/'policy').read_bytes();candidate=(work/'candidate-policy').read_bytes()
+        need((work/'plan.json').read_bytes()==raw_plan and json.loads(original)==old_policy and json.loads(candidate)==new_policy and POLICY.read_bytes() in (original,candidate),'HOSTING_ROLLOUT_RESTORE_DRIFT')
+    fence();state=c.out(['systemctl','show',SERVICE,'-p','ActiveState','--value'])
+    need(state=='active' or restore and state=='inactive','HOSTING_ROLLOUT_GATEWAY_STATE')
+    if state=='active':
+        record('static-runtime-gateway-stop-intent',{'restore':restore});subprocess.run(['systemctl','stop',SERVICE],check=True,timeout=60)
+    def stopped():
+        fence();need(c.out(['systemctl','show',SERVICE,'-p','ActiveState','--value'])=='inactive','HOSTING_ROLLOUT_GATEWAY_NOT_STOPPED')
+    stopped()
+    target=old if restore else new
+    result=static_rollout_worker(c,m,{'mode':'restore' if restore else 'apply','plan':plan,'sha256':expected_digest,'attempted':list(attempted)},stopped,record)
+    need(result=={'planSha256':expected_digest,'restored':restore,'image':target['image'],'revision':target['revision']},'HOSTING_ROLLOUT_WORKER_RESULT')
+    stopped();before=POLICY.read_bytes();after=original if restore else candidate
+    need(before in ((original,candidate) if restore else (original,)),'HOSTING_ROLLOUT_POLICY_DRIFT')
+    if before!=after:
+        record('static-runtime-policy-select-intent',{'restore':restore,'sha256':sha(after)})
+        replace_exact(POLICY,before,after,(0,))
+    stopped();proof=static_rollout_worker(c,m,{'mode':'proof','plan':plan,'sha256':expected_digest,'restored':restore},stopped,record)
+    need(proof=={'planSha256':expected_digest,'restored':restore,'image':target['image'],'revision':target['revision'],'activeProjects':len(old['projects'])},'HOSTING_ROLLOUT_SELECTED_PROOF')
+    stopped();record('static-runtime-gateway-start-intent',{'restore':restore});subprocess.run(['systemctl','start',SERVICE],check=True,timeout=60)
+    deadline=time.monotonic()+60
+    while True:
+        try:gateway_ready(c,m,{'new_controller':str(code)});break
+        except (RuntimeError,subprocess.SubprocessError,IndexError):
+            need(time.monotonic()<deadline,'HOSTING_ROLLOUT_GATEWAY_HEALTH_TIMEOUT');time.sleep(1)
+    fence();need(verify_routes(plan,restore) is True,'HOSTING_ROLLOUT_PUBLIC_ROUTE_UNCONFIRMED')
+    fence();need(POLICY.read_bytes()==after,'HOSTING_ROLLOUT_POLICY_DRIFT')
+    record('static-runtime-switch-verified',{'restore':restore,'planSha256':expected_digest,'image':target['image']})
+    return proof
+
+
+def rollout_review(ns,cfg,parent,d,candidates):
+    """Read-only inventory for an occupied runtime upgrade, not authorization.
+    Report only release identities, lifecycle and architecture. The global
+    image pin still applies to active and rollback receipts alike.
+    """
+    core=ns['runtime_core'];state=ns['state_io'];require=ns['require']
+    image_id=core.verify_image(d,cfg['image'],cfg['revision'],production=True)
+    projects=[];blockers=set()
+    for project,entry in sorted(cfg['projects'].items()):
+        root=ns['private_dir'](parent/project)
+        selected=state.read_runtime(root,project)
+        if os.path.lexists(root/'pending-admission.json') or selected['fence']=='0' or selected['intent']!=entry['operation']:
+            blockers.add('PUBLICATION_OR_ADMISSION_IN_FLIGHT')
+        activation=selected['activation'];active=activation['objectSha256'] if activation else None
+        releases=[]
+        if entry['databaseRequired']:blockers.add('DATABASE_LEASE_MAINTENANCE_REQUIRED')
+        for path in sorted(root.iterdir()):
+            if not core.HEX.fullmatch(path.name):continue
+            ns['private_dir'](path)
+            receipt=state.read_private(path/'receipt.json');life=ns['read_lifecycle'](path)
+            require(receipt.get('projectId')==project and receipt.get('objectSha256')==path.name and receipt.get('runtimeKind')=='node-server-bundle-v1' and receipt.get('container')==core.deployment_name(path.name),'HOSTING_ROLLOUT_RECEIPT_IDENTITY')
+            require(receipt.get('image')==cfg['image'] and receipt.get('revision')==cfg['revision'] and receipt.get('imageId')==image_id,'HOSTING_ROLLOUT_RECEIPT_PIN')
+            database='databaseRuntime' in receipt
+            if database or os.path.lexists(path/'database-runtime'):blockers.add('DATABASE_LEASE_MAINTENANCE_REQUIRED')
+            lifecycle=life['state'] if life else 'legacy-retained'
+            if lifecycle in ('reactivating','reclaiming'):blockers.add('RETAINED_LIFECYCLE_IN_FLIGHT')
+            present=receipt['container'] in candidates
+            if path.name==active:
+                require(present,'HOSTING_ROLLOUT_ACTIVE_MISSING')
+                # DB receipts need a separate lease-preserving rollout; do
+                # not reconstruct credentials just to classify that blocker.
+                if not database and not entry['databaseRequired']:
+                    ns['verify_retained_runtime'](cfg,project,root,d,committed_only=True)
+            elif present and not database:
+                ns['verify_static_container'](ns['inspect_exact'](d,receipt['container']),path,receipt,image_id)
+            releases.append({'objectSha256':path.name,'sourceVersion':receipt['sourceVersion'],'active':path.name==active,'database':database,'lifecycle':lifecycle,'containerPresent':present})
+        require(active is None or any(r['active'] for r in releases),'HOSTING_ROLLOUT_ACTIVE_RECEIPT_MISSING')
+        projects.append({'projectId':project,'databaseRequired':entry['databaseRequired'],'retainedReleases':releases})
+    require(ns['read_config']()==cfg,'HOSTING_ROLLOUT_POLICY_DRIFT')
+    return {'currentImage':cfg['image'],'currentRevision':cfg['revision'],'projects':projects,'blockers':sorted(blockers),'emptyExecutorScope':not bool(projects),'activationAuthorized':False}
+
+
+def resource_preflight_local(budget_file=None,review_rollout=False):
     """Read-only host sample through the same strict deployment SSH transport.
     Candidate source is executed as the restricted hosting identity, importing
     only the installed root-owned controller closure. No config is installed."""
@@ -472,6 +688,9 @@ if budget is not None:
  try:ns['require_resource_headroom'](budget,used,host,{k:0 for k in used});row['reviewedBudgetHeadroom']=True
  except RuntimeError:row['reviewedBudgetHeadroom']=False
 print('HOSTING_RESOURCE_PREFLIGHT='+json.dumps(row,sort_keys=True),flush=True)
+if sys.argv[4]=='yes':
+ exec(compile(sys.argv[5],'rollout_review','exec'),globals())
+ print('HOSTING_RUNTIME_ROLLOUT_REVIEW='+json.dumps(rollout_review(ns,cfg,parent,d,candidates),sort_keys=True),flush=True)
 """
     # Ship the exact snapshot helper rather than maintaining a second parser.
     loader='import hashlib,json,os,pathlib,pwd,re,socket,stat,subprocess,sys\nP=pathlib.Path\n'+inspect.getsource(need)+'\n'+inspect.getsource(sha)+'\n'+inspect.getsource(admission_only_snapshot)+r"""
@@ -486,12 +705,12 @@ try:
  try:
   snap=admission_only_snapshot(p.pw_dir,p.pw_uid);print('HOSTING_ADMISSION_ONLY_SNAPSHOT='+json.dumps({'projectCount':len(snap),'sha256':sha(json.dumps(snap,sort_keys=True,separators=(',',':')).encode())}),flush=True)
  except (RuntimeError,ValueError,OSError):print('HOSTING_ADMISSION_ONLY_SNAPSHOT=BLOCKED',flush=True)
- subprocess.run(['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',sys.argv[3],str(code),sys.argv[4],sys.argv[5]],check=True,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
+ subprocess.run(['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',sys.argv[3],str(code),sys.argv[4],sys.argv[5],sys.argv[6],sys.argv[7]],check=True,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
  print('HOSTING_RESOURCE_PREFLIGHT=PASS NO_PRODUCTION_MUTATIONS=YES',flush=True)
 except Exception as e:
  print('HOSTING_RESOURCE_PREFLIGHT_BLOCKED='+type(e).__name__,file=sys.stderr,flush=True);sys.exit(1)
 """
-    args=[m['HOSTS']['infra'][1],str(m['HOSTING_UID']),worker,candidate,json.dumps(budget,separators=(',',':'))]
+    args=[m['HOSTS']['infra'][1],str(m['HOSTING_UID']),worker,candidate,json.dumps(budget,separators=(',',':')),'yes' if review_rollout else 'no',inspect.getsource(rollout_review)]
     cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+' '.join(shlex.quote(x) for x in args)
     need(len(cmd.encode())<120000,'HOSTING_PREFLIGHT_COMMAND_SIZE');engine.ssh(m,'infra',cmd)
 
@@ -549,6 +768,31 @@ def retained_platform_selftest():
                 except (RuntimeError,ValueError,KeyError,OSError):return
                 raise AssertionError('retained snapshot accepted unsafe state')
             first=snapshot('verify');assert first==snapshot() and set(first['active'])=={t.project} and set(first['containers'])=={'a'*64}
+            def review():
+                with patch.object(r,'read_config',return_value=t.cfg),patch.object(core,'command',side_effect=t.command),patch.object(core,'verify_image',return_value=t.image_id):
+                    _,candidates=r.capacity_inventory(t.cfg,t.root.parent,t.d)
+                    return rollout_review(vars(r),t.cfg,t.root.parent,t.d,candidates)
+            plan=review()
+            assert not plan['activationAuthorized'] and not plan['emptyExecutorScope'] and not plan['blockers']
+            assert plan['projects'][0]['retainedReleases'][0]['active'] and not plan['projects'][0]['databaseRequired']
+            with patch.object(r,'verify_retained_runtime',return_value=(t.container,None)):
+                t.cfg['projects'][t.project]['databaseRequired']=True
+                try:assert review()['blockers']==['DATABASE_LEASE_MAINTENANCE_REQUIRED']
+                finally:t.cfg['projects'][t.project]['databaseRequired']=False
+            # An old pin is not silently accepted under the new global policy.
+            read=r.state_io.read_private
+            def bad_receipt(path,*args,**kwargs):
+                value=read(path,*args,**kwargs)
+                return {**value,'revision':'0'*40} if path.name=='receipt.json' else value
+            with patch.object(r.state_io,'read_private',side_effect=bad_receipt):
+                reject(review)
+            (t.root/'pending-admission.json').write_text('{}')
+            try:assert review()['blockers']==['PUBLICATION_OR_ADMISSION_IN_FLIGHT']
+            finally:(t.root/'pending-admission.json').unlink()
+            assert review()==plan
+            print('HOSTING_RUNTIME_ROLLOUT_REVIEW_SELF_TEST=PASS (active receipt, DB and in-flight blockers, pin drift, no mutation; mocked Docker)')
+
+
             grant_dir=t.root/'runtime-grants';r.private_dir(grant_dir,True);(grant_dir/'fixture-grant.json').write_text('renewed');assert snapshot()==first
             import production_route_grants as routes
             now=time.time_ns()//1000000;identity=first['active'][t.project];entry=t.cfg['projects'][t.project]
@@ -569,7 +813,73 @@ def retained_platform_selftest():
     print('HOSTING_RETAINED_PLATFORM_SELF_TEST=PASS (real fenced receipt and canonical inventory, renewal tolerance, process/receipt drift and unsupported DB lease denial; mocked Docker)')
 
 
+def static_rollout_bridge_selftest():
+    import sys
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    plan={'projects':[{'project':'project-fixture','releases':[{'digest':'a'*64}]}]}
+    digest=sha(json.dumps(plan,sort_keys=True,separators=(',',':')).encode())
+    request={'mode':'apply','plan':plan,'sha256':digest}
+    event={'kind':'event','event':'static-runtime-release-intent','detail':{'projectId':'project-fixture','objectSha256':'a'*64,'restore':False}}
+    def script(frame):
+        return [sys.executable,'-I','-B','-c','import sys,json;json.loads(sys.stdin.readline());print(json.dumps('+repr({'kind':'fence'})+'),flush=True);assert sys.stdin.readline()=="ACK\\n";print(json.dumps('+repr(frame)+'),flush=True);assert sys.stdin.readline()=="ACK\\n";print(json.dumps({"kind":"result","value":{"fixture":True}}),flush=True)']
+    observed=[]
+    assert static_rollout_exchange(script(event),request,lambda:observed.append('fence'),lambda e,d:observed.append((e,d)),timeout=5)=={'fixture':True}
+    assert observed==['fence','fence','fence',(event['event'],event['detail']),'fence']
+    def reject(fn):
+        try:fn()
+        except RuntimeError:return
+        raise AssertionError('unexpected rollout bridge success')
+    reject(lambda:static_rollout_exchange(script(event),request,lambda:None,lambda *_:need(False,'JOURNAL_WRITE_FAILED'),timeout=5))
+    bad={**event,'detail':{**event['detail'],'projectId':'unknown-project'}}
+    reject(lambda:static_rollout_exchange(script(bad),request,lambda:None,lambda *_:need(False,'UNREVIEWED_EVENT'),timeout=5))
+    print('HOSTING_STATIC_ROLLOUT_BRIDGE_SELF_TEST=PASS (real subprocess acknowledgement, journal failure and foreign release denial; no host access)')
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root=P(tmp);policy=root/'runtime.json';unit=root/'gateway.service';run=root/'run';run.mkdir()
+        code='/opt/zoebuild-hosting-'+'a'*16;old={'hostname':'infra','publicDomain':'example.com','image':'old','revision':'old','maxCandidates':2,'projects':{'project-fixture':{'databaseRequired':False}}}
+        new={**old,'image':'new','revision':'new'};plan={'version':1,'oldConfig':old,'newConfig':new,'projects':[{'project':'project-fixture','releases':[]}]}
+        digest=sha(json.dumps(plan,sort_keys=True,separators=(',',':')).encode());original=json.dumps({k:v for k,v in old.items() if k!='projects'}).encode();policy.write_bytes(original)
+        m={'HOSTS':{'infra':('ignored','infra')},'HOSTING_DOMAIN':'example.com'}
+        state={'gateway':'active','fail':False};events=[];calls=[]
+        def out(args):
+            if args[-2:]==['WorkingDirectory','--value']:return code
+            if args[-2:]==['FragmentPath','--value']:return str(unit)
+            if args[-2:]==['ActiveState','--value']:return state['gateway']
+            raise AssertionError(args)
+        def command(args,**kw):
+            calls.append(args[1]);state['gateway']='inactive' if args[1]=='stop' else 'active'
+        def worker(c,m,q,fence,record):
+            fence()
+            if q['mode']=='plan':return plan
+            restoring=q.get('restored') if q['mode']=='proof' else q['mode']=='restore'
+            target=old if restoring else new
+            if q['mode']=='apply' and state['fail']:raise RuntimeError('candidate failure')
+            result={'planSha256':digest,'restored':restoring,'image':target['image'],'revision':target['revision']}
+            if q['mode']=='proof':
+                assert json.loads(policy.read_bytes())['image']==target['image'];result['activeProjects']=1
+            return result
+        def replace(path,before,after,owners):
+            assert path==policy and path.read_bytes()==before;path.write_bytes(after)
+        with patch(__name__+'.POLICY',policy),patch(__name__+'.UNIT',unit),patch.object(os,'geteuid',return_value=0),patch.object(activation,'safe_root'),patch(__name__+'.safe_file'),patch(__name__+'.old_controller_pins',return_value={'fixture':'a'}),patch(__name__+'.static_rollout_worker',side_effect=worker),patch(__name__+'.replace_exact',side_effect=replace),patch(__name__+'.gateway_ready'),patch('subprocess.run',side_effect=command):
+            c=SimpleNamespace(out=out)
+            def record(e,d):events.append(e)
+            def routes(p,restoring):assert state['gateway']=='active';return True
+            result=static_rollout_switch(c,m,plan,digest,run,lambda:None,record,routes)
+            assert result['image']=='new' and calls==['stop','start'] and json.loads(policy.read_bytes())['image']=='new'
+            assert events.index('static-runtime-originals-retained')<events.index('static-runtime-gateway-stop-intent')<events.index('static-runtime-policy-select-intent')<events.index('static-runtime-gateway-start-intent')
+            static_rollout_switch(c,m,plan,digest,run,lambda:None,record,routes,restore=True)
+            assert policy.read_bytes()==original and calls==['stop','start','stop','start']
+            second=root/'second';second.mkdir();state['fail']=True
+            reject(lambda:static_rollout_switch(c,m,plan,digest,second,lambda:None,record,routes))
+            assert state['gateway']=='inactive' and policy.read_bytes()==original and (second/'static-runtime-originals'/'plan.json').exists()
+            static_rollout_switch(c,m,plan,digest,second,lambda:None,record,routes,restore=True)
+            assert state['gateway']=='active' and policy.read_bytes()==original
+    print('HOSTING_STATIC_ROLLOUT_TRANSACTION_SELF_TEST=PASS (original policy retention, fenced switch, failed candidate and explicit restore; mocked host operations)')
+
+
 def selftest():
+    static_rollout_bridge_selftest()
     retained_platform_selftest()
     old='/opt/zoebuild-hosting-'+'a'*16;new='/opt/zoebuild-hosting-'+'b'*16
     p={'hostname':'infra','image':'old','revision':'old','maxCandidates':3,'publicDomain':'example.site'};po=json.dumps(p).encode();u=(f'WorkingDirectory={old}\nExecStart=/usr/bin/python3 -B {old}/production_gateway.py\n').encode();a=(f'restrict,command="/usr/bin/python3 -B {old}/production_hosted_control.py --ssh" ssh-ed25519 public-key\n').encode()
@@ -652,6 +962,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description='Read-only hosted resource and admission evidence')
     parser.add_argument('action',choices=('resource-preflight','self-test'))
     parser.add_argument('--budget-file')
+    parser.add_argument('--rollout-review',action='store_true',help='read-only occupied runtime and rollback receipt review')
     args=parser.parse_args()
     if args.action=='self-test':selftest()
-    else:resource_preflight_local(args.budget_file)
+    else:resource_preflight_local(args.budget_file,args.rollout_review)

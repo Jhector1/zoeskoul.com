@@ -662,6 +662,9 @@ def verify_bound_package(code,tool,prefix):
     need(0<len(raw)<=2097152 and hashlib.sha256(raw).hexdigest()==tool,prefix+'_PACKAGE_DIGEST')
     names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        # Older, already-bound packages remain inspectable using their exact
+        # original digest. New routine bind/bootstrap requires this module.
+        if 'hosting_static_rollout.py' in z.namelist():names.add('hosting_static_rollout.py')
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():
             need('hosting.tar.gz' in names,prefix+'_PACKAGE_INVENTORY')
@@ -757,6 +760,9 @@ def bound_diagnostic_package_selftest():
             with patch.object(P,'lstat',fixture_lstat):
                 for j,extras in enumerate(((),('hosting.tar.gz',),('hosting.tar.gz','renewal-compose.yml'))):
                     code=root/('valid-'+str(j));digest=fixture(code,base+extras);verify(code,digest,'FIXTURE')
+                historical=root/'historical';old_digest=fixture(historical,tuple(n for n in base if n!='hosting_static_rollout.py')+('hosting.tar.gz','renewal-compose.yml'));verify(historical,old_digest,'FIXTURE')
+                target=code/'hosting_static_rollout.py';original=target.read_bytes();target.write_bytes(b'tampered')
+                reject(verify,code,digest,'FIXTURE_PACKAGE_MODULE');target.write_bytes(original)
                 reject(verify,code,'0'*64,'FIXTURE_PACKAGE_DIGEST')
                 extra=code/'extra.py';extra.write_text('unreviewed');extra.chmod(0o600)
                 reject(verify,code,digest,'FIXTURE_PACKAGE_INVENTORY');extra.unlink()

@@ -31,6 +31,7 @@ DNS = f'/zones/{ZONE}/dns_records'
 SAAS_CONNECT = 'connect.'+pf.PREVIEW_ZONE
 SAAS_FALLBACK = f'/zones/{ZONE}/custom_hostnames/fallback_origin'
 SAAS_INVENTORY = f'/zones/{ZONE}/custom_hostnames?per_page=100'
+SAAS_HOST_QUERY = f'/zones/{ZONE}/custom_hostnames?hostname='
 # The originless fallback deliberately cannot bypass the authenticated Worker.
 SAAS_DNS_BODY = {'type':'AAAA','name':SAAS_CONNECT,'content':'100::','proxied':True,'ttl':1}
 SAAS_FALLBACK_BODY = {'origin':SAAS_CONNECT}
@@ -58,6 +59,7 @@ def api_operation(path, method):
              ROUTES:'WORKER_ROUTES', DNS:'DNS_RECORDS',
              SAAS_FALLBACK:'SAAS_FALLBACK_ORIGIN', SAAS_INVENTORY:'SAAS_CUSTOM_HOSTNAMES'}
     if path in exact: return exact[path]
+    if path.startswith(SAAS_HOST_QUERY): return 'SAAS_CUSTOM_HOSTNAME_LOOKUP'
     if path.startswith('/zones?'): return 'ZONE_LOOKUP'
     if path.startswith(DNS+'?'): return 'DNS_LOOKUP'
     if path.startswith(ROUTES+'/'): return 'WORKER_ROUTE'
@@ -96,7 +98,8 @@ def api(path, token, method='GET', data=None, content_type='application/json'):
     allowed = (
         (method == 'GET' and (path in (SCRIPTS, ROUTES, WORKER+'/subdomain', WORKER+'/settings') or
             path.startswith('/zones?') or path.startswith(DNS+'?')))
-        or (method == 'GET' and path in (SAAS_FALLBACK,SAAS_INVENTORY))
+        or (method == 'GET' and (path in (SAAS_FALLBACK,SAAS_INVENTORY) or
+            re.fullmatch(re.escape(SAAS_HOST_QUERY)+r'[a-z0-9.-]{4,253}&per_page=5',path)))
         or (method == 'POST' and path == DNS and data == SAAS_DNS_BODY)
         or (method == 'PUT' and path == SAAS_FALLBACK and data == SAAS_FALLBACK_BODY)
         or (method == 'PUT' and path == WORKER)
@@ -997,10 +1000,112 @@ def saas_routing_main(action,host,plan_sha,key_file):
     print('PUBLICATION_SAAS_ROUTING_'+('ROLLBACK' if rollback else 'PROMOTION')+'=PASS EXISTING_CUSTOMER_HTTP=PASS CANARY=PASS DNS_MUTATED=NO CUSTOM_DOMAINS_ENROLLED=NO PREVIEW_CUTOVER_AUTHORIZED=NO')
 
 
+def status_hostname(host):
+    # Exact enrolled external hostname only. No arbitrary URLs, IPs or ports.
+    label=r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    need(isinstance(host,str) and 4<=len(host)<=253 and
+         re.fullmatch(label+r'(?:\.'+label+r')+',host) and
+         not any(x.startswith('xn--') for x in host.split('.')) and
+         not re.fullmatch(r'[0-9.]+',host) and
+         not any(host==suffix or host.endswith('.'+suffix) for suffix in
+                 (pf.PREVIEW_ZONE,'zoeskoul.com','zoebuild.test')),'SAAS_STATUS_HOST_INVALID')
+    return host
+
+
+def status_http(host,key=None,connect=None):
+    # The optional signed origin probe uses the same HMAC and fixed origin as
+    # sharedFetch. It does not grant or renew a hostname. Never follow redirects.
+    import http.client,ssl,hmac
+    target=pf.PUBLISH_ORIGIN if key is not None else host
+    path='/?zoebuild-edge-check='+secrets.token_hex(16)
+    headers={'Accept':'text/html','Accept-Encoding':'identity','Cache-Control':'no-cache, no-store',
+             'Connection':'close','User-Agent':'ZoeBuild-edge-preflight/1'}
+    if key is not None:
+        need(re.fullmatch(r'[a-f0-9]{64}',key),'SAAS_STATUS_KEY_INVALID')
+        stamp=str(int(time.time()))
+        message='\n'.join(('publication-origin-v1',target,host,'GET',path,stamp,'-'))
+        headers.update({'x-zoebuild-publication-host':host,'x-zoebuild-publication-timestamp':stamp,
+                        'x-zoebuild-publication-proof':hmac.new(key.encode('ascii'),message.encode('ascii'),hashlib.sha256).hexdigest()})
+    conn=None
+    try:
+        conn=(connect or http.client.HTTPSConnection)(target,443,timeout=15,context=ssl.create_default_context())
+        conn.request('GET',path,headers=headers)
+        res=conn.getresponse()
+        return {'status':res.status,'tls':'verified','response':'http',
+                'html':res.getheader('Content-Type','').split(';',1)[0].strip().lower()=='text/html',
+                'cloudflare':bool(re.fullmatch(r'[0-9a-fA-F]{16,32}-[A-Z0-9]{3,8}',res.getheader('CF-Ray','')))}
+    except ssl.SSLError:
+        return {'status':None,'tls':'failed','response':'unconfirmed'}
+    except (OSError,http.client.HTTPException):
+        return {'status':None,'tls':'unconfirmed','response':'unconfirmed'}
+    finally:
+        if conn is not None:conn.close()
+
+
+def saas_hostname_status(token,host,key=None,request=api,probe=status_http):
+    """Read-only diagnosis for an already enrolled hostname, unlike initial
+    SaaS promotion. No zero-hostname guard is relaxed on any mutation path."""
+    status_hostname(host)
+    zone=rows(request('/zones?'+urllib.parse.urlencode({'name':pf.PREVIEW_ZONE,'per_page':50}),token))
+    need(len(zone)==1 and zone[0].get('id')==ZONE and zone[0].get('account',{}).get('id')==ACCOUNT and
+         zone[0].get('name')==pf.PREVIEW_ZONE and zone[0].get('status')=='active','CANARY_ZONE_IDENTITY')
+    enrolled=rows(request(SAAS_HOST_QUERY+host+'&per_page=5',token))
+    need(len(enrolled)==1 and enrolled[0].get('hostname')==host,'SAAS_STATUS_HOST_NOT_ENROLLED')
+    record=enrolled[0]
+    ssl_status=record.get('ssl')
+    need(isinstance(ssl_status,dict),'SAAS_STATUS_PROVIDER_SHAPE')
+    def active(value):return value=='active'
+    dns=rows(request(DNS+'?'+urllib.parse.urlencode({'name':SAAS_CONNECT,'per_page':100}),token))
+    connect_matches=len(dns)==1 and all(dns[0].get(k)==v for k,v in SAAS_DNS_BODY.items())
+    try:
+        fallback=saas_fallback_state(request(SAAS_FALLBACK,token))
+        fallback_active=fallback=={'origin':SAAS_CONNECT,'status':'active'}
+    except SaaSFallback4041551:
+        fallback_active=False
+    routes=rows(request(ROUTES,token))
+    catchall=[r for r in routes if r.get('pattern')==SAAS_CATCHALL]
+    settings=request(WORKER+'/settings',token)['result']
+    bindings=settings.get('bindings') if isinstance(settings,dict) else None
+    need(isinstance(bindings,list) and all(isinstance(b,dict) for b in bindings),'SAAS_STATUS_BINDINGS_SHAPE')
+    def binding(name,value):
+        selected=[b for b in bindings if b.get('name')==name]
+        return len(selected)==1 and selected[0].get('type')=='plain_text' and selected[0].get('text')==value
+    checks={'hostnameActive':active(record.get('status')),'sslActive':active(ssl_status.get('status')),
+            'fallbackActive':fallback_active,'connectDnsMatches':connect_matches,
+            'catchallActive':len(catchall)==1 and catchall[0].get('script')==SCRIPT,
+            'publishedRoutingMode':binding('PUBLISHED_ROUTING_MODE',SAAS_ROUTING_MODE),
+            'customHostnameMode':binding('CUSTOM_HOSTNAME_MODE','cloudflare-saas-v1'),
+            'publicationOriginMatches':binding('PUBLISH_ORIGIN_HOST',pf.PUBLISH_ORIGIN),
+            'customOriginOverrideAbsent':not record.get('custom_origin_server') and not record.get('custom_origin_sni')}
+    public=probe(host,None)
+    origin=probe(host,key) if key is not None else None
+    return {'hostname':host,'checks':checks,'public':public,'authenticatedOrigin':origin,
+            'providerChecksPassed':all(checks.values()),
+            'publicRootHtml200':public.get('status')==200 and public.get('html') is True,
+            'authenticatedOriginRootHtml200':None if origin is None else origin.get('status')==200 and origin.get('html') is True}
+
+
+def saas_hostname_status_main(host,key_file):
+    host=status_hostname(host)
+    need(sys.stdin.isatty(),'SAAS_INTERACTIVE_TERMINAL_REQUIRED')
+    token=getpass.getpass('Cloudflare scoped Zone/DNS/Workers/SSL READ API token (not saved): ')
+    need(re.fullmatch(r'[A-Za-z0-9_-]{20,256}',token),'TOKEN_FORMAT')
+    key=None
+    if key_file is not None:
+        import origin_integration as integration
+        key=integration.key_bytes(Path(key_file).expanduser(),os.getuid())[:-1].decode('ascii')
+    result=saas_hostname_status(token,host,key)
+    print('PUBLICATION_SAAS_HOST_STATUS='+json.dumps(result,sort_keys=True),flush=True)
+    print('PUBLICATION_SAAS_HOST_STATUS=OBSERVED READ_ONLY=YES PROVIDER_MUTATED=NO',flush=True)
+
+
 def exact_main(argv):
     import argparse
     parser=argparse.ArgumentParser(description='Exact-host publication promotion using the retained canary')
-    parser.add_argument('action',choices=('plan','apply','rollback','self-test','saas-plan','saas-prepare','saas-route-plan','saas-route-apply','saas-route-rollback-plan','saas-route-rollback'));parser.add_argument('host',nargs='?');parser.add_argument('--key-file');parser.add_argument('--plan-sha');parser.add_argument('--confirm-fallback-absent',action='store_true',help='Only after independently verifying no fallback is configured in the zone dashboard');args=parser.parse_args(argv)
+    parser.add_argument('action',choices=('plan','apply','rollback','self-test','saas-plan','saas-prepare','saas-route-plan','saas-route-apply','saas-route-rollback-plan','saas-route-rollback','saas-host-status'));parser.add_argument('host',nargs='?');parser.add_argument('--key-file');parser.add_argument('--plan-sha');parser.add_argument('--confirm-fallback-absent',action='store_true',help='Only after independently verifying no fallback is configured in the zone dashboard');args=parser.parse_args(argv)
+    if args.action=='saas-host-status':
+        need(args.plan_sha is None and not args.confirm_fallback_absent,'SAAS_STATUS_ARGUMENT_SCOPE')
+        saas_hostname_status_main(args.host,args.key_file);return
     if args.action.startswith('saas-route-'):
         need(not args.confirm_fallback_absent,'SAAS_ROUTING_ARGUMENT_SCOPE');saas_routing_main(args.action,args.host,args.plan_sha,args.key_file);return
     if args.action in ('saas-plan','saas-prepare'):

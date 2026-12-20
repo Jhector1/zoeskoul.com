@@ -1945,3 +1945,39 @@ must still use fresh host stage/prepare/bind receipts and the existing
 coordinator. After signer activation, enroll the exact bridge-only preview
 origin then verify the canary. Do not change the live preview-domain/provider
 settings before the separate authenticated cutover review.
+
+### Occupied static hosting runtime migration (internal adapter)
+
+The occupied-runtime review distinguishes active static workloads from retained
+rollback artifacts and database leases. The static-only migration primitive
+in `hosting_static_rollout.py` and its acknowledged rootless bridge in
+`hosting_upgrade.py` preserve the exact source artifacts, dependency trees,
+activation records, lifecycle records and routing grants. Only the three
+runtime image identity fields in each receipt are replaced, including reclaimed
+rollback receipts. The old image and original receipt bytes remain available
+for explicit restoration.
+
+The adapter requires a separately verified immutable candidate image, a
+reviewed plan digest, both existing deployment locks, a drained/stopped serving
+gateway, closed publication admission, a durable write-ahead journal and
+signed public-route verification. It denies database-backed admissions or
+retained database receipts, in-flight publication, unrecognized containers,
+non-reclaimed inactive releases, and unreviewed image/receipt drift. It is
+intentionally not a standalone command or an SSH forced command. A lost worker
+acknowledgement is review-required, not a retry. Restoration uses only
+journaled release intents. The original policy is retained before stopping
+the gateway; selection is changed only after the candidate runtime checks
+pass. Restoring the old image verifies the canonical routes; the known old
+custom-origin failure is not treated as a successful custom-domain repair.
+
+These are internal transaction building blocks, not an authorized release
+path. The routine coordinator must bind their plan and candidate image,
+provide the durable external fence and signed route verifier, distribute the
+new deployment module in its exact reviewed package, and reconcile the
+transaction's journal before exposing a production activation mode. The
+existing empty/admission-only switches remain unchanged. New routine deployment
+packages now include the root-owned rollout helper under their existing exact
+package digest. Historical bound packages retain their original inventory for
+read-only diagnostics. Package inclusion alone does not authorize a runtime
+switch; a candidate image, plan review, coordinator fence and route proof are
+still required.

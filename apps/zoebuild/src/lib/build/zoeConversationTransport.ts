@@ -17,7 +17,7 @@ export function createZoeConversationTransport(){
 export function zoePublicWebSearchEnabled(){
   return process.env.ZOEBUILD_LIVE_WEB_SEARCH==="1"&&Boolean(process.env.OPENAI_API_KEY?.trim());
 }
-export async function searchZoeConversation(query:string){
+export async function searchZoeConversation(query:string,publicResearch=false){
   if(!zoePublicWebSearchEnabled())throw Error("ZOE_WEB_SEARCH_UNAVAILABLE");
-  return requestZoePublicWebSearch(query,V1_FREE_FAST_MODEL.model,process.env.OPENAI_API_KEY!);
+  return requestZoePublicWebSearch(query,V1_FREE_FAST_MODEL.model,process.env.OPENAI_API_KEY!,fetch,publicResearch);
 }

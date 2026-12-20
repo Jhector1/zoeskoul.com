@@ -153,6 +153,119 @@ def publication_inventory(platform_id):
 
 
 
+def publication_detail_scope(project,hostname):
+    need(isinstance(project,str) and re.fullmatch(r'[A-Za-z0-9_-]{4,128}',project),'ORIGIN_DETAIL_PROJECT_SCOPE')
+    label=r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    need(isinstance(hostname,str) and len(hostname)<=253 and re.fullmatch(label+r'(?:\.'+label+r')+',hostname) and
+         not re.fullmatch(r'[0-9.]+',hostname) and not any(label.startswith('xn--') for label in hostname.split('.')) and
+         not any(hostname==suffix or hostname.endswith('.'+suffix) for suffix in (DOMAIN,'zoeskoul.com','zoebuild.test')),'ORIGIN_DETAIL_HOST_SCOPE')
+
+
+def publication_detail(project,hostname):
+    # The existing inventory must have confirmed platform identity first.
+    # Only a boolean architecture projection and exact command journals are
+    # emitted: no source, credentials, customer records or metadata blobs.
+    publication_detail_scope(project,hostname)
+    sql = """WITH p AS (
+ SELECT p.id,p.specification,c."currentVersion" AS version FROM public."BuildProject" p
+ JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id='PROJECT_ID' AND c."archivedAt" IS NULL
+ ), cmd AS (
+ SELECT r."sourceVersion" AS version,r.meta->>'operationId' AS op,r.status::text AS status
+ FROM public."BuildRun" r JOIN p ON p.id=r."buildProjectId"
+ WHERE r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy'
+ AND r.meta->>'operationId' ~ '^[A-Za-z0-9_-]{4,128}$'
+ ), d AS (
+ SELECT cd."buildProjectId" AS project_id,cd."providerStatus"='active' AS provider_active,
+ cd."sslStatus"='active' AS ssl_active,cd."removedAt" IS NULL AS not_removed,
+ cd."operationStatus"='succeeded' AND cd."operationKind" IN ('create','reconcile') AS operation_ready,
+ c."ownerId"=cd."ownerId" AS owner_matches, a."deploymentId" IS NOT NULL AS committed,
+ p."primaryCustomHostname"=cd.hostname AS primary_selected
+ FROM public."BuildCustomDomain" cd LEFT JOIN public."BuildProject" p ON p.id=cd."buildProjectId"
+ LEFT JOIN public."CodeProject" c ON c.id=p."codeProjectId"
+ LEFT JOIN public."BuildHostedActivation" a ON a."buildProjectId"=p.id WHERE cd.hostname='CUSTOM_HOST'
+ )
+ SELECT json_build_object('project',(SELECT json_build_object('id',id,'version',version,
+ 'database_required',CASE WHEN jsonb_typeof(specification->'requirements'->'database')='boolean' THEN (specification->'requirements'->>'database')::boolean END,
+ 'database_resources',(SELECT count(*) FROM public."BuildResource" b WHERE b."buildProjectId"=p.id AND b.type='database' AND b.status<>'deleted')) FROM p),
+ 'command',(SELECT json_build_object('version',version,'status',status,
+ 'verification_copy',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id='copy:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-existing-data-restore-v1'),
+ 'verification_migration',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id=cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-verification-migration-v1'),
+ 'verification_runtime',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id='runtime:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-verification-runtime-v1'))
+ FROM cmd),'custom_domain',(SELECT row_to_json(d) FROM d));"""
+    sql=sql.replace('PROJECT_ID',project).replace('CUSTOM_HOST',hostname)
+    data=json.loads(output(D+['exec','-u','postgres','zoeskoul-postgres17','psql','-X','-w','-Atq','-v','ON_ERROR_STOP=1','-d','zoeskoul','-c',"BEGIN READ ONLY; SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='2s'; "+sql+' COMMIT;'],timeout=25))
+    need(set(data)=={'project','command','custom_domain'} and isinstance(data['project'],dict) and data['project'].get('id')==project,'ORIGIN_DETAIL_RESULT')
+    print('HOSTED_PUBLICATION_DETAIL='+json.dumps(data,sort_keys=True),flush=True)
+
+
+# Run the installed, root-owned, immutable gateway parser as its actual
+# service user. No grant changes, credentials, raw grant or body output.
+GRANT_DETAIL_SOURCE=r"""import sys,json,time,hmac,hashlib,secrets,http.client,subprocess,re
+sys.path.insert(0,sys.argv[1])
+import production_gateway as gateway,production_runtime as runtime,production_route_grants as grants
+cfg,p=runtime.guard();host=sys.argv[2];now=time.time_ns()//1000000;rows=[];matching=[]
+for project,entry in sorted(cfg['projects'].items()):
+    row={'project_id':project,'grant_valid':False,'custom_hostname_present':False}
+    try:
+        _,_,root=runtime.roots(p.pw_dir,project)
+        grant=grants.read(root,entry)
+        row.update(grant_valid=True,custom_hostname_present=host in grant['customHostnames'])
+        if row['custom_hostname_present']:matching.append((project,entry,root,grant))
+    except (ValueError,RuntimeError,OSError) as error:
+        code=str(error)
+        row['grant_error']=code if code in ('HOSTING_ROUTE_GRANT_EXPIRED','HOSTING_ROUTE_GRANT_SHAPE','HOSTING_ROUTE_IDENTITY','HOSTING_ROUTE_FENCE','HOSTING_ROUTE_CUSTOM_HOST','HOSTING_ROUTE_CUSTOM_PAIR','HOSTING_ROUTE_CUSTOM_REDIRECT') else 'GRANT_UNCONFIRMED'
+    rows.append(row)
+try:key=gateway.read_edge_key() if callable(getattr(gateway,'read_edge_key',None)) else None
+except (ValueError,RuntimeError,OSError):key=None
+def signed_request(public,path):
+    if key is None or not callable(getattr(gateway,'edge_message',None)):return None
+    origin='publish-origin.'+cfg['publicDomain'];stamp=str(int(time.time()))
+    proof=hmac.new(key,gateway.edge_message(origin,public,'GET',path,stamp,False),hashlib.sha256).hexdigest()
+    conn=http.client.HTTPConnection('127.0.0.1',gateway.PORT,timeout=10)
+    try:
+        conn.request('GET',path,headers={'Host':origin,'Connection':'close',gateway.EDGE_HOST:public,gateway.EDGE_TIME:stamp,gateway.EDGE_PROOF:proof})
+        result=conn.getresponse()
+        return {'status':result.status,'html':result.getheader('Content-Type','').split(';',1)[0].strip().lower()=='text/html'}
+    except (OSError,http.client.HTTPException):return {'status':None,'html':False}
+    finally:conn.close()
+nonce=secrets.token_hex(16)
+detail=None
+if len(matching)==1:
+    project,entry,root,grant=matching[0]
+    detail={'project_id':project,'image':cfg['image'],'revision':cfg['revision'],'runtime_verified':False,'runtime_source_sha256':None,'canonical_root':None}
+    try:
+        import hosted_application_http as app_http
+        canonical=app_http.application_origin(entry['host'],cfg['publicDomain'])[8:]
+        detail['canonical_root']=signed_request(canonical,'/?zoebuild-edge-check='+nonce)
+        d=runtime.docker(p.pw_uid)
+        info,_=runtime.verify_retained_runtime(cfg,project,root,d,committed_only=True)
+        cid=info.get('Id')
+        if not isinstance(cid,str) or not re.fullmatch(r'[a-f0-9]{64}',cid):raise ValueError('container identity')
+        detail['runtime_verified']=True
+        # Only fixed image-owned files, no generated source, secrets, or env.
+        js="const fs=require('node:fs'),c=require('node:crypto');console.log(JSON.stringify(Object.fromEntries(['launch.mjs','tanstackWorkerRuntimePolicy.ts'].map(n=>[n,c.createHash('sha256').update(fs.readFileSync('/opt/zoebuild/'+n)).digest('hex')]))))"
+        raw=subprocess.check_output(d+['exec',cid,'node','-e',js],stderr=subprocess.DEVNULL,timeout=12)
+        hashes=json.loads(raw)
+        if set(hashes)!={'launch.mjs','tanstackWorkerRuntimePolicy.ts'} or not all(isinstance(v,str) and re.fullmatch(r'[a-f0-9]{64}',v) for v in hashes.values()):raise ValueError('runtime hashes')
+        detail['runtime_source_sha256']=hashes
+    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError,AttributeError,KeyError):
+        pass
+print(json.dumps({'grants':rows,'local_signed_canary':signed_request('zb-origin-check-publication.'+cfg['publicDomain'],'/_zoebuild_origin_probe/v1?nonce='+nonce),
+                  'local_signed_customer':signed_request(host,'/?zoebuild-edge-check='+nonce),'matched_runtime':detail},sort_keys=True))
+"""
+
+
+def gateway_grant_detail(project,hostname):
+    publication_detail_scope(project,hostname)
+    code=P(output(['/usr/bin/systemctl','show',GATEWAY_UNIT,'-p','WorkingDirectory','--value']))
+    need(re.fullmatch(r'/opt/zoebuild-hosting-[a-f0-9]{16}',str(code)) is not None and code.resolve(strict=True)==code and code.is_dir() and code.stat().st_uid==0 and not code.stat().st_mode&0o022,'ORIGIN_DETAIL_CONTROLLER')
+    user=pwd.getpwnam('zoebuild-publish')
+    args=['/usr/sbin/runuser','-u',user.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+user.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(user.pw_uid),'/usr/bin/python3','-I','-B','-c',GRANT_DETAIL_SOURCE,str(code),hostname]
+    result=json.loads(output(args,timeout=75))
+    need(set(result)=={'grants','local_signed_canary','local_signed_customer','matched_runtime'} and isinstance(result['grants'],list),'ORIGIN_DETAIL_GATEWAY_RESULT')
+    print('HOSTED_ROUTE_DETAIL='+json.dumps(result,sort_keys=True),flush=True)
+
+
 def worker_inventory():
     r=connector.inspect('container',WORKER)
     env=r.get('Config',{}).get('Env',[])
@@ -206,13 +319,16 @@ def enrollment_safe(role, evidence):
         need(evidence.get('committed_count')==0 and evidence.get('reserved_namespace_collision_count')==0,'ORIGIN_ENROLLMENT_PUBLICATION_STATE_REVIEW_REQUIRED')
     else:raise RuntimeError('ORIGIN_HOST_SCOPE')
 
-def host(role, hostname, expected, platform, enrollment='no'):
+def host(role, hostname, expected, platform, enrollment='no',project='',custom=''):
+    need(bool(project)==bool(custom) and (not project or enrollment=='no'),'ORIGIN_DETAIL_SCOPE')
+    if project:publication_detail_scope(project,custom)
     need(enrollment in ('yes','no'),'ORIGIN_ENROLLMENT_SCOPE')
     need(os.geteuid()==0 and socket.gethostname()==hostname,'ORIGIN_HOST_IDENTITY')
     connector.tunnel_id(expected)
     if role=='infra':
         print('HOSTED_GATEWAY_READY=YES CAPACITY='+str(check_gateway(DOMAIN)),flush=True)
         rows=host_admissions()
+        if project:gateway_grant_detail(project,custom)
         if enrollment=='yes':enrollment_safe(role,rows)
     elif role=='web':
         bridge=bridge_gateway(expected)
@@ -220,13 +336,16 @@ def host(role, hostname, expected, platform, enrollment='no'):
         print('CLOUDFLARE_CONNECTOR_BRIDGE='+bridge,flush=True)
         print('HOSTED_WEB_LISTENER_COUNT='+str(len(listener_addresses())),flush=True)
         evidence=publication_inventory(platform)
+        if project:publication_detail(project,custom)
         if enrollment=='yes':enrollment_safe(role,evidence)
         worker_inventory()
     else: raise RuntimeError('ORIGIN_HOST_SCOPE')
     print('ORIGIN_INVENTORY_ROLE=PASS '+role,flush=True)
 
 
-def local(expected,enrollment=False):
+def local(expected,enrollment=False,project='',custom=''):
+    need(bool(project)==bool(custom) and (not project or not enrollment),'ORIGIN_DETAIL_SCOPE')
+    if project:publication_detail_scope(project,custom)
     connector.tunnel_id(expected)
     sys.path.insert(0,str(P(__file__).resolve().parent.parent/'production/deployment')); import deploy as engine
     m=engine.manifest(engine.HERE/'release-v1.json')
@@ -238,7 +357,7 @@ def local(expected,enrollment=False):
         "try:ns['host'](*sys.argv[1:])\nexcept Exception as e:\n print('CLOUDFLARE_ORIGIN_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr,flush=True);sys.exit(1)")
     failures=[]
     for role in ('infra','web'):
-        args=[role,m['HOSTS'][role][1],expected,m['PLATFORM_SYSTEM_ID'],'yes' if enrollment else 'no']
+        args=[role,m['HOSTS'][role][1],expected,m['PLATFORM_SYSTEM_ID'],'yes' if enrollment else 'no',project,custom]
         cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+ ' '.join(shlex.quote(v) for v in args)
         try:engine.ssh(m,role,cmd)
         except (RuntimeError,subprocess.SubprocessError,OSError):
@@ -717,6 +836,19 @@ def self_test():
         except RuntimeError:pass
         else:raise AssertionError('UNSAFE_SQL_ID')
         assert f.call_count==1
+    detail={'project':{'id':'project_1','database_required':True,'version':1,'database_resources':1},
+            'command':{'version':1,'status':'failed','verification_copy':None,'verification_migration':None,'verification_runtime':None},
+            'custom_domain':None}
+    with patch(__name__+'.output',return_value=json.dumps(detail)) as f:
+        publication_detail('project_1','my.customer.com');sql=f.call_args.args[0][-1]
+        assert sql.startswith('BEGIN READ ONLY;') and sql.endswith(' COMMIT;') and all(name in sql for name in ('database_required','verification_copy','verification_runtime','my.customer.com')) and 'secretRef' not in sql and 'activationToken' not in sql
+        for project,host in (("bad'project",'my.customer.com'),('project_1',"bad'host.com"),('project_1','127.0.0.1'),('project_1','connect.zoebuild.site')):
+            try:publication_detail(project,host)
+            except RuntimeError:pass
+            else:raise AssertionError('UNSAFE_DETAIL_SCOPE')
+        assert f.call_count==1
+    compile(GRANT_DETAIL_SOURCE,'grant-detail','exec')
+    print('ORIGIN_PUBLICATION_DETAIL_SELF_TEST=PASS (scoped read-only SQL, invalid-scope rejection, installed-controller probe syntax; no host access)')
     with patch(__name__+'.listener_addresses',return_value=['0.0.0.0:33109']):
         try:listener_check('127.0.0.1')
         except RuntimeError:pass
@@ -779,7 +911,8 @@ def self_test():
 
 if __name__=='__main__':
     try:
-        parser=argparse.ArgumentParser();parser.add_argument('--tunnel-id');parser.add_argument('--self-test',action='store_true');parser.add_argument('--transport',choices=['install','status']);parser.add_argument('--confirm',action='store_true');parser.add_argument('--publication-key-generate');parser.add_argument('--publication-key-stage');args=parser.parse_args()
+        parser=argparse.ArgumentParser();parser.add_argument('--tunnel-id');parser.add_argument('--self-test',action='store_true');parser.add_argument('--project-id');parser.add_argument('--custom-hostname');parser.add_argument('--transport',choices=['install','status']);parser.add_argument('--confirm',action='store_true');parser.add_argument('--publication-key-generate');parser.add_argument('--publication-key-stage');args=parser.parse_args()
+        need(bool(args.project_id)==bool(args.custom_hostname) and (not args.project_id or not (args.self_test or args.transport or args.publication_key_generate or args.publication_key_stage or args.confirm)),'ORIGIN_DETAIL_ARGUMENT_SCOPE')
         if args.publication_key_generate or args.publication_key_stage:
             need(not (args.self_test or args.transport or args.tunnel_id or (args.publication_key_generate and args.publication_key_stage)),'PUBLICATION_KEY_ARGUMENT_SCOPE')
             if args.publication_key_generate:
@@ -787,6 +920,6 @@ if __name__=='__main__':
             else:stage_publication_key_local(args.publication_key_stage,args.confirm)
         elif args.self_test:self_test()
         elif args.transport:transport_local(args.tunnel_id,args.transport=='install',args.confirm)
-        else:local(args.tunnel_id)
+        else:local(args.tunnel_id,project=args.project_id or '',custom=args.custom_hostname or '')
     except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as e:
         print('CLOUDFLARE_ORIGIN_BLOCKED='+(str(e) if isinstance(e,RuntimeError) else type(e).__name__),file=sys.stderr);sys.exit(1)

@@ -249,7 +249,7 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
   const resumeRequested=body?.resumeCheckpoint===true;
   const requestedRepair=body?.savedRepair===undefined?null:readZoeSavedRepairScope(body.savedRepair,Number(body.baseVersion));
   if(body?.savedRepair!==undefined&&(!requestedRepair||!durableGenerationBinding(req)||resumeRequested||JSON.stringify(requestedRepair)!==JSON.stringify(durableGenerationBinding(req)?.grant.body.savedRepair)||Object.keys(body).some(k=>!["prompt","baseVersion","conversation","autoContinue","autoApplyVerified","savedRepair"].includes(k))))return result(requestId,{ok:false,code:"BUILD_EDIT_INPUT_INVALID"},400);
-  const verificationOnly=body?.verificationOnly===true;
+  let verificationOnly=body?.verificationOnly===true;
   if(body?.verificationOnly!==undefined||body?.verificationDraftSha256!==undefined){const bound=durableGenerationBinding(req);if(!verificationOnly||!resumeRequested||bound?.grant.body.verificationOnly!==true||typeof body.verificationDraftSha256!=="string"||body.verificationDraftSha256!==bound.grant.body.verificationDraftSha256)return result(requestId,{ok:false,code:"BUILD_EDIT_INPUT_INVALID"},400);}
   const providerRecovery=parseStandaloneProviderRecovery(body?.providerRecovery);
   const standaloneRequested=body?.standaloneDraft===true;
@@ -426,6 +426,30 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         owned=await readOwnedZoeAgentCheckpoint({client:prisma,userId:access.userId!,buildProjectId,operationId:meteringOperationId});
         if(!owned||owned.sourceVersion!==project.sourceVersion||owned.draft.state.sourceScope!=="standalone-draft"||!verificationRetryCheckpointCurrent(owned.draft.state,body?.verificationDraftSha256))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
       }
+      // Explicit resume of a completed initial browser-local draft can correct
+      // the legacy architecture before database admission. The store proves
+      // absence of database resources/history and revalidates all source.
+      if(resumeRequested&&project.sourceVersion===0&&!existingStandaloneApplication&&owned?.draft.state.sourceScope==="standalone-draft"&&
+        owned.draft.funding===funding&&!owned.draft.savedRepair&&!placement&&!placementReceipt&&!upgradeRequested&&
+        !standaloneMigrationRequested&&!standaloneRuntimeRequested&&!standaloneRepairRequested&&!providerRecovery&&
+        !standaloneCompilerPreflightRequested&&!standaloneCompilerRepairFinalizeRequested&&!standaloneDevelopmentApplyRequested){
+        await executionCheck();
+        const fresh=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
+        if(fresh.userId!==access.userId||(fresh.entitlements.length===0)!==freeFunding||await reviewedEditDenial(fresh,freeFunding))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+        const recoveryStore=createPrismaZoeAgentCheckpointStore({client:prisma,userId:access.userId!,buildProjectId,operationId:meteringOperationId,sourceVersion:project.sourceVersion,userRequest:prompt,conversation,requestedPage,funding,executionId});
+        const recovered=await recoveryStore.recoverFrontendVerification(owned.draft.state,project.workspace);
+        if(recovered){
+          await executionCheck();
+          owned=await readOwnedZoeAgentCheckpoint({client:prisma,userId:access.userId!,buildProjectId,operationId:meteringOperationId});
+          if(!owned||owned.sourceVersion!==project.sourceVersion||!isDeepStrictEqual(owned.draft.state,recovered))throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
+          verificationOnly=true;
+        }
+      }
+      // An interrupted model-free recovery stays model-free across owner
+      // resumes until the exact candidate verifies or requires source repair.
+      const frontendRecovery=resumeRequested&&project.sourceVersion===0&&owned?.draft.state.sourceScope===undefined&&
+        owned?.draft.state.observations.some(o=>o.action==="frontend-verification-recovered")===true;
+      if(frontendRecovery&&owned?.draft.state.phase==="verification-pending")verificationOnly=true;
       const standaloneSelected=standaloneRequested||owned?.draft.state.sourceScope==="standalone-draft"||existingStandaloneApplication;
       if(standaloneSelected){
         const denial=await checkV1DatabaseAuthoring(access);
@@ -484,6 +508,11 @@ export async function executeZoeEdit(req: Request, ctx: { params: Promise<{build
         const currentFreeFunding=fresh.entitlements.length===0;
         if(currentFreeFunding!==freeFunding)
           throw new ZoeEditInputError("AGENT_CHECKPOINT_FUNDING_CHANGED","Funding changed. Resume the saved task explicitly to continue.");
+        // No ordinary recovery verification/save after an independently
+        // created database or migration journal changes the project identity.
+        if(frontendRecovery&&(await prisma.buildResource.count({where:{buildProjectId,type:"database"}})||
+          await prisma.buildRun.count({where:{buildProjectId,OR:[{operation:"migrate"},{provider:{startsWith:"zoebuild-verification-"}}]}})))
+          throw new ZoeAgentCheckpointError("AGENT_CHECKPOINT_CONFLICT");
         const denial=await reviewedEditDenial(fresh,currentFreeFunding)??(standaloneDraft?await checkV1DatabaseAuthoring(fresh):null);
         if(denial)throw new ZoeEditInputError(denial.code,"Generation authorization changed. Your private draft is saved.");
         await executionCheck();

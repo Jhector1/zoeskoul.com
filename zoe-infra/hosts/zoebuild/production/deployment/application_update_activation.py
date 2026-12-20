@@ -606,7 +606,7 @@ def routine_verify_package(code,tool):
     safe(code,True);safe(code/'package.zip');raw=(code/'package.zip').read_bytes();need(sha(raw)==tool and len(raw)<=2097152,'ROUTINE_PACKAGE_DIGEST')
     # Inventory is independently fixed at bootstrap; verify the entire stored
     # package before importing any of its modules at the restricted endpoint.
-    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'}
+    names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py','cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():names.add('renewal-compose.yml')
@@ -2417,6 +2417,13 @@ def routine_selftest():
         stack.enter_context(patch(__name__+'.routine_prepared',return_value=doc));stack.enter_context(patch(__name__+'.routine_live',return_value={'idle':False}));stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         routine_bind_host('web',m,cfg,tool,pins,raw);routine_bind_host('web',m,cfg,tool,pins,raw)
         d=root/'runs'/s['run_id'];code=d/('routine-code-'+tool);assert engine.read(d/'routine.json')['mutation_authorized'] is False
+        helper=code/'hosting_static_rollout.py';original=helper.read_bytes()
+        helper.write_bytes(b'tampered');reject(lambda:routine_verify_package(code,tool));helper.write_bytes(original)
+        omitted=io.BytesIO()
+        with zipfile.ZipFile(omitted,'w') as z:
+            for n in app.PREPARE_MODULES:
+                if n!='hosting_static_rollout.py':z.writestr(n,(app.HERE/n).read_bytes())
+        incomplete=omitted.getvalue();reject(lambda:routine_bind_host('web',m,cfg,sha(incomplete),pins,incomplete))
         (code/'checks.py').write_text('tampered');reject(lambda:routine_bind_host('web',m,cfg,tool,pins,raw))
     m,cfg,pins,doc=fixture('infra',False)
     budget={'memoryMiB':2048,'cpuMillis':3000,'pids':512,'reserveMemoryMiB':3072,'reserveDiskMiB':10240,'reserveInodes':100000}

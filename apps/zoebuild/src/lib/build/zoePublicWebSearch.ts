@@ -3,17 +3,26 @@ import {isIP} from "node:net";
 const MAX_QUERY=1500,MAX_RESPONSE_BYTES=1024*1024,MAX_TEXT=24000;
 const explicit=/\b(?:search|browse|look up)\s+(?:the\s+)?(?:web|internet|online)|\b(?:search online|search the internet|google(?:\s+it)?|web search|look up online|find online)\b|\b(?:recherche(?:r)?\s+sur\s+(?:le\s+)?(?:web|internet)|chercher\s+en\s+ligne|busca(?:r)?\s+en\s+internet)\b/i;
 const capabilityQuestion=/^(?:can|could|do|are) (?:you|zoé) (?:able to |have the ability to )?(?:search|browse|use) (?:the )?(?:web|internet|online)\s*\??$/i;
-const freshness=/\b(?:latest|current|today(?:'s)?|right now|most recent|this week)\b/i;
-const publicSubject=/\b(?:news|weather|release|version|price|prices|stock|exchange rate|election|event|documentation|api|framework|library|package|market|score|schedule|forecast|update|updates|technology|policy|law)\b/i;
+const sourceRequest=/\b(?:cite (?:your |the )?sources|(?:provide|include|find|give me|show me) (?:reliable |credible |official |your )?sources|fact[- ]check|verify (?:this |the )?claim)\b/i;
+const freshness=/\b(?:latest|current|today(?:'s)?|right now|most recent|this week|this month|as of|currently|upcoming|next)\b/i;
+const publicSubject=/\b(?:news|weather|release|version|price|prices|stock|exchange rate|election|event|documentation|api|framework|library|package|market|score|schedule|forecast|update|updates|technology|policy|law|president|prime minister|government|minister|leader|champion|winner|availability|cost|inflation|interest rate|results?)\b/i;
 const privateSubject=/\b(?:my|our|this|the)\s+(?:private\s+)?(?:project|repo(?:sitory)?|codebase|database|customer\s+data|account|credentials?|secrets?|files?|deployment|workspace)\b|\b(?:api[_ -]?key|access[_ -]?token|password|private key|authorization:\s*bearer)\b|-----BEGIN [A-Z ]+PRIVATE KEY-----|\b(?:sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|AKIA[A-Z0-9]{16})\b|(?:https?|postgres(?:ql)?):\/\/[^\s/@:]+:[^\s/@]+@|\b[A-Z][A-Z0-9_]{3,}=(?:[^\s]+)|@[a-z0-9.-]+\.[a-z]{2,}/i;
-const negation=/\b(?:do not|don't|dont|never|no need to|without)\s+(?:actually\s+)?(?:search|browse|look up|use (?:the )?(?:web|internet))\b|\boffline only\b/i;
+const negation=/\b(?:do not|don't|dont|never|no need to|without)\s+(?:actually\s+)?(?:search|browse|look up|use (?:the )?(?:web|internet))\b|\b(?:offline only|no web search|no internet search|without internet access|sans (?:recherche|internet)|sin (?:buscar|internet))\b/i;
+// Automatic research must be a standalone public question, not a follow-up
+// that might require personal information, pasted logs or private context.
+const automaticPrivate=/\b(?:my|our|mine|ours|attached|uploaded|above|previous message|this file|this error|this code|this project|this app|this account|customer records|internal|confidential)\b|https?:\/\/|\b(?:cm[a-z0-9]{20,}|asset_[a-f0-9]{32})\b/i;
+const obviousPublic=/\b(?:weather(?: forecast)? (?:in|for)|(?:who (?:is|was|won|leads)|when (?:is|are|was|will))\b[^\n?]{0,120}\b(?:president|election|championship|world cup|olympics)|(?:official|up[- ]to[- ]date) (?:docs|documentation)|(?:exchange rate|stock price|flight status))\b/i;
 export type ZoePublicSearchDecision=Readonly<{kind:"none"}|{kind:"blocked"}|{kind:"search";query:string}>;
-/** Search only the latest explicit public question. Never pass project context,
+/** Search only the latest standalone public question. Never pass project context,
  * prior turns, attachments, user identities or credentials to the search tool. */
-export function publicWebSearchDecision(prompt:string,privateEvidence=false):ZoePublicSearchDecision{
+export function publicWebSearchDecision(prompt:string,privateEvidence=false,semanticResearch=false):ZoePublicSearchDecision{
  const query=prompt.trim();
- if(!query||capabilityQuestion.test(query)||negation.test(query)||(!explicit.test(query)&&!(freshness.test(query)&&publicSubject.test(query))))return {kind:"none"};
- if(privateEvidence||query.length>MAX_QUERY||privateSubject.test(query)||/[`]{3}|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(query))return {kind:"blocked"};
+ if(!query||capabilityQuestion.test(query)||negation.test(query))return {kind:"none"};
+ const requested=explicit.test(query)||sourceRequest.test(query);
+ const automatic=(freshness.test(query)&&publicSubject.test(query))||obviousPublic.test(query)||semanticResearch;
+ if(!requested&&!automatic)return {kind:"none"};
+ if(privateEvidence||query.length>MAX_QUERY||privateSubject.test(query)||/[`]{3}|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(query))return requested?{kind:"blocked"}:{kind:"none"};
+ if(automaticPrivate.test(query))return requested?{kind:"blocked"}:{kind:"none"};
  return {kind:"search",query};
 }
 type Obj=Record<string,unknown>;
@@ -30,7 +39,7 @@ function cleanUrl(value:unknown):string|null{
 // Keep provider prose presentational, not a source of navigation or HTML.
 const proseEntities:Record<string,string>={"&":"&amp;","<":"&lt;",">":"&gt;","[":"&#91;","]":"&#93;",":":"&#58;","@":"&#64;","\\":"&#92;"};
 function safeProse(text:string):string{
- return text.replace(/[&<>\[\]:@\\]/g,c=>proseEntities[c]);
+ return text.replace(/[&<>\[\]:@\\$]/g,c=>c==="$"?"&#36;":proseEntities[c]);
 }
 function escapeText(text:string):string{
  return safeProse(text).replace(/[`*_!~|]/g,"\\$&").replace(/\$/g,"&#36;");
@@ -80,7 +89,7 @@ export function renderZoeSearchResponse(raw:unknown):string{
   const offset=Array.from(original.slice(0,start)).length;
   chars.fill("",offset,offset+Array.from(value).length);
  };
- const sourceList=original.match(/(?:^|\n\s*\n)[ \t]*(?:\*\*Sources:?\*\*:?,?|Sources:|#{1,6}[ \t]+Sources\b)[\s\S]*$/i);
+ const sourceList=original.match(/(?:^|\n)[ \t]*(?:\*\*Sources:?\*\*:?,?|Sources:|#{1,6}[ \t]+Sources\b)[\s\S]*$/i);
  if(sourceList)remove(sourceList.index!,sourceList[0]);
  // A provider may emit ([example.com](URL)) alongside the real annotation.
  // Remove these entirely, as well as image links and numeric citation stubs.
@@ -92,7 +101,7 @@ export function renderZoeSearchResponse(raw:unknown):string{
   if(!a||a.type!=="url_citation")continue;
   const url=cleanUrl(a.url);
   if(!url||typeof a.title!=="string"||!a.title.trim()||!Number.isSafeInteger(a.start_index)||!Number.isSafeInteger(a.end_index)||Number(a.start_index)<0||Number(a.end_index)<=Number(a.start_index)||Number(a.end_index)>chars.length)return fail();
-  cites.push({start:Number(a.start_index),end:Number(a.end_index),url,title:a.title.trim().replace(/\s+/gu," ").slice(0,180)});
+  cites.push({start:Number(a.start_index),end:Number(a.end_index),url,title:a.title.replace(/[\u0000-\u001f\u007f]/g," ").trim().replace(/\s+/gu," ").slice(0,180)||new URL(url).hostname});
  }
  if(!cites.length)return fail();
  const ordered=cites.sort((a,b)=>a.end-b.end||a.start-b.start),sources=new Map<string,{number:number;title:string}>();
@@ -151,8 +160,8 @@ async function boundedJson(response:Response):Promise<unknown>{
 }
 /** Fixed provider endpoint and server-owned economy model. A single bounded
  * tool invocation with no tools that can access private data or mutate state. */
-export async function requestZoePublicWebSearch(query:string,model:string,apiKey:string,request:typeof fetch=fetch){
- const decision=publicWebSearchDecision(query);
+export async function requestZoePublicWebSearch(query:string,model:string,apiKey:string,request:typeof fetch=fetch,semanticResearch=false){
+ const decision=publicWebSearchDecision(query,false,semanticResearch);
  if(decision.kind!=="search"||model!=="gpt-6-luna"||!apiKey.trim())return fail();
  try{
   const response=await request("https://api.openai.com/v1/responses",{

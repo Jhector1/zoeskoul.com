@@ -41,7 +41,7 @@ class ZoeAnswerAuthorityUnavailable extends Error {}
 const schema={type:"object",additionalProperties:false,required:["text"],properties:{text:{type:"string"}}};
 /** A separate answer-generation operation; never changes source and never lets
  * browser-provided model/price/credit data choose the transport. */
-export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildProjectId:string}>},executionFence?:()=>Promise<void>,trackActivity:ZoeAnswerActivityTracker=(_stage,operation)=>operation()) {
+export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildProjectId:string}>},executionFence?:()=>Promise<void>,trackActivity:ZoeAnswerActivityTracker=(_stage,operation)=>operation(),publicResearch=false) {
   if(!durableGenerationBinding(req)||!executionFence)return result(crypto.randomUUID(),{ok:false,code:"BUILD_ANSWER_EXECUTION_SCOPE_INVALID"},403);
   const requestId=crypto.randomUUID();
   if (!enforceSameOriginPost(req)) return result(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
@@ -84,7 +84,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
     // No starter template is presented as an existing customer application.
     const fileRead=readZoeComposerFileAttachments("user",prompt)||parseExplicitProjectFileRead(prompt);
     const documentRequested=requestedZoeDocumentFormat(readZoeComposerFileAttachments("user",prompt)?.text??prompt);
-    const search=publicWebSearchDecision(prompt,Boolean(fileRead||documentRequested));
+    const search=publicWebSearchDecision(prompt,Boolean(fileRead||documentRequested),publicResearch);
     if(search.kind!=="none"){
       // This branch executes inside the existing owner/revision/worker fence.
       // Never send source, file contents, conversation history, or user identity
@@ -97,7 +97,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       if(!platform?.ok)return result(requestId,{ok:false,code:"BUILD_WEB_SEARCH_RATE_LIMITED",message:"Live web search is temporarily limited. Please retry shortly."},429);
       await checkAuthority();
       let answer:string;
-      try{answer=await measureZoeAssistantPhase("answer_transport",()=>trackActivity("web-search",async()=>{await checkAuthority();return searchZoeConversation(search.query);}),{requestId});}
+      try{answer=await measureZoeAssistantPhase("answer_transport",()=>trackActivity("web-search",async()=>{await checkAuthority();return searchZoeConversation(search.query,publicResearch);}),{requestId});}
       catch{return result(requestId,{ok:false,code:"BUILD_WEB_SEARCH_UNAVAILABLE",message:"Zoé could not verify live web results. Please retry. No source or project data was changed."},503);}
       if(new TextEncoder().encode(answer).length>ZOE_CHAT_MESSAGE_MAX_UTF8_BYTES)return result(requestId,{ok:false,code:"BUILD_ANSWER_STORAGE_CAPACITY",message:"Zoé's search answer was too large to save. Try a narrower question."},422);
       await checkAuthority();

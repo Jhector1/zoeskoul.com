@@ -85,6 +85,29 @@ custom traffic can be accepted. See
 https://developers.cloudflare.com/cloudflare-for-platforms/cloudflare-for-saas/start/advanced-settings/worker-as-origin/.
 
 
+#### Diagnose an enrolled custom hostname (read-only)
+
+Do not rerun initial zero-hostname SaaS enrollment for a customer that already
+has an active certificate. This check uses the existing read-only provider
+API, hostname record, fallback DNS, Worker routing settings and HTTPS relay.
+
+```bash
+D=zoe-infra/hosts/zoebuild/deploy.sh
+bash "$D" cloudflare-publication-exact saas-host-status my.customer.com \
+  --key-file "$HOME/.zoeskoul/secrets/publication-edge.key"
+```
+
+Use a scoped Cloudflare read token when prompted. The existing key is optional:
+when supplied, it signs a single read-only root request to the fixed
+publication origin, preserving the enrolled customer hostname. Do not create a
+new key. No secrets, response bodies, cookies, provider writes or redirects are
+printed or followed. A failed public response while the authenticated origin
+returns HTML 200 points toward the external SaaS routing path; failure at both
+requires reviewing the committed gateway route grant or application runtime.
+A redirect or non-200 application response may be legitimate; the result is
+observational rather than an application readiness or ownership proof. An
+active SSL certificate alone is not evidence of a successful public response.
+
 #### SaaS Worker routing promotion (initial zero-hostname enrollment only)
 
 After fallback activation, reuse the existing `zoebuild-preview-edge` Worker
