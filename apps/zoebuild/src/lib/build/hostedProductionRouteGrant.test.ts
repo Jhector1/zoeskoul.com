@@ -93,3 +93,20 @@ test("sharing image projection is disabled by default and restricted to public p
  data={...data,projectSocialImagePath:"https://private.example/secret.png"};assert.equal((await projectHostedProductionRouteGrants(client,enabled))[0]?.socialImagePath,undefined);
  const now=Date.now();assert.throws(()=>validateHostedRouteGrant({...row,socialImagePath:"/../private.png"},now,now,env));
 });
+
+test("independent redirect policy is projected only under the explicit feature and owner entitlement",async()=>{
+ const enabled={...env,ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED:"1"};
+ const rules=[[row.hostname,"customer.com","project"],["www.customer.com","external.com","external"]];
+ const data={...row,customHostnames:["customer.com","www.customer.com"],primaryCustomHostname:null,redirectCustomDomains:false,projectDomainRedirects:rules};
+ let sql="";
+ const client={$queryRaw:async(strings:TemplateStringsArray,...values:unknown[])=>{sql=strings.join("?")+values.map(v=>v&&typeof v==="object"&&"sql" in v?String(v.sql):"").join(" ");return [data];}} as unknown as Parameters<typeof projectHostedProductionRouteGrants>[0];
+ h.feature.mockReset();h.feature.mockResolvedValue(null);
+ const old=await projectHostedProductionRouteGrants(client,env);
+ assert.ok(!sql.includes('p."domainRedirects"'));
+ const current=await projectHostedProductionRouteGrants(client,enabled);
+ assert.ok(sql.includes('p."domainRedirects"'));assert.deepEqual(current[0]?.domainRedirects,rules);
+ assert.equal(current[0]?.redirectCustomHostname,undefined);assert.notEqual(hostedRouteCoverage(old),hostedRouteCoverage(current));
+ h.feature.mockImplementation(async (_:string,feature:string)=>feature==="custom_domain"?{code:"denied"}:null);
+ const revoked=await projectHostedProductionRouteGrants(client,enabled);
+ assert.equal(revoked[0]?.domainRedirects,undefined);assert.deepEqual(revoked[0]?.customHostnames,[]);
+});

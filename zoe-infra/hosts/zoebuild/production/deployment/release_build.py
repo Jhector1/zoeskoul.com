@@ -232,7 +232,7 @@ def confirm_build(c, revision, branch, rid, with_signer=False, with_web=False, w
         return repository+'@'+matches[0]
     images = {'app_image': image_digest(IMAGE, revision+'-native-hmr')}
     if with_signer: images['signer_image'] = image_digest(SIGNER_IMAGE, revision)
-    if with_web: images['web_image'] = image_digest(WEB_IMAGE, revision)
+    if with_web: images['web_image'] = image_digest(WEB_IMAGE, revision+'-zoebuild')
     if with_runner: images['runner_image'] = image_digest(RUNNER_IMAGE, 'sha-'+revision)
     if with_hosted_runtime: images['hosted_runtime_image'] = image_digest(HOSTED_RUNTIME_IMAGE, revision)
     return images
@@ -255,7 +255,7 @@ def atomic_receipt(path, value):
 # Automatic mode is an explicit operator authorization to release the discovered
 # ZoeBuild source. It never widens the original exact-manifest mode or calls a
 # host activation endpoint. Unknown paths and non-linear histories require review.
-AUTO_PREFIXES = ('apps/zoebuild/', 'apps/runner/', 'apps/web/', 'packages/',
+AUTO_PREFIXES = ('apps/zoebuild/', 'apps/runner/', 'apps/web/', 'apps/admin/', 'packages/',
                  'zoe-infra/', 'docs/', '.github/workflows/')
 AUTO_ROOT_FILES = {'package.json','pnpm-lock.yaml','pnpm-workspace.yaml',
                    'tsconfig.json','turbo.json','vitest.config.ts','README.md'}
@@ -312,17 +312,46 @@ def automatic_regression(c):
     # The existing host-free gates are the authority. Never dispatch production
     # or provider writes merely to validate a candidate.
     for args in (
+        ['pnpm','--dir','packages/platform-server','typecheck'],
+        ['pnpm','--dir','apps/admin','exec','vitest','run','src'],
+        ['pnpm','--dir','apps/admin','typecheck'],
+        ['pnpm','--dir','apps/web','exec','vitest','run','builder-capabilities/route.test.ts'],
+        ['pnpm','--dir','apps/web','typecheck'],
         ['pnpm','--dir','apps/zoebuild','exec','vitest','run','apps/zoebuild/src'],
         ['pnpm','--dir','apps/zoebuild','typecheck'],
+        ['pnpm','--dir','apps/runner','exec','vitest','run','src'],
+        ['pnpm','--dir','apps/runner','typecheck'],
+        ['pnpm','--dir','packages/lesson-renderer','test'],
+        ['pnpm','--dir','packages/lesson-renderer','typecheck'],
+        ['node','--test','apps/zoebuild/scripts/zoebuild-worker-platform-identity.test.cjs',
+         'apps/zoebuild/scripts/zoebuild-hosted-renewal-service.test.cjs'],
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','hosting-resource-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','hosted-renewal-self-test'],
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','cloudflare-edge-self-test'],
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','deployment-self-test'],
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-build-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-preflight-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-prepare-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-stage-hosted-self-test'],
     ):c.run(args)
     print('AUTOMATIC_RELEASE_REGRESSION=PASS',flush=True)
 
+def automatic_review_migration(c,remote,changed):
+    from application_update import DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA
+    prefix='packages/db/prisma/migrations/'
+    redirect=prefix+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
+    migrations={name for name in changed if name.startswith(prefix)}
+    if not migrations:return []
+    need(migrations=={redirect},'RELEASE_AUTO_REVIEW_UNREVIEWED_MIGRATION_SCOPE')
+    path=c.root/redirect
+    need(not tree_entry(c,remote,redirect) and path.resolve()==path and path.is_file() and
+         not path.is_symlink() and sha(path.read_bytes())==DOMAIN_REDIRECT_MIGRATION_SHA,
+         'RELEASE_AUTO_REVIEW_MIGRATION_PIN')
+    return [{'name':DOMAIN_REDIRECT_MIGRATION,'sha256':DOMAIN_REDIRECT_MIGRATION_SHA}]
+
+
 def automatic_source(c,n,state_dir):
-    branch=n.branch
+    branch=n.branch;review_only=getattr(n,'review_only',False);candidate_only=getattr(n,'candidate_only',False)
     need(c.git('branch','--show-current')==branch,'RELEASE_BRANCH_MISMATCH')
     need(not c.paths('diff','--cached','--name-only','-z','HEAD','--'),'RELEASE_AUTO_STAGED_CHANGES')
     local=c.git('rev-parse','HEAD');remote=remote_head(c,branch)
@@ -332,12 +361,17 @@ def automatic_source(c,n,state_dir):
     common=c.git('merge-base',local,remote)
     if common==local and local!=remote:
         # Only a clean, behind-only checkout can be advanced automatically.
+        need(not review_only,'RELEASE_AUTO_REVIEW_BEHIND')
         need(not c.git('status','--porcelain'),'RELEASE_AUTO_BEHIND_DIRTY')
         c.run(['git','merge','--ff-only',remote])
         need(c.git('rev-parse','HEAD')==remote and not c.git('status','--porcelain'),'RELEASE_AUTO_FAST_FORWARD_DRIFT')
         local=remote
     commits=automatic_history(c,remote,local)
     entries=automatic_entries(c,local)
+    redirect_migration='packages/db/prisma/migrations/20261220130000_zoebuild_domain_redirects/migration.sql'
+    changed_since_remote=set(entries)|c.paths('diff','--name-only','--no-renames','-z',remote,local,'--')
+    reviewed_migrations=automatic_review_migration(c,remote,changed_since_remote) if review_only or candidate_only else []
+    if not (review_only or candidate_only):need(redirect_migration not in changed_since_remote,'RELEASE_AUTO_DOMAIN_REDIRECT_ROLLOUT_REQUIRED')
     # Snapshot both the already-committed history and the dirty-file bytes
     # before tests. Re-sample after tests; no generated or concurrent change
     # is silently included. A clean rerun can adopt the existing CI receipt.
@@ -351,7 +385,18 @@ def automatic_source(c,n,state_dir):
     need(c.git('rev-parse','HEAD')==local and c.git('branch','--show-current')==branch and
          remote_head(c,branch)==remote and automatic_entries(c,local)==entries and
          not c.paths('diff','--cached','--name-only','-z','HEAD','--'),'RELEASE_AUTO_SOURCE_DRIFT')
-    atomic_receipt(source_receipt,scope)
+    if review_only or candidate_only:
+        need(automatic_review_migration(c,remote,changed_since_remote)==reviewed_migrations,
+             'RELEASE_AUTO_REVIEW_MIGRATION_DRIFT')
+    if review_only:
+        review_receipt=state_dir/('review-'+source_id+'.json')
+        atomic_receipt(review_receipt,{'schema':1,'phase':'local-regression-reviewed','source_id':source_id,
+            'source':scope,'reviewed_migrations':reviewed_migrations,'commit_authorized':False,
+            'activation_authorized':False})
+        print('AUTOMATIC_RELEASE_SOURCE_REVIEW=PASS\nRELEASE_SOURCE_REVIEW_RECEIPT='+str(review_receipt)+
+              '\nSOURCE_COMMITTED=NO\nSOURCE_PUSHED=NO\nCI_DISPATCHED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO',flush=True)
+        return local,remote
+    atomic_receipt(source_receipt, {**scope,'candidate_only':True,'reviewed_migrations':reviewed_migrations,'activation_authorized':False} if candidate_only else scope)
     revision=accepted_commit(c,local,branch,entries,n.message or 'chore(zoebuild): automated reviewed release') if entries else local
     # The exact approved history and at most one newly verified source commit
     # are the only allowed fast-forward push. Never force, rebase or reset.
@@ -365,6 +410,22 @@ def build(c, n, state_dir, *, sleep=time.sleep):
     with_hosted_runtime = getattr(n, 'with_hosted_runtime', False)
     commit_only = getattr(n, 'commit_only', False)
     auto = getattr(n, 'auto', False)
+    review_only=getattr(n,'review_only',False)
+    candidate_only=getattr(n,'candidate_only',False)
+    need(type(candidate_only) is bool and (not candidate_only or
+        (auto and not review_only and not any((commit_only,getattr(n,'stage_hosted',False),
+            getattr(n,'bind_hosted',False),getattr(n,'activate',False),getattr(n,'accept_no_auto_rollback',False)))
+         and (not any((with_signer,with_web,with_runner,with_hosted_runtime)) or
+              all((with_signer,with_web,with_runner,with_hosted_runtime))))),'RELEASE_CANDIDATE_ONLY_SCOPE')
+    if candidate_only:
+        # One immutable revision, all five required images. Never narrow or
+        # stage a partially built migration-bearing release.
+        with_signer=with_web=with_runner=with_hosted_runtime=True
+    need(type(review_only) is bool and (not review_only or
+        (auto and not any((with_signer,with_web,with_runner,with_hosted_runtime,commit_only,
+                          getattr(n,'preflight',False),getattr(n,'stage_hosted',False),
+                          getattr(n,'bind_hosted',False),getattr(n,'activate',False),
+                          getattr(n,'accept_no_auto_rollback',False))))),'RELEASE_REVIEW_ONLY_SCOPE')
     need(type(auto) is bool and (not auto or not n.manifest and not n.revision and not n.run_id and not commit_only),'RELEASE_AUTO_MODE')
     need(type(with_signer) is bool and type(with_web) is bool and type(with_runner) is bool and type(with_hosted_runtime) is bool and type(commit_only) is bool and
          (not commit_only or (n.manifest and not with_signer and not with_web and not with_runner and not with_hosted_runtime and not n.run_id)), 'RELEASE_BUILD_MODE')
@@ -377,6 +438,7 @@ def build(c, n, state_dir, *, sleep=time.sleep):
         auto_remote=None
         if auto:
             revision,auto_remote=automatic_source(c,n,state_dir)
+            if review_only:return revision
         elif n.manifest:
             need(remote_head(c, n.branch) == n.base, 'RELEASE_REMOTE_BASE_MISMATCH')
             entries = parse_manifest(Path(n.manifest).read_bytes(), n.manifest_sha)
@@ -472,13 +534,27 @@ def main():
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest'); mode.add_argument('--revision')
     mode.add_argument('--auto', action='store_true', help='discover ZoeBuild source, run all local regression gates and build approved fast-forward release')
+    p.add_argument('--review-only',action='store_true',help='discover and run local regression without commit, push, CI or activation')
+    p.add_argument('--candidate-only',action='store_true',help='approve verified migration source and build all immutable images without staging or activation')
     p.add_argument('--manifest-sha'); p.add_argument('--base'); p.add_argument('--message'); p.add_argument('--run-id')
     p.add_argument('--with-signer', action='store_true', help='also build ingress signer')
     p.add_argument('--with-web', action='store_true', help='also build shared Web at the same revision')
     p.add_argument('--with-runner', action='store_true', help='also build and Linux-test Runner at the same revision')
     p.add_argument('--with-hosted-runtime', action='store_true', help='also build and smoke-test hosted runtime at the same reviewed revision')
     p.add_argument('--commit-only', action='store_true', help='commit and push reviewed manifest without dispatching CI')
+    p.add_argument('--preflight', action='store_true', help='automatically observe live release preflight after a successful main build (no activation)')
+    p.add_argument('--stage-hosted', action='store_true', help='continue through verified preparation and occupied static runtime staging; no activation')
+    p.add_argument('--bind-hosted', action='store_true', help='continue through the combined hosted-runtime coordinator binding')
+    p.add_argument('--activate', action='store_true', help='explicitly authorize the combined app + occupied static runtime maintenance')
+    p.add_argument('--accept-no-auto-rollback', action='store_true')
     n = p.parse_args()
+    need(n.activate==n.accept_no_auto_rollback and (not n.activate or n.bind_hosted),'RELEASE_ACTIVATION_EXPLICIT_SCOPE')
+    if n.bind_hosted:need(n.stage_hosted,'RELEASE_BIND_REQUIRES_HOSTED_STAGE')
+    if n.stage_hosted:
+        need(not n.candidate_only,'RELEASE_CANDIDATE_ONLY_SCOPE')
+        need(n.branch=='main' and not n.commit_only and not n.preflight and not any((n.with_signer,n.with_web,n.with_runner)),'RELEASE_HOSTED_STAGING_SCOPE')
+        n.with_hosted_runtime=True
+    need(not n.preflight or (n.branch == 'main' and not n.commit_only), 'RELEASE_PREFLIGHT_SCOPE')
     need((bool(n.manifest_sha) and bool(n.base) and bool(n.message) and not n.run_id) if n.manifest
          else (n.branch=='main' and not any((n.manifest_sha,n.base,n.run_id,n.commit_only))) if n.auto
          else not any((n.manifest_sha, n.base, n.message)), 'RELEASE_ARGUMENT_SCOPE')
@@ -491,6 +567,12 @@ def main():
     git_dir = Path(c.git('rev-parse', '--git-common-dir'))
     if not git_dir.is_absolute(): git_dir = root/git_dir
     build(c, n, git_dir.resolve()/'zoebuild-release-build')
+    if n.stage_hosted:
+        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve().with_name('release_stage_hosted.py'))], cwd=root, check=True)
+        if n.bind_hosted:
+            subprocess.run([sys.executable,'-B',str(Path(__file__).resolve().with_name('release_bind_hosted.py')),*(['--activate','--accept-no-auto-rollback'] if n.activate else [])],cwd=root,check=True)
+    elif n.preflight:
+        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve().with_name('release_preflight.py'))], cwd=root, check=True)
 
 
 if __name__ == '__main__':

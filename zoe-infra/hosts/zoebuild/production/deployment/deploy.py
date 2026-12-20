@@ -181,10 +181,10 @@ SSH_OPTIONS=['-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=15',
              '-o','ServerAliveCountMax=3','-o','NumberOfPasswordPrompts=1']
 SSH_COMMAND_TIMEOUT=1800
 SSH_SUDO_PROMPT_TIMEOUT=120
-_RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_SHA256|INGRESS_RETIREMENT_SHA256)=([a-f0-9]{64})')
+_RECEIPT_LINE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE|HOSTED_STAGE|HOSTED_PLAN)_SHA256|INGRESS_RETIREMENT_SHA256)=([a-f0-9]{64})')
 _RETIREMENT_RESULT=re.compile(rb'(INGRESS_RETIREMENT)=(PASS)')
 _MONITOR_OUTCOME=re.compile(rb'(ROUTINE_MONITOR_OUTCOME)=(deployed|rolled-back)')
-_RECEIPT_ROLE=re.compile(rb'(UPDATE_(?:STAGE|PREPARE)_ROLE)=PASS (web|infra)')
+_RECEIPT_ROLE=re.compile(rb'((?:UPDATE_(?:STAGE|PREPARE|HOSTED_STAGE)_ROLE|ROUTINE_BIND_ROLE))=PASS (web|infra)')
 _SUDO_PROMPT=re.compile(rb'(?:\[sudo\]|ZoeBuild sudo) password for [^\r\n:]{1,128}: ?$')
 
 class TransportOutput:
@@ -665,6 +665,7 @@ def verify_bound_package(code,tool,prefix):
         # Older, already-bound packages remain inspectable using their exact
         # original digest. New routine bind/bootstrap requires this module.
         if 'hosting_static_rollout.py' in z.namelist():names.add('hosting_static_rollout.py')
+        if 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():
             need('hosting.tar.gz' in names,prefix+'_PACKAGE_INVENTORY')

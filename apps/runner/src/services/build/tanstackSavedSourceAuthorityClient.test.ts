@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { describe, expect, it, vi } from "vitest";
-import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
+import { assertCurrentTanstackSavedSourceAtZoeBuild, resolveCurrentDetachedTanstackSavedSourceAtZoeBuild, requestStandaloneDevelopmentMigrationAuthority, requestStandaloneDatabaseVerificationAuthority, requestStandaloneDatabaseRuntimeAuthority, DatabaseRuntimeAuthorizationDenied, requestCandidateCommerceAuthority } from "./tanstackSavedSourceAuthorityClient.js";
 
 const endpoint = "https://zoebuild.example.test/api/internal/build/preview-source-authority";
 const secret = "s".repeat(40);
@@ -128,6 +128,31 @@ describe("Candidate commerce uses the shared private authority transport",()=>{
   for(const response of [Response.json(reply,{status:409}),new Response(JSON.stringify(reply)),new Response("x".repeat(4*1024*1024+1025),{headers:{"content-type":"application/json"}})]){
    const fetchImpl=vi.fn(async()=>response);
    await expect(requestCandidateCommerceAuthority(scope,frame,{endpoint,secret,fetchImpl})).rejects.toThrow("unavailable");
+   expect(fetchImpl).toHaveBeenCalledOnce();
+  }
+ });
+});
+
+
+describe("Verification migration completion transport",()=>{
+ const scope={projectId:"build-1",sourceVersion:8,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"a".repeat(64)};
+ it("gives exact migration completion a bounded longer deadline without relaxing authorization polls",async()=>{
+  const timeout=vi.spyOn(AbortSignal,"timeout");
+  const network=vi.fn(async()=>Response.json({ok:true}));
+  const options={endpoint,secret,fetchImpl:network as typeof fetch};
+  try{
+   await expect(requestStandaloneDatabaseVerificationAuthority(actor,{...scope,action:"complete"},options)).resolves.toEqual({ok:true});
+   expect(timeout).toHaveBeenLastCalledWith(120_000);
+   await requestStandaloneDatabaseVerificationAuthority(actor,{...scope,action:"authorize",bindingFingerprint:"b".repeat(64)},options);
+   expect(timeout).toHaveBeenLastCalledWith(1500);
+   await requestStandaloneDatabaseVerificationAuthority(actor,{...scope,action:"resolve"},options);
+   expect(timeout).toHaveBeenLastCalledWith(10_000);
+   expect(network).toHaveBeenCalledTimes(3);
+  }finally{timeout.mockRestore();}
+ });
+ it("never repeats a lost or denied completion request",async()=>{
+  for(const fetchImpl of [vi.fn(async()=>{throw Error("private failure");}),vi.fn(async()=>Response.json({ok:false},{status:409}))]){
+   await expect(requestStandaloneDatabaseVerificationAuthority(actor,{...scope,action:"complete"},{endpoint,secret,fetchImpl:fetchImpl as typeof fetch})).rejects.toThrow("APP_DATABASE_VERIFICATION_AUTHORITY_DENIED");
    expect(fetchImpl).toHaveBeenCalledOnce();
   }
  });

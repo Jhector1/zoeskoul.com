@@ -22,6 +22,14 @@ describe("E17I reuse package MathMarkdown in Zoé chat", () => {
       expect(source).toContain(feature);
     }
   });
+  it("uses shared math normalization and loads KaTeX styles in ZoeBuild", () => {
+    expect(readFileSync(renderer, "utf8")).toContain("normalizeMathDelimiters(props.content)");
+    const globalCss = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
+    expect(globalCss).toContain('@import "../../../../packages/lesson-renderer/src/math.css"');
+    const mathCss = readFileSync(new URL("./math.css", renderer), "utf8");
+    expect(mathCss).toContain('@import "katex/dist/katex.min.css"');
+    expect(readFileSync(styles, "utf8")).toContain(".markdown :global(.katex-display) { max-width: 100%; overflow-x: auto;");
+  });
   it("retains typed replies, full screen-reader text, reduced-motion handling and scoped styles", () => {
     const component = readFileSync(chat, "utf8");
     expect(component).toContain("nextZoeResponseTypingLength");
@@ -30,6 +38,10 @@ describe("E17I reuse package MathMarkdown in Zoé chat", () => {
     expect(component).toContain("aria-hidden={typing ? true : undefined}");
     const css = readFileSync(styles, "utf8");
     expect(css).toContain(".markdown :global(table)");
+    expect(css).toContain(".markdown :global(ul) { list-style: disc outside;");
+    expect(css).toContain(".markdown :global(ol) { list-style: decimal outside;");
+    expect(css).toContain(".markdown :global(li) { display: list-item;");
+    expect(css).toContain(".markdown :global(li.task-list-item) { list-style: none;");
     expect(css.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/(?:^|[,}])\s*iframe\s*[{,.#:>]/m);
   });
 });

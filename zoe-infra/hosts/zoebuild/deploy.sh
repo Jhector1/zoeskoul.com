@@ -8,6 +8,40 @@ case "${1:-}" in
     shift
     exec python3 -B "$HERE/production/deployment/release_build.py" "$@"
     ;;
+  release-bind-hosted)
+    shift
+    exec python3 -B "$HERE/production/deployment/release_bind_hosted.py" "$@"
+    ;;
+  release-stage-hosted)
+    shift
+    exec python3 -B "$HERE/production/deployment/release_stage_hosted.py" "$@"
+    ;;
+  release-stage-hosted-self-test)
+    shift
+    test "$#" -eq 0
+    (cd "$HERE/production/deployment" && python3 -B -m unittest -v release_stage_hosted_test release_bind_hosted_test)
+    exit 0
+    ;;
+  release-prepare)
+    shift
+    exec python3 -B "$HERE/production/deployment/release_prepare.py" "$@"
+    ;;
+  release-prepare-self-test)
+    shift
+    test "$#" -eq 0
+    python3 -B "$HERE/production/deployment/release_prepare_test.py"
+    (cd "$HERE/production/deployment" && python3 -B -c 'import application_update as x; x.stage_selftest(); x.prepare_selftest()')
+    exit 0
+    ;;
+  release-preflight)
+    shift
+    exec python3 -B "$HERE/production/deployment/release_preflight.py" "$@"
+    ;;
+  release-preflight-self-test)
+    shift
+    test "$#" -eq 0
+    exec python3 -B "$HERE/production/deployment/release_preflight_test.py"
+    ;;
   preview-resource-preflight|preview-resource-self-test)
     ACTION="${1#preview-resource-}"
     shift

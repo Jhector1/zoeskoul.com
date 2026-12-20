@@ -95,3 +95,19 @@
   .builder-credit-section-head > div { min-width:100%; }
   .builder-credit-publish > button { width:100%; }
 }
+
+/* The capability matrix uses the same native theme as the billing editor. */
+.builder-capability-table table { min-width: 660px; }
+.builder-capability-table tbody th { text-transform: none; }
+.builder-capability-table .builder-availability-cell { min-width: 132px; }
+.builder-capability-table .builder-availability-cell select {
+  min-width: 0; width: 100%; min-height: 32px; padding: 5px 8px;
+  color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 5px;
+}
+.builder-capability-table input[type="checkbox"] { accent-color: var(--good); }
+.builder-capability-table select:disabled, .builder-capability-table input:disabled { opacity: .65; }
+.builder-capability-notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px; margin: 12px 0; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-soft);
+}
+.builder-capability-notice p { margin: 4px 0 0; color: var(--muted-strong); font-size: 12px; }

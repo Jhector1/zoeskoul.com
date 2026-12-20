@@ -1,16 +1,107 @@
 "use client";
 
-import {useEffect, useState} from "react";
+import {useEffect,useRef,useState} from "react";
+import ZoeProjectPopup from "@/components/builder/ZoeProjectPopup";
+import {ZoeFileGlyph} from "@/components/builder/ZoeFileAction";
+import {privateMediaPath,readPrivateProjectMediaPage,uploadPrivateProjectImage,isOriginalOnlyImage,ZOE_IMAGE_ATTACHMENT_TYPES,type PrivateProjectMedia} from "@/components/builder/projectMediaClient";
+import {MAX_APPLICATION_IMAGE_BYTES} from "@/components/builder/projectMediaApplicationImport";
+import {ZOE_MEDIA_UPDATED} from "@/components/builder/useZoeProjectMediaExplorer";
+import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageReplacementClient";
+import {projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
 import styles from "./SiteSettingsWorkspacePanel.module.css";
+import mediaStyles from "@/components/builder/ProjectMediaLibrary.module.css";
 import type {ProjectSeoSettings} from "@/lib/build/projectSeoSettings";
+const eligible=(asset:PrivateProjectMedia)=>asset.kind==="image"&&!asset.trashedAt&&!isOriginalOnlyImage(asset)&&asset.byteLength<=MAX_APPLICATION_IMAGE_BYTES&&asset.mimeType!=="image/avif";
+const assetFromPath=(path:string|null|undefined)=>/^\/images\/(asset_[a-f0-9]{32})\.(?:png|jpg|webp)$/.exec(path??"")?.[1]??null;
 
-export default function NativeSeoSettings({projectId,hosted}:{projectId:string;hosted:boolean}) {
-  const [settings,setSettings] = useState<ProjectSeoSettings|null>(null), [saved,setSaved] = useState<ProjectSeoSettings|null>(null), [loading,setLoading] = useState(true), [busy,setBusy] = useState(false), [message,setMessage] = useState(""), [error,setError] = useState("");
-  const endpoint = `/api/build/projects/${encodeURIComponent(projectId)}/seo`;
-  useEffect(() => { let active = true; void fetch(endpoint,{credentials:"same-origin",cache:"no-store"}).then(async response => { const data = await response.json().catch(() => null); if (!response.ok || data?.ok !== true) throw Error("SEO settings could not be loaded."); return data.settings as ProjectSeoSettings; }).then(value => { if (active) { setSettings(value); setSaved(value); } }).catch(error => { if (active) setError(error instanceof Error ? error.message : "SEO settings could not be loaded."); }).finally(() => { if (active) setLoading(false); }); return () => {active = false;}; }, [endpoint]);
-  if (loading) return <section className={styles.page}><h2>SEO &amp; analytics</h2><p>Loading native SEO settings…</p></section>;
-  if (!settings || !saved) return <section className={styles.page}><h2>SEO &amp; analytics</h2><p role="alert">{error || "SEO settings are unavailable."}</p></section>;
-  const update = (patch: Partial<ProjectSeoSettings>) => setSettings(current => current ? {...current,...patch} : current);
-  async function save() { setBusy(true); setError(""); setMessage(""); try { const response = await fetch(endpoint,{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({expected:saved,next:settings})}); const data = await response.json().catch(() => null); if (!response.ok || data?.ok !== true) throw Error(data?.code === "SEO_CONFLICT" ? "SEO settings changed elsewhere. Reload and try again." : "SEO settings could not be saved."); setSaved(data.settings); setSettings(data.settings); setMessage(hosted ? "SEO preferences saved. Hosted delivery requires the reviewed metadata gateway; use a public image in the committed application." : "Native SEO settings saved."); } catch (error) { setError(error instanceof Error ? error.message : "SEO settings could not be saved."); } finally { setBusy(false); } }
-  return <section className={styles.page}><h2>SEO &amp; analytics</h2><p>Manage SEO preferences without editing application source. Hosted metadata is applied only when its publication integration is enabled.</p><label className={styles.fieldLabel}>Page title<input className={styles.textInput} value={settings.title} maxLength={120} onChange={event=>update({title:event.target.value})}/></label><label className={styles.fieldLabel}>Description<textarea className={styles.textInput} value={settings.description ?? ""} maxLength={320} rows={4} onChange={event=>update({description:event.target.value || null})}/></label>{hosted?<><label className={styles.fieldLabel}>Social sharing image path<input className={styles.textInput} value={settings.socialImagePath ?? ""} maxLength={512} placeholder="/images/share.png" onChange={event=>update({socialImagePath:event.target.value || null})}/></label><p>Use a PNG, JPEG, WebP or GIF already included in your published application. Private media links are not supported. The image is used only when the hosted metadata gateway is enabled and the committed file exists.</p></>:null}<label className={styles.fieldLabel}>Search visibility<select className={styles.textInput} value={settings.robots} onChange={event=>update({robots:event.target.value as ProjectSeoSettings["robots"]})}><option value="index,follow">Index this site</option><option value="noindex,nofollow">Hide from search engines</option></select></label><label className={styles.checkboxLabel}><input type="checkbox" checked={settings.sitemapEnabled} onChange={event=>update({sitemapEnabled:event.target.checked})}/> Include the site in native sitemap management</label><button type="button" className={styles.control} disabled={busy} onClick={()=>void save()}>{busy ? "Saving…" : "Save SEO settings"}</button>{message?<p role="status">{message}</p>:null}{error?<p role="alert">{error}</p>:null}</section>;
+function SocialImagePicker({projectId,onSelect,onDismiss}:{projectId:string;onSelect:(asset:PrivateProjectMedia)=>void;onDismiss:()=>void}){
+ const [view,setView]=useState<"choose"|"library">("choose"),[items,setItems]=useState<PrivateProjectMedia[]>([]),[cursor,setCursor]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const controller=useRef<AbortController|null>(null),fileRef=useRef<HTMLInputElement>(null);
+ useEffect(()=>()=>controller.current?.abort(),[]);
+ async function list(after:string|null){
+  if(controller.current)return;
+  const c=new AbortController();controller.current=c;setBusy(true);setError("");
+  try{
+   const r=await fetch(privateMediaPath(projectId)+(after?`?cursor=${encodeURIComponent(after)}`:""),{credentials:"same-origin",cache:"no-store",signal:c.signal});
+   if(!r.ok)throw Error("Project images could not be loaded.");
+   const result=readPrivateProjectMediaPage(await r.json(),projectId);
+   if(!c.signal.aborted){setItems(old=>after?[...old,...result.items.filter(a=>!old.some(o=>o.id===a.id))]:[...result.items]);setCursor(result.nextCursor);}
+  }catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Images unavailable.");}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ async function upload(file:File|undefined){
+  if(!file||controller.current)return;
+  if(file.size>MAX_APPLICATION_IMAGE_BYTES){setError("Choose a social sharing image up to 5 MB.");return;}
+  const c=new AbortController();controller.current=c;setBusy(true);setError("");
+  try{
+   const asset=await uploadPrivateProjectImage(projectId,file,c.signal);
+   if(c.signal.aborted)return;
+   if(!eligible(asset))throw Error("This image is not suitable for social sharing.");
+   window.dispatchEvent(new CustomEvent(ZOE_MEDIA_UPDATED,{detail:{buildProjectId:projectId}}));
+   onSelect(asset);
+  }catch(e){if(!c.signal.aborted)setError(e instanceof Error?e.message:"Upload could not be confirmed.");}
+  finally{if(controller.current===c){controller.current=null;setBusy(false);}}
+ }
+ return <ZoeProjectPopup open title="Social sharing image" onDismiss={onDismiss} busy={busy} wide={view==="library"}>
+  <div className={mediaStyles.popupBody}>
+   <input ref={fileRef} hidden type="file" accept={ZOE_IMAGE_ATTACHMENT_TYPES.join(",")} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void upload(file);}}/>
+   {view==="choose"?<>
+    <button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>fileRef.current?.click()}><ZoeFileGlyph name="upload"/> Upload from computer</button>
+    <button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>{setView("library");void list(null);}}><ZoeFileGlyph name="folder"/> Choose from project files</button>
+   </>:<>
+    <button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>setView("choose")}>Back</button>
+    <div className={mediaStyles.grid}>{items.filter(eligible).map(asset=><button type="button" key={asset.id} className={mediaStyles.button} disabled={busy} onClick={()=>onSelect(asset)}><img className={mediaStyles.thumbnail} src={asset.thumbnailPath??asset.previewPath} alt="" loading="lazy"/><span className={mediaStyles.cardLabel}>{asset.organization?.displayName??projectAssetDefaultName(asset)}</span></button>)}</div>
+    {!busy&&!items.some(eligible)&&<p>No compatible images on this page.</p>}
+    {cursor&&<button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>void list(cursor)}>Load more</button>}
+    {error&&!cursor&&<button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>void list(null)}>Retry</button>}
+   </>}
+   {busy&&<p role="status">{view==="library"?"Loading images…":"Uploading image…"}</p>}
+   {error&&<p role="alert">{error}</p>}
+   <p className={mediaStyles.note}>PNG, JPEG or WebP, up to 5 MB. The selected image will be public when the site is published.</p>
+  </div>
+ </ZoeProjectPopup>;
+}
+
+export default function NativeSeoSettings({projectId,hosted,blocked=false}:{projectId:string;hosted:boolean;blocked?:boolean}) {
+ const [settings,setSettings]=useState<ProjectSeoSettings|null>(null),[saved,setSaved]=useState<ProjectSeoSettings|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
+ const [sourceVersion,setSourceVersion]=useState(0),[picker,setPicker]=useState(false),[selected,setSelected]=useState<PrivateProjectMedia|null>(null);
+ const endpoint=`/api/build/projects/${encodeURIComponent(projectId)}/seo`;
+ useEffect(()=>{const c=new AbortController();setLoading(true);setSelected(null);setError("");void fetch(endpoint,{credentials:"same-origin",cache:"no-store",signal:c.signal}).then(async r=>{const data=await r.json();if(!r.ok||data?.ok!==true||!Number.isSafeInteger(data.sourceVersion))throw Error("SEO settings could not be loaded.");if(!c.signal.aborted){setSettings(data.settings);setSaved(data.settings);setSourceVersion(data.sourceVersion);}}).catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:"SEO settings unavailable.");}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[endpoint]);
+ if(loading)return <section className={styles.page}><h2>SEO &amp; analytics</h2><p>Loading SEO settings…</p></section>;
+ if(!settings||!saved)return <section className={styles.page}><h2>SEO &amp; analytics</h2><p role="alert">{error||"SEO settings unavailable."}</p></section>;
+ const update=(patch:Partial<ProjectSeoSettings>)=>setSettings(current=>current?{...current,...patch}:current);
+ const savedAssetId=assetFromPath(settings.socialImagePath);
+ const preview=selected?.previewPath??(savedAssetId?privateMediaPath(projectId,savedAssetId):null);
+ async function save(){
+  if(blocked||busy||!saved||!settings)return;
+  setBusy(true);setError("");setMessage("");
+  try{
+   const response=await fetch(endpoint,{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({expected:saved,next:settings,...(selected?{image:{assetId:selected.id,baseVersion:sourceVersion}}:{})})});
+   const data=await response.json().catch(()=>null);
+   if(!response.ok||data?.ok!==true||!Number.isSafeInteger(data.sourceVersion))throw Error(data?.code==="SEO_CONFLICT"||data?.code==="SEO_IMAGE_SOURCE_CONFLICT"?"Settings or source changed. Reload and try again.":data?.code==="SEO_IMAGE_SOURCE_REQUIRED"?"Generate and save the website first, or reload the latest source.":data?.code==="SEO_IMAGE_UNAVAILABLE"?"This image is no longer available. Choose another image.":"SEO settings could not be saved. Refresh before retrying.");
+   setSaved(data.settings);setSettings(data.settings);setSelected(null);setSourceVersion(data.sourceVersion);
+   if(data.sourceVersion!==sourceVersion)window.dispatchEvent(new CustomEvent(ZOE_MEDIA_REPLACEMENT_SAVED,{detail:{buildProjectId:projectId,sourceVersion:data.sourceVersion}}));
+   setMessage(hosted?"SEO settings saved. Publish the latest version to update the social image.":"SEO settings saved.");
+  }catch(e){setError(e instanceof Error?e.message:"SEO settings could not be saved.");}finally{setBusy(false);}
+ }
+ return <section className={styles.page}>
+  <h2>SEO &amp; analytics</h2>
+  <label className={styles.fieldLabel}>Page title<input className={styles.textInput} value={settings.title} maxLength={120} onChange={e=>update({title:e.target.value})} disabled={busy}/></label>
+  <label className={styles.fieldLabel}>Description<textarea className={styles.textInput} value={settings.description??""} maxLength={320} rows={4} onChange={e=>update({description:e.target.value||null})} disabled={busy}/></label>
+  {hosted&&<div className={styles.fieldLabel}>Social sharing image
+   {preview&&<img src={preview} alt="Selected social sharing image" style={{maxWidth:"100%",width:320,aspectRatio:"1.91",objectFit:"contain",borderRadius:8}}/>}
+   {!preview&&settings.socialImagePath&&<p>Existing published image selected.</p>}
+   <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+    <button type="button" className={styles.control} disabled={busy||blocked} onClick={()=>setPicker(true)}><ZoeFileGlyph name="upload"/> {selected||settings.socialImagePath?"Change image":"Upload image"}</button>
+    {(selected||settings.socialImagePath)&&<button type="button" className={styles.control} disabled={busy||blocked} onClick={()=>{setSelected(null);update({socialImagePath:null});}}>Remove</button>}
+   </div>
+   <p>Recommended: 1200 × 630 pixels. Publish to apply your changes.</p>
+   {sourceVersion<1&&<p>Generate and save your website before saving a social image.</p>}
+  </div>}
+  <label className={styles.fieldLabel}>Search visibility<select className={styles.textInput} value={settings.robots} onChange={e=>update({robots:e.target.value as ProjectSeoSettings["robots"]})} disabled={busy}><option value="index,follow">Index this site</option><option value="noindex,nofollow">Hide from search engines</option></select></label>
+  <label className={styles.checkboxLabel}><input type="checkbox" checked={settings.sitemapEnabled} onChange={e=>update({sitemapEnabled:e.target.checked})} disabled={busy}/> Include the site in native sitemap management</label>
+  <button type="button" className={styles.control} disabled={busy||blocked||Boolean(selected&&sourceVersion<1)} onClick={()=>void save()}>{busy?"Saving…":"Save SEO settings"}</button>
+  {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
+  {picker&&<SocialImagePicker projectId={projectId} onSelect={asset=>{setSelected(asset);setPicker(false);setMessage("");}} onDismiss={()=>setPicker(false)}/>}
+ </section>;
 }

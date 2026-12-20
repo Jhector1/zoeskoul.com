@@ -4,10 +4,17 @@ import { prisma } from "@/lib/prisma";
 import {builderPolicyPublicationConfigured,verifyBuilderPolicyPublicationDatabase} from "@/lib/billing/builderPlatformDatabaseIdentity";
 import {readLimitedHandoffJson} from "@/lib/auth/buildHandoffBody";
 import { appCorsJson, appCorsPreflight, applyAppCorsHeaders, isAppOriginAllowed } from "@/lib/http/appCors";
-import { BUILDER_CAPABILITY_KEYS, BUILDER_BRANDING_CAPABILITY_KEYS, hasBuilderBrandingPolicy, withBuilderBrandingDefaults, BUILDER_CAPABILITY_PLANS, listBuilderCapabilityHistory, parseBuilderCapabilityConfiguration, publishBuilderCapabilityRevision, readBuilderCapabilityRevision } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import { BUILDER_CAPABILITY_KEYS, BUILDER_BRANDING_CAPABILITY_KEYS, hasBuilderBrandingPolicy, withBuilderBrandingDefaults, withBuilderAvailabilityDraft, BUILDER_CAPABILITY_PLANS, listBuilderCapabilityHistory, parseBuilderCapabilityConfiguration, publishBuilderCapabilityRevision, readBuilderCapabilityRevision } from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+
+import {BUILDER_PLAN_FEATURE_ROWS} from "@zoeskoul/platform-server/billing/platformCapabilityVocabulary";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// One-time schema compatibility guard, not a commercial feature switch.
+// Never write the expanded revision until all production policy readers are upgraded.
+function availabilityWritesConfigured(){
+  return process.env.NODE_ENV!=="production"||process.env.ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED==="1";
+}
 function response(req:Request,body:Record<string,unknown>,status=200) {
   const result=appCorsJson(req,body,{status});
   result.headers.set("Cache-Control","private, no-store");
@@ -31,7 +38,12 @@ export async function GET(req:Request) {
     const extended=hasBuilderBrandingPolicy(active.configuration);
     const showBranding=brandingWrites||extended;
     const project=<T extends typeof active>(revision:T):T=>({...revision,configuration:showBranding?withBuilderBrandingDefaults(revision.configuration):revision.configuration});
-    return response(req,{active:project(active),history:history.map(project),features:showBranding?BUILDER_BRANDING_CAPABILITY_KEYS:BUILDER_CAPABILITY_KEYS,plans:BUILDER_CAPABILITY_PLANS,publicationAllowed:(!extended||brandingWrites)&&await verifyBuilderPolicyPublicationDatabase(prisma)});
+    const featureRows=[
+      ...BUILDER_PLAN_FEATURE_ROWS.map(row=>({...row,availabilityControlled:true})),
+      ...(showBranding?[{key:"remove_branding",label:"Remove ZoeBuild branding",availabilityControlled:false}]:[]),
+    ];
+    const publicationAllowed=(!extended||brandingWrites)&&await verifyBuilderPolicyPublicationDatabase(prisma);
+    return response(req,{active:project(active),availabilityDraft:withBuilderAvailabilityDraft(project(active).configuration),featureRows,history:history.map(project),features:showBranding?BUILDER_BRANDING_CAPABILITY_KEYS:BUILDER_CAPABILITY_KEYS,plans:BUILDER_CAPABILITY_PLANS,publicationAllowed,availabilityPublicationAllowed:publicationAllowed&&availabilityWritesConfigured()});
   }catch{return response(req,{error:"Capability configuration unavailable."},503);}
 }
 export async function POST(req:Request) {
@@ -59,6 +71,10 @@ export async function POST(req:Request) {
     if(current.id!==expectedRevisionId)return response(req,{error:"Configuration changed. Reload before publishing.",code:"REVISION_CONFLICT"},409);
     if(!brandingWrites&&(hasBuilderBrandingPolicy(current.configuration)||hasBuilderBrandingPolicy(configuration)))return response(req,{error:"Branding policy rollout is not yet authorized."},403);
     if(brandingWrites&&!hasBuilderBrandingPolicy(configuration))return response(req,{error:"Reload the complete capability policy before publishing."},409);
+    // An older Admin client changing a plan toggle must not erase a published
+    // availability map. New clients can explicitly publish the complete map.
+    if(current.configuration.availability&&!configuration.availability)configuration=parseBuilderCapabilityConfiguration({...configuration,availability:current.configuration.availability});
+    if(!availabilityWritesConfigured()&&BUILDER_CAPABILITY_KEYS.some(key=>configuration.availability?.[key]!==current.configuration.availability?.[key]))return response(req,{error:"Availability policy rollout is not yet authorized."},403);
     const active=await publishBuilderCapabilityRevision({client:prisma,actorId,expectedRevisionId,configuration});
     return response(req,{active});
   }catch(error){

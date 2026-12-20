@@ -128,10 +128,12 @@ for project,entry in sorted(cfg['projects'].items()):
             raw=state.read_private(routes.grants.directory(root,False)/'route.json')
             require('showZoeBuildBranding' not in raw,'RETAINED_BRANDING_HANDOFF_REVIEW_REQUIRED')
             require('socialImagePath' not in raw,'RETAINED_SEO_HANDOFF_REVIEW_REQUIRED')
-            if raw.get('customHostnames') or 'redirectCustomHostname' in raw:
+            if raw.get('customHostnames') or 'redirectCustomHostname' in raw or 'domainRedirects' in raw:
                 g=routes.read(root,entry)
-                require(bool(g['customHostnames']),'RETAINED_CUSTOM_ROUTE_SCOPE')
-                active[project].update(customHostnames=sorted(g['customHostnames']),redirectCustomHostname=g.get('redirectCustomHostname'))
+                if g['customHostnames']:
+                    active[project].update(customHostnames=sorted(g['customHostnames']),redirectCustomHostname=g.get('redirectCustomHostname'))
+                else:require('domainRedirects' in g,'RETAINED_CUSTOM_ROUTE_SCOPE')
+                if 'domainRedirects' in g:active[project]['domainRedirects']=g['domainRedirects']
 for name,(digest,allocation) in sorted(candidates.items()):
     row=r.inspect_exact(d,name) if allocation==r.APP_RESOURCES else r.database_runtime.inspect(d,name)
     require(row is not None,'RETAINED_CONTAINER_MISSING');st=row['State']
@@ -624,6 +626,264 @@ def static_rollout_switch(c,m,plan,expected_digest,run_dir,assert_fenced,record,
     return proof
 
 
+
+def validate_static_stage_request(cfg,request):
+    """Exactly one already-prepared app + occupied static runtime candidate."""
+    need(isinstance(request,dict) and set(request)=={'image','review','prepared','preparation_sha256','build_receipt_sha256'},'HOSTED_STAGE_REQUEST')
+    need(cfg.get('app') and cfg.get('runner') is None and not cfg.get('migration_plan') and not cfg.get('hosting_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
+    renewal=cfg.get('runtime_policy',{}).get('hosted_renewal',{})
+    need(cfg['runtime_policy'].get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'HOSTED_STAGE_RETAINED_RENEWAL_REQUIRED')
+    def pin(ref):return isinstance(ref,str) and re.fullmatch(r'ghcr[.]io/jhector1/zoeskoul-publish-pilot@sha256:[a-f0-9]{64}',ref)
+    review=request['review']
+    need(isinstance(review,dict) and set(review)=={'currentImage','currentRevision','projects','blockers','emptyExecutorScope','activationAuthorized'} and review['blockers']==[] and review['emptyExecutorScope'] is False and review['activationAuthorized'] is False,'HOSTED_STAGE_REVIEW_SCOPE')
+    need(pin(request['image']) and pin(review['currentImage']) and request['image']!=review['currentImage'] and re.fullmatch('[a-f0-9]{40}',review['currentRevision']) and review['currentRevision']!=cfg['release'],'HOSTED_STAGE_IMAGE_SCOPE')
+    need(isinstance(request['prepared'],dict) and set(request['prepared'])=={'web','infra'} and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in (*request['prepared'].values(),request['preparation_sha256'],request['build_receipt_sha256'])),'HOSTED_STAGE_PREPARATION_PIN')
+    need(isinstance(review['projects'],list) and bool(review['projects']),'HOSTED_STAGE_PROJECT_SCOPE')
+    seen=set()
+    for project in review['projects']:
+        need(set(project)=={'projectId','databaseRequired','retainedReleases'} and re.fullmatch('[A-Za-z0-9_-]{4,128}',project['projectId']) and project['projectId'] not in seen and project['databaseRequired'] is False,'HOSTED_STAGE_PROJECT_SCOPE')
+        seen.add(project['projectId']);rows=project['retainedReleases']
+        need(isinstance(rows,list) and bool(rows) and len({r['objectSha256'] for r in rows})==len(rows),'HOSTED_STAGE_RELEASE_INVENTORY')
+        for row in rows:
+            need(set(row)=={'objectSha256','sourceVersion','active','database','lifecycle','containerPresent'} and re.fullmatch('[a-f0-9]{64}',row['objectSha256']) and type(row['sourceVersion']) is int and row['sourceVersion']>0 and type(row['active']) is bool and row['database'] is False and row['containerPresent'] is row['active'] and row['lifecycle']==('running' if row['active'] else 'reclaimed'),'HOSTED_STAGE_RELEASE_SCOPE')
+        need(sum(r['active'] for r in rows)==1,'HOSTED_STAGE_ACTIVE_COUNT')
+    return request
+
+
+def static_stage_plan_summary(plan):
+    """Cross-check exact retained release identities without exporting receipts."""
+    old=plan['oldConfig'];new=plan['newConfig']
+    need(plan['version']==1 and old=={**new,'image':old['image'],'revision':old['revision']},'HOSTED_STAGE_PLAN_CONFIG')
+    projects=[]
+    for row in plan['projects']:
+        releases=[]
+        for release in row['releases']:
+            receipt=json.loads(release['oldReceipt']);candidate=json.loads(release['newReceipt'])
+            need(candidate=={**receipt,'image':new['image'],'revision':new['revision'],'imageId':plan['newImageId']} and receipt['image']==old['image'] and receipt['revision']==old['revision'] and receipt['imageId']==plan['oldImageId'],'HOSTED_STAGE_PLAN_RECEIPT')
+            releases.append({'objectSha256':release['digest'],'sourceVersion':receipt['sourceVersion'],'active':release['active'],'database':'databaseRuntime' in receipt,'lifecycle':release['lifecycle']['state'],'containerPresent':release['active']})
+        projects.append({'projectId':row['project'],'databaseRequired':old['projects'][row['project']]['databaseRequired'],'retainedReleases':releases})
+    return {'currentImage':old['image'],'currentRevision':old['revision'],'projects':projects,'blockers':[],'emptyExecutorScope':False,'activationAuthorized':False}
+
+
+def static_stage_projects_sha256(plan,*,candidate=False):
+    """Stable digest of the complete admission, fence and retained releases."""
+    config=plan['newConfig' if candidate else 'oldConfig']
+    projects={}
+    for row in plan['projects']:
+        pid=row['project'];need(pid not in projects,'HOSTED_STAGE_DUPLICATE_PROJECT')
+        releases={}
+        for release in row['releases']:
+            digest=release['digest'];need(digest not in releases,'HOSTED_STAGE_DUPLICATE_RELEASE')
+            releases[digest]={'receipt':json.loads(release['newReceipt' if candidate else 'oldReceipt']),'lifecycle':release['lifecycle']}
+        projects[pid]={'admission':config['projects'][pid],'state':row['state'],'releaseSha256':sha(activation.canonical(releases))}
+    need(set(projects)==set(config['projects']),'HOSTED_STAGE_PLAN_PROJECT_SCOPE')
+    return sha(activation.canonical(projects))
+
+
+def validate_static_stage_receipt(proof,cfg,request,result,expected):
+    """Consume the already-confirmed stage, independent of newer tool bytes."""
+    validate_static_stage_request(cfg,request)
+    need(isinstance(result,dict) and set(result)=={'receipt_sha256','plan_sha256','tool_sha256'} and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in result.values()),'HOSTED_STAGE_RESULT_SCOPE')
+    keys={'schema','kind','release','request','tool_sha256','retained_snapshot_sha256','plan_sha256','plan','activation_authorized'}
+    need(isinstance(proof,dict) and set(proof)==keys and proof['schema']==1 and proof['kind']=='occupied-static-runtime-stage' and proof['activation_authorized'] is False and proof['release']==cfg and proof['request']==request and proof['tool_sha256']==result['tool_sha256'] and proof['plan_sha256']==result['plan_sha256'] and sha(activation.canonical(proof))==result['receipt_sha256'],'HOSTED_STAGE_RECEIPT_IDENTITY')
+    plan=proof['plan']
+    need(sha(activation.canonical(plan))==proof['plan_sha256'] and sha(activation.canonical(expected))==proof['retained_snapshot_sha256'],'HOSTED_STAGE_RECEIPT_PIN')
+    need(static_stage_plan_summary(plan)==request['review'] and plan['newConfig']['image']==request['image'] and plan['newConfig']['revision']==cfg['release'],'HOSTED_STAGE_PLAN_DRIFT')
+    need({r['project']:r['customHostnames'] for r in plan['projects']}=={k:v.get('customHostnames',[]) for k,v in expected['active'].items()},'HOSTED_STAGE_CUSTOM_DOMAIN_DRIFT')
+    need(static_stage_projects_sha256(plan)==expected['projectsSha256'],'HOSTED_STAGE_RETAINED_RECEIPT_DRIFT')
+    return plan
+
+
+def read_static_stage_receipt(base,cfg,request,result,expected):
+    """Read a root-private, content-addressed receipt, never an operator path."""
+    need(isinstance(result,dict) and isinstance(result.get('receipt_sha256'),str) and re.fullmatch('[a-f0-9]{64}',result['receipt_sha256']),'HOSTED_STAGE_RESULT_SCOPE')
+    root=base/'hosted-runtime-staged';activation.safe_root(root,True)
+    path=root/(result['receipt_sha256']+'.json');activation.safe_root(path)
+    need(path.stat().st_nlink==1 and 0<path.stat().st_size<=16*1024*1024,'HOSTED_STAGE_RECEIPT_FILE')
+    return validate_static_stage_receipt(json.loads(path.read_bytes()),cfg,request,result,expected)
+
+
+def validate_static_selected_snapshot(plan,expected,observed,*,restored=False,policy_sha256):
+    """Check only the planned stable delta. Caller must also run canonical
+    selected-runtime proof for exact names, mounts, artifact bytes and images.
+    """
+    fields={'active','projectsSha256','containers','controller','controllerPins','configSha256','gatewayProcessSha256'}
+    need(set(expected)==set(observed)==fields,'HOSTED_SELECTED_SNAPSHOT_SCOPE')
+    need(expected['active']==observed['active'] and set(expected['active'])=={r['project'] for r in plan['projects']},'HOSTED_SELECTED_ROUTES_DRIFT')
+    need(expected['projectsSha256']==static_stage_projects_sha256(plan) and observed['projectsSha256']==static_stage_projects_sha256(plan,candidate=not restored),'HOSTED_SELECTED_RECEIPTS_DRIFT')
+    need(all(expected[k]==observed[k] for k in ('controller','controllerPins')),'HOSTED_SELECTED_CONTROLLER_DRIFT')
+    if not restored:
+        candidate_policy={k:v for k,v in plan['newConfig'].items() if k!='projects'}
+        need(policy_sha256==sha((json.dumps(candidate_policy,sort_keys=True,indent=2)+'\n').encode()),'HOSTED_SELECTED_POLICY_PIN')
+    target_files={**expected['configSha256'],str(POLICY):policy_sha256}
+    need(str(POLICY) in expected['configSha256'] and re.fullmatch('[a-f0-9]{64}',policy_sha256) and observed['configSha256']==target_files and (not restored or policy_sha256==expected['configSha256'][str(POLICY)]),'HOSTED_SELECTED_CONFIG_DRIFT')
+    need(isinstance(observed['gatewayProcessSha256'],str) and re.fullmatch('[a-f0-9]{64}',observed['gatewayProcessSha256']) and (restored or observed['gatewayProcessSha256']!=expected['gatewayProcessSha256']),'HOSTED_SELECTED_GATEWAY_PROOF')
+    old=expected['containers'];new=observed['containers'];count=len(plan['projects'])
+    need(len(old)==len(new)==count and (restored or not set(old)&set(new)),'HOSTED_SELECTED_CONTAINER_SCOPE')
+    for rows,image in ((old,plan['oldImageId']),(new,plan['oldImageId' if restored else 'newImageId'])):
+        need(all(re.fullmatch('[a-f0-9]{64}',cid) and isinstance(row,list) and len(row)==5 and row[0]==image and isinstance(row[1],str) and bool(row[1]) and row[2] is True and type(row[3]) is int and row[3]>=0 for cid,row in rows.items()),'HOSTED_SELECTED_CONTAINER_IDENTITY')
+    return observed
+
+
+def prove_static_selected(c,m,cfg,plan,digest,expected,policy_sha256,assert_fenced,*,restored=False):
+    """Prove the selected runtime and independent renewal against the staged
+    snapshot after gateway restart. No customer requests or writes are made.
+    """
+    import renewal_coordinator as renewal
+    need(sha(activation.canonical(plan))==digest,'HOSTED_STAGE_PLAN_DRIFT')
+    assert_fenced()
+    before=renewal.existing_infra(c,m,cfg)
+    validate_static_selected_snapshot(plan,expected,before,restored=restored,policy_sha256=policy_sha256)
+    proof=static_rollout_worker(c,m,{'mode':'proof','plan':plan,'sha256':digest,'restored':restored},assert_fenced,lambda *_:need(False,'HOSTED_SELECTED_UNEXPECTED_MUTATION'))
+    target=plan['oldConfig' if restored else 'newConfig']
+    need(proof=={'planSha256':digest,'restored':restored,'image':target['image'],'revision':target['revision'],'activeProjects':len(plan['projects'])},'HOSTED_SELECTED_RUNTIME_PROOF')
+    assert_fenced()
+    after=renewal.existing_infra(c,m,cfg,expected=before)
+    need(after==before,'HOSTED_SELECTED_SNAPSHOT_DRIFT')
+    return after
+
+
+STATIC_SIGNED_PROBES=r"""import sys,json,time,hmac,hashlib,http.client
+sys.path.insert(0,sys.argv[1])
+import production_gateway as gateway,production_runtime as runtime
+cfg,p=runtime.guard();hosts,path=json.loads(sys.argv[2]);key=gateway.read_edge_key()
+assert key is not None
+out={}
+for public in hosts:
+ origin='publish-origin.'+cfg['publicDomain'];stamp=str(int(time.time()))
+ proof=hmac.new(key,gateway.edge_message(origin,public,'GET',path,stamp,False),hashlib.sha256).hexdigest()
+ conn=http.client.HTTPConnection('127.0.0.1',gateway.PORT,timeout=8)
+ try:
+  conn.request('GET',path,headers={'Host':origin,'Connection':'close',gateway.EDGE_HOST:public,gateway.EDGE_TIME:stamp,gateway.EDGE_PROOF:proof})
+  result=conn.getresponse()
+  out[public]={'status':result.status,'html':result.getheader('Content-Type','').split(';',1)[0].strip().lower()=='text/html','location':result.getheader('Location')}
+ finally:conn.close()
+print(json.dumps(out,sort_keys=True))
+"""
+
+
+def static_route_targets(plan,expected):
+    targets={}
+    domain=plan['oldConfig']['publicDomain']
+    for project,row in expected['active'].items():
+        host=row['hostname'];suffix='.sites.zoebuild.test'
+        need(host.endswith(suffix),'HOSTED_ROUTE_CANONICAL_SCOPE')
+        canonical=host[:-len(suffix)]+'.'+domain
+        custom=row.get('customHostnames',[]);redirect=row.get('redirectCustomHostname')
+        need(redirect is None or redirect in custom,'HOSTED_ROUTE_REDIRECT_SCOPE')
+        rules={source:(target,kind) for source,target,kind in row.get('domainRedirects',[])}
+        for public in (canonical,*custom):
+            need(isinstance(public,str) and len(public)<=253 and re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+',public) and public not in targets,'HOSTED_ROUTE_HOST_SCOPE')
+            key=host if public==canonical else public
+            if key in rules:
+                target,kind=rules[key];targets[public]={'host':canonical if target==host else target,'external':kind=='external'}
+            else:targets[public]=redirect if public in custom and redirect!=public else None
+    need(bool(targets) and len(targets)<=32,'HOSTED_ROUTE_PROBE_SCOPE')
+    return targets
+
+
+def static_public_probe(host,path):
+    """Public HTTPS only, no redirects, no cookies or credentials, no body.
+    Resolve once and pin a globally routable address before TLS/SNI validation.
+    """
+    import socket,ssl,ipaddress,http.client
+    addresses=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+    need(bool(addresses) and all(ipaddress.ip_address(row[4][0]).is_global for row in addresses),'HOSTED_ROUTE_PUBLIC_DNS_SCOPE')
+    family,kind,proto,_,address=next((row for row in addresses if row[0]==socket.AF_INET),addresses[0])
+    class Pinned(http.client.HTTPSConnection):
+        def connect(self):
+            raw=socket.socket(family,kind,proto);raw.settimeout(8)
+            try:
+                raw.connect(address);self.sock=self._context.wrap_socket(raw,server_hostname=host)
+            except BaseException:raw.close();raise
+    conn=Pinned(host,443,context=ssl.create_default_context(),timeout=8)
+    try:
+        conn.request('GET',path,headers={'Host':host,'Connection':'close','Cache-Control':'no-cache'})
+        result=conn.getresponse()
+        return {'status':result.status,'html':result.getheader('Content-Type','').split(';',1)[0].strip().lower()=='text/html','location':result.getheader('Location')}
+    finally:conn.close()
+
+
+def static_route_response(target,path,row):
+    if target is None:return row['status']==200 and row['html'] is True
+    if isinstance(target,dict):return row['status']==307 and row['location']=='https://'+target['host']+('/' if target['external'] else path)
+    return row['status'] in (301,302,307,308) and row['location']=='https://'+target+path
+
+
+def verify_static_routes(c,m,plan,expected,assert_fenced):
+    import secrets
+    targets=static_route_targets(plan,expected)
+    path='/?zoebuild-edge-check='+secrets.token_hex(16)
+    user,_=activation.rootless(c,'zoebuild-publish');need(user.pw_uid==m['HOSTING_UID'],'HOSTED_ROUTE_UID')
+    code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']))
+    need(str(code)==expected['controller'] and old_controller_pins(code)==expected['controllerPins'],'HOSTED_ROUTE_CONTROLLER_DRIFT')
+    args=['/usr/sbin/runuser','-u',user.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+user.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(user.pw_uid),'/usr/bin/python3','-I','-B','-c',STATIC_SIGNED_PROBES,str(code),json.dumps([list(targets),path])]
+    assert_fenced()
+    raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8*len(targets)+15)
+    local=json.loads(raw);need(set(local)==set(targets),'HOSTED_ROUTE_SIGNED_SCOPE')
+    for host,target in targets.items():
+        assert_fenced()
+        need(static_route_response(target,path,local[host]),'HOSTED_ROUTE_SIGNED_RESPONSE')
+        need(static_route_response(target,path,static_public_probe(host,path)),'HOSTED_ROUTE_PUBLIC_RESPONSE')
+    assert_fenced();return True
+
+
+def stage_static_runtime_host(role,m,cfg,tool,request):
+    """Cache an immutable candidate and pin the exact rollout plan. Never
+    stop/recreate any customer container, change policy, or authorize activation.
+    The existing root-owned deployment lock and app preparation remain required.
+    """
+    import socket
+    import deploy as engine,checks as c,application_update_activation as act
+    import renewal_coordinator as renewal
+    validate_static_stage_request(cfg,request)
+    need(os.geteuid()==0 and role=='infra' and socket.gethostname()==m['HOSTS'][role][1] and re.fullmatch('[a-f0-9]{64}',tool),'HOSTED_STAGE_HOST_SCOPE')
+    activation.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
+    try:
+        act.routine_assert_no_other(engine,engine.BASE/'not-an-active-run')
+        doc=act.routine_prepared(m,cfg,request['prepared'],role)
+        evidence=doc['evidence'];expected=evidence['retained_hosting']
+        need(evidence.get('renewal_retained_infra') is True and 'gateway_transition_preflight' not in evidence and bool(expected['active']),'HOSTED_STAGE_RETAINED_CONTROLLER_SCOPE')
+        live=act.routine_live(m,cfg,role,doc)
+        need(live['renewal_mode']=='retained' and live['admission_open'] is True and live['retained_active']==expected['active'],'HOSTED_STAGE_PREPARED_DRIFT')
+        p,d=activation.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'HOSTED_STAGE_UID')
+        safe_file(POLICY,(0,));policy=json.loads(POLICY.read_bytes())
+        review=request['review']
+        need(policy['image']==review['currentImage'] and policy['revision']==review['currentRevision'],'HOSTED_STAGE_OLD_PIN')
+        budget=policy['resourceBudget']
+        reserve=budget['reserveDiskMiB']*1024**2;inodes=budget['reserveInodes']
+        docker_root=P(c.out(d+['info','--format','{{.DockerRootDir}}']))
+        need(docker_root.is_absolute() and docker_root.resolve(strict=True)==docker_root and docker_root.is_dir() and docker_root.stat().st_uid==p.pw_uid,'HOSTED_STAGE_DOCKER_ROOT')
+        def disk(extra=0):
+            for path in (docker_root,P(p.pw_dir)):
+                st=os.statvfs(path);need(st.f_bavail*st.f_frsize>=reserve+extra and st.f_favail>=inodes,'HOSTED_STAGE_DISK_HEADROOM')
+        def guard():
+            need(renewal.existing_infra(c,m,cfg,expected)==expected,'HOSTED_STAGE_HOSTING_DRIFT')
+        guard();disk()
+        try:c.inspect(d,'image',request['image'])
+        except subprocess.CalledProcessError:disk(5*1024**3)
+        # Use the canonical digest/architecture/revision checked pull; no prune.
+        c.configure({**m,'SHA':cfg['release'],'IMAGES':{**m['IMAGES'],'runtime':request['image']}})
+        c.stage(d,'runtime');disk();guard()
+        plan=static_rollout_worker(c,m,{'mode':'plan','image':request['image'],'revision':cfg['release']},guard,lambda *_:need(False,'HOSTED_STAGE_UNEXPECTED_MUTATION'))
+        need(static_stage_plan_summary(plan)==review and plan['newConfig']['image']==request['image'] and plan['newConfig']['revision']==cfg['release'],'HOSTED_STAGE_PLAN_DRIFT')
+        need({r['project']:r['customHostnames'] for r in plan['projects']}=={k:v.get('customHostnames',[]) for k,v in expected['active'].items()},'HOSTED_STAGE_CUSTOM_DOMAIN_DRIFT')
+        need(static_stage_projects_sha256(plan)==expected['projectsSha256'],'HOSTED_STAGE_RETAINED_RECEIPT_DRIFT')
+        # The full plan contains retained receipt bytes. Keep it in root-owned
+        # private state, never send those bytes back over SSH or to stdout.
+        digest=sha(activation.canonical(plan));guard()
+        proof={'schema':1,'kind':'occupied-static-runtime-stage','release':cfg,'request':request,'tool_sha256':tool,'retained_snapshot_sha256':sha(activation.canonical(expected)),'plan_sha256':digest,'plan':plan,'activation_authorized':False}
+        root=engine.BASE/'hosted-runtime-staged'
+        if not root.exists():root.mkdir(mode=0o700);sync_dir(engine.BASE)
+        activation.safe_root(root,True);pin=sha(activation.canonical(proof));path=root/(pin+'.json')
+        validate_static_stage_receipt(proof,cfg,request,{'receipt_sha256':pin,'plan_sha256':digest,'tool_sha256':tool},expected)
+        if path.exists():activation.safe_root(path);need(engine.read(path)==proof,'HOSTED_STAGE_RECEIPT_DRIFT')
+        else:engine.atomic(path,proof)
+        print('UPDATE_HOSTED_PLAN_SHA256='+digest,flush=True)
+        print('UPDATE_HOSTED_STAGE_SHA256='+pin,flush=True)
+        print('UPDATE_HOSTED_STAGE_ROLE=PASS infra',flush=True)
+    finally:os.close(fd)
+
 def rollout_review(ns,cfg,parent,d,candidates):
     """Read-only inventory for an occupied runtime upgrade, not authorization.
     Report only release identities, lifecycle and architecture. The global
@@ -666,7 +926,7 @@ def rollout_review(ns,cfg,parent,d,candidates):
     return {'currentImage':cfg['image'],'currentRevision':cfg['revision'],'projects':projects,'blockers':sorted(blockers),'emptyExecutorScope':not bool(projects),'activationAuthorized':False}
 
 
-def resource_preflight_local(budget_file=None,review_rollout=False):
+def resource_preflight_local(budget_file=None,review_rollout=False,*,capture=False):
     """Read-only host sample through the same strict deployment SSH transport.
     Candidate source is executed as the restricted hosting identity, importing
     only the installed root-owned controller closure. No config is installed."""
@@ -712,7 +972,9 @@ except Exception as e:
 """
     args=[m['HOSTS']['infra'][1],str(m['HOSTING_UID']),worker,candidate,json.dumps(budget,separators=(',',':')),'yes' if review_rollout else 'no',inspect.getsource(rollout_review)]
     cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+' '.join(shlex.quote(x) for x in args)
-    need(len(cmd.encode())<120000,'HOSTING_PREFLIGHT_COMMAND_SIZE');engine.ssh(m,'infra',cmd)
+    need(len(cmd.encode())<120000,'HOSTING_PREFLIGHT_COMMAND_SIZE')
+    if capture:return engine.status_ssh(m,'infra',cmd,capture=True)
+    return engine.ssh(m,'infra',cmd)
 
 
 

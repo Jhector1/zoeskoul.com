@@ -11,6 +11,7 @@
     "./billing/productCatalog": "./src/billing/productCatalog.ts",
     "./billing/subscriptionEligibility": "./src/billing/subscriptionEligibility.ts",
     "./billing/platformBuilderPaidPeriod": "./src/billing/platformBuilderPaidPeriod.ts",
+    "./billing/platformCapabilityVocabulary": "./src/billing/platformCapabilityVocabulary.ts",
     "./billing/platformCapabilityPolicy": "./src/billing/platformCapabilityPolicy.ts",
     "./billing/platformBuilderPaidAccess": "./src/billing/platformBuilderPaidAccess.ts",
     "./billing/platformBuilderPaymentRiskBarrier": "./src/billing/platformBuilderPaymentRiskBarrier.ts",

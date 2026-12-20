@@ -16,4 +16,18 @@ describe("Scoped migration dispatch",()=>{
  it("denies wrong scope or signed dependencies before admission",async()=>{const f=fixture();await expect(dispatchScopedVerificationMigration(request,{...scope,snapshotSha256:"f".repeat(64)},runner,f)).rejects.toThrow();f.authorize.mockImplementationOnce(()=>{throw Error("invalid seal")});await expect(dispatchScopedVerificationMigration(request,scope,runner,f)).rejects.toThrow();expect(f.request).not.toHaveBeenCalled();});
  it("does not execute on duplicate claim or retry an interrupted migration",async()=>{const f=fixture();f.request.mockResolvedValueOnce({ok:false});await expect(dispatchScopedVerificationMigration(request,scope,runner,f)).rejects.toThrow();expect(f.execute).not.toHaveBeenCalled();f.execute.mockRejectedValueOnce(Error("interrupted"));await expect(dispatchScopedVerificationMigration(request,scope,runner,f)).rejects.toThrow();expect(f.execute).toHaveBeenCalledOnce();expect(f.request).toHaveBeenCalledTimes(2);});
  it("does not report success on mismatched receipt or denied history",async()=>{const f=fixture();f.execute.mockResolvedValueOnce({state:"migration-complete",projectId:"other",sourceVersion:2,attemptId:scope.attemptId,snapshotSha256:scope.snapshotSha256});await expect(dispatchScopedVerificationMigration(request,scope,runner,f)).rejects.toThrow();expect(f.request).toHaveBeenCalledOnce();f.request.mockResolvedValueOnce({ok:true}).mockResolvedValueOnce({ok:false});await expect(dispatchScopedVerificationMigration(request,scope,runner,f)).rejects.toThrow();});
+ it("classifies a missing completion acknowledgement without replaying migration or leaking details",async()=>{
+  for(const failed of [false,true]){
+   const f=fixture();
+   f.request.mockResolvedValueOnce({ok:true});
+   if(failed)f.request.mockRejectedValueOnce(Error("private detail"));else f.request.mockResolvedValueOnce({ok:false});
+   const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+   try{
+    await expect(dispatchScopedVerificationMigration(request,scope,runner,f)).rejects.toThrow("APP_DATABASE_MIGRATION_COMPLETION_UNCONFIRMED");
+    expect(f.execute).toHaveBeenCalledOnce();expect(f.request).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('"outcome":"unconfirmed"'));
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private detail");
+   }finally{log.mockRestore();}
+  }
+ });
 });

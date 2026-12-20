@@ -112,8 +112,8 @@ def retained_workload_sql(workload_sql):
     # Observe exact committed selection identities and the workload counters in
     # the same MVCC snapshot. This is preservation evidence, never a route grant.
     return """WITH retained AS (
- SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) || CASE WHEN ready.n=0 THEN '{}'::jsonb ELSE jsonb_build_object('customHostnames',ready.names,'redirectCustomHostname',CASE WHEN ready.n=2 AND COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' THEN CASE WHEN to_jsonb(p)->>'primaryCustomHostname' IS NULL THEN ready.default_primary WHEN ready.names ? (to_jsonb(p)->>'primaryCustomHostname') THEN to_jsonb(p)->>'primaryCustomHostname' ELSE NULL END ELSE NULL END) END AS identity,
- encode(sha256(convert_to(jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),CASE WHEN COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' AND to_jsonb(p)->>'primaryCustomHostname' IS NULL AND cd.n<=1 THEN cd.domains->0 ELSE jsonb_build_object('domains',cd.domains,'primary',to_jsonb(p)->>'primaryCustomHostname','redirect',COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')) END)::text,'UTF8')),'hex') AS fingerprint
+ SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) || CASE WHEN ready.n=0 THEN '{}'::jsonb ELSE jsonb_build_object('customHostnames',ready.names,'redirectCustomHostname',CASE WHEN ready.n=2 AND COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' THEN CASE WHEN to_jsonb(p)->>'primaryCustomHostname' IS NULL THEN ready.default_primary WHEN ready.names ? (to_jsonb(p)->>'primaryCustomHostname') THEN to_jsonb(p)->>'primaryCustomHostname' ELSE NULL END ELSE NULL END) END || CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN jsonb_build_object('domainRedirects',redirects.rules) ELSE '{}'::jsonb END AS identity,
+ encode(sha256(convert_to((jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),CASE WHEN COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' AND to_jsonb(p)->>'primaryCustomHostname' IS NULL AND cd.n<=1 THEN cd.domains->0 ELSE jsonb_build_object('domains',cd.domains,'primary',to_jsonb(p)->>'primaryCustomHostname','redirect',COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')) END) || CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN jsonb_build_array(to_jsonb(p)->'domainRedirects') ELSE '[]'::jsonb END)::text,'UTF8')),'hex') AS fingerprint
  FROM public."BuildHostedActivation" a
  JOIN public."BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=a."buildProjectId"
  JOIN public."BuildHostedPublicationOperation" o ON o."buildProjectId"=a."buildProjectId" AND o."expectedGeneration"=a.generation-1 AND o."completedAt" IS NOT NULL AND o.action IN ('publish','rollback') AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken"
@@ -122,6 +122,8 @@ def retained_workload_sql(workload_sql):
  JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" AND cp."ownerId"=o."requestedByOwnerId"
  LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.hostname),'[]'::jsonb) domains,COALESCE(bool_or(r."operationStatus"='pending'),false) pending FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id) cd ON true
  LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(r.hostname ORDER BY r.hostname COLLATE "C"),'[]'::jsonb) names,COALESCE(min(r.hostname) FILTER (WHERE r.hostname LIKE 'www.%'),min(r.hostname)) default_primary FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id AND r."ownerId"=cp."ownerId" AND r."removedAt" IS NULL AND r."providerStatus"='active' AND r."sslStatus"='active' AND r."operationStatus"='succeeded' AND r."operationKind" IN ('create','reconcile')) ready ON true
+ LEFT JOIN LATERAL (SELECT COALESCE(jsonb_agg(r.value ORDER BY (r.value->>0) COLLATE "C"),'[]'::jsonb) rules FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN to_jsonb(p)->'domainRedirects' ELSE '[]'::jsonb END) r(value)
+  WHERE (r.value->>0=h.hostname OR ready.names ? (r.value->>0)) AND ((r.value->>2='project' AND (r.value->>1=h.hostname OR ready.names ? (r.value->>1))) OR (r.value->>2='external' AND r.value->>1<>h.hostname AND NOT (ready.names ? (r.value->>1))))) redirects ON true
  WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND NOT cd.pending AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
  ORDER BY a."buildProjectId" LIMIT 129
 ) SELECT json_build_object('workloads',("""+workload_sql+"""),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json))"""
@@ -573,6 +575,37 @@ def routine_live(m,cfg,role,doc):
     return result
 
 
+def routine_hosted_binding_value(cfg,pins,value):
+    import hosting_upgrade as hosting
+    need(isinstance(value,dict) and set(value)=={'schema','request','result'} and value['schema']==1,'ROUTINE_HOSTED_BINDING_SCHEMA')
+    request=value['request'];result=value['result']
+    hosting.validate_static_stage_request(cfg,request)
+    need(request['prepared']==pins and isinstance(result,dict) and set(result)=={'receipt_sha256','plan_sha256','tool_sha256'} and all(isinstance(x,str) and HEX.fullmatch(x) for x in result.values()),'ROUTINE_HOSTED_BINDING_PINS')
+    return value
+
+
+def routine_hosted_binding(cfg,pins):
+    # The package digest is part of the cross-host run scope. A missing or
+    # swapped attachment cannot turn a combined approval into app-only approval.
+    path=P(__file__).resolve().parent/'hosted-stage-binding.json'
+    if not os.path.lexists(path):return None
+    safe(path);return routine_hosted_binding_value(cfg,pins,json.loads(path.read_bytes()))
+
+
+def routine_hosted_plan(c,m,cfg,pins,doc,binding,*,live=False):
+    import hosting_upgrade as hosting,renewal_coordinator as renewal
+    evidence=doc['evidence'];expected=evidence['retained_hosting']
+    need(doc['role']=='infra' and evidence.get('renewal_retained_infra') is True and 'gateway_transition_preflight' not in evidence,'ROUTINE_HOSTED_RETAINED_SCOPE')
+    routine_hosted_binding_value(cfg,pins,binding)
+    plan=hosting.read_static_stage_receipt(BASE,cfg,binding['request'],binding['result'],expected)
+    if live:
+        def guard():need(renewal.existing_infra(c,m,cfg,expected)==expected,'ROUTINE_HOSTED_BASELINE_DRIFT')
+        guard()
+        fresh=hosting.static_rollout_worker(c,m,{'mode':'plan','image':binding['request']['image'],'revision':cfg['release']},guard,lambda *_:need(False,'ROUTINE_HOSTED_BIND_MUTATION'))
+        need(fresh==plan,'ROUTINE_HOSTED_BIND_PLAN_DRIFT');guard()
+    return plan
+
+
 def routine_bind_host(role,m,cfg,tool,pins,raw):
     import socket,tempfile,zipfile,io
     import deploy as engine,activation as a,application_update as app,coordinator_peer as peer
@@ -580,6 +613,11 @@ def routine_bind_host(role,m,cfg,tool,pins,raw):
     s=routine_scope(m,cfg,pins,tool);a.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
     try:
         doc=routine_prepared(m,cfg,pins,role);live=routine_live(m,cfg,role,doc)
+        binding=routine_hosted_binding(cfg,pins)
+        if binding:routine_assert_no_other(engine,engine.BASE/'runs'/s['run_id'])
+        if binding and role=='infra':
+            import checks as c
+            routine_hosted_plan(c,m,cfg,pins,doc,binding,live=True)
         value={'schema':1,'scope':s,'manifest':m,'release':cfg,'prepared':pins,'tool_sha256':tool,'role':role,'mutation_authorized':False}
         root=engine.BASE/'runs'
         a.safe_root(root,True);d=root/s['run_id']
@@ -589,6 +627,7 @@ def routine_bind_host(role,m,cfg,tool,pins,raw):
                 with zipfile.ZipFile(io.BytesIO(raw)) as z:
                     renewal=a.renewal_handoff_settings(cfg.get('runtime_policy'))
                     names=set(app.PREPARE_MODULES)|({'hosting.tar.gz'} if cfg.get('hosting_plan') or renewal else set())|({'renewal-compose.yml'} if renewal else set())
+                    if binding:names.add('hosted-stage-binding.json');need(z.read('hosted-stage-binding.json')==canonical(binding),'ROUTINE_HOSTED_BINDING_DRIFT')
                     need(len(z.namelist())==len(names) and set(z.namelist())==names,'ROUTINE_PACKAGE_INVENTORY')
                     if cfg.get('hosting_plan') or renewal:need(sha(z.read('hosting.tar.gz'))==(cfg.get('hosting_plan') or renewal)['bundle_sha256'],'ROUTINE_HOSTING_BUNDLE_DRIFT')
                     if renewal:need(sha(z.read('renewal-compose.yml'))==renewal['compose_sha256'],'ROUTINE_RENEWAL_PROFILE_DRIFT')
@@ -610,6 +649,7 @@ def routine_verify_package(code,tool):
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():names.add('renewal-compose.yml')
+        if 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
         need(len(z.namelist())==len(names) and set(z.namelist())==names and set(p.name for p in code.iterdir())==names|{'package.zip'},'ROUTINE_PACKAGE_INVENTORY')
         for n in names:safe(code/n);need((code/n).read_bytes()==z.read(n),'ROUTINE_PACKAGE_MODULE_DRIFT:'+n)
 
@@ -629,6 +669,7 @@ def routine_context(read_prepared=True):
     profile=code/'renewal-compose.yml';need(profile.exists()==bool(renewal),'ROUTINE_RENEWAL_PROFILE_SCOPE')
     if renewal:need(sha(profile.read_bytes())==renewal['compose_sha256'],'ROUTINE_RENEWAL_PROFILE_DRIFT')
     need(s==value['scope'] and d.name==s['run_id'] and role in ('web','infra') and socket.gethostname()==m['HOSTS'][role][1],'ROUTINE_CONTEXT_IDENTITY')
+    routine_hosted_binding(cfg,pins)
     doc=routine_prepared(m,cfg,pins,role) if read_prepared else None
     return d,m,cfg,pins,role,s,doc
 
@@ -1058,10 +1099,59 @@ def deferred_runner_identity(row,doc,name):
     need(row['State']['StartedAt']==base['started_at'] and row['RestartCount']==base['restart_count'] and routine_healthy(row),'ROUTINE_DEFERRED_RUNNER_IDENTITY')
 
 
+def routine_static_selected(c,m,cfg,pins,doc,v,binding):
+    import hosting_upgrade as hosting,renewal_coordinator as renewal
+    plan=routine_hosted_plan(c,m,cfg,pins,doc,binding)
+    receipt=v.get('static_runtime_selected')
+    need(isinstance(receipt,dict) and set(receipt)=={'plan_sha256','snapshot','policy_sha256'} and receipt['plan_sha256']==binding['result']['plan_sha256'],'ROUTINE_HOSTED_SELECTED_RECEIPT')
+    expected=doc['evidence']['retained_hosting']
+    hosting.validate_static_selected_snapshot(plan,expected,receipt['snapshot'],policy_sha256=receipt['policy_sha256'])
+    need(renewal.existing_infra(c,m,cfg,receipt['snapshot'])==receipt['snapshot'],'ROUTINE_HOSTED_SELECTED_DRIFT')
+    return receipt
+
+
+def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record):
+    import hosting_upgrade as hosting,renewal_coordinator as renewal
+    handoff=v.get('renewal_handoff') or {};expected=doc['evidence']['retained_hosting']
+    need(handoff=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))} and v.get('static_runtime_selected') is None,'ROUTINE_HOSTED_RENEWAL_FENCE')
+    renewal.retained_proof(c,new,doc,handoff)
+    plan=routine_hosted_plan(c,m,cfg,pins,doc,binding,live=True);digest=binding['result']['plan_sha256']
+    code=P(expected['controller']);authority=renewal.candidate_control(renewal.settings(cfg))
+    candidate_policy={k:x for k,x in plan['newConfig'].items() if k!='projects'}
+    policy_pin=sha((json.dumps(candidate_policy,sort_keys=True,indent=2)+'\n').encode())
+    def fence():
+        routine_gateway_fence(c,co,admission,a,doc,svc,'old',v)
+        need(renewal.owner.marker()==b'independent\n','ROUTINE_HOSTED_OWNER_DRIFT')
+        need(hosting.old_controller_pins(code)==expected['controllerPins'],'ROUTINE_HOSTED_CONTROLLER_DRIFT')
+        need(hosting.old_controller_pins(authority)==renewal.settings(cfg)['compatibility']['candidate'],'ROUTINE_HOSTED_CONTROL_DRIFT')
+        for path,pin in expected['configSha256'].items():
+            if path!=str(hosting.POLICY):need(c.file_digest(P(path))==pin,'ROUTINE_HOSTED_CONFIG_DRIFT')
+        hosting.no_publication_mutation_inflight(m['HOSTING_UID'],code,authority if code!=authority else None)
+    def routes(chosen,restored):
+        need(chosen==plan and restored is False,'ROUTINE_HOSTED_ROUTES_SCOPE')
+        fence()
+        # Exact route ownership and grants must have renewed on the new image
+        # before any live request. Retry only read-only verification.
+        deadline=time.monotonic()+30
+        while True:
+            try:
+                selected=renewal.existing_infra(c,new,cfg)
+                hosting.validate_static_selected_snapshot(plan,expected,selected,policy_sha256=policy_pin)
+                break
+            except (RuntimeError,OSError,subprocess.SubprocessError):
+                need(time.monotonic()<deadline,'ROUTINE_HOSTED_RENEWAL_UNCONFIRMED');time.sleep(1)
+        return hosting.verify_static_routes(c,m,plan,expected,fence)
+    fence();record('hosted-runtime-switch-intent',{'planSha256':digest})
+    hosting.static_rollout_switch(c,m,plan,digest,d,fence,record,routes)
+    selected=hosting.prove_static_selected(c,new,cfg,plan,digest,expected,policy_pin,fence)
+    routine_save(d,v,static_runtime_selected={'plan_sha256':digest,'snapshot':selected,'policy_sha256':policy_pin})
+    record('hosted-runtime-selected',{'planSha256':digest,'snapshotSha256':sha(canonical(selected))})
+
+
 def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc)
     status=v['status'];phase=v.get('phase');active=bool(phase and co.unit_active(routine_unit(s,role,phase)))
-    handoff=v.get('renewal_handoff')
+    handoff=v.get('renewal_handoff');binding=routine_hosted_binding(cfg,pins)
     if handoff and handoff.get('phase')!='independent-proved':return 'blocked',False,False
     if status in ROUTINE_ACTIVE and not active:status='interrupted-or-inactive'
     if status in ('new','drain-aborted'):
@@ -1077,7 +1167,12 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
         else:
             need(routine_healthy(row),'ROUTINE_INFRA_UNHEALTHY');routine_live_config(c,co,new,doc,co.RUNNER,mode,v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],opened)
         if mode=='candidate' and a.preview_runner_environment(cfg.get('runtime_policy')):a.verify_preview_runner_live(row,cfg['runtime_policy'])
-        if not opened:
+        if binding and status in ('ready','opened'):
+            routine_static_selected(c,new,cfg,pins,doc,v,binding)
+            if not opened:
+                u,executor=a.rootless(c,'zoebuild-exec');need(u.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_EXECUTOR_BUSY')
+                need(admission.old_snapshot(c,row,False),'ROUTINE_CLOSED_RUNNER_NOT_IDLE')
+        elif not opened:
             if handoff:routine_executor(c,co,a,new,doc,handoff)
             else:routine_executor(c,co,a,new,doc)
             if row['State']['Running']:need(admission.old_snapshot(c,row,False),'ROUTINE_CLOSED_RUNNER_NOT_IDLE')
@@ -1104,10 +1199,14 @@ def routine_gateway_fence(c,co,admission,a,doc,svc,mode,v):
 
 def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
     engine,c,co,admission,a,app=routine_modules();new=routine_current(d,m,cfg,pins,role,s,doc);svc=co.service(doc,co.RUNNER)
+    binding=routine_hosted_binding(cfg,pins)
     selected=doc['component_selected'];prior=v['prior'];need(phase in ROUTINE_PHASES and prior==ROUTINE_PHASES[phase][0],'ROUTINE_INFRA_PHASE_ORDER')
     def unchanged():
         routine_plan_files(c,co,doc);routine_retained(c,doc,(co.RUNNER,))
-        if v.get('renewal_handoff'):routine_executor(c,co,a,new,doc,v['renewal_handoff'])
+        if binding and v.get('static_runtime_selected'):
+            u,executor=a.rootless(c,'zoebuild-exec');need(u.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_EXECUTOR_BUSY')
+            routine_static_selected(c,new,cfg,pins,doc,v,binding)
+        elif v.get('renewal_handoff'):routine_executor(c,co,a,new,doc,v['renewal_handoff'])
         else:routine_executor(c,co,a,new,doc)
     def closed():unchanged();need(not admission.check_dir(admission.HOST),'ROUTINE_GATE_NOT_CLOSED')
     if phase=='fence':
@@ -1164,8 +1263,15 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             def gateway_fence():
                 routine_gateway_fence(c,co,admission,a,doc,svc,'candidate' if selected else 'old',v)
             closed();receipt=renewal.upgrade_gateway(c,new,doc,v['renewal_handoff'],d,gateway_fence,record);routine_save(d,v,renewal_handoff=receipt);closed()
+        if binding:
+            need(not selected and not cfg.get('hosting_plan'),'ROUTINE_HOSTED_SWITCH_SCOPE')
+            closed();routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record);closed()
     elif phase=='open':
         closed()
+        if binding:
+            import hosting_upgrade as hosting
+            plan=routine_hosted_plan(c,m,cfg,pins,doc,binding)
+            need(hosting.verify_static_routes(c,m,plan,doc['evidence']['retained_hosting'],closed),'ROUTINE_HOSTED_PREOPEN_ROUTES')
         if cfg.get('hosting_plan'):
             import hosting_upgrade as hosting
             hosting.controller_proof(c,m,doc['evidence']['hosting_plan'],app.HERE/'hosting.tar.gz',cfg['hosting_plan'],True,True)
@@ -1179,9 +1285,13 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,ready_to_open,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
     if phase=='open' and 'retained_hosting' in doc.get('evidence',{}):
-        if v.get('renewal_handoff'):routine_retained_hosting(c,co,new,doc,v['renewal_handoff'])
-        else:routine_retained_hosting(c,co,new,doc)
-        record('retained-hosting-preserved',{'snapshotSha256':sha(canonical(doc['evidence']['retained_hosting']))})
+        if binding:
+            receipt=routine_static_selected(c,new,cfg,pins,doc,v,binding)
+            record('retained-hosting-preserved',{'snapshotSha256':sha(canonical(receipt['snapshot']))})
+        else:
+            if v.get('renewal_handoff'):routine_retained_hosting(c,co,new,doc,v['renewal_handoff'])
+            else:routine_retained_hosting(c,co,new,doc)
+            record('retained-hosting-preserved',{'snapshotSha256':sha(canonical(doc['evidence']['retained_hosting']))})
     routine_save(d,v,status=ROUTINE_PHASES[phase][1],finished=engine.now());routine_infra_proof(d,m,cfg,pins,role,s,doc,v)
 
 
@@ -1607,9 +1717,13 @@ def routine_transaction_entry(mode,extra=''):
     else:fd=engine.lock(engine.BASE/'deployment.lock')
     try:
         v=routine_state(d,s,role);routine_assert_no_other(engine,d)
+        binding=routine_hosted_binding(cfg,pins)
+        if binding:need(mode!='transaction-rollback','ROUTINE_HOSTED_ROLLBACK_REVIEW_REQUIRED')
         if mode=='transaction-approve':
             need(not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_APPROVAL_PRIOR_ATTEMPT');live=routine_live(m,cfg,role,doc)
-            if role=='infra':need(live['maintenance_ready'],'ROUTINE_MAINTENANCE_BUSY')
+            if role=='infra':
+                need(live['maintenance_ready'],'ROUTINE_MAINTENANCE_BUSY')
+                if binding:routine_hosted_plan(c,m,cfg,pins,doc,binding,live=True)
             else:routine_wait_fly_observation(co,doc,live['idle'],'ROUTINE_MAINTENANCE_BUSY')
             if role=='infra':co.cli_preflight()
             peer.install_exact(d/'routine-approval.json',canonical(routine_approval(s,cfg))+b'\n');print('ROUTINE_MAINTENANCE_APPROVED='+role,flush=True);return
@@ -1649,7 +1763,7 @@ def routine_transaction_endpoint(d,m,cfg,pins,role,s,doc,q):
     # endpoint, except read-only status during an active detached job.
     v=routine_state(d,s,role)
     if q['operation']=='routine-submit':
-        routine_assert_no_other(engine,d);phase=q['phase'];allowed,_=routine_transition(phase);need(v['status'] in allowed,'ROUTINE_RPC_PHASE_ORDER')
+        routine_assert_no_other(engine,d);phase=q['phase'];need(not routine_hosted_binding(cfg,pins) or phase in ROUTINE_PHASES,'ROUTINE_HOSTED_ROLLBACK_REVIEW_REQUIRED');allowed,_=routine_transition(phase);need(v['status'] in allowed,'ROUTINE_RPC_PHASE_ORDER')
         status,active,ready=routine_infra_proof(d,m,cfg,pins,role,s,doc,v);need(status==v['status'] and not active and (ready or phase=='restore' and status=='opened'),'ROUTINE_RPC_PHASE_NOT_READY')
         routine_submit(d,s,role,phase,v)
         return {'scope':s,'nonce':q['nonce'],'status':'submitted','active':True,'phase_ready':False}

@@ -212,6 +212,15 @@ test("records bounded production build diagnostics without replay or raw error p
  assert.equal(h.publish.mock.calls.length,0);
  assert.equal(JSON.stringify(row).includes("secret fixture"),false);
 });
+test.each(["APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED","APP_DATABASE_MIGRATION_COMPLETION_UNCONFIRMED","APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED"] as const)("preserves closed database failure category %s",async(code)=>{
+ h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:true}}}));
+ await enqueueHostedPublication(client,s);
+ h.databaseCompile.mockRejectedValueOnce(Object.assign(Error("private detail"),{code,status:409}));
+ await advanceHostedPublication(client);
+ assert.equal(row?.errorCode,"HOSTED_PUBLICATION_PRODUCTION_BUILD_"+code.replace("APP_",""));
+ assert.equal(h.publish.mock.calls.length,0);
+ assert.equal(JSON.stringify(row).includes("private detail"),false);
+});
 test("identifies a failed smoke stage before dependency export",async()=>{
  await enqueueHostedPublication(client,s);
  h.compile.mockResolvedValue({...execution,result:{...execution.result,runtimeSmoke:{state:"failed",stage:"ssr"}}});

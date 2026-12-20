@@ -28,7 +28,9 @@ describe("Admin catalog presentation and authority",()=>{
   expect(source).not.toContain("Package ${i+1} reviewed fee ceiling");
  });
  it("uses the existing capability publication rather than adding a domain policy",()=>{
-  expect(capability).toContain('f==="custom_domain"');
+  expect(capability).toContain('report.featureRows.map');
+  expect(capability).toContain('"/api/admin/builder-capabilities"');
+  expect(capability).toContain('availabilityControlled');
   expect(capability).toContain('import "./builderBillingPlans.css"');
   expect(capability).toContain("expectedRevisionId:report.active.id");
  });

@@ -1,4 +1,5 @@
 import {isIP} from "node:net";
+import {restoreSearchEmphasis} from "./zoeSearchMarkdownPresentation";
 
 const MAX_QUERY=1500,MAX_RESPONSE_BYTES=1024*1024,MAX_TEXT=24000;
 const explicit=/\b(?:search|browse|look up)\s+(?:the\s+)?(?:web|internet|online)|\b(?:search online|search the internet|google(?:\s+it)?|web search|look up online|find online)\b|\b(?:recherche(?:r)?\s+sur\s+(?:le\s+)?(?:web|internet)|chercher\s+en\s+ligne|busca(?:r)?\s+en\s+internet)\b/i;
@@ -81,7 +82,7 @@ export function renderZoeSearchResponse(raw:unknown):string{
  if(message.status!=="completed"||message.role!=="assistant"||!Array.isArray(message.content)||message.content.length!==1)return fail();
  const content=object(message.content[0]);
  if(!content||content.type!=="output_text"||typeof content.text!=="string"||!content.text.trim()||content.text.length>MAX_TEXT||!Array.isArray(content.annotations)||content.annotations.length>60)return fail();
- const chars=Array.from(content.text);
+ const chars=Array.from(content.text),originalChars=chars.slice();
  // Remove provider-generated links, citation stubs and source lists while
  // retaining the original code-point indexes for the structured annotations.
  const original=content.text;
@@ -94,6 +95,7 @@ export function renderZoeSearchResponse(raw:unknown):string{
  // A provider may emit ([example.com](URL)) alongside the real annotation.
  // Remove these entirely, as well as image links and numeric citation stubs.
  for(const match of original.matchAll(/\(\[[^\]\n]*\]\([^\n]*?\)\)|!?\[[^\]\n]*\]\([^\n]*?\)|<https?:\/\/[^>\n]+>/gi))remove(match.index,match[0]);
+ for(const match of original.matchAll(/\(\\\[[^\]\n]+\\\]\([^\n]*?\)\)/g))remove(match.index,match[0]);
  for(const match of original.matchAll(/(?:https?:\/\/|www\.)[^\s<>()\[\]]+/gi))remove(match.index,match[0]);
  const cites:Citation[]=[];
  for(const value of content.annotations){
@@ -105,9 +107,29 @@ export function renderZoeSearchResponse(raw:unknown):string{
  }
  if(!cites.length)return fail();
  const ordered=cites.sort((a,b)=>a.end-b.end||a.start-b.start),sources=new Map<string,{number:number;title:string}>();
- // Collect citations at the end of their paragraph instead of injecting
- // links into a bold span, code fence or mathematical expression.
+ // Collect citations at safe paragraph or simple list-item boundaries instead
+ // of injecting links into a bold span, code fence or mathematical expression.
  for(const cite of ordered)if(!sources.has(cite.url))sources.set(cite.url,{number:sources.size+1,title:cite.title});
+ const markersFor=(related:readonly Citation[])=>[...new Set(related.map(c=>c.url))].map(url=>"["+sources.get(url)!.number+"](<"+url+">)").join(" ");
+ // Only split a flat list of complete, one-line items. Preserve complex
+ // Markdown as a block, and never guess which item a cross-line citation supports.
+ const renderFlatList=(start:number,end:number,related:readonly Citation[]):string|null=>{
+  if(!related.length)return null;
+  const lines:{start:number;end:number;body:string}[]=[];
+  let lineStart=start;
+  for(let i=start;i<=end;i++){
+   if(i!==end&&originalChars[i]!=="\n")continue;
+   const line=chars.slice(lineStart,i).join("").trimEnd();
+   if(line.trim())lines.push({start:lineStart,end:i,body:line});
+   lineStart=i+1;
+  }
+  if(lines.length<2||!lines.every(l=>/^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\S/.test(l.body)&&!/[`$]|~~~|\\[[(]/.test(l.body)&&!/^[* -]+$/.test(l.body)))return null;
+  if(!related.every(c=>lines.some(l=>c.start>=l.start&&c.end<=l.end)))return null;
+  return lines.map(l=>{
+   const marker=markersFor(related.filter(c=>c.start>=l.start&&c.end<=l.end));
+   return renderProse(restoreSearchEmphasis(l.body)).trimEnd()+(marker?" "+marker:"");
+  }).join("\n");
+ };
  let cursor=0,answer="";
  const boundaries:number[]=[];
  // Do not break a fenced block or display equation at internal blank lines.
@@ -131,13 +153,16 @@ export function renderZoeSearchResponse(raw:unknown):string{
  boundaries.push(chars.length);
  for(const end of boundaries){
   const body=chars.slice(cursor,end).join("");
-  const block=renderProse(body).trimEnd();
+  const block=renderProse(restoreSearchEmphasis(body)).trimEnd();
   if(block.trim()){
-   answer+=block;
    const related=ordered.filter(c=>c.end>cursor&&c.end<=end);
-   const unique=[...new Set(related.map(c=>c.url))];
-   const markers=unique.map(url=>"["+sources.get(url)!.number+"](<"+url+">)").join(" ");
-   if(markers)answer+=(/\n|^\s*(?:#{1,6}\s|`{3,}|~{3,}|\$\$|\\\[)/.test(block.trim())?"\n\n":" ")+markers;
+   const list=renderFlatList(cursor,end,related);
+   if(list!==null)answer+=list;
+   else{
+    answer+=block;
+    const markers=markersFor(related);
+    if(markers)answer+=(/\n|^\s*(?:#{1,6}\s|`{3,}|~{3,}|\$\$|\\\[)/.test(block.trim())?"\n\n":" ")+markers;
+   }
    answer+="\n\n";
   }
   cursor=end;

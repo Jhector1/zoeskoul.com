@@ -1,5 +1,6 @@
 import {test} from "vitest";
 import assert from "node:assert/strict";
+import {presentZoeSearchMarkdown} from "./zoeSearchMarkdownPresentation";
 import {publicWebSearchDecision,renderZoeSearchResponse,requestZoePublicWebSearch} from "./zoePublicWebSearch";
 
 function fixture(text:string){
@@ -62,4 +63,48 @@ test("second authorization boundary accepts only approved standalone queries and
  assert.equal(calls,0);
  await requestZoePublicWebSearch("Which country introduced the first national postal service?","gpt-6-luna","test",fetchMock,true);
  assert.equal(calls,1);
+});
+
+test("repairs the observed legacy escaped search answer without changing source links",()=>{
+ const url="https://example.org/news";
+ const body=String.raw`As of \*\*December 20, 2026\*\*, the election is pending. (\[example.org\](       ))`;
+ const raw=body+" [1](<"+url+">)\n\n**Sources**\n1. [Official　　report](<"+url+">)";
+ const output=presentZoeSearchMarkdown(raw);
+ assert.equal(output,"As of **December 20, 2026**, the election is pending. [1](<"+url+">)\n\n**Sources**\n1. [Official report](<"+url+">)");
+ assert.equal(presentZoeSearchMarkdown(output),output);
+ assert.equal(presentZoeSearchMarkdown(body),body);
+ const wrong=raw.replace("1. [Official","2. [Official");
+ assert.equal(presentZoeSearchMarkdown(wrong),wrong);
+ const hostile=raw.replace("example.org/news>","evil.example/news>");
+ assert.equal(presentZoeSearchMarkdown(hostile),hostile);
+});
+test("provider escaped emphasis and blank stubs are normalized before storing",()=>{
+ const output=renderZoeSearchResponse(fixture(String.raw`As of \*\*December 20, 2026\*\* (\[example.org\](       ))`));
+ assert.ok(output.includes("**December 20, 2026**"));
+ assert.ok(!output.includes("&#92;"));
+ assert.ok(!output.includes("example.org&#93;"));
+ assert.ok(output.includes("[1](<https://example.org/news>)"));
+});
+
+test("flat news lists attach each verified citation to its own item",()=>{
+ const first="- **First development:** public report.";
+ const second="- **Second development:** separate report.";
+ const text=first+"\n"+second+"\n\n**Big picture:** summary.";
+ const raw=fixture(text);
+ const content=raw.output[1]!.content![0]!;
+ content.annotations=[
+  {type:"url_citation",start_index:2,end_index:Array.from(first).length,url:"https://example.org/one",title:"First report"},
+  {type:"url_citation",start_index:Array.from(first+"\n- ").length,end_index:Array.from(first+"\n"+second).length,url:"https://example.org/two",title:"Second report"},
+ ];
+ const output=renderZoeSearchResponse(raw);
+ assert.ok(output.includes(first.replace(":","&#58;")+" [1](<https://example.org/one>)\n"+second.replace(":","&#58;")+" [2](<https://example.org/two>)"),output);
+ assert.ok(output.includes("1. [First report](<https://example.org/one>)"));
+ assert.ok(output.includes("2. [Second report](<https://example.org/two>)"));
+});
+test("cross-item and nested-list evidence stays grouped instead of guessing attribution",()=>{
+ const text="- First item\n  - Nested item\n- Second item";
+ const raw=fixture(text);
+ raw.output[1]!.content![0]!.annotations[0]!.end_index=Array.from(text).length;
+ const output=renderZoeSearchResponse(raw);
+ assert.ok(output.includes(text+"\n\n[1](<https://example.org/news>)"));
 });

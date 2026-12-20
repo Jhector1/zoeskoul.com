@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../../../../packages/ui-styles/ui.css";
+@import "../../../../packages/lesson-renderer/src/math.css";
 @source "../../../../packages/learner-ui/src";
 @source "../../../../packages/learner-workspace/src";
 

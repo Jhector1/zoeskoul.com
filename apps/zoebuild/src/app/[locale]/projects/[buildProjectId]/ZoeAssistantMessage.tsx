@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import MathMarkdown from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown";
 import { DATABASE_QUERY_REPLY_PREFIX } from "@/lib/build/zoeDatabaseRecordQuery";
+import { presentZoeSearchMarkdown } from "@/lib/build/zoeSearchMarkdownPresentation";
 import { nextZoeResponseTypingLength } from "@/lib/build/zoeResponseTyping";
 import styles from "./ZoeAssistantMessage.module.css";
 import ZoeChatMessageActions from "./ZoeChatMessageActions";
@@ -14,7 +15,7 @@ import type { ZoeChatTurn } from "@/lib/build/zoeChatTurns";
  * Reveals only a completed model response; it does not simulate streamed tokens.
  * Screen readers receive the full text during the visual typing effect.
  */
-export default function ZoeAssistantMessage({ message, role, animate, locale, savedVersion, onReusePrompt, onOpenHistory }: Readonly<{
+export default function ZoeAssistantMessage({ message: storedMessage, role, animate, locale, savedVersion, onReusePrompt, onOpenHistory }: Readonly<{
   message: string;
   role: ZoeChatTurn["role"];
   animate: boolean;
@@ -23,6 +24,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
   onReusePrompt?: () => void;
   onOpenHistory?: () => void;
 }>) {
+  const message = role === "assistant" ? presentZoeSearchMarkdown(storedMessage) : storedMessage;
   const billingAction = zoeAiBillingAction(role, message, locale);
   const reveal = animate && role === "assistant" && !billingAction && !message.startsWith(DATABASE_QUERY_REPLY_PREFIX);
   const [length, setLength] = useState(() => reveal ? 0 : message.length);
@@ -52,7 +54,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
           data-chat-role="user">
           <span className={styles.userText}>{message}</span>
         </article>
-        <ZoeChatMessageActions message={message} role={role} savedVersion={savedVersion} onReusePrompt={onReusePrompt} onOpenHistory={onOpenHistory}/>
+        <ZoeChatMessageActions message={storedMessage} role={role} savedVersion={savedVersion} onReusePrompt={onReusePrompt} onOpenHistory={onOpenHistory}/>
       </div>
     );
   }
@@ -69,7 +71,7 @@ export default function ZoeAssistantMessage({ message, role, animate, locale, sa
         </div>
       </article>
       {!typing && billingAction ? <div className="px-1"><ZoeBillingActionLinks action={billingAction}/></div> : null}
-      {!typing ? <ZoeChatMessageActions message={message} role={role} savedVersion={savedVersion} onReusePrompt={onReusePrompt} onOpenHistory={onOpenHistory}/> : null}
+      {!typing ? <ZoeChatMessageActions message={storedMessage} role={role} savedVersion={savedVersion} onReusePrompt={onReusePrompt} onOpenHistory={onOpenHistory}/> : null}
     </div>
   );
 }

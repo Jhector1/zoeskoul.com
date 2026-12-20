@@ -2,12 +2,14 @@ import type { BuilderCapabilityKey, BuilderCapabilityPlan, BuilderCapabilityRevi
 
 export type PackageCapabilityDisplay = "configured" | "disabled" | "planned" | "unknown";
 
-/** Display the published configuration, not a grant, a payment or provider readiness. */
+/** Both plan membership and launch status come from the same published DB
+ * revision. No feature-specific client switches; operational gates are separate. */
 export function packageCapabilityDisplay(revision: BuilderCapabilityRevision | null, plan: BuilderCapabilityPlan, feature: BuilderCapabilityKey): PackageCapabilityDisplay {
   const global = revision?.configuration?.global?.[feature];
   const local = revision?.configuration?.plans?.[plan]?.[feature];
   if (typeof global !== "boolean" || typeof local !== "boolean") return "unknown";
   if (!global || !local) return "disabled";
-  if (feature === "team" || feature === "advanced_deploy" || feature === "custom_domain") return "planned";
-  return "configured";
+  if(feature==="remove_branding")return "configured";
+  const availability=revision?.configuration.availability?.[feature];
+  return availability==="planned"?"planned":availability==="available"?"configured":"unknown";
 }

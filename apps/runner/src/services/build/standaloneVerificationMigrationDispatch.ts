@@ -29,6 +29,16 @@ export async function dispatchScopedVerificationMigration(request:ProductionBuil
  need(acknowledged(await authority(scope.ownerKey,{...identity,action:"admit",history})));
  const receipt=await execute(request,scope,runner);
  need(receipt.state==="migration-complete"&&receipt.projectId===scope.projectId&&receipt.sourceVersion===scope.sourceVersion&&receipt.attemptId===scope.attemptId&&receipt.snapshotSha256===scope.snapshotSha256);
- need(acknowledged(await authority(scope.ownerKey,{...identity,action:"complete"})));
+ // The sandbox has returned its exact receipt and cleaned up. The authority
+ // still has to prove history and preserved records; no second DDL dispatch.
+ const started=performance.now();
+ let completed=false;
+ try{
+  completed=acknowledged(await authority(scope.ownerKey,{...identity,action:"complete"}));
+ }catch{/* Missing acknowledgement is deliberately not migration success. */}
+ finally{
+  console.info("[ZOE-DB-MIGRATION-COMPLETION] "+JSON.stringify({projectId:scope.projectId,attemptId:scope.attemptId,stage:"runner-ack",outcome:completed?"completed":"unconfirmed",elapsedMs:Math.round(performance.now()-started)}));
+ }
+ if(!completed)throw Error("APP_DATABASE_MIGRATION_COMPLETION_UNCONFIRMED");
  return Object.freeze({...receipt,state:"migration-history-verified" as const});
 }

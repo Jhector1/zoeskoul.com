@@ -170,7 +170,7 @@ def publication_detail(project,hostname):
  SELECT p.id,p.specification,c."currentVersion" AS version FROM public."BuildProject" p
  JOIN public."CodeProject" c ON c.id=p."codeProjectId" WHERE p.id='PROJECT_ID' AND c."archivedAt" IS NULL
  ), cmd AS (
- SELECT r."sourceVersion" AS version,r.meta->>'operationId' AS op,r.status::text AS status
+ SELECT r."sourceVersion" AS version,r.meta->>'operationId' AS op,r.status::text AS status,r."errorCode" AS error_code,r."updatedAt" AS updated_at
  FROM public."BuildRun" r JOIN p ON p.id=r."buildProjectId"
  WHERE r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy'
  AND r.meta->>'operationId' ~ '^[A-Za-z0-9_-]{4,128}$'
@@ -187,8 +187,13 @@ def publication_detail(project,hostname):
  SELECT json_build_object('project',(SELECT json_build_object('id',id,'version',version,
  'database_required',CASE WHEN jsonb_typeof(specification->'requirements'->'database')='boolean' THEN (specification->'requirements'->>'database')::boolean END,
  'database_resources',(SELECT count(*) FROM public."BuildResource" b WHERE b."buildProjectId"=p.id AND b.type='database' AND b.status<>'deleted')) FROM p),
- 'command',(SELECT json_build_object('version',version,'status',status,
- 'verification_copy',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id='copy:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-existing-data-restore-v1'),
+ 'command',(SELECT json_build_object('version',version,'status',status,'operation_id',op,'updated_at',updated_at,
+ 'error_code',CASE WHEN error_code ~ '^(HOSTED_PUBLICATION_|APP_DATABASE_|BUILD_|RUNNER_|PREVIEW_|ZOEBUILD_)[A-Z0-9_]{1,100}$' THEN error_code ELSE NULL END,
+ 'copy_error',(SELECT CASE WHEN q."errorCode" ~ '^(HOSTED_PUBLICATION_|APP_DATABASE_|BUILD_|RUNNER_|PREVIEW_|ZOEBUILD_)[A-Z0-9_]{1,100}$' THEN q."errorCode" END FROM public."BuildRun" q WHERE q.id='copy:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-existing-data-copy-v1'),
+ 'migration_error',(SELECT CASE WHEN q."errorCode" ~ '^(HOSTED_PUBLICATION_|APP_DATABASE_|BUILD_|RUNNER_|PREVIEW_|ZOEBUILD_)[A-Z0-9_]{1,100}$' THEN q."errorCode" END FROM public."BuildRun" q WHERE q.id=cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-verification-migration-v1'),
+ 'runtime_error',(SELECT CASE WHEN q."errorCode" ~ '^(HOSTED_PUBLICATION_|APP_DATABASE_|BUILD_|RUNNER_|PREVIEW_|ZOEBUILD_)[A-Z0-9_]{1,100}$' THEN q."errorCode" END FROM public."BuildRun" q WHERE q.id='runtime:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-verification-runtime-v1'),
+ 'verification_allocations',(SELECT COALESCE(json_agg(json_build_object('status',b.status::text,'updated_at',b."updatedAt",'expired',CASE WHEN jsonb_typeof(b.config->'expiresAtMs')='number' THEN (b.config->>'expiresAtMs')::numeric <= EXTRACT(EPOCH FROM clock_timestamp())*1000 END) ORDER BY b."updatedAt"),'[]'::json) FROM public."BuildResource" b WHERE b."buildProjectId"='PROJECT_ID' AND b.type='database' AND b.provider='zoebuild-independent-postgres-v1' AND b.config->>'publicationOperationId'=cmd.op),
+ 'verification_copy',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id='copy:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-existing-data-copy-v1'),
  'verification_migration',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id=cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-verification-migration-v1'),
  'verification_runtime',(SELECT q.status::text FROM public."BuildRun" q WHERE q.id='runtime:'||cmd.op AND q."buildProjectId"='PROJECT_ID' AND q."sourceVersion"=cmd.version AND q.provider='zoebuild-verification-runtime-v1'))
  FROM cmd),'custom_domain',(SELECT row_to_json(d) FROM d));"""
@@ -275,6 +280,15 @@ def worker_inventory():
     for k in flags:
         matches=[v.partition('=')[2] for v in env if v.partition('=')[0]==k]
         values[k]='duplicate' if len(matches)>1 else ('enabled' if matches==['1'] else 'disabled-or-missing')
+    # Compare executable identities, without returning environment values or image labels.
+    images={}
+    for role,name in (('web','zoebuild-web-zoebuild-1'),('worker',WORKER),('authority','zoebuild-web-zoebuild-private-authority-1')):
+        container=r if role=='worker' else connector.inspect('container',name)
+        image=container.get('Image','')
+        reference=container.get('Config',{}).get('Image','')
+        images[role]={'running':container['State']['Running'],'image_id':image if re.fullmatch(r'sha256:[a-f0-9]{64}',image) else None,
+                      'pinned_reference':reference if re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild@sha256:[a-f0-9]{64}',reference) else None}
+    print('HOSTED_APPLICATION_IMAGE_PARITY='+json.dumps({'same_image':len({v['image_id'] for v in images.values()})==1 and all(v['image_id'] and v['running'] for v in images.values()),'services':images},sort_keys=True),flush=True)
     # This is config evidence, not proof of in-process flags set by an entrypoint.
     print('HOSTED_WORKER_INVENTORY='+json.dumps({'running':r['State']['Running'],'image_id':r['Image'] if re.fullmatch(r'sha256:[a-f0-9]{64}',r['Image']) else None,'configured_flags':values},sort_keys=True),flush=True)
 
@@ -319,6 +333,55 @@ def enrollment_safe(role, evidence):
         need(evidence.get('committed_count')==0 and evidence.get('reserved_namespace_collision_count')==0,'ORIGIN_ENROLLMENT_PUBLICATION_STATE_REVIEW_REQUIRED')
     else:raise RuntimeError('ORIGIN_HOST_SCOPE')
 
+def migration_stage_summary(raw):
+    # Nearby observations only: old runner logs do not bind these markers
+    # to the publication operation. Never output raw log text or identifiers.
+    if len(raw)>4*1024*1024:return {'state':'log-budget-exceeded','scope':'recent-not-request-bound'}
+    stages=[]
+    allowed={'native-tool-check','credential-relay','prisma-execution','journal','registered-dependency-lookup','workspace','workspace-permissions','dependency-prepare','dependency-install','native-tool-prepare','database-migration','workspace-cleanup'}
+    for marker,body in re.findall(r'^\[ZOE-(DB-MIGRATION|WORKER-STAGE)\]\s*\{([^{}]{0,512})\}',raw,re.M):
+        stage=re.search(r"\bstage:\s*'([a-z-]+)'",body);outcome=re.search(r"\boutcome:\s*'(completed|failed)'",body)
+        if not stage or stage[1] not in allowed or not outcome:continue
+        elapsed=re.search(r'\belapsedMs:\s*([0-9]{1,9})\b',body)
+        stages.append({'marker':marker,'stage':stage[1],'outcome':outcome[1],'elapsed_ms':int(elapsed[1]) if elapsed else None})
+    return {'state':'observed' if stages else 'no-matching-markers','scope':'recent-not-request-bound','stages':stages[-40:]}
+
+
+def migration_stage_inventory():
+    try:
+        raw=subprocess.check_output(D+['logs','--since','45m','--tail','3000','zoebuild-runner-runner-1'],stdin=subprocess.DEVNULL,stderr=subprocess.STDOUT,timeout=25).decode('utf-8','replace')
+        result=migration_stage_summary(raw)
+    except (subprocess.SubprocessError,OSError):result={'state':'logs-unavailable','scope':'recent-not-request-bound'}
+    print('HOSTED_MIGRATION_RUNNER_OBSERVATIONS='+json.dumps(result,sort_keys=True),flush=True)
+
+
+
+def migration_completion_summary(raw,project,role):
+    need(re.fullmatch(r'[A-Za-z0-9_-]{4,128}',project) is not None and role in ('infra','web'),'ORIGIN_MIGRATION_COMPLETION_SCOPE')
+    if len(raw)>4*1024*1024:return {'state':'log-budget-exceeded','role':role,'project_id':project,'observations':[]}
+    stages={'runner-ack'} if role=='infra' else {'authority-binding','copy-preservation','history-and-privileges','journal-confirmed'}
+    rows=[]
+    for line in raw.splitlines():
+        if not line.startswith('[ZOE-DB-MIGRATION-COMPLETION] ') or len(line)>512:continue
+        try:marker=json.loads(line.split(' ',1)[1])
+        except (ValueError,IndexError):continue
+        if not isinstance(marker,dict) or set(marker)!={'projectId','attemptId','stage','outcome','elapsedMs'}:continue
+        attempt=marker['attemptId'];elapsed=marker['elapsedMs'];stage=marker['stage'];outcome=marker['outcome']
+        if marker['projectId']!=project or not isinstance(attempt,str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',attempt):continue
+        if not isinstance(stage,str) or stage not in stages or not isinstance(outcome,str) or outcome not in ('completed','unconfirmed') or type(elapsed) is not int or not 0<=elapsed<=86400000:continue
+        rows.append({'operation_id':attempt,'stage':stage,'outcome':outcome,'elapsed_ms':elapsed})
+    return {'state':'observed' if rows else 'no-matching-markers','role':role,'project_id':project,'observations':rows[-40:]}
+
+
+def migration_completion_inventory(project,role):
+    container={'infra':'zoebuild-runner-runner-1','web':'zoebuild-web-zoebuild-private-authority-1'}[role]
+    try:
+        raw=subprocess.check_output(D+['logs','--since','45m','--tail','3000',container],stdin=subprocess.DEVNULL,stderr=subprocess.STDOUT,timeout=25).decode('utf-8','replace')
+        result=migration_completion_summary(raw,project,role)
+    except (subprocess.SubprocessError,OSError):result={'state':'logs-unavailable','role':role,'project_id':project,'observations':[]}
+    print('HOSTED_MIGRATION_COMPLETION_OBSERVATIONS='+json.dumps(result,sort_keys=True),flush=True)
+
+
 def host(role, hostname, expected, platform, enrollment='no',project='',custom=''):
     need(bool(project)==bool(custom) and (not project or enrollment=='no'),'ORIGIN_DETAIL_SCOPE')
     if project:publication_detail_scope(project,custom)
@@ -328,7 +391,10 @@ def host(role, hostname, expected, platform, enrollment='no',project='',custom='
     if role=='infra':
         print('HOSTED_GATEWAY_READY=YES CAPACITY='+str(check_gateway(DOMAIN)),flush=True)
         rows=host_admissions()
-        if project:gateway_grant_detail(project,custom)
+        if project:
+            gateway_grant_detail(project,custom)
+            migration_stage_inventory()
+            migration_completion_inventory(project,role)
         if enrollment=='yes':enrollment_safe(role,rows)
     elif role=='web':
         bridge=bridge_gateway(expected)
@@ -336,7 +402,9 @@ def host(role, hostname, expected, platform, enrollment='no',project='',custom='
         print('CLOUDFLARE_CONNECTOR_BRIDGE='+bridge,flush=True)
         print('HOSTED_WEB_LISTENER_COUNT='+str(len(listener_addresses())),flush=True)
         evidence=publication_inventory(platform)
-        if project:publication_detail(project,custom)
+        if project:
+            publication_detail(project,custom)
+            migration_completion_inventory(project,role)
         if enrollment=='yes':enrollment_safe(role,evidence)
         worker_inventory()
     else: raise RuntimeError('ORIGIN_HOST_SCOPE')
@@ -837,16 +905,41 @@ def self_test():
         else:raise AssertionError('UNSAFE_SQL_ID')
         assert f.call_count==1
     detail={'project':{'id':'project_1','database_required':True,'version':1,'database_resources':1},
-            'command':{'version':1,'status':'failed','verification_copy':None,'verification_migration':None,'verification_runtime':None},
+            'command':{'version':1,'status':'failed','verification_copy':None,'verification_migration':None,'verification_runtime':None,'operation_id':'operation_1','error_code':'HOSTED_PUBLICATION_PRODUCTION_BUILD_UNCONFIRMED','updated_at':None,'copy_error':None,'migration_error':None,'runtime_error':None,'verification_allocations':[]},
             'custom_domain':None}
     with patch(__name__+'.output',return_value=json.dumps(detail)) as f:
         publication_detail('project_1','my.customer.com');sql=f.call_args.args[0][-1]
-        assert sql.startswith('BEGIN READ ONLY;') and sql.endswith(' COMMIT;') and all(name in sql for name in ('database_required','verification_copy','verification_runtime','my.customer.com')) and 'secretRef' not in sql and 'activationToken' not in sql
+        assert sql.startswith('BEGIN READ ONLY;') and sql.endswith(' COMMIT;') and all(name in sql for name in ('database_required','verification_copy','verification_runtime','copy_error','migration_error','runtime_error','verification_allocations','publicationOperationId','my.customer.com')) and 'secretRef' not in sql and 'activationToken' not in sql
         for project,host in (("bad'project",'my.customer.com'),('project_1',"bad'host.com"),('project_1','127.0.0.1'),('project_1','connect.zoebuild.site')):
             try:publication_detail(project,host)
             except RuntimeError:pass
             else:raise AssertionError('UNSAFE_DETAIL_SCOPE')
         assert f.call_count==1
+    from contextlib import redirect_stdout
+    from io import StringIO
+    def test_images(same):
+        fixture={'State':{'Running':True},'Config':{'Env':['PRIVATE_SECRET=not-output'],'Image':'ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64},'Image':'sha256:'+'b'*64}
+        drift={**fixture,'Image':'sha256:'+'c'*64}
+        with patch.object(connector,'inspect',side_effect=[fixture,fixture,fixture if same else drift]),redirect_stdout(StringIO()) as stream:
+            worker_inventory()
+        lines=stream.getvalue().splitlines()
+        assert 'PRIVATE_SECRET' not in stream.getvalue() and 'not-output' not in stream.getvalue()
+        result=json.loads(next(line.split('=',1)[1] for line in lines if line.startswith('HOSTED_APPLICATION_IMAGE_PARITY=')))
+        assert result['same_image'] is same and set(result['services'])=={'web','worker','authority'}
+    test_images(True);test_images(False)
+    print('ORIGIN_APPLICATION_IMAGE_PARITY_SELF_TEST=PASS (matched and mismatched image identities; no host access)')
+    marker="[ZOE-DB-MIGRATION] { stage: 'prisma-execution', outcome: 'failed', secret: 'not-output' }"
+    evidence=migration_stage_summary(marker)
+    assert evidence['stages']==[{'marker':'DB-MIGRATION','stage':'prisma-execution','outcome':'failed','elapsed_ms':None}] and 'not-output' not in json.dumps(evidence)
+    assert migration_stage_summary("[ZOE-DB-MIGRATION] { stage: 'secret', outcome: 'failed' }")['state']=='no-matching-markers'
+    print('ORIGIN_MIGRATION_STAGE_SELF_TEST=PASS (bounded marker projection; no host access)')
+    marker={'projectId':'project_1','attemptId':'12345678-1234-4234-8234-123456789abc','stage':'copy-preservation','outcome':'unconfirmed','elapsedMs':11000}
+    def line(v):return '[ZOE-DB-MIGRATION-COMPLETION] '+json.dumps(v)
+    observed=migration_completion_summary('\n'.join((line(marker),line({**marker,'projectId':'foreign'}),line({**marker,'secret':'not-output'}),line({**marker,'stage':['bad']}))),'project_1','web')
+    assert observed['observations']==[{'operation_id':marker['attemptId'],'stage':'copy-preservation','outcome':'unconfirmed','elapsed_ms':11000}]
+    assert migration_completion_summary(line(marker),'project_1','infra')['state']=='no-matching-markers'
+    assert 'not-output' not in json.dumps(observed)
+    print('ORIGIN_MIGRATION_COMPLETION_SELF_TEST=PASS (exact project and operation markers; no raw logs)')
     compile(GRANT_DETAIL_SOURCE,'grant-detail','exec')
     print('ORIGIN_PUBLICATION_DETAIL_SELF_TEST=PASS (scoped read-only SQL, invalid-scope rejection, installed-controller probe syntax; no host access)')
     with patch(__name__+'.listener_addresses',return_value=['0.0.0.0:33109']):

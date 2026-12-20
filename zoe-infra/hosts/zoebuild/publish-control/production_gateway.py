@@ -87,15 +87,33 @@ class Routes:
             # Resolve the same owner-bound current grant used to serve the app.
             try:
                 host,public_origin=self.resolve(values,PORT)
-                if public_origin is not None:
-                    project=self.lookup(host);before=self.guard(host,project);selected=self.selected(host,project)
-                    if selected is None or before is None:return None
-                    cfg,_,g=selected;target=g.get('redirectCustomHostname')
-                    if self.grant_guard(cfg,g)!=before:return None
-                    if target and public!=target and public in g['customHostnames']:
-                        if method not in ('GET','HEAD') or headers.get_all('Upgrade') or headers.get_all('Transfer-Encoding') or headers.get_all('Expect') or headers.get_all('Content-Length',[]) not in ([],['0']):return None
-                        if self.resolve([target],PORT)!=(host,'https://'+target) or self.guard(host,project)!=before:return None
-                        return gateway.DomainRedirect('https://'+target+path)
+                project=self.lookup(host);before=self.guard(host,project);selected=self.selected(host,project)
+                if selected is None or before is None:
+                    return None if public_origin is not None else self.resolve(values,PORT)
+                cfg,_,g=selected
+                if self.grant_guard(cfg,g)!=before:return None
+                if 'domainRedirects' in g:
+                    rules=route_grants.validate_domain_redirects(g['domainRedirects'],host,g['customHostnames'],self.domain)
+                    key=host if public_origin is None else public
+                    rule=next((r for r in rules if r[0]==key),None)
+                else:
+                    target=g.get('redirectCustomHostname')
+                    rule=[public,target,'project'] if target and public!=target and public in g['customHostnames'] else None
+                if rule:
+                    if method not in ('GET','HEAD') or headers.get_all('Upgrade') or headers.get_all('Transfer-Encoding') or headers.get_all('Expect') or headers.get_all('Content-Length',[]) not in ([],['0']):return None
+                    _,target,kind=rule
+                    if kind=='project':
+                        location=app_http.application_origin(host,self.domain) if target==host else 'https://'+target
+                        expected=(host,None if target==host else location)
+                        if self.resolve([location[8:]],PORT)!=expected:return None
+                        location+=path
+                    else:
+                        # No request path, query, body or credentials cross an
+                        # unrelated origin. This is a browser redirect, never a fetch.
+                        if any(headers.get_all(k) for k in ('Authorization','X-CSRF-Token','X-XSRF-Token')):return None
+                        location='https://'+target+'/'
+                    if self.guard(host,project)!=before:return None
+                    return gateway.DomainRedirect(location)
             except (ValueError,RuntimeError,OSError):return None
         elif has_transport:return None
         try:return self.resolve(values,PORT)
@@ -136,7 +154,7 @@ class Routes:
         return self.grant_guard(cfg,g)
     def grant_guard(self,cfg,g):
         # Stable binding across a valid renewal. Expiry is checked on every read.
-        return ('fenced',cfg['image'],cfg['revision'],self.domain,*[g[k] for k in sorted(route_grants.FIELDS-{'issuedAtMs','expiresAtMs'})],g.get('redirectCustomHostname'),g.get('showZoeBuildBranding'),g.get('socialImagePath'))
+        return ('fenced',cfg['image'],cfg['revision'],self.domain,*[g[k] for k in sorted(route_grants.FIELDS-{'issuedAtMs','expiresAtMs'})],g.get('redirectCustomHostname'),g.get('showZoeBuildBranding'),g.get('socialImagePath'),g.get('domainRedirects'))
     def document_branding(self,host,project,before):
         selected=self.selected(host,project)
         if selected is None:return False

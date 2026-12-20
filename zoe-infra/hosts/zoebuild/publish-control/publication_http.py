@@ -181,7 +181,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.send_response(204);self.send_header('Cache-Control','private, no-store');self.end_headers();return
                     if isinstance(parsed,DomainRedirect):
                         runtime_core.require(method in ('GET','HEAD') and app_http.value_ok(parsed.location) and parsed.location.startswith('https://'),'Invalid domain redirect')
-                        self.send_response(308);self.send_header('Location',parsed.location);self.send_header('Cache-Control','private, no-store');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Length','0');self.end_headers();return
+                        self.send_response(307);self.send_header('Location',parsed.location);self.send_header('Cache-Control','private, no-store');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Length','0');self.end_headers();return
                 else:parsed=self.server.host_parser(values,self.server.server_port) if self.server.host_parser else app_http.canonical_host(values[0],domain)
                 if isinstance(parsed,tuple):
                     runtime_core.require(len(parsed)==2 and isinstance(parsed[0],str) and (parsed[1] is None or isinstance(parsed[1],str)),'Invalid application host resolution');host,public_origin=parsed

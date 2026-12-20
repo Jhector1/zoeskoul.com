@@ -56,10 +56,12 @@ PAIRED_PROJECT_COLUMNS=['id','codeProjectId','status','stackId','primaryCustomHo
 PAIRED_DOMAIN_COLUMNS=['hostname','buildProjectId','ownerId','removedAt','providerStatus','sslStatus','operationStatus','operationKind']
 
 
-def contract_check(v,paired=False):
+def contract_check(v,paired=False,domain_redirects=False):
     need(isinstance(v,dict) and set(v)=={'columns','sql','flags'} and v['flags']==list(FLAGS),'RENEWAL_CONTRACT_SHAPE')
     cols=v['columns'];need(type(paired) is bool and isinstance(cols,dict) and 10<=len(cols)<=32,'RENEWAL_CONTRACT_MODE')
-    need(cols.get('BuildProject')==(PAIRED_PROJECT_COLUMNS if paired else PAIRED_PROJECT_COLUMNS[:4]) and (cols.get('BuildCustomDomain')==PAIRED_DOMAIN_COLUMNS if paired else 'BuildCustomDomain' not in cols),'RENEWAL_CONTRACT_MODE')
+    need(type(domain_redirects) is bool and (not domain_redirects or paired),'RENEWAL_CONTRACT_REDIRECT_MODE')
+    project_columns=(PAIRED_PROJECT_COLUMNS+['domainRedirects'] if domain_redirects else PAIRED_PROJECT_COLUMNS if paired else PAIRED_PROJECT_COLUMNS[:4])
+    need(cols.get('BuildProject')==project_columns and (cols.get('BuildCustomDomain')==PAIRED_DOMAIN_COLUMNS if paired else 'BuildCustomDomain' not in cols),'RENEWAL_CONTRACT_MODE')
     need(all(re.fullmatch(IDENT,t) and isinstance(cs,list) and cs and len(cs)==len(set(cs)) and all(re.fullmatch(IDENT,c) for c in cs) for t,cs in cols.items()),'RENEWAL_CONTRACT_COLUMNS')
     need(isinstance(v['sql'],str) and v['sql'].count('$1')==1 and len(v['sql'])<16000 and v['sql'].startswith('WITH required AS (') and ';' not in v['sql'],'RENEWAL_CONTRACT_QUERY')
     return v
@@ -211,6 +213,52 @@ SELECT 1/0;
     else:
         sql+='ROLLBACK;\n'
     return sql+"\\else\nSELECT 1/0;\n\\endif\n"
+
+def domain_redirect_contract_delta(before,after):
+    old=contract_check(before,paired=True)
+    new=contract_check(after,paired=True,domain_redirects=True)
+    need(old['sql']==new['sql'] and old['flags']==new['flags'],'RENEWAL_REDIRECT_CONTRACT_QUERY_DRIFT')
+    expected={**old['columns'],'BuildProject':PAIRED_PROJECT_COLUMNS+['domainRedirects']}
+    need(new['columns']==expected,'RENEWAL_REDIRECT_CONTRACT_DELTA')
+    return {'BuildProject':['domainRedirects']}
+
+
+def domain_redirect_acl_sql(before,after,cluster,*,commit=False):
+    """SQL contract for a later fenced post-migration renewal handoff.
+    No dispatch occurs here. Old and candidate effective ACLs must match
+    exactly, and the verified migration and nullable JSONB column must exist.
+    """
+    import application_update as app
+    domain_redirect_contract_delta(before,after)
+    need(re.fullmatch(r'[1-9][0-9]{0,19}',cluster) and type(commit) is bool,'RENEWAL_REDIRECT_SQL_INPUT')
+    flags=[k for k in FLAGS if k not in ('default_read_only','transaction_read_only')]
+    acl=' AND '.join([f"role='{ROLE}'",*flags])
+    def proof(contract):return contract['sql'].replace('$1',"'"+json.dumps(contract['columns'],separators=(',',':'))+"'")
+    sql=('BEGIN;\n' if commit else 'BEGIN READ ONLY;\n')+fr"""SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='20s';
+DO $$BEGIN IF current_database()<>'zoeskoul' OR current_user<>'postgres' OR pg_is_in_recovery() OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 OR (SELECT system_identifier::text FROM pg_control_system())<>'{cluster}' OR NOT EXISTS(
+ SELECT FROM public."_prisma_migrations" WHERE migration_name='{app.DOMAIN_REDIRECT_MIGRATION}' AND checksum='{app.DOMAIN_REDIRECT_MIGRATION_SHA}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL
+) OR ({app.domain_redirect_column_sql()})<>1 THEN RAISE EXCEPTION 'renewal redirect dependency identity'; END IF; END$$;
+SET LOCAL ROLE {ROLE};
+SELECT ({acl}) IS TRUE AS old_acl_ok FROM ({proof(before)}) reviewed
+\gset
+\if :old_acl_ok
+RESET ROLE;
+"""
+    if commit:
+        sql+=fr"""GRANT SELECT ("domainRedirects") ON TABLE public."BuildProject" TO {ROLE};
+SET LOCAL ROLE {ROLE};
+SELECT ({acl}) IS TRUE AS new_acl_ok FROM ({proof(after)}) reviewed
+\gset
+\if :new_acl_ok
+RESET ROLE;
+COMMIT;
+\else
+SELECT 1/0;
+\endif
+"""
+    else:sql+='ROLLBACK;\n'
+    return sql+"\\else\nSELECT 1/0;\n\\endif\n"
+
 
 def _env_from_worker(row,cluster,running):
     labels=row['Config']['Labels'];state=row['State']

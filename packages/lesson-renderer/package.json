@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "sideEffects": [
-    "./src/styles.css"
+    "./src/styles.css",
+    "./src/math.css"
   ],
   "exports": {
     ".": "./src/index.tsx",

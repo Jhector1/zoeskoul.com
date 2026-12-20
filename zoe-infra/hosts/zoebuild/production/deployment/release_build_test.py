@@ -51,7 +51,7 @@ class Fake(rb.Commands):
         if args[:2] == ['git','fetch']:
             if self.auto_fetch_drift:self.remote='b'*40
             return None
-        if args[0] in ('pnpm','bash'):
+        if args[0] in ('pnpm','bash','node'):
             if self.auto_gate_failure:raise RuntimeError('FIXTURE_GATE_FAILED')
             if self.auto_gate_mutation:
                 (self.root/'apps/zoebuild/reviewed.ts').write_text('concurrent change')
@@ -351,6 +351,8 @@ class Tests(unittest.TestCase):
         self.build(self.args(with_signer=True,with_web=True))
         receipt=json.loads((self.state/(self.base+'.json')).read_text())
         self.assertEqual(receipt['web_image'],rb.WEB_IMAGE+'@sha256:'+self.c.web_digest)
+        self.assertIn(('docker','buildx','imagetools','inspect',rb.WEB_IMAGE+':'+self.base+'-zoebuild'),self.c.calls)
+        self.assertNotIn(('docker','buildx','imagetools','inspect',rb.WEB_IMAGE+':'+self.base),self.c.calls)
         self.assertTrue(receipt['with_web'])
         self.assertEqual(self.c.dispatches,1)
         with self.assertRaisesRegex(RuntimeError,'RECEIPT_BUILD_SCOPE'):self.build(self.args(with_signer=True))
@@ -488,7 +490,9 @@ class Tests(unittest.TestCase):
         record=json.loads(source[0].read_text());self.assertEqual(record['ahead'],[first,second])
         self.assertIn('apps/zoebuild/reviewed.ts',record['manifest'])
         self.assertEqual(self.c.dispatches,1)
-        self.assertEqual(len([call for call in self.c.calls if call[0] in ('pnpm','bash')]),6)
+        gates=[call for call in self.c.calls if call[0] in ('pnpm','bash','node')]
+        self.assertEqual(len(gates),20)
+        self.assertEqual([call[-1] for call in gates[-3:]],['release-preflight-self-test','release-prepare-self-test','release-stage-hosted-self-test'])
         self.build(self.auto_args(with_hosted_runtime=True))
         self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
 
@@ -505,6 +509,108 @@ class Tests(unittest.TestCase):
         self.assertEqual((self.c.pushes,self.c.dispatches),(0,1))
         self.assertTrue(self.c.with_hosted_runtime)
         self.assertFalse(self.c.with_runner)
+
+    def test_auto_redirect_migration_requires_coordinated_rollout_before_build(self):
+        path='packages/db/prisma/migrations/20261220130000_zoebuild_domain_redirects/migration.sql'
+        self.auto_file(path)
+        with self.assertRaisesRegex(RuntimeError,'DOMAIN_REDIRECT_ROLLOUT_REQUIRED'):self.build(self.auto_args())
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        self.assertFalse(any(c[0] in ('pnpm','bash','node') for c in self.c.calls))
+
+    def test_auto_includes_admin_source_and_retains_sensitive_path_guards(self):
+        self.auto_file('apps/admin/src/features/platform/approved.tsx')
+        self.auto_file('apps/admin/.env.production')
+        with self.assertRaisesRegex(RuntimeError,'UNSAFE_PATH'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        (self.root/'apps/admin/.env.production').unlink()
+        self.build(self.auto_args())
+        record=json.loads(next(self.state.glob('source-*.json')).read_text())
+        self.assertIn('apps/admin/src/features/platform/approved.tsx',record['manifest'])
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_review_only_validates_full_source_without_commit_push_or_ci(self):
+        from application_update import DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA
+        path='packages/db/prisma/migrations/'+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
+        self.auto_file(path,'ALTER TABLE "BuildProject" ADD COLUMN "domainRedirects" JSONB;\n')
+        self.assertEqual(rb.sha((self.root/path).read_bytes()),DOMAIN_REDIRECT_MIGRATION_SHA)
+        self.auto_file()
+        n=self.auto_args();n.review_only=True
+        self.assertEqual(self.build(n),self.base)
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        receipt=json.loads(next(self.state.glob('review-*.json')).read_text())
+        self.assertEqual(receipt['reviewed_migrations'],[{'name':DOMAIN_REDIRECT_MIGRATION,'sha256':DOMAIN_REDIRECT_MIGRATION_SHA}])
+        self.assertFalse(receipt['activation_authorized']);self.assertFalse(receipt['commit_authorized'])
+        self.assertIn(path,receipt['source']['manifest'])
+        self.assertFalse(list(self.state.glob('source-*.json')))
+        self.assertTrue(any(call[0]=='pnpm' for call in self.c.calls))
+        # Review evidence never unlocks the production build guard.
+        with self.assertRaisesRegex(RuntimeError,'DOMAIN_REDIRECT_ROLLOUT_REQUIRED'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_candidate_only_builds_all_images_and_does_not_authorize_activation(self):
+        from application_update import DOMAIN_REDIRECT_MIGRATION
+        path='packages/db/prisma/migrations/'+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
+        self.auto_file(path,'ALTER TABLE "BuildProject" ADD COLUMN "domainRedirects" JSONB;\n')
+        self.auto_file('apps/admin/src/features/platform/approved.tsx')
+        n=self.auto_args();n.candidate_only=True
+        self.build(n)
+        revision=self.c.git('rev-parse','HEAD')
+        self.assertNotEqual(revision,self.base)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+        receipt=json.loads((self.state/(revision+'.json')).read_text())
+        for key in ('app_image','signer_image','web_image','runner_image','hosted_runtime_image'):self.assertIn(key,receipt)
+        review=json.loads(next(self.state.glob('source-*.json')).read_text())
+        self.assertTrue(review['candidate_only']);self.assertFalse(review['activation_authorized'])
+        self.assertEqual(review['reviewed_migrations'][0]['name'],DOMAIN_REDIRECT_MIGRATION)
+        self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
+
+    def test_candidate_only_refuses_unreviewed_migration_and_combined_activation(self):
+        from application_update import DOMAIN_REDIRECT_MIGRATION
+        path='packages/db/prisma/migrations/'+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
+        self.auto_file(path,'ALTER TABLE "BuildProject" ADD COLUMN "domainRedirects" JSONB;\n')
+        for attr in ('stage_hosted','bind_hosted','activate','review_only','with_web','commit_only'):
+            n=self.auto_args();n.candidate_only=True;setattr(n,attr,True)
+            with self.assertRaisesRegex(RuntimeError,'CANDIDATE_ONLY_SCOPE'):self.build(n)
+        (self.root/path).write_text('altered')
+        n=self.auto_args();n.candidate_only=True
+        with self.assertRaisesRegex(RuntimeError,'MIGRATION_PIN'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+
+    def test_review_only_rejects_altered_migration_other_migrations_and_activation(self):
+        from application_update import DOMAIN_REDIRECT_MIGRATION
+        path='packages/db/prisma/migrations/'+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
+        self.auto_file(path,'altered')
+        n=self.auto_args();n.review_only=True
+        with self.assertRaisesRegex(RuntimeError,'MIGRATION_PIN'):self.build(n)
+        (self.root/path).unlink()
+        self.auto_file('packages/db/prisma/migrations/20261221000000_unknown/migration.sql')
+        with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_MIGRATION_SCOPE'):self.build(n)
+        n.activate=True
+        with self.assertRaisesRegex(RuntimeError,'REVIEW_ONLY_SCOPE'):self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        self.assertFalse(list(self.state.glob('review-*.json')))
+
+    def test_auto_regression_includes_admin_web_runner_renderer_and_renewal(self):
+        rb.automatic_regression(self.c)
+        calls=self.c.calls
+        for command in (
+            ('bash','zoe-infra/hosts/zoebuild/deploy.sh','hosted-renewal-self-test'),
+            ('pnpm','--dir','packages/platform-server','typecheck'),
+            ('pnpm','--dir','apps/admin','exec','vitest','run','src'),
+            ('pnpm','--dir','apps/admin','typecheck'),
+            ('pnpm','--dir','apps/web','exec','vitest','run','builder-capabilities/route.test.ts'),
+            ('pnpm','--dir','apps/web','typecheck'),
+            ('pnpm','--dir','apps/runner','exec','vitest','run','src'),
+            ('pnpm','--dir','apps/runner','typecheck'),
+            ('pnpm','--dir','packages/lesson-renderer','test'),
+            ('pnpm','--dir','packages/lesson-renderer','typecheck'),
+            ('node','--test','apps/zoebuild/scripts/zoebuild-worker-platform-identity.test.cjs',
+             'apps/zoebuild/scripts/zoebuild-hosted-renewal-service.test.cjs'),
+        ):self.assertIn(command,calls)
 
     def test_auto_failed_gate_preserves_dirty_source(self):
         self.auto_file();self.c.auto_gate_failure=True

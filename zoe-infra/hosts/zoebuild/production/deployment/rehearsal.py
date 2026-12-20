@@ -204,6 +204,11 @@ def trigger_sql(table,name,fn=None):
 
 
 def routine_postconditions(query_fn,plan,require_empty):
+    import application_update as app
+    if app.DOMAIN_REDIRECT_MIGRATION in {x['name'] for x in plan['pending']}:
+        need(plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
+             plan['added_columns']=={'BuildProject':['domainRedirects']},'ROUTINE_DOMAIN_REDIRECT_PLAN_SCOPE')
+        need(query_fn(app.domain_redirect_column_sql())=='1','ROUTINE_DOMAIN_REDIRECT_COLUMN_SCHEMA')
     for table,cols in plan.get('defaulted_boolean_columns',{}).items():
         for col,value in cols.items():
             literal='true' if value else 'false'

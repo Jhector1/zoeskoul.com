@@ -9,26 +9,12 @@ import {formatCustomerCredits} from "./customerCreditDisplay";
 import {formatNativeStorageBytes} from "@/lib/billing/nativeStorageDisplay";
 import type {BuilderCurrentPackageKey} from "@/lib/billing/platformBillingFlowEvidence";
 import type {BuilderCapabilityRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
+import {BUILDER_PLAN_FEATURE_ROWS} from "@zoeskoul/platform-server/billing/platformCapabilityVocabulary";
 import {packageCapabilityDisplay} from "./packageCapabilityDisplay";
 import type {BuilderFreeCheckoutOffer} from "@/lib/billing/v1FreeCheckoutUiPolicy";
 
 const packages=[{key:"basic",label:"Basic"},{key:"intermediate",label:"Intermediate"},{key:"advanced",label:"Advanced"}] as const;
 const displayPackages=[{key:"free",label:"Free"},...packages] as const;
-// Labels only: the active capability policy owns the displayed configuration.
-const featureRows=[
- {key:"chat",label:"AI chat"},
- {key:"ai_edit",label:"AI editing"},
- {key:"live_preview",label:"Live preview"},
- {key:"website",label:"AI websites"},
- {key:"image",label:"AI images"},
- {key:"publish",label:"Publish to ZoeBuild address"},
- {key:"custom_domain",label:"Connect own domain"},
- {key:"video",label:"AI videos"},
- {key:"full_stack",label:"Full-stack apps"},
- {key:"database",label:"Databases"},
- {key:"team",label:"Team collaboration"},
- {key:"advanced_deploy",label:"Advanced deployment"},
-] as const;
 export type PackagePreview={key:typeof packages[number]["key"];state:"draft"|"published";currency:string;unitAmountMinor:number;monthlyCredits:string;nativeStorageBytes:string;features:readonly string[]};
 export default function BuilderPackageCards({locale,checkoutMode,capabilityPolicy=null,preview,loading,unavailable,currentPackageKey=null,reviewEnabled=false,freeOffer=null,freeStatus=null,freeCheckoutOffers=[],checkoutBusy=false,checkoutAttemptPrice=null,onChoosePackage,onManageSubscription,cancellationScheduled=false}:{locale:string;checkoutMode?:"test"|"live";capabilityPolicy?:BuilderCapabilityRevision|null;preview:readonly PackagePreview[]|null;loading:boolean;unavailable:boolean;currentPackageKey?:BuilderCurrentPackageKey|null;reviewEnabled?:boolean;freeOffer?:{monthlyUnits:string;storageBytes:string}|null;freeStatus?:FreeChatPresentation|null;freeCheckoutOffers?:readonly BuilderFreeCheckoutOffer[];checkoutBusy?:boolean;checkoutAttemptPrice?:string|null;onChoosePackage?:(offer:BuilderFreeCheckoutOffer)=>Promise<void>;onManageSubscription?:()=>Promise<void>;cancellationScheduled?:boolean}){
  const [schedule,setSchedule]=useState<ScheduleStatus|null>(null);
@@ -110,16 +96,16 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
  },[showReview]);
  return <section id="subscription-plans" aria-labelledby="builder-package-heading" className="space-y-2">
   <div className="flex flex-wrap items-center justify-between gap-1"><h2 id="builder-package-heading" className="text-sm font-normal">Subscription plans</h2><span className="text-xs opacity-70">{reviewed?(checkoutMode==="live"?(freeCheckoutOffers.length?"Live checkout · real payment":"Published plans"):freeCheckoutOffers.length?"Test checkout · no real charge":"Draft · not for sale"):loading?"":unavailable?"Pricing unavailable":"Not yet available"}</span></div>
-  {!capabilityPolicy&&!loading&&<p role="status" className="text-xs opacity-70">Plan details are temporarily unavailable. Refresh to try again.</p>}
+  {!capabilityPolicy?.configuration.availability&&!loading&&<p role="status" className="text-xs opacity-70">Plan details are temporarily unavailable. Refresh to try again.</p>}
   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
    {displayPackages.map(({key,label})=>{
     const isFree=key==="free";
     const plan=isFree?undefined:reviewed?.find(p=>p.key===key&&p.state===(checkoutMode==="live"?"published":"draft"));
     const isCurrent=isFree?freeStatus?.kind==="active"&&!currentPackageKey:currentPackageKey===key;
     const isScheduled=schedule?.kind==="scheduled"&&schedule.target===key;
-    const checkoutOffer=!isFree&&plan&&!currentPackageKey&&!loading&&!unavailable?freeCheckoutOffers.find(o=>o.key===key):undefined;
+    const checkoutOffer=!isFree&&plan&&!currentPackageKey&&!loading&&!unavailable&&Boolean(capabilityPolicy?.configuration.availability)?freeCheckoutOffers.find(o=>o.key===key):undefined;
     const canCancelToFree=isFree&&checkoutMode==="live"&&reviewEnabled&&Boolean(currentPackageKey)&&!loading&&!unavailable&&schedule?.kind==="none"&&!cancellationScheduled&&!!onManageSubscription;
-    const canReview=!isFree&&reviewEnabled&&Boolean(currentPackageKey)&&!isCurrent&&!loading&&Boolean(reviewed)&&schedule?.kind==="none";
+    const canReview=!isFree&&reviewEnabled&&Boolean(currentPackageKey)&&!isCurrent&&!loading&&Boolean(reviewed)&&Boolean(capabilityPolicy?.configuration.availability)&&schedule?.kind==="none";
     const upgrade=!isFree&&packages.findIndex(p=>p.key===key)>packages.findIndex(p=>p.key===currentPackageKey);
     return <article key={key} data-current-plan={isCurrent} className={`flex min-w-0 flex-col gap-2 rounded-md border p-3 ${isCurrent?"border-emerald-500/50 bg-emerald-500/10 dark:bg-emerald-500/15":"border-current/15 bg-[rgb(var(--ui-surface))]"}`}>
      <h3 className="flex items-center gap-1.5 text-sm font-medium">{label}{isCurrent&&<span className="ml-auto text-emerald-600 dark:text-emerald-300"><ZoeFileGlyph name="check"/></span>}</h3>
@@ -134,12 +120,12 @@ export default function BuilderPackageCards({locale,checkoutMode,capabilityPolic
       <div className="space-y-1 text-xs font-normal"><p className="flex items-center gap-1.5"><ZoeFileGlyph name="coin"/>{BigInt(plan.monthlyCredits).toLocaleString(locale)} AI credits / month</p><p>{formatNativeStorageBytes(plan.nativeStorageBytes)} storage</p></div>
      </>:<p className="text-xs opacity-70">Pricing pending</p>}
      <ul aria-label={`${label} plan features`} aria-busy={loading&&!capabilityPolicy} className="space-y-1 border-t border-current/10 pt-2 text-xs font-normal">
-      {featureRows.map(({key:feature,label:featureLabel})=>{
+      {BUILDER_PLAN_FEATURE_ROWS.map(({key:feature,label:featureLabel})=>{
        const state=packageCapabilityDisplay(capabilityPolicy,key,feature);
        const displayLabel=isFree&&feature==="chat"?"AI chat · Fast model only":featureLabel;
        if(state==="unknown")return loading?<li key={feature} aria-hidden="true" className="flex h-4 items-center gap-2"><span className="h-2.5 w-2.5 shrink-0 rounded-sm bg-current/10"/><span className="h-2.5 w-2/3 rounded-sm bg-current/10"/></li>:null;
        return <li key={feature} className={`flex items-start gap-1.5 ${state==="configured"?"":"opacity-70"}`}>
-        <span aria-hidden="true" className="w-3 shrink-0 text-center">{state==="configured"?"✓":state==="disabled"?"—":"·"}</span>
+        <span aria-hidden="true" className="w-3 shrink-0 text-center">{state==="configured"?"✓":"—"}</span>
         <span className="min-w-0 flex-1">{displayLabel}<span className="sr-only">{state==="configured"?": included":state==="disabled"?": not included":": coming soon"}</span></span>
         {state==="planned"&&<span aria-hidden="true" className="shrink-0">Coming soon</span>}
        </li>;

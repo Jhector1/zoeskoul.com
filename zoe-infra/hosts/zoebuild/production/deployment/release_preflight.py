@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Receipt-driven, read-only release preflight; never stage, bind or activate."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import subprocess
+import sys
+
+import release_build as build
+
+HERE = Path(__file__).resolve().parent
+SCOPES = (
+    ('with_signer', 'signer_image', build.SIGNER_IMAGE),
+    ('with_web', 'web_image', build.WEB_IMAGE),
+    ('with_runner', 'runner_image', build.RUNNER_IMAGE),
+    ('with_hosted_runtime', 'hosted_runtime_image', build.HOSTED_RUNTIME_IMAGE),
+)
+need = build.need
+
+
+def image_pin(value, repository):
+    return isinstance(value, str) and re.fullmatch(re.escape(repository)+r'@sha256:[0-9a-f]{64}', value) is not None
+
+
+def parse_receipt(raw, revision):
+    r = json.loads(raw)
+    need(isinstance(r, dict) and r.get('phase') == 'built' and
+         r.get('revision') == revision and r.get('branch') == 'main' and
+         isinstance(r.get('run_id'), str) and build.RUN.fullmatch(r['run_id']),
+         'PREFLIGHT_BUILD_RECEIPT_IDENTITY')
+    need(image_pin(r.get('app_image'), build.IMAGE), 'PREFLIGHT_APP_IMAGE_PIN')
+    images = {'app_image': r['app_image']}
+    flags = []
+    for flag, key, repo in SCOPES:
+        value = r.get(flag, False)
+        need(type(value) is bool and (image_pin(r.get(key), repo) if value else key not in r),
+             'PREFLIGHT_BUILD_SCOPE:'+flag)
+        flags.append(value)
+        if value:
+            images[key] = r[key]
+    return r['run_id'], flags, images
+
+
+def private_read(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as f:
+        s = os.fstat(f.fileno())
+        need(stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and
+             not s.st_mode & 0o077 and 0 < s.st_size <= 65536, 'PREFLIGHT_RECEIPT_FILE')
+        raw = f.read(65537)
+        need(len(raw) == s.st_size, 'PREFLIGHT_RECEIPT_SIZE')
+        return raw
+
+
+def marker(raw, key):
+    # SSH output includes CRLF; exact key, single occurrence, no arbitrary log parsing.
+    need(isinstance(raw, bytes) and len(raw) <= 1048576, 'PREFLIGHT_HOST_OUTPUT')
+    prefix = key.encode()+b'='
+    values = [line[len(prefix):] for line in raw.splitlines() if line.startswith(prefix)]
+    need(len(values) == 1, 'PREFLIGHT_HOST_MARKER:'+key)
+    return values[0].decode('utf-8')
+
+
+def baseline(raw):
+    need(marker(raw, 'BASELINE_COMMON_APP_IDENTITY') == 'YES' and
+         marker(raw, 'PRODUCTION_MUTATED') == 'NO', 'PREFLIGHT_BASELINE_UNCONFIRMED')
+    revision, image = marker(raw, 'CURRENT_RELEASE_SHA'), marker(raw, 'CURRENT_APP_IMAGE')
+    need(build.SHA.fullmatch(revision) and image_pin(image, build.IMAGE), 'PREFLIGHT_BASELINE_PIN')
+    return {'revision': revision, 'image': image}
+
+
+def hosting_review(raw):
+    terminal = b'HOSTING_RESOURCE_PREFLIGHT=PASS NO_PRODUCTION_MUTATIONS=YES'
+    lines = raw.splitlines()
+    need(lines.count(terminal) == 1, 'PREFLIGHT_HOSTING_UNCONFIRMED')
+    resource = json.loads(marker(b'\n'.join(line for line in lines if line != terminal),
+                                 'HOSTING_RESOURCE_PREFLIGHT'))
+    review = json.loads(marker(raw, 'HOSTING_RUNTIME_ROLLOUT_REVIEW'))
+    need(isinstance(resource, dict) and isinstance(review, dict) and
+         review.get('activationAuthorized') is False and
+         build.SHA.fullmatch(str(review.get('currentRevision'))) and
+         image_pin(review.get('currentImage'), build.HOSTED_RUNTIME_IMAGE) and
+         type(review.get('emptyExecutorScope')) is bool and
+         isinstance(review.get('projects'), list) and
+         isinstance(review.get('blockers'), list) and
+         all(isinstance(x, str) and re.fullmatch('[A-Z0-9_]+', x) for x in review['blockers']) and
+         type(resource.get('projects')) is int and resource['projects'] == len(review['projects']) and
+         review['emptyExecutorScope'] == (not review['projects']),
+         'PREFLIGHT_HOSTING_REVIEW_SHAPE')
+    return resource, review
+
+
+def collect_hosts():
+    import deploy as engine
+    import baseline_inventory as inventory
+    import hosting_upgrade
+    m = engine.manifest(HERE/'release-v1.json')
+    args = (m['HOSTS']['web'][1], json.dumps(inventory.project_services(m)))
+    cmd = 'sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'baseline_inventory.py').read_text())+' '+' '.join(shlex.quote(x) for x in args)
+    web = baseline(engine.status_ssh(m, 'web', cmd, capture=True))
+    resource, review = hosting_review(hosting_upgrade.resource_preflight_local(review_rollout=True, capture=True))
+    # A second web inventory brackets the infra observation. This is not a
+    # production fence and never authorizes a later write.
+    need(baseline(engine.status_ssh(m, 'web', cmd, capture=True)) == web, 'PREFLIGHT_WEB_BASELINE_DRIFT')
+    return web, resource, review
+
+
+def migration_delta(root, before, candidate):
+    from application_update import git_migration_inventory
+    subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
+    old, new = git_migration_inventory(root,before), git_migration_inventory(root,candidate)
+    return {'added':sorted(new.keys()-old.keys()), 'removed':sorted(old.keys()-new.keys()),
+            'modified':sorted(k for k in old.keys() & new.keys() if old[k]!=new[k])}
+
+
+def reviewed_domain_redirect_plan(root,before,candidate,delta):
+    from application_update import DOMAIN_REDIRECT_MIGRATION,git_domain_redirect_migration_plan
+    if DOMAIN_REDIRECT_MIGRATION not in delta['added']:return None
+    need(delta=={'added':[DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},
+         'PREFLIGHT_DOMAIN_REDIRECT_MIGRATION_SCOPE')
+    return git_domain_redirect_migration_plan(root,before,candidate)
+
+
+def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_delta,
+                   migration_review=reviewed_domain_redirect_plan, confirm=build.confirm_build):
+    build.check_origin(c)
+    revision = build.remote_head(c,'main')
+    need(c.git('branch','--show-current') == 'main' and c.git('rev-parse','HEAD') == revision,
+         'PREFLIGHT_LOCAL_REMOTE_MAIN_MISMATCH')
+    # Permit only new deployment tooling after immutable build. Never stage
+    # uncommitted application source or a different deployment manifest.
+    paths = c.paths('diff','--name-only','--no-renames','-z','HEAD','--') | c.paths('ls-files','--others','--exclude-standard','-z')
+    permitted = {'zoe-infra/hosts/zoebuild/deploy.sh'}
+    prefix = 'zoe-infra/hosts/zoebuild/production/deployment/'
+    need(all(p in permitted or (p.startswith(prefix) and p.endswith(('.py','.md'))) for p in paths),
+         'PREFLIGHT_SOURCE_DRIFT')
+    raw = private_read(state/(revision+'.json'))
+    rid, flags, images = parse_receipt(raw, revision)
+    need(confirm(c,revision,'main',rid,*flags) == images, 'PREFLIGHT_REGISTRY_OR_CI_DRIFT')
+    web, resource, hosting = host_probe()
+    delta = migrations(c.root, web['revision'], revision)
+    reviewed_plan = migration_review(c.root,web['revision'],revision,delta)
+    need(build.remote_head(c,'main') == revision and private_read(state/(revision+'.json')) == raw,
+         'PREFLIGHT_RELEASE_DRIFT')
+    blockers = []
+    if any(delta.values()):
+        blockers.append('PLATFORM_MIGRATION_REVIEW_REQUIRED')
+    # These are the remaining activation prerequisites, not failed builds.
+    # No local inventory or prior review is sufficient to authorize switching.
+    if images.get('hosted_runtime_image') != hosting['currentImage']:
+        if 'hosted_runtime_image' not in images:
+            blockers.append('HOSTED_RUNTIME_CANDIDATE_NOT_BUILT')
+        else:
+            blockers.extend(hosting['blockers'])
+            blockers.append('HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED')
+    blockers.append('CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED')
+    result = {'schema':1,'phase':'observed','revision':revision,'branch':'main',
+              'run_id':rid,'build_receipt_sha256':build.sha(raw),'images':images,
+              'web_baseline':web,'hosting_resources':resource,'hosting_rollout':hosting,
+              'source_migration_delta':delta,'activation_blockers':sorted(set(blockers)),
+              'activation_authorized':False}
+    if reviewed_plan is not None:
+        result['reviewed_source_migration_plan']=reviewed_plan
+        # A source plan is not proof of database state, permission, renewal
+        # compatibility or gateway activation. The existing guards remain.
+        result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
+        result['activation_blockers'].sort()
+    target = state/(revision+'.preflight.json')
+    build.atomic_receipt(target,result)
+    print('RELEASE_PREFLIGHT_OBSERVATION=PASS')
+    print('RELEASE_PREFLIGHT_REVISION='+revision)
+    print('RELEASE_PREFLIGHT_RECEIPT='+str(target))
+    print('RELEASE_PREFLIGHT_MIGRATION_DELTA='+json.dumps(delta,sort_keys=True))
+    if reviewed_plan is not None:
+        print('RELEASE_PREFLIGHT_REVIEWED_MIGRATION_PLAN='+json.dumps(reviewed_plan,sort_keys=True))
+    print('RELEASE_ACTIVATION_BLOCKERS='+json.dumps(result['activation_blockers']))
+    print('RELEASE_STAGED=NO\nPRODUCTION_MUTATED=NO\nPRODUCTION_ACTIVATION_REQUESTED=NO')
+    return result
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    root = Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip()).resolve()
+    need(HERE.parents[4] == root,'PREFLIGHT_WRONG_REPOSITORY')
+    c = build.Commands(root)
+    git_dir = Path(c.git('rev-parse','--git-common-dir'))
+    if not git_dir.is_absolute(): git_dir = root/git_dir
+    state = git_dir.resolve()/'zoebuild-release-build'
+    need(state.is_dir() and not state.is_symlink() and state.stat().st_uid == os.getuid() and not state.stat().st_mode & 0o077,
+         'PREFLIGHT_BUILD_RECEIPT_DIRECTORY')
+    with (state/'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        review_release(c,state)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try: main()
+    except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
+        print('RELEASE_PREFLIGHT_BLOCKED='+ (str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__),file=sys.stderr)
+        sys.exit(1)

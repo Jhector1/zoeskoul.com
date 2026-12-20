@@ -152,6 +152,7 @@ model BuildProject {
   customDomains BuildCustomDomain[]
   primaryCustomHostname String? @db.VarChar(253)
   redirectCustomDomains Boolean @default(true)
+  domainRedirects Json?
   hostedActivation BuildHostedActivation?
   hostedPublicationOperations BuildHostedPublicationOperation[]
   artifacts     BuildArtifact[]

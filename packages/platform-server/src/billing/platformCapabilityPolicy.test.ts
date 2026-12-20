@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from "vitest";
 import type {PrismaClient} from "@zoeskoul/db";
-import {withBuilderBrandingDefaults,builderCapabilityConfigured,BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,parseBuilderCapabilityConfiguration,resolveBuilderCapability,readBuilderCapabilityRevision,listBuilderCapabilityHistory,publishBuilderCapabilityRevision} from "./platformCapabilityPolicy";
+import {withBuilderAvailabilityDraft,withBuilderBrandingDefaults,builderCapabilityConfigured,BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,parseBuilderCapabilityConfiguration,resolveBuilderCapability,readBuilderCapabilityRevision,listBuilderCapabilityHistory,publishBuilderCapabilityRevision} from "./platformCapabilityPolicy";
 const switches=()=>Object.fromEntries(BUILDER_CAPABILITY_KEYS.map(k=>[k,true]));
 const config=()=>({schemaVersion:1,global:switches(),plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(k=>[k,switches()]))});
 const allowed=(value:unknown,eligible=true,operationReady=true)=>resolveBuilderCapability({configuration:parseBuilderCapabilityConfiguration(value),plan:"free",feature:"video",eligible,operationReady});
@@ -27,4 +27,17 @@ it("preserves old revisions, supports paid branding defaults and rejects partial
  expect(()=>parseBuilderCapabilityConfiguration({...extended,plans:{...extended.plans,free:{...extended.plans.free,remove_branding:true}}})).toThrow();
  expect(()=>parseBuilderCapabilityConfiguration({...extended,plans:legacy.plans})).toThrow();
  expect(()=>parseBuilderCapabilityConfiguration({...legacy,plans:extended.plans})).toThrow();
+});
+
+it("persists explicit availability independently of global/plan eligibility",()=>{
+ const initial=parseBuilderCapabilityConfiguration(config());
+ const draft=withBuilderAvailabilityDraft(initial);
+ expect(initial.availability).toBeUndefined();
+ expect(draft.availability?.custom_domain).toBe("planned");
+ expect(builderCapabilityConfigured(draft,"advanced","custom_domain")).toBe(false);
+ const next=parseBuilderCapabilityConfiguration({...draft,availability:{...draft.availability,custom_domain:"available"}});
+ expect(builderCapabilityConfigured(next,"advanced","custom_domain")).toBe(true);
+ expect(builderCapabilityConfigured({...next,global:{...next.global,custom_domain:false}},"advanced","custom_domain")).toBe(false);
+ expect(()=>parseBuilderCapabilityConfiguration({...draft,availability:{custom_domain:"available"}})).toThrow();
+ expect(withBuilderBrandingDefaults(draft).availability).toEqual(draft.availability);
 });

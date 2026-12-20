@@ -226,8 +226,8 @@ describe("V1 subscription feature comparison",()=>{
   expect(cards).not.toContain("— Disabled");
   expect(cards).not.toContain(">Unknown<");
   expect(cards).toContain('if(state==="unknown")return loading?<li');
-  expect(cards).toContain('key:"ai_edit"');
-  expect(cards).toContain('key:"live_preview"');
+  expect(cards).toContain("BUILDER_PLAN_FEATURE_ROWS.map");
+  expect(cards).toContain('state==="configured"?"✓":"—"');
   expect(cards).toContain("Plan details are temporarily unavailable");
   expect(cards).toContain("Domain registration and renewal are not included");
   expect(cards).not.toContain("Draft features are not active entitlements");

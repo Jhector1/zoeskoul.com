@@ -50,7 +50,16 @@
 .markdown :global(p) { margin: 0 0 0.65em; }
 .markdown :global(p:last-child) { margin-bottom: 0; }
 .markdown :global(ul), .markdown :global(ol) { margin: 0.45em 0 0.7em; padding-inline-start: 1.4em; }
-.markdown :global(li) { margin: 0.22em 0; }
+/* Tailwind preflight resets list-style. Restore semantic markers in chat,
+ * including the ordered Sources list; leave the preview and task lists alone. */
+.markdown :global(ul) { list-style: disc outside; }
+.markdown :global(ol) { list-style: decimal outside; }
+.markdown :global(li) { display: list-item; margin: 0.35em 0; padding-inline-start: 0.14em; }
+.markdown :global(li::marker) { color: currentColor; }
+.markdown :global(ul.contains-task-list),
+.markdown :global(li.task-list-item) { list-style: none; }
+.markdown :global(li > ul) { list-style-type: circle; }
+.markdown :global(li > p:last-child) { margin-bottom: 0; }
 .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4) {
   font-weight: 650; line-height: 1.35; margin: 0.8em 0 0.4em;
 }
@@ -61,6 +70,9 @@
 .markdown :global(a:focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
 .markdown :global(blockquote) { margin: 0.7em 0; padding-left: 0.9em; border-left: 2px solid currentColor; opacity: 0.85; }
 .markdown :global(.zoe-code-frame) { max-width: 100%; overflow-x: auto; }
+/* Wide equations must scroll within the chat instead of expanding the pane. */
+.markdown :global(.katex-display) { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-block: 0.25em; }
+.markdown :global(.katex-display > .katex) { display: block; width: max-content; min-width: 100%; }
 .markdown :global(pre) { max-width: 100%; overflow-x: auto; white-space: pre; }
 .markdown :global(table) { width: 100%; display: block; overflow-x: auto; border-collapse: collapse; margin: 0.7em 0; }
 .markdown :global(th), .markdown :global(td) { border: 1px solid color-mix(in srgb, currentColor 22%, transparent); padding: 0.3em 0.55em; text-align: left; }

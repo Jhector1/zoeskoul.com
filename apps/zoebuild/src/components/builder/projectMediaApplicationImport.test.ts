@@ -1,7 +1,7 @@
 import {describe,expect,it} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import type {PrivateProjectImage} from "./projectMediaClient";
-import {copyPrivatePngIntoApplication} from "./projectMediaApplicationImport";
+import {copyPrivatePngIntoApplication,copyPrivateRasterIntoApplication} from "./projectMediaApplicationImport";
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
 const asset:PrivateProjectImage={id:`asset_${"a".repeat(32)}`,kind:"image",origin:"uploaded",mimeType:"image/png",
   width:1,height:1,byteLength:68,altText:null,previewPath:"/api/build/projects/project-1/media/image"};
@@ -58,4 +58,13 @@ describe("explicit private PNG copy into public app source",()=>{
       parentId:null,name:"public",content:"bad",createdAt:1,updatedAt:1}]};
     expect(()=>apply(conflicting)).toThrow("Application asset folder conflicts");
   });
+});
+
+it("stages supported SEO raster formats in the canonical public source tree",()=>{
+ for(const [mimeType,extension] of [["image/jpeg","jpg"],["image/webp","webp"]] as const){
+  const args={source:initial,asset:{...asset,mimeType},base64:png,checksum:sha,timestamp:1,newFolderId:()=>`folder_${++index}`};
+  const output=copyPrivateRasterIntoApplication(args);
+  expect(output.nodes.at(-1)).toMatchObject({name:`${asset.id}.${extension}`,binary:{mimeType,checksum:sha}});
+  expect(()=>copyPrivatePngIntoApplication(args)).toThrow("Only verified PNG");
+ }
 });

@@ -155,7 +155,7 @@ jobs:
           file: apps/web/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}
+          tags: ghcr.io/${{ steps.owner.outputs.name }}/zoeskoul-web:${{ github.sha }}-zoebuild
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}

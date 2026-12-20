@@ -64,19 +64,31 @@ CUSTOM_HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-
 
 
 def route_identity_fields(identity):
-    need(isinstance(identity,dict) and set(identity) in (ROUTE_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|BRANDING_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|SEO_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|BRANDING_IDENTITY_FIELDS|SEO_IDENTITY_FIELDS),'ROUTINE_RETAINED_IDENTITY_FORMAT')
+    need(isinstance(identity,dict),'ROUTINE_RETAINED_IDENTITY_FORMAT')
+    fields=set(identity)-{'domainRedirects'}
+    need(fields in (ROUTE_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|BRANDING_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|SEO_IDENTITY_FIELDS,ROUTE_IDENTITY_FIELDS|CUSTOM_IDENTITY_FIELDS|BRANDING_IDENTITY_FIELDS|SEO_IDENTITY_FIELDS),'ROUTINE_RETAINED_IDENTITY_FORMAT')
     branding='showZoeBuildBranding' in identity;seo='socialImagePath' in identity
     if seo:
         value=identity['socialImagePath'];need(isinstance(value,str) and len(value)<=512 and '..' not in value and re.fullmatch(r'/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif)',value,re.I|re.ASCII),'RENEWAL_SOCIAL_IMAGE_PATH')
     if branding:need(type(identity['showZoeBuildBranding']) is bool,'RENEWAL_BRANDING_POLICY')
-    if 'customHostnames' not in identity:return []
-    hosts=identity['customHostnames'];redirect=identity['redirectCustomHostname']
-    need(isinstance(hosts,list) and (0 if branding or seo else 1)<=len(hosts)<=2 and all(isinstance(h,str) and len(h)<=253 and CUSTOM_HOST.fullmatch(h) and not any(x.startswith('xn--') for x in h.split('.')) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in hosts) and hosts==sorted(set(hosts)),'RENEWAL_CUSTOM_HOSTS')
+    independent='domainRedirects' in identity
+    hosts=identity.get('customHostnames',[]);redirect=identity.get('redirectCustomHostname')
+    if independent:
+        need(isinstance(hosts,list) and all(isinstance(h,str) for h in hosts),'RENEWAL_CUSTOM_HOSTS')
+        rules=identity['domainRedirects'];names={identity['hostname'],*hosts}
+        need(redirect is None and isinstance(rules,list) and len(rules)<=3 and all(isinstance(r,list) and len(r)==3 and all(isinstance(v,str) for v in r) for r in rules),'RENEWAL_DOMAIN_REDIRECT_SHAPE')
+        sources=[r[0] for r in rules]
+        need(sources==sorted(set(sources)),'RENEWAL_DOMAIN_REDIRECT_ORDER')
+        for source,target,kind in rules:
+            need(source in names and target not in sources and (kind=='project' and target in names or kind=='external' and target not in names and len(target)<=253 and CUSTOM_HOST.fullmatch(target) and not any(target==s or target.endswith('.'+s) for s in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test'))),'RENEWAL_DOMAIN_REDIRECT_SCOPE')
+    def extended(base):return base+[['domain-redirects-v1',identity['domainRedirects']]] if independent else base
+    if 'customHostnames' not in identity:return extended([])
+    need(isinstance(hosts,list) and (0 if branding or seo or independent else 1)<=len(hosts)<=2 and all(isinstance(h,str) and len(h)<=253 and CUSTOM_HOST.fullmatch(h) and not any(x.startswith('xn--') for x in h.split('.')) and not any(h==suffix or h.endswith('.'+suffix) for suffix in ('zoebuild.site','zoeskoul.com','sites.zoebuild.test')) for h in hosts) and hosts==sorted(set(hosts)),'RENEWAL_CUSTOM_HOSTS')
     if len(hosts)==2:
         a,b=hosts;need((a=='www.'+b and not b.startswith('www.')) or (b=='www.'+a and not a.startswith('www.')),'RENEWAL_CUSTOM_PAIR')
     need(redirect is None or len(hosts)==2 and redirect in hosts,'RENEWAL_CUSTOM_REDIRECT')
-    if seo:return [hosts,redirect,identity.get('showZoeBuildBranding'),['seo-image-v1',identity['socialImagePath']]]
-    return [hosts,redirect,identity['showZoeBuildBranding']] if branding else [hosts,redirect]
+    if seo:return extended([hosts,redirect,identity.get('showZoeBuildBranding'),['seo-image-v1',identity['socialImagePath']]])
+    return extended([hosts,redirect,identity['showZoeBuildBranding']] if branding else [hosts,redirect] if hosts else [])
 
 DATABASE_COVERAGE_FIELDS=('projectId','operationId','sourceOperationId','fence','deploymentId','sourceVersion','artifactHash','objectSha256','snapshotSha256','activationToken','resourceId','allocationId','database','clusterSystemId','ownerId','hostname')
 def database_coverage(grants):
@@ -96,7 +108,7 @@ result={}
 for project,identity in sorted(expected.items()):
  entry=cfg['projects'][project];require(not entry['databaseRequired'],'RENEWAL_CONTROL_DATABASE_SCOPE')
  _,_,root=r.roots(p.pw_dir,project);grant=g.read(root,entry)
- require(all(grant[k]==v for k,v in identity.items() if k not in ('customHostnames','redirectCustomHostname','showZoeBuildBranding','socialImagePath')) and grant['projectId']==project and sorted(grant['customHostnames'])==identity.get('customHostnames',[]) and grant.get('redirectCustomHostname')==identity.get('redirectCustomHostname') and ('showZoeBuildBranding' in grant)==('showZoeBuildBranding' in identity) and grant.get('showZoeBuildBranding')==identity.get('showZoeBuildBranding') and ('socialImagePath' in grant)==('socialImagePath' in identity) and grant.get('socialImagePath')==identity.get('socialImagePath'),'RENEWAL_CONTROL_GRANT_IDENTITY')
+ require(all(grant[k]==v for k,v in identity.items() if k not in ('customHostnames','redirectCustomHostname','showZoeBuildBranding','socialImagePath','domainRedirects')) and grant['projectId']==project and sorted(grant['customHostnames'])==identity.get('customHostnames',[]) and grant.get('redirectCustomHostname')==identity.get('redirectCustomHostname') and ('showZoeBuildBranding' in grant)==('showZoeBuildBranding' in identity) and grant.get('showZoeBuildBranding')==identity.get('showZoeBuildBranding') and ('socialImagePath' in grant)==('socialImagePath' in identity) and grant.get('socialImagePath')==identity.get('socialImagePath') and ('domainRedirects' in grant)==('domainRedirects' in identity) and grant.get('domainRedirects')==identity.get('domainRedirects'),'RENEWAL_CONTROL_GRANT_IDENTITY')
  result[project]={'issuedAtMs':grant['issuedAtMs'],'expiresAtMs':grant['expiresAtMs']}
 print(json.dumps(result,separators=(',',':')))
 '''

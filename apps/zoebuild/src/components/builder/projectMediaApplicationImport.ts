@@ -13,7 +13,7 @@ const APPLICATION_ID_PREFIX = "zoebuild_app_media_";
 
 function reject(message: string): never { throw new Error(message); }
 
-export function copyPrivatePngIntoApplication(args: Readonly<{
+export function copyPrivateRasterIntoApplication(args: Readonly<{
   source: WorkspaceStateV2;
   asset: PrivateProjectImage;
   base64: string;
@@ -23,31 +23,32 @@ export function copyPrivatePngIntoApplication(args: Readonly<{
   newFolderId: () => string;
 }>): WorkspaceStateV2 {
   const {source,asset,base64,checksum,timestamp,newFolderId} = args;
-  if (asset.mimeType !== "image/png" || asset.byteLength < 1 ||
+  const extension = asset.mimeType === "image/png" ? "png" : asset.mimeType === "image/jpeg" ? "jpg" : asset.mimeType === "image/webp" ? "webp" : null;
+  if (!extension || asset.byteLength < 1 ||
       asset.byteLength > MAX_APPLICATION_IMAGE_BYTES ||
       !/^asset_[a-f0-9]{32}$/.test(asset.id) ||
       !/^sha256:[0-9a-f]{64}$/.test(checksum) ||
       /\s/.test(base64) || workspaceBase64DecodedByteLength(base64) !== asset.byteLength) {
-    return reject("Only verified PNG images up to 5 MB can be added to application source.");
+    return reject("Only verified PNG, JPEG or WebP images up to 5 MB can be added to application source.");
   }
   if (source.nodes.length > 495) return reject("Project file limit reached.");
   const nodes = [...source.nodes];
   const ids = new Set(nodes.map(node => node.id));
   const fileId = APPLICATION_ID_PREFIX + asset.id;
-  const filename = `${asset.id}.png`;
-  const binary = {encoding:"base64" as const,data:base64,mimeType:"image/png" as const,
+  const filename = `${asset.id}.${extension}`;
+  const binary = {encoding:"base64" as const,data:base64,mimeType:asset.mimeType as "image/png"|"image/jpeg"|"image/webp",
     sizeBytes:asset.byteLength,checksum};
   const target = args.replaceSelected
     ? nodes.find(node => node.id === source.activeFileId)
     : nodes.find(node => node.id === fileId);
   if (args.replaceSelected) {
-    if (!target || target.kind !== "file" || target.binary?.mimeType !== "image/png" ||
-        !/^public\/.+\.png$/.test(applicationBinaryPath(source,target.id)))
+    if (!target || target.kind !== "file" || target.binary?.mimeType !== asset.mimeType ||
+        !applicationBinaryPath(source,target.id).startsWith("public/") || !applicationBinaryPath(source,target.id).endsWith(`.${extension}`))
       return reject("Select an existing public PNG file in Code before replacing it.");
   }
   if (target) {
-    if (target.kind !== "file" || target.binary?.mimeType !== "image/png" ||
-        !/^public\/.+\.png$/.test(applicationBinaryPath(source,target.id)))
+    if (target.kind !== "file" || target.binary?.mimeType !== asset.mimeType ||
+        !applicationBinaryPath(source,target.id).startsWith("public/") || !applicationBinaryPath(source,target.id).endsWith(`.${extension}`))
       return reject("An existing application node conflicts with this image.");
     const changed=replaceApplicationBinaryNodes(source,[{nodeId:target.id,expectedPath:applicationBinaryPath(source,target.id),expected:target.binary,next:binary}],timestamp);
     nodes[nodes.indexOf(target)] = changed.nodes[nodes.indexOf(target)]!;
@@ -75,4 +76,10 @@ export function copyPrivatePngIntoApplication(args: Readonly<{
   const openTabs = source.openTabs.includes(activeFileId)
     ? source.openTabs : [...source.openTabs,activeFileId];
   return {...source,nodes,activeFileId,openTabs};
+}
+
+/** Existing PNG-specific application import continues to enforce its contract. */
+export function copyPrivatePngIntoApplication(args:Parameters<typeof copyPrivateRasterIntoApplication>[0]):WorkspaceStateV2 {
+  if(args.asset.mimeType!=="image/png")throw Error("Only verified PNG images up to 5 MB can be added to application source.");
+  try{return copyPrivateRasterIntoApplication(args);}catch(error){if(error instanceof Error&&error.message.startsWith("Only verified PNG,"))throw Error("Only verified PNG images up to 5 MB can be added to application source.");throw error;}
 }

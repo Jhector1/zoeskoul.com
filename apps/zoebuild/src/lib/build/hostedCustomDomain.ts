@@ -4,7 +4,9 @@ import {randomUUID} from "node:crypto";
 import {domainToASCII} from "node:url";
 import {isIP} from "node:net";
 import {Prisma,type BuildCustomDomain,type PrismaClient} from "@zoeskoul/db";
-import {isCustomDomainPair,effectivePrimaryCustomHostname} from "./hostedCustomDomainPair";
+import {productionHostedConfig} from "./hostedProductionPolicy";
+import {projectDomainRedirects,publicDomainRedirects,setDomainRedirect,type DomainRedirect} from "./hostedDomainRedirectPolicy";
+import {isCustomDomainPair,effectivePrimaryCustomHostname,customDomainRedirectTarget} from "./hostedCustomDomainPair";
 import type {CloudflareCustomHostname,CustomHostnameValidationRecord} from "./cloudflareCustomHostnameProvider";
 
 const LABEL=/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -80,10 +82,44 @@ export async function readHostedCustomDomains(client:PrismaClient,scope:{ownerId
  if(rows.length>2||rows.length===2&&!isCustomDomainPair(rows[0]!.hostname,rows[1]!.hostname))throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
  const results=await Promise.allSettled(rows.map(async row=>hostedCustomDomainView(provider&&row.operationKind!=="remove"?await reconcile(client,row,provider):row)));
  const domains=results.map(result=>{if(result.status==="rejected")throw result.reason;return result.value;});
- const primaryHostname=effectivePrimaryCustomHostname(domains.filter(d=>d.state==="ready").map(d=>d.hostname),project.primaryCustomHostname);
- return {domains,primaryHostname,preferredHostname:project.primaryCustomHostname,redirectEnabled:project.redirectCustomDomains};
+ const ready=domains.filter(d=>d.state==="ready").map(d=>d.hostname);
+ const primaryHostname=effectivePrimaryCustomHostname(ready,project.primaryCustomHostname);
+ const redirects=process.env.ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED==="1"?await readDomainRedirects(client,scope,ready,project.primaryCustomHostname,project.redirectCustomDomains):null;
+ return {domains,primaryHostname,preferredHostname:project.primaryCustomHostname,redirectEnabled:project.redirectCustomDomains,...(redirects===null?{}:{redirects})};
+}
+function redirectConfig(){
+ const cfg=productionHostedConfig(process.env);
+ if(!cfg||process.env.ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED!=="1"||process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED!=="1")throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROVIDER_UNAVAILABLE");
+ return cfg;
+}
+function initialRedirects(raw:unknown,canonical:string,ready:readonly string[],domain:string,primary:string|null,enabled:boolean):DomainRedirect[]{
+ if(raw!==null&&raw!==undefined)return projectDomainRedirects(raw,canonical,ready,domain);
+ const target=customDomainRedirectTarget(ready,primary,enabled);
+ return target?ready.filter(source=>source!==target).map<DomainRedirect>(source=>[source,target,"project"]):[];
+}
+async function readDomainRedirects(client:PrismaClient,scope:{ownerId:string;projectId:string},ready:readonly string[],primary:string|null,enabled:boolean){
+ const cfg=redirectConfig();
+ const project=await client.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null},hostedActivation:{deploymentId:{not:null}}},select:{domainRedirects:true,hostedHostname:{select:{hostname:true}}}});
+ if(!project?.hostedHostname)return null;
+ const canonical=project.hostedHostname.hostname;
+ return publicDomainRedirects(initialRedirects(project.domainRedirects,canonical,ready,cfg.domain,primary,enabled),canonical,cfg.domain);
+}
+export async function configureHostedDomainRedirect(client:PrismaClient,scope:{ownerId:string;projectId:string},source:string,destination:string|null){
+ const cfg=redirectConfig();
+ return client.$transaction(async tx=>{
+  const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null},hostedActivation:{deploymentId:{not:null}},hostedHostname:{isNot:null}},select:{id:true,domainRedirects:true,primaryCustomHostname:true,redirectCustomDomains:true,hostedHostname:{select:{hostname:true}}}});
+  if(!project?.hostedHostname)throw new HostedCustomDomainError("CUSTOM_DOMAIN_PROJECT_NOT_PUBLISHED");
+  const rows=await tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
+  const ready=rows.filter(r=>hostedCustomDomainView(r).state==="ready").map(r=>r.hostname);
+  const canonical=project.hostedHostname.hostname;
+  let rules:DomainRedirect[];
+  try{rules=setDomainRedirect(initialRedirects(project.domainRedirects,canonical,ready,cfg.domain,project.primaryCustomHostname,project.redirectCustomDomains),canonical,ready,cfg.domain,source,destination);}
+  catch{throw new HostedCustomDomainError("CUSTOM_DOMAIN_INVALID");}
+  await tx.buildProject.update({where:{id:project.id},data:{domainRedirects:rules,redirectCustomDomains:false}});
+ },{isolationLevel:"Serializable"});
 }
 export async function configureHostedCustomDomains(client:PrismaClient,scope:{ownerId:string;projectId:string},requested:string,redirectEnabled:boolean){
+ if(process.env.ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED==="1"&&redirectEnabled)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
  const hostname=normalizeCustomerHostname(requested);
  return client.$transaction(async tx=>{
   const project=await tx.buildProject.findFirst({where:{id:scope.projectId,status:{not:"archived"},codeProject:{ownerId:scope.ownerId,archivedAt:null}},select:{id:true}});
@@ -128,6 +164,16 @@ export async function removeHostedCustomDomain(client:PrismaClient,scope:{ownerI
   if(rows.length>1)throw new HostedCustomDomainError("CUSTOM_DOMAIN_CONFLICT");
   const current=rows[0];if(!current)throw new HostedCustomDomainError("CUSTOM_DOMAIN_NOT_FOUND");
   await tx.buildProject.updateMany({where:{id:scope.projectId,primaryCustomHostname:current.hostname,codeProject:{ownerId:scope.ownerId}},data:{primaryCustomHostname:null}});
+  if(process.env.ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED==="1"){
+   const project=await tx.buildProject.findFirst({where:{id:scope.projectId,codeProject:{ownerId:scope.ownerId}},select:{id:true,domainRedirects:true,hostedHostname:{select:{hostname:true}}}});
+   if(project?.hostedHostname&&project.domainRedirects!==null){
+    const cfg=redirectConfig();
+    const all=await tx.buildCustomDomain.findMany({where:{buildProjectId:scope.projectId,ownerId:scope.ownerId,removedAt:null}});
+    const remaining=all.filter(r=>r.hostname!==current.hostname&&hostedCustomDomainView(r).state==="ready").map(r=>r.hostname);
+    const rules=projectDomainRedirects(project.domainRedirects,project.hostedHostname.hostname,remaining,cfg.domain);
+    await tx.buildProject.update({where:{id:project.id},data:{domainRedirects:rules,redirectCustomDomains:false}});
+   }
+  }
   return tx.buildCustomDomain.update({where:{hostname:current.hostname},data:{operationId,operationKind:"remove",operationStatus:"pending",errorCode:null}});
  },{isolationLevel:"Serializable"});
  try{

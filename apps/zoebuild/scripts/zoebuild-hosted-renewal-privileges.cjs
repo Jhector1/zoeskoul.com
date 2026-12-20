@@ -34,11 +34,12 @@ const columns=Object.freeze(Object.fromEntries(Object.entries({
 }).map(([table,names])=>[table,Object.freeze(names.split(' '))])));
 // During the pre-migration handoff, domains are explicitly disabled. No
 // missing-column probes, broad table reads or silent privilege fallback.
-function hostedRenewalColumns(customDomainsEnabled,seoEnabled=false){
- if(typeof customDomainsEnabled!=="boolean"||typeof seoEnabled!=="boolean")throw Error('HOSTED_RENEWAL_DOMAIN_MODE_INVALID');
- if(customDomainsEnabled&&!seoEnabled)return columns;
+function hostedRenewalColumns(customDomainsEnabled,seoEnabled=false,domainRedirectsEnabled=false){
+ if(typeof customDomainsEnabled!=="boolean"||typeof seoEnabled!=="boolean"||typeof domainRedirectsEnabled!=="boolean"||domainRedirectsEnabled&&!customDomainsEnabled)throw Error('HOSTED_RENEWAL_DOMAIN_MODE_INVALID');
+ if(customDomainsEnabled&&!seoEnabled&&!domainRedirectsEnabled)return columns;
  const project=customDomainsEnabled?[...columns.BuildProject]:columns.BuildProject.filter(c=>c!=="primaryCustomHostname"&&c!=="redirectCustomDomains");
  if(seoEnabled)project.push("seoSettings");
+ if(domainRedirectsEnabled)project.push("domainRedirects");
  const result={...columns,BuildProject:Object.freeze(project)};
  if(!customDomainsEnabled)delete result.BuildCustomDomain;
  return Object.freeze(result);
@@ -81,10 +82,10 @@ function verifyHostedRenewalObservation(rows){
  }
  return true;
 }
-async function verifyHostedRenewalPrivileges(db,{customDomainsEnabled=true,seoEnabled=false}={}){
+async function verifyHostedRenewalPrivileges(db,{customDomainsEnabled=true,seoEnabled=false,domainRedirectsEnabled=false}={}){
  const rows=await db.$transaction(async tx=>{
   await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-  return tx.$queryRawUnsafe(SQL,JSON.stringify(hostedRenewalColumns(customDomainsEnabled,seoEnabled)));
+  return tx.$queryRawUnsafe(SQL,JSON.stringify(hostedRenewalColumns(customDomainsEnabled,seoEnabled,domainRedirectsEnabled)));
  },{timeout:15000});
  return verifyHostedRenewalObservation(rows);
 }

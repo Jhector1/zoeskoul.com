@@ -266,7 +266,10 @@ export const executeBuildVerificationMigrationRoute:RequestHandler=async(req,res
   if(!standaloneVerificationMigrationAllowed(scope))return res.status(403).json({ok:false});
   const result=await withZoeBuildBuildSlot(()=>dispatchScopedVerificationMigration(request,scope,{workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`}));
   return res.status(200).json({ok:true,result});
- }catch{ return res.status(409).json({ok:false,code:"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED"}); }
+ }catch(error){
+  const code=error instanceof Error&&error.message==="APP_DATABASE_MIGRATION_COMPLETION_UNCONFIRMED"?"APP_DATABASE_MIGRATION_COMPLETION_UNCONFIRMED":"APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED";
+  return res.status(409).json({ok:false,code});
+ }
 };
 
 /** Separate private service-authenticated development operation. No generic

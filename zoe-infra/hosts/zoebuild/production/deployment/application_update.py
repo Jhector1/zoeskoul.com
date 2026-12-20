@@ -156,7 +156,7 @@ PREPARE_MODULES=STAGE_MODULES+('cutover_coordinator.py','coordinator_peer.py','c
 STAGE_BOOTSTRAP=r'''import base64,hashlib,io,json,os,pathlib,pwd,re,stat,sys,tempfile,zipfile
 role,encoded,pin,manifest_json,release_json,operation,stage_json=sys.argv[1:]
 assert os.geteuid()==0 and role in ('web','infra');os.umask(0o077)
-if operation in ('stage','prepare','bind','retire-ingress'):
+if operation in ('stage','prepare','bind','retire-ingress','stage-hosted-runtime'):
  assert re.fullmatch(r'/tmp/zb-update\.[A-Za-z0-9]{8}/package[.]zip',encoded)
  q=pathlib.Path(encoded);u=pwd.getpwnam('deploy').pw_uid;d=q.parent.lstat()
  assert stat.S_ISDIR(d.st_mode) and d.st_uid==u and not d.st_mode&0o077
@@ -168,20 +168,24 @@ if operation in ('stage','prepare','bind','retire-ingress'):
 else:raise AssertionError('UPDATE_OPERATION_SCOPE')
 assert hashlib.sha256(raw).hexdigest()==pin
 names={'application_update.py','deploy.py','checks.py','catalog.py','activation.py','runner_admission.py'}
-assert operation in ('stage','prepare','bind','retire-ingress')
+assert operation in ('stage','prepare','bind','retire-ingress','stage-hosted-runtime')
 cfg=json.loads(release_json);renewal=cfg.get('runtime_policy',{}).get('hosted_renewal')
 if operation in ('prepare','bind') and (cfg.get('hosting_plan') or renewal):names.add('hosting.tar.gz')
 if operation in ('prepare','bind') and renewal:names.add('renewal-compose.yml')
-if operation in ('prepare','bind','retire-ingress'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
+if operation in ('prepare','bind','retire-ingress','stage-hosted-runtime'):names.update(('cutover_coordinator.py','coordinator_peer.py','cutover_operations.py','hosting_upgrade.py','hosting_static_rollout.py','migration_authority.py','rehearsal.py','pre_migration_recovery.py','application_update_activation.py','renewal_enrollment.py','renewal_control_transition.py','renewal_owner_transition.py','renewal_web_proof.py','renewal_coordinator.py','renewal_gateway_transition.py'))
 with tempfile.TemporaryDirectory(prefix='zb-update-stage-') as temp:
  d=pathlib.Path(temp)
  with zipfile.ZipFile(io.BytesIO(raw)) as z:
+  if operation=='bind' and 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
   assert len(z.namelist())==len(names) and set(z.namelist())==names
   for n in names:(d/n).write_bytes(z.read(n))
  sys.path.insert(0,temp)
  import application_update as app
  if operation=='stage':app.stage_host(role,json.loads(manifest_json),json.loads(release_json),pin)
  elif operation=='prepare':app.prepare_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
+ elif operation=='stage-hosted-runtime':
+  import hosting_upgrade as hosting
+  hosting.stage_static_runtime_host(role,json.loads(manifest_json),cfg,pin,json.loads(stage_json))
  elif operation=='retire-ingress':app.retire_ingress_host(role,json.loads(manifest_json),json.loads(release_json),pin,json.loads(stage_json))
  else:
   import application_update_activation as act
@@ -240,6 +244,42 @@ def validate_migration_inventories(plan,old,new):
     need(bool(old) and sha(canonical(old))==plan['baseline_inventory_sha256'] and sha(canonical(new))==plan['candidate_inventory_sha256'],'UPDATE_MIGRATION_INVENTORY_PIN_MISMATCH')
     need(not (set(old)&set(pending)) and max(old)<min(pending) and new==dict(old,**pending),'UPDATE_MIGRATION_NOT_APPEND_ONLY')
     return plan['pending']
+
+
+DOMAIN_REDIRECT_MIGRATION='20261220130000_zoebuild_domain_redirects'
+DOMAIN_REDIRECT_MIGRATION_SHA='a80e09f93e339d3d876b874f3070e9300f97c652886cb6816faa42d14195c7d5'
+
+
+def domain_redirect_column_sql():
+    return """SELECT count(*) FROM pg_catalog.pg_attribute
+WHERE attrelid=to_regclass('public."BuildProject"') AND attname='domainRedirects'
+AND attnum>0 AND NOT attisdropped AND NOT attnotnull AND NOT atthasdef AND atttypid='jsonb'::regtype"""
+
+
+def domain_redirect_migration_plan(baseline_revision,revision,old,new):
+    """Review exactly the nullable JSONB column; no data backfill or live SQL."""
+    need(isinstance(old,dict) and isinstance(new,dict) and
+         DOMAIN_REDIRECT_MIGRATION not in old and
+         new=={**old,DOMAIN_REDIRECT_MIGRATION:DOMAIN_REDIRECT_MIGRATION_SHA},
+         'DOMAIN_REDIRECT_MIGRATION_INVENTORY_SCOPE')
+    plan=migration_plan({
+        'schema':1,'baseline_revision':baseline_revision,'release':revision,
+        'baseline_inventory_sha256':sha(canonical(old)),
+        'candidate_inventory_sha256':sha(canonical(new)),
+        'pending':[{'name':DOMAIN_REDIRECT_MIGRATION,'sha256':DOMAIN_REDIRECT_MIGRATION_SHA}],
+        'added_columns':{'BuildProject':['domainRedirects']},'created_tables':[],
+        'reference_tables':sorted(['BuildCustomDomain','BuildDeployment','BuildHostedActivation',
+            'BuildHostedHostname','BuildHostedPublicationOperation',
+            'PlatformCapabilityPolicyHead','PlatformCapabilityPolicyRevision']),
+    },revision)
+    validate_migration_inventories(plan,old,new)
+    return plan
+
+
+def git_domain_redirect_migration_plan(root,before,candidate):
+    subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
+    return domain_redirect_migration_plan(before,candidate,git_migration_inventory(root,before),
+                                          git_migration_inventory(root,candidate))
 
 
 def git_migration_inventory(root,revision):
@@ -421,18 +461,24 @@ def retained_bundle_selftest():
     print('RETAINED_HOSTING_BUNDLE_SELF_TEST=PASS (exact archive, normal source packaging, six negative cases; no host access)')
 
 
-def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None,retirement=None):
+def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,migrations=None,policy=None,hosting=None,retirement=None,static_runtime=None,hosted_binding=None):
     import io,zipfile
     cfg=stage_arguments(revision,app,runner,migrations,policy,hosting)
     retiring=retirement is not None
     preparing=stage_pins is not None
     binding=prepare_pins is not None
-    need(sum((preparing,binding,retiring))<=1,'UPDATE_PREPARE_OR_BIND')
+    staging_hosted=static_runtime is not None
+    need(sum((preparing,binding,retiring,staging_hosted))<=1,'UPDATE_PREPARE_OR_BIND')
+    if staging_hosted:
+        import hosting_upgrade as upgrade
+        upgrade.validate_static_stage_request(cfg,static_runtime)
     if retiring:validate_ingress_retirement(cfg,retirement)
     if preparing:validate_stage_pins(cfg,stage_pins)
+    need(hosted_binding is None or binding,'UPDATE_HOSTED_BIND_ONLY')
     if binding:
         import application_update_activation as act
         act.routine_scope(m,cfg,prepare_pins,'0'*64)
+        if hosted_binding is not None:act.routine_hosted_binding_value(cfg,prepare_pins,hosted_binding)
     root=HERE.parents[4]
     subprocess.run(['git','merge-base','--is-ancestor',revision,'HEAD'],cwd=root,check=True)
     # Only deployment-tooling work may differ from the accepted source.
@@ -450,7 +496,7 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         allowed.add(RENEWAL_COMPOSE_SOURCE)
         print('RENEWAL_COMPOSE_SOURCE_DELTA=PASS IMAGE_REBUILD_REQUIRED=NO',flush=True)
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
-    if not (preparing or binding or retiring):
+    if not (preparing or binding or retiring or staging_hosted):
         engine.retention_local(m,'apply',cfg,tuple(role for role,key in (('web','app'),('infra','runner')) if cfg[key]),strict=False)
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
@@ -460,15 +506,20 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
             if renewal is not None and (preparing or binding):
                 import renewal_coordinator
                 data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
-            for name in (PREPARE_MODULES if preparing or binding or retiring else STAGE_MODULES):
+            if hosted_binding is not None:
+                info=zipfile.ZipInfo('hosted-stage-binding.json',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,canonical(hosted_binding))
+            for name in (PREPARE_MODULES if preparing or binding or retiring or staging_hosted else STAGE_MODULES):
                 info=zipfile.ZipInfo(name,date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(info,(HERE/name).read_bytes())
         raw=b.getvalue()
-    phase='retire-ingress' if retiring else 'bind' if binding else 'prepare' if preparing else 'stage'
+    phase='stage-hosted-runtime' if staging_hosted else 'retire-ingress' if retiring else 'bind' if binding else 'prepare' if preparing else 'stage'
+    result_pins={'web':None,'infra':None}
     for role,key in (('infra','runner'),('web','app')):
-        if not preparing and not binding and cfg[key] is None:continue
+        if staging_hosted:
+            if role!='infra':continue
+        elif not preparing and not binding and cfg[key] is None:continue
         def command(source):
-            args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),phase,json.dumps(retirement if retiring else prepare_pins if binding else stage_pins,separators=(',',':')))
+            args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),phase,json.dumps(static_runtime if staging_hosted else retirement if retiring else prepare_pins if binding else stage_pins,separators=(',',':')))
             result='sudo /usr/bin/python3 -I -B -c '+shlex.quote(STAGE_BOOTSTRAP)+' '+' '.join(shlex.quote(x) for x in args)
             need(len(result.encode())<120000,'UPDATE_TRANSPORT_PACKAGE_TOO_LARGE');return result
         print('UPDATE_HOST_BEGIN='+phase+' '+role,flush=True)
@@ -486,6 +537,10 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
                 subprocess.run(['scp',*SSH_OPTIONS,str(package),'deploy@'+m['HOSTS'][role][0]+':'+target],check=True,stdin=subprocess.DEVNULL,timeout=300)
                 print('UPDATE_REMOTE_CHECKS='+role+' (sudo authentication may be required)',flush=True)
                 markers=engine.ssh(m,role,command(target))
+                if staging_hosted:
+                    need(isinstance(markers,dict) and markers.get('UPDATE_HOSTED_STAGE_ROLE')=='infra' and all(HEX.fullmatch(markers.get(k,'')) for k in ('UPDATE_HOSTED_STAGE_SHA256','UPDATE_HOSTED_PLAN_SHA256')),'UPDATE_HOSTED_STAGE_RECEIPT_MISSING')
+                    return {'receipt_sha256':markers['UPDATE_HOSTED_STAGE_SHA256'],'plan_sha256':markers['UPDATE_HOSTED_PLAN_SHA256'],'tool_sha256':sha(raw)}
+                if hosted_binding is not None:need(isinstance(markers,dict) and markers.get('ROUTINE_BIND_ROLE')==role,'UPDATE_HOSTED_BIND_CONFIRMATION:'+role)
                 if retiring:
                     need(isinstance(markers,dict) and markers.get('INGRESS_RETIREMENT')=='PASS' and HEX.fullmatch(markers.get('INGRESS_RETIREMENT_SHA256','')),'INGRESS_RETIREMENT_OUTCOME_REVIEW_REQUIRED')
                     engine.save_update_receipt('ingress-retirement','web',cfg,sha(raw),markers['INGRESS_RETIREMENT_SHA256'],None)
@@ -493,15 +548,17 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
                     prefix='UPDATE_PREPARE' if preparing else 'UPDATE_STAGE'
                     need(isinstance(markers,dict) and markers.get(prefix+'_ROLE')==role and HEX.fullmatch(markers.get(prefix+'_SHA256','')),'UPDATE_REMOTE_RECEIPT_MISSING:'+role)
                     engine.save_update_receipt(phase,role,cfg,sha(raw),markers[prefix+'_SHA256'],stage_pins)
+                    result_pins[role]=markers[prefix+'_SHA256']
             finally:
                 with contextlib.suppress(Exception):engine.ssh(m,role,'rm -f -- '+shlex.quote(target)+'; rmdir -- '+shlex.quote(remote),False)
     if retiring:
         print('INGRESS_RETIREMENT_COMPLETE=PASS HISTORICAL_OUTCOME=UNKNOWN NO_PLATFORM_UPGRADE=YES',flush=True);return
     if binding:
         act.routine_peer_local(engine,m,cfg,prepare_pins,sha(raw),'bind')
-        engine.save_update_receipt('bind','both',cfg,sha(raw),sha(raw),prepare_pins);return
+        engine.save_update_receipt('bind','both',cfg,sha(raw),sha(raw),prepare_pins);return {'pins':prepare_pins,'tool_sha256':sha(raw)}
     print('UPDATE_PREPARATION_COMPLETE=PASS' if preparing else 'UPDATE_STAGING_COMPLETE=PASS')
     print('ACTIVATION_AUTHORIZED=NO')
+    return {'pins':result_pins,'tool_sha256':sha(raw)}
 
 def verify_executor_socket(user):
     import stat
@@ -1367,13 +1424,15 @@ def prepare_selftest():
     def git(args,**kw):return rev if args[1]=='rev-parse' else ''
     calls=[];transport.ssh.side_effect=ssh
     with patch('subprocess.check_output',side_effect=git),patch('subprocess.run') as run,contextlib.redirect_stdout(io.StringIO()):
-        stage_local(transport,m,rev,app,runner,{'web':'1'*64,'infra':'2'*64})
+        result=stage_local(transport,m,rev,app,runner,{'web':'1'*64,'infra':'2'*64})
+        assert result['pins']=={'web':'a'*64,'infra':'a'*64} and HEX.fullmatch(result['tool_sha256'])
         copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==2 and all('StrictHostKeyChecking=yes' in x for x in copies)
         assert transport.save_update_receipt.call_count==2
         assert len(calls)==6 and [r for r,cmd,tty in calls if tty]==['infra','web'] and all(len(cmd.encode())<120000 for _,cmd,_ in calls)
         assert all('/tmp/zb-update.ABCDEFGH/package.zip' in cmd for _,cmd,tty in calls if tty)
         calls.clear();run.reset_mock();transport.save_update_receipt.reset_mock()
-        stage_local(transport,m,rev,app,None)
+        result=stage_local(transport,m,rev,app,None)
+        assert result['pins']=={'web':'b'*64,'infra':None} and HEX.fullmatch(result['tool_sha256'])
         copies=[x.args[0] for x in run.call_args_list if x.args[0][0]=='scp'];assert len(copies)==1 and 'StrictHostKeyChecking=yes' in copies[0]
         assert transport.save_update_receipt.call_count==1
         assert len(calls)==3 and [r for r,cmd,tty in calls if tty]==['web']

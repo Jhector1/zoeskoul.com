@@ -48,6 +48,11 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
  const debugRuntime=input.action==="runtime-debug-resolve"||input.action==="runtime-debug-authorize"||input.action==="runtime-debug-close";
  const runtime=debugRuntime||input.action==="runtime-resolve"||input.action==="runtime-authorize"||input.action==="runtime-complete"||input.action==="runtime-reject"||input.action==="runtime-relay-failure";
  const runtimeEnabled=()=>standaloneVerificationDatabaseAllowed(input,env);
+ // Fixed stage vocabulary only. Do not log credentials, SQL, user data,
+ // source, exception strings or connection details. Only complete is traced.
+ const completionStarted=performance.now();
+ let completionStage:"authority-binding"|"copy-preservation"|"history-and-privileges"|"journal-confirmed"="authority-binding";
+ let completionOutcome:"unconfirmed"|"completed"="unconfirmed";
  try{
   const admin=configuredStandaloneDatabaseAdmin(env),secret=env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET!;
   const awaitPublicationPlan=async(scope:VerificationDatabaseScope)=>(await import("./hostedPublicationDatabasePlan")).readHostedPublicationDatabasePlan(prisma,scope);
@@ -121,12 +126,16 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
   if(input.action==="complete"){
    const authorize=async()=>{const current=await readBinding();return !!current&&current.publication===initial.publication&&equal(current.fingerprint,initial.fingerprint)&&isDeepStrictEqual(current.copyPlan,initial.copyPlan);};
    if(initial.copyPlan){
+    completionStage="copy-preservation";
     const run=await readVerificationMigrationRun(prisma,runScope,"running");
     if(!run||!isDeepStrictEqual(run.history,initial.copyPlan.target))return null;
     const {assertCopiedMigrationPreserved}=await import("./standaloneExistingDataVerification");
     await assertCopiedMigrationPreserved({client:prisma,scope:initial.scope,resourceId:initial.resourceId,allocationId:initial.allocationId,admin,plan:initial.copyPlan,env,authorize});
    }
+   completionStage="history-and-privileges";
    await completeVerificationMigration(prisma,runScope,admin,initial.database,initial.allocationId,authorize);
+   completionStage="journal-confirmed";
+   completionOutcome="completed";
    return {ok:true as const};
   }
   if(input.action==="authorize")return equal(input.bindingFingerprint,initial.fingerprint)&&await readVerificationMigrationRun(prisma,runScope,"running")?{ok:true as const}:null;
@@ -196,4 +205,7 @@ export async function resolveStandaloneVerificationDatabaseAuthority(value:unkno
   const credentialRequest={scope:initial.scope,fence:admin.fence,resourceId:initial.resourceId,authorize};
   return runtime?await resolver.withRuntimeCredential(credentialRequest,consume):await resolver.withMigrationCredential(credentialRequest,consume);
  }catch{return null;}
+ finally{
+  if(input.action==="complete")console.info("[ZOE-DB-MIGRATION-COMPLETION] "+JSON.stringify({projectId:input.projectId,attemptId:input.attemptId,stage:completionStage,outcome:completionOutcome,elapsedMs:Math.round(performance.now()-completionStarted)}));
+ }
 }

@@ -324,8 +324,8 @@ class ProductionGateway(unittest.TestCase):
         with gateway.Gateway(('127.0.0.1',0),{},fetch=lambda *_:None,lookup=self.routes.lookup,guard=self.routes.guard,application_http=True,public_domain=self.domain,request_host_parser=self.routes.resolve_request) as server:
             thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             try:
-                self.assertEqual(req(server,'customer.com'),(308,'https://www.customer.com'+path,'private, no-store'))
-                self.assertEqual(req(server,'customer.com','HEAD')[0],308)
+                self.assertEqual(req(server,'customer.com'),(307,'https://www.customer.com'+path,'private, no-store'))
+                self.assertEqual(req(server,'customer.com','HEAD')[0],307)
                 self.assertEqual(req(server,'customer.com','POST')[0],404)
                 self.assertEqual(req(server,'customer.com',signed=False)[0],404)
                 self.assertEqual(req(server,'other.customer.com')[0],404)
@@ -333,13 +333,57 @@ class ProductionGateway(unittest.TestCase):
                 self.assertEqual(req(server,'www.customer.com')[0],404)
                 newer={**self.grant,'redirectCustomHostname':'customer.com','issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
                 grants.install(self.root,self.entry,newer)
-                self.assertEqual(req(server,'www.customer.com')[:2],(308,'https://customer.com'+path))
+                self.assertEqual(req(server,'www.customer.com')[:2],(307,'https://customer.com'+path))
                 newer={**newer,'issuedAtMs':self.now+2,'expiresAtMs':self.now+10002};del newer['redirectCustomHostname']
                 grants.install(self.root,self.entry,newer)
                 self.assertEqual(req(server,'www.customer.com')[0],404)
                 (self.root/'runtime-grants'/'route.json').unlink()
                 self.assertEqual(req(server,'www.customer.com')[0],404)
             finally:server.shutdown();thread.join(2)
+
+    def test_independent_external_and_platform_redirects(self):
+        self.commit();self.routes.edge_key=b'b'*64
+        self.grant['customHostnames']=['customer.com','www.customer.com']
+        self.grant['domainRedirects']=[[self.host,'customer.com','project'],['www.customer.com','external.com','external']]
+        grants.install(self.root,self.entry,self.grant)
+        path='/account?secret=abc';origin='publish-origin.'+self.domain
+        def signed(public,method='GET',extra=None):
+            stamp=str(int(time.time()));h=Message()
+            for k,v in {'Host':origin,prod.EDGE_HOST:public,prod.EDGE_TIME:stamp,prod.EDGE_PROOF:hmac.new(self.routes.edge_key,prod.edge_message(origin,public,method,path,stamp,False),hashlib.sha256).hexdigest(),**(extra or {})}.items():h[k]=v
+            return self.routes.resolve_request([origin],h,method,path)
+        self.assertEqual(signed('alpha.fixture.app').location,'https://customer.com'+path)
+        self.assertEqual(signed('www.customer.com').location,'https://external.com/')
+        self.assertEqual(signed('www.customer.com','HEAD').location,'https://external.com/')
+        self.assertIsNone(signed('www.customer.com','POST'))
+        self.assertIsNone(signed('www.customer.com',extra={'Content-Length':'1'}))
+        self.assertIsNone(signed('www.customer.com',extra={'Authorization':'Bearer fixture'}))
+        self.assertIsNone(signed('www.customer.com',extra={'X-CSRF-Token':'fixture'}))
+        self.assertEqual(signed('customer.com'),(self.host,'https://customer.com'))
+        newer={**self.grant,'domainRedirects':[['customer.com',self.host,'project']],'issuedAtMs':self.now+1,'expiresAtMs':self.now+10001}
+        grants.install(self.root,self.entry,newer)
+        self.assertEqual(signed('customer.com').location,'https://alpha.fixture.app'+path)
+        self.assertEqual(signed('alpha.fixture.app'),(self.host,None))
+        (self.root/'runtime-grants'/'route.json').unlink()
+        self.assertIsNone(signed('customer.com'))
+
+    def test_independent_redirect_policy_rejects_invalid_grants(self):
+        self.commit();self.grant['customHostnames']=['customer.com','www.customer.com']
+        for rows in (
+            [['foreign.com','external.com','external']],
+            [['customer.com','customer.com','project']],
+            [['customer.com','www.customer.com','project'],['www.customer.com','customer.com','project']],
+            [['customer.com','www.customer.com','project'],['www.customer.com','external.com','external']],
+            [['customer.com','external.com','project']],
+            [['customer.com','www.customer.com','external']],
+            [['customer.com','127.0.0.1','external']],
+            [['customer.com','other.zoebuild.site','external']],
+            [['customer.com','evil.com/path','external']],
+            [['customer.com','evil.com\n','external']],
+        ):
+            with self.subTest(rows=rows),self.assertRaises((RuntimeError,ValueError)):
+                grants.install(self.root,self.entry,{**self.grant,'domainRedirects':rows})
+        with self.assertRaises((RuntimeError,ValueError)):
+            grants.install(self.root,self.entry,{**self.grant,'redirectCustomHostname':'customer.com','domainRedirects':[]})
 
     def test_invalid_pair_and_redirect_grant_rejected(self):
         self.commit()

@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {canConnectDomain,displayDomainStatus,domainCommandBody,domainStatus,getCounterpart,getDomainRecords,type CustomDomainView} from "./customDomainPresentation";
+import {canConnectDomain,displayDomainStatus,domainCommandBody,domainStatus,getCounterpart,getDomainRecords,platformDomainPresentation,type CustomDomainView} from "./customDomainPresentation";
 
 const hostname="example.com";
 function domain(overrides:Partial<CustomDomainView>={}):CustomDomainView {
@@ -45,5 +45,23 @@ describe("custom domain presentation",()=>{
     expect(domainCommandBody("remove",{...values,target:hostname})).toEqual({action:"remove",hostname});
     expect(domainCommandBody("reconcile",values)).toEqual({action:"reconcile"});
     expect(domainCommandBody("configure",values)).toEqual({action:"configure",hostname:"www.example.com",redirectEnabled:false});
+  });
+});
+
+
+describe("ZoeBuild platform address",()=>{
+  const hostname="new-project.zoebuild.site",url="https://"+hostname+"/";
+  it("shows a committed platform hostname independently of custom domains",()=>{
+    expect(platformDomainPresentation({publicHosting:true,publicHostname:hostname,active:{publicUrl:url,fenced:true}})).toEqual({hostname,active:true,url});
+  });
+  it("keeps unpublished reservations non-clickable",()=>{
+    expect(platformDomainPresentation({publicHosting:true,publicHostname:hostname,active:null})).toEqual({hostname,active:false,url:null});
+  });
+  it("does not treat private, foreign, mismatched or uncommitted addresses as active",()=>{
+    expect(platformDomainPresentation({publicHosting:false,publicHostname:hostname})).toBeNull();
+    expect(platformDomainPresentation({publicHosting:true,publicHostname:"app.sites.zoebuild.test"})).toBeNull();
+    expect(platformDomainPresentation({publicHosting:true,publicHostname:"example.com"})).toBeNull();
+    expect(platformDomainPresentation({publicHosting:true,publicHostname:hostname,active:{publicUrl:"https://example.com/",fenced:true}})?.active).toBe(false);
+    expect(platformDomainPresentation({publicHosting:true,publicHostname:hostname,active:{publicUrl:url}})?.active).toBe(false);
   });
 });

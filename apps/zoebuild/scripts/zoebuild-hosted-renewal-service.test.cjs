@@ -4,6 +4,9 @@ const {assertRenewalServiceEnvironment,startHostedRenewalService,checkRenewalObs
 const env={NODE_ENV:'production',ZOEBUILD_HOSTED_RENEWAL_SERVICE:'1',ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID:'123',ZOEBUILD_APP_DB_SYSTEM_ID:'456',ZOEBUILD_CUSTOM_DOMAINS_ENABLED:'0',DATABASE_URL:'fixture'};
 test('renewal environment refuses shared app credentials and mismatched cluster identity',()=>{
  a.doesNotThrow(()=>assertRenewalServiceEnvironment(env));
+ a.doesNotThrow(()=>assertRenewalServiceEnvironment({...env,ZOEBUILD_CUSTOM_DOMAINS_ENABLED:'1',ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED:'1'}));
+ a.throws(()=>assertRenewalServiceEnvironment({...env,ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED:'1'}));
+ a.throws(()=>assertRenewalServiceEnvironment({...env,ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED:'true'}));
  for(const key of ['OPENAI_API_KEY','LEARNOIR_STRIPE_SECRET_KEY','STRIPE_SECRET_KEY','UPSTASH_REDIS_REST_TOKEN','APP_DATABASE_URL','ZOEBUILD_APP_DB_ADMIN_URL','ZOEBUILD_GENERATION_WORKER_PROCESS','ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS','PGOPTIONS','NODE_OPTIONS'])a.throws(()=>assertRenewalServiceEnvironment({...env,[key]:'fixture'}));
  for(const delta of [{NODE_ENV:'development'},{ZOEBUILD_HOSTED_RENEWAL_SERVICE:'0'},{ZOEBUILD_APP_DB_SYSTEM_ID:'123'},{ZOEBUILD_APP_DB_SYSTEM_ID:undefined},{ZOEBUILD_CUSTOM_DOMAINS_ENABLED:undefined}])a.throws(()=>assertRenewalServiceEnvironment({...env,...delta}));
 });

@@ -11,18 +11,20 @@ export function hostedRouteCoverage(grants:readonly HostedProductionRouteGrant[]
   const domains=[...g.customHostnames].sort();
   const redirect=g.redirectCustomHostname??null;
   if(domains.length>2||new Set(domains).size!==domains.length||redirect!==null&&(domains.length!==2||!domains.includes(redirect)))throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
+  const extended=(base:readonly unknown[])=>g.domainRedirects===undefined?base:[...base,["domain-redirects-v1",g.domainRedirects]];
+  if(g.domainRedirects!==undefined&&redirect!==null)throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
   if(g.socialImagePath!==undefined){
    if(typeof g.socialImagePath!=="string"||g.socialImagePath.length>512||g.socialImagePath.includes("..")||!/^\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif)$(?![\s\S])/i.test(g.socialImagePath)||g.showZoeBuildBranding!==undefined&&typeof g.showZoeBuildBranding!=="boolean")throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
-   return [...row,domains,redirect,g.showZoeBuildBranding??null,["seo-image-v1",g.socialImagePath]] as const;
+   return extended([...row,domains,redirect,g.showZoeBuildBranding??null,["seo-image-v1",g.socialImagePath]]);
   }
   if(g.showZoeBuildBranding!==undefined){
    if(typeof g.showZoeBuildBranding!=="boolean")throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
-   return [...row,domains,redirect,g.showZoeBuildBranding] as const;
+   return extended([...row,domains,redirect,g.showZoeBuildBranding]);
   }
-  return domains.length?[...row,domains,redirect] as const:row;
+  return extended(domains.length?[...row,domains,redirect]:row);
  });
  if(rows.length>16||new Set(rows.map(r=>r[0])).size!==rows.length||rows.some(r=>r.slice(0,10).some(v=>v===undefined||v===null)))throw Error("HOSTED_ROUTE_COVERAGE_INVALID");
- rows.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+ rows.sort((a,b)=>String(a[0])<String(b[0])?-1:String(a[0])>String(b[0])?1:0);
  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 

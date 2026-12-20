@@ -307,3 +307,13 @@
   .iconButton, .hostnameRow .iconButton { inline-size: 40px; }
   .dnsToggle { min-block-size: 40px; }
 }
+
+/* Same routing row for reserved-platform and customer-domain cards. */
+.domainRouting { border-top: 1px solid var(--zb-border); padding: 7px 10px; min-inline-size: 0; }
+.routingSummary { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; }
+.routingSummary > span { min-inline-size:0; overflow-wrap:anywhere; }
+.redirectDestination { color:var(--zb-muted); }
+.redirectForm { display:grid; gap:8px; margin-block-start:8px; }
+.redirectForm label { display:grid; gap:4px; font-size:12px; }
+.redirectForm input,.redirectForm select { box-sizing:border-box; width:100%; min-width:0; border:1px solid var(--zb-border); background:var(--zb-surface); color:var(--zb-text); border-radius:6px; padding:7px 9px; font:inherit; }
+.root .redirectForm p { margin:0; font-size:11px; line-height:1.5; color:var(--zb-muted); }

@@ -122,7 +122,15 @@ export class DatabaseRuntimeAuthorizationDenied extends Error {
 async function requestPrivateDatabaseAuthority(actorKey:string, input:DatabaseRuntimeRequest|DatabaseRuntimeRebindRequest|DatabaseVerificationRequest|DatabaseDevelopmentMigrationRequest, operation:"databaseRuntime"|"databaseVerification"|"databaseDevelopmentMigration", options:AuthorityOptions) {
   const connection=authorityConnection(actorKey,options);
   try {
-    const response=await postPrivateAuthority(connection,{[operation]:{...input,actorKey}},AbortSignal.timeout((operation==="databaseDevelopmentMigration"&&(input.action==="trusted-apply"||input.action==="admit"))?15*60_000:(input.action==="authorize"||input.action==="runtime-authorize"||input.action==="runtime-debug-authorize")?1500:(input.action==="runtime-complete"||input.action==="runtime-reject"||input.action==="runtime-relay-failure"||input.action==="runtime-debug-close"||(operation==="databaseDevelopmentMigration"&&input.action==="complete"))?45_000:10_000),options);
+    // Verification completion is not a cheap authorization poll: it verifies
+    // the recovery archive, copied data, migration history and runtime ACLs.
+    // Keep one bounded request (never retry an ambiguous completion or DDL).
+    const verificationCompletion=operation==="databaseVerification"&&input.action==="complete";
+    const timeoutMs=verificationCompletion?120_000:
+      (operation==="databaseDevelopmentMigration"&&(input.action==="trusted-apply"||input.action==="admit"))?15*60_000:
+      (input.action==="authorize"||input.action==="runtime-authorize"||input.action==="runtime-debug-authorize")?1500:
+      (input.action==="runtime-complete"||input.action==="runtime-reject"||input.action==="runtime-relay-failure"||input.action==="runtime-debug-close"||(operation==="databaseDevelopmentMigration"&&input.action==="complete"))?45_000:10_000;
+    const response=await postPrivateAuthority(connection,{[operation]:{...input,actorKey}},AbortSignal.timeout(timeoutMs),options);
     const possibleDenial=operation==="databaseRuntime"&&input.action==="authorize"&&response.status===409;
     const value=await readPrivateAuthorityJson(response,150_000,possibleDenial);
     if(possibleDenial){

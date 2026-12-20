@@ -4,8 +4,9 @@ export type CustomDomainView = {
   errorCode:string|null;updatedAt:string;removalPending:boolean;
   dns:{cname:CustomDomainDnsRecord;ownership:CustomDomainDnsRecord|null;certificateValidation:CustomDomainDnsRecord[]};
 };
-export type CustomDomainSettingsView = {domains:CustomDomainView[];primaryHostname:string|null;preferredHostname:string|null;redirectEnabled:boolean};
-export type DomainAction = "connect"|"remove"|"reconcile"|"configure";
+export type DomainRedirectView={source:string;destination:string;kind:"project"|"external"};
+export type CustomDomainSettingsView = {domains:CustomDomainView[];primaryHostname:string|null;preferredHostname:string|null;redirectEnabled:boolean;redirects?:DomainRedirectView[]};
+export type DomainAction = "connect"|"remove"|"reconcile"|"configure"|"redirect";
 
 export function domainStatus(domain:CustomDomainView):{label:string;tone:"success"|"pending"|"error";canVisit:boolean} {
   if(domain.removalPending)return {label:"Removal pending",tone:"pending",canVisit:false};
@@ -34,11 +35,23 @@ export function canConnectDomain(hostname:string,domains:readonly CustomDomainVi
   return !busy&&available&&allowed&&domains.length<2&&!!normalized&&(!counterpart||normalized===counterpart);
 }
 
-export function domainCommandBody(action:DomainAction,values:{hostname:string;target?:string;selected:string;redirect:boolean}) {
+export function domainCommandBody(action:DomainAction,values:{hostname:string;target?:string;selected:string;redirect:boolean;destination?:string|null}) {
   switch(action){
     case "connect":return {action,hostname:values.target??values.hostname.trim().toLowerCase()};
     case "remove":return {action,hostname:values.target};
     case "configure":return {action,hostname:values.selected,redirectEnabled:values.redirect};
+    case "redirect":return {action,hostname:values.target,destination:values.destination??null};
     case "reconcile":return {action};
   }
+}
+
+// The management history is the authority for a platform address. A reservation
+// is not a committed deployment, and an arbitrary public URL must never turn
+// into an active ZoeBuild domain row.
+export function platformDomainPresentation(history:{publicHosting?:boolean;publicHostname?:string|null;active?:{publicUrl:string;fenced?:true}|null}|null|undefined){
+  const hostname=history?.publicHostname;
+  if(history?.publicHosting!==true||typeof hostname!=="string"||!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.zoebuild\.site$/.test(hostname))return null;
+  const url="https://"+hostname+"/";
+  const active=history.active?.fenced===true&&history.active.publicUrl===url;
+  return {hostname,active,url:active?url:null};
 }

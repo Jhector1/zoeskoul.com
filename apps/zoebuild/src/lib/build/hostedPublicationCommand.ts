@@ -66,7 +66,15 @@ class PublicationBuildEvidenceError extends Error {
 }
 function buildFailureCode(error:unknown){
  if(error instanceof PublicationBuildEvidenceError)return buildPrefix+error.reason;
- if(error instanceof Error&&error.message==="APP_DATABASE_PUBLICATION_RECONCILIATION_REQUIRED")return buildPrefix+"DATABASE_RECONCILIATION_REQUIRED";
+ const databaseCodes={
+  APP_DATABASE_PUBLICATION_RECONCILIATION_REQUIRED:"DATABASE_RECONCILIATION_REQUIRED",
+  APP_DATABASE_MIGRATION_RECONCILIATION_REQUIRED:"DATABASE_MIGRATION_RECONCILIATION_REQUIRED",
+  APP_DATABASE_MIGRATION_COMPLETION_UNCONFIRMED:"DATABASE_MIGRATION_COMPLETION_UNCONFIRMED",
+  APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED:"DATABASE_RUNTIME_RECONCILIATION_REQUIRED",
+  APP_DATABASE_VERIFICATION_DISPATCH_DENIED:"DATABASE_VERIFICATION_DISPATCH_DENIED",
+ } as const;
+ const databaseCode=Object.keys(databaseCodes).find(code=>(error instanceof Error&&error.message===code)||(error&&typeof error==="object"&&"code" in error&&error.code===code)) as keyof typeof databaseCodes|undefined;
+ if(databaseCode)return buildPrefix+databaseCodes[databaseCode];
  if(error&&typeof error==="object"&&"buildDiagnostic" in error){
   const d=error.buildDiagnostic;
   if(d&&typeof d==="object"&&"stage" in d&&"category" in d){

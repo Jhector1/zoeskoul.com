@@ -45,6 +45,7 @@ PINS={
  '20261216150000_zoebuild_native_seo_settings':'3a2fccded8d4d230a83974ccc86875dda940686d59d4db88fc9ebceb5c73abb2',
  '20261218110000_reviewed_legacy_subscription_history':'4d5f976af8218ef0132c2a9eea4d191371ec9d775e4483c067dfbe471914d359',
  '20261218233000_product_billing_identity':'13179eae627ccdec3d7814422867f3aeefcc64f48c4baf52b6a7c365022e7180',
+ '20261220130000_zoebuild_domain_redirects':'a80e09f93e339d3d876b874f3070e9300f97c652886cb6816faa42d14195c7d5',
 }
 PURGE_REFERENCES=('CodeProjectRevision','BuildManagedBinaryRevision','ZoeBuildChatMessage','ZoeBuildChatLineage','ZoeBuildAgentCheckpoint','BuildRun','BuildArtifact','BuildArtifactFile','BuildDeployment','BuildHostedPublicationOperation','BuildResource','BuildShopifyMutationReceipt','BuildManagedBinaryUploadIntent','BuildMediaVariant','BuildMediaOptimizationAttempt','BuildMediaGenerationJob','ZoeBuildCandidateCommerceGrant')
 COMMERCIAL={'schemaVersion':1,'freeMonthlyCredits':'30','paidOffers':{
@@ -91,6 +92,7 @@ def plan_for(old,new,baseline,release):
         elif stamp=='20261218233000':
             created.update(('PlatformBillingIdentity','PlatformProductCheckoutReservation'));refs.add('User')
             preserve.update(('Subscription','StripeEvent','PlatformBuilderPeriodPayment','PlatformBuilderCatalogPriceBinding','AiCreditWallet','AiCreditLot','AiCreditLedgerEntry','PlatformResourceAccount','PlatformResourceGrant'))
+        elif stamp=='20261220130000':added['BuildProject'].add('domainRedirects')
         else:raise RuntimeError('V1_PLAN_METADATA_MISSING')
     # A table created in this same migration tail has no pre-existing rows or
     # columns. Its final shape is supplied by the pinned SQL, and verified as
@@ -263,13 +265,17 @@ def selftest():
     billing_names=[n for n in names if n.startswith('20261218')]
     assert len(billing_names)==2
     for n in billing_names:assert sha256((migration_root/n/'migration.sql').read_bytes()).hexdigest()==PINS[n]
-    billing=plan_for(new16,new,'a'*40,'b'*40)
+    billing_new={n:h for n,h in new.items() if n<=billing_names[-1]}
+    billing=plan_for(new16,billing_new,'a'*40,'b'*40)
     assert billing['created_tables']==['PlatformBillingIdentity','PlatformProductCheckoutReservation','PlatformSubscriptionHistoryReview']
     assert billing['reference_tables']==['Subscription','User']
     assert 'AiCreditLedgerEntry' in billing['preserve_tables']
-    identity_only=plan_for(dict(new16,**{billing_names[0]:PINS[billing_names[0]]}),new,'a'*40,'b'*40)
+    identity_only=plan_for(dict(new16,**{billing_names[0]:PINS[billing_names[0]]}),billing_new,'a'*40,'b'*40)
     assert identity_only['created_tables']==['PlatformBillingIdentity','PlatformProductCheckoutReservation']
     assert identity_only['reference_tables']==['User']
+    redirect='20261220130000_zoebuild_domain_redirects'
+    assert sha256((migration_root/redirect/'migration.sql').read_bytes()).hexdigest()==PINS[redirect]
+    assert plan_for(billing_new,new,'a'*40,'b'*40)['added_columns']=={'BuildProject':['domainRedirects']}
     # Execute the remote source locally using an isolated mocked Docker/SQL
     # interface; verify that returned evidence excludes the raw ledger rows.
     source=REMOTE+'\n'+inspect.getsource(a.ledger_compare);g={};exec(compile(source,'v1-read-only-remote','exec'),g)
@@ -297,4 +303,4 @@ def selftest():
         reject(lambda:main(engine,cli+['--status-only','--output','never-created.json']))
         reject(lambda:main(engine,cli))
         assert review.call_count==1
-    print('V1_RELEASE_PLAN_SELF_TEST=PASS (20 migration suffixes, no-change, typed defaults, exact pins, status-only scope and mocked live ledger; no host access)',flush=True)
+    print(f'V1_RELEASE_PLAN_SELF_TEST=PASS ({len(PINS)} migration suffixes, no-change, typed defaults, exact pins, status-only scope and mocked live ledger; no host access)',flush=True)

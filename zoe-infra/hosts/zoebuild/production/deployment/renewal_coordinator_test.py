@@ -514,6 +514,30 @@ class Coordinator(unittest.TestCase):
             self.assertEqual(r.refresh_preflight({},cfg,{'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'},{},'123'),(before,after))
             dispatch.assert_called_once_with(readonly,timeout=45);projection.assert_not_called()
 
+    def test_domain_redirect_acl_requires_only_the_reviewed_nullable_column(self):
+        import copy,json,subprocess
+        import application_update as app
+        e=r.enrollment
+        script=Path(__file__).resolve().parents[5]/'apps/zoebuild/scripts/zoebuild-hosted-renewal-privileges.cjs'
+        code="const m=require(process.argv[1]);console.log(JSON.stringify([false,true].map(mode=>({columns:m.hostedRenewalColumns(true,false,mode),sql:m.SQL,flags:m.flags}))))"
+        before,after=json.loads(subprocess.check_output(['node','-e',code,str(script)]))
+        self.assertEqual(e.domain_redirect_contract_delta(before,after),{'BuildProject':['domainRedirects']})
+        read=e.domain_redirect_acl_sql(before,after,'123')
+        self.assertIn('BEGIN READ ONLY;',read);self.assertIn('ROLLBACK;',read)
+        self.assertNotIn('GRANT SELECT',read);self.assertNotIn('COMMIT;',read)
+        sql=e.domain_redirect_acl_sql(before,after,'123',commit=True)
+        self.assertEqual(sql.count('GRANT SELECT ('),1)
+        self.assertIn('GRANT SELECT ("domainRedirects") ON TABLE public."BuildProject" TO zoebuild_hosted_renewal;',sql)
+        self.assertIn(app.DOMAIN_REDIRECT_MIGRATION_SHA,sql)
+        self.assertIn("atttypid='jsonb'::regtype",sql)
+        self.assertIn('NOT attnotnull AND NOT atthasdef',sql)
+        self.assertIn('COMMIT;',sql)
+        bad=copy.deepcopy(after);bad['columns']['BuildProject'].append('seoSettings')
+        with self.assertRaises(RuntimeError):e.domain_redirect_contract_delta(before,bad)
+        bad=copy.deepcopy(after);bad['columns']['Subscription'].append('customerSecret')
+        with self.assertRaisesRegex(RuntimeError,'CONTRACT_DELTA'):e.domain_redirect_contract_delta(before,bad)
+        with self.assertRaises(RuntimeError):e.domain_redirect_contract_delta(after,after)
+
     def test_billing_refresh_journal_requires_complete_ordered_handoff(self):
         import application_update_activation as a
         names=['renewal-refresh-acl-preflight-proved','renewal-refresh-stop-intent','renewal-refresh-predecessor-stopped','renewal-refresh-billing-acl-intent','renewal-refresh-billing-acl-committed','renewal-refresh-projection-proved','renewal-refresh-remove-intent','renewal-refresh-standby-proved','renewal-handoff-proved']

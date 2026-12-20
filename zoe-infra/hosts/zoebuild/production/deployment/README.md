@@ -2015,3 +2015,192 @@ This mode does not perform stage/prepare/bind, open production admission,
 change Cloudflare or database state, or request production activation.
 The existing coordinator must prove the occupied runtime rollout and
 production component identities before automatic activation is enabled.
+
+### Automatic release preflight (read-only)
+
+After a successful build, run `deploy.sh release-preflight` without copying
+a revision, workflow ID or image digest. This selects the **exact current
+remote main** receipt, rejects a dirty application checkout and re-proves
+the completed GitHub workflow plus immutable registry image references.
+It then uses the existing strict deployment SSH transport to compare the
+live Web application baseline before and after Infra hosting/resource
+observation. Migration inventory changes are computed from the observed
+deployed revision and candidate source; this is not a database ledger proof.
+
+The Git-private receipt `<revision>.preflight.json` records the observed
+identities and remaining activation blockers. It does not confer any remote
+authorization. The occupied hosting runtime, migration review (if needed),
+and canonical preparation/binding remain distinct requirements. No image is
+pulled or pruned, no service is restarted, no DNS is changed, and no database
+migration is applied. An SSH failure or ambiguous identity stops the command.
+
+For subsequent releases, `deploy.sh release-build --auto --preflight`
+runs the same observation after the immutable build succeeds, through the
+same canonical entrypoint. On the already built candidate, run only
+`release-preflight`; no rebuild or push is necessary.
+
+### Automatic retained application preparation
+
+After the immutable application + hosted-runtime build, run
+`deploy.sh release-prepare`. It revalidates the existing release-build
+receipt and live preflight; no SHA, image, stage pin or runtime policy is
+entered manually. This command is deliberately limited to the current
+paired custom-domain, occupied static-hosting rollout and an app-only
+platform component update with no migration-source changes.
+
+The prior successful routine is discovered on Web by exact live
+application container identities, and independently confirmed against the
+same Infra opened journal. Its root-owned binding, manifest, package digest,
+and retained controller archive are checked. Only non-secret policy and
+the verified historical source archive are recovered; the existing
+canonical host credential and Compose checks remain responsible for
+secrets. Retain the already-enrolled signer, Runner, shared Web and
+independent paired renewal service instead of repeating earlier
+one-time operations. Use the established stage/prepare functions,
+including Cloudflare Pages canary checks, local receipt persistence, exact
+schema/ledger guards and safe image retention.
+
+The Git-private `<revision>.preparation.json` keeps the stage and prepare
+pins with an explicit intent before each host operation. A confirmed stage
+can resume into preparation, but an uncertain stage or preparation must
+be reconciled against the remote journal; it is never blindly replayed.
+This phase may pull candidate application images and permit the existing
+safe retention procedure to prune eligible unused images. It does not
+replace running services, apply migrations, bind coordinator credentials
+or activate the release. The hosted runtime still requires its own
+coordinated image transition and route/rollback proof.
+
+### Automatic occupied static-runtime staging
+
+For the already-built application + hosted-runtime candidate, run
+`deploy.sh release-stage-hosted`. It discovers the current main build,
+revalidates live preflight and resumes the canonical application preparation.
+No release hash, image digest, remote receipt pin or host selection is manual.
+For a new application + hosted-runtime release, `deploy.sh release-build
+--auto --stage-hosted` runs the same steps after the immutable CI build.
+
+The existing strict update package transfer stages the runtime digest on the
+rootless hosting executor only. It validates Linux/amd64 and source revision,
+checks the configured disk/inode reserve, and does not prune images. The
+installed independent renewal/controller, previous preparation receipts,
+current runtime policy, committed project and release inventory, and domain
+associations must match before and after the pull. The canonical static-rollout
+plan also validates the image launcher and retained artifact/dependency bytes.
+Both active and reclaimed releases are included; database-backed, uncommitted
+or changing releases block staging.
+
+The complete rollout plan (including retained receipt bytes) stays in a
+root-owned private content-addressed receipt under
+`/var/lib/zoebuild-deploy/hosted-runtime-staged/`. Only the plan and receipt
+digests are returned to the operator. The local
+`<revision>.hosted-stage.json` binds those digests to the existing app
+preparation, main build receipt and verified tool package. An interrupted pull
+may be rechecked because this operation only caches an immutable image and
+records a plan; a previously recorded plan cannot silently change.
+
+This command does not update the live runtime pin, remove/recreate containers,
+change route grants or admission, bind the app-only coordinator, or activate
+production. A future combined coordinator must consume the exact staged plan,
+maintain all existing fences, verify the authorized new retained identity and
+signed canonical/custom routes, and restore from the durable journal where
+safe. Incompatible database leases and ambiguous activation outcomes remain
+explicit blockers. Do not submit the old app-only preparation as though it
+were a combined release. Run `deploy.sh release-stage-hosted-self-test` for
+host-free regressions.
+
+### Combined occupied static runtime release
+
+For a completed immutable app + hosted-runtime build and confirmed stage, run
+`bash zoe-infra/hosts/zoebuild/deploy.sh release-bind-hosted`. It discovers the
+main build, prior policy and exact existing preparation and hosted stage pins.
+It binds their immutable package to both hosts without authorizing maintenance.
+The package digest includes the hosted stage attachment; app-only bindings
+cannot substitute for this transaction.
+
+Owner-authorized activation of that same scope uses
+`release-bind-hosted --activate --accept-no-auto-rollback`. The existing
+coordinator closes admission, retains independent renewal, drains workloads,
+takes the fresh Web backup and switches only the staged static runtime.
+Preserved route ownership and signed origin and public HTTPS root responses
+must be verified before admission reopens. Exact declared primary-domain
+redirects are verified without following redirects. No DNS/provider writes,
+database migration, new publication, or image prune is requested.
+
+Use `release-bind-hosted --status` or `--wait` to reattach to an already
+requested activation. Uncertain dispatch and partially completed runtime
+mutations are intentionally not auto-replayed or generically rolled back.
+The original policy, receipts and acknowledged per-release intents remain
+available for a separately reviewed recovery. This adapter does not support
+active database-backed hosted releases, migrations or simultaneous Runner,
+signer, or shared Web replacements. A successful activation is technical
+health only, not customer acceptance of new DB publications or draft recovery.
+
+Future authorized releases in this scope can use
+`release-build --auto --stage-hosted --bind-hosted --activate --accept-no-auto-rollback`.
+Omitting activation flags binds without switching production.
+
+### Independent domain routing — rollout prerequisite (not activation-ready)
+
+The source contract supports serving or redirecting each verified source
+address independently. It adds only the nullable `BuildProject.domainRedirects`
+column and an opt-in signed grant extension. Existing grants remain unchanged
+while `ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED` is absent or zero. External
+destinations are HTTPS hostnames; only GET and HEAD redirect, and external
+destinations do not receive the original request path or query.
+
+Do not enable the feature with a manual environment override. Before activation,
+the occupied-host coordinator must prove all of the following in one reviewed
+release: exact migration bytes and schema rehearsal; prior renewal coverage;
+migration application under the existing publication fence; restrictive,
+column-only renewal ACL delta and candidate service startup; compatible gateway
+and control closure replacement with retained customer route proofs; matching
+flag on Web, worker and the independent renewal owner; signed live route tests.
+The current automatic retained-policy preparation does not implement that
+transition. It intentionally rejects the new migration before build dispatch
+when it appears in the automatic source scope. Do not bypass this check by
+using a different build mode.
+
+The automatic local regression gate includes the Runner and shared lesson
+renderer as well as Web, controller, deployment and restricted renewal checks.
+
+Admin source is included in automatic reviewed source discovery, with the
+same sensitive-file and source-drift protections. The local gates require
+Admin tests and typecheck, shared platform-server typecheck, and the Web
+capability API regression and Web typecheck. This does not itself activate
+Admin or Web services, authorize expanded capability policy writes or remove
+the domain redirect migration rollout prerequisite. The production capability
+availability write guard must remain closed until all readers of the shared
+policy (including independent renewal) are proven compatible and reviewed
+initial availability is ready to publish during the coordinated rollout.
+
+To validate a consolidated pending main checkout before its coordinated live
+transition is available, run:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh release-build --auto --review-only
+```
+
+This reuses the complete automatic regression gate (including the hosted
+renewal self-test), verifies the exact reviewed domain redirect migration
+bytes, and records the reviewed source snapshot in the Git-private receipt
+directory. A review-only receipt never authorizes commits, CI dispatch,
+migration, or production activation, and is not reused to bypass fresh
+regression or the domain redirect rollout guard. Unknown, modified, or
+additional migration paths fail closed.
+
+After operator review of any workflows triggered by a main push, immutable
+candidate production may be separated from activation without splitting the
+customer release:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh release-build --auto --candidate-only --preflight
+```
+
+The explicit candidate-only mode rechecks migration source bytes and all
+local gates, then uses the ordinary reviewed commit, fast-forward push, CI
+dispatch and immutable artifact receipts. It mandates all five image
+candidates and permits only the read-only preflight continuation. It never
+authorizes a live migration, service replacement, staging, binding or
+activation. The normal migration-bearing activation guards remain active.
+The main-push workflow review is an operator prerequisite: this option does
+not change unrelated external GitHub workflows or prevent their triggers.

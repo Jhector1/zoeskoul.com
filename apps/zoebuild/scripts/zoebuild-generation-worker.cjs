@@ -79,7 +79,7 @@ async function main(){
       verifyWorkerPlatformObservation(identity,rows,productionRows);
       const {verifyHostedRenewalPrivileges}=appRequire(resolve(app,'scripts/zoebuild-hosted-renewal-privileges.cjs'));
       ensure(["0","1"].includes(process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED));
-      await verifyHostedRenewalPrivileges(db,{customDomainsEnabled:process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1",seoEnabled:process.env.ZOEBUILD_HOSTED_SEO_ENABLED==="1"});
+      await verifyHostedRenewalPrivileges(db,{customDomainsEnabled:process.env.ZOEBUILD_CUSTOM_DOMAINS_ENABLED==="1",seoEnabled:process.env.ZOEBUILD_HOSTED_SEO_ENABLED==="1",domainRedirectsEnabled:process.env.ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED==="1"});
       process.env.ZOEBUILD_HOSTED_GRANT_RENEWAL_PROCESS='1';
       // Read-only rehearsal: use the very same production grant projections,
       // including current billing and custom domain entitlements. No SSH,

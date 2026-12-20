@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@zoeskoul/db";
 
-// A stable feature vocabulary, not an authorization or a commercial catalog.
-export const BUILDER_CAPABILITY_KEYS = ["chat", "website", "image", "video", "full_stack", "database", "publish", "custom_domain", "team", "advanced_deploy", "ai_edit", "live_preview"] as const;
-export const BUILDER_CAPABILITY_PLANS = ["free", "basic", "intermediate", "advanced"] as const;
-export const BUILDER_BRANDING_CAPABILITY_KEYS = [...BUILDER_CAPABILITY_KEYS,"remove_branding"] as const;
+import {BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,BUILDER_BRANDING_CAPABILITY_KEYS} from "./platformCapabilityVocabulary";
+export {BUILDER_CAPABILITY_KEYS,BUILDER_CAPABILITY_PLANS,BUILDER_BRANDING_CAPABILITY_KEYS} from "./platformCapabilityVocabulary";
+
 export type BuilderCapabilityKey = typeof BUILDER_BRANDING_CAPABILITY_KEYS[number];
 export type BuilderCapabilityPlan = typeof BUILDER_CAPABILITY_PLANS[number];
 export type CapabilitySwitches = Readonly<Record<typeof BUILDER_CAPABILITY_KEYS[number], boolean> & {remove_branding?:boolean}>;
+export type BuilderFeatureAvailability = Readonly<Record<typeof BUILDER_CAPABILITY_KEYS[number],"available"|"planned">>;
 export type BuilderCapabilityConfiguration = Readonly<{
   schemaVersion: 1;
+  /** Historical revisions have no rollout presentation; new Admin revisions persist it. */
+  availability?: BuilderFeatureAvailability;
   global: CapabilitySwitches;
   plans: Readonly<Record<BuilderCapabilityPlan, CapabilitySwitches>>;
 }>;
@@ -34,24 +36,42 @@ export function hasBuilderBrandingPolicy(configuration:BuilderCapabilityConfigur
  * drafts with the initial paid-only branding defaults after coordinated rollout. */
 export function withBuilderBrandingDefaults(configuration:BuilderCapabilityConfiguration):BuilderCapabilityConfiguration {
   if(hasBuilderBrandingPolicy(configuration))return configuration;
-  return parseBuilderCapabilityConfiguration({schemaVersion:1,global:{...configuration.global,remove_branding:true},plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(plan=>[plan,{...configuration.plans[plan],remove_branding:plan!=="free"}]))});
+  return parseBuilderCapabilityConfiguration({schemaVersion:1,...(configuration.availability?{availability:configuration.availability}:{}),global:{...configuration.global,remove_branding:true},plans:Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(plan=>[plan,{...configuration.plans[plan],remove_branding:plan!=="free"}]))});
 }
 /** Strict validation. Unknown/missing keys fail closed; no truthy coercion. */
 export function parseBuilderCapabilityConfiguration(value:unknown):BuilderCapabilityConfiguration {
-  const record=exact(value,["schemaVersion","global","plans"]);
+  const hasAvailability=!!value&&typeof value==="object"&&Object.prototype.hasOwnProperty.call(value,"availability");
+  const record=exact(value,hasAvailability?["schemaVersion","global","plans","availability"]:["schemaVersion","global","plans"]);
+  let availability:BuilderFeatureAvailability|undefined;
+  if(hasAvailability){
+    const states=exact(record.availability,BUILDER_CAPABILITY_KEYS);
+    if(BUILDER_CAPABILITY_KEYS.some(key=>states[key]!=="available"&&states[key]!=="planned"))return invalid();
+    availability=Object.freeze(
+      Object.fromEntries(
+        BUILDER_CAPABILITY_KEYS.map(key=>[key,states[key]])
+      )
+    ) as BuilderFeatureAvailability;
+  }
   if(record.schemaVersion!==1) return invalid();
   const plans=exact(record.plans,BUILDER_CAPABILITY_PLANS);
   const extended=!!record.global&&typeof record.global==="object"&&Object.prototype.hasOwnProperty.call(record.global,"remove_branding");
   const global=switches(record.global,extended);
   const parsed=Object.freeze(Object.fromEntries(BUILDER_CAPABILITY_PLANS.map(p=>[p,switches(plans[p],extended)])) as Record<BuilderCapabilityPlan,CapabilitySwitches>);
   if(extended&&parsed.free.remove_branding!==false)return invalid();
-  return Object.freeze({schemaVersion:1,global,plans:parsed});
+  return Object.freeze({schemaVersion:1,global,plans:parsed,...(availability?{availability}:{})});
+}
+/** A suggested draft for an operator to review and publish, never an active
+ * policy fallback or an assertion that integrations are operational. */
+export function withBuilderAvailabilityDraft(configuration:BuilderCapabilityConfiguration):BuilderCapabilityConfiguration {
+  if(configuration.availability)return configuration;
+  const planned=new Set<string>(["custom_domain","team","advanced_deploy"]);
+  return parseBuilderCapabilityConfiguration({...configuration,availability:Object.fromEntries(BUILDER_CAPABILITY_KEYS.map(key=>[key,planned.has(key)?"planned":"available"]))});
 }
 /** Configuration is one prerequisite, never proof of eligibility, payment,
  * implementation readiness, project ownership, balance or metering. */
 export function builderCapabilityConfigured(configuration:BuilderCapabilityConfiguration,plan:BuilderCapabilityPlan,feature:BuilderCapabilityKey):boolean {
   if(feature==="remove_branding")return plan!=="free" && (!hasBuilderBrandingPolicy(configuration) || configuration.global.remove_branding===true && configuration.plans[plan]?.remove_branding===true);
-  return configuration.global[feature]===true && configuration.plans[plan]?.[feature]===true;
+  return configuration.global[feature]===true && configuration.plans[plan]?.[feature]===true && configuration.availability?.[feature]!=="planned";
 }
 export function resolveBuilderCapability(input:{configuration:BuilderCapabilityConfiguration;plan:BuilderCapabilityPlan;feature:BuilderCapabilityKey;eligible:boolean;operationReady:boolean}):boolean {
   return input.eligible===true && input.operationReady===true && builderCapabilityConfigured(input.configuration,input.plan,input.feature);
