@@ -34,9 +34,26 @@ def read(path):
     return json.loads(preflight.private_read(path))
 
 
+def database_rollout_review(observed):
+    """Require observed independent coverage before any DB-bearing preparation."""
+    import activation as a
+    review=observed['hosting_rollout']
+    if 'DATABASE_LEASE_MAINTENANCE_REQUIRED' not in review['blockers']:return None
+    need(review['blockers']==['DATABASE_LEASE_MAINTENANCE_REQUIRED'] and
+         set(observed['activation_blockers'])==ROUTINE_BLOCKERS|{'DATABASE_LEASE_MAINTENANCE_REQUIRED'} and
+         set(observed['images'])==ALL and not any(observed['source_migration_delta'].values()) and
+         review['activationAuthorized'] is False and review['emptyExecutorScope'] is False and
+         review['currentImage']!=observed['images']['hosted_runtime_image'] and
+         observed['web_baseline']['revision']!=observed['revision'],'AUTO_DATABASE_ROLLOUT_SCOPE')
+    proof=a.database_rollout_policy(observed.get('hosting_resources',{}).get('databaseRenewalCompatibility'))
+    need(proof['routes']==len(review['projects']) and proof['databaseCoverage']['projects']==sorted(p['projectId'] for p in review['projects'] if p['databaseRequired']),'AUTO_DATABASE_ROLLOUT_COVERAGE')
+    return proof
+
+
 def route(observed):
     need(observed['phase']=='observed' and observed['activation_authorized'] is False,'AUTO_RELEASE_OBSERVATION')
     images=set(observed['images']);delta=observed['source_migration_delta']
+    if database_rollout_review(observed) is not None:return 'coordinated'
     if any(delta.values()):
         preparation.validate_migration_rehearsal_observation(observed)
         return 'redirect-migration'
@@ -50,24 +67,28 @@ def route(observed):
     return 'coordinated'
 
 
-def manifest_plan(observed,credit_funding_revision=None):
+def manifest_plan(observed,credit_funding_revision=None,*,retain_published_runtimes=False):
     mode=route(observed)
     if credit_funding_revision is not None:
         import catalog
         need(mode=="coordinated" and catalog.TOPUP_REVISION.fullmatch(credit_funding_revision),"AUTO_CREDIT_FUNDING_SCOPE")
-    return {**({"credit_funding_revision":credit_funding_revision} if credit_funding_revision is not None else {}),'schema':1,'revision':observed['revision'],'build_receipt_sha256':observed['build_receipt_sha256'],
+    db=database_rollout_review(observed)
+    need(db is None or credit_funding_revision is None,'AUTO_DATABASE_ROLLOUT_BILLING_SCOPE')
+    need(not retain_published_runtimes or db is not None,'AUTO_RETAIN_PUBLISHED_RUNTIMES_SCOPE')
+    return {**({'retain_published_runtimes':True} if retain_published_runtimes else {}),**({'database_rollout':db} if db else {}),**({"credit_funding_revision":credit_funding_revision} if credit_funding_revision is not None else {}),'schema':1,'revision':observed['revision'],'build_receipt_sha256':observed['build_receipt_sha256'],
             'route':mode,'baseline':observed['web_baseline'],'hosting_rollout':observed['hosting_rollout'],
             'images':observed['images'],'services':[{'image_key':key,'image':observed['images'][key],'services':list(SERVICES[key])}
                          for key in SERVICES if key in observed['images']],
             'migration_delta':observed['source_migration_delta'],
             'steps':(['rehearse-migration','stage-hosted-rehearsal','review-renewal-contract','authorize-schema','apply-schema','verify-schema','prepare-redirect-coordination'] if mode=='redirect-migration' else [])+
-                    ['stage-candidates','prepare-hosts','stage-hosted-runtime','bind-coordinator','authorize-activation','activate-and-verify','guarded-image-retention'],
+                    ['stage-candidates','prepare-hosts','stage-hosted-runtime','bind-coordinator']+
+                    (['authorize-activation','activate-platform-and-verify','retain-original-hosted-runtime-and-gateway'] if retain_published_runtimes else ['database-activation-recovery-required'] if db else ['authorize-activation','activate-and-verify','guarded-image-retention']),
             'retained_services':['independent-hosted-renewal','enrolled-gateway-control'],
             'admin':{'provider':'cloudflare-pages','trigger':'main','verification':'external-to-host-coordinator'},
             'activation_authorized':False}
 
 
-def coordinated_policy(prior,images,shared,credit_funding_revision=None):
+def coordinated_policy(prior,images,shared,credit_funding_revision=None,*,database_rollout=None,retain_published_runtimes=False):
     import activation as a
     need(shared.get('image')==images['web_image'],'AUTO_SHARED_WEB_IMAGE_DRIFT')
     if credit_funding_revision is not None:
@@ -82,8 +103,16 @@ def coordinated_policy(prior,images,shared,credit_funding_revision=None):
     # approval. The host binds the flag only after testing all current,
     # candidate and immediate rollback application/Web readers.
     p.update(coordinated_release=True,private_authority_hosting=True,ingress_signer_image=images['signer_image'],shared_web={**shared,'capability_availability':True})
-    if p['hosted_renewal'].get('retained_redirect_controller_pins')==a.RPC_TRANSPORT_PRIOR_PINS:
+    if not retain_published_runtimes and p['hosted_renewal'].get('retained_redirect_controller_pins')==a.RPC_TRANSPORT_PRIOR_PINS:
         p['rpc_transport_transition']=True
+    if database_rollout is not None:
+        # Both immutable reviews can be prepared together. The RPC successor
+        # is not selected (nor are customer containers stopped) by preparation.
+        # routine_approval still denies all DB-bearing activation.
+        need(credit_funding_revision is None,'AUTO_DATABASE_ROLLOUT_BILLING_SCOPE')
+        p['database_rollout']=a.database_rollout_policy(database_rollout)
+    if retain_published_runtimes:
+        need(database_rollout is not None,'AUTO_RETAIN_PUBLISHED_RUNTIMES_SCOPE');p['retain_published_runtimes']=True
     return a.runtime_policy(p)
 
 
@@ -159,6 +188,62 @@ def recover_coordinated_tool_drift(state,prepared_path,stage_path,target,identit
             finally:os.close(fd)
     print('AUTO_COORDINATED_TOOL_REFRESH=ARCHIVED '+str(folder),flush=True)
     print('AUTO_COORDINATED_TOOL_REFRESH=RESTAGE_AND_REPREPARE REBUILD_REQUIRED=NO ACTIVATION_AUTHORIZED=NO',flush=True)
+
+
+def supersede_bound_for_retention(state,engine,m,revision,plan,*,allow_start,read_status=None):
+    """Explicitly supersede only a pristine, unapproved full-runtime bind.
+
+    Preserve all immutable build/stage evidence. Revoke the old restricted
+    peer before archiving pointers. A persisted archive manifest permits
+    idempotent recovery if the operator disconnects during the local moves.
+    Never supersede a requested or executed activation.
+    """
+    import application_update_activation as act
+    read_status=read_status or binding.read_transaction_status
+    suffixes=('.automation-plan.json','.coordinated-preparation.json','.coordinated-hosted-stage.json','.hosted-bind.json')
+    paths={suffix:state/(revision+suffix) for suffix in suffixes}
+    old_plan_path=paths[suffixes[0]]
+    archive=state/(revision+'.retain-published-runtimes-superseded')
+    marker=archive/'intent.json'
+    if old_plan_path.exists() and read(old_plan_path)==plan:return
+    if not marker.exists():
+        need(allow_start and all(p.is_file() for p in paths.values()),'AUTO_RETAIN_PUBLISHED_RUNTIMES_REQUIRES_BOUND_RESUME')
+        old_plan=read(old_plan_path)
+        need(old_plan.get('activation_authorized') is False and old_plan.get('database_rollout')==plan.get('database_rollout') and
+             not old_plan.get('retain_published_runtimes') and {k:v for k,v in plan.items() if k not in ('steps','retain_published_runtimes')}=={k:v for k,v in old_plan.items() if k!='steps'},'AUTO_RETAIN_PUBLISHED_RUNTIMES_PLAN_DRIFT')
+        old=read(paths[suffixes[-1]]);cfg,pins,tool=binding.binding_scope(m,old)
+        need(old['phase']=='bound' and old['activation_authorized'] is False and cfg['release']==revision and cfg.get('runtime_policy',{}).get('database_rollout')==plan['database_rollout'] and
+             not cfg['runtime_policy'].get('retain_published_runtimes'),'AUTO_RETAIN_PUBLISHED_RUNTIMES_BOUND_SCOPE')
+        need(not (state/(revision+'.retention.json')).exists() and not recovery.pending_path(state,revision).exists(),'AUTO_RETAIN_PUBLISHED_RUNTIMES_OTHER_SCOPE')
+        scope=act.routine_scope(m,cfg,pins,tool)
+        archive.mkdir(mode=0o700,exist_ok=True)
+        need(not archive.is_symlink() and archive.stat().st_uid==os.getuid() and not archive.stat().st_mode&0o077,'AUTO_RETAIN_PUBLISHED_RUNTIMES_ARCHIVE')
+        manifest={'schema':1,'revision':revision,'new_plan':plan,'scope':scope,'old':old,'hashes':{k:build.sha(preflight.private_read(p)) for k,p in paths.items()}}
+        build.atomic_receipt(marker,manifest)
+    else:
+        need(not archive.is_symlink() and archive.stat().st_uid==os.getuid() and not archive.stat().st_mode&0o077,'AUTO_RETAIN_PUBLISHED_RUNTIMES_ARCHIVE')
+        manifest=read(marker);old=manifest['old'];cfg,pins,tool=binding.binding_scope(m,old);scope=act.routine_scope(m,cfg,pins,tool)
+        need(manifest['schema']==1 and manifest['revision']==revision and manifest['new_plan']==plan and manifest['scope']==scope and old['phase']=='bound' and not old['activation_authorized'] and set(manifest['hashes'])==set(paths),'AUTO_RETAIN_PUBLISHED_RUNTIMES_INTENT_DRIFT')
+    for k,path in paths.items():
+        dest=archive/path.name
+        need(path.exists()!=dest.exists() and build.sha(preflight.private_read(path if path.exists() else dest))==manifest['hashes'][k],'AUTO_RETAIN_PUBLISHED_RUNTIMES_POINTER_DRIFT')
+    for role in ('web','infra'):
+        row=read_status(engine,m,scope,tool,role,require_unapproved=True)
+        baseline={'schema':1,'scope':scope,'role':role,'status':'new','events':[],'systemd_active':False}
+        diagnostics=row.get('renewal_diagnostics',{})
+        need({k:v for k,v in row.items() if k!='renewal_diagnostics'}==baseline and isinstance(diagnostics,dict) and set(diagnostics)<= {'preflight'},'AUTO_RETAIN_PUBLISHED_RUNTIMES_OLD_RUN_NOT_NEW')
+    act.routine_peer_local(engine,m,cfg,pins,tool,'revoke')
+    for k in reversed(suffixes):
+        path=paths[k];dest=archive/path.name
+        if path.exists():
+            need(not dest.exists() and build.sha(preflight.private_read(path))==manifest['hashes'][k],'AUTO_RETAIN_PUBLISHED_RUNTIMES_POINTER_DRIFT')
+            os.rename(path,dest)
+            for folder in (archive,state):
+                fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY)
+                try:os.fsync(fd)
+                finally:os.close(fd)
+    print('RELEASE_UNAPPROVED_FULL_RUNTIME_BIND_RETIRED=PASS PUBLISHED_RUNTIME_MIGRATION_DEFERRED=YES',flush=True)
+    build.atomic_receipt(old_plan_path,plan)
 
 
 def refresh_publication_plan(state,path,plan,*,resume):
@@ -241,7 +326,7 @@ def recover_coordinated_ingress(engine,m,observed,cfg,stage,dispatch,stable):
     print('AUTO_INGRESS_STEP=OPEN_VERIFIED_RESTAGE',flush=True)
 
 
-def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True):
+def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True,retain_published_runtimes=False):
     """Five-image no-schema routine. Keep current renewal and control keys.
     Only receipt-pinned candidate images may change, under existing fencing.
     """
@@ -257,11 +342,11 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
     dispatch=dispatch or real_dispatch
     revision=observed['revision'];images=observed['images']
     prior,bundle=discover(engine,m,observed['web_baseline'])
-    policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']),credit_funding_revision)
+    policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']),credit_funding_revision,database_rollout=database_rollout_review(observed),retain_published_runtimes=retain_published_runtimes)
     need(build.sha(bundle)==policy['hosted_renewal']['bundle_sha256'] and build.sha(renewal.source_profile())==policy['hosted_renewal']['compose_sha256'],'AUTO_COORDINATED_RENEWAL_DRIFT')
     cfg=app.stage_arguments(revision,images['app_image'],images['runner_image'],policy=policy)
     idem={'release':cfg,'manifest_sha256':act.sha(act.canonical(m)),'source_sha256':binding.source_pin(),
-          'plan_sha256':act.sha(act.canonical(manifest_plan(observed,credit_funding_revision))),'prior_scope':prior['scope']}
+          'plan_sha256':act.sha(act.canonical(manifest_plan(observed,credit_funding_revision,retain_published_runtimes=retain_published_runtimes))),'prior_scope':prior['scope']}
     prepared_path=state/(revision+'.coordinated-preparation.json')
     stage_path=state/(revision+'.coordinated-hosted-stage.json')
     target=state/(revision+'.hosted-bind.json')
@@ -303,7 +388,7 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
                     # A fresh stage below rebinds all service identities. Never
                     # replay the previous stage after successful retirement.
             if p is None:
-                cleanup_before_stage(engine,m,cfg,images)
+                if not retain_published_runtimes:cleanup_before_stage(engine,m,cfg,images)
                 engine.verify_pages_cutover_local('update-stage',policy)
                 staged=preparation.valid_result(dispatch(*args,**opts),cfg,False)
                 stable();p=save(prepared_path,idem,'staged',stage=staged)
@@ -319,7 +404,7 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
             stage_id={'release':cfg,'request':request}
             old=stored(stage_path,stage_id,('staged',))
             if old is None:
-                cleanup_before_stage(engine,m,cfg,images)
+                if not retain_published_runtimes:cleanup_before_stage(engine,m,cfg,images)
                 result=dispatch(*args,static_runtime=request,**opts)
                 act.routine_hosted_binding_value(cfg,pins,{'schema':1,'request':request,'result':result})
                 stable();save(stage_path,stage_id,'staged',result=result)
@@ -342,11 +427,11 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
             else:os.environ[app.RETAINED_BUNDLE_ENV]=previous
 
 
-def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_revision=None,recover_ingress=False):
+def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_revision=None,recover_ingress=False,retain_published_runtimes=False):
     mode=route(observed);revision=observed['revision']
     need(credit_funding_revision is None or mode=='coordinated','AUTO_CREDIT_FUNDING_SCOPE')
     need(not recover_ingress or mode=='coordinated','AUTO_INGRESS_RECOVERY_COORDINATED_ONLY')
-    if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed,credit_funding_revision=credit_funding_revision,recover_ingress=recover_ingress,allow_tool_refresh=not authorized)
+    if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed,credit_funding_revision=credit_funding_revision,recover_ingress=recover_ingress,allow_tool_refresh=not authorized,retain_published_runtimes=retain_published_runtimes)
     cleanup_before_stage(engine,m,{},observed['images'])
     if mode=='app-hosted':
         preparation.prepare(c,state,engine,m,observed)
@@ -391,6 +476,8 @@ def retain_after_activation(state,engine,m,value):
     identity={'schema':1,'phase':'retention-completed','release':cfg['release'],'binding_sha256':build.sha(preflight.private_read(state/(cfg['release']+'.hosted-bind.json')))}
     if target.exists():
         need(read(target)==identity,'AUTO_RETENTION_RECEIPT_DRIFT');return
+    if cfg.get('runtime_policy',{}).get('retain_published_runtimes'):
+        print('AUTOMATED_IMAGE_RETENTION=DEFERRED PUBLISHED_RUNTIME_AND_GATEWAY_RETAINED=YES',flush=True);return
     # Existing retention checks terminal journals, active containers and
     # rollback/in-flight pins. Never use generic Docker prune or remove
     # customer executor/runtime images from this controller.
@@ -458,11 +545,13 @@ def main():
     mode.add_argument('--resume',action='store_true',help='reattach to existing activation or resume preparation without authorizing writes')
     mode.add_argument('--new',action='store_true',help='build reviewed main source even when current HEAD already has an immutable receipt')
     p.add_argument('--accept-no-auto-rollback',action='store_true')
+    p.add_argument('--retain-published-runtimes',action='store_true',help='explicitly deploy the platform while retaining all currently published runtime and gateway images')
     p.add_argument('--recover-ingress',action='store_true',help='review and recover an uncertain ingress signer before coordinated preparation; one explicit transport-only approval')
     p.add_argument('--keep-auth-during-build',action='store_true',help='authenticate once before CI and refresh existing sudo timestamps for at most two hours')
     p.add_argument('--credit-funding-revision',help='select an exact reviewed Admin top-up revision for a coordinated release')
     p.add_argument('--confirm-live-credit-funding',action='store_true',help='explicitly authorize live funding during activation')
     n=p.parse_args();need(n.activate==n.accept_no_auto_rollback,'AUTO_RELEASE_EXPLICIT_AUTHORIZATION')
+    need(not n.retain_published_runtimes or (n.resume or n.activate) and not n.recover_ingress,'AUTO_RETAIN_PUBLISHED_RUNTIMES_ARGUMENTS')
     import catalog
     need(n.credit_funding_revision is None or (n.new or n.resume or n.activate) and catalog.TOPUP_REVISION.fullmatch(n.credit_funding_revision),'AUTO_CREDIT_FUNDING_ARGUMENTS')
     need(not n.confirm_live_credit_funding or n.activate,'AUTO_CREDIT_FUNDING_CONFIRMATION_SCOPE')
@@ -520,18 +609,21 @@ def main():
                     c.run([sys.executable,'-B',str(HERE/'release_build.py'),'--revision',revision,*flags,*(['--run-id',rid] if rid else [])])
         with (state/'lock').open('a') as inner:
             fcntl.flock(inner,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            observed=preflight.review_release(c,state);plan=manifest_plan(observed,n.credit_funding_revision)
+            observed=preflight.review_release(c,state);plan=manifest_plan(observed,n.credit_funding_revision,retain_published_runtimes=n.retain_published_runtimes)
             need(observed['revision']==revision,'AUTO_RELEASE_HEAD_DRIFT')
+            need(not n.activate or 'database_rollout' not in plan or plan.get('retain_published_runtimes') is True,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+            if n.retain_published_runtimes: supersede_bound_for_retention(state,engine,m,revision,plan,allow_start=n.resume)
             if plan_path.exists():refresh_publication_plan(state,plan_path,plan,resume=n.resume)
             else:
                 need(not n.activate,'AUTO_RELEASE_PLAN_REVIEW_REQUIRED');build.atomic_receipt(plan_path,plan)
             print('RELEASE_PLAN='+json.dumps(plan,sort_keys=True),flush=True)
-            value=prepare_release(c,state,engine,m,observed,n.activate,n.credit_funding_revision,recover_ingress=n.recover_ingress)
+            value=prepare_release(c,state,engine,m,observed,n.activate,n.credit_funding_revision,recover_ingress=n.recover_ingress,retain_published_runtimes=n.retain_published_runtimes)
             if value is None:print('RELEASE_MIGRATION_REHEARSED=YES\nOWNER_AUTHORIZATION_REQUIRED=YES');return
             print('COORDINATOR_BOUND=YES\nRELEASE_HOSTED_BIND_RECEIPT='+str(target),flush=True)
             if n.activate:
                 binding.activate(c,state,engine,m,value,confirm_live_credit_funding=n.confirm_live_credit_funding)
                 retain_after_activation(state,engine,m,read(target))
+            elif 'database_rollout' in plan and not plan.get('retain_published_runtimes'):print('DATABASE_ACTIVATION_RECOVERY_REQUIRED=YES\nPRODUCTION_ACTIVATION_REQUESTED=NO')
             else:print('OWNER_AUTHORIZATION_REQUIRED=YES\nPRODUCTION_ACTIVATION_REQUESTED=NO')
 
 

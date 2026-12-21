@@ -31,7 +31,7 @@ describe("ZoeBuild source-save HTTP boundary", () => {
     expect(source).toContain('bucket: "zoebuild-source-save"');
     expect(source).toContain("parseBuildWorkspaceMutation(body.workspace)");
     expect(source).toContain("saveBuildProjectSourceCommand({");
-    expect(source).toContain("createPrismaBuildProjectSourceWriter(prisma)");
+    expect(source).toContain("createPrismaBuildProjectSourceWriter(prisma,access.supportActor?{supportActor:access.supportActor}:{})");
 
     expect(source).not.toContain("prisma.codeProject.update");
     expect(source).not.toContain("prisma.codeProjectRevision.create");

@@ -132,6 +132,8 @@ def canonical_routes(expected):
 
 def infra_mode(cfg,doc,q):
     retained=doc['evidence'].get('renewal_retained_infra') is True
+    if (cfg.get('runtime_policy') or {}).get('retain_published_runtimes'):
+        need(retained and q.get('mode')=='retained','RENEWAL_DATABASE_RETAINED_WEB_REQUIRED');return 'retained'
     if redirect_transition(cfg):
         need(retained and q.get('mode')=='redirect-refresh','RENEWAL_REDIRECT_RETAINED_ONLY')
         return q['mode']
@@ -208,13 +210,47 @@ def public_key():
     derived=enrollment.out(['/usr/bin/ssh-keygen','-y','-f',str(enrollment.ROOT/'ssh_key')],timeout=5).decode().strip()
     need(derived.split()[:2]==value.split()[:2],'RENEWAL_KEY_PAIR_MISMATCH');return value
 
+def retained_coverage(cfg,expected):
+    """Derive the exact route + customer database scope from reviewed policy.
+
+    Neither a peer reply nor a journal may supply database membership.
+    The existing no-database protocol keeps its original frame format.
+    """
+    db=(cfg.get('runtime_policy') or {}).get('database_rollout')
+    if db is None:return owner.route_coverage(expected),{}
+    db=a.database_rollout_policy(db)
+    pinned=db['databaseCoverage'];projects=pinned['projects']
+    coverage=owner.route_coverage(expected,database_projects=projects)
+    need(len(expected)==db['routes'] and coverage==db['routeCoverage'] and
+         paired_policy(cfg) and not refresh_policy(cfg) and not redirect_transition(cfg),
+         'RENEWAL_DATABASE_RELEASE_ROUTE_DRIFT')
+    return coverage,{'database_count':len(projects),'database_coverage':pinned['sha256']}
+
+
+def retained_active_request(cfg,expected):
+    coverage,scope=retained_coverage(cfg,expected)
+    return {'routes':len(expected),'coverage':coverage,**scope}
+
+
+def retained_active_proof(cfg,expected,proof,container=None):
+    coverage,scope=retained_coverage(cfg,expected)
+    db=(cfg.get('runtime_policy') or {}).get('database_rollout')
+    if db is None:return owner.web_proof(proof,'active',expected,container)
+    need(container is None or container==db['serviceIdentity'],'RENEWAL_DATABASE_WEB_BASELINE_DRIFT')
+    return owner.web_proof(proof,'active',expected,db['serviceIdentity'],
+                           database_projects=db['databaseCoverage']['projects'],
+                           database_coverage=scope['database_coverage'])
+
+
 def initial_request(scope,nonce,public,coverage,count,mode='initial',preflight=False):
     control.renewal_key(public);need(re.fullmatch('[a-f0-9]{64}',nonce) and re.fullmatch('[a-f0-9]{64}',coverage) and type(count) is int and 1<=count<=16,'RENEWAL_PEER_REQUEST_SCOPE')
     need(mode in ('initial','retained',*REPLACEMENT_MODES),'RENEWAL_PEER_MODE')
     return {'operation':'renewal-preflight' if preflight else 'renewal-handoff','scope':scope,'nonce':nonce,'public_key':public,'coverage':coverage,'count':count,'mode':mode}
 
-def validate_request(q,scope,expected,mode='initial',preflight=False):
-    need(set(q)=={'operation','scope','nonce','public_key','coverage','count','mode'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],owner.route_coverage(expected),len(expected),mode,preflight),'RENEWAL_PEER_REQUEST_SCOPE')
+def validate_request(q,scope,expected,mode='initial',preflight=False,*,cfg=None):
+    coverage,db_scope=retained_coverage(cfg or {},expected)
+    need(not db_scope or mode=='retained' and not preflight,'RENEWAL_DATABASE_RETAINED_WEB_REQUIRED')
+    need(set(q)=={'operation','scope','nonce','public_key','coverage','count','mode'} and type(q['count']) is int and q==initial_request(scope,q['nonce'],q['public_key'],coverage,len(expected),mode,preflight),'RENEWAL_PEER_REQUEST_SCOPE')
 
 def worker_identity(doc):
     b=doc['baseline'][enrollment.WORKER];return {k:b[k] for k in ('id','image_id','started_at','restart_count')}
@@ -239,7 +275,7 @@ def retained_gateway_control(policy):
     pins=retained_gateway_pins(policy)
     return controller_path(pins) if pins is not None else candidate_control(policy)
 
-def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner_mode=b'independent\n'):
+def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner_mode=b'independent\n',*,database_coverage=None):
     """Read-only retention of the enrolled canonical controller and owner.
 
     No authority can be reconstructed from an arbitrary SSH path. Derive
@@ -247,6 +283,11 @@ def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner
     the exact two forced commands and the disabled predecessor entrypoint.
     """
     policy=settings(cfg);need(policy is not None,'RENEWAL_RETAINED_POLICY')
+    db=(cfg.get('runtime_policy') or {}).get('database_rollout')
+    if db is not None:
+        a.database_rollout_policy(db)
+        need(database_coverage is None or database_coverage==db['databaseCoverage'],'RENEWAL_DATABASE_RELEASE_SCOPE')
+        database_coverage=db['databaseCoverage']
     need(owner_mode==b'independent\n' or owner_mode==b'worker\n' and replacement_policy(cfg) and expected is not None,'RENEWAL_RETAINED_OWNER_SCOPE')
     need(owner.marker()==owner_mode,'RENEWAL_RETAINED_OWNER')
     new=candidate_control(policy);old=predecessor_control(policy);current=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
@@ -280,12 +321,44 @@ def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner
     value='ssh-ed25519 '+key[1];control.renewal_key(value)
     need(dedicated[0]==f'restrict,command="/usr/bin/python3 -B {new}/{control.CONTROL} --ssh-renewal" {value}','RENEWAL_RETAINED_KEY_SCOPE')
     if public is not None:need(value==public,'RENEWAL_RETAINED_KEY_MISMATCH')
-    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new if current!=new else None)
+    if database_coverage is not None:need(owner_mode==b'independent\n' and not refresh_policy(cfg) and not redirect_transition(cfg),'RENEWAL_RETAINED_DATABASE_OWNER_SCOPE')
+    scope={'database_coverage':database_coverage} if database_coverage is not None else {}
+    observed=hosting.retained_platform_snapshot(c,m,verify=expected is None,additional_control=new if current!=new else None,**scope)
     need(bool(observed.get('active')) and observed['configSha256'][str(auth)]==sha(raw),'RENEWAL_RETAINED_SNAPSHOT')
     if expected is not None:need(observed==expected,'RENEWAL_RETAINED_DRIFT')
-    control.fresh_grants(p,current if reviewed_gateway is None else new,observed['active'],min_remaining=1000,timeout=6)
+    if db is not None:need(len(observed['active'])==db['routes'] and owner.route_coverage(observed['active'],database_projects=database_coverage['projects'])==db['routeCoverage'],'RENEWAL_DATABASE_RELEASE_ROUTE_DRIFT')
+    if database_coverage is None:
+        control.fresh_grants(p,current if reviewed_gateway is None else new,observed['active'],min_remaining=1000,timeout=6)
+    else:
+        control.database_rollout_grant_window(p,new,observed['active'],database_coverage)
     need(owner.marker()==owner_mode and auth.read_bytes()==raw,'RENEWAL_RETAINED_CONTROL_DRIFT')
     return observed
+
+
+def database_rollout_renewal_proof(c,m,plan,expected,renewal_container,probe_web):
+    """Two-sided, read-only proof for an already enrolled independent owner.
+
+    The Infra project set and immutable grant coverage come from the reviewed
+    runtime plan, never from the Web reply. probe_web is the release-scoped
+    peer's bounded, exact-container coverage-database operation.
+    """
+    pinned=plan.get('databaseCoverage')
+    projects=sorted(k for k,e in plan['oldConfig']['projects'].items() if e['databaseRequired'])
+    need(plan['version']==2 and isinstance(pinned,dict) and set(pinned)=={'projects','sha256'} and
+         pinned['projects']==projects and set(expected['active'])==set(plan['oldConfig']['projects']) and
+         isinstance(pinned['sha256'],str) and re.fullmatch('[a-f0-9]{64}',pinned['sha256']) and callable(probe_web) and isinstance(renewal_container,dict) and bool(renewal_container),'RENEWAL_ROLLOUT_DATABASE_SCOPE')
+    need(owner.marker()==b'independent\n','RENEWAL_ROLLOUT_DATABASE_OWNER')
+    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'RENEWAL_RETAINED_UID')
+    code=P(expected['controller']);pins=expected['controllerPins']
+    need(hosting.old_controller_pins(code)==pins,'RENEWAL_RETAINED_CONTROL_PINS')
+    before=control.database_rollout_grant_window(p,code,expected['active'],pinned)
+    coverage=owner.route_coverage(expected['active'],database_projects=projects)
+    result=probe_web(len(expected['active']),coverage,len(projects),pinned['sha256'])
+    owner.web_proof(result,'active',expected['active'],renewal_container,**({'database_projects':projects,'database_coverage':pinned['sha256']} if projects else {}))
+    after=control.database_rollout_grant_window(p,code,expected['active'],pinned)
+    need(all(set(before[k])==set(after[k]) and all(after[k][pid]['issuedAtMs']>=before[k][pid]['issuedAtMs'] for pid in before[k]) for k in ('routes','database')),'RENEWAL_ROLLOUT_DATABASE_BINDING')
+    need(owner.marker()==b'independent\n' and hosting.old_controller_pins(code)==pins,'RENEWAL_ROLLOUT_DATABASE_OWNER')
+    return {'owner':'independent',**pinned,'webCoverageVerified':True}
 
 
 def initial_key_preflight(c,m,expected,policy):
@@ -301,6 +374,7 @@ def initial_key_preflight(c,m,expected,policy):
 
 def infra_preparation(c,m,cfg):
     policy=settings(cfg)
+    if (cfg.get('runtime_policy') or {}).get('database_rollout'):need(owner.marker()==b'independent\n','RENEWAL_DATABASE_RETAINED_OWNER_REQUIRED')
     if owner.marker()==b'independent\n':
         need(policy is not None,'RENEWAL_RETAINED_POLICY_REQUIRED')
         result={'retained_hosting':existing_infra(c,m,cfg),'renewal_retained_infra':True}
@@ -324,7 +398,7 @@ def infra_preparation(c,m,cfg):
     return result
 
 
-def retained_probe_retry(ref,revision,env,identity,count,coverage,deadline=None):
+def retained_probe_retry(ref,revision,env,identity,count,coverage,deadline=None,*,database_count=None,database_coverage=None):
     # A renewal cycle can temporarily make the exact coverage proof unavailable.
     # Retry only the read-only command/deadline failures, never identity drift.
     deadline=min(time.monotonic()+6,deadline) if deadline is not None else time.monotonic()+6
@@ -332,7 +406,7 @@ def retained_probe_retry(ref,revision,env,identity,count,coverage,deadline=None)
         left=deadline-time.monotonic()
         need(left>0,'RENEWAL_WEB_PROBE_DEADLINE')
         try:
-            return web.retained_probe(ref,revision,env,identity,count,coverage,timeout=min(5,left))
+            return web.retained_probe(ref,revision,env,identity,count,coverage,timeout=min(5,left),**({'database_count':database_count,'database_coverage':database_coverage} if database_count is not None else {}))
         except (RuntimeError,subprocess.TimeoutExpired) as exc:
             if isinstance(exc,RuntimeError) and exc.args not in (('RENEWAL_COMMAND_FAILED',),('RENEWAL_WEB_PROBE_DEADLINE',)):raise
             if deadline-time.monotonic()<=.1:raise
@@ -365,12 +439,21 @@ def existing_web(m,cfg,doc,expected):
     row=enrollment.inspect('container',web.SERVICE);identity=web.identity(row)
     ref=row['Config']['Image'];need(re.fullmatch(enrollment.REF,ref),'RENEWAL_RETAINED_IMAGE_REFERENCE')
     image=enrollment.inspect('image',ref);revision=image['Config']['Labels']['org.opencontainers.image.revision']
-    env=enrollment.env_from_worker(worker,m['PLATFORM_SYSTEM_ID']);coverage=owner.route_coverage(expected)
+    env=enrollment.env_from_worker(worker,m['PLATFORM_SYSTEM_ID'])
+    db=(cfg.get('runtime_policy') or {}).get('database_rollout')
+    if db is not None:
+        a.database_rollout_policy(db);projects=db['databaseCoverage']['projects']
+        coverage=owner.route_coverage(expected,database_projects=projects)
+        need(ref==db['renewalImage'] and revision==db['renewalRevision'] and identity==db['serviceIdentity'] and
+             len(expected)==db['routes'] and coverage==db['routeCoverage'],'RENEWAL_DATABASE_WEB_BASELINE_DRIFT')
+    else:coverage=owner.route_coverage(expected)
     mode=env.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0');need(mode=='0' or paired_policy(cfg),'RENEWAL_PAIRED_POLICY_REQUIRED')
+    if db is not None:need(mode=='1' and not refresh_policy(cfg),'RENEWAL_DATABASE_WEB_RETAINED_REQUIRED')
     if refresh_policy(cfg):need(mode==('1' if paired_policy(cfg) else '0'),'RENEWAL_REFRESH_DOMAIN_MODE')
     if replacement_policy(cfg) and mode=='0':canonical_routes(expected)
-    proof=retained_probe_retry(ref,revision,env,identity,len(expected),coverage)
-    owner.web_proof(proof,'active',expected,identity);web.original_worker(worker_identity(doc))
+    probe_scope={'database_count':len(projects),'database_coverage':db['databaseCoverage']['sha256']} if db is not None else {}
+    proof=retained_probe_retry(ref,revision,env,identity,len(expected),coverage,**probe_scope)
+    owner.web_proof(proof,'active',expected,identity,**({'database_projects':projects,'database_coverage':db['databaseCoverage']['sha256']} if db is not None else {}));web.original_worker(worker_identity(doc))
     receipt={'image':ref,'revision':revision,'container':identity,'key_sha256':sha(public_key().encode())}
     if replacement_policy(cfg):receipt['domain_mode']='paired' if mode=='1' else 'canonical'
     return receipt
@@ -555,6 +638,7 @@ def replace_retained_standby(d,m,cfg,doc,prior,expected,assert_fenced,record,dea
 
 def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     """Called by the detached Web routine after editor/Runner fencing."""
+    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
     trace=diagnostics(d,'preflight' if preflight else 'handoff')
     trace('handoff-initial-proof-begin')
     try:
@@ -573,7 +657,9 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
             env=enrollment.env_from_worker(web.original_worker(identity),m['PLATFORM_SYSTEM_ID'])
             refresh_preflight(prior,cfg,env,expected,m['PLATFORM_SYSTEM_ID'])
         need(not preflight or mode in REPLACEMENT_MODES,'RENEWAL_PREFLIGHT_MODE')
-        request=initial_request(s,nonce,public,owner.route_coverage(expected),len(expected),mode,preflight)
+        coverage,db_scope=retained_coverage(cfg,expected)
+        need(not db_scope or mode=='retained' and not preflight,'RENEWAL_DATABASE_RETAINED_WEB_REQUIRED')
+        request=initial_request(s,nonce,public,coverage,len(expected),mode,preflight)
     except Exception as exc:
         trace('handoff-initial-proof-failed',exc);raise
     trace('handoff-initial-proof-passed')
@@ -604,9 +690,11 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
                 except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):time.sleep(.1)
             raise RuntimeError('RENEWAL_PAIRED_ACTIVE_ACK_TIMEOUT')
         if mode=='retained':
-            need(action=='active' and data=={'routes':len(expected),'coverage':owner.route_coverage(expected)},'RENEWAL_RETAINED_CALLBACK_SCOPE')
+            need(action=='active' and data==retained_active_request(cfg,expected),'RENEWAL_RETAINED_CALLBACK_SCOPE')
             env=enrollment.env_from_worker(web.original_worker(identity),m['PLATFORM_SYSTEM_ID'])
-            return retained_probe_retry(prior['image'],prior['revision'],env,prior['container'],len(expected),data['coverage'],deadline)
+            proof=retained_probe_retry(prior['image'],prior['revision'],env,prior['container'],len(expected),data['coverage'],deadline,**db_scope)
+            if db_scope:retained_active_proof(cfg,expected,proof,prior['container'])
+            return proof
         if action=='worker-protocol':need(data is None,'RENEWAL_CALLBACK_DATA');return worker_protocol(m,identity)
         if action=='standby':
             need(data is None,'RENEWAL_CALLBACK_DATA')
@@ -644,7 +732,7 @@ def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
 def retained_web_guard(m,cfg,doc,expected,handoff):
     # Capture only nonsecret configuration while the original worker is
     # still alive. The returned proof is valid after that worker is stopped.
-    coverage=owner.route_coverage(expected);count=len(expected)
+    coverage,db_scope=retained_coverage(cfg,expected);count=len(expected)
     need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is bool(redirect_transition(cfg) or rpc_transition(cfg)),'RENEWAL_RETAINED_WEB_HANDOFF')
     identity=worker_identity(doc);original=web.original_worker(identity)
     env=enrollment.env_from_worker(original,m['PLATFORM_SYSTEM_ID']);container=dict(handoff['container'])
@@ -658,6 +746,9 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
     if upgrade=='redirect-refresh':
         need(env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1','RENEWAL_REDIRECT_ORIGINAL_MODE');env={**env,'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'}
     ref,revision=(prior['image'],prior['revision']) if prior and not upgrade else (cfg['app'],cfg['release'])
+    if db_scope:
+        db=cfg['runtime_policy']['database_rollout']
+        need(prior is not None and not upgrade and (ref,revision,container)==(db['renewalImage'],db['renewalRevision'],db['serviceIdentity']),'RENEWAL_DATABASE_WEB_BASELINE_DRIFT')
     def check():
         # A cycle may be in progress near its expiry; tolerate only a bounded
         # retry, never a generic healthy result or different container.
@@ -665,8 +756,10 @@ def retained_web_guard(m,cfg,doc,expected,handoff):
         while True:
             try:
                 if prior:need(sha(public_key().encode())==prior['key_sha256'],'RENEWAL_RETAINED_KEY_DRIFT')
-                proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())))
-                need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF');return True
+                proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())),**db_scope)
+                if db_scope:retained_active_proof(cfg,expected,proof,container)
+                else:need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF')
+                return True
             except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):
                 if time.monotonic()>=deadline:raise RuntimeError('RENEWAL_RETAINED_WEB_COVERAGE_LOST') from None
                 time.sleep(.1)
@@ -680,7 +773,7 @@ def retained_web_recovery_guard(m,cfg,doc,expected,handoff):
     nonsecret values from the exact stopped original container in the bound
     plan, then proves the already-running independent service and coverage.
     """
-    coverage=owner.route_coverage(expected);count=len(expected)
+    coverage,db_scope=retained_coverage(cfg,expected);count=len(expected)
     need(set(handoff)=={'owner','coverage','container','gateway_replaced'} and handoff['owner']=='independent' and handoff['coverage']==coverage and handoff['gateway_replaced'] is bool(redirect_transition(cfg) or rpc_transition(cfg)),'RENEWAL_RETAINED_WEB_HANDOFF')
     identity=worker_identity(doc);original=enrollment.inspect('container',enrollment.WORKER)
     need(web.identity(original)==identity,'RENEWAL_WEB_ORIGINAL_WORKER_DRIFT')
@@ -695,13 +788,18 @@ def retained_web_recovery_guard(m,cfg,doc,expected,handoff):
     if upgrade=='redirect-refresh':
         need(env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1','RENEWAL_REDIRECT_ORIGINAL_MODE');env={**env,'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'}
     ref,revision=(prior['image'],prior['revision']) if prior and not upgrade else (cfg['app'],cfg['release'])
+    if db_scope:
+        db=cfg['runtime_policy']['database_rollout']
+        need(prior is not None and not upgrade and (ref,revision,container)==(db['renewalImage'],db['renewalRevision'],db['serviceIdentity']),'RENEWAL_DATABASE_WEB_BASELINE_DRIFT')
     def check():
         deadline=time.monotonic()+6
         while True:
             try:
                 if prior:need(sha(public_key().encode())==prior['key_sha256'],'RENEWAL_RETAINED_KEY_DRIFT')
-                proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())))
-                need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF');return True
+                proof=web.retained_probe(ref,revision,env,container,count,coverage,timeout=min(3,max(.001,deadline-time.monotonic())),**db_scope)
+                if db_scope:retained_active_proof(cfg,expected,proof,container)
+                else:need(proof=={'schema':1,'container':container,'mode':'active','routes':count,'coverage_sha256':coverage},'RENEWAL_RETAINED_WEB_PROOF')
+                return True
             except (RuntimeError,subprocess.SubprocessError,ValueError,KeyError):
                 if time.monotonic()>=deadline:raise RuntimeError('RENEWAL_RETAINED_WEB_COVERAGE_LOST') from None
                 time.sleep(.1)
@@ -785,7 +883,8 @@ def redirect_static_selected(c,m,cfg,original,receipt,plan,policy_sha256):
 
 def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     """Actual controller + owner transitions under the existing Infra lock."""
-    expected=doc['evidence']['retained_hosting'];mode=infra_mode(cfg,doc,q);validate_request(q,q['scope'],expected['active'],mode);policy=settings(cfg)
+    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    expected=doc['evidence']['retained_hosting'];mode=infra_mode(cfg,doc,q);validate_request(q,q['scope'],expected['active'],mode,cfg=cfg);policy=settings(cfg)
     need(policy is not None,'RENEWAL_HANDOFF_POLICY_REQUIRED')
     def fenced():assert_fenced();need(server.ask('fenced') is True,'RENEWAL_WEB_FENCE')
     def worker():need(server.ask('worker') is True,'RENEWAL_ORIGINAL_WORKER')
@@ -825,7 +924,7 @@ def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
         server.finish({'owner':'independent','coverage':q['coverage'],'container':new_container,'gateway_replaced':redirect});return evidence
     if mode=='retained':
         c=__import__('checks');existing_infra(c,m,cfg,expected,q['public_key'])
-        proof=server.ask('active',{'routes':q['count'],'coverage':q['coverage']},timeout=10);container=owner.web_proof(proof,'active',expected['active'])
+        proof=server.ask('active',retained_active_request(cfg,expected['active']),timeout=10);container=retained_active_proof(cfg,expected['active'],proof)
         fenced();existing_infra(c,m,cfg,expected,q['public_key'])
         evidence={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(expected))}
         rpc=rpc_transition(cfg)

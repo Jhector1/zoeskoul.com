@@ -28,10 +28,13 @@ describe("existing optimized object in canonical managed binary contract",()=>{
     expect(()=>managedAssetFromVerifiedVariant({scope,variant:image,bytes:new Uint8Array(4)})).toThrow();
     expect(()=>validateServerVerifiedBinaryAsset({...asset(),variant:undefined},scope)).toThrow();
   });
-  it("admits verified MP4 bindings but not raw MP4 in the upload namespace",()=>{
+  it("admits verified MP4 variants and scoped native import bindings",()=>{
     expect(plan(video,"public/videos/about.mp4").bindings[0].mimeType).toBe("video/mp4");
     expect(()=>validateManagedBinaryPath("public/videos/about.png","video/mp4")).toThrow();
-    expect(()=>validateServerVerifiedBinaryAsset({...asset(video),variant:undefined,assetId:sourceAssetId,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${sourceAssetId}/${sha256}`},scope)).toThrow();
+    const native={...asset(video),variant:undefined,assetId:sourceAssetId,objectKey:`project-media/${scope.ownerId}/${scope.buildProjectId}/${sourceAssetId}/${sha256}`};
+    expect(validateServerVerifiedBinaryAsset(native,scope)).toEqual(native);
+    expect(()=>validateServerVerifiedBinaryAsset({...native,ownerId:"foreign_owner"},scope)).toThrow();
+    expect(()=>validateServerVerifiedBinaryAsset({...native,objectKey:"foreign/key"},scope)).toThrow();
   });
   it("round trips ordinary nodes through the existing stripped snapshot and hydration",async()=>{
     for (const [variant,folder,name] of [[image,"images","card.webp"],[video,"videos","about.mp4"]] as const){

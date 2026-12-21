@@ -939,7 +939,15 @@ def routine_record(d,v):
     return record
 
 
-def routine_approval(s,cfg=None):return {'schema':1,'scope':s,'maintenance_authorized':True,'migration_authorized':bool((cfg or {}).get('migration_plan')),'automatic_rollback':False}
+def routine_approval(s,cfg=None):
+    policy=(cfg or {}).get('runtime_policy',{})
+    retained=policy.get('retain_published_runtimes') is True
+    need(not policy.get('database_rollout') or retained,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    if retained:
+        import activation
+        activation.runtime_policy(policy)
+        need(not (cfg or {}).get('migration_plan') and not (cfg or {}).get('post_schema_plan') and not (cfg or {}).get('hosting_plan'),'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
+    return {'schema':1,'scope':s,'maintenance_authorized':True,'migration_authorized':bool((cfg or {}).get('migration_plan')),'automatic_rollback':False,**({'retain_published_runtimes':True} if retained else {})}
 
 
 def routine_require_approval(d,s,cfg=None):
@@ -1170,6 +1178,7 @@ def routine_static_selected(c,m,cfg,pins,doc,v,binding):
 
 def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record):
     import hosting_upgrade as hosting,renewal_coordinator as renewal
+    need(not cfg.get('runtime_policy',{}).get('retain_published_runtimes'),'RETAIN_PUBLISHED_RUNTIMES_MUTATION_DENIED')
     handoff=v.get('renewal_handoff') or {};original=doc['evidence']['retained_hosting'];redirect=handoff.get('redirect_gateway')
     need({k:x for k,x in handoff.items() if k!='redirect_gateway'}=={'phase':'independent-proved','retained_existing':True,'owner':{'owner':'independent'},'snapshot_sha256':sha(canonical(original))} and v.get('static_runtime_selected') is None,'ROUTINE_HOSTED_RENEWAL_FENCE')
     renewal.retained_proof(c,new,doc,handoff)
@@ -1232,7 +1241,13 @@ def routine_infra_proof(d,m,cfg,pins,role,s,doc,v):
         else:
             need(routine_healthy(row),'ROUTINE_INFRA_UNHEALTHY');routine_live_config(c,co,new,doc,co.RUNNER,mode,v);admission.probe(c,dict(svc,candidate_image_id=row['Image']),row['Id'],opened)
         if mode=='candidate' and a.preview_runner_environment(cfg.get('runtime_policy')):a.verify_preview_runner_live(row,cfg['runtime_policy'])
-        if binding and status in ('ready','opened'):
+        if binding and cfg.get('runtime_policy',{}).get('retain_published_runtimes') and status in ('ready','opened'):
+            need(not v.get('static_runtime_selected') and handoff,'RETAIN_PUBLISHED_RUNTIMES_MUTATION_DENIED')
+            routine_retained_hosting(c,co,new,doc,handoff)
+            if not opened:
+                u,executor=a.rootless(c,'zoebuild-exec');need(u.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_EXECUTOR_BUSY')
+                need(admission.old_snapshot(c,row,False),'ROUTINE_CLOSED_RUNNER_NOT_IDLE')
+        elif binding and status in ('ready','opened'):
             routine_static_selected(c,new,cfg,pins,doc,v,binding)
             if not opened:
                 u,executor=a.rootless(c,'zoebuild-exec');need(u.pw_uid==doc['evidence']['rootless_uid'] and not c.snapshot(executor),'ROUTINE_EXECUTOR_BUSY')
@@ -1328,7 +1343,10 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
             def gateway_fence():
                 routine_gateway_fence(c,co,admission,a,doc,svc,'candidate' if selected else 'old',v)
             closed();receipt=renewal.upgrade_gateway(c,new,doc,v['renewal_handoff'],d,gateway_fence,record);routine_save(d,v,renewal_handoff=receipt);closed()
-        if binding:
+        if binding and cfg.get('runtime_policy',{}).get('retain_published_runtimes'):
+            need(not v.get('static_runtime_selected') and not v.get('renewal_handoff',{}).get('redirect_gateway'),'RETAIN_PUBLISHED_RUNTIMES_MUTATION_DENIED')
+            closed();record('published-runtime-replacement-deferred',{'planSha256':binding['result']['plan_sha256']})
+        elif binding:
             need((not selected or v.get('renewal_handoff',{}).get('redirect_gateway') or cfg.get('runtime_policy',{}).get('coordinated_release') is True) and not cfg.get('hosting_plan'),'ROUTINE_HOSTED_SWITCH_SCOPE')
             closed();routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record);closed()
     elif phase=='open':
@@ -1351,7 +1369,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
         admission.change_gate(c,dict(svc,candidate_image_id=row['Image']),row['Id'],True,ready_to_open,record)
         if selected:routine_policy(co,c,row,doc['baseline'][co.RUNNER]['restart_policy'],record)
     if phase=='open' and 'retained_hosting' in doc.get('evidence',{}):
-        if binding:
+        if binding and not cfg.get('runtime_policy',{}).get('retain_published_runtimes'):
             receipt=routine_static_selected(c,new,cfg,pins,doc,v,binding)
             record('retained-hosting-preserved',{'snapshotSha256':sha(canonical(receipt['snapshot']))})
         else:
@@ -1398,7 +1416,7 @@ def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=False):
     import contextlib,renewal_coordinator as renewal
     engine,c,co,admission,a,app=routine_modules();need(role=='infra' and renewal.settings(cfg) is not None,'ROUTINE_RENEWAL_ENDPOINT_SCOPE')
     mode=renewal.infra_mode(cfg,doc,q)
-    renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active'],mode,preflight)
+    renewal.validate_request(q,s,doc['evidence']['retained_hosting']['active'],mode,preflight,cfg=cfg)
     if not preflight:routine_require_approval(d,s,cfg)
     else:need(mode in renewal.REPLACEMENT_MODES,'ROUTINE_RENEWAL_PREFLIGHT_MODE')
     fd=engine.lock(engine.BASE/'deployment.lock')

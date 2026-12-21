@@ -96,6 +96,16 @@ class Transition(unittest.TestCase):
                         exec(compile(t.DATABASE_GRANT_READ,'database-grant-read','exec'),{'__name__':'fixture'})
                     return json.loads(output.getvalue())
                 expected=t.database_coverage([grant]);self.assertEqual(observe([f.project])['sha256'],expected)
+                identity={k:route[k] for k in t.ROUTE_IDENTITY_FIELDS}
+                def observe_routes(projects):
+                    output=io.StringIO()
+                    with patch.object(runtime,'guard',return_value=(f.cfg,SimpleNamespace(pw_dir=f.home,pw_uid=os.getuid()))),patch.object(sys,'argv',['-c',str(directory),json.dumps({f.project:identity}),json.dumps(projects)]),contextlib.redirect_stdout(output):
+                        exec(compile(t.GRANT_READ,'db-aware-route-read','exec'),{'__name__':'fixture'})
+                    return json.loads(output.getvalue())
+                self.assertEqual(set(observe_routes([f.project])),{f.project})
+                for projects in ([],['other-project'],[f.project,f.project]):
+                    with self.assertRaisesRegex(RuntimeError,'RENEWAL_CONTROL_DATABASE_SCOPE'):observe_routes(projects)
+
                 for projects in ([],[f.project,f.project],['other-project']):
                     with self.assertRaises(RuntimeError):observe(projects)
                 before=target.read_bytes();target.write_text(json.dumps({'binding':{**grants.source_binding(grant),'resourceId':'other-resource'}}))

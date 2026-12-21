@@ -104,6 +104,14 @@ def collect_hosts():
     cmd = 'sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'baseline_inventory.py').read_text())+' '+' '.join(shlex.quote(x) for x in args)
     web = baseline(engine.status_ssh(m, 'web', cmd, capture=True))
     resource, review = hosting_review(hosting_upgrade.resource_preflight_local(review_rollout=True, capture=True))
+    # Automatically run the already-reviewed independent renewal probe for
+    # active DB projects. Retained-only DB allocations still require their own
+    # reviewed transition. The evidence is informational: it cannot authorize
+    # activation or suppression of the DB transition blocker. The canonical
+    # preparation path may consume this pin, and must independently recheck it.
+    if any(p.get('databaseRequired') is True for p in review['projects']) and review['blockers']==['DATABASE_LEASE_MAINTENANCE_REQUIRED']:
+        proof=hosting_upgrade.database_renewal_review_local(expected_review=review)
+        resource={**resource,'databaseRenewalCompatibility':proof}
     # A second web inventory brackets the infra observation. This is not a
     # production fence and never authorizes a later write.
     need(baseline(engine.status_ssh(m, 'web', cmd, capture=True)) == web, 'PREFLIGHT_WEB_BASELINE_DRIFT')

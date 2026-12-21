@@ -94,12 +94,17 @@ parent=home/'.zoeskoul'/'production-publish-v1'/'projects'
 require(parent.is_dir() and not parent.is_symlink(),'RETAINED_PROJECT_ROOT')
 r.private_dir(parent)
 count,candidates=r.capacity_inventory(cfg,parent,d);r.resource_usage(d,candidates)
-# The current worker owns ten-second DB leases. A retained DB sidecar can
-# independently restart when they expire during maintenance. Do not admit
-# that unverified transition into a migration-bearing routine transaction.
-if any(allocation!=r.APP_RESOURCES for digest,allocation in candidates.values()) or any(e['databaseRequired'] for e in cfg['projects'].values()):
-    print(json.dumps({'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}));sys.exit(0)
-projects={};active={};containers={}
+# The database-aware reader is opt-in and release scoped. Legacy snapshot
+# callers still deny any database runtime. Never infer authorization from
+# the existence of a relay or an active project.
+coverage=json.loads(sys.argv[3]) if len(sys.argv)==4 else None
+db_projects=sorted(k for k,e in cfg['projects'].items() if e['databaseRequired'])
+if coverage is None:
+    if any(allocation!=r.APP_RESOURCES for digest,allocation in candidates.values()) or db_projects:
+        print(json.dumps({'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}));sys.exit(0)
+else:
+    require(coverage['projects']==db_projects,'RETAINED_DATABASE_PROJECT_DRIFT')
+projects={};active={};containers={};expected_names=set();db_seen=False
 for project,entry in sorted(cfg['projects'].items()):
     _,_,root=r.roots(home,project);r.private_dir(root)
     require(not os.path.lexists(root/'pending-admission.json'),'RETAINED_PENDING_ADMISSION')
@@ -110,15 +115,30 @@ for project,entry in sorted(cfg['projects'].items()):
         if not core.HEX.fullmatch(path.name):continue
         r.private_dir(path);receipt=state.read_private(path/'receipt.json');life=r.read_lifecycle(path)
         require(receipt.get('projectId')==project and receipt.get('objectSha256')==path.name,'RETAINED_RECEIPT_IDENTITY')
-        if 'databaseRuntime' in receipt:
+        database='databaseRuntime' in receipt
+        if database and coverage is None:
             print(json.dumps({'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}));sys.exit(0)
         require(life is None or life['state'] in ('running','reclaimed'),'RETAINED_LIFECYCLE_IN_FLIGHT')
+        if coverage is not None:
+            require(database==os.path.lexists(path/'database-runtime'),'RETAINED_DATABASE_RECEIPT_DRIFT')
+            name=core.deployment_name(path.name)
+            require(receipt['container']==name and receipt['image']==cfg['image'] and receipt['revision']==cfg['revision'],'RETAINED_DATABASE_IMAGE_DRIFT')
+            if life is None or life['state']!='reclaimed':expected_names.add(name)
+            if database:
+                db_seen=True;relay=r.database_runtime.name(path.name)
+                require(life is not None and life['state']=='running' and receipt['databaseRuntime']['relay']==relay and
+                    candidates.get(name)==(path.name,r.APP_RESOURCES) and candidates.get(relay)==(path.name,r.RELAY_RESOURCES),'RETAINED_DATABASE_PAIR_DRIFT')
+                expected_names.add(relay)
         releases[path.name]={'receipt':receipt,'lifecycle':life}
     projects[project]={'admission':entry,'state':selected,'releaseSha256':hashlib.sha256(json.dumps(releases,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
     if selected['activation'] is not None:
         t=entry['operation']['target'];n=core.deployment_name(t['objectSha256']);require(n in candidates and t['objectSha256'] in releases,'RETAINED_ACTIVE_CONTAINER_MISSING')
         rec=releases[t['objectSha256']]['receipt'];require(rec.get('artifactSha256')==t['artifactHash'] and rec.get('sourceVersion')==t['sourceVersion'] and rec.get('snapshotSha256')==entry['snapshotSha256'],'RETAINED_ACTIVE_RECEIPT_DRIFT')
-        if sys.argv[2]=='verify':r.verify_retained_runtime(cfg,project,root,d,committed_only=True)
+        if coverage is not None:require(('databaseRuntime' in rec)==entry['databaseRequired'],'RETAINED_DATABASE_ACTIVE_DRIFT')
+        if sys.argv[2]=='verify' or coverage is not None:
+            info,db=r.verify_retained_runtime(cfg,project,root,d,committed_only=True)
+            if coverage is not None and entry['databaseRequired']:
+                require(db is not None,'RETAINED_DATABASE_ACTIVE_DRIFT');db.verify()
         active[project]={'operationId':entry['operation']['operationId'],'deploymentId':t['deploymentId'],'fence':selected['fence'],'sourceVersion':t['sourceVersion'],'artifactHash':t['artifactHash'],'objectSha256':t['objectSha256'],'activatedAt':selected['activation']['activatedAt'],'hostname':entry['host']}
         # Canonical-only snapshots remain byte-compatible with old receipts.
         # For a custom route, require the actual fresh grant from the retained
@@ -134,9 +154,13 @@ for project,entry in sorted(cfg['projects'].items()):
                     active[project].update(customHostnames=sorted(g['customHostnames']),redirectCustomHostname=g.get('redirectCustomHostname'))
                 else:require('domainRedirects' in g,'RETAINED_CUSTOM_ROUTE_SCOPE')
                 if 'domainRedirects' in g:active[project]['domainRedirects']=g['domainRedirects']
+if coverage is not None:
+    require(db_seen and set(candidates)==expected_names and set(active)==set(cfg['projects']),'RETAINED_DATABASE_INVENTORY_DRIFT')
+    image_id=core.verify_image(d,cfg['image'],cfg['revision'],production=True)
 for name,(digest,allocation) in sorted(candidates.items()):
     row=r.inspect_exact(d,name) if allocation==r.APP_RESOURCES else r.database_runtime.inspect(d,name)
     require(row is not None,'RETAINED_CONTAINER_MISSING');st=row['State']
+    if coverage is not None:require(row['Image']==image_id,'RETAINED_DATABASE_IMAGE_DRIFT')
     require(not any(st.get(k) for k in ('Paused','Restarting','OOMKilled')),'RETAINED_CONTAINER_UNSAFE')
     if digest in {x['objectSha256'] for x in active.values()}:require(st['Running'],'RETAINED_ACTIVE_CONTAINER_STOPPED')
     containers[row['Id']]=[row['Image'],st['StartedAt'],st['Running'],row['RestartCount'],row['HostConfig']['RestartPolicy']]
@@ -194,12 +218,19 @@ def no_publication_mutation_inflight(uid,code,additional_control=None,*,timeout=
             time.sleep(min(1,remaining))
 
 
-def retained_platform_snapshot(c,m,verify=False,additional_control=None):
+def retained_platform_snapshot(c,m,verify=False,additional_control=None,*,database_coverage=None):
     """Read-only stable hosting identity; never extend a grant or touch a runtime."""
     p,d=activation.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'HOSTING_RETAINED_UID')
+    if database_coverage is not None:
+        from renewal_owner_transition import marker
+        need(isinstance(database_coverage,dict) and set(database_coverage)=={'projects','sha256'} and
+             isinstance(database_coverage['projects'],list) and all(isinstance(k,str) and re.fullmatch('[A-Za-z0-9_-]{4,128}',k) for k in database_coverage['projects']) and
+             database_coverage['projects']==sorted(set(database_coverage['projects'])) and len(database_coverage['projects'])<=16 and
+             isinstance(database_coverage['sha256'],str) and re.fullmatch('[a-f0-9]{64}',database_coverage['sha256']) and marker()==b'independent\n',
+             'HOSTING_RETAINED_DATABASE_AUTHORITY')
     before=c.snapshot(d);parent=P(p.pw_dir)/'.zoeskoul/production-publish-v1/projects'
     if not before and not parent.is_symlink() and (not parent.exists() or parent.is_dir() and not any(parent.iterdir())):
-        assert_empty(c,m);no_control_inflight(p.pw_uid);return {'active':{},'empty':True}
+        need(database_coverage is None,'HOSTING_RETAINED_DATABASE_EMPTY');assert_empty(c,m);no_control_inflight(p.pw_uid);return {'active':{},'empty':True}
     # Controller path is root-owned and content-addressed, not supplied by a
     # project. Check the running gateway and exact controller closure.
     code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']))
@@ -218,11 +249,16 @@ def retained_platform_snapshot(c,m,verify=False,additional_control=None):
     policy=json.loads(POLICY.read_bytes());need(policy['hostname']==m['HOSTS']['infra'][1] and policy['publicDomain']==m['HOSTING_DOMAIN'],'HOSTING_RETAINED_POLICY')
     no_publication_mutation_inflight(p.pw_uid,code,additional_control)
     args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',RETAINED_SNAPSHOT_SOURCE,str(code),'verify' if verify else 'retain']
+    if database_coverage is not None:args.append(json.dumps(database_coverage,separators=(',',':')))
     try:raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
     except subprocess.CalledProcessError:raise RuntimeError('HOSTING_RETAINED_SNAPSHOT_BLOCKED') from None
     need(len(raw)<=1048576,'HOSTING_RETAINED_SNAPSHOT_SIZE');value=json.loads(raw)
     if value=={'blocked':'HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED'}:raise RuntimeError(value['blocked'])
     need(set(value)=={'active','projectsSha256','containers'} and isinstance(value['active'],dict) and isinstance(value['containers'],dict),'HOSTING_RETAINED_SNAPSHOT_FORMAT')
+    if database_coverage is not None:
+        import renewal_control_transition as control
+        control.database_rollout_grant_window(p,code,value['active'],database_coverage)
+        need(marker()==b'independent\n','HOSTING_RETAINED_DATABASE_AUTHORITY')
     need({k:tuple(v[:4]) for k,v in value['containers'].items()}==before and c.snapshot(d)==before,'HOSTING_RETAINED_CONTAINER_DRIFT')
     no_publication_mutation_inflight(p.pw_uid,code,additional_control)
     need(old_controller_pins(code)==pins and all(sha(P(path).read_bytes())==h for path,h in files.items()) and c.out(['systemctl','is-active',SERVICE])=='active' and c.out(['systemctl','show',SERVICE,'-p','MainPID','-p','ExecMainStartTimestampMonotonic'])==gateway,'HOSTING_RETAINED_CONTROLLER_DRIFT')
@@ -455,10 +491,16 @@ def switch_controller(c,m,details,run_dir,p,quiescent,record,policy_changes,cand
 # Internal rootless migration bridge. The trusted child must receive an
 # acknowledgement after the root coordinator has durably recorded an intent.
 # It is never exposed through a customer or SSH forced-command endpoint.
-STATIC_ROLLOUT_WORKER=r"""import sys,json
+# Fixed diagnostic vocabulary. Never export exception strings, paths, local
+# variables, Docker output, database credentials, or generated application data.
+ROLLOUT_DIAGNOSTIC_MODULES=('hosting_static_rollout.py','production_runtime.py','production_database_runtime.py','production_runtime_grants.py','production_route_grants.py','publication_runtime.py','publication_state.py','hosted_application_http.py','fenced_state.py','dependency_transfer.py')
+ROLLOUT_DIAGNOSTIC_CODES=('HOSTING_GRANT_EXPIRED','HOSTING_ROUTE_GRANT_EXPIRED','HOSTING_RETAINED_RELAY_UNAVAILABLE','HOSTING_DB_ROLLOUT_PSQL_REQUIRED','HOSTING_DB_ROLLOUT_SQL_SOCKET','HOSTING_DB_ROLLOUT_SQL_UNCONFIRMED','HOSTING_DB_ROLLOUT_RELAY_CODE','HOSTING_DB_ROLLOUT_RELAY_MOUNTS','HOSTING_DB_ROLLOUT_RELAY_ISOLATION','HOSTING_DB_ROLLOUT_RELAY_IDENTITY','HOSTING_DB_ROLLOUT_APP_LAUNCHER','HOSTING_DB_ROLLOUT_PAIR_NOT_READY','HOSTING_DB_ROLLOUT_TARGET_BINDING','HOSTING_DB_ROLLOUT_TARGET_SCOPE','HOSTING_DB_ROLLOUT_URL_PIN','HOSTING_DB_ROLLOUT_GRANT_BINDING','HOSTING_ROLLOUT_LIFECYCLE','HOSTING_ROLLOUT_RECEIPT_PIN','HOSTING_ROLLOUT_INVENTORY_DRIFT','HOSTING_RETAINED_ARTIFACT_DIGEST')
+ROLLOUT_DIAGNOSTIC_TYPES=('RuntimeError','FenceError','ValueError','KeyError','FileNotFoundError','PermissionError','OSError','CalledProcessError','TimeoutExpired','Other')
+
+STATIC_ROLLOUT_WORKER=r"""import sys,json,os,time
 sys.path.insert(0,sys.argv[1])
 ns={'__name__':'static_rollout_worker'}
-exec(compile(sys.argv[2],'hosting_static_rollout.py','exec'),ns)
+
 def send(value):print(json.dumps(value,separators=(',',':')),flush=True)
 def ack(value):
     send(value)
@@ -466,21 +508,42 @@ def ack(value):
 def fenced():ack({'kind':'fence'})
 def record(event,detail):ack({'kind':'event','event':event,'detail':detail})
 try:
+    exec(compile(sys.argv[2],'hosting_static_rollout.py','exec'),ns)
     request=json.loads(sys.stdin.buffer.readline(2097153));mode=request['mode']
     r=ns['runtime'];cfg,p=r.guard();d=r.docker(p.pw_uid)
     base=r.private_dir(r.private_dir(r.Path(p.pw_dir)/'.zoeskoul')/'production-publish-v1')
     parent=r.private_dir(base/'projects')
     if mode=='plan':
-        result=ns['static_rollout_plan'](cfg,parent,d,request['image'],request['revision'])
-    elif mode in ('apply','restore'):
-        result=ns['execute_static_rollout'](request['plan'],request['sha256'],base,parent,d,fenced,record,restore=mode=='restore',attempted=request.get('attempted',[]))
+        # Retry only known renewable grant expiry during a read-only plan.
+        # The entire plan is regenerated; never reuse part of an old sample.
+        from fenced_state import FenceError
+        for attempt in range(3):
+            try:
+                result=ns['static_rollout_plan'](cfg,parent,d,request['image'],request['revision'])
+                break
+            except FenceError as e:
+                if attempt==2 or e.args not in (('HOSTING_GRANT_EXPIRED',),('HOSTING_ROUTE_GRANT_EXPIRED',)):raise
+                time.sleep(.35)
+
+    elif mode in ('apply','restore','resume'):
+        result=ns['execute_static_rollout'](request['plan'],request['sha256'],base,parent,d,fenced,record,restore=mode=='restore',attempted=request.get('attempted',[]),resume=mode=='resume')
     elif mode=='proof':
         fenced();result=ns['verify_static_rollout_selected'](request['plan'],request['sha256'],parent,d,restored=request['restored'])
     else:raise RuntimeError('HOSTING_ROLLOUT_WORKER_SCOPE')
     send({'kind':'result','value':result})
-except Exception:
-    # Never export a raw exception, generated response, credentials or env.
-    send({'kind':'blocked'});sys.exit(1)
+except Exception as error:
+    # The parent supplies fixed vocabularies from its reviewed package.
+    modules,codes,types=json.loads(sys.argv[3])
+    name=type(error).__name__;kind=name if name in types else 'Other'
+    code=error.args[0] if len(error.args)==1 and isinstance(error.args[0],str) and error.args[0] in codes else 'UNCLASSIFIED'
+    location=None;tb=error.__traceback__
+    while tb is not None:
+        module=os.path.basename(tb.tb_frame.f_code.co_filename)
+        # Omit generic require/need frames to identify the actual failed check.
+        if module in modules and tb.tb_frame.f_code.co_name not in ('require','need'):
+            location={'module':module,'line':tb.tb_lineno}
+        tb=tb.tb_next
+    send({'kind':'blocked','code':code,'error_type':kind,'location':location});sys.exit(1)
 """
 
 
@@ -489,11 +552,12 @@ def static_rollout_exchange(args,request,assert_fenced,record,*,timeout=1800):
     A lost or incomplete response is review-required, never auto-replayed.
     """
     import select
-    need(request['mode'] in ('plan','apply','restore','proof') and callable(assert_fenced) and callable(record),'HOSTING_ROLLOUT_BRIDGE_SCOPE')
+    need(request['mode'] in ('plan','apply','restore','resume','proof') and callable(assert_fenced) and callable(record),'HOSTING_ROLLOUT_BRIDGE_SCOPE')
     payload=json.dumps(request,separators=(',',':'),ensure_ascii=True).encode()+b'\n'
     need(len(payload)<=2097152,'HOSTING_ROLLOUT_BRIDGE_SIZE')
     plan=request.get('plan');keys={(p['project'],r['digest']) for p in plan['projects'] for r in p['releases']} if plan else set()
-    events={'static-runtime-release-intent','static-runtime-container-remove-intent','static-runtime-container-create-intent','static-runtime-container-start-intent','static-runtime-receipt-replace-intent','static-runtime-release-completed','static-runtime-rollout-verified'}
+    database_keys={(p['project'],r['digest']):json.loads(r['oldReceipt']) for p in plan['projects'] for r in p['releases'] if 'databasePair' in r} if plan else {}
+    events={'database-runtime-mutation-intent','static-runtime-release-intent','static-runtime-container-remove-intent','static-runtime-container-create-intent','static-runtime-container-start-intent','static-runtime-receipt-replace-intent','static-runtime-release-completed','static-runtime-rollout-verified'}
     deadline=time.monotonic()+timeout
     process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
     pending=b''
@@ -518,11 +582,19 @@ def static_rollout_exchange(args,request,assert_fenced,record,*,timeout=1800):
                 need(set(message)=={'kind'} and request['mode']!='plan','HOSTING_ROLLOUT_WORKER_FRAME')
                 assert_fenced();send(b'ACK\n')
             elif kind=='event':
-                need(set(message)=={'kind','event','detail'} and request['mode'] in ('apply','restore') and message['event'] in events and isinstance(message['detail'],dict),'HOSTING_ROLLOUT_WORKER_EVENT')
+                need(set(message)=={'kind','event','detail'} and request['mode'] in ('apply','restore','resume') and message['event'] in events and isinstance(message['detail'],dict),'HOSTING_ROLLOUT_WORKER_EVENT')
                 event=message['event'];detail=message['detail'];restoring=request['mode']=='restore'
                 need(detail.get('restore') is restoring,'HOSTING_ROLLOUT_WORKER_EVENT')
                 if event=='static-runtime-rollout-verified':
                     need(set(detail)=={'restore','planSha256'} and detail['planSha256']==request['sha256'],'HOSTING_ROLLOUT_WORKER_EVENT')
+                elif event=='database-runtime-mutation-intent':
+                    key=detail.get('projectId'),detail.get('objectSha256')
+                    need(key in database_keys,'HOSTING_ROLLOUT_WORKER_DATABASE_EVENT')
+                    receipt=database_keys[key];action=detail.get('action')
+                    need(action in ('shadow-create','shadow-remove','canonical-rename','restart-policy-disable','restart-policy-restore','container-start','container-stop','original-remove') and
+                         detail.get('name') in (receipt['container'],receipt['databaseRuntime']['relay']),'HOSTING_ROLLOUT_WORKER_DATABASE_EVENT')
+                    fields={'projectId','objectSha256','restore','action','name'}|({'containerId'} if action!='shadow-create' else set())
+                    need(set(detail)==fields and (action=='shadow-create' or isinstance(detail['containerId'],str) and re.fullmatch('[a-f0-9]{64}',detail['containerId'])),'HOSTING_ROLLOUT_WORKER_DATABASE_EVENT')
                 else:
                     fields={'projectId','objectSha256','restore'}|({'containerId'} if event in ('static-runtime-container-remove-intent','static-runtime-container-start-intent') else set())
                     need(set(detail)==fields and (detail.get('projectId'),detail.get('objectSha256')) in keys,'HOSTING_ROLLOUT_WORKER_EVENT')
@@ -534,7 +606,18 @@ def static_rollout_exchange(args,request,assert_fenced,record,*,timeout=1800):
                 process.stdin.close();need(process.wait(timeout=max(.1,deadline-time.monotonic()))==0,'HOSTING_ROLLOUT_WORKER_UNCONFIRMED')
                 need(process.stdout.read()==b'','HOSTING_ROLLOUT_WORKER_TRAILING')
                 assert_fenced();return message['value']
-            else:raise RuntimeError('HOSTING_ROLLOUT_WORKER_BLOCKED')
+            elif kind=='blocked':
+                # Only fixed tokens and a trusted source line may leave the
+                # rootless planner; do not print the child frame on rejection.
+                if set(message)=={'kind','code','error_type','location'}:
+                    location=message['location']
+                    need(message['code'] in (*ROLLOUT_DIAGNOSTIC_CODES,'UNCLASSIFIED') and message['error_type'] in ROLLOUT_DIAGNOSTIC_TYPES and
+                         (location is None or isinstance(location,dict) and set(location)=={'module','line'} and location['module'] in ROLLOUT_DIAGNOSTIC_MODULES and type(location['line']) is int and 0<location['line']<=100000),
+                         'HOSTING_ROLLOUT_WORKER_DIAGNOSTIC_SCOPE')
+                    print('HOSTING_ROLLOUT_WORKER_DIAGNOSTIC='+json.dumps({k:message[k] for k in ('code','error_type','location')},sort_keys=True),flush=True)
+                    raise RuntimeError('HOSTING_ROLLOUT_WORKER_BLOCKED:'+message['code'])
+                raise RuntimeError('HOSTING_ROLLOUT_WORKER_BLOCKED')
+            else:raise RuntimeError('HOSTING_ROLLOUT_WORKER_FRAME')
         raise RuntimeError('HOSTING_ROLLOUT_WORKER_EVENT_LIMIT')
     finally:
         if process.poll() is None:
@@ -555,34 +638,100 @@ def static_rollout_worker(c,m,request,assert_fenced,record):
     code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']))
     pins=old_controller_pins(code)
     source=P(__file__).resolve().with_name('hosting_static_rollout.py');safe_file(source,(0,))
-    args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',STATIC_ROLLOUT_WORKER,str(code),source.read_text()]
+    args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',STATIC_ROLLOUT_WORKER,str(code),source.read_text(),json.dumps([ROLLOUT_DIAGNOSTIC_MODULES,ROLLOUT_DIAGNOSTIC_CODES,ROLLOUT_DIAGNOSTIC_TYPES])]
     result=static_rollout_exchange(args,request,assert_fenced,record)
     need(old_controller_pins(code)==pins,'HOSTING_ROLLOUT_CONTROLLER_DRIFT')
     return result
 
 
-def static_rollout_switch(c,m,plan,expected_digest,run_dir,assert_fenced,record,verify_routes,*,restore=False,attempted=()):
+def database_rollout_authority(plan,checks):
+    """Validate a DB-aware root transition's independently pinned coverage.
+
+    The checks callback must be supplied by the two-host coordinator: it
+    proves both the retained Infra grants and the exact Web renewal service.
+    This function does not authorize DB staging, binding or standalone use.
+    """
+    need(plan['version']==2 and callable(checks),'HOSTING_DB_ROLLOUT_AUTHORITY_REQUIRED')
+    expected=plan.get('databaseCoverage')
+    projects=sorted(k for k,e in plan['oldConfig']['projects'].items() if e['databaseRequired'])
+    need(isinstance(expected,dict) and set(expected)=={'projects','sha256'} and expected['projects']==projects and
+         len(projects)<=16 and isinstance(expected['sha256'],str) and re.fullmatch('[a-f0-9]{64}',expected['sha256']),
+         'HOSTING_DB_ROLLOUT_COVERAGE_SCOPE')
+    observed=checks(plan)
+    need(isinstance(observed,dict) and set(observed)=={'owner','projects','sha256','webCoverageVerified'} and
+         observed=={'owner':'independent',**expected,'webCoverageVerified':True},'HOSTING_DB_ROLLOUT_RENEWAL_UNCONFIRMED')
+
+
+def database_rollout_attempts(plan,digest,events):
+    """Reconstruct authorized mutation scope from the durable Infra journal.
+
+    A worker acknowledges a release intent before making any Docker or receipt
+    change. A missing completion is not evidence of no mutation: retain every
+    acknowledged key, including an interrupted attempt. Do not trust a list
+    of project IDs supplied by a recovery command or infer it from live state.
+    """
+    need(plan['version']==2 and sha(activation.canonical(plan))==digest and isinstance(events,list),'HOSTING_DB_RECOVERY_PLAN_PIN')
+    keys=[(p['project'],r['digest']) for p in plan['projects'] for r in p['releases']]
+    need(len(keys)==len(set(keys)),'HOSTING_DB_RECOVERY_PLAN_SCOPE')
+    known=set(keys);attempted=set();completed=set();originals=False;current=None
+    mutation_events={'database-runtime-mutation-intent','static-runtime-container-remove-intent',
+                     'static-runtime-container-create-intent','static-runtime-container-start-intent',
+                     'static-runtime-receipt-replace-intent','static-runtime-release-completed'}
+    for e in events:
+        need(isinstance(e,dict) and isinstance(e.get('event'),str) and isinstance(e.get('details'),dict),'HOSTING_DB_RECOVERY_JOURNAL')
+        name=e['event'];d=e['details']
+        if name=='static-runtime-originals-retained':
+            need(not originals and set(d)=={'planSha256','policySha256','candidatePolicySha256'} and d['planSha256']==digest and
+                 all(isinstance(d[k],str) and re.fullmatch('[a-f0-9]{64}',d[k]) for k in ('policySha256','candidatePolicySha256')),'HOSTING_DB_RECOVERY_ORIGINALS')
+            originals=True
+        elif name=='static-runtime-release-intent':
+            key=(d.get('projectId'),d.get('objectSha256'))
+            need(originals and set(d)=={'projectId','objectSha256','restore'} and d['restore'] is False and key in known,'HOSTING_DB_RECOVERY_RELEASE_INTENT')
+            attempted.add(key);current=key;completed.discard(key)
+        elif name in mutation_events:
+            key=(d.get('projectId'),d.get('objectSha256'))
+            need(originals and d.get('restore') is False and key==current and key in attempted and key not in completed,'HOSTING_DB_RECOVERY_UNACKNOWLEDGED_MUTATION')
+            if name=='static-runtime-release-completed':completed.add(key);current=None
+        elif name=='static-runtime-rollout-verified':
+            need(originals and d=={'restore':False,'planSha256':digest} and completed==known,'HOSTING_DB_RECOVERY_INCOMPLETE')
+    need(originals,'HOSTING_DB_RECOVERY_ORIGINALS_MISSING')
+    return [key for key in keys if key in attempted]
+
+
+def static_rollout_switch(c,m,plan,expected_digest,run_dir,assert_fenced,record,verify_routes,*,restore=False,attempted=(),resume=False,verify_database_renewal=None):
     """Internal policy selection transaction for an occupied static executor.
     External coordinator owns both deployment locks, drained public gateway
     traffic and the publication/Runner fences. A failed or ambiguous write
     keeps the original bytes and requires explicit journal-based restoration.
     """
     assert_fenced()
-    need(os.geteuid()==0 and callable(record) and callable(verify_routes) and type(restore) is bool,'HOSTING_ROLLOUT_SWITCH_SCOPE')
+    need(os.geteuid()==0 and callable(record) and callable(verify_routes) and type(restore) is bool and type(resume) is bool and not (restore and resume),'HOSTING_ROLLOUT_SWITCH_SCOPE')
     raw_plan=json.dumps(plan,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
-    need(sha(raw_plan)==expected_digest and plan['version']==1 and (restore or not attempted),'HOSTING_ROLLOUT_PLAN_PIN')
+    need(sha(raw_plan)==expected_digest and plan['version'] in (1,2) and (restore or resume or not attempted) and (not resume or plan['version']==2),'HOSTING_ROLLOUT_PLAN_PIN')
     old,new=plan['oldConfig'],plan['newConfig']
     need(old=={**new,'image':old['image'],'revision':old['revision']} and old['hostname']==m['HOSTS']['infra'][1] and old['publicDomain']==m['HOSTING_DOMAIN'] and bool(old['projects']),'HOSTING_ROLLOUT_POLICY_SCOPE')
-    need(all(not e['databaseRequired'] for e in old['projects'].values()),'HOSTING_ROLLOUT_DATABASE_DENIED')
+    if plan['version']==2:database_rollout_authority(plan,verify_database_renewal)
+    else:need(all(not e['databaseRequired'] for e in old['projects'].values()) and verify_database_renewal is None,'HOSTING_ROLLOUT_DATABASE_DENIED')
     activation.safe_root(run_dir,True)
+    if plan['version']==2 and (resume or restore):
+        journal=run_dir/'routine-journal.json';activation.safe_root(journal)
+        history=json.loads(journal.read_bytes())
+        need(history.get('schema')==1 and history.get('role')=='infra' and
+             history.get('scope',{}).get('run_id')==run_dir.name and
+             history.get('status') in ('running','blocked','interrupted-or-inactive'),
+             'HOSTING_DB_RECOVERY_JOURNAL_SCOPE')
+        authorized=database_rollout_attempts(plan,expected_digest,history.get('events'))
+        need(list(attempted)==authorized,'HOSTING_DB_RECOVERY_ATTEMPT_SCOPE')
+        attempted=authorized
     code=P(c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value']));pins=old_controller_pins(code)
     need(c.out(['systemctl','show',SERVICE,'-p','FragmentPath','--value'])==str(UNIT),'HOSTING_ROLLOUT_GATEWAY_IDENTITY')
     def fence():
         assert_fenced();need(old_controller_pins(code)==pins and c.out(['systemctl','show',SERVICE,'-p','WorkingDirectory','--value'])==str(code),'HOSTING_ROLLOUT_CONTROLLER_DRIFT')
+        if plan['version']==2:database_rollout_authority(plan,verify_database_renewal)
     work=run_dir/'static-runtime-originals'
     safe_file(POLICY,(0,))
     old_policy={k:v for k,v in old.items() if k!='projects'};new_policy={k:v for k,v in new.items() if k!='projects'}
-    if not restore:
+    if not restore and not resume:
         original=POLICY.read_bytes();need(json.loads(original)==old_policy and not os.path.lexists(work),'HOSTING_ROLLOUT_ORIGINAL_DRIFT')
         candidate=(json.dumps(new_policy,sort_keys=True,indent=2)+'\n').encode()
         fresh=static_rollout_worker(c,m,{'mode':'plan','image':new['image'],'revision':new['revision']},fence,record)
@@ -598,17 +747,17 @@ def static_rollout_switch(c,m,plan,expected_digest,run_dir,assert_fenced,record,
         original=(work/'policy').read_bytes();candidate=(work/'candidate-policy').read_bytes()
         need((work/'plan.json').read_bytes()==raw_plan and json.loads(original)==old_policy and json.loads(candidate)==new_policy and POLICY.read_bytes() in (original,candidate),'HOSTING_ROLLOUT_RESTORE_DRIFT')
     fence();state=c.out(['systemctl','show',SERVICE,'-p','ActiveState','--value'])
-    need(state=='active' or restore and state=='inactive','HOSTING_ROLLOUT_GATEWAY_STATE')
+    need(state=='active' or (restore or resume) and state=='inactive','HOSTING_ROLLOUT_GATEWAY_STATE')
     if state=='active':
         record('static-runtime-gateway-stop-intent',{'restore':restore});subprocess.run(['systemctl','stop',SERVICE],check=True,timeout=60)
     def stopped():
         fence();need(c.out(['systemctl','show',SERVICE,'-p','ActiveState','--value'])=='inactive','HOSTING_ROLLOUT_GATEWAY_NOT_STOPPED')
     stopped()
     target=old if restore else new
-    result=static_rollout_worker(c,m,{'mode':'restore' if restore else 'apply','plan':plan,'sha256':expected_digest,'attempted':list(attempted)},stopped,record)
+    result=static_rollout_worker(c,m,{'mode':'restore' if restore else 'resume' if resume else 'apply','plan':plan,'sha256':expected_digest,'attempted':list(attempted)},stopped,record)
     need(result=={'planSha256':expected_digest,'restored':restore,'image':target['image'],'revision':target['revision']},'HOSTING_ROLLOUT_WORKER_RESULT')
     stopped();before=POLICY.read_bytes();after=original if restore else candidate
-    need(before in ((original,candidate) if restore else (original,)),'HOSTING_ROLLOUT_POLICY_DRIFT')
+    need(before in ((original,candidate) if restore or resume else (original,)),'HOSTING_ROLLOUT_POLICY_DRIFT')
     if before!=after:
         record('static-runtime-policy-select-intent',{'restore':restore,'sha256':sha(after)})
         replace_exact(POLICY,before,after,(0,))
@@ -645,35 +794,79 @@ def validate_static_stage_request(cfg,request,*,allow_rehearsal=False):
     renewal=cfg.get('runtime_policy',{}).get('hosted_renewal',{})
     need(cfg['runtime_policy'].get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'HOSTED_STAGE_RETAINED_RENEWAL_REQUIRED')
     def pin(ref):return isinstance(ref,str) and re.fullmatch(r'ghcr[.]io/jhector1/zoeskoul-publish-pilot@sha256:[a-f0-9]{64}',ref)
-    review=request['review']
-    need(isinstance(review,dict) and set(review)=={'currentImage','currentRevision','projects','blockers','emptyExecutorScope','activationAuthorized'} and review['blockers']==[] and review['emptyExecutorScope'] is False and review['activationAuthorized'] is False,'HOSTED_STAGE_REVIEW_SCOPE')
+    review=request['review'];db=cfg['runtime_policy'].get('database_rollout')
+    if db is not None:activation.database_rollout_policy(db);need(not rehearsal,'HOSTED_STAGE_DATABASE_NO_MIGRATION')
+    need(isinstance(review,dict) and set(review)=={'currentImage','currentRevision','projects','blockers','emptyExecutorScope','activationAuthorized'} and review['blockers']==(['DATABASE_LEASE_MAINTENANCE_REQUIRED'] if db else []) and review['emptyExecutorScope'] is False and review['activationAuthorized'] is False,'HOSTED_STAGE_REVIEW_SCOPE')
     need(pin(request['image']) and pin(review['currentImage']) and request['image']!=review['currentImage'] and re.fullmatch('[a-f0-9]{40}',review['currentRevision']) and review['currentRevision']!=cfg['release'],'HOSTED_STAGE_IMAGE_SCOPE')
     need(isinstance(request['prepared'],dict) and set(request['prepared'])=={'web','infra'} and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in (*request['prepared'].values(),request['preparation_sha256'],request['build_receipt_sha256'])),'HOSTED_STAGE_PREPARATION_PIN')
     need(isinstance(review['projects'],list) and bool(review['projects']),'HOSTED_STAGE_PROJECT_SCOPE')
     seen=set()
     for project in review['projects']:
-        need(set(project)=={'projectId','databaseRequired','retainedReleases'} and re.fullmatch('[A-Za-z0-9_-]{4,128}',project['projectId']) and project['projectId'] not in seen and project['databaseRequired'] is False,'HOSTED_STAGE_PROJECT_SCOPE')
+        need(set(project)=={'projectId','databaseRequired','retainedReleases'} and re.fullmatch('[A-Za-z0-9_-]{4,128}',project['projectId']) and project['projectId'] not in seen and type(project['databaseRequired']) is bool and (db is not None or not project['databaseRequired']),'HOSTED_STAGE_PROJECT_SCOPE')
         seen.add(project['projectId']);rows=project['retainedReleases']
         need(isinstance(rows,list) and bool(rows) and len({r['objectSha256'] for r in rows})==len(rows),'HOSTED_STAGE_RELEASE_INVENTORY')
         for row in rows:
-            need(set(row)=={'objectSha256','sourceVersion','active','database','lifecycle','containerPresent'} and re.fullmatch('[a-f0-9]{64}',row['objectSha256']) and type(row['sourceVersion']) is int and row['sourceVersion']>0 and type(row['active']) is bool and row['database'] is False and row['containerPresent'] is row['active'] and row['lifecycle']==('running' if row['active'] else 'reclaimed'),'HOSTED_STAGE_RELEASE_SCOPE')
+            need(set(row)=={'objectSha256','sourceVersion','active','database','lifecycle','containerPresent'} and re.fullmatch('[a-f0-9]{64}',row['objectSha256']) and type(row['sourceVersion']) is int and row['sourceVersion']>0 and type(row['active']) is bool and type(row['database']) is bool and (db is not None or not row['database']) and (not row['active'] or row['database'] is project['databaseRequired']) and row['containerPresent'] is (row['active'] or row['database']) and row['lifecycle']==('running' if row['active'] or row['database'] else 'reclaimed'),'HOSTED_STAGE_RELEASE_SCOPE')
         need(sum(r['active'] for r in rows)==1,'HOSTED_STAGE_ACTIVE_COUNT')
+    if db is not None:need(len(seen)==db['routes'] and sorted(p['projectId'] for p in review['projects'] if p['databaseRequired'])==db['databaseCoverage']['projects'],'HOSTED_STAGE_DATABASE_REVIEW_SCOPE')
     return request
+
+
+def database_plan_container_scope(plan):
+    """Validate the nonsecret DB plan envelope and exact old container scope.
+
+    Not an activation authorization: the canonical runtime worker separately
+    verifies each receipt, artifact, credential binding, mount and SQL probe.
+    """
+    need(plan['version']==2,'HOSTED_STAGE_DATABASE_PLAN_VERSION')
+    old=plan['oldConfig'];coverage=plan.get('databaseCoverage')
+    projects=sorted(k for k,e in old['projects'].items() if e['databaseRequired'])
+    need(isinstance(coverage,dict) and set(coverage)=={'projects','sha256'} and
+         coverage['projects']==projects and len(projects)<=16 and
+         isinstance(coverage['sha256'],str) and re.fullmatch('[a-f0-9]{64}',coverage['sha256']),
+         'HOSTED_STAGE_DATABASE_COVERAGE')
+    rows=plan['projects'];need(len(rows)==len(old['projects']) and
+         {row['project'] for row in rows}==set(old['projects']),'HOSTED_STAGE_DATABASE_PROJECT_SCOPE')
+    pairs={};static_count=0
+    for row in rows:
+        releases=row['releases'];active=[r for r in releases if r['active']]
+        need(len(active)==1 and len({r['digest'] for r in releases})==len(releases),'HOSTED_STAGE_DATABASE_RELEASE_SCOPE')
+        for release in releases:
+            receipt=json.loads(release['oldReceipt']);database='databaseRuntime' in receipt
+            need(type(release['active']) is bool and
+                 (not release['active'] or database is old['projects'][row['project']]['databaseRequired']) and
+                 database==('databasePair' in release) and
+                 release['lifecycle']['state']==('running' if release['active'] or database else 'reclaimed'),
+                 'HOSTED_STAGE_DATABASE_RELEASE_SCOPE')
+            if not database:
+                static_count+=int(release['active']);continue
+            pair=release['databasePair']
+            need(isinstance(pair,dict) and set(pair)=={'targetSha256','appId','relayId','appRunning','relayRunning'} and
+                 all(isinstance(pair[k],str) and re.fullmatch('[a-f0-9]{64}',pair[k]) for k in ('targetSha256','appId','relayId')) and
+                 all(type(pair[k]) is bool for k in ('appRunning','relayRunning')) and
+                 (not release['active'] or pair['appRunning'] and pair['relayRunning']),
+                 'HOSTED_STAGE_DATABASE_PAIR_SCOPE')
+            for id_key,running_key in (('appId','appRunning'),('relayId','relayRunning')):
+                cid=pair[id_key];need(cid not in pairs,'HOSTED_STAGE_DATABASE_PAIR_DUPLICATE')
+                pairs[cid]=pair[running_key]
+    need(bool(pairs),'HOSTED_STAGE_DATABASE_PAIR_SCOPE')
+    return pairs,static_count
 
 
 def static_stage_plan_summary(plan):
     """Cross-check exact retained release identities without exporting receipts."""
     old=plan['oldConfig'];new=plan['newConfig']
-    need(plan['version']==1 and old=={**new,'image':old['image'],'revision':old['revision']},'HOSTED_STAGE_PLAN_CONFIG')
+    need(plan['version'] in (1,2) and old=={**new,'image':old['image'],'revision':old['revision']},'HOSTED_STAGE_PLAN_CONFIG')
+    if plan['version']==2:database_plan_container_scope(plan)
     projects=[]
     for row in plan['projects']:
         releases=[]
         for release in row['releases']:
             receipt=json.loads(release['oldReceipt']);candidate=json.loads(release['newReceipt'])
             need(candidate=={**receipt,'image':new['image'],'revision':new['revision'],'imageId':plan['newImageId']} and receipt['image']==old['image'] and receipt['revision']==old['revision'] and receipt['imageId']==plan['oldImageId'],'HOSTED_STAGE_PLAN_RECEIPT')
-            releases.append({'objectSha256':release['digest'],'sourceVersion':receipt['sourceVersion'],'active':release['active'],'database':'databaseRuntime' in receipt,'lifecycle':release['lifecycle']['state'],'containerPresent':release['active']})
+            releases.append({'objectSha256':release['digest'],'sourceVersion':receipt['sourceVersion'],'active':release['active'],'database':'databaseRuntime' in receipt,'lifecycle':release['lifecycle']['state'],'containerPresent':release['active'] or 'databaseRuntime' in receipt})
         projects.append({'projectId':row['project'],'databaseRequired':old['projects'][row['project']]['databaseRequired'],'retainedReleases':releases})
-    return {'currentImage':old['image'],'currentRevision':old['revision'],'projects':projects,'blockers':[],'emptyExecutorScope':False,'activationAuthorized':False}
+    return {'currentImage':old['image'],'currentRevision':old['revision'],'projects':projects,'blockers':['DATABASE_LEASE_MAINTENANCE_REQUIRED'] if plan['version']==2 else [],'emptyExecutorScope':False,'activationAuthorized':False}
 
 
 def static_stage_projects_sha256(plan,*,candidate=False):
@@ -697,7 +890,8 @@ def validate_static_stage_receipt(proof,cfg,request,result,expected,*,allow_rehe
     need(isinstance(result,dict) and set(result)=={'receipt_sha256','plan_sha256','tool_sha256'} and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in result.values()),'HOSTED_STAGE_RESULT_SCOPE')
     keys={'schema','kind','release','request','tool_sha256','retained_snapshot_sha256','plan_sha256','plan','activation_authorized'}
     need(isinstance(proof,dict) and set(proof)==keys and proof['schema']==1 and proof['kind']=='occupied-static-runtime-stage' and proof['activation_authorized'] is False and proof['release']==cfg and proof['request']==request and proof['tool_sha256']==result['tool_sha256'] and proof['plan_sha256']==result['plan_sha256'] and sha(activation.canonical(proof))==result['receipt_sha256'],'HOSTED_STAGE_RECEIPT_IDENTITY')
-    plan=proof['plan']
+    plan=proof['plan'];db=cfg['runtime_policy'].get('database_rollout')
+    need((plan['version']==2)==(db is not None) and (db is None or plan['databaseCoverage']==db['databaseCoverage']),'HOSTED_STAGE_DATABASE_PLAN_PIN')
     need(sha(activation.canonical(plan))==proof['plan_sha256'] and sha(activation.canonical(expected))==proof['retained_snapshot_sha256'],'HOSTED_STAGE_RECEIPT_PIN')
     need(static_stage_plan_summary(plan)==request['review'] and plan['newConfig']['image']==request['image'] and plan['newConfig']['revision']==cfg['release'],'HOSTED_STAGE_PLAN_DRIFT')
     need({r['project']:r['customHostnames'] for r in plan['projects']}=={k:v.get('customHostnames',[]) for k,v in expected['active'].items()},'HOSTED_STAGE_CUSTOM_DOMAIN_DRIFT')
@@ -729,10 +923,15 @@ def validate_static_selected_snapshot(plan,expected,observed,*,restored=False,po
     target_files={**expected['configSha256'],str(POLICY):policy_sha256}
     need(str(POLICY) in expected['configSha256'] and re.fullmatch('[a-f0-9]{64}',policy_sha256) and observed['configSha256']==target_files and (not restored or policy_sha256==expected['configSha256'][str(POLICY)]),'HOSTED_SELECTED_CONFIG_DRIFT')
     need(isinstance(observed['gatewayProcessSha256'],str) and re.fullmatch('[a-f0-9]{64}',observed['gatewayProcessSha256']) and (restored or observed['gatewayProcessSha256']!=expected['gatewayProcessSha256']),'HOSTED_SELECTED_GATEWAY_PROOF')
-    old=expected['containers'];new=observed['containers'];count=len(plan['projects'])
+    old=expected['containers'];new=observed['containers']
+    db_pairs,static_count=database_plan_container_scope(plan) if plan['version']==2 else ({},len(plan['projects']))
+    count=len(db_pairs)+static_count
     need(len(old)==len(new)==count and (restored or not set(old)&set(new)),'HOSTED_SELECTED_CONTAINER_SCOPE')
     for rows,image in ((old,plan['oldImageId']),(new,plan['oldImageId' if restored else 'newImageId'])):
-        need(all(re.fullmatch('[a-f0-9]{64}',cid) and isinstance(row,list) and len(row)==5 and row[0]==image and isinstance(row[1],str) and bool(row[1]) and row[2] is True and type(row[3]) is int and row[3]>=0 for cid,row in rows.items()),'HOSTED_SELECTED_CONTAINER_IDENTITY')
+        need(all(re.fullmatch('[a-f0-9]{64}',cid) and isinstance(row,list) and len(row)==5 and row[0]==image and isinstance(row[1],str) and bool(row[1]) and type(row[2]) is bool and type(row[3]) is int and row[3]>=0 for cid,row in rows.items()),'HOSTED_SELECTED_CONTAINER_IDENTITY')
+    need(set(db_pairs)<=set(old) and all(old[cid][2] is running for cid,running in db_pairs.items()) and
+         all(row[2] for cid,row in old.items() if cid not in db_pairs) and
+         sum(row[2] for row in new.values())==static_count+sum(db_pairs.values()),'HOSTED_SELECTED_CONTAINER_SCOPE')
     return observed
 
 
@@ -743,13 +942,14 @@ def prove_static_selected(c,m,cfg,plan,digest,expected,policy_sha256,assert_fenc
     import renewal_coordinator as renewal
     need(sha(activation.canonical(plan))==digest,'HOSTED_STAGE_PLAN_DRIFT')
     assert_fenced()
-    before=renewal.existing_infra(c,m,cfg)
+    scope={'database_coverage':plan['databaseCoverage']} if plan['version']==2 else {}
+    before=renewal.existing_infra(c,m,cfg,**scope)
     validate_static_selected_snapshot(plan,expected,before,restored=restored,policy_sha256=policy_sha256)
     proof=static_rollout_worker(c,m,{'mode':'proof','plan':plan,'sha256':digest,'restored':restored},assert_fenced,lambda *_:need(False,'HOSTED_SELECTED_UNEXPECTED_MUTATION'))
     target=plan['oldConfig' if restored else 'newConfig']
     need(proof=={'planSha256':digest,'restored':restored,'image':target['image'],'revision':target['revision'],'activeProjects':len(plan['projects'])},'HOSTED_SELECTED_RUNTIME_PROOF')
     assert_fenced()
-    after=renewal.existing_infra(c,m,cfg,expected=before)
+    after=renewal.existing_infra(c,m,cfg,expected=before,**scope)
     need(after==before,'HOSTED_SELECTED_SNAPSHOT_DRIFT')
     return after
 
@@ -937,7 +1137,199 @@ def rollout_review(ns,cfg,parent,d,candidates):
     return {'currentImage':cfg['image'],'currentRevision':cfg['revision'],'projects':projects,'blockers':sorted(blockers),'emptyExecutorScope':not bool(projects),'activationAuthorized':False}
 
 
-def resource_preflight_local(budget_file=None,review_rollout=False,*,capture=False):
+def database_rollout_evidence(ns,cfg,parent,d,candidates):
+    """Non-authorizing preflight of the current DB runtime and renewable grant.
+
+    Only opaque receipt/identity fingerprints and bounded status codes leave
+    this process. Never return Docker inspect data, DATABASE_URL, grant bytes,
+    CA material, or generated HTTP responses. This is NOT a candidate switch.
+    """
+    import hashlib
+    import production_runtime_grants as grants
+    import production_route_grants as routes
+    core=ns['runtime_core'];state=ns['state_io'];require=ns['require']
+    db_runtime=ns['database_runtime']
+    def digest(value):
+        return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    rows=[]
+    for pid,entry in sorted(cfg['projects'].items()):
+        root=ns['private_dir'](parent/pid)
+        selected=state.read_runtime(root,pid)
+        active=selected['activation']['objectSha256'] if selected['activation'] else None
+        releases=[]
+        for path in sorted(root.iterdir()):
+            if not core.HEX.fullmatch(path.name):continue
+            receipt=state.read_private(path/'receipt.json')
+            if 'databaseRuntime' in receipt or os.path.lexists(path/'database-runtime'):
+                releases.append((path,receipt))
+        if not entry['databaseRequired'] and not releases:continue
+        row={'projectId':pid,'activeObjectSha256':active,'retainedDatabaseReleases':len(releases),
+             'inactiveDatabaseReleases':sum(path.name!=active for path,_ in releases),
+             'status':'blocked','reason':'DATABASE_ROLLOUT_SCOPE_UNVERIFIED'}
+        try:
+            require(entry['databaseRequired'] is True and selected['intent']==entry['operation'] and selected['fence']!='0' and
+                    active==entry['operation']['target']['objectSha256'] and not os.path.lexists(root/'pending-admission.json'),
+                    'DATABASE_ROLLOUT_SCOPE_UNVERIFIED')
+            row['reason']='DATABASE_ROLLOUT_ACTIVE_RECEIPT'
+            matches=[(path,receipt) for path,receipt in releases if path.name==active]
+            require(len(matches)==1,'DATABASE_ROLLOUT_ACTIVE_RECEIPT')
+            path,receipt=matches[0]
+            ns['private_dir'](path);ns['private_dir'](path/'database-runtime')
+            row['reason']='DATABASE_ROLLOUT_CONTAINER_SCOPE'
+            require(receipt['projectId']==pid and receipt['objectSha256']==active and
+                    receipt['container']==core.deployment_name(active) and
+                    candidates.get(receipt['container'])==(active,ns['APP_RESOURCES']) and
+                    candidates.get(db_runtime.name(active))==(active,ns['RELAY_RESOURCES']),
+                    'DATABASE_ROLLOUT_CONTAINER_SCOPE')
+            # Reuse the canonical validator: checks exact retained image,
+            # application environment hash, sandbox mounts and live relay.
+            row['reason']='DATABASE_ROLLOUT_RUNTIME_NOT_VERIFIED'
+            info,db=ns['verify_retained_runtime'](cfg,pid,root,d,committed_only=True)
+            require(db is not None,'DATABASE_ROLLOUT_RUNTIME_NOT_VERIFIED')
+            relay=db.verify()
+            row['reason']='DATABASE_ROLLOUT_GRANT_BINDING'
+            grant=grants.read(root,entry);route=routes.read(root,entry)
+            require(grant['phase']=='committed' and route['databaseRequired'] is True and
+                    grant['activationToken']==route['activatedAt'] and all(grant[k]==route[k] for k in
+                    ('projectId','ownerId','hostname','operationId','fence','deploymentId','sourceVersion','artifactHash','objectSha256','snapshotSha256')) and
+                    grants.source_binding(grant)==grants.retained_binding(root,entry),'DATABASE_ROLLOUT_GRANT_BINDING')
+            row['reason']='DATABASE_ROLLOUT_EVIDENCE_DRIFT'
+            require(state.read_runtime(root,pid)==selected and state.read_private(path/'receipt.json')==receipt and
+                    ns['read_config']()==cfg,'DATABASE_ROLLOUT_EVIDENCE_DRIFT')
+            # Recheck identities after the grant read: a relay restart while
+            # sampling is not evidence that the same live runtime was kept.
+            row['reason']='DATABASE_ROLLOUT_CONTAINER_DRIFT'
+            for before,after in ((info,ns['inspect_exact'](d,receipt['container'])),(relay,db_runtime.inspect(d,db_runtime.name(active)))):
+                require(after is not None and before['Id']==after['Id'] and before['Image']==after['Image'] and
+                        before['State']['StartedAt']==after['State']['StartedAt'] and before['RestartCount']==after['RestartCount'] and
+                        after['State']['Running'] and not any(after['State'].get(k) for k in ('Paused','Restarting','OOMKilled')),
+                        'DATABASE_ROLLOUT_CONTAINER_DRIFT')
+            row.update(status='current-runtime-verified',reason=None,receiptSha256=digest(receipt),
+                       databaseBindingSha256=digest(grants.source_binding(grant)))
+        except (RuntimeError,ValueError,OSError,KeyError,TypeError):
+            # Deliberately do not relay exception text from Docker, generated
+            # code or private runtime files.
+            pass
+        rows.append(row)
+    return {'schema':1,'activationAuthorized':False,'candidateRuntimeVerified':False,
+            'databaseQueriesVerified':False,'productionMutated':False,'projects':rows}
+
+
+def database_renewal_scope(ns,cfg,parent,d,candidates,evidence):
+    """Read actual acknowledged route and DB grant identities, never secrets."""
+    import production_runtime_grants as grants,production_route_grants as routes
+    import hashlib,json
+    require=ns['require'];db_projects=sorted(k for k,e in cfg['projects'].items() if e['databaseRequired'])
+    require(0<len(db_projects)<=len(cfg['projects'])<=16,'HOSTING_DATABASE_RENEWAL_SCOPE')
+    verified={row['projectId']:row for row in evidence['projects']}
+    require(set(db_projects)<=set(verified) and all(verified[k]['status']=='current-runtime-verified' for k in db_projects),'HOSTING_DATABASE_RENEWAL_UNVERIFIED')
+    active={};rows=[]
+    fields=('operationId','deploymentId','fence','sourceVersion','artifactHash','objectSha256','activatedAt','hostname')
+    db_fields=('projectId','operationId','sourceOperationId','fence','deploymentId','sourceVersion','artifactHash','objectSha256','snapshotSha256','activationToken','resourceId','allocationId','database','clusterSystemId','ownerId','hostname')
+    for pid,entry in sorted(cfg['projects'].items()):
+        root=ns['private_dir'](parent/pid);route=routes.read(root,entry)
+        require(route['projectId']==pid and route['databaseRequired'] is entry['databaseRequired'],'HOSTING_DATABASE_RENEWAL_ROUTE')
+        identity={k:route[k] for k in fields}
+        if route['customHostnames'] or 'showZoeBuildBranding' in route or 'socialImagePath' in route or 'domainRedirects' in route:
+            identity.update(customHostnames=sorted(route['customHostnames']),redirectCustomHostname=route.get('redirectCustomHostname'))
+        for k in ('showZoeBuildBranding','socialImagePath','domainRedirects'):
+            if k in route:identity[k]=route[k]
+        active[pid]=identity
+        if entry['databaseRequired']:
+            grant=grants.read(root,entry)
+            binding=grants.source_binding(grant);digest=hashlib.sha256(json.dumps(binding,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+            require(grant['phase']=='committed' and grant['activationToken']==route['activatedAt'] and all(grant[k]==route[k] for k in
+                ('projectId','ownerId','hostname','operationId','fence','deploymentId','sourceVersion','artifactHash','objectSha256','snapshotSha256')) and
+                binding==grants.retained_binding(root,entry) and digest==verified[pid]['databaseBindingSha256'] and
+                grant['objectSha256']==verified[pid]['activeObjectSha256'],'HOSTING_DATABASE_RENEWAL_BINDING')
+            rows.append([grant[k] for k in db_fields])
+    require(ns['read_config']()==cfg,'HOSTING_DATABASE_RENEWAL_CONFIG_DRIFT')
+    return {'active':active,'databaseCoverage':{'projects':db_projects,'sha256':hashlib.sha256(json.dumps(rows,separators=(',',':')).encode()).hexdigest()}}
+
+
+# Remote Web probe loads the existing canonical verifier in memory. No file
+# installation, image pull, service start, grant renewal or database mutation.
+DATABASE_RENEWAL_WEB_PROBE=r"""import json,os,socket,subprocess,sys,time
+assert os.geteuid()==0 and socket.gethostname()==sys.argv[1]
+scope=json.loads(sys.argv[3]);import renewal_enrollment as enrollment,renewal_web_proof as web
+worker=enrollment.inspect('container',enrollment.WORKER)
+worker_id=web.identity(worker);web.original_worker(worker_id)
+row=enrollment.inspect('container',web.SERVICE);identity=web.identity(row)
+ref=row['Config']['Image'];image=enrollment.inspect('image',ref)
+revision=image['Config']['Labels']['org.opencontainers.image.revision']
+env=enrollment.env_from_worker(worker,sys.argv[2])
+web.verify(row,image,ref,revision,web.protected_environment(env),identity)
+# Capability classification only: never substitute source presence for a live
+# coverage acknowledgement. The script's bytes and inspect env remain private.
+program="const fs=require('node:fs');const s=fs.readFileSync('scripts/zoebuild-hosted-renewal-service.cjs','utf8');console.log(s.includes('coverage-database')?'present':'absent')"
+capability=enrollment.out(enrollment.D+['exec','--user','node',identity['id'],'node','-e',program],timeout=5).decode().strip()
+assert capability in ('present','absent')
+print('HOSTING_DATABASE_RENEWAL_WEB_PROTOCOL='+capability,flush=True)
+if capability!='present':raise RuntimeError('HOSTING_DATABASE_RENEWAL_PROTOCOL_ABSENT')
+deadline=time.monotonic()+12
+while True:
+ try:
+  proof=web.retained_probe(ref,revision,env,identity,scope['routes'],scope['routeCoverage'],timeout=min(5,max(.001,deadline-time.monotonic())),database_count=scope['databaseCount'],database_coverage=scope['databaseCoverage'])
+  web.original_worker(worker_id);break
+ except (RuntimeError,ValueError,OSError,KeyError,subprocess.SubprocessError):
+  if time.monotonic()>=deadline:raise RuntimeError('HOSTING_DATABASE_RENEWAL_WEB_UNCONFIRMED') from None
+  time.sleep(.2)
+print('HOSTING_DATABASE_RENEWAL_WEB_PROOF='+json.dumps({'image':ref,'revision':revision,'proof':proof},sort_keys=True),flush=True)
+"""
+
+
+def database_renewal_review_local(budget_file=None,*,expected_review=None):
+    """Non-authorizing, bracketed compatibility proof of the retained service."""
+    import inspect,shlex,deploy as engine,renewal_owner_transition as owner,renewal_enrollment,renewal_web_proof
+    import release_preflight as preflight
+    m=engine.manifest(engine.HERE/'release-v1.json')
+    def sample():
+        raw=resource_preflight_local(budget_file,True,capture=True,renewal_scope=True)
+        need(preflight.marker(raw,'HOSTING_DATABASE_RENEWAL_OWNER')=='independent','HOSTING_DATABASE_RENEWAL_OWNER')
+        if expected_review is not None:
+            _,review=preflight.hosting_review(raw)
+            need(review==expected_review,'HOSTING_DATABASE_RENEWAL_ROLLOUT_DRIFT')
+        value=json.loads(preflight.marker(raw,'HOSTING_DATABASE_RENEWAL_SCOPE'))
+        need(isinstance(value,dict) and set(value)=={'active','databaseCoverage'},'HOSTING_DATABASE_RENEWAL_SCOPE')
+        return value
+    scope=sample();projects=scope['databaseCoverage']['projects'];digest=scope['databaseCoverage']['sha256']
+    if expected_review is not None:
+        # Match the active publication and architecture in the immutable rollout
+        # observation, not just the number of routes returned by Web.
+        rows=expected_review['projects']
+        need(set(scope['active'])=={p['projectId'] for p in rows} and
+             projects==sorted(p['projectId'] for p in rows if p['databaseRequired']),
+             'HOSTING_DATABASE_RENEWAL_ROLLOUT_SCOPE')
+        for row in rows:
+            selected=[r for r in row['retainedReleases'] if r['active']]
+            identity=scope['active'][row['projectId']]
+            need(len(selected)==1 and selected[0]['objectSha256']==identity['objectSha256'] and
+                 selected[0]['sourceVersion']==identity['sourceVersion'] and
+                 selected[0]['database'] is row['databaseRequired'],
+                 'HOSTING_DATABASE_RENEWAL_ROLLOUT_SELECTION')
+    coverage=owner.route_coverage(scope['active'],database_projects=projects)
+    request={'routes':len(scope['active']),'routeCoverage':coverage,'databaseCount':len(projects),'databaseCoverage':digest}
+    # Keep the canonical web verifier intact; the hosting facade exposes only
+    # the exact file ownership validator used by protected_environment().
+    files={'hosting_upgrade':'import os,stat\n'+inspect.getsource(need)+inspect.getsource(safe_file),
+           'renewal_enrollment':P(renewal_enrollment.__file__).read_text(),
+           'renewal_web_proof':P(renewal_web_proof.__file__).read_text()}
+    loader="import sys,types\nfor name,source in "+repr(files)+".items():\n m=types.ModuleType(name);sys.modules[name]=m;exec(compile(source,name,'exec'),m.__dict__)\ntry:exec(compile("+repr(DATABASE_RENEWAL_WEB_PROBE)+",'database-renewal-web-probe','exec'),globals())\nexcept Exception as e:print('HOSTING_DATABASE_RENEWAL_WEB_BLOCKED='+type(e).__name__,file=sys.stderr,flush=True);sys.exit(1)"
+    args=[m['HOSTS']['web'][1],str(m['PLATFORM_SYSTEM_ID']),json.dumps(request,separators=(',',':'))]
+    cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+' '.join(shlex.quote(x) for x in args)
+    need(len(cmd.encode())<120000,'HOSTING_DATABASE_RENEWAL_COMMAND_SIZE')
+    raw=engine.status_ssh(m,'web',cmd,capture=True)
+    result=json.loads(preflight.marker(raw,'HOSTING_DATABASE_RENEWAL_WEB_PROOF'))
+    need(set(result)=={'image','revision','proof'} and re.fullmatch(renewal_enrollment.REF,result['image']) and re.fullmatch('[a-f0-9]{40}',result['revision']),'HOSTING_DATABASE_RENEWAL_WEB_IDENTITY')
+    owner.web_proof(result['proof'],'active',scope['active'],database_projects=projects,database_coverage=digest)
+    need(sample()==scope,'HOSTING_DATABASE_RENEWAL_SCOPE_DRIFT')
+    proof={'schema':1,'routes':request['routes'],'databaseCoverage':scope['databaseCoverage'],'routeCoverage':coverage,'renewalImage':result['image'],'renewalRevision':result['revision'],'serviceIdentity':result['proof']['container'],'activationAuthorized':False,'productionMutated':False}
+    print('HOSTING_DATABASE_RENEWAL_COMPATIBILITY='+json.dumps(proof,sort_keys=True),flush=True)
+    print('HOSTING_DATABASE_RENEWAL_COMPATIBILITY_STATUS=PASS NO_PRODUCTION_MUTATIONS=YES',flush=True)
+    return proof
+
+
+def resource_preflight_local(budget_file=None,review_rollout=False,*,capture=False,renewal_scope=False):
     """Read-only host sample through the same strict deployment SSH transport.
     Candidate source is executed as the restricted hosting identity, importing
     only the installed root-owned controller closure. No config is installed."""
@@ -962,9 +1354,15 @@ print('HOSTING_RESOURCE_PREFLIGHT='+json.dumps(row,sort_keys=True),flush=True)
 if sys.argv[4]=='yes':
  exec(compile(sys.argv[5],'rollout_review','exec'),globals())
  print('HOSTING_RUNTIME_ROLLOUT_REVIEW='+json.dumps(rollout_review(ns,cfg,parent,d,candidates),sort_keys=True),flush=True)
+ if any(e['databaseRequired'] for e in cfg['projects'].values()) or any(v[1]==ns['RELAY_RESOURCES'] for v in candidates.values()):
+  evidence=database_rollout_evidence(ns,cfg,parent,d,candidates)
+  print('HOSTING_DATABASE_ROLLOUT_EVIDENCE='+json.dumps(evidence,sort_keys=True),flush=True)
+  if sys.argv[6]=='yes':
+   print('HOSTING_DATABASE_RENEWAL_SCOPE='+json.dumps(database_renewal_scope(ns,cfg,parent,d,candidates,evidence),sort_keys=True),flush=True)
 """
     # Ship the exact snapshot helper rather than maintaining a second parser.
-    loader='import hashlib,json,os,pathlib,pwd,re,socket,stat,subprocess,sys\nP=pathlib.Path\n'+inspect.getsource(need)+'\n'+inspect.getsource(sha)+'\n'+inspect.getsource(admission_only_snapshot)+r"""
+    from renewal_owner_transition import marker as renewal_owner_marker
+    loader='import hashlib,json,os,pathlib,pwd,re,socket,stat,subprocess,sys\nP=pathlib.Path\nOWNER=P("/etc/zoebuild-hosting/renewal-owner")\n'+inspect.getsource(need)+'\n'+inspect.getsource(sha)+'\n'+inspect.getsource(admission_only_snapshot)+'\n'+inspect.getsource(renewal_owner_marker)+r"""
 try:
  need(os.geteuid()==0 and socket.gethostname()==sys.argv[1],'HOSTING_PREFLIGHT_IDENTITY')
  p=pwd.getpwnam('zoebuild-publish');need(p.pw_uid==int(sys.argv[2]),'HOSTING_PREFLIGHT_UID')
@@ -976,17 +1374,81 @@ try:
  try:
   snap=admission_only_snapshot(p.pw_dir,p.pw_uid);print('HOSTING_ADMISSION_ONLY_SNAPSHOT='+json.dumps({'projectCount':len(snap),'sha256':sha(json.dumps(snap,sort_keys=True,separators=(',',':')).encode())}),flush=True)
  except (RuntimeError,ValueError,OSError):print('HOSTING_ADMISSION_ONLY_SNAPSHOT=BLOCKED',flush=True)
- subprocess.run(['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',sys.argv[3],str(code),sys.argv[4],sys.argv[5],sys.argv[6],sys.argv[7]],check=True,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
+ if sys.argv[8]=='yes':need(marker()==b'independent\n','HOSTING_DATABASE_RENEWAL_OWNER')
+ subprocess.run(['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',sys.argv[3],str(code),sys.argv[4],sys.argv[5],sys.argv[6],sys.argv[7],sys.argv[8]],check=True,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=120)
+ if sys.argv[8]=='yes':
+  need(marker()==b'independent\n','HOSTING_DATABASE_RENEWAL_OWNER')
+  print('HOSTING_DATABASE_RENEWAL_OWNER=independent',flush=True)
  print('HOSTING_RESOURCE_PREFLIGHT=PASS NO_PRODUCTION_MUTATIONS=YES',flush=True)
 except Exception as e:
  print('HOSTING_RESOURCE_PREFLIGHT_BLOCKED='+type(e).__name__,file=sys.stderr,flush=True);sys.exit(1)
 """
-    args=[m['HOSTS']['infra'][1],str(m['HOSTING_UID']),worker,candidate,json.dumps(budget,separators=(',',':')),'yes' if review_rollout else 'no',inspect.getsource(rollout_review)]
+    args=[m['HOSTS']['infra'][1],str(m['HOSTING_UID']),worker,candidate,json.dumps(budget,separators=(',',':')),'yes' if review_rollout else 'no',inspect.getsource(rollout_review)+'\n'+inspect.getsource(database_rollout_evidence)+'\n'+inspect.getsource(database_renewal_scope),'yes' if renewal_scope else 'no']
     cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(loader)+' '+' '.join(shlex.quote(x) for x in args)
     need(len(cmd.encode())<120000,'HOSTING_PREFLIGHT_COMMAND_SIZE')
     if capture:return engine.status_ssh(m,'infra',cmd,capture=True)
     return engine.ssh(m,'infra',cmd)
 
+
+
+def database_rollout_evidence_selftest():
+    import sys
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock,patch
+    control=P(__file__).resolve().parents[2]/'publish-control'
+    with tempfile.TemporaryDirectory() as temp:
+        old_path=list(sys.path);sys.path.insert(0,str(control))
+        try:
+            import production_runtime_grants as grants,production_route_grants as routes
+            project='project-fixture';obj='a'*64
+            parent=P(temp);root=parent/project;directory=root/obj;directory.mkdir(parents=True)
+            (directory/'database-runtime').mkdir()
+            entry={'databaseRequired':True,'operation':{'target':{'objectSha256':obj}}}
+            cfg={'projects':{project:entry}}
+            state={'activation':{'objectSha256':obj},'fence':'1','intent':entry['operation']}
+            receipt={'projectId':project,'objectSha256':obj,'container':'app','databaseRuntime':{'urlSha256':'b'*64}}
+            identity={'projectId':project,'ownerId':'owner','hostname':'fixture.example.com','operationId':'operation','fence':'1',
+                      'deploymentId':'depl','sourceVersion':1,'artifactHash':'c'*64,'objectSha256':obj,'snapshotSha256':'d'*64}
+            route={**identity,'activatedAt':'token','databaseRequired':True}
+            grant={**identity,'phase':'committed','activationToken':'token'}
+            app={'Id':'e'*64,'Image':'sha256:'+'f'*64,'State':{'StartedAt':'start','Running':True},'RestartCount':0,
+                 'Config':{'Env':['DATABASE_URL=fixture-secret-never-export']}}
+            relay={**app,'Id':'1'*64}
+            app_alloc={'cpuMillis':750};relay_alloc={'cpuMillis':500}
+            candidates={'app':(obj,app_alloc),'relay':(obj,relay_alloc)}
+            db=NS(verify=Mock(return_value=relay))
+            # Canonical validators are mocked; the orchestration must never
+            # call Docker mutation primitives or export their raw return data.
+            core=NS(HEX=re.compile('[a-f0-9]{64}'),deployment_name=lambda _: 'app',command=Mock(side_effect=AssertionError('unexpected Docker call')))
+            def read_private(path):return receipt
+            ns={'runtime_core':core,'state_io':NS(read_runtime=lambda *_:state,read_private=read_private),
+                'require':need,'database_runtime':NS(name=lambda _:'relay',inspect=Mock(return_value=relay)),
+                'private_dir':lambda p:p,'APP_RESOURCES':app_alloc,'RELAY_RESOURCES':relay_alloc,
+                'verify_retained_runtime':Mock(return_value=(app,db)),'read_config':lambda:cfg,'inspect_exact':Mock(return_value=app)}
+            with patch.object(grants,'read',return_value=grant),patch.object(routes,'read',return_value=route),patch.object(grants,'source_binding',return_value=identity),patch.object(grants,'retained_binding',return_value=identity):
+                def sample():return database_rollout_evidence(ns,cfg,parent,[],candidates)
+                complete=sample();row=complete['projects'][0]
+                assert row['status']=='current-runtime-verified' and row['reason'] is None
+                assert row['retainedDatabaseReleases']==1 and row['inactiveDatabaseReleases']==0
+                assert complete['activationAuthorized'] is False and complete['candidateRuntimeVerified'] is False and complete['productionMutated'] is False
+                assert 'fixture-secret-never-export' not in json.dumps(complete)
+                ns['verify_retained_runtime'].assert_called_once_with(cfg,project,root,[],committed_only=True)
+                ns['database_runtime'].inspect.return_value={**relay,'RestartCount':1}
+                assert sample()['projects'][0]['status']=='blocked'
+                ns['database_runtime'].inspect.return_value=relay
+                with patch.object(grants,'read',return_value={**grant,'activationToken':'wrong'}):
+                    assert sample()['projects'][0]['status']=='blocked'
+                with patch.object(grants,'retained_binding',return_value={'wrong':True}):
+                    assert sample()['projects'][0]['status']=='blocked'
+                candidates.pop('relay')
+                assert sample()['projects'][0]['status']=='blocked'
+                candidates['relay']=(obj,relay_alloc)
+                ns['verify_retained_runtime'].side_effect=RuntimeError('fixture-secret-never-export')
+                failed=sample()
+                assert failed['projects'][0]['status']=='blocked' and 'fixture-secret-never-export' not in json.dumps(failed)
+                assert not core.command.called
+        finally:sys.path[:]=old_path
+    print('HOSTING_DATABASE_ROLLOUT_EVIDENCE_SELF_TEST=PASS (credential redaction, grant binding, relay drift, no mutations; mocked runtime)')
 
 
 def retained_platform_selftest():
@@ -1148,12 +1610,34 @@ def static_rollout_bridge_selftest():
             assert state['gateway']=='inactive' and policy.read_bytes()==original and (second/'static-runtime-originals'/'plan.json').exists()
             static_rollout_switch(c,m,plan,digest,second,lambda:None,record,routes,restore=True)
             assert state['gateway']=='active' and policy.read_bytes()==original
+            # A DB root transition is never authorized merely by a v2 plan.
+            old['projects']['project-fixture']['databaseRequired']=True
+            plan={**plan,'version':2,'databaseCoverage':{'projects':['project-fixture'],'sha256':'b'*64},'projects':[{'project':'project-fixture','releases':[{'digest':'d'*64}]}]}
+            digest=sha(json.dumps(plan,sort_keys=True,separators=(',',':')).encode())
+            third=root/'third';third.mkdir();before_calls=list(calls)
+            reject(lambda:static_rollout_switch(c,m,plan,digest,third,lambda:None,record,routes))
+            reject(lambda:static_rollout_switch(c,m,plan,digest,third,lambda:None,record,routes,verify_database_renewal=lambda p:{'owner':'worker',**p['databaseCoverage'],'webCoverageVerified':True}))
+            assert calls==before_calls and not (third/'static-runtime-originals').exists()
+            checks=[]
+            def authority(p):
+                checks.append(p['databaseCoverage'])
+                return {'owner':'independent',**p['databaseCoverage'],'webCoverageVerified':True}
+            reject(lambda:static_rollout_switch(c,m,plan,digest,third,lambda:None,record,routes,verify_database_renewal=authority))
+            assert state['gateway']=='inactive' and policy.read_bytes()==original
+            state['fail']=False
+            original_event={'event':'static-runtime-originals-retained','details':{'planSha256':digest,'policySha256':sha(original),'candidatePolicySha256':sha((third/'static-runtime-originals'/'candidate-policy').read_bytes())}}
+            intent={'event':'static-runtime-release-intent','details':{'projectId':'project-fixture','objectSha256':'d'*64,'restore':False}}
+            (third/'routine-journal.json').write_text(json.dumps({'schema':1,'role':'infra','scope':{'run_id':third.name},'status':'blocked','events':[original_event,intent]}))
+            reject(lambda:static_rollout_switch(c,m,plan,digest,third,lambda:None,record,routes,resume=True,attempted=[],verify_database_renewal=authority))
+            static_rollout_switch(c,m,plan,digest,third,lambda:None,record,routes,resume=True,attempted=[('project-fixture','d'*64)],verify_database_renewal=authority)
+            assert state['gateway']=='active' and json.loads(policy.read_bytes())['image']=='new' and len(checks)>3
     print('HOSTING_STATIC_ROLLOUT_TRANSACTION_SELF_TEST=PASS (original policy retention, fenced switch, failed candidate and explicit restore; mocked host operations)')
 
 
 def selftest():
     static_rollout_bridge_selftest()
     retained_platform_selftest()
+    database_rollout_evidence_selftest()
     old='/opt/zoebuild-hosting-'+'a'*16;new='/opt/zoebuild-hosting-'+'b'*16
     p={'hostname':'infra','image':'old','revision':'old','maxCandidates':3,'publicDomain':'example.site'};po=json.dumps(p).encode();u=(f'WorkingDirectory={old}\nExecStart=/usr/bin/python3 -B {old}/production_gateway.py\n').encode();a=(f'restrict,command="/usr/bin/python3 -B {old}/production_hosted_control.py --ssh" ssh-ed25519 public-key\n').encode()
     detail={'old_controller':old,'new_controller':new,'old_policy_sha256':sha(po),'gateway_unit_sha256':sha(u),'authorized_keys_sha256':sha(a),'old_runtime':'old','new_runtime':'new','candidate_policy':dict(p,image='new',revision='new'),'candidate_gateway_unit_sha256':sha(u.replace(old.encode(),new.encode())),'candidate_authorized_keys_sha256':sha(a.replace(old.encode(),new.encode()))}
@@ -1236,6 +1720,8 @@ if __name__=='__main__':
     parser.add_argument('action',choices=('resource-preflight','self-test'))
     parser.add_argument('--budget-file')
     parser.add_argument('--rollout-review',action='store_true',help='read-only occupied runtime and rollback receipt review')
+    parser.add_argument('--database-renewal-review',action='store_true',help='read-only two-host compatibility check for the retained independent service')
     args=parser.parse_args()
     if args.action=='self-test':selftest()
+    elif args.database_renewal_review:database_renewal_review_local(args.budget_file)
     else:resource_preflight_local(args.budget_file,args.rollout_review)

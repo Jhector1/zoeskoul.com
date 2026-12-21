@@ -211,7 +211,10 @@ describe("AI5D2C shared development source save",()=>{
     expect(ai).not.toContain("body.allowDevelopmentStylesheetSave");
     for(const route of [ai,manual]) {
       expect(route).toContain("saveBuildProjectSourceCommand({");
-      expect(route).toContain("createPrismaBuildProjectSourceWriter(prisma)");
+      expect(route).toContain("createPrismaBuildProjectSourceWriter(prisma");
+      if (route === manual) {
+        expect(route).toContain("access.supportActor?{supportActor:access.supportActor}:{}");
+      }
       expect(route).toContain("requireAuthority:true");
     }
     expect(shell.match(/useProjectDevelopmentPreview\(\{/g)).toHaveLength(1);

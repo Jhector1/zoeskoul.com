@@ -220,6 +220,15 @@ class Tests(unittest.TestCase):
                     peer.reset_mock();reader=Mock(side_effect=[infra,bad])
                     with self.assertRaisesRegex(RuntimeError,'RESUME_WEB_NOT_SAFE'):bind.resume_before_maintenance(Mock(),state,engine,f.M,value,read_status=reader)
                     peer.assert_not_called()
+                new_web={**infra,'role':'web','renewal_diagnostics':{'preflight':{}}}
+                peer.reset_mock();reader=Mock(side_effect=[infra,new_web])
+                bind.resume_before_maintenance(Mock(),state,engine,f.M,value,read_status=reader)
+                self.assertEqual([x.args[-1] for x in peer.call_args_list],['status','activate'])
+                build.atomic_receipt(target,value)
+                for bad in ({**new_web,'events':[{'event':'maintenance-started'}]},{**new_web,'systemd_active':True},{**new_web,'phase':'deploy'},{**new_web,'renewal_diagnostics':{'handoff':{}}}):
+                    peer.reset_mock();reader=Mock(side_effect=[infra,bad])
+                    with self.assertRaisesRegex(RuntimeError,'RESUME_WEB_NOT_SAFE'):bind.resume_before_maintenance(Mock(),state,engine,f.M,value,read_status=reader)
+                    peer.assert_not_called()
                 reader=Mock(side_effect=[{**infra,'status':'fenced'},web])
                 with self.assertRaisesRegex(RuntimeError,'RESUME_INFRA_NOT_NEW'):bind.resume_before_maintenance(Mock(),state,engine,f.M,value,read_status=reader)
                 peer.assert_not_called()

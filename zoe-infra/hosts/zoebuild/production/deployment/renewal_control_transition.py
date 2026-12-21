@@ -104,9 +104,13 @@ sys.path.insert(0,sys.argv[1])
 import production_runtime as r, production_route_grants as g
 from fenced_state import require
 cfg,p=r.guard();expected=json.loads(sys.argv[2]);now=time.time_ns()//1000000
+database_projects=json.loads(sys.argv[3]) if len(sys.argv)==4 else []
+require(isinstance(database_projects,list) and database_projects==sorted(set(database_projects)) and set(database_projects)<=set(expected),'RENEWAL_CONTROL_DATABASE_SCOPE')
+if database_projects:
+ require(set(expected)==set(cfg['projects']) and set(database_projects)=={k for k,e in cfg['projects'].items() if e['databaseRequired']},'RENEWAL_CONTROL_DATABASE_SCOPE')
 result={}
 for project,identity in sorted(expected.items()):
- entry=cfg['projects'][project];require(not entry['databaseRequired'],'RENEWAL_CONTROL_DATABASE_SCOPE')
+ entry=cfg['projects'][project];require(entry['databaseRequired'] is (project in database_projects),'RENEWAL_CONTROL_DATABASE_SCOPE')
  _,_,root=r.roots(p.pw_dir,project);grant=g.read(root,entry)
  require(all(grant[k]==v for k,v in identity.items() if k not in ('customHostnames','redirectCustomHostname','showZoeBuildBranding','socialImagePath','domainRedirects')) and grant['projectId']==project and sorted(grant['customHostnames'])==identity.get('customHostnames',[]) and grant.get('redirectCustomHostname')==identity.get('redirectCustomHostname') and ('showZoeBuildBranding' in grant)==('showZoeBuildBranding' in identity) and grant.get('showZoeBuildBranding')==identity.get('showZoeBuildBranding') and ('socialImagePath' in grant)==('socialImagePath' in identity) and grant.get('socialImagePath')==identity.get('socialImagePath') and ('domainRedirects' in grant)==('domainRedirects' in identity) and grant.get('domainRedirects')==identity.get('domainRedirects'),'RENEWAL_CONTROL_GRANT_IDENTITY')
  result[project]={'issuedAtMs':grant['issuedAtMs'],'expiresAtMs':grant['expiresAtMs']}
@@ -141,13 +145,40 @@ def database_grant_proof(p,code,projects):
     need(all(isinstance(v,dict) and set(v)=={'issuedAtMs','expiresAtMs'} and type(v['issuedAtMs']) is int and type(v['expiresAtMs']) is int and v['expiresAtMs']-v['issuedAtMs']==10000 and v['expiresAtMs']>now+2000 for v in value['times'].values()),'RENEWAL_DATABASE_PROOF_WINDOW')
     return value
 
-def grant_times(p,code,expected):
+def grant_times(p,code,expected,*,database_projects=()):
     for identity in expected.values():route_identity_fields(identity)
+    need(isinstance(database_projects,(tuple,list)) and all(isinstance(k,str) for k in database_projects) and list(database_projects)==sorted(set(database_projects)) and set(database_projects)<=set(expected),'RENEWAL_CONTROL_DATABASE_SCOPE')
     args=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT','HOME='+p.pw_dir,'XDG_RUNTIME_DIR=/run/user/'+str(p.pw_uid),'/usr/bin/python3','-I','-B','-c',GRANT_READ,str(code),json.dumps(expected,separators=(',',':'))]
+    if database_projects:args.append(json.dumps(list(database_projects),separators=(',',':')))
     raw=subprocess.check_output(args,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
     value=json.loads(raw);need(set(value)==set(expected),'RENEWAL_CONTROL_GRANT_SET')
     need(all(set(v)=={'issuedAtMs','expiresAtMs'} and type(v['issuedAtMs']) is int and type(v['expiresAtMs']) is int and v['expiresAtMs']-v['issuedAtMs']==10000 for v in value.values()),'RENEWAL_CONTROL_GRANT_TIME')
     return value
+
+def database_rollout_grant_window(p,code,expected,coverage):
+    """Check every public route plus exact DB allocation, without renewing.
+
+    Only immutable scope is carried by the plan. Lease time is freshly read
+    at every check; a retained old receipt or a Web coverage acknowledgement
+    alone cannot satisfy this guard.
+    """
+    need(isinstance(coverage,dict) and set(coverage)=={'projects','sha256'} and
+         isinstance(coverage['projects'],list) and isinstance(coverage['sha256'],str) and
+         re.fullmatch('[a-f0-9]{64}',coverage['sha256']),'RENEWAL_ROLLOUT_DATABASE_SCOPE')
+    projects=coverage['projects']
+    routes=grant_times(p,code,expected,database_projects=projects)
+    if projects:
+        database=database_grant_proof(p,code,projects)
+        need(database['count']==len(projects) and database['sha256']==coverage['sha256'] and set(database['times'])==set(projects),'RENEWAL_ROLLOUT_DATABASE_BINDING')
+    else:
+        need(coverage['sha256']==database_coverage([]),'RENEWAL_ROLLOUT_DATABASE_BINDING')
+        database={'times':{}}
+    now=time.time_ns()//1000000
+    need(routes and all(type(t.get('issuedAtMs')) is int and type(t.get('expiresAtMs')) is int and
+        t['issuedAtMs']<=now and t['expiresAtMs']-t['issuedAtMs']==10000 and t['expiresAtMs']>now+1000
+        for t in [*routes.values(),*database['times'].values()]),'RENEWAL_ROLLOUT_GRANT_WINDOW')
+    return {'routes':routes,'database':database['times']}
+
 
 def fresh_grants(p,code,expected,after_ms=0,min_remaining=4000,timeout=12):
     deadline=time.monotonic()+timeout

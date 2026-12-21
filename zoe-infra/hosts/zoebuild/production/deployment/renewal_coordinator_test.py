@@ -6,6 +6,52 @@ import renewal_coordinator as r
 from renewal_control_transition_test import PUBLIC
 
 class Coordinator(unittest.TestCase):
+    def test_two_host_database_rollout_proof(self):
+        from types import SimpleNamespace
+        import copy
+        ids=['project-a','project-b']
+        base={'operationId':'operation-a','deploymentId':'deployment-a','fence':'1','sourceVersion':1,
+              'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'fixture-token','hostname':'a.sites.zoebuild.test'}
+        routes={ids[0]:base,ids[1]:{**base,'hostname':'b.sites.zoebuild.test'}}
+        pin='c'*64
+        plan={'version':2,'oldConfig':{'projects':{ids[0]:{'databaseRequired':False},ids[1]:{'databaseRequired':True}}},
+              'databaseCoverage':{'projects':[ids[1]],'sha256':pin}}
+        snapshot={'active':routes,'controller':'/opt/fixture','controllerPins':{'fixture':'d'*64}}
+        container={'id':'e'*64,'image_id':'sha256:'+'f'*64,'started_at':'fixture','restart_count':0}
+        coverage=r.owner.route_coverage(routes,database_projects=[ids[1]])
+        response={'schema':1,'container':container,'mode':'active','routes':2,'coverage_sha256':coverage,
+                  'database_count':1,'database_coverage_sha256':pin}
+        now=time.time_ns()//1000000
+        window={'issuedAtMs':now-100,'expiresAtMs':now+9900}
+        grant={'count':1,'sha256':pin,'times':{ids[1]:window}}
+        with patch.object(r.a,'rootless',return_value=(SimpleNamespace(pw_uid=1000),None)),patch.object(r.hosting,'old_controller_pins',return_value=snapshot['controllerPins']),patch.object(r.owner,'marker',return_value=b'independent\n') as marker,patch.object(r.control,'database_grant_proof',return_value=grant) as grant_proof,patch.object(r.control,'grant_times',return_value={pid:dict(window) for pid in ids}) as route_proof:
+            probe=Mock(return_value=response)
+            run=lambda:r.database_rollout_renewal_proof(None,{'HOSTING_UID':1000},plan,snapshot,container,probe)
+            self.assertEqual(run(),{'owner':'independent','projects':[ids[1]],'sha256':pin,'webCoverageVerified':True})
+            probe.assert_called_once_with(2,coverage,1,pin)
+            self.assertEqual(grant_proof.call_count,2)
+            self.assertEqual(route_proof.call_count,2)
+            route_proof.assert_called_with(unittest.mock.ANY,Path(snapshot['controller']),routes,database_projects=[ids[1]])
+            marker.return_value=b'worker\n'
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_OWNER'):run()
+            marker.return_value=b'independent\n'
+            grant_proof.return_value={**grant,'sha256':'1'*64}
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_BINDING'):run()
+            grant_proof.return_value=grant
+            probe.return_value={**response,'database_coverage_sha256':'2'*64}
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_COVERAGE'):run()
+            probe.return_value=response
+            stale=copy.deepcopy(grant);stale['times'][ids[1]]['issuedAtMs']-=1;stale['times'][ids[1]]['expiresAtMs']-=1
+            grant_proof.side_effect=[grant,stale]
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_BINDING'):run()
+            grant_proof.side_effect=None
+            route_proof.return_value={**{pid:dict(window) for pid in ids},ids[0]:{'issuedAtMs':now-10000,'expiresAtMs':now}}
+            with self.assertRaisesRegex(RuntimeError,'GRANT_WINDOW'):run()
+            route_proof.return_value={pid:dict(window) for pid in ids}
+            route_proof.side_effect=[{pid:dict(window) for pid in ids},
+                {ids[0]:{'issuedAtMs':window['issuedAtMs']-1,'expiresAtMs':window['expiresAtMs']-1},ids[1]:dict(window)}]
+            with self.assertRaisesRegex(RuntimeError,'DATABASE_BINDING'):run()
+
     def test_duplex_compensation(self):
         a,b=socket.socketpair();errors=[];actions=[];nonce='a'*64
         def run():

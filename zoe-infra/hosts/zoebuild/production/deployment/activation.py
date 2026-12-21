@@ -303,7 +303,7 @@ def media_mounts(service,policy=None):
 RPC_TRANSPORT_PRIOR_PINS={'controller/dependency_transfer.py': '62895020c32ab272aba5de857b5a409b75b927c8c73a2548e880ed4c36ed75b6', 'controller/fenced_state.py': '855a14c6f35a24f40b6548e6934a052317fd3eb0421caabea19a4227873149d3', 'controller/hosted_application_http.py': '4eb79fb2d1eeb1ca1f1fe40c89b918dbdfd8253614f1fe000426d3c0a1e3a435', 'controller/hosted_database_relay.mjs': '6d587cc5b18fb265dbe8398aed430a75fc0d3030cbff14d9017fbf9e9c85b4b3', 'controller/production_database_runtime.py': '5d20f4a19e1c577e907932eb7f15d8731b36b46842b8927b691139a074f037d9', 'controller/production_gateway.py': 'c603f2b4e78dca93be38c905e7cf3c56b2770d500245083e73f03514c3abdb09', 'controller/production_hosted_control.py': 'a02d14c157267ff824e81aa3ebc3dbe4e9c6d31cfd7a55cc9cced83fe168dd14', 'controller/production_route_grants.py': '5848688e97e703840baee91423b3dc24a4d49a929a63a5ba5b486d6bc294b961', 'controller/production_runtime.py': '50eb44faf349acefb76d8c0a826914e4c7ced9515a5a2320ae6612ce1f5a9784', 'controller/production_runtime_grants.py': '463416ac86530490032945af19488c62249d8b4c8313e39a0ace4c5508ece816', 'controller/publication_http.py': '5afd02df7553edb1dc5263277c7f0e4244f72d87c79c1c80b826384bf9ca3330', 'controller/publication_runtime.py': '7c1e217ef6dfb330f2dd18eb1f56e789459f6bc5e8f66f115968e8ec7c7b64d5', 'controller/publication_state.py': '096190abebb1c3413b6f755d23783c825de64cd6b9a1ac6f74c9ca69bbeaec07', 'controller/standalonePostgresRelay.ts': '7e8560ac385da6311bedc630ba984936992339876abd54146389ab0977ae6485'}
 RPC_TRANSPORT_NEXT_PINS={**RPC_TRANSPORT_PRIOR_PINS,'controller/hosted_application_http.py':'9a6f6200ef5e2413ad8d6f5c945b7c277a5b379ba7edb7f4b3f76ede0f83dfa3'}
 
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes'}
 
 PRIVATE_AUTHORITY_HOSTING_ENV={
     'ZOEBUILD_HOSTED_FENCED_PRODUCTION':'1',
@@ -316,12 +316,36 @@ def verify_private_authority_hosting_peer(row):
     actual=row.get('Config',{}).get('Env',[])
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in PRIVATE_AUTHORITY_HOSTING_ENV.items()),'PRIVATE_AUTHORITY_HOSTING_PEER_DRIFT')
 
+def database_rollout_policy(proof):
+    """Exact read-only two-host renewal baseline for a coordinated rollout."""
+    fields={'schema','routes','databaseCoverage','routeCoverage','renewalImage','renewalRevision','serviceIdentity','activationAuthorized','productionMutated'}
+    need(isinstance(proof,dict) and set(proof)==fields and type(proof['schema']) is int and proof['schema']==1 and
+         proof['activationAuthorized'] is False and proof['productionMutated'] is False and
+         type(proof['routes']) is int and 1<=proof['routes']<=16 and
+         isinstance(proof['routeCoverage'],str) and re.fullmatch('[a-f0-9]{64}',proof['routeCoverage']) and
+         isinstance(proof['renewalImage'],str) and re.fullmatch(r'ghcr[.]io/jhector1/zoeskoul-zoebuild@sha256:[a-f0-9]{64}',proof['renewalImage']) and
+         isinstance(proof['renewalRevision'],str) and re.fullmatch('[a-f0-9]{40}',proof['renewalRevision']),'DATABASE_ROLLOUT_POLICY_SCOPE')
+    coverage=proof['databaseCoverage'];identity=proof['serviceIdentity']
+    need(isinstance(coverage,dict) and set(coverage)=={'projects','sha256'} and
+         isinstance(coverage['projects'],list) and 1<=len(coverage['projects'])<=proof['routes'] and
+         all(isinstance(k,str) and re.fullmatch('[A-Za-z0-9_-]{4,128}',k) for k in coverage['projects']) and
+         coverage['projects']==sorted(set(coverage['projects'])) and
+         isinstance(coverage['sha256'],str) and re.fullmatch('[a-f0-9]{64}',coverage['sha256']),'DATABASE_ROLLOUT_COVERAGE_SCOPE')
+    need(isinstance(identity,dict) and set(identity)=={'id','image_id','started_at','restart_count'} and
+         isinstance(identity['id'],str) and re.fullmatch('[a-f0-9]{64}',identity['id']) and
+         isinstance(identity['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',identity['image_id']) and
+         isinstance(identity['started_at'],str) and bool(identity['started_at']) and type(identity['restart_count']) is int and identity['restart_count']>=0,'DATABASE_ROLLOUT_SERVICE_SCOPE')
+    return proof
+
+
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
         if k in ('ingress_signer_image','retained_ingress_signer_image'):need(isinstance(v,str) and re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-zoebuild-ingress-signer@sha256:[a-f0-9]{64}',v),'UPDATE_INGRESS_SIGNER_IMAGE_PIN')
         elif k=='shared_web':shared_web_policy(v)
         elif k=='hosted_renewal':renewal_handoff_policy(v)
+        elif k=='database_rollout':database_rollout_policy(v)
+        elif k=='retain_published_runtimes':need(v is True,'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
         elif k=='preview_budget':preview_budget_policy(v)
         elif k=='redirect_transition':
             need(isinstance(v,dict) and set(v)=={'controller_pins','bundle_sha256','before_sha256','after_sha256'} and all(isinstance(v[x],str) and re.fullmatch('[a-f0-9]{64}',v[x]) for x in ('bundle_sha256','before_sha256','after_sha256')) and v['before_sha256']!=v['after_sha256'] and isinstance(v['controller_pins'],dict) and len(v['controller_pins'])==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',k) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for k,h in v['controller_pins'].items()),'UPDATE_REDIRECT_TRANSITION_PINS')
@@ -348,6 +372,10 @@ def runtime_policy(value):
         need(value['private_authority_hosting'] is True and value.get('custom_domains') is True and value.get('hosted_renewal',{}).get('paired_domains') is True,'PRIVATE_AUTHORITY_HOSTING_POLICY_SCOPE')
     if 'coordinated_release' in value:
         need(value['coordinated_release'] is True and 'shared_web' in value and 'ingress_signer_image' in value and 'redirect_transition' not in value and value.get('custom_domains') is True and renewal_handoff_settings(value) is not None and value['hosted_renewal'].get('paired_domains') is True and not value['hosted_renewal'].get('refresh_service') and not value['hosted_renewal'].get('billing_acl_upgrade'),'COORDINATED_RELEASE_POLICY')
+    if 'database_rollout' in value:
+        need(value.get('coordinated_release') is True and not value.get('redirect_transition'),'DATABASE_ROLLOUT_COORDINATED_SCOPE')
+    if 'retain_published_runtimes' in value:
+        need(value['retain_published_runtimes'] is True and 'database_rollout' in value and 'rpc_transport_transition' not in value,'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
     if 'rpc_transport_transition' in value:
         need(value['rpc_transport_transition'] is True and value.get('coordinated_release') is True and value.get('hosted_renewal',{}).get('retained_redirect_controller_pins')==RPC_TRANSPORT_PRIOR_PINS,'RPC_TRANSPORT_RELEASE_SCOPE')
     if value.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):
@@ -537,7 +565,7 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release','private_authority_hosting','rpc_transport_transition','database_rollout','retain_published_runtimes') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     result.update(preview_env)
     if policy.get('redirect_transition') or policy.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'

@@ -215,6 +215,7 @@ def binding_scope(m,value):
 def activate(c,state,engine,m,value,*,confirm_live_credit_funding=False):
     import application_update_activation as act
     cfg,pins,tool=binding_scope(m,value);revision=cfg['release'];target=state/(revision+'.hosted-bind.json')
+    act.routine_approval(act.routine_scope(m,cfg,pins,tool),cfg)
     engine.require_live_credit_confirmation('update-activate',cfg.get('runtime_policy'),confirm_live_credit_funding)
     need(value['phase']=='bound' and json.loads(preflight.private_read(target))==value and build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_ACTIVATION_SCOPE')
     engine.verify_pages_cutover_local('update-activate',cfg['runtime_policy'])
@@ -257,7 +258,12 @@ def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transact
     infra=read_status(engine,m,scope,tool,'infra')
     web=read_status(engine,m,scope,tool,'web')
     need(infra['status']=='new' and infra['systemd_active'] is False and not infra['events'],'RELEASE_RESUME_INFRA_NOT_NEW')
-    need(web['status']=='aborted-before-maintenance' and web['systemd_active'] is False and not web['events'] and web.get('phase')=='deploy' and web.get('prior')=='new' and web.get('error') in ('ROUTINE_INFRA_BUSY','ROUTINE_WEB_BUSY'),'RELEASE_RESUME_WEB_NOT_SAFE')
+    # Approval can fail before submit, leaving both journal states new.
+    # Do not infer safety from an SSH failure: require the same scoped,
+    # inactive, empty transaction status as the existing aborted path.
+    unsubmitted=web['status']=='new' and not any(k in web for k in ('phase','prior','error')) and set(web.get('renewal_diagnostics',{}))<={'preflight'}
+    aborted=web['status']=='aborted-before-maintenance' and web.get('phase')=='deploy' and web.get('prior')=='new' and web.get('error') in ('ROUTINE_INFRA_BUSY','ROUTINE_WEB_BUSY')
+    need((unsubmitted or aborted) and web['systemd_active'] is False and not web['events'],'RELEASE_RESUME_WEB_NOT_SAFE')
     print('RELEASE_RESUME_BEFORE_MAINTENANCE=VERIFIED',flush=True)
     # Recheck current live peer and canary; no staging, approval reset or
     # journal edits on the laptop. The installed submit checks readiness again.
@@ -275,7 +281,9 @@ def wait(state,engine,m,value):
     need(value['phase'] in ('activation-intent','deployed'),'RELEASE_ACTIVATION_NOT_REQUESTED')
     need(engine.routine_wait_local(m,cfg,pins,tool,expected='deploy')=='deployed','RELEASE_MONITOR_UNCONFIRMED')
     build.atomic_receipt(state/(cfg['release']+'.hosted-bind.json'),{**value,'phase':'deployed'})
-    print('COMBINED_RELEASE_ACTIVATED=PASS\nCUSTOMER_ACCEPTANCE_TESTS_REQUIRED=YES\nIMAGE_PRUNE_REQUESTED=NO')
+    if cfg.get('runtime_policy',{}).get('retain_published_runtimes'):
+        print('PLATFORM_RELEASE_ACTIVATED=PASS\nPUBLISHED_RUNTIME_AND_GATEWAY_RETAINED=YES\nHOSTED_RUNTIME_UPGRADE_DEFERRED=YES\nCUSTOMER_ACCEPTANCE_TESTS_REQUIRED=YES\nIMAGE_PRUNE_REQUESTED=NO')
+    else:print('COMBINED_RELEASE_ACTIVATED=PASS\nCUSTOMER_ACCEPTANCE_TESTS_REQUIRED=YES\nIMAGE_PRUNE_REQUESTED=NO')
 
 
 def project_status(engine,m,value,project):
