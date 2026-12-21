@@ -2204,3 +2204,83 @@ authorizes a live migration, service replacement, staging, binding or
 activation. The normal migration-bearing activation guards remain active.
 The main-push workflow review is an operator prerequisite: this option does
 not change unrelated external GitHub workflows or prevent their triggers.
+
+### Canonical automated release entrypoint
+
+Run from the production repository on `main`:
+
+```bash
+bash zoe-infra/hosts/zoebuild/deploy.sh release
+bash zoe-infra/hosts/zoebuild/deploy.sh release-status
+bash zoe-infra/hosts/zoebuild/deploy.sh release --activate --accept-no-auto-rollback
+bash zoe-infra/hosts/zoebuild/deploy.sh release --resume
+```
+
+The first invocation discovers pending source, runs the existing mandatory
+regression suite, commits/pushes approved fast-forward source, and obtains a
+verified CI build receipt. An existing built receipt is reused when only
+deployment-tooling corrections are pending. The build writes a
+`<revision>.candidate-manifest.json` with every immutable image and its service
+mapping; old verified receipts can be projected without rebuilding. The
+preflight checks that projection against CI and registry identities and writes
+the revision-specific automation plan. No image selection is accepted from
+unverified tags. When no verified live per-component baseline exists, the
+automatic build conservatively selects all five images.
+
+Normal occupied static-hosting releases with no platform migration now support
+all five images under the same coordinator. The prior completed redirect
+transition's content-addressed controller is retained; its keys, disabled
+predecessors, live renewal, current configuration and fresh grants must be
+proved again. The old schema/ACL transition is never replayed. The current
+independent renewal service and enrolled gateway control closure are retained
+rather than replaced blindly. The hosted runtime image, App, Runner, signer
+and shared Web are staged and bound together. The exact build receipts, live
+baseline and prepared plan are pinned and drift blocks further action.
+
+The reviewed initial redirect migration path performs its isolated rehearsal,
+static runtime rehearsal and restricted renewal contract review before explicit
+approval. Approval permits the existing schema-only transaction, verifies the
+terminal cross-host receipt, then prepares/binds/activates the combined release.
+An uncertain schema or deployment activation is monitored, never submitted
+again blindly. Other migration changes, unsupported image scopes, customer
+hosting topologies and changed live plans fail closed. Use the existing
+explicit recovery tools for uncertain or failed maintenance transactions.
+
+`release-status` reads local receipts and shows the selected plan; it does not
+claim live health. `release --resume` reattaches to an authorized transaction or
+continues immutable preparation; it does not authorize new maintenance.
+`release --new` explicitly commits/builds a new source candidate even if the
+current revision has a receipt. Once cross-host deployment health is verified,
+the existing guarded rootful image retention routine runs. Customer runtime
+and recovery assets remain separate and protected. Cloudflare Pages Admin
+builds follow the main branch integration; their external deployment health
+and interactive customer acceptance are not certified by the host coordinator.
+Live billing mode is discovered/preserved, never switched on by release
+automation.
+
+
+#### Recovering a stale, unapproved publication preparation
+
+For the five-image, no-schema coordinated route, the canonical release entry
+point recognizes the exact web bind error `ROUTINE_RETAINED_PUBLICATION_DRIFT`
+through a typed remote response. It does not reinterpret SSH failure, other
+drift, maintenance failure, or an ambiguous activation as a recoverable error.
+
+The controller records an immutable local supersession intent, preserves the
+original preparation, hosted stage and bind receipts, and verifies the old
+host package, scope and attachment under each host deployment lock. Only a
+pristine run with no approval, journal, peer enrollment or other files can be
+moved into the private superseded-unapproved-routines directory; the web
+host may have no run at all. Production services and data are not changed.
+A disconnected recovery resumes the same recorded operation. Existing image
+stage pins are reused; both hosts must produce fresh preparation evidence,
+the hosted runtime must pass its regular stage checks, and the new
+coordinator must pass all existing cross-host publication and live checks.
+There are at most two automatic supersessions per invocation. Persistent
+drift, changed immutable release plans, non-pristine peers and authorized
+maintenance require review. The schema/redirect and app-only hosted routes
+retain their existing explicit recovery guards.
+
+Run `release --resume` to prepare/bind without authorizing activation, and
+only after a confirmed bound receipt use the explicit activation command.
+No image rebuild or migration replay is part of this recovery.

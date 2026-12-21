@@ -419,6 +419,92 @@ def execute_plan(review, refresh, remove, audit):
     return removed
 
 
+HOSTED_POLICY=Path('/etc/zoebuild-hosting/runtime.json')
+HOSTED_REPO='ghcr.io/jhector1/zoeskoul-publish-pilot'
+
+
+def owned_read(path,uid,private=True):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno())
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==uid and st.st_nlink==1 and not st.st_mode&(0o077 if private else 0o022) and 0<st.st_size<=16*1024**2,'RETENTION_HOSTED_FILE_SCOPE')
+        raw=f.read(st.st_size+1)
+        require(len(raw)==st.st_size and os.fstat(f.fileno()).st_mtime_ns==st.st_mtime_ns,'RETENTION_HOSTED_FILE_DRIFT')
+        return json.loads(raw)
+
+
+def owner_dir(path,uid):
+    st=path.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077 and path.resolve()==path,'RETENTION_HOSTED_DIRECTORY_SCOPE')
+
+
+def hosted_receipt_pins(home,uid,images):
+    """Keep every live or reclaimed release receipt, not just containers."""
+    parent=home/'.zoeskoul'/'production-publish-v1'/'projects'
+    for path in (home/'.zoeskoul',parent.parent,parent):owner_dir(path,uid)
+    pins=set()
+    for project in sorted(parent.iterdir()):
+        owner_dir(project,uid)
+        require(re.fullmatch('[A-Za-z0-9_-]{4,128}',project.name),'RETENTION_HOSTED_PROJECT_SCOPE')
+        for release in sorted(project.iterdir()):
+            if not HEX.fullmatch(release.name):
+                require(release.name in ('activation.lock','admission.json','fenced-mode-v1','fenced-active-v1.json','runtime-grants'),'RETENTION_HOSTED_PENDING_OR_UNKNOWN_STATE')
+                continue
+            owner_dir(release,uid);receipt=owned_read(release/'receipt.json',uid)
+            require(receipt.get('projectId')==project.name and receipt.get('objectSha256')==release.name,'RETENTION_HOSTED_RECEIPT_SCOPE')
+            ref=receipt.get('image','')
+            require(ref.startswith(HOSTED_REPO+'@sha256:') and resolve(images,ref)==receipt.get('imageId'),'RETENTION_HOSTED_RECEIPT_IMAGE')
+            pins.add(receipt['imageId'])
+    return pins
+
+
+def hosted_pair(base,routines,policy,images,web_accepted):
+    current=resolve(images,policy['image']);matches=[]
+    folder=base/'hosted-runtime-staged';require(folder.exists(),'RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR');safe_dir(folder)
+    for rid,doc,j in routines:
+        if rid not in web_accepted or not j or j['status']!='opened':continue
+        selected=j.get('static_runtime_selected')
+        if not selected:continue
+        for path in folder.glob('*.json'):
+            proof=safe_json(path)
+            require(HEX.fullmatch(path.stem) and digest(proof)==path.stem,'RETENTION_HOSTED_STAGE_PIN')
+            if proof.get('plan_sha256')!=selected.get('plan_sha256') or proof.get('release')!=doc['release']:continue
+            plan_value=proof['plan'];require(digest(plan_value)==proof['plan_sha256'],'RETENTION_HOSTED_PLAN_PIN')
+            if (plan_value['newConfig']['image'],plan_value['newConfig']['revision'])!=(policy['image'],policy['revision']):continue
+            require(plan_value['newImageId']==current and plan_value['oldImageId']!=current and resolve(images,plan_value['oldConfig']['image'])==plan_value['oldImageId'],'RETENTION_HOSTED_ROLLBACK_PROOF')
+            matches.append((rid,plan_value['oldImageId']))
+    require(matches and len({previous for _,previous in matches})==1,'RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR')
+    return {current},{matches[0][1]},sorted({rid for rid,_ in matches})
+
+
+def hosted_executable_plan(base,host,home,uid,docker,extra,web_accepted):
+    policy=owned_read(HOSTED_POLICY,0,False)
+    require(policy['hostname']==host and policy['image'].startswith(HOSTED_REPO+'@sha256:'),'RETENTION_HOSTED_POLICY_SCOPE')
+    images,refs=inventory(docker);routines=read_routines(base,'infra',host)
+    current,rollback,proof=hosted_pair(base,routines,policy,images,web_accepted)
+    protected=hosted_receipt_pins(home,uid,images)|reference_ids(extra,images)
+    # Preserve any unresolved staged rollout based on the current policy.
+    for path in (base/'hosted-runtime-staged').glob('*.json'):
+        value=safe_json(path)
+        require(HEX.fullmatch(path.stem) and digest(value)==path.stem,'RETENTION_HOSTED_STAGE_PIN')
+        old=value['plan']['oldConfig']
+        if (old['image'],old['revision'])==(policy['image'],policy['revision']):
+            protected.update(reference_ids(value['plan'],images))
+    require(owned_read(HOSTED_POLICY,0,False)==policy,'RETENTION_HOSTED_POLICY_DRIFT')
+    result=plan(HOSTED_REPO,images,refs,current,rollback,protected,accepted=True)
+    result.update(accepted_runs=proof,current=sorted(current),rollback=sorted(rollback),shared_consumers={})
+    return result
+
+
+def rootless_publisher(manifest):
+    p=pwd.getpwnam('zoebuild-publish');uid=manifest['HOSTING_UID']
+    require(p.pw_uid==uid,'RETENTION_ROOTLESS_UID')
+    docker=['/usr/sbin/runuser','-u',p.pw_name,'--','env','-u','DOCKER_HOST','-u','DOCKER_CONTEXT',
+            f'XDG_RUNTIME_DIR=/run/user/{uid}','/usr/bin/docker','--host',f'unix:///run/user/{uid}/docker.sock']
+    require(any(x.split(',')[0]=='name=rootless' for x in json.loads(output(docker+['info','--format','{{json .SecurityOptions}}']))),'RETENTION_ROOTLESS_ENGINE')
+    return p,docker
+
+
 def cleanup(role, manifest, mode, extra):
     require(os.geteuid()==0 and socket.gethostname()==manifest['HOSTS'][role][1],'RETENTION_HOST_IDENTITY')
     require(mode in ('apply','plan','proof'),'RETENTION_MODE')
@@ -436,11 +522,18 @@ def cleanup(role, manifest, mode, extra):
             print('RETENTION_WEB_ACCEPTED_RUNS='+json.dumps(accepted),flush=True)
         if mode=='proof':return
         groups=[('app', ['zoebuild-web-zoebuild-1','zoebuild-web-zoebuild-generation-worker-1','zoebuild-web-zoebuild-private-authority-1']),('signer',['zoebuild-web-zoebuild-ingress-signer-1']),('shared-web',['zoeskoul-web'])] if role=='web' else [('runner',['zoebuild-runner-runner-1'])]
-        start=free_bytes(D);removed=[];skipped=[];refused=[]
+        start=free_bytes(D);removed=[];skipped=[];refused=[];overflow=[]
         print('DOCKER_STORAGE_SUMMARY_BEFORE\n'+output(D+['system','df']),flush=True)
+        if role=='infra':groups.append(('hosted-runtime',[]))
         for key,names in groups:
-            repo='ghcr.io/jhector1/zoeskoul-web' if key=='shared-web' else repo_of(manifest['IMAGES'][key])
-            def refresh():return executable_plan(BASE,role,manifest['HOSTS'][role][1],repo,names,{'manifest':manifest['IMAGES'],'extra':extra},web_accepted)
+            docker=D
+            if key=='hosted-runtime':
+                p,docker=rootless_publisher(manifest)
+                repo=HOSTED_REPO
+                def refresh():return hosted_executable_plan(BASE,manifest['HOSTS'][role][1],Path(p.pw_dir),p.pw_uid,docker,extra,web_accepted)
+            else:
+                repo='ghcr.io/jhector1/zoeskoul-web' if key=='shared-web' else repo_of(manifest['IMAGES'][key])
+                def refresh():return executable_plan(BASE,role,manifest['HOSTS'][role][1],repo,names,{'manifest':manifest['IMAGES'],'extra':extra},web_accepted)
             try:review=refresh()
             except RuntimeError as e:
                 if str(e) not in ('RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR','RETENTION_MIXED_ACTIVE_IMAGES','RETENTION_SHARED_CONSUMER_REVIEW_REQUIRED'):
@@ -458,12 +551,16 @@ def cleanup(role, manifest, mode, extra):
                 finally:os.close(af)
                 if event=='remove-refused':refused.append(image_id)
                 print('RETENTION_EVENT='+json.dumps(record,sort_keys=True),flush=True)
-            def remove(i):subprocess.run(D+['image','rm','--no-prune',i],check=True,stdin=subprocess.DEVNULL,timeout=120)
+            def remove(i):subprocess.run(docker+['image','rm','--no-prune',i],check=True,stdin=subprocess.DEVNULL,timeout=120)
             removed.extend(execute_plan(review,refresh,remove,audit))
+            final=refresh()
+            if final['local_family_versions']>POLICY['maximumSteadyStateVersions']:
+                overflow.append(key)
+                print('RETENTION_PROTECTED_OVERFLOW='+json.dumps({'component':key,'versions':final['local_family_versions'],'images':final['images']},sort_keys=True),flush=True)
         finish=free_bytes(D)
-        print('RETENTION_RESULT='+json.dumps({'role':role,'mode':mode,'removed':removed,'refused':refused,'skipped_families':skipped,'free_before':start,'free_after':finish,'reclaimed_bytes':finish-start},sort_keys=True),flush=True)
+        print('RETENTION_RESULT='+json.dumps({'role':role,'mode':mode,'removed':removed,'refused':refused,'skipped_families':skipped,'protected_overflow':overflow,'free_before':start,'free_after':finish,'reclaimed_bytes':finish-start},sort_keys=True),flush=True)
         print('DOCKER_STORAGE_SUMMARY_AFTER\n'+output(D+['system','df']),flush=True)
-        print('IMAGE_RETENTION_COMPLETE='+('DEFERRED' if skipped or refused else 'PASS'),flush=True)
+        print('IMAGE_RETENTION_COMPLETE='+('DEFERRED' if skipped or refused or overflow else 'PASS'),flush=True)
     finally:os.close(fd)
 
 
@@ -592,11 +689,42 @@ def shared_consumer_selftest():
     print('IMAGE_RETENTION_SHARED_CONSUMER_SELF_TEST=PASS',flush=True)
 
 
+def hosted_retention_selftest():
+    from unittest.mock import patch
+    import tempfile
+    current,previous,older=['sha256:'+c*64 for c in '123']
+    refs=[HOSTED_REPO+'@sha256:'+c*64 for c in 'abc']
+    images=[{'Id':i,'RepoDigests':[r],'RepoTags':[]} for i,r in zip((current,previous,older),refs)]
+    policy={'image':refs[0],'revision':'a'*40}
+    plan_value={'newConfig':policy,'oldConfig':{'image':refs[1],'revision':'b'*40},'newImageId':current,'oldImageId':previous}
+    proof={'plan':plan_value,'plan_sha256':digest(plan_value),'release':{'release':'a'*40}}
+    doc={'release':proof['release']};journal={'status':'opened','static_runtime_selected':{'plan_sha256':proof['plan_sha256']}}
+    rid='a'*64
+    with tempfile.TemporaryDirectory() as tmp:
+        base=Path(tmp).resolve();folder=base/'hosted-runtime-staged';folder.mkdir(mode=0o700)
+        path=folder/(digest(proof)+'.json');path.write_text(json.dumps(proof));path.chmod(0o600)
+        with patch(__name__+'.EVIDENCE_UID',os.getuid()):
+            assert hosted_pair(base,[(rid,doc,journal)],policy,images,[rid])==({current},{previous},[rid])
+            try:hosted_pair(base,[(rid,doc,journal)],policy,images,[])
+            except RuntimeError as exc:assert str(exc)=='RETENTION_NO_UNAMBIGUOUS_ACCEPTED_PAIR'
+            else:raise AssertionError('unaccepted hosted rollback pair')
+        parent=base/'.zoeskoul'/'production-publish-v1'/'projects'
+        for folder in (base/'.zoeskoul',parent.parent,parent,parent/'project1',parent/'project1'/('d'*64)):
+            folder.mkdir(mode=0o700)
+        release=parent/'project1'/('d'*64);f=release/'receipt.json'
+        f.write_text(json.dumps({'projectId':'project1','objectSha256':'d'*64,'image':refs[2],'imageId':older}));f.chmod(0o600)
+        assert hosted_receipt_pins(base,os.getuid(),images)=={older}
+        assert plan(HOSTED_REPO,images,set(),{current},{previous},{older},accepted=True)['eligible_count']==0
+        assert plan(HOSTED_REPO,images,set(),{current},{previous},accepted=True)['eligible_count']==1
+    print('HOSTED_IMAGE_RETENTION_SELF_TEST=PASS (accepted pair and retained receipt pins; no Docker access)',flush=True)
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         selftest()
         execution_selftest()
         shared_consumer_selftest()
+        hosted_retention_selftest()
     elif len(sys.argv)==5:
         cleanup(sys.argv[1],json.loads(sys.argv[2]),sys.argv[3],json.loads(sys.argv[4]))
     else:

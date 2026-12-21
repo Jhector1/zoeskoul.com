@@ -299,7 +299,7 @@ def pages_worker_host_ready():
 def media_mounts(service,policy=None):
     return pages_worker_mounts(service,policy)+[media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -316,7 +316,7 @@ def runtime_policy(value):
     if 'cloudflare_preview_signer' in value:need(value['cloudflare_preview_signer'] is True and ('ingress_signer_image' in value or 'retained_ingress_signer_image' in value),'CLOUDFLARE_PREVIEW_SIGNER_POLICY_SCOPE')
     if 'cloudflare_pages_worker' in value:need(value['cloudflare_pages_worker'] is True and value.get('cloudflare_preview_signer') is True,'CLOUDFLARE_PAGES_WORKER_POLICY_SCOPE')
     if 'cloudflare_pages_preview' in value:
-        need(value.get('cloudflare_pages_worker') is True and value.get('cloudflare_preview_signer') is True and ('retained_ingress_signer_image' in value or 'redirect_transition' in value and 'ingress_signer_image' in value),'CLOUDFLARE_PAGES_CUTOVER_REQUIRES_RETAINED_SIGNER')
+        need(value.get('cloudflare_pages_worker') is True and value.get('cloudflare_preview_signer') is True and ('retained_ingress_signer_image' in value or ('redirect_transition' in value or value.get('coordinated_release') is True) and 'ingress_signer_image' in value),'CLOUDFLARE_PAGES_CUTOVER_REQUIRES_RETAINED_SIGNER')
     if 'cloudflare_pages_runner' in value:need(value['cloudflare_pages_runner'] is True and 'cloudflare_pages_preview' in value,'CLOUDFLARE_PAGES_RUNNER_REQUIRES_PAGES_POLICY')
     if 'ingress_maintenance_progress' in value:need(value['ingress_maintenance_progress'] is True and 'ingress_signer_image' in value,'INGRESS_PROGRESS_POLICY_SCOPE')
     if 'retained_ingress_signer_image' in value:
@@ -328,12 +328,16 @@ def runtime_policy(value):
         if paired:need(renewal.get('retained_gateway_sha256')==RECOVERED_GATEWAY_SHA256,'RENEWAL_PAIRED_REQUIRES_REVIEWED_RETAINED_GATEWAY')
     if 'redirect_transition' in value:
         renewal=value.get('hosted_renewal',{});need(value.get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'UPDATE_REDIRECT_RENEWAL_SCOPE')
+    if 'coordinated_release' in value:
+        need(value['coordinated_release'] is True and 'shared_web' in value and 'ingress_signer_image' in value and 'redirect_transition' not in value and value.get('custom_domains') is True and renewal_handoff_settings(value) is not None and value['hosted_renewal'].get('paired_domains') is True and not value['hosted_renewal'].get('refresh_service') and not value['hosted_renewal'].get('billing_acl_upgrade'),'COORDINATED_RELEASE_POLICY')
+    if value.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):
+        need('redirect_transition' not in value,'RETAINED_REDIRECT_NO_REPLAY')
     return value
 
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
 def renewal_handoff_policy(value):
     required={'bundle_sha256','compose_sha256','compatibility'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service','billing_acl_upgrade'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
+    need(isinstance(value,dict) and set(value) in (required,required|{'retained_gateway_sha256'},required|{'retained_gateway_sha256','paired_domains'},required|{'retained_gateway_sha256','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service'},required|{'retained_gateway_sha256','paired_domains','refresh_service','billing_acl_upgrade'},required|{'retained_gateway_sha256','paired_domains','retained_redirect_controller_pins'}) and all(isinstance(value[k],str) and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('bundle_sha256','compose_sha256')),'RENEWAL_HANDOFF_POLICY_SCOPE')
     if 'paired_domains' in value:need(value['paired_domains'] is True,'RENEWAL_PAIRED_POLICY_MODE')
     if 'refresh_service' in value:need(value['refresh_service'] is True,'RENEWAL_REFRESH_POLICY_MODE')
     if 'billing_acl_upgrade' in value:need(value['billing_acl_upgrade'] is True and value.get('paired_domains') is True and value.get('refresh_service') is True,'RENEWAL_BILLING_ACL_POLICY_MODE')
@@ -344,6 +348,9 @@ def renewal_handoff_policy(value):
     need({k for k in v['predecessor'] if v['predecessor'][k]!=v['candidate'][k]}=={'controller/production_gateway.py','controller/production_hosted_control.py','controller/production_route_grants.py','controller/publication_http.py'},'RENEWAL_COMPATIBILITY_DELTA')
     if 'retained_gateway_sha256' in value:
         need(value['retained_gateway_sha256']==RECOVERED_GATEWAY_SHA256 and v['candidate']['controller/production_gateway.py']!=RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
+    if 'retained_redirect_controller_pins' in value:
+        pins=value['retained_redirect_controller_pins'];base={**v['candidate'],'controller/production_gateway.py':RECOVERED_GATEWAY_SHA256}
+        need(isinstance(pins,dict) and set(pins)==set(base) and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in pins.values()) and {k for k in base if base[k]!=pins[k]}=={'controller/production_gateway.py','controller/production_route_grants.py','controller/publication_http.py'},'RENEWAL_RETAINED_REDIRECT_CLOSURE')
     return value
 
 def renewal_handoff_settings(policy):return renewal_handoff_policy(policy['hosted_renewal']) if policy and 'hosted_renewal' in policy else None
@@ -356,7 +363,9 @@ def shared_web_policy(value):
     # Existing policies retain their off-only semantics. Live activation is an
     # explicit, immutable Admin top-up revision selection, not a generic env edit.
     required={'image','catalog_revision','credit_product_id'}
-    need(isinstance(value,dict) and set(value) in (required,required|{'credit_funding'}),'SHARED_WEB_POLICY_SCOPE')
+    need(isinstance(value,dict) and required<=set(value)<=required|{'credit_funding','capability_availability'},'SHARED_WEB_POLICY_SCOPE')
+    if 'capability_availability' in value:
+        need(value['capability_availability'] is True,'SHARED_WEB_CAPABILITY_AVAILABILITY_SCOPE')
     if 'credit_funding' in value:
         funding=value['credit_funding']
         need(isinstance(funding,dict) and set(funding)=={'mode','topup_revision_id'} and funding['mode']=='live' and isinstance(funding['topup_revision_id'],str) and re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',funding['topup_revision_id']),'SHARED_WEB_CREDIT_FUNDING_SCOPE')
@@ -373,7 +382,7 @@ def shared_web_funding_mode(settings):
     return 'live' if 'credit_funding' in settings else 'off'
 
 def shared_web_environment(settings):
-    return {'ZOEBUILD_V1_LIVE_REVISION_ID':settings['catalog_revision'],'ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID':settings['credit_product_id'],'ZOEBUILD_AI_CREDIT_FUNDING_MODE':shared_web_funding_mode(settings)}
+    return {'ZOEBUILD_V1_LIVE_REVISION_ID':settings['catalog_revision'],'ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID':settings['credit_product_id'],'ZOEBUILD_AI_CREDIT_FUNDING_MODE':shared_web_funding_mode(settings),**({'ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED':'1'} if settings.get('capability_availability') is True else {})}
 
 def shared_web_mount():return secret_mount(SHARED_WEB_HOST,SHARED_WEB_TARGET)
 
@@ -383,7 +392,7 @@ def shared_web_overlay(settings):
 def check_shared_web_overlay(base,actual,settings):
     # Match all unrelated Compose configuration (including secrets without
     # emitting their values). Only the one image, three public policy values
-    # and exact sanitized maintenance bind may differ.
+    # and the reviewed capability compatibility flag and exact sanitized maintenance bind may differ.
     wanted=copy.deepcopy(base);before=wanted['services']['web'];after=actual['services']['web']
     def volumes(service):
         v=service.get('volumes',[]);need(isinstance(v,list) and all(isinstance(x,dict) and isinstance(x.get('target'),str) for x in v),'SHARED_WEB_VOLUME_FORMAT')
@@ -506,10 +515,10 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition','coordinated_release') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     result.update(preview_env)
-    if policy.get('redirect_transition'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'
+    if policy.get('redirect_transition') or policy.get('hosted_renewal',{}).get('retained_redirect_controller_pins'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
     if (policy.get('hosted_renewal') or {}).get('refresh_service') is True and not (policy.get('hosted_renewal') or {}).get('paired_domains'):result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):
@@ -1378,6 +1387,11 @@ def runtime_policy_selftest():
     assert runtime_policy(dict(combined,shared_web=live))['shared_web']==live
     assert shared_web_environment(live)['ZOEBUILD_AI_CREDIT_FUNDING_MODE']=='live'
     assert shared_web_environment(settings)['ZOEBUILD_AI_CREDIT_FUNDING_MODE']=='off'
+    enabled=dict(live,capability_availability=True)
+    assert runtime_policy(dict(combined,shared_web=enabled))['shared_web']==enabled
+    assert shared_web_environment(enabled)['ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED']=='1'
+    assert 'ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED' not in shared_web_environment(settings)
+    for bad in (None,False,1,'1'):reject(lambda:shared_web_policy(dict(settings,capability_availability=bad)))
     for bad in (None,{}, {'mode':'off','topup_revision_id':live['credit_funding']['topup_revision_id']},{'mode':'live','topup_revision_id':'bad'},{**live['credit_funding'],'approval':True}):reject(lambda:shared_web_policy(dict(settings,credit_funding=bad)))
     old={'services':{'web':{'image':'old','environment':{'STRIPE_WEBHOOK_SECRET':'fixture'},'volumes':[secret_mount('/other','/other')]},'redis':{'image':'retained'}}}
     candidate=copy.deepcopy(old);delta=shared_web_overlay(settings)['services']['web'];candidate['services']['web'].update(image=delta['image'],pull_policy='never',volumes=old['services']['web']['volumes']+delta['volumes'],environment={**old['services']['web']['environment'],**delta['environment']})

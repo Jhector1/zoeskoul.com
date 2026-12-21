@@ -42,4 +42,20 @@ describe("resizable canonical Zoé workspace",()=>{
     expect(shell).toContain('<BuildWorkspaceClient');
     expect(shell).toContain('<ProjectRevisionHistory');
   });
+  it("centers conversation and composer in every layout without capping the rail",()=>{
+    const shell=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShell.tsx",import.meta.url),"utf8");
+    const css=readFileSync(new URL("../../app/[locale]/projects/[buildProjectId]/ProjectBuilderShellResize.module.css",import.meta.url),"utf8");
+    const thread=shell.slice(shell.indexOf('className="zb-project-assistant-thread"'),shell.indexOf('className="zb-project-assistant-composer"'));
+    const composer=shell.slice(shell.indexOf('className="zb-project-assistant-composer"'),shell.indexOf('</aside>',shell.indexOf('className="zb-project-assistant-composer"')));
+    expect(thread).toContain('ref={chatThreadRef}');
+    expect(thread).toContain('resizeStyles.conversationColumn');
+    expect(thread).toContain('resizeStyles.threadColumn');
+    expect(composer).toContain('className={resizeStyles.conversationColumn}');
+    expect(css).toMatch(/\.conversationColumn\s*\{[^}]*width: 100%;[^}]*max-width: 960px;[^}]*min-width: 0;[^}]*margin-inline: auto;/);
+    expect(css).toMatch(/\.threadColumn:has\(> :global\(\.zb-project-chat-loading\)\)\s*\{[^}]*height: 100%;/);
+    expect(css).not.toMatch(/data-zoe-layout="chat"[^{}]*assistant-thread[^{}]*\{/);
+    expect(css).toContain(':global(.zb-project-assistant-rail) {\n  grid-column: 1; width: 100%; max-width: none;');
+    expect(clampZoeChatWidth(4000,2000)).toBe(1920);
+  });
+
 });

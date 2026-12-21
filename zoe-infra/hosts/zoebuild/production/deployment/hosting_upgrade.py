@@ -633,7 +633,7 @@ def validate_static_stage_request(cfg,request,*,allow_rehearsal=False):
     rehearsal=isinstance(request,dict) and request.get('migration_rehearsal_only') is True
     need(isinstance(request,dict) and set(request)==(keys|{'migration_rehearsal_only'} if rehearsal else keys),'HOSTED_STAGE_REQUEST')
     redirect=bool(cfg.get('post_schema_plan') and cfg.get('runtime_policy',{}).get('redirect_transition') and cfg.get('runtime_policy',{}).get('shared_web') and cfg.get('runtime_policy',{}).get('ingress_signer_image'))
-    need(cfg.get('app') and (cfg.get('runner') is None or redirect) and not cfg.get('hosting_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
+    need(cfg.get('app') and (cfg.get('runner') is None or redirect or cfg.get('runtime_policy',{}).get('coordinated_release') is True) and not cfg.get('hosting_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
     if rehearsal:
         import application_update as app
         need(allow_rehearsal is True,'HOSTED_STAGE_REHEARSAL_NOT_BINDABLE')

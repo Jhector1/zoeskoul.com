@@ -499,6 +499,8 @@ def shared_web_release_review(expected_host,cluster,catalog_revision):
     mode=env.get('ZOEBUILD_AI_CREDIT_FUNDING_MODE','')
     require(bool(re.fullmatch(r'prod_[A-Za-z0-9]{6,64}',product)) and mode in ('off','live') and env.get('ZOEBUILD_V1_LIVE_REVISION_ID')==catalog_revision,'SHARED_WEB_REVIEW_COMMERCIAL_SCOPE')
     result={'catalog_revision':catalog_revision,'credit_product_id':product}
+    if env.get('ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED')=='1':
+        result['capability_availability']=True
     if mode=='live':
         rows=credit_catalog_rows(cluster)
         require(len(rows)==1,'SHARED_WEB_REVIEW_CATALOG_HEAD')

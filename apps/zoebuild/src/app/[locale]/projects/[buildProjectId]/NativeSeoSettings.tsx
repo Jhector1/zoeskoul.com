@@ -10,7 +10,7 @@ import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageRepl
 import {projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
 import styles from "./SiteSettingsWorkspacePanel.module.css";
 import mediaStyles from "@/components/builder/ProjectMediaLibrary.module.css";
-import {seoSavePayload,mergeSeoSaveResult,type SeoSaveMode} from "@/lib/build/projectSeoSaveClient";
+import {seoSavePayload,mergeSeoSaveResult,saveSeoWithRecovery,type SeoSaveMode} from "@/lib/build/projectSeoSaveClient";
 import type {ProjectSeoSettings} from "@/lib/build/projectSeoSettings";
 const eligible=(asset:PrivateProjectMedia)=>asset.kind==="image"&&!asset.trashedAt&&!isOriginalOnlyImage(asset)&&asset.byteLength<=MAX_APPLICATION_IMAGE_BYTES&&asset.mimeType!=="image/avif";
 const assetFromPath=(path:string|null|undefined)=>/^\/images\/(asset_[a-f0-9]{32})\.(?:png|jpg|webp)$/.exec(path??"")?.[1]??null;
@@ -80,7 +80,7 @@ export default function NativeSeoSettings({projectId,hosted,blocked=false}:{proj
   if(image&&sourceVersion<1){setError("Generate and save your website before saving a social image.");return;}
   saveLock.current=true;setBusy(true);setError("");setMessage("");
   try{
-   const response=await fetch(endpoint,{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(seoSavePayload(saved,settings,image?.id??null,sourceVersion,mode))});
+   const response=await saveSeoWithRecovery(endpoint,seoSavePayload(saved,settings,image?.id??null,sourceVersion,mode));
    const data=await response.json().catch(()=>null);
    if(activeEndpoint.current!==endpoint)return;
    if(!response.ok||data?.ok!==true||!Number.isSafeInteger(data.sourceVersion))throw Error(data?.code==="SEO_CONFLICT"||data?.code==="SEO_IMAGE_SOURCE_CONFLICT"?"Settings or source changed. Reload and try again.":data?.code==="SEO_IMAGE_SOURCE_REQUIRED"?"Generate and save the website first, or reload the latest source.":data?.code==="SEO_IMAGE_UNAVAILABLE"?"This image is no longer available. Choose another image.":"SEO settings could not be saved. Refresh before retrying.");

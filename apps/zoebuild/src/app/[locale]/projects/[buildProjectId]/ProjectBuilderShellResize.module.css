@@ -82,7 +82,16 @@
   grid-column: 1; width: 100%; max-width: none; height: 100%; min-height: 0; max-height: none;
   border: 0; overflow: hidden;
 }
-.frame:global(.zb-project-frame)[data-zoe-layout="chat"] :global(.zb-project-assistant-thread),
-.frame:global(.zb-project-frame)[data-zoe-layout="chat"] :global(.zb-project-assistant-composer) {
-  box-sizing: border-box; width: 100%; max-width: 960px; margin-inline: auto;
+/* Limit the conversation, not the resizable rail or its scroll container.
+   All shell modes use the same reading column and centered composer. */
+.conversationColumn {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+  min-width: 0;
+  margin-inline: auto;
+}
+/* The loading skeleton still fills the available thread height. */
+.threadColumn:has(> :global(.zb-project-chat-loading)) {
+  height: 100%;
 }

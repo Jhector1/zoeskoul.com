@@ -34,6 +34,26 @@ SIGNER_STEP = 'Build signer (immutable SHA tag only)'
 WEB_STEP = 'Build shared Web (immutable SHA tag only)'
 RUN_FIELDS = 'databaseId,headSha,headBranch,event,status,conclusion,url'
 
+# Single image-to-service registry shared by the build and deployment plans.
+# The host coordinator still owns the canonical dependency/activation order.
+RELEASE_SERVICES = {
+    'app_image': ('zoebuild','zoebuild-generation-worker','zoebuild-private-authority'),
+    'signer_image': ('zoebuild-ingress-signer',),
+    'web_image': ('zoeskoul-web',),
+    'runner_image': ('runner',),
+    'hosted_runtime_image': ('occupied-hosted-runtime',),
+}
+
+
+def candidate_manifest(revision, branch, run_id, images, receipt_sha256):
+    need(set(images)<=set(RELEASE_SERVICES) and 'app_image' in images,'RELEASE_MANIFEST_COMPONENT_SCOPE')
+    return {'schema':1,'phase':'built','revision':revision,'branch':branch,'run_id':run_id,
+            'build_receipt_sha256':receipt_sha256,'images':images,
+            'services':[{'image_key':key,'image':images[key],'services':list(RELEASE_SERVICES[key])}
+                        for key in RELEASE_SERVICES if key in images],
+            'activation_authorized':False}
+
+
 
 def need(ok, code):
     if not ok:
@@ -333,6 +353,7 @@ def automatic_regression(c):
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-preflight-self-test'],
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-prepare-self-test'],
         ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-stage-hosted-self-test'],
+        ['bash','zoe-infra/hosts/zoebuild/deploy.sh','release-automation-self-test'],
     ):c.run(args)
     print('AUTOMATIC_RELEASE_REGRESSION=PASS',flush=True)
 
@@ -518,6 +539,9 @@ def build(c, n, state_dir, *, sleep=time.sleep):
             if prior and key in prior:
                 need(images.get(key) == prior[key], 'RELEASE_IMAGE_DIGEST_DRIFT:'+key)
         atomic_receipt(receipt, {**watching, **images, 'phase': 'built'})
+        candidate=state_dir/(revision+'.candidate-manifest.json')
+        atomic_receipt(candidate,candidate_manifest(revision,n.branch,rid,images,sha(receipt.read_bytes())))
+        print('RELEASE_CANDIDATE_MANIFEST='+str(candidate),flush=True)
         print('RELEASE_SHA='+revision+'\nRELEASE_BRANCH='+n.branch+'\nAPP_IMAGE='+images['app_image']+
               ('\nSIGNER_IMAGE='+images['signer_image']+'\nSIGNER_BUILD=PASS' if with_signer else '')+
               ('\nWEB_IMAGE='+images['web_image']+'\nSHARED_WEB_BUILD=PASS' if with_web else '')+

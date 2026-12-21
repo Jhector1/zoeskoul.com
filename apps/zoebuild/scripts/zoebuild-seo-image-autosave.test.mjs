@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {seoSavePayload,mergeSeoSaveResult} from "../src/lib/build/projectSeoSaveClient.ts";
+import {seoSavePayload,mergeSeoSaveResult,saveSeoWithRecovery} from "../src/lib/build/projectSeoSaveClient.ts";
+import {seoImageImportDecision} from "../src/lib/build/projectSeoImageRevision.ts";
 import {readFileSync} from "node:fs";
 const saved={title:"Saved",description:null,robots:"index,follow",sitemapEnabled:true};
 const asset="asset_"+"a".repeat(32);
@@ -25,4 +26,51 @@ test("actual editor selection and removal wire to persistence, with confirmed im
  assert.match(source,/onClick=\{\(\)=>void save\(null,"remove"\)\}/);
  assert.match(source,/assetFromPath\(data.settings.socialImagePath\)!==image.id/);
  assert.match(source,/Image not saved yet/);
+});
+
+const ok=(settings,sourceVersion=4)=>new Response(JSON.stringify({ok:true,settings,sourceVersion}),{status:200});
+const transient=()=>new Response(JSON.stringify({ok:false,code:"SEO_UNAVAILABLE"}),{status:503});
+const conflict=()=>new Response(JSON.stringify({ok:false,code:"SEO_CONFLICT"}),{status:409});
+const payload=seoSavePayload(saved,draft,asset,3,"image");
+const noDelay=async()=>{};
+function transportWith(...results){
+ const calls=[];
+ return {calls,send:async(url,init)=>{calls.push({url,...init});const value=results.shift();if(value instanceof Error)throw value;assert.ok(value);return value;}};
+}
+test("transient autosave automatically retries identical CAS, not the upload",async()=>{
+ const x=transportWith(transient(),ok({...saved,socialImagePath:path}));
+ assert.equal((await saveSeoWithRecovery("/seo",payload,x.send,noDelay)).status,200);
+ assert.deepEqual(x.calls.map(c=>c.method),["PATCH","PATCH"]);
+ assert.equal(x.calls[0].body,x.calls[1].body);
+});
+test("ambiguous commit confirms exact persisted image without another mutation",async()=>{
+ const x=transportWith(new Error("network"),conflict(),ok({...saved,socialImagePath:path}));
+ const response=await saveSeoWithRecovery("/seo",payload,x.send,noDelay);
+ assert.equal(response.status,200);
+ assert.equal((await response.json()).settings.socialImagePath,path);
+ assert.deepEqual(x.calls.map(c=>c.method),["PATCH","PATCH","GET"]);
+});
+test("conflicting settings after transient failure never rebase or overwrite",async()=>{
+ const x=transportWith(transient(),conflict(),ok({...saved,title:"Someone else's edit",socialImagePath:path}));
+ assert.equal((await saveSeoWithRecovery("/seo",payload,x.send,noDelay)).status,409);
+ assert.equal(x.calls.length,3);
+});
+test("rate limiting and ordinary conflicts do not retry",async()=>{
+ for(const status of [403,409,429]){
+  const x=transportWith(new Response(null,{status}));
+  assert.equal((await saveSeoWithRecovery("/seo",payload,x.send,noDelay)).status,status);
+  assert.equal(x.calls.length,1);
+ }
+});
+test("failure remains visible after bounded retries",async()=>{
+ const x=transportWith(transient(),transient(),ok(saved));
+ assert.equal((await saveSeoWithRecovery("/seo",payload,x.send,noDelay)).status,503);
+ assert.equal(x.calls.length,3);
+});
+test("retries reuse an exact imported file, never insert into stale source",()=>{
+ assert.equal(seoImageImportDecision(3,3,false),"import");
+ assert.equal(seoImageImportDecision(3,3,true),"reuse");
+ assert.equal(seoImageImportDecision(3,4,true),"reuse");
+ assert.equal(seoImageImportDecision(3,4,false),"conflict");
+ assert.equal(seoImageImportDecision(4,3,true),"conflict");
 });

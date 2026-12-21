@@ -491,8 +491,8 @@ class Tests(unittest.TestCase):
         self.assertIn('apps/zoebuild/reviewed.ts',record['manifest'])
         self.assertEqual(self.c.dispatches,1)
         gates=[call for call in self.c.calls if call[0] in ('pnpm','bash','node')]
-        self.assertEqual(len(gates),20)
-        self.assertEqual([call[-1] for call in gates[-3:]],['release-preflight-self-test','release-prepare-self-test','release-stage-hosted-self-test'])
+        self.assertEqual(len(gates),21)
+        self.assertEqual([call[-1] for call in gates[-4:]],['release-preflight-self-test','release-prepare-self-test','release-stage-hosted-self-test','release-automation-self-test'])
         self.build(self.auto_args(with_hosted_runtime=True))
         self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
 

@@ -55,6 +55,12 @@ def application_policy(prior):
     need(prior.get('custom_domains') is True and prior.get('hosted_renewal',{}).get('paired_domains') is True,
          'RELEASE_PREPARE_RETAINED_PAIRED_POLICY_REQUIRED')
     p=copy.deepcopy(prior)
+    p.pop('coordinated_release',None)
+    # A completed redirect transition is continuity evidence, not a request
+    # to replay its ACL, SSH key, database or gateway changes.
+    redirect=p.pop('redirect_transition',None)
+    if redirect:
+        p['hosted_renewal']['retained_redirect_controller_pins']=redirect['controller_pins']
     signer=p.pop('ingress_signer_image',None) or p.get('retained_ingress_signer_image')
     need(signer is not None,'RELEASE_PREPARE_RETAINED_SIGNER_REQUIRED')
     p['retained_ingress_signer_image']=signer

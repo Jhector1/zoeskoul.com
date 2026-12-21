@@ -222,6 +222,8 @@ def predecessor_control(policy):return controller_path(policy['compatibility']['
 
 
 def retained_gateway_pins(policy):
+    if 'retained_redirect_controller_pins' in policy:
+        a.renewal_handoff_policy(policy);return policy['retained_redirect_controller_pins']
     if 'retained_gateway_sha256' not in policy:return None
     pin=policy['retained_gateway_sha256'];need(pin==a.RECOVERED_GATEWAY_SHA256,'RENEWAL_RETAINED_GATEWAY_PIN')
     return {**policy['compatibility']['candidate'],'controller/production_gateway.py':pin}
@@ -243,7 +245,14 @@ def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner
     new=candidate_control(policy);old=predecessor_control(policy);current=P(c.out(['systemctl','show',hosting.SERVICE,'-p','WorkingDirectory','--value']))
     need(old!=new and hosting.old_controller_pins(old)==policy['compatibility']['predecessor'] and hosting.old_controller_pins(new)==policy['compatibility']['candidate'],'RENEWAL_RETAINED_CONTROL_PINS')
     retained=retained_gateway_pins(policy)
-    if retained is not None:
+    redirect_retained=policy.get('retained_redirect_controller_pins')
+    if redirect_retained:
+        need(reviewed_gateway is None and retained==redirect_retained and current==controller_path(retained) and current not in (old,new) and hosting.old_controller_pins(current)==retained,'RENEWAL_RETAINED_REDIRECT_GATEWAY_PINS')
+        need(stat.S_IMODE(hosting.safe_file(old/control.CONTROL,(0,)).st_mode)==0o600,'RENEWAL_RETAINED_PREDECESSOR_REVOKED')
+        # Current redirect closure now owns both keys; original candidate
+        # entrypoint remains revoked after the previous completed transition.
+        old,new=new,current
+    elif retained is not None:
         need(reviewed_gateway is None,'RENEWAL_RETAINED_GATEWAY_POLICY_SCOPE')
         reviewed_gateway=retained
     if reviewed_gateway is None:need(current in (old,new),'RENEWAL_RETAINED_GATEWAY_PATH')

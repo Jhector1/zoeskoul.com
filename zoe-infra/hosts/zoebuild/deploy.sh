@@ -4,6 +4,20 @@ set -Eeuo pipefail
 umask 077
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 case "${1:-}" in
+  release)
+    shift
+    exec python3 -B "$HERE/production/deployment/release_automation.py" "$@"
+    ;;
+  release-status)
+    shift
+    exec python3 -B "$HERE/production/deployment/release_automation.py" --status "$@"
+    ;;
+  release-automation-self-test)
+    shift
+    test "$#" -eq 0
+    (cd "$HERE/production/deployment" && python3 -B -m unittest -v release_automation_test release_prepare_recovery_test)
+    exit 0
+    ;;
   release-build)
     shift
     exec python3 -B "$HERE/production/deployment/release_build.py" "$@"

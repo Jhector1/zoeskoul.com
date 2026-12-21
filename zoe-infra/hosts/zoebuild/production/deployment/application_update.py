@@ -363,11 +363,13 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         need('cloudflare_pages_runner' not in policy or runner is not None,'UPDATE_PAGES_DOMAIN_REQUIRES_RUNNER_REPLACEMENT')
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
+    if policy and policy.get('coordinated_release'):
+        need(app is not None and runner is not None and migrations is None and post_schema is None and hosting is None,'UPDATE_COORDINATED_RELEASE_SCOPE')
     if policy and policy.get('hosted_renewal'):
         # Combined upgrades may only retain the enrolled paired renewal and
         # ingress signer. Host preparation and binding must still prove both
         # retained identities and the independent renewal owner before fencing.
-        retained_combined=((activation.retained_ingress_ref(policy) is not None or post_schema is not None and policy.get('redirect_transition') and activation.ingress_ref(policy) is not None)
+        retained_combined=((activation.retained_ingress_ref(policy) is not None or policy.get('coordinated_release') is True or post_schema is not None and policy.get('redirect_transition') and activation.ingress_ref(policy) is not None)
                            and (policy['hosted_renewal'].get('paired_domains') is True or policy['hosted_renewal'].get('refresh_service') is True)
                            and migrations is None and hosting is None)
         need(app is not None and hosting is None and (runner is None or retained_combined),'UPDATE_OCCUPIED_RENEWAL_SCOPE')
@@ -512,6 +514,7 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         import application_update_activation as act
         act.routine_scope(m,cfg,prepare_pins,'0'*64)
         if hosted_binding is not None:act.routine_hosted_binding_value(cfg,prepare_pins,hosted_binding)
+        need(not (policy or {}).get('coordinated_release') or hosted_binding is not None,'UPDATE_COORDINATED_HOSTED_BINDING_REQUIRED')
         if schema_binding is not None:act.routine_schema_binding_value(cfg,prepare_pins,schema_binding)
     root=HERE.parents[4]
     subprocess.run(['git','merge-base','--is-ancestor',revision,'HEAD'],cwd=root,check=True)
@@ -531,7 +534,7 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
         allowed.add(RENEWAL_COMPOSE_SOURCE)
         print('RENEWAL_COMPOSE_SOURCE_DELTA=PASS IMAGE_REBUILD_REQUIRED=NO',flush=True)
     need(all(n in allowed or n.startswith('zoe-infra/hosts/zoebuild/production/deployment/') or (n.startswith('docs/') and n.endswith('.md')) for n in changed),'UPDATE_SOURCE_CHECKOUT_DRIFT')
-    if not (preparing or binding or retiring or staging_hosted or post_schema is not None):
+    if not (preparing or binding or retiring or staging_hosted or post_schema is not None or (policy or {}).get('coordinated_release')):
         engine.retention_local(m,'apply',cfg,tuple(role for role,key in (('web','app'),('infra','runner')) if cfg[key]),strict=False)
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
@@ -633,6 +636,64 @@ def plan_service(a,c,new,cfg,role,name,work,selected):
     policy=cfg.get('runtime_policy')
     return a.service_plan(c,new,name,work,media=role=='web' and selected and name!=a.INGRESS_NAME,**({'policy':policy} if selected and policy and (role=='web' or a.preview_runner_environment(policy)) else {}))
 
+# Exercise the actual installed policy parser and authorization semantics.
+# No database connection, credentials, provider calls, mounts or image pulls.
+CAPABILITY_READER_PROBE=r"""
+const {registerHooks}=require('node:module');
+const {pathToFileURL}=require('node:url');
+const assert=require('node:assert/strict');
+const file='/app/packages/platform-server/src/billing/platformCapabilityPolicy.ts';
+registerHooks({resolve(spec,ctx,next){
+  if(spec==='./platformCapabilityVocabulary'&&ctx.parentURL===pathToFileURL(file).href)
+    return next(spec+'.ts',ctx);
+  return next(spec,ctx);
+}});
+const m=require(file);
+const keys=['chat','ai_edit','live_preview','website','image','publish',
+ 'custom_domain','video','full_stack','database','team','advanced_deploy'];
+const plans=['free','basic','intermediate','advanced'];
+assert.deepEqual([...m.BUILDER_CAPABILITY_KEYS].sort(),[...keys].sort());
+assert.deepEqual([...m.BUILDER_CAPABILITY_PLANS].sort(),[...plans].sort());
+const switches=()=>Object.fromEntries(keys.map(k=>[k,true]));
+const base={schemaVersion:1,global:switches(),plans:Object.fromEntries(plans.map(p=>[p,switches()]))};
+assert.equal(m.parseBuilderCapabilityConfiguration(base).availability,undefined);
+for(const key of keys){
+ const availability=Object.fromEntries(keys.map(k=>[k,k===key?'planned':'available']));
+ const config=m.parseBuilderCapabilityConfiguration({...base,availability});
+ assert.deepEqual(config.availability,availability);
+ for(const plan of plans)for(const feature of keys)
+   assert.equal(m.builderCapabilityConfigured(config,plan,feature),feature!==key);
+}
+assert.throws(()=>m.parseBuilderCapabilityConfiguration({...base,availability:{}}));
+console.log('CAPABILITY_READER_COMPATIBILITY=PASS');
+"""
+
+def capability_reader_probe(c,ref):
+    need(isinstance(ref,str) and (APP_REF.fullmatch(ref) or re.fullmatch(r'ghcr[.]io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',ref)),'CAPABILITY_READER_IMAGE_PIN')
+    row=c.inspect(c.D,'image',ref)
+    need(ref in row.get('RepoDigests',[]) and row.get('Os')=='linux' and row.get('Architecture')=='amd64','CAPABILITY_READER_IMAGE_IDENTITY')
+    cmd=c.D+['run','--rm','--pull','never','--network','none','--read-only','--no-healthcheck','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','64','--memory','256m','--entrypoint','node',ref,'--experimental-strip-types','-e',CAPABILITY_READER_PROBE]
+    try:
+        result=subprocess.check_output(cmd,stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,text=True,timeout=60)
+    except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+        raise RuntimeError('CAPABILITY_READER_COMPATIBILITY_BLOCKED:'+ref) from None
+    need(result.strip()=='CAPABILITY_READER_COMPATIBILITY=PASS','CAPABILITY_READER_PROOF_INVALID:'+ref)
+
+def capability_reader_set(c,refs):
+    for ref in sorted(set(refs)):capability_reader_probe(c,ref)
+    print('CAPABILITY_READER_SET=PASS NO_DATABASE_MUTATIONS=YES',flush=True)
+
+def capability_continuity(c,a,m,cfg,ref,plans):
+    # App-only releases must not regress the readers after the expanded policy
+    # is writable. Coordinated releases perform the complete four-image check
+    # in shared_web_plan. Legacy off-only receipts keep their original scope.
+    if a.shared_web_settings(cfg.get('runtime_policy')) or a.SHARED_WEB_NAME not in m['WEB_NAMES']:return
+    row=c.inspect(c.D,'container',a.SHARED_WEB_NAME)
+    values=[v for v in row['Config']['Env'] if v.startswith('ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED=')]
+    need(len(values)<=1,'CAPABILITY_AVAILABILITY_ENV_AMBIGUOUS')
+    if values==['ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED=1']:
+        capability_reader_set(c,[ref]+[v['rollback_image'] for v in plans if a.COMPONENTS.get(v['name'])=='app'])
+
 def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
     settings=a.shared_web_settings(cfg.get('runtime_policy'))
     if settings is None:return None
@@ -673,6 +734,12 @@ def shared_web_plan(c,a,new,cfg,work,hashes,stage=False):
     previous=c.inspect(c.D,'image',row['Image']);refs=[r for r in previous.get('RepoDigests',[]) if re.fullmatch(r'ghcr\.io/jhector1/zoeskoul-web@sha256:[a-f0-9]{64}',r)]
     need(len(refs)==1 and c.inspect(c.D,'image',refs[0])['Id']==row['Image'],'SHARED_WEB_ROLLBACK_IMAGE')
     fingerprint=schema_hash(c,ref);need(HEX.fullmatch(fingerprint) and fingerprint==schema_hash(c,cfg['app']),'SHARED_WEB_PLATFORM_SCHEMA_PARITY')
+    if settings.get('capability_availability') is True:
+        app_names=tuple(n for n,k in a.COMPONENTS.items() if k=='app')
+        old_app,_=component_reference(c,app_names,'app')
+        capability_reader_set(c,[ref,refs[0],cfg['app'],old_app])
+    elif current.get('ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED')=='1':
+        raise RuntimeError('CAPABILITY_AVAILABILITY_ROLLOUT_MUST_BE_RETAINED')
     before=a.compose_json(c,cmd);need(before['services']['web']==service,'SHARED_WEB_RESOLVED_CONFIG_DRIFT')
     overlays={'candidate':a.shared_web_overlay(settings),'rollback':a.overlay('web',refs[0])}
     for mode,doc in overlays.items():
@@ -716,6 +783,7 @@ def stage_host(role,m,cfg,tool):
             if role=='web':
                 a.media_image_probe(c,cfg[key],cfg.get("runtime_policy"));shared=shared_web_plan(c,a,new,cfg,P(temp),hashes,stage=True)
                 if shared is not None:retained['shared_web_candidate']=shared
+                capability_continuity(c,a,m,cfg,cfg[key],plans)
         if role=='web':
             retained.update(schema_contract(c,a,cfg,cfg[key],plans))
             # Receiver/signer identity is recorded, not silently promoted.
@@ -1157,6 +1225,7 @@ def prepare_host(role,m,cfg,tool,pins):
                 retained.update(schema_contract(c,a,cfg,ref,plans))
                 shared=shared_web_plan(c,a,new,cfg,work,hashes)
                 if shared is not None:retained['shared_web_candidate']=shared
+                capability_continuity(c,a,m,cfg,ref,plans)
                 for name in m['WEB_NAMES']:
                     if name not in names:
                         row=c.inspect(c.D,'container',name);retained[name]={'id':row['Id'],'image_id':row['Image']}
@@ -1485,6 +1554,34 @@ def prepare_selftest():
     print('ROUTINE_UPDATE_PREPARE_SELF_TEST=PASS (four selected/retained scopes, five receipt/drift denials, structured multiline ledger and two-selection regression, malformed snapshot denials, isolated rehearsal sequence, package transfer; no host access)')
 
 
+def capability_reader_selftest():
+    from unittest.mock import Mock,patch
+    import activation as a
+    c=Mock();c.D=['docker'];ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'a'*64
+    c.inspect.return_value={'RepoDigests':[ref],'Os':'linux','Architecture':'amd64'}
+    with patch('subprocess.check_output',return_value='CAPABILITY_READER_COMPATIBILITY=PASS\n') as call:
+        capability_reader_probe(c,ref)
+        cmd=call.call_args.args[0]
+        assert '--read-only' in cmd and '--network' in cmd and 'none' in cmd and '--pull' in cmd and 'never' in cmd and '--mount' not in cmd and '--env' not in cmd
+    for output in ('','CAPABILITY_READER_COMPATIBILITY=PASS\nextra'):
+        with patch('subprocess.check_output',return_value=output):
+            try:capability_reader_probe(c,ref)
+            except RuntimeError:pass
+            else:raise AssertionError('CAPABILITY_BAD_PROOF_ACCEPTED')
+    with patch('subprocess.check_output',side_effect=subprocess.CalledProcessError(1,['fixture'])):
+        try:capability_reader_probe(c,ref)
+        except RuntimeError as e:assert 'CAPABILITY_READER_COMPATIBILITY_BLOCKED' in str(e)
+        else:raise AssertionError('CAPABILITY_OLD_READER_ACCEPTED')
+    with patch(__name__+'.capability_reader_set') as readers:
+        name=next(n for n,k in a.COMPONENTS.items() if k=='app')
+        old=ref[:-1]+'b';plan=[{'name':name,'rollback_image':old}];m={'WEB_NAMES':[a.SHARED_WEB_NAME]}
+        c.inspect.return_value={'Config':{'Env':[]}}
+        capability_continuity(c,a,m,{},ref,plan);readers.assert_not_called()
+        c.inspect.return_value={'Config':{'Env':['ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED=1']}}
+        capability_continuity(c,a,m,{},ref,plan);readers.assert_called_once_with(c,[ref,old])
+    print('CAPABILITY_READER_SELF_TEST=PASS')
+
+
 def shared_web_plan_selftest():
     from unittest.mock import patch
     import contextlib,types
@@ -1499,10 +1596,13 @@ def shared_web_plan_selftest():
         original={'Name':'/zoeskoul-web','Id':'original','Image':'old-image','State':{'Running':True,'Health':{'Status':'healthy'}},'Config':{'Labels':labels,'Env':[k+'='+v for k,v in env.items()]}}
         old_image={'Id':'old-image','RepoDigests':[oldref]};image={'Id':'new-image','RepoDigests':[ref],'Architecture':'amd64','Os':'linux','Config':{'Labels':{'org.opencontainers.image.revision':rev}}}
         before={'services':{'web':{'image':'old','environment':env,'volumes':[]},'redis':{'image':'retained'}}}
-        def run(failure=None,live=False,prior_live=False):
+        def run(failure=None,live=False,prior_live=False,availability=False,prior_availability=False):
             row=copy.deepcopy(original);editor=copy.deepcopy(original);calls=[];m=copy.deepcopy(new);candidate=copy.deepcopy(cfg)
             if live:candidate['runtime_policy']['shared_web']['credit_funding']={'mode':'live','topup_revision_id':'12345678-1234-4123-8123-123456789abc'}
-            selected=candidate['runtime_policy']['shared_web'];proof={'revision_id':'12345678-1234-4123-8123-123456789abc','pack_count':1,'stripe_live_prices_verified':True}
+            selected=candidate['runtime_policy']['shared_web']
+            if availability:selected['capability_availability']=True
+            if prior_availability:row['Config']['Env'].append('ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED=1')
+            proof={'revision_id':'12345678-1234-4123-8123-123456789abc','pack_count':1,'stripe_live_prices_verified':True}
             if prior_live:row['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live')
             if failure=='funding':row['Config']['Env'].append('ZOEBUILD_AI_CREDIT_FUNDING_MODE=live')
             if failure=='parity':editor['Config']['Env']=[x for x in editor['Config']['Env'] if not x.startswith('LEARNOIR_STRIPE_SECRET_KEY=')]
@@ -1523,6 +1623,9 @@ def shared_web_plan_selftest():
                 for obj,key,value in ((c,'SHARED_WEB_COMPOSE',str(base)),(c,'IMAGES',m['IMAGES']),(c,'inspect',inspect),(c,'configure',lambda *x:None),(c,'checked_config',lambda name:(row,[],before['services']['web'])),(c,'stage',lambda d,k:calls.append(k)),(c,'valid_image',lambda r,ref:ref in r['RepoDigests']),(a,'compose_json',compose)):
                     stack.enter_context(patch.object(obj,key,value,create=True))
                 stack.enter_context(patch(__name__+'.schema_hash',side_effect=lambda c,r:'1'*64 if r==appref or failure!='schema' else '2'*64))
+                oldapp='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'d'*64
+                stack.enter_context(patch(__name__+'.component_reference',return_value=(oldapp,rev)))
+                readers=stack.enter_context(patch(__name__+'.capability_reader_set',side_effect=RuntimeError('FIXTURE_CAPABILITY_READER') if failure=='reader' else None))
                 review=stack.enter_context(patch.object(catalog,'live_credit_funding_review',side_effect=RuntimeError('FIXTURE_CREDIT_REVIEW') if failure=='review' else None,return_value=proof))
                 if failure:
                     try:shared_web_plan(c,a,m,candidate,work,dict(hashes))
@@ -1534,12 +1637,16 @@ def shared_web_plan_selftest():
                     assert staged==prepared and calls==['shared_web'] and staged['base_config_sha256']==sha(a.canonical(before)) and staged['overlays']['candidate']==a.shared_web_overlay(selected)
                     assert review.call_count==(2 if live else 0)
                     assert staged.get('credit_funding_review')==(proof if live else None)
+                    assert readers.call_count==(2 if availability else 0)
+                    if availability:readers.assert_called_with(c,[ref,oldref,appref,oldapp])
         for failure in (None,'funding','parity','catalog','layer','schema','overlay'):run(failure)
         run(live=True);run(live=True,prior_live=True);run('review',live=True)
+        run(availability=True);run(availability=True,prior_availability=True);run('reader',availability=True);run('availability-retention',prior_availability=True)
     print('SHARED_WEB_STAGE_PREPARE_SELF_TEST=PASS (off and live stage/prepare parity, retained live mode, seven negative cases; mocked Docker and provider reads)')
 
 
 def selftest():
+    capability_reader_selftest()
     shared_web_plan_selftest()
     compile(BOOTSTRAP,'app-update-bootstrap','exec');compile(STAGE_BOOTSTRAP,'update-stage-bootstrap','exec')
     parent='a'*40;revision='b'*40;baseline_code='c'*64

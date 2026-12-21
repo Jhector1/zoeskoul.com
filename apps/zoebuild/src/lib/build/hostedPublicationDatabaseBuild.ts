@@ -10,7 +10,7 @@ import {hasUnresolvedHostedPublicationAllocation,readActiveHostedPublicationBuil
 import {readHostedPublicationDatabasePlan} from "./hostedPublicationDatabasePlan";
 import {existingDataVerificationConfigured,prepareExistingDataVerificationCopy} from "./standaloneExistingDataVerification";
 import {drainTrustedReactProjectPreviewsAtRunner,releaseTrustedReactProjectPreviewDrainAtRunner} from "./reactPreviewRunnerClient";
-import {executeScopedVerificationMigrationAtRunner} from "./buildExecutorValidation";
+import {verifyHostedPublicationCopiedMigration} from "./hostedPublicationCopiedMigration";
 import {detachedWorkerBody} from "./zoeTanstackWorkerTransport";
 import {verifyTanstackWorkerBuildReceipt} from "./zoeTanstackWorkerReceipt";
 import {parseRuntimeEvidence,runtimeEvidenceMatchesPlan} from "./standaloneVerificationRuntimeJournal";
@@ -50,7 +50,7 @@ async function executeOwnedDatabaseBuild(client:PrismaClient,admitted:Admission,
  try{await prepareExistingDataVerificationCopy({client,scope,resourceId:allocation.resourceId,admin,plan:plan.copyPlan,authorize,env:process.env});}
  finally{const released=await releaseTrustedReactProjectPreviewDrainAtRunner({actorKey,buildProjectId:scope.projectId,drainId:drain.drainId});need(released.ok===true);}
  need(await authorize());
- await executeScopedVerificationMigrationAtRunner({ownerId:scope.ownerId,attemptId:scope.attemptId,request:admitted.request});
+ await verifyHostedPublicationCopiedMigration({client,scope,resourceId:allocation.resourceId,admin,plan:plan.copyPlan,publicationBindingSha256:plan.publicationBindingSha256,authorize,env:process.env});
  need(await authorize());
  const request={...admitted.request,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS},body=detachedWorkerBody(request);
  const response=await runnerPost<{ok?:boolean;result?:{state?:string;projectId?:string;sourceVersion?:number;attemptId?:string;snapshotSha256?:string;artifactSha256?:string;functionalVerification?:unknown;privateApiVerification?:unknown;smokeEvidence?:unknown;readback?:{readbackSha256?:string;checksPassed?:number;state?:string};publicationBuild?:TanstackWorkerBuildExecutionResponseV1["result"]}}>("/build/jobs/verification-runtime",actorKey,request,{requestId:scope.attemptId,publicationRuntime:true,...(body?{detachedWorkerBody:body}:{})});

@@ -1902,6 +1902,7 @@ export default function ProjectBuilderShell(props: {
           onPointerUp={() => { chatScrollbarDragYRef.current = null; }}
           onPointerCancel={() => { chatScrollbarDragYRef.current = null; }}
         >
+          <div className={`${resizeStyles.conversationColumn} ${resizeStyles.threadColumn}`}>
            {chatSavedVersion === null || (!chatSnapshotReady && messages.length === 0) ? (
              chatHistoryError ? null : <div className="zb-project-chat-loading" role="status" aria-label="Loading conversation" aria-busy="true">
                {Array.from({length:6},(_,index)=><div key={index} className={resizeStyles.skeletonTurn}><ZoeBuildSkeleton /></div>)}
@@ -2171,9 +2172,11 @@ export default function ProjectBuilderShell(props: {
               </button>
             </section>
           ) : null}
+          </div>
         </div>
 
         <div className="zb-project-assistant-composer">
+          <div className={resizeStyles.conversationColumn}>
           {savedHeadSyncPending?<p role="status" className="zb-project-assistant-plan-error">{savedHeadSyncNotice??"A newer revision is saved. Synchronizing the editor automatically…"}</p>:null}
           {savedTaskNotice&&!selectedSavedTask?<div role="status" className="zb-project-assistant-plan-error"><p>{savedTaskNotice}</p>{savedTaskBillingAction?<ZoeBillingActionLinks action={savedTaskBillingAction}/>:null}</div>:null}
           {retainedInitial&&previewSourceVersion===0&&savedExecutionState==="idle"&&!assistantChecking&&!pendingWatchHandoff?<details><summary>Previous request</summary><div role="status">
@@ -2227,6 +2230,7 @@ export default function ProjectBuilderShell(props: {
                     messageDraft={messageDraft}
                     placeholder="Ask Zoé…"
                   />
+          </div>
         </div>
       </aside>
 

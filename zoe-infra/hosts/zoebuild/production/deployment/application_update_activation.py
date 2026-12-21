@@ -597,7 +597,7 @@ def routine_hosted_binding(cfg,pins):
     # swapped attachment cannot turn a combined approval into app-only approval.
     path=P(__file__).resolve().parent/'hosted-stage-binding.json'
     if not os.path.lexists(path):
-        need(not cfg.get('post_schema_plan'),'ROUTINE_REDIRECT_HOSTED_BINDING_REQUIRED');return None
+        need(not cfg.get('post_schema_plan') and not cfg.get('runtime_policy',{}).get('coordinated_release'),'ROUTINE_REDIRECT_HOSTED_BINDING_REQUIRED');return None
     safe(path);return routine_hosted_binding_value(cfg,pins,json.loads(path.read_bytes()))
 
 
@@ -1173,12 +1173,12 @@ def routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,re
     renewal.retained_proof(c,new,doc,handoff)
     plan=routine_hosted_plan(c,m,cfg,pins,doc,binding,live=not redirect);digest=binding['result']['plan_sha256']
     expected=redirect['after'] if redirect else original
-    code=P(expected['controller']);authority=code if redirect else renewal.candidate_control(renewal.settings(cfg))
-    authority_pins=expected['controllerPins'] if redirect else renewal.settings(cfg)['compatibility']['candidate']
+    code=P(expected['controller']);authority=code if redirect or renewal.settings(cfg).get('retained_redirect_controller_pins') else renewal.candidate_control(renewal.settings(cfg))
+    authority_pins=expected['controllerPins'] if authority==code else renewal.settings(cfg)['compatibility']['candidate']
     candidate_policy={k:x for k,x in plan['newConfig'].items() if k!='projects'}
     policy_pin=sha((json.dumps(candidate_policy,sort_keys=True,indent=2)+'\n').encode())
     def fence():
-        routine_gateway_fence(c,co,admission,a,doc,svc,'candidate' if redirect else 'old',v)
+        routine_gateway_fence(c,co,admission,a,doc,svc,'candidate' if cfg.get('runner') else 'old',v)
         need(renewal.owner.marker()==b'independent\n','ROUTINE_HOSTED_OWNER_DRIFT')
         need(hosting.old_controller_pins(code)==expected['controllerPins'],'ROUTINE_HOSTED_CONTROLLER_DRIFT')
         need(hosting.old_controller_pins(authority)==authority_pins,'ROUTINE_HOSTED_CONTROL_DRIFT')
@@ -1327,7 +1327,7 @@ def routine_infra_run(d,m,cfg,pins,role,s,doc,v,phase,record):
                 routine_gateway_fence(c,co,admission,a,doc,svc,'candidate' if selected else 'old',v)
             closed();receipt=renewal.upgrade_gateway(c,new,doc,v['renewal_handoff'],d,gateway_fence,record);routine_save(d,v,renewal_handoff=receipt);closed()
         if binding:
-            need((not selected or v.get('renewal_handoff',{}).get('redirect_gateway')) and not cfg.get('hosting_plan'),'ROUTINE_HOSTED_SWITCH_SCOPE')
+            need((not selected or v.get('renewal_handoff',{}).get('redirect_gateway') or cfg.get('runtime_policy',{}).get('coordinated_release') is True) and not cfg.get('hosting_plan'),'ROUTINE_HOSTED_SWITCH_SCOPE')
             closed();routine_static_switch(d,m,cfg,pins,doc,v,binding,c,co,admission,a,new,svc,record);closed()
     elif phase=='open':
         closed()

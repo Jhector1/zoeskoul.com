@@ -323,7 +323,9 @@ def _env_from_worker(row,cluster,running):
     need(v['ZOEBUILD_HOSTED_FENCED_PRODUCTION']==v['ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY']=='1' and v['ZOEBUILD_HOSTED_PRODUCTION_PUBLIC_ORIGIN']=='https://zoebuild.site' and v['ZOEBUILD_HOSTED_PRODUCTION_CONTROL_ORIGIN']=='https://build.zoeskoul.com','RENEWAL_HOSTED_ORIGIN')
     domain_mode=e.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED','0');need(domain_mode in ('0','1'),'RENEWAL_EXISTING_CUSTOM_DOMAIN_MODE')
     need('zoeskoul_db_private' in row['NetworkSettings']['Networks'],'RENEWAL_PLATFORM_NETWORK')
-    return {**v,'NODE_ENV':'production','TSX_DISABLE_CACHE':'1','ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':domain_mode}
+    redirect=e.get('ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED','0')
+    need(redirect in ('0','1') and (redirect=='0' or domain_mode=='1'),'RENEWAL_EXISTING_REDIRECT_MODE')
+    return {**v,'NODE_ENV':'production','TSX_DISABLE_CACHE':'1','ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':domain_mode,**({'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'} if redirect=='1' else {})}
 
 def env_from_worker(row,cluster):return _env_from_worker(row,cluster,True)
 
