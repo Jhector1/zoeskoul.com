@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {REUSABLE_CREDIT_REVIEW_FIELDS,createCreditReviewPolicy,parseCreditReviewPolicy,creditReviewReady,creditReviewFeeCeiling,assembleReviewedCreditCatalog,parseCreditOfferDrafts} from "./zoeBuildAiCreditReviewPolicy";
+import {REUSABLE_CREDIT_REVIEW_FIELDS,createCreditReviewPolicy,parseCreditReviewPolicy,creditReviewReady,creditReviewFeeCeiling,assembleReviewedCreditCatalog,parseCreditOfferDrafts,confirmedCreditReviewDraft} from "./zoeBuildAiCreditReviewPolicy";
 const now=new Date("2026-12-18T00:00:00.000Z");
 const product="prod_reviewed";
 const draft={fixedFeeUsdNano:"300000000",feeRateBps:400,maximumAmountUsdMinor:10000,evidenceRefs:Object.fromEntries(REUSABLE_CREDIT_REVIEW_FIELDS.map((k,i)=>[k,`fixture-review-${i}`]))};
@@ -31,5 +31,22 @@ describe("reusable credit review policy",()=>{
   expect(()=>parseCreditReviewPolicy({...configuration,expiresAt:new Date(now.getTime()+1000).toISOString()})).toThrow();
   expect(()=>parseCreditOfferDrafts([{...offers[0],processorFeeUpperBoundUsdNano:"1"}])).toThrow();
   expect(()=>assembleReviewedCreditCatalog([{...offers[0]!,creditUnits:"999999999"}],{id,configuration},product,now)).toThrow();
+ });
+});
+
+describe("authenticated review confirmation",()=>{
+ const terms={fixedFeeUsdNano:"300000000",feeRateBps:600,expectedMaximumAmountUsdMinor:500};
+ it("derives the ceiling from discovered prices and issues unique attestation topic references",()=>{
+  const confirmed=confirmedCreditReviewDraft(terms,[{amountUsdMinor:500}],id);
+  expect(confirmed.maximumAmountUsdMinor).toBe(500);
+  expect(Object.values(confirmed.evidenceRefs)).toHaveLength(REUSABLE_CREDIT_REVIEW_FIELDS.length);
+  expect(confirmed.evidenceRefs.merchantProcessingFees).toBe(`admin-attestation:${id}#merchantProcessingFees`);
+  expect(creditReviewFeeCeiling(createCreditReviewPolicy(confirmed,product,now),500)).toBe("600000000");
+ });
+ it("blocks price-list drift, empty prices and caller evidence",()=>{
+  expect(()=>confirmedCreditReviewDraft(terms,[],id)).toThrow();
+  expect(()=>confirmedCreditReviewDraft(terms,[{amountUsdMinor:600}],id)).toThrow();
+  expect(()=>confirmedCreditReviewDraft({...terms,evidenceRefs:{}},[{amountUsdMinor:500}],id)).toThrow();
+  expect(()=>confirmedCreditReviewDraft({...terms,feeRateBps:10000},[{amountUsdMinor:500}],id)).toThrow();
  });
 });

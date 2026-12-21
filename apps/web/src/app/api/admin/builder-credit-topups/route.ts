@@ -4,8 +4,8 @@ import {prisma} from "@/lib/prisma";
 import {verifyBuilderLivePlatformDatabase} from "@/lib/billing/builderPlatformDatabaseIdentity";
 import {appCorsJson,appCorsPreflight,applyAppCorsHeaders,isAppOriginAllowed,isAppMutationOriginAllowed} from "@/lib/http/appCors";
 import {readLimitedHandoffJson} from "@/lib/auth/buildHandoffBody";
-import {readCreditCatalogRevision,publishCreditCatalog,liveCreditProviderConfigured,discoverCreditOfferOptions,creditReviewStatus,publishCreditReview} from "@/lib/billing/zoeBuildAiCreditCatalog.server";
-import {REUSABLE_CREDIT_REVIEW_FIELDS,parseCreditReviewDraft,parseCreditOfferDrafts} from "@/lib/billing/zoeBuildAiCreditReviewPolicy";
+import {readCreditCatalogRevision,publishCreditCatalog,liveCreditProviderConfigured,discoverCreditOfferOptions,creditReviewStatus,publishCreditReview,confirmCreditReview} from "@/lib/billing/zoeBuildAiCreditCatalog.server";
+import {REUSABLE_CREDIT_REVIEW_FIELDS,parseCreditReviewDraft,parseCreditOfferDrafts,parseCreditReviewConfirmation,CREDIT_REVIEW_FEE_SUGGESTION} from "@/lib/billing/zoeBuildAiCreditReviewPolicy";
 import {ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET as target} from "@zoeskoul/platform-server/ai-credits/math";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -25,7 +25,7 @@ export async function GET(req:Request){
     }
     return json(req,{active:publicationAllowed?await readCreditCatalogRevision():null,review:publicationAllowed?await creditReviewStatus():{revision:null,ready:false},
       providerConfigured:liveCreditProviderConfigured(),fundingEnabled:process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live",publicationAllowed,
-      conversionVersionId:target.conversion.versionId,creditUnitsPerCredit:target.conversion.creditUnitsPerCredit,evidenceFields:REUSABLE_CREDIT_REVIEW_FIELDS,
+      conversionVersionId:target.conversion.versionId,creditUnitsPerCredit:target.conversion.creditUnitsPerCredit,evidenceFields:REUSABLE_CREDIT_REVIEW_FIELDS,reviewFeeSuggestion:CREDIT_REVIEW_FEE_SUGGESTION,
       economics:{creditValueUsdNano:target.conversion.creditValueUsdNano,markupNumerator:target.conversion.markupNumerator,markupDenominator:target.conversion.markupDenominator,minimumRequiredMarginUsdNano:target.minimumRequiredMarginUsdNano}});
   }catch{return json(req,{error:"Credit catalog unavailable"},503);}
 }
@@ -36,12 +36,15 @@ export async function POST(req:Request){
   const actor=(await auth())?.user?.id;
   if(typeof actor!=="string"||!actor.trim()||actor.length>160)return json(req,{error:"Authenticated operator required"},403);
   let command:{action:"review";expectedRevisionId:string|null;draft:ReturnType<typeof parseCreditReviewDraft>}
+    |{action:"confirm-review";expectedRevisionId:string|null;terms:ReturnType<typeof parseCreditReviewConfirmation>}
     |{action:"publish";expectedRevisionId:string|null;expectedReviewRevisionId:string|null;offers:ReturnType<typeof parseCreditOfferDrafts>};
   try{
     const body=await readLimitedHandoffJson(req,65536);
     if(!body||!revisionId(body.expectedRevisionId)||body.confirmed!==true)throw Error();
     if(body.action==="review"&&exact(body,["action","expectedRevisionId","confirmed","draft"])){
       command={action:"review",expectedRevisionId:body.expectedRevisionId,draft:parseCreditReviewDraft(body.draft)};
+    }else if(body.action==="confirm-review"&&exact(body,["action","expectedRevisionId","confirmed","terms"])){
+      command={action:"confirm-review",expectedRevisionId:body.expectedRevisionId,terms:parseCreditReviewConfirmation(body.terms)};
     }else if(body.action==="publish"&&exact(body,["action","expectedRevisionId","expectedReviewRevisionId","confirmed","offers"])&&revisionId(body.expectedReviewRevisionId)){
       const offers=parseCreditOfferDrafts(body.offers);
       if(offers.length>0&&body.expectedReviewRevisionId===null)throw Error();
@@ -51,6 +54,7 @@ export async function POST(req:Request){
   try{
     if(!await verifyBuilderLivePlatformDatabase(prisma))return json(req,{error:"Platform database identity could not be verified"},403);
     if(command.action==="review")return json(req,{review:{revision:await publishCreditReview({expectedRevisionId:command.expectedRevisionId,actorId:actor,draft:command.draft}),ready:true}});
+    if(command.action==="confirm-review")return json(req,{review:{revision:await confirmCreditReview({expectedRevisionId:command.expectedRevisionId,actorId:actor,terms:command.terms}),ready:true}});
     return json(req,{active:await publishCreditCatalog({expectedRevisionId:command.expectedRevisionId,expectedReviewRevisionId:command.expectedReviewRevisionId,actorId:actor,offers:command.offers})});
   }catch(e){
     const code=e instanceof Error?e.message:"";

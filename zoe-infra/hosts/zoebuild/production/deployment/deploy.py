@@ -666,6 +666,10 @@ def verify_bound_package(code,tool,prefix):
         # original digest. New routine bind/bootstrap requires this module.
         if 'hosting_static_rollout.py' in z.namelist():names.add('hosting_static_rollout.py')
         if 'hosted-stage-binding.json' in z.namelist():names.add('hosted-stage-binding.json')
+        if 'schema-preparation-binding.json' in z.namelist():names.add('schema-preparation-binding.json')
+        if 'redirect-hosting.tar.gz' in z.namelist():
+            need('hosting.tar.gz' in z.namelist(),prefix+'_PACKAGE_INVENTORY')
+            names.add('redirect-hosting.tar.gz')
         if 'hosting.tar.gz' in z.namelist():names.add('hosting.tar.gz')
         if 'renewal-compose.yml' in z.namelist():
             need('hosting.tar.gz' in names,prefix+'_PACKAGE_INVENTORY')
@@ -759,7 +763,7 @@ def bound_diagnostic_package_selftest():
         with tempfile.TemporaryDirectory() as tmp:
             root=P(tmp)
             with patch.object(P,'lstat',fixture_lstat):
-                for j,extras in enumerate(((),('hosting.tar.gz',),('hosting.tar.gz','renewal-compose.yml'))):
+                for j,extras in enumerate(((),('hosting.tar.gz',),('hosting.tar.gz','renewal-compose.yml'),('hosting.tar.gz','renewal-compose.yml','redirect-hosting.tar.gz','hosted-stage-binding.json'))):
                     code=root/('valid-'+str(j));digest=fixture(code,base+extras);verify(code,digest,'FIXTURE')
                 historical=root/'historical';old_digest=fixture(historical,tuple(n for n in base if n!='hosting_static_rollout.py')+('hosting.tar.gz','renewal-compose.yml'));verify(historical,old_digest,'FIXTURE')
                 target=code/'hosting_static_rollout.py';original=target.read_bytes();target.write_bytes(b'tampered')
@@ -1198,7 +1202,15 @@ publication_ops AS (SELECT CASE WHEN o.action IN ('publish','rollback','unpublis
 upload_inventory AS (SELECT a.kind,a.origin,CASE WHEN a."mimeType" IN ('image/png','image/jpeg','image/webp','image/avif','video/mp4') THEN a."mimeType" ELSE 'other' END AS mime_type,CASE WHEN a.state IN ('pending','ready','purging') THEN a.state ELSE 'other' END AS state,(a."displayName" IS NOT NULL) AS named,(a."trashedAt" IS NOT NULL) AS trashed,count(*) AS count FROM public."BuildMediaAsset" a JOIN scope s ON s.id=a."buildProjectId" GROUP BY 1,2,3,4,5,6 ORDER BY 1,2,3,4,5,6 LIMIT 64),
 runs AS (SELECT r.id,r.operation::text AS operation,r.status::text AS status,r."sourceVersion" AS source_version,r."updatedAt" AS updated_at,
  CASE WHEN r."errorCode" ~ '^[A-Z][A-Z0-9_]{0,95}$' THEN r."errorCode" ELSE NULL END AS error_code,
- CASE WHEN r.meta->>'kind' IN ('zoe-agent-execution-v1','zoebuild-generation-submission-v1','zoebuild-initial-generation-v1','zoebuild-verification-runtime-v1','zoebuild-verification-migration-v1') THEN r.meta->>'kind' ELSE 'other' END AS kind
+ CASE WHEN r.meta->>'kind' IN ('zoe-agent-execution-v1','zoebuild-generation-submission-v1','zoebuild-initial-generation-v1','zoebuild-verification-runtime-v1','zoebuild-verification-migration-v1') THEN r.meta->>'kind' ELSE 'other' END AS kind,
+ CASE WHEN r.provider='zoebuild-verification-runtime-v1' AND r.operation='test' AND r.id ~ '^runtime:[0-9a-f-]{36}$' THEN json_build_object(
+ 'publication_bound',COALESCE(r.meta ? 'publicationBindingSha256',false),
+ 'evidence_present',COALESCE(r.meta ? 'evidence',false),
+ 'completed',r."completedAt" IS NOT NULL,
+ 'command',(SELECT json_build_object('status',b.status::text,'completed',b."completedAt" IS NOT NULL,'scope_matches',COALESCE(b.meta->>'operationId'=substring(r.id FROM 9) AND b.meta->>'ownerId'=r.meta->>'ownerId' AND b.meta->>'snapshotSha256'=r.meta->>'snapshotSha256' AND b."sourceVersion"=r."sourceVersion",false)) FROM public."BuildRun" b WHERE b."buildProjectId"=r."buildProjectId" AND b.provider='zoebuild-hosted-publication-command-v1' AND b.operation='deploy' AND b.meta->>'operationId'=substring(r.id FROM 9) LIMIT 1),
+ 'owner_lock_count',(SELECT count(*) FROM pg_locks l WHERE l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND l.granted AND l.objsubid=1 AND l.classid=((hashtextextended('zoebuild-generation-owner-v1:'||r."buildProjectId",0)>>32)&4294967295)::oid AND l.objid=(hashtextextended('zoebuild-generation-owner-v1:'||r."buildProjectId",0)&4294967295)::oid),
+ 'allocation',(SELECT json_build_object('status',a.status::text,'scope_matches',COALESCE(a.config->>'environment'='verification' AND a.config->>'ownerId'=r.meta->>'ownerId' AND a.config->>'attemptId'=substring(r.id FROM 9) AND a.config->>'snapshotSha256'=r.meta->>'snapshotSha256' AND a.config->>'sourceVersion'=r."sourceVersion"::text AND a.config->>'allocationId'=a."providerRef",false),'publication_matches',COALESCE(a.config->>'publicationOperationId'=substring(r.id FROM 9),false),'expired',CASE WHEN jsonb_typeof(a.config->'expiresAtMs')='number' AND a.config->>'expiresAtMs' ~ '^[0-9]{1,15}$' THEN (a.config->>'expiresAtMs')::bigint<=extract(epoch FROM clock_timestamp())*1000 ELSE NULL END,'copied_data',COALESCE(a.config ? 'existingDataVerification',false)) FROM public."BuildResource" a WHERE a.id=r.meta->>'resourceId' AND a."buildProjectId"=r."buildProjectId" AND a.type='database' AND a.provider='zoebuild-independent-postgres-v1')
+ ) ELSE NULL END AS runtime_diagnostic
  FROM public."BuildRun" r JOIN scope p ON p.id=r."buildProjectId" ORDER BY r."updatedAt" DESC,r.id LIMIT 20),
 checkpoints AS (SELECT p."sourceVersion" AS source_version,p."nextStep" AS next_step,p."stagedFileCount" AS staged_files,p.phase,p."updatedAt" AS updated_at,(p."commitOutcome" IS NOT NULL) AS committed
  FROM public."ZoeBuildAgentCheckpoint" p JOIN scope s ON s.id=p."buildProjectId" ORDER BY p."updatedAt" DESC LIMIT 12),
@@ -1392,7 +1404,7 @@ def generation_status_selftest():
     project_fixture={'project_exists':True,'head':{'source_version':1},'preview_origins':[],'fly_allocated_count':0,'publication_ops':[],'upload_inventory':[],'runs':[],'checkpoints':[],'media':[]}
     with patch('subprocess.check_output',return_value=json.dumps(project_fixture)) as p:
         require(env['sample_project'](SimpleNamespace(D=['docker']),SimpleNamespace(PG='pg'),'project_1')==project_fixture,'GENERATION_PROJECT_SAMPLE')
-        sql=p.call_args.args[0][-1];require(sql.startswith('BEGIN READ ONLY;') and sql.endswith(' COMMIT;') and "id='project_1'" in sql and 'BuildMediaOptimizationAttempt' in sql and 'AiCreditProviderRequest' in sql and 'ciphertext' not in sql and 'objectKey' not in sql and 'summary' not in sql and 'preview_origins' in sql and 'publication_ops' in sql and 'upload_inventory' in sql and 'secretRef' not in sql and 'activationToken' not in sql,'GENERATION_PROJECT_SQL_SCOPE')
+        sql=p.call_args.args[0][-1];require(sql.startswith('BEGIN READ ONLY;') and sql.endswith(' COMMIT;') and "id='project_1'" in sql and 'BuildMediaOptimizationAttempt' in sql and 'AiCreditProviderRequest' in sql and 'ciphertext' not in sql and 'objectKey' not in sql and 'summary' not in sql and 'preview_origins' in sql and 'publication_ops' in sql and 'upload_inventory' in sql and 'secretRef' not in sql and 'activationToken' not in sql and all(k in sql for k in ('runtime_diagnostic','publication_bound','publication_matches','owner_lock_count','evidence_present','scope_matches','expired')),'GENERATION_PROJECT_SQL_SCOPE')
         try:env['sample_project'](SimpleNamespace(D=['docker']),SimpleNamespace(PG='pg'),"bad'project")
         except RuntimeError:pass
         else:raise RuntimeError('GENERATION_PROJECT_INVALID_ID')

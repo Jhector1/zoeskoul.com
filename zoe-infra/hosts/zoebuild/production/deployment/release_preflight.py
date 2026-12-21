@@ -135,7 +135,7 @@ def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_d
     # Permit only new deployment tooling after immutable build. Never stage
     # uncommitted application source or a different deployment manifest.
     paths = c.paths('diff','--name-only','--no-renames','-z','HEAD','--') | c.paths('ls-files','--others','--exclude-standard','-z')
-    permitted = {'zoe-infra/hosts/zoebuild/deploy.sh'}
+    permitted = {'zoe-infra/hosts/zoebuild/deploy.sh','zoe-infra/hosts/zoebuild/publish-control/gateway_redirect_transition_test.py'}
     prefix = 'zoe-infra/hosts/zoebuild/production/deployment/'
     need(all(p in permitted or (p.startswith(prefix) and p.endswith(('.py','.md'))) for p in paths),
          'PREFLIGHT_SOURCE_DRIFT')

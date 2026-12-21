@@ -32,6 +32,11 @@ class Proof(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'RETAINED_ENV_SCOPE'):p.retained_probe(self.ref,self.rev,{**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'unknown'},identity,1,coverage)
             expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']='1';self.env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']='1';self.row['Config']['Env']=[f'{k}={v}' for k,v in self.env.items()]+['PATH=/bin']
             self.assertEqual(p.retained_probe(self.ref,self.rev,expected,identity,1,coverage)['container'],identity)
+            flag='ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED'
+            expected[flag]='1';self.env[flag]='1';self.row['Config']['Env']=[f'{k}={v}' for k,v in self.env.items()]+['PATH=/bin']
+            self.assertEqual(p.retained_probe(self.ref,self.rev,expected,identity,1,coverage)['container'],identity)
+            for bad in ({**expected,flag:'0'},{**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'0'}):
+                with self.assertRaisesRegex(RuntimeError,'RETAINED_ENV_SCOPE'):p.retained_probe(self.ref,self.rev,bad,identity,1,coverage)
 
     def test_database_proof_exact_command_and_no_fallback(self):
         expected={k:'fixture' for k in p.enrollment.CANDIDATE_ENV};expected.update(NODE_ENV='production',TSX_DISABLE_CACHE='1',ZOEBUILD_HOSTED_RENEWAL_SERVICE='1',ZOEBUILD_CUSTOM_DOMAINS_ENABLED='0')

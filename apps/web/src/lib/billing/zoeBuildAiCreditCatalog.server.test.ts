@@ -1,12 +1,12 @@
 import {beforeEach,afterEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({query:vi.fn(),lock:vi.fn(),readReview:vi.fn(),publish:vi.fn(),retrieve:vi.fn(),identity:vi.fn()}));
+const m=vi.hoisted(()=>({query:vi.fn(),lock:vi.fn(),readReview:vi.fn(),publish:vi.fn(),retrieve:vi.fn(),identity:vi.fn(),list:vi.fn(),saveReview:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:m.query,$transaction:(fn:(tx:unknown)=>unknown)=>fn({$queryRaw:m.lock})}}));
 vi.mock("@/lib/stripe",()=>({getStripe:()=>({})}));
 vi.mock("./builderPlatformDatabaseIdentity",()=>({verifyBuilderLivePlatformDatabase:m.identity}));
-vi.mock("./zoeBuildAiCreditLivePrice.server",()=>({retrieveReviewedLiveCreditPrice:m.retrieve,listReviewedLiveCreditPrices:vi.fn()}));
-vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({publishPolicyRevision:vi.fn(),readOptionalPolicyRevision:m.readReview,publishPolicyRevisionInTransaction:m.publish}));
-import {publishCreditCatalog} from "./zoeBuildAiCreditCatalog.server";
+vi.mock("./zoeBuildAiCreditLivePrice.server",()=>({retrieveReviewedLiveCreditPrice:m.retrieve,listReviewedLiveCreditPrices:m.list}));
+vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({publishPolicyRevision:m.saveReview,readOptionalPolicyRevision:m.readReview,publishPolicyRevisionInTransaction:m.publish}));
+import {publishCreditCatalog,confirmCreditReview} from "./zoeBuildAiCreditCatalog.server";
 import {createCreditReviewPolicy,REUSABLE_CREDIT_REVIEW_FIELDS} from "./zoeBuildAiCreditReviewPolicy";
 const id="12345678-1234-4123-8123-123456789abc";
 const product="prod_test_fixture";
@@ -26,6 +26,18 @@ describe("reviewed catalog server authority",()=>{
   m.publish.mockImplementation(async (args:{configuration:unknown},_product:string,parse:(v:unknown)=>unknown)=>({id:"new-catalog",configuration:parse(args.configuration)}));
  });
  afterEach(()=>vi.unstubAllEnvs());
+ it("refreshes live prices and persists an actor-bound review without manual references",async()=>{
+  const terms={fixedFeeUsdNano:"300000000",feeRateBps:600,expectedMaximumAmountUsdMinor:500};
+  m.list.mockResolvedValue([{priceId:"price_fixture",amountUsdMinor:500}]);
+  m.saveReview.mockImplementation(async (args:{configuration:unknown})=>({id,configuration:args.configuration}));
+  const result=await confirmCreditReview({expectedRevisionId:null,actorId:"admin-fixture",terms});
+  expect(m.saveReview).toHaveBeenCalledWith(expect.objectContaining({actorId:"admin-fixture",expectedRevisionId:null,configuration:expect.objectContaining({maximumAmountUsdMinor:500})}),"builder_credit_review",expect.any(Function));
+  expect(result.configuration.evidenceRefs.merchantProcessingFees).toMatch(/^admin-attestation:/);
+  m.saveReview.mockClear();
+  m.list.mockResolvedValue([{priceId:"price_new",amountUsdMinor:600}]);
+  await expect(confirmCreditReview({expectedRevisionId:null,actorId:"admin-fixture",terms})).rejects.toThrow("AI_CREDIT_PRICE_REVIEW_FAILED");
+  expect(m.saveReview).not.toHaveBeenCalled();
+ });
  it("verifies the live amount and calculates the fee on the server with the pinned review",async()=>{
   const result=await publishCreditCatalog(input);
   expect(m.retrieve).toHaveBeenCalledWith({}, "price_fixture",product);

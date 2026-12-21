@@ -43,6 +43,143 @@ class Tests(unittest.TestCase):
                 with patch.object(bind,'source_pin',return_value='f'*64),self.assertRaisesRegex(RuntimeError,'BIND_RECEIPT_DRIFT'):
                     bind.bind(Mock(),state,engine,f.M,f.OBS,discover=discovery,dispatch=dispatch)
 
+    def test_full_redirect_binds_all_images_without_replaying_schema(self):
+        old_inventory={'20261219000000_fixture':'a'*64}
+        plan=app.domain_redirect_migration_plan(prep.OLD,prep.REV,old_inventory,{**old_inventory,app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA})
+        images={**prep.OBS['images'],'runner_image':build.RUNNER_IMAGE+'@sha256:'+'6'*64,'signer_image':build.SIGNER_IMAGE+'@sha256:'+'7'*64,'web_image':build.WEB_IMAGE+'@sha256:'+'8'*64}
+        observed={**prep.OBS,'images':images,'hosting_rollout':f.OBS['hosting_rollout'],'source_migration_delta':{'added':[app.DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},'reviewed_source_migration_plan':plan,'activation_blockers':prep.OBS['activation_blockers']+['DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED','PLATFORM_MIGRATION_REVIEW_REQUIRED']}
+        policy=prep.p.application_policy(prep.POLICY)
+        old=app.stage_arguments(prep.REV,prep.APP,None,migrations=plan,policy=policy);pins=f.PINS
+        migration_binding={'schema':1,'release':prep.REV,'prepared':pins,'migration_sha256':act.sha(act.canonical(plan)),'phase':'schema-only'}
+        schema={'schema':1,'phase':'schema-prepared','activation_authorized':True,'identity':{'release':old,'binding':migration_binding,'manifest_sha256':act.sha(act.canonical(f.M))},'result':{'pins':pins,'tool_sha256':'e'*64}}
+        redirect_policy={**policy,'cloudflare_pages_runner':True,'redirect_transition':{'controller_pins':prep.POST,'bundle_sha256':'1'*64,'before_sha256':'2'*64,'after_sha256':'3'*64}}
+        prior_cfg=app.stage_arguments(prep.REV,prep.APP,images['runner_image'],policy=redirect_policy,post_schema=plan)
+        settings={'image':images['web_image'],'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'}
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);schema_path=state/(prep.REV+'.schema-preparation.json');build.atomic_receipt(schema_path,schema)
+            coord={'schema':1,'phase':'prepared','activation_authorized':False,'release':prior_cfg,'identity':{'schema_receipt_sha256':build.sha(schema_path.read_bytes()),'build_receipt_sha256':observed['build_receipt_sha256'],'images':images},'prepared':{'pins':pins,'tool_sha256':'d'*64}}
+            build.atomic_receipt(state/(prep.REV+'.redirect-coordination-preparation.json'),coord)
+            def dispatch(*args,**kw):
+                self.assertEqual(args[3:5],(images['app_image'],images['runner_image']))
+                self.assertEqual(kw['post_schema'],plan)
+                self.assertNotIn('migrations',kw)
+                self.assertEqual(kw['policy']['shared_web'],settings)
+                self.assertEqual(kw['policy']['ingress_signer_image'],images['signer_image'])
+                if 'static_runtime' in kw:
+                    self.assertEqual(kw['static_runtime']['image'],images['hosted_runtime_image']);return f.RESULT
+                return {'pins':pins,'tool_sha256':'e'*64}
+            call=Mock(side_effect=dispatch);engine=Mock()
+            with patch.object(build,'remote_head',return_value=prep.REV),patch.object(bind.preparation,'schema_status'),patch.object(bind.preparation,'redirect_coordination_policy',side_effect=lambda *x:copy.deepcopy(redirect_policy)),patch.object(act,'routine_peer_local') as peer:
+                kwargs={'discover':lambda *x:({'policy':prep.POLICY},prep.BUNDLE),'shared':lambda *x:settings,'dispatch':call,'read_status':lambda e,m,s,t,r:{'status':'opened' if r=='infra' else 'passed','systemd_active':False}}
+                value=bind.bind_full_redirect(Mock(),state,engine,f.M,observed,**kwargs)
+                self.assertEqual(value['phase'],'bound');self.assertFalse(value['activation_authorized'])
+                self.assertEqual(call.call_count,4);peer.assert_not_called()
+                self.assertEqual(bind.binding_scope(f.M,value)[0]['post_schema_plan'],plan)
+                self.assertEqual(bind.bind_full_redirect(Mock(),state,engine,f.M,observed,**kwargs),value)
+                self.assertEqual(call.call_count,4)
+                peer.assert_called_once()
+                with self.assertRaisesRegex(RuntimeError,'RECEIPT_DRIFT'):
+                    bind.bind_full_redirect(Mock(),state,engine,f.M,observed,**{**kwargs,'shared':lambda *x:{**settings,'credit_product_id':'prod_fixture456'}})
+                self.assertEqual(call.call_count,4)
+
+    def test_full_redirect_peer_size_rebind_reuses_preparation(self):
+        old_inventory={'20261219000000_fixture':'a'*64}
+        plan=app.domain_redirect_migration_plan(prep.OLD,prep.REV,old_inventory,{**old_inventory,app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA})
+        images={**prep.OBS['images'],'runner_image':build.RUNNER_IMAGE+'@sha256:'+'6'*64,'signer_image':build.SIGNER_IMAGE+'@sha256:'+'7'*64,'web_image':build.WEB_IMAGE+'@sha256:'+'8'*64}
+        observed={**prep.OBS,'images':images,'hosting_rollout':f.OBS['hosting_rollout'],'source_migration_delta':{'added':[app.DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},'reviewed_source_migration_plan':plan,'activation_blockers':prep.OBS['activation_blockers']+['DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED','PLATFORM_MIGRATION_REVIEW_REQUIRED']}
+        policy=prep.p.application_policy(prep.POLICY)
+        old=app.stage_arguments(prep.REV,prep.APP,None,migrations=plan,policy=policy);pins=f.PINS
+        migration_binding={'schema':1,'release':prep.REV,'prepared':pins,'migration_sha256':act.sha(act.canonical(plan)),'phase':'schema-only'}
+        schema={'schema':1,'phase':'schema-prepared','activation_authorized':True,'identity':{'release':old,'binding':migration_binding,'manifest_sha256':act.sha(act.canonical(f.M))},'result':{'pins':pins,'tool_sha256':'e'*64}}
+        redirect_policy={**policy,'cloudflare_pages_runner':True,'redirect_transition':{'controller_pins':prep.POST,'bundle_sha256':'1'*64,'before_sha256':'2'*64,'after_sha256':'3'*64}}
+        prior_cfg=app.stage_arguments(prep.REV,prep.APP,images['runner_image'],policy=redirect_policy,post_schema=plan)
+        settings={'image':images['web_image'],'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'}
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);schema_path=state/(prep.REV+'.schema-preparation.json');build.atomic_receipt(schema_path,schema)
+            coord={'schema':1,'phase':'prepared','activation_authorized':False,'release':prior_cfg,'identity':{'schema_receipt_sha256':build.sha(schema_path.read_bytes()),'build_receipt_sha256':observed['build_receipt_sha256'],'images':images},'prepared':{'pins':pins,'tool_sha256':'d'*64}}
+            build.atomic_receipt(state/(prep.REV+'.redirect-coordination-preparation.json'),coord)
+            def dispatch(*args,**kw):
+                self.assertEqual(args[3:5],(images['app_image'],images['runner_image']))
+                self.assertEqual(kw['post_schema'],plan)
+                self.assertNotIn('migrations',kw)
+                self.assertEqual(kw['policy']['shared_web'],settings)
+                self.assertEqual(kw['policy']['ingress_signer_image'],images['signer_image'])
+                if 'static_runtime' in kw:
+                    self.assertEqual(kw['static_runtime']['image'],images['hosted_runtime_image']);return f.RESULT
+                return {'pins':pins,'tool_sha256':'e'*64}
+            call=Mock(side_effect=dispatch);engine=Mock()
+            with patch.object(build,'remote_head',return_value=prep.REV),patch.object(bind.preparation,'schema_status'),patch.object(bind.preparation,'redirect_coordination_policy',side_effect=lambda *x:copy.deepcopy(redirect_policy)),patch.object(act,'routine_peer_local') as peer:
+                kwargs={'discover':lambda *x:({'policy':prep.POLICY},prep.BUNDLE),'shared':lambda *x:settings,'dispatch':call,'read_status':lambda e,m,s,t,r:{'status':'opened' if r=='infra' else 'passed','systemd_active':False}}
+                old_tool='f'*64
+                def fail_bind(*args,**kw):
+                    if 'hosted_binding' in kw:raise RuntimeError('PEER_RESPONSE_SIZE')
+                    return dispatch(*args,**kw)
+                call.side_effect=fail_bind
+                with patch.object(bind,'source_pin',return_value=bind.PEER_SIZE_PRIOR_SOURCE):
+                    with self.assertRaisesRegex(RuntimeError,'PEER_RESPONSE_SIZE'):
+                        bind.bind_full_redirect(Mock(),state,engine,f.M,observed,**kwargs)
+                target=state/(prep.REV+'.hosted-bind.json')
+                archived_intent=target.read_bytes()
+                prep_file=state/(prep.REV+'.full-redirect-preparation.json')
+                stage_file=state/(prep.REV+'.full-redirect-hosted-stage.json')
+                original=(prep_file.read_bytes(),stage_file.read_bytes())
+                self.assertEqual(call.call_count,4)
+                call.reset_mock();call.side_effect=dispatch
+                with patch.object(bind,'source_pin',return_value=bind.PEER_SIZE_FIXED_SOURCE):
+                    with self.assertRaisesRegex(RuntimeError,'EXPLICIT_TOOL_REQUIRED'):
+                        bind.bind_full_redirect(Mock(),state,engine,f.M,observed,**kwargs)
+                    def read(e,m,scope,tool,role,*,require_unapproved=False):
+                        self.assertTrue(require_unapproved);self.assertEqual(tool,old_tool)
+                        return {'schema':1,'scope':scope,'role':role,'status':'new','events':[],'systemd_active':False}
+                    with patch.object(bind,'read_transaction_status',side_effect=read) as check:
+                        value=bind.bind_full_redirect(Mock(),state,engine,f.M,observed,repair_peer_tool=old_tool,**kwargs)
+                    self.assertEqual(check.call_count,2)
+                    self.assertEqual(value['phase'],'bound');self.assertFalse(value['activation_authorized'])
+                    self.assertEqual(call.call_count,1)
+                    self.assertIn('hosted_binding',call.call_args.kwargs)
+                    self.assertEqual(peer.call_args.args[-1],'revoke')
+                    self.assertEqual(original,(prep_file.read_bytes(),stage_file.read_bytes()))
+                    archive=list(state.glob('*.peer-size-superseded-*.json'))
+                    self.assertEqual(len(archive),1)
+                    self.assertEqual(json.loads(archive[0].read_bytes())['retired'],json.loads(archived_intent))
+                    self.assertEqual(bind.bind_full_redirect(Mock(),state,engine,f.M,observed,**kwargs),value)
+                    self.assertEqual(call.call_count,1)
+
+    def test_peer_size_repair_denies_prior_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);cfg,req=self.setup_receipt(state)
+            ident={'release':cfg,'binding':{'schema':1,'request':req,'result':f.RESULT},'manifest_sha256':act.sha(act.canonical(f.M)),'source_sha256':bind.PEER_SIZE_FIXED_SOURCE}
+            old={'schema':1,'identity':{**ident,'source_sha256':bind.PEER_SIZE_PRIOR_SOURCE},'phase':'bind-intent','activation_authorized':False}
+            target=state/'bind.json';build.atomic_receipt(target,old)
+            with patch.object(act,'routine_peer_local') as peer:
+                for status in ('running','opened','aborted-before-maintenance'):
+                    def read(e,m,scope,tool,role,**kw):
+                        return {'schema':1,'scope':scope,'role':role,'status':status,'events':[],'systemd_active':False}
+                    with self.assertRaisesRegex(RuntimeError,'NOT_NEW'):
+                        bind.supersede_peer_size_bind(state,Mock(),f.M,target,old,ident,f.PINS,'f'*64,read)
+                peer.assert_not_called()
+                self.assertEqual(json.loads(target.read_bytes()),old)
+
+    def test_peer_transport_limit_is_explicit(self):
+        import coordinator_peer as peer
+        from types import SimpleNamespace
+        scope=peer.scope('a'*64,'b'*64,'c'*64,'d'*64)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=lambda *x:(Path(tmp),f.M)
+            valid=Mock()
+            frame=json.dumps({'large':'x'*12000}).encode()
+            with patch.object(peer,'transport_command',return_value=['ssh']),patch.object(peer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=frame)),patch.object(peer,'atomic_bytes'):
+                with self.assertRaisesRegex(RuntimeError,'PEER_RESPONSE_SIZE'):
+                    peer.check_transport(scope,directory,validate_fn=valid,report=False)
+                valid.assert_not_called()
+                peer.check_transport(scope,directory,validate_fn=valid,report=False,max_response_bytes=1048576)
+                valid.assert_called_once()
+                with self.assertRaisesRegex(RuntimeError,'PEER_RESPONSE_LIMIT'):
+                    peer.check_transport(scope,directory,validate_fn=valid,report=False,max_response_bytes=1048577)
+            with patch.object(peer,'transport_command',return_value=['ssh']),patch.object(peer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=b'x'*1048577)):
+                with self.assertRaisesRegex(RuntimeError,'PEER_RESPONSE_SIZE'):
+                    peer.check_transport(scope,directory,validate_fn=valid,report=False,max_response_bytes=1048576)
+
     def test_activation_intent_precedes_submit_and_no_retry(self):
         with tempfile.TemporaryDirectory() as tmp:
             state=Path(tmp);cfg,req=self.setup_receipt(state);engine=Mock()
@@ -95,6 +232,17 @@ class Tests(unittest.TestCase):
         self.assertIn('transaction-status',engine.status_ssh.call_args.args[2])
         engine.status_ssh.return_value=json.dumps({**row,'role':'web'}).encode()
         with self.assertRaisesRegex(RuntimeError,'RESUME_STATUS_SCOPE'):bind.read_transaction_status(engine,f.M,scope,'e'*64,'infra')
+
+    def test_project_status_uses_only_deployed_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg,req=self.setup_receipt(Path(tmp));engine=Mock()
+            value={'schema':1,'phase':'deployed','activation_authorized':True,'identity':{'release':cfg,'binding':{'schema':1,'request':req,'result':f.RESULT},'manifest_sha256':act.sha(act.canonical(f.M)),'source_sha256':bind.source_pin()},'result':{'pins':f.PINS,'tool_sha256':'e'*64}}
+            bind.project_status(engine,f.M,value,'project_1')
+            engine.generation_status_local.assert_called_once_with(f.M,cfg,f.PINS,'e'*64,'project_1')
+            for phase,project in [('activation-intent','project_1'),('deployed','invalid/argument')]:
+                with self.assertRaisesRegex(RuntimeError,'PROJECT_STATUS_SCOPE'):
+                    bind.project_status(engine,f.M,{**value,'phase':phase},project)
+            self.assertEqual(engine.generation_status_local.call_count,1)
 
     def test_binding_attachment_is_scope(self):
         with tempfile.TemporaryDirectory() as tmp:

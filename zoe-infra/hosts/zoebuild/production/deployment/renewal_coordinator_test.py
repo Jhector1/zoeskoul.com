@@ -181,6 +181,77 @@ class Coordinator(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'RETAINED_ONLY'):
             r.infra_mode(cfg,{'evidence':{'renewal_retained_infra':False}},q)
 
+    def test_redirect_gateway_precedes_owner_and_acl_replacement(self):
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        identity={'operationId':'operation','deploymentId':'deployment','fence':'1','sourceVersion':1,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T00:00:00.000000+00:00','hostname':'example.test','customHostnames':['example.net'],'redirectCustomHostname':None}
+        routes={'project':identity};expected={'active':routes,'controller':'/reviewed/gateway'}
+        doc={'evidence':{'renewal_retained_infra':True,'retained_hosting':expected,'redirect_gateway_preflight':{}}}
+        coverage=r.owner.route_coverage(routes);q=r.initial_request({'release':'fixture'},'a'*64,PUBLIC,coverage,1,'redirect-refresh')
+        old={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0};new={**old,'id':'c'*64,'started_at':'new'}
+        policy={'compatibility':{'candidate':{}}};plan={'controller_pins':{},'bundle_sha256':'c'*64}
+        for fail in ('gateway','replacement',None):
+            events=[];mode='independent';replacement=False
+            def ask(action,data=None,timeout=30):
+                nonlocal replacement
+                if action in ('fenced','worker'):return True
+                if action=='worker-protocol':return data=={'owner':mode}
+                if action=='paired-standby':
+                    self.assertEqual(mode,'worker');events.append('acl-and-replacement')
+                    if fail=='replacement':raise RuntimeError('fixture replacement')
+                    replacement=True
+                    return {'schema':1,'container':new,'mode':'standby','routes':None,'coverage_sha256':None}
+                return {'schema':1,'container':new if replacement else old,'mode':'active','routes':1,'coverage_sha256':coverage}
+            def gateway(*args):
+                events.append('gateway')
+                self.assertEqual(mode,'independent')
+                if fail=='gateway':raise RuntimeError('fixture gateway')
+                return {'receipt':True}
+            def switch(p,code,active,before,after,guard,prove,record,prove_restored=None):
+                nonlocal mode
+                self.assertEqual(code,Path('/reviewed/redirect'));self.assertEqual(mode,before.decode().strip());guard();mode=after.decode().strip();events.append(mode);prove(time.monotonic()+3)
+            server=Mock();server.ask.side_effect=ask
+            with ExitStack() as stack:
+                for obj,name,value in ((r,'redirect_transition',Mock(return_value=plan)),(r,'settings',Mock(return_value=policy)),(r,'retained_gateway_pins',Mock(return_value={})),(r,'retained_gateway_control',Mock(return_value=Path(expected['controller']))),(r,'candidate_control',Mock(return_value=Path('/reviewed/control'))),(r,'existing_infra',Mock()),(r.a,'rootless',Mock(return_value=(SimpleNamespace(pw_uid=123),[]))),(r,'redirect_bundle',Mock(return_value=(Path('/fixture/bundle'),Path('/reviewed/redirect')))),(r.gateway,'switch_redirect_protocol',Mock(side_effect=gateway)),(r,'redirect_selected',Mock()),(r.owner,'switch_existing_owner',Mock(side_effect=switch))):
+                    stack.enter_context(patch.object(obj,name,value))
+                call=lambda:r.infra_handoff(Path('/fixture'),{'HOSTING_UID':123},{},doc,q,server,lambda:None,lambda *a:None,lambda proof:events.append(proof['phase']))
+                if fail:
+                    with self.assertRaisesRegex(RuntimeError,'fixture'):call()
+                    self.assertEqual(events,['gateway'] if fail=='gateway' else ['gateway','worker','acl-and-replacement']);server.finish.assert_not_called()
+                else:
+                    result=call();self.assertEqual(events,['gateway','worker','acl-and-replacement','independent','independent-proved']);self.assertEqual(result['redirect_gateway'],{'receipt':True});self.assertTrue(server.finish.call_args.args[0]['gateway_replaced'])
+
+    def test_redirect_acl_only_after_original_service_stopped(self):
+        from contextlib import ExitStack
+        cfg={'app':'new','release':'new-rev'};m={'PLATFORM_SYSTEM_ID':'123'}
+        old={'id':'a'*64,'image_id':'sha256:'+'b'*64,'started_at':'old','restart_count':0};new={**old,'id':'c'*64}
+        prior={'image':'old','revision':'old-rev','domain_mode':'paired','container':old,'key_sha256':r.sha(PUBLIC.encode())}
+        env={'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'}
+        standby={'schema':1,'container':old,'mode':'standby','routes':None,'coverage_sha256':None};new_standby={**standby,'container':new}
+        stopped={'Id':old['id'],'State':{'Running':False,'Status':'exited','ExitCode':0,'OOMKilled':False},'HostConfig':{'RestartPolicy':{'Name':'no'}}}
+        for fail in ('preflight','stop','acl',None):
+            events=[];commands=[]
+            def inspect(kind,name,**kw):
+                if kind=='image':return {}
+                if name==r.web.SERVICE:return {'Id':old['id']}
+                if fail=='stop':return {**stopped,'State':{**stopped['State'],'ExitCode':1}}
+                return stopped
+            def dispatch(args,**kw):commands.append(args[len(r.enrollment.D)]);return b''
+            def acl(*args,**kw):
+                self.assertEqual(commands,['update','stop']);events.append('acl')
+                if fail=='acl':raise RuntimeError('fixture acl')
+            with ExitStack() as stack:
+                for obj,name,value in ((r,'replacement_mode',Mock(return_value='redirect-refresh')),(r,'worker_identity',Mock(return_value={})),(r.web,'original_worker',Mock(return_value={})),(r,'public_key',Mock(return_value=PUBLIC)),(r,'worker_protocol',Mock(return_value=True)),(r.enrollment,'env_from_worker',Mock(return_value=env)),(r.enrollment,'safe_directory',Mock()),(r.enrollment,'read_private',Mock(return_value=b'fixture')),(r,'redirect_preflight',Mock(return_value=({},{}),side_effect=RuntimeError('fixture preflight') if fail=='preflight' else None)),(r.web,'probe',Mock(return_value=standby)),(r.enrollment,'inspect',Mock(side_effect=inspect)),(r.web,'verify',Mock(return_value=old)),(r.web,'protected_environment',Mock(return_value=env)),(r.enrollment,'out',Mock(side_effect=dispatch)),(r.web,'identity',Mock(return_value=old)),(r.enrollment,'install_redirect_acl_environment',Mock(side_effect=acl)),(r.owner,'route_coverage',Mock(return_value='a'*64)),(r,'start_standby',Mock(return_value=new_standby))):
+                    stack.enter_context(patch.object(obj,name,value))
+                call=lambda:r.replace_retained_standby(Path('/fixture'),m,cfg,{},prior,{'project':{}},lambda:None,lambda name,details:events.append(name),time.monotonic()+30,'redirect-refresh')
+                if fail:
+                    with self.assertRaises(RuntimeError):call()
+                    r.start_standby.assert_not_called()
+                    self.assertEqual(commands,[] if fail=='preflight' else ['update','stop'])
+                    if fail!='acl':r.enrollment.install_redirect_acl_environment.assert_not_called()
+                else:
+                    self.assertEqual(call(),new_standby);self.assertEqual(commands,['update','stop','rm']);self.assertTrue(r.start_standby.call_args.kwargs['redirect_refresh'])
+
     def test_retained_request_mode_binding(self):
         expected={'fixture':{}};scope={'release':'fixture'}
         with patch.object(r.owner,'route_coverage',return_value='b'*64):
@@ -537,6 +608,52 @@ class Coordinator(unittest.TestCase):
         bad=copy.deepcopy(after);bad['columns']['Subscription'].append('customerSecret')
         with self.assertRaisesRegex(RuntimeError,'CONTRACT_DELTA'):e.domain_redirect_contract_delta(before,bad)
         with self.assertRaises(RuntimeError):e.domain_redirect_contract_delta(after,after)
+
+    def test_redirect_acl_environment_commit_order_and_no_replay(self):
+        import json,subprocess
+        from unittest.mock import Mock
+        e=r.enrollment
+        script=Path(__file__).resolve().parents[5]/'apps/zoebuild/scripts/zoebuild-hosted-renewal-privileges.cjs'
+        code="const m=require(process.argv[1]);console.log(JSON.stringify([false,true].map(mode=>({columns:m.hostedRenewalColumns(true,false,mode),sql:m.SQL,flags:m.flags}))))"
+        before,after=json.loads(subprocess.check_output(['node','-e',code,str(script)]))
+        env={**{k:'fixture' for k in e.CANDIDATE_ENV},'NODE_ENV':'production','TSX_DISABLE_CACHE':'1',
+             'ZOEBUILD_HOSTED_RENEWAL_SERVICE':'1','ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'}
+        secret='a'*64;original=e.env_bytes(env,secret);wanted={**env,'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'}
+        prior={'id':'b'*64,'image_id':'sha256:'+'c'*64,'started_at':'fixture','restart_count':0}
+        row={'Id':prior['id'],'Image':prior['image_id'],'RestartCount':0,'Name':'/'+r.web.SERVICE,
+             'State':{'StartedAt':'fixture','Running':False,'Status':'exited','ExitCode':0},
+             'HostConfig':{'RestartPolicy':{'Name':'no'}}}
+        ref='ghcr.io/jhector1/zoeskoul-zoebuild@sha256:'+'d'*64
+        for failure in (None,'live-predecessor','uncertain-commit','projection'):
+            data=[original];events=[];sql_calls=[]
+            def sql(raw,**kw):
+                sql_calls.append(raw)
+                if 'COMMIT;' in raw and failure=='uncertain-commit':raise RuntimeError('unknown commit fixture')
+            def write(path,raw,**kw):
+                self.assertEqual(data[0],original)
+                self.assertEqual(kw['expected'],e.digest(original))
+                self.assertIn('renewal-redirect-acl-committed',events)
+                data[0]=raw
+            def projected(*_):
+                self.assertEqual(data[0],e.env_bytes(wanted,secret))
+                if failure=='projection':raise RuntimeError('projection fixture')
+            actual={**row,'State':{**row['State'],'Running':True}} if failure=='live-predecessor' else row
+            with patch.object(e,'safe_directory'),patch.object(e,'read_private',side_effect=lambda *_:data[0]),patch.object(e,'inspect',return_value=actual),patch.object(e,'psql',side_effect=sql),patch.object(r.peer,'atomic_bytes',side_effect=write),patch.object(e,'out',return_value=b'fixture'),patch.object(e,'projection',side_effect=projected):
+                run=lambda:e.install_redirect_acl_environment(before,after,'123',env,ref,'e'*40,2,'f'*64,prior,lambda:None,lambda name,details:events.append(name))
+                if failure:
+                    with self.assertRaises(RuntimeError):run()
+                    self.assertNotIn('renewal-redirect-projection-proved',events)
+                    if failure=='live-predecessor':self.assertEqual(sql_calls,[])
+                    if failure=='uncertain-commit':
+                        self.assertEqual(data[0],original)
+                        self.assertNotIn('renewal-redirect-acl-committed',events)
+                    continue
+                self.assertEqual(run(),wanted)
+                self.assertEqual(len(sql_calls),2)
+                self.assertIn('BEGIN READ ONLY;',sql_calls[0]);self.assertIn('COMMIT;',sql_calls[1])
+                self.assertEqual(events,['renewal-redirect-acl-intent','renewal-redirect-acl-committed',
+                    'renewal-redirect-environment-intent','renewal-redirect-environment-installed','renewal-redirect-projection-proved'])
+                self.assertEqual(e.load_password(data[0],wanted),secret)
 
     def test_billing_refresh_journal_requires_complete_ordered_handoff(self):
         import application_update_activation as a

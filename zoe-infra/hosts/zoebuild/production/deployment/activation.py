@@ -299,7 +299,7 @@ def pages_worker_host_ready():
 def media_mounts(service,policy=None):
     return pages_worker_mounts(service,policy)+[media_mount()]+([gemini_mount()] if service in GEMINI_SERVICES and os.path.lexists(GEMINI_HOST) else [])+([publish_mount()] if service in PUBLISH_SERVICES and os.path.lexists(PUBLISH_HOST) else [])+([domain_mount()] if service in DOMAIN_SERVICES and os.path.lexists(DOMAIN_HOST) else [])+([database_browser_mount()] if service in DATABASE_BROWSER_SERVICES and os.path.lexists(DATABASE_BROWSER_HOST) else [])
 # Explicit, non-secret runtime settings only; never copy credentials between services.
-RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner'}
+RUNTIME_POLICY_KEYS={'fly_max_gateways','multipart_customer_upload','managed_replacement','runtime_dependency_export','project_thumbnails','ingress_signer_image','retained_ingress_signer_image','ingress_maintenance_progress','retained_storage_admission','custom_domains','shared_web','hosted_renewal','preview_budget','cloudflare_preview_signer','cloudflare_pages_worker','live_web_search','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition'}
 def runtime_policy(value):
     need(isinstance(value,dict) and bool(value) and set(value)<=RUNTIME_POLICY_KEYS,'UPDATE_RUNTIME_POLICY_SCOPE')
     for k,v in value.items():
@@ -307,6 +307,8 @@ def runtime_policy(value):
         elif k=='shared_web':shared_web_policy(v)
         elif k=='hosted_renewal':renewal_handoff_policy(v)
         elif k=='preview_budget':preview_budget_policy(v)
+        elif k=='redirect_transition':
+            need(isinstance(v,dict) and set(v)=={'controller_pins','bundle_sha256','before_sha256','after_sha256'} and all(isinstance(v[x],str) and re.fullmatch('[a-f0-9]{64}',v[x]) for x in ('bundle_sha256','before_sha256','after_sha256')) and v['before_sha256']!=v['after_sha256'] and isinstance(v['controller_pins'],dict) and len(v['controller_pins'])==14 and all(re.fullmatch(r'controller/[A-Za-z_][A-Za-z0-9_.-]*',k) and isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for k,h in v['controller_pins'].items()),'UPDATE_REDIRECT_TRANSITION_PINS')
         elif k=='cloudflare_pages_preview':
             need(isinstance(v,dict) and set(v)=={'account_id','max_projects'} and v['account_id']=='2fc9ab68e709b1df1979a185b8f49040' and type(v['max_projects']) is int and 1<=v['max_projects']<=100,'CLOUDFLARE_PAGES_PREVIEW_POLICY')
         else:need((type(v) is int and 1<=v<=9007199254740991) if k=='fly_max_gateways' else type(v) is bool,'UPDATE_RUNTIME_POLICY_VALUE:'+k)
@@ -314,7 +316,7 @@ def runtime_policy(value):
     if 'cloudflare_preview_signer' in value:need(value['cloudflare_preview_signer'] is True and ('ingress_signer_image' in value or 'retained_ingress_signer_image' in value),'CLOUDFLARE_PREVIEW_SIGNER_POLICY_SCOPE')
     if 'cloudflare_pages_worker' in value:need(value['cloudflare_pages_worker'] is True and value.get('cloudflare_preview_signer') is True,'CLOUDFLARE_PAGES_WORKER_POLICY_SCOPE')
     if 'cloudflare_pages_preview' in value:
-        need(value.get('cloudflare_pages_worker') is True and value.get('cloudflare_preview_signer') is True and 'retained_ingress_signer_image' in value,'CLOUDFLARE_PAGES_CUTOVER_REQUIRES_RETAINED_SIGNER')
+        need(value.get('cloudflare_pages_worker') is True and value.get('cloudflare_preview_signer') is True and ('retained_ingress_signer_image' in value or 'redirect_transition' in value and 'ingress_signer_image' in value),'CLOUDFLARE_PAGES_CUTOVER_REQUIRES_RETAINED_SIGNER')
     if 'cloudflare_pages_runner' in value:need(value['cloudflare_pages_runner'] is True and 'cloudflare_pages_preview' in value,'CLOUDFLARE_PAGES_RUNNER_REQUIRES_PAGES_POLICY')
     if 'ingress_maintenance_progress' in value:need(value['ingress_maintenance_progress'] is True and 'ingress_signer_image' in value,'INGRESS_PROGRESS_POLICY_SCOPE')
     if 'retained_ingress_signer_image' in value:
@@ -324,6 +326,8 @@ def runtime_policy(value):
         need(('ingress_signer_image' in value or 'retained_ingress_signer_image' in value) and value.get('custom_domains') is paired,'RENEWAL_HANDOFF_DOMAIN_MODE_SCOPE')
         if renewal.get('billing_acl_upgrade') is True:need('retained_ingress_signer_image' in value,'RENEWAL_BILLING_RETAINED_INGRESS_REQUIRED')
         if paired:need(renewal.get('retained_gateway_sha256')==RECOVERED_GATEWAY_SHA256,'RENEWAL_PAIRED_REQUIRES_REVIEWED_RETAINED_GATEWAY')
+    if 'redirect_transition' in value:
+        renewal=value.get('hosted_renewal',{});need(value.get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'UPDATE_REDIRECT_RENEWAL_SCOPE')
     return value
 
 RECOVERED_GATEWAY_SHA256='437866a7aa05d8f219c988f10fdba6daba1a5353de27a573615a99e867dcc00c'
@@ -502,9 +506,10 @@ def runtime_environment(policy,service):
     # Only editor Web serves thumbnails or admits a capture request.
     result={names[k]:('true' if v else 'false') if k=='project_thumbnails' else str(int(v))
             for k,v in policy.items()
-            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
+            if k not in ('ingress_signer_image','retained_ingress_signer_image','shared_web','hosted_renewal','preview_budget','ingress_maintenance_progress','cloudflare_preview_signer','cloudflare_pages_worker','cloudflare_pages_preview','cloudflare_pages_runner','redirect_transition') and (k!='runtime_dependency_export' or service=='zoebuild-generation-worker')
             and (k!='project_thumbnails' or service=='zoebuild') and (k!='live_web_search' or service=='zoebuild-generation-worker')}
     result.update(preview_env)
+    if policy.get('redirect_transition'):result['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED']='1'
     if service=='zoebuild-generation-worker' and renewal_handoff_settings(policy):result['ZOEBUILD_HOSTED_RENEWAL_COORDINATED']='1'
     if (policy.get('hosted_renewal') or {}).get('refresh_service') is True and not (policy.get('hosted_renewal') or {}).get('paired_domains'):result['ZOEBUILD_HOSTED_BRANDING_ENABLED']='0'
     if service in DOMAIN_SERVICES and policy.get('custom_domains'):

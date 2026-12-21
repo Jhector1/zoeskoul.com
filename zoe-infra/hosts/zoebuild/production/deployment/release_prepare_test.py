@@ -29,6 +29,35 @@ OBS={'phase':'observed','activation_authorized':False,'revision':REV,'build_rece
 
 
 class Tests(unittest.TestCase):
+    def test_domain_redirect_candidate_contracts(self):
+        import renewal_enrollment as e
+        old={'columns':{'BuildProject':['id']},'sql':'fixture'}
+        new={'columns':{'BuildProject':['id','domainRedirects']},'sql':'fixture'}
+        with patch.object(e,'image_contract',side_effect=[old,old,new]) as read,patch.object(e,'domain_redirect_contract_delta') as delta:
+            self.assertEqual(e.domain_redirect_candidate_contracts(OLD_APP,OLD,APP,REV),(old,new))
+            self.assertEqual(read.call_args.kwargs,{'domain_redirects':True})
+            delta.assert_called_once_with(old,new)
+        with patch.object(e,'image_contract',side_effect=[old,new,new]):
+            with self.assertRaisesRegex(RuntimeError,'DISABLED_CONTRACT_DRIFT'):
+                e.domain_redirect_candidate_contracts(OLD_APP,OLD,APP,REV)
+
+    def test_redirect_contract_receipt_is_read_only_and_pinned(self):
+        import release_stage_hosted as staging
+        cfg={'release':REV,'app':APP};request={'prepared':{'web':'c'*64}}
+        result={'prepared':'c'*64,'release':REV,'prior_image':OLD_APP,'prior_revision':OLD,
+                'candidate_image':APP,'before_sha256':'1'*64,'after_sha256':'2'*64,
+                'added_columns':{'BuildProject':['domainRedirects']},'production_mutated':False}
+        engine=Mock();engine.status_ssh.return_value=('RENEWAL_REDIRECT_CONTRACT_REVIEW='+json.dumps(result)+'\n').encode()
+        with tempfile.TemporaryDirectory() as tmp,patch.object(staging,'preparation_request',return_value=(cfg,request)),patch.object(b,'remote_head',return_value=REV):
+            m={'HOSTS':{'web':['192.0.2.1','fixture']}}
+            receipt=p.review_redirect_contract(Mock(),Path(tmp),engine,m,OBS)
+            self.assertFalse(receipt['activation_authorized'])
+            self.assertTrue((Path(tmp)/(REV+'.renewal-redirect-contract.json')).exists())
+            self.assertEqual(engine.status_ssh.call_args.args[1],'web')
+            engine.status_ssh.return_value=('RENEWAL_REDIRECT_CONTRACT_REVIEW='+json.dumps({**result,'production_mutated':True})+'\n').encode()
+            with self.assertRaisesRegex(RuntimeError,'REVIEW_RESULT'):
+                p.review_redirect_contract(Mock(),Path(tmp),engine,m,OBS)
+
     def test_policy_normalization(self):
         value=p.application_policy(POLICY)
         self.assertNotIn('cloudflare_pages_runner',value)
@@ -49,6 +78,134 @@ class Tests(unittest.TestCase):
     def test_redirect_migration_requires_new_coordinator(self):
         observed={**OBS,'source_migration_delta':{'added':['20261220130000_zoebuild_domain_redirects'],'modified':[],'removed':[]}}
         with self.assertRaisesRegex(RuntimeError,'DOMAIN_REDIRECT_ROLLOUT_REQUIRED'):p.validate_observation(observed)
+
+    def test_migration_rehearsal_preserves_mount_policy_and_is_not_bindable(self):
+        prior={'scope':{'run_id':'1'*64},'policy':POLICY,'bundle_sha256':b.sha(BUNDLE)}
+        old={'20261219000000_fixture':'a'*64}
+        new={**old,app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA}
+        plan=app.domain_redirect_migration_plan(OLD,REV,old,new)
+        observed={**OBS,'images':{**OBS['images'],'signer_image':b.SIGNER_IMAGE+'@sha256:'+'4'*64,
+            'web_image':b.WEB_IMAGE+'@sha256:'+'5'*64,'runner_image':b.RUNNER_IMAGE+'@sha256:'+'6'*64},
+            'source_migration_delta':{'added':[app.DOMAIN_REDIRECT_MIGRATION],'modified':[],'removed':[]},
+            'reviewed_source_migration_plan':plan,
+            'activation_blockers':OBS['activation_blockers']+['DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED','PLATFORM_MIGRATION_REVIEW_REQUIRED']}
+        def stage(*args,**kw):
+            self.assertEqual(kw['migrations'],plan)
+            self.assertTrue(kw['policy']['cloudflare_pages_worker'])
+            self.assertTrue(kw['policy']['custom_domains'])
+            self.assertIsNone(args[4])
+            return {'pins':{'web':'a'*64,'infra':'b'*64 if kw.get('stage_pins') else None},'tool_sha256':'d'*64}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(b,'remote_head',return_value=REV),patch.object(renewal,'source_profile',return_value=b'profile'),patch.object(app,'reviewed_hosting_bundle',return_value=BUNDLE):
+            state=Path(tmp);dispatch=Mock(side_effect=stage);engine=Mock();c=Mock()
+            result=p.prepare(c,state,engine,M,observed,discover=lambda *x:(prior,BUNDLE),stage=dispatch,migration_rehearsal_only=True)
+            self.assertEqual(result['phase'],'prepared')
+            self.assertFalse(result['activation_authorized'])
+            self.assertTrue((state/(REV+'.migration-rehearsal.json')).is_file())
+            self.assertFalse((state/(REV+'.preparation.json')).exists())
+            self.assertEqual(dispatch.call_count,2)
+            with self.assertRaisesRegex(RuntimeError,'DOMAIN_REDIRECT_ROLLOUT_REQUIRED'):
+                p.prepare(c,state,engine,M,observed,discover=lambda *x:(prior,BUNDLE),stage=dispatch)
+            for bad in ({**observed,'activation_authorized':True},{**observed,'activation_blockers':[]},
+                        {**observed,'reviewed_source_migration_plan':{**plan,'pending':[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':'0'*64}]}}):
+                with self.assertRaises(RuntimeError):p.validate_migration_rehearsal_observation(bad)
+            self.assertEqual(dispatch.call_count,2)
+
+    def test_schema_only_binding_and_status(self):
+        import application_update_activation as act
+        import release_stage_hosted as staging
+        old={'20261219000000_fixture':'a'*64}
+        plan=app.domain_redirect_migration_plan(OLD,REV,old,{**old,app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA})
+        cfg=app.stage_arguments(REV,APP,None,migrations=plan,policy=p.application_policy(POLICY))
+        pins={'web':'c'*64,'infra':'d'*64};request={'prepared':pins}
+        binding={'schema':1,'release':REV,'prepared':pins,'migration_sha256':act.sha(act.canonical(plan)),'phase':'schema-only'}
+        self.assertEqual(act.routine_schema_binding_value(cfg,pins,binding),binding)
+        for change in ({'phase':'combined'},{'migration_sha256':'a'*64},{'prepared':{'web':'f'*64,'infra':'d'*64}}):
+            with self.assertRaises(RuntimeError):act.routine_schema_binding_value(cfg,pins,{**binding,**change})
+        for change in ({'runner':b.RUNNER_IMAGE+'@sha256:'+'6'*64},{'runtime_policy':POLICY}):
+            with self.assertRaises(RuntimeError):act.routine_schema_binding_value({**cfg,**change},pins,binding)
+        result={'pins':pins,'tool_sha256':'9'*64}
+        contract={'schema':1,'request':request,'activation_authorized':False,'result':{'release':REV,'prepared':pins['web'],'candidate_image':APP,'added_columns':{'BuildProject':['domainRedirects']},'production_mutated':False,'before_sha256':'1'*64,'after_sha256':'2'*64}}
+        hosted={'schema':1,'phase':'staged','identity':{'release':cfg,'request':request},'activation_authorized':False,'result':{'receipt_sha256':'1'*64,'plan_sha256':'2'*64,'tool_sha256':'3'*64}}
+        prior={'policy':POLICY,'bundle_sha256':b.sha(BUNDLE)}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(staging,'preparation_request',return_value=(cfg,request)),patch.object(b,'remote_head',return_value=REV),patch.object(act,'routine_peer_local') as peer:
+            state=Path(tmp);target=state/(REV+'.schema-preparation.json')
+            b.atomic_receipt(state/(REV+'.renewal-redirect-contract.json'),contract);b.atomic_receipt(state/(REV+'.hosted-rehearsal-stage.json'),hosted)
+            engine=Mock();dispatch=Mock(return_value=result);monitor=Mock()
+            def submit(*args):
+                self.assertEqual(json.loads(target.read_text())['phase'],'activation-intent')
+                self.assertEqual(args[-1],'activate')
+            peer.side_effect=submit
+            p.apply_schema_only(Mock(),state,engine,M,OBS,discover=lambda *_:(prior,BUNDLE),dispatch=dispatch,monitor=monitor)
+            self.assertEqual(dispatch.call_args.kwargs['schema_binding'],binding)
+            self.assertEqual(dispatch.call_args.kwargs['migrations'],plan)
+            peer.assert_called_once();monitor.assert_called_once()
+            value=json.loads(target.read_text());self.assertEqual(value['phase'],'activation-intent')
+            with self.assertRaisesRegex(RuntimeError,'ALREADY_REQUESTED'):
+                p.apply_schema_only(Mock(),state,engine,M,OBS,discover=lambda *_:(prior,BUNDLE),dispatch=dispatch,monitor=monitor)
+            engine.routine_wait_local.return_value='deployed'
+            events=[{'event':'platform-migrations-applied','details':{'count':1,'pending':plan['pending']}},{'event':'schema-preparation-completed','details':{'original_application_retained':True,'migration_sha256':binding['migration_sha256']}},{'event':'technical-health-passed','details':{}}]
+            def status(e,m,s,t,role):return {'status':'passed' if role=='web' else 'opened','systemd_active':False,'events':events if role=='web' else []}
+            events.insert(1,{'event':'start-requested','details':{}})
+            with self.assertRaisesRegex(RuntimeError,'OUTCOME_UNVERIFIED'):p.schema_status(state,engine,M,value,wait=True,read_status=status)
+            self.assertEqual(json.loads(target.read_text())['phase'],'activation-intent')
+            events.pop(1)
+            p.schema_status(state,engine,M,value,wait=True,read_status=status)
+            self.assertEqual(json.loads(target.read_text())['phase'],'schema-prepared')
+
+    def test_post_schema_prepare_is_nonbindable_and_never_replays_migration(self):
+        import application_update_activation as act
+        old_inventory={'20261219000000_fixture':'a'*64}
+        plan=app.domain_redirect_migration_plan(OLD,REV,old_inventory,{**old_inventory,app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA})
+        policy=p.application_policy(POLICY)
+        cfg=app.stage_arguments(REV,APP,None,migrations=plan,policy=policy)
+        pins={'web':'c'*64,'infra':'d'*64};binding={'schema':1,'release':REV,'prepared':pins,'migration_sha256':act.sha(act.canonical(plan)),'phase':'schema-only'}
+        completed={'schema':1,'identity':{'release':cfg,'binding':binding,'manifest_sha256':act.sha(act.canonical(M))},'phase':'schema-prepared','activation_authorized':True,'result':{'pins':pins,'tool_sha256':'9'*64}}
+        observed={**OBS,'images':{**OBS['images'],'signer_image':b.SIGNER_IMAGE+'@sha256:'+'4'*64,
+            'web_image':b.WEB_IMAGE+'@sha256:'+'5'*64,'runner_image':b.RUNNER_IMAGE+'@sha256:'+'6'*64},
+            'source_migration_delta':{'added':[app.DOMAIN_REDIRECT_MIGRATION],'modified':[],'removed':[]},
+            'reviewed_source_migration_plan':plan,
+            'activation_blockers':OBS['activation_blockers']+['DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED','PLATFORM_MIGRATION_REVIEW_REQUIRED']}
+        prior={'policy':POLICY,'bundle_sha256':b.sha(BUNDLE)}
+        events=[{'event':'platform-migrations-applied','details':{'count':1,'pending':plan['pending']}},{'event':'schema-preparation-completed','details':{'original_application_retained':True,'migration_sha256':binding['migration_sha256']}},{'event':'technical-health-passed','details':{}}]
+        def read_status(e,m,s,t,role):return {'status':'passed' if role=='web' else 'opened','systemd_active':False,'events':events if role=='web' else []}
+        def dispatch(*args,**kw):
+            self.assertEqual(args[4],observed['images']['runner_image'])
+            self.assertEqual(kw['post_schema'],plan);self.assertNotIn('migrations',kw)
+            return {'pins':pins,'tool_sha256':'8'*64}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(b,'remote_head',return_value=REV),patch.object(app,'reviewed_hosting_bundle',return_value=BUNDLE):
+            state=Path(tmp);source=state/(REV+'.schema-preparation.json');b.atomic_receipt(source,completed);raw=source.read_bytes()
+            engine=Mock();send=Mock(side_effect=dispatch)
+            bad=Mock(side_effect=lambda e,m,s,t,r:{**read_status(e,m,s,t,r),'systemd_active':True})
+            with self.assertRaisesRegex(RuntimeError,'REMOTE_NOT_COMPLETED'):
+                p.prepare_after_schema(Mock(),state,engine,M,observed,discover=lambda *_:(prior,BUNDLE),dispatch=send,read_status=bad)
+            send.assert_not_called()
+            value=p.prepare_after_schema(Mock(),state,engine,M,observed,discover=lambda *_:(prior,BUNDLE),dispatch=send,read_status=read_status)
+            self.assertEqual(value['phase'],'prepared');self.assertFalse(value['activation_authorized']);self.assertEqual(send.call_count,2)
+            self.assertEqual(source.read_bytes(),raw);self.assertNotIn('migration_plan',value['release'])
+            self.assertEqual(value['release']['post_schema_plan'],plan)
+            with self.assertRaisesRegex(RuntimeError,'NOT_BINDABLE'):
+                act.routine_scope(M,value['release'],pins,'8'*64)
+            with self.assertRaises(RuntimeError):
+                app.stage_arguments(REV,APP,None,policy=policy,post_schema=plan)
+            with self.assertRaises(RuntimeError):
+                app.stage_arguments(REV,APP,observed['images']['runner_image'],migrations=plan,policy=policy,post_schema=plan)
+            # The coordination preparation gets a separate receipt and
+            # leaves the original completed schema and app/Runner evidence intact.
+            previous=state/(REV+'.post-schema-preparation.json');previous_raw=previous.read_bytes()
+            candidate=renewal.retained_gateway_pins(policy['hosted_renewal'])
+            candidate={k:'f'*64 if k in renewal.gateway.REDIRECT_CLOSURE_DELTA else v for k,v in candidate.items()}
+            redirect={'controller_pins':candidate,'bundle_sha256':'1'*64,'before_sha256':'2'*64,'after_sha256':'3'*64}
+            with patch.object(p,'redirect_coordination_policy',return_value={**value['release']['runtime_policy'],'redirect_transition':redirect}):
+                send.reset_mock()
+                coordinated=p.prepare_after_schema(Mock(),state,engine,M,observed,discover=lambda *_:(prior,BUNDLE),dispatch=send,read_status=read_status,redirect_coordination=True)
+                self.assertEqual(send.call_count,2)
+                self.assertEqual(coordinated['release']['runtime_policy']['redirect_transition'],redirect)
+                self.assertEqual(renewal.redirect_transition(coordinated['release']),redirect)
+                self.assertEqual(a.runtime_environment(coordinated['release']['runtime_policy'],'zoebuild')['ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED'],'1')
+                self.assertEqual(previous.read_bytes(),previous_raw);self.assertEqual(source.read_bytes(),raw)
+                self.assertFalse(coordinated['activation_authorized'])
+                with self.assertRaisesRegex(RuntimeError,'NOT_BINDABLE'):act.routine_scope(M,coordinated['release'],pins,'8'*64)
+                with self.assertRaisesRegex(RuntimeError,'REQUIRES_POST_SCHEMA'):app.stage_arguments(REV,APP,observed['images']['runner_image'],policy=coordinated['release']['runtime_policy'])
 
     def fixture(self,base,role='web'):
         cfg={'release':OLD,'app':OLD_APP,'runner':None,'runtime_policy':POLICY}

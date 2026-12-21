@@ -53,6 +53,34 @@ class Tests(unittest.TestCase):
         b.atomic_receipt(root/(REV+'.preparation.json'),PREP)
         return stage.preparation_request(M,root,OBS)
 
+    def test_migration_rehearsal_stage_cannot_bind(self):
+        old={'20261219000000_fixture':'a'*64}
+        plan=app.domain_redirect_migration_plan(OLD,REV,old,{**old,app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA})
+        observed={**OBS,'images':{**OBS['images'],'signer_image':b.SIGNER_IMAGE+'@sha256:'+'4'*64,
+            'web_image':b.WEB_IMAGE+'@sha256:'+'5'*64,'runner_image':b.RUNNER_IMAGE+'@sha256:'+'6'*64},
+            'source_migration_delta':{'added':[app.DOMAIN_REDIRECT_MIGRATION],'modified':[],'removed':[]},
+            'reviewed_source_migration_plan':plan,
+            'activation_blockers':OBS['activation_blockers']+['DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED','PLATFORM_MIGRATION_REVIEW_REQUIRED']}
+        cfg=app.stage_arguments(REV,fixtures.APP,None,migrations=plan,policy=CFG['runtime_policy'])
+        prep={**PREP,'release':cfg,'identity':{**PREP['identity'],'configuration_sha256':a.sha(a.canonical(cfg))}}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(b,'remote_head',return_value=REV):
+            root=Path(tmp);b.atomic_receipt(root/(REV+'.migration-rehearsal.json'),prep)
+            dispatch=Mock(return_value=RESULT)
+            staged=stage.stage(Mock(),root,Mock(),M,observed,dispatch=dispatch,migration_rehearsal_only=True)
+            self.assertEqual(staged['phase'],'staged')
+            self.assertFalse(staged['activation_authorized'])
+            self.assertEqual(dispatch.call_args.kwargs['migrations'],plan)
+            request=dispatch.call_args.kwargs['static_runtime']
+            self.assertTrue(request['migration_rehearsal_only'])
+            self.assertEqual(h.validate_static_stage_request(cfg,request,allow_rehearsal=True),request)
+            with self.assertRaisesRegex(RuntimeError,'REHEARSAL_NOT_BINDABLE'):
+                act.routine_hosted_binding_value(cfg,PINS,{'schema':1,'request':request,'result':RESULT})
+            with self.assertRaises(RuntimeError):
+                h.validate_static_stage_request(cfg,{k:v for k,v in request.items() if k!='migration_rehearsal_only'},allow_rehearsal=True)
+            self.assertTrue((root/(REV+'.hosted-rehearsal-stage.json')).is_file())
+            self.assertFalse((root/(REV+'.hosted-stage.json')).exists())
+            with self.assertRaises(RuntimeError):stage.confirmed_stage(M,root,observed)
+
     def test_confirmed_stage_does_not_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);cfg,request=self.setup_preparation(root)

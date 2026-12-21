@@ -186,10 +186,11 @@ def transport_command(s,directory_fn=directory):
     p,m=directory_fn(s,'web',False);check_path(p/'scope.json');need(read(p/'scope.json')==s,'PEER_SCOPE_DRIFT');check_path(p/'identity');check_path(p/'known_hosts')
     return ['/usr/bin/ssh','-F','/dev/null','-T','-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=yes','-o','HostKeyAlgorithms=ssh-ed25519','-o','UserKnownHostsFile='+str(p/'known_hosts'),'-o','GlobalKnownHostsFile=/dev/null','-o','ConnectTimeout=10','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-o','PasswordAuthentication=no','-o','KbdInteractiveAuthentication=no','-i',str(p/'identity'),USER+'@'+m['HOSTS']['infra'][0],'zoebuild-deploy-peer-v1']
 
-def check_transport(s,directory_fn=directory,request_fn=request,validate_fn=validate_proof,timeout=30,report=True):
+def check_transport(s,directory_fn=directory,request_fn=request,validate_fn=validate_proof,timeout=30,report=True,max_response_bytes=8192):
+    need(type(max_response_bytes) is int and 8192<=max_response_bytes<=1048576,'PEER_RESPONSE_LIMIT')
     p,m=directory_fn(s,'web',False);cmd=transport_command(s,directory_fn);nonce=secrets.token_hex(32)
     result=subprocess.run(cmd,input=canonical(request_fn(s,nonce))+b'\n',capture_output=True,timeout=timeout)
-    need(result.returncode==0,'COORDINATOR_PEER_SSH_FAILED');need(len(result.stdout)<=8192,'PEER_RESPONSE_SIZE')
+    need(result.returncode==0,'COORDINATOR_PEER_SSH_FAILED');need(len(result.stdout)<=max_response_bytes,'PEER_RESPONSE_SIZE')
     doc=json.loads(result.stdout);validate_fn(doc,s,m,nonce)
     evidence=p/'last-proof.json';raw=canonical({'verified_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'proof':doc})+b'\n'
     if os.path.lexists(evidence):check_path(evidence);atomic_bytes(evidence,raw,expected=sha(evidence.read_bytes()))

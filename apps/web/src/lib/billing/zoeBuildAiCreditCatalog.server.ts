@@ -1,11 +1,12 @@
 import "server-only";
+import {randomUUID} from "node:crypto";
 import {prisma} from "@/lib/prisma";
 import {getStripe} from "@/lib/stripe";
 import {verifyBuilderLivePlatformDatabase} from "./builderPlatformDatabaseIdentity";
 import {listReviewedLiveCreditPrices,retrieveReviewedLiveCreditPrice} from "./zoeBuildAiCreditLivePrice.server";
 import {publishPolicyRevision,publishPolicyRevisionInTransaction,readOptionalPolicyRevision,type PolicyRevision} from "@zoeskoul/platform-server/billing/platformCapabilityPolicy";
 import {CREDIT_TOPUP_PRODUCT,parseCreditCatalogPolicy,publicCreditPack,sameCreditPackTerms,type CreditCatalogPolicy} from "./zoeBuildAiCreditCatalogPolicy";
-import {CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy,createCreditReviewPolicy,creditReviewReady,creditReviewFeeCeiling,assembleReviewedCreditCatalog,parseCreditOfferDrafts} from "./zoeBuildAiCreditReviewPolicy";
+import {CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy,createCreditReviewPolicy,creditReviewReady,creditReviewFeeCeiling,assembleReviewedCreditCatalog,parseCreditOfferDrafts,confirmedCreditReviewDraft,parseCreditReviewConfirmation} from "./zoeBuildAiCreditReviewPolicy";
 import {approvedZoeBuildCreditPacks,type ApprovedZoeBuildCreditPack,type CreditFundingMode} from "./zoeBuildAiCreditStripeFunding";
 
 export function liveCreditProviderConfigured():boolean{
@@ -44,6 +45,15 @@ export async function publishCreditReview(input:{expectedRevisionId:string|null;
   if(!liveCreditProviderConfigured())throw Error("AI_CREDIT_PROVIDER_NOT_READY");
   const configuration=createCreditReviewPolicy(input.draft,process.env.ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID,new Date());
   return publishPolicyRevision({client:prisma,expectedRevisionId:input.expectedRevisionId,actorId:input.actorId,configuration},CREDIT_REVIEW_PRODUCT,parseCreditReviewPolicy);
+}
+/** Only the authenticated, explicitly confirmed Admin route may call this.
+ * The live price list is refreshed and the server records the attestation in
+ * the same existing immutable review revision, never a fabricated external ID. */
+export async function confirmCreditReview(input:{expectedRevisionId:string|null;actorId:string;terms:unknown}){
+  const terms=parseCreditReviewConfirmation(input.terms);
+  const prices=await discoverLiveCreditPrices();
+  const draft=confirmedCreditReviewDraft(terms,prices,randomUUID());
+  return publishCreditReview({expectedRevisionId:input.expectedRevisionId,actorId:input.actorId,draft});
 }
 export async function publishCreditCatalog(input:{expectedRevisionId:string|null;expectedReviewRevisionId:string|null;actorId:string;offers:unknown}){
   const offers=parseCreditOfferDrafts(input.offers);

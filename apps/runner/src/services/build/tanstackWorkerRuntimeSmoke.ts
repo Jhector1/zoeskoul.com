@@ -72,7 +72,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   let debugClosed=false;
   // Only trusted, fixed classifications. Do not log application text, URLs,
   // passwords, SQL, cookies, errors, or response bodies from a candidate.
-  let privateFailure:"runtime-stage-failed"|"browser-rejected"|"browser-mutation-unverified"|"browser-unavailable"|"runtime-lease-revoked"="runtime-stage-failed";
+  let privateFailure:"runtime-stage-failed"|"runtime-binding-failed"|"runtime-attach-failed"|"runtime-container-create-failed"|"browser-rejected"|"browser-mutation-unverified"|"browser-unavailable"|"runtime-lease-revoked"="runtime-stage-failed";
   const privateOutcome=(outcome:"browser-passed"|"failed"|"passed")=>{
     if(!input.databaseRuntime)return;
     console.info("[ZOE-DB-RUNTIME-OUTCOME]",{runId:input.runId,outcome,stage,
@@ -96,13 +96,22 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   let container:Awaited<ReturnType<typeof docker.createContainer>>;
   try{
     if(input.databaseRuntime){
+      privateFailure="runtime-binding-failed";
       binding=await input.databaseRuntime.openRuntimeBinding(input.databaseRuntime.scope);
+      privateFailure="runtime-attach-failed";
       const runtimeOptions=await attachStandaloneDatabaseSandbox({...options,HostConfig:{...options.HostConfig,LogConfig:{Type:"none",Config:{}}}},binding,"runtime",input.databaseRuntime.scope);
+      privateFailure="runtime-container-create-failed";
       container=await docker.createContainer(runtimeOptions);
     }else{
       container=await docker.createContainer(options);
     }
-  }catch(error){if(binding)await binding.close();if(input.databaseRuntime)return failed();throw error;}
+  }catch(error){
+    if(input.databaseRuntime){privateOutcome("failed");recordStage(stage);}
+    if(binding)await binding.close();
+    if(input.databaseRuntime)return failed();
+    throw error;
+  }
+  privateFailure="runtime-stage-failed";
   let result:TanstackWorkerRuntimeSmokeV1 & {privateApiVerification?:StandalonePrivateApiEvidence;debugClosed?:true;standaloneRenderSmoke?:true};
   try {
     await input.onContainerCreated(container.id);

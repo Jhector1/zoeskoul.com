@@ -157,3 +157,34 @@ describe("Verification migration completion transport",()=>{
   }
  });
 });
+
+describe("Verification runtime resolution transport",()=>{
+ const scope={projectId:"build-1",sourceVersion:8,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"a".repeat(64)};
+ const runtime={...scope,action:"runtime-resolve" as const,browserSha256:"b".repeat(64)};
+ it("allows bounded claim resolution without widening lease polls or debug resolution",async()=>{
+  const timeout=vi.spyOn(AbortSignal,"timeout"),log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  const fetchImpl=vi.fn(async()=>Response.json({ok:true}));
+  const options={endpoint,secret,fetchImpl:fetchImpl as typeof fetch};
+  try{
+   await expect(requestStandaloneDatabaseVerificationAuthority(actor,runtime,options)).resolves.toEqual({ok:true});
+   expect(timeout).toHaveBeenLastCalledWith(45_000);
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-RESOLVE]",{outcome:"response-received",elapsedMs:expect.any(Number)});
+   await requestStandaloneDatabaseVerificationAuthority(actor,{...scope,action:"runtime-authorize",bindingFingerprint:"b".repeat(64)},options);
+   expect(timeout).toHaveBeenLastCalledWith(1500);
+   await requestStandaloneDatabaseVerificationAuthority(actor,{...runtime,action:"runtime-debug-resolve"},options);
+   expect(timeout).toHaveBeenLastCalledWith(10_000);
+   expect(fetchImpl).toHaveBeenCalledTimes(3);
+  }finally{timeout.mockRestore();log.mockRestore();}
+ });
+ it("fails closed on timeout without repeating a possibly committed claim or logging private data",async()=>{
+  const controller=new AbortController();
+  const timeout=vi.spyOn(AbortSignal,"timeout").mockReturnValue(controller.signal);
+  const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+  const fetchImpl=vi.fn(async()=>{controller.abort();throw Error("private failure");});
+  try{
+   await expect(requestStandaloneDatabaseVerificationAuthority(actor,runtime,{endpoint,secret,fetchImpl:fetchImpl as typeof fetch})).rejects.toThrow("APP_DATABASE_VERIFICATION_AUTHORITY_DENIED");
+   expect(fetchImpl).toHaveBeenCalledOnce();
+   expect(log).toHaveBeenCalledExactlyOnceWith("[ZOE-DB-RUNTIME-RESOLVE]",{outcome:"timeout",elapsedMs:expect.any(Number)});
+  }finally{timeout.mockRestore();log.mockRestore();}
+ });
+});

@@ -76,4 +76,93 @@ class Gateway(unittest.TestCase):
     def test_recovered_split_gateway_transaction(self):self.transaction(False,split=True)
     def test_recovered_split_gateway_drain_failure(self):self.transaction(True,split=True)
 
+
+class RedirectProtocol(unittest.TestCase):
+    @staticmethod
+    def pins():
+        names={*g.REDIRECT_CLOSURE_DELTA,'controller/production_hosted_control.py'}
+        names.update('controller/fixture%d.py'%i for i in range(10))
+        old={k:'a'*64 for k in names}
+        prior={**old,'controller/production_gateway.py':'b'*64}
+        candidate={**old,**{k:'c'*64 for k in g.REDIRECT_CLOSURE_DELTA}}
+        return old,prior,candidate
+
+    def test_exact_closure_delta(self):
+        old,prior,candidate=self.pins()
+        expected={'controllerPins':old,'active':{'p':{'hostname':'fixture'}}}
+        self.assertEqual(g.redirect_successor_pins(expected,prior,candidate).parent,P('/opt'))
+        for bad in ({**candidate,'controller/fixture0.py':'d'*64},old,{**candidate,'controller/production_gateway.py':old['controller/production_gateway.py']}):
+            with self.assertRaisesRegex(RuntimeError,'GATEWAY_REDIRECT_CLOSURE_DELTA'):
+                g.redirect_successor_pins(expected,prior,bad)
+        with self.assertRaisesRegex(RuntimeError,'GATEWAY_REDIRECT_LEGACY_ROUTE_SCOPE'):
+            g.redirect_successor_pins({**expected,'active':{'p':{'domainRedirects':[]}}},prior,candidate)
+
+    def run_transition(self,fail_fresh=False):
+        oldpins,priorpins,newpins=self.pins()
+        with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
+            root=P(tmp);home=root/'home';home.mkdir();(home/'.ssh').mkdir()
+            auth=home/'.ssh/authorized_keys';old=root/'listener';prior=root/'prior';new=root/'new'
+            for d in (old,prior):d.mkdir()
+            original=(f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh" ssh-ed25519 oldkey worker\n'
+                      f'restrict,command="/usr/bin/python3 -B {prior}/{g.control.CONTROL} --ssh-renewal" ssh-ed25519 newkey renewal\n').encode()
+            auth.write_bytes(original);replacement=original.replace(str(prior).encode(),str(new).encode())
+            modes={old/g.control.CONTROL:0o600,prior/g.control.CONTROL:0o644}
+            expected={'controller':str(old),'controllerPins':oldpins,'active':{'p':{'hostname':'fixture'}},
+                      'configSha256':{str(auth):g.h.sha(original)},'containers':{'customer':['id']}}
+            selected={**expected,'controller':str(new),'controllerPins':newpins,'gatewayProcessSha256':'fixture'}
+            after={**selected,'configSha256':{str(auth):g.h.sha(replacement)}}
+            active=[False];events=[];calls=[]
+            def install(path,files):
+                path.mkdir();modes[path/g.control.CONTROL]=0o644
+            def mode(path,before,after,pin):
+                self.assertEqual(modes[path],before);modes[path]=after;calls.append(('mode',path.parent,after))
+            def snapshot(*args,**kwargs):
+                return expected if not active[0] else (selected if auth.read_bytes()==original else after)
+            def switch(*args,**kwargs):
+                self.assertEqual(auth.read_bytes(),original)
+                self.assertEqual(modes[new/g.control.CONTROL],0o600)
+                self.assertEqual(kwargs['renewal_control'],prior)
+                active[0]=True;calls.append(('listener',));return {'after':selected}
+            def replace(path,before,after,owners):
+                self.assertTrue(active[0]);self.assertEqual(path.read_bytes(),before)
+                path.write_bytes(after);calls.append(('keys',))
+            def fresh(p,path,*args,**kwargs):
+                if path==new:
+                    self.assertEqual(modes[prior/g.control.CONTROL],0o600)
+                    self.assertIn(('drain',),calls)
+                    self.assertGreater(kwargs['after_ms'],0)
+                    if fail_fresh:raise RuntimeError('fresh fixture failure')
+                calls.append(('fresh',path))
+            def rewrite(raw,a,b):return raw.replace(a.encode(),b.encode())
+            mocks=[
+                (g,'redirect_successor_pins',Mock(return_value=new)),
+                (g.a,'safe_root',Mock()),(g.a,'rootless',Mock(return_value=(NS(pw_uid=1000,pw_dir=str(home)),None))),
+                (g.owner,'marker',Mock(return_value=b'independent\n')),
+                (g.h,'old_controller_pins',lambda path:{old:oldpins,prior:priorpins,new:newpins}[path]),
+                (g.h,'safe_file',lambda path,owners:NS(st_mode=modes.get(path,0o600))),
+                (g.h,'retained_platform_snapshot',snapshot),(g.h,'rewrite_control_keys',rewrite),
+                (g.h,'bundle_files',Mock(return_value={})),(g.h,'install_controller',install),
+                (g.h,'replace_exact',replace),(g.control,'mode_exact',mode),
+                (g.control,'old_processes_drained',lambda *_:calls.append(('drain',))),
+                (g.control,'fresh_grants',fresh),(g,'switch',switch),
+            ]
+            for obj,name,value in mocks:stack.enter_context(patch.object(obj,name,value))
+            run=lambda:g.switch_redirect_protocol(None,{'HOSTING_UID':1000},expected,prior,priorpins,newpins,
+                root/'bundle','d'*64,root,lambda:None,lambda e,d:events.append(e))
+            if fail_fresh:
+                with self.assertRaisesRegex(RuntimeError,'fresh fixture failure'):run()
+                self.assertEqual(json.loads((root/'occupied-redirect-protocol/journal.json').read_text())['phase'],'prior-revoked')
+                self.assertNotIn('occupied-redirect-protocol-passed',events)
+                return
+            result=run()
+            self.assertEqual(result['after'],after)
+            self.assertFalse(result['customer_containers_replaced'])
+            self.assertEqual(events[-1],'occupied-redirect-protocol-passed')
+            self.assertLess(calls.index(('listener',)),calls.index(('keys',)))
+            self.assertLess(calls.index(('keys',)),calls.index(('drain',)))
+            self.assertLess(calls.index(('drain',)),calls.index(('fresh',new)))
+
+    def test_listener_before_keys_and_fresh_after_revocation(self):self.run_transition()
+    def test_unknown_final_coverage_never_commits(self):self.run_transition(True)
+
 if __name__=='__main__':unittest.main(verbosity=2)

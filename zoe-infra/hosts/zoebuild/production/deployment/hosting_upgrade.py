@@ -627,10 +627,21 @@ def static_rollout_switch(c,m,plan,expected_digest,run_dir,assert_fenced,record,
 
 
 
-def validate_static_stage_request(cfg,request):
+def validate_static_stage_request(cfg,request,*,allow_rehearsal=False):
     """Exactly one already-prepared app + occupied static runtime candidate."""
-    need(isinstance(request,dict) and set(request)=={'image','review','prepared','preparation_sha256','build_receipt_sha256'},'HOSTED_STAGE_REQUEST')
-    need(cfg.get('app') and cfg.get('runner') is None and not cfg.get('migration_plan') and not cfg.get('hosting_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
+    keys={'image','review','prepared','preparation_sha256','build_receipt_sha256'}
+    rehearsal=isinstance(request,dict) and request.get('migration_rehearsal_only') is True
+    need(isinstance(request,dict) and set(request)==(keys|{'migration_rehearsal_only'} if rehearsal else keys),'HOSTED_STAGE_REQUEST')
+    redirect=bool(cfg.get('post_schema_plan') and cfg.get('runtime_policy',{}).get('redirect_transition') and cfg.get('runtime_policy',{}).get('shared_web') and cfg.get('runtime_policy',{}).get('ingress_signer_image'))
+    need(cfg.get('app') and (cfg.get('runner') is None or redirect) and not cfg.get('hosting_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
+    if rehearsal:
+        import application_update as app
+        need(allow_rehearsal is True,'HOSTED_STAGE_REHEARSAL_NOT_BINDABLE')
+        plan=app.migration_plan(cfg.get('migration_plan'),cfg['release'])
+        need(plan['schema']==1 and plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
+             plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],
+             'HOSTED_STAGE_REHEARSAL_MIGRATION_SCOPE')
+    else:need(not cfg.get('migration_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
     renewal=cfg.get('runtime_policy',{}).get('hosted_renewal',{})
     need(cfg['runtime_policy'].get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'HOSTED_STAGE_RETAINED_RENEWAL_REQUIRED')
     def pin(ref):return isinstance(ref,str) and re.fullmatch(r'ghcr[.]io/jhector1/zoeskoul-publish-pilot@sha256:[a-f0-9]{64}',ref)
@@ -680,9 +691,9 @@ def static_stage_projects_sha256(plan,*,candidate=False):
     return sha(activation.canonical(projects))
 
 
-def validate_static_stage_receipt(proof,cfg,request,result,expected):
+def validate_static_stage_receipt(proof,cfg,request,result,expected,*,allow_rehearsal=False):
     """Consume the already-confirmed stage, independent of newer tool bytes."""
-    validate_static_stage_request(cfg,request)
+    validate_static_stage_request(cfg,request,allow_rehearsal=allow_rehearsal)
     need(isinstance(result,dict) and set(result)=={'receipt_sha256','plan_sha256','tool_sha256'} and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in result.values()),'HOSTED_STAGE_RESULT_SCOPE')
     keys={'schema','kind','release','request','tool_sha256','retained_snapshot_sha256','plan_sha256','plan','activation_authorized'}
     need(isinstance(proof,dict) and set(proof)==keys and proof['schema']==1 and proof['kind']=='occupied-static-runtime-stage' and proof['activation_authorized'] is False and proof['release']==cfg and proof['request']==request and proof['tool_sha256']==result['tool_sha256'] and proof['plan_sha256']==result['plan_sha256'] and sha(activation.canonical(proof))==result['receipt_sha256'],'HOSTED_STAGE_RECEIPT_IDENTITY')
@@ -836,7 +847,7 @@ def stage_static_runtime_host(role,m,cfg,tool,request):
     import socket
     import deploy as engine,checks as c,application_update_activation as act
     import renewal_coordinator as renewal
-    validate_static_stage_request(cfg,request)
+    validate_static_stage_request(cfg,request,allow_rehearsal=True)
     need(os.geteuid()==0 and role=='infra' and socket.gethostname()==m['HOSTS'][role][1] and re.fullmatch('[a-f0-9]{64}',tool),'HOSTED_STAGE_HOST_SCOPE')
     activation.safe_root(engine.BASE,True);fd=engine.lock(engine.BASE/'deployment.lock')
     try:
@@ -876,7 +887,7 @@ def stage_static_runtime_host(role,m,cfg,tool,request):
         root=engine.BASE/'hosted-runtime-staged'
         if not root.exists():root.mkdir(mode=0o700);sync_dir(engine.BASE)
         activation.safe_root(root,True);pin=sha(activation.canonical(proof));path=root/(pin+'.json')
-        validate_static_stage_receipt(proof,cfg,request,{'receipt_sha256':pin,'plan_sha256':digest,'tool_sha256':tool},expected)
+        validate_static_stage_receipt(proof,cfg,request,{'receipt_sha256':pin,'plan_sha256':digest,'tool_sha256':tool},expected,allow_rehearsal=True)
         if path.exists():activation.safe_root(path);need(engine.read(path)==proof,'HOSTED_STAGE_RECEIPT_DRIFT')
         else:engine.atomic(path,proof)
         print('UPDATE_HOSTED_PLAN_SHA256='+digest,flush=True)

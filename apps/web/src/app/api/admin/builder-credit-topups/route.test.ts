@@ -1,9 +1,9 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({admin:vi.fn(),auth:vi.fn(),query:vi.fn(),read:vi.fn(),publish:vi.fn(),discover:vi.fn(),review:vi.fn(),saveReview:vi.fn()}));
+const m=vi.hoisted(()=>({admin:vi.fn(),auth:vi.fn(),query:vi.fn(),read:vi.fn(),publish:vi.fn(),discover:vi.fn(),review:vi.fn(),saveReview:vi.fn(),confirmReview:vi.fn()}));
 vi.mock("@/lib/admin/requireAdmin",()=>({requireAdmin:m.admin}));
 vi.mock("@/lib/auth",()=>({auth:m.auth}));
 vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:m.query}}));
-vi.mock("@/lib/billing/zoeBuildAiCreditCatalog.server",()=>({readCreditCatalogRevision:m.read,publishCreditCatalog:m.publish,liveCreditProviderConfigured:()=>true,discoverCreditOfferOptions:m.discover,creditReviewStatus:m.review,publishCreditReview:m.saveReview}));
+vi.mock("@/lib/billing/zoeBuildAiCreditCatalog.server",()=>({readCreditCatalogRevision:m.read,publishCreditCatalog:m.publish,liveCreditProviderConfigured:()=>true,discoverCreditOfferOptions:m.discover,creditReviewStatus:m.review,publishCreditReview:m.saveReview,confirmCreditReview:m.confirmReview}));
 import {ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET as target} from "@zoeskoul/platform-server/ai-credits/math";
 import {REUSABLE_CREDIT_REVIEW_FIELDS} from "@/lib/billing/zoeBuildAiCreditReviewPolicy";
 import {GET,POST} from "./route";
@@ -20,6 +20,17 @@ describe("live credit catalog publication identity",()=>{
  it("preserves Admin and origin authorization",async()=>{expect((await POST(req(body,"POST","https://untrusted.invalid"))).status).toBe(403);m.admin.mockResolvedValue(new Response(null,{status:403}));expect((await POST(req())).status).toBe(403);expect((await POST(req(reviewBody))).status).toBe(403);});
  it("publishes only after proof and uses authenticated actor",async()=>{expect((await POST(req())).status).toBe(200);expect(m.publish).toHaveBeenCalledWith({expectedRevisionId:null,expectedReviewRevisionId:null,actorId:"actual-admin",offers:[]});});
  it("requires explicit review confirmation and authenticates the review publisher",async()=>{expect((await POST(req({...reviewBody,confirmed:false}))).status).toBe(400);expect(m.saveReview).not.toHaveBeenCalled();expect((await POST(req(reviewBody))).status).toBe(200);expect(m.saveReview).toHaveBeenCalledWith({expectedRevisionId:null,actorId:"actual-admin",draft:reviewDraft});});
+ it("confirms fee terms with the authenticated actor and rejects caller evidence, identity or missing confirmation",async()=>{
+   const terms={fixedFeeUsdNano:"300000000",feeRateBps:600,expectedMaximumAmountUsdMinor:500};
+   const confirmation={action:"confirm-review",expectedRevisionId:null,confirmed:true,terms};
+   for(const bad of [{...confirmation,confirmed:false},{...confirmation,actorId:"spoof"},{...confirmation,terms:{...terms,evidenceRefs:{}}}]){
+     expect((await POST(req(bad))).status).toBe(400);
+   }
+   expect(m.confirmReview).not.toHaveBeenCalled();
+   m.confirmReview.mockResolvedValue({id:"review-revision",configuration:reviewDraft});
+   expect((await POST(req(confirmation))).status).toBe(200);
+   expect(m.confirmReview).toHaveBeenCalledWith({expectedRevisionId:null,actorId:"actual-admin",terms});
+ });
  it("rejects browser-supplied fee evidence, conversion and review omission",async()=>{
    const offer={priceId:"price_reviewed",amountUsdMinor:500,creditUnits:"500000"};
    const publish={...body,offers:[offer],expectedReviewRevisionId:"review-id"};

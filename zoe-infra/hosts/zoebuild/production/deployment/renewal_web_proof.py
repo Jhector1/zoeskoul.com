@@ -82,13 +82,15 @@ def arguments(ref,revision,mode,expected_container,routes,coverage,timeout,*,dat
     # satisfy it, and standby cannot assert acknowledged database coverage.
     need((database_count is None and database_coverage is None) or (mode=='active' and type(database_count) is int and 1<=database_count<=routes and isinstance(database_coverage,str) and HEX.fullmatch(database_coverage)),'RENEWAL_WEB_DATABASE_PROBE_SCOPE')
 
-def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3,paired_transition=False,*,database_count=None,database_coverage=None):
+def probe(cluster,ref,revision,worker,mode,expected_container=None,routes=None,coverage=None,timeout=3,paired_transition=False,*,redirect_transition=False,database_count=None,database_coverage=None):
     arguments(ref,revision,mode,expected_container,routes,coverage,timeout,database_count=database_count,database_coverage=database_coverage);deadline=time.monotonic()+timeout
     def remaining():
         left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left
     original=original_worker(worker,remaining());expected=enrollment.env_from_worker(original,cluster)
     if paired_transition:
         need(expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='0','RENEWAL_WEB_TRANSITION_ORIGINAL_MODE');expected={**expected,'ZOEBUILD_CUSTOM_DOMAINS_ENABLED':'1'}
+    if redirect_transition:
+        need(not paired_transition and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1','RENEWAL_WEB_REDIRECT_SCOPE');expected={**expected,'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'}
     value=_probe(ref,revision,mode,expected,expected_container,routes,coverage,remaining,**({} if database_count is None else {'database_count':database_count,'database_coverage':database_coverage}))
     original_worker(worker,remaining());remaining();return value
 
@@ -97,7 +99,9 @@ def retained_probe(ref,revision,expected,expected_container,routes,coverage,time
     # worker before shutdown, not reconstructed from an arbitrary replacement.
     # No dependency on that process remains after the verified handoff.
     arguments(ref,revision,'active',expected_container,routes,coverage,timeout,database_count=database_count,database_coverage=database_coverage)
-    need(set(expected)==set(enrollment.CANDIDATE_ENV)|{'NODE_ENV','TSX_DISABLE_CACHE','ZOEBUILD_HOSTED_RENEWAL_SERVICE','ZOEBUILD_CUSTOM_DOMAINS_ENABLED'} and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED'] in ('0','1'),'RENEWAL_WEB_RETAINED_ENV_SCOPE')
+    base=set(enrollment.CANDIDATE_ENV)|{'NODE_ENV','TSX_DISABLE_CACHE','ZOEBUILD_HOSTED_RENEWAL_SERVICE','ZOEBUILD_CUSTOM_DOMAINS_ENABLED'}
+    redirect='ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED'
+    need(set(expected) in (base,base|{redirect}) and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED'] in ('0','1') and (redirect not in expected or expected[redirect]=='1' and expected['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1'),'RENEWAL_WEB_RETAINED_ENV_SCOPE')
     deadline=time.monotonic()+timeout
     def remaining():
         left=deadline-time.monotonic();need(left>0,'RENEWAL_WEB_PROBE_DEADLINE');return left

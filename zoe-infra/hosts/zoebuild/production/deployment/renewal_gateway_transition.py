@@ -254,11 +254,16 @@ def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,tempor
     return {'schema':1,'before':before,'after':observed,'process':final,'candidate_unit_sha256':h.sha(candidate),'customer_containers_replaced':False}
 
 
-def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record):
+def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,renewal_control=None,renewal_control_pins=None):
     """Canonical durable Infra replace phase, independent grants already active."""
     assert_fenced();a.safe_root(run_dir,True);old=P(expected['controller']);new=P(selected);need(old!=new and owner.marker()==b'independent\n','GATEWAY_SWITCH_OWNER')
     p,_=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';need(h.old_controller_pins(new)==pins,'GATEWAY_CANDIDATE_CLOSURE')
-    before=h.retained_platform_snapshot(c,m,additional_control=new);control.retained_equal(expected,before,auth,auth_sha)
+    need((renewal_control is None)==(renewal_control_pins is None),'GATEWAY_SPLIT_CONTROL_SCOPE')
+    if renewal_control is not None:
+        need(renewal_control not in (old,new) and h.old_controller_pins(renewal_control)==renewal_control_pins and
+             h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
+             h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_SPLIT_CONTROL_SCOPE')
+    before=h.retained_platform_snapshot(c,m,additional_control=renewal_control or new);control.retained_equal(expected,before,auth,auth_sha)
     check=preflight(c,m,expected);original=h.UNIT.read_bytes();candidate,temporary=unit_bytes(original,old,new)
     work=run_dir/'occupied-gateway-transition';need(not os.path.lexists(work),'GATEWAY_PRIOR_TRANSITION_REVIEW');work.mkdir(mode=0o700);h.sync_dir(run_dir)
     write_exclusive(work/'original.service',original,0o600);write_exclusive(work/'candidate.service',candidate,0o600);write_exclusive(work/'temporary.service',temporary,0o600)
@@ -273,7 +278,96 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record):
     with listener(c,check['process'],[check['process']]) as s:
         s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1);need(s.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)==1,'GATEWAY_REUSEPORT_NOT_ENABLED')
     phase('old-listener-ready')
-    return transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,check['process'],assert_fenced,record)
+    extra={} if renewal_control is None else {'renewal_control':renewal_control,'renewal_control_pins':renewal_control_pins}
+    return transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,check['process'],assert_fenced,record,**extra)
+
+
+REDIRECT_CLOSURE_DELTA=frozenset('controller/'+x for x in ('production_gateway.py','production_route_grants.py','publication_http.py'))
+
+
+def redirect_successor_pins(expected,prior_control,pins):
+    """Exact additive protocol transition; no unrelated controller revisions."""
+    retained=expected['controllerPins']
+    need(set(retained)==set(prior_control)==set(pins) and len(pins)==14 and
+         {k for k in retained if retained[k]!=prior_control[k]}=={'controller/production_gateway.py'} and
+         {k for k in retained if retained[k]!=pins[k]}==REDIRECT_CLOSURE_DELTA and
+         all(re.fullmatch('[a-f0-9]{64}',v) for d in (retained,prior_control,pins) for v in d.values()),
+         'GATEWAY_REDIRECT_CLOSURE_DELTA')
+    need(bool(expected['active']) and all(not set(x)&{'domainRedirects','showZoeBuildBranding','socialImagePath'} for x in expected['active'].values()),'GATEWAY_REDIRECT_LEGACY_ROUTE_SCOPE')
+    manifest=''.join(f'{v}  {k}\n' for k,v in sorted(pins.items())).encode()
+    return P('/opt/zoebuild-hosting-'+h.sha(manifest)[:16])
+
+
+def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,bundle_sha,run_dir,assert_fenced,record):
+    """Coordinator-only forward gateway/control transaction.
+
+    Keep the independent renewal process issuing legacy grants while the
+    listener drains. Move the existing forced keys, revoke the old entry
+    point, and prove renewal after revocation. Never change the DB, renewer
+    image, owner marker or customer runtime. No automatic replay.
+    """
+    assert_fenced();a.safe_root(run_dir,True)
+    prior_control=P(prior_control);old=P(expected['controller'])
+    new=redirect_successor_pins(expected,prior_pins,pins)
+    need(new not in (old,prior_control) and old!=prior_control and
+         owner.marker()==b'independent\n' and h.old_controller_pins(prior_control)==prior_pins and
+         h.old_controller_pins(old)==expected['controllerPins'],'GATEWAY_REDIRECT_PRIOR_SCOPE')
+    p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'GATEWAY_REDIRECT_PUBLISHER')
+    auth=P(p.pw_dir)/'.ssh/authorized_keys';h.safe_file(auth,(0,p.pw_uid));original=auth.read_bytes()
+    auth_sha=h.sha(original);need(expected['configSha256'][str(auth)]==auth_sha,'GATEWAY_REDIRECT_AUTH_DRIFT')
+    replacement=h.rewrite_control_keys(original,str(prior_control),str(new))
+    entries=[x for x in original.decode().splitlines() if x.strip() and not x.lstrip().startswith('#')]
+    need(len(entries)==2 and sum('--ssh-renewal"' in x for x in entries)==1 and
+         h.rewrite_control_keys(replacement,str(new),str(prior_control))==original,'GATEWAY_REDIRECT_KEYS_SCOPE')
+    need(h.safe_file(prior_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
+         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_REDIRECT_PRIOR_MODE')
+    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=prior_control)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
+    files=h.bundle_files(bundle,{**m,'BUNDLE_SHA':bundle_sha},{'controller_pins':pins,'new_controller':str(new)})
+    work=run_dir/'occupied-redirect-protocol';need(not os.path.lexists(work),'GATEWAY_REDIRECT_PRIOR_ATTEMPT_REVIEW')
+    work.mkdir(mode=0o700);h.sync_dir(run_dir)
+    write_exclusive(work/'original-authorized-keys',original,0o600)
+    token={'schema':1,'candidate':str(new),'candidate_pins':pins,'prior_control':str(prior_control),
+           'prior_pins':prior_pins,'prior_snapshot':expected,'bundle_sha256':bundle_sha,
+           'old_auth_sha256':auth_sha,'new_auth_sha256':h.sha(replacement)}
+    engine.atomic(work/'plan.json',token)
+    def phase(label,**details):
+        engine.atomic(work/'journal.json',{'schema':1,'plan_sha256':h.sha(control.canonical(token)),'phase':label,**details})
+        record('occupied-redirect-protocol-'+label,{})
+    def base():
+        assert_fenced()
+        need(owner.marker()==b'independent\n' and h.old_controller_pins(prior_control)==prior_pins and
+             h.old_controller_pins(new)==pins,'GATEWAY_REDIRECT_CONTROL_DRIFT')
+    phase('install-intent')
+    existed=os.path.lexists(new);h.install_controller(new,files)
+    if not existed:control.mode_exact(new/control.CONTROL,0o644,0o600,pins['controller/'+control.CONTROL])
+    need(h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_REDIRECT_CANDIDATE_MODE')
+    base();phase('installed')
+    phase('listener-intent')
+    result=switch(c,m,expected,new,pins,auth_sha,run_dir,assert_fenced,record,
+                  renewal_control=prior_control,renewal_control_pins=prior_pins)
+    selected=result['after'];phase('listener-selected',snapshot=selected)
+    base();need(h.retained_platform_snapshot(c,m,verify=True,additional_control=prior_control)==selected and
+                auth.read_bytes()==original,'GATEWAY_REDIRECT_LISTENER_DRIFT')
+    control.fresh_grants(p,prior_control,expected['active'])
+    phase('keys-intent')
+    control.mode_exact(new/control.CONTROL,0o600,0o644,pins['controller/'+control.CONTROL])
+    h.replace_exact(auth,original,replacement,(0,p.pw_uid))
+    phase('keys-selected')
+    base();need(auth.read_bytes()==replacement,'GATEWAY_REDIRECT_KEYS_DRIFT')
+    phase('revoke-intent')
+    control.mode_exact(prior_control/control.CONTROL,0o644,0o600,prior_pins['controller/'+control.CONTROL])
+    control.old_processes_drained(p.pw_uid,prior_control/control.CONTROL)
+    phase('prior-revoked')
+    base();after_ms=time.time_ns()//1000000
+    control.fresh_grants(p,new,expected['active'],after_ms=after_ms)
+    after=h.retained_platform_snapshot(c,m,verify=True)
+    control.retained_equal(selected,after,auth,h.sha(replacement))
+    need(h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o644 and
+         h.safe_file(prior_control/control.CONTROL,(0,)).st_mode&0o777==0o600 and
+         auth.read_bytes()==replacement and owner.marker()==b'independent\n','GATEWAY_REDIRECT_FINAL_SCOPE')
+    phase('passed',snapshot=after)
+    return {'schema':1,'before':expected,'after':after,'gateway':result,
+            'legacy_grants_preserved':True,'prior_control_revoked':True,'customer_containers_replaced':False}
 
 
 def reuseport_recovery_preflight(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,original_journal_sha256):

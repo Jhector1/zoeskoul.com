@@ -14,6 +14,12 @@ describe("Admin catalog presentation and authority",()=>{
  it("requires explicit review and catalog confirmation, handles uncertain writes",()=>{
   expect(source).toContain("editable&&dirty&&confirm");
   expect(source).toContain("data.evidenceFields.map");
+  expect(source).toContain('action:"confirm-review"');
+  expect(source).toContain("expectedMaximumAmountUsdMinor:maximumAmountUsdMinor");
+  expect(source).toContain("reviewBlocked");
+  expect(source).toContain("publishBlocked");
+  expect(source).not.toContain("Actual review record reference");
+  expect(source).not.toContain("onChange={e=>changeReview({evidenceRefs:");
   expect(source).toContain("reviewConfirm");
   expect(source).toContain("Publishing a reviewed catalog does not enable live payments.");
   expect(source).toContain("setUncertain(true)");

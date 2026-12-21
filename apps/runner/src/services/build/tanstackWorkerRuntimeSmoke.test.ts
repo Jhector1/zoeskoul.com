@@ -167,6 +167,21 @@ describe("Private database runtime smoke",()=>{
   expect(m.attach).toHaveBeenCalledWith(expect.objectContaining({HostConfig:expect.objectContaining({NetworkMode:"none",LogConfig:{Type:"none",Config:{}}})}),f.binding,"runtime",scope);
   expect(f.close).toHaveBeenCalledOnce();expect(f.close.mock.invocationCallOrder[0]).toBeLessThan(m.read.mock.invocationCallOrder[0]!);
  });
+ it("classifies early private startup failures without exposing errors or starting the application",async()=>{
+  for(const reason of ["runtime-binding-failed","runtime-attach-failed","runtime-container-create-failed"] as const){
+   const f=databaseRun(),log=vi.spyOn(console,"info").mockImplementation(()=>{});
+   const step=reason==="runtime-binding-failed"?f.open:reason==="runtime-attach-failed"?m.attach:m.create;
+   step.mockRejectedValueOnce(Error("private connection details"));
+   try{
+    await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed",stage:"startup"});
+    expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"startup",reason});
+    expect(log).toHaveBeenCalledWith("[ZOE-WORKER-SMOKE-STAGE]",{runId:"run",stage:"startup",elapsedMs:expect.any(Number)});
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private connection details");
+    expect(m.start).not.toHaveBeenCalled();
+    expect(f.close).toHaveBeenCalledTimes(reason==="runtime-binding-failed"?0:1);
+   }finally{log.mockRestore();}
+  }
+ });
  it("revokes transport even on create failure or unconfirmed teardown",async()=>{
   let f=databaseRun();m.create.mockRejectedValueOnce(Error("create failed"));await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed"});expect(f.close).toHaveBeenCalledOnce();
   f=databaseRun();m.remove.mockRejectedValueOnce(Error("remove failed"));await expect(runTanstackWorkerRuntimeSmoke(f.input)).rejects.toThrow();expect(f.close).toHaveBeenCalledOnce();expect(f.input.onContainerRemoved).not.toHaveBeenCalled();

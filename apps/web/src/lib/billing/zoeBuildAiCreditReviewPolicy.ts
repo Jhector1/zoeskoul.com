@@ -8,6 +8,10 @@ export type CreditReviewDraft=Readonly<{
   fixedFeeUsdNano:string;feeRateBps:number;maximumAmountUsdMinor:number;
   evidenceRefs:Readonly<Record<ReviewField,string>>;
 }>;
+// Suggested standard US card fee envelope, not account-specific verification.
+ // The authenticated operator must confirm or amend it before publication.
+export const CREDIT_REVIEW_FEE_SUGGESTION=Object.freeze({fixedFeeUsdNano:"300000000",feeRateBps:600});
+export type CreditReviewConfirmation=Readonly<{fixedFeeUsdNano:string;feeRateBps:number;expectedMaximumAmountUsdMinor:number}>;
 export type CreditReviewPolicy=CreditReviewDraft&Readonly<{
   schemaVersion:1;conversionVersionId:string;stripeProductId:string;reviewedAt:string;expiresAt:string;
 }>;
@@ -33,6 +37,26 @@ export function parseCreditReviewDraft(value:unknown):CreditReviewDraft{
   const refs=exact(v.evidenceRefs,REUSABLE_CREDIT_REVIEW_FIELDS);
   if(REUSABLE_CREDIT_REVIEW_FIELDS.some(k=>typeof refs[k]!=="string"||! /^[A-Za-z0-9][A-Za-z0-9._:/#-]{7,199}$/.test(refs[k] as string))||new Set(Object.values(refs)).size!==REUSABLE_CREDIT_REVIEW_FIELDS.length)return invalid();
   return {fixedFeeUsdNano:v.fixedFeeUsdNano,feeRateBps:v.feeRateBps,maximumAmountUsdMinor:v.maximumAmountUsdMinor,evidenceRefs:refs as CreditReviewDraft["evidenceRefs"]};
+}
+/** A single explicit operator review, persisted with actor/time by the existing
+ * policy writer. References identify attested topics within that immutable
+ * record, not external evidence or automated proof of operational readiness. */
+export function parseCreditReviewConfirmation(value:unknown):CreditReviewConfirmation{
+  const v=exact(value,["fixedFeeUsdNano","feeRateBps","expectedMaximumAmountUsdMinor"]);
+  if(typeof v.fixedFeeUsdNano!=="string"||! /^(0|[1-9][0-9]{0,17})$/.test(v.fixedFeeUsdNano)||
+     typeof v.feeRateBps!=="number"||!Number.isSafeInteger(v.feeRateBps)||v.feeRateBps<0||v.feeRateBps>=10000||
+     (v.fixedFeeUsdNano==="0"&&v.feeRateBps===0)||
+     typeof v.expectedMaximumAmountUsdMinor!=="number"||!Number.isSafeInteger(v.expectedMaximumAmountUsdMinor)||v.expectedMaximumAmountUsdMinor<500||v.expectedMaximumAmountUsdMinor>50000)return invalid();
+  return {fixedFeeUsdNano:v.fixedFeeUsdNano,feeRateBps:v.feeRateBps,expectedMaximumAmountUsdMinor:v.expectedMaximumAmountUsdMinor};
+}
+export function confirmedCreditReviewDraft(input:unknown,prices:readonly {amountUsdMinor:number}[],attestationId:string):CreditReviewDraft{
+  const terms=parseCreditReviewConfirmation(input);
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(attestationId))return invalid();
+  if(!prices.length||prices.some(p=>!Number.isSafeInteger(p.amountUsdMinor)||p.amountUsdMinor<500||p.amountUsdMinor>50000))throw Error("AI_CREDIT_PRICE_REVIEW_FAILED");
+  const maximumAmountUsdMinor=Math.max(...prices.map(p=>p.amountUsdMinor));
+  if(maximumAmountUsdMinor!==terms.expectedMaximumAmountUsdMinor)throw Error("AI_CREDIT_PRICE_REVIEW_FAILED");
+  return parseCreditReviewDraft({fixedFeeUsdNano:terms.fixedFeeUsdNano,feeRateBps:terms.feeRateBps,maximumAmountUsdMinor,
+    evidenceRefs:Object.fromEntries(REUSABLE_CREDIT_REVIEW_FIELDS.map(key=>[key,`admin-attestation:${attestationId}#${key}`]))});
 }
 export function parseCreditReviewPolicy(value:unknown):CreditReviewPolicy {
   const v=exact(value,[...reviewKeys,"schemaVersion","conversionVersionId","stripeProductId","reviewedAt","expiresAt"]);

@@ -121,16 +121,24 @@ export class DatabaseRuntimeAuthorizationDenied extends Error {
 }
 async function requestPrivateDatabaseAuthority(actorKey:string, input:DatabaseRuntimeRequest|DatabaseRuntimeRebindRequest|DatabaseVerificationRequest|DatabaseDevelopmentMigrationRequest, operation:"databaseRuntime"|"databaseVerification"|"databaseDevelopmentMigration", options:AuthorityOptions) {
   const connection=authorityConnection(actorKey,options);
+  const runtimeResolution=operation==="databaseVerification"&&input.action==="runtime-resolve";
+  const started=performance.now();
+  let signal:AbortSignal|undefined;
   try {
     // Verification completion is not a cheap authorization poll: it verifies
     // the recovery archive, copied data, migration history and runtime ACLs.
     // Keep one bounded request (never retry an ambiguous completion or DDL).
     const verificationCompletion=operation==="databaseVerification"&&input.action==="complete";
+    // Runtime resolution also revalidates publication lineage and claims the
+    // verification runtime before issuing credentials. Never replay the claim
+    // on timeout: the original authority operation may still have committed.
     const timeoutMs=verificationCompletion?120_000:
+      runtimeResolution?45_000:
       (operation==="databaseDevelopmentMigration"&&(input.action==="trusted-apply"||input.action==="admit"))?15*60_000:
       (input.action==="authorize"||input.action==="runtime-authorize"||input.action==="runtime-debug-authorize")?1500:
       (input.action==="runtime-complete"||input.action==="runtime-reject"||input.action==="runtime-relay-failure"||input.action==="runtime-debug-close"||(operation==="databaseDevelopmentMigration"&&input.action==="complete"))?45_000:10_000;
-    const response=await postPrivateAuthority(connection,{[operation]:{...input,actorKey}},AbortSignal.timeout(timeoutMs),options);
+    signal=AbortSignal.timeout(timeoutMs);
+    const response=await postPrivateAuthority(connection,{[operation]:{...input,actorKey}},signal,options);
     const possibleDenial=operation==="databaseRuntime"&&input.action==="authorize"&&response.status===409;
     const value=await readPrivateAuthorityJson(response,150_000,possibleDenial);
     if(possibleDenial){
@@ -139,8 +147,10 @@ async function requestPrivateDatabaseAuthority(actorKey:string, input:DatabaseRu
         throw new DatabaseRuntimeAuthorizationDenied();
       throw Error("unavailable");
     }
+    if(runtimeResolution)console.info("[ZOE-DB-RUNTIME-RESOLVE]",{outcome:"response-received",elapsedMs:Math.round(performance.now()-started)});
     return value;
   }catch(error){
+    if(runtimeResolution)console.info("[ZOE-DB-RUNTIME-RESOLVE]",{outcome:signal?.aborted?"timeout":"unconfirmed",elapsedMs:Math.round(performance.now()-started)});
     if(error instanceof DatabaseRuntimeAuthorizationDenied)throw error;
     throw Error(operation==="databaseRuntime"?"APP_DATABASE_RUNTIME_AUTHORITY_UNAVAILABLE":operation==="databaseDevelopmentMigration"?"APP_DATABASE_DEVELOPMENT_MIGRATION_AUTHORITY_DENIED":"APP_DATABASE_VERIFICATION_AUTHORITY_DENIED");
   }

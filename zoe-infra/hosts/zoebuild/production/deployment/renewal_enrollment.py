@@ -237,7 +237,7 @@ def domain_redirect_acl_sql(before,after,cluster,*,commit=False):
     sql=('BEGIN;\n' if commit else 'BEGIN READ ONLY;\n')+fr"""SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='20s';
 DO $$BEGIN IF current_database()<>'zoeskoul' OR current_user<>'postgres' OR pg_is_in_recovery() OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999 OR (SELECT system_identifier::text FROM pg_control_system())<>'{cluster}' OR NOT EXISTS(
  SELECT FROM public."_prisma_migrations" WHERE migration_name='{app.DOMAIN_REDIRECT_MIGRATION}' AND checksum='{app.DOMAIN_REDIRECT_MIGRATION_SHA}' AND finished_at IS NOT NULL AND rolled_back_at IS NULL
-) OR ({app.domain_redirect_column_sql()})<>1 THEN RAISE EXCEPTION 'renewal redirect dependency identity'; END IF; END$$;
+) OR ({app.domain_redirect_column_sql()})<>1 THEN RAISE EXCEPTION 'renewal redirect dependency identity'; END IF; IF EXISTS(SELECT FROM public."BuildProject" WHERE "domainRedirects" IS NOT NULL) THEN RAISE EXCEPTION 'renewal redirect initial state'; END IF; END$$;
 SET LOCAL ROLE {ROLE};
 SELECT ({acl}) IS TRUE AS old_acl_ok FROM ({proof(before)}) reviewed
 \gset
@@ -258,6 +258,58 @@ SELECT 1/0;
 """
     else:sql+='ROLLBACK;\n'
     return sql+"\\else\nSELECT 1/0;\n\\endif\n"
+
+
+def install_redirect_acl_environment(before,after,cluster,old_env,ref,revision,count,coverage,prior_container,assert_worker_fenced,record,*,timeout=45):
+    """Post-migration coordinator substep, with worker renewing and old
+    independent service proved stopped by caller's fence on every boundary.
+
+    Grant only the reviewed nullable column; keep all credentials unchanged.
+    Exact old ACL and env are required, so an uncertain commit never replays.
+    No new owner, key, container, database or customer grant is created here.
+    """
+    import coordinator_peer as peer
+    import renewal_web_proof as web
+    need(re.fullmatch(REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and
+         set(old_env)==set(CANDIDATE_ENV)|{'NODE_ENV','TSX_DISABLE_CACHE','ZOEBUILD_HOSTED_RENEWAL_SERVICE','ZOEBUILD_CUSTOM_DOMAINS_ENABLED'} and
+         old_env['ZOEBUILD_CUSTOM_DOMAINS_ENABLED']=='1' and 0<timeout<=45 and
+         type(count) is int and 1<=count<=16 and isinstance(coverage,str) and re.fullmatch(HEX,coverage),'RENEWAL_REDIRECT_ENV_SCOPE')
+    domain_redirect_contract_delta(before,after)
+    def guard():
+        assert_worker_fenced()
+        row=inspect('container',web.SERVICE,timeout=min(5,timeout));state=row['State']
+        need(web.identity(row)==prior_container and row['Name']=='/'+web.SERVICE and
+             not state['Running'] and state['Status']=='exited' and state['ExitCode']==0 and
+             not state.get('OOMKilled') and row['HostConfig']['RestartPolicy']['Name'] in ('','no'),
+             'RENEWAL_REDIRECT_PREDECESSOR_NOT_STOPPED')
+    path=ROOT/'application.env';safe_directory(ROOT)
+    guard()
+    raw=read_private(path);password=load_password(raw,old_env)
+    new_env={**old_env,'ZOEBUILD_HOSTED_DOMAIN_REDIRECTS_ENABLED':'1'}
+    new_raw=env_bytes(new_env,password);del password
+    psql(domain_redirect_acl_sql(before,after,cluster),timeout=timeout)
+    guard()
+    need(read_private(path)==raw,'RENEWAL_REDIRECT_ENV_DRIFT')
+    pin_before=hashlib.sha256(raw).hexdigest();pin_after=hashlib.sha256(new_raw).hexdigest()
+    record('renewal-redirect-acl-intent',{'added_columns':{'BuildProject':['domainRedirects']}})
+    guard()
+    psql(domain_redirect_acl_sql(before,after,cluster,commit=True),timeout=timeout)
+    record('renewal-redirect-acl-committed',{})
+    guard()
+    need(read_private(path)==raw,'RENEWAL_REDIRECT_ENV_DRIFT')
+    record('renewal-redirect-environment-intent',{'redirects_enabled':True})
+    peer.atomic_bytes(path,new_raw,mode=0o600,uid=0,gid=0,expected=pin_before)
+    need(read_private(path)==new_raw and hashlib.sha256(read_private(path)).hexdigest()==pin_after,'RENEWAL_REDIRECT_ENV_POSTCONDITION')
+    del raw,new_raw
+    record('renewal-redirect-environment-installed',{})
+    guard()
+    lines=out(isolated_candidate_command()+['--network','zoeskoul_db_private','--env-file',str(path),ref,
+              'scripts/zoebuild-generation-worker.cjs','--hosted-grants-check'],timeout=timeout).decode()
+    projection(lines,count,coverage)
+    guard()
+    need(hashlib.sha256(read_private(path)).hexdigest()==pin_after,'RENEWAL_REDIRECT_ENV_DRIFT')
+    record('renewal-redirect-projection-proved',{'routes':count,'coverage_sha256':coverage})
+    return new_env
 
 
 def _env_from_worker(row,cluster,running):
@@ -306,12 +358,56 @@ def projection(lines,count,coverage,*,database_count=None,database_coverage=None
 def isolated_candidate_command():
     return D+['run','--rm','--pull=never','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=64m','--cap-drop','ALL','--security-opt','no-new-privileges:true','--pids-limit','128','--memory','512m','--user','node','--workdir','/app/apps/zoebuild','--entrypoint','node']
 
-def image_contract(ref,revision,paired,timeout=20):
+def image_contract(ref,revision,paired,timeout=20,*,domain_redirects=False):
     need(re.fullmatch(REF,ref) and re.fullmatch('[a-f0-9]{40}',revision) and type(paired) is bool,'RENEWAL_CONTRACT_IMAGE_SCOPE')
     row=inspect('image',ref,timeout=timeout)
     need(ref in row['RepoDigests'] and row['Config']['Labels']['org.opencontainers.image.revision']==revision and row['Architecture']=='amd64' and row['Os']=='linux','RENEWAL_IMAGE_PIN')
-    code=CONTRACT.replace('hostedRenewalColumns(false)','hostedRenewalColumns(true)') if paired else CONTRACT
-    return contract_check(json.loads(out(isolated_candidate_command()+['--network','none',ref,'-e',code],timeout=timeout)),paired)
+    need(type(domain_redirects) is bool and (not domain_redirects or paired),'RENEWAL_CONTRACT_REDIRECT_MODE')
+    selector='hostedRenewalColumns(true,false,true)' if domain_redirects else 'hostedRenewalColumns(true)' if paired else 'hostedRenewalColumns(false)'
+    code=CONTRACT.replace('hostedRenewalColumns(false)',selector)
+    return contract_check(json.loads(out(isolated_candidate_command()+['--network','none',ref,'-e',code],timeout=timeout)),paired,domain_redirects)
+
+
+def domain_redirect_candidate_contracts(prior_ref,prior_revision,ref,revision):
+    before=image_contract(prior_ref,prior_revision,True)
+    compatible=image_contract(ref,revision,True)
+    need(before==compatible,'RENEWAL_REDIRECT_DISABLED_CONTRACT_DRIFT')
+    after=image_contract(ref,revision,True,domain_redirects=True)
+    domain_redirect_contract_delta(before,after)
+    return before,after
+
+
+def redirect_contract_review_remote(host,pin,manifest_pin,release_json):
+    """Network-isolated image-contract inspection of the prepared Web scope.
+    No SQL, credential or service mutation; the exact old renewal stays up.
+    """
+    need(os.geteuid()==0 and socket.gethostname()==host and re.fullmatch(HEX,pin) and re.fullmatch(HEX,manifest_pin),'RENEWAL_REDIRECT_REVIEW_HOST')
+    cfg=json.loads(release_json)
+    safe_directory(STATE)
+    fd=os.open(STATE/'deployment.lock',os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        path=STATE/'update-prepared';safe_directory(path)
+        doc=json.loads(read_private(path/(pin+'.json'),limit=2097152))
+        need(digest(canonical(doc))==pin and doc['role']=='web' and doc['host']==host and doc['kind']=='routine-update-preparation' and doc['activation_authorized'] is False and
+             doc['baseline_manifest_sha256']==manifest_pin and doc['release']==cfg,'RENEWAL_REDIRECT_REVIEW_PREPARATION')
+        e=doc['evidence'];prior=e['renewal_retained_web'];proof=e['migration_rehearsal']
+        need(prior['domain_mode']=='paired' and proof['preserved'] is True and proof['production_migration_applied'] is False and proof['pending']==cfg['migration_plan']['pending'],'RENEWAL_REDIRECT_REVIEW_REHEARSAL')
+        def live():
+            row=inspect('container','zoebuild-web-zoebuild-hosted-renewal-1')
+            state=row['State']
+            identity={'id':row['Id'],'image_id':row['Image'],'started_at':state['StartedAt'],'restart_count':row['RestartCount']}
+            need(identity==prior['container'] and row['Config']['Image']==prior['image'] and state['Running'] and not state.get('Restarting') and state.get('Health',{}).get('Status')=='healthy','RENEWAL_REDIRECT_REVIEW_LIVE_DRIFT')
+            image=inspect('image',prior['image'])
+            need(image['Id']==identity['image_id'],'RENEWAL_REDIRECT_REVIEW_IMAGE_DRIFT')
+        live()
+        before,after=domain_redirect_candidate_contracts(prior['image'],prior['revision'],cfg['app'],cfg['release'])
+        live()
+        result={'prepared':pin,'release':cfg['release'],'prior_image':prior['image'],'prior_revision':prior['revision'],'candidate_image':cfg['app'],
+                'before_sha256':digest(canonical(before)),'after_sha256':digest(canonical(after)),
+                'added_columns':{'BuildProject':['domainRedirects']},'production_mutated':False}
+        print('RENEWAL_REDIRECT_CONTRACT_REVIEW='+json.dumps(result,sort_keys=True),flush=True)
+    finally:os.close(fd)
 
 def paired_candidate_contracts(prior_ref,prior_revision,ref,revision):
     old=image_contract(prior_ref,prior_revision,False);canonical=image_contract(ref,revision,False);paired=image_contract(ref,revision,True)

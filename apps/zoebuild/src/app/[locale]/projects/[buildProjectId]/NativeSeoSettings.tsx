@@ -10,6 +10,7 @@ import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageRepl
 import {projectAssetDefaultName} from "@/lib/build/projectFileOrganizationContract";
 import styles from "./SiteSettingsWorkspacePanel.module.css";
 import mediaStyles from "@/components/builder/ProjectMediaLibrary.module.css";
+import {seoSavePayload,mergeSeoSaveResult,type SeoSaveMode} from "@/lib/build/projectSeoSaveClient";
 import type {ProjectSeoSettings} from "@/lib/build/projectSeoSettings";
 const eligible=(asset:PrivateProjectMedia)=>asset.kind==="image"&&!asset.trashedAt&&!isOriginalOnlyImage(asset)&&asset.byteLength<=MAX_APPLICATION_IMAGE_BYTES&&asset.mimeType!=="image/avif";
 const assetFromPath=(path:string|null|undefined)=>/^\/images\/(asset_[a-f0-9]{32})\.(?:png|jpg|webp)$/.exec(path??"")?.[1]??null;
@@ -65,24 +66,29 @@ function SocialImagePicker({projectId,onSelect,onDismiss}:{projectId:string;onSe
 export default function NativeSeoSettings({projectId,hosted,blocked=false}:{projectId:string;hosted:boolean;blocked?:boolean}) {
  const [settings,setSettings]=useState<ProjectSeoSettings|null>(null),[saved,setSaved]=useState<ProjectSeoSettings|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[error,setError]=useState("");
  const [sourceVersion,setSourceVersion]=useState(0),[picker,setPicker]=useState(false),[selected,setSelected]=useState<PrivateProjectMedia|null>(null);
+ const saveLock=useRef(false);
  const endpoint=`/api/build/projects/${encodeURIComponent(projectId)}/seo`;
+ const activeEndpoint=useRef(endpoint);activeEndpoint.current=endpoint;
  useEffect(()=>{const c=new AbortController();setLoading(true);setSelected(null);setError("");void fetch(endpoint,{credentials:"same-origin",cache:"no-store",signal:c.signal}).then(async r=>{const data=await r.json();if(!r.ok||data?.ok!==true||!Number.isSafeInteger(data.sourceVersion))throw Error("SEO settings could not be loaded.");if(!c.signal.aborted){setSettings(data.settings);setSaved(data.settings);setSourceVersion(data.sourceVersion);}}).catch(e=>{if(!c.signal.aborted)setError(e instanceof Error?e.message:"SEO settings unavailable.");}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[endpoint]);
  if(loading)return <section className={styles.page}><h2>SEO &amp; analytics</h2><p>Loading SEO settings…</p></section>;
  if(!settings||!saved)return <section className={styles.page}><h2>SEO &amp; analytics</h2><p role="alert">{error||"SEO settings unavailable."}</p></section>;
  const update=(patch:Partial<ProjectSeoSettings>)=>setSettings(current=>current?{...current,...patch}:current);
  const savedAssetId=assetFromPath(settings.socialImagePath);
  const preview=selected?.previewPath??(savedAssetId?privateMediaPath(projectId,savedAssetId):null);
- async function save(){
-  if(blocked||busy||!saved||!settings)return;
-  setBusy(true);setError("");setMessage("");
+ async function save(image=selected,mode:SeoSaveMode="all"){
+  if(blocked||saveLock.current||!saved||!settings)return;
+  if(image&&sourceVersion<1){setError("Generate and save your website before saving a social image.");return;}
+  saveLock.current=true;setBusy(true);setError("");setMessage("");
   try{
-   const response=await fetch(endpoint,{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({expected:saved,next:settings,...(selected?{image:{assetId:selected.id,baseVersion:sourceVersion}}:{})})});
+   const response=await fetch(endpoint,{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(seoSavePayload(saved,settings,image?.id??null,sourceVersion,mode))});
    const data=await response.json().catch(()=>null);
+   if(activeEndpoint.current!==endpoint)return;
    if(!response.ok||data?.ok!==true||!Number.isSafeInteger(data.sourceVersion))throw Error(data?.code==="SEO_CONFLICT"||data?.code==="SEO_IMAGE_SOURCE_CONFLICT"?"Settings or source changed. Reload and try again.":data?.code==="SEO_IMAGE_SOURCE_REQUIRED"?"Generate and save the website first, or reload the latest source.":data?.code==="SEO_IMAGE_UNAVAILABLE"?"This image is no longer available. Choose another image.":"SEO settings could not be saved. Refresh before retrying.");
-   setSaved(data.settings);setSettings(data.settings);setSelected(null);setSourceVersion(data.sourceVersion);
+   if(!data.settings||typeof data.settings!=="object"||(image&&assetFromPath(data.settings.socialImagePath)!==image.id)||(mode==="remove"&&data.settings.socialImagePath!==null))throw Error("SEO image save could not be confirmed. Refresh before retrying.");
+   setSaved(data.settings);setSettings(current=>current?mergeSeoSaveResult(current,data.settings,mode):current);setSelected(null);setSourceVersion(data.sourceVersion);
    if(data.sourceVersion!==sourceVersion)window.dispatchEvent(new CustomEvent(ZOE_MEDIA_REPLACEMENT_SAVED,{detail:{buildProjectId:projectId,sourceVersion:data.sourceVersion}}));
-   setMessage(hosted?"SEO settings saved. Publish the latest version to update the social image.":"SEO settings saved.");
-  }catch(e){setError(e instanceof Error?e.message:"SEO settings could not be saved.");}finally{setBusy(false);}
+   setMessage(mode==="image"?"Social sharing image saved. Publish to update your website.":mode==="remove"?"Social sharing image removed. Publish to apply the change.":hosted?"SEO settings saved. Publish the latest version to update the social image.":"SEO settings saved.");
+  }catch(e){if(activeEndpoint.current===endpoint)setError(e instanceof Error?e.message:"SEO settings could not be saved.");}finally{saveLock.current=false;setBusy(false);}
  }
  return <section className={styles.page}>
   <h2>SEO &amp; analytics</h2>
@@ -92,9 +98,10 @@ export default function NativeSeoSettings({projectId,hosted,blocked=false}:{proj
    {preview&&<img src={preview} alt="Selected social sharing image" style={{maxWidth:"100%",width:320,aspectRatio:"1.91",objectFit:"contain",borderRadius:8}}/>}
    {!preview&&settings.socialImagePath&&<p>Existing published image selected.</p>}
    <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
-    <button type="button" className={styles.control} disabled={busy||blocked} onClick={()=>setPicker(true)}><ZoeFileGlyph name="upload"/> {selected||settings.socialImagePath?"Change image":"Upload image"}</button>
-    {(selected||settings.socialImagePath)&&<button type="button" className={styles.control} disabled={busy||blocked} onClick={()=>{setSelected(null);update({socialImagePath:null});}}>Remove</button>}
+    <button type="button" className={styles.control} disabled={busy||blocked||sourceVersion<1} onClick={()=>setPicker(true)}><ZoeFileGlyph name="upload"/> {selected||settings.socialImagePath?"Change image":"Upload image"}</button>
+    {(selected||settings.socialImagePath)&&<button type="button" className={styles.control} disabled={busy||blocked} onClick={()=>void save(null,"remove")}>Remove</button>}
    </div>
+   {selected&&<p role="status">{busy?"Saving social sharing image…":"Image not saved yet. Use Save SEO settings to retry."}</p>}
    <p>Recommended: 1200 × 630 pixels. Publish to apply your changes.</p>
    {sourceVersion<1&&<p>Generate and save your website before saving a social image.</p>}
   </div>}
@@ -102,6 +109,6 @@ export default function NativeSeoSettings({projectId,hosted,blocked=false}:{proj
   <label className={styles.checkboxLabel}><input type="checkbox" checked={settings.sitemapEnabled} onChange={e=>update({sitemapEnabled:e.target.checked})} disabled={busy}/> Include the site in native sitemap management</label>
   <button type="button" className={styles.control} disabled={busy||blocked||Boolean(selected&&sourceVersion<1)} onClick={()=>void save()}>{busy?"Saving…":"Save SEO settings"}</button>
   {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}
-  {picker&&<SocialImagePicker projectId={projectId} onSelect={asset=>{setSelected(asset);setPicker(false);setMessage("");}} onDismiss={()=>setPicker(false)}/>}
+  {picker&&<SocialImagePicker projectId={projectId} onSelect={asset=>{setSelected(asset);setPicker(false);void save(asset,"image");}} onDismiss={()=>setPicker(false)}/>}
  </section>;
 }

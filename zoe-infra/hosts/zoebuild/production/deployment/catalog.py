@@ -16,6 +16,7 @@ def customer_readiness(env):
     token=lambda name:bool(re.fullmatch(r'[A-Za-z0-9._-]{20,512}',env.get(name,'')))
     api=token('CLOUDFLARE_CUSTOM_HOSTNAME_API_TOKEN')
     return {'credit_funding_mode':mode if mode in ('off','sandbox-only','live') else 'off-or-invalid',
+      'capability_availability_write_enabled':env.get('ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED')=='1',
       'stripe_webhook_configured':bool(re.fullmatch(r'whsec_[A-Za-z0-9_]{10,}',env.get('STRIPE_WEBHOOK_SECRET',''))),
       'custom_domain_enabled':env.get('ZOEBUILD_CUSTOM_DOMAINS_ENABLED')=='1',
       'custom_domain_review_configured':env.get('ZOEBUILD_CUSTOM_DOMAIN_PROVIDER_REVIEW')=='cloudflare-saas-2026-12-14',
@@ -481,6 +482,34 @@ def credit_funding_preflight(expected_host,cluster,product_id):
     return report
 
 
+def shared_web_release_review(expected_host,cluster,catalog_revision):
+    """Read the actual commercial configuration; never select a new offer."""
+    require(os.geteuid()==0 and socket.gethostname()==expected_host,'SHARED_WEB_REVIEW_HOST')
+    def snapshot():
+        rows=json.loads(out(D+['container','inspect',NAMES[2]]))
+        require(len(rows)==1,'SHARED_WEB_REVIEW_CARDINALITY')
+        row=rows[0]
+        require(row['Name']=='/'+NAMES[2] and row['State']['Running'] is True and row['State'].get('Health',{}).get('Status')=='healthy','SHARED_WEB_REVIEW_HEALTH')
+        env={}
+        for line in row['Config']['Env']:
+            k,sep,v=line.partition('=');require(sep and k not in env,'SHARED_WEB_REVIEW_ENV');env[k]=v
+        return row['Id'],row['State']['StartedAt'],env
+    before=snapshot();env=before[2]
+    product=env.get('ZOEBUILD_AI_CREDIT_LIVE_PRODUCT_ID','')
+    mode=env.get('ZOEBUILD_AI_CREDIT_FUNDING_MODE','')
+    require(bool(re.fullmatch(r'prod_[A-Za-z0-9]{6,64}',product)) and mode in ('off','live') and env.get('ZOEBUILD_V1_LIVE_REVISION_ID')==catalog_revision,'SHARED_WEB_REVIEW_COMMERCIAL_SCOPE')
+    result={'catalog_revision':catalog_revision,'credit_product_id':product}
+    if mode=='live':
+        rows=credit_catalog_rows(cluster)
+        require(len(rows)==1,'SHARED_WEB_REVIEW_CATALOG_HEAD')
+        revision=rows[0]['id']
+        require(bool(TOPUP_REVISION.fullmatch(revision)),'SHARED_WEB_REVIEW_CATALOG_PIN')
+        verify_live_credit_funding(cluster,revision,product,env)
+        result['credit_funding']={'mode':'live','topup_revision_id':revision}
+    require(snapshot()==before,'SHARED_WEB_REVIEW_PROCESS_DRIFT')
+    print('SHARED_WEB_RELEASE_POLICY='+json.dumps(result,sort_keys=True),flush=True)
+
+
 def live_credit_funding_selftest():
     import copy
     from unittest.mock import patch
@@ -546,6 +575,9 @@ def selftest():
     assert result['credit_funding_mode']=='live' and result['stripe_webhook_configured'] and result['custom_domain_api_token_configured']
     assert not customer_readiness({**cfg,'CLOUDFLARE_CUSTOM_HOSTNAME_API_TOKEN':'short'})['custom_domain_api_token_configured']
     assert not customer_readiness({})['custom_domain_api_token_configured']
+    assert not customer_readiness({})['capability_availability_write_enabled']
+    assert customer_readiness({'ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED':'1'})['capability_availability_write_enabled']
+    assert not customer_readiness({'ZOEBUILD_CAPABILITY_AVAILABILITY_WRITE_ENABLED':'true'})['capability_availability_write_enabled']
     m={'Mounts':[{'Destination':'/home/node/.zoeskoul/secrets/zoebuild-custom-domain.json','Source':'/var/lib/zoebuild-deploy/media-secrets/zoebuild-custom-domain.json','Type':'bind','RW':False}]}
     assert custom_domain_mount_status(m,{})['custom_domain_protected_mount'] and not custom_domain_mount_status(m,{})['custom_domain_provider_permissions_verified']
     assert custom_domain_mount_status(m,cfg)['custom_domain_legacy_env_conflict']
