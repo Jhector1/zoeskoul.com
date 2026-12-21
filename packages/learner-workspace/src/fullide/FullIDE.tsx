@@ -127,6 +127,7 @@ type FullIDEInnerProps = {
     onWorkspaceChange?: FullIDEProps["onWorkspaceChange"];
     onTerminalEvidenceChange?: FullIDEProps["onTerminalEvidenceChange"];
     onTerminalSyncReady?: FullIDEProps["onTerminalSyncReady"];
+    getSavedProjectDownloadWorkspace?: FullIDEProps["getSavedProjectDownloadWorkspace"];
     sqlInitialTableSnapshots?: FullIDEProps["sqlInitialTableSnapshots"];
     sqlDialect: any;
     setSqlDialect: React.Dispatch<React.SetStateAction<any>>;
@@ -263,6 +264,7 @@ function FullIDEInner({
                           onWorkspaceChange,
                           onTerminalEvidenceChange,
                           onTerminalSyncReady,
+                          getSavedProjectDownloadWorkspace,
                       }: FullIDEInnerProps) {
     const {
         language,
@@ -913,6 +915,22 @@ function FullIDEInner({
             setV6BusyLabel(null);
         }
     },[actions,headerProjectTitle]);
+    // ZoeBuild saves its source through the owner-scoped project API rather
+    // than a V6 terminal. The host supplies only the acknowledged canonical
+    // application workspace (not its private media projection).
+    const downloadSavedProjectSelection = useCallback(async (selection: V6DownloadSelection) => {
+        try {
+            if (!getSavedProjectDownloadWorkspace) throw new Error("Saved project download is unavailable.");
+            const saved = getSavedProjectDownloadWorkspace();
+            const entries = exportWorkspaceEntries(saved.nodes);
+            if (entries.length !== saved.nodes.length) throw new Error("The saved workspace has invalid download paths.");
+            const prepared = prepareV6SessionDownload(entries,
+                selection.kind === "project" ? {...selection,projectName:headerProjectTitle} : selection);
+            saveV6BrowserDownload(prepared);
+        } catch (error) {
+            actions.setToast({kind:"error",text:error instanceof Error ? error.message : "Project download failed."});
+        }
+    },[actions,getSavedProjectDownloadWorkspace,headerProjectTitle]);
     const v6CommitInlineEdit = useCallback(() => {
         if (unifiedEditing) {
             if (!inlineEdit) return;
@@ -1057,7 +1075,7 @@ function FullIDEInner({
             allowRecoverableFolderTrash={Boolean(unifiedEditing)} pendingAction={unifiedEditing?.pendingAction} pendingActionPath={unifiedEditing?.pendingActionPath}
             onV6ListTrash={unifiedEditing ? unifiedEditing.listTrash : useV6Explorer ? listV6Trash : undefined}
             onV6RestoreTrash={unifiedEditing ? unifiedEditing.restoreTrash : useV6Explorer ? restoreV6Trash : undefined}
-            onV6Download={unifiedEditing ? unifiedEditing.download : useV6Explorer ? downloadV6Selection : undefined}
+            onV6Download={unifiedEditing ? unifiedEditing.download : useV6Explorer ? downloadV6Selection : getSavedProjectDownloadWorkspace ? downloadSavedProjectSelection : undefined}
             actions={{
                 setInlineEdit: readOnly && !(unifiedEditing?.editable || unifiedEditing?.canQueueExplorer) ? noOp : actions.setInlineEdit,
                 setToast: actions.setToast,
@@ -1473,6 +1491,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         onWorkspaceChange,
         onTerminalEvidenceChange,
         onTerminalSyncReady,
+        getSavedProjectDownloadWorkspace,
         onBeforeRun,
         onRunResult,
         remoteWebPreview,
@@ -1983,6 +2002,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
                 onWorkspaceChange={emitWorkspaceChange}
                 onTerminalEvidenceChange={onTerminalEvidenceChange}
                 onTerminalSyncReady={onTerminalSyncReady}
+                getSavedProjectDownloadWorkspace={getSavedProjectDownloadWorkspace}
             />
             )}
         </div>

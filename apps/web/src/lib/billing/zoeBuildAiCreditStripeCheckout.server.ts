@@ -128,6 +128,7 @@ const deps: ZoeBuildCustomCheckoutDeps = {
       customer: input.customer,
       line_items: [{price: input.priceId, quantity: input.quantity}],
       payment_method_types: ["card"],
+      billing_address_collection: "required",
       allow_promotion_codes: false,
       automatic_tax: {enabled: false},
       metadata: input.metadata,

@@ -1,6 +1,6 @@
 "use client";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
-import {ZOE_TOP_UP_POLICY} from "@zoeskoul/platform-server/ai-credits/customCreditTopUp";
+const SUGGESTED_AMOUNTS_USD_MINOR=[500,1000,2000,9000] as const;
 import {formatBuilderBillingAmount} from "./formatBuilderBillingAmount";
 import {customCreditAmount,getOrCreateCustomCreditCheckoutAttempt,inspectPendingCustomCreditCheckout,
   readAnyCheckoutRecoveryIdentity,releaseVerifiedAnyCheckoutIdentity,
@@ -225,7 +225,7 @@ export default function CustomAiCreditTopUp({locale,enabled,onCheckoutReconciled
     {!buying&&<h3 className="text-xs font-medium">Your credit purchase</h3>}
     {buying&&<>
       <div className="grid grid-cols-2 gap-1.5" aria-label="Suggested credit amounts">
-        {ZOE_TOP_UP_POLICY.presetsUsdMinor.map(cents=><button type="button" key={cents} disabled={busy}
+        {SUGGESTED_AMOUNTS_USD_MINOR.map(cents=><button type="button" key={cents} disabled={busy}
           aria-pressed={quote?.amountUsdMinor===cents}
           onClick={()=>{setUnit("usd");setEntry(String(cents/100));setError("");}}
           className={`min-h-9 rounded-md border px-2 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none disabled:opacity-50 ${quote?.amountUsdMinor===cents?"border-emerald-600/60 bg-emerald-500/10":"border-current/15 hover:border-current/50"}`}>

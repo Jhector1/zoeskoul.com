@@ -29,6 +29,30 @@ class Policy(unittest.TestCase):
         for item in ([['set-cookie','sid=x; Domain=.sites.zoebuild.test']],[['set-cookie','sid=x; dOmAiN = foo']],[['connection','close']],[['etag','x\nY']],[['etag','a'],['etag','b']]):
             with self.assertRaises(ValueError):a.encode_response((200,'text/plain','',b'',item))
         with self.assertRaises(ValueError):a.encode_response((302,'text/plain','https://evil.test',b'',[]))
+    def test_tanstack_server_function_protocol_headers(self):
+        path='/_serverFn/'+'a'*64
+        headers=Message();headers['X-TSR-ServerFn']='true';headers['Cookie']='sid=a';headers['X-ZoeBuild-Application-Origin']='http://bad'
+        headers['Content-Length']='2'
+        buffered=a.from_http('POST',path,H,headers,io.BytesIO(b'{}'))
+        self.assertEqual(dict(buffered['headers']),{'cookie':'sid=a','x-tsr-serverfn':'true'})
+        streamed=a.stream_request('POST',path,H,headers,'fixture.app')
+        self.assertEqual(dict(streamed['headers']),dict(buffered['headers']))
+        for name in ('x-tss-serialized','x-tss-raw'):
+            reply=[[name,'true'],['set-cookie','sid=abc; Path=/; Secure; HttpOnly']]
+            value=(200,'application/json','',b'{}',reply)
+            self.assertEqual(a.decode_response(a.encode_response(value,'fixture.app'),'fixture.app'),value)
+            self.assertEqual(a.stream_response(json.dumps([200,'application/json','',reply]).encode(),'fixture.app')[-1],reply)
+            for invalid in ('false','arbitrary','true, true'):
+                with self.assertRaises(ValueError):a.encode_response((200,'application/json','',b'{}',[[name,invalid]]))
+                with self.assertRaises(ValueError):a.stream_response(json.dumps([200,'application/json','',[[name,invalid]]]).encode(),'fixture.app')
+        for bad in ('false','true, true','1'):
+            h=Message();h['X-TSR-ServerFn']=bad
+            with self.assertRaises(ValueError):a.from_http('GET',path,H,h,io.BytesIO())
+            with self.assertRaises(ValueError):a.stream_request('GET',path,H,h,'fixture.app')
+        headers['X-TSR-ServerFn']='true'
+        with self.assertRaises(ValueError):a.from_http('POST',path,H,headers,io.BytesIO(b'{}'))
+        with self.assertRaises(ValueError):a.stream_request('POST',path,H,headers,'fixture.app')
+        self.assertNotIn('x-tsr-serverfn',a.WS_REQUEST_HEADERS)
     def test_legacy_worker_denies_application_dispatch(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:

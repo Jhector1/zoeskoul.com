@@ -226,9 +226,9 @@ def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,tempor
     def phase(name,**details):journal.update(phase=name,**details);engine.atomic(work/'journal.json',journal);record('occupied-gateway-'+name,{})
     def guard():
         assert_fenced();h.safe_file(auth,(0,p.pw_uid));h.safe_file(h.POLICY,(0,));h.safe_file(h.UNIT,(0,));
-        need(h.UNIT.read_bytes() in (original,candidate) and h.old_controller_pins(old)==expected['controllerPins'] and h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_PREDECESSOR_SCOPE_DRIFT')
+        need(h.UNIT.read_bytes() in (original,candidate) and h.old_controller_pins(old)==expected['controllerPins'] and h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==(0o644 if renewal_control==old else 0o600),'GATEWAY_PREDECESSOR_SCOPE_DRIFT')
         if os.path.lexists(TEMP_UNIT):h.safe_file(TEMP_UNIT,(0,));need(TEMP_UNIT.read_bytes()==temporary,'GATEWAY_TEMPORARY_UNIT_DRIFT')
-        h.no_publication_mutation_inflight(p.pw_uid,old,renewal_control or new)
+        h.no_publication_mutation_inflight(p.pw_uid,old,new if renewal_control==old else renewal_control or new)
         if renewal_control is not None:
             need(h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600 and h.old_controller_pins(renewal_control)==renewal_control_pins and h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644,'GATEWAY_RECOVERY_CONTROL_SCOPE')
         need(owner.marker()==b'independent\n' and h.sha(auth.read_bytes())==auth_sha and h.sha(h.POLICY.read_bytes())==expected['configSha256'][str(h.POLICY)] and h.old_controller_pins(new)==pins,'GATEWAY_SWITCH_SCOPE_DRIFT')
@@ -260,10 +260,10 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,re
     p,_=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';need(h.old_controller_pins(new)==pins,'GATEWAY_CANDIDATE_CLOSURE')
     need((renewal_control is None)==(renewal_control_pins is None),'GATEWAY_SPLIT_CONTROL_SCOPE')
     if renewal_control is not None:
-        need(renewal_control not in (old,new) and h.old_controller_pins(renewal_control)==renewal_control_pins and
+        need(renewal_control!=new and (renewal_control!=old or (renewal_control_pins==expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS)) and h.old_controller_pins(renewal_control)==renewal_control_pins and
              h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
              h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_SPLIT_CONTROL_SCOPE')
-    before=h.retained_platform_snapshot(c,m,additional_control=renewal_control or new);control.retained_equal(expected,before,auth,auth_sha)
+    before=h.retained_platform_snapshot(c,m,additional_control=None if renewal_control==old else renewal_control or new);control.retained_equal(expected,before,auth,auth_sha)
     check=preflight(c,m,expected);original=h.UNIT.read_bytes();candidate,temporary=unit_bytes(original,old,new)
     work=run_dir/'occupied-gateway-transition';need(not os.path.lexists(work),'GATEWAY_PRIOR_TRANSITION_REVIEW');work.mkdir(mode=0o700);h.sync_dir(run_dir)
     write_exclusive(work/'original.service',original,0o600);write_exclusive(work/'candidate.service',candidate,0o600);write_exclusive(work/'temporary.service',temporary,0o600)
@@ -285,6 +285,30 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,re
 REDIRECT_CLOSURE_DELTA=frozenset('controller/'+x for x in ('production_gateway.py','production_route_grants.py','publication_http.py'))
 
 
+RPC_TRANSPORT_CHANGES=[(b"REQUEST_HEADERS=frozenset(('accept','accept-language','content-type','cookie','authorization','origin','referer','if-match','if-none-match','if-modified-since','if-unmodified-since','x-csrf-token','x-xsrf-token','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','access-control-request-method','access-control-request-headers'))\nRESPONSE_HEADERS=frozenset(('content-language','etag','last-modified','vary','www-authenticate','allow','access-control-allow-origin','access-control-allow-credentials','access-control-allow-methods','access-control-allow-headers','access-control-expose-headers','content-disposition','retry-after','set-cookie'))\n", b"REQUEST_HEADERS=frozenset(('accept','accept-language','content-type','cookie','authorization','origin','referer','if-match','if-none-match','if-modified-since','if-unmodified-since','x-csrf-token','x-xsrf-token','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','access-control-request-method','access-control-request-headers','x-tsr-serverfn'))\nRESPONSE_HEADERS=frozenset(('content-language','etag','last-modified','vary','www-authenticate','allow','access-control-allow-origin','access-control-allow-credentials','access-control-allow-methods','access-control-allow-headers','access-control-expose-headers','content-disposition','retry-after','set-cookie','x-tss-serialized','x-tss-raw'))\n# TanStack Start RPC markers describe application serialization, not platform\n# authorization. Preserve the literal protocol values in both HTTP relays.\nRPC_MARKERS=frozenset(('x-tsr-serverfn','x-tss-serialized','x-tss-raw'))\n"), (b"        k,v=entry;need(isinstance(k,str) and k in allowed and value_ok(v));need(k not in seen or (repeat_cookie and k=='set-cookie'))\n", b"        k,v=entry;need(isinstance(k,str) and k in allowed and value_ok(v));need(k not in seen or (repeat_cookie and k=='set-cookie'))\n        if k in RPC_MARKERS:need(v=='true')\n"), (b"WS_REQUEST_HEADERS=REQUEST_HEADERS|{'sec-websocket-key','sec-websocket-version','sec-websocket-protocol'}\n", b"WS_REQUEST_HEADERS=(REQUEST_HEADERS-{'x-tsr-serverfn'})|{'sec-websocket-key','sec-websocket-version','sec-websocket-protocol'}\n")]
+
+def rpc_transport_bytes(raw):
+    need(h.sha(raw)==a.RPC_TRANSPORT_PRIOR_PINS['controller/hosted_application_http.py'],'RPC_TRANSPORT_PRIOR_HASH')
+    for before,after in RPC_TRANSPORT_CHANGES:
+        need(raw.count(before)==1,'RPC_TRANSPORT_SOURCE_SCOPE')
+        raw=raw.replace(before,after)
+    need(h.sha(raw)==a.RPC_TRANSPORT_NEXT_PINS['controller/hosted_application_http.py'],'RPC_TRANSPORT_NEXT_HASH')
+    return raw
+
+
+def rpc_successor_files(expected):
+    old=P(expected['controller']);pins=a.RPC_TRANSPORT_NEXT_PINS
+    need(expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and h.old_controller_pins(old)==a.RPC_TRANSPORT_PRIOR_PINS and bool(expected['active']),'RPC_TRANSPORT_PRIOR_SCOPE')
+    files={}
+    for name,prior in a.RPC_TRANSPORT_PRIOR_PINS.items():
+        path=old/P(name).name;h.safe_file(path,(0,));raw=path.read_bytes()
+        need(h.sha(raw)==prior,'RPC_TRANSPORT_SOURCE_DRIFT')
+        if name=='controller/hosted_application_http.py':raw=rpc_transport_bytes(raw)
+        need(h.sha(raw)==pins[name],'RPC_TRANSPORT_SUCCESSOR_DRIFT');files[path.name]=raw
+    manifest=''.join(f'{v}  {k}\n' for k,v in sorted(pins.items())).encode()
+    return P('/opt/zoebuild-hosting-'+h.sha(manifest)[:16]),files,h.sha(manifest)
+
+
 def redirect_successor_pins(expected,prior_control,pins):
     """Exact additive protocol transition; no unrelated controller revisions."""
     retained=expected['controllerPins']
@@ -298,7 +322,7 @@ def redirect_successor_pins(expected,prior_control,pins):
     return P('/opt/zoebuild-hosting-'+h.sha(manifest)[:16])
 
 
-def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,bundle_sha,run_dir,assert_fenced,record):
+def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,bundle_sha,run_dir,assert_fenced,record,*,rpc_transport=False):
     """Coordinator-only forward gateway/control transaction.
 
     Keep the independent renewal process issuing legacy grants while the
@@ -308,8 +332,11 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     """
     assert_fenced();a.safe_root(run_dir,True)
     prior_control=P(prior_control);old=P(expected['controller'])
-    new=redirect_successor_pins(expected,prior_pins,pins)
-    need(new not in (old,prior_control) and old!=prior_control and
+    if rpc_transport:
+        new,files,manifest_sha=rpc_successor_files(expected)
+        need(prior_pins==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS and bundle is None and bundle_sha==manifest_sha and prior_control==old,'RPC_TRANSPORT_SWITCH_SCOPE')
+    else:new=redirect_successor_pins(expected,prior_pins,pins)
+    need(new not in (old,prior_control) and (rpc_transport or old!=prior_control) and
          owner.marker()==b'independent\n' and h.old_controller_pins(prior_control)==prior_pins and
          h.old_controller_pins(old)==expected['controllerPins'],'GATEWAY_REDIRECT_PRIOR_SCOPE')
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'GATEWAY_REDIRECT_PUBLISHER')
@@ -320,9 +347,9 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     need(len(entries)==2 and sum('--ssh-renewal"' in x for x in entries)==1 and
          h.rewrite_control_keys(replacement,str(new),str(prior_control))==original,'GATEWAY_REDIRECT_KEYS_SCOPE')
     need(h.safe_file(prior_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
-         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_REDIRECT_PRIOR_MODE')
-    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=prior_control)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
-    files=h.bundle_files(bundle,{**m,'BUNDLE_SHA':bundle_sha},{'controller_pins':pins,'new_controller':str(new)})
+         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==(0o644 if rpc_transport else 0o600),'GATEWAY_REDIRECT_PRIOR_MODE')
+    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=None if rpc_transport else prior_control)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
+    if not rpc_transport:files=h.bundle_files(bundle,{**m,'BUNDLE_SHA':bundle_sha},{'controller_pins':pins,'new_controller':str(new)})
     work=run_dir/'occupied-redirect-protocol';need(not os.path.lexists(work),'GATEWAY_REDIRECT_PRIOR_ATTEMPT_REVIEW')
     work.mkdir(mode=0o700);h.sync_dir(run_dir)
     write_exclusive(work/'original-authorized-keys',original,0o600)

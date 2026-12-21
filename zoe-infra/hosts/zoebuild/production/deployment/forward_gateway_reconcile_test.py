@@ -49,7 +49,7 @@ class Reconcile(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'PACKAGE_DRIFT'):call()
 
     def test_corrected_gateway_is_exact_single_file_delta(self):
-        raw=(P(__file__).resolve().parents[2]/'publish-control/production_gateway.py').read_bytes()
+        raw=(P(__file__).resolve().parent/'recovery-evidence/production_gateway.437866a7.py').read_bytes()
         pins={f'controller/file{i}.py':f'{i:064x}' for i in range(13)};pins['controller/production_gateway.py']=r.PREVIOUS_GATEWAY_SHA
         corrected=r.corrected_pins(pins,raw)
         self.assertEqual({n for n in corrected if corrected[n]!=pins[n]},{'controller/production_gateway.py'})
@@ -75,7 +75,7 @@ class Reconcile(unittest.TestCase):
     def test_peer_protocol_only_status_and_open(self):
         # Use the real ordinary request validator and endpoint with host ops mocked.
         scope={'run_id':RID};v={'status':'ready','forward_recovery':{'tool_sha256':CURRENT},'renewal_handoff':{'gateway':{'recovery_gateway_sha256':r.CORRECTED_GATEWAY_SHA}}}
-        realraw=(P(__file__).resolve().parents[2]/'publish-control/production_gateway.py').read_bytes()
+        realraw=(P(__file__).resolve().parent/'recovery-evidence/production_gateway.437866a7.py').read_bytes()
         c=Mock();co=Mock();co.unit_active.return_value=False;engine=Mock();ctx=(P('/fixture'),{}, {},{},'infra',scope,{})
         t=Mock();t.routine_modules.return_value=(engine,c,co,None,None,None);t.routine_state.return_value=v;t.routine_validate_request.side_effect=tx.routine_validate_request;t.routine_unit.side_effect=tx.routine_unit
         def endpoint(d,m,cfg,pins,role,s,doc,q):

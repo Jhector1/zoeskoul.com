@@ -16,6 +16,7 @@ export default function AiCreditPacksPanel({locale,open,onOpen,onDismiss}:{local
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const [liveAcknowledged,setLiveAcknowledged]=useState(false);
+  const [selectedPriceId,setSelectedPriceId]=useState<string|null>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const inFlight=useRef(false);
@@ -42,7 +43,10 @@ export default function AiCreditPacksPanel({locale,open,onOpen,onDismiss}:{local
     try{
       const response=await fetch("/api/billing/credit-packs",{credentials:"same-origin",cache:"no-store"});
       if(!response.ok)throw Error(response.status===401?"Your session expired. Sign in again to check credit purchases.":"Credit-pack catalog unavailable.");
-      setCatalog(parseAiCreditCatalog(await response.json() as unknown));
+      const next=parseAiCreditCatalog(await response.json() as unknown);
+      setCatalog(next);
+      setSelectedPriceId(previous=>next.packs.some(pack=>pack.priceId===previous)?previous:
+        [...next.packs].sort((a,b)=>a.amountUsdMinor-b.amountUsdMinor)[0]?.priceId??null);
     }catch(cause){setCatalog(null);setError(cause instanceof Error?cause.message:"Credit-pack catalog unavailable.");}
     finally{setLoading(false);}
   },[]);
@@ -89,6 +93,7 @@ export default function AiCreditPacksPanel({locale,open,onOpen,onDismiss}:{local
     }catch(cause){setError(cause instanceof Error?cause.message:"Credit-pack checkout unavailable.");}
     finally{inFlight.current=false;setBusy(false);}
   }
+  const selectedPack=catalog?.packs.find(pack=>pack.priceId===selectedPriceId);
   const live=catalog?.mode==="live";
   const test=catalog?.mode==="sandbox-only";
   const hasTestOffer=Boolean(test&&catalog?.available);
@@ -116,18 +121,31 @@ export default function AiCreditPacksPanel({locale,open,onOpen,onDismiss}:{local
           onCheckoutReconciled={onCheckoutReconciled} onBusyChange={setCustomBusy}/>
       </div>}
 
-      {live&&catalog.available&&<div className="mt-2 space-y-2.5">
-        <label className="flex items-start gap-2 rounded-md border border-amber-500/30 p-2 text-xs">
-          <input type="checkbox" checked={liveAcknowledged} disabled={busy} onChange={event=>setLiveAcknowledged(event.target.checked)} className="mt-1"/>
-          <span>I understand this is a real one-time payment, separate from my subscription.</span>
-        </label>
-        <div className="grid items-start gap-2 grid-cols-2">{catalog.packs.map(pack=><article key={pack.priceId} className="border-t border-current/15 py-2">
-          <p className="text-xs font-medium tabular-nums">{formatBuilderBillingAmount(locale,"USD",pack.amountUsdMinor)}</p>
-          <p className="mt-1 text-xs opacity-75">{formatPackCreditValue(pack.creditUnits,locale)}</p>
-          <button type="button" disabled={busy||customBusy||!liveAcknowledged} onClick={()=>void purchase(pack)} className="mt-2 min-h-9 w-full rounded-md bg-slate-950 px-2 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-slate-950">
-            {busy?"Opening Stripe…":"Buy · Real payment"}</button>
-        </article>)}</div>
-      </div>}
+      {live&&catalog.available&&<fieldset disabled={busy||customBusy} className="mt-2 min-w-0 space-y-3">
+        <legend className="text-xs font-medium">Choose amount</legend>
+        <div className="grid grid-cols-2 gap-2">
+          {[...catalog.packs].sort((a,b)=>a.amountUsdMinor-b.amountUsdMinor).map(pack=><label key={pack.priceId}
+            className={`flex cursor-pointer items-center gap-2 rounded-md border p-3 focus-within:ring-2 focus-within:ring-emerald-600/50 ${selectedPriceId===pack.priceId?"border-emerald-600 bg-emerald-500/10":"border-current/15"}`}>
+            <input type="radio" name="credit-pack-price" checked={selectedPriceId===pack.priceId}
+              onChange={()=>{setSelectedPriceId(pack.priceId);setLiveAcknowledged(false);}} className="accent-emerald-700"/>
+            <span><span className="block font-semibold tabular-nums">{formatBuilderBillingAmount(locale,"USD",pack.amountUsdMinor)}</span>
+              <span className="mt-1 block opacity-75">{formatPackCreditValue(pack.creditUnits,locale)}</span></span>
+          </label>)}
+        </div>
+        {selectedPack&&<div className="space-y-2 rounded-md border border-current/15 p-3">
+          <p className="font-medium">Payment method &amp; billing address</p>
+          <p className="opacity-75">At secure checkout, use your eligible saved card or enter a new one. Review or change your billing address before paying. Your subscription will not change.</p>
+          <label className="flex items-start gap-2 text-xs">
+            <input type="checkbox" checked={liveAcknowledged} onChange={event=>setLiveAcknowledged(event.target.checked)} className="mt-0.5 accent-emerald-700"/>
+            <span>I authorize a real payment of {formatBuilderBillingAmount(locale,"USD",selectedPack.amountUsdMinor)} for {formatPackCreditValue(selectedPack.creditUnits,locale)}, separate from my subscription.</span>
+          </label>
+        </div>}
+        <button type="button" disabled={busy||customBusy||!liveAcknowledged||!selectedPack}
+          onClick={()=>{if(selectedPack)void purchase(selectedPack);}}
+          className="min-h-10 w-full rounded-md bg-emerald-700 px-3 py-2 font-medium text-white hover:bg-emerald-800 disabled:opacity-50">
+          {busy?"Opening secure checkout…":selectedPack?`Continue · ${formatBuilderBillingAmount(locale,"USD",selectedPack.amountUsdMinor)}`:"Continue to checkout"}
+        </button>
+      </fieldset>}
     </>}
 
     <details className="mt-1 border-t border-current/10 pt-1 text-xs leading-relaxed opacity-70">

@@ -114,3 +114,23 @@ test("existing provider acknowledgement reconciles without reading the artifact 
   const renew=vi.fn();assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);
   assert.equal(renew.mock.calls.length,0);assert.equal(recovery.database.mock.calls.length,0);
  }));
+
+test("static failed resume retries only its exact pre-dispatch claim, with bounded cooldown and CAS",async()=>optedIn(async()=>{
+ vi.stubEnv("ZOEBUILD_GENERATION_WORKER_PROCESS","1");vi.stubEnv("ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT","1");
+ const f=recoveryFixture();recovery.evidence.mockResolvedValue(null);recovery.database.mockResolvedValue({kind:"static",snapshotSha256:ref.snapshotSha256});
+ const prior={buildProjectId:s.projectId,operation:"deploy",provider:"zoebuild-hosted-publication-resume-v1",sourceVersion:7,status:"failed",completedAt:new Date(Date.now()-180_000),errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",meta:{ownerId:s.ownerId,operationId:f.intent.operationId,objectSha256}};
+ const update=vi.fn(async(_args:any)=>({count:1}));const create=vi.fn();
+ const db={...f.client,buildRun:{findUnique:async({where}:any)=>where.id.startsWith("hosted-resume:")?prior:null,create,updateMany:update}} as unknown as PrismaClient;
+ const renew=vi.fn(async()=>vi.fn(async()=>({}) as Response));recovery.admit.mockReset().mockResolvedValue(undefined);recovery.dispatch.mockReset().mockResolvedValue(undefined);
+ assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),true);
+ assert.equal(create.mock.calls.length,0);assert.equal(renew.mock.calls.length,1);
+ assert.equal(update.mock.calls[0]?.[0].data.meta.attempt,2);
+ assert.deepEqual(update.mock.calls[0]?.[0].where.meta.equals,prior.meta);
+ for(const [mode,change] of [["cooldown",{completedAt:new Date()}],["exhausted",{meta:{...prior.meta,attempt:3}}],["wrong evidence",{meta:{...prior.meta,ownerId:"other-owner"}}],["running",{status:"running"}]] as const){
+  const original={...prior};Object.assign(prior,change);renew.mockClear();
+  assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false,mode);assert.equal(renew.mock.calls.length,0);Object.assign(prior,original);
+ }
+ update.mockResolvedValueOnce({count:0});assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,0);
+ recovery.database.mockResolvedValue({kind:"database",snapshotSha256:ref.snapshotSha256});
+ assert.equal(await recoverFailedFencedRelease(db,s,f.expected,()=>({read:f.read}),renew),false);assert.equal(renew.mock.calls.length,0);
+}));

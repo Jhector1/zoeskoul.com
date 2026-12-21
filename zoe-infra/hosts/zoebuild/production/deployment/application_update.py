@@ -559,6 +559,10 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
     for role,key in (('infra','runner'),('web','app')):
         if staging_hosted:
             if role!='infra':continue
+        elif retiring:
+            # A coordinated stage may include Runner, but retirement never
+            # dispatches anything to Infra or replaces the upstream app.
+            if role!='web':continue
         elif not preparing and not binding and cfg[key] is None:continue
         def command(source):
             args=(role,source,sha(raw),json.dumps(m,separators=(',',':')),json.dumps(cfg,separators=(',',':')),phase,json.dumps(static_runtime if staging_hosted else retirement if retiring else prepare_pins if binding else stage_pins,separators=(',',':')))
@@ -1020,7 +1024,15 @@ def validate_auto_ingress_evidence(request):
 
 def validate_ingress_retirement(cfg,request):
     import activation as a
-    need(cfg.get('app') is not None and cfg.get('runner') is None and not cfg.get('hosting_plan') and set(cfg.get('runtime_policy',{})) in ({'ingress_signer_image'},{'ingress_signer_image','ingress_maintenance_progress'}),'INGRESS_RETIREMENT_COMPONENT_SCOPE')
+    policy=cfg.get('runtime_policy',{})
+    coordinated=policy.get('coordinated_release') is True
+    legacy=cfg.get('runner') is None and set(policy) in ({'ingress_signer_image'},{'ingress_signer_image','ingress_maintenance_progress'})
+    # Reuse the exact coordinated stage, including its media and domain
+    # mounts. This widens review input, not the mutation scope: Web signer
+    # only, no schema work, and always an automatic local-ledger review.
+    if coordinated:
+        need(cfg==stage_arguments(cfg['release'],cfg['app'],cfg['runner'],policy=policy) and isinstance(request,dict) and 'auto_evidence' in request,'INGRESS_RETIREMENT_COORDINATED_SCOPE')
+    need(cfg.get('app') is not None and not cfg.get('hosting_plan') and (legacy or coordinated),'INGRESS_RETIREMENT_COMPONENT_SCOPE')
     need(isinstance(request,dict) and set(request) in ({'stage_sha256','review'},{'stage_sha256','review','auto_evidence'}) and isinstance(request['stage_sha256'],str) and HEX.fullmatch(request['stage_sha256']),'INGRESS_RETIREMENT_STAGE_PIN')
     r=request['review'];keys={'schema','container_id','image_id','restart_count','incident_reference','reviewed_by','disposition','historical_outcome','authority_evidence'}
     need(isinstance(r,dict) and set(r)==keys and type(r['schema']) is int and r['schema']==1 and isinstance(r['container_id'],str) and HEX.fullmatch(r['container_id']) and isinstance(r['image_id'],str) and re.fullmatch('sha256:[a-f0-9]{64}',r['image_id']) and type(r['restart_count']) is int and r['restart_count']>=0,'INGRESS_RETIREMENT_REVIEW_IDENTITY')
@@ -1169,7 +1181,11 @@ def retire_ingress_host(role,m,cfg,tool,request):
         with tempfile.TemporaryDirectory(prefix='zb-ingress-retirement-') as tmp:
             signer=plan_service(a,c,new,cfg,'web',a.INGRESS_NAME,P(tmp),True)
         need(signer==co.service(stage,a.INGRESS_NAME),'INGRESS_RETIREMENT_STAGE_SERVICE_DRIFT')
-        a.ingress_image_probe(c,signer['candidate_image']);act.routine_assert_no_other(engine,engine.BASE/'ingress-retirement')
+        policy=cfg.get('runtime_policy')
+        if policy.get('coordinated_release'):
+            a.ingress_image_probe(c,signer['candidate_image'],progress=a.ingress_progress_requested(policy),cloudflare_preview=a.preview_edge_requested(policy))
+        else:a.ingress_image_probe(c,signer['candidate_image'])
+        act.routine_assert_no_other(engine,engine.BASE/'ingress-retirement')
         parent=engine.BASE/'ingress-retirement';parent.mkdir(mode=0o700,exist_ok=True);a.safe_root(parent,True)
         # Refuse a second attempt after an interrupted/ambiguous operation,
         # even when the operator supplies a different review or stage pin.

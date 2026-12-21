@@ -35,6 +35,86 @@ def shared(images):
     return {'image':images['web_image'],'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'}
 
 
+class RetentionRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        import deploy
+        self.engine=deploy
+        self.accepted=['a'*64]
+        self.nonces=iter(['1'*32,'2'*32,'3'*32,'4'*32])
+        self.manifest={'HOSTS':{'web':['127.0.0.1','web'],'infra':['127.0.0.2','infra']}}
+
+    def receipt(self,nonce,role='web',mode='apply',status='PASS',accepted=None):
+        value={'role':role,'mode':mode,'status':status,'accepted':self.accepted if accepted is None else accepted}
+        return ('RETENTION_RECEIPT_'+nonce+'='+json.dumps(value)+'\n').encode()
+
+    def respond(self,m,role,cmd,**kwargs):
+        import shlex
+        payload=json.loads(shlex.split(cmd)[-1])
+        self.assertEqual(kwargs,{'capture':True,'sealed':True})
+        self.assertEqual(payload['web_accepted'],self.accepted if role=='infra' else [])
+        return self.receipt(payload['receipt_nonce'],role,shlex.split(cmd)[-2])
+
+    def test_duplicate_and_stale_receipt_recovers_then_infra(self):
+        from types import SimpleNamespace
+        e=self.engine
+        old=self.receipt('0'*32)
+        first=self.receipt('1'*32)
+        with patch.object(e.uuid,'uuid4',side_effect=lambda:SimpleNamespace(hex=next(self.nonces))),patch.object(e.time,'sleep') as sleep,patch.object(e,'ssh',side_effect=[old+first+first,self.receipt('2'*32),self.receipt('3'*32,'infra')]) as ssh:
+            self.assertTrue(e.retention_local(self.manifest,'apply'))
+            self.assertEqual([call.args[1] for call in ssh.call_args_list],['web','web','infra'])
+            sleep.assert_called_once_with(2)
+
+    def test_transient_failures_replan_with_new_nonce(self):
+        import subprocess
+        e=self.engine
+        with patch.object(e.time,'sleep') as sleep,patch.object(e,'ssh',side_effect=[subprocess.CalledProcessError(75,'ssh'),subprocess.CalledProcessError(255,'ssh')]) as ssh:
+            # Use a dynamic response for the final attempt.
+            errors=iter([75,255])
+            def reply(*args,**kwargs):
+                code=next(errors,None)
+                if code is not None:raise subprocess.CalledProcessError(code,'ssh')
+                return self.respond(*args,**kwargs)
+            ssh.side_effect=reply
+            self.assertTrue(e.retention_local(self.manifest,'apply'))
+            self.assertEqual([call.args[1] for call in ssh.call_args_list],['web','web','web','infra'])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list],[2,5])
+
+    def test_exhausted_web_proof_never_dispatches_infra(self):
+        e=self.engine
+        with patch.object(e.time,'sleep'),patch.object(e,'ssh',return_value=b'RETENTION_WEB_ACCEPTED_RUNS=[]') as ssh:
+            self.assertFalse(e.retention_local(self.manifest,'apply',strict=False))
+            self.assertEqual([call.args[1] for call in ssh.call_args_list],['web']*3)
+
+    def test_nontransient_failure_and_protected_overflow_not_retried(self):
+        import subprocess
+        e=self.engine
+        with patch.object(e.time,'sleep') as sleep,patch.object(e,'ssh',side_effect=subprocess.CalledProcessError(1,'ssh')) as ssh:
+            with self.assertRaises(subprocess.CalledProcessError):
+                e.retention_local(self.manifest,'apply')
+            ssh.assert_called_once();sleep.assert_not_called()
+        from types import SimpleNamespace
+        with patch.object(e.uuid,'uuid4',side_effect=lambda:SimpleNamespace(hex=next(self.nonces))),patch.object(e.time,'sleep') as sleep,patch.object(e,'ssh',side_effect=[self.receipt('1'*32,status='DEFERRED'),self.receipt('2'*32,'infra')]) as ssh:
+            self.assertFalse(e.retention_local(self.manifest,'apply'))
+            self.assertEqual(ssh.call_count,2);sleep.assert_not_called()
+
+    def test_wrong_scope_or_conflicting_proof_is_rejected(self):
+        e=self.engine;nonce='1'*32
+        for raw in (self.receipt(nonce,'infra'),self.receipt(nonce,mode='plan'),self.receipt(nonce,accepted=['invalid']),self.receipt(nonce,accepted=self.accepted*2)):
+            with self.assertRaises(e.RetentionReceiptError):
+                e.retention_receipt(raw,nonce,'web','apply',[])
+        with self.assertRaises(e.RetentionReceiptError):
+            e.retention_receipt(self.receipt(nonce,'infra'),nonce,'infra','apply',[])
+
+    def test_infra_only_uses_web_proof_and_automation_shares_path(self):
+        e=self.engine
+        with patch.object(e,'ssh',side_effect=self.respond) as ssh:
+            self.assertTrue(e.retention_local(self.manifest,'apply',roles=('infra',)))
+            self.assertIn(' proof ',ssh.call_args_list[0].args[2])
+        engine=Mock();engine.retention_local.return_value=False
+        self.assertFalse(auto.retention_verified(engine,self.manifest,{}))
+        engine.retention_local.assert_called_once_with(self.manifest,'apply',{},strict=False)
+
+
 class BuildAuthTests(unittest.TestCase):
     def test_refresh_uses_only_noninteractive_timestamp_validation(self):
         engine=Mock();m={};stop=Mock()
@@ -74,6 +154,43 @@ class Tests(unittest.TestCase):
         self.assertFalse(m['activation_authorized'])
         self.assertNotIn('apply-schema',m['steps'])
         self.assertEqual(auto.route(stage.OBS),'app-hosted')
+
+    def test_publication_plan_refresh_preserves_old_plan_and_stage(self):
+        old=auto.manifest_plan(fixture())
+        new=copy.deepcopy(old)
+        rows=new['hosting_rollout']['projects'][0]['retainedReleases']
+        rows[0].update(active=False,containerPresent=False,lifecycle='reclaimed')
+        rows.append({'objectSha256':'b'*64,'sourceVersion':2,'active':True,'database':False,'containerPresent':True,'lifecycle':'running'})
+        images=old['images'];policy=auto.coordinated_policy(prior_policy(),images,shared(images))
+        cfg=app.stage_arguments(prep.REV,images['app_image'],images['runner_image'],policy=policy)
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);path=state/(prep.REV+'.automation-plan.json')
+            build.atomic_receipt(path,old)
+            stagepath=state/(prep.REV+'.coordinated-preparation.json')
+            v={'schema':1,'phase':'staged','activation_authorized':False,'identity':{'release':cfg,'source_sha256':'e'*64,'plan_sha256':act.sha(act.canonical(old))},'stage':{'pins':stage.PINS,'tool_sha256':'a'*64}}
+            build.atomic_receipt(stagepath,v)
+            auto.refresh_publication_plan(state,path,new,resume=True)
+            self.assertEqual(auto.read(path),new)
+            self.assertFalse(stagepath.exists())
+            self.assertEqual(auto.read(next(state.glob('ingress-stage-history-*/*.json'))),v)
+            self.assertEqual(auto.read(next(state.glob('*.superseded-plan-*.json'))),old)
+            auto.refresh_publication_plan(state,path,new,resume=True)
+
+    def test_publication_plan_never_refreshes_authority_or_bound_receipt(self):
+        old=auto.manifest_plan(fixture());new=copy.deepcopy(old)
+        rows=new['hosting_rollout']['projects'][0]['retainedReleases']
+        rows[0].update(active=False,containerPresent=False,lifecycle='reclaimed')
+        rows.append({'objectSha256':'b'*64,'sourceVersion':2,'active':True,'database':False,'containerPresent':True,'lifecycle':'running'})
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);path=state/(prep.REV+'.automation-plan.json')
+            build.atomic_receipt(path,old)
+            for bad in ({**new,'credit_funding_revision':'changed'},{**new,'hosting_rollout':{**new['hosting_rollout'],'currentRevision':'f'*40}}):
+                with self.assertRaises(RuntimeError):auto.refresh_publication_plan(state,path,bad,resume=True)
+            with self.assertRaises(RuntimeError):auto.refresh_publication_plan(state,path,new,resume=False)
+            bound=state/(prep.REV+'.hosted-bind.json')
+            build.atomic_receipt(bound,{'phase':'bound'})
+            with self.assertRaisesRegex(RuntimeError,'ALREADY_PREPARED'):auto.refresh_publication_plan(state,path,new,resume=True)
+            self.assertEqual(auto.read(path),old)
 
     def test_credit_funding_selection_is_explicit_and_pinned(self):
         import deploy as engine
@@ -129,6 +246,16 @@ class Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError):a.runtime_policy({**p,'hosted_renewal':{**p['hosted_renewal'],'retained_redirect_controller_pins':prep.PRE}})
         normalized=auto.preparation.application_policy(p)
         self.assertNotIn('coordinated_release',normalized)
+        self.assertTrue(p['private_authority_hosting'])
+        self.assertEqual(a.runtime_environment(p,'zoebuild-private-authority'),{
+            **a.runtime_environment(old,'zoebuild-private-authority'),**a.PRIVATE_AUTHORITY_HOSTING_ENV})
+        self.assertEqual(a.runtime_environment(normalized,'zoebuild-private-authority'),a.runtime_environment(p,'zoebuild-private-authority'))
+        self.assertNotIn('ZOEBUILD_HOSTED_FENCED_PRODUCTION',a.runtime_environment(old,'zoebuild-private-authority'))
+        fixture_row={'Config':{'Env':[k+'='+v for k,v in a.PRIVATE_AUTHORITY_HOSTING_ENV.items()]}}
+        a.verify_private_authority_hosting_peer(fixture_row)
+        with self.assertRaises(RuntimeError):a.verify_private_authority_hosting_peer({'Config':{'Env':[]}})
+        with self.assertRaises(RuntimeError):a.verify_private_authority_hosting_peer({'Config':{'Env':fixture_row['Config']['Env']+['ZOEBUILD_HOSTED_FENCED_PRODUCTION=0']}})
+
         self.assertEqual(normalized['hosted_renewal']['retained_redirect_controller_pins'],old['redirect_transition']['controller_pins'])
 
     def test_coordinated_binds_all_images_and_reuses_receipts(self):
@@ -163,6 +290,89 @@ class Tests(unittest.TestCase):
                     auto.bind_coordinated(Mock(),state,engine,stage.M,o,**{**kwargs,'shared':lambda *x:{**shared(images),'credit_product_id':'prod_fixture456'}})
                 self.assertEqual(call.call_count,4)
 
+    def test_ingress_recovery_restages_full_policy_and_only_approves_transport(self):
+        import deploy
+        o=fixture();images=o['images']
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);receipt=state/(prep.REV+'.json');build.atomic_receipt(receipt,{'fixture':True})
+            o['build_receipt_sha256']=build.sha(receipt.read_bytes())
+            engine=Mock()
+            def raw(ready):
+                data={'enrolled':True,'prepare_gate_ready':ready,'admission':{'status':'open','uncertain':not ready}}
+                return ('INGRESS_ADMISSION_STATUS='+json.dumps(data)+'\nINGRESS_PREPARE_GATE_READY='+('YES' if ready else 'NO')+'\nINGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO\n').encode()
+            engine.ingress_status_local.side_effect=[raw(False),raw(True)]
+            engine.ingress_review_marker.side_effect=deploy.ingress_review_marker
+            request={'review':'fixture'}
+            engine.ingress_review_request.return_value=request
+            def dispatch(*args,**kw):
+                self.assertTrue(kw['policy']['coordinated_release'])
+                if 'retirement' in kw:
+                    self.assertIs(kw['retirement'],request)
+                    self.assertEqual(args[3:5],(images['app_image'],images['runner_image']))
+                    return None
+                if 'static_runtime' in kw:return stage.RESULT
+                return {'pins':stage.PINS,'tool_sha256':'e'*64}
+            call=Mock(side_effect=dispatch)
+            kwargs={'discover':lambda *x:({'policy':prior_policy(),'scope':{'run_id':'1'*64}},prep.BUNDLE),
+                    'shared':lambda *x:shared(images),'dispatch':call,'recover_ingress':True}
+            with patch.object(build,'remote_head',return_value=prep.REV),patch.object(renewal,'source_profile',return_value=b'profile'),patch.object(auto.Path,'home',return_value=state):
+                result=auto.bind_coordinated(Mock(),state,engine,stage.M,o,**kwargs)
+            self.assertEqual(result['phase'],'bound')
+            self.assertEqual(call.call_count,6)
+            self.assertNotIn('retirement',call.call_args_list[0].kwargs)
+            self.assertIn('retirement',call.call_args_list[1].kwargs)
+            self.assertNotIn('retirement',call.call_args_list[2].kwargs)
+            self.assertIn('stage_pins',call.call_args_list[3].kwargs)
+            engine.ingress_review_confirm.assert_called_once()
+            self.assertEqual(engine.ingress_status_local.call_count,2)
+
+    def test_archive_only_stage_receipt_with_matching_scope(self):
+        o=fixture();images=o['images'];cfg=app.stage_arguments(o['revision'],images['app_image'],images['runner_image'],policy=auto.coordinated_policy(prior_policy(),images,shared(images)))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);path=root/'receipt.json';identity={'release':cfg,'source_sha256':'1'*64,'manifest_sha256':'2'*64}
+            stage_receipt={'schema':1,'identity':identity,'phase':'staged','activation_authorized':False,'stage':{'pins':stage.PINS,'tool_sha256':'e'*64}}
+            for bad in ({**stage_receipt,'phase':'prepared'},{**stage_receipt,'activation_authorized':True},{**stage_receipt,'identity':{**identity,'manifest_sha256':'3'*64}}):
+                build.atomic_receipt(path,bad)
+                with self.assertRaises(RuntimeError):auto.archive_ingress_stage(root,path,identity,cfg)
+                self.assertTrue(path.exists())
+            build.atomic_receipt(path,stage_receipt)
+            auto.archive_ingress_stage(root,path,{**identity,'source_sha256':'4'*64},cfg)
+            self.assertFalse(path.exists())
+            stored=list(root.glob('ingress-stage-history-*/receipt.json'))
+            self.assertEqual(len(stored),1)
+            self.assertEqual(auto.read(stored[0]),stage_receipt)
+
+    def test_coordinated_retirement_is_review_bound_and_web_only(self):
+        o=fixture();images=o['images'];cfg=app.stage_arguments(o['revision'],images['app_image'],images['runner_image'],policy=auto.coordinated_policy(prior_policy(),images,shared(images)))
+        review={'schema':1,'container_id':'a'*64,'image_id':'sha256:'+'b'*64,'restart_count':0,'incident_reference':'fixture-incident','reviewed_by':'fixture-admin','historical_outcome':'unknown','disposition':'retire-transport-only-preserve-unknown-no-replay','authority_evidence':{area:'fixture-evidence' for area in app.INGRESS_REVIEW_AREAS}}
+        req={'review':review,'stage_sha256':'c'*64,'auto_evidence':{}}
+        with patch.object(app,'validate_auto_ingress_evidence') as verify:
+            self.assertEqual(app.validate_ingress_retirement(cfg,req),review)
+            verify.assert_called_once_with(req)
+            with self.assertRaisesRegex(RuntimeError,'INGRESS_RETIREMENT_COORDINATED_SCOPE'):
+                app.validate_ingress_retirement(cfg,{k:v for k,v in req.items() if k!='auto_evidence'})
+        transport=Mock()
+        calls=[]
+        def ssh(m,role,command,tty=True):
+            calls.append((role,command,tty))
+            if command.startswith('umask'):return '/tmp/zb-update.ABCDEFGH'
+            if tty:return {'INGRESS_RETIREMENT':'PASS','INGRESS_RETIREMENT_SHA256':'d'*64}
+        transport.ssh.side_effect=ssh
+        def git(args,**kw):return cfg['release'] if args[1]=='rev-parse' else ''
+        with patch.object(app,'validate_auto_ingress_evidence'),patch('subprocess.run'),patch('subprocess.check_output',side_effect=git):
+            app.stage_local(transport,stage.M,cfg['release'],cfg['app'],cfg['runner'],policy=cfg['runtime_policy'],retirement=req)
+        self.assertTrue(calls and all(role=='web' for role,_,_ in calls))
+        transport.save_update_receipt.assert_called_once()
+        transport.retention_local.assert_not_called()
+
+    def test_ingress_recovery_fails_closed_on_closed_gate(self):
+        import deploy
+        e=Mock();e.ingress_review_marker.side_effect=deploy.ingress_review_marker
+        raw={'enrolled':True,'prepare_gate_ready':False,'admission':{'status':'closed','uncertain':True}}
+        e.ingress_status_local.return_value=('INGRESS_ADMISSION_STATUS='+json.dumps(raw)+'\nINGRESS_PREPARE_GATE_READY=NO\nINGRESS_STATUS_COLLECTED=PASS PRODUCTION_MUTATED=NO\n').encode()
+        with self.assertRaisesRegex(RuntimeError,'AUTO_INGRESS_MANUAL_REVIEW_REQUIRED'):auto.inspect_ingress_for_recovery(e,{})
+        e.ingress_review_request.assert_not_called()
+
     def test_failed_hosted_stage_resumes_without_rebuilding_or_repreparing(self):
         o=fixture();images=o['images']
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,6 +392,75 @@ class Tests(unittest.TestCase):
                 self.assertEqual(dispatch.call_count,5)
                 self.assertIn('static_runtime',dispatch.call_args_list[3].kwargs)
                 self.assertEqual(engine.retention_local.call_count,3)
+
+    def test_tool_change_after_failed_hosted_stage_reprepares_without_rebuild(self):
+        o=fixture();images=o['images']
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);receipt=state/(prep.REV+'.json');build.atomic_receipt(receipt,{'fixture':True})
+            o['build_receipt_sha256']=build.sha(receipt.read_bytes())
+            engine=Mock();old={'pins':stage.PINS,'tool_sha256':'e'*64}
+            fresh={'pins':{'web':'c'*64,'infra':'d'*64},'tool_sha256':'f'*64}
+            dispatch=Mock(side_effect=[old,old,RuntimeError('HOSTED_STAGE_DISK_HEADROOM'),fresh,fresh,stage.RESULT,fresh])
+            kwargs={'discover':lambda *x:({'policy':prior_policy(),'scope':{'run_id':'1'*64}},prep.BUNDLE),
+                    'shared':lambda *x:shared(images),'dispatch':dispatch}
+            with patch.object(build,'remote_head',return_value=prep.REV),patch.object(renewal,'source_profile',return_value=b'profile'),patch.object(auto.binding,'source_pin',return_value='a'*64) as source:
+                with self.assertRaisesRegex(RuntimeError,'HOSTED_STAGE_DISK_HEADROOM'):
+                    auto.bind_coordinated(Mock(),state,engine,stage.M,o,**kwargs)
+                path=state/(prep.REV+'.coordinated-preparation.json')
+                original=path.read_bytes()
+                source.return_value='b'*64
+                with self.assertRaisesRegex(RuntimeError,'TOOL_REFRESH_REQUIRES_PREPARATION_ONLY'):
+                    auto.bind_coordinated(Mock(),state,engine,stage.M,o,**kwargs,allow_tool_refresh=False)
+                self.assertEqual(path.read_bytes(),original)
+                value=auto.bind_coordinated(Mock(),state,engine,stage.M,o,**kwargs)
+                self.assertEqual(value['phase'],'bound')
+                self.assertFalse(value['activation_authorized'])
+                self.assertEqual(value['result'],fresh)
+                self.assertEqual(next(state.glob('tool-preparation-history-*/*.coordinated-preparation.json')).read_bytes(),original)
+                self.assertEqual(dispatch.call_count,7)
+                self.assertNotIn('stage_pins',dispatch.call_args_list[3].kwargs)
+                self.assertEqual(dispatch.call_args_list[4].kwargs['stage_pins'],fresh['pins'])
+                self.assertEqual(dispatch.call_args_list[5].kwargs['static_runtime']['prepared'],fresh['pins'])
+                self.assertEqual(build.sha(receipt.read_bytes()),o['build_receipt_sha256'])
+                for call in dispatch.call_args_list:self.assertEqual(call.args[3:5],(images['app_image'],images['runner_image']))
+                source.return_value='c'*64
+                with self.assertRaisesRegex(RuntimeError,'TOOL_REFRESH_ALREADY_BOUND'):
+                    auto.bind_coordinated(Mock(),state,engine,stage.M,o,**kwargs)
+                self.assertEqual(dispatch.call_count,7)
+
+    def test_tool_refresh_archives_hosted_stage_before_preparation(self):
+        o=fixture();images=o['images'];cfg=app.stage_arguments(o['revision'],images['app_image'],images['runner_image'],policy=auto.coordinated_policy(prior_policy(),images,shared(images)))
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp);path=state/(prep.REV+'.coordinated-preparation.json');staged=state/(prep.REV+'.coordinated-hosted-stage.json');target=state/(prep.REV+'.hosted-bind.json')
+            identity={'release':cfg,'source_sha256':'a'*64,'manifest_sha256':'b'*64,'plan_sha256':'c'*64,'prior_scope':{}}
+            result={'pins':stage.PINS,'tool_sha256':'e'*64}
+            original={'schema':1,'phase':'prepared','identity':identity,'activation_authorized':False,'stage':result,'prepared':result}
+            build.atomic_receipt(path,original)
+            request={'image':images['hosted_runtime_image'],'review':o['hosting_rollout'],'prepared':stage.PINS,'preparation_sha256':build.sha(path.read_bytes()),'build_receipt_sha256':o['build_receipt_sha256']}
+            hosted={'schema':1,'phase':'staged','identity':{'release':cfg,'request':request},'activation_authorized':False,'result':stage.RESULT}
+            build.atomic_receipt(staged,hosted)
+            newer={**identity,'source_sha256':'d'*64}
+            # No refresh for policy or manifest drift, or uncertain hosted receipt.
+            with self.assertRaisesRegex(RuntimeError,'RECEIPT_DRIFT'):
+                auto.recover_coordinated_tool_drift(state,path,staged,target,{**newer,'manifest_sha256':'f'*64},o)
+            build.atomic_receipt(staged,{**hosted,'activation_authorized':True})
+            with self.assertRaisesRegex(RuntimeError,'HOSTED_STAGE'):
+                auto.recover_coordinated_tool_drift(state,path,staged,target,newer,o)
+            build.atomic_receipt(staged,hosted)
+            rename=os.rename
+            calls=[]
+            def interrupted(src,dst):
+                calls.append(src)
+                if src==path:raise OSError('interrupted after hosted archive')
+                rename(src,dst)
+            with patch.object(auto.os,'rename',side_effect=interrupted):
+                with self.assertRaises(OSError):
+                    auto.recover_coordinated_tool_drift(state,path,staged,target,newer,o)
+            self.assertEqual(calls,[staged,path]);self.assertTrue(path.exists());self.assertFalse(staged.exists())
+            auto.recover_coordinated_tool_drift(state,path,staged,target,newer,o)
+            self.assertFalse(path.exists())
+            self.assertEqual(auto.read(next(state.glob('tool-preparation-history-*/*.coordinated-preparation.json'))),original)
+            self.assertEqual(auto.read(next(state.glob('tool-preparation-history-*/*.coordinated-hosted-stage.json'))),hosted)
 
     def test_publication_drift_reprepares_same_images_and_archives_old_intent(self):
         o=fixture();images=o['images']

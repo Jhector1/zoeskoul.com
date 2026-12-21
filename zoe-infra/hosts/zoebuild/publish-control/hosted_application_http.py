@@ -10,8 +10,11 @@ MAX_RESPONSE=12*1024*1024
 MAX_HEADERS=16384
 MAX_FRAME=2*1024*1024
 MAX_REPLY=MAX_RESPONSE*4//3+MAX_HEADERS*4+4096
-REQUEST_HEADERS=frozenset(('accept','accept-language','content-type','cookie','authorization','origin','referer','if-match','if-none-match','if-modified-since','if-unmodified-since','x-csrf-token','x-xsrf-token','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','access-control-request-method','access-control-request-headers'))
-RESPONSE_HEADERS=frozenset(('content-language','etag','last-modified','vary','www-authenticate','allow','access-control-allow-origin','access-control-allow-credentials','access-control-allow-methods','access-control-allow-headers','access-control-expose-headers','content-disposition','retry-after','set-cookie'))
+REQUEST_HEADERS=frozenset(('accept','accept-language','content-type','cookie','authorization','origin','referer','if-match','if-none-match','if-modified-since','if-unmodified-since','x-csrf-token','x-xsrf-token','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','access-control-request-method','access-control-request-headers','x-tsr-serverfn'))
+RESPONSE_HEADERS=frozenset(('content-language','etag','last-modified','vary','www-authenticate','allow','access-control-allow-origin','access-control-allow-credentials','access-control-allow-methods','access-control-allow-headers','access-control-expose-headers','content-disposition','retry-after','set-cookie','x-tss-serialized','x-tss-raw'))
+# TanStack Start RPC markers describe application serialization, not platform
+# authorization. Preserve the literal protocol values in both HTTP relays.
+RPC_MARKERS=frozenset(('x-tsr-serverfn','x-tss-serialized','x-tss-raw'))
 HOST=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.sites\.zoebuild\.test\Z')
 
 def need(ok):
@@ -58,6 +61,7 @@ def headers_ok(items,allowed,repeat_cookie=False,secure=False):
     for entry in items:
         need(isinstance(entry,list) and len(entry)==2)
         k,v=entry;need(isinstance(k,str) and k in allowed and value_ok(v));need(k not in seen or (repeat_cookie and k=='set-cookie'))
+        if k in RPC_MARKERS:need(v=='true')
         if k=='set-cookie':
             # Host-only cookies are required to prevent one project setting a sibling's session.
             attrs=[a.strip().lower() for a in v.split(';')[1:]]
@@ -257,7 +261,7 @@ WS_SECONDS=600
 WS_IDLE=60
 WS_BYTES=64*1024*1024
 WS_PROTOCOL=re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
-WS_REQUEST_HEADERS=REQUEST_HEADERS|{'sec-websocket-key','sec-websocket-version','sec-websocket-protocol'}
+WS_REQUEST_HEADERS=(REQUEST_HEADERS-{'x-tsr-serverfn'})|{'sec-websocket-key','sec-websocket-version','sec-websocket-protocol'}
 WS_REPLY_HEADERS=frozenset(('sec-websocket-accept','sec-websocket-protocol','set-cookie'))
 
 

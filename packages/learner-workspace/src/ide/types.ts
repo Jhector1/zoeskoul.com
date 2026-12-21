@@ -98,6 +98,8 @@ export type FullIDEProps = {
     servicePreset?: FullIDEServicePreset;
     services?: FullIDEServicesInput;
     initialWorkspace?: WorkspaceStateV2 | null;
+    /** Optional host-owned, acknowledged source snapshot. Never enables Runner or learner exports. */
+    getSavedProjectDownloadWorkspace?: () => WorkspaceStateV2;
     externalWorkspace?: WorkspaceStateV2 | null;
     /**
      * Optional command revision for one-shot external workspace replacement.

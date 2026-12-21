@@ -1668,13 +1668,29 @@ a {
   padding: 0 11px;
   border: 1px solid rgba(16, 185, 129, 0.35);
   border-radius: 8px;
-  background: rgb(16, 185, 129);
+  background-color: #065f46;
+  background-image: linear-gradient(#087f5b, #087f5b);
+  background-repeat: no-repeat;
+  background-size: var(--zb-publish-progress, 0%) 100%;
+  background-position: left center;
+  transition: background-size 650ms ease, background-color 180ms ease;
   color: #fff;
   font: inherit;
   font-size: 0.74rem;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.zb-project-publish-button[data-publication-state="published"] {
+  background-color: #065f46;
+}
+.zb-project-publish-button[data-publication-state="working"]:disabled,
+.zb-project-publish-button[data-publication-state="published"]:disabled {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zb-project-publish-button { transition: none; }
 }
 
 .zb-project-publish-icon {

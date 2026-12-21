@@ -207,14 +207,60 @@ class TransportOutput:
         require(not self.duplicates,'SSH_DUPLICATE_RECEIPT_MARKER');return dict(self.markers)
 
 
+# This is a connectivity probe, never a remote command or authentication
+# attempt. It is deliberately separate from the durable dispatch below.
+SSH_BANNER_RETRY_DELAYS=(0,5,10,20,30,60)
+
+def ssh_banner_ready(host,timeout=15):
+    deadline=time.monotonic()+timeout
+    try:
+        with socket.create_connection((host,22),timeout=timeout) as conn:
+            pending=b'';received=0
+            while received<4096:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:return False
+                conn.settimeout(remaining)
+                data=conn.recv(min(512,4096-received))
+                if not data:return False
+                received+=len(data);pending+=data
+                while b'\n' in pending:
+                    line,pending=pending.split(b'\n',1)
+                    if line.startswith((b'SSH-2.0-',b'SSH-1.99-')):return True
+                # Bound the total pre-identification bytes as well as each line.
+                if len(pending)>=4096:return False
+    except OSError:
+        return False
+    return False
+
+def wait_for_ssh_banner(host,role,terminal,*,probe=None,sleep=None,delays=SSH_BANNER_RETRY_DELAYS):
+    probe=ssh_banner_ready if probe is None else probe
+    sleep=time.sleep if sleep is None else sleep
+    for index,delay in enumerate(delays,1):
+        if delay:
+            terminal.write((f'SSH_CONNECTIVITY_RETRY={role} ATTEMPT={index}/{len(delays)} WAIT_SECONDS={delay}\n').encode());terminal.flush()
+            sleep(delay)
+        if probe(host):
+            if index>1:
+                terminal.write((f'SSH_CONNECTIVITY_RECOVERED={role} ATTEMPT={index}\n').encode());terminal.flush()
+            return
+    terminal.write((f'SSH_CONNECTIVITY_EXHAUSTED={role} REMOTE_COMMAND_DISPATCHED=NO\n').encode());terminal.flush()
+    raise RuntimeError('SSH_CONNECTIVITY_EXHAUSTED:'+role)
+
+
 def relay_ssh(args,role,terminal,output,mirror,timeout=SSH_COMMAND_TIMEOUT,capture=False,
-              prompt_timeout=SSH_SUDO_PROMPT_TIMEOUT,heartbeat=30):
+              prompt_timeout=SSH_SUDO_PROMPT_TIMEOUT,heartbeat=30,allow_input=True):
     import select
+    # The canonical direct Web/Infra transport uses a numeric address. Do not
+    # probe arbitrary SSH invocations or bypass the normal host-key check.
+    if args[0]=='ssh' and role in ('web','infra','web-auth','infra-auth'):
+        target=args[-2]
+        if re.fullmatch(r'deploy@[0-9.]+',target):
+            wait_for_ssh_banner(target.split('@',1)[1],role,terminal)
     # No line buffering: sudo prompts do not end in a newline. Only the actual
     # terminal receives interactive input. Do not log or read keystrokes.
     terminal.write(('\nSSH_BEGIN='+role+' (authenticate in this terminal if prompted)\n').encode());terminal.flush()
     parser=TransportOutput();captured=bytearray();last=time.monotonic();deadline=last+timeout;auth_deadline=None
-    proc=subprocess.Popen(args,stdin=terminal,stdout=subprocess.PIPE,stderr=terminal)
+    proc=subprocess.Popen(args,stdin=terminal if allow_input else subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=terminal)
     try:
         while True:
             now=time.monotonic()
@@ -278,11 +324,12 @@ def operator_auth_command(m,role,operation):
     return 'test "$(id -un)" = deploy && test "$(hostname)" = '+host+' && /usr/bin/sudo '+operation
 
 
-def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False,auth_only=False,prefix=''):
+def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False,auth_only=False,prefix='',sealed=False):
     mode='interactive' if auth_only else operator_sudo_mode()
     direct=cmd.startswith('sudo /usr/bin/python3 ')
     require(not prefix or direct and tty,'SSH_PRIVILEGED_PREFIX_SCOPE')
     require(not auth_only or tty and not capture and not prefix,'SSH_AUTH_ONLY_SCOPE')
+    require(not sealed or direct and tty and capture and not auth_only and not prefix,'SSH_SEALED_SCOPE')
     require(not (direct and mode=='auto') or tty,'SSH_AUTO_AUTH_TERMINAL_REQUIRED')
     target='deploy@'+m['HOSTS'][role][0];base=['ssh',*SSH_OPTIONS,*(['-o','BatchMode=yes'] if not tty else []),'-tt' if tty else '-nT',target]
     args=base+[prefix+operator_transport_command(cmd,mode)]
@@ -299,6 +346,10 @@ def ssh(m,role,cmd,tty=True,timeout=SSH_COMMAND_TIMEOUT,capture=False,auth_only=
                 print('OPERATOR_AUTH_READY='+role,flush=True)
             # Never retry this dispatch automatically, even if sudo expires
             # between validation and execution or SSH loses the connection.
+            if sealed and mode in ('auto','cached'):
+                # Only the separate authentication channel may read terminal input.
+                args=['ssh',*SSH_OPTIONS,'-o','BatchMode=yes','-nT',target,operator_transport_command(cmd,mode)]
+                return relay_ssh(args,role,terminal,sys.stdout.buffer,mirror,timeout,capture,allow_input=False)
             return relay_ssh(args,role,terminal,terminal if auth_only else sys.stdout.buffer,False if auth_only else mirror,timeout,capture)
     require(not capture,'SSH_CAPTURE_REQUIRES_INTERACTIVE_TERMINAL')
     print('SSH_CONNECT='+role,file=sys.stderr,flush=True)
@@ -439,7 +490,30 @@ def save_update_receipt(phase,role,cfg,tool,pin,pins=None,root=None):
 
 
 def transport_selftest():
-    from unittest.mock import patch
+    from unittest.mock import patch,MagicMock
+    events=[];messages=io.BytesIO()
+    def probe(host):
+        events.append(host)
+        return len(events)==3
+    wait_for_ssh_banner('192.0.2.2','web-auth',messages,probe=probe,sleep=lambda _:None,delays=(0,1,2))
+    assert events==['192.0.2.2']*3 and b'SSH_CONNECTIVITY_RECOVERED=web-auth ATTEMPT=3' in messages.getvalue()
+    messages=io.BytesIO()
+    try:wait_for_ssh_banner('192.0.2.2','web',messages,probe=lambda host:False,sleep=lambda _:None,delays=(0,1))
+    except RuntimeError as e:assert str(e)=='SSH_CONNECTIVITY_EXHAUSTED:web'
+    else:raise AssertionError('unavailable SSH was dispatched')
+    assert b'REMOTE_COMMAND_DISPATCHED=NO' in messages.getvalue()
+    # The banner may be fragmented; an invalid endpoint never authorizes dispatch.
+    conn=MagicMock();conn.__enter__.return_value=conn;conn.recv.side_effect=[b'notice\r\nSSH-',b'2.0-fixture\r\n']
+    with patch('socket.create_connection',return_value=conn):assert ssh_banner_ready('192.0.2.2')
+    conn.recv.side_effect=[b'HTTP/1.1 200 OK\r\n',b'']
+    with patch('socket.create_connection',return_value=conn):assert not ssh_banner_ready('192.0.2.2')
+    with patch('socket.create_connection',side_effect=TimeoutError):assert not ssh_banner_ready('192.0.2.2')
+    with patch.object(sys.modules[__name__],'wait_for_ssh_banner',side_effect=RuntimeError('SSH_CONNECTIVITY_EXHAUSTED:web')),patch('subprocess.Popen') as spawn:
+        try:relay_ssh(['ssh','-tt','deploy@192.0.2.2','fixture'],'web',io.BytesIO(),io.BytesIO(),False)
+        except RuntimeError:pass
+        else:raise AssertionError('unavailable SSH was dispatched')
+        spawn.assert_not_called()
+    print('SSH_CONNECTIVITY_RECOVERY_SELF_TEST=PASS (bounded banner retries, no remote replay)')
     p=TransportOutput();p.feed(b'[sudo] password for deploy: ');assert not p.markers and _SUDO_PROMPT.search(p.line)
     p.feed(b'\r\n'+b'X'*8000+b'\nUPDATE_PREPARE_SHA256='+b'a'*20);p.feed(b'a'*44+b'\r\nUPDATE_PREPARE_ROLE=PASS infra\r\n');assert p.pins()=={'UPDATE_PREPARE_SHA256':'a'*64,'UPDATE_PREPARE_ROLE':'infra'}
     q=TransportOutput();q.feed(b'INGRESS_RETIREMENT_SHA256='+b'f'*64+b'\r\nINGRESS_RETIREMENT=PASS\n');assert q.pins()=={'INGRESS_RETIREMENT_SHA256':'f'*64,'INGRESS_RETIREMENT':'PASS'}
@@ -451,6 +525,10 @@ def transport_selftest():
         output=io.BytesIO();cmd=[sys.executable,'-c',"import os,time;os.write(1,b'[sudo] password for deploy: ');time.sleep(.05);os.write(1,b'\\r\\nUPDATE_STAGE_SHA256='+b'b'*64+b'\\nUPDATE_STAGE_ROLE=PASS web\\n')"]
         pins=relay_ssh(cmd,'web',terminal,output,True,timeout=3)
         terminal.seek(0);shown=terminal.read();assert b'password for deploy:' in shown and b'password for deploy:' in output.getvalue() and pins['UPDATE_STAGE_SHA256']=='b'*64
+    with tempfile.TemporaryFile('w+b') as terminal:
+        terminal.write(b'old pasted data');terminal.seek(0)
+        raw=relay_ssh([sys.executable,'-c','import sys; assert sys.stdin.read()==""; print("SEALED=YES")'],'web',terminal,io.BytesIO(),False,timeout=3,capture=True,allow_input=False)
+        assert raw==b'SEALED=YES\n'
     # A fake remote authentication program reads the terminal, while the
     # output destination is a separate buffer (as in a redirected invocation).
     import pty,select,threading
@@ -1801,25 +1879,78 @@ def live_credit_confirmation_selftest():
     print('LIVE_CREDIT_CONFIRMATION_SELF_TEST=PASS (explicit activation, stage/rollback scope, no host access)')
 
 
+class RetentionReceiptError(RuntimeError):
+    pass
+
+
+def retention_receipt(raw, nonce, role, mode, expected):
+    # Bind the result to this invocation, not to a pasted historical transcript.
+    prefix=('RETENTION_RECEIPT_'+nonce+'=').encode()
+    def valid(ok):
+        if not ok:raise RetentionReceiptError('RETENTION_RECEIPT_INVALID')
+    valid(isinstance(raw,bytes))
+    values=[line[len(prefix):] for line in raw.splitlines() if line.startswith(prefix)]
+    valid(len(values)==1)
+    try:value=json.loads(values[0])
+    except (ValueError,UnicodeError) as exc:raise RetentionReceiptError('RETENTION_RECEIPT_INVALID') from exc
+    valid(isinstance(value,dict) and set(value)=={'role','mode','accepted','status'})
+    valid(value['role']==role and value['mode']==mode)
+    accepted=value['accepted']
+    valid(isinstance(accepted,list) and all(isinstance(i,str) and re.fullmatch('[a-f0-9]{64}',i) for i in accepted))
+    valid(accepted==sorted(set(accepted)))
+    valid(role=='web' or accepted==expected)
+    valid(value['status'] in (('PASS',) if mode=='proof' else ('PASS','DEFERRED')))
+    return accepted,value['status']
+
+
+RETENTION_RETRY_DELAYS=(2,5)
+
+
+def retention_host(m,role,mode,extra,accepted):
+    source=retention_source().read_text()
+    for attempt in range(len(RETENTION_RETRY_DELAYS)+1):
+        nonce=uuid.uuid4().hex
+        payload={'release':extra or {},'web_accepted':accepted,'receipt_nonce':nonce}
+        args=(role,json.dumps(m,separators=(',',':')),mode,json.dumps(payload,separators=(',',':')))
+        cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(source)+' '+' '.join(shlex.quote(x) for x in args)
+        print(f'RETENTION_PROGRESS={role}:{mode}:attempt-{attempt+1}',flush=True)
+        try:
+            raw=ssh(m,role,cmd,capture=True,sealed=True)
+            result=retention_receipt(raw,nonce,role,mode,accepted)
+            print(f'RETENTION_PROGRESS={role}:{mode}:{result[1]}',flush=True)
+            return result
+        except RetentionReceiptError:
+            reason='receipt-unconfirmed'
+        except subprocess.CalledProcessError as exc:
+            # Lock contention (75), timeout (124), or SSH transport loss (255).
+            # Never retry arbitrary remote validation or authorization failures.
+            if exc.returncode not in (75,124,255):raise
+            reason={75:'host-busy',124:'timeout',255:'transport-lost'}[exc.returncode]
+        if attempt==len(RETENTION_RETRY_DELAYS):
+            raise RetentionReceiptError('RETENTION_RETRY_EXHAUSTED:'+role+':'+reason)
+        delay=RETENTION_RETRY_DELAYS[attempt]
+        print(f'RETENTION_RECOVERY={role}:{reason}:retry-in-{delay}s REVALIDATE_LIVE_STATE=YES',flush=True)
+        # Cleanup is safe to re-enter: the host takes the deployment lock,
+        # rebuilds its plan from live inventory and revalidates before each rm.
+        time.sleep(delay)
+
+
 def retention_local(m, mode, extra=None, roles=('web','infra'), *, strict=True):
     # Web's terminal journal independently authorizes the matching Infra run.
     # Do not accept Infra's local "opened" as a complete cross-host release.
-    web_accepted=[]
+    web_accepted=[];complete=True
     for role in ('web','infra'):
         if role not in roles and not (role=='web' and 'infra' in roles):continue
-        payload={'release':extra or {},'web_accepted':web_accepted}
-        args=(role,json.dumps(m,separators=(',',':')),mode if role in roles else 'proof',json.dumps(payload,separators=(',',':')))
-        cmd='sudo /usr/bin/python3 -I -B -c '+shlex.quote(retention_source().read_text())+' '+' '.join(shlex.quote(x) for x in args)
         try:
-            raw=ssh(m,role,cmd,capture=role=='web')
-            if role=='web':
-                markers=[line.split('=',1)[1] for line in raw.decode().splitlines() if line.startswith('RETENTION_WEB_ACCEPTED_RUNS=')]
-                require(len(markers)==1,'RETENTION_WEB_ACCEPTED_RECEIPT')
-                web_accepted=json.loads(markers[0]);require(isinstance(web_accepted,list) and all(isinstance(i,str) and re.fullmatch('[a-f0-9]{64}',i) for i in web_accepted),'RETENTION_WEB_ACCEPTED_SCOPE')
+            accepted,status=retention_host(m,role,mode if role in roles else 'proof',extra,web_accepted)
+            if role=='web':web_accepted=accepted
+            complete=complete and status=='PASS'
         except (RuntimeError,OSError,ValueError,subprocess.SubprocessError) as e:
             if strict:raise
             print('IMAGE_RETENTION_DEFERRED='+role+':'+type(e).__name__,flush=True)
+            complete=False
             if role=='web':break
+    return complete
 
 
 def verify_pages_cutover_local(action,policy):
@@ -2054,7 +2185,14 @@ def ingress_review_database_local(m,expected):
 def ingress_review_request(m,cfg,stage,baseline,reviewer,d):
     import application_update as app,v1_release_plan
     root=HERE.parents[4]
-    require(app.REV.fullmatch(baseline) and not subprocess.check_output(['git','status','--porcelain'],cwd=root),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
+    require(app.REV.fullmatch(baseline),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
+    if cfg.get('runtime_policy',{}).get('coordinated_release') is True:
+        import release_build as build,release_preflight as preflight
+        commands=build.Commands(root)
+        require(commands.git('rev-parse','HEAD')==cfg['release'],'INGRESS_AUTO_REVIEW_RELEASE_DRIFT')
+        paths=commands.paths('diff','--name-only','--no-renames','-z','HEAD','--')|commands.paths('ls-files','--others','--exclude-standard','-z')
+        require(all(preflight.deployment_tooling_path(path) for path in paths),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
+    else:require(not subprocess.check_output(['git','status','--porcelain'],cwd=root),'INGRESS_AUTO_REVIEW_CLEAN_SOURCE_REQUIRED')
     subprocess.run(['git','merge-base','--is-ancestor',baseline,cfg['release']],cwd=root,check=True)
     subprocess.run(['git','merge-base','--is-ancestor',cfg['release'],'HEAD'],cwd=root,check=True)
     expected=app.git_migration_inventory(root,baseline)

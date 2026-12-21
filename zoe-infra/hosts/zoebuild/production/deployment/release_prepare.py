@@ -56,6 +56,8 @@ def application_policy(prior):
          'RELEASE_PREPARE_RETAINED_PAIRED_POLICY_REQUIRED')
     p=copy.deepcopy(prior)
     p.pop('coordinated_release',None)
+    if p.pop('rpc_transport_transition',False):
+        p['hosted_renewal']['retained_redirect_controller_pins']=a.RPC_TRANSPORT_NEXT_PINS.copy()
     # A completed redirect transition is continuity evidence, not a request
     # to replay its ACL, SSH key, database or gateway changes.
     redirect=p.pop('redirect_transition',None)

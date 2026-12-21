@@ -230,6 +230,14 @@ export default function BuildWorkspaceClient({
     }
   }, [dirty, project.buildProjectId, saveState.kind, sourceVersion]);
 
+  const getSavedProjectDownloadWorkspace = useCallback(() => {
+    if (sourceVersion < 1 || dirty || saveState.kind === "saving" || saveState.kind === "error" ||
+        replacementBlocked || hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, latestWorkspaceRef.current)) {
+      throw new Error("Save the current project revision and finish pending changes before downloading.");
+    }
+    return savedWorkspaceRef.current;
+  }, [sourceVersion, dirty, saveState.kind, replacementBlocked]);
+
   return (
     <div className="zb-code-workspace">
       <div className="zb-code-savebar">
@@ -303,6 +311,7 @@ export default function BuildWorkspaceClient({
                 projectTitle={project.title}
                 projectDescription={project.description}
                 initialWorkspace={project.workspace}
+                getSavedProjectDownloadWorkspace={getSavedProjectDownloadWorkspace}
                 externalWorkspace={mediaExplorer.externalWorkspace}
                 externalWorkspaceRevision={mediaExplorer.externalWorkspaceRevision}
                 onWorkspaceChange={mediaExplorer.onWorkspaceChange}

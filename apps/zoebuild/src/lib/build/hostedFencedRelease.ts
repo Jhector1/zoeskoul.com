@@ -155,20 +155,38 @@ export async function recoverFailedFencedRelease(client:PrismaClient,s:{ownerId:
   if(!ready){
     if(!renewDependencies||await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
     if(evidence.kind==="database"&&await checkV1Feature(s.ownerId,"database"))return false;
-    // A durable unique claim bounds expensive attestation recovery to one
-    // automatic attempt. It is separate from the canonical runtime claim.
+    // Only the database-free pre-dispatch path can retry a terminal failed
+    // renewal. Admission is idempotent for the exact immutable intent.
+    // A runtime claim, even without a receipt, always blocks redispatch.
     const claim={id:`hosted-resume:${input.operationId}`,buildProjectId:s.projectId,operation:"deploy" as const,provider:"zoebuild-hosted-publication-resume-v1",sourceVersion:t.sourceVersion};
-    if(await client.buildRun.findUnique({where:{id:claim.id},select:{id:true}}))return false;
-    try{await client.buildRun.create({data:{...claim,status:"running",startedAt:new Date(),meta:{ownerId:s.ownerId,operationId:input.operationId,objectSha256:t.objectSha256},summary:"Renew exact hosted dependency evidence"}});}catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")return false;throw e;}
+    const identity={ownerId:s.ownerId,operationId:input.operationId,objectSha256:t.objectSha256};
+    const prior=await client.buildRun.findUnique({where:{id:claim.id},select:{buildProjectId:true,operation:true,provider:true,sourceVersion:true,status:true,completedAt:true,errorCode:true,meta:true}});
+    let attempt=1;
+    if(prior){
+      if(evidence.kind!=="static"||prior.buildProjectId!==claim.buildProjectId||prior.operation!==claim.operation||prior.provider!==claim.provider||prior.sourceVersion!==claim.sourceVersion||prior.status!=="failed"||prior.errorCode!=="HOSTED_RESUME_REVIEW_REQUIRED"||!prior.completedAt)return false;
+      const m=prior.meta;
+      if(!m||typeof m!=="object"||Array.isArray(m)||m.ownerId!==identity.ownerId||m.operationId!==identity.operationId||m.objectSha256!==identity.objectSha256||Object.keys(m).some(k=>!["ownerId","operationId","objectSha256","attempt"].includes(k)))return false;
+      // Existing failed receipts from before retry support count as attempt 1.
+      const previous=m.attempt===undefined?1:m.attempt;
+      if(typeof previous!=="number"||!Number.isSafeInteger(previous)||previous<1||previous>=3)return false;
+      if(Date.now()-prior.completedAt.getTime()<(previous===1?30_000:120_000))return false;
+      if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))return false;
+      attempt=previous+1;
+      const priorMeta={...identity,...(m.attempt===undefined?{}:{attempt:previous})};
+      const claimed=await client.buildRun.updateMany({where:{...claim,status:"failed",completedAt:prior.completedAt,errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",meta:{equals:priorMeta}},data:{status:"running",startedAt:new Date(),completedAt:null,errorCode:null,meta:{...identity,attempt},summary:"Renew exact hosted dependency evidence"}});
+      if(claimed.count!==1)return false;
+    }else{
+      try{await client.buildRun.create({data:{...claim,status:"running",startedAt:new Date(),meta:{...identity,attempt},summary:"Renew exact hosted dependency evidence"}});}catch(e){if(e&&typeof e==="object"&&"code" in e&&e.code==="P2002")return false;throw e;}
+    }
     try{
       const dependencies=await renewDependencies(ref);
       if(await client.buildRun.findUnique({where:{id:`hosted-runtime:${input.operationId}`},select:{id:true}}))throw Error("FENCED_RUNTIME_ALREADY_CLAIMED");
       await admitPreparedHostedProductionRuntime(client,input,ref,bytes,scope.hostname,evidence.kind==="database");
       if(evidence.kind==="database")await dispatchOwnedHostedDatabasePrivateRuntime(client,input,ref,bytes,dependencies);
       else await dispatchPreparedHostedPrivateRuntime(client,input,ref,bytes,dependencies);
-      await client.buildRun.updateMany({where:{...claim,status:"running"},data:{status:"succeeded",completedAt:new Date(),summary:"Private runtime evidence renewed"}});
+      await client.buildRun.updateMany({where:{...claim,status:"running",meta:{equals:{...identity,attempt}}},data:{status:"succeeded",completedAt:new Date(),summary:"Private runtime evidence renewed"}});
     }catch{
-      await client.buildRun.updateMany({where:{...claim,status:"running"},data:{status:"failed",completedAt:new Date(),errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",summary:"Exact runtime continuation requires review"}});
+      await client.buildRun.updateMany({where:{...claim,status:"running",meta:{equals:{...identity,attempt}}},data:{status:"failed",completedAt:new Date(),errorCode:"HOSTED_RESUME_REVIEW_REQUIRED",summary:"Exact runtime continuation requires review"}});
       return false;
     }
   }

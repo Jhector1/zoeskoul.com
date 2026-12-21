@@ -417,6 +417,13 @@ class ProductionStreaming(unittest.TestCase):
                     while left:
                         part=self.rfile.read(min(65536,left));data.update(part);left-=len(part)
                 owner.received.append((count,data.hexdigest(),self.headers.get('Authorization'),self.headers.get('X-Zoebuild-Application-Origin')))
+                if self.path.startswith('/_serverFn/'):
+                    owner.received.append(self.headers.get('X-TSR-ServerFn'))
+                    raw=b'{"fixture":"serialized"}'
+                    self.send_response(200);self.send_header('Content-Type','application/json')
+                    self.send_header('X-TSS-Serialized','true')
+                    self.send_header('Set-Cookie','sid=fixture; Secure; HttpOnly; Path=/')
+                    self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw);return
                 self.send_response(201);self.send_header('Content-Type','text/plain');self.send_header('Set-Cookie','sid=1; Secure; Path=/');self.send_header('Content-Length','2');self.end_headers();self.wfile.write(b'ok')
             def do_GET(self):
                 if self.path in ('/','/document','/download'):
@@ -452,6 +459,16 @@ class ProductionStreaming(unittest.TestCase):
             c=self.connection();c.request('POST','/upload',body=iter([part]*33) if chunked else data,headers={'Host':'alpha.fixture.app','Origin':'https://alpha.fixture.app','Authorization':'Bearer app','Content-Type':'application/octet-stream'},encode_chunked=chunked)
             r=c.getresponse();self.assertEqual(r.status,201);self.assertEqual(r.read(),b'ok');self.assertEqual(r.getheader('Set-Cookie'),'sid=1; Secure; Path=/');c.close()
             self.assertEqual(self.received[-1],(len(data),hashlib.sha256(data).hexdigest(),'Bearer app','https://alpha.fixture.app'))
+    def test_real_node_server_function_round_trip_preserves_rpc_and_cookie(self):
+        c=self.connection();c.request('POST','/_serverFn/'+'a'*64,body=b'{}',headers={
+            'Host':'alpha.fixture.app','Origin':'https://alpha.fixture.app','X-TSR-ServerFn':'true',
+            'Content-Type':'application/json','Accept':'application/json','X-ZoeBuild-Application-Origin':'https://forged.fixture.app'})
+        r=c.getresponse();self.assertEqual(r.status,200)
+        self.assertEqual(r.getheader('X-TSS-Serialized'),'true')
+        self.assertEqual(r.getheader('Set-Cookie'),'sid=fixture; Secure; HttpOnly; Path=/')
+        self.assertEqual(json.loads(r.read()),{'fixture':'serialized'});c.close()
+        self.assertEqual(self.received[-1],'true')
+        self.assertEqual(self.received[-2][-1],'https://alpha.fixture.app')
     def test_real_document_branding_does_not_change_downloads_or_paid_documents(self):
         self.server.document_branding=lambda *_:True
         c=self.connection();c.request('GET','/document',headers={'Host':'alpha.fixture.app','Accept':'text/html','If-None-Match':'"fixture"'})

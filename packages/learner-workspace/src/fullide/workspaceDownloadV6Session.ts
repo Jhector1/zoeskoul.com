@@ -12,8 +12,9 @@ export type V6DownloadSelection =
     | Readonly<{kind:"file" | "folder";path:string}>;
 
 /**
- * Convert one authenticated Runner snapshot. Never use local browser nodes or
- * an unverified editor cache for downloads. Reject malformed data instead of
+ * Convert one authoritative source snapshot: the authenticated Runner for V6,
+ * or an explicitly host-supplied acknowledged ZoeBuild source revision. Never
+ * fall back to an unverified editor cache. Reject malformed data instead of
  * quietly omitting files or returning a partial archive.
  */
 export function prepareV6SessionDownload(

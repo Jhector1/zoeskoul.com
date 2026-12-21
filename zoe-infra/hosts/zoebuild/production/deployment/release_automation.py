@@ -81,7 +81,9 @@ def coordinated_policy(prior,images,shared,credit_funding_revision=None):
     # Availability is a reader-compatibility rollout, not a new commercial
     # approval. The host binds the flag only after testing all current,
     # candidate and immediate rollback application/Web readers.
-    p.update(coordinated_release=True,ingress_signer_image=images['signer_image'],shared_web={**shared,'capability_availability':True})
+    p.update(coordinated_release=True,private_authority_hosting=True,ingress_signer_image=images['signer_image'],shared_web={**shared,'capability_availability':True})
+    if p['hosted_renewal'].get('retained_redirect_controller_pins')==a.RPC_TRANSPORT_PRIOR_PINS:
+        p['rpc_transport_transition']=True
     return a.runtime_policy(p)
 
 
@@ -95,7 +97,151 @@ def bind_coordinated(c,state,engine,m,observed,**kwargs):
             recovery.begin(state,m,observed['revision'],exc.tool)
 
 
-def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None):
+def archive_ingress_stage(state,path,identity,cfg):
+    # No prepared, bound or authorized transaction may be replaced. Preserve
+    # the old stage-only record in a private archive instead of deleting it.
+    old=read(path)
+    need(set(old)=={'schema','identity','phase','activation_authorized','stage'} and old['schema']==1 and old['phase']=='staged' and old['activation_authorized'] is False,'AUTO_INGRESS_STAGE_NOT_REPLACEABLE')
+    prior=old['identity']
+    need(isinstance(prior,dict) and set(prior)==set(identity) and build.HEX.fullmatch(prior.get('source_sha256','')) and {k:v for k,v in prior.items() if k!='source_sha256'}=={k:v for k,v in identity.items() if k!='source_sha256'},'AUTO_INGRESS_STAGE_SCOPE_DRIFT')
+    preparation.valid_result(old['stage'],cfg,False)
+    folder=Path(tempfile.mkdtemp(prefix='ingress-stage-history-',dir=state))
+    os.rename(path,folder/path.name)
+    for q in (folder,state):
+        fd=os.open(q,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    print('AUTO_INGRESS_OLD_STAGE_RETAINED='+str(folder/path.name),flush=True)
+
+
+def recover_coordinated_tool_drift(state,prepared_path,stage_path,target,identity,observed,*,allowed=True):
+    """Discard no proof and never supersede an attempted coordinator bind.
+
+    Stage/preparation are non-activating, content-addressed remote receipts.
+    Refresh their local pointers only when the tool fingerprint is the sole
+    identity change. All old root-owned evidence remains in place.
+    """
+    if not prepared_path.exists():return
+    old=read(prepared_path)
+    prior=old.get('identity')
+    if prior==identity:return
+    need(isinstance(prior,dict),'AUTO_COORDINATED_RECEIPT_DRIFT')
+    changed=sorted(k for k in prior.keys()|identity.keys() if prior.get(k)!=identity.get(k) or (k in prior)!=(k in identity))
+    print('AUTO_COORDINATED_RECEIPT_CHANGED_FIELDS='+json.dumps(changed),flush=True)
+    need(changed==['source_sha256'] and isinstance(prior['source_sha256'],str) and build.HEX.fullmatch(prior['source_sha256']),'AUTO_COORDINATED_RECEIPT_DRIFT')
+    need(allowed,'AUTO_COORDINATED_TOOL_REFRESH_REQUIRES_PREPARATION_ONLY')
+    cfg=identity['release'];revision=observed['revision']
+    need(cfg['release']==revision and cfg['runtime_policy']['coordinated_release'] is True and not cfg.get('migration_plan') and not cfg.get('post_schema_plan'),'AUTO_COORDINATED_TOOL_REFRESH_SCOPE')
+    need(not target.exists() and not recovery.pending_path(state,revision).exists(),'AUTO_COORDINATED_TOOL_REFRESH_ALREADY_BOUND')
+    need(all(not (state/(revision+suffix)).exists() for suffix in ('.retention.json','.preparation.json','.migration-rehearsal.json','.schema-preparation.json','.redirect-coordination-preparation.json','.hosted-stage.json','.full-redirect-hosted-stage.json')),'AUTO_COORDINATED_TOOL_REFRESH_OTHER_SCOPE')
+    phase=old.get('phase')
+    keys={'schema','identity','phase','activation_authorized','stage'}|({'prepared'} if phase=='prepared' else set())
+    need(set(old)==keys and old['schema']==1 and phase in ('staged','prepared') and old['activation_authorized'] is False,'AUTO_COORDINATED_TOOL_REFRESH_NOT_UNAPPROVED')
+    preparation.valid_result(old['stage'],cfg,False)
+    pins=preparation.valid_result(old['prepared'],cfg,True)['pins'] if phase=='prepared' else None
+    paths=[prepared_path]
+    if stage_path.exists():
+        import application_update_activation as act
+        h=read(stage_path)
+        need(pins is not None and set(h)=={'schema','identity','phase','activation_authorized','result'} and h['schema']==1 and h['phase']=='staged' and h['activation_authorized'] is False,'AUTO_COORDINATED_TOOL_REFRESH_HOSTED_STAGE')
+        request={'image':observed['images']['hosted_runtime_image'],'review':observed['hosting_rollout'],'prepared':pins,'preparation_sha256':build.sha(preflight.private_read(prepared_path)),'build_receipt_sha256':observed['build_receipt_sha256']}
+        need(h['identity']=={'release':cfg,'request':request},'AUTO_COORDINATED_TOOL_REFRESH_HOSTED_SCOPE')
+        act.routine_hosted_binding_value(cfg,pins,{'schema':1,'request':request,'result':h['result']})
+        paths.insert(0,stage_path)
+    # Move the dependent receipt first. If interrupted, the old preparation
+    # still exists and can be recovered on the next invocation.
+    folder=Path(tempfile.mkdtemp(prefix='tool-preparation-history-',dir=state))
+    for path in paths:
+        os.rename(path,folder/path.name)
+        for q in (folder,state):
+            fd=os.open(q,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+    print('AUTO_COORDINATED_TOOL_REFRESH=ARCHIVED '+str(folder),flush=True)
+    print('AUTO_COORDINATED_TOOL_REFRESH=RESTAGE_AND_REPREPARE REBUILD_REQUIRED=NO ACTIVATION_AUTHORIZED=NO',flush=True)
+
+
+def refresh_publication_plan(state,path,plan,*,resume):
+    """Refresh only a static publication inventory before host binding.
+
+    The immutable build, baseline, commercial choice and deployment scope
+    must be identical. Never supersede a prepared or bound transaction here.
+    """
+    old=read(path)
+    if old==plan:return
+    changed=sorted(k for k in old.keys()|plan.keys() if old.get(k)!=plan.get(k) or (k in old)!=(k in plan))
+    print('AUTO_RELEASE_PLAN_CHANGED_FIELDS='+json.dumps(changed),flush=True)
+    need(resume and old.get('route')==plan.get('route')=='coordinated' and old.get('activation_authorized') is False and plan.get('activation_authorized') is False and changed==['hosting_rollout'],'AUTO_RELEASE_PLAN_DRIFT')
+    before,after=old['hosting_rollout'],plan['hosting_rollout']
+    need(set(before)==set(after) and {k:v for k,v in before.items() if k!='projects'}=={k:v for k,v in after.items() if k!='projects'},'AUTO_RELEASE_HOSTING_AUTHORITY_DRIFT')
+    def inventory(review):
+        result={}
+        for project in review['projects']:
+            key=project['projectId'];rows=project['retainedReleases']
+            need(key not in result and project['databaseRequired'] is False and rows and sum(r['active'] is True for r in rows)==1,'AUTO_RELEASE_PUBLICATION_SCOPE')
+            releases={}
+            for row in rows:
+                obj=row['objectSha256'];active=row['active']
+                need(build.HEX.fullmatch(obj) and obj not in releases and type(active) is bool and row['database'] is False and row['containerPresent'] is active and row['lifecycle']==('running' if active else 'reclaimed') and type(row['sourceVersion']) is int and row['sourceVersion']>0,'AUTO_RELEASE_PUBLICATION_SCOPE')
+                releases[obj]=row['sourceVersion']
+            result[key]=releases
+        return result
+    prev,now=inventory(before),inventory(after)
+    need(bool(prev) and set(prev)==set(now) and all(all(now[k].get(obj)==version for obj,version in rows.items()) for k,rows in prev.items()),'AUTO_RELEASE_PUBLICATION_SCOPE_DRIFT')
+    revision=plan['revision']
+    # No previously prepared, hosted-staged, bound, or recovery-pending
+    # receipt may be superseded. These require their own reconciliation.
+    for suffix in ('.coordinated-hosted-stage.json','.hosted-bind.json','.preparation-recovery.json','.preparation.json','.migration-rehearsal.json','.schema-preparation.json','.redirect-coordination-preparation.json','.hosted-stage.json','.full-redirect-hosted-stage.json','.retention.json'):
+        need(not (state/(revision+suffix)).exists(),'AUTO_RELEASE_PLAN_ALREADY_PREPARED')
+    prep=state/(revision+'.coordinated-preparation.json')
+    from application_update_activation import canonical
+    old_pin=build.sha(canonical(old))
+    if prep.exists():
+        v=read(prep);identity=v['identity'];cfg=identity['release'];policy=cfg['runtime_policy']
+        need(identity['plan_sha256']==old_pin and cfg['release']==revision and cfg['app']==plan['images']['app_image'] and cfg['runner']==plan['images']['runner_image'] and policy['coordinated_release'] is True and policy['ingress_signer_image']==plan['images']['signer_image'] and policy['shared_web']['image']==plan['images']['web_image'],'AUTO_RELEASE_PLAN_STAGE_SCOPE')
+        need(v['phase']=='staged' and v['activation_authorized'] is False,'AUTO_RELEASE_PLAN_ALREADY_PREPARED')
+        # Archive stage first. A crash here leaves the old plan and no active
+        # stage; a subsequent resume can safely refresh it again.
+        archive_ingress_stage(state,prep,identity,cfg)
+    history=state/(revision+'.superseded-plan-'+old_pin+'.json')
+    recovery.write_once(history,old)
+    need(read(history)==old,'AUTO_RELEASE_PLAN_ARCHIVE_DRIFT')
+    build.atomic_receipt(path,plan)
+    print('AUTO_RELEASE_PLAN_REFRESHED=PUBLICATION_INVENTORY REBUILD_REQUIRED=NO ACTIVATION_AUTHORIZED=NO',flush=True)
+
+
+def inspect_ingress_for_recovery(engine,m):
+    raw=engine.ingress_status_local(m,capture=True)
+    need(preflight.marker(raw,'INGRESS_STATUS_COLLECTED')=='PASS PRODUCTION_MUTATED=NO','AUTO_INGRESS_STATUS_UNCONFIRMED')
+    a=engine.ingress_review_marker(raw,'INGRESS_ADMISSION_STATUS')
+    ready=preflight.marker(raw,'INGRESS_PREPARE_GATE_READY')
+    need(ready in ('YES','NO') and a['prepare_gate_ready']==(ready=='YES'),'AUTO_INGRESS_STATUS_DRIFT')
+    if ready=='YES':
+        need(a['enrolled'] is True and a['admission']['status']=='open' and a['admission']['uncertain'] is False,'AUTO_INGRESS_OPEN_UNCONFIRMED')
+        return False
+    need(a['enrolled'] is True and a['admission']['status']=='open' and a['admission']['uncertain'] is True,'AUTO_INGRESS_MANUAL_REVIEW_REQUIRED')
+    return True
+
+
+def recover_coordinated_ingress(engine,m,observed,cfg,stage,dispatch,stable):
+    import getpass
+    root=Path.home()/'.local/state/zoebuild-deploy/ingress-reviews'
+    root.mkdir(parents=True,mode=0o700,exist_ok=True)
+    d=Path(tempfile.mkdtemp(prefix='review-',dir=root))
+    print('AUTO_INGRESS_STEP=REVIEW_LOCAL_WORK_AND_TRANSPORT',flush=True)
+    request=engine.ingress_review_request(m,cfg,stage['pins']['web'],observed['web_baseline']['revision'],getpass.getuser(),d)
+    # Historical external outcomes are unknown. Preserve the existing explicit
+    # transport-only approval; no prompt is needed for ordinary read-only work.
+    engine.ingress_review_confirm(request,d)
+    stable()
+    print('AUTO_INGRESS_STEP=DRAIN_AND_RETIRE_SIGNER_ONLY',flush=True)
+    dispatch(engine,m,cfg['release'],cfg['app'],cfg['runner'],policy=cfg['runtime_policy'],retirement=request)
+    stable()
+    need(not inspect_ingress_for_recovery(engine,m),'AUTO_INGRESS_POST_RETIREMENT_NOT_READY')
+    print('AUTO_INGRESS_STEP=OPEN_VERIFIED_RESTAGE',flush=True)
+
+
+def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True):
     """Five-image no-schema routine. Keep current renewal and control keys.
     Only receipt-pinned candidate images may change, under existing fencing.
     """
@@ -132,13 +278,30 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
         build.atomic_receipt(path,value);return value
     stable()
     recovery.finish(state,engine,m,revision,idem)
+    recover_coordinated_tool_drift(state,prepared_path,stage_path,target,idem,observed,allowed=allow_tool_refresh)
     with tempfile.TemporaryDirectory(prefix='zb-coordinated-') as tmp:
         archive=Path(tmp)/'hosting.tar.gz';archive.write_bytes(bundle);archive.chmod(0o600)
         previous=os.environ.get(app.RETAINED_BUNDLE_ENV)
         try:
             os.environ[app.RETAINED_BUNDLE_ENV]=str(archive)
             args=(engine,m,revision,cfg['app'],cfg['runner']);opts={'policy':policy}
+            # The old stage cannot be reused after changing the signer.
+            # Tool-only upgrades may also invalidate its source pin.
+            if recover_ingress and prepared_path.exists() and read(prepared_path)['phase']=='staged':
+                need(not stage_path.exists() and not target.exists(),'AUTO_INGRESS_ALREADY_BOUND')
+                archive_ingress_stage(state,prepared_path,idem,cfg)
             p=stored(prepared_path,idem,('staged','prepared'))
+            if recover_ingress and p is None:
+                need(not stage_path.exists() and not target.exists(),'AUTO_INGRESS_ALREADY_BOUND')
+                print('AUTO_INGRESS_STEP=CHECK_ADMISSION',flush=True)
+                if inspect_ingress_for_recovery(engine,m):
+                    print('AUTO_INGRESS_STEP=STAGE_REVIEWED_CANDIDATES',flush=True)
+                    engine.verify_pages_cutover_local('update-stage',policy)
+                    ingress_stage=preparation.valid_result(dispatch(*args,**opts),cfg,False)
+                    stable()
+                    recover_coordinated_ingress(engine,m,observed,cfg,ingress_stage,dispatch,stable)
+                    # A fresh stage below rebinds all service identities. Never
+                    # replay the previous stage after successful retirement.
             if p is None:
                 cleanup_before_stage(engine,m,cfg,images)
                 engine.verify_pages_cutover_local('update-stage',policy)
@@ -179,10 +342,11 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
             else:os.environ[app.RETAINED_BUNDLE_ENV]=previous
 
 
-def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_revision=None):
+def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_revision=None,recover_ingress=False):
     mode=route(observed);revision=observed['revision']
     need(credit_funding_revision is None or mode=='coordinated','AUTO_CREDIT_FUNDING_SCOPE')
-    if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed,credit_funding_revision=credit_funding_revision)
+    need(not recover_ingress or mode=='coordinated','AUTO_INGRESS_RECOVERY_COORDINATED_ONLY')
+    if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed,credit_funding_revision=credit_funding_revision,recover_ingress=recover_ingress,allow_tool_refresh=not authorized)
     cleanup_before_stage(engine,m,{},observed['images'])
     if mode=='app-hosted':
         preparation.prepare(c,state,engine,m,observed)
@@ -215,21 +379,9 @@ def cleanup_before_stage(engine,m,cfg,images):
 
 
 def retention_verified(engine,m,cfg):
-    # A successful SSH command is not a successful retention outcome: the
-    # remote planner may deliberately defer a protected family.
-    accepted=[];complete=True
-    for role in ('web','infra'):
-        payload={'release':cfg,'web_accepted':accepted}
-        args=(role,json.dumps(m,separators=(',',':')),'apply',json.dumps(payload,separators=(',',':')))
-        command='sudo /usr/bin/python3 -I -B -c '+shlex.quote(engine.retention_source().read_text())+' '+' '.join(shlex.quote(x) for x in args)
-        raw=engine.ssh(m,role,command,capture=True)
-        if role=='web':
-            accepted=json.loads(preflight.marker(raw,'RETENTION_WEB_ACCEPTED_RUNS'))
-            need(isinstance(accepted,list) and all(build.HEX.fullmatch(i) for i in accepted),'AUTO_RETENTION_WEB_PROOF')
-        result=preflight.marker(raw,'IMAGE_RETENTION_COMPLETE')
-        need(result in ('PASS','DEFERRED'),'AUTO_RETENTION_RESULT')
-        complete=complete and result=='PASS'
-    return complete
+    # Manual cleanup and release automation share the same recovery and
+    # proof verification path. Protected overflow is not success.
+    return engine.retention_local(m,'apply',cfg,strict=False)
 
 
 def retain_after_activation(state,engine,m,value):
@@ -306,6 +458,7 @@ def main():
     mode.add_argument('--resume',action='store_true',help='reattach to existing activation or resume preparation without authorizing writes')
     mode.add_argument('--new',action='store_true',help='build reviewed main source even when current HEAD already has an immutable receipt')
     p.add_argument('--accept-no-auto-rollback',action='store_true')
+    p.add_argument('--recover-ingress',action='store_true',help='review and recover an uncertain ingress signer before coordinated preparation; one explicit transport-only approval')
     p.add_argument('--keep-auth-during-build',action='store_true',help='authenticate once before CI and refresh existing sudo timestamps for at most two hours')
     p.add_argument('--credit-funding-revision',help='select an exact reviewed Admin top-up revision for a coordinated release')
     p.add_argument('--confirm-live-credit-funding',action='store_true',help='explicitly authorize live funding during activation')
@@ -315,6 +468,7 @@ def main():
     need(not n.confirm_live_credit_funding or n.activate,'AUTO_CREDIT_FUNDING_CONFIRMATION_SCOPE')
     need(not (n.activate and n.credit_funding_revision is not None) or n.confirm_live_credit_funding,'AUTO_CREDIT_FUNDING_CONFIRMATION_REQUIRED')
     need(not n.keep_auth_during_build or n.new or n.resume,'BUILD_OPERATOR_AUTH_REQUIRES_NEW_OR_RESUME')
+    need(not n.recover_ingress or n.new or n.resume,'AUTO_INGRESS_RECOVERY_REQUIRES_NEW_OR_RESUME')
     import deploy as engine
     root=Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip()).resolve()
     need(HERE.parents[4]==root,'AUTO_RELEASE_WRONG_REPOSITORY')
@@ -368,11 +522,11 @@ def main():
             fcntl.flock(inner,fcntl.LOCK_EX|fcntl.LOCK_NB)
             observed=preflight.review_release(c,state);plan=manifest_plan(observed,n.credit_funding_revision)
             need(observed['revision']==revision,'AUTO_RELEASE_HEAD_DRIFT')
-            if plan_path.exists():need(read(plan_path)==plan,'AUTO_RELEASE_PLAN_DRIFT')
+            if plan_path.exists():refresh_publication_plan(state,plan_path,plan,resume=n.resume)
             else:
                 need(not n.activate,'AUTO_RELEASE_PLAN_REVIEW_REQUIRED');build.atomic_receipt(plan_path,plan)
             print('RELEASE_PLAN='+json.dumps(plan,sort_keys=True),flush=True)
-            value=prepare_release(c,state,engine,m,observed,n.activate,n.credit_funding_revision)
+            value=prepare_release(c,state,engine,m,observed,n.activate,n.credit_funding_revision,recover_ingress=n.recover_ingress)
             if value is None:print('RELEASE_MIGRATION_REHEARSED=YES\nOWNER_AUTHORIZATION_REQUIRED=YES');return
             print('COORDINATOR_BOUND=YES\nRELEASE_HOSTED_BIND_RECEIPT='+str(target),flush=True)
             if n.activate:

@@ -2312,3 +2312,21 @@ retain their existing explicit recovery guards.
 Run `release --resume` to prepare/bind without authorizing activation, and
 only after a confirmed bound receipt use the explicit activation command.
 No image rebuild or migration replay is part of this recovery.
+
+### Coordinated ingress recovery during a release
+
+Use `deploy.sh release --new --recover-ingress` for a new coordinated release,
+or `release --resume --recover-ingress` for the exact built revision (retain
+the original credit-funding selection if any). This does not authorize final
+activation. It observes the live ingress gate before preparation and, only
+for an open historically uncertain signer, stages the existing full reviewed
+policy, collects the established local-ledger/transport review, and requests
+the existing transport-only approval. Retirement dispatches only to Web;
+the already-built Runner and other production components are not restarted.
+A successful verified reopen is followed by fresh coordinated staging and
+normal prepare/bind. Old stage-only receipts are archived, never overwritten;
+prepared/bound/authorized receipts and unrelated identity drift are not reset.
+A closed, unknown or unconfirmed gate, unresolved work, failed retirement,
+or uncertain transport result stops progression. No historical provider
+outcome is inferred and no external transaction is replayed. The review
+still requires the explicit operator decision documented above.

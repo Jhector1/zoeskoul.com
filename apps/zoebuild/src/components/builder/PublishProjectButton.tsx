@@ -1,6 +1,6 @@
 "use client";
 
-import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,type PublicationPhase,type PublicationRetryView} from "@/lib/build/publicationProgress";
+import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,publicationStageProgress,type PublicationPhase,type PublicationRetryView} from "@/lib/build/publicationProgress";
 import {verifiedCustomDomainUrl} from "@/lib/build/customDomainPublicLink";
 import styles from "./PublishProjectDialog.module.css";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
@@ -18,6 +18,7 @@ import {
   createContext,
   useContext,
   type ReactNode,
+  type CSSProperties,
 } from "react";
 
 export type PublishedDeploymentView =
@@ -447,14 +448,42 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
   const attemptMessage=history?publicationAttemptMessage({status:command?.status,pending:!!history.pending,supersessionAvailable:!!history.supersessionAvailable,hasActive:!!history.active}):null;
   const phase=command?.status==="running"&&command.phase&&PUBLICATION_PHASES.includes(command.phase)?command.phase:null;
   const retry=command?.retry;
+  const publishingInWorker=publishing||publicationCommandInProgress(command?.status);
+  const observedAttempt=useRef(false);
+  const [publishedFlash,setPublishedFlash]=useState(false);
+  useEffect(()=>{
+    if(publishingInWorker){
+      observedAttempt.current=true;
+      setPublishedFlash(false);
+      return;
+    }
+    if(!observedAttempt.current)return;
+    // A committed revision alone is insufficient: only a confirmed public
+    // deployment for the succeeded command completes this animation.
+    observedAttempt.current=false;
+    if(publishError||command?.status!=="succeeded"||!history?.publicHosting||
+       history.pending||history.active?.sourceVersion!==command.sourceVersion||
+       !history.active?.publicUrl)return;
+    setPublishedFlash(true);
+  },[publishingInWorker,publishError,command?.status,command?.sourceVersion,
+    history?.publicHosting,history?.pending,history?.active?.sourceVersion,history?.active?.publicUrl]);
+  useEffect(()=>{
+    if(!publishedFlash)return;
+    const timer=window.setTimeout(()=>setPublishedFlash(false),1900);
+    return ()=>window.clearTimeout(timer);
+  },[publishedFlash]);
+  const buttonState=publishingInWorker?"working":publishedFlash&&!busy?"published":"idle";
+  const buttonProgress=buttonState==="published"?100:buttonState==="working"?publicationStageProgress(phase):0;
+  const buttonStyle={"--zb-publish-progress":`${buttonProgress}%`} as CSSProperties;
+  const buttonLabel=managingInWorker||managing?"Updating…":publishingInWorker?"Publishing…":buttonState==="published"?"Published":null;
   const label=recovering?"Recover publication":history?.supersessionAvailable?"Publish latest":history?.nextPublishedVersion?`Publish v${history.nextPublishedVersion}`:"Publish";
-  const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering);
+  const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering)||publishedFlash;
   const reason=initialRevisionPending?"Save the first verified revision before publishing.":publishBlockReason;
   function close(){dialog.current?.close();}
   return <div className="zb-project-modebar-actions">
     {leadingControl}
     {siteUrl?<a className="zb-project-published-link" href={siteUrl} target="_blank" rel="noopener noreferrer" aria-label="View site" title="View site" style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:27,height:27,flex:"0 0 27px",borderRadius:7}}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.5" ry="9.5"/><path d="M2.5 12h19"/></svg></a>:null}
-    <button ref={trigger} type="button" className="zb-project-publish-button" aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}><ProjectPublishIcon className="zb-project-publish-icon" />{managingInWorker?"Updating…":busy?"Publishing…": "Publish"}</button>
+    <button ref={trigger} type="button" className="zb-project-publish-button" data-publication-state={buttonState} style={buttonStyle} aria-haspopup="dialog" onClick={()=>dialog.current?.showModal()}>{buttonState==="published"?<span aria-hidden="true">✓</span>:<ProjectPublishIcon className="zb-project-publish-icon" />}<span aria-live="polite">{buttonLabel??"Publish"}</span></button>
     <dialog ref={dialog} className={styles.dialog} aria-label="Publish project" onClose={()=>trigger.current?.focus()}>
       <header className={styles.header}><div><h2>Publish project</h2></div><button type="button" className="ui-btn-ide-ghost" aria-label="Close publishing" onClick={close}>×</button></header>
       <div className={styles.body}>
@@ -475,7 +504,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
           {command?.status==="failed"&&command.errorCode&&/^[A-Z][A-Z0-9_]{0,95}$/.test(command.errorCode)?<details className={styles.diagnostics}><summary>Technical details</summary><code>{command.errorCode}</code></details>:null}
         </section>
       </div>
-      <footer className={styles.footer}><button type="button" className="ui-btn-ide-ghost" disabled={!privateManagementAvailable||publishing||managing||checking||inProgress} onClick={()=>void refreshHistory()}>Refresh status</button><button type="button" className="zb-project-publish-button" disabled={blocked} onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}>{managingInWorker?"Updating…":busy?"Publishing…":label}</button></footer>
+      <footer className={styles.footer}><button type="button" className="ui-btn-ide-ghost" disabled={!privateManagementAvailable||publishing||managing||checking||inProgress} onClick={()=>void refreshHistory()}>Refresh status</button><button type="button" className="zb-project-publish-button" data-publication-state={buttonState} style={buttonStyle} disabled={blocked} onClick={()=>{if(blocked)return;if(recovering)void manage("recover",null);else void publish();}}>{buttonState==="published"?"✓ ":null}<span aria-live="polite">{buttonLabel??label}</span></button></footer>
     </dialog>
   </div>;
 }

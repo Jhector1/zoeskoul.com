@@ -174,3 +174,35 @@
 .dbCellEditor { max-width:360px; padding:10px; gap:6px; }
 .dbCellEditor p { margin:0; font-size:12px; }
 .dbCellEditor .dbEditValue { min-height:32px; box-sizing:border-box; padding:6px 8px; }
+
+
+/* Database overview: allocation state and environment selection are distinct. */
+.databaseOverview { min-width:0; max-width:56rem; }
+.dbAllocationCard { overflow-x:auto; border:1px solid var(--zb-border); border-radius:9px; background:var(--zb-surface); }
+.dbAllocationTable { margin:0; min-width:270px; }
+.dbAllocationTable th { font-size:11px; background:color-mix(in srgb,var(--zb-muted) 5%,var(--zb-surface)); }
+.dbAllocationTable th,.dbAllocationTable td { padding:9px 10px; }
+.dbAllocationTable tbody tr:last-child td { border-bottom:0; }
+.dbAllocationTable tbody tr[data-selected="true"] { background:color-mix(in srgb,var(--zb-accent) 11%,var(--zb-surface)); }
+.dbAllocationTable tbody tr[data-selected="true"] td:first-child { box-shadow:inset 2px 0 var(--zb-accent); font-weight:600; }
+.dbAllocationStatus { display:inline-flex; align-items:center; font-size:11px; line-height:1.4; gap:5px; }
+.dbAllocationStatus::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--zb-muted); flex:none; }
+.dbAllocationStatus[data-status="allocated"]::before { background:#22a06b; }
+.dbAllocationStatus[data-status="provisioning"]::before { background:#d97706; }
+.dbHelp { font-size:11px; line-height:1.45; color:var(--zb-muted); margin:7px 0 10px; }
+.dbEnvironmentBar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.dbEnvironmentLabel { display:flex; align-items:center; gap:9px; font-size:11px; font-weight:500; color:var(--zb-muted); flex-wrap:wrap; }
+.dbSelectWrap { position:relative; display:inline-flex; min-width:138px; }
+.dbSelectWrap::after { content:""; position:absolute; inset-inline-end:12px; top:50%; width:6px; height:6px; border-inline-end:1.5px solid var(--zb-muted); border-bottom:1.5px solid var(--zb-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none; }
+.dbEnvironmentSelect { appearance:none; min-height:32px; min-width:138px; width:100%; padding:6px 29px 6px 10px; border:1px solid var(--zb-border); border-radius:7px; background:var(--zb-surface); color:var(--zb-text); font:inherit; font-size:12px; font-weight:500; cursor:pointer; }
+.dbEnvironmentSelect:hover:not(:disabled) { border-color:var(--zb-accent); }
+.dbEnvironmentSelect:focus-visible { outline:2px solid var(--zb-accent); outline-offset:2px; }
+.dbEnvironmentSelect:disabled { cursor:default; }
+.dbMode { font-size:10px; color:var(--zb-muted); padding:4px 7px; border:1px solid var(--zb-border); border-radius:5px; }
+.dbMode[data-editing="true"] { color:#b45309; }
+:global(.dark) .dbMode[data-editing="true"] { color:#fbbf24; }
+.dbTableToolbar { margin-top:13px; padding-bottom:8px; }
+.dbBrowser .dbTableToolbar h3 { font-size:13px; font-weight:600; margin:0 0 2px; }
+.dbCaption { font-size:10px; line-height:1.4; color:var(--zb-muted); }
+.dbUnavailable { border:1px solid var(--zb-border); border-radius:7px; padding:9px 10px; font-size:12px; margin:4px 0; background:var(--zb-surface); }
+@media (pointer:coarse) { .dbEnvironmentSelect { min-height:44px; } }

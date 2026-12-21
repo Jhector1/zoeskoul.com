@@ -510,6 +510,8 @@ def routine_prepared(m,cfg,pins,role):
             need(e.get('renewal_redirect_acl_preflight')=={'before_sha256':redirect['before_sha256'],'after_sha256':redirect['after_sha256'],'production_mutated':False},'ROUTINE_REDIRECT_ACL_PREPARATION_SCOPE')
         else:
             g=e['redirect_gateway_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==e['retained_hosting']['controller'],'ROUTINE_REDIRECT_GATEWAY_PREPARATION_PROOF')
+    if cfg.get('runtime_policy',{}).get('rpc_transport_transition') and role=='infra':
+        g=e['rpc_gateway_preflight'];need(g['schema']==1 and g['kernel_selector']=='verified' and g['production_listener_mutated'] is False and g['process']['controller']==e['retained_hosting']['controller'],'RPC_TRANSPORT_GATEWAY_PREPARATION_PROOF')
     return doc
 
 
@@ -577,7 +579,7 @@ def routine_live(m,cfg,role,doc):
                 if a.renewal_handoff_settings(cfg.get('runtime_policy')):
                     import renewal_coordinator as rc
                     evidence=rc.infra_preparation(c,new,cfg)
-                    need(all(evidence.get(k)==doc['evidence'].get(k) for k in ('retained_hosting','renewal_retained_infra','gateway_transition_preflight','redirect_gateway_preflight')),'ROUTINE_GATEWAY_PREPARATION_DRIFT')
+                    need(all(evidence.get(k)==doc['evidence'].get(k) for k in ('retained_hosting','renewal_retained_infra','gateway_transition_preflight','redirect_gateway_preflight','rpc_gateway_preflight')),'ROUTINE_GATEWAY_PREPARATION_DRIFT')
                     result['renewal_mode']='retained' if doc['evidence'].get('renewal_retained_infra') else 'initial'
         need(baseline()==doc['baseline'] and all(c.file_digest(P(p))==h for p,h in hashes.items()),'ROUTINE_BASELINE_CHANGED_DURING_REVIEW')
     return result
@@ -1406,7 +1408,7 @@ def routine_renewal_endpoint(d,m,cfg,pins,role,s,doc,q,preflight=False):
         def fence():
             routine_renewal_runner_guard(c,co,admission,a,app,new,doc,preflight)
         trace=renewal.diagnostics(d,'preflight' if preflight else 'handoff')
-        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+(1795 if mode=='redirect-refresh' and not preflight else 295));server=renewal.Server(ch,q['nonce'],trace)
+        ch=renewal.Channel(sys.stdin.fileno(),sys.stdout.fileno(),time.monotonic()+(1795 if (mode=='redirect-refresh' or renewal.rpc_transition(cfg)) and not preflight else 295));server=renewal.Server(ch,q['nonce'],trace)
         with contextlib.redirect_stdout(sys.stderr):
             try:
                 fence();routine_retained_hosting(c,co,new,doc)

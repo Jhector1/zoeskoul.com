@@ -67,6 +67,7 @@ def contents():
 # never included in a normal controller archive or imported by a runtime.
 RECOVERED_MANIFEST_SHA = '7bcea012fa2874d6ae74e371f6081629f34e7e8f2a22a1709b5bb6febcee2d82'
 RECOVERED_OVERRIDES = {
+    'controller/hosted_application_http.py': 'hosted_application_http.4eb79fb2.py',
     'controller/production_gateway.py': 'production_gateway.437866a7.py',
     'controller/production_route_grants.py': 'production_route_grants.60c78100.py',
     'controller/publication_http.py': 'publication_http.19ef0265.py',
