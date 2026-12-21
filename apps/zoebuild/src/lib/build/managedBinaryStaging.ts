@@ -7,6 +7,8 @@
  * as the source compare-and-swap, or discard staged objects on failure.
  * Do not serialize the returned R2 metadata into generated application source.
  */
+import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {assertZipAvSignature} from "./quickImportAvSignature";
 import {
   planNextManagedBinaryRevision,
   validateManagedBinaryPath,
@@ -83,7 +85,7 @@ function assertImageHeader(bytes: Uint8Array, mimeType: string): void {
   if (!valid) fail("MANAGED_BINARY_SIGNATURE_INVALID");
 }
 
-function extractImageNodes(nodes: readonly NativeBinaryNode[], managedVideoIds: ReadonlySet<string>): readonly Readonly<{
+function extractImageNodes(nodes: readonly NativeBinaryNode[], managedAvIds: ReadonlySet<string>): readonly Readonly<{
   nodeId: string;
   path: string;
   bytes: Uint8Array;
@@ -101,7 +103,7 @@ function extractImageNodes(nodes: readonly NativeBinaryNode[], managedVideoIds: 
   const seenPaths = new Set<string>();
   let totalBytes = 0;
   for (const node of nodes) {
-    if (node.kind !== "file" || !node.binary || !(IMAGE_MIMES.has(node.binary.mimeType) || (node.binary.mimeType === "video/mp4" && managedVideoIds.has(node.id)))) continue;
+    if (node.kind !== "file" || !node.binary || !(IMAGE_MIMES.has(node.binary.mimeType) || (isNativeAvMime(node.binary.mimeType) && managedAvIds.has(node.id)))) continue;
     const path = validateManagedBinaryPath(fullPath(node.id,byId,new Set<string>(),cache),node.binary.mimeType);
     const folded = path.toLocaleLowerCase("en-US");
     if (seenPaths.has(folded)) return fail("MANAGED_BINARY_PATH_CONFLICT");
@@ -114,7 +116,7 @@ function extractImageNodes(nodes: readonly NativeBinaryNode[], managedVideoIds: 
     if (bytes.byteLength !== b.sizeBytes || bytes.toString("base64") !== b.data)
       return fail("MANAGED_BINARY_BASE64_INVALID");
     // MP4 is admitted only by a prior pinned binding or a verified catalog derivative.
-    if (b.mimeType !== "video/mp4") assertImageHeader(bytes,b.mimeType);
+    if (!isNativeAvMime(b.mimeType)) assertImageHeader(bytes,b.mimeType);
     totalBytes += bytes.byteLength;
     if (totalBytes > MAX_TOTAL_BYTES) return fail("MANAGED_BINARY_TOTAL_LIMIT");
     images.push({nodeId:node.id,path,bytes:Uint8Array.from(bytes),mimeType:b.mimeType});
@@ -149,6 +151,8 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
   baseVersion: number;
   nodes: readonly NativeBinaryNode[];
   verifiedVariants?: readonly VerifiedManagedVariantNode[];
+  /** Trusted ZIP ingress only; ordinary writes retain existing AV by exact digest. */
+  allowNativeAvImports?: boolean;
   upload: PrivateStagingUpload;
   /** Called immediately for every newly staged R2 object, including when a subsequent stage fails. */
   journal: (asset: ServerVerifiedBinaryAsset) => Promise<void>;
@@ -162,10 +166,11 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
     if (!asset.variant || selected.has(item.nodeId)) fail("MANAGED_BINARY_VARIANT_SELECTION_INVALID");
     selected.set(item.nodeId,asset);
   }
-  const managedVideoIds=new Set([...prior.values()].filter(b=>b.variant && b.mimeType==="video/mp4").map(b=>b.nodeId));
-  for (const [id,a] of selected) if (a.mimeType==="video/mp4") managedVideoIds.add(id);
+  const managedAvIds=new Set([...prior.values()].filter(b=>isNativeAvMime(b.mimeType)).map(b=>b.nodeId));
+  for (const [id,a] of selected) if (isNativeAvMime(a.mimeType)) managedAvIds.add(id);
+  if(input.allowNativeAvImports)for(const n of input.nodes)if(n.kind==="file"&&n.binary&&isNativeAvMime(n.binary.mimeType))managedAvIds.add(n.id);
   // Validate every eligible node and selected digest BEFORE any private upload.
-  const files=extractImageNodes(input.nodes,managedVideoIds);
+  const files=extractImageNodes(input.nodes,managedAvIds);
   const hashes=new Map<string,string>();
   const seen=new Set<string>();
   for (const file of files) {
@@ -174,13 +179,17 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
     if (chosen) {
       if (chosen.sha256!==hash || chosen.mimeType!==file.mimeType || chosen.byteLength!==file.bytes.length) fail("MANAGED_BINARY_VARIANT_BYTES_MISMATCH");
       seen.add(file.nodeId);
-    } else if (file.mimeType==="video/mp4" && (!old?.variant || old.sha256!==hash || old.mimeType!==file.mimeType || old.byteLength!==file.bytes.length)) {
-      fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
+    } else if (isNativeAvMime(file.mimeType)) {
+      const retained=old&&old.sha256===hash&&old.mimeType===file.mimeType&&old.byteLength===file.bytes.length;
+      if(!retained){
+        if(!input.allowNativeAvImports||old)fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
+        assertZipAvSignature(file.bytes,file.mimeType);
+      }
     }
   }
   // A former managed node may be removed, but cannot silently become an inline
   // unbound video or other binary when its data/type changes.
-  for (const node of input.nodes) if (prior.get(node.id)?.variant && node.kind==="file" && node.binary && !hashes.has(node.id)) fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
+  for (const node of input.nodes) if ((prior.get(node.id)?.variant || isNativeAvMime(prior.get(node.id)?.mimeType??"")) && node.kind==="file" && node.binary && !hashes.has(node.id)) fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
   if (seen.size!==selected.size) fail("MANAGED_BINARY_VARIANT_SELECTION_UNUSED");
   const nextFiles: ManagedBinaryRevisionFile[]=[];
   const newlyStored: ServerVerifiedBinaryAsset[]=[];

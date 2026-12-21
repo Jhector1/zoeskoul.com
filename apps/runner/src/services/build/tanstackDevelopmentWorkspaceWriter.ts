@@ -1,3 +1,4 @@
+import {detachedNativeAvMime} from "@zoeskoul/build-executor-contracts";
 import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -177,9 +178,8 @@ function validateChanges(
     const extension = /\.[^./]+$/.exec(entry?.path ?? "")?.[0]?.toLowerCase();
     const mimeByExtension: Record<string,string> = {".png":"image/png", ".jpg":"image/jpeg",
       ".jpeg":"image/jpeg", ".webp":"image/webp", ".avif":"image/avif"};
-    const mime = detachedInventory && extension === ".mp4" && entry.path.startsWith("public/") &&
-      !entry.path.split("/").some((part: string)=>part.startsWith(".")) ? "video/mp4" :
-      extension ? mimeByExtension[extension] : undefined;
+    const mime = (detachedInventory && typeof entry?.path==="string" ? detachedNativeAvMime(entry.path) : undefined) ??
+      (extension ? mimeByExtension[extension] : undefined);
     if (!entry || !safePath(entry.path) || allKeys.has(entry.path.toLowerCase()) ||
         entry.encoding !== "base64" || typeof entry.data !== "string" ||
         entry.data.length !== 4 * Math.ceil(entry.sizeBytes / 3) ||

@@ -1,4 +1,5 @@
 import "server-only";
+import {assertQuickSupportActor,type QuickSupportActor} from "./quickSupport";
 
 /**
  * AI4B4E2C: ZoeBuild-only durable data-layer adapter for the managed binary
@@ -82,7 +83,7 @@ function assertStrippedWorkspace(
  */
 export function createPrismaManagedBinaryPort(
   client: PrismaClient,
-  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion}> = {},
+  options: Readonly<{internalDependencyPreparation?:boolean; historicalRestoreVersion?:number;general?:boolean;allowCatalogVariants?:boolean;agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}> = {},
 ): ManagedBinaryAtomicSourcePort<WorkspaceStateV2> {
   return {
     async commitOwnedRevision(prepared) {
@@ -105,6 +106,7 @@ export function createPrismaManagedBinaryPort(
       if(options.imageReplacement && (initialPromotion||options.internalDependencyPreparation||options.historicalRestoreVersion!==undefined||!options.general||!options.allowCatalogVariants||options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion))return fail("MANAGED_REPLACEMENT_PROMOTION_INVALID");
       const workspace = assertStrippedWorkspace(prepared.snapshot, revision, prepared.sourceVersion);
       return client.$transaction(async tx => {
+        if(options.supportActor){if(options.supportActor.targetId&&options.supportActor.targetId!==scope.ownerId)throw Error("SUPPORT_ACCESS_DENIED");await assertQuickSupportActor(tx,options.supportActor);}
         if(options.agentCommit)await lockAgentCommitExecution(tx,options.agentCommit);
         if(options.imageReplacement?.execution){
           const {assertImageReplacementAdmission,assertImageReplacementExecution}=await import("./managedImageReplacementJournal");
@@ -251,14 +253,14 @@ export function createPrismaManagedBinaryPort(
           workspaceHash,
           snapshot: json(workspace),
           settings: project.codeProject.settings ?? Prisma.JsonNull,
-          note: initialPromotion ? "ZoeBuild first verified application" : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
+          note: options.supportActor ? "Admin support: "+options.supportActor.reason : initialPromotion ? "ZoeBuild first verified application" : restoreVersion !== undefined ? MANAGED_HISTORY_RESTORE_NOTE : options.internalDependencyPreparation ? MANAGED_DEPENDENCY_PREPARATION_NOTE : "ZoeBuild managed R2 source save",
           meta: json({
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
             managedBinaryRevisionDigest: digest(revision),
             ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id}}:{}),
           }),
-          createdById: scope.ownerId,
+          createdById: options.supportActor?.userId ?? scope.ownerId,
         }});
         await tx.buildManagedBinaryRevision.create({data: {
           buildProjectId: scope.buildProjectId,

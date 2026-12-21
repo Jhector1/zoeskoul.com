@@ -155,7 +155,7 @@ export async function PATCH(
       buildProjectId,
       baseVersion: Number(baseVersion),
       workspace,
-      writer: createPrismaBuildProjectSourceWriter(prisma),
+      writer: createPrismaBuildProjectSourceWriter(prisma,access.supportActor?{supportActor:access.supportActor}:{}),
       clientInstanceId:
         typeof body.clientInstanceId === "string"
           ? body.clientInstanceId

@@ -2,6 +2,7 @@ import "server-only";
 import {readZoeSavedRepairScope} from "./zoeSavedRepairScope";
 import {createCipheriv,createDecipheriv,createHmac,randomBytes} from "node:crypto";
 import {NextRequest} from "next/server";
+import {SUPPORT_COOKIE} from "@/lib/auth/supportPolicy";
 import {isOpaque,SESSION_COOKIE,sha256} from "@/lib/auth/buildHandoff";
 import {aiCreditResultKeyring,type AiCreditResultKeyring,type AiCreditResultKeyId} from "./aiCreditResultCrypto";
 import {isZoeOperationUuid} from "./aiBillingOperationIdentity";
@@ -27,7 +28,8 @@ export function bindDurableGenerationRequest(req:Request,binding:GenerationRecov
 export function forwardDurableGenerationBinding(from:Request,to:Request){const b=bindings.get(from);if(b)bindDurableGenerationRequest(to,b);}
 export function generationSessionHash(req:Request):string|null{
   const bound=bindings.get(req);if(bound)return bound.grant.sessionHash;
-  const token=new NextRequest("https://zoebuild.invalid/",{headers:{cookie:req.headers.get("cookie")??""}}).cookies.get(SESSION_COOKIE)?.value;
+  const store=new NextRequest("https://zoebuild.invalid/",{headers:{cookie:req.headers.get("cookie")??""}}).cookies;
+  const token=store.has(SUPPORT_COOKIE)?store.get(SUPPORT_COOKIE)?.value:store.get(SESSION_COOKIE)?.value;
   return isOpaque(token)?sha256(token):null;
 }
 function keys(){return aiCreditResultKeyring({v1:process.env.ZOEBUILD_AI_RESULT_KEY_V1,v2:process.env.ZOEBUILD_AI_RESULT_KEY_V2,v3:process.env.ZOEBUILD_AI_RESULT_KEY_V3,activeKeyId:process.env.ZOEBUILD_AI_RESULT_ACTIVE_KEY_ID});}

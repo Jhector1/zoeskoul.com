@@ -1,4 +1,5 @@
 import "server-only";
+import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
 
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
@@ -23,12 +24,13 @@ import {hydrateVerifiedManagedBinaryWorkspace} from "./managedBinaryWorkspace";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
 import {generalManagedProjectEligible,managedBinaryWriteLane,managedBinaryCatalogProjectEnabled,managedBinaryCatalogWritesEnabled} from "./managedBinaryPrismaPolicy";
 
+import type {QuickSupportActor} from "./quickSupport";
 import type {ZoeAgentCommitScope} from "./zoeAgentCommitOutcome";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 import type {VerifiedManagedVariantNode} from "./managedBinaryStaging";
 
 /** Trusted server constructor options, never serialized into an API request. */
-export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion}>;
+export type ManagedSourceWriterOptions = Readonly<{createRevision?:boolean; verifiedManagedVariants?:readonly VerifiedManagedVariantNode[];agentCommit?:ZoeAgentCommitScope;imageReplacement?:ManagedImageReplacementPromotion;supportActor?:QuickSupportActor}>;
 
 async function requireManagedWriteLane(client:PrismaClient,projectId:string,ownerId:string) {
   void client;
@@ -90,7 +92,7 @@ export async function saveManagedBinarySource(
   if (parsed.language !== head.codeProject.language) throw new BuildWorkspaceMutationError([
     "Workspace language cannot change during a ZoeBuild source save.",
   ]);
-  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants,...(options.agentCommit?{agentCommit:options.agentCommit}:{}),...(options.imageReplacement?{imageReplacement:options.imageReplacement}:{})});
+  const port = createPrismaManagedBinaryPort(client, {internalDependencyPreparation: trustedDependencyMode === "automatic", general,allowCatalogVariants,...(options.agentCommit?{agentCommit:options.agentCommit}:{}),...(options.imageReplacement?{imageReplacement:options.imageReplacement}:{}),...(options.supportActor?{supportActor:options.supportActor}:{})});
   const initialWorkspace=initialPromotion?await readOwnedUncommittedBuildWorkspace({client,...scope}):null;
   const existing = initialPromotion ? (initialWorkspace ? {kind:"legacy" as const,workspace:initialWorkspace} : null) : await port.readOwnedRevision({scope,sourceVersion:input.baseVersion});
   if (!existing) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
@@ -117,6 +119,7 @@ export async function saveManagedBinarySource(
   for (const node of parsed.nodes) {
     if (node.kind!=="file" || !node.binary) continue;
     const binary=node.binary;
+    if(isNativeAvMime(binary.mimeType)&&prior.has(node.id)&&!prior.get(node.id)?.variant)continue;
     if (binary.mimeType !== "image/png" && !unsupported.has(binary.mimeType)) continue;
     // Preserve the previous non-catalog MP4 admission behavior.
     if (binary.mimeType === "video/mp4" && !allowCatalogVariants) continue;

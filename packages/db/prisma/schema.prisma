@@ -3395,3 +3395,30 @@ model PlatformProductCheckoutReservation {
 
   @@id([userId, product, livemode])
 }
+
+/// Distinct administrator-delegated ZoeBuild session, never a platform login.
+model ZoeBuildSupportSession {
+  ticketHash String @id
+  sessionHash String? @unique
+  actorId String
+  targetId String
+  actorEpoch String @db.Uuid
+  targetEpoch String @db.Uuid
+  reason String @db.VarChar(160)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  revokedAt DateTime?
+  @@index([actorId])
+  @@index([targetId])
+}
+
+model ZoeBuildSupportAudit {
+  id String @id
+  ticketHash String
+  actorId String
+  targetId String
+  action String @db.VarChar(240)
+  createdAt DateTime @default(now())
+  @@index([actorId, createdAt])
+  @@index([targetId, createdAt])
+}

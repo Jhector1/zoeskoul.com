@@ -1,3 +1,4 @@
+import {BuilderCustomerSupport} from "./BuilderCustomerSupport";
 import { AdminLink } from "@/app/navigation";
 import { adminApplications } from "@/app/adminApplicationNavigation";
 import type { AdminHealthScope } from "@/app/adminRoutes";
@@ -37,11 +38,12 @@ export function AdminApplicationsPage() {
   );
 }
 
-export function ZoeBuildOverview() {
+export function ZoeBuildOverview({apiOrigin}:{apiOrigin:string}) {
   return (
     <div className="page-stack">
       <PageHeader eyebrow="Applications / ZoeBuild" title="ZoeBuild"
         description="Manage website-building infrastructure and application readiness." />
+      <BuilderCustomerSupport apiOrigin={apiOrigin}/>
       <Panel title="Health Center" description="Preview, Runner, HMR, verification and media readiness.">
         <div className="list-stack">
           <AdminLink className="button button-primary" href="/zoebuild/health">Open Health Center</AdminLink>

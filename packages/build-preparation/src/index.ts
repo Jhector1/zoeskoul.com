@@ -296,7 +296,7 @@ function workspaceBuildFiles(
     }
     // Never materialize image data as an empty text file. Legacy binary data
     // must be promoted to the verified managed form first.
-    if (/\.(?:png|jpe?g|webp|avif)$/i.test(path)) {
+    if (/\.(?:png|jpe?g|webp|avif|mp4|webm|mp3|m4a|wav|ogg|oga|aac|flac)$/i.test(path)) {
       throw new BuildPreparationError("BUILD_PREPARATION_INVALID", "Unhydrated image in trusted source.");
     }
     const content = (node as WorkspaceNode & { content?: unknown }).content;

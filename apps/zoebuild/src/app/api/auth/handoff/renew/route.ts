@@ -1,3 +1,4 @@
+import {readSupportContext,supportCookie} from "@/lib/auth/supportSession";
 import { NextResponse, type NextRequest } from "next/server";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { SESSION_COOKIE, SESSION_SECONDS, renewBuilderSession } from "@/lib/auth/buildHandoff";
@@ -10,6 +11,10 @@ const headers = { "Cache-Control": "private, no-store" };
 export async function POST(request: NextRequest) {
   if (!enforceSameOriginPost(request))
     return NextResponse.json({ ok: false, code: "SESSION_FORBIDDEN" }, { status: 403, headers });
+  if((await supportCookie(request))!==undefined){
+    try{const context=await readSupportContext(request);return context?NextResponse.json(context.session,{headers}):NextResponse.json({ok:false,code:"SESSION_EXPIRED"},{status:401,headers});}
+    catch{return NextResponse.json({ok:false,code:"SESSION_AUTHORITY_UNAVAILABLE"},{status:503,headers});}
+  }
   const result = await renewBuilderSession(request.cookies.get(SESSION_COOKIE)?.value);
   if (result.kind === "unavailable")
     return NextResponse.json({ ok: false, code: "SESSION_AUTHORITY_UNAVAILABLE" }, { status: 503, headers });

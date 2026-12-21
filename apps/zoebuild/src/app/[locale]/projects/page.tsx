@@ -1,3 +1,4 @@
+import {supportCookie} from "@/lib/auth/supportSession";
 import { buildZoeBuildWebAuthenticateUrl } from "@/lib/webAuthHandoff";
 import Link from "next/link";
 import { cookies } from "next/headers";
@@ -5,6 +6,7 @@ import { SESSION_COOKIE } from "@/lib/auth/buildHandoff";
 import { redirect } from "next/navigation";
 
 import {loadOrActivateV1FreeAccount} from "@/lib/billing/v1FreeChatPresentation";
+import QuickZipImport from "@/components/builder/QuickZipImport";
 import CreateBuildProjectClient from "@/components/builder/CreateBuildProjectClient";
 import { ProjectCards } from "@/components/builder/ProjectCards";
 import styles from "./ProjectsPage.module.css";
@@ -28,6 +30,7 @@ export default async function ZoeBuildProjectsPage({
   const access = await loadCurrentBuildAccessSnapshot();
 
   if (!access.userId) {
+    if((await supportCookie())!==undefined)return <main style={{padding:24}}>Support session expired or unavailable. Exit to Admin to start a new session.</main>;
     // An existing but unverifiable builder session must not trigger endless
     // automatic sign-in retries. The user can explicitly retry from a public page.
     if ((await cookies()).has(SESSION_COOKIE)) {
@@ -59,7 +62,10 @@ export default async function ZoeBuildProjectsPage({
           </h1>
         </div>
 
-        <CreateBuildProjectClient />
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <QuickZipImport locale={locale}/>
+          <CreateBuildProjectClient />
+        </div>
       </div>
 
       {pendingDeletions.length>0 ? (

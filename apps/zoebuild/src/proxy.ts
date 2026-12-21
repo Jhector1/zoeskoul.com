@@ -1,3 +1,4 @@
+import {SUPPORT_COOKIE,SUPPORT_PATH_HEADER,SUPPORT_METHOD_HEADER,supportRouteAllowed} from "@/lib/auth/supportPolicy";
 import {NextRequest,NextResponse} from "next/server";
 import {zoeDevBuildMutationBlocked} from "@/lib/build/zoeDevAdmission";
 import {assertNativePreviewIngressHeaders,isNativePreviewEditorIngress,isNativePreviewPrivateAuthority,
@@ -20,7 +21,12 @@ export function proxy(request:NextRequest){
     if(zoeDevBuildMutationBlocked(request.method,request.nextUrl.pathname))
       return NextResponse.json({ok:false,code:"BUILD_DEV_INFRA_NOT_READY",message:"Development infrastructure is being verified. Retry after readiness."},{status:503,headers:{"Cache-Control":"no-store","Retry-After":"10"}});
     const config=tryResolveNativePreviewOriginConfig();
-    const response=NextResponse.next();
+    const support=request.cookies.has(SUPPORT_COOKIE);
+    if(support&&!supportRouteAllowed(request.method,request.nextUrl.pathname))return NextResponse.json({ok:false,code:"SUPPORT_SCOPE_DENIED",message:"This action is not available in a customer support session."},{status:403,headers:{"Cache-Control":"no-store"}});
+    const forwarded=new Headers(request.headers);
+    forwarded.delete(SUPPORT_PATH_HEADER);forwarded.delete(SUPPORT_METHOD_HEADER);
+    if(support){forwarded.set(SUPPORT_PATH_HEADER,request.nextUrl.pathname);forwarded.set(SUPPORT_METHOD_HEADER,request.method);}
+    const response=NextResponse.next({request:{headers:forwarded}});
     response.headers.set("Referrer-Policy","strict-origin-when-cross-origin");
     response.headers.set("Content-Security-Policy",`${config?`frame-src 'self' https://*.${config.previewDomain}`:"frame-src 'none'"}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'`);
     return response;

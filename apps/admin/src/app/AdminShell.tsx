@@ -150,7 +150,7 @@ export function AdminShell(props: {
       </div>
 
       <main className="admin-main">
-        {route.kind === "zoebuild" ? <ZoeBuildOverview /> : null}
+        {route.kind === "zoebuild" ? <ZoeBuildOverview apiOrigin={props.apiOrigin} /> : null}
         {route.kind === "zoebuild-billing" ? <BuilderBillingPlansPage apiOrigin={props.apiOrigin} /> : null}
         {route.kind === "zoebuild-capabilities" ? <AdminCapabilitiesPage apiOrigin={props.apiOrigin} /> : null}
         {route.kind === "health" ? <AdminHealthPage key={route.scope} scope={route.scope} apiOrigin={props.apiOrigin} /> : null}

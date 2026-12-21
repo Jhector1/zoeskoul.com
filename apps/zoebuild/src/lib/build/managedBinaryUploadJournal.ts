@@ -1,4 +1,5 @@
 import "server-only";
+import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
 /**
  * AI4B4E2C: private R2 ingress that writes a durable, owner-scoped upload
  * intent BEFORE issuing PUT. This is not a browser route or public gallery.
@@ -42,6 +43,7 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
   store: BuildMediaPrivateObjectStore;
   /** Real binary decoders from trusted server callers, never browser options. */
   inspectPng: (bytes: Uint8Array) => Promise<Readonly<{mimeType: string}>>;
+  inspectAv?: (bytes: Uint8Array, mimeType: string) => Promise<Readonly<{mimeType: string}>>;
   inspectRaster?: (bytes: Uint8Array, mimeType: string) => Promise<Readonly<{mimeType: string}>>;
 }>): Readonly<{
   upload: PrivateStagingUpload;
@@ -67,14 +69,15 @@ export function createDurableManagedBinaryUploader(input: Readonly<{
   const upload: PrivateStagingUpload = async request => {
     // Non-PNG ingress requires the explicit trusted scoped raster decoder.
     const raster = isManagedNativeRasterMime(request.mimeType) && input.inspectRaster;
-    if ((request.mimeType !== "image/png" && !raster) || !(request.bytes instanceof Uint8Array) ||
+    const av=isNativeAvMime(request.mimeType)&&input.inspectAv;
+    if ((request.mimeType !== "image/png" && !raster && !av) || !(request.bytes instanceof Uint8Array) ||
         !request.bytes.byteLength || request.bytes.byteLength > MAX_BYTES) {
       return fail("MANAGED_UPLOAD_UNSUPPORTED_OR_OVERSIZE");
     }
     validateManagedBinaryPath(request.path, request.mimeType);
     const bytes = Uint8Array.from(request.bytes);
-    assertBuildMediaImageSignature(bytes, request.mimeType);
-    const inspected = raster ? await raster(bytes,request.mimeType) : await input.inspectPng(bytes);
+    if(!av)assertBuildMediaImageSignature(bytes, request.mimeType);
+    const inspected = av ? await av(bytes,request.mimeType) : raster ? await raster(bytes,request.mimeType) : await input.inspectPng(bytes);
     if (inspected.mimeType !== request.mimeType) return fail("MANAGED_UPLOAD_DECODE_MISMATCH");
     const sha = await sha256(bytes);
     const assetId = `asset_${crypto.randomUUID().replaceAll("-", "")}`;

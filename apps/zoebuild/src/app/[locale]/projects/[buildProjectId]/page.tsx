@@ -1,3 +1,4 @@
+import {supportCookie} from "@/lib/auth/supportSession";
 import {initialHomepageAttemptScope,readOwnedInitialBuildGeneration} from "@/lib/build/initialBuildGenerationAuthority";
 import {isZoeOperationUuid} from "@/lib/build/aiBillingOperationIdentity";
 import { buildZoeBuildWebAuthenticateUrl } from "@/lib/webAuthHandoff";
@@ -52,6 +53,7 @@ export default async function ZoeBuildWorkspacePage({
     await loadCurrentBuildAccessSnapshot();
 
   if (!access.userId) {
+    if((await supportCookie())!==undefined)return <main style={{padding:24}}>Support session expired or unavailable. Exit to Admin to start a new session.</main>;
     const callbackUrl =
       `/${locale}/projects/${encodeURIComponent(buildProjectId)}${requestedOperation?`?initialGeneration=${encodeURIComponent(requestedOperation)}`:""}`;
 

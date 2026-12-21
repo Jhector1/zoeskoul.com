@@ -9,6 +9,7 @@
  * bindings directly to generated application source or browser clients.
  */
 
+import {detachedNativeAvMime,isNativeAvMime} from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {parseZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
 
@@ -64,7 +65,7 @@ const SUPPORTED_MIME_BY_EXT: Readonly<Record<string, string>> = {
   jpeg: "image/jpeg",
   webp: "image/webp",
   avif: "image/avif",
-  mp4: "video/mp4",
+  mp4: "video/mp4",webm:"video/webm",mp3:"audio/mpeg",m4a:"audio/mp4",wav:"audio/wav",ogg:"audio/ogg",oga:"audio/ogg",aac:"audio/aac",flac:"audio/flac",
 };
 const DENIED_SEGMENTS = new Set([".git", ".ssh", ".env", "node_modules"]);
 
@@ -98,7 +99,7 @@ export function validateManagedBinaryPath(path: string, mimeType: string): strin
     return fail("MANAGED_BINARY_PATH_INVALID");
   }
   const ext = segments.at(-1)!.split(".").at(-1)!.toLowerCase();
-  if (SUPPORTED_MIME_BY_EXT[ext] !== mimeType) {
+  if (SUPPORTED_MIME_BY_EXT[ext] !== mimeType || (isNativeAvMime(mimeType)&&detachedNativeAvMime(path)!==mimeType)) {
     return fail("MANAGED_BINARY_MIME_PATH_MISMATCH");
   }
   return path;
@@ -141,7 +142,7 @@ export function validateServerVerifiedBinaryAsset(
     }
     return {...asset,variant:{sourceAssetId:v.sourceAssetId,sourceSha256:v.sourceSha256,profileId:v.profileId}};
   }
-  if (asset.mimeType === "video/mp4" || asset.assetId.startsWith("variant_")) return fail("MANAGED_BINARY_METADATA_INVALID");
+  if (asset.assetId.startsWith("variant_")) return fail("MANAGED_BINARY_METADATA_INVALID");
   const expectedKey = `project-media/${trusted.ownerId}/${trusted.buildProjectId}/${asset.assetId}/${asset.sha256}`;
   if (asset.objectKey !== expectedKey) {
     fail("MANAGED_BINARY_OBJECT_KEY_MISMATCH");

@@ -62,6 +62,9 @@ async function websiteServicePost(path: string, payload: object, timeoutMs = 450
     body: JSON.stringify(payload), cache: "no-store", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
   });
 }
+export function websiteSupportPost(payload:object):Promise<Response>{
+  return websiteServicePost("/api/auth/build-handoff/support",payload,15000);
+}
 export async function exchangeHandoff(ticket: string, state: string, sessionToken: string): Promise<boolean> {
   const response = await websiteServicePost("/api/auth/build-handoff/exchange", {
     ticket, state, sessionHash: sha256(sessionToken),

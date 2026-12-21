@@ -116,7 +116,14 @@ export function publishedStaticContentType(
       return "audio/wav";
 
     case "ogg":
+    case "oga":
       return "audio/ogg";
+    case "m4a":
+      return "audio/mp4";
+    case "aac":
+      return "audio/aac";
+    case "flac":
+      return "audio/flac";
 
     case "txt":
     default:

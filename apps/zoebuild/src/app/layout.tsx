@@ -1,3 +1,4 @@
+import {readSupportContext,supportCookie} from "@/lib/auth/supportSession";
 import type {
   Metadata,
 } from "next";
@@ -61,6 +62,8 @@ export default async function RootLayout({
     zoebuildOrigin,
   } = resolveZoeBuildOrigins();
 
+  const supportPresent=(await supportCookie())!==undefined;
+  const support=supportPresent?await readSupportContext().catch(()=>null):null;
   return (
     <html
       lang={initialPreferences.locale}
@@ -78,6 +81,10 @@ export default async function RootLayout({
             initialPreferences
           }
         >
+          {supportPresent&&<div role="status" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"8px 16px",background:"#fef3c7",color:"#78350f"}}>
+            <span>{support?"Admin support · "+(support.session.user.email??support.targetId)+" · 30-minute maximum":"Support session expired or unavailable"}</span>
+            <form action="/api/auth/support/exit" method="POST"><button type="submit">Exit to Admin</button></form>
+          </div>}
           <ZoeBuildHeader
             websiteOrigin={websiteOrigin}
             zoebuildOrigin={zoebuildOrigin}

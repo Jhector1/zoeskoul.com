@@ -1,4 +1,5 @@
 import "server-only";
+import {assertQuickSupportActor} from "./quickSupport";
 import {managedBinaryWriteLane} from "./managedBinaryPrismaPolicy";
 import {assertAgentCommitScope,lockAgentCommitExecution,recordAgentCommitOutcome} from "./zoeAgentCommitOutcome";
 import type {ManagedSourceWriterOptions} from "./managedBinarySourceWriter";
@@ -52,6 +53,7 @@ export function createPrismaBuildProjectSourceWriter(
         throw new BuildSourceInputError("Managed catalog selection cannot fall back to inline source storage.");
       }
       return client.$transaction(async (tx) => {
+        if(options.supportActor){if(options.supportActor.targetId&&options.supportActor.targetId!==input.ownerId)throw Error("SUPPORT_ACCESS_DENIED");await assertQuickSupportActor(tx,options.supportActor);}
         const userId = input.ownerId.trim();
         const buildProjectId = input.buildProjectId.trim();
         if (!userId || !buildProjectId) return null;
@@ -146,8 +148,8 @@ export function createPrismaBuildProjectSourceWriter(
               scopeKey: buildProject.codeProject.scopeKey,
             },
             createRevision: options.createRevision ?? true,
-            revisionNote: "ZoeBuild source save",
-            createdById: userId,
+            revisionNote: options.supportActor ? "Admin support: "+options.supportActor.reason : "ZoeBuild source save",
+            createdById: options.supportActor?.userId ?? userId,
             baseVersion: input.baseVersion,
             clientInstanceId: input.clientInstanceId ?? null,
             clientDraftUpdatedAt: input.clientDraftUpdatedAt ?? null,

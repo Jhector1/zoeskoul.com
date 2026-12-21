@@ -32,11 +32,26 @@ export const BUILD_EXECUTOR_LIMITS = {
 export type BuildExecutorTextFile = Readonly<{ path: string; content: string }>;
 /** Hydrated binary bytes. The legacy JSON parser still admits only images;
  * detached native media uses a separate, bounded metadata envelope. */
+export const NATIVE_AV_MIME_BY_EXTENSION = {
+  ".mp4":"video/mp4", ".webm":"video/webm", ".mp3":"audio/mpeg",
+  ".m4a":"audio/mp4", ".wav":"audio/wav", ".ogg":"audio/ogg", ".oga":"audio/ogg",
+  ".aac":"audio/aac", ".flac":"audio/flac",
+} as const;
+export type NativeAvMime = (typeof NATIVE_AV_MIME_BY_EXTENSION)[keyof typeof NATIVE_AV_MIME_BY_EXTENSION];
+export function isNativeAvMime(mime:string):mime is NativeAvMime {
+  return (Object.values(NATIVE_AV_MIME_BY_EXTENSION) as readonly string[]).includes(mime);
+}
+/** Native AV is served only as non-hidden public assets, never executable source. */
+export function detachedNativeAvMime(path:string):NativeAvMime|undefined {
+  const ext=/\.[^./]+$/.exec(path)?.[0]?.toLowerCase();
+  if(!ext||!path.startsWith("public/")||path.split("/").some(part=>part.startsWith(".")))return undefined;
+  return Object.hasOwn(NATIVE_AV_MIME_BY_EXTENSION,ext)?NATIVE_AV_MIME_BY_EXTENSION[ext as keyof typeof NATIVE_AV_MIME_BY_EXTENSION]:undefined;
+}
 export type BuildExecutorBinaryFile = Readonly<{
   path: string;
   encoding: "base64";
   data: string;
-  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/avif" | "video/mp4";
+  mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/avif" | NativeAvMime;
   sizeBytes: number;
   checksum: string;
 }>;
@@ -448,7 +463,7 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
   let textBytes = 0;
   for (const file of base.files) {
     addPath(file.path);
-    if (/\.(?:png|jpe?g|webp|avif|mp4)$/i.test(file.path))
+    if (/\.(?:png|jpe?g|webp|avif|mp4|webm|mp3|m4a|wav|ogg|oga|aac|flac)$/i.test(file.path))
       throw new BuildExecutorContractError("Unhydrated detached media source.");
     textBytes += utf8ByteLength(file.content);
   }
@@ -460,9 +475,7 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
     const path = safeRelativePath(item.path);
     addPath(path);
     const ext = /\.[^./]+$/.exec(path)?.[0]?.toLowerCase();
-    const mime = ext === ".mp4" && path.startsWith("public/") &&
-      !path.split("/").some(part => part.startsWith(".")) ? "video/mp4" :
-      ext ? IMAGE_MIME_BY_EXTENSION[ext] : undefined;
+    const mime = detachedNativeAvMime(path) ?? (ext ? IMAGE_MIME_BY_EXTENSION[ext] : undefined);
     if (!mime || item.mimeType !== mime || typeof item.checksum !== "string" ||
         !/^sha256:[a-f0-9]{64}$/.test(item.checksum) || !Number.isSafeInteger(item.sizeBytes) ||
         Number(item.sizeBytes) < 1 || Number(item.sizeBytes) > DETACHED_TANSTACK_BINARY_LIMITS.fileBytes)

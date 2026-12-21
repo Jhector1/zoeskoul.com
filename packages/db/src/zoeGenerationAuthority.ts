@@ -35,7 +35,7 @@ export async function registerGenerationAuthority(client:PrismaClient,input:{use
  * Natural browser-session expiry does not affect it. */
 export async function readGenerationAuthority(client:Pick<PrismaClient,"$queryRaw">,input:{userId:string;sessionHash:string}):Promise<GenerationAuthorityState>{
   if(!validUser(input.userId)||!hashPattern.test(input.sessionHash))return "revoked";
-  const rows=await client.$queryRaw<{userId:string;active:boolean}[]>`SELECT a."userId", (a."revokedAt" IS NULL AND a.epoch=e.epoch) AS active FROM "ZoeBuildGenerationSessionAuthority" a JOIN "ZoeBuildGenerationAccountAuthority" e ON e."userId"=a."userId" WHERE a."sessionHash"=${input.sessionHash}`;
+  const rows=await client.$queryRaw<{userId:string;active:boolean}[]>`SELECT a."userId", (a."revokedAt" IS NULL AND a.epoch=e.epoch AND (s."ticketHash" IS NULL OR (s."revokedAt" IS NULL AND s."expiresAt">(clock_timestamp() AT TIME ZONE 'UTC') AND s."targetId"=a."userId" AND s."targetEpoch"=e.epoch AND s."actorEpoch"=ae.epoch AND 'admin'::"UserRole"=ANY(actor.roles) AND NOT ('admin'::"UserRole"=ANY(target.roles))))) AS active FROM "ZoeBuildGenerationSessionAuthority" a JOIN "ZoeBuildGenerationAccountAuthority" e ON e."userId"=a."userId" LEFT JOIN "ZoeBuildSupportSession" s ON s."sessionHash"=a."sessionHash" LEFT JOIN "ZoeBuildGenerationAccountAuthority" ae ON ae."userId"=s."actorId" LEFT JOIN "User" actor ON actor.id=s."actorId" LEFT JOIN "User" target ON target.id=s."targetId" WHERE a."sessionHash"=${input.sessionHash}`;
   if(rows.length===0)return "missing";
   if(rows.length!==1||rows[0]?.userId!==input.userId||rows[0]?.active!==true)return "revoked";
   return "active";

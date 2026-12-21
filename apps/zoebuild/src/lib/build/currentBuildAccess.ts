@@ -1,5 +1,7 @@
 import "server-only";
 
+import {readSupportContext,supportCookie} from "@/lib/auth/supportSession";
+import type {QuickSupportActor} from "./quickSupport";
 import { cookies } from "next/headers";
 import type { BuildAccessSnapshot } from "@zoeskoul/build-application";
 import { durableGenerationBinding } from "./zoeDurableGenerationGrant";
@@ -12,7 +14,7 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 export async function loadCurrentBuildAccessSnapshot(
   request?: Request,
   options?: Readonly<{ requireAuthority?: boolean }>,
-): Promise<BuildAccessSnapshot> {
+): Promise<BuildAccessSnapshot & {supportActor?:QuickSupportActor}> {
   const bound=request&&durableGenerationBinding(request);
   if(bound){
     await bound.ownership.check();
@@ -22,6 +24,11 @@ export async function loadCurrentBuildAccessSnapshot(
     const access=await loadBuildAccessSnapshot(bound.scope.userId);
     if((access.entitlements.length===0)!==(bound.grant.funding==="free_generation"))return loadBuildAccessSnapshot("");
     return access;
+  }
+  if((await supportCookie(request))!==undefined){
+    const context=await readSupportContext(request);
+    if(!context)return loadBuildAccessSnapshot("");
+    return {...await loadBuildAccessSnapshot(context.targetId),supportActor:{userId:context.actorId,reason:context.reason,sessionHash:context.sessionHash,targetId:context.targetId}};
   }
   const cookieHeader = request?.headers.get("cookie");
   let token: string | undefined;

@@ -90,7 +90,7 @@ function safeKey(key: string, pattern: RegExp): string {
 type R2Options = Readonly<{fetchImpl?: typeof fetch; now?: () => Date; timeoutMs?: number}>;
 
 export function createCloudflareR2PrivateObjectStore(rawConfig: BuildMediaR2Configuration, options: R2Options = {}): BuildMediaPrivateObjectStore {
-  return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, new Set([...IMAGE_MIME, "video/mp4", ...PROJECT_FILE_MIMES])).store;
+  return createPrivateStore(rawConfig, options, KEY, IMAGE_BYTES_LIMIT, new Set([...IMAGE_MIME, "video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/aac", "audio/flac", ...PROJECT_FILE_MIMES])).store;
 }
 
 /** Read-only retained-media reconciliation. No listing, PUT or DELETE is
