@@ -1,9 +1,10 @@
+import {PUBLICATION_RUNTIME_AUTHORITY_HTTP_MS,PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import {parseCandidateCommerceReply,CANDIDATE_COMMERCE_MAX_IMAGE,type CandidateCommerceScope,type CandidateCommerceFrame,type CandidateCommerceReply} from "@zoeskoul/build-executor-contracts";
 import type {BrowserFailureObservation} from "@zoeskoul/build-executor-contracts";
 import { parseDetachedTanstackBuildRequest, splitDetachedTanstackBuildRequest, type ProductionBuildJobRequestV1 } from "@zoeskoul/build-executor-contracts";
 import { resolveDetachedTanstackBuildSource, isResolvedDetachedTanstackSource } from "./tanstackDetachedMedia.js";
 
-type AuthorityOptions = Readonly<{endpoint?: string; secret?: string; fetchImpl?: typeof fetch}>;
+type AuthorityOptions = Readonly<{endpoint?: string; secret?: string; fetchImpl?: typeof fetch;publicationRuntime?:true}>;
 
 function authorityConnection(actorKey: string, options: AuthorityOptions) {
   const endpoint = options.endpoint ?? process.env.ZOEBUILD_PREVIEW_AUTHORITY_URL;
@@ -122,6 +123,7 @@ export class DatabaseRuntimeAuthorizationDenied extends Error {
 async function requestPrivateDatabaseAuthority(actorKey:string, input:DatabaseRuntimeRequest|DatabaseRuntimeRebindRequest|DatabaseVerificationRequest|DatabaseDevelopmentMigrationRequest, operation:"databaseRuntime"|"databaseVerification"|"databaseDevelopmentMigration", options:AuthorityOptions) {
   const connection=authorityConnection(actorKey,options);
   const runtimeResolution=operation==="databaseVerification"&&input.action==="runtime-resolve";
+  const publicationAuthorization=options.publicationRuntime===true&&operation==="databaseVerification"&&input.action==="runtime-authorize";
   const started=performance.now();
   let signal:AbortSignal|undefined;
   try {
@@ -134,6 +136,7 @@ async function requestPrivateDatabaseAuthority(actorKey:string, input:DatabaseRu
     // on timeout: the original authority operation may still have committed.
     const timeoutMs=verificationCompletion?120_000:
       runtimeResolution?45_000:
+      publicationAuthorization?PUBLICATION_RUNTIME_AUTHORITY_HTTP_MS:
       (operation==="databaseDevelopmentMigration"&&(input.action==="trusted-apply"||input.action==="admit"))?15*60_000:
       (input.action==="authorize"||input.action==="runtime-authorize"||input.action==="runtime-debug-authorize")?1500:
       (input.action==="runtime-complete"||input.action==="runtime-reject"||input.action==="runtime-relay-failure"||input.action==="runtime-debug-close"||(operation==="databaseDevelopmentMigration"&&input.action==="complete"))?45_000:10_000;
@@ -151,6 +154,8 @@ async function requestPrivateDatabaseAuthority(actorKey:string, input:DatabaseRu
     return value;
   }catch(error){
     if(runtimeResolution)console.info("[ZOE-DB-RUNTIME-RESOLVE]",{outcome:signal?.aborted?"timeout":"unconfirmed",elapsedMs:Math.round(performance.now()-started)});
+    if(publicationAuthorization&&"attemptId" in input)console.info("[ZOE-DB-PUBLICATION-AUTHORIZATION]",{attemptId:input.attemptId,outcome:signal?.aborted?"timeout":"unconfirmed",elapsedMs:Math.round(performance.now()-started)});
+    if(options.publicationRuntime===true&&(publicationAuthorization||runtimeResolution)&&signal?.aborted)throw new PublicationRuntimeAuthorityTimeout();
     if(error instanceof DatabaseRuntimeAuthorizationDenied)throw error;
     throw Error(operation==="databaseRuntime"?"APP_DATABASE_RUNTIME_AUTHORITY_UNAVAILABLE":operation==="databaseDevelopmentMigration"?"APP_DATABASE_DEVELOPMENT_MIGRATION_AUTHORITY_DENIED":"APP_DATABASE_VERIFICATION_AUTHORITY_DENIED");
   }

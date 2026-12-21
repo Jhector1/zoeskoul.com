@@ -8,6 +8,7 @@ import {confirmBuilderBillingIdentity} from "./billingCheckoutReservation";
 import {
   approvedZoeBuildSandboxCreditPacks,
   creditFundingIsLive,
+  ZoeBuildAiCreditFundingError,
   type CreditFundingMode,
 } from "./zoeBuildAiCreditStripeFunding";
 import {
@@ -121,6 +122,7 @@ const deps: ZoeBuildCustomCheckoutDeps = {
       url:session.url,metadata:session.metadata};
   },
   async createSession(input, idempotencyKey) {
+    if(process.env.ZOEBUILD_AI_CREDIT_FUNDING_MODE==="live"&&!(await activeCreditPacks("live")).some(pack=>pack.priceId===input.priceId))throw new ZoeBuildAiCreditFundingError("AI_CREDIT_FUNDING_DISABLED");
     const session = await getStripe().checkout.sessions.create({
       mode: input.mode,
       customer: input.customer,

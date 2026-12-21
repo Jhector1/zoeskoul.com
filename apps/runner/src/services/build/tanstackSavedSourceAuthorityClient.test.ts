@@ -1,3 +1,4 @@
+import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import { createHash } from "node:crypto";
 import { splitDetachedTanstackBuildRequest } from "@zoeskoul/build-executor-contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -176,6 +177,21 @@ describe("Verification runtime resolution transport",()=>{
    expect(fetchImpl).toHaveBeenCalledTimes(3);
   }finally{timeout.mockRestore();log.mockRestore();}
  });
+ it("extends only the publication runtime poll transport and never changes the wire request",async()=>{
+  const timeout=vi.spyOn(AbortSignal,"timeout");
+  const fetchImpl=vi.fn(async(_url:unknown,_init:RequestInit)=>Response.json({ok:true}));
+  const options={endpoint,secret,fetchImpl:fetchImpl as typeof fetch,publicationRuntime:true as const};
+  try{
+   const request={...scope,action:"runtime-authorize" as const,bindingFingerprint:"b".repeat(64)};
+   await requestStandaloneDatabaseVerificationAuthority(actor,request,options);
+   expect(timeout).toHaveBeenLastCalledWith(8000);
+   expect(JSON.parse(String(fetchImpl.mock.calls[0]![1].body))).toEqual({databaseVerification:{...request,actorKey:actor}});
+   await requestStandaloneDatabaseVerificationAuthority(actor,request,{endpoint,secret,fetchImpl:fetchImpl as typeof fetch});
+   expect(timeout).toHaveBeenLastCalledWith(1500);
+   await requestStandaloneDatabaseVerificationAuthority(actor,{...request,action:"authorize"},options);
+   expect(timeout).toHaveBeenLastCalledWith(1500);
+  }finally{timeout.mockRestore();}
+ });
  it("fails closed on timeout without repeating a possibly committed claim or logging private data",async()=>{
   const controller=new AbortController();
   const timeout=vi.spyOn(AbortSignal,"timeout").mockReturnValue(controller.signal);
@@ -187,4 +203,16 @@ describe("Verification runtime resolution transport",()=>{
    expect(log).toHaveBeenCalledExactlyOnceWith("[ZOE-DB-RUNTIME-RESOLVE]",{outcome:"timeout",elapsedMs:expect.any(Number)});
   }finally{timeout.mockRestore();log.mockRestore();}
  });
+});
+
+it("classifies only trusted publication deadline aborts, not denials, as automatic retry candidates",async()=>{
+ const scope={projectId:"build-1",sourceVersion:8,attemptId:"12345678-1234-4234-8234-123456789abc",snapshotSha256:"a".repeat(64)};
+ const input={...scope,action:"runtime-authorize" as const,bindingFingerprint:"b".repeat(64)};
+ const controller=new AbortController(),timeout=vi.spyOn(AbortSignal,"timeout").mockReturnValue(controller.signal);
+ const network=vi.fn(async()=>{controller.abort();throw Error("deadline");});
+ try{
+  await expect(requestStandaloneDatabaseVerificationAuthority(actor,input,{endpoint,secret,fetchImpl:network as typeof fetch,publicationRuntime:true})).rejects.toBeInstanceOf(PublicationRuntimeAuthorityTimeout);
+  expect(network).toHaveBeenCalledOnce();
+ }finally{timeout.mockRestore();}
+ await expect(requestStandaloneDatabaseVerificationAuthority(actor,input,{endpoint,secret,fetchImpl:async()=>Response.json({ok:false},{status:409}),publicationRuntime:true})).rejects.not.toBeInstanceOf(PublicationRuntimeAuthorityTimeout);
 });

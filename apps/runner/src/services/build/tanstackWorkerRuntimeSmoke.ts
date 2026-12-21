@@ -1,3 +1,4 @@
+import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import {isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
 import type {StandaloneBrowserRequest,StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
 import type {StandalonePrivateApiEvidence,StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
@@ -75,7 +76,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   let privateFailure:"runtime-stage-failed"|"runtime-binding-failed"|"runtime-attach-failed"|"runtime-container-create-failed"|"browser-rejected"|"browser-mutation-unverified"|"browser-unavailable"|"runtime-lease-revoked"="runtime-stage-failed";
   const privateOutcome=(outcome:"browser-passed"|"failed"|"passed")=>{
     if(!input.databaseRuntime)return;
-    console.info("[ZOE-DB-RUNTIME-OUTCOME]",{runId:input.runId,outcome,stage,
+    console.info("[ZOE-DB-RUNTIME-OUTCOME]",{runId:input.runId,attemptId:input.databaseRuntime.scope.attemptId,outcome,stage,
       ...(outcome==="failed"?{reason:privateFailure,
         ...(isTanstackWorkerBrowserDiagnostic(browserDiagnostic)?{browserDiagnostic}:{}),
         ...(functionalFailure?{failedStep:functionalFailure.failedStep}:{}),
@@ -108,6 +109,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   }catch(error){
     if(input.databaseRuntime){privateOutcome("failed");recordStage(stage);}
     if(binding)await binding.close();
+    if(error instanceof PublicationRuntimeAuthorityTimeout)throw error;
     if(input.databaseRuntime)return failed();
     throw error;
   }

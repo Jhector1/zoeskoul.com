@@ -1,9 +1,9 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-const m=vi.hoisted(()=>({admin:vi.fn(),auth:vi.fn(),query:vi.fn(),read:vi.fn(),publish:vi.fn(),discover:vi.fn(),review:vi.fn(),saveReview:vi.fn(),confirmReview:vi.fn()}));
+const m=vi.hoisted(()=>({admin:vi.fn(),auth:vi.fn(),query:vi.fn(),read:vi.fn(),publish:vi.fn(),discover:vi.fn(),review:vi.fn(),saveReview:vi.fn(),confirmReview:vi.fn(),sales:vi.fn(),publishSales:vi.fn()}));
 vi.mock("@/lib/admin/requireAdmin",()=>({requireAdmin:m.admin}));
 vi.mock("@/lib/auth",()=>({auth:m.auth}));
 vi.mock("@/lib/prisma",()=>({prisma:{$queryRaw:m.query}}));
-vi.mock("@/lib/billing/zoeBuildAiCreditCatalog.server",()=>({readCreditCatalogRevision:m.read,publishCreditCatalog:m.publish,liveCreditProviderConfigured:()=>true,discoverCreditOfferOptions:m.discover,creditReviewStatus:m.review,publishCreditReview:m.saveReview,confirmCreditReview:m.confirmReview}));
+vi.mock("@/lib/billing/zoeBuildAiCreditCatalog.server",()=>({readCreditCatalogRevision:m.read,publishCreditCatalog:m.publish,liveCreditProviderConfigured:()=>true,discoverCreditOfferOptions:m.discover,creditReviewStatus:m.review,publishCreditReview:m.saveReview,confirmCreditReview:m.confirmReview,creditSalesStatus:m.sales,publishCreditSales:m.publishSales}));
 import {ZOEBUILD_OWNER_APPROVED_COMMERCIAL_TARGET as target} from "@zoeskoul/platform-server/ai-credits/math";
 import {REUSABLE_CREDIT_REVIEW_FIELDS} from "@/lib/billing/zoeBuildAiCreditReviewPolicy";
 import {GET,POST} from "./route";
@@ -13,11 +13,20 @@ const reviewDraft={fixedFeeUsdNano:"300000000",feeRateBps:400,maximumAmountUsdMi
 const reviewBody={action:"review",expectedRevisionId:null,confirmed:true,draft:reviewDraft};
 const req=(payload:unknown=body,method="POST",origin="http://localhost:3001")=>new Request("http://localhost:3000/api/admin/builder-credit-topups",{method,headers:{Origin:origin,"Content-Type":"application/json"},...(method==="POST"?{body:JSON.stringify(payload)}:{})});
 describe("live credit catalog publication identity",()=>{
- beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID","7710090622432636966");m.admin.mockResolvedValue(null);m.auth.mockResolvedValue({user:{id:"actual-admin"}});m.query.mockResolvedValue([{ok:true}]);m.read.mockResolvedValue(null);m.review.mockResolvedValue({revision:null,ready:false});m.publish.mockResolvedValue({id:"r1",configuration});m.saveReview.mockResolvedValue({id:"review-revision",configuration:reviewDraft});});
+ beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID","7710090622432636966");m.admin.mockResolvedValue(null);m.auth.mockResolvedValue({user:{id:"actual-admin"}});m.query.mockResolvedValue([{ok:true}]);m.read.mockResolvedValue(null);m.review.mockResolvedValue({revision:null,ready:false});m.sales.mockResolvedValue({revision:null,infrastructureReady:true,enabled:false});m.publish.mockResolvedValue({id:"r1",configuration});m.saveReview.mockResolvedValue({id:"review-revision",configuration:reviewDraft});});
  afterEach(()=>vi.unstubAllEnvs());
  it("shows verified publication readiness and refuses unknown database identity",async()=>{expect(await (await GET(req(null,"GET"))).json()).toMatchObject({publicationAllowed:true,review:{ready:false}});m.query.mockResolvedValue([{ok:false}]);expect(await (await GET(req(null,"GET"))).json()).toMatchObject({publicationAllowed:false});expect((await POST(req())).status).toBe(403);expect(m.publish).not.toHaveBeenCalled();});
  it("denies missing identity before Stripe or catalog publication",async()=>{vi.stubEnv("ZOEBUILD_APP_DB_PLATFORM_SYSTEM_ID",undefined);expect((await POST(req())).status).toBe(403);expect(m.query).not.toHaveBeenCalled();expect(m.publish).not.toHaveBeenCalled();});
  it("preserves Admin and origin authorization",async()=>{expect((await POST(req(body,"POST","https://untrusted.invalid"))).status).toBe(403);m.admin.mockResolvedValue(new Response(null,{status:403}));expect((await POST(req())).status).toBe(403);expect((await POST(req(reviewBody))).status).toBe(403);});
+ it("requires explicit authenticated sales confirmation and exact catalog binding",async()=>{
+   const sales={action:"set-sales",expectedRevisionId:null,expectedCatalogRevisionId:"catalog-id",enabled:true,confirmed:true};
+   expect((await POST(req({...sales,confirmed:false}))).status).toBe(400);
+   expect((await POST(req({...sales,expectedCatalogRevisionId:null}))).status).toBe(400);
+   expect((await POST(req({...sales,actorId:"spoof"}))).status).toBe(400);
+   expect(m.publishSales).not.toHaveBeenCalled();
+   expect((await POST(req(sales))).status).toBe(200);
+   expect(m.publishSales).toHaveBeenCalledWith({actorId:"actual-admin",expectedRevisionId:null,expectedCatalogRevisionId:"catalog-id",enabled:true});
+ });
  it("publishes only after proof and uses authenticated actor",async()=>{expect((await POST(req())).status).toBe(200);expect(m.publish).toHaveBeenCalledWith({expectedRevisionId:null,expectedReviewRevisionId:null,actorId:"actual-admin",offers:[]});});
  it("requires explicit review confirmation and authenticates the review publisher",async()=>{expect((await POST(req({...reviewBody,confirmed:false}))).status).toBe(400);expect(m.saveReview).not.toHaveBeenCalled();expect((await POST(req(reviewBody))).status).toBe(200);expect(m.saveReview).toHaveBeenCalledWith({expectedRevisionId:null,actorId:"actual-admin",draft:reviewDraft});});
  it("confirms fee terms with the authenticated actor and rejects caller evidence, identity or missing confirmation",async()=>{

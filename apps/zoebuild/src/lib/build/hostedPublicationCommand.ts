@@ -1,5 +1,5 @@
 import "server-only";
-import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase} from "./publicationProgress";
+import {publicationPhaseSummary,readPublicationPhase,type PublicationPhase,parsePublicationRetry,schedulePublicationRetry,PUBLICATION_RETRY_PENDING_SUMMARY,PUBLICATION_RETRY_DELAYS_MS,type PublicationRetry,type PublicationRetryView} from "./publicationProgress";
 import {createHash,randomUUID} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
 import {createRegisteredProductionBuildJob} from "@zoeskoul/build-preparation";
@@ -25,7 +25,7 @@ const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const SHA=/^[a-f0-9]{64}$/;
 const hash=(v:string|Uint8Array)=>createHash("sha256").update(v).digest("hex");
 type Scope=Readonly<{ownerId:string;projectId:string}>;
-type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string;expectedGeneration:string;supersedes?:string};
+type Meta=Scope & {kind:typeof PROVIDER;sourceVersion:number;snapshotSha256:string;operationId:string;expectedGeneration:string;supersedes?:string;automaticRetry?:PublicationRetry};
 type Row={id:string;buildProjectId:string;provider:string|null;operation:string;sourceVersion:number|null;status:"queued"|"running"|"succeeded"|"failed"|"canceled";meta:unknown;errorCode:string|null;summary?:string|null};
 type CommandReader=Pick<PrismaClient,"buildRun">;
 function need(v:unknown):asserts v{if(!v)throw Error("HOSTED_PUBLICATION_COMMAND_DENIED");}
@@ -35,9 +35,15 @@ function decode(s:Scope,row:Row):Meta{
  const m=row.meta as Partial<Meta>|null;
  need(row.id===commandId(s)&&row.buildProjectId===s.projectId&&row.provider===PROVIDER&&row.operation==="deploy"&&m&&m.kind===PROVIDER&&m.ownerId===s.ownerId&&m.projectId===s.projectId&&typeof m.sourceVersion==="number"&&Number.isSafeInteger(m.sourceVersion)&&m.sourceVersion>0&&row.sourceVersion===m.sourceVersion&&typeof m.snapshotSha256==="string"&&SHA.test(m.snapshotSha256)&&typeof m.operationId==="string"&&ID.test(m.operationId)&&typeof m.expectedGeneration==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(m.expectedGeneration)&&BigInt(m.expectedGeneration)<9223372036854775807n);
  need(m.supersedes===undefined||typeof m.supersedes==="string"&&ID.test(m.supersedes)&&m.supersedes!==m.operationId&&m.expectedGeneration==="0");
- return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId,expectedGeneration:m.expectedGeneration,...(m.supersedes?{supersedes:m.supersedes}:{})};
+ const retry=m.automaticRetry===undefined?undefined:parsePublicationRetry(m.automaticRetry);need(m.automaticRetry===undefined||retry);
+ return {kind:PROVIDER,...s,sourceVersion:m.sourceVersion,snapshotSha256:m.snapshotSha256,operationId:m.operationId,expectedGeneration:m.expectedGeneration,...(m.supersedes?{supersedes:m.supersedes}:{}),...(retry?{automaticRetry:retry}:{})};
 }
-function view(s:Scope,row:Row){const m=decode(s,row);return {id:row.id,sourceVersion:m.sourceVersion,status:row.status,errorCode:row.errorCode,phase:row.status==="running"?readPublicationPhase(row.summary):null};}
+function view(s:Scope,row:Row){
+ const m=decode(s,row),r=m.automaticRetry;
+ const pending=row.status==="failed"&&row.summary===PUBLICATION_RETRY_PENDING_SUMMARY&&r?.notBeforeMs!==undefined;
+ const retry:PublicationRetryView|null=pending?{attempt:r!.count+1,maxAttempts:PUBLICATION_RETRY_DELAYS_MS.length,state:"reconciling",notBeforeMs:r!.notBeforeMs}:r?.count&&["queued","running"].includes(row.status)?{attempt:r.count,maxAttempts:PUBLICATION_RETRY_DELAYS_MS.length,state:"retrying"}:row.status==="failed"&&r?.count===PUBLICATION_RETRY_DELAYS_MS.length&&retryablePublicationBuild(row.errorCode??"")?{attempt:r.count,maxAttempts:PUBLICATION_RETRY_DELAYS_MS.length,state:"exhausted"}:null;
+ return {id:row.id,sourceVersion:m.sourceVersion,status:pending?"running" as const:row.status,errorCode:pending?null:row.errorCode,phase:row.status==="running"?readPublicationPhase(row.summary):null,...(retry?{retry}:{})};
+}
 export async function readHostedPublicationCommand(client:CommandReader,s:Scope){
  const row=await client.buildRun.findFirst({where:commandWhere(s)});return row?view(s,row):null;
 }
@@ -83,12 +89,19 @@ function buildFailureCode(error:unknown){
   }
  }
  if(error&&typeof error==="object"&&"code" in error){
-  const code=["BUILD_COMPILATION_REJECTED","BUILD_DEPENDENCY_INSTALL_FAILED","BUILD_RUNNER_STEP_TIMEOUT","RUNNER_VERIFICATION_IDENTITY_CONFLICT","RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED","PREVIEW_MAINTENANCE","RUNNER_RECOVERY_BUSY","RUNNER_RECOVERY_UNCONFIRMED"].find(c=>c===error.code);
+  const code=["APP_DATABASE_PUBLICATION_AUTHORITY_TIMEOUT","BUILD_COMPILATION_REJECTED","BUILD_DEPENDENCY_INSTALL_FAILED","BUILD_RUNNER_STEP_TIMEOUT","RUNNER_VERIFICATION_IDENTITY_CONFLICT","RUNNER_VERIFICATION_INFRASTRUCTURE_FAILED","PREVIEW_MAINTENANCE","RUNNER_RECOVERY_BUSY","RUNNER_RECOVERY_UNCONFIRMED"].find(c=>c===error.code);
   if(code)return buildPrefix+code;
  }
  if(error&&typeof error==="object"&&"status" in error&&error.status===429)return buildPrefix+"RUNNER_RATE_LIMITED";
  return buildPrefix+"UNCONFIRMED";
 }
+const publicationRetryableCodes=new Set([
+ buildPrefix+"APP_DATABASE_PUBLICATION_AUTHORITY_TIMEOUT",
+ buildPrefix+"BUILD_RUNNER_STEP_TIMEOUT",
+ buildPrefix+"INSTALL_TIMEOUT",buildPrefix+"BUILD_TIMEOUT",
+ buildPrefix+"INSTALL_REGISTRY_NETWORK",buildPrefix+"BUILD_REGISTRY_NETWORK",
+]);
+function retryablePublicationBuild(code:string){return publicationRetryableCodes.has(code);}
 function verifiedExecution(response:unknown){
  if(!response||typeof response!=="object"||!("ok" in response)||response.ok!==true||!("result" in response))throw new PublicationBuildEvidenceError("RECEIPT_INVALID");
  const result=response.result;
@@ -143,7 +156,8 @@ export function readActiveHostedPublicationVerification(client:PrismaClient,inpu
 
 /** Only one publication command per project. The serializable transaction
  * and unique command ID arbitrate concurrent HTTP requests. No provider work
- * is done here, no browser-supplied source and no automatic replay of failures. */
+ * is done here and no browser-supplied source is accepted. The worker may
+ * schedule a new attempt only after a classified transient failure is reconciled. */
 export async function enqueueHostedPublication(client:PrismaClient,s:Scope){
  need(selected(s)&&!await checkV1Feature(s.ownerId,"publish"));
  need(await client.buildProject.findFirst({where:{id:s.projectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:s.ownerId,archivedAt:null}},select:{id:true}}));
@@ -202,6 +216,7 @@ export async function advanceHostedPublication(client:PrismaClient){
  const where={provider:PROVIDER,operation:"deploy" as const,buildProject:project};
  // A stalled first publication must not block the next customer's queued work.
  const row=await client.buildRun.findFirst({where:{...where,status:"queued",completedAt:null},include,orderBy:[{createdAt:"asc"},{id:"asc"}]})
+  ??await client.buildRun.findFirst({where:{...where,status:{in:["failed"]},summary:PUBLICATION_RETRY_PENDING_SUMMARY,updatedAt:{lt:new Date(Date.now()-2000)}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]})
   ??await client.buildRun.findFirst({where:{...where,status:{in:["failed"]},updatedAt:{lt:new Date(Date.now()-30_000)}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]})
   ??await client.buildRun.findFirst({where:{...where,status:{in:["running"]}},include,orderBy:[{updatedAt:"asc"},{id:"asc"}]});
  if(!row)return;
@@ -215,9 +230,22 @@ export async function advanceHostedPublication(client:PrismaClient){
   const committed=await client.buildHostedPublicationOperation.findFirst({where:{id:operationId,buildProjectId:s.projectId,requestedByOwnerId:s.ownerId,action:"publish",expectedGeneration,targetSourceVersion:sourceVersion,completedAt:{not:null},activationToken:{not:null}},select:{id:true}});
   const exact={...commandWhere(s),sourceVersion,status:row.status,meta:{equals:meta}};
   let recovered=!!committed;
+  const retry=meta.automaticRetry;
+  const retryPending=row.status==="failed"&&row.summary===PUBLICATION_RETRY_PENDING_SUMMARY&&retry?.notBeforeMs!==undefined&&retry.deadlineMs!==undefined;
+  const {automaticRetry:_retry,...baseMeta}=meta;
+  const stoppedMeta:Meta=retry?.count?{...baseMeta,automaticRetry:{count:retry.count}}:baseMeta;
+  const stopRetry=async()=>{await client.buildRun.updateMany({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY},data:{summary:"Publication retry stopped; retained for reconciliation",meta:stoppedMeta}});};
+  if(!recovered&&retryPending){
+   // Rotate rather than block the queue while a previous attempt is fenced.
+   const probe=await client.buildRun.updateMany({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY,updatedAt:{lt:new Date(Date.now()-2000)}},data:{updatedAt:new Date()}});
+   if(probe.count!==1)return;
+   if(Date.now()>=retry!.deadlineMs!){await stopRetry();return;}
+   // A provider operation (including an unconfirmed one) is never replaced.
+   if(await client.buildHostedPublicationOperation.findFirst({where:{id:operationId},select:{id:true}})){await stopRetry();return;}
+  }
   if(!recovered&&(row.status==="failed"||readPublicationPhase(row.summary)==="PRODUCTION_BUILD")){
    // Preserve failed probe rotation even when allocation cleanup is blocked.
-   if(row.status==="failed"){
+   if(row.status==="failed"&&!retryPending){
     const probe=await client.buildRun.updateMany({where:{...exact,updatedAt:{lt:new Date(Date.now()-30_000)}},data:{updatedAt:new Date()}});
     if(probe.count!==1)return;
    }
@@ -235,7 +263,34 @@ export async function advanceHostedPublication(client:PrismaClient){
     return authorized();
    };
    const {reconcileExpiredHostedPublicationDatabase}=await import("./hostedPublicationDatabaseRecovery");
-   if(await reconcileExpiredHostedPublicationDatabase(client,{...s,attemptId:operationId,sourceVersion,snapshotSha256:meta.snapshotSha256},meta.expectedGeneration,{seal,authorized}))return;
+   if(await reconcileExpiredHostedPublicationDatabase(client,{...s,attemptId:operationId,sourceVersion,snapshotSha256:meta.snapshotSha256},meta.expectedGeneration,{seal,authorized,...(row.status==="failed"?{terminalAlreadyFailed:true as const}:{})}))return;
+  }
+  if(!recovered&&retryPending){
+   if(Date.now()<retry!.notBeforeMs!)return;
+   // Exact prior isolated allocation must be retired and the Runner must
+   // independently prove it has no surviving execution. Never replay DDL.
+   if(await hasUnresolvedHostedPublicationAllocation(client,s.projectId))return;
+   const {confirmRunnerQuiescent}=await import("./standaloneSyntheticBrowserDebug");
+   if(!await confirmRunnerQuiescent({...s,sourceVersion,attemptId:operationId,snapshotSha256:meta.snapshotSha256}))return;
+   let saved:Awaited<ReturnType<typeof savedRequest>>;
+   try{saved=await savedRequest(client,s);}catch{await stopRetry();return;}
+   if(saved.sourceVersion!==sourceVersion||saved.snapshotSha256!==meta.snapshotSha256){await stopRetry();return;}
+   await client.$transaction(async tx=>{
+    const p=await tx.buildProject.findFirst({where:ownedWhere(s,sourceVersion),select:{id:true,hostedActivation:{select:{generation:true}}}});
+    if(!p||(p.hostedActivation?.generation??0n)!==expectedGeneration){await tx.buildRun.updateMany({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY},data:{summary:"Publication retry stopped; saved revision changed",meta:stoppedMeta}});return;}
+    if(await hostedManagementBusy(tx,s)||!await publicationMutationGateAvailable(tx,s.projectId)||await hasUnresolvedHostedPublicationAllocation(tx,s.projectId))return;
+    if(await tx.buildHostedPublicationOperation.findFirst({where:{id:operationId},select:{id:true}})||await tx.buildHostedPublicationOperation.findFirst({where:{buildProjectId:s.projectId,completedAt:null,supersededBy:null},select:{id:true}}))return;
+    if(Date.now()>=retry!.deadlineMs!)return;
+    const old=await tx.buildRun.findFirst({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY,completedAt:{not:null}}});if(!old)return;
+    // Archive the terminal operation and replace only via exact CAS inside
+    // the same serializable transaction. The new UUID consumes a new isolated
+    // copy and never reuses the prior database or provider operation.
+    const next:Meta={...meta,operationId:randomUUID(),automaticRetry:{count:retry!.count+1}};
+    const changed=await tx.buildRun.updateMany({where:{...exact,summary:PUBLICATION_RETRY_PENDING_SUMMARY,completedAt:{not:null}},data:{meta:next,status:"queued",startedAt:null,completedAt:null,errorCode:null,summary:"Hosted publication queued"}});
+    if(changed.count!==1)return;
+    await tx.buildRun.create({data:{id:`hosted-command-history:${operationId}`,buildProjectId:s.projectId,provider:"zoebuild-hosted-publication-command-history-v1",operation:"deploy",sourceVersion,status:"failed",startedAt:old.startedAt,completedAt:old.completedAt,errorCode:old.errorCode,summary:old.summary,meta,createdAt:old.createdAt,updatedAt:old.updatedAt}});
+   },{isolationLevel:"Serializable"});
+   return;
   }
   if(!recovered&&row.status==="failed"){
    // Existing runtime claims are never redispatched. Probe rotated above.
@@ -315,7 +370,9 @@ export async function advanceHostedPublication(client:PrismaClient){
  }catch(error){
   // The exact journal survives any ambiguous outcome. No synthetic success,
   // credential redispatch or repeat DDL. An operator may recover an existing ack.
-  await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode:progress.phase==="PRODUCTION_BUILD"?buildFailureCode(error):`HOSTED_PUBLICATION_${progress.phase}_UNCONFIRMED`,summary:"Publication requires reconciliation; no preparation replay"}});
+  const errorCode=progress.phase==="PRODUCTION_BUILD"?buildFailureCode(error):`HOSTED_PUBLICATION_${progress.phase}_UNCONFIRMED`;
+  const retry=progress.phase==="PRODUCTION_BUILD"&&!meta.supersedes&&retryablePublicationBuild(errorCode)?schedulePublicationRetry(meta.automaticRetry,Date.now()):null;
+  await client.buildRun.updateMany({where:running,data:{status:"failed",completedAt:new Date(),errorCode,summary:retry?PUBLICATION_RETRY_PENDING_SUMMARY:"Publication requires reconciliation; no preparation replay",...(retry?{meta:{...meta,automaticRetry:retry}}:{})}});
  }
 }
 export function startHostedPublicationSupervisor(client:PrismaClient){

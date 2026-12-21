@@ -35,6 +35,37 @@ def shared(images):
     return {'image':images['web_image'],'catalog_revision':'e'*64,'credit_product_id':'prod_fixture123'}
 
 
+class BuildAuthTests(unittest.TestCase):
+    def test_refresh_uses_only_noninteractive_timestamp_validation(self):
+        engine=Mock();m={};stop=Mock()
+        stop.wait.side_effect=[False,True];stop.is_set.return_value=False
+        engine.operator_auth_command.side_effect=lambda m,r,op:(r,op)
+        auto.refresh_build_auth(engine,m,stop,7200,clock=lambda:0)
+        self.assertEqual([c.args for c in engine.ssh.call_args_list],[(m,'web',('web','-n -v')),(m,'infra',('infra','-n -v'))])
+        self.assertTrue(all(c.kwargs=={'tty':False} for c in engine.ssh.call_args_list))
+        engine.operator_auth.assert_not_called()
+
+    def test_expiration_and_failed_refresh_do_not_reauthenticate(self):
+        engine=Mock();stop=Mock();stop.wait.return_value=False;stop.is_set.return_value=False
+        auto.refresh_build_auth(engine,{},stop,0,clock=lambda:0)
+        engine.ssh.assert_not_called()
+        engine.ssh.side_effect=RuntimeError('expired')
+        auto.refresh_build_auth(engine,{},stop,1,clock=lambda:0)
+        self.assertEqual(engine.ssh.call_count,1)
+        engine.operator_auth.assert_not_called()
+
+    def test_opt_in_and_build_failure_stop_worker(self):
+        engine=Mock();engine.operator_sudo_mode.return_value='auto'
+        with auto.keep_build_auth(engine,{},False):pass
+        engine.operator_auth.assert_not_called()
+        with patch.object(auto.threading,'Thread') as thread,patch.object(auto.threading,'Event') as event:
+            with self.assertRaisesRegex(ValueError,'build failed'):
+                with auto.keep_build_auth(engine,{},True):raise ValueError('build failed')
+            engine.operator_auth.assert_called_once_with({},'begin')
+            thread.return_value.start.assert_called_once()
+            event.return_value.set.assert_called_once()
+            thread.return_value.join.assert_called_once()
+
 class Tests(unittest.TestCase):
     def test_five_image_no_migration_manifest(self):
         o=fixture();m=auto.manifest_plan(o)
@@ -43,6 +74,33 @@ class Tests(unittest.TestCase):
         self.assertFalse(m['activation_authorized'])
         self.assertNotIn('apply-schema',m['steps'])
         self.assertEqual(auto.route(stage.OBS),'app-hosted')
+
+    def test_credit_funding_selection_is_explicit_and_pinned(self):
+        import deploy as engine
+        rev="598e1ccc-aec0-4a10-a26a-2c783e0388b7"
+        o=fixture();images=o["images"];old=prior_policy()
+        self.assertNotIn("credit_funding_revision",auto.manifest_plan(o))
+        self.assertEqual(auto.manifest_plan(o,rev)["credit_funding_revision"],rev)
+        policy=auto.coordinated_policy(old,images,shared(images),rev)
+        self.assertEqual(policy["shared_web"]["credit_funding"],{"mode":"live","topup_revision_id":rev})
+        self.assertEqual(a.shared_web_environment(policy["shared_web"])["ZOEBUILD_AI_CREDIT_FUNDING_MODE"],"live")
+        self.assertNotIn("credit_funding",auto.coordinated_policy(old,images,shared(images))["shared_web"])
+        for bad in ("bad",""):
+            with self.assertRaises(RuntimeError):auto.manifest_plan(o,bad)
+            with self.assertRaises(RuntimeError):auto.coordinated_policy(old,images,shared(images),bad)
+        with self.assertRaises(RuntimeError):auto.manifest_plan(stage.OBS,rev)
+        with self.assertRaisesRegex(RuntimeError,"AUTO_CREDIT_FUNDING_HEAD_DRIFT"):
+            auto.coordinated_policy(old,images,policy["shared_web"],"12345678-1234-4123-8123-123456789abc")
+        with self.assertRaisesRegex(RuntimeError,"EXPLICIT_LIVE_CREDIT_FUNDING"):
+            engine.require_live_credit_confirmation("update-activate",policy,False)
+        engine.require_live_credit_confirmation("update-activate",policy,True)
+        with self.assertRaises(RuntimeError):engine.require_live_credit_confirmation("update-stage",policy,True)
+
+    def test_credit_funding_selection_flows_to_coordinated_preparation(self):
+        rev="598e1ccc-aec0-4a10-a26a-2c783e0388b7"
+        with patch.object(auto,"bind_coordinated",return_value={"phase":"bound"}) as bind:
+            auto.prepare_release(None,None,None,None,fixture(),credit_funding_revision=rev)
+            self.assertEqual(bind.call_args.kwargs["credit_funding_revision"],rev)
 
     def test_unknown_or_unsafe_scope_fails_closed(self):
         o=fixture()

@@ -17,8 +17,8 @@ const scope={ownerId:"owner-fixture",projectId:"project-fixture",sourceVersion:2
 const secret="fixture-only-secret-".repeat(3),priorSecret=process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;
 const allocationId="b".repeat(32),database=deriveAppDatabaseNames(scope.projectId,"verification",allocationId).database;
 const history=[{name:"init",checksum:"c".repeat(64)}],plan={baseline:history,target:history};
-function fixture(){
- const expiresAtMs=Date.now()-1000;
+function fixture(options:{terminal?:true;unexpired?:true}={}){
+ const expiresAtMs=Date.now()+(options.unexpired?60000:-1000);
  const allocation={id:"copy-resource",buildProjectId:scope.projectId,provider:"zoebuild-independent-postgres-v1",type:"database",status:"ready",providerRef:allocationId,secretRef:"zoebuild-secret:v1:runtime",config:{schemaVersion:1,environment:"verification",ownerId:scope.ownerId,sourceVersion:scope.sourceVersion,attemptId:scope.attemptId,publicationOperationId:scope.attemptId,snapshotSha256:scope.snapshotSha256,clusterSystemId:"123",allocationId,database,migrationSecretRef:"zoebuild-secret:v1:migration",expiresAtMs,existingDataVerification:plan}};
  const publicationBindingSha256=publicationDatabaseBindingSha256(scope,"0",history),binding=verificationMigrationBindingFingerprint(scope,{id:allocation.id,providerRef:allocationId,secretRef:allocation.secretRef,migrationSecretRef:allocation.config.migrationSecretRef,database,clusterSystemId:"123",expiresAtMs},secret,plan,publicationBindingSha256),runtimePlan=runtimeVerificationPlan(createStandaloneRenderSmokePlan());
  const common={buildProjectId:scope.projectId,sourceVersion:scope.sourceVersion,status:"running",errorCode:null as string|null,completedAt:null as Date|null};
@@ -26,13 +26,13 @@ function fixture(){
  const runs=[{...common,id:`copy:${scope.attemptId}`,provider:"zoebuild-existing-data-copy-v1",operation:"migrate",status:"succeeded",completedAt:new Date(expiresAtMs-200),meta:{...identity,kind:"zoebuild-existing-data-copy-v1",allocationId,plan}},
  {...common,id:scope.attemptId,provider:"zoebuild-verification-migration-v1",operation:"migrate",status:"succeeded",completedAt:new Date(expiresAtMs-100),meta:{...identity,kind:"zoebuild-verification-migration-v1",bindingFingerprint:binding,history}},
  {...common,id:`runtime:${scope.attemptId}`,provider:"zoebuild-verification-runtime-v1",operation:"test",meta:{...identity,kind:"zoebuild-verification-runtime-v1",operationId:scope.attemptId,publicationBindingSha256,bindingFingerprint:verificationRuntimeBindingFingerprint(binding,runtimePlan,secret),browserSha256:runtimePlan.browserSha256,apiSha256:runtimePlan.apiSha256,readbackSha256:runtimePlan.readbackSha256,verificationMode:runtimePlan.verificationMode}}];
- const state={present:true,duplicate:false,owned:true,clock:new Date(),cas:true,sealed:false};
+ const state={present:true,duplicate:false,owned:true,clock:new Date(),cas:true,sealed:options.terminal===true};
  const seal=vi.fn(async()=>{state.sealed=true;return true;}),authorized=vi.fn(async()=>state.sealed);
  const update=vi.fn(async({where,data}:{where:{id:string};data:Record<string,unknown>})=>{const r=runs.find(x=>x.id===where.id);if(!r||!state.cas)return {count:0};Object.assign(r,data);return {count:1};});
  const tx={buildResource:{findMany:async()=>state.present&&allocation.status!=="deleted"?(state.duplicate?[structuredClone(allocation),structuredClone(allocation)]:[structuredClone(allocation)]):[]},buildProject:{findFirst:async()=>state.owned?{id:scope.projectId}:null},buildRun:{findMany:async()=>structuredClone(runs),updateMany:update},$queryRaw:async()=>[{now:state.clock}]};
  const client={...tx,$transaction:async(fn:(v:typeof tx)=>Promise<unknown>)=>{const before=structuredClone(runs);try{return await fn(tx);}catch(e){runs.splice(0,runs.length,...before);throw e;}}} as unknown as PrismaClient;
  h.retire.mockImplementation(async(input:{scope:typeof scope;resourceId:string;authorize:(v:typeof scope)=>Promise<boolean>})=>{assert.deepEqual(input.scope,scope);assert.equal(input.resourceId,allocation.id);assert.equal(await input.authorize(scope),true);assert.equal(await input.authorize({...scope,ownerId:"foreign"}),false);allocation.status="deleted";});
- return {allocation,runs,state,seal,authorized,update,run:()=>reconcileExpiredHostedPublicationDatabase(client,scope,"0",{seal,authorized})};
+ return {allocation,runs,state,seal,authorized,update,run:()=>reconcileExpiredHostedPublicationDatabase(client,scope,"0",{seal,authorized,...(options.terminal?{terminalAlreadyFailed:true as const}:{})})};
 }
 beforeEach(()=>{process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET=secret;for(const m of Object.values(h))m.mockReset();h.owner.mockResolvedValue({check:h.check,close:h.close});h.runner.mockResolvedValue(true);h.query.mockImplementation(async(db:string,sql:string)=>({rows:sql.includes("pg_stat_activity")?[{active:"0"}]:[{db,sid:"123",writable:true,direct:true,admin:true}]}));});
 afterEach(()=>{if(priorSecret===undefined)delete process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET;else process.env.ZOEBUILD_PREVIEW_AUTHORITY_SHARED_SECRET=priorSecret;});
@@ -83,3 +83,7 @@ test("retains the fenced allocation when the second Runner proof is unavailable"
 test("loss of the canonical ownership capability blocks physical retirement",async()=>{
  const f=fixture();h.check.mockImplementationOnce(async()=>undefined).mockRejectedValue(Error("ownership lost"));assert.equal(await f.run(),true);assert.equal(h.fence.mock.calls.length,0);assert.equal(h.retire.mock.calls.length,0);assert.equal(h.close.mock.calls.length,1);
 });
+
+test("already terminal command can retire an unexpired isolated copy after exact quiescence proof",async()=>{const f=fixture({terminal:true,unexpired:true});assert.equal(await f.run(),true);assert.equal(f.allocation.status,"deleted");assert.equal(f.runs[2]!.status,"canceled");assert.equal(h.runner.mock.calls.length,2);});
+test("nonterminal command cannot retire an unexpired isolated copy",async()=>{const f=fixture({unexpired:true});assert.equal(await f.run(),true);assert.equal(h.fence.mock.calls.length,0);assert.equal(f.allocation.status,"ready");});
+test("early retirement requires terminal authorization and runner quiescence",async()=>{const f=fixture({terminal:true,unexpired:true});f.state.sealed=false;assert.equal(await f.run(),true);assert.equal(h.fence.mock.calls.length,0);const g=fixture({terminal:true,unexpired:true});h.runner.mockResolvedValue(false);assert.equal(await g.run(),true);assert.equal(h.fence.mock.calls.length,0);});

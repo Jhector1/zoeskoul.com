@@ -1,3 +1,4 @@
+import {PUBLICATION_RUNTIME_AUTHORITY_CHECK_MS,PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import { sharedPreviewProjectDrains } from "./sharedPreviewRuntimeState.js";
 import type { DevelopmentMigrationDrainScope } from "./previewProjectDrainPolicy.js";
 import fs from "node:fs/promises";
@@ -27,7 +28,7 @@ export function isStandaloneMigrationExecutionScope(scope:StandaloneDatabaseExec
  return isStandaloneVerificationExecutionScope(scope)||isStandaloneDevelopmentMigrationExecutionScope(scope);
 }
 const drainIdOf=(scope:StandaloneDatabaseExecutionScope)=>"drainId" in scope?scope.drainId:undefined;
-type BindingRecord = {directory:string; url:string; scope:StandaloneDatabaseExecutionScope; purpose:PostgresRelayTarget["purpose"]; closed:boolean; attached:boolean; authorize:()=>Promise<boolean>};
+type BindingRecord = {directory:string; url:string; scope:StandaloneDatabaseExecutionScope; purpose:PostgresRelayTarget["purpose"]; closed:boolean; attached:boolean; publicationRuntime:boolean; authorize:()=>Promise<boolean>};
 const leases = new WeakMap<StandaloneDatabaseSandbox, BindingRecord>();
 const ROOT_NAME = ".zb-db";
 const DB_DIR = /^db-[A-Za-z0-9]{6}$/;
@@ -49,7 +50,7 @@ async function checkRoot(workspaceRoot:string, create:boolean):Promise<string|nu
 }
 export async function openStandaloneDatabaseSandbox(input:Readonly<{
  workspaceRoot:string; pool:string; filesystemPolicy:string; sandboxUser:string;
- scope:StandaloneDatabaseExecutionScope; target:PostgresRelayTarget; password:string; leaseMs:number; authorize:()=>Promise<boolean>; renewOnAuthorization?:boolean;
+ scope:StandaloneDatabaseExecutionScope; target:PostgresRelayTarget; password:string; leaseMs:number; authorize:()=>Promise<boolean>; renewOnAuthorization?:boolean; publicationRuntime?:true;
 }>):Promise<StandaloneDatabaseSandbox>{
  requireThat(input.pool==="zoebuild"&&input.filesystemPolicy==="shared-group-v1"&&input.sandboxUser==="1000:0"&&typeof input.authorize==="function");
  const scope=Object.freeze({...input.scope});
@@ -63,11 +64,12 @@ export async function openStandaloneDatabaseSandbox(input:Readonly<{
  requireThat(input.renewOnAuthorization===undefined||typeof input.renewOnAuthorization==="boolean");
  requireThat(target.transport!=="hosted-private-unix");
  requireThat(!input.renewOnAuthorization||(scope.environment==="development"&&target.purpose==="runtime"&&target.transport==="private-unix"));
+ requireThat(input.publicationRuntime===undefined||input.publicationRuntime===true&&isStandaloneVerificationExecutionScope(scope)&&scope.sourceVersion>0&&target.purpose==="runtime"&&target.transport==="private-unix"&&!input.renewOnAuthorization);
  const url=standalonePostgresSocketUrl(target,input.password);
  const root=await checkRoot(input.workspaceRoot,true);requireThat(root);
  requireThat(Buffer.byteLength(path.join(root,"db-XXXXXX",".s.PGSQL.5432"))<100);
- const relay=await openStandalonePostgresRelay({root,target,leaseMs:input.leaseMs,authorize,...(input.renewOnAuthorization===true?{renewOnAuthorization:true}:{})});
- const record:BindingRecord={directory:relay.directory,url,scope,purpose:target.purpose,closed:false,attached:false,authorize};
+ const relay=await openStandalonePostgresRelay({root,target,leaseMs:input.leaseMs,authorize,...(input.publicationRuntime===true?{publicationRuntime:true as const}:{}),...(input.renewOnAuthorization===true?{renewOnAuthorization:true}:{})});
+ const record:BindingRecord={directory:relay.directory,url,scope,purpose:target.purpose,closed:false,attached:false,publicationRuntime:input.publicationRuntime===true,authorize};
  const handle=Object.freeze({isOpen:()=>held()&&!record.closed&&relay.isOpen(),isAvailable:()=>held()&&!record.closed&&relay.isAvailable(),...(input.renewOnAuthorization===true?{suspendForRevision:()=>held()&&!record.closed&&relay.suspendForRevision(),resumeAfterRevision:()=>held()&&!record.closed?relay.resumeAfterRevision():Promise.resolve(false)}:{}),close:async()=>{record.closed=true;await relay.close();}});
  try{
   const info=await fs.lstat(relay.directory);const socket=await fs.lstat(path.join(relay.directory,".s.PGSQL.5432"));
@@ -86,7 +88,7 @@ export async function attachStandaloneDatabaseSandbox<T extends SandboxOptions>(
  requireThat(options.User==="1000:0"&&h.NetworkMode==="none"&&h.Privileged===false&&h.ReadonlyRootfs===true&&h.CapDrop?.includes("ALL")&&h.SecurityOpt?.includes("no-new-privileges:true")&&h.PortBindings===undefined&&h.Mounts===undefined);
  requireThat(!options.Env.some(e=>/^(?:DATABASE_URL|DIRECT_URL|SHADOW_DATABASE_URL|PG[A-Z_]+)=/.test(e))&&!h.Binds.some(b=>b.includes(APP_DATABASE_SOCKET_MOUNT)));
  let timer:ReturnType<typeof setTimeout>|undefined;
- try{requireThat(await Promise.race([Promise.resolve().then(r.authorize).catch(()=>false),new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),2000);})])===true&&binding.isOpen()&&!r.closed&&!r.attached);}finally{if(timer)clearTimeout(timer);}
+ try{requireThat(await Promise.race([Promise.resolve().then(r.authorize).catch(error=>{if(r.publicationRuntime&&error instanceof PublicationRuntimeAuthorityTimeout)throw error;return false;}),new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),r.publicationRuntime?PUBLICATION_RUNTIME_AUTHORITY_CHECK_MS:2000);})])===true&&binding.isOpen()&&!r.closed&&!r.attached);}finally{if(timer)clearTimeout(timer);}
  // Claim synchronously before further awaits so this is a single-sandbox lease.
  r.attached=true;
  const socket=await fs.lstat(path.join(r.directory,".s.PGSQL.5432"));requireThat(socket.isSocket());

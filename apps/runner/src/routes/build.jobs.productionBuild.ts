@@ -1,3 +1,4 @@
+import {PublicationRuntimeAuthorityTimeout} from "../services/build/publicationRuntimeAuthorityBudget.js";
 import {standaloneBrowserDebugExchange} from "../services/build/standaloneBrowserDebugExchange.js";
 import {executeScopedStandaloneBrowserDebug} from "../services/build/standaloneVerificationMigrationBinding.js";
 import {requestStandaloneDatabaseVerificationAuthority} from "../services/build/tanstackSavedSourceAuthorityClient.js";
@@ -357,5 +358,5 @@ export const executeBuildVerificationRuntimeRoute:RequestHandler=async(req,res)=
   }
   const result=await withZoeBuildBuildSlot(()=>workerProgressRegistry.observe({requestId:attemptId,buildProjectId:request.buildProjectId,sourceVersion:request.sourceVersion},ownerKey,reportProgress=>dispatchScopedVerificationRuntime(request,scope,{workspaceRoot:env.workspaceRoot,filesystemPolicy:env.workspaceFilesystemPolicy,sandboxUser:`${env.execUid}:${env.execGid}`},{reportProgress,...(publication==="1"?{publication:true as const}:{})}),true));
   return res.status(200).json({ok:true,result});
- }catch(error){if(sendScopedBuildFailure(res,error,new Set(sources.keys()),sources))return;return res.status(409).json({ok:false,code:"APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED"}); }
+ }catch(error){if(req.header("x-zoebuild-publication-runtime")==="1"&&error instanceof PublicationRuntimeAuthorityTimeout)return res.status(503).json({ok:false,code:"APP_DATABASE_PUBLICATION_AUTHORITY_TIMEOUT"});if(sendScopedBuildFailure(res,error,new Set(sources.keys()),sources))return;return res.status(409).json({ok:false,code:"APP_DATABASE_RUNTIME_RECONCILIATION_REQUIRED"}); }
 };

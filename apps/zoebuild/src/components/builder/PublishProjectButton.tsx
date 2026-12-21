@@ -1,6 +1,6 @@
 "use client";
 
-import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,type PublicationPhase} from "@/lib/build/publicationProgress";
+import {PUBLICATION_PHASE_LABELS,PUBLICATION_PHASES,type PublicationPhase,type PublicationRetryView} from "@/lib/build/publicationProgress";
 import {verifiedCustomDomainUrl} from "@/lib/build/customDomainPublicLink";
 import styles from "./PublishProjectDialog.module.css";
 import {zoeBillingUrl} from "@/lib/build/zoeAiBillingAction";
@@ -32,7 +32,7 @@ export type PublishedDeploymentView =
     hostname?: string;
   }>;
 
-type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null;phase?:PublicationPhase|null};
+type HostedCommandView={id:string;sourceVersion:number;status:PublicationCommandStatus;errorCode:string|null;phase?:PublicationPhase|null;retry?:PublicationRetryView};
 type HostedManagementCommandView={id:string;operationId:string;action:"unpublish"|"restore"|"recover"|"retry";status:PublicationCommandStatus;errorCode:string|null};
 type HistoryView={managementCommand?:HostedManagementCommandView|null; nextPublishedVersion?:string;publishDenialCode?:"BUILDER_V1_FEATURE_NOT_INCLUDED"|"BUILDER_V1_ACCESS_UNAVAILABLE"|null;releases:readonly {deploymentId:string;sourceVersion:number;publishedVersion?:string;artifactHash:string;createdAt:string;restoreAvailable?:boolean;runtimeKind?:"static"|"database"|"unverified"}[];unpublishAvailable?:boolean;active:PublishedDeploymentView|null;fenced?:true;publicHosting?:boolean;retentionLimit?:number;generation?:string;command?:HostedCommandView|null;hostname?:string|null;publicHostname?:string|null;supersessionAvailable?:boolean;pending?:{operationId:string;action:string}|null};
 export function publishedDeploymentLabel(deployment:Pick<PublishedDeploymentView,"sourceVersion"|"publishedVersion">){
@@ -40,6 +40,9 @@ export function publishedDeploymentLabel(deployment:Pick<PublishedDeploymentView
 }
 function managementBusy(history:HistoryView|null|undefined){return publicationCommandInProgress(history?.managementCommand?.status);}
 function historyMessage(state:HistoryView) {
+  if(state.command?.retry?.state==="reconciling")return `Recovering after a temporary failure · automatic retry ${state.command.retry.attempt} of ${state.command.retry.maxAttempts}`;
+  if(state.command?.retry?.state==="retrying")return `Automatic retry ${state.command.retry.attempt} of ${state.command.retry.maxAttempts} · ${state.command.status}`;
+  if(state.command?.retry?.state==="exhausted")return "Automatic retries exhausted · publication not confirmed";
   if(managementBusy(state))return state.managementCommand?.action==="unpublish"?"Unpublishing site…":"Updating deployment…";
   return publicationAttemptMessage({status:state.command?.status,pending:!!state.pending,
     supersessionAvailable:!!state.supersessionAvailable,hasActive:!!state.active})??
@@ -413,7 +416,7 @@ export function PrivateDeploymentHistory() {
     </button>
     {history ? <>
       {history.fenced ? <p style={{fontSize:12,margin:"8px 0"}}>{history.publicHosting?"Public hosting":"Private hosting"}{history.publicHostname ? ` · ${history.active ? "Website" : "Reserved address"}: ${history.publicHostname}` : ""}{history.publicHosting?"":". Public HTTPS is not configured."}</p>:null}
-      {history.command ? <p role="status" style={{fontSize:12}}>Latest attempt: {history.command.status} · R{history.command.sourceVersion}</p>:null}
+      {history.command ? <p role="status" style={{fontSize:12}}>Latest attempt: {history.command.retry?historyMessage(history):history.command.status} · R{history.command.sourceVersion}</p>:null}
       {history.pending ? <div role="status" style={{fontSize:12,margin:"8px 0"}}>{history.supersessionAvailable?"A newer saved revision is eligible to replace the failed publication.":"Publication pending. Serving authorization may be unavailable."}<div><button type="button" className="zb-project-published-link" disabled={busy} onClick={()=>void manage("recover",null)}>Recover operation</button> <button type="button" className="zb-project-published-link" disabled={busy||history.pending.action!=="rollback"} title="Retry the exact retained deployment operation" onClick={()=>void manage("retry",null)}>Retry exact operation</button></div></div>:null}
       <p style={{fontSize:12,margin:"8px 0"}}>{history.active?publishedDeploymentLabel(history.active):"Site unpublished"} · {history.releases.length} retained {history.releases.length===1?"deployment":"deployments"}</p>
       {history.releases.length===0 ? <p>No retained deployments yet.</p> : null}
@@ -443,6 +446,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
   const command=history?.command;
   const attemptMessage=history?publicationAttemptMessage({status:command?.status,pending:!!history.pending,supersessionAvailable:!!history.supersessionAvailable,hasActive:!!history.active}):null;
   const phase=command?.status==="running"&&command.phase&&PUBLICATION_PHASES.includes(command.phase)?command.phase:null;
+  const retry=command?.retry;
   const label=recovering?"Recover publication":history?.supersessionAvailable?"Publish latest":history?.nextPublishedVersion?`Publish v${history.nextPublishedVersion}`:"Publish";
   const blocked=initialRevisionPending||publishing||managing||checking||inProgress||(publishBlocked&&!recovering);
   const reason=initialRevisionPending?"Save the first verified revision before publishing.":publishBlockReason;
@@ -462,7 +466,7 @@ export function PublishProjectButton({initialRevisionPending=false,locale="en",o
         </section>
         <section className={styles.section} aria-label="Publication progress" aria-live="polite">
           <strong>{busy?"Publication progress":"Latest publication"}</strong>
-          {publishing?<p role="status">Submitting publication request…</p>:managing?<p role="status">Checking or recovering deployment…</p>:checking?<p role="status">Checking deployment status…</p>:managingInWorker?<p role="status">{historyMessage(history!)}</p>:command?.status==="queued"?<p role="status">Queued · waiting for the generation worker</p>:command?.status==="running"?<><p role="status">{phase?PUBLICATION_PHASE_LABELS[phase]:"Worker is running · detailed stage not reported"}</p>{phase?<ol className={styles.steps}>{PUBLICATION_PHASES.map((item,index)=>{const current=PUBLICATION_PHASES.indexOf(phase);return <li key={item} data-state={index<current?"complete":index===current?"current":"pending"} aria-current={index===current?"step":undefined}><span aria-hidden="true">{index<current?"✓":index===current?"●":"○"}</span>{PUBLICATION_PHASE_LABELS[item]}</li>;})}</ol>:null}</>:attemptMessage?<p role={command?.status==="failed"?"alert":"status"}>{attemptMessage}</p>:message?<p role="status">{message}</p>:<p>No publication attempt reported.</p>}
+          {publishing?<p role="status">Submitting publication request…</p>:managing?<p role="status">Checking or recovering deployment…</p>:checking?<p role="status">Checking deployment status…</p>:managingInWorker?<p role="status">{historyMessage(history!)}</p>:retry?.state==="reconciling"?<><p role="status">Temporary infrastructure issue · automatic retry {retry.attempt} of {retry.maxAttempts}</p><ol className={styles.steps}><li data-state="complete"><span aria-hidden="true">✓</span>Previous attempt stopped</li><li data-state="current" aria-current="step"><span aria-hidden="true">●</span>Checking prior attempt and waiting for safe cleanup</li><li data-state="pending"><span aria-hidden="true">○</span>Restart verified publication</li></ol><p>You can close this window. Publication will continue automatically when safe.</p></>:command?.status==="queued"?<p role="status">{retry?`Automatic retry ${retry.attempt} of ${retry.maxAttempts} · queued`:"Queued · waiting for the generation worker"}</p>:command?.status==="running"?<><p role="status">{retry?`Automatic retry ${retry.attempt} of ${retry.maxAttempts} · `:""}{phase?`Step ${PUBLICATION_PHASES.indexOf(phase)+1} of ${PUBLICATION_PHASES.length} · ${PUBLICATION_PHASE_LABELS[phase]}`:"Worker is running · detailed stage not reported"}</p>{phase?<ol className={styles.steps}>{PUBLICATION_PHASES.map((item,index)=>{const current=PUBLICATION_PHASES.indexOf(phase);return <li key={item} data-state={index<current?"complete":index===current?"current":"pending"} aria-current={index===current?"step":undefined}><span aria-hidden="true">{index<current?"✓":index===current?"●":"○"}</span>{PUBLICATION_PHASE_LABELS[item]}</li>;})}</ol>:null}</>:retry?.state==="exhausted"?<p role="alert">All {retry.maxAttempts} automatic retries were used. Publication was not confirmed. Check the technical details before trying again.</p>:attemptMessage?<p role={command?.status==="failed"?"alert":"status"}>{attemptMessage}</p>:message?<p role="status">{message}</p>:<p>No publication attempt reported.</p>}
           {managementMessage?<p>{managementMessage}</p>:null}
           {publishError?<p role="alert">{publishError}</p>:null}
           {reason&&!inProgress&&!checking&&!history?.pending?<p role="status">{reason}</p>:null}

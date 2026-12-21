@@ -2250,6 +2250,15 @@ def main():
         n=parser.parse_args(sys.argv[2:]);catalog.billing_account_sql(n.email)
         m=manifest(n.manifest.resolve());args=('billing-account-status',m['HOSTS']['web'][1],m['PLATFORM_SYSTEM_ID'],n.email)
         status_ssh(m,'web','sudo /usr/bin/python3 -B -c '+shlex.quote((HERE/'catalog.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
+    if sys.argv[1:2]==['runtime-outcome-status']:
+        import runtime_outcome_status as outcome
+        parser=argparse.ArgumentParser(prog='deploy.sh runtime-outcome-status')
+        parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')
+        parser.add_argument('--since',required=True);parser.add_argument('--until',required=True);parser.add_argument('--attempt',required=True)
+        n=parser.parse_args(sys.argv[2:]);outcome.window(n.since,n.until)
+        require(re.fullmatch(outcome.UUID,n.attempt),'RUNTIME_OUTCOME_ATTEMPT_FORMAT')
+        m=manifest(n.manifest.resolve());args=(m['HOSTS']['infra'][1],n.since,n.until,n.attempt)
+        status_ssh(m,'infra','sudo /usr/bin/python3 -I -B -c '+shlex.quote((HERE/'runtime_outcome_status.py').read_text())+' '+' '.join(shlex.quote(v) for v in args));return
     if sys.argv[1:2]==['credit-price-discovery']:
         parser=argparse.ArgumentParser(prog='deploy.sh credit-price-discovery')
         parser.add_argument('--manifest',type=P,default=HERE/'release-v1.json')

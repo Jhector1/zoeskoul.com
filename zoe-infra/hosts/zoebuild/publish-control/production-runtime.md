@@ -82,8 +82,13 @@ export authority.
 Install the complete reviewed controller module set together, including
 `production_database_runtime.py`, `production_runtime_grants.py`,
 `hosted_committed_authority.py`, `hosted_control.py`, `hosted_database_relay.mjs`
-and the exact reviewed `apps/runner/src/services/build/standalonePostgresRelay.ts`
-(copied as `standalonePostgresRelay.ts` beside the controller). Keep this entire
+and the exact hosted relay pinned by `production/CONTROLLER.sha256`
+(copied as `standalonePostgresRelay.ts` beside the controller). The currently
+enrolled relay is reproduced from the immutable reviewed bytes in
+`production/deployment/recovery-evidence/standalonePostgresRelay.7e8560ac.ts`;
+Runner-only verification changes do not change this controller archive. Do not
+edit this historical input. A future hosted relay upgrade requires a separate
+coordinated review of the controller's complete import closure. Keep this entire
 code directory root-owned, with no group/world write permission. Include all
 existing imported helper modules. The accepted image is reused, not rebuilt.
 

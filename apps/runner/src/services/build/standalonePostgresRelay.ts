@@ -1,3 +1,4 @@
+import {PUBLICATION_RUNTIME_AUTHORITY_CHECK_MS,PUBLICATION_RUNTIME_AUTHORITY_HANDSHAKE_MS} from "./publicationRuntimeAuthorityBudget.js";
 import { promises as fs } from "node:fs";
 import { createServer, createConnection, isIP, type Socket } from "node:net";
 import { connect as tlsConnect, checkServerIdentity, type TLSSocket } from "node:tls";
@@ -101,6 +102,7 @@ export async function openStandalonePostgresRelay(input: Readonly<{
   root: string; target: PostgresRelayTarget; leaseMs: number;
   authorize: () => Promise<boolean>;
   renewOnAuthorization?: boolean;
+  publicationRuntime?:true;
 }>): Promise<Readonly<{directory:string; isOpen:()=>boolean; isAvailable:()=>boolean; suspendForRevision:()=>boolean; resumeAfterRevision:()=>Promise<boolean>; close:()=>Promise<void>}>> {
   const target=Object.freeze({...input.target});
   // Pin a numeric address, not an app-selected hostname or DNS resolution.
@@ -114,6 +116,9 @@ export async function openStandalonePostgresRelay(input: Readonly<{
   const renewable=input.renewOnAuthorization===true;
   requireThat(input.renewOnAuthorization===undefined||typeof input.renewOnAuthorization==="boolean");
   requireThat(!renewable||(target.purpose==="runtime"&&(target.transport==="private-unix"||hostedUnix)),"APP_DATABASE_RELAY_RENEWAL_DENIED");
+  const publicationRuntime=input.publicationRuntime===true;
+  const publicationExpiresAt=performance.now()+input.leaseMs;
+  requireThat(input.publicationRuntime===undefined||publicationRuntime&&target.purpose==="runtime"&&target.transport==="private-unix"&&!renewable,"APP_DATABASE_RELAY_PUBLICATION_POLICY_DENIED");
   const root=path.resolve(input.root);
   const info=await fs.lstat(root);
   requireThat(await fs.realpath(root)===root && info.isDirectory() && !info.isSymbolicLink() && info.uid===process.getuid?.() && (info.mode&0o022)===0,"APP_DATABASE_RELAY_ROOT_INVALID");
@@ -122,7 +127,7 @@ export async function openStandalonePostgresRelay(input: Readonly<{
     try {
       return await Promise.race([
         Promise.resolve().then(input.authorize).then(v=>v===true?"allowed" as const:"denied" as const,()=>"unavailable" as const),
-        new Promise<"unavailable">(resolve=>{timer=setTimeout(()=>resolve("unavailable"),2000);}),
+        new Promise<"unavailable">(resolve=>{timer=setTimeout(()=>resolve("unavailable"),publicationRuntime?PUBLICATION_RUNTIME_AUTHORITY_CHECK_MS:2000);}),
       ]);
     } finally { if(timer)clearTimeout(timer); }
   };
@@ -143,7 +148,7 @@ export async function openStandalonePostgresRelay(input: Readonly<{
       void close("authority_unavailable").catch(()=>{});
     return !closed;
   }
-  const armExpiry=()=>{if(timer)clearTimeout(timer);expiresAt=performance.now()+input.leaseMs;timer=setTimeout(()=>{void close("lease_expired").catch(()=>{});},input.leaseMs);};
+  const armExpiry=()=>{if(timer)clearTimeout(timer);expiresAt=publicationRuntime?publicationExpiresAt:performance.now()+input.leaseMs;timer=setTimeout(()=>{void close("lease_expired").catch(()=>{});},Math.max(0,expiresAt-performance.now()));};
   function suspend(){
     if(suspendedAt===null)suspendedAt=performance.now();
     for(const set of sessions)for(const socket of set)socket.destroy();
@@ -203,7 +208,7 @@ export async function openStandalonePostgresRelay(input: Readonly<{
     let finished=false;
     const finish=()=>{if(finished)return;finished=true;clearTimeout(deadline);sessions.delete(sockets);for(const s of sockets)s.destroy();};
     let stage:HandshakeStage="startup_packet";
-    const deadline=setTimeout(()=>{reportFailure("deadline");finish();},HANDSHAKE_MS);
+    const deadline=setTimeout(()=>{reportFailure("deadline");finish();},publicationRuntime?PUBLICATION_RUNTIME_AUTHORITY_HANDSHAKE_MS:HANDSHAKE_MS);
     const track=(s:Socket)=>{sockets.add(s);s.on("error",finish);s.once("close",finish);};
     client.once("close",finish);client.on("error",finish);
     void (async()=>{
@@ -260,6 +265,7 @@ export async function openStandalonePostgresRelay(input: Readonly<{
     await fs.chmod(socketPath,0o660);
     requireThat(!closed);
     armExpiry();
+    requireThat(live());
     poll=setInterval(()=>{void authorized().catch(()=>close("authority_unavailable")).catch(()=>{});},1000);
     return Object.freeze({directory,isOpen:live,isAvailable:()=>live()&&!revisionPaused&&suspendedAt===null,suspendForRevision,resumeAfterRevision,close:()=>close()});
   } catch { await close("startup_failure");throw new PostgresRelayFault("APP_DATABASE_RELAY_UNAVAILABLE"); }

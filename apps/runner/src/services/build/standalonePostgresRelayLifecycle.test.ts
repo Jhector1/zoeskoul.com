@@ -89,3 +89,28 @@ it("fences in-flight stale authorization while preserving the mounted listener a
    finally{await fs.rm(workspace,{recursive:true,force:true});}
  }
 },10000);
+
+it("admits a slow fresh publication authorization but rejects revocation without renewal",async()=>{
+ const workspace=await fs.mkdtemp(path.join(await fs.realpath("/tmp"),"pg-pub-"));
+ const root=path.join(workspace,"relay"),upstream=path.join(workspace,".zb-db-upstream");
+ const socket=path.join(upstream,"postgres.sock"),database="zb_"+"a".repeat(40);
+ const server=createServer(client=>client.destroy());
+ try{
+  await fs.mkdir(root,{mode:0o700});await fs.mkdir(upstream,{mode:0o700});
+  for(const dir of [workspace,root,upstream])await fs.chown(dir,process.getuid!(),process.getgid!());
+  await new Promise<void>((resolve,reject)=>server.once("error",reject).listen(socket,resolve));
+  await fs.chown(socket,process.getuid!(),process.getgid!());await fs.chmod(socket,0o600);
+  let checks=0;
+  const base={root,target:{database,username:database+"_r",host:"127.0.0.1",port:5432,caPem:"-----BEGIN CERTIFICATE-----",purpose:"runtime" as const,transport:"private-unix" as const},leaseMs:15_000,authorize:async()=>{checks++;if(checks===1){await new Promise(resolve=>setTimeout(resolve,2200));return true;}return false;}};
+  await expect(openStandalonePostgresRelay({...base,publicationRuntime:true,renewOnAuthorization:true})).rejects.toThrow("APP_DATABASE_RELAY_PUBLICATION_POLICY_DENIED");
+  const relay=await openStandalonePostgresRelay({...base,publicationRuntime:true});
+  try{
+   expect(relay.isOpen()).toBe(true);
+   await vi.waitFor(()=>expect(relay.isOpen()).toBe(false),{timeout:2500});
+   expect(checks).toBe(2);
+  }finally{await relay.close();}
+ }finally{
+  try{if(server.listening)await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+  finally{await fs.rm(workspace,{recursive:true,force:true});}
+ }
+},10000);

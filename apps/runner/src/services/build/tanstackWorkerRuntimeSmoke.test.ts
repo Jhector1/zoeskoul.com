@@ -174,7 +174,7 @@ describe("Private database runtime smoke",()=>{
    step.mockRejectedValueOnce(Error("private connection details"));
    try{
     await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed",stage:"startup"});
-    expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"startup",reason});
+    expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",attemptId:scope.attemptId,outcome:"failed",stage:"startup",reason});
     expect(log).toHaveBeenCalledWith("[ZOE-WORKER-SMOKE-STAGE]",{runId:"run",stage:"startup",elapsedMs:expect.any(Number)});
     expect(JSON.stringify(log.mock.calls)).not.toContain("private connection details");
     expect(m.start).not.toHaveBeenCalled();
@@ -226,7 +226,7 @@ describe("Private database runtime smoke",()=>{
   try{
    const result=await runTanstackWorkerRuntimeSmoke({...f.input,verifyBrowser:async()=>({kind:"verification-rejected",code:"BROWSER_FUNCTIONAL_STEP_FAILED",functionalStep:0})});
    expect(result).toMatchObject({state:"failed",stage:"browser",browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED"});
-   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"browser",reason:"browser-rejected",browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED",failedStep:0});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",attemptId:scope.attemptId,outcome:"failed",stage:"browser",reason:"browser-rejected",browserDiagnostic:"BROWSER_FUNCTIONAL_STEP_FAILED",failedStep:0});
    expect(m.api).not.toHaveBeenCalled();
   }finally{log.mockRestore();}
  });
@@ -234,8 +234,8 @@ describe("Private database runtime smoke",()=>{
   const f=databaseRun();f.isOpen.mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false);const log=vi.spyOn(console,"info").mockImplementation(()=>{});
   try{
    await expect(runTanstackWorkerRuntimeSmoke(f.input)).resolves.toMatchObject({state:"failed"});
-   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"browser-passed",stage:"browser",browserSteps:2});
-   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"browser",reason:"runtime-lease-revoked"});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",attemptId:scope.attemptId,outcome:"browser-passed",stage:"browser",browserSteps:2});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",attemptId:scope.attemptId,outcome:"failed",stage:"browser",reason:"runtime-lease-revoked"});
    expect(m.api).not.toHaveBeenCalled();
   }finally{log.mockRestore();}
  });
@@ -249,7 +249,7 @@ describe("Private database runtime smoke",()=>{
   const f=databaseRun();const log=vi.spyOn(console,"info").mockImplementation(()=>{});
   try{
    await expect(runTanstackWorkerRuntimeSmoke({...f.input,verifyBrowser:async()=>{throw Error("PRIVATE_PAYLOAD");}})).resolves.toMatchObject({state:"failed"});
-   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",outcome:"failed",stage:"browser",reason:"browser-unavailable",browserDiagnostic:"BROWSER_RENDERER_UNAVAILABLE"});
+   expect(log).toHaveBeenCalledWith("[ZOE-DB-RUNTIME-OUTCOME]",{runId:"run",attemptId:scope.attemptId,outcome:"failed",stage:"browser",reason:"browser-unavailable",browserDiagnostic:"BROWSER_RENDERER_UNAVAILABLE"});
    expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_PAYLOAD");
   }finally{log.mockRestore();}
  });

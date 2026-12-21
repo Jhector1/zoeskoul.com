@@ -212,9 +212,10 @@ def binding_scope(m,value):
     return cfg,pins,tool
 
 
-def activate(c,state,engine,m,value):
+def activate(c,state,engine,m,value,*,confirm_live_credit_funding=False):
     import application_update_activation as act
     cfg,pins,tool=binding_scope(m,value);revision=cfg['release'];target=state/(revision+'.hosted-bind.json')
+    engine.require_live_credit_confirmation('update-activate',cfg.get('runtime_policy'),confirm_live_credit_funding)
     need(value['phase']=='bound' and json.loads(preflight.private_read(target))==value and build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_ACTIVATION_SCOPE')
     engine.verify_pages_cutover_local('update-activate',cfg['runtime_policy'])
     need(build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_ACTIVATION_DRIFT')
@@ -242,7 +243,7 @@ def read_transaction_status(engine,m,scope,tool,role,*,require_unapproved=False)
     return row
 
 
-def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transaction_status):
+def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transaction_status,confirm_live_credit_funding=False):
     """A fresh operator-authorized submit only after proven zero maintenance.
     The installed coordinator independently rechecks both hosts at submission,
     retains the aborted journal and refuses any ambiguous mutation outcome.
@@ -250,6 +251,7 @@ def resume_before_maintenance(c,state,engine,m,value,*,read_status=read_transact
     import application_update_activation as act
     cfg,pins,tool=binding_scope(m,value);revision=cfg['release']
     target=state/(revision+'.hosted-bind.json')
+    engine.require_live_credit_confirmation('update-activate',cfg.get('runtime_policy'),confirm_live_credit_funding)
     need(value['phase']=='activation-intent' and json.loads(preflight.private_read(target))==value and build.remote_head(c,'main')==revision and source_pin()==value['identity']['source_sha256'],'RELEASE_RESUME_SCOPE')
     scope=act.routine_scope(m,cfg,pins,tool)
     infra=read_status(engine,m,scope,tool,'infra')
@@ -290,7 +292,9 @@ def main():
     p.add_argument('--redirect-full',action='store_true',help='complete the reviewed five-image post-schema redirect release')
     p.add_argument('--repair-peer-bind',metavar='OLD_TOOL_SHA256',help='supersede the exact unapproved peer response-size binding')
     p.add_argument('--accept-no-auto-rollback',action='store_true')
+    p.add_argument('--confirm-live-credit-funding',action='store_true')
     n=p.parse_args();need((n.activate or n.resume_before_maintenance)==n.accept_no_auto_rollback,'RELEASE_EXPLICIT_MAINTENANCE_AUTHORIZATION')
+    need(not n.confirm_live_credit_funding or n.activate or n.resume_before_maintenance,'RELEASE_CREDIT_FUNDING_CONFIRMATION_SCOPE')
     need(n.repair_peer_bind is None or n.redirect_full and not any((n.activate,n.status,n.wait,n.resume_before_maintenance,n.project_status)) and build.HEX.fullmatch(n.repair_peer_bind),'RELEASE_PEER_REPAIR_ARGUMENTS')
     import deploy as engine
     import application_update_activation as act
@@ -311,7 +315,7 @@ def main():
             need(cfg['release']==revision,'RELEASE_BIND_REVISION')
             if n.project_status is not None:project_status(engine,m,value,n.project_status)
             elif n.status:act.routine_peer_local(engine,m,cfg,pins,tool,'transaction-status')
-            elif n.resume_before_maintenance:resume_before_maintenance(c,state,engine,m,value)
+            elif n.resume_before_maintenance:resume_before_maintenance(c,state,engine,m,value,confirm_live_credit_funding=n.confirm_live_credit_funding)
             else:wait(state,engine,m,value)
             return
         if target.exists():
@@ -320,7 +324,7 @@ def main():
         observed=preflight.review_release(c,state)
         value=bind_full_redirect(c,state,engine,m,observed,repair_peer_tool=n.repair_peer_bind) if n.redirect_full else bind(c,state,engine,m,observed)
         print('COORDINATOR_BOUND=YES\nRELEASE_HOSTED_BIND_RECEIPT='+str(target))
-        if n.activate:activate(c,state,engine,m,value)
+        if n.activate:activate(c,state,engine,m,value,confirm_live_credit_funding=n.confirm_live_credit_funding)
         else:print('PRODUCTION_ACTIVATION_REQUESTED=NO')
 
 

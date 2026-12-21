@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from "node:util";
 import {beforeEach,afterEach,test,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
-const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn()}));
+const h=vi.hoisted(()=>({saved:vi.fn(),build:vi.fn(),feature:vi.fn(),compile:vi.fn(),databaseCompile:vi.fn(),databaseRecovery:vi.fn(),stage:vi.fn(),read:vi.fn(),hostname:vi.fn(),publish:vi.fn(),recover:vi.fn(),stream:vi.fn(),media:vi.fn(),predecessor:vi.fn(),quiescent:vi.fn()}));
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/build-preparation",()=>({createRegisteredProductionBuildJob:h.build,REGISTERED_FULLSTACK_MANIFEST:"fixture-fullstack"}));
 vi.mock("@zoeskoul/platform-server/server/runnerClient",()=>({openRunnerRuntimeDependencyStream:h.stream}));
@@ -12,6 +12,7 @@ vi.mock("./readBuildProjects",()=>({createPrismaBuildProjectReader:()=>({getOwne
 vi.mock("./zoeMediaPreviewReference",()=>({hasUnpublishedZoeMediaReferences:h.media}));
 vi.mock("./buildExecutorValidation",()=>({executeTrustedProductionBuildAtRunner:h.compile}));
 vi.mock("./hostedPublicationDatabaseBuild",()=>({executeHostedPublicationDatabaseBuild:h.databaseCompile}));
+vi.mock("./standaloneSyntheticBrowserDebug",()=>({confirmRunnerQuiescent:h.quiescent}));
 vi.mock("./hostedPublicationDatabaseRecovery",()=>({reconcileExpiredHostedPublicationDatabase:h.databaseRecovery}));
 vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2PublishBundleStore:()=>({read:h.read})}));
 vi.mock("./tanstackPublishArtifact",()=>({stageTanstackPublishArtifact:h.stage}));
@@ -41,7 +42,7 @@ const client={
  buildRun:{findFirst:async({where,include}:any)=>{
  if(!include)return matches(where)?{...row}:null;
  if(!row||!owned)return null;
- const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&(!!prior||unresolved)||row.status==="running"&&unresolved)&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt);
+ const eligible=where.status==="queued"?row.status==="queued":where.status.in.includes(row.status)&&(!!committed||row.status==="failed"&&(!!prior||unresolved||row.summary==="Hosted publication automatic retry pending")||row.status==="running"&&unresolved)&&(!where.updatedAt||row.updatedAt<where.updatedAt.lt)&&(!where.summary||row.summary===where.summary);
  return eligible?{...row,buildProject:{codeProject:{ownerId:s.ownerId}}}:null;
  },create:async({data}:any)=>{if(data.provider==="zoebuild-hosted-publication-command-history-v1"){archived.push(data);return data;}if(row)throw Object.assign(Error("unique"),{code:"P2002"});row={...data,completedAt:null,startedAt:null,errorCode:null,createdAt:new Date(),updatedAt:new Date()};return {...row};},updateMany:async({where,data}:any)=>{if(!matches(where))return {count:0};row={...row,...data,updatedAt:data.updatedAt??new Date()};return {count:1};}}
 } as unknown as PrismaClient;
@@ -49,7 +50,7 @@ beforeEach(()=>{
  Object.assign(process.env,env);row=null;committed=null;prior=null;archived=[];owned=true;version=1;generation=0n;mutationBusy=false;unresolved=false;
  for(const m of Object.values(h))m.mockReset();
  h.saved.mockImplementation(async()=>({sourceVersion:version,stackId:"tanstack-start-v1",status:"draft",workspace:{},specification:{requirements:{database:false}}}));
- h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
+ h.build.mockReturnValue(request);h.feature.mockResolvedValue(null);h.media.mockReturnValue(false);h.compile.mockResolvedValue(execution);h.databaseCompile.mockResolvedValue(execution);h.databaseRecovery.mockResolvedValue(false);h.quiescent.mockResolvedValue(true);h.stage.mockResolvedValue(ref);h.read.mockResolvedValue(bytes);h.hostname.mockResolvedValue("fixture.sites.zoebuild.test");h.stream.mockResolvedValue({});h.recover.mockResolvedValue(false);h.predecessor.mockResolvedValue(null);
  h.publish.mockImplementation(async(_client,_scope,_generation,_ref,_bytes,dependencies,operationId)=>{await dependencies(new AbortController().signal);committed={id:operationId};prior=null;return {state:"completed",operation:{operationId},generation:_generation+1n};});
 });
 afterEach(()=>{for(const k of Object.keys(env))if(original[k]===undefined)delete process.env[k];else process.env[k]=original[k];});
@@ -344,4 +345,55 @@ test("seals an abandoned production build without treating cleanup as publicatio
  row={...row,status:"running",summary:"Hosted publication phase: PRODUCTION_BUILD"};unresolved=true;
  h.databaseRecovery.mockImplementationOnce(async(_client,scope,_generation,fence)=>{assert.equal(scope.attemptId,original);assert.equal(await fence.seal(),true);assert.equal(await fence.authorized(),true);return true;});
  await advanceHostedPublication(client);assert.equal(row!.status,"failed");assert.equal(row!.meta.operationId,original);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
+});
+
+test("a classified timeout schedules one durable retry only after exact cleanup and quiescence",async()=>{
+ await enqueueHostedPublication(client,s);const old=row!.meta.operationId;
+ h.compile.mockRejectedValueOnce(Object.assign(Error("timeout"),{code:"BUILD_RUNNER_STEP_TIMEOUT"}));
+ await advanceHostedPublication(client);
+ assert.equal(row!.status,"failed");
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"running");
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry?.attempt,1);
+ assert.equal((await enqueueHostedPublication(client,s)).status,"running");
+ const pending=row!.meta.automaticRetry;
+ row={...row,updatedAt:new Date(Date.now()-60_000),meta:{...row!.meta,automaticRetry:{...pending,notBeforeMs:Date.now()-1000,deadlineMs:Date.now()-1000+30*60_000}}};
+ // Freeze the two times as one exact value to avoid flaky millis.
+ row!.meta.automaticRetry.deadlineMs=row!.meta.automaticRetry.notBeforeMs+30*60_000;
+ unresolved=true;await advanceHostedPublication(client);assert.equal(row!.meta.operationId,old);
+ unresolved=false;h.quiescent.mockResolvedValueOnce(false);row!.updatedAt=new Date(Date.now()-60_000);
+ await advanceHostedPublication(client);assert.equal(row!.meta.operationId,old);
+ row!.updatedAt=new Date(Date.now()-60_000);await advanceHostedPublication(client);
+ assert.equal(row!.status,"queued");assert.notEqual(row!.meta.operationId,old);assert.equal(archived.length,1);
+ assert.equal((await readHostedPublicationCommand(client,s))?.retry?.state,"retrying");
+ await advanceHostedPublication(client);assert.equal(row!.status,"succeeded");assert.equal(h.publish.mock.calls.length,1);
+});
+test("a changed source stops automatic retry without rebuilding",async()=>{
+ await enqueueHostedPublication(client,s);const old=row!.meta.operationId;
+ h.compile.mockRejectedValueOnce(Object.assign(Error("timeout"),{code:"BUILD_RUNNER_STEP_TIMEOUT"}));await advanceHostedPublication(client);
+ const at=Date.now()-1000;row!.meta.automaticRetry={count:0,notBeforeMs:at,deadlineMs:at+30*60_000};row!.updatedAt=new Date(Date.now()-60_000);
+ version=2;await advanceHostedPublication(client);
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"failed");assert.equal(row!.meta.operationId,old);assert.equal(h.compile.mock.calls.length,1);
+});
+test("never automatically retries permission denial or unclassified errors",async()=>{
+ await enqueueHostedPublication(client,s);
+ h.compile.mockRejectedValueOnce(Object.assign(Error("denied"),{code:"APP_DATABASE_VERIFICATION_AUTHORITY_DENIED"}));await advanceHostedPublication(client);
+ assert.equal((await readHostedPublicationCommand(client,s))?.status,"failed");assert.equal(row!.meta.automaticRetry,undefined);
+});
+
+test("stops after the fifth retry rather than looping indefinitely",async()=>{
+ await enqueueHostedPublication(client,s);
+ row!.meta={...row!.meta,automaticRetry:{count:5}};
+ h.compile.mockRejectedValueOnce(Object.assign(Error("timeout"),{code:"BUILD_RUNNER_STEP_TIMEOUT"}));
+ await advanceHostedPublication(client);
+ const result=await readHostedPublicationCommand(client,s);
+ assert.equal(result?.status,"failed");assert.equal(result?.retry?.state,"exhausted");
+ assert.equal(row!.meta.automaticRetry.notBeforeMs,undefined);
+});
+test("expired reconciliation window ends automatic retries without dispatch",async()=>{
+ await enqueueHostedPublication(client,s);const old=row!.meta.operationId;
+ h.compile.mockRejectedValueOnce(Object.assign(Error("timeout"),{code:"BUILD_RUNNER_STEP_TIMEOUT"}));await advanceHostedPublication(client);
+ const at=Date.now()-31*60_000;row!.meta.automaticRetry={count:0,notBeforeMs:at,deadlineMs:at+30*60_000};row!.updatedAt=new Date(Date.now()-60_000);
+ await advanceHostedPublication(client);
+ assert.equal(row!.meta.operationId,old);assert.equal((await readHostedPublicationCommand(client,s))?.status,"failed");
+ assert.equal(h.compile.mock.calls.length,1);assert.equal(h.publish.mock.calls.length,0);
 });

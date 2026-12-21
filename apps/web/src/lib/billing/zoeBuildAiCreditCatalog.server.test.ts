@@ -6,7 +6,7 @@ vi.mock("@/lib/stripe",()=>({getStripe:()=>({})}));
 vi.mock("./builderPlatformDatabaseIdentity",()=>({verifyBuilderLivePlatformDatabase:m.identity}));
 vi.mock("./zoeBuildAiCreditLivePrice.server",()=>({retrieveReviewedLiveCreditPrice:m.retrieve,listReviewedLiveCreditPrices:m.list}));
 vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({publishPolicyRevision:m.saveReview,readOptionalPolicyRevision:m.readReview,publishPolicyRevisionInTransaction:m.publish}));
-import {publishCreditCatalog,confirmCreditReview} from "./zoeBuildAiCreditCatalog.server";
+import {publishCreditCatalog,confirmCreditReview,activeCreditPacks,parseCreditSalesPolicy,publishCreditSales} from "./zoeBuildAiCreditCatalog.server";
 import {createCreditReviewPolicy,REUSABLE_CREDIT_REVIEW_FIELDS} from "./zoeBuildAiCreditReviewPolicy";
 const id="12345678-1234-4123-8123-123456789abc";
 const product="prod_test_fixture";
@@ -49,6 +49,27 @@ describe("reviewed catalog server authority",()=>{
   m.retrieve.mockResolvedValue({unit_amount:600});
   await expect(publishCreditCatalog(input)).rejects.toThrow("AI_CREDIT_PRICE_REVIEW_FAILED");
   expect(m.publish).not.toHaveBeenCalled();
+ });
+ it("defaults new live sales off, requires current catalog pin and preserves environment ceiling",async()=>{
+  const catalog=await publishCreditCatalog(input);
+  m.query.mockResolvedValue([{id,configuration:catalog.configuration}]);
+  vi.stubEnv("ZOEBUILD_AI_CREDIT_FUNDING_MODE","live");
+  m.readReview.mockResolvedValue(null);
+  expect(await activeCreditPacks("live")).toEqual([]);
+  m.readReview.mockResolvedValue({id:"sales-rev",configuration:parseCreditSalesPolicy({schemaVersion:1,enabled:true,catalogRevisionId:id})});
+  expect(await activeCreditPacks("live")).toEqual(input.offers);
+  m.query.mockResolvedValue([{id:"another-catalog",configuration:catalog.configuration}]);
+  expect(await activeCreditPacks("live")).toEqual([]);
+  vi.stubEnv("ZOEBUILD_AI_CREDIT_FUNDING_MODE","off");
+  expect(await activeCreditPacks("live")).toEqual([]);
+ });
+ it("can disable new sales without provider availability and rejects malformed policy",async()=>{
+   vi.stubEnv("ZOEBUILD_AI_CREDIT_FUNDING_MODE","off");
+   expect(()=>parseCreditSalesPolicy({schemaVersion:1,enabled:true,catalogRevisionId:null})).toThrow("AI_CREDIT_SALES_POLICY_INVALID");
+   await expect(publishCreditSales({actorId:"admin-fixture",expectedRevisionId:null,expectedCatalogRevisionId:id,enabled:true})).rejects.toThrow("AI_CREDIT_PROVIDER_NOT_READY");
+   m.saveReview.mockResolvedValue({id:"off"});
+   await publishCreditSales({actorId:"admin-fixture",expectedRevisionId:null,expectedCatalogRevisionId:null,enabled:false});
+   expect(m.saveReview).toHaveBeenCalledWith(expect.objectContaining({configuration:{schemaVersion:1,enabled:false,catalogRevisionId:null}}),"builder_credit_sales",expect.any(Function));
  });
  it("permits retiring all offers even without a current review",async()=>{
   m.readReview.mockResolvedValue(null);

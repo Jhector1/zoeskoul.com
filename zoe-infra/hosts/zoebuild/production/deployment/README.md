@@ -676,6 +676,22 @@ begin`, `status`, and `end` remain available for deliberate preauthentication,
 noninteractive timestamp verification and invalidation. Existing environment
 overrides remain supported; unset them to return to the automatic defaults.
 
+For long CI builds, opt in to a bounded renewal of the **existing** sudo
+timestamps before the build starts:
+
+```bash
+bash "$D" release --new --keep-auth-during-build
+```
+
+The controller authenticates each host once on the operator terminal, then
+refreshes the timestamps with noninteractive `sudo -n -v` every five minutes
+while CI runs, for at most two hours. The renewal stops when the build exits,
+on expiry or on the first failed refresh; the normal interactive preflight
+remains the fallback. This option does not authorize activation, store a
+password, add sudo grants, or change the 30-minute server timeout. The existing
+shared timestamp is usable by other sessions of the trusted deploy account
+during that window; use `operator-auth end` after deployment to clear it.
+
 Normal stdout is emitted once, suitable for `tee`; use
 `ZOEBUILD_DEPLOY_OUTPUT=mirror` if also displaying a redirected log is desired.
 Explicit interactive fallback defaults to mirroring when redirected so its
@@ -1331,6 +1347,18 @@ provider mismatch blocks progression. This does not create a Stripe object,
 publish an Admin policy, initiate checkout, grant credits, or verify the content
 of the review references. The existing runtime checkout still validates policy
 and provider price and the historical ledger remains unchanged.
+
+The automated release wrapper also accepts an explicit
+`release --new --credit-funding-revision <UUIDv4> --keep-auth-during-build`
+selection on a new coordinated release. Use the exact same revision on
+`release --activate --credit-funding-revision <UUIDv4>
+--confirm-live-credit-funding --accept-no-auto-rollback`. The immutable
+automation plan pins this selection and existing stage/prepare/replacement
+checks verify the live catalog. For interrupted preparation reuse
+`release --resume --credit-funding-revision <UUIDv4>`; for an already
+submitted activation use `release --resume` without selection or
+confirmation. No existing deployed receipt is repurposed. Later coordinated
+releases preserve live funding and must explicitly confirm activation.
 
 Only the explicitly authorized canonical `update-activate` invocation selecting
 live credit funding accepts `--confirm-live-credit-funding`, in addition to

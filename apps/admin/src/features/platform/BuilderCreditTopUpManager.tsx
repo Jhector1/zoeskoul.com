@@ -12,7 +12,8 @@ type FeeTerms={fixedFeeUsdNano:string;feeRateBps:number};
 type ReviewDraft=FeeTerms&{maximumAmountUsdMinor:number;evidenceRefs:Record<string,string>};
 type ReviewRevision={id:string;configuration:ReviewDraft&{reviewedAt:string;expiresAt:string;stripeProductId:string}};
 type ReviewStatus={revision:ReviewRevision|null;ready:boolean};
-type Result={active:Revision|null;review:ReviewStatus;providerConfigured:boolean;fundingEnabled:boolean;publicationAllowed:boolean;conversionVersionId:string;creditUnitsPerCredit:string;evidenceFields:string[];reviewFeeSuggestion?:FeeTerms;economics?:CreditEconomics};
+type SalesStatus={revision:{id:string;configuration:{enabled:boolean;catalogRevisionId:string|null}}|null;infrastructureReady:boolean;enabled:boolean};
+type Result={sales?:SalesStatus;active:Revision|null;review:ReviewStatus;providerConfigured:boolean;fundingEnabled:boolean;publicationAllowed:boolean;conversionVersionId:string;creditUnitsPerCredit:string;evidenceFields:string[];reviewFeeSuggestion?:FeeTerms;economics?:CreditEconomics};
 type PriceOption={priceId:string;amountUsdMinor:number;feeCeilingUsdNano:string|null};
 type PriceResult={prices:PriceOption[];reviewRevisionId:string|null};
 const dollars=(v:bigint)=>`${v<0n?"−":""}$${formatDisplayUnits(String(v<0n?-v:v),USD_NANODOLLARS)}`;
@@ -84,7 +85,17 @@ export function BuilderCreditTopUpManager({apiOrigin}:{apiOrigin:string}){
    setBusy(true);setConfirm(false);setMessage("");
    try{
      const {active}=await createApiClient({baseOrigin:apiOrigin}).request<{active:Revision}>(path,{method:"POST",json:{action:"publish",expectedRevisionId:data.active?.id??null,expectedReviewRevisionId:offers.length?data.review.revision?.id??null:null,confirmed:true,offers}});
-     setData({...data,active});setOffers(offersFrom(active));setMessage("Credit catalog published. Historical purchases are unchanged. Live payments depend on funding activation.");
+     setData({...data,active,fundingEnabled:false,sales:data.sales?{...data.sales,enabled:false}:undefined});setOffers(offersFrom(active));setMessage("Credit catalog published. Historical purchases are unchanged. Live payments depend on funding activation.");
+   }catch(error){publicationError(error);}finally{setBusy(false);}
+ }
+ async function setSales(enabled:boolean){
+   if(!data?.sales||!editable||enabled&&(!data.sales.infrastructureReady||!data.active?.configuration.packs.length||!reviewReady||dirty||reviewDirty))return;
+   if(!window.confirm(enabled?"Enable real customer payments for this published credit catalog?":"Disable new live credit purchases? Existing payment settlement is unchanged."))return;
+   setBusy(true);setMessage("");
+   try{
+     const {sales}=await createApiClient({baseOrigin:apiOrigin}).request<{sales:SalesStatus}>(path,{method:"POST",json:{action:"set-sales",expectedRevisionId:data.sales.revision?.id??null,expectedCatalogRevisionId:enabled?data.active?.id:null,enabled,confirmed:true}});
+     setData({...data,sales,fundingEnabled:sales.enabled});
+     setMessage(sales.enabled?"Live credit sales enabled.":"New credit purchases disabled.");
    }catch(error){publicationError(error);}finally{setBusy(false);}
  }
  return <section className="builder-capability-admin builder-credit-admin" aria-label="One-time credit purchases">
@@ -98,6 +109,7 @@ export function BuilderCreditTopUpManager({apiOrigin}:{apiOrigin:string}){
     </div>
     {!data.publicationAllowed&&<p role="alert">Verified platform database identity required to publish.</p>}
     {!data.fundingEnabled&&<p className="builder-field-hint">Publishing a reviewed catalog does not enable live payments.</p>}
+    {data.sales&&<div className="builder-credit-section-head"><p className="builder-field-hint">{!data.sales.infrastructureReady?"Server funding readiness is required.":"New catalog revisions require a fresh activation. Existing purchases remain unchanged."}</p><button type="button" className="button button-secondary" disabled={!editable||(!data.sales.enabled&&(!data.sales.infrastructureReady||!data.active?.configuration.packs.length||!reviewReady||dirty||reviewDirty))} onClick={()=>void setSales(!data.sales!.enabled)}>{data.sales.enabled?"Disable live sales":"Enable live sales"}</button></div>}
     <div className="builder-credit-review-card">
       <div className="builder-credit-section-head"><div><h3>Commercial review</h3><p>{data.review.ready&&data.review.revision?`Valid until ${new Date(data.review.revision.configuration.expiresAt).toLocaleDateString()}. Reusable for new covered offers.`:"Review merchant terms and operational evidence once, then reuse it across covered offers."}</p></div><span className={data.review.ready?"builder-credit-pill good":"builder-credit-pill warn"}>{data.review.ready?"Ready":"Review required"}</span><button type="button" className="button button-secondary" aria-expanded={reviewOpen} onClick={()=>setReviewOpen(v=>!v)}>{reviewOpen?"Hide review":data.review.ready?"View / renew":"Complete review"}</button></div>
       {reviewOpen&&<form onSubmit={e=>{e.preventDefault();void saveReview();}}><fieldset disabled={!editable||!data.providerConfigured} className="builder-credit-review-fields">

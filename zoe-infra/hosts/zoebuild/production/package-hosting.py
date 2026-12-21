@@ -12,8 +12,14 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-REPO = HERE.parents[3]
 CONTROL = HERE.parent / 'publish-control'
+# The currently enrolled hosted relay is an immutable, reviewed controller
+# input, not the Runner's evolving verification relay. This release changes
+# only Runner publication authorization; existing hosted sidecars must retain
+# the identical installed closure. A future coordinated controller rollout
+# must explicitly review its relay source and complete import inventory.
+HOSTED_RELAY_PIN = '7e8560ac385da6311bedc630ba984936992339876abd54146389ab0977ae6485'
+HOSTED_RELAY_SOURCE = HERE / 'deployment' / 'recovery-evidence' / 'standalonePostgresRelay.7e8560ac.ts'
 # Exact installed import closure. No development controller, fixture, smoke CLI
 # or source fallback can enter the production release archive.
 CONTROLLER_FILES = frozenset((
@@ -40,7 +46,9 @@ def contents():
         if name not in CONTROLLER_FILES:
             raise ValueError('Unexpected controller file: ' + name)
         if name == 'standalonePostgresRelay.ts':
-            source = REPO / 'apps/runner/src/services/build' / name
+            if expected != HOSTED_RELAY_PIN:
+                raise ValueError('Hosted relay upgrade requires coordinated controller review')
+            source = HOSTED_RELAY_SOURCE
         else:
             source = CONTROL / name
         if source.is_symlink() or not source.is_file():

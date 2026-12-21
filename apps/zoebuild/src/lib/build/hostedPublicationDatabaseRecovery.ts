@@ -15,10 +15,11 @@ const SHA=/^[a-f0-9]{64}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const CANCELED="APP_DATABASE_PUBLICATION_ALLOCATION_FENCED";
 function need(ok:unknown):asserts ok{if(!ok)throw Error("APP_DATABASE_PUBLICATION_RECONCILIATION_REQUIRED");}
-type CommandFence=Readonly<{seal():Promise<boolean>;authorized():Promise<boolean>}>;
+type CommandFence=Readonly<{seal():Promise<boolean>;authorized():Promise<boolean>;terminalAlreadyFailed?:true}>;
 /** Only the publication supervisor calls this. A true result means a retained
  * allocation was found (including blocked cleanup), not a successful build.
- * Missing, provisioning and partially deleted allocations are never recreated
+ * Before expiry, only an already-terminal command with exact authorization
+ * can retire its isolated allocation. Missing, provisioning and partially deleted allocations are never recreated
  * or force-removed. No artifact or migration success is fabricated. */
 export async function reconcileExpiredHostedPublicationDatabase(client:PrismaClient,scope:VerificationDatabaseScope,expectedGeneration:string,command:CommandFence):Promise<boolean>{
  const where={buildProjectId:scope.projectId,provider:PROVIDER,type:"database" as const,status:{not:"deleted" as const},config:{path:["publicationOperationId"],equals:scope.attemptId}};
@@ -27,7 +28,7 @@ export async function reconcileExpiredHostedPublicationDatabase(client:PrismaCli
  try{
   need(first.length===1&&UUID.test(scope.attemptId)&&SHA.test(scope.snapshotSha256)&&scope.sourceVersion>0&&Number.isSafeInteger(scope.sourceVersion)&&/^(0|[1-9][0-9]{0,18})$/.test(expectedGeneration));
   const allocation=first[0]!,c=allocation.config;
-  need(allocation.buildProjectId===scope.projectId&&allocation.provider===PROVIDER&&allocation.type==="database"&&allocation.status==="ready"&&c&&typeof c==="object"&&!Array.isArray(c)&&c.schemaVersion===1&&c.environment==="verification"&&c.ownerId===scope.ownerId&&c.sourceVersion===scope.sourceVersion&&c.attemptId===scope.attemptId&&c.publicationOperationId===scope.attemptId&&c.snapshotSha256===scope.snapshotSha256&&!("syntheticBrowserDebug" in c)&&typeof c.expiresAtMs==="number"&&Number.isSafeInteger(c.expiresAtMs)&&c.expiresAtMs>0&&c.expiresAtMs<=Date.now());
+  need(allocation.buildProjectId===scope.projectId&&allocation.provider===PROVIDER&&allocation.type==="database"&&allocation.status==="ready"&&c&&typeof c==="object"&&!Array.isArray(c)&&c.schemaVersion===1&&c.environment==="verification"&&c.ownerId===scope.ownerId&&c.sourceVersion===scope.sourceVersion&&c.attemptId===scope.attemptId&&c.publicationOperationId===scope.attemptId&&c.snapshotSha256===scope.snapshotSha256&&!("syntheticBrowserDebug" in c)&&typeof c.expiresAtMs==="number"&&Number.isSafeInteger(c.expiresAtMs)&&c.expiresAtMs>0&&(c.expiresAtMs<=Date.now()||command.terminalAlreadyFailed===true));
   const allocationId=allocation.providerRef,secretRef=allocation.secretRef,migrationSecretRef=c.migrationSecretRef,clusterSystemId=c.clusterSystemId,expiresAtMs=c.expiresAtMs;
   need(typeof allocationId==="string"&&/^[a-f0-9]{32}$/.test(allocationId)&&c.allocationId===allocationId&&typeof clusterSystemId==="string"&&typeof secretRef==="string"&&secretRef.startsWith("zoebuild-secret:v1:")&&typeof migrationSecretRef==="string"&&migrationSecretRef.startsWith("zoebuild-secret:v1:")&&secretRef!==migrationSecretRef);
   const database=deriveAppDatabaseNames(scope.projectId,"verification",allocationId).database;
@@ -45,7 +46,7 @@ export async function reconcileExpiredHostedPublicationDatabase(client:PrismaCli
    await owner.check();
    need(isDeepStrictEqual(first,await list()));
    const clock=await client.$queryRaw<Array<{now:Date}>>`SELECT clock_timestamp() AS now`;
-   need(clock.length===1&&clock[0]?.now instanceof Date&&clock[0].now.getTime()>=expiresAtMs);
+   need(clock.length===1&&clock[0]?.now instanceof Date&&Number.isFinite(clock[0].now.getTime())&&(clock[0].now.getTime()>=expiresAtMs||command.terminalAlreadyFailed===true&&await command.authorized()));
    const admin=configuredStandaloneDatabaseAdmin(process.env);need(clusterSystemId===admin.fence.applicationSystemId);
    await verifyStandaloneDatabaseAdmission(client,admin);
    const owned=()=>client.buildProject.findFirst({where:{id:scope.projectId,stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,visibility:"private",scopeKind:"personal"}},select:{id:true}});
@@ -75,7 +76,7 @@ export async function reconcileExpiredHostedPublicationDatabase(client:PrismaCli
     need(await authorize()&&isDeepStrictEqual(runs,await tx.buildRun.findMany({where:{id:{in:ids}},orderBy:{id:"asc"}})));
     for(const r of runs){
      if(r.status!=="running"&&r.status!=="queued")continue;
-     const done=await tx.buildRun.updateMany({where:{id:r.id,buildProjectId:scope.projectId,sourceVersion:scope.sourceVersion,provider:r.provider,operation:r.operation,status:r.status,completedAt:null,errorCode:null,meta:{equals:r.meta as Prisma.InputJsonObject}},data:{status:"canceled",completedAt:new Date(),errorCode:CANCELED,summary:"Expired isolated publication work fenced; not verified"}});need(done.count===1);
+     const done=await tx.buildRun.updateMany({where:{id:r.id,buildProjectId:scope.projectId,sourceVersion:scope.sourceVersion,provider:r.provider,operation:r.operation,status:r.status,completedAt:null,errorCode:null,meta:{equals:r.meta as Prisma.InputJsonObject}},data:{status:"canceled",completedAt:new Date(),errorCode:CANCELED,summary:"Isolated publication work fenced; not verified"}});need(done.count===1);
     }
    });
    need(await authorize()&&isDeepStrictEqual(first,await list()));

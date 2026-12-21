@@ -1,3 +1,4 @@
+import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
 import {parseStandaloneRuntimeChecks,STANDALONE_SKIPPED_READBACK_SHA256,isStandaloneRenderSmokeEvidence,standaloneRenderSmokeEvidence} from "@zoeskoul/build-executor-contracts";
 import {TrustedProductionBuildStepFailure} from "./productionBuildStepFailure.js";
 import {StandaloneRuntimeBrowserRejection,StandaloneRuntimeRelayFailure} from "./standaloneRuntimeBrowserRejection.js";
@@ -31,7 +32,7 @@ export async function dispatchScopedVerificationRuntime(request:ProductionBuildJ
   }
   catch(error){
    // The canonical build step runs before any runtime credential claim.
-   if(error instanceof TrustedProductionBuildStepFailure)throw error;
+   if(error instanceof TrustedProductionBuildStepFailure||deps.publication&&error instanceof PublicationRuntimeAuthorityTimeout)throw error;
    if(error instanceof StandaloneRuntimeRelayFailure){
     const failure=error.evidence;
     need(SHA.test(failure.artifactSha256)&&failure.browserSha256===browserSha256&&failure.code==="BROWSER_RELAY_FAILURE");

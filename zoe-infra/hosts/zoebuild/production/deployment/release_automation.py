@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Receipt-driven main release; only explicit approval can activate."""
 import argparse
+import contextlib
 import copy
 import fcntl
 import json
@@ -10,6 +11,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 import release_build as build
 import release_preflight as preflight
@@ -47,9 +50,12 @@ def route(observed):
     return 'coordinated'
 
 
-def manifest_plan(observed):
+def manifest_plan(observed,credit_funding_revision=None):
     mode=route(observed)
-    return {'schema':1,'revision':observed['revision'],'build_receipt_sha256':observed['build_receipt_sha256'],
+    if credit_funding_revision is not None:
+        import catalog
+        need(mode=="coordinated" and catalog.TOPUP_REVISION.fullmatch(credit_funding_revision),"AUTO_CREDIT_FUNDING_SCOPE")
+    return {**({"credit_funding_revision":credit_funding_revision} if credit_funding_revision is not None else {}),'schema':1,'revision':observed['revision'],'build_receipt_sha256':observed['build_receipt_sha256'],
             'route':mode,'baseline':observed['web_baseline'],'hosting_rollout':observed['hosting_rollout'],
             'images':observed['images'],'services':[{'image_key':key,'image':observed['images'][key],'services':list(SERVICES[key])}
                          for key in SERVICES if key in observed['images']],
@@ -61,9 +67,13 @@ def manifest_plan(observed):
             'activation_authorized':False}
 
 
-def coordinated_policy(prior,images,shared):
+def coordinated_policy(prior,images,shared,credit_funding_revision=None):
     import activation as a
     need(shared.get('image')==images['web_image'],'AUTO_SHARED_WEB_IMAGE_DRIFT')
+    if credit_funding_revision is not None:
+        requested={"mode":"live","topup_revision_id":credit_funding_revision}
+        need("credit_funding" not in shared or shared["credit_funding"]==requested,"AUTO_CREDIT_FUNDING_HEAD_DRIFT")
+        shared={**shared,"credit_funding":requested}
     p=preparation.application_policy(prior)
     for k in ('preview_budget','cloudflare_pages_runner','ingress_maintenance_progress'):
         if k in prior:p[k]=copy.deepcopy(prior[k])
@@ -85,7 +95,7 @@ def bind_coordinated(c,state,engine,m,observed,**kwargs):
             recovery.begin(state,m,observed['revision'],exc.tool)
 
 
-def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None):
+def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None):
     """Five-image no-schema routine. Keep current renewal and control keys.
     Only receipt-pinned candidate images may change, under existing fencing.
     """
@@ -101,11 +111,11 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
     dispatch=dispatch or real_dispatch
     revision=observed['revision'];images=observed['images']
     prior,bundle=discover(engine,m,observed['web_baseline'])
-    policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']))
+    policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']),credit_funding_revision)
     need(build.sha(bundle)==policy['hosted_renewal']['bundle_sha256'] and build.sha(renewal.source_profile())==policy['hosted_renewal']['compose_sha256'],'AUTO_COORDINATED_RENEWAL_DRIFT')
     cfg=app.stage_arguments(revision,images['app_image'],images['runner_image'],policy=policy)
     idem={'release':cfg,'manifest_sha256':act.sha(act.canonical(m)),'source_sha256':binding.source_pin(),
-          'plan_sha256':act.sha(act.canonical(manifest_plan(observed))),'prior_scope':prior['scope']}
+          'plan_sha256':act.sha(act.canonical(manifest_plan(observed,credit_funding_revision))),'prior_scope':prior['scope']}
     prepared_path=state/(revision+'.coordinated-preparation.json')
     stage_path=state/(revision+'.coordinated-hosted-stage.json')
     target=state/(revision+'.hosted-bind.json')
@@ -169,9 +179,10 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
             else:os.environ[app.RETAINED_BUNDLE_ENV]=previous
 
 
-def prepare_release(c,state,engine,m,observed,authorized=False):
+def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_revision=None):
     mode=route(observed);revision=observed['revision']
-    if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed)
+    need(credit_funding_revision is None or mode=='coordinated','AUTO_CREDIT_FUNDING_SCOPE')
+    if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed,credit_funding_revision=credit_funding_revision)
     cleanup_before_stage(engine,m,{},observed['images'])
     if mode=='app-hosted':
         preparation.prepare(c,state,engine,m,observed)
@@ -248,6 +259,45 @@ def report_status(state,revision):
     if plan.exists():print('RELEASE_PLAN='+json.dumps(read(plan),sort_keys=True))
 
 
+# Only a deliberately authenticated operator session may be refreshed. Keep
+# the server's existing 30-minute policy; no passwords, grants or unattended
+# approval. Stop renewing at build completion or after a hard time limit.
+BUILD_AUTH_REFRESH_SECONDS=300
+BUILD_AUTH_LIMIT_SECONDS=7200
+
+def refresh_build_auth(engine,m,stop,deadline,*,clock=time.monotonic):
+    while True:
+        remaining=deadline-clock()
+        if remaining<=0:
+            print('BUILD_OPERATOR_AUTH=WINDOW_EXPIRED PREFLIGHT_AUTH_MAY_BE_REQUIRED=YES',flush=True);return
+        if stop.wait(min(BUILD_AUTH_REFRESH_SECONDS,remaining)):return
+        if clock()>=deadline:continue
+        try:
+            for role in ('web','infra'):
+                if stop.is_set() or clock()>=deadline:return
+                # BatchMode, hostname/identity validation, noninteractive
+                # sudo timestamp refresh only; never perform a release write.
+                engine.ssh(m,role,engine.operator_auth_command(m,role,'-n -v'),tty=False)
+        except (RuntimeError,OSError,subprocess.SubprocessError):
+            print('BUILD_OPERATOR_AUTH=REFRESH_STOPPED PREFLIGHT_AUTH_MAY_BE_REQUIRED=YES',flush=True);return
+
+@contextlib.contextmanager
+def keep_build_auth(engine,m,enabled):
+    if not enabled:
+        yield;return
+    need(engine.operator_sudo_mode()=='auto','BUILD_OPERATOR_AUTH_REQUIRES_AUTO')
+    # Authentication occurs on this terminal, before the long CI wait.
+    engine.operator_auth(m,'begin')
+    stop=threading.Event()
+    worker=threading.Thread(target=refresh_build_auth,args=(engine,m,stop,time.monotonic()+BUILD_AUTH_LIMIT_SECONDS),name='zoebuild-build-auth')
+    worker.start()
+    print('BUILD_OPERATOR_AUTH=READY MAX_RENEWAL_SECONDS='+str(BUILD_AUTH_LIMIT_SECONDS),flush=True)
+    try:yield
+    finally:
+        stop.set();worker.join()
+        print('BUILD_OPERATOR_AUTH=RENEWAL_STOPPED',flush=True)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     mode=p.add_mutually_exclusive_group()
@@ -256,7 +306,15 @@ def main():
     mode.add_argument('--resume',action='store_true',help='reattach to existing activation or resume preparation without authorizing writes')
     mode.add_argument('--new',action='store_true',help='build reviewed main source even when current HEAD already has an immutable receipt')
     p.add_argument('--accept-no-auto-rollback',action='store_true')
+    p.add_argument('--keep-auth-during-build',action='store_true',help='authenticate once before CI and refresh existing sudo timestamps for at most two hours')
+    p.add_argument('--credit-funding-revision',help='select an exact reviewed Admin top-up revision for a coordinated release')
+    p.add_argument('--confirm-live-credit-funding',action='store_true',help='explicitly authorize live funding during activation')
     n=p.parse_args();need(n.activate==n.accept_no_auto_rollback,'AUTO_RELEASE_EXPLICIT_AUTHORIZATION')
+    import catalog
+    need(n.credit_funding_revision is None or (n.new or n.resume or n.activate) and catalog.TOPUP_REVISION.fullmatch(n.credit_funding_revision),'AUTO_CREDIT_FUNDING_ARGUMENTS')
+    need(not n.confirm_live_credit_funding or n.activate,'AUTO_CREDIT_FUNDING_CONFIRMATION_SCOPE')
+    need(not (n.activate and n.credit_funding_revision is not None) or n.confirm_live_credit_funding,'AUTO_CREDIT_FUNDING_CONFIRMATION_REQUIRED')
+    need(not n.keep_auth_during_build or n.new or n.resume,'BUILD_OPERATOR_AUTH_REQUIRES_NEW_OR_RESUME')
     import deploy as engine
     root=Path(subprocess.check_output(['git','rev-parse','--show-toplevel'],text=True).strip()).resolve()
     need(HERE.parents[4]==root,'AUTO_RELEASE_WRONG_REPOSITORY')
@@ -277,6 +335,7 @@ def main():
         new_source=not n.activate and not n.resume and (n.new or remote!=revision or phase=='deployed' and bool(changes) or any(not preflight.deployment_tooling_path(k) for k in changes))
         need(not (phase=='activation-intent' and new_source),'AUTO_RELEASE_ACTIVATION_IN_PROGRESS')
         if phase in ('activation-intent','deployed') and not new_source:
+            need(n.credit_funding_revision is None and not n.confirm_live_credit_funding,'AUTO_CREDIT_FUNDING_NEW_RELEASE_REQUIRED')
             with (state/'lock').open('a') as inner:
                 fcntl.flock(inner,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 v=read(target)
@@ -294,7 +353,8 @@ def main():
             need(plan_path.exists(),'AUTO_RELEASE_PLAN_REVIEW_REQUIRED')
         elif new_source or not (state/(revision+'.json')).exists():
             need(not n.resume,'AUTO_RELEASE_NO_BUILD_TO_RESUME')
-            c.run([sys.executable,'-B',str(HERE/'release_build.py'),'--auto','--candidate-only'])
+            with keep_build_auth(engine,m,n.keep_auth_during_build):
+                c.run([sys.executable,'-B',str(HERE/'release_build.py'),'--auto','--candidate-only'])
             revision=c.git('rev-parse','HEAD');target=state/(revision+'.hosted-bind.json');plan_path=state/(revision+'.automation-plan.json')
         else:
             candidate=read(state/(revision+'.json'))
@@ -302,20 +362,21 @@ def main():
                 need(candidate['phase'] in ('dispatching','watching'),'AUTO_RELEASE_BUILD_RECEIPT_PHASE')
                 flags=['--'+key.replace('_','-') for key in ('with_signer','with_web','with_runner','with_hosted_runtime') if candidate.get(key)]
                 rid=candidate.get('run_id')
-                c.run([sys.executable,'-B',str(HERE/'release_build.py'),'--revision',revision,*flags,*(['--run-id',rid] if rid else [])])
+                with keep_build_auth(engine,m,n.keep_auth_during_build):
+                    c.run([sys.executable,'-B',str(HERE/'release_build.py'),'--revision',revision,*flags,*(['--run-id',rid] if rid else [])])
         with (state/'lock').open('a') as inner:
             fcntl.flock(inner,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            observed=preflight.review_release(c,state);plan=manifest_plan(observed)
+            observed=preflight.review_release(c,state);plan=manifest_plan(observed,n.credit_funding_revision)
             need(observed['revision']==revision,'AUTO_RELEASE_HEAD_DRIFT')
             if plan_path.exists():need(read(plan_path)==plan,'AUTO_RELEASE_PLAN_DRIFT')
             else:
                 need(not n.activate,'AUTO_RELEASE_PLAN_REVIEW_REQUIRED');build.atomic_receipt(plan_path,plan)
             print('RELEASE_PLAN='+json.dumps(plan,sort_keys=True),flush=True)
-            value=prepare_release(c,state,engine,m,observed,n.activate)
+            value=prepare_release(c,state,engine,m,observed,n.activate,n.credit_funding_revision)
             if value is None:print('RELEASE_MIGRATION_REHEARSED=YES\nOWNER_AUTHORIZATION_REQUIRED=YES');return
             print('COORDINATOR_BOUND=YES\nRELEASE_HOSTED_BIND_RECEIPT='+str(target),flush=True)
             if n.activate:
-                binding.activate(c,state,engine,m,value)
+                binding.activate(c,state,engine,m,value,confirm_live_credit_funding=n.confirm_live_credit_funding)
                 retain_after_activation(state,engine,m,read(target))
             else:print('OWNER_AUTHORIZATION_REQUIRED=YES\nPRODUCTION_ACTIVATION_REQUESTED=NO')
 
