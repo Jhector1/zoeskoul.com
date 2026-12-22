@@ -251,7 +251,7 @@ function workspaceStateHydrationKey(ws: Pick<
     });
 }
 
-export function useIdeWorkspace(opts?: UseIdeWorkspaceOpts): UseIdeWorkspaceResult {
+export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResult {
     const baseStorageKey = opts?.storageKey ?? STORAGE_KEY_V2;
     const forcedLanguage = opts?.forcedLanguage;
     const resetOnForcedLanguageChange = !!opts?.resetOnForcedLanguageChange;
@@ -263,8 +263,8 @@ export function useIdeWorkspace(opts?: UseIdeWorkspaceOpts): UseIdeWorkspaceResu
     );
 
     const policy = useMemo<IdeWorkspacePolicy>(
-        () => opts?.policy ?? resolveWorkspacePolicy(access, language, opts?.fileActions ?? null),
-        [opts?.policy, opts?.fileActions, access, language],
+        () => opts?.policy ?? resolveWorkspacePolicy(access, language, opts?.fileActions ?? null, opts.productConfig),
+        [opts?.policy, opts?.fileActions, opts.productConfig, access, language],
     );
 
     const draftStorageMode = opts?.draftStorageMode ?? "local";

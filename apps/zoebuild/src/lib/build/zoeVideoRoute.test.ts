@@ -7,7 +7,9 @@ const f=vi.hoisted(()=>({authorize:vi.fn(),sameOrigin:vi.fn(),budget:vi.fn(),cla
 vi.mock("@/lib/build/zoeMediaHttp",()=>({authorizeLocalMediaRecovery:f.recover,readMediaRequestBody:(req:Request)=>req.json()}));
 vi.mock("@zoeskoul/platform-server/http",()=>({enforceSameOriginPost:f.sameOrigin}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{buildMediaGenerationJob:{findMany:f.list,findFirst:f.findJob}}}));
-vi.mock("@zoeskoul/build-application",()=>({readPrivateBuildMedia:f.readAsset,readPrivateBuildMediaImage:f.readImage,ingestPrivateBuildMediaVideo:f.ingest}));
+vi.mock("@zoeskoul/build-application",async(importOriginal)=>({
+  ZOEBUILD_MEDIA_LIMITS:(await importOriginal<typeof import("@zoeskoul/build-application")>()).ZOEBUILD_MEDIA_LIMITS,
+  readPrivateBuildMedia:f.readAsset,readPrivateBuildMediaImage:f.readImage,ingestPrivateBuildMediaVideo:f.ingest}));
 vi.mock("@/lib/build/cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:()=>({})}));
 vi.mock("@/lib/build/privateBuildMediaHttp",()=>({requirePrivateMediaReadBudget:f.budget,mediaJson:(_id:string,b:unknown,status=200)=>Response.json(b,{status}),handleMediaError:()=>Response.json({ok:false},{status:503})}));
 vi.mock("@/lib/build/zoeGeminiVideoGeneration",()=>({ZOE_GEMINI_VIDEO_MODEL:"fixture",createZoeGeminiVideoProvider:()=>({start:f.start,poll:f.poll})}));

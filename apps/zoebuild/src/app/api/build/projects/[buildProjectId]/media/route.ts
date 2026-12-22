@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 /** Owner-scoped private asset listing and bounded image/document uploads. */
 import {PROJECT_FILE_MIMES,projectFileMimeForName} from "@zoeskoul/build-application";
 import {enforceSameOriginPost,exceedsContentLength} from "@zoeskoul/platform-server/http";
@@ -13,7 +14,7 @@ import {listOwnedProjectFilePage,organizedProjectAssetMetadata} from "@/lib/buil
 
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
-const MAX_UPLOAD_BYTES=20*1024*1024;
+const MAX_UPLOAD_BYTES=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 type Params={params:Promise<{buildProjectId:string}>};
 
 async function limited(userId:string,buildProjectId:string) {

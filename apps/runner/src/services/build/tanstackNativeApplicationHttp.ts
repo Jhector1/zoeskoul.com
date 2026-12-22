@@ -1,8 +1,9 @@
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 const METHODS=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]);
 const BODY_METHODS=new Set(["POST","PUT","PATCH","DELETE"]);
 const B64=/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const PRINTABLE=/^[\x20-\x7e]*$/;
-const MAX_BODY=256*1024,MAX_RESPONSE=6*1024*1024;
+const MAX_BODY=ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestBytes,MAX_RESPONSE=ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes;
 const BROWSER_FETCH_SITES=new Set(["same-origin","same-site","cross-site","none"]);
 
 export type NativeApplicationHttpRequest=Readonly<{

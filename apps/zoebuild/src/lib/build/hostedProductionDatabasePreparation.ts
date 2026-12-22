@@ -183,14 +183,24 @@ export async function dispatchPreparedHostedPrivateRuntime(client:PrismaClient,i
  const meta={kind:RUNTIME_PROVIDER,ownerId,operationId,deploymentId:target.deploymentId,snapshotSha256:ref.snapshotSha256,artifactHash:target.artifactHash,objectSha256:target.objectSha256};
  const run={id:`hosted-runtime:${operationId}`,buildProjectId:projectId,operation:"deploy" as const,provider:RUNTIME_PROVIDER,sourceVersion:target.sourceVersion,status:"running" as const,errorCode:null,completedAt:null};
  await client.buildRun.create({data:{...run,meta,startedAt:new Date(),summary:"Prepare private hosted runtime"},select:{id:true}});
- const authorize=async()=>await prepared()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}});
- need(await authorize());
- // Recheck ownership and operation again immediately before dependency export.
- const receipt=await invokeHostedPrivateRuntime(ownerId,intent,payload,async signal=>{need(await authorize());return dependencies(signal);});
- need(await authorize());
- const saved=await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),summary:"Private hosted runtime verified; public routing not admitted",meta:{...meta,receipt:{...receipt}}}});
- need(saved.count===1);
- return receipt;
+ let revoked=false;
+ const authorize=async()=>!revoked&&await prepared()&&!!await client.buildRun.findFirst({where:{...run,meta:{equals:meta}},select:{id:true}})&&!revoked;
+ try{
+  need(await authorize());
+  // Recheck ownership and operation again immediately before dependency export.
+  const receipt=await invokeHostedPrivateRuntime(ownerId,intent,payload,async signal=>{need(await authorize());return dependencies(signal);});
+  need(await authorize());
+  const saved=await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"succeeded",completedAt:new Date(),summary:"Private hosted runtime verified; public routing not admitted",meta:{...meta,receipt:{...receipt}}}});
+  need(saved.count===1);
+  return receipt;
+ }catch{
+  // An uncertain remote result is not permission to repeat dispatch. Retain
+  // the unique claim, revoke callbacks, and record a bounded failure only if
+  // this exact running claim still exists (never overwrite a saved receipt).
+  revoked=true;
+  try{await client.buildRun.updateMany({where:{...run,meta:{equals:meta}},data:{status:"failed",errorCode:"HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED",completedAt:new Date(),summary:"Hosted static runtime requires reconciliation"}});}catch{/* The original durable claim still blocks redispatch. */}
+  throw Error("HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED");
+ }
 }
 
 

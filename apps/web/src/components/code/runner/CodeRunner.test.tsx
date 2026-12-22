@@ -35,6 +35,7 @@ vi.mock("@/components/ide/fullide/appAdapter", async () => {
 
     runtimeModule.setLearnerWorkspaceStaticConfig({
         appName: "test",
+        productId: "zoeskoul",
         nodeEnv: "test",
         env: {},
     });

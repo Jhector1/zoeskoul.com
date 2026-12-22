@@ -81,3 +81,31 @@ it("rejects the private production command preparation envelope at the public HT
  }
  expect(m.read).not.toHaveBeenCalled();
 });
+
+
+describe("delegated administrator database browser authority",()=>{
+ const support={userId:"owner",supportActor:{userId:"admin",targetId:"owner",reason:"Customer support",sessionHash:"a".repeat(64)}};
+ it("uses the customer's project scope for supported reads and confirmed edits",async()=>{
+  m.access.mockResolvedValue(support);
+  expect((await GET(req(),ctx)).status).toBe(200);
+  expect(m.read).toHaveBeenLastCalledWith({ownerId:"owner",projectId:"project",request:{action:"tables"}});
+  const body={environment:"production",confirmed:true,request:edit};
+  m.read.mockResolvedValueOnce({kind:"update",updated:true});
+  expect((await post(body)).status).toBe(200);
+  expect(m.read).toHaveBeenLastCalledWith({ownerId:"owner",projectId:"project",...body});
+ });
+ it("denies a different or missing delegation before dispatch, even for the same customer",async()=>{
+  for(const replacement of [{userId:"owner"},{...support,supportActor:{...support.supportActor,sessionHash:"b".repeat(64)}},{...support,supportActor:{...support.supportActor,userId:"other-admin"}}]){
+   m.access.mockResolvedValueOnce(support).mockResolvedValueOnce(replacement);
+   expect((await post()).status).toBe(401);
+   m.access.mockResolvedValueOnce(support).mockResolvedValueOnce(replacement);
+   expect((await GET(req(),ctx)).status).toBe(401);
+  }
+  expect(m.read).not.toHaveBeenCalled();
+ });
+ it("discards a read result when the delegated session is revoked during the read",async()=>{
+  m.access.mockResolvedValueOnce(support).mockResolvedValueOnce(support).mockResolvedValueOnce({userId:"owner"});
+  expect((await GET(req(),ctx)).status).toBe(401);
+  expect(m.read).toHaveBeenCalledOnce();
+ });
+});

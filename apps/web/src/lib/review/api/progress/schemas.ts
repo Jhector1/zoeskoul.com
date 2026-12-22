@@ -1,3 +1,4 @@
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 import { z } from "zod";
 import type { ReviewProgressState } from "@/lib/review/progressTypes";
 import {
@@ -38,6 +39,8 @@ function reviewWorkspacePolicy(language: unknown): IdeWorkspacePolicy {
             canCreateProjects: false,
         },
         normalizeWorkspaceLanguage(language),
+        null,
+        getIdeProductWorkspaceConfig("zoeskoul"),
     );
 }
 

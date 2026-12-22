@@ -1,4 +1,4 @@
-import {detachedNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import {BUILD_EXECUTOR_LIMITS, BUILD_EXECUTOR_BINARY_LIMITS, DETACHED_TANSTACK_BINARY_LIMITS, ZOEBUILD_PROJECT_LIMITS, detachedNativeAvMime} from "@zoeskoul/build-executor-contracts";
 import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -32,8 +32,8 @@ export async function applySuspendedTanstackDevelopmentSource(input: Readonly<{
   previous?: Pick<ProductionBuildJobRequestV1, "files" | "binaryFiles">;
   next: Pick<ProductionBuildJobRequestV1, "files" | "binaryFiles">;
 }>): Promise<void> {
-  // Detached sources may contain unchanged public video and more than 5 MiB
-  // in aggregate. Mutation permissions and per-update byte limits are unchanged.
+  // Detached sources may contain unchanged public video and larger media files.
+  // Mutation permissions and deliberately narrower per-update byte limits remain unchanged.
   const detachedInventory=isResolvedDetachedTanstackSource(input.next);
   const changes = validateChanges(input.changedPaths, input.next.files,
     input.next.binaryFiles ?? [],
@@ -136,10 +136,6 @@ export async function applySuspendedTanstackDevelopmentSource(input: Readonly<{
 }
 
 const WORKSPACE_NAME = /^zoeskoul-run-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const MAX_FILE_BYTES = 512 * 1024;
-const MAX_CHANGE_BYTES = 2 * 1024 * 1024;
-const MAX_CHANGED_FILES = 32;
-const MAX_BINARY_BYTES = 5 * 1024 * 1024;
 
 type SourceChange = Readonly<{path: string; content: string | Uint8Array | null}>;
 
@@ -158,9 +154,9 @@ function validateChanges(
   binaryFiles: readonly BuildExecutorBinaryFile[], allowBinaryLive: boolean, detachedInventory = false,
 ): readonly SourceChange[] {
   if (!Array.isArray(changedPaths) || !changedPaths.length ||
-      changedPaths.length > MAX_CHANGED_FILES || !Array.isArray(files) || files.length > 300 ||
-      !Array.isArray(binaryFiles) || binaryFiles.length > 150 ||
-      files.length + binaryFiles.length > 300)
+      changedPaths.length > ZOEBUILD_PROJECT_LIMITS.maxLivePreviewChangedPaths || !Array.isArray(files) || files.length > BUILD_EXECUTOR_LIMITS.files ||
+      !Array.isArray(binaryFiles) || binaryFiles.length > DETACHED_TANSTACK_BINARY_LIMITS.files ||
+      files.length + binaryFiles.length > BUILD_EXECUTOR_LIMITS.files)
     throw new Error("Invalid development preview source changes.");
   const byPath = new Map<string,string>();
   const byBinary = new Map<string,BuildExecutorBinaryFile>();
@@ -184,11 +180,11 @@ function validateChanges(
         entry.encoding !== "base64" || typeof entry.data !== "string" ||
         entry.data.length !== 4 * Math.ceil(entry.sizeBytes / 3) ||
         !Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes < 1 ||
-        entry.sizeBytes > MAX_BINARY_BYTES || entry.mimeType !== mime ||
+        entry.sizeBytes > (detachedInventory ? DETACHED_TANSTACK_BINARY_LIMITS.fileBytes : BUILD_EXECUTOR_BINARY_LIMITS.fileBytes) || entry.mimeType !== mime ||
         !/^sha256:[0-9a-f]{64}$/.test(entry.checksum))
       throw new Error("Invalid development preview binary manifest.");
     declaredBinaryBytes += entry.sizeBytes;
-    if (declaredBinaryBytes > (detachedInventory ? 8 * 1024 * 1024 : MAX_BINARY_BYTES))
+    if (declaredBinaryBytes > (detachedInventory ? DETACHED_TANSTACK_BINARY_LIMITS.totalBytes : BUILD_EXECUTOR_BINARY_LIMITS.totalBytes))
       throw new Error("Development preview binary manifest too large.");
     allKeys.add(entry.path.toLowerCase());
     byBinary.set(entry.path,entry);
@@ -220,7 +216,7 @@ function validateChanges(
           `sha256:${createHash("sha256").update(bytes).digest("hex")}` !== binaryFile.checksum)
         throw new Error("Development preview image integrity mismatch.");
       totalBinaryBytes += bytes.byteLength;
-      if (totalBinaryBytes > MAX_BINARY_BYTES)
+      if (totalBinaryBytes > DETACHED_TANSTACK_BINARY_LIMITS.totalBytes)
         throw new Error("Development preview binary update too large.");
       content = bytes;
     } else if (textEligible) {
@@ -228,7 +224,8 @@ function validateChanges(
       if (content !== null) {
         const bytes = Buffer.byteLength(content,"utf8");
         totalTextBytes += bytes;
-        if (bytes > MAX_FILE_BYTES || totalTextBytes > MAX_CHANGE_BYTES)
+        if (bytes > ZOEBUILD_PROJECT_LIMITS.maxLivePreviewTextFileBytes ||
+            totalTextBytes > ZOEBUILD_PROJECT_LIMITS.maxLivePreviewTextChangeBytes)
           throw new Error("Development preview source update too large.");
       }
     }

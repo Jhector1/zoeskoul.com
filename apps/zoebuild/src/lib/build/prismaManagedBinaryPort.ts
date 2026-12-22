@@ -3,7 +3,8 @@ import {assertQuickSupportActor,type QuickSupportActor} from "./quickSupport";
 
 /**
  * AI4B4E2C: ZoeBuild-only durable data-layer adapter for the managed binary
- * revision boundary. NOT connected to the live /source route yet.
+ * revision boundary. Used by the managed-binary source writer and trusted
+ * import flows through owner-scoped compare-and-swap commits.
  *
  * This transaction is for *already verified* stripped workspaces. It does not
  * authenticate a browser, upload files, or return R2 keys to the client.

@@ -220,6 +220,37 @@ class ProductionRuntime(unittest.TestCase):
             self.assertEqual(runtime.commit(self.cfg,self.project,self.base,self.root,self.d,frame()),ack)
             self.assertEqual(smoke.call_count,1)
         self.assertEqual(sum(x[1]=='run' for x in self.commands),1)
+    def test_republish_committed_static_artifact_at_capacity(self):
+        self.run_prepare()
+        previous=copy.deepcopy(self.cfg['projects'][self.project])
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke'):
+            runtime.commit(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(self.op).encode()+b'\n'+self.raw))
+        self.cfg['maxCandidates']=1
+        op={**self.op,'operationId':'second-operation','expectedGeneration':'1'}
+        entry={**previous,'operation':op}
+        runtime.write_admission(self.root,previous)
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command):
+            admitted=runtime.admit(self.cfg,self.home,self.project,self.d,io.BytesIO(json.dumps(entry).encode()))
+            self.assertEqual(admitted['operationId'],op['operationId'])
+        before=control.read_runtime(self.root,self.project)
+        receipt=(self.root/self.digest/'receipt.json').read_bytes()
+        self.assertTrue(runtime.reuses_committed_static(previous,entry,before))
+        self.assertFalse(runtime.reuses_committed_static(previous,{**entry,'databaseRequired':True},before))
+        self.assertFalse(runtime.reuses_committed_static(previous,{**entry,'snapshotSha256':'f'*64},before))
+        with self.assertRaisesRegex(Exception,'DEPENDENCY_TRAILING_BYTES'):self.run_prepare(self.stream(op=op,tail=b'x'))
+        self.assertEqual(control.read_runtime(self.root,self.project),before)
+        self.container['Image']='sha256:'+'f'*64
+        with self.assertRaisesRegex(Exception,'Container identity mismatch'):self.run_prepare(self.stream(op=op))
+        self.container['Image']=self.image_id
+        self.assertEqual(control.read_runtime(self.root,self.project),before)
+        result=self.run_prepare(self.stream(op=op));self.assertEqual(result['operationId'],op['operationId'])
+        self.assertEqual(control.read_runtime(self.root,self.project),before)
+        self.assertEqual((self.root/self.digest/'receipt.json').read_bytes(),receipt)
+        with patch.object(runtime,'read_config',return_value=self.cfg),patch.object(pilot,'command',side_effect=self.command),patch.object(pilot,'verify_image',return_value=self.image_id),patch.object(pilot,'smoke'):
+            ack=runtime.commit(self.cfg,self.project,self.base,self.root,self.d,io.BytesIO(json.dumps(op).encode()+b'\n'+self.raw))
+        self.assertEqual(ack['fence'],'2')
+        self.assertEqual(sum(x[1]=='run' for x in self.commands),1)
+        self.assertFalse(any(x[1:3]==['rm','-f'] for x in self.commands))
     def test_database_grants_exact_binding_and_expiry(self):
         import production_runtime_grants as g
         import time

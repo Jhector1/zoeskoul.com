@@ -1,3 +1,4 @@
+import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
 import {createHash,createHmac,randomBytes,timingSafeEqual} from "node:crypto";
 import {nativePreviewProjectLabel} from "./reactPreviewApplicationOrigin";
 import {PAGES_PROXY_PREFIX,PAGES_PROXY_SUFFIX,PAGES_PROXY_ROUTES} from "./reactPreviewPagesProxy.generated";
@@ -64,10 +65,9 @@ function deploymentIdentity(value:unknown,c:PagesProvisionConfig){
 }
 async function readBounded(response:Response,max=2*1024*1024):Promise<Buffer>{
  if(!response.body)return unavailable();
- const reader=response.body.getReader();const chunks:Uint8Array[]=[];let size=0;
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max)return unavailable();chunks.push(value);}}
- finally{await reader.cancel().catch(()=>undefined);}
- return Buffer.concat(chunks);
+ const bytes=await readBoundedRequestBody(response,max,{ignoreContentLength:true});
+ if(bytes===null)return unavailable();
+ return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 }
 export function createPagesProvisionApi(accountId:string,token:string,request:typeof fetch=fetch,diagnostic?:(value:Readonly<Record<string,unknown>>)=>void){
  if(!ACCOUNT.test(accountId)||!/^[A-Za-z0-9_-]{20,512}$/.test(token))return unavailable();

@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {describe,it,expect} from "vitest";
-import {parseTrustedBuildJobRequest,parseDetachedTanstackBuildRequest,splitDetachedTanstackBuildRequest,
+import {ZOEBUILD_PROJECT_LIMITS,parseTrustedBuildJobRequest,parseDetachedTanstackBuildRequest,splitDetachedTanstackBuildRequest,
   type BuildExecutorBinaryFile,type ProductionBuildJobRequestV1} from "./index";
 const base:ProductionBuildJobRequestV1={protocolVersion:1,operation:"production-build",buildProjectId:"project-test",sourceVersion:60,
   stackId:"tanstack-start-v1",templateId:"tanstack-start-v1",files:[{path:"package.json",content:"{}"},{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'"}]};
@@ -41,10 +41,13 @@ describe("detached native TanStack transport",()=>{
   });
   it("retains per-file, aggregate, text and total workspace limits",()=>{
     const request=envelope(),meta=request.binaryManifest[0]!;
-    for(const sizeBytes of [0,5*1024*1024+1,1.5])
+    const limits=ZOEBUILD_PROJECT_LIMITS;
+    for(const sizeBytes of [0,limits.maxBinaryFileBytes+1,1.5])
       expect(()=>parseDetachedTanstackBuildRequest({...request,binaryManifest:[{...meta,sizeBytes}]})).toThrow();
-    expect(()=>parseDetachedTanstackBuildRequest({...request,binaryManifest:[{...meta,sizeBytes:5*1024*1024},{...meta,path:"public/second.mp4",sizeBytes:4*1024*1024}]})).toThrow();
-    expect(()=>parseDetachedTanstackBuildRequest({...request,files:[...request.files,{path:"src/file.ts",content:"a".repeat(2*1024*1024)}],binaryManifest:[{...meta,sizeBytes:5*1024*1024},{...meta,path:"public/second.mp4",sizeBytes:1024*1024}]})).toThrow();
+    expect(()=>parseDetachedTanstackBuildRequest({...request,binaryManifest:[{...meta,sizeBytes:limits.maxWorkspaceBytes/2},{...meta,path:"public/second.mp4",sizeBytes:limits.maxWorkspaceBytes/2+1}]})).toThrow();
+    expect(()=>parseDetachedTanstackBuildRequest({...request,files:[...request.files,{path:"src/file.ts",content:"a".repeat(limits.maxTextFileBytes+1)}]})).toThrow();
+    expect(()=>parseDetachedTanstackBuildRequest({...request,binaryManifest:[{...meta,sizeBytes:limits.maxWorkspaceBytes}]})).toThrow(/workspace budget/);
+    expect(()=>parseDetachedTanstackBuildRequest({...request,binaryManifest:[{...meta,sizeBytes:limits.maxWorkspaceBytes-1024}]})).not.toThrow();
     expect(()=>parseDetachedTanstackBuildRequest({...request,binaryManifest:[{...meta,checksum:"bad"}]})).toThrow();
   });
   it("rejects bad encoding, MIME and base64 length and never enables MP4 in the old route",()=>{

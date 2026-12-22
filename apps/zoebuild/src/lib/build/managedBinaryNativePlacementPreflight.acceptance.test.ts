@@ -41,7 +41,7 @@ describe.skipIf(process.env.ZOEBUILD_NATIVE_MEDIA_PREFLIGHT!=="1")("MEDIA4E2R3 r
         variants.push({...row,reference});
         console.log(JSON.stringify({profile:reference.profileId,bytes:row.bytes.length,sha256:reference.sha256}));
       }
-      console.log(JSON.stringify({sourceVersion,existingBytes,variantBytes,estimatedTotalBytes:existingBytes+variantBytes,canonicalLimitBytes:8*1024*1024,referenceCount:refs.length}));
+      console.log(JSON.stringify({sourceVersion,existingBytes,variantBytes,estimatedTotalBytes:existingBytes+variantBytes,canonicalLimitBytes:64*1024*1024,referenceCount:refs.length}));
       try{
         const prepared=prepareManagedNativePlacement({scope,workspace,variants,timestamp:Date.now()});
         parseBuildWorkspaceMutation(prepared.workspace);

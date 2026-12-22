@@ -491,7 +491,7 @@ class Tests(unittest.TestCase):
         self.assertIn('apps/zoebuild/reviewed.ts',record['manifest'])
         self.assertEqual(self.c.dispatches,1)
         gates=[call for call in self.c.calls if call[0] in ('pnpm','bash','node')]
-        self.assertEqual(len(gates),21)
+        self.assertEqual(len(gates),31)
         self.assertEqual([call[-1] for call in gates[-4:]],['release-preflight-self-test','release-prepare-self-test','release-stage-hosted-self-test','release-automation-self-test'])
         self.build(self.auto_args(with_hosted_runtime=True))
         self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
@@ -529,6 +529,25 @@ class Tests(unittest.TestCase):
         self.assertIn('apps/admin/src/features/platform/approved.tsx',record['manifest'])
         self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
 
+    def test_auto_enrolls_exact_shared_policy_source_only(self):
+        for name in (
+            'apps/student/src/components/learner-workspace/appAdapter.tsx',
+            'apps/student/src/legacy-web/lib/ide/workspacePolicy.test.ts',
+            'apps/student/src/legacy-web/lib/review/api/progress/schemas.ts',
+            'scripts/check-zoebuild-hosting-policy.mjs',
+            'scripts/check-zoebuild-hosting-policy.test.mjs',
+            'scripts/isolated-billing-cluster.mjs',
+            'scripts/isolated-billing-cluster.test.mjs',
+            'scripts/run-isolated-billing-postgres.mjs',
+        ):
+            rb.automatic_path(name)
+        for name in ('scripts/unknown.mjs','apps/student/src/unknown.ts'):
+            with self.assertRaisesRegex(RuntimeError,'UNREVIEWED_PATH'):
+                rb.automatic_path(name)
+        for name in ('scripts/.env.production','apps/student/.env'):
+            with self.assertRaisesRegex(RuntimeError,'UNSAFE_PATH'):
+                rb.automatic_path(name)
+
     def test_review_only_validates_full_source_without_commit_push_or_ci(self):
         from application_update import DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA
         path='packages/db/prisma/migrations/'+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
@@ -548,6 +567,27 @@ class Tests(unittest.TestCase):
         # Review evidence never unlocks the production build guard.
         with self.assertRaisesRegex(RuntimeError,'DOMAIN_REDIRECT_ROLLOUT_REQUIRED'):self.build(self.auto_args())
         self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+
+    def test_managed_binary_migration_review_and_candidate_only(self):
+        from application_update import MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA
+        path='packages/db/prisma/migrations/'+MANAGED_BINARY_SIZE_MIGRATION+'/migration.sql'
+        self.auto_file(path,'-- Align the durable managed-binary upload journal with the canonical\n-- ZoeBuild resource policy (ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes).\n-- The previous 20 MiB database ceiling rejected valid 20–64 MiB uploads\n-- after application validation and quota reservation.\nALTER TABLE "BuildManagedBinaryUploadIntent"\n  DROP CONSTRAINT "BuildManagedBinaryUploadIntent_byteLength_check",\n  ADD CONSTRAINT "BuildManagedBinaryUploadIntent_byteLength_check"\n    CHECK ("byteLength" > 0 AND "byteLength" <= 67108864);\n')
+        self.assertEqual(rb.sha((self.root/path).read_bytes()),MANAGED_BINARY_SIZE_MIGRATION_SHA)
+        review=self.auto_args();review.review_only=True
+        self.assertEqual(self.build(review),self.base)
+        receipt=json.loads(next(self.state.glob('review-*.json')).read_text())
+        self.assertEqual(receipt['reviewed_migrations'],[{'name':MANAGED_BINARY_SIZE_MIGRATION,'sha256':MANAGED_BINARY_SIZE_MIGRATION_SHA}])
+        self.assertFalse(receipt['commit_authorized']);self.assertFalse(receipt['activation_authorized'])
+        with self.assertRaisesRegex(RuntimeError,'MANAGED_BINARY_MIGRATION_ROLLOUT_REQUIRED'):self.build(self.auto_args())
+        self.assertEqual((self.c.pushes,self.c.dispatches),(0,0))
+        self.assertEqual(self.c.git('rev-parse','HEAD'),self.base)
+        original=(self.root/path).read_bytes()
+        (self.root/path).write_text('altered')
+        with self.assertRaisesRegex(RuntimeError,'MIGRATION_PIN'):self.build(review)
+        (self.root/path).write_bytes(original)
+        n=self.auto_args();n.candidate_only=True
+        self.build(n)
+        self.assertEqual((self.c.pushes,self.c.dispatches),(1,1))
 
     def test_candidate_only_builds_all_images_and_does_not_authorize_activation(self):
         from application_update import DOMAIN_REDIRECT_MIGRATION
@@ -598,6 +638,16 @@ class Tests(unittest.TestCase):
         rb.automatic_regression(self.c)
         calls=self.c.calls
         for command in (
+            ('node','--experimental-strip-types','scripts/check-zoebuild-hosting-policy.mjs','--check'),
+            ('node','--experimental-strip-types','--test','scripts/check-zoebuild-hosting-policy.test.mjs'),
+            ('node','--test','scripts/isolated-billing-cluster.test.mjs'),
+            ('node','--experimental-strip-types','--test','apps/zoebuild/scripts/zoebuild-seo-image-autosave.test.mjs'),
+            ('pnpm','--filter','@zoeskoul/build-contracts','test'),
+            ('pnpm','--filter','@zoeskoul/build-executor-contracts','test'),
+            ('pnpm','--filter','@zoeskoul/build-application','test'),
+            ('pnpm','--filter','@zoeskoul/build-preparation','test'),
+            ('pnpm','exec','vitest','run','packages/learner-workspace/src/lib/ide/ideProductConfig.test.ts'),
+            ('pnpm','--dir','apps/student','typecheck'),
             ('bash','zoe-infra/hosts/zoebuild/deploy.sh','hosted-renewal-self-test'),
             ('pnpm','--dir','packages/platform-server','typecheck'),
             ('pnpm','--dir','apps/admin','exec','vitest','run','src'),

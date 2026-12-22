@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
 import {describe,expect,it} from "vitest";
@@ -55,10 +56,28 @@ describe("quick ZIP import",()=>{
   });
   it("rejects unsupported binaries and oversized raster files",async()=>{
     await expect(parseQuickImportZip(await fixture({"public/a.gif":Buffer.from("GIF89a")}))).rejects.toThrow(/Unsupported file/);
-    await expect(parseQuickImportZip(await fixture({"public/huge.png":Buffer.alloc(5*1024*1024+1)}))).rejects.toThrow(/size limit/);
+    await expect(parseQuickImportZip(await fixture({"public/huge.png":Buffer.alloc(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1)}))).rejects.toThrow(/size limit/);
+  },60_000);
+  it("rejects high-ratio ZIP expansion from central-directory metadata",async()=>{
+    const zip=new JSZip();
+    zip.file("package.json",JSON.stringify({name:"customer-app",packageManager:"pnpm@10.33.0",dependencies:{"@tanstack/react-start":"1.169.4","@tanstack/react-router":"1.170.46"}}));
+    zip.file("src/router.tsx","export const router = {};");
+    zip.file("src/routes/__root.tsx","export const Route = {};");
+    zip.file("src/routes/index.tsx","export const Home = () => null;");
+    zip.file("vite.config.ts","export default {};");
+    zip.file("src/ratio.txt","x".repeat(2*1024*1024),{compression:"DEFLATE"});
+    const bytes=await zip.generateAsync({type:"nodebuffer",compression:"DEFLATE"});
+    await expect(parseQuickImportZip(bytes)).rejects.toThrow(/expansion/);
   });
+  it("rejects excess managed media",async()=>{
+    const png=Buffer.alloc(24);png.set([137,80,78,71,13,10,26,10]);
+    // Invalid first image proves the file-count preflight runs before decoding any payload.
+    const extra:Record<string,Buffer>={"public/0.png":Buffer.from("not a PNG")};
+    for(let i=1;i<=ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles;i++)extra[`public/${i}.png`]=png;
+    await expect(parseQuickImportZip(await fixture(extra))).rejects.toThrow(/too many media files/);
+  },60_000);
   it("caps decompressed file and streaming body sizes",async()=>{
-    await expect(parseQuickImportZip(await fixture({"src/large.ts":"x".repeat(2*1024*1024+1)}))).rejects.toThrow(/size limit/);
+    await expect(parseQuickImportZip(await fixture({"src/large.ts":"x".repeat(ZOEBUILD_PROJECT_LIMITS.maxTextFileBytes+1)}))).rejects.toThrow(/size limit/);
     await expect(readBoundedImportBody(new Request("https://example.com",{method:"POST",body:"1234"}),3)).rejects.toThrow(/size limit/);
   });
 });

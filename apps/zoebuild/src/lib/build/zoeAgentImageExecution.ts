@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import {createHash} from "node:crypto";
 import {planBuildMediaOptimization,isBuildMediaRasterProcessingEligible,isLocalOriginalVariantSource,LOCAL_ORIGINAL_VARIANT_MAX_PIXELS,type BuildMediaOptimizationProvider,type BuildMediaVariantInspector} from "@zoeskoul/build-application";
 import {generateZoeProjectImage} from "./zoeProjectImageGeneration";
@@ -30,7 +31,7 @@ export const localAgentImageOptimizer:BuildMediaOptimizationProvider={async opti
   const plan=planBuildMediaOptimization(input.source,input.scope,input.profileId);
   const {profile}=plan;
   if((!["image-thumb-v1","image-card-v1","image-hero-v1"].includes(plan.profileId))||profile.sourceKind!=="image"||!["image/png","image/jpeg","image/webp"].includes(input.source.mimeType)||
-    input.bytes.byteLength!==input.source.byteLength||input.bytes.byteLength>20*1024*1024||
+    input.bytes.byteLength!==input.source.byteLength||input.bytes.byteLength>ZOEBUILD_MEDIA_LIMITS.optimizationBytes||
     createHash("sha256").update(input.bytes).digest("hex")!==input.source.sha256)throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");
   const large=!isBuildMediaRasterProcessingEligible(input.source.width,input.source.height);
   if(large){
@@ -45,7 +46,7 @@ export const localAgentImageOptimizer:BuildMediaOptimizationProvider={async opti
   }
   try{
     const {default:sharp}=await import("sharp");
-    const image=sharp(Buffer.from(input.bytes),{failOn:"warning",limitInputPixels:large?LOCAL_ORIGINAL_VARIANT_MAX_PIXELS:16_000_000,sequentialRead:true});
+    const image=sharp(Buffer.from(input.bytes),{failOn:"warning",limitInputPixels:large?LOCAL_ORIGINAL_VARIANT_MAX_PIXELS:ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels,sequentialRead:true});
     try{
       const info=await image.metadata();
       if(info.format!==input.source.mimeType.slice(6)||(info.pages??1)!==1||info.width!==input.source.width||info.height!==input.source.height||(large&&info.depth!=="uchar"))throw Error("AGENT_MEDIA_OPTIMIZATION_SOURCE_INVALID");

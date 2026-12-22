@@ -1,3 +1,4 @@
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 // src/app/api/ide/projects/[projectId]/route.ts
 import { getCodeProjectForActor } from "@/lib/projects/getCodeProjectForActor";
 import type {
@@ -104,7 +105,7 @@ export async function PATCH(
         parsedBody = parseSaveProjectRequest(await req.json());
         const access = toWorkspaceAccessFromProjectGate(gate);
 
-        const policy = resolveWorkspacePolicy(access, parsedBody.language);
+        const policy = resolveWorkspacePolicy(access, parsedBody.language, null, getIdeProductWorkspaceConfig("zoeskoul"));
         const issues = validateWorkspaceState(parsedBody.workspace, policy);
         const error = issues[0] ?? null;
 

@@ -786,14 +786,7 @@ def validate_static_stage_request(cfg,request,*,allow_rehearsal=False):
     if rehearsal:
         import application_update as app
         need(allow_rehearsal is True,'HOSTED_STAGE_REHEARSAL_NOT_BINDABLE')
-        plan=app.migration_plan(cfg.get('migration_plan'),cfg['release'])
-        known={app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA,
-               app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA}
-        need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
-             plan['pending'][0]['sha256']==known[plan['pending'][0]['name']] and
-             ((plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables']) or
-              (not plan['added_columns'] and bool(plan['created_tables']))),
-             'HOSTED_STAGE_REHEARSAL_MIGRATION_SCOPE')
+        app.reviewed_routine_schema_plan(cfg.get('migration_plan'),cfg['release'])
     else:need(not cfg.get('migration_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
     renewal=cfg.get('runtime_policy',{}).get('hosted_renewal',{})
     need(cfg['runtime_policy'].get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'HOSTED_STAGE_RETAINED_RENEWAL_REQUIRED')
@@ -1337,16 +1330,42 @@ def database_renewal_review_local(budget_file=None,*,expected_review=None):
     return proof
 
 
+def resource_preflight_sources():
+    # Reuse the canonical packager's exact inventory and hash checks. The two
+    # V13C modules must be loaded together; the live predecessor lacks
+    # dependency_transfer.verify_stream. Never install the candidate here.
+    import runpy
+    package=runpy.run_path(str(P(__file__).resolve().parent.parent/'package-hosting.py'))
+    files=package['contents']()
+    return json.dumps({name:{'source':files['controller/'+name+'.py'].decode('utf-8'),
+                             'sha256':sha(files['controller/'+name+'.py'])}
+                       for name in ('dependency_transfer','production_runtime')},separators=(',',':'))
+
+
+RESOURCE_PREFLIGHT_LOAD=r"""import sys,json,os,pathlib,hashlib,types
+sys.path.insert(0,sys.argv[1]);candidate=json.loads(sys.argv[2])
+if set(candidate)!={'dependency_transfer','production_runtime'}:raise RuntimeError('HOSTING_PREFLIGHT_CANDIDATE_SCOPE')
+for name in ('dependency_transfer','production_runtime'):
+ entry=candidate[name]
+ if set(entry)!={'source','sha256'} or hashlib.sha256(entry['source'].encode('utf-8')).hexdigest()!=entry['sha256']:raise RuntimeError('HOSTING_PREFLIGHT_CANDIDATE_PIN')
+# Load the matching dependency module before any installed module imports it.
+# All other imports remain in the installed root-owned closure.
+name='dependency_transfer';module=types.ModuleType(name);module.__file__=name+'.py';sys.modules[name]=module
+exec(compile(candidate[name]['source'],module.__file__,'exec'),module.__dict__)
+ns={'__name__':'reviewed_resource_candidate'};exec(compile(candidate['production_runtime']['source'],'production_runtime.py','exec'),ns)
+"""
+
+
 def resource_preflight_local(budget_file=None,review_rollout=False,*,capture=False,renewal_scope=False):
     """Read-only host sample through the same strict deployment SSH transport.
-    Candidate source is executed as the restricted hosting identity, importing
-    only the installed root-owned controller closure. No config is installed."""
+    The reviewed candidate runtime and dependency module execute in memory as
+    the restricted hosting identity. All other imports use the installed
+    root-owned closure. No config or candidate files are installed."""
     import inspect,shlex,sys,deploy as engine
     m=engine.manifest(engine.HERE/'release-v1.json')
     budget=json.loads(P(budget_file).read_text()) if budget_file else None
-    candidate=(P(__file__).resolve().parents[2]/'publish-control'/'production_runtime.py').read_text()
-    worker=r"""import sys,json,os,pathlib
-sys.path.insert(0,sys.argv[1]);ns={'__name__':'reviewed_resource_candidate'};exec(compile(sys.argv[2],'production_runtime.py','exec'),ns)
+    candidate=resource_preflight_sources()
+    worker=RESOURCE_PREFLIGHT_LOAD+r"""
 cfg,p=ns['guard']();d=ns['docker'](p.pw_uid);home=pathlib.Path(p.pw_dir);parent=home/'.zoeskoul'/'production-publish-v1'/'projects'
 if parent.is_dir():count,candidates=ns['capacity_inventory'](cfg,parent,d)
 else:
@@ -1716,7 +1735,9 @@ def selftest():
     import deploy as engine,shlex
     with patch.object(engine,'ssh') as ssh:
         resource_preflight_local();ssh.assert_called_once();_,role,cmd=ssh.call_args.args;assert role=='infra'
-        parts=shlex.split(cmd);assert parts[:5]==['sudo','/usr/bin/python3','-I','-B','-c'];compile(parts[5],'resource_preflight_loader','exec');compile(parts[8],'resource_preflight_worker','exec');compile(parts[9],'resource_preflight_candidate','exec');assert parts[10]=='null'
+        parts=shlex.split(cmd);assert parts[:5]==['sudo','/usr/bin/python3','-I','-B','-c'];compile(parts[5],'resource_preflight_loader','exec');compile(parts[8],'resource_preflight_worker','exec');sources=json.loads(parts[9]);assert set(sources)=={'dependency_transfer','production_runtime'};assert parts[10]=='null'
+        for name,entry in sources.items():
+            assert sha(entry['source'].encode())==entry['sha256'];compile(entry['source'],name+'.py','exec')
     print('HOSTING_ADMITTED_SWITCH_SEQUENCE_SELF_TEST=PASS (mocked shared switch, original retention, preflight payload syntax; no host access)')
     print('HOSTING_ADMITTED_ONLY_SELF_TEST=PASS (exact fence-zero state, resource policy delta, retained release and grant denials, external fence required; no host access)')
     print('HOSTING_UPGRADE_SELF_TEST=PASS (exact policy/unit/key changes, six negative cases, fence guard; no host access)')

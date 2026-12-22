@@ -1,3 +1,4 @@
+import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
 import {detachedNativeAvMime} from "@zoeskoul/build-executor-contracts";
 import {assertZipAvSignature} from "./quickImportAvSignature";
 import JSZip from "jszip";
@@ -8,29 +9,23 @@ import { canonicalProjectDependencyManifest, PROJECT_DEPENDENCY_APPROVAL_PATH, a
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { assertBuildMediaImageSignature } from "@zoeskoul/build-application";
 import { BUILD_SOURCE_WORKSPACE_POLICY, parseBuildWorkspaceMutation } from "./buildWorkspaceMutation";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 
-export const IMPORT_MAX_ZIP_BYTES = 8 * 1024 * 1024;
+export const IMPORT_MAX_ZIP_BYTES = ZOEBUILD_PROJECT_LIMITS.maxZipBytes;
+const ZIP_MAX_ENTRIES = ZOEBUILD_PROJECT_LIMITS.maxZipEntries;
+const ZIP_MAX_DECLARED_EXPANDED_BYTES = ZOEBUILD_PROJECT_LIMITS.maxZipDeclaredExpandedBytes;
+const ZIP_MAX_EXPANSION_RATIO = ZOEBUILD_PROJECT_LIMITS.maxZipExpansionRatio;
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const MAX_FILES = BUILD_SOURCE_WORKSPACE_POLICY.maxFiles;
+const MAX_FILES = Math.min(ZOEBUILD_PROJECT_LIMITS.maxImportFiles, ZOEBUILD_PROJECT_LIMITS.maxFiles);
 const ignored = new Set(["node_modules", ".git", ".ssh", ".next", ".output", ".tanstack", ".vite", ".turbo", "dist", "__macosx", ".ds_store", ".npmrc", ".pnpmfile.cjs", "pnpm-workspace.yaml", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", PROJECT_DEPENDENCY_APPROVAL_PATH, "routetree.gen.ts"]);
 export class QuickImportError extends Error {}
 function fail(message: string): never { throw new QuickImportError(message); }
 
 export async function readBoundedImportBody(req: Request, max = IMPORT_MAX_ZIP_BYTES): Promise<Buffer> {
   if (Number(req.headers.get("content-length")) > max || !req.body) fail("Upload is missing or too large.");
-  const reader = req.body.getReader();
-  let size = 0;
-  const chunks: Buffer[] = [];
-  try {
-    while (true) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > max) { await reader.cancel(); fail("Upload exceeds the size limit."); }
-      chunks.push(Buffer.from(value));
-    }
-  } finally { reader.releaseLock(); }
-  return Buffer.concat(chunks);
+  const bytes = await readBoundedRequestBody(req, max, { ignoreContentLength: true });
+  if (bytes === null) fail("Upload exceeds the size limit.");
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 function safePath(path: string) {
@@ -48,13 +43,20 @@ function assertZipDirectory(bytes: Buffer) {
   }
   if(end<0)fail("Invalid ZIP directory.");
   const count=bytes.readUInt16LE(end+10),size=bytes.readUInt32LE(end+12),offset=bytes.readUInt32LE(end+16);
-  if(bytes.readUInt16LE(end+4)!==0||bytes.readUInt16LE(end+6)!==0||bytes.readUInt16LE(end+8)!==count||count>10000||offset+size!==end)fail("Unsupported ZIP directory.");
+  if(bytes.readUInt16LE(end+4)!==0||bytes.readUInt16LE(end+6)!==0||bytes.readUInt16LE(end+8)!==count||count>ZIP_MAX_ENTRIES||offset+size!==end)fail("Unsupported ZIP directory.");
   let pos=offset;
+  let declaredExpandedBytes=0;
+  let declaredCompressedBytes=0;
   const names=new Set<string>();
   for(let i=0;i<count;i++){
     if(pos+46>end||bytes.readUInt32LE(pos)!==0x02014b50)fail("Invalid ZIP directory entry.");
+    const compressedBytes=bytes.readUInt32LE(pos+20), expandedBytes=bytes.readUInt32LE(pos+24);
     const nameLen=bytes.readUInt16LE(pos+28),extra=bytes.readUInt16LE(pos+30),comment=bytes.readUInt16LE(pos+32);
     const next=pos+46+nameLen+extra+comment;
+    if(compressedBytes===0xffffffff||expandedBytes===0xffffffff)fail("ZIP64 archives are not supported.");
+    declaredCompressedBytes+=compressedBytes; declaredExpandedBytes+=expandedBytes;
+    if(declaredExpandedBytes>ZIP_MAX_DECLARED_EXPANDED_BYTES ||
+       declaredExpandedBytes>Math.max(1,declaredCompressedBytes)*ZIP_MAX_EXPANSION_RATIO) fail("ZIP expansion exceeds the safe import limit.");
     if(!nameLen||next>end)fail("Invalid ZIP directory entry.");
     const key=bytes.subarray(pos+46,pos+46+nameLen).toString("hex");
     if(names.has(key))fail("ZIP contains duplicate entries.");
@@ -68,7 +70,7 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
   let zip: JSZip;
   try { zip = await JSZip.loadAsync(bytes); } catch { return fail("Invalid or unsupported ZIP archive."); }
   const entries = Object.values(zip.files);
-  if (entries.length > 10_000) fail("ZIP has too many entries. Remove dependencies and generated output.");
+  if (entries.length > ZIP_MAX_ENTRIES) fail("ZIP has too many entries. Remove dependencies and generated output.");
   const files = entries.filter(entry => !entry.dir).map(entry => {
     const original = entry.unsafeOriginalName ?? entry.name;
     if (!safePath(original) || original !== entry.name) fail("ZIP contains an unsafe path.");
@@ -86,6 +88,22 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
   const seen = new Set<string>();
   const now = Date.now();
   let total = 0;
+  let binaryCount = 0;
+  // Admit the entire source manifest before opening any decompression streams.
+  const admitted = selected.map(entry => {
+    const path = entry.name.slice(prefix.length);
+    if (!safePath(path) || seen.has(path.toLowerCase()) || path.split("/").length > BUILD_SOURCE_WORKSPACE_POLICY.maxDepth) fail("ZIP contains duplicate or invalid source paths.");
+    seen.add(path.toLowerCase());
+    const capability=resolveWorkspaceFileCapability(path);
+    const av=detachedNativeAvMime(path);
+    const image=capability?.storage==="binary" && (IMAGE_MIMES.has(capability.mimeType)||av===capability.mimeType);
+    if (capability?.storage!=="text" && !image) fail("Unsupported file: "+path+". ZIP supports text, PNG/JPEG/WebP and supported audio/video under public/.");
+    if (image && ++binaryCount > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles) fail(`ZIP contains too many media files (maximum ${ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles}).`);
+    return { entry, path, capability, av, image };
+  });
+  function assertNodeCapacity() {
+    if (nodes.length >= ZOEBUILD_PROJECT_LIMITS.maxNodes) fail("Source has too many nodes.");
+  }
   function folder(path: string): string | null {
     if (!path) return null;
     const existing = ids.get(path);
@@ -95,17 +113,11 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     const parentId = folder(parts.join("/"));
     const id = randomUUID();
     ids.set(path,id);
+    assertNodeCapacity();
     nodes.push({id,kind:"folder",name,parentId,createdAt:now,updatedAt:now});
     return id;
   }
-  for (const entry of selected) {
-    const path = entry.name.slice(prefix.length);
-    if (!safePath(path) || seen.has(path.toLowerCase()) || path.split("/").length > BUILD_SOURCE_WORKSPACE_POLICY.maxDepth) fail("ZIP contains duplicate or invalid source paths.");
-    seen.add(path.toLowerCase());
-    const capability=resolveWorkspaceFileCapability(path);
-    const av=detachedNativeAvMime(path);
-    const image=capability?.storage==="binary" && (IMAGE_MIMES.has(capability.mimeType)||av===capability.mimeType);
-    if (capability?.storage!=="text" && !image) fail("Unsupported file: "+path+". ZIP supports text, PNG/JPEG/WebP and supported audio/video under public/.");
+  for (const { entry, path, capability, av, image } of admitted) {
     const maxFileBytes=image?BUILD_SOURCE_WORKSPACE_POLICY.maxUploadFileBytes:BUILD_SOURCE_WORKSPACE_POLICY.maxFileContentBytes;
     const chunks: Buffer[] = [];
     let length = 0;
@@ -127,6 +139,7 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     const name = parts.pop()!;
     const parentId = folder(parts.join("/"));
     const id = randomUUID();
+    assertNodeCapacity();
     if(image && capability?.storage==="binary"){
       try { if(av)assertZipAvSignature(bytes,capability.mimeType);else assertBuildMediaImageSignature(bytes,capability.mimeType); } catch { fail((av?"Invalid audio/video: ":"Invalid image: ")+path); }
       nodes.push({id,kind:"file",name,parentId,content:"",createdAt:now,updatedAt:now,binary:{
@@ -136,9 +149,8 @@ export async function parseQuickImportZip(bytes: Buffer): Promise<{workspace: Wo
     }else nodes.push({id,kind:"file",name,parentId,content,createdAt:now,updatedAt:now});
     ids.set(path,id);
   }
-  if(nodes.filter(n=>n.kind==="file"&&n.binary&&/^(?:audio|video)\//.test(n.binary.mimeType)).length>10)fail("ZIP contains too many audio/video files (maximum 10).");
-  if(nodes.filter(n=>n.kind==="file"&&n.binary).length>150)fail("ZIP contains too many images (maximum 150).");
-  const textFiles = new Map([...ids].flatMap(([path,id])=>{const node=nodes.find(n=>n.id===id);return node?.kind==="file"&&!node.binary?[[path,node.content] as const]:[];}));
+  const nodesById = new Map(nodes.map(node => [node.id, node]));
+  const textFiles = new Map([...ids].flatMap(([path,id])=>{const node=nodesById.get(id);return node?.kind==="file"&&!node.binary?[[path,node.content] as const]:[];}));
   try { assertNoUntrustedInstallControls(textFiles); } catch { fail("ZIP contains unsupported package-manager controls."); }
   const manifest = nodes.find(node => node.id === ids.get("package.json"));
   const entryFileId = ids.get("src/router.tsx");

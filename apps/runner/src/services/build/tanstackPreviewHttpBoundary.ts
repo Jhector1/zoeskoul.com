@@ -8,8 +8,10 @@
  * host or origin from a browser to customer-controlled application code.
  */
 
-export const TANSTACK_PREVIEW_MAX_REQUEST_BYTES = 256 * 1024;
-export const TANSTACK_PREVIEW_MAX_RESPONSE_BYTES = 6 * 1024 * 1024;
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+
+export const TANSTACK_PREVIEW_MAX_REQUEST_BYTES = ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestBytes;
+export const TANSTACK_PREVIEW_MAX_RESPONSE_BYTES = ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes;
 const MAX_URL_LENGTH = 4096;
 const CAPABILITY_BASE = /^\/api\/build\/projects\/[A-Za-z0-9_-]+\/preview\/[A-Za-z0-9_-]+\/content\/[A-Za-z0-9_-]{32}\/$/;
 const B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;

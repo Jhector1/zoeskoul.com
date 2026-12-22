@@ -1,4 +1,4 @@
-import {PublicationRuntimeAuthorityTimeout} from "./publicationRuntimeAuthorityBudget.js";
+import {PublicationRuntimeAuthorityTimeout,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {isStandaloneRenderSmokeChecks} from "@zoeskoul/build-executor-contracts";
 import type {StandaloneBrowserRequest,StandaloneBrowserReply} from "./standaloneBrowserTransport.js";
 import type {StandalonePrivateApiEvidence,StandalonePrivateApiCheck} from "./standalonePrivateApiChecks.js";
@@ -47,7 +47,7 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
   verifyBrowser?:(get:BrowserGet,windowMs:number,statefulGet?:(request:StandaloneBrowserRequest)=>Promise<StandaloneBrowserReply>)=>Promise<BrowserTerminal | {kind:"debug-closed"}>;
   browserChecks?:BrowserFunctionalChecks;
   dependencies?: Readonly<{immutableImageId:string; dependencyLease?:DependencyLayerLease}>;
-  databaseRuntime?:Readonly<{scope:StandaloneVerificationExecutionScope;openRuntimeBinding(scope:StandaloneVerificationExecutionScope):Promise<StandaloneDatabaseSandbox>;apiChecks?:readonly StandalonePrivateApiCheck[];debug?:true}>;
+  databaseRuntime?:Readonly<{scope:StandaloneVerificationExecutionScope;openRuntimeBinding(scope:StandaloneVerificationExecutionScope):Promise<StandaloneDatabaseSandbox>;apiChecks?:readonly StandalonePrivateApiCheck[];debug?:true;publicationRuntime?:true}>;
 }>):Promise<TanstackWorkerRuntimeSmokeV1 & {privateApiVerification?:StandalonePrivateApiEvidence;debugClosed?:true;standaloneRenderSmoke?:true}> {
   let stage: Extract<TanstackWorkerRuntimeSmokeV1,{state:"failed"}>["stage"]="configuration";
   let homeStatus:500|undefined;
@@ -164,7 +164,9 @@ export async function runTanstackWorkerRuntimeSmoke(input: Readonly<{
     // Browser-only applications need not implement a platform-specific health route.
     // Repeat an actual SSR readiness probe; no synthetic HTTP health success.
     if(browserOnly){
-      if(!binding?.isOpen()||!await bounded(probeStandaloneDatabaseInsideSandbox(container.id),hardDeadline))
+      if(!binding?.isOpen()||!await bounded(input.databaseRuntime?.publicationRuntime
+        ?probeStandaloneDatabaseInsideSandbox(container.id,PUBLICATION_DATABASE_PROBE_WORKER_MS,true)
+        :probeStandaloneDatabaseInsideSandbox(container.id),hardDeadline))
         throw Error("Worker database unavailable.");
       const health=await get("/","text/html");
       if(diagnoseTanstackSsrResponse(health))throw Error("Worker health mismatch.");

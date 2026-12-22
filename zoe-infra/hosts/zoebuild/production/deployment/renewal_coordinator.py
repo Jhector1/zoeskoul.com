@@ -275,6 +275,18 @@ def retained_gateway_control(policy):
     pins=retained_gateway_pins(policy)
     return controller_path(pins) if pins is not None else candidate_control(policy)
 
+def verify_retired_rpc_controls(retained):
+    # A direct static-reuse transition need not install the intermediate RPC
+    # closure. If it exists, however, it must be exact and revoked as well.
+    if retained not in (a.RPC_TRANSPORT_NEXT_PINS,a.STATIC_REUSE_NEXT_PINS):return
+    prior=a.RPC_TRANSPORT_PRIOR_PINS;path=controller_path(prior)
+    need(hosting.old_controller_pins(path)==prior and stat.S_IMODE(hosting.safe_file(path/control.CONTROL,(0,)).st_mode)==0o600,'RPC_TRANSPORT_PRIOR_CONTROL_REVOKED')
+    if retained==a.STATIC_REUSE_NEXT_PINS:
+        intermediate=a.RPC_TRANSPORT_NEXT_PINS;path=controller_path(intermediate)
+        if os.path.lexists(path):
+            need(hosting.old_controller_pins(path)==intermediate and stat.S_IMODE(hosting.safe_file(path/control.CONTROL,(0,)).st_mode)==0o600,'STATIC_REUSE_INTERMEDIATE_CONTROL_REVOKED')
+
+
 def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner_mode=b'independent\n',*,database_coverage=None):
     """Read-only retention of the enrolled canonical controller and owner.
 
@@ -299,9 +311,7 @@ def existing_infra(c,m,cfg,expected=None,public=None,reviewed_gateway=None,owner
         need(stat.S_IMODE(hosting.safe_file(old/control.CONTROL,(0,)).st_mode)==0o600,'RENEWAL_RETAINED_PREDECESSOR_REVOKED')
         # Current redirect closure now owns both keys; original candidate
         # entrypoint remains revoked after the previous completed transition.
-        if retained==a.RPC_TRANSPORT_NEXT_PINS:
-            rpc_old=controller_path(a.RPC_TRANSPORT_PRIOR_PINS)
-            need(hosting.old_controller_pins(rpc_old)==a.RPC_TRANSPORT_PRIOR_PINS and stat.S_IMODE(hosting.safe_file(rpc_old/control.CONTROL,(0,)).st_mode)==0o600,'RPC_TRANSPORT_PRIOR_CONTROL_REVOKED')
+        verify_retired_rpc_controls(retained)
         old,new=new,current
     elif retained is not None:
         need(reviewed_gateway is None,'RENEWAL_RETAINED_GATEWAY_POLICY_SCOPE')

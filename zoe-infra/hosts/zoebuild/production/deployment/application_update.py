@@ -229,6 +229,8 @@ def migration_plan(value,revision):
             else:
                 patch=row['patch'];need(isinstance(patch,list) and 0<len(patch)<=32 and all(isinstance(v,dict) and set(v)=={'path','value'} and isinstance(v['path'],list) and 0<len(v['path'])<=8 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',k) for k in v['path']) and type(v['value']) is bool for v in patch),'UPDATE_MIGRATION_POLICY_PATCH')
             products.add(row['product'])
+    if MANAGED_BINARY_SIZE_MIGRATION in names:
+        need(managed_binary_size_plan_matches(value),'MANAGED_BINARY_SIZE_MIGRATION_PLAN_SCOPE')
     return value
 
 
@@ -258,6 +260,11 @@ DOMAIN_REDIRECT_MIGRATION_SHA='a80e09f93e339d3d876b874f3070e9300f97c652886cb6816
 SUPPORT_SESSIONS_MIGRATION='20261221133000_zoebuild_admin_support_sessions'
 SUPPORT_SESSIONS_MIGRATION_SHA='28fe24855bef534231eb3424addb6daa29bf4f3a4245ff456fb11b2d9acf1957'
 SUPPORT_SESSIONS_CREATED_TABLES=['ZoeBuildSupportAudit','ZoeBuildSupportSession']
+
+# Exact reviewed CHECK widening. The schema-3 altered_tables inventory
+# preserves every existing row and verifies the old/new constraint separately.
+MANAGED_BINARY_SIZE_MIGRATION='20261222120000_align_managed_binary_size_policy'
+MANAGED_BINARY_SIZE_MIGRATION_SHA='93e972f5579e52f86a713244f442cd6da2531c387f06e406cf86fafb823c11e5'
 
 
 def domain_redirect_column_sql():
@@ -316,6 +323,60 @@ def git_support_sessions_migration_plan(root,before,candidate):
                                            git_migration_inventory(root,candidate))
 
 
+MANAGED_BINARY_TABLE='BuildManagedBinaryUploadIntent'
+MANAGED_BINARY_CONSTRAINT='BuildManagedBinaryUploadIntent_byteLength_check'
+MANAGED_BINARY_OLD_BYTES=20971520
+MANAGED_BINARY_NEW_BYTES=67108864
+
+
+def managed_binary_size_plan_fields():
+    return {'schema':3,'pending':[{'name':MANAGED_BINARY_SIZE_MIGRATION,'sha256':MANAGED_BINARY_SIZE_MIGRATION_SHA}],
+            'added_columns':{},'created_tables':[],'reference_tables':[],
+            'widened_columns':{},'created_triggers':{},'policy_transitions':[],
+            'preserve_tables':[],'defaulted_boolean_columns':{},'altered_tables':[MANAGED_BINARY_TABLE]}
+
+
+def managed_binary_size_plan_matches(plan):
+    return all(plan.get(k)==v for k,v in managed_binary_size_plan_fields().items())
+
+
+def managed_binary_constraint_sql(*,applied):
+    # Exact PostgreSQL 17 catalog rendering, verified against the live baseline.
+    # A NOT VALID, disabled inheritance or differently scoped constraint cannot pass.
+    size=MANAGED_BINARY_NEW_BYTES if applied else MANAGED_BINARY_OLD_BYTES
+    return (f"SELECT count(*) FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('public.\"{MANAGED_BINARY_TABLE}\"') "
+            f"AND conname='{MANAGED_BINARY_CONSTRAINT}' AND contype='c' AND convalidated AND conislocal "
+            f"AND NOT connoinherit AND coninhcount=0 AND pg_get_constraintdef(oid)='CHECK (((\"byteLength\" > 0) AND (\"byteLength\" <= {size})))'")
+
+
+def managed_binary_size_migration_plan(baseline_revision,revision,old,new):
+    need(isinstance(old,dict) and isinstance(new,dict) and MANAGED_BINARY_SIZE_MIGRATION not in old and
+         new=={**old,MANAGED_BINARY_SIZE_MIGRATION:MANAGED_BINARY_SIZE_MIGRATION_SHA},'MANAGED_BINARY_SIZE_MIGRATION_INVENTORY_SCOPE')
+    plan=migration_plan({**managed_binary_size_plan_fields(),'baseline_revision':baseline_revision,'release':revision,
+        'baseline_inventory_sha256':sha(canonical(old)),'candidate_inventory_sha256':sha(canonical(new))},revision)
+    validate_migration_inventories(plan,old,new)
+    return plan
+
+
+def git_managed_binary_size_migration_plan(root,before,candidate):
+    subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
+    return managed_binary_size_migration_plan(before,candidate,git_migration_inventory(root,before),git_migration_inventory(root,candidate))
+
+
+def reviewed_routine_schema_plan(value,revision):
+    plan=migration_plan(value,revision)
+    if managed_binary_size_plan_matches(plan):return plan
+    known={DOMAIN_REDIRECT_MIGRATION:DOMAIN_REDIRECT_MIGRATION_SHA,
+           SUPPORT_SESSIONS_MIGRATION:SUPPORT_SESSIONS_MIGRATION_SHA}
+    need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
+         plan['pending'][0]['sha256']==known[plan['pending'][0]['name']],'UPDATE_REVIEWED_ROUTINE_SCHEMA_PLAN_SCOPE')
+    if plan['added_columns']:
+        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'UPDATE_REVIEWED_ROUTINE_SCHEMA_PLAN_SCOPE')
+    else:
+        need(not plan['added_columns'] and bool(plan['created_tables']),'UPDATE_REVIEWED_ROUTINE_SCHEMA_PLAN_SCOPE')
+    return plan
+
+
 def git_migration_inventory(root,revision):
     prefix='packages/db/prisma/migrations/'
     paths=subprocess.check_output(['git','ls-tree','-r','--name-only','-z',revision,'--',prefix],cwd=root).decode().split('\0')
@@ -371,16 +432,7 @@ def reviewed_hosting_plan(value):
 
 
 def post_schema_plan(value,revision):
-    plan=migration_plan(value,revision)
-    known={DOMAIN_REDIRECT_MIGRATION:DOMAIN_REDIRECT_MIGRATION_SHA,
-           SUPPORT_SESSIONS_MIGRATION:SUPPORT_SESSIONS_MIGRATION_SHA}
-    need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
-         plan['pending'][0]['sha256']==known[plan['pending'][0]['name']],'UPDATE_POST_SCHEMA_PLAN_SCOPE')
-    if plan['added_columns']:
-        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'UPDATE_POST_SCHEMA_PLAN_SCOPE')
-    else:
-        need(not plan['added_columns'] and bool(plan['created_tables']),'UPDATE_POST_SCHEMA_PLAN_SCOPE')
-    return plan
+    return reviewed_routine_schema_plan(value,revision)
 
 
 def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None,post_schema=None):

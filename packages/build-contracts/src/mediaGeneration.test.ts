@@ -1,3 +1,4 @@
+import { ZOEBUILD_MEDIA_LIMITS } from "./zoebuildResourcePolicy";
 import { describe, expect, it } from "vitest";
 import {
   assertBuildMediaJobTransition,
@@ -131,9 +132,14 @@ it("retains quota-sized uploaded file and video metadata without widening genera
 });
 
 it("separates private uploaded raster byte length from generated and public image limits",()=>{
- const large={...image,origin:"uploaded",providerId:null,modelId:null,byteLength:25*1024**2};
+ const large={...image,origin:"uploaded",providerId:null,modelId:null,byteLength:ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes+1};
  expect(parseBuildMediaAsset(large,scope).byteLength).toBe(large.byteLength);
  expect(()=>parseBuildMediaAsset({...large,visibility:"public"},scope)).toThrow();
  expect(()=>parseBuildMediaAsset({...large,mimeType:"image/avif"},scope)).toThrow();
  expect(()=>parseBuildMediaAsset({...image,byteLength:large.byteLength},scope)).toThrow();
+ const boundary=ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes;
+ for(const row of [image,{...large,visibility:"public"},{...large,mimeType:"image/avif"}]) {
+  expect(parseBuildMediaAsset({...row,byteLength:boundary},scope).byteLength).toBe(boundary);
+  expect(()=>parseBuildMediaAsset({...row,byteLength:boundary+1},scope)).toThrow("BUILD_MEDIA_SIZE_INVALID");
+ }
 });

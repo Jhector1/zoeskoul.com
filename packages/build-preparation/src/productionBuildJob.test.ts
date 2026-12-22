@@ -85,4 +85,23 @@ describe("detached preparation uses the same signed dependency gate",()=>{
     expect(()=>createRegisteredWorkerVerificationJob({...input,buildProjectId:"other-project"})).toThrow(BuildPreparationError);
     expect(()=>createRegisteredWorkerVerificationJob({...input,workspace:withLock()})).toThrow(BuildPreparationError);
   });
+
+  it("reports safe actionable reasons for detached-media validation failures",()=>{
+    vi.stubEnv("ZOEBUILD_DEPENDENCY_APPROVAL_SECRET",secret);
+    const workspace=withSignedLock();
+    const parent=workspace.nodes.find(n=>n.kind==="folder"&&n.name==="public"&&n.parentId===null);
+    const withInvalidVideo={...workspace,nodes:[...workspace.nodes,...(parent?[]:[{id:"native-public",kind:"folder" as const,name:"public",parentId:null,createdAt:2,updatedAt:2}]),{
+      id:"native-video-invalid",kind:"file" as const,name:"native-video.mp4",parentId:parent?.id??"native-public",content:"",createdAt:2,updatedAt:2,
+      binary:{encoding:"base64" as const,data:"YWJj",mimeType:"video/webm",sizeBytes:3,checksum:"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+    }]};
+    const input={buildProjectId:projectId,specification,workspace:withInvalidVideo,sourceVersion:4};
+    for(const prepare of [createRegisteredDetachedProductionBuildJob,createRegisteredWorkerVerificationJob]){
+      try { prepare(input); throw new Error("Expected detached media validation to reject mismatched MIME metadata."); }
+      catch(error) {
+        expect(error).toBeInstanceOf(BuildPreparationError);
+        expect((error as Error).message).toContain("unsupported extension or MIME type");
+        expect((error as Error).message).not.toContain("native-video-invalid");
+      }
+    }
+  });
 });

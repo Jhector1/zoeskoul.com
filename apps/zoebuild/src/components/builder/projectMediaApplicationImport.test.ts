@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {describe,expect,it} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import type {PrivateProjectImage} from "./projectMediaClient";
@@ -41,7 +42,7 @@ describe("explicit private PNG copy into public app source",()=>{
   });
   it("rejects replacing a text node or copying oversized/unverified input",()=>{
     expect(()=>apply(initial,true)).toThrow("Select an existing public PNG");
-    expect(()=>copyPrivatePngIntoApplication({source:initial,asset:{...asset,byteLength:6*1024*1024},
+    expect(()=>copyPrivatePngIntoApplication({source:initial,asset:{...asset,byteLength:ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1},
       base64:png,checksum:sha,timestamp:1,newFolderId:()=>"p"})).toThrow("Only verified PNG");
     expect(()=>copyPrivatePngIntoApplication({source:initial,asset,base64:"wrong",checksum:sha,
       timestamp:1,newFolderId:()=>"p"})).toThrow("Only verified PNG");

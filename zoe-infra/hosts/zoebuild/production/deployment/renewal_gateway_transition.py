@@ -220,9 +220,43 @@ def wait_process(c,service,path,uid,unit,other):
         except (RuntimeError,OSError,ValueError,subprocess.SubprocessError):need(time.monotonic()<deadline,'GATEWAY_CANDIDATE_NOT_READY');time.sleep(.2)
 
 
-def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,old_process,assert_fenced,record,renewal_control=None,renewal_control_pins=None):
+STATIC_REUSE_NEXT_PINS=a.STATIC_REUSE_NEXT_PINS
+
+
+def static_reuse_scope(expected,pins,database_rollout):
+    """Exact reviewed successor with a two-host renewal baseline.
+
+    This is a coordinator primitive, not release/activation authorization.
+    No generic hash delta or inferred database membership is accepted.
+    """
+    prior=expected['controllerPins']
+    need(prior in (a.RPC_TRANSPORT_PRIOR_PINS,a.RPC_TRANSPORT_NEXT_PINS) and
+         pins==STATIC_REUSE_NEXT_PINS and database_rollout is not None,'STATIC_REUSE_CONTROLLER_SCOPE')
+    proof=a.database_rollout_policy(database_rollout);coverage=proof['databaseCoverage']
+    need(len(expected['active'])==proof['routes'] and
+         owner.route_coverage(expected['active'],database_projects=coverage['projects'])==proof['routeCoverage'],
+         'STATIC_REUSE_DATABASE_ROUTE_DRIFT')
+    return coverage
+
+
+def static_reuse_successor(expected,pins,database_rollout):
+    static_reuse_scope(expected,pins,database_rollout)
+    old=P(expected['controller']);prior=expected['controllerPins']
+    manifest=lambda p: ''.join(f'{v}  {k}\n' for k,v in sorted(p.items())).encode()
+    need(old==P('/opt/zoebuild-hosting-'+h.sha(manifest(prior))[:16]) and h.old_controller_pins(old)==prior,
+         'STATIC_REUSE_PREDECESSOR_DRIFT')
+    return P('/opt/zoebuild-hosting-'+h.sha(manifest(pins))[:16])
+
+
+def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,old_process,assert_fenced,record,renewal_control=None,renewal_control_pins=None,*,database_rollout=None):
     """Finish the one gateway switch after the old listener is reuse-port ready."""
     old=P(expected['controller']);before=journal['before'];p,d=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';work=run_dir/'occupied-gateway-transition'
+    coverage=static_reuse_scope(expected,pins,database_rollout) if database_rollout is not None else None
+    if coverage is not None:
+        need(new==static_reuse_successor(expected,pins,database_rollout) and renewal_control==old and
+             renewal_control_pins==expected['controllerPins'],'STATIC_REUSE_SPLIT_SCOPE')
+    need(journal.get('databaseRollout')==database_rollout,'GATEWAY_DATABASE_JOURNAL_DRIFT')
+    scope={'database_coverage':coverage} if coverage is not None else {}
     def phase(name,**details):journal.update(phase=name,**details);engine.atomic(work/'journal.json',journal);record('occupied-gateway-'+name,{})
     def guard():
         assert_fenced();h.safe_file(auth,(0,p.pw_uid));h.safe_file(h.POLICY,(0,));h.safe_file(h.UNIT,(0,));
@@ -233,7 +267,7 @@ def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,tempor
             need(h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600 and h.old_controller_pins(renewal_control)==renewal_control_pins and h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644,'GATEWAY_RECOVERY_CONTROL_SCOPE')
         need(owner.marker()==b'independent\n' and h.sha(auth.read_bytes())==auth_sha and h.sha(h.POLICY.read_bytes())==expected['configSha256'][str(h.POLICY)] and h.old_controller_pins(new)==pins,'GATEWAY_SWITCH_SCOPE_DRIFT')
         need(c.snapshot(d)=={k:tuple(v[:4]) for k,v in expected['containers'].items()},'GATEWAY_CUSTOMER_CONTAINER_DRIFT')
-        control.fresh_grants(p,renewal_control or new,expected['active'],min_remaining=1000,timeout=6)
+        control.fresh_grants(p,renewal_control or new,expected['active'],min_remaining=1000,timeout=6,**scope)
     def steer(source,target):
         guard()
         with listener(c,source,[source,target]) as s:select_index(s,1)
@@ -250,24 +284,28 @@ def transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,tempor
     final=wait_process(c,h.SERVICE,new,p.pw_uid,h.UNIT,tmp);phase('canonical-started',canonical_process=final)
     phase('canonical-steer-intent');steer(tmp,final);phase('canonical-selected');wait_drain(c,tmp,final,m['HOSTING_DOMAIN'],guard);phase('temporary-drained');guard();need(draining(c,tmp,final),'GATEWAY_TEMPORARY_DRAIN_LOST')
     phase('temporary-stop-intent');command('/usr/bin/systemctl','stop',TEMP_SERVICE);alone(final);phase('temporary-stopped');need(TEMP_UNIT.read_bytes()==temporary,'GATEWAY_TEMPORARY_UNIT_DRIFT');h.safe_file(TEMP_UNIT,(0,));TEMP_UNIT.unlink();h.sync_dir(TEMP_UNIT.parent);command('/usr/bin/systemctl','daemon-reload')
-    guard();observed=h.retained_platform_snapshot(c,m,verify=True,additional_control=renewal_control) if renewal_control is not None else h.retained_platform_snapshot(c,m,verify=True);stable(expected,observed,auth_sha,h.sha(candidate),pins,new);same(c,final);phase('passed',after=observed)
+    guard();observed=h.retained_platform_snapshot(c,m,verify=True,additional_control=renewal_control,**scope) if renewal_control is not None else h.retained_platform_snapshot(c,m,verify=True,**scope);stable(expected,observed,auth_sha,h.sha(candidate),pins,new);same(c,final);phase('passed',after=observed)
     return {'schema':1,'before':before,'after':observed,'process':final,'candidate_unit_sha256':h.sha(candidate),'customer_containers_replaced':False}
 
 
-def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,renewal_control=None,renewal_control_pins=None):
+def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,renewal_control=None,renewal_control_pins=None,database_rollout=None):
     """Canonical durable Infra replace phase, independent grants already active."""
     assert_fenced();a.safe_root(run_dir,True);old=P(expected['controller']);new=P(selected);need(old!=new and owner.marker()==b'independent\n','GATEWAY_SWITCH_OWNER')
     p,_=a.rootless(c,'zoebuild-publish');auth=P(p.pw_dir)/'.ssh/authorized_keys';need(h.old_controller_pins(new)==pins,'GATEWAY_CANDIDATE_CLOSURE')
+    coverage=static_reuse_scope(expected,pins,database_rollout) if database_rollout is not None else None
+    if coverage is not None:need(new==static_reuse_successor(expected,pins,database_rollout) and renewal_control==old,'STATIC_REUSE_SPLIT_SCOPE')
+    scope={'database_coverage':coverage} if coverage is not None else {}
     need((renewal_control is None)==(renewal_control_pins is None),'GATEWAY_SPLIT_CONTROL_SCOPE')
     if renewal_control is not None:
-        need(renewal_control!=new and (renewal_control!=old or (renewal_control_pins==expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS)) and h.old_controller_pins(renewal_control)==renewal_control_pins and
+        need(renewal_control!=new and (renewal_control!=old or (renewal_control_pins==expected['controllerPins']==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS) or (coverage is not None and renewal_control_pins==expected['controllerPins'])) and h.old_controller_pins(renewal_control)==renewal_control_pins and
              h.safe_file(renewal_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
              h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o600,'GATEWAY_SPLIT_CONTROL_SCOPE')
-    before=h.retained_platform_snapshot(c,m,additional_control=None if renewal_control==old else renewal_control or new);control.retained_equal(expected,before,auth,auth_sha)
+    before=h.retained_platform_snapshot(c,m,additional_control=None if renewal_control==old else renewal_control or new,**scope);control.retained_equal(expected,before,auth,auth_sha)
     check=preflight(c,m,expected);original=h.UNIT.read_bytes();candidate,temporary=unit_bytes(original,old,new)
     work=run_dir/'occupied-gateway-transition';need(not os.path.lexists(work),'GATEWAY_PRIOR_TRANSITION_REVIEW');work.mkdir(mode=0o700);h.sync_dir(run_dir)
     write_exclusive(work/'original.service',original,0o600);write_exclusive(work/'candidate.service',candidate,0o600);write_exclusive(work/'temporary.service',temporary,0o600)
     journal={'schema':1,'phase':'prepared','before':before,'candidate_unit_sha256':h.sha(candidate),'temporary_unit_sha256':h.sha(temporary),'old_process':check['process'],'activation_authorized':False}
+    if coverage is not None:journal['databaseRollout']=database_rollout
     def phase(name):journal.update(phase=name);engine.atomic(work/'journal.json',journal);record('occupied-gateway-'+name,{})
     phase('prepared');assert_fenced();phase('reuseport-intent')
     # A listener which enabled SO_REUSEPORT only after listen(2) is not yet a
@@ -279,6 +317,7 @@ def switch(c,m,expected,selected,pins,auth_sha,run_dir,assert_fenced,record,*,re
         s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1);need(s.getsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT)==1,'GATEWAY_REUSEPORT_NOT_ENABLED')
     phase('old-listener-ready')
     extra={} if renewal_control is None else {'renewal_control':renewal_control,'renewal_control_pins':renewal_control_pins}
+    if coverage is not None:extra['database_rollout']=database_rollout
     return transaction(c,m,expected,new,pins,auth_sha,run_dir,original,candidate,temporary,journal,check['process'],assert_fenced,record,**extra)
 
 
@@ -322,7 +361,7 @@ def redirect_successor_pins(expected,prior_control,pins):
     return P('/opt/zoebuild-hosting-'+h.sha(manifest)[:16])
 
 
-def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,bundle_sha,run_dir,assert_fenced,record,*,rpc_transport=False):
+def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,bundle_sha,run_dir,assert_fenced,record,*,rpc_transport=False,database_rollout=None):
     """Coordinator-only forward gateway/control transaction.
 
     Keep the independent renewal process issuing legacy grants while the
@@ -332,11 +371,19 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     """
     assert_fenced();a.safe_root(run_dir,True)
     prior_control=P(prior_control);old=P(expected['controller'])
-    if rpc_transport:
+    # DB-bearing handoff is restricted to the exact static-reuse successor.
+    # The legacy RPC and redirect transitions retain their original guards.
+    database=database_rollout is not None
+    coverage=static_reuse_scope(expected,pins,database_rollout) if database else None
+    scope={'database_coverage':coverage} if database else {}
+    if database:
+        need(not rpc_transport and prior_control==old and prior_pins==expected['controllerPins'] and bundle is not None,'STATIC_REUSE_SWITCH_SCOPE')
+        new=static_reuse_successor(expected,pins,database_rollout)
+    elif rpc_transport:
         new,files,manifest_sha=rpc_successor_files(expected)
         need(prior_pins==a.RPC_TRANSPORT_PRIOR_PINS and pins==a.RPC_TRANSPORT_NEXT_PINS and bundle is None and bundle_sha==manifest_sha and prior_control==old,'RPC_TRANSPORT_SWITCH_SCOPE')
     else:new=redirect_successor_pins(expected,prior_pins,pins)
-    need(new not in (old,prior_control) and (rpc_transport or old!=prior_control) and
+    need(new not in (old,prior_control) and (rpc_transport or database or old!=prior_control) and
          owner.marker()==b'independent\n' and h.old_controller_pins(prior_control)==prior_pins and
          h.old_controller_pins(old)==expected['controllerPins'],'GATEWAY_REDIRECT_PRIOR_SCOPE')
     p,_=a.rootless(c,'zoebuild-publish');need(p.pw_uid==m['HOSTING_UID'],'GATEWAY_REDIRECT_PUBLISHER')
@@ -347,8 +394,8 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     need(len(entries)==2 and sum('--ssh-renewal"' in x for x in entries)==1 and
          h.rewrite_control_keys(replacement,str(new),str(prior_control))==original,'GATEWAY_REDIRECT_KEYS_SCOPE')
     need(h.safe_file(prior_control/control.CONTROL,(0,)).st_mode&0o777==0o644 and
-         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==(0o644 if rpc_transport else 0o600),'GATEWAY_REDIRECT_PRIOR_MODE')
-    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=None if rpc_transport else prior_control)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
+         h.safe_file(old/control.CONTROL,(0,)).st_mode&0o777==(0o644 if rpc_transport or database else 0o600),'GATEWAY_REDIRECT_PRIOR_MODE')
+    need(h.retained_platform_snapshot(c,m,verify=True,additional_control=None if rpc_transport or database else prior_control,**scope)==expected,'GATEWAY_REDIRECT_RETAINED_DRIFT')
     if not rpc_transport:files=h.bundle_files(bundle,{**m,'BUNDLE_SHA':bundle_sha},{'controller_pins':pins,'new_controller':str(new)})
     work=run_dir/'occupied-redirect-protocol';need(not os.path.lexists(work),'GATEWAY_REDIRECT_PRIOR_ATTEMPT_REVIEW')
     work.mkdir(mode=0o700);h.sync_dir(run_dir)
@@ -356,6 +403,7 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     token={'schema':1,'candidate':str(new),'candidate_pins':pins,'prior_control':str(prior_control),
            'prior_pins':prior_pins,'prior_snapshot':expected,'bundle_sha256':bundle_sha,
            'old_auth_sha256':auth_sha,'new_auth_sha256':h.sha(replacement)}
+    if database:token['databaseRollout']=database_rollout
     engine.atomic(work/'plan.json',token)
     def phase(label,**details):
         engine.atomic(work/'journal.json',{'schema':1,'plan_sha256':h.sha(control.canonical(token)),'phase':label,**details})
@@ -371,11 +419,11 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     base();phase('installed')
     phase('listener-intent')
     result=switch(c,m,expected,new,pins,auth_sha,run_dir,assert_fenced,record,
-                  renewal_control=prior_control,renewal_control_pins=prior_pins)
+                  renewal_control=prior_control,renewal_control_pins=prior_pins,**({'database_rollout':database_rollout} if database else {}))
     selected=result['after'];phase('listener-selected',snapshot=selected)
-    base();need(h.retained_platform_snapshot(c,m,verify=True,additional_control=prior_control)==selected and
+    base();need(h.retained_platform_snapshot(c,m,verify=True,additional_control=prior_control,**scope)==selected and
                 auth.read_bytes()==original,'GATEWAY_REDIRECT_LISTENER_DRIFT')
-    control.fresh_grants(p,prior_control,expected['active'])
+    control.fresh_grants(p,prior_control,expected['active'],**scope)
     phase('keys-intent')
     control.mode_exact(new/control.CONTROL,0o600,0o644,pins['controller/'+control.CONTROL])
     h.replace_exact(auth,original,replacement,(0,p.pw_uid))
@@ -386,8 +434,8 @@ def switch_redirect_protocol(c,m,expected,prior_control,prior_pins,pins,bundle,b
     control.old_processes_drained(p.pw_uid,prior_control/control.CONTROL)
     phase('prior-revoked')
     base();after_ms=time.time_ns()//1000000
-    control.fresh_grants(p,new,expected['active'],after_ms=after_ms)
-    after=h.retained_platform_snapshot(c,m,verify=True)
+    control.fresh_grants(p,new,expected['active'],after_ms=after_ms,**scope)
+    after=h.retained_platform_snapshot(c,m,verify=True,**scope)
     control.retained_equal(selected,after,auth,h.sha(replacement))
     need(h.safe_file(new/control.CONTROL,(0,)).st_mode&0o777==0o644 and
          h.safe_file(prior_control/control.CONTROL,(0,)).st_mode&0o777==0o600 and

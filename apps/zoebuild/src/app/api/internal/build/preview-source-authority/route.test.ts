@@ -1,3 +1,4 @@
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attestCurrentTanstackSavedPreviewSource, readCurrentDetachedTanstackSavedPreviewMedia } from "@/lib/build/reactPreviewSourceAttestationServer";
 import { handlePrivateRunnerAuthority as POST } from "@/lib/build/privateRunnerAuthority";
@@ -56,7 +57,7 @@ describe("Phase 4B private authority endpoint is fail-closed", () => {
     expect((await POST(makeRequest())).status).toBe(503);
   });
   it("rejects oversized and invalid request bodies", async () => {
-    expect((await POST(makeRequest({size:String(9*1024*1024)}))).status).toBe(413);
+    expect((await POST(makeRequest({size:String(BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES + 1)}))).status).toBe(413);
     expect((await POST(makeRequest({body:"invalid json"}))).status).toBe(400);
     expect((await POST(makeRequest({body:JSON.stringify({actorKey:"actor"})}))).status).toBe(400);
     expect(attestCurrentTanstackSavedPreviewSource).not.toHaveBeenCalled();

@@ -1,9 +1,10 @@
 import type {BinaryFileContent,FileNode,WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {resolveWorkspaceFileCapability,workspaceBase64DecodedByteLength} from "@zoeskoul/code-contracts";
 
 /** Shared browser/server candidate mutation. Neither this helper nor its inputs
  * authorize a save. The existing source writer validates and commits the result. */
-export const MAX_APPLICATION_IMAGE_BYTES=5*1024*1024;
+export const MAX_APPLICATION_IMAGE_BYTES=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 const fail=():never=>{throw Error("APPLICATION_BINARY_REPLACEMENT_INVALID");};
 export function applicationBinaryPath(source:WorkspaceStateV2,id:string):string {
  const byId=new Map(source.nodes.map(node=>[node.id,node]));

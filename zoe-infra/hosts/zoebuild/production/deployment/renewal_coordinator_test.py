@@ -334,6 +334,28 @@ class Coordinator(unittest.TestCase):
                 self.assertEqual(auth.read_bytes(),raw)
             with self.assertRaisesRegex(RuntimeError,'RETAINED_GATEWAY_PIN'):r.retained_gateway_pins({**policy,'retained_gateway_sha256':'0'*64})
 
+    def test_static_reuse_retired_controls_are_exact_and_revoked(self):
+        from types import SimpleNamespace as NS
+        prior=r.controller_path(r.a.RPC_TRANSPORT_PRIOR_PINS)
+        intermediate=r.controller_path(r.a.RPC_TRANSPORT_NEXT_PINS)
+        pins={prior:r.a.RPC_TRANSPORT_PRIOR_PINS,intermediate:r.a.RPC_TRANSPORT_NEXT_PINS}
+        modes={prior/r.control.CONTROL:0o600,intermediate/r.control.CONTROL:0o600}
+        with patch.object(r.hosting,'old_controller_pins',side_effect=lambda p:pins[p]) as read,patch.object(r.hosting,'safe_file',side_effect=lambda p,*args:NS(st_mode=modes[p])),patch.object(r.os.path,'lexists',return_value=False) as exists:
+            r.verify_retired_rpc_controls(r.a.STATIC_REUSE_NEXT_PINS)
+            read.assert_called_once_with(prior)
+            exists.return_value=True;read.reset_mock()
+            r.verify_retired_rpc_controls(r.a.STATIC_REUSE_NEXT_PINS)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[prior,intermediate])
+            modes[intermediate/r.control.CONTROL]=0o644
+            with self.assertRaisesRegex(RuntimeError,'STATIC_REUSE_INTERMEDIATE_CONTROL_REVOKED'):r.verify_retired_rpc_controls(r.a.STATIC_REUSE_NEXT_PINS)
+            modes[intermediate/r.control.CONTROL]=0o600
+            pins[intermediate]={}
+            with self.assertRaisesRegex(RuntimeError,'STATIC_REUSE_INTERMEDIATE_CONTROL_REVOKED'):r.verify_retired_rpc_controls(r.a.STATIC_REUSE_NEXT_PINS)
+            pins[intermediate]=r.a.RPC_TRANSPORT_NEXT_PINS
+            modes[prior/r.control.CONTROL]=0o644
+            with self.assertRaisesRegex(RuntimeError,'RPC_TRANSPORT_PRIOR_CONTROL_REVOKED'):r.verify_retired_rpc_controls(r.a.STATIC_REUSE_NEXT_PINS)
+            with self.assertRaisesRegex(RuntimeError,'RPC_TRANSPORT_PRIOR_CONTROL_REVOKED'):r.verify_retired_rpc_controls(r.a.RPC_TRANSPORT_NEXT_PINS)
+
     def test_retained_infra_is_exact_and_read_only(self):
         from types import SimpleNamespace as NS
         from renewal_control_transition_test import ORIGINAL,OLD,key

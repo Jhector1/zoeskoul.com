@@ -8,6 +8,15 @@ import {requestProjectDatabaseBrowser} from "@/lib/build/projectDatabaseBrowserC
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const json=(body:unknown,status=200)=>Response.json(body,{status,headers:{"Cache-Control":"private, no-store, max-age=0","X-Content-Type-Options":"nosniff"}});
+// A support session is delegated authority, not the customer's own session.
+// Preserve the exact actor and delegation across each authority recheck.
+type Access = Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
+function sameDatabaseBrowserAuthority(initial:Access,current:Access):boolean{
+ if(!initial.userId||current.userId!==initial.userId)return false;
+ const a=initial.supportActor,b=current.supportActor;
+ if(!a&&!b)return true;
+ return !!a&&!!b&&typeof a.sessionHash==="string"&&a.sessionHash.length>0&&a.targetId===initial.userId&&b.targetId===current.userId&&a.userId===b.userId&&a.sessionHash===b.sessionHash&&a.reason===b.reason;
+}
 export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string}>}){
  try{
   const access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
@@ -21,9 +30,10 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
   if(!limit.ok)return json({code:"RATE_LIMITED"},429);
   const owned=await prisma.buildProject.findFirst({where:{id:buildProjectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:access.userId,visibility:"private",scopeKind:"personal",archivedAt:null}},select:{id:true}});
   if(!owned)return json({code:"BUILD_PROJECT_NOT_FOUND"},404);
+  if(access.supportActor&&!sameDatabaseBrowserAuthority(access,await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true})))return json({code:"BUILD_AUTH_REQUIRED"},401);
   const result=await requestProjectDatabaseBrowser({ownerId:access.userId,projectId:buildProjectId,request});
   const current=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});
-  if(current.userId!==access.userId)return json({code:"BUILD_AUTH_REQUIRED"},401);
+  if(!sameDatabaseBrowserAuthority(access,current))return json({code:"BUILD_AUTH_REQUIRED"},401);
   return json({ok:true,result});
  }catch(error){return json({code:error instanceof Error&&error.message==="DATABASE_BROWSER_NOT_CONFIGURED"?"DATABASE_BROWSER_NOT_CONFIGURED":"DATABASE_BROWSER_UNAVAILABLE"},503);}
 }
@@ -48,10 +58,10 @@ export async function POST(req:Request,ctx:{params:Promise<{buildProjectId:strin
   const limit=await rateLimit(`${bucket}:${access.userId}`,{bucket,limit:mutation?20:30,window:"1 m"});if(!limit.ok)return json({code:"RATE_LIMITED"},429);
   const owned=await prisma.buildProject.findFirst({where:{id:buildProjectId,stackId:"tanstack-start-v1",status:{not:"archived"},codeProject:{ownerId:access.userId,visibility:"private",scopeKind:"personal",archivedAt:null}},select:{id:true}});
   if(!owned)return json({code:"BUILD_PROJECT_NOT_FOUND"},404);
-  const current=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});if(current.userId!==access.userId)return json({code:"BUILD_AUTH_REQUIRED"},401);
+  const current=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});if(!sameDatabaseBrowserAuthority(access,current))return json({code:"BUILD_AUTH_REQUIRED"},401);
   const result=await requestProjectDatabaseBrowser({ownerId:access.userId,projectId:buildProjectId,request,...(production?{environment:"production",...(production.editMode?{editMode:true}:{}),...(production.confirmed?{confirmed:true}:{})}: {})});
   if(result.kind!==request.action)throw Error("DATABASE_BROWSER_UNAVAILABLE");
-  if(!mutation){const after=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});if(after.userId!==access.userId)return json({code:"BUILD_AUTH_REQUIRED"},401);return json({ok:true,result});}
+  if(!mutation){const after=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true});if(!sameDatabaseBrowserAuthority(access,after))return json({code:"BUILD_AUTH_REQUIRED"},401);return json({ok:true,result});}
   if(result.kind==="tables"||result.kind==="rows")throw Error("DATABASE_BROWSER_UNAVAILABLE");
   return (result.kind==="update"?result.updated:result.changed)?json({ok:true,result}):json({code:"DATABASE_RECORD_CHANGED"},409);
  }catch(error){return json({code:readOnly?(error instanceof Error&&error.message==="DATABASE_BROWSER_NOT_CONFIGURED"?"DATABASE_BROWSER_NOT_CONFIGURED":"DATABASE_BROWSER_UNAVAILABLE"):"DATABASE_EDIT_UNCONFIRMED"},503);}

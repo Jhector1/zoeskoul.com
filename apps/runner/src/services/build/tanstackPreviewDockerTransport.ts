@@ -1,3 +1,5 @@
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import {DATABASE_PROBE_WORKER_MS,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {parseStandalonePrivateApiChecks,standalonePrivateApiPlanSha256,type StandalonePrivateApiCheck,type StandalonePrivateApiEvidence} from "./standalonePrivateApiChecks.js";
 import {parseStandaloneBrowserRequest,parseStandaloneBrowserReply,type StandaloneBrowserRequest} from "./standaloneBrowserTransport.js";
 import {parseNativeApplicationHttpReply,parseNativeApplicationHttpRequest,type NativeApplicationHttpRequest} from "./tanstackNativeApplicationHttp.js";
@@ -62,7 +64,7 @@ type PendingReply = {
 type WorkerRequest =
   | TanstackPreviewTransportRequest
   | ListenerProbeRequest
-  | Readonly<{operation:"probe-application-database";deadlineMs:number}>
+  | Readonly<{operation:"probe-application-database"|"probe-publication-database";deadlineMs:number}>
   | PrivateApiRequest
   | StatefulBrowserWorkerRequest
   | NativeApplicationWorkerRequest;
@@ -89,7 +91,7 @@ type PreviewHttpWorker = {
   closed: boolean;
   registration?: WorkerRegistration;
 };
-const MAX_REPLY = 9 * 1024 * 1024;
+const MAX_REPLY = ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseFrameBytes;
 // The Python worker has six request threads. Keep only that many operations in
 // its executor and absorb a bounded browser module-graph burst in Node. This
 // avoids both the Python executor's unbounded internal queue and false
@@ -339,11 +341,12 @@ export async function probeTanstackListenerInsideSandbox(containerId:string, tim
 
 /** Authenticated query using only the runtime-bound URL and the existing
  * sandbox transport; no caller-supplied database, query or credentials. */
-export async function probeStandaloneDatabaseInsideSandbox(containerId:string,budgetMs=7000):Promise<boolean>{
-  const deadline=performance.now()+Math.min(budgetMs,7000);
+export async function probeStandaloneDatabaseInsideSandbox(containerId:string,budgetMs=DATABASE_PROBE_WORKER_MS,publicationRuntime=false):Promise<boolean>{
+  const maximum=publicationRuntime?PUBLICATION_DATABASE_PROBE_WORKER_MS:DATABASE_PROBE_WORKER_MS;
+  const deadline=performance.now()+Math.min(budgetMs,maximum);
   const worker=await acquireReadinessWorker(containerId,deadline);
-  const remaining=remainingTransportMs(deadline,7000);
-  const reply=await requestWorker(worker,{operation:"probe-application-database",deadlineMs:Date.now()+remaining},remaining);
+  const remaining=remainingTransportMs(deadline,maximum);
+  const reply=await requestWorker(worker,{operation:publicationRuntime?"probe-publication-database":"probe-application-database",deadlineMs:Date.now()+remaining},remaining);
   if(Object.keys(reply).length!==2||!("databaseReady" in reply)||typeof reply.databaseReady!=="boolean")
     throw new TanstackPreviewTransportError("worker_protocol");
   return reply.databaseReady;

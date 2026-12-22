@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import sharp from "sharp";
 import {BuildMediaStorageError,BUILD_MEDIA_LIMITS,isBuildMediaRasterProcessingEligible} from "@zoeskoul/build-application";
 
@@ -6,7 +7,7 @@ import {BuildMediaStorageError,BUILD_MEDIA_LIMITS,isBuildMediaRasterProcessingEl
  * The decoded pixel envelope remains independent of original encoded bytes. */
 export async function inspectPrivateRaster(input:Buffer|string,mimeType:string){
  if(!["image/png","image/jpeg","image/webp"].includes(mimeType))throw new BuildMediaStorageError("BUILD_MEDIA_IMAGE_DECODE_INVALID");
- const image=sharp(input,{failOn:"warning",limitInputPixels:16_000_000,sequentialRead:true});
+ const image=sharp(input,{failOn:"warning",limitInputPixels:ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels,sequentialRead:true});
  try{
   const m=await image.metadata();
   if(m.format!==mimeType.slice(6)||!m.width||!m.height||(m.pages??1)!==1||!isBuildMediaRasterProcessingEligible(m.width,m.height))throw new BuildMediaStorageError("BUILD_MEDIA_IMAGE_DECODE_INVALID");

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   BuildWorkspaceMutationError,
+  BUILD_SOURCE_WORKSPACE_POLICY,
   parseBuildWorkspaceMutation,
   replaceSelectedApplicationTextFile,
 } from "./buildWorkspaceMutation";
@@ -85,6 +86,17 @@ describe("ZoeBuild workspace mutation validation", () => {
     expect(() => parseBuildWorkspaceMutation(ws)).toThrow(
       BuildWorkspaceMutationError,
     );
+  });
+
+  it("rejects over-depth parent chains before recursive path construction in either order", () => {
+    const ws = validWorkspace();
+    const chain = Array.from({ length: BUILD_SOURCE_WORKSPACE_POLICY.maxDepth + 1 }, (_, i) => ({
+      id: `folder-${i}`, kind: "folder", name: `f${i}`, parentId: i === 0 ? null : `folder-${i - 1}`,
+      createdAt: 1, updatedAt: 1,
+    }));
+    for (const nodes of [chain, [...chain].reverse()]) {
+      expect(() => parseBuildWorkspaceMutation({ ...ws, nodes })).toThrow(/max depth/i);
+    }
   });
 
   it("rejects duplicate sibling paths and path traversal segments", () => {

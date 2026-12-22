@@ -1,5 +1,7 @@
+import { isZoeBuildMediaByteLengthAllowed } from "@zoeskoul/build-application/project-file-types";
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 /** Strict, untrusted JSON decoder for owner-authorized asset API results. */
-import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime,isBuildMediaRasterProcessingEligible} from "@zoeskoul/build-application/project-file-types";
+import {PROJECT_FILE_MIME_BY_EXTENSION,projectFileMimeForName,PROJECT_FILE_MAX_BYTES,type ProjectFileMime,isBuildMediaRasterProcessingEligible,BUILD_MEDIA_LIMITS} from "@zoeskoul/build-application/project-file-types";
 import {parseFileOrganization,isProjectAssetNameForMime,isProjectFolderId,isProjectTrashTimestamp,type FileOrganization} from "@/lib/build/projectFileOrganizationContract";
 import {largeOriginalMime,multipartOriginalMime} from "@/lib/build/originalMultipartPolicy";
 import {uploadMultipartProjectOriginal,type ProjectUploadProgress} from "./projectMultipartClient";
@@ -26,7 +28,7 @@ export type PrivateProjectImagePage = Readonly<{
   items:readonly PrivateProjectImage[];
   nextCursor:string|null;
 }>;
-const MAX_IMAGE_BYTES=20*1024*1024;
+const MAX_IMAGE_BYTES=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 const ASSET_ID=/^[A-Za-z0-9_-]{10,128}$/;
 const VALID_MIMES=new Set(["image/png","image/jpeg","image/webp","image/avif"]);
 
@@ -52,11 +54,10 @@ export function readPrivateProjectMediaPage(value:unknown,buildProjectId:string)
     const row=item as Record<string,unknown>;
     if(typeof row.id!=="string" || !ASSET_ID.test(row.id) || seen.has(row.id) ||
        !((row.kind==="image"&&["generated","uploaded"].includes(String(row.origin))&&VALID_MIMES.has(String(row.mimeType)))||(row.kind==="video"&&row.mimeType==="video/mp4"&&((row.origin==="generated"&&row.originalFileName===undefined)||(row.origin==="uploaded"&&isProjectAssetNameForMime(row.originalFileName,"video/mp4"))))||(row.kind==="file"&&row.origin==="uploaded"&&typeof row.originalFileName==="string"&&projectFileMimeForName(row.originalFileName)!==null&&projectFileMimeForName(row.originalFileName)===row.mimeType&&row.width===null&&row.height===null&&row.altText===null)) ||
-       !Number.isSafeInteger(row.byteLength) || (row.byteLength as number)<1 ||
-       ((row.byteLength as number)>MAX_IMAGE_BYTES && !(row.origin==="uploaded"&&(row.kind==="video"||row.kind==="file"||(row.kind==="image"&&row.mimeType!=="image/avif")))) ||
+       !isZoeBuildMediaByteLengthAllowed({kind:row.kind,origin:row.origin,visibility:"private",mimeType:row.mimeType,byteLength:row.byteLength}, "receipt") ||
        (row.width!==null && (!Number.isSafeInteger(row.width) || (row.width as number)<1)) ||
        (row.height!==null && (!Number.isSafeInteger(row.height) || (row.height as number)<1)) ||
-       (row.altText!==null && (typeof row.altText!=="string" || row.altText.length>300)) ||
+       (row.altText!==null && (typeof row.altText!=="string" || row.altText.length>BUILD_MEDIA_LIMITS.altTextChars)) ||
        row.previewPath!==privateMediaPath(buildProjectId,row.id))
       throw Error("INVALID_MEDIA_ITEM");
     if(row.thumbnailPath!==undefined&&(row.kind!=="image"||row.thumbnailPath!==`${row.previewPath}/variants/image-thumb-v1`))throw Error("INVALID_MEDIA_THUMBNAIL");
@@ -95,7 +96,7 @@ async function sendPrivateProjectUpload(projectId:string,file:File,signal:AbortS
   const data=await response.json().catch(()=>null);
   const label=kind==="image"?"Image":"File";
   if(!response.ok&&data?.code==="MEDIA_STORAGE_CAPACITY_REQUIRED")throw Error("Not enough available account storage. Free storage or change your plan.");
-  if(!response.ok&&(response.status===413||data?.code==="BUILD_MEDIA_REQUEST_TOO_LARGE"))throw Error("This upload exceeds the current 20 MiB upload transport limit.");
+  if(!response.ok&&(response.status===413||data?.code==="BUILD_MEDIA_REQUEST_TOO_LARGE"))throw Error(`This upload exceeds the current ${MAX_IMAGE_BYTES/1024**2} MiB upload transport limit.`);
   if(!response.ok||data?.ok!==true||!data.asset){
     const code=typeof data?.code==="string"&&/^[A-Z][A-Z0-9_]{0,95}$/.test(data.code)?data.code:null;
     const requestId=typeof data?.requestId==="string"&&/^[a-f0-9-]{36}$/.test(data.requestId)?data.requestId:null;
@@ -110,7 +111,7 @@ async function sendPrivateProjectUpload(projectId:string,file:File,signal:AbortS
 }
 export async function uploadPrivateProjectImage(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectImage&Readonly<{organization?:FileOrganization;trashedAt?:string}>> {
   const mimeType=projectImageUploadMime(file);
-  if(!mimeType||!isSupportedProjectImage(file))throw Error("Choose a PNG, JPEG or WebP image up to 20 MiB.");
+  if(!mimeType||!isSupportedProjectImage(file))throw Error(`Choose a PNG, JPEG or WebP image up to ${MAX_IMAGE_BYTES/1024**2} MiB.`);
   if(folderId!==undefined&&!isProjectFolderId(folderId))throw Error("Invalid folder or filename.");
   const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"image",mimeType,folderId);
   if(asset.kind!=="image")throw Error("Image upload receipt invalid.");return asset;
@@ -120,13 +121,13 @@ export async function uploadPrivateProjectImage(projectId:string,file:File,signa
 export async function uploadPrivateProjectFile(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string):Promise<PrivateProjectFile&Readonly<{organization?:FileOrganization;trashedAt?:string}>>{
   const mimeType=projectFileMimeForName(file.name);
   if(folderId!==undefined&&!isProjectFolderId(folderId))throw Error("Invalid destination folder.");
-  if(!mimeType||file.size<1||file.size>PROJECT_FILE_MAX_BYTES)throw Error("Choose a supported file up to 20 MiB.");
+  if(!mimeType||file.size<1||file.size>PROJECT_FILE_MAX_BYTES)throw Error(`Choose a supported file up to ${PROJECT_FILE_MAX_BYTES/1024**2} MiB.`);
   const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"file",mimeType,folderId);
   if(asset.kind!=="file")throw Error("File upload receipt invalid.");return asset;
 }
 
 export async function uploadPrivateProjectVideo(projectId:string,file:File,signal:AbortSignal,transport:typeof fetch=fetch,folderId?:string){
-  if(!isProjectAssetNameForMime(file.name,"video/mp4")||file.size<1||file.size>MAX_IMAGE_BYTES||(folderId!==undefined&&!isProjectFolderId(folderId)))throw Error("Choose a supported MP4 video up to 20 MiB.");
+  if(!isProjectAssetNameForMime(file.name,"video/mp4")||file.size<1||file.size>MAX_IMAGE_BYTES||(folderId!==undefined&&!isProjectFolderId(folderId)))throw Error(`Choose a supported MP4 video up to ${MAX_IMAGE_BYTES/1024**2} MiB.`);
   const asset=await sendPrivateProjectUpload(projectId,file,signal,transport,"video","video/mp4",folderId);
   if(asset.kind!=="video")throw Error("Video upload receipt invalid.");return asset;
 }

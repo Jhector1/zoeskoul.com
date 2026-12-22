@@ -1,11 +1,13 @@
 import "server-only";
+import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import {Buffer} from "node:buffer";
 import {ZoeMediaProviderError, type ZoeMediaGenerationProvider, type ZoeMediaProviderResult,
   type ZoeVideoGenerationRequest} from "./zoeMediaGenerationProvider";
 
 // Transport allowlist only; not customer-credit or production approval.
 export const ZOE_GEMINI_VIDEO_MODEL = "gemini-omni-1.2-flash";
-export const ZOE_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+export const ZOE_VIDEO_MAX_BYTES = ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes;
 const MAX_REFERENCE_BYTES = 5 * 1024 * 1024;
 // Stored interaction GET can echo the original reference as well as the output.
 const MAX_JSON_BYTES = Math.ceil(ZOE_VIDEO_MAX_BYTES / 3) * 4 +
@@ -23,12 +25,9 @@ async function readBounded(response:Response,maxBytes:number):Promise<Buffer> {
   if(!response.body || (length!==null && (!/^\d+$/.test(length) || Number(length)>maxBytes))) {
     await response.body?.cancel().catch(()=>undefined);return badOutput();
   }
-  const reader=response.body.getReader();const chunks:Uint8Array[]=[];let total=0;
-  try {
-    for(;;){const item=await reader.read();if(item.done)break;
-      total+=item.value.byteLength;if(total>maxBytes)return badOutput();chunks.push(item.value);}
-    return Buffer.concat(chunks,total);
-  } finally {await reader.cancel().catch(()=>undefined);reader.releaseLock();}
+  const bytes=await readBoundedRequestBody(response,maxBytes);
+  if(bytes===null)return badOutput();
+  return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 }
 async function readJson(response:Response):Promise<Record<string,unknown>> {
   const bytes=await readBounded(response,MAX_JSON_BYTES);

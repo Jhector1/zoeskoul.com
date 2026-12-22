@@ -1,3 +1,4 @@
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 import { describe, expect, it } from "vitest";
 import {
     DEFAULT_IDE_FILE_ACTIONS,
@@ -60,6 +61,8 @@ describe("resolveWorkspacePolicy", () => {
                 canCreateProjects: true,
             },
             "python",
+            null,
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(policy.canCreateFiles).toBe(true);
@@ -79,6 +82,8 @@ describe("resolveWorkspacePolicy", () => {
                 canCreateProjects: true,
             },
             "python",
+            null,
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(policy.canUploadFiles).toBe(true);
@@ -116,6 +121,7 @@ describe("resolveWorkspacePolicy", () => {
                 createFolder: false,
                 dragDrop: false,
             },
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(policy.canCreateFiles).toBe(false);
@@ -137,6 +143,7 @@ describe("resolveWorkspacePolicy", () => {
             {
                 enabled: false,
             },
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(policy.canCreateFiles).toBe(false);
@@ -195,6 +202,8 @@ describe("validateWorkspaceState", () => {
                 canCreateProjects: true,
             },
             "sql",
+            null,
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(validateWorkspaceState(workspace, policy)).toEqual([]);
@@ -214,6 +223,8 @@ describe("validateWorkspaceState", () => {
                 canCreateProjects: true,
             },
             "python",
+            null,
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(validateWorkspaceState(workspace, policy)[0]).toMatch(/stdin exceeds/i);
@@ -259,6 +270,8 @@ describe("validateWorkspaceState", () => {
                 canCreateProjects: true,
             },
             "python",
+            null,
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
 
         expect(validateWorkspaceState(workspace, policy)).toEqual([]);
@@ -279,6 +292,8 @@ describe("validateWorkspaceState", () => {
                 canCreateProjects: true,
             },
             "python",
+            null,
+            getIdeProductWorkspaceConfig("zoeskoul"),
         );
         const corrupt = buildWorkspace({
             nodes: [

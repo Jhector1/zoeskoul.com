@@ -2,6 +2,7 @@ import "server-only";
 import {createHash,randomUUID} from "node:crypto";
 import {readPrivateBuildMediaImage,readPrivateBuildMediaPlacementVariants,readPrivateBuildMediaVariant} from "@zoeskoul/build-application";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {MAX_APPLICATION_IMAGE_BYTES} from "../../components/builder/projectMediaApplicationImport";
 import {privateMediaPath} from "../../components/builder/projectMediaClient";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
@@ -121,9 +122,9 @@ export async function prepareOwnedNativeMediaPlacement(input:Readonly<{userId:st
     })();
     if(!row)throw new ManagedBinaryRevisionError("MANAGED_NATIVE_REFERENCE_UNAVAILABLE");
     if(row.variant.sha256!==reference.sha256)throw new ManagedBinaryRevisionError("MANAGED_NATIVE_REFERENCE_INTEGRITY");
-    if(row.bytes.length>5*1024*1024)throw new ManagedBinaryRevisionError("MANAGED_NATIVE_VARIANT_LIMIT");
+    if(row.bytes.length>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)throw new ManagedBinaryRevisionError("MANAGED_NATIVE_VARIANT_LIMIT");
     bytes+=row.bytes.length;
-    if(bytes>8*1024*1024)throw new ManagedBinaryRevisionError("MANAGED_NATIVE_WORKSPACE_LIMIT");
+    if(bytes>ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes)throw new ManagedBinaryRevisionError("MANAGED_NATIVE_WORKSPACE_LIMIT");
     selected.push({...row,reference});
   }
   const prepared=prepareManagedNativePlacement({scope,workspace:input.workspace,variants:selected,timestamp:Date.now()});

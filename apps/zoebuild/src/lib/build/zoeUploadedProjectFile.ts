@@ -1,4 +1,5 @@
 import "server-only";
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {buildMediaObjectKey,readPrivateBuildMedia,assertPrivateProjectFile,ingestPrivateBuildProjectFile,ingestPrivateBuildMediaImage,ingestPrivateBuildMediaVideo,projectFileMimeForName} from "@zoeskoul/build-application";
 import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
 import {createPrismaBuildMediaCatalog} from "./prismaBuildMediaCatalog";
@@ -75,7 +76,7 @@ export async function recoverOwnedGeneratedProjectFile(input:{userId:string;buil
     const {prisma}=await import("@zoeskoul/platform-server/prisma");
     const pending=await prisma.buildMediaAsset.findFirst({where:{id:assetId,ownerId:input.userId,buildProjectId:input.buildProjectId,kind:"file",origin:"uploaded",visibility:"private",state:"pending"},select:{sha256:true,objectKey:true,mimeType:true,originalFileName:true,byteLength:true}});
     if(!pending)return null;
-    if(pending.mimeType!==input.mimeType||!pending.originalFileName||pending.objectKey!==buildMediaObjectKey({ownerId:input.userId,buildProjectId:input.buildProjectId},assetId,pending.sha256)||pending.byteLength>20n*1024n*1024n)throw Error("BUILD_DOCUMENT_SCOPE_CONFLICT");
+    if(pending.mimeType!==input.mimeType||!pending.originalFileName||pending.objectKey!==buildMediaObjectKey({ownerId:input.userId,buildProjectId:input.buildProjectId},assetId,pending.sha256)||pending.byteLength>BigInt(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes))throw Error("BUILD_DOCUMENT_SCOPE_CONFLICT");
     const bytes=await createZoeBuildPrivateR2ObjectStore().read(pending.objectKey);
     if(!bytes||BigInt(bytes.byteLength)!==pending.byteLength||
       (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex")!==pending.sha256)throw Error("BUILD_DOCUMENT_STORAGE_UNCONFIRMED");

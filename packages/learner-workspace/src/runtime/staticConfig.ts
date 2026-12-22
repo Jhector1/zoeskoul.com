@@ -5,6 +5,7 @@
 
 export type LearnerWorkspaceStaticConfig = {
   appName: string;
+  productId?: "zoeskoul" | "zoebuild";
   nodeEnv: string;
   env: Readonly<Record<string, string | undefined>>;
 };
@@ -16,10 +17,14 @@ let staticConfig: LearnerWorkspaceStaticConfig = {
 };
 
 export function setLearnerWorkspaceStaticConfig(
-  next: LearnerWorkspaceStaticConfig,
+  next: LearnerWorkspaceStaticConfig & { productId: NonNullable<LearnerWorkspaceStaticConfig["productId"]> },
 ): void {
+  if (next.productId !== "zoeskoul" && next.productId !== "zoebuild") {
+    throw new Error("Learner workspace product identity is required.");
+  }
   staticConfig = {
     appName: next.appName || "app",
+    productId: next.productId,
     nodeEnv: next.nodeEnv || "development",
     env: { ...next.env },
   };

@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_MEDIA_LIMITS} from "@zoeskoul/build-contracts";
 import { describe, it, expect } from "vitest";
 import {
   authorizeBuildMediaOwner, assertBuildMediaImageSignature,
@@ -87,6 +88,13 @@ describe("AI4B1 authenticated immutable private media service",()=>{
   it("rejects unverified provider provenance",async()=>{
     const h=harness();await expect(ingestPrivateBuildMediaImage({...h.input,providerId:null})).rejects.toThrow();
   });
+  it("rejects oversized generated images before decoding or storage",async()=>{
+    const h=harness();
+    let inspected=false;
+    await expect(ingestPrivateBuildMediaImage({...h.input,bytes:new Uint8Array(ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes+1),inspector:{inspect:async()=>{inspected=true;throw Error("unexpected decode");}}})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
+    expect(inspected).toBe(false);
+    expect(h.puts).toBe(0);
+  });
   it("supports authenticated uploaded image provenance",async()=>{
     const h=harness();const asset=await ingestPrivateBuildMediaImage({...h.input,origin:"uploaded",providerId:null,modelId:null});
     expect(asset.origin).toBe("uploaded");
@@ -112,7 +120,7 @@ describe("AI4B1 authenticated immutable private media service",()=>{
     await expect(ingestPrivateBuildMediaImage({...h.input,store})).rejects.toThrow("BUILD_MEDIA_OBJECT_COLLISION");
   });
   it("rejects oversized object before object-store invocation",async()=>{
-    const h=harness();await expect(ingestPrivateBuildMediaImage({...h.input,bytes:new Uint8Array(20*1024*1024+1)})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
+    const h=harness();await expect(ingestPrivateBuildMediaImage({...h.input,bytes:new Uint8Array(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1)})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
     expect(h.puts).toBe(0);
   });
   it("rejects unverified decoded metadata",async()=>{
@@ -163,7 +171,7 @@ describe("generated private video storage",()=>{
     const h=harness(),v=input(h);
     await expect(ingestPrivateBuildMediaVideo({...v,inspector:{async inspect(){throw Error("invalid");}}})).rejects.toThrow();
     await expect(ingestPrivateBuildMediaVideo({...v,actorUserId:"other_user"})).rejects.toThrow("BUILD_MEDIA_ACCESS_DENIED");
-    await expect(ingestPrivateBuildMediaVideo({...v,bytes:new Uint8Array(20*1024*1024+1)})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
+    await expect(ingestPrivateBuildMediaVideo({...v,bytes:new Uint8Array(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1)})).rejects.toThrow("BUILD_MEDIA_SIZE_INVALID");
     expect(h.puts).toBe(0);
   });
 });

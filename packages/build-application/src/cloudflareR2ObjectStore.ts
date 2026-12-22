@@ -9,7 +9,7 @@
  * Media and publish artifacts use separate fixed private key policies.
  */
 import type { BuildMediaPrivateObjectStore } from "./projectMediaStorage";
-import { PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS } from "@zoeskoul/build-contracts";
+import { PROJECT_FILE_MIMES,PRIVATE_ORIGINAL_PART_BYTES,PRIVATE_ORIGINAL_MAX_PARTS,ZOEBUILD_PROJECT_LIMITS,ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-contracts";
 
 export type BuildMediaR2Configuration = Readonly<{
   accountId: string;
@@ -50,12 +50,12 @@ export function r2MultipartPartBytes(plan:R2MultipartPlan,partNumber:number):num
     refuse("BUILD_MEDIA_R2_MULTIPART_PART_INVALID");
   return Math.min(plan.partBytes,plan.byteLength-(partNumber-1)*plan.partBytes);
 }
-const IMAGE_BYTES_LIMIT = 20 * 1024 * 1024; // Must not exceed BUILD_MEDIA_LIMITS.imageBytes.
+const IMAGE_BYTES_LIMIT = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 const KEY = /^project-media\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}$/;
 const VARIANT_KEY = /^project-media-variants\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{10,128}\/[0-9a-f]{64}\/(?:image-(?:thumb|card|hero)|video-(?:desktop|mobile|background-mobile|poster))-v1\/[0-9a-f]{64}$/;
 const THUMBNAIL_KEY = /^project-thumbnails\/[0-9a-f]{64}\/[A-Za-z0-9_-]{4,128}\/[1-9][0-9]{0,15}\/homepage-v1$/;
 const PUBLISH_KEY = /^published-artifacts\/[A-Za-z0-9_-]{4,128}\/[A-Za-z0-9_-]{4,128}\/[1-9][0-9]{0,15}\/[0-9a-f]{64}\/[0-9a-f]{64}$/;
-export const PUBLISH_BUNDLE_BYTES_LIMIT = 56 * 1024 * 1024;
+export const PUBLISH_BUNDLE_BYTES_LIMIT = ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes;
 const BUCKET = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const HEX_ACCOUNT = /^[0-9a-f]{32}$/;
 const ACCESS_KEY = /^[A-Za-z0-9]{16,128}$/;

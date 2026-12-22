@@ -6,9 +6,11 @@ export type {BrowserFunctionalChecks,BrowserFunctionalEvidence,BrowserCheckStep,
 export * from "./workerProgress";
 export {standaloneVerificationEvidenceMode} from "./standaloneVerificationEvidenceMode";
 export const BUILD_EXECUTOR_PROTOCOL_VERSION = 1 as const;
-/** Express and browser-facing trusted-build JSON limit. Keep both boundaries
- * identical so ZoeBuild never admits a body the Runner must reject. */
-export const BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
+export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "./zoebuildResourcePolicy";
+import { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS } from "./zoebuildResourcePolicy";
+
+/** Shared browser/Runner ingress bound derived from the canonical policy. */
+export const BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES = ZOEBUILD_PROJECT_LIMITS.maxTransportBodyBytes;
 
 /** Internal Runner → ZoeBuild control-plane signal: never treat a TanStack
  * source replacement as an in-place React/Vite workspace sync. */
@@ -21,9 +23,9 @@ export const TRUSTED_BUILD_OPERATIONS = [
 export type TrustedBuildOperation = (typeof TRUSTED_BUILD_OPERATIONS)[number];
 
 export const BUILD_EXECUTOR_LIMITS = {
-  files: 300,
-  fileBytes: 2 * 1024 * 1024,
-  totalTextBytes: 6 * 1024 * 1024,
+  files: ZOEBUILD_PROJECT_LIMITS.maxFiles,
+  fileBytes: ZOEBUILD_PROJECT_LIMITS.maxTextFileBytes,
+  totalTextBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
   idChars: 160,
   stackIdChars: 80,
   templateIdChars: 80,
@@ -56,11 +58,11 @@ export type BuildExecutorBinaryFile = Readonly<{
   checksum: string;
 }>;
 export const BUILD_EXECUTOR_BINARY_LIMITS = {
-  files: 150,
-  fileBytes: 5 * 1024 * 1024,
-  totalBytes: 5 * 1024 * 1024,
-  // Express and ZoeBuild share an 8 MiB trusted JSON boundary. Leave space
-  // for protocol metadata and possible escape overhead in source strings.
+  files: ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles,
+  fileBytes: ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes,
+  totalBytes: ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,
+  // Base64 expansion and protocol metadata must fit inside the shared 96 MiB
+  // transport boundary while decoded workspace bytes remain capped at 64 MiB.
   jsonBytes: BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES - 4096,
 } as const;
 
@@ -232,7 +234,7 @@ function parseFiles(
     }
     totalBytes += bytes;
     if (totalBytes > BUILD_EXECUTOR_LIMITS.totalTextBytes) {
-      throw new BuildExecutorContractError("Executor workspace exceeds the trusted bootstrap byte limit.");
+      throw new BuildExecutorContractError("Executor workspace exceeds the canonical workspace byte limit.");
     }
     files.push({ path, content: file.content });
   }
@@ -273,7 +275,7 @@ const IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, BuildExecutorBinaryFile["
   ".webp": "image/webp", ".avif": "image/avif",
 };
 /** Stack-safe syntax admission for bounded binary payloads. No recursive
- * repeated capture groups: V8 can overflow on otherwise valid 5 MiB data.
+ * repeated capture groups: V8 can overflow on otherwise valid 64 MiB data.
  * This shared contract is browser-compatible; the trusted materializer still
  * decodes and verifies SHA-256 independently. */
 export function hasValidBoundedBase64Syntax(data: string): boolean {
@@ -290,6 +292,7 @@ function parseBinaryFiles(value: unknown, text: readonly BuildExecutorTextFile[]
   const seen = new Set(text.map(file => file.path.toLocaleLowerCase("en-US")));
   const result: BuildExecutorBinaryFile[] = [];
   let total = 0;
+  let workspaceTotal = text.reduce((sum, file) => sum + utf8ByteLength(file.content), 0);
   for (const raw of value) {
     const file = asRecord(raw);
     if (!file || Object.keys(file).some(key => ![
@@ -319,8 +322,10 @@ function parseBinaryFiles(value: unknown, text: readonly BuildExecutorTextFile[]
       throw new BuildExecutorContractError("Invalid trusted image length.");
     }
     total += size;
-    if (total > BUILD_EXECUTOR_BINARY_LIMITS.totalBytes) {
-      throw new BuildExecutorContractError("Trusted images exceed total byte limit.");
+    workspaceTotal += size;
+    if (total > BUILD_EXECUTOR_BINARY_LIMITS.totalBytes ||
+        workspaceTotal > ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes) {
+      throw new BuildExecutorContractError("Trusted media exceeds the canonical workspace byte limit.");
     }
     result.push({path:name,encoding:"base64",data:file.data,
       mimeType:allowedMime,sizeBytes:size,checksum:file.checksum});
@@ -418,12 +423,10 @@ export function parseTrustedBuildJobRequest(value: unknown, allowUncommitted = f
   };
 }
 
-/** Detached transport uses the existing canonical workspace budget; it does
- * not change any legacy HTTP, file, or aggregate JSON admission limit. */
-export const DETACHED_TANSTACK_BINARY_LIMITS = {
-  ...BUILD_EXECUTOR_BINARY_LIMITS,
-  totalBytes: 8 * 1024 * 1024,
-} as const;
+/** Detached media uses the same canonical file/count/workspace budget as the
+ * source workspace. Transport framing is bounded separately by the shared
+ * HTTP body limit above. */
+export const DETACHED_TANSTACK_BINARY_LIMITS = BUILD_EXECUTOR_BINARY_LIMITS;
 export type DetachedTanstackBinaryDescriptor = Readonly<
   Pick<BuildExecutorBinaryFile, "path" | "mimeType" | "sizeBytes" | "checksum">
 >;
@@ -454,8 +457,7 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
   const paths = new Set<string>();
   const addPath = (name: string) => {
     const folded = name.toLocaleLowerCase("en-US");
-    if (name.length > 1024 || /[\x00-\x1f\x7f]/.test(name) || paths.has(folded) ||
-        [...paths].some(other => other.startsWith(folded + "/") || folded.startsWith(other + "/")))
+    if (name.length > 1024 || /[\x00-\x1f\x7f]/.test(name) || paths.has(folded))
       throw new BuildExecutorContractError("Conflicting detached source path.");
     paths.add(folded);
   };
@@ -486,6 +488,14 @@ export function parseDetachedTanstackBuildRequest(value: unknown, allowUncommitt
       throw new BuildExecutorContractError("Detached source exceeds canonical workspace budget.");
     descriptors.push({path, mimeType:mime, sizeBytes:Number(item.sizeBytes), checksum:item.checksum});
   }
+  // Check every ancestor against the complete path set, independent of input
+  // ordering. Avoid a quadratic scan of all prior paths for large projects.
+  for (const path of paths) {
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
+      if (paths.has(path.slice(0, i)))
+        throw new BuildExecutorContractError("Conflicting detached source path.");
+    }
+  }
   const {binaryFiles: _binaries, ...textSource} = base;
   const result: DetachedTanstackBuildRequest = {...textSource, transport:"detached-media-v1", binaryManifest:descriptors};
   if (utf8ByteLength(JSON.stringify(result)) > DETACHED_TANSTACK_BINARY_LIMITS.jsonBytes)
@@ -515,7 +525,7 @@ export function splitDetachedTanstackBuildRequest(source: ProductionBuildJobRequ
 
 /** Private, service-authenticated Worker request framing. The complete frame
  * (four-byte big-endian manifest length, UTF-8 JSON, ordered raw binary bytes)
- * remains subject to the existing 8 MiB HTTP limit. No compression or URLs. */
+ * remains subject to the shared canonical transport limit. No compression or URLs. */
 export const DETACHED_WORKER_CONTENT_TYPE = "application/vnd.zoebuild.worker-source-v1";
 export function encodeDetachedWorkerFrame(input: DetachedTanstackBuildRequest,
   binary: readonly Uint8Array[], allowUncommitted = false): Uint8Array {
@@ -628,9 +638,9 @@ export type ProductionBuildExecutionResponseV1 = Readonly<{
 /** Canonical isolated TanStack Worker output limits, shared by Runner and control plane.
  * Node server bundles are executable server and client outputs, never static-directory artifacts. */
 export const TANSTACK_WORKER_ARTIFACT_LIMITS = {
-  files: 1000,
-  fileBytes: 12 * 1024 * 1024,
-  totalBytes: 32 * 1024 * 1024,
+  files: ZOEBUILD_HOSTING_LIMITS.publicationArtifactFiles,
+  fileBytes: ZOEBUILD_HOSTING_LIMITS.publicationArtifactFileBytes,
+  totalBytes: ZOEBUILD_HOSTING_LIMITS.publicationArtifactTotalBytes,
 } as const;
 
 export type TanstackWorkerArtifactV1 = Readonly<{

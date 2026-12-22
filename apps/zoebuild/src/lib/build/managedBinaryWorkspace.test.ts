@@ -1,3 +1,4 @@
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {describe,expect,it} from "vitest";
 import {
   stripVerifiedManagedBinaryWorkspace,
@@ -140,7 +141,7 @@ describe("FAST15B2 bounded verified hydration",()=>{
   });
   it("rejects the full byte budget before any object read",async()=>{
     const {rev,stored}=await fixture();let reads=0;
-    const oversized={...rev,bindings:rev.bindings.map(b=>({...b,byteLength:2*1024*1024}))};
+    const oversized={...rev,bindings:rev.bindings.map(b=>({...b,byteLength:Math.floor(ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes/rev.bindings.length)+1}))};
     await expect(hydrateVerifiedManagedBinaryWorkspace({scope,revision:oversized,sourceVersion:7,stored,
       readObject:async()=>{reads++;return bytes;}})).rejects.toThrow("MANAGED_WORKSPACE_TOTAL_LIMIT");
     expect(reads).toBe(0);

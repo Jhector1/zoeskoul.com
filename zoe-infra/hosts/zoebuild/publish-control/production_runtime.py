@@ -20,6 +20,7 @@ import tempfile
 import time
 
 import publication_state as state_io
+from dependency_transfer import verify_stream
 import publication_runtime as runtime_core
 import hosted_application_http as app_http
 import production_database_runtime as database_runtime
@@ -248,6 +249,17 @@ def supersede_admission(cfg,home,project,d,previous,entry):
     return {'state':'runtime-admitted','projectId':project,'operationId':new['operationId'],'objectSha256':new['target']['objectSha256']}
 
 
+def reuses_committed_static(previous,entry,state):
+    """Only a new publish of the exact currently committed static release."""
+    old,new=previous['operation'],entry['operation']
+    return (not previous['databaseRequired'] and not entry['databaseRequired']
+            and state['activation'] is not None and state['intent']==old
+            and old['target'] is not None and old['target']==new['target']
+            and new['action']=='publish' and new['operationId']!=old['operationId']
+            and new['expectedGeneration']==state['fence']
+            and previous['host']==entry['host'] and previous['snapshotSha256']==entry['snapshotSha256'])
+
+
 def admit(cfg,home,project,d,stream):
     """Only the restricted backend SSH key can submit this operation. The
     operator policy fixes image, domain and capacity; callers cannot alter it.
@@ -277,7 +289,7 @@ def admit(cfg,home,project,d,stream):
                     receipt=state_io.read_private(directory/'receipt.json')
                     require(receipt.get('projectId')==project and receipt.get('sourceVersion')==target['sourceVersion'] and receipt.get('artifactSha256')==target['artifactHash'] and receipt.get('objectSha256')==target['objectSha256'] and receipt.get('snapshotSha256')==entry['snapshotSha256'] and 'databaseRuntime' in receipt,'HOSTING_RETAINED_IDENTITY')
                     grants.retained_binding(root,entry)
-                else:check_capacity(current,parent,d,admission_only=True)
+                else:check_capacity(current,parent,d,admission_only=True,reuse_existing=reuses_committed_static(previous,entry,state))
                 pending=root/'pending-admission.json'
                 if os.path.lexists(pending):require(state_io.read_private(pending)==entry,'HOSTING_ADMISSION_PENDING')
                 else:write_admission(root,entry,'pending-admission.json')
@@ -414,10 +426,11 @@ def require_resource_headroom(budget,used,host,requested,material_bytes=0,materi
         require(disk['bytes']>=budget['reserveDiskMiB']*MIB+need_bytes and disk['inodes']>=budget['reserveInodes']+material_entries,'HOSTING_RESOURCE_DISK_HEADROOM')
 
 
-def check_capacity(cfg,parent,d,*,admission_only=False,database_required=False,material_bytes=0,material_entries=0):
+def check_capacity(cfg,parent,d,*,admission_only=False,database_required=False,material_bytes=0,material_entries=0,reuse_existing=False):
+    require(not reuse_existing or admission_only,'HOSTING_REUSE_CAPACITY_SCOPE')
     count,candidates=capacity_inventory(cfg,parent,d)
     if 'resourceBudget' not in cfg:
-        require(count<cfg['maxCandidates'],'HOSTING_CAPACITY_EXHAUSTED')
+        require(count<=cfg['maxCandidates'] if reuse_existing else count<cfg['maxCandidates'],'HOSTING_CAPACITY_EXHAUSTED')
         return
     used=resource_usage(d,candidates)
     # Admission is a durable namespace reservation, not a compute allocation.
@@ -462,7 +475,20 @@ def prepare(cfg,project,base,parent,root,d,stream):
     with capacity_lock(base):
         state=state_io.checked_runtime(pcfg)
         with state.locked() as directory:
-            require(state._read(directory)['fence']==op['expectedGeneration'],'HOSTING_PUBLICATION_FENCE_CHANGED')
+            observed=state._read(directory)
+            require(observed['fence']==op['expectedGeneration'],'HOSTING_PUBLICATION_FENCE_CHANGED')
+            previous=committed['projects'][project]
+            if reuses_committed_static(previous,entry,observed):
+                # No new container or dependency materialization. Keep all
+                # inventory checks, and verify both the wire and retained tree.
+                check_capacity(committed,parent,d,admission_only=True,reuse_existing=True)
+                require_current_admission(committed,cfg,project,root)
+                verify_stream(deps,stream)
+                info,db=verify_retained_runtime(cfg,project,root,d,identity,files)
+                require(db is None,'HOSTING_COMMIT_DB_UNEXPECTED')
+                with contextlib.redirect_stdout(sys.stderr):runtime_core.smoke(d,info['Name'][1:],files,hosted_origin=origin)
+                require_current_admission(committed,cfg,project,root)
+                return {'state':'private-runtime-ready','projectId':project,'operationId':op['operationId'],'objectSha256':identity['objectSha256'],'publicRouting':False,'databaseAdmitted':False}
             # Verified artifact paths may create additional directories; count
             # path components conservatively rather than just regular files.
             entries=deps['treeEntries']+sum(len(path.split('/')) for path in files)+64

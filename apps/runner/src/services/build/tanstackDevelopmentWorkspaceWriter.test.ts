@@ -337,6 +337,22 @@ describe("suspended TanStack development workspace writer (not routed)", () => {
     expect(validateDevelopmentSourceChanges(changed,[]))
       .toEqual([{path:"src/routes/index.tsx",content:null}]);
   });
+  it("accepts a live binary update larger than the retired 5 MiB side limit",()=>{
+    const bytes=Buffer.alloc(6*1024*1024,0x5a);
+    const binary:BuildExecutorBinaryFile={
+      path:"public/images/large.png",encoding:"base64",data:bytes.toString("base64"),
+      mimeType:"image/png",sizeBytes:bytes.byteLength,
+      checksum:`sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+    };
+    const changes = validateDevelopmentSourceChanges(
+      [binary.path], [], [binary], true
+    );
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.path).toBe(binary.path);
+    const content = changes[0]?.content;
+    expect(Buffer.isBuffer(content)).toBe(true);
+    expect(Buffer.isBuffer(content) && content.equals(bytes)).toBe(true);
+  });
   it("uploads, replaces, renames and deletes a checksum-verified static PNG without restarting Docker",async()=>{
     const crypto=await import("node:crypto");
     const png=(name:string,data:string)=>{

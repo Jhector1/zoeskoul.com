@@ -1,10 +1,10 @@
-import {ZOE_BUILD_SOURCE_MAX_FILES,ZOE_BUILD_SOURCE_MAX_BYTES} from "./zoeSourceEditLimits";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { invalidZoeReactPageSource } from "./zoeReactPageGraphValidation";
 import {
   type IdeWorkspacePolicy,
   validateWorkspaceState,
 } from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 import {
   WORKSPACE_DENIED_PATH_SEGMENTS,
   isSafeWorkspaceRelativePath,
@@ -12,21 +12,7 @@ import {
 } from "@zoeskoul/code-contracts";
 
 export const BUILD_SOURCE_WORKSPACE_POLICY: IdeWorkspacePolicy = {
-  canCreateFiles: true,
-  canCreateFolders: true,
-  canRenameNodes: true,
-  canDeleteNodes: true,
-  canMoveNodes: true,
-  canUploadFiles: true,
-  canUploadBinaryFiles: true,
-  maxImportFiles: 50,
-  maxUploadFileBytes: 5 * 1024 * 1024,
-  maxWorkspaceBytes: ZOE_BUILD_SOURCE_MAX_BYTES,
-  maxNodes: 500,
-  maxFiles: ZOE_BUILD_SOURCE_MAX_FILES,
-  maxDepth: 12,
-  maxFileContentBytes: 2 * 1024 * 1024,
-  maxStdinBytes: 64 * 1024,
+  ...getIdeProductWorkspaceConfig("zoebuild").multiFile,
 };
 
 export class BuildWorkspaceMutationError extends Error {
@@ -108,7 +94,9 @@ function validateParentGraph(nodes: RawNode[]): string[] {
   }
 
   const visiting = new Set<string>();
-  const complete = new Set<string>();
+  const complete = new Map<string, number>();
+  const maxDepth = BUILD_SOURCE_WORKSPACE_POLICY.maxDepth;
+  const depthIssue = `Workspace limit reached: max depth ${maxDepth}.`;
 
   const visit = (id: string): string | null => {
     if (complete.has(id)) return null;
@@ -119,7 +107,10 @@ function validateParentGraph(nodes: RawNode[]): string[] {
     const node = byId.get(id);
     if (!node) return null;
 
+    // Bound recursion before descending, even for a malicious reversed chain.
+    if (visiting.size >= maxDepth) return depthIssue;
     visiting.add(id);
+    let depth = 1;
     const parentId =
       typeof node.parentId === "string" ? node.parentId : null;
 
@@ -134,10 +125,12 @@ function validateParentGraph(nodes: RawNode[]): string[] {
 
       const issue = visit(parentId);
       if (issue) return issue;
+      depth += complete.get(parentId) ?? 0;
     }
 
+    if (depth > maxDepth) return depthIssue;
     visiting.delete(id);
-    complete.add(id);
+    complete.set(id, depth);
     return null;
   };
 

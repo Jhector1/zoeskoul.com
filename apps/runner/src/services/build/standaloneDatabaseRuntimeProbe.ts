@@ -1,5 +1,7 @@
 /** Executes only the approved driver and a fixed read-only query. The HTTP
  * worker runs this in the same Docker namespace and UID/GID as the app. */
+import {DATABASE_PROBE_CONNECT_MS,DATABASE_PROBE_QUERY_MS,PUBLICATION_DATABASE_PROBE_CONNECT_MS} from "./publicationRuntimeAuthorityBudget.js";
+
 export const STANDALONE_DATABASE_PROBE = String.raw`
 const { createRequire } = require('node:module');
 const socket = '/run/zoe-app-db';
@@ -13,7 +15,9 @@ async function main() {
       !/^[0-9a-f]{64}$/.test(url.password)) throw Error();
   const { Client } = createRequire(require.resolve('@prisma/adapter-pg'))('pg');
   const client = new Client({host:socket,port:5432,database,user:url.username,
-    password:url.password,ssl:false,connectionTimeoutMillis:2500,query_timeout:2500});
+    password:url.password,ssl:false,
+    connectionTimeoutMillis:process.argv[1] === 'publication' ? ${PUBLICATION_DATABASE_PROBE_CONNECT_MS} : ${DATABASE_PROBE_CONNECT_MS},
+    query_timeout:${DATABASE_PROBE_QUERY_MS}});
   try {
     await client.connect();
     const result = await client.query(

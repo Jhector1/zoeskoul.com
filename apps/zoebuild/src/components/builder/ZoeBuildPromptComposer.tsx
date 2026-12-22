@@ -219,7 +219,7 @@ export function ZoeBuildPromptComposer(props: {
 
     if (supported.length !== incoming.length) {
       setPromptError(
-        props.variant==="home"?"Only image, video, and audio files can be added.":"Choose a supported image, MP4 or document up to 20 MiB.",
+        props.variant==="home"?"Only image, video, and audio files can be added.":"Choose a supported image, MP4 or document up to 64 MiB.",
       );
     } else {
       setPromptError(null);

@@ -159,6 +159,15 @@ describe("Private database runtime smoke",()=>{
    dependencies:{immutableImageId:`sha256:${"a".repeat(64)}`},browserChecks:[{op:"click" as const,role:"button" as const,name:"Save"},{op:"assert-text" as const,text:"fixture"}],verifyBrowser:vi.fn(async(_get:unknown,_window:unknown,statefulGet?:Parameters<NonNullable<Parameters<typeof runTanstackWorkerRuntimeSmoke>[0]["verifyBrowser"]>>[2])=>{if(!statefulGet)throw Error("missing private relay");await statefulGet({kind:"browser-request",path:"_serverFn/"+"a".repeat(64),method:"POST",accept:"application/json",contentType:"application/json",cookie:"",bodyBase64:b64("{}")});return {kind:"verified" as const,functionalSteps:2};}),databaseRuntime:{scope,openRuntimeBinding:open}};
   return {input,open,close,isOpen,binding};
  }
+ it("selects the publication probe only for the trusted publication runtime",async()=>{
+  const {PUBLICATION_DATABASE_PROBE_WORKER_MS}=await import("./publicationRuntimeAuthorityBudget.js");
+  const f=databaseRun();
+  m.probeDatabase.mockResolvedValueOnce(false);
+  await expect(runTanstackWorkerRuntimeSmoke({...f.input,browserChecks:STANDALONE_RENDER_SMOKE_CHECKS,
+    databaseRuntime:{...f.input.databaseRuntime,publicationRuntime:true}})).resolves.toMatchObject({state:"failed",stage:"health"});
+  expect(m.probeDatabase).toHaveBeenCalledWith("container",PUBLICATION_DATABASE_PROBE_WORKER_MS,true);
+  expect(f.close).toHaveBeenCalledOnce();
+ });
  it("requires browser verification before opening a relay",async()=>{
   const f=databaseRun();await expect(runTanstackWorkerRuntimeSmoke({...f.input,verifyBrowser:undefined})).resolves.toMatchObject({state:"failed",stage:"configuration"});expect(f.open).not.toHaveBeenCalled();expect(m.create).not.toHaveBeenCalled();
  });

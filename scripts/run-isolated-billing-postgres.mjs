@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { mkdtempSync, openSync, closeSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { disposablePorts, freshBillingEnv, freshHostedDomainTest, freshHostedRenewalTest, loopbackPortFree, parseFreshBillingArgs, prepareDisposableCluster, selectDisposablePort } from './isolated-billing-cluster.mjs';
+import { disposablePorts, freshBillingEnv, freshHostedDomainTest, freshHostedRenewalTest, freshManagedBinaryTests, managedBinaryTestEnv, verifyManagedBinaryReport, loopbackPortFree, parseFreshBillingArgs, prepareDisposableCluster, selectDisposablePort } from './isolated-billing-cluster.mjs';
 
 // Keep the existing local development mode and add a separately guarded fresh
 // cluster mode. Neither mode ever runs write-bearing tests on the base DB.
@@ -17,10 +17,11 @@ if (args.length === 1 && args[0] === '--check-ports') {
 }
 const fresh = args[0] === '--fresh-local';
 const freshOptions = fresh ? parseFreshBillingArgs(args.slice(1)) : undefined;
+const managedBinary = fresh && freshOptions.managedBinary;
 const schemaSnapshot = !fresh && args[0] === '--schema-snapshot';
 const tutoringOrderRehearsal = fresh || args[0] === '--rehearse-tutoring-index-order';
 const testFiles = fresh ? freshOptions.testFiles : schemaSnapshot || tutoringOrderRehearsal ? args.slice(1) : args;
-if (!testFiles.length || testFiles.some(x => !/^packages\/platform-server\/src\/billing\/[A-Za-z0-9_.-]+\.test\.ts$/.test(x) && x !== "packages/platform-server/src/projects/standaloneProductionDatabase.postgres.test.ts" && !(fresh && [freshHostedDomainTest,freshHostedRenewalTest].includes(x)))) {
+if (!testFiles.length || testFiles.some(x => !/^packages\/platform-server\/src\/billing\/[A-Za-z0-9_.-]+\.test\.ts$/.test(x) && x !== "packages/platform-server/src/projects/standaloneProductionDatabase.postgres.test.ts" && !(fresh && [freshHostedDomainTest,freshHostedRenewalTest].includes(x)) && !(managedBinary && freshManagedBinaryTests.includes(x)))) {
   throw new Error('ISOLATED_BILLING_TEST_PATH_REQUIRED');
 }
 if (process.env.NODE_ENV === 'production') throw Error('ISOLATED_BILLING_PRODUCTION_ENV_REFUSED');
@@ -31,7 +32,9 @@ if (fresh) {
 const requireDb = createRequire(resolve(root, 'packages/db/package.json'));
 const { Client } = requireDb('pg');
 const allowed = new Set(['schema', 'sslmode', 'connection_limit', 'pool_timeout', 'connect_timeout']);
-const database = `zoe_billing_accept_${randomBytes(12).toString('hex')}`;
+const database = managedBinary
+  ? `zoebuild_ai4b4e2e_test_${randomBytes(6).toString('hex')}`
+  : `zoe_billing_accept_${randomBytes(12).toString('hex')}`;
 const quoted = `"${database}"`;
 let base, scratch, env, control, cluster;
 let created = false;
@@ -192,9 +195,11 @@ try {
   }
   scratch = new URL(base);
   scratch.pathname = `/${database}`;
+  if (managedBinary) scratch.searchParams.set('schema', 'public');
   env = { ...(fresh ? cluster.childEnv : process.env), DATABASE_URL: scratch.href,
     RESOURCE_PG_ACCEPTANCE: fresh ? 'ISOLATED_DISPOSABLE' : 'ISOLATED_LOCAL_55432', RESOURCE_PG_DATABASE: database,
-    ...(fresh ? { NODE_ENV: 'test', RESOURCE_PG_TEST_PORT: base.port, RESOURCE_PG_TEST_NONCE: cluster.nonce } : {}) };
+    ...(fresh ? { NODE_ENV: 'test', RESOURCE_PG_TEST_PORT: base.port, RESOURCE_PG_TEST_NONCE: cluster.nonce } : {}),
+    ...(managedBinary ? managedBinaryTestEnv(database, base.port, cluster.nonce) : {}) };
   ensureNotInterrupted();
   control = new Client({ connectionString: base.href, connectionTimeoutMillis: 10000 });
   await control.connect();
@@ -242,10 +247,18 @@ try {
       console.log('ISOLATED_BILLING_DISPOSABLE_GUARD=PASS');
     } finally { await db.end(); }
   }
-  const hostedTests = testFiles.filter(file => [freshHostedDomainTest,freshHostedRenewalTest].includes(file));
-  const rootTests = testFiles.filter(file => !hostedTests.includes(file));
-  if (rootTests.length) run(['exec', 'vitest', 'run', ...rootTests, ...(fresh ? ['--maxWorkers=1'] : [])]);
-  if (fresh && hostedTests.length) run(['--dir', 'apps/zoebuild', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts', ...hostedTests, '--maxWorkers=1']);
+  if (managedBinary) {
+    const report = resolve(cluster.work, 'managed-binary-vitest.json');
+    run(['--dir', 'apps/zoebuild', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts',
+      ...freshManagedBinaryTests, '--maxWorkers=1', '--reporter=default', '--reporter=json', `--outputFile.json=${report}`]);
+    const passed = verifyManagedBinaryReport(JSON.parse(readFileSync(report, 'utf8')), root);
+    console.log(`ISOLATED_MANAGED_BINARY_TESTS=${passed} PASS (0 skipped)`);
+  } else {
+    const hostedTests = testFiles.filter(file => [freshHostedDomainTest,freshHostedRenewalTest].includes(file));
+    const rootTests = testFiles.filter(file => !hostedTests.includes(file));
+    if (rootTests.length) run(['exec', 'vitest', 'run', ...rootTests, ...(fresh ? ['--maxWorkers=1'] : [])]);
+    if (fresh && hostedTests.length) run(['--dir', 'apps/zoebuild', 'exec', 'vitest', 'run', '--config', 'vitest.config.ts', ...hostedTests, '--maxWorkers=1']);
+  }
   ensureNotInterrupted();
 } catch (error) {
   failure = error;

@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {mkdtemp,readFile,rm,stat,writeFile} from "node:fs/promises";
@@ -8,7 +9,7 @@ import {planBuildMediaOptimization,type BuildMediaOptimizationProvider,type Buil
 
 // Codec work only. The existing shared optimizer owns claims, inspection,
 // storage and settlement. No shell, external URL, provider generation or secrets.
-const MAX_INPUT=20*1024*1024;
+const MAX_INPUT=ZOEBUILD_MEDIA_LIMITS.optimizationBytes;
 const MAX_VARIANT=2*1024*1024; // three inline variants stay below the native 8 MiB aggregate limit
 const sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 const invalid=()=>Error("VIDEO_OPTIMIZATION_CODEC_INVALID");
@@ -37,7 +38,7 @@ async function inspectFile(path:string,mimeType:string,decode:boolean){
   const audios=meta.streams?.filter(s=>s.codec_type==="audio")??[];
   const video=videos[0];const audio=audios[0];
   const width=video?.width??0,height=video?.height??0;
-  if(videos.length!==1||audios.length>1||!video?.codec_name||!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>16_000_000||(audio&&!audio.codec_name))throw invalid();
+  if(videos.length!==1||audios.length>1||!video?.codec_name||!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width*height>ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels||(audio&&!audio.codec_name))throw invalid();
   const mp4=mimeType==="video/mp4";
   const durationMs=mp4?Math.round(Number(meta.format?.duration)*1000):null;
   if(mp4?(!meta.format?.format_name?.split(",").includes("mp4")||!Number.isSafeInteger(durationMs)||durationMs===null||durationMs<1||durationMs>11_250):video.codec_name!=="mjpeg"||audios.length!==0)throw invalid();

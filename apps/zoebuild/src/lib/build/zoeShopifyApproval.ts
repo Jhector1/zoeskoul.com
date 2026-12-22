@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import {originalMediaByteLengthFromDatabase} from "@zoeskoul/build-application";
 import {createHash} from "node:crypto";
 import type {PrismaClient} from "@zoeskoul/db";
@@ -27,7 +28,7 @@ export function parseProposedShopifyMedia(query:string,shop:string):ShopifyFileP
 }
 /** No object key, provider secret, source URL or bytes are retained in the proposal. */
 export function bindShopifyApprovalAsset(write:ShopifyFilePublishRequest,row:{id:string;sha256:string;kind:string;mimeType:string;byteLength:number;altText:string|null;visibility:string;state:string;origin:string}):ShopifyMediaApproval|null{
- if(row.id!==write.input.assetId||row.visibility!=="private"||row.state!=="ready"||!(["uploaded","generated"].includes(row.origin))||!hex.test(row.sha256)||!Number.isSafeInteger(row.byteLength)||row.byteLength<1||row.byteLength>20*1024*1024||(row.altText!==null&&(typeof row.altText!=="string"||row.altText.length>300))||(row.kind==="video"&&row.origin!=="generated"))return null;
+ if(row.id!==write.input.assetId||row.visibility!=="private"||row.state!=="ready"||!(["uploaded","generated"].includes(row.origin))||!hex.test(row.sha256)||!Number.isSafeInteger(row.byteLength)||row.byteLength<1||row.byteLength>ZOEBUILD_MEDIA_LIMITS.shopifyPublishBytes||(row.altText!==null&&(typeof row.altText!=="string"||row.altText.length>300))||(row.kind==="video"&&row.origin!=="generated"))return null;
  try{const filename=shopifyFilePublishName({assetId:row.id,sha256:row.sha256,kind:row.kind,mimeType:row.mimeType});return {...write,asset:{sha256:row.sha256,kind:row.kind,mimeType:row.mimeType,byteLength:row.byteLength,altText:row.altText,filename}};}catch{return null;}
 }
 export async function readShopifyApprovalAsset(client:PrismaClient,scope:{buildProjectId:string;actorUserId:string},write:ShopifyFilePublishRequest):Promise<ShopifyMediaApproval|null>{

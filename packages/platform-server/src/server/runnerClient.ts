@@ -1,3 +1,4 @@
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES, BUILD_EXECUTOR_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { buildRunnerHeaders } from "@zoeskoul/curriculum-runtime";
 
 function getRunnerBaseUrl() {
@@ -57,7 +58,7 @@ function positiveLocation(value: unknown): value is number {
  * raw stderr, error prose, unknown fields or a path outside the candidate. */
 export function parseRunnerBuildDiagnostic(value: unknown, body: unknown): RunnerBuildDiagnostic | undefined {
   const d = record(value); const request = record(body);
-  if (!d || request?.operation !== "production-build" || !Array.isArray(request.files) || request.files.length > 300 ||
+  if (!d || request?.operation !== "production-build" || !Array.isArray(request.files) || request.files.length > BUILD_EXECUTOR_LIMITS.files ||
       (d.stage !== "install" && d.stage !== "build") ||
       !(BUILD_FAILURE_CATEGORIES as readonly unknown[]).includes(d.category) ||
       !(LOG_PROBES as readonly unknown[]).includes(d.logProbe) ||
@@ -175,7 +176,7 @@ export async function runnerPost<T>(
 
   const detached = options.detachedWorkerBody;
   if (detached !== undefined && ((path !== "/build/jobs/production-build" && path !== "/build/jobs/verification-migration" && path !== "/build/jobs/verification-runtime" && path !== "/build/jobs/verification-compile" && path !== "/build/jobs/development-migration") ||
-      !(detached instanceof ArrayBuffer) || detached.byteLength < 5 || detached.byteLength > 8 * 1024 * 1024))
+      !(detached instanceof ArrayBuffer) || detached.byteLength < 5 || detached.byteLength > BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES))
     throw new Error("Invalid detached Worker transport.");
   if(options.browserDebug&&path!=="/build/jobs/verification-runtime")throw Error("Invalid browser debug transport.");
   if(options.publicationRuntime&&(path!=="/build/jobs/verification-runtime"||options.browserDebug))throw Error("Invalid publication runtime transport.");

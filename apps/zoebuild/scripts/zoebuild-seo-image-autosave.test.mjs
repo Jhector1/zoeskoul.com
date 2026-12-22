@@ -74,3 +74,19 @@ test("retries reuse an exact imported file, never insert into stale source",()=>
  assert.equal(seoImageImportDecision(3,4,false),"conflict");
  assert.equal(seoImageImportDecision(4,3,true),"conflict");
 });
+
+// Both project image pickers use the shared media grid. Long generated asset
+// names must be clipped inside the card, without losing the full name.
+test("project image picker labels use the shared bounded layout",()=>{
+ const css=readFileSync(new URL("../src/components/builder/ProjectMediaLibrary.module.css",import.meta.url),"utf8");
+ const seo=readFileSync(new URL("../src/app/[locale]/projects/[buildProjectId]/NativeSeoSettings.tsx",import.meta.url),"utf8");
+ const replacement=readFileSync(new URL("../src/components/builder/ProjectImageReplacementPopup.tsx",import.meta.url),"utf8");
+ const button=css.match(/\.grid > \.button\s*\{([^}]+)\}/)?.[1]??"";
+ const label=css.match(/\.cardLabel\s*\{([^}]+)\}/)?.[1]??"";
+ assert.match(button,/min-width:0/);
+ assert.match(button,/display:flex/);
+ assert.match(button,/flex-direction:column/);
+ for(const property of ["display:block","min-width:0","max-width:100%","overflow:hidden","text-overflow:ellipsis","white-space:nowrap"])assert.ok(label.includes(property),property);
+ assert.match(seo,/className=\{mediaStyles.cardLabel\} title=\{label\}\>\{label\}/);
+ assert.match(replacement,/className=\{styles.cardLabel\} title=\{item.name\}\>\{item.name\}/);
+});

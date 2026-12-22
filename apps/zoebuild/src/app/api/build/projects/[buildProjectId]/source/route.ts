@@ -1,3 +1,4 @@
+import { readBoundedRequestBody } from "@/lib/commerce/readBoundedRequestBody";
 import { NextResponse } from "next/server";
 import { ManagedBinaryCapacityRequired } from "@/lib/build/managedBinaryResource";
 
@@ -15,17 +16,16 @@ import {
 } from "@/lib/build/buildWorkspaceMutation";
 import { createPrismaBuildProjectSourceWriter } from "@/lib/build/saveBuildProjectSource";
 import { prisma } from "@zoeskoul/platform-server/prisma";
-import {
-  exceedsContentLength,
-  readJsonSafe,
-} from "@zoeskoul/platform-server/http";
+import { exceedsContentLength } from "@zoeskoul/platform-server/http";
 import { enforceBuildMutationOrigin } from "@/lib/server/enforceBuildMutationOrigin";
 import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
+import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_BUILD_SOURCE_BODY_BYTES = 12 * 1024 * 1024;
+// Source-save ingress shares the same cap as Runner and detached Worker frames.
+const MAX_BUILD_SOURCE_BODY_BYTES = BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES;
 
 function json(
   requestId: string,
@@ -42,6 +42,21 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+async function readBoundedJson(req: Request, maxBytes: number): Promise<
+  | { ok: true; value: unknown }
+  | { ok: false; tooLarge: boolean }
+> {
+  if (!req.body) return { ok: true, value: null };
+  try {
+    // The route already checks Content-Length before authentication.
+    const bytes = await readBoundedRequestBody(req, maxBytes, { ignoreContentLength: true });
+    if (bytes === null) return { ok: false, tooLarge: true };
+    return { ok: true, value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
+  } catch {
+    return { ok: true, value: null };
+  }
 }
 
 export async function PATCH(
@@ -128,7 +143,15 @@ export async function PATCH(
     return response;
   }
 
-  const body = asRecord(await readJsonSafe(req));
+  const parsedBody = await readBoundedJson(req, MAX_BUILD_SOURCE_BODY_BYTES);
+  if (!parsedBody.ok) {
+    return json(requestId, {
+      ok: false,
+      code: "BUILD_REQUEST_TOO_LARGE",
+      message: "Workspace payload is too large.",
+    }, 413);
+  }
+  const body = asRecord(parsedBody.value);
   if (!body) {
     return json(
       requestId,

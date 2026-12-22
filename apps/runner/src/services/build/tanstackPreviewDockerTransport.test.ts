@@ -328,6 +328,24 @@ describe("H10S2 isolated transport deadlines",()=>{
 
 
 describe("Private database connectivity probe protocol",()=>{
+  it("uses the longer fixed deadline only for publication probes and still rejects false evidence",async()=>{
+    const container="publication-database-probe";
+    const stream=new FakeDockerStream();
+    const exec=vi.fn(async()=>({start:async()=>stream}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    try{
+      const {PUBLICATION_DATABASE_PROBE_WORKER_MS}=await import("./publicationRuntimeAuthorityBudget.js");
+      const started=Date.now();
+      const pending=probeStandaloneDatabaseInsideSandbox(container,PUBLICATION_DATABASE_PROBE_WORKER_MS,true);
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(1));
+      const request=JSON.parse(stream.writes[0]!);
+      expect(request).toMatchObject({id:1,operation:"probe-publication-database"});
+      expect(request.deadlineMs-started).toBeGreaterThan(12_000);
+      expect(request.deadlineMs-started).toBeLessThanOrEqual(PUBLICATION_DATABASE_PROBE_WORKER_MS+5);
+      stream.reply({id:1,databaseReady:false});
+      await expect(pending).resolves.toBe(false);
+    }finally{await retireTanstackHttpWorker(container);}
+  });
   it("correlates only boolean readiness evidence and uses the existing worker",async()=>{
     const container="database-probe";
     const stream=new FakeDockerStream();

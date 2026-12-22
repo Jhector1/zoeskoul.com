@@ -19,6 +19,7 @@ import {
 
 setLearnerWorkspaceStaticConfig({
   appName: "zoebuild",
+  productId: "zoebuild",
   nodeEnv:
     process.env.NODE_ENV ??
     "development",

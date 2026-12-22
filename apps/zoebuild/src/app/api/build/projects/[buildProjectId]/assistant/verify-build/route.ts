@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { authorizeV1FreeTextOperation } from "@/lib/billing/v1FreeWebsitePlanningAdmission";
-import { checkV1Feature } from "@/lib/billing/v1FeatureAccess";
+import { checkV1Feature, isAdminEntitlementOverride } from "@/lib/billing/v1FeatureAccess";
 import { BuildAccessError, getBuildProjectCommand, resolveBuildAccess } from "@zoeskoul/build-application";
 import { enforceSameOriginPost } from "@zoeskoul/platform-server/http";
 import { prisma } from "@zoeskoul/platform-server/prisma";
+import { assertQuickSupportActor } from "@/lib/build/quickSupport";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { verifyZoeReactCandidateAtRunner } from "@/lib/build/zoeReactIsolatedBuild";
@@ -46,11 +47,22 @@ export async function POST(req: Request, ctx: {params: Promise<{buildProjectId: 
     // Use the same scoped, read-only policy as reviewed source application.
     // A Free account has no legacy AI FeatureGrant. No AI price approval,
     // credit reservation or provider call belongs in saved-source verification.
+    const support=access.supportActor;
+    // Only a fresh delegated identity from the server session may override
+    // commercial admission. The customer's saved project remains the owner.
+    const supportAuthorized=async()=>{
+      if(!support)return true;
+      if(!support.sessionHash||support.targetId!==access.userId)return false;
+      try{await assertQuickSupportActor(prisma,support);return true;}
+      catch(error){if(error instanceof Error&&error.message==="SUPPORT_ACCESS_DENIED")return false;throw error;}
+    };
+    if(!await supportAuthorized())return reply(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
+    const adminVerification=Boolean(support&&await isAdminEntitlementOverride(support.userId));
     const freeFunding = access.entitlements.length===0;
-    if (freeFunding) {
+    if (!adminVerification && freeFunding) {
       const admission = await authorizeV1FreeTextOperation(access,"edit");
       if (admission.kind === "denied") return reply(requestId,{ok:false,code:admission.code},admission.status);
-    } else {
+    } else if (!adminVerification) {
       const denial = await checkV1Feature(access.userId,"ai_edit");
       if (denial) return reply(requestId,{ok:false,code:denial.code},denial.status);
       if (!canEditWithAi) return reply(requestId,{ok:false,code:"BUILD_AI_EDIT_NOT_ENTITLED"},403);
@@ -62,7 +74,7 @@ export async function POST(req: Request, ctx: {params: Promise<{buildProjectId: 
       return reply(requestId,{ok:false,code:"BUILD_VERIFY_STALE",message:"Source version changed. Reload before verifying."},409);
     // Retain the server-owned Worker rollout and exact saved-source boundary.
     // The scoped Free admission above authorizes only this TanStack build check.
-    const general = canEditWithAi || freeFunding;
+    const general = canEditWithAi || freeFunding || adminVerification;
     if (project.stackId === "tanstack-start-v1" && project.specification && general) {
       const verification = await verifyTanstackWorkerEditCandidate({
         userId: access.userId, buildProjectId, workspace: project.workspace,
@@ -75,6 +87,8 @@ export async function POST(req: Request, ctx: {params: Promise<{buildProjectId: 
       const current = await prisma.buildProject.findFirst({where:{id:buildProjectId,
         status:{not:"archived"},codeProject:{ownerId:access.userId,archivedAt:null,
           currentVersion:requestedVersion}},select:{id:true}});
+      if(!await supportAuthorized() || (adminVerification && support && !await isAdminEntitlementOverride(support.userId)))
+        return reply(requestId,{ok:false,code:"BUILD_FORBIDDEN"},403);
       if (!current) return reply(requestId,{ok:false,code:"BUILD_VERIFY_STALE",message:"Source or project access changed. Reload before verifying."},409);
       return reply(requestId, {ok:true, verification});
     }

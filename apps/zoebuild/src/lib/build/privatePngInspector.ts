@@ -1,3 +1,4 @@
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 /** AI4B4A — bounded, complete PNG decode validation for untrusted uploads.
  * Only 8-bit noninterlaced PNG is accepted in this first upload wave.
  * No SVG, HTML, remote URLs, animation or decompression bombs.
@@ -8,8 +9,8 @@ import { BUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import { BuildMediaStorageError, type BuildMediaImageInspector } from "@zoeskoul/build-application";
 
 const SIGNATURE = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
-const PIXEL_LIMIT = 16_000_000;
-const MAX_INFLATED = 64 * 1024 * 1024 + 16_384;
+const PIXEL_LIMIT = ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels;
+const MAX_INFLATED = ZOEBUILD_MEDIA_LIMITS.pngInflatedBytes;
 
 function reject(): never { throw new BuildMediaStorageError("BUILD_MEDIA_IMAGE_DECODE_INVALID"); }
 function u32(bytes: Uint8Array, offset: number): number {

@@ -1,3 +1,4 @@
+import { ZOEBUILD_PROJECT_LIMITS } from "./zoebuildResourcePolicy";
 import type { BuildExecutorTextFile, ProductionBuildJobRequestV1 } from "./index";
 
 /**
@@ -51,7 +52,7 @@ function validPath(path: unknown): path is string {
 }
 
 function fileMap(files: readonly BuildExecutorTextFile[]): Map<string,string> | null {
-  if (!Array.isArray(files) || files.length > 300) return null;
+  if (!Array.isArray(files) || files.length > ZOEBUILD_PROJECT_LIMITS.maxFiles) return null;
   const map = new Map<string,string>();
   const keys = new Set<string>();
   for (const file of files) {

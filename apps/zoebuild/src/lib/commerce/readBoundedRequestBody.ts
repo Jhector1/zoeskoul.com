@@ -1,12 +1,15 @@
 /**
- * Collect only a bounded number of raw request bytes. Webhook signatures
+ * Collect only a bounded number of raw request or response bytes. Webhook signatures
  * require the original bytes, so do not decode before verification.
  * `null` indicates a payload larger than the allowed limit.
  * Content-Length is only an early rejection hint: the stream is always bounded.
+ * Consumers that already enforce their own header semantics may skip the hint.
+ * A failed stream read rejects; a failed cancellation does not mask a size refusal.
  */
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
   maxBytes: number,
+  options: Readonly<{ ignoreContentLength?: boolean }> = {},
 ): Promise<Uint8Array | null> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
     throw new RangeError("Invalid request body limit.");
@@ -14,6 +17,7 @@ export async function readBoundedRequestBody(
 
   const declaredLength = request.headers.get("content-length");
   if (
+    !options.ignoreContentLength &&
     declaredLength &&
     /^\d+$/.test(declaredLength) &&
     Number(declaredLength) > maxBytes
@@ -35,7 +39,7 @@ export async function readBoundedRequestBody(
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         return null;
       }
       chunks.push(value);

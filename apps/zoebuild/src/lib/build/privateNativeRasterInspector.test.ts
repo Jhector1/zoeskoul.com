@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {describe,it,expect,vi} from "vitest";
 vi.mock("server-only",()=>({}));
 import sharp from "sharp";
@@ -17,7 +18,7 @@ describe("FAST15C1 native raster decoder",()=>{
     await expect(inspectPrivateNativeRaster(jpeg,"image/avif")).rejects.toThrow();
   });
   it("rejects oversize input and dimensions",async()=>{
-    await expect(inspectPrivateNativeRaster(Buffer.alloc(5*1024*1024+1),"image/jpeg")).rejects.toThrow();
+    await expect(inspectPrivateNativeRaster(Buffer.alloc(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1),"image/jpeg")).rejects.toThrow();
     const large=await sharp({create:{width:4001,height:4000,channels:3,background:"white"}}).jpeg().toBuffer();
     await expect(inspectPrivateNativeRaster(large,"image/jpeg")).rejects.toThrow();
   });

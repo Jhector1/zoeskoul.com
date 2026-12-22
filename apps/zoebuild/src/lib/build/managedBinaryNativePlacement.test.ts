@@ -1,3 +1,4 @@
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {describe,it,expect,vi} from "vitest";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
@@ -80,7 +81,7 @@ describe("native optimized media placement on existing FullIDE and source writer
     expect(()=>prepareManagedNativePlacement({scope,workspace,variants:[f.selected],timestamp:2})).toThrow("MANAGED_NATIVE_PATH_CONFLICT");
   });
   it("refuses over-budget source before base64 expansion",()=>{
-    const f=fixture("video-mobile-v1",5*1024*1024);const workspace={...f.workspace,nodes:[...f.workspace.nodes,{id:"node_other",kind:"file" as const,name:"large.png",parentId:null,content:"",createdAt:1,updatedAt:1,binary:{encoding:"base64" as const,data:"",sizeBytes:4*1024*1024,mimeType:"image/png"}}]};
+    const f=fixture("video-mobile-v1",5*1024*1024);const workspace={...f.workspace,nodes:[...f.workspace.nodes,{id:"node_other",kind:"file" as const,name:"large.png",parentId:null,content:"",createdAt:1,updatedAt:1,binary:{encoding:"base64" as const,data:"",sizeBytes:ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes,mimeType:"image/png"}}]};
     expect(()=>prepareManagedNativePlacement({scope,workspace,variants:[f.selected],timestamp:2})).toThrow("MANAGED_NATIVE_WORKSPACE_LIMIT");
   });
 });

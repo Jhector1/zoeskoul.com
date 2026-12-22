@@ -3,6 +3,11 @@ import {
   classifyTanstackBrowserHostRecovery,
   BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES,
   parseTrustedBuildJobRequest,
+  parseDetachedTanstackBuildRequest,
+  DETACHED_TANSTACK_BINARY_LIMITS,
+  BUILD_EXECUTOR_LIMITS,
+  BUILD_EXECUTOR_BINARY_LIMITS,
+  ZOEBUILD_PROJECT_LIMITS,
 } from "./index";
 
 import {
@@ -61,7 +66,7 @@ describe(
   "trusted Build executor contract",
   () => {
     it("publishes the shared bounded HTTP request limit",()=>{
-      expect(BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES).toBe(8*1024*1024);
+      expect(BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES).toBe(96*1024*1024);
     });
     it(
       "accepts the narrow lock-bootstrap request shape",
@@ -221,6 +226,21 @@ describe(
         );
       },
     );
+    it("uses the ZoeBuild workspace policy for detached media instead of an 8 MiB side limit", () => {
+      expect(BUILD_EXECUTOR_LIMITS.files).toBe(ZOEBUILD_PROJECT_LIMITS.maxFiles);
+      expect(BUILD_EXECUTOR_LIMITS.fileBytes).toBe(ZOEBUILD_PROJECT_LIMITS.maxTextFileBytes);
+      expect(BUILD_EXECUTOR_BINARY_LIMITS.files).toBe(ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles);
+      expect(DETACHED_TANSTACK_BINARY_LIMITS.totalBytes).toBe(ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes);
+      const request = {
+        protocolVersion: 1, operation: "production-build", buildProjectId: "build_1", sourceVersion: 2,
+        stackId: "tanstack-start-v1", templateId: "tanstack-start-v1",
+        files: [{path:"package.json",content:"{}"},{path:"pnpm-lock.yaml",content:"lockfileVersion: '9.0'"}],
+        transport: "detached-media-v1",
+        binaryManifest: [{path:"public/large.png",mimeType:"image/png",sizeBytes:12*1024*1024,checksum:`sha256:${"a".repeat(64)}`}],
+      };
+      expect(parseDetachedTanstackBuildRequest(request).binaryManifest[0]?.sizeBytes).toBe(12 * 1024 * 1024);
+    });
+
   },
 );
 
@@ -257,9 +277,9 @@ describe("trusted TanStack managed image transport", () => {
   });
   it("rejects malformed transport counts and over-limit images without object access", () => {
     expect(() => parseTrustedBuildJobRequest({...productionRequest(),binaryFiles:"wrong"})).toThrow(BuildExecutorContractError);
-    const tooLarge={...image,data:"AAAA".repeat(1_747_627),sizeBytes:5_242_881};
+    const tooLarge={...image,sizeBytes:BUILD_EXECUTOR_BINARY_LIMITS.fileBytes+1};
     expect(() => parseTrustedBuildJobRequest({...productionRequest(),binaryFiles:[tooLarge]})).toThrow(BuildExecutorContractError);
-    expect(() => parseTrustedBuildJobRequest({...productionRequest(),binaryFiles:[image,...Array.from({length:150},(_,i)=>({...image,path:`public/image-${i}.png`}))]}))
+    expect(() => parseTrustedBuildJobRequest({...productionRequest(),binaryFiles:[image,...Array.from({length:BUILD_EXECUTOR_BINARY_LIMITS.files},(_,i)=>({...image,path:`public/image-${i}.png`}))]}))
       .toThrow(BuildExecutorContractError);
   });
 });

@@ -35,6 +35,7 @@ import {
 
 setLearnerWorkspaceStaticConfig({
   appName: process.env.NEXT_PUBLIC_APP_NAME ?? "app",
+  productId: "zoeskoul",
   nodeEnv: process.env.NODE_ENV ?? "development",
   env: {
       NEXT_PUBLIC_TERMINAL_MODE: process.env.NEXT_PUBLIC_TERMINAL_MODE,

@@ -4,6 +4,8 @@ import io
 import json
 from pathlib import Path
 import sys
+import runpy
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -66,5 +68,37 @@ class PlannerDiagnostic(unittest.TestCase):
             with contextlib.redirect_stdout(output),self.assertRaisesRegex(RuntimeError,'DIAGNOSTIC_SCOPE'):
                 h.static_rollout_exchange(args,{'mode':'plan'},lambda:None,Mock(),timeout=5)
             self.assertEqual(output.getvalue(),'')
+
+class ResourcePreflightClosure(unittest.TestCase):
+    def test_candidate_pair_imports_on_exact_predecessor_without_installation(self):
+        package=runpy.run_path(str(Path(h.__file__).resolve().parent.parent/'package-hosting.py'))
+        sources=h.resource_preflight_sources()
+        files=package['contents']()
+        for predecessor in (package['static_reuse_predecessor_contents'](files),package['recovered_contents'](files)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                for name,raw in predecessor.items():
+                    if name.startswith('controller/'):(root/Path(name).name).write_bytes(raw)
+                before={p.name:p.read_bytes() for p in root.iterdir()}
+                # The former preflight fails before making a host observation.
+                prior="import sys;sys.path.insert(0,sys.argv[1]);exec(compile(sys.argv[2],'production_runtime.py','exec'),{})"
+                old=subprocess.run([sys.executable,'-I','-B','-c',prior,tmp,json.loads(sources)['production_runtime']['source']],capture_output=True)
+                self.assertNotEqual(old.returncode,0)
+                self.assertIn(b'verify_stream',old.stderr)
+                # Exercise the exact bootstrap sent to the restricted worker.
+                probe=h.RESOURCE_PREFLIGHT_LOAD+"assert ns['verify_stream'] is sys.modules['dependency_transfer'].verify_stream\n"
+                result=subprocess.run([sys.executable,'-I','-B','-c',probe,tmp,sources],capture_output=True)
+                self.assertEqual(result.returncode,0,result.stderr.decode())
+                self.assertEqual(before,{p.name:p.read_bytes() for p in root.iterdir()})
+
+    def test_bad_candidate_hash_or_extra_module_rejected_before_exec(self):
+        for change in ('hash','scope'):
+            sources=json.loads(h.resource_preflight_sources())
+            if change=='hash':sources['dependency_transfer']['source']="raise AssertionError('must not execute')"
+            else:sources['unexpected']={}
+            result=subprocess.run([sys.executable,'-I','-B','-c',h.RESOURCE_PREFLIGHT_LOAD,'/unused',json.dumps(sources)],capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn(b'HOSTING_PREFLIGHT_CANDIDATE_'+(b'PIN' if change=='hash' else b'SCOPE'),result.stderr)
+            self.assertNotIn(b'AssertionError',result.stderr)
 
 if __name__=='__main__':unittest.main()

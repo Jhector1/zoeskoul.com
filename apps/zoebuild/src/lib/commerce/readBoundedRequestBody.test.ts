@@ -78,3 +78,35 @@ describe("shared bounded response body",()=>{
     expect(await readBoundedRequestBody(new Response("abcd"),3)).toBeNull();
   });
 });
+
+
+describe("shared reader failure and header semantics", () => {
+  it("can defer header validation without bypassing the actual byte limit", async () => {
+    const options = { ignoreContentLength: true };
+    expect(await readBoundedRequestBody(new Response("abc", { headers: { "content-length": "99" } }), 3, options)).toEqual(new Uint8Array([97, 98, 99]));
+    expect(await readBoundedRequestBody(new Response("abcd", { headers: { "content-length": "1" } }), 3, options)).toBeNull();
+  });
+
+  it("rejects overflow even if stream cancellation fails, and releases the lock", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(4)); },
+      cancel() { throw new Error("cancel failed"); },
+    });
+    expect(await readBoundedRequestBody(new Response(body), 3)).toBeNull();
+    expect(body.locked).toBe(false);
+  });
+
+  it("propagates stream errors and releases the lock", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(new Error("read failed")); },
+    });
+    await expect(readBoundedRequestBody(new Response(body), 3)).rejects.toThrow("read failed");
+    expect(body.locked).toBe(false);
+  });
+
+  it("rejects invalid configured limits before reading", async () => {
+    for (const max of [-1, 0.5, NaN, Infinity]) {
+      await expect(readBoundedRequestBody(new Response("a"), max)).rejects.toThrow(RangeError);
+    }
+  });
+});

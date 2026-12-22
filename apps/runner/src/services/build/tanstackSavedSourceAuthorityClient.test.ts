@@ -82,6 +82,48 @@ describe("Detached saved-source network client",()=>{
     await expect(read(mock as typeof fetch,{...detached,extra:"bad"})).rejects.toThrow();
     expect(mock).not.toHaveBeenCalled();
   });
+  it("reconstructs multiple files when transport chunks cross manifest boundaries",async()=>{
+    const a = Buffer.from([1,2,3,4,5]);
+    const b = Buffer.from([6,7,8,9,10,11,12]);
+    const files = [a,b].map((data,index)=>({path:`public/videos/${index}.mp4`,mimeType:"video/mp4" as const,encoding:"base64" as const,sizeBytes:data.length,checksum:`sha256:${createHash("sha256").update(data).digest("hex")}`,data:data.toString("base64")}));
+    const multi = splitDetachedTanstackBuildRequest({...request,binaryFiles:files}).request;
+    const body = Buffer.concat([a,b]);
+    const stream = new ReadableStream<Uint8Array>({start(controller){
+      for (const part of [body.subarray(0,2),new Uint8Array(0),body.subarray(2,9),body.subarray(9)]) controller.enqueue(part);
+      controller.close();
+    }});
+    const response = new Response(stream,{headers:{"content-type":"application/octet-stream","content-length":String(body.length)}});
+    const result = await read(vi.fn(async()=>response) as typeof fetch,multi);
+    expect(result.binaryFiles).toEqual(files);
+    expect(response.body?.locked).toBe(false);
+  });
+  it("rejects trailing bytes in a later chunk after a valid final file",async()=>{
+    const stream = new ReadableStream<Uint8Array>({start(controller){
+      controller.enqueue(bytes);
+      controller.enqueue(Uint8Array.of(1));
+      controller.close();
+    }});
+    const response = new Response(stream,{headers:{"content-type":"application/octet-stream","content-length":String(bytes.length)}});
+    await expect(read(vi.fn(async()=>response) as typeof fetch)).rejects.toThrow("exceeds authorized length");
+    expect(response.body?.locked).toBe(false);
+  });
+  it("cancels the response on a corrupt file without consuming the remaining stream",async()=>{
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({start(controller){
+      controller.enqueue(Buffer.alloc(bytes.length,18));
+    },cancel});
+    const response = new Response(stream,{headers:{"content-type":"application/octet-stream","content-length":String(bytes.length)}});
+    await expect(read(vi.fn(async()=>response) as typeof fetch)).rejects.toThrow("checksum mismatch");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+  });
+  it("accepts an empty manifest only with an empty response",async()=>{
+    const empty = splitDetachedTanstackBuildRequest(request).request;
+    const headers = {"content-type":"application/octet-stream","content-length":"0"};
+    const result = await read(vi.fn(async()=>new Response(null,{headers})) as typeof fetch,empty);
+    expect(result).toEqual(request);
+    await expect(read(vi.fn(async()=>new Response(Uint8Array.of(1),{headers})) as typeof fetch,empty)).rejects.toThrow();
+  });
   it("rejects errors, incorrect headers, short/long streams and checksum mismatch",async()=>{
     for (const response of [new Response("denied",{status:409}),raw(bytes,1),raw(bytes.subarray(0,5)),raw(Buffer.alloc(bytes.length+1)),raw(Buffer.alloc(bytes.length,18))])
       await expect(read(vi.fn(async()=>response) as typeof fetch)).rejects.toThrow();

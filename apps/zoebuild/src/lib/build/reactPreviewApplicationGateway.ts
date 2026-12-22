@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {NATIVE_PREVIEW_COMMERCE_PATH} from "@/lib/commerce/nativePreviewCommerceContract";
 import {requireOwnedReactPreviewHead,ReactPreviewRequestError} from "./reactPreviewServer";
 import {requireRunnerActorKey} from "@/lib/server/runnerActorKey";
@@ -15,7 +16,7 @@ import {nativeMutationOriginAllowed,nativeApplicationSetCookie,nativePreviewRedi
 import {NATIVE_PREVIEW_HEALTH_PATH} from "./reactPreviewExternalNavigationProtocol";
 import {previewServerTimingHeader} from "./previewPerformance";
 
-const MAX_BODY=256*1024;
+const MAX_BODY=ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestBytes;
 const METHODS=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]);
 const BROWSER_FETCH_SITES=new Set(["same-origin","same-site","cross-site","none"]);
 

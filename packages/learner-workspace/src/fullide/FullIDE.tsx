@@ -2,6 +2,7 @@
 
 import { resolveExerciseExplorerAvailability } from "./explorerAvailability";
 import { getLearnerWorkspaceEnv, getLearnerWorkspaceStaticConfig } from "@zoeskoul/learner-workspace/runtime/appRuntime";
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import UnifiedLinuxTerminalPanel from "../runner/components/UnifiedLinuxTerminalPanel";
@@ -1666,6 +1667,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         draftStorageMode: effectiveDraftStorageMode,
         localWorkspaceId,
         fileActions: services.explorer.fileActions,
+        productConfig: getIdeProductWorkspaceConfig(getLearnerWorkspaceStaticConfig().productId),
         disableHistoryRewind: !!props.unifiedTerminalOutput || fileSyncMode === "v6",
         onUserWorkspaceMutation: markNextWorkspaceChangeAsUser,
     });

@@ -12,6 +12,7 @@
 import {detachedNativeAvMime,isNativeAvMime} from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import {parseZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 
 export class ManagedBinaryRevisionError extends Error {
   constructor(readonly code: string) {
@@ -58,7 +59,7 @@ export type ManagedBinaryRevisionFile = Readonly<{
 const ID = /^[A-Za-z0-9_-]{4,128}$/;
 const ASSET_ID = /^[A-Za-z0-9_-]{10,128}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
-const IMAGE_BYTES_MAX = 20 * 1024 * 1024;
+const IMAGE_BYTES_MAX = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 const SUPPORTED_MIME_BY_EXT: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -92,7 +93,7 @@ export function validateManagedBinaryPath(path: string, mimeType: string): strin
     return fail("MANAGED_BINARY_PATH_INVALID");
   }
   const segments = path.split("/");
-  if (segments.length > 24 || segments.some(segment =>
+  if (segments.length > ZOEBUILD_PROJECT_LIMITS.maxDepth || segments.some(segment =>
       !segment || segment === "." || segment === ".." ||
       segment.trim() !== segment || DENIED_SEGMENTS.has(segment.toLowerCase()) ||
       segment.toLowerCase().startsWith(".env.") || /[\x00-\x1f]/.test(segment))) {
@@ -161,7 +162,7 @@ export function validateManagedBinaryRevision(
   if (revision.ownerId !== scope.ownerId ||
       revision.buildProjectId !== scope.buildProjectId ||
       revision.sourceVersion !== expectedVersion ||
-      !Array.isArray(revision.bindings) || revision.bindings.length > 150) {
+      !Array.isArray(revision.bindings) || revision.bindings.length > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles) {
     fail("MANAGED_BINARY_REVISION_MISMATCH");
   }
   const paths = new Set<string>();
@@ -217,8 +218,8 @@ export function planNextManagedBinaryRevision(input: Readonly<{
   const { scope, files } = input;
   assertSourceVersion(input.nextVersion);
   if (input.nextVersion !== input.baseVersion + 1 ||
-      !Array.isArray(files) || files.length > 150 ||
-      !Array.isArray(input.newlyStored) || input.newlyStored.length > 150) {
+      !Array.isArray(files) || files.length > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles ||
+      !Array.isArray(input.newlyStored) || input.newlyStored.length > ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles) {
     fail("MANAGED_BINARY_REVISION_SEQUENCE_INVALID");
   }
   const previous = validateManagedBinaryPrevious(input.previous, scope, input.baseVersion);

@@ -112,6 +112,57 @@ def verify_tree(root,expected):
         def flush(self): pass
     emit_tree(root,expected,Sink())
 
+def _read_tree(expected,stream,stage=None):
+    """One bounded wire validator for materialization and retained-tree proof."""
+    expected_shape(expected);need(read_exact(stream,len(MAGIC))==MAGIC,'DEPENDENCY_STREAM_VERSION')
+    ev=Evidence(expected);links=[];dirs={''};seen=set()
+    while True:
+        n=struct.unpack('>I',read_exact(stream,4))[0]
+        if n==0:break
+        need(n<=HEADER,'DEPENDENCY_HEADER_LIMIT')
+        def pairs(items):
+            out={}
+            for k,v in items:
+                need(k not in out,'DEPENDENCY_DUPLICATE_FIELD');out[k]=v
+            return out
+        item=json.loads(read_exact(stream,n),object_pairs_hook=pairs)
+        need(isinstance(item,dict) and item.get('type') in ('D','F','L'),'DEPENDENCY_ENTRY_INVALID')
+        t=item['type'];need(set(item)==({'type','path'}|({'exec','size'} if t=='F' else {'target'} if t=='L' else set())),'DEPENDENCY_ENTRY_INVALID')
+        parts=path_parts(item['path']);rel=item['path'];need(rel not in seen and '/'.join(parts[:-1]) in dirs,'DEPENDENCY_PATH_ORDER');seen.add(rel)
+        dest=stage.joinpath(*parts) if stage is not None else None
+        if t=='F':need(type(item['size']) is int and item['size']>=0 and type(item['exec']) is int and item['exec']>=0 and item['exec']&~0o111==0,'DEPENDENCY_FILE_INVALID')
+        if t=='L':need(isinstance(item['target'],str) and item['target'] and not os.path.isabs(item['target']) and '\0' not in item['target'] and '\\' not in item['target'],'DEPENDENCY_LINK_INVALID')
+        ev.header(item)
+        if t=='D':
+            if dest is not None:dest.mkdir(mode=0o700)
+            dirs.add(rel)
+        elif t=='L':
+            if dest is not None:links.append((dest,item['target']))
+        else:
+            def content(out=None):
+                remaining=item['size']
+                while remaining:
+                    chunk=read_exact(stream,min(BLOCK,remaining));remaining-=len(chunk)
+                    if out is not None:out.write(chunk)
+                    ev.digest.update(chunk)
+            if dest is None:content()
+            else:
+                fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+                with os.fdopen(fd,'wb') as out:
+                    content(out);out.flush();os.fchmod(out.fileno(),0o444|item['exec']);os.fsync(out.fileno())
+    ev.finish();need(not stream.read(1),'DEPENDENCY_TRAILING_BYTES')
+    return links,dirs
+
+
+def verify_stream(expected,stream):
+    """Verify a fresh wire receipt without creating a second dependency tree.
+
+    The caller must independently verify the retained filesystem against the
+    same receipt before using it. This function never resolves or writes paths.
+    """
+    _read_tree(expected,stream)
+
+
 def receive_tree(parent, expected, stream):
     """Create a private incoming tree; return only after durable verification.
 
@@ -121,36 +172,9 @@ def receive_tree(parent, expected, stream):
     parent=canonical_directory(parent);st=parent.lstat()
     need(st.st_uid==os.getuid() and not(st.st_mode&0o077),'DEPENDENCY_STAGE_NOT_PRIVATE')
     target=parent/'node_modules';need(not os.path.lexists(target),'DEPENDENCY_TARGET_EXISTS')
-    expected_shape(expected);need(read_exact(stream,len(MAGIC))==MAGIC,'DEPENDENCY_STREAM_VERSION')
-    stage=Path(tempfile.mkdtemp(prefix='.deps-',dir=parent));ev=Evidence(expected);links=[];dirs={''};seen=set()
+    stage=Path(tempfile.mkdtemp(prefix='.deps-',dir=parent))
     try:
-        while True:
-            n=struct.unpack('>I',read_exact(stream,4))[0]
-            if n==0:break
-            need(n<=HEADER,'DEPENDENCY_HEADER_LIMIT')
-            def pairs(items):
-                out={}
-                for k,v in items:
-                    need(k not in out,'DEPENDENCY_DUPLICATE_FIELD');out[k]=v
-                return out
-            item=json.loads(read_exact(stream,n),object_pairs_hook=pairs)
-            need(isinstance(item,dict) and item.get('type') in ('D','F','L'),'DEPENDENCY_ENTRY_INVALID')
-            t=item['type'];need(set(item)==({'type','path'}|({'exec','size'} if t=='F' else {'target'} if t=='L' else set())),'DEPENDENCY_ENTRY_INVALID')
-            parts=path_parts(item['path']);rel=item['path'];need(rel not in seen and '/'.join(parts[:-1]) in dirs,'DEPENDENCY_PATH_ORDER');seen.add(rel)
-            dest=stage.joinpath(*parts)
-            if t=='F':need(type(item['size']) is int and item['size']>=0 and type(item['exec']) is int and item['exec']>=0 and item['exec']&~0o111==0,'DEPENDENCY_FILE_INVALID')
-            if t=='L':need(isinstance(item['target'],str) and item['target'] and not os.path.isabs(item['target']) and '\0' not in item['target'] and '\\' not in item['target'],'DEPENDENCY_LINK_INVALID')
-            ev.header(item)
-            if t=='D':dest.mkdir(mode=0o700);dirs.add(rel)
-            elif t=='L':links.append((dest,item['target']))
-            else:
-                fd=os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
-                with os.fdopen(fd,'wb') as out:
-                    remaining=item['size']
-                    while remaining:
-                        chunk=read_exact(stream,min(BLOCK,remaining));remaining-=len(chunk);out.write(chunk);ev.digest.update(chunk)
-                    out.flush();os.fchmod(out.fileno(),0o444|item['exec']);os.fsync(out.fileno())
-        ev.finish();need(not stream.read(1),'DEPENDENCY_TRAILING_BYTES')
+        links,dirs=_read_tree(expected,stream,stage)
         for dest,value in links:dest.symlink_to(value)
         for dest,value in links:link_ok(stage,dest,value)
         # Independently scan the materialized filesystem, not merely the wire.

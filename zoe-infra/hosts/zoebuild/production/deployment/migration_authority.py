@@ -138,7 +138,7 @@ def routine_sql(plan,roles):
     # broad grants, credential disclosure or test DDL on the live database.
     for role in roles:
         predicates.append("to_regrole('"+role+"') IS NOT NULL")
-        for table in added:
+        for table in sorted(set(added)|({app.MANAGED_BINARY_TABLE} if app.managed_binary_size_plan_matches(plan) else set())):
             for priv in ('SELECT','INSERT','UPDATE','DELETE'):
                 predicates.append("COALESCE(has_table_privilege('"+role+"',to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")
         if plan['created_tables']:

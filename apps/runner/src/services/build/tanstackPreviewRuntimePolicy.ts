@@ -1,3 +1,4 @@
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {createHash} from "node:crypto";
 import type { TanstackPreviewTransportRequest } from "./tanstackPreviewHttpBoundary.js";
 import type { ProductionBuildJobRequestV1, TanstackWorkerSsrDiagnosticV1 } from "@zoeskoul/build-executor-contracts";
@@ -105,7 +106,7 @@ type TanstackSsrResponse = Readonly<{
 export function diagnoseTanstackSsrResponse(response: TanstackSsrResponse): TanstackWorkerSsrDiagnosticV1 | null {
   if (response.status !== 200) return {code:"SSR_HTTP_STATUS",status:response.status};
   if (!/^text\/html(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) return {code:"SSR_CONTENT_TYPE"};
-  if (response.bodyBase64.length > 6 * 1024 * 1024 * 4 / 3 + 16) return {code:"SSR_DOCUMENT_TOO_LARGE"};
+  if (response.bodyBase64.length > ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes * 4 / 3 + 16) return {code:"SSR_DOCUMENT_TOO_LARGE"};
   const body = Buffer.from(response.bodyBase64, "base64").toString("utf8");
   return /<html(?:\s|>)/i.test(body) && /<head(?:\s|>)/i.test(body) && /<body(?:\s|>)/i.test(body)
     ? null : {code:"SSR_DOCUMENT_INCOMPLETE"};

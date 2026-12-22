@@ -131,20 +131,10 @@ def validate_migration_rehearsal_observation(observed):
     need(not delta['removed'] and not delta['modified'] and len(delta['added'])==1,
          'RELEASE_MIGRATION_REHEARSAL_DELTA')
     added=delta['added'][0]
-    known={app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA,
-           app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA}
-    need(added in known,'RELEASE_MIGRATION_REHEARSAL_DELTA')
-    plan=app.migration_plan(observed['reviewed_source_migration_plan'],observed['revision'])
-    need(plan['schema']==1 and plan['baseline_revision']==observed['web_baseline']['revision'] and
-         plan['pending']==[{'name':added,'sha256':known[added]}],
-         'RELEASE_MIGRATION_REHEARSAL_PLAN')
+    plan=app.reviewed_routine_schema_plan(observed.get('reviewed_source_migration_plan'),observed['revision'])
+    need(plan['baseline_revision']==observed['web_baseline']['revision'] and
+         [x['name'] for x in plan['pending']]==[added],'RELEASE_MIGRATION_REHEARSAL_PLAN')
     column_add=bool(plan['added_columns'])
-    if column_add:
-        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],
-             'RELEASE_MIGRATION_REHEARSAL_PLAN')
-    else:
-        need(not plan['added_columns'] and bool(plan['created_tables']),
-             'RELEASE_MIGRATION_REHEARSAL_PLAN')
     h=observed['hosting_rollout']
     need(h['activationAuthorized'] is False and not h['emptyExecutorScope'] and
          h['currentImage']!=observed['images']['hosted_runtime_image'],'RELEASE_MIGRATION_REHEARSAL_HOSTED_SCOPE')

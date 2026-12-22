@@ -118,6 +118,24 @@ class Transition(unittest.TestCase):
             finally:f.doCleanups()
         finally:sys.path[:]=old
 
+    def test_database_handoff_requires_fresh_route_and_database_leases(self):
+        coverage={'projects':['project-db'],'sha256':'a'*64}
+        route={'issuedAtMs':24000,'expiresAtMs':34000}
+        db={'issuedAtMs':23000,'expiresAtMs':33000}
+        stale={'issuedAtMs':20000,'expiresAtMs':30000}
+        valid={'routes':{'project-db':route},'database':{'project-db':db}}
+        for invalid in ({**valid,'routes':{'project-db':stale}},
+                        {**valid,'database':{'project-db':stale}},
+                        {**valid,'database':{'project-db':{'issuedAtMs':26000,'expiresAtMs':36000}}},
+                        {**valid,'database':{'project-db':{'issuedAtMs':21000,'expiresAtMs':31000}}}):
+            with self.subTest(invalid=invalid),patch.object(t.time,'monotonic',side_effect=[0,0,2]),patch.object(t.time,'time_ns',return_value=25000000000),patch.object(t.time,'sleep'),patch.object(t,'database_rollout_grant_window',return_value=invalid),patch.object(t,'grant_times') as legacy:
+                with self.assertRaisesRegex(RuntimeError,'FRESH_GRANT_TIMEOUT'):
+                    t.fresh_grants(None,NEW,{},after_ms=20000,min_remaining=6000,timeout=1,database_coverage=coverage)
+                legacy.assert_not_called()
+        with patch.object(t.time,'time_ns',return_value=25000000000),patch.object(t,'database_rollout_grant_window',return_value=valid) as read,patch.object(t,'grant_times') as legacy:
+            self.assertEqual(t.fresh_grants(None,NEW,{},after_ms=20000,database_coverage=coverage),valid)
+            read.assert_called_once_with(None,NEW,{},coverage);legacy.assert_not_called()
+
     def test_snapshot_only_authorized_key_changes(self):
         auth=pathlib.Path('/home/fixture/.ssh/authorized_keys');expected={'active':{'p':{}},'containers':{'c':['image','start',True,0,{}]},'configSha256':{str(auth):'old','unit':'unit'},'gatewayProcessSha256':'same'}
         candidate=copy.deepcopy(expected);candidate['configSha256'][str(auth)]='new';t.retained_equal(expected,candidate,auth,'new')

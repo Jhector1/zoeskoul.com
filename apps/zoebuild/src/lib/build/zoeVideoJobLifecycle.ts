@@ -1,3 +1,4 @@
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 /** Durable video lifecycle. The server-owned port is the only authority for
  * claims, provider IDs, poll leases and immutable asset commits. No browser
  * or model-supplied provider job ID is accepted by this module. */
@@ -67,7 +68,7 @@ export async function advanceDurableVideoJob(port:Pick<VideoJobPort,"acquirePoll
       else {outcome="failed";failureCode=isVideoFailureCode(result.reason)?result.reason:"provider_failed";}
     }
     else if(result.media.mimeType!=="video/mp4" || !(result.media.bytes instanceof Uint8Array) ||
-      result.media.bytes.length===0 || result.media.bytes.length>20*1024*1024)outcome="uncertain";
+      result.media.bytes.length===0 || result.media.bytes.length>ZOEBUILD_MEDIA_LIMITS.generatedVideoBytes)outcome="uncertain";
     else {
       await mark("validating");
       if(port.markImportStage)await ingest(lease,result.media.bytes,()=>mark("saving"));

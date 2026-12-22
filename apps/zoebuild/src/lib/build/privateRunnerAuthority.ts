@@ -1,4 +1,5 @@
 import "server-only";
+import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
 import { timingSafeEqual } from "node:crypto";
 import {databaseBrowserConfiguration} from "./projectDatabaseBrowserConfiguration";
 import { BUILD_EXECUTOR_HTTP_BODY_LIMIT_BYTES } from "@zoeskoul/build-executor-contracts";
@@ -29,24 +30,10 @@ function validServiceSecret(value: string | null): boolean {
 
 async function readBoundedJson(req: Request, limit=LIMIT): Promise<unknown> {
   if (!req.body) throw new Error("invalid_body");
-  const reader = req.body.getReader();
-  const chunks: Buffer[] = [];
-  let length = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
-      if (length > limit) throw new Error("too_large");
-      chunks.push(Buffer.from(value));
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => undefined);
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
-  return JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
+  // The authority dispatch owns Content-Length validation and status mapping.
+  const bytes = await readBoundedRequestBody(req, limit, { ignoreContentLength: true });
+  if (bytes === null) throw new Error("too_large");
+  return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"));
 }
 
 /** Dedicated authenticated server-to-server authority. Never use browser

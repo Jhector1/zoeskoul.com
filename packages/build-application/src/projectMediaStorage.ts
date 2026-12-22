@@ -7,6 +7,8 @@
  */
 import {
   BUILD_MEDIA_LIMITS,
+  isZoeBuildMediaByteLengthAllowed,
+  ZOEBUILD_PROJECT_LIMITS,
   isPrivateVideoDimensions,
   isBuildMediaRasterProcessingEligible,
   isLocalOriginalVariantSource,
@@ -20,7 +22,7 @@ import {
   type BuildMediaProjectScope,
 } from "@zoeskoul/build-contracts";
 
-export const PRIVATE_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+export const PRIVATE_VIDEO_MAX_BYTES = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 
 export class BuildMediaStorageError extends Error {
   constructor(readonly code: string) {
@@ -149,7 +151,7 @@ export async function ingestPrivateBuildMediaImage(input: Readonly<{
     ownership: input.ownership,
   });
   if (!(input.bytes instanceof Uint8Array) ||
-      input.bytes.byteLength === 0 || input.bytes.byteLength > BUILD_MEDIA_LIMITS.imageBytes) {
+      !isZoeBuildMediaByteLengthAllowed({kind:"image",origin:input.origin,visibility:"private",mimeType:null,byteLength:input.bytes.byteLength}, "buffered-image")) {
     throw new BuildMediaStorageError("BUILD_MEDIA_SIZE_INVALID");
   }
   // Independent copy so caller cannot mutate content across asynchronous steps.

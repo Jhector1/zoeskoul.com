@@ -1,4 +1,5 @@
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
 import {hasExactZoeMediaSourceLiteral,nativePlacementRelativePath,type ZoeMediaPreviewReference} from "./zoeMediaPreviewReference";
 import {rewriteZoeNativeMediaLiterals} from "./zoeNativeMediaLiterals";
@@ -30,7 +31,7 @@ async function verifySavedNativeMediaReference(workspace:WorkspaceStateV2,ref:Zo
   const matches=workspace.nodes.filter(n=>n.kind==="file"&&pathOf(workspace.nodes,n.id)===path);
   const node=matches[0];
   const mime=relative.endsWith(".mp4")?"video/mp4":relative.endsWith(".jpg")?"image/jpeg":"image/webp";
-  if(!referenced||matches.length!==1||node?.kind!=="file"||node.binary?.mimeType!==mime||node.binary.checksum!==`sha256:${ref.sha256}`||node.binary.sizeBytes<1||node.binary.sizeBytes>5*1024*1024||node.binary.data.length!==4*Math.ceil(node.binary.sizeBytes/3))throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
+  if(!referenced||matches.length!==1||node?.kind!=="file"||node.binary?.mimeType!==mime||node.binary.checksum!==`sha256:${ref.sha256}`||node.binary.sizeBytes<1||node.binary.sizeBytes>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes||node.binary.data.length!==4*Math.ceil(node.binary.sizeBytes/3))throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
   const bytes=Uint8Array.from(atob(node.binary.data),c=>c.charCodeAt(0));
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");
   if(bytes.length!==node.binary.sizeBytes||digest!==ref.sha256)throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
@@ -57,7 +58,7 @@ export async function verifyZoeMediaPlacement(workspace:WorkspaceStateV2,receipt
   }
   const matches=workspace.nodes.filter(node=>node.kind==="file" && pathOf(workspace.nodes,node.id)===checked.path);
   const node=matches[0];
-  if(matches.length!==1 || node?.kind!=="file" || node.binary?.mimeType!=="image/png" || node.binary.checksum!==checked.checksum || node.binary.sizeBytes<1 || node.binary.sizeBytes>5*1024*1024 || node.binary.data.length!==4*Math.ceil(node.binary.sizeBytes/3))throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
+  if(matches.length!==1 || node?.kind!=="file" || node.binary?.mimeType!=="image/png" || node.binary.checksum!==checked.checksum || node.binary.sizeBytes<1 || node.binary.sizeBytes>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes || node.binary.data.length!==4*Math.ceil(node.binary.sizeBytes/3))throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
   const bytes=Uint8Array.from(atob(node.binary.data),c=>c.charCodeAt(0));
   if(bytes.length!==node.binary.sizeBytes)throw Error("MEDIA_PLACEMENT_SAVED_ASSET_MISMATCH");
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),n=>n.toString(16).padStart(2,"0")).join("");

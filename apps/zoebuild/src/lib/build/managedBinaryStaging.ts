@@ -8,6 +8,7 @@
  * Do not serialize the returned R2 metadata into generated application source.
  */
 import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {assertZipAvSignature} from "./quickImportAvSignature";
 import {
   planNextManagedBinaryRevision,
@@ -42,9 +43,9 @@ export type PrivateStagingUpload = (request: Readonly<{
 }>) => Promise<ServerVerifiedBinaryAsset>;
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // current FullIDE import limit
-const MAX_TOTAL_BYTES = 8 * 1024 * 1024; // current canonical source workspace limit
-const MAX_FILES = 150;
+const MAX_IMAGE_BYTES = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
+const MAX_TOTAL_BYTES = ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes;
+const MAX_FILES = ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles;
 
 
 function fail(code: string): never { throw new ManagedBinaryRevisionError(code); }
@@ -91,7 +92,7 @@ function extractImageNodes(nodes: readonly NativeBinaryNode[], managedAvIds: Rea
   bytes: Uint8Array;
   mimeType: string;
 }>[] {
-  if (!Array.isArray(nodes) || nodes.length > 500) return fail("MANAGED_BINARY_WORKSPACE_INVALID");
+  if (!Array.isArray(nodes) || nodes.length > ZOEBUILD_PROJECT_LIMITS.maxNodes) return fail("MANAGED_BINARY_WORKSPACE_INVALID");
   const byId = new Map<string,NativeBinaryNode>();
   for (const node of nodes) {
     if (!node || typeof node.id !== "string" || !node.id || byId.has(node.id))
@@ -142,8 +143,9 @@ export type ManagedBinaryStagingResult = Readonly<{
 
 /**
  * Returns a candidate revision, not a committed source. Upload port MUST be
- * separate from the existing ready-state gallery catalog. This service never
- * updates the source, index, current version, media gallery or preview.
+ * separate from the existing ready-state gallery catalog. The caller commits
+ * the candidate through the managed-binary source commit port; this staging
+ * service itself never updates source, index, current version or preview.
  */
 export async function stageCanonicalFullIDEImages(input: Readonly<{
   scope: ManagedBinaryScope;

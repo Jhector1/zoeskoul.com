@@ -1,3 +1,4 @@
+import { ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { createHash } from "node:crypto";
 import type { PendingHostedPublication, HostedOperationAcknowledgement } from "./hostedPublicationRecovery";
 
@@ -5,7 +6,7 @@ const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const HEX=/^[a-f0-9]{64}$/;
 const TOKEN=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$/;
 const MAX=9223372036854775807n;
-const MAX_BYTES=56*1024*1024;
+const MAX_BYTES=ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes;
 function invalid():never {throw new Error("INVALID_FENCED_PROTOCOL");}
 function obj(v:unknown,keys:readonly string[]):v is Record<string,unknown>{return !!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));}
 function id(v:unknown):v is string{return typeof v==="string"&&ID.test(v);}

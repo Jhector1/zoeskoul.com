@@ -1,5 +1,6 @@
 /** Server-side preparation of ordinary FullIDE nodes. No database or R2 writes. */
 import {createHash} from "node:crypto";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {managedAssetFromVerifiedVariant} from "./managedBinaryVariantBinding";
 import {ManagedBinaryRevisionError,validateManagedBinaryRevision,type ManagedBinaryScope,type ManagedBinaryRevision} from "./managedBinaryRevision";
@@ -19,7 +20,7 @@ export function readNativePlacementReferences(workspace:WorkspaceStateV2):ZoeMed
     if(node.kind!=="file"||node.binary)continue;
     rewriteZoeNativeMediaLiterals(node.content,ref=>{refs.set(ref.path,ref);return ref.path;},()=>fail("MANAGED_NATIVE_REFERENCE_INVALID"));
   }
-  if(refs.size>150)fail("MANAGED_BINARY_FILE_LIMIT");
+  if(refs.size>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles)fail("MANAGED_BINARY_FILE_LIMIT");
   return [...refs.values()];
 }
 const stableId=(scope:ManagedBinaryScope,path:string)=>`native_${createHash("sha256").update(JSON.stringify([scope.ownerId,scope.buildProjectId,path])).digest("hex")}`;
@@ -38,7 +39,7 @@ export function prepareManagedNativePlacement(input:Readonly<{scope:ManagedBinar
   }
   // Retain canonical file and aggregate limits before any base64 expansion.
   let total=nodes.reduce((sum,n)=>sum+(n.kind==="file"?(n.binary?.sizeBytes??Buffer.byteLength(n.content,"utf8")):0),0);
-  if(total>8*1024*1024)fail("MANAGED_NATIVE_WORKSPACE_LIMIT");
+  if(total>ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes)fail("MANAGED_NATIVE_WORKSPACE_LIMIT");
   for(const ref of refs){
     const selected=supplied.get(ref.path);if(!selected)return fail("MANAGED_NATIVE_VARIANTS_INCOMPLETE");
     const asset=managedAssetFromVerifiedVariant({scope:input.scope,variant:selected.variant,bytes:selected.bytes});
@@ -55,7 +56,7 @@ export function prepareManagedNativePlacement(input:Readonly<{scope:ManagedBinar
         existing.binary?.encoding!=="base64"||existing.binary.mimeType!==asset.mimeType||existing.binary.sizeBytes!==asset.byteLength||
         existing.binary.checksum!==`sha256:${asset.sha256}`||existing.binary.data!==Buffer.from(selected.bytes).toString("base64"))fail("MANAGED_NATIVE_PATH_CONFLICT");
     }else{
-      total+=asset.byteLength;if(total>8*1024*1024)fail("MANAGED_NATIVE_WORKSPACE_LIMIT");
+      total+=asset.byteLength;if(total>ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes)fail("MANAGED_NATIVE_WORKSPACE_LIMIT");
       ids.add(id);
       nodes.push({id,kind:"file",name,parentId,content:"",createdAt:input.timestamp,updatedAt:input.timestamp,binary:{encoding:"base64",data:Buffer.from(selected.bytes).toString("base64"),mimeType:asset.mimeType,sizeBytes:asset.byteLength,checksum:`sha256:${asset.sha256}`}});
     }
@@ -66,7 +67,7 @@ export function prepareManagedNativePlacement(input:Readonly<{scope:ManagedBinar
     const content=rewriteZoeNativeMediaLiterals(n.content,ref=>paths.get(ref.path)??fail("MANAGED_NATIVE_REFERENCE_INVALID"),()=>fail("MANAGED_NATIVE_REFERENCE_INVALID"));
     return content===n.content?n:{...n,content,updatedAt:input.timestamp};
   });
-  if(rewritten.length>500)fail("MANAGED_BINARY_WORKSPACE_INVALID");
+  if(rewritten.length>ZOEBUILD_PROJECT_LIMITS.maxNodes)fail("MANAGED_BINARY_WORKSPACE_INVALID");
   return {workspace:{...input.workspace,nodes:rewritten},verifiedVariants:bindings};
 }
 
@@ -95,7 +96,7 @@ export function prepareManagedNativeImageReplacement(input:Readonly<{
  if(!/^asset_[a-f0-9]{32}$/.test(input.replacementAssetId)||input.sourceAssetId===input.replacementAssetId)return fail("MANAGED_REPLACEMENT_ASSET_INVALID");
  const bindings=readManagedImageReplacementBindings(input);
  const required=new Set(bindings.map(b=>b.variant!.profileId));
- if(input.variants.length!==required.size||input.variants.length>150)return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
+ if(input.variants.length!==required.size||input.variants.length>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles)return fail("MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE");
  const chosen=new Map<string,{asset:ReturnType<typeof managedAssetFromVerifiedVariant>;bytes:Uint8Array}>();
  let sourceDigest:string|undefined;
  for(const selected of input.variants){

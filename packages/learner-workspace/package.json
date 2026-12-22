@@ -282,11 +282,13 @@
     "./tools/utils/storage": "./src/tools/utils/storage.ts",
     "./ui/ResizeSeparator": "./src/ui/ResizeSeparator.tsx",
     "./ui/Tooltip": "./src/ui/Tooltip.tsx",
-    "./ui/markdown/MathMarkdown": "./src/ui/markdown/MathMarkdown.tsx"
+    "./ui/markdown/MathMarkdown": "./src/ui/markdown/MathMarkdown.tsx",
+    "./lib/ide/ideProductConfig": "./src/lib/ide/ideProductConfig.ts"
   },
   "dependencies": {
     "@zoeskoul/api-client": "workspace:*",
     "@zoeskoul/app-config": "workspace:*",
+    "@zoeskoul/build-executor-contracts": "workspace:*",
     "@zoeskoul/code-contracts": "workspace:*",
     "@zoeskoul/curriculum-contracts": "workspace:*",
     "@zoeskoul/curriculum-registry": "workspace:*",

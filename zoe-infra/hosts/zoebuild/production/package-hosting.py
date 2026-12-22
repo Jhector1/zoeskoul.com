@@ -66,7 +66,13 @@ def contents():
 # These bytes are evidence for explicit offline reconstruction only and are
 # never included in a normal controller archive or imported by a runtime.
 RECOVERED_MANIFEST_SHA = '7bcea012fa2874d6ae74e371f6081629f34e7e8f2a22a1709b5bb6febcee2d82'
+STATIC_REUSE_PREDECESSOR_MANIFEST_SHA = 'f3274e45073629ca1b996814a8e165eecd683bb8d94c9c07e47abf1ffcfe22f7'
+STATIC_REUSE_PREDECESSOR_OVERRIDES = {
+    'controller/dependency_transfer.py': 'dependency_transfer.62895020.py',
+    'controller/production_runtime.py': 'production_runtime.50eb44fa.py',
+}
 RECOVERED_OVERRIDES = {
+    **STATIC_REUSE_PREDECESSOR_OVERRIDES,
     'controller/hosted_application_http.py': 'hosted_application_http.4eb79fb2.py',
     'controller/production_gateway.py': 'production_gateway.437866a7.py',
     'controller/production_route_grants.py': 'production_route_grants.60c78100.py',
@@ -74,24 +80,35 @@ RECOVERED_OVERRIDES = {
 }
 
 
-def recovered_contents(files):
+def historical_contents(files, manifest_name, manifest_sha, overrides):
     evidence = HERE / 'deployment' / 'recovery-evidence'
     def read(name):
         source = evidence / name
         if source.is_symlink() or not source.is_file():
             raise ValueError('Historical recovery evidence missing or linked: ' + name)
         return source.read_bytes()
-    manifest = read('CONTROLLER.7bcea012.sha256')
-    if hashlib.sha256(manifest).hexdigest() != RECOVERED_MANIFEST_SHA:
+    manifest = read(manifest_name)
+    if hashlib.sha256(manifest).hexdigest() != manifest_sha:
         raise ValueError('Historical recovered manifest mismatch')
     result = {**files, 'CONTROLLER.sha256': manifest}
     for line in manifest.decode('ascii').splitlines():
         expected, name = line.split('  ')
-        if name in RECOVERED_OVERRIDES:
-            result[name] = read(RECOVERED_OVERRIDES[name])
+        if name in overrides:
+            result[name] = read(overrides[name])
         if hashlib.sha256(result[name]).hexdigest() != expected:
             raise ValueError('Historical recovered source mismatch: ' + name)
     return result
+
+
+def recovered_contents(files):
+    return historical_contents(files, 'CONTROLLER.7bcea012.sha256',
+                               RECOVERED_MANIFEST_SHA, RECOVERED_OVERRIDES)
+
+
+def static_reuse_predecessor_contents(files):
+    return historical_contents(files, 'CONTROLLER.f3274e45.sha256',
+                               STATIC_REUSE_PREDECESSOR_MANIFEST_SHA,
+                               STATIC_REUSE_PREDECESSOR_OVERRIDES)
 
 
 def retained_contents(files, gateway_source):
@@ -206,6 +223,9 @@ def main():
             # Verify exact historical closure independently of candidate pins.
             self_test(recovered, archive(recovered))
             print('HISTORICAL_RECOVERED_CLOSURE=PASS OFFLINE_ONLY=YES')
+            predecessor = static_reuse_predecessor_contents(files)
+            self_test(predecessor, archive(predecessor))
+            print('STATIC_REUSE_PREDECESSOR_CLOSURE=PASS OFFLINE_ONLY=YES')
     print(f'HOSTING_CONTROLLER_SOURCE={len(CONTROLLER_FILES)}/{len(CONTROLLER_FILES)}_PASS')
     print('HOSTING_BUNDLE_SHA256=' + hashlib.sha256(data).hexdigest())
     if args.output is not None:

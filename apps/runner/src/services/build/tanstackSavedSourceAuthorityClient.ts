@@ -78,36 +78,61 @@ export async function resolveCurrentDetachedTanstackSavedSourceAtZoeBuild(
     await res.body?.cancel().catch(()=>undefined);
     throw new Error("Detached saved-source authority rejected the request.");
   }
-  const bytes = Buffer.alloc(expected);
+  // Consume in manifest order. Do not retain a second, aggregate raw-media
+  // buffer alongside the resolved request's base64 strings.
   const reader = res.body?.getReader();
+  let received = 0;
+  let chunk: Uint8Array = new Uint8Array(0);
   let offset = 0;
-  if (reader) {
-    try {
-      for (;;) {
-        const {done,value} = await reader.read();
-        if (done) break;
-        if (signal.aborted || offset + value.byteLength > expected)
-          throw new Error("Detached saved-source response exceeds authorized length.");
-        bytes.set(value,offset);
-        offset += value.byteLength;
+  let ended = !reader;
+  async function nextChunk(): Promise<boolean> {
+    while (!ended) {
+      signal.throwIfAborted();
+      const result = await reader!.read();
+      signal.throwIfAborted();
+      if (result.done) { ended = true; break; }
+      received += result.value.byteLength;
+      if (received > expected)
+        throw new Error("Detached saved-source response exceeds authorized length.");
+      if (result.value.byteLength === 0) continue;
+      chunk = result.value;
+      offset = 0;
+      return true;
+    }
+    chunk = new Uint8Array(0);
+    offset = 0;
+    return false;
+  }
+  try {
+    const resolved = await resolveDetachedTanstackBuildSource(request,async (_source,file)=>{
+      // The parsed manifest already bounds each file and the aggregate.
+      const bytes = Buffer.alloc(file.sizeBytes);
+      let written = 0;
+      while (written < bytes.length) {
+        if (offset === chunk.byteLength && !(await nextChunk()))
+          throw new Error("Detached saved-source response length mismatch.");
+        const count = Math.min(bytes.length-written,chunk.byteLength-offset);
+        bytes.set(chunk.subarray(offset,offset+count),written);
+        written += count;
+        offset += count;
+        if (offset === chunk.byteLength) {
+          chunk = new Uint8Array(0);
+          offset = 0;
+        }
       }
-    } catch (error) {
-      await reader.cancel().catch(()=>undefined);
-      throw error;
-    } finally { reader.releaseLock(); }
-  }
-  if (signal.aborted || offset !== expected) throw new Error("Detached saved-source response length mismatch.");
-  const slices = new Map<string,Uint8Array>();
-  offset = 0;
-  for (const descriptor of request.binaryManifest) {
-    slices.set(descriptor.path,bytes.subarray(offset,offset+descriptor.sizeBytes));
-    offset += descriptor.sizeBytes;
-  }
-  return resolveDetachedTanstackBuildSource(request,async (_source,file)=>{
-    const value = slices.get(file.path);
-    if (!value) throw new Error("Detached saved-source file missing.");
-    return value;
-  });
+      return bytes;
+    });
+    // Even a valid final checksum is not sufficient: require exact EOF and
+    // reject a trailing chunk or an aborted response before returning source.
+    signal.throwIfAborted();
+    if (offset !== chunk.byteLength || await nextChunk() || received !== expected)
+      throw new Error("Detached saved-source response length mismatch.");
+    signal.throwIfAborted();
+    return resolved;
+  } catch (error) {
+    await reader?.cancel().catch(()=>undefined);
+    throw error;
+  } finally { reader?.releaseLock(); }
 }
 
 /** Service-only development database binding. Use the existing private

@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 /** Server-side bridge from an already verified derivative to the existing managed
  * revision manifest. No source mutation, provider dispatch, uploads or journal writes.
  * The current durable commit port deliberately still rejects non-journal bindings.
@@ -20,7 +21,7 @@ export function managedAssetFromVerifiedVariant(input:Readonly<{
   const {scope,variant,bytes}=input;
   const expectedIdentity=`project-media-variants/${scope.ownerId}/${scope.buildProjectId}/${variant.sourceAssetId}/${variant.sourceSha256}/${variant.profileId}`;
   if (variant.identity!==expectedIdentity || variant.ownerId!==scope.ownerId || variant.buildProjectId!==scope.buildProjectId ||
-      !(bytes instanceof Uint8Array) || bytes.byteLength!==variant.byteLength || bytes.byteLength<1 || bytes.byteLength>5*1024*1024 ||
+      !(bytes instanceof Uint8Array) || bytes.byteLength!==variant.byteLength || bytes.byteLength<1 || bytes.byteLength>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes ||
       createHash("sha256").update(bytes).digest("hex")!==variant.sha256) {
     throw new ManagedBinaryRevisionError("MANAGED_BINARY_VARIANT_UNVERIFIED");
   }

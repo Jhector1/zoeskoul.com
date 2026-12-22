@@ -16,10 +16,17 @@ export const freshBillingTests = Object.freeze([
 export const freshHostedDomainTest = 'apps/zoebuild/src/lib/build/hostedCustomDomainPairs.postgres.acceptance.test.ts';
 export const freshHostedRenewalTest = 'apps/zoebuild/src/lib/build/hostedRenewalPrivileges.postgres.acceptance.test.ts';
 
+export const freshManagedBinaryTests = Object.freeze([
+  'apps/zoebuild/src/lib/build/managedBinaryApplicationIntegration.test.ts',
+  'apps/zoebuild/src/lib/build/managedBinaryPrismaIntegration.test.ts',
+]);
+
 export function parseFreshBillingArgs(args) {
-  const options = { pgBin: undefined, port: undefined, testFiles: [] };
+  const options = { pgBin: undefined, port: undefined, testFiles: [], managedBinary: false };
   for (const arg of args) {
-    if (arg.startsWith('--pg-bin=')) {
+    if (arg === '--managed-binary' && !options.managedBinary) {
+      options.managedBinary = true;
+    } else if (arg.startsWith('--pg-bin=')) {
       const path = arg.slice('--pg-bin='.length);
       if (options.pgBin !== undefined || !isAbsolute(path)) throw Error('ISOLATED_BILLING_PG_BIN_INVALID');
       options.pgBin = path;
@@ -31,6 +38,12 @@ export function parseFreshBillingArgs(args) {
       options.testFiles.push(arg);
     } else throw Error('ISOLATED_BILLING_FRESH_ARGUMENT_INVALID');
   }
+  if (options.managedBinary) {
+    // A fixed pair of guarded suites, never arbitrary test paths or mixed modes.
+    if (options.testFiles.length) throw Error('ISOLATED_BILLING_MANAGED_BINARY_MIXED_MODE');
+    options.testFiles = [...freshManagedBinaryTests];
+    return options;
+  }
   if (!options.testFiles.length) options.testFiles = [...freshBillingTests];
   if (!options.testFiles.includes(freshBillingTests[1])) throw Error('ISOLATED_BILLING_PAID_PERIOD_TEST_REQUIRED');
   return options;
@@ -39,8 +52,39 @@ export function parseFreshBillingArgs(args) {
 export function freshBillingEnv(environment) {
   // Do not inherit any connection/service override or existing acceptance marker.
   return Object.fromEntries(Object.entries(environment).filter(([key]) =>
-    !key.startsWith('PG') && !key.startsWith('RESOURCE_PG_') &&
+    !key.startsWith('PG') && !key.startsWith('RESOURCE_PG_') && !key.startsWith('AI4B4E2E_') &&
     !['DATABASE_URL', 'WEB_DATABASE_URL', 'ADMIN_DATABASE_URL', 'DIRECT_URL', 'SHADOW_DATABASE_URL'].includes(key)));
+}
+
+export function managedBinaryTestEnv(database, port, nonce) {
+  if (!/^zoebuild_ai4b4e2e_test_[a-f0-9]{12}$/.test(database) ||
+      !disposablePorts.includes(Number(port)) || !/^[a-f0-9]{32}$/.test(nonce)) {
+    throw Error('ISOLATED_BILLING_MANAGED_BINARY_GUARD_INVALID');
+  }
+  return { AI4B4E2E_TEST_DATABASE_NAME: database, AI4B4E2E_TEST_PORT: String(port),
+    AI4B4E2E_TEST_NONCE: nonce, AI4B4E2E_CONFIRM: 'EPHEMERAL_ONLY' };
+}
+
+export function verifyManagedBinaryReport(report, root) {
+  const expected = new Set(freshManagedBinaryTests.map(file => resolve(root, file)));
+  if (report?.success !== true || !Array.isArray(report.testResults) ||
+      report.testResults.length !== expected.size || report.numPendingTests !== 0 ||
+      report.numTodoTests !== 0 || report.numFailedTests !== 0) {
+    throw Error('ISOLATED_BILLING_MANAGED_BINARY_REPORT_INVALID');
+  }
+  let passed = 0;
+  for (const result of report.testResults) {
+    if (typeof result.name !== 'string' || !expected.delete(resolve(root, result.name)) ||
+        result.status !== 'passed' || !Array.isArray(result.assertionResults) ||
+        !result.assertionResults.length || result.assertionResults.some(test => test.status !== 'passed')) {
+      throw Error('ISOLATED_BILLING_MANAGED_BINARY_REPORT_INVALID');
+    }
+    passed += result.assertionResults.length;
+  }
+  if (expected.size || passed !== report.numPassedTests || passed !== report.numTotalTests) {
+    throw Error('ISOLATED_BILLING_MANAGED_BINARY_REPORT_INVALID');
+  }
+  return passed;
 }
 
 export async function loopbackPortFree(port) {

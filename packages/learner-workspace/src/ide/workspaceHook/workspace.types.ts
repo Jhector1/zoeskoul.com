@@ -10,7 +10,7 @@ import type {
   WorkspaceStateV2,
 } from "../types";
 import type { IdeWorkspacePolicy, ImportedWorkspaceFile } from "./workspace.policy";
-import type { IdeFileActionsConfig } from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
+import type { IdeFileActionsConfig, IdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
 
 export type IdeWorkspaceAccess = {
   hasUser: boolean;
@@ -41,6 +41,7 @@ export type UseIdeWorkspaceOpts = {
 
   policy?: IdeWorkspacePolicy;
   fileActions?: IdeFileActionsConfig | null;
+  productConfig: IdeProductWorkspaceConfig;
   /** V6 server-first filesystem actions cannot be undone by local tree snapshots. */
   disableHistoryRewind?: boolean;
 

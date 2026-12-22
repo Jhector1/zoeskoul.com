@@ -5,8 +5,9 @@ import {prisma} from "@zoeskoul/platform-server/prisma";
 import {MANAGED_BINARY_RESOURCE,ensureManagedBinaryResourceAccount,reservePlatformResourceInTransaction,finishPlatformResourceInTransaction} from "@zoeskoul/platform-server/billing/platformResourceLedger";
 import {assertBuildMediaImageSignature,BuildMediaStorageError,type BuildMediaImageInspector} from "@zoeskoul/build-application";
 import {MediaHttpError} from "./privateMediaTransport";
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 
-const MAX_BYTES=20*1024*1024;
+const MAX_BYTES=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 export function uploadedImageInspector(mimeType:string):BuildMediaImageInspector {
   return {async inspect(bytes){
     try{

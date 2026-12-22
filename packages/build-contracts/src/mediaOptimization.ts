@@ -1,3 +1,4 @@
+import { ZOEBUILD_MEDIA_LIMITS } from "./zoebuildResourcePolicy";
 import {BuildMediaContractError,parseBuildMediaAsset,type BuildMediaAsset,type BuildMediaProjectScope} from "./mediaGeneration";
 
 /** Stable profile IDs are part of the variant identity. Change ID when settings change. */
@@ -12,17 +13,17 @@ const profiles = {
 } as const;
 export type BuildMediaOptimizationProfileId=keyof typeof profiles;
 export type BuildMediaOptimizationProfile=(typeof profiles)[BuildMediaOptimizationProfileId];
-export const BUILD_MEDIA_OPTIMIZATION_MAX_BYTES=20*1024*1024;
+export const BUILD_MEDIA_OPTIMIZATION_MAX_BYTES=ZOEBUILD_MEDIA_LIMITS.optimizationBytes;
 /** A local derivative processing envelope, not an original storage quota.
  * Ordinary browser/agent original reads still enforce their smaller raster envelope. */
-export const LOCAL_ORIGINAL_VARIANT_MAX_PIXELS=80_000_000;
+export const LOCAL_ORIGINAL_VARIANT_MAX_PIXELS=ZOEBUILD_MEDIA_LIMITS.localVariantPixels;
 export function isLocalOriginalVariantSource(source:Pick<BuildMediaAsset,"kind"|"origin"|"mimeType"|"byteLength"|"width"|"height">):boolean {
   const {width,height}=source;
   return source.kind==="image"&&source.origin==="uploaded"&&["image/png","image/jpeg","image/webp"].includes(source.mimeType)&&
     Number.isSafeInteger(source.byteLength)&&source.byteLength>0&&source.byteLength<=BUILD_MEDIA_OPTIMIZATION_MAX_BYTES&&
-    width!==null&&height!==null&&Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>0&&height>0&&width<=16_384&&height<=16_384&&width*height<=LOCAL_ORIGINAL_VARIANT_MAX_PIXELS;
+    width!==null&&height!==null&&Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>0&&height>0&&width<=ZOEBUILD_MEDIA_LIMITS.imageDimension&&height<=ZOEBUILD_MEDIA_LIMITS.imageDimension&&width*height<=LOCAL_ORIGINAL_VARIANT_MAX_PIXELS;
 }
-export const BUILD_MEDIA_OPTIMIZATION_MAX_VIDEO_MS=11_000;
+export const BUILD_MEDIA_OPTIMIZATION_MAX_VIDEO_MS=ZOEBUILD_MEDIA_LIMITS.optimizationVideoMs;
 export function buildMediaOptimizationProfile(id:unknown):BuildMediaOptimizationProfile {
   if(typeof id!=="string"||!Object.hasOwn(profiles,id))throw new BuildMediaContractError("BUILD_MEDIA_OPTIMIZATION_PROFILE_INVALID");
   return Object.freeze({...profiles[id as BuildMediaOptimizationProfileId]});

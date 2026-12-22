@@ -180,12 +180,19 @@ def database_rollout_grant_window(p,code,expected,coverage):
     return {'routes':routes,'database':database['times']}
 
 
-def fresh_grants(p,code,expected,after_ms=0,min_remaining=4000,timeout=12):
+def fresh_grants(p,code,expected,after_ms=0,min_remaining=4000,timeout=12,*,database_coverage=None):
     deadline=time.monotonic()+timeout
     while time.monotonic()<deadline:
         try:
-            value=grant_times(p,code,expected);now=time.time_ns()//1000000
-            if value and all(v['issuedAtMs']>after_ms and v['expiresAtMs']>now+min_remaining for v in value.values()):return value
+            if database_coverage is None:
+                value=grant_times(p,code,expected);times=list(value.values())
+            else:
+                # Reuse the canonical retained allocation and route binding
+                # proof; both leases must have renewed after a key handoff.
+                value=database_rollout_grant_window(p,code,expected,database_coverage)
+                times=[*value['routes'].values(),*value['database'].values()]
+            now=time.time_ns()//1000000
+            if times and all(after_ms<v['issuedAtMs']<=now and v['expiresAtMs']>now+min_remaining for v in times):return value
         except (subprocess.SubprocessError,OSError,ValueError,RuntimeError):pass
         time.sleep(.15)
     raise RuntimeError('RENEWAL_CONTROL_FRESH_GRANT_TIMEOUT')

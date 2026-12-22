@@ -5,7 +5,9 @@ vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$queryRaw:f.db}}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({readBuilderFreeMonth:f.month}));
 vi.mock("@zoeskoul/platform-server/billing/platformCapabilityPolicy",()=>({readBuilderCapabilityRevision:f.revision,resolveBuilderCapability:f.resolve}));
 vi.mock("@zoeskoul/platform-server/billing/platformBuilderPaidAccess",()=>({readBuilderPaidAccess:f.paid}));
-vi.mock("@zoeskoul/build-application",()=>({resolveBuildAccess:f.access}));
+vi.mock("@zoeskoul/build-application",async(importOriginal)=>({
+  ZOEBUILD_MEDIA_LIMITS:(await importOriginal<typeof import("@zoeskoul/build-application")>()).ZOEBUILD_MEDIA_LIMITS,
+  resolveBuildAccess:f.access}));
 vi.mock("./privateBuildMediaHttp",()=>({requirePrivateMediaProject:f.owner}));
 vi.mock("../billing/v1FeatureAccess",()=>({readV1CapabilityScope:f.paidScope,checkV1CapabilityScope:f.paidCheck}));
 vi.mock("../billing/v1FreeChatPilot",()=>({freeChatPilotAllowed:(id:string,env:Record<string,string>)=>id===env.ZOEBUILD_V1_FREE_TEST_USER_ID&&env.ZOEBUILD_V1_TEST_FREE_CHAT==="1"&&id!==env.ZOEBUILD_V1_TEST_USER_ID}));

@@ -10,6 +10,6 @@ export function prepareZoePastedText(text:string, availableSlots:number, now=new
   if(text.length>BOUNDED_ORIGINAL_BYTES||text.includes("\0")||/[\uD800-\uDFFF]/u.test(text))return {kind:"blocked",message:"This pasted text cannot be attached as a private text file. Your clipboard is unchanged."} as const;
   const stamp=now.toISOString().replace(/[:.]/g,"-");
   const file=new File([text],`Pasted text ${stamp}.txt`,{type:"text/plain"});
-  if(file.size>BOUNDED_ORIGINAL_BYTES)return {kind:"blocked",message:"Pasted text exceeds the 20 MiB attachment limit. Your clipboard is unchanged."} as const;
+  if(file.size>BOUNDED_ORIGINAL_BYTES)return {kind:"blocked",message:"Pasted text exceeds the 64 MiB attachment limit. Your clipboard is unchanged."} as const;
   return {kind:"attachment",file} as const;
 }

@@ -1,4 +1,5 @@
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
 import {workspaceBase64DecodedByteLength} from "@zoeskoul/code-contracts";
 import type {PrivateProjectImage} from "./projectMediaClient";
 import {applicationBinaryPath,MAX_APPLICATION_IMAGE_BYTES,replaceApplicationBinaryNodes} from "../../lib/build/projectApplicationBinary";
@@ -29,9 +30,9 @@ export function copyPrivateRasterIntoApplication(args: Readonly<{
       !/^asset_[a-f0-9]{32}$/.test(asset.id) ||
       !/^sha256:[0-9a-f]{64}$/.test(checksum) ||
       /\s/.test(base64) || workspaceBase64DecodedByteLength(base64) !== asset.byteLength) {
-    return reject("Only verified PNG, JPEG or WebP images up to 5 MB can be added to application source.");
+    return reject("Only verified PNG, JPEG or WebP images up to 64 MiB can be added to application source.");
   }
-  if (source.nodes.length > 495) return reject("Project file limit reached.");
+  if (source.nodes.length > ZOEBUILD_PROJECT_LIMITS.maxNodes) return reject("Project node limit reached.");
   const nodes = [...source.nodes];
   const ids = new Set(nodes.map(node => node.id));
   const fileId = APPLICATION_ID_PREFIX + asset.id;
@@ -80,6 +81,6 @@ export function copyPrivateRasterIntoApplication(args: Readonly<{
 
 /** Existing PNG-specific application import continues to enforce its contract. */
 export function copyPrivatePngIntoApplication(args:Parameters<typeof copyPrivateRasterIntoApplication>[0]):WorkspaceStateV2 {
-  if(args.asset.mimeType!=="image/png")throw Error("Only verified PNG images up to 5 MB can be added to application source.");
-  try{return copyPrivateRasterIntoApplication(args);}catch(error){if(error instanceof Error&&error.message.startsWith("Only verified PNG,"))throw Error("Only verified PNG images up to 5 MB can be added to application source.");throw error;}
+  if(args.asset.mimeType!=="image/png")throw Error("Only verified PNG images up to 64 MiB can be added to application source.");
+  try{return copyPrivateRasterIntoApplication(args);}catch(error){if(error instanceof Error&&error.message.startsWith("Only verified PNG,"))throw Error("Only verified PNG images up to 64 MiB can be added to application source.");throw error;}
 }

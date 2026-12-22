@@ -1,0 +1,19 @@
+{
+  "previewRequestBytes": 262144,
+  "bufferedRequestBytes": 1048576,
+  "bufferedResponseBytes": 12582912,
+  "headerBytes": 16384,
+  "frameBytes": 2097152,
+  "streamChunkBytes": 65536,
+  "streamRequestBytes": 67108864,
+  "streamResponseBytes": 134217728,
+  "streamSeconds": 120,
+  "streamIdleSeconds": 20,
+  "websocketSeconds": 600,
+  "websocketIdleSeconds": 60,
+  "websocketBytes": 67108864,
+  "publicationArtifactFiles": 1000,
+  "publicationArtifactFileBytes": 12582912,
+  "publicationArtifactTotalBytes": 33554432,
+  "publicationObjectBytes": 58720256
+}

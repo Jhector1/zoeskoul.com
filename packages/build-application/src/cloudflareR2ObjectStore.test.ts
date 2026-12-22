@@ -1,3 +1,4 @@
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-contracts";
 /// <reference types="node" />
 import { createHmac, createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -92,11 +93,11 @@ describe("AI4B2 private Cloudflare R2 object-store adapter",()=>{
     await expect(fake(()=>new Response(null,{status:403})).store.read(key)).rejects.toMatchObject({code:"BUILD_MEDIA_R2_READ_FAILED",status:403});
   });
   it("rejects oversized Content-Length without reading the body",async()=>{
-    const h=fake(()=>new Response("not-an-image",{status:200,headers:{"content-length":String(20*1024*1024+1)}}));
+    const h=fake(()=>new Response("not-an-image",{status:200,headers:{"content-length":String(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1)}}));
     await expect(h.store.read(key)).rejects.toThrow("BUILD_MEDIA_R2_READ_TOO_LARGE");
   });
   it("refuses oversized streaming responses even without Content-Length",async()=>{
-    const body = new ReadableStream<Uint8Array>({start(c){c.enqueue(new Uint8Array(20*1024*1024+1));c.close();}});
+    const body = new ReadableStream<Uint8Array>({start(c){c.enqueue(new Uint8Array(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1));c.close();}});
     const h=fake(()=>new Response(body,{status:200}));
     await expect(h.store.read(key)).rejects.toThrow("BUILD_MEDIA_R2_READ_TOO_LARGE");
   });

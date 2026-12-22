@@ -1,3 +1,4 @@
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application/project-file-types";
 import {describe,it,expect} from "vitest";
 import {privateMediaPath,readPrivateMediaPage,readPrivateProjectMediaPage,uploadPrivateProjectImage,uploadPrivateProjectFile,uploadPrivateProjectVideo,projectUploadKind,uploadPrivateProjectAsset} from "./projectMediaClient";
 const project="project-001";
@@ -86,16 +87,18 @@ it("lists quota-sized uploaded originals without widening generated media receip
 });
 
 it("accepts large private raster receipts while retaining generated image bounds",async()=>{
- const file=new File([new Uint8Array(20*1024**2+1)],"large.png",{type:"image/png"});
+ const file=new File([new Uint8Array(ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes+1)],"large.png",{type:"image/png"});
  const large={...asset,byteLength:file.size,organization:{folderId:null,displayName:file.name}};
  expect(projectUploadKind(file)).toBe("image");
  expect(()=>readPrivateProjectMediaPage({ok:true,items:[{...large,origin:"generated"}],nextCursor:null},project)).toThrow();
- const session={assetId:id,phase:"ready",byteLength:file.size,partBytes:16*1024**2,partCount:2,receivedParts:[1,2]};
- const transport:typeof fetch=async()=>Response.json({ok:true,session,asset:large});
- expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,transport)).toEqual(large);
+ expect(()=>readPrivateProjectMediaPage({ok:true,items:[{...large,mimeType:"image/avif",organization:undefined}],nextCursor:null},project)).toThrow();
+ expect(readPrivateProjectMediaPage({ok:true,items:[{...large,origin:"generated",byteLength:ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes}],nextCursor:null},project).items[0]?.byteLength).toBe(ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes);
+ const session={assetId:id,phase:"ready",byteLength:file.size,partBytes:ZOEBUILD_MEDIA_LIMITS.originalPartBytes,partCount:Math.ceil(file.size/ZOEBUILD_MEDIA_LIMITS.originalPartBytes),receivedParts:Array.from({length:Math.ceil(file.size/ZOEBUILD_MEDIA_LIMITS.originalPartBytes)},(_,i)=>i+1)};
+ const transport:typeof fetch=async(url)=>{expect(String(url)).toContain("/multipart");return Response.json({ok:true,session,asset:large});};
+ expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,transport,undefined,undefined,true)).toEqual(large);
  const renamed={...large,organization:{folderId:null,displayName:"renamed.png"}};
- expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:renamed}))).toEqual(renamed);
- await expect(uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:{...large,byteLength:1}}))).rejects.toThrow();
+ expect(await uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:renamed}),undefined,undefined,true)).toEqual(renamed);
+ await expect(uploadPrivateProjectAsset(project,file,new AbortController().signal,async()=>Response.json({ok:true,session,asset:{...large,byteLength:1}}),undefined,undefined,true)).rejects.toThrow();
 });
 
 it("retains the exact root WebP name even when browser MIME metadata is missing",async()=>{

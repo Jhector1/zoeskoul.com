@@ -1,4 +1,6 @@
 import "server-only";
+import { readBoundedRequestBody } from "../commerce/readBoundedRequestBody";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import { Buffer } from "node:buffer";
 import { ZoeMediaProviderError, type ZoeImageGenerationRequest,
   type ZoeMediaGenerationProvider, type ZoeMediaProviderResult,
@@ -7,7 +9,7 @@ import { ZoeMediaProviderError, type ZoeImageGenerationRequest,
 // Initial bounded pilot model; this is an API compatibility allowlist, NOT a
 // reviewed price or production approval. There is deliberately no fallback.
 export const ZOE_OPENAI_IMAGE_MODEL = "gpt-image-2.5-flare-2026-09-08";
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_BYTES = ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes;
 const MAX_RESPONSE_BYTES = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 65536;
 const SIZES = {"1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536"} as const;
 const PNG_SIGNATURE = Buffer.from([137,80,78,71,13,10,26,10]);
@@ -37,23 +39,10 @@ async function readBoundedJson(response: Response): Promise<unknown> {
     invalidOutput();
   }
   if (!response.body) invalidOutput();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      total += next.value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) {
-        await reader.cancel().catch(() => undefined);
-        invalidOutput();
-      }
-      chunks.push(next.value);
-    }
-    try { return JSON.parse(Buffer.concat(chunks,total).toString("utf8")) as unknown; }
-    catch { return invalidOutput(); }
-  } finally { reader.releaseLock(); }
+  const bytes = await readBoundedRequestBody(response, MAX_RESPONSE_BYTES);
+  if (bytes === null) invalidOutput();
+  try { return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8")) as unknown; }
+  catch { return invalidOutput(); }
 }
 function decodeImage(payload: unknown, size: string): ZoeMediaProviderResult {
   if (!isRecord(payload) || !Array.isArray(payload.data) || payload.data.length !== 1 ||

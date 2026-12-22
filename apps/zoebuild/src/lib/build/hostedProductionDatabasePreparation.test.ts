@@ -121,9 +121,14 @@ async function privateFixture(run:(x:{scoped:typeof intent;reference:typeof ref;
     if(where.id===`hosted-db:${scoped.operationId}`){
      assert.equal(where.status,"succeeded");assert.deepEqual((where.meta as {equals:unknown}).equals,{kind:"zoebuild-hosted-production-database-v1",ownerId:scoped.ownerId,operationId:scoped.operationId,deploymentId:scoped.target.deploymentId,snapshotSha256:reference.snapshotSha256,artifactHash:scoped.target.artifactHash,objectSha256,databaseRequired:false,history:[],binding:null,runtime:"not-admitted"});return prepared?{id:where.id}:null;
     }
-    return claim&&where.id===claim.id&&where.status==="running"?{id:claim.id}:null;
+    return claim&&where.id===claim.id&&where.status===claim.status?{id:claim.id}:null;
    },create:async({data}:{data:Record<string,unknown>})=>{if(claim)throw Error("duplicate runtime claim");claim=data;trace.push("claim");return {id:data.id};},
-   updateMany:async({data}:{data:Record<string,unknown>})=>{assert.equal(data.status,"succeeded");trace.push("ready");return {count:1};}
+   updateMany:async({where,data}:{where:Record<string,unknown>;data:Record<string,unknown>})=>{
+    assert.ok(claim);assert.equal(where.id,claim.id);assert.equal(where.status,"running");assert.equal(where.errorCode,null);assert.equal(where.completedAt,null);assert.deepEqual((where.meta as {equals:unknown}).equals,claim.meta);
+    if(data.status==="failed"){assert.equal(data.errorCode,"HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED");assert.ok(data.completedAt instanceof Date);assert.equal(data.meta,undefined);trace.push("failed");}
+    else{assert.equal(data.status,"succeeded");trace.push("ready");}
+    claim={...claim,...data};return {count:1};
+   }
   }} as unknown as PrismaClient;
   h.runtime.mockImplementation(async(_owner:unknown,_intent:unknown,_bytes:unknown,source:(signal:AbortSignal)=>Promise<Response>)=>{trace.push("dispatch");await source(new AbortController().signal);return {state:"private-runtime-ready",projectId:scoped.projectId,operationId:scoped.operationId,objectSha256,publicRouting:false,databaseAdmitted:false};});
   await run({scoped,reference,bytes,source,db,events:trace,setPrepared:v=>{prepared=v;},setRevoked:()=>{revoked=true;}});
@@ -138,9 +143,19 @@ test("private runtime rejects absent database-free preparation, revoked operatio
  await assert.rejects(dispatch(db,scoped,reference,Buffer.from("wrong"),source));setPrepared(false);await assert.rejects(dispatch(db,scoped,reference,bytes,source));setPrepared(true);setRevoked();await assert.rejects(dispatch(db,scoped,reference,bytes,source));assert.deepEqual(events,[]);assert.equal(h.runtime.mock.calls.length,0);
 }));
 test("ambiguous transport failure retains the consumed runtime claim",async()=>privateFixture(async({scoped,reference,bytes,source,db,events})=>{
- h.runtime.mockRejectedValue(Error("SSH outcome unknown"));await assert.rejects(dispatch(db,scoped,reference,bytes,source),/SSH outcome unknown/);assert.deepEqual(events,["claim"]);await assert.rejects(dispatch(db,scoped,reference,bytes,source),/duplicate runtime claim/);assert.equal(h.runtime.mock.calls.length,1);
+ h.runtime.mockRejectedValue(Error("SSH outcome unknown"));await assert.rejects(dispatch(db,scoped,reference,bytes,source),/HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED/);assert.deepEqual(events,["claim","failed"]);await assert.rejects(dispatch(db,scoped,reference,bytes,source),/duplicate runtime claim/);assert.equal(h.runtime.mock.calls.length,1);
 }));
 
+
+test("static runtime failure revokes the dependency callback even if failure settlement is unavailable",async()=>privateFixture(async({scoped,reference,bytes,source,db,events})=>{
+ let callback:((signal:AbortSignal)=>Promise<Response>)|undefined;
+ h.runtime.mockImplementationOnce(async(_owner:unknown,_intent:unknown,_bytes:unknown,exportSource:(signal:AbortSignal)=>Promise<Response>)=>{callback=exportSource;throw Error("unknown transport");});
+ const settle=vi.spyOn(db.buildRun,"updateMany").mockRejectedValueOnce(Error("database unavailable"));
+ await assert.rejects(dispatch(db,scoped,reference,bytes,source),/HOSTED_STATIC_RUNTIME_RECONCILIATION_REQUIRED/);
+ assert.equal(settle.mock.calls.length,1);assert.deepEqual(events,["claim"]);assert.ok(callback);
+ await assert.rejects(callback(new AbortController().signal));
+ await assert.rejects(dispatch(db,scoped,reference,bytes,source),/duplicate runtime claim/);assert.equal(h.runtime.mock.calls.length,1);
+}));
 
 async function databaseRuntimeFixture(run:(x:{dispatch:()=>Promise<unknown>;db:PrismaClient;invoke:HostedDatabaseRuntimeDispatch;scoped:typeof intent;reference:typeof ref;bytes:Buffer;setPrepared:(v:boolean)=>void;setRevoked:()=>void;trace:string[];authority:()=>Promise<boolean>;readiness:()=>unknown})=>Promise<void>,generation=0n){
  const runtimeEnv={...env,ZOEBUILD_RUNTIME_DEPENDENCY_EXPORT:"1"};

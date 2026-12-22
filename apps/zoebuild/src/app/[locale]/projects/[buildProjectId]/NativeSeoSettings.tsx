@@ -32,7 +32,7 @@ function SocialImagePicker({projectId,onSelect,onDismiss}:{projectId:string;onSe
  }
  async function upload(file:File|undefined){
   if(!file||controller.current)return;
-  if(file.size>MAX_APPLICATION_IMAGE_BYTES){setError("Choose a social sharing image up to 5 MB.");return;}
+  if(file.size>MAX_APPLICATION_IMAGE_BYTES){setError("Choose a social sharing image up to 64 MiB.");return;}
   const c=new AbortController();controller.current=c;setBusy(true);setError("");
   try{
    const asset=await uploadPrivateProjectImage(projectId,file,c.signal);
@@ -51,14 +51,17 @@ function SocialImagePicker({projectId,onSelect,onDismiss}:{projectId:string;onSe
     <button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>{setView("library");void list(null);}}><ZoeFileGlyph name="folder"/> Choose from project files</button>
    </>:<>
     <button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>setView("choose")}>Back</button>
-    <div className={mediaStyles.grid}>{items.filter(eligible).map(asset=><button type="button" key={asset.id} className={mediaStyles.button} disabled={busy} onClick={()=>onSelect(asset)}><img className={mediaStyles.thumbnail} src={asset.thumbnailPath??asset.previewPath} alt="" loading="lazy"/><span className={mediaStyles.cardLabel}>{asset.organization?.displayName??projectAssetDefaultName(asset)}</span></button>)}</div>
+    <div className={mediaStyles.grid}>{items.filter(eligible).map(asset=>{
+     const label=asset.organization?.displayName??projectAssetDefaultName(asset);
+     return <button type="button" key={asset.id} className={mediaStyles.button} disabled={busy} onClick={()=>onSelect(asset)}><img className={mediaStyles.thumbnail} src={asset.thumbnailPath??asset.previewPath} alt="" loading="lazy"/><span className={mediaStyles.cardLabel} title={label}>{label}</span></button>;
+    })}</div>
     {!busy&&!items.some(eligible)&&<p>No compatible images on this page.</p>}
     {cursor&&<button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>void list(cursor)}>Load more</button>}
     {error&&!cursor&&<button type="button" className={mediaStyles.button} disabled={busy} onClick={()=>void list(null)}>Retry</button>}
    </>}
    {busy&&<p role="status">{view==="library"?"Loading images…":"Uploading image…"}</p>}
    {error&&<p role="alert">{error}</p>}
-   <p className={mediaStyles.note}>PNG, JPEG or WebP, up to 5 MB. The selected image will be public when the site is published.</p>
+   <p className={mediaStyles.note}>PNG, JPEG or WebP, up to 64 MiB. The selected image will be public when the site is published.</p>
   </div>
  </ZoeProjectPopup>;
 }

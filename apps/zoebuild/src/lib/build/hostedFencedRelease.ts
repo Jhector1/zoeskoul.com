@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { createHash, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@zoeskoul/db";
 import type { TanstackPublishArtifactReference } from "./tanstackPublishArtifact";
@@ -31,7 +32,7 @@ export function fencedBundleKey(ownerId:string,projectId:string,target:{sourceVe
 }
 export function verifyFencedCandidate(s:Scope,ref:TanstackPublishArtifactReference,bytes:Uint8Array){
   const target={sourceVersion:ref.sourceVersion,artifactHash:ref.artifactSha256,objectSha256:ref.objectSha256};
-  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=56*1024*1024&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
+  need(ref.kind==="node-server-bundle-v1"&&ref.ownerId===s.ownerId&&ref.buildProjectId===s.projectId&&HEX.test(ref.snapshotSha256)&&ref.objectKey===fencedBundleKey(s.ownerId,s.projectId,target)&&bytes.byteLength>0&&bytes.byteLength<=ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes&&hash(bytes)===ref.objectSha256&&Number.isSafeInteger(ref.artifactFiles)&&ref.artifactFiles>0&&ref.artifactFiles<=2147483647&&Number.isSafeInteger(ref.artifactBytes)&&ref.artifactBytes>0&&ref.artifactBytes<=2147483647,"FENCED_ARTIFACT_INVALID");
   return {deploymentId:`hosted-${hash(JSON.stringify([s.projectId,ref.sourceVersion,ref.artifactSha256,ref.objectSha256]))}`,...target};
 }
 type Journal = {id:string;buildProjectId:string;requestedByOwnerId:string;expectedGeneration:bigint;action:string;targetDeploymentId:string|null;targetSourceVersion:number|null;targetArtifactHash:string|null;targetObjectSha256:string|null};

@@ -14,7 +14,7 @@ import {prepareSavedTanstackRuntimeCutover} from "@zoeskoul/build-preparation";
 import {invalidateManagedDependenciesOnManifestEdit} from "./invalidateManagedDependenciesOnManifestEdit";
 import {readOwnedUncommittedBuildWorkspace} from "./prismaManagedBinaryRead";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
-import {loadHydratedManagedBinaryRevision, prepareAndCommitManagedBinaryRevision} from "./managedBinaryCommit";
+import {prepareAndCommitManagedBinaryRevision} from "./managedBinaryCommit";
 import {createDurableManagedBinaryUploader} from "./managedBinaryUploadJournal";
 import {createZoeBuildPrivateR2ObjectStore} from "./cloudflareR2MediaServer";
 import {readManagedBinaryR2Object} from "./managedBinaryR2Read";
@@ -147,7 +147,8 @@ export async function saveManagedBinarySource(
     read: key => (objectStore ??= createZoeBuildPrivateR2ObjectStore()).read(key),
   };
   const before = existing.kind === "legacy" ? parseBuildWorkspaceMutation(initialPromotion ? existing.workspace : head.codeProject.workspace)
-    : await loadHydratedManagedBinaryRevision({scope,sourceVersion:input.baseVersion,port,readObject:readManagedBinaryR2Object});
+    : await hydrateVerifiedManagedBinaryWorkspace({scope,sourceVersion:input.baseVersion,
+      revision:existing.revision,stored:existing.snapshot,readObject:readManagedBinaryR2Object});
   if (!before) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
   const previousWorkspace = parseBuildWorkspaceMutation(before);
   if (trustedDependencyMode) {

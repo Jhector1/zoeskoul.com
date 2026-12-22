@@ -1,7 +1,8 @@
 import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 /** Check format signature before staging. Actual demux/decode follows server-side. */
 export function assertZipAvSignature(bytes:Uint8Array,mimeType:string):void{
- if(!isNativeAvMime(mimeType)||bytes.length<12||bytes.length>5*1024*1024)throw Error("ZIP_AV_SIGNATURE_INVALID");
+ if(!isNativeAvMime(mimeType)||bytes.length<12||bytes.length>ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes)throw Error("ZIP_AV_SIGNATURE_INVALID");
  const b=Buffer.from(bytes);
  const at=(offset:number,s:string)=>b.toString("ascii",offset,offset+s.length)===s;
  const prefix=(...values:number[])=>values.every((v,i)=>b[i]===v);

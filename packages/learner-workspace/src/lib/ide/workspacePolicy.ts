@@ -43,6 +43,19 @@ export type IdeWorkspacePolicy = {
     maxStdinBytes: number;
 };
 
+
+export type IdeWorkspaceTierConfig = Pick<IdeWorkspacePolicy,
+    | "canCreateFiles" | "canCreateFolders" | "canRenameNodes" | "canDeleteNodes"
+    | "canMoveNodes" | "canUploadFiles" | "canUploadBinaryFiles"
+    | "maxImportFiles" | "maxUploadFileBytes" | "maxWorkspaceBytes"
+    | "maxNodes" | "maxFiles" | "maxDepth" | "maxFileContentBytes" | "maxStdinBytes">;
+
+export type IdeProductWorkspaceConfig = Readonly<{
+    guest: Readonly<{ default: IdeWorkspaceTierConfig; webSql?: IdeWorkspaceTierConfig }>;
+    singleFile: IdeWorkspaceTierConfig;
+    multiFile: IdeWorkspaceTierConfig;
+}>;
+
 export type ImportedWorkspaceFile = {
     path: string;
     content: string;
@@ -89,7 +102,8 @@ export function bytesOfText(input: string) {
 export function resolveWorkspacePolicy(
     access: IdeWorkspaceAccess,
     lang: WorkspaceLanguage,
-    fileActions?: IdeFileActionsConfig | null,
+    fileActions: IdeFileActionsConfig | null | undefined,
+    productConfig: IdeProductWorkspaceConfig,
 ): IdeWorkspacePolicy {
     const resolvedFileActions = resolveIdeFileActions(fileActions);
     const applyFileActions = (policy: IdeWorkspacePolicy): IdeWorkspacePolicy => ({
@@ -104,83 +118,12 @@ export function resolveWorkspacePolicy(
             policy.canUploadBinaryFiles && resolvedFileActions.enabled,
     });
 
-    if (!access.hasUser) {
-        if (lang === "web" || lang === "sql") {
-            return applyFileActions({
-                canCreateFiles: false,
-                canCreateFolders: false,
-                canRenameNodes: false,
-                canDeleteNodes: false,
-                canMoveNodes: false,
-                canUploadFiles: false,
-                canUploadBinaryFiles: false,
-                maxImportFiles: 0,
-                maxUploadFileBytes: 0,
-                maxWorkspaceBytes: 512 * 1024,
-                maxNodes: 3,
-                maxFiles: 3,
-                maxDepth: 1,
-                maxFileContentBytes: 256 * 1024,
-                maxStdinBytes: 16 * 1024,
-            });
-        }
-
-        return applyFileActions({
-            canCreateFiles: false,
-            canCreateFolders: false,
-            canRenameNodes: false,
-            canDeleteNodes: false,
-            canMoveNodes: false,
-            canUploadFiles: false,
-            canUploadBinaryFiles: false,
-            maxImportFiles: 0,
-            maxUploadFileBytes: 0,
-            maxWorkspaceBytes: 256 * 1024,
-            maxNodes: 1,
-            maxFiles: 1,
-            maxDepth: 1,
-            maxFileContentBytes: 256 * 1024,
-            maxStdinBytes: 16 * 1024,
-        });
-    }
-
-    if (!access.canUseMultiFile) {
-        return applyFileActions({
-            canCreateFiles: true,
-            canCreateFolders: false,
-            canRenameNodes: true,
-            canDeleteNodes: false,
-            canMoveNodes: false,
-            canUploadFiles: true,
-            canUploadBinaryFiles: false,
-            maxImportFiles: 1,
-            maxUploadFileBytes: 5 * 1024 * 1024,
-            maxWorkspaceBytes: 5 * 1024 * 1024,
-            maxNodes: 1,
-            maxFiles: 1,
-            maxDepth: 1,
-            maxFileContentBytes: 512 * 1024,
-            maxStdinBytes: 32 * 1024,
-        });
-    }
-
-    return applyFileActions({
-        canCreateFiles: true,
-        canCreateFolders: true,
-        canRenameNodes: true,
-        canDeleteNodes: true,
-        canMoveNodes: true,
-        canUploadFiles: true,
-        canUploadBinaryFiles: true,
-        maxImportFiles: 20,
-        maxUploadFileBytes: 5 * 1024 * 1024,
-        maxWorkspaceBytes: 8 * 1024 * 1024,
-        maxNodes: 250,
-        maxFiles: 150,
-        maxDepth: 8,
-        maxFileContentBytes: DEFAULT_WORKSPACE_FILE_CONTENT_BYTES,
-        maxStdinBytes: DEFAULT_WORKSPACE_STDIN_BYTES,
-    });
+    if (!productConfig) throw new Error("IDE product workspace configuration is required.");
+    const config = productConfig;
+    const tier = !access.hasUser
+        ? ((lang === "web" || lang === "sql") ? config.guest.webSql ?? config.guest.default : config.guest.default)
+        : (!access.canUseMultiFile ? config.singleFile : config.multiFile);
+    return applyFileActions({ ...tier });
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

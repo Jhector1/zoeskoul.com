@@ -1,3 +1,4 @@
+import { ZOEBUILD_MEDIA_LIMITS, isZoeBuildMediaByteLengthAllowed } from "./zoebuildResourcePolicy";
 /**
  * ZoeBuild AI4A — project-owned, provider-neutral generated media contracts.
  *
@@ -117,20 +118,12 @@ const MIME: Readonly<Record<BuildStoredAssetKind, readonly string[]>> = {
   image: ["image/jpeg", "image/png", "image/webp", "image/avif"],
   video: ["video/mp4", "video/webm"],
 };
-export const BUILD_MEDIA_LIMITS = {
-  instructionChars: 8_000,
-  references: 4,
-  imageBytes: 20 * 1024 * 1024,
-  videoBytes: 512 * 1024 * 1024,
-  imageDimension: 16_384,
-  videoDurationMs: 10 * 60 * 1_000,
-  altTextChars: 300,
-} as const;
+export const BUILD_MEDIA_LIMITS = ZOEBUILD_MEDIA_LIMITS;
 
 /** Processing safety, not storage capacity. Private originals may exceed this
  * envelope, but consumers must use a separately verified derivative. */
 export function isBuildMediaRasterProcessingEligible(width:number|null,height:number|null):boolean {
-  return width!==null&&height!==null&&Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>0&&height>0&&width<=BUILD_MEDIA_LIMITS.imageDimension&&height<=BUILD_MEDIA_LIMITS.imageDimension&&width*height<=16_000_000;
+  return width!==null&&height!==null&&Number.isSafeInteger(width)&&Number.isSafeInteger(height)&&width>0&&height>0&&width<=BUILD_MEDIA_LIMITS.imageDimension&&height<=BUILD_MEDIA_LIMITS.imageDimension&&width*height<=BUILD_MEDIA_LIMITS.rasterProcessingPixels;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -238,7 +231,8 @@ export function parseBuildMediaAsset(value: unknown, expectedScope: BuildMediaPr
   const expectedKey = buildMediaObjectKey(scope, id, digest);
   if (obj.objectKey !== expectedKey) throw new BuildMediaContractError("BUILD_MEDIA_OBJECT_KEY_MISMATCH");
   const mimeType = member(obj.mimeType, MIME[kind], "BUILD_MEDIA_MIME_INVALID");
-  const byteLength = int(obj.byteLength, 1, origin === "uploaded" && (kind === "file" || kind === "video" || (kind === "image" && visibility === "private" && mimeType !== "image/avif")) ? Number.MAX_SAFE_INTEGER : kind === "image" ? BUILD_MEDIA_LIMITS.imageBytes : BUILD_MEDIA_LIMITS.videoBytes, "BUILD_MEDIA_SIZE_INVALID");
+  if (!isZoeBuildMediaByteLengthAllowed({kind, origin, visibility, mimeType, byteLength: obj.byteLength})) throw new BuildMediaContractError("BUILD_MEDIA_SIZE_INVALID");
+  const byteLength = obj.byteLength as number;
   const width = obj.width === null ? null : int(obj.width, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   const height = obj.height === null ? null : int(obj.height, 1, BUILD_MEDIA_LIMITS.imageDimension, "BUILD_MEDIA_DIMENSIONS_INVALID");
   if ((width === null) !== (height === null)) throw new BuildMediaContractError("BUILD_MEDIA_DIMENSIONS_INVALID");

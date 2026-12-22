@@ -31,6 +31,11 @@ class Tests(unittest.TestCase):
         self.assertEqual((result/'pkg/index.js').read_bytes(),b'export default 42;');self.assertEqual((result/'pkg/index.js').stat().st_mode&0o777,0o555);self.assertEqual(os.readlink(result/'link'),'pkg')
         with self.assertRaises(ValueError):dt.receive_tree(self.dst,self.receipt,io.BytesIO(raw))
         dt.verify_tree(result,self.receipt)
+    def test_verify_stream_uses_same_wire_validation_without_materialization(self):
+        raw=self.frame();dt.verify_stream(self.receipt,io.BytesIO(raw))
+        for invalid in (raw[:-5],raw+b'x',raw.replace(b'export default 42;',b'export default 43;')):
+            with self.assertRaises(ValueError):dt.verify_stream(self.receipt,io.BytesIO(invalid))
+        self.assertEqual(list(self.dst.iterdir()),[])
     def test_truncated(self):self.denied(self.frame()[:-5])
     def test_trailing(self):self.denied(self.frame()+b'x')
     def test_tampered(self):self.denied(self.frame().replace(b'export default 42;',b'export default 43;'))

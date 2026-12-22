@@ -1,3 +1,4 @@
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 import {genericCodeProjectWhere} from "@zoeskoul/platform-server/projects/saveCodeProject";
 import { prisma } from "@/lib/prisma";
 import { requireRunnerActorKey } from "@/lib/server/runnerActorKey";
@@ -178,7 +179,7 @@ export async function POST(
             );
         }
 
-        const policy = resolveWorkspacePolicy(access, existing.language);
+        const policy = resolveWorkspacePolicy(access, existing.language, null, getIdeProductWorkspaceConfig("zoeskoul"));
         const validationError = validateWorkspaceNodes(nextWorkspace.nodes, policy);
 
         if (validationError) {

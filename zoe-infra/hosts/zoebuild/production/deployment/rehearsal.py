@@ -181,6 +181,9 @@ def routine_preservation_sql(plan):
 
 
 def routine_schema_preconditions(query_fn,plan):
+    import application_update as app
+    if app.managed_binary_size_plan_matches(plan):
+        need(query_fn(app.managed_binary_constraint_sql(applied=False))=='1','ROUTINE_MANAGED_BINARY_CONSTRAINT_BASELINE')
     for table,cols in plan.get('widened_columns',{}).items():
         for col in cols:
             need(query_fn(column_type_sql(table,col,'int4'))=='1','ROUTINE_MIGRATION_WIDENED_BASELINE')
@@ -205,6 +208,8 @@ def trigger_sql(table,name,fn=None):
 
 def routine_postconditions(query_fn,plan,require_empty):
     import application_update as app
+    if app.managed_binary_size_plan_matches(plan):
+        need(query_fn(app.managed_binary_constraint_sql(applied=True))=='1','ROUTINE_MANAGED_BINARY_CONSTRAINT_SCHEMA')
     if app.DOMAIN_REDIRECT_MIGRATION in {x['name'] for x in plan['pending']}:
         need(plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
              plan['added_columns']=={'BuildProject':['domainRedirects']},'ROUTINE_DOMAIN_REDIRECT_PLAN_SCOPE')
@@ -235,7 +240,7 @@ def routine_runtime_privileges(query_fn,plan,roles):
     need(isinstance(roles,list) and bool(roles) and all(isinstance(x,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,62}',x) for x in roles),'ROUTINE_RUNTIME_ROLE_FORMAT')
     import application_update as app
     for role in roles:
-        for table in sorted(set(app.migration_added_column_names(plan))|set(plan['created_tables'])):
+        for table in sorted(set(app.migration_added_column_names(plan))|set(plan['created_tables'])|({app.MANAGED_BINARY_TABLE} if app.managed_binary_size_plan_matches(plan) else set())):
             for priv in ('SELECT','INSERT','UPDATE','DELETE'):
                 need(query_fn("SELECT COALESCE(has_table_privilege('"+role+"',to_regclass('public.\""+table+"\"'),'"+priv+"'),false)")=='t','ROUTINE_MIGRATION_RUNTIME_ACL')
 

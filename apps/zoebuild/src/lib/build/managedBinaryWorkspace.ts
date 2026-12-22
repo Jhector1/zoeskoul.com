@@ -2,12 +2,12 @@
  * AI4B4E2B1: private, server-side boundary between canonical inline FullIDE
  * workspaces and R2-backed versioned source snapshots.
  *
- * This module is deliberately NOT wired to save, preview or publication yet.
- * A future commit port MUST persist BOTH the snapshot and its revision manifest
- * in one owner-scoped compare-and-swap database transaction, and then use
- * hydrateManagedBinaryWorkspace for every consumer that needs binary bytes.
- * Never pass a stripped snapshot alone to FullIDE or the Runner.
+ * Source writes persist BOTH the stripped snapshot and its revision manifest
+ * through the owner-scoped compare-and-swap commit port. Consumers that need
+ * binary bytes must hydrate the snapshot before passing it to FullIDE or the
+ * Runner. Never pass a stripped snapshot alone to either runtime.
  */
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {
   ManagedBinaryRevisionError,
   readVerifiedManagedBinary,
@@ -44,9 +44,9 @@ export type ManagedBinaryStoredSnapshot<W extends ManagedWorkspace> = Readonly<{
   workspace: W;
 }>;
 
-const MAX_BINARY_BYTES = 5 * 1024 * 1024;
-const MAX_TOTAL_BINARY_BYTES = 8 * 1024 * 1024;
-const MAX_IMAGE_FILES = 150;
+const MAX_BINARY_BYTES = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
+const MAX_TOTAL_BINARY_BYTES = ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes;
+const MAX_IMAGE_FILES = ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles;
 const HYDRATION_READ_CONCURRENCY = 3;
 const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
 
@@ -56,7 +56,7 @@ function fail(code: string): never {
 }
 
 function exactPathMap(nodes: readonly ManagedWorkspaceNode[]): Map<string, string> {
-  if (!Array.isArray(nodes) || nodes.length > 500) fail("MANAGED_WORKSPACE_INVALID");
+  if (!Array.isArray(nodes) || nodes.length > ZOEBUILD_PROJECT_LIMITS.maxNodes) fail("MANAGED_WORKSPACE_INVALID");
   const byId = new Map<string, ManagedWorkspaceNode>();
   const siblings = new Set<string>();
   for (const node of nodes) {

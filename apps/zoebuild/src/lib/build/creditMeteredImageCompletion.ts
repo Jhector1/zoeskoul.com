@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import {createHash} from "node:crypto";
 import {prisma} from "@zoeskoul/platform-server/prisma";
 import {isLocalImageRiskBudgetPrice} from "@zoeskoul/platform-server/ai-credits/math";
@@ -18,7 +19,7 @@ export async function completeCreditMeteredImage(input:Scope,claimed:MediaGenera
   const evidence=result.providerEvidence;
   if(claimed.id!==input.request.requestId||evidence?.provider!=="openai"||evidence.model!==input.modelId||
     !/^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,159}$/.test(evidence.responseId)||result.media.mimeType!=="image/png"||
-    !(result.media.bytes instanceof Uint8Array)||!result.media.bytes.length||result.media.bytes.length>20*1024*1024)
+    !(result.media.bytes instanceof Uint8Array)||!result.media.bytes.length||result.media.bytes.length>ZOEBUILD_MEDIA_LIMITS.restrictedImageBytes)
     throw Error("MEDIA_CREDIT_COMPLETION_EVIDENCE_INVALID");
   const priced=reviewOpenAiImageUsage(input.modelId,result.usage);
   const sha256=createHash("sha256").update(result.media.bytes).digest("hex");

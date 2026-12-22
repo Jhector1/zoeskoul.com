@@ -5,6 +5,7 @@ import type {
 } from "@zoeskoul/build-contracts";
 import {
   BUILD_EXECUTOR_PROTOCOL_VERSION,
+  BuildExecutorContractError,
   requiresDetachedWorkerTransport,
   parseTrustedBuildJobRequest,
   splitDetachedTanstackBuildRequest,
@@ -122,6 +123,29 @@ export class BuildPreparationError extends Error {
     super(message);
     this.name = "BuildPreparationError";
   }
+}
+
+/** Convert detached-media contract failures into actionable, non-sensitive
+ * preparation messages. Never forward arbitrary exception text or paths from
+ * untrusted workspace data to API responses. */
+function detachedMediaPreparationError(error: unknown, audience: "TanStack" | "Worker"): BuildPreparationError {
+  const messages: Readonly<Record<string, string>> = {
+    "Invalid detached media request.": "The detached media request has an invalid shape.",
+    "Invalid detached TanStack source.": "Detached media is supported only for the registered TanStack Start stack and template.",
+    "Conflicting detached source path.": "Workspace files contain duplicate, overlapping, or unsafe paths.",
+    "Unhydrated detached media source.": "A media file is stored as text instead of verified binary data. Re-import or re-upload that file.",
+    "Invalid detached media descriptor.": "A media descriptor contains unsupported fields.",
+    "Invalid detached media metadata.": "A media file has an unsupported extension or MIME type, or invalid size/checksum metadata.",
+    "Detached source exceeds canonical workspace budget.": "Combined source and media exceed ZoeBuild's 64 MiB decoded workspace limit.",
+    "Detached source exceeds metadata transport limit.": "The media manifest exceeds the transport metadata limit.",
+    "Invalid detached media data.": "A media file's Base64 payload does not match its declared size or encoding.",
+    "Trusted image request exceeds transport limit.": "The media request exceeds the transport limit.",
+    "Trusted media exceeds the canonical workspace byte limit.": "Combined source and media exceed ZoeBuild's 64 MiB decoded workspace limit.",
+  };
+  const detail = error instanceof BuildExecutorContractError
+    ? messages[error.message] ?? "The media request failed trusted format, integrity, or resource validation."
+    : "The media request could not be validated.";
+  return new BuildPreparationError("BUILD_PREPARATION_INVALID", `${audience} source rejected: ${detail}`);
 }
 
 type WorkspaceNode = WorkspaceStateV2["nodes"][number];
@@ -828,8 +852,7 @@ export function createRegisteredProductionBuildJob(
 export function createRegisteredDetachedProductionBuildJob(input: CreateProductionBuildJobInput) {
   const source = prepareRegisteredProductionBuildSource(input);
   try { return splitDetachedTanstackBuildRequest(source); }
-  catch { throw new BuildPreparationError("BUILD_PREPARATION_INVALID",
-    "Trusted TanStack source contains unsupported or oversized detached media."); }
+  catch (error) { throw detachedMediaPreparationError(error, "TanStack"); }
 }
 
 /** Server-owned Worker candidate preparation, using the same registered stack
@@ -845,8 +868,8 @@ export function createRegisteredWorkerVerificationJob(input: CreateProductionBui
     const {request,binaryFiles} = splitDetachedTanstackBuildRequest(source, true);
     const {transport: _transport,binaryManifest: _manifest,...text} = request;
     return {...text,binaryFiles};
-  } catch {
-    throw new BuildPreparationError("BUILD_PREPARATION_INVALID", "Trusted Worker source contains unsupported or oversized media.");
+  } catch (error) {
+    throw detachedMediaPreparationError(error, "Worker");
   }
 }
 

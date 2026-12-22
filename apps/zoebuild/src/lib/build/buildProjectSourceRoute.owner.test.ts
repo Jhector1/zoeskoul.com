@@ -20,12 +20,20 @@ describe("ZoeBuild source-save HTTP boundary", () => {
       "loadCurrentBuildAccessSnapshot(req,{requireAuthority:true})",
       "await rateLimit(",
       "if (!limited.ok)",
-      "await readJsonSafe(req)",
+      "await readBoundedJson(req, MAX_BUILD_SOURCE_BODY_BYTES)",
+      "if (!parsedBody.ok)",
       "parseBuildWorkspaceMutation(body.workspace)",
       "await saveBuildProjectSourceCommand({",
     ].map(marker => patch.indexOf(marker));
     expect(ordered.every((position, i) => position >= 0 && (i === 0 || position > ordered[i - 1]!))).toBe(true);
     expect(patch.slice(ordered[0], ordered[1])).toContain("403");
+    expect(patch.slice(ordered[6], ordered[7])).toContain("413");
+    expect(source).toContain('import { readBoundedRequestBody } from "@/lib/commerce/readBoundedRequestBody"');
+    expect(source).toContain("await readBoundedRequestBody(req, maxBytes, { ignoreContentLength: true })");
+    expect(source).toContain("if (bytes === null) return { ok: false, tooLarge: true }");
+    expect(source).toContain('new TextDecoder("utf-8", { fatal: true })');
+    expect(source).not.toContain("req.body.getReader()");
+    expect(source).not.toContain("if (size > maxBytes)");
     expect(source).toContain("exceedsContentLength(req, MAX_BUILD_SOURCE_BODY_BYTES)");
     expect(source).toContain("loadCurrentBuildAccessSnapshot(req,{requireAuthority:true})");
     expect(source).toContain('bucket: "zoebuild-source-save"');

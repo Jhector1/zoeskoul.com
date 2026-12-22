@@ -1,3 +1,4 @@
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { describe, expect, it } from "vitest";
 import {
   ManagedBinaryRevisionError,
@@ -46,7 +47,7 @@ describe("AI4B4E1 managed binary manifest foundation", () => {
   });
   it("enforces media size and current R2 MIME coverage", () => {
     failure(() => validateServerVerifiedBinaryAsset({...asset,byteLength:0},scope),"MANAGED_BINARY_METADATA_INVALID");
-    failure(() => validateServerVerifiedBinaryAsset({...asset,byteLength:21*1024*1024},scope),"MANAGED_BINARY_METADATA_INVALID");
+    failure(() => validateServerVerifiedBinaryAsset({...asset,byteLength:ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1},scope),"MANAGED_BINARY_METADATA_INVALID");
     failure(() => validateServerVerifiedBinaryAsset({...asset,mimeType:"application/pdf"},scope),"MANAGED_BINARY_METADATA_INVALID");
   });
   it("rejects traversal, credential paths, forged extension, and path case collisions", () => {

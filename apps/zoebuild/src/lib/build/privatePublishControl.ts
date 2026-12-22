@@ -1,4 +1,5 @@
 import "server-only";
+import { ZOEBUILD_HOSTING_LIMITS } from "@zoeskoul/build-executor-contracts";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -11,7 +12,7 @@ import type {PendingHostedPublication} from "./hostedPublicationRecovery";
 
 const ID=/^[A-Za-z0-9_-]{4,128}$/;
 const HEX=/^[a-f0-9]{64}$/;
-const MAX_BYTES=56*1024*1024;
+const MAX_BYTES=ZOEBUILD_HOSTING_LIMITS.publicationObjectBytes;
 async function runProductionControlCommand(operation:"fenced-ack"|"fenced-apply"|"prepare-runtime"|"renew-runtime-grant"|"renew-route-grant"|"commit-runtime"|"admit-runtime"|"renewal-owner-status",bytes:Uint8Array|undefined,hostedProject:string,productionArgs:string[],stream?: (signal:AbortSignal)=>AsyncIterable<Uint8Array>):Promise<string> {
   if (!ID.test(hostedProject) || !["fenced-ack","fenced-apply","prepare-runtime","renew-runtime-grant","renew-route-grant","commit-runtime","admit-runtime","renewal-owner-status"].includes(operation)) throw new Error("Invalid hosted command");
   if(operation==="renewal-owner-status"&&(hostedProject!=="renewal-service"||bytes!==undefined||stream))throw Error("Invalid hosted renewal status command");

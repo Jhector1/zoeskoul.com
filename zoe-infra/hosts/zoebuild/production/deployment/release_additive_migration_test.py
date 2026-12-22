@@ -272,5 +272,67 @@ class AdditiveMigration(unittest.TestCase):
             self.assertEqual(auto.read(path), new_plan)
 
 
+class ManagedBinaryMigration(unittest.TestCase):
+    def setUp(self):
+        AdditiveMigration.setUp(self)
+        self.old={'20261219000000_fixture':'a'*64}
+        self.new={**self.old,app.MANAGED_BINARY_SIZE_MIGRATION:app.MANAGED_BINARY_SIZE_MIGRATION_SHA}
+        self.plan=app.managed_binary_size_migration_plan(OLD,REV,self.old,self.new)
+        self.observed['source_migration_delta']['added']=[app.MANAGED_BINARY_SIZE_MIGRATION]
+        self.observed['reviewed_source_migration_plan']=self.plan
+
+    # Exercise the identical existing preparation, rehearsal and bind dispatch
+    # contracts with the constraint widening rather than a new-table plan.
+    test_routes_to_migration=AdditiveMigration.test_routes_to_migration_not_database_rollout_scope
+    test_rehearsal_carries_database_rollout=AdditiveMigration.test_migration_rehearsal_carries_database_rollout
+    test_hosted_stage_rehearsal=AdditiveMigration.test_hosted_stage_rehearsal_accepts_additive_db_app
+    test_coordinated_bind=AdditiveMigration.test_post_schema_plan_reaches_every_coordinated_dispatch
+    test_approval=AdditiveMigration.test_routine_approval_reconciles_additive_db_path
+
+    def test_exact_review_and_inventory(self):
+        import release_preflight as preflight
+        self.assertEqual(prep.validate_migration_rehearsal_observation(self.observed),self.plan)
+        self.assertEqual(app.validate_migration_inventories(self.plan,self.old,self.new),self.plan['pending'])
+        delta=self.observed['source_migration_delta']
+        with patch.object(app,'git_managed_binary_size_migration_plan',return_value=self.plan):
+            self.assertEqual(preflight.reviewed_domain_redirect_plan(Path('.'),OLD,REV,delta),self.plan)
+            with self.assertRaises(RuntimeError):preflight.reviewed_domain_redirect_plan(Path('.'),OLD,REV,{**delta,'modified':['old']})
+        for bad in ({'altered_tables':['BuildProject']},{'preserve_tables':['BuildProject']},
+                    {'pending':[{'name':app.MANAGED_BINARY_SIZE_MIGRATION,'sha256':'0'*64}]},
+                    {'created_tables':['Extra']}):
+            with self.assertRaises(RuntimeError):app.migration_plan({**self.plan,**bad},REV)
+        with self.assertRaises(RuntimeError):app.managed_binary_size_migration_plan(OLD,REV,self.old,{**self.new,'extra':'0'*64})
+
+    def test_constraint_checks_and_row_preservation(self):
+        import rehearsal,migration_authority
+        before=app.managed_binary_constraint_sql(applied=False)
+        after=app.managed_binary_constraint_sql(applied=True)
+        self.assertIn('20971520',before);self.assertIn('67108864',after)
+        for sql in (before,after):
+            self.assertIn('convalidated',sql);self.assertIn('pg_get_constraintdef(oid)',sql)
+        rehearsal.routine_schema_preconditions(lambda q:'1' if q==before else '0',self.plan)
+        rehearsal.routine_postconditions(lambda q:'1' if q==after else '0',self.plan,True)
+        with self.assertRaisesRegex(RuntimeError,'CONSTRAINT_BASELINE'):rehearsal.routine_schema_preconditions(lambda q:'0',self.plan)
+        with self.assertRaisesRegex(RuntimeError,'CONSTRAINT_SCHEMA'):rehearsal.routine_postconditions(lambda q:'0',self.plan,True)
+        pairs=rehearsal.routine_preservation_sql(self.plan)
+        self.assertEqual(len(pairs),1);self.assertEqual(*pairs[0]);self.assertIn('BuildManagedBinaryUploadIntent',pairs[0][0])
+        sql=migration_authority.routine_sql(self.plan,['zoeskoul_app'])
+        self.assertIn('pg_has_role(current_user,relowner',sql)
+        self.assertIn('has_table_privilege',sql)
+        self.assertIn('BuildManagedBinaryUploadIntent',sql)
+        q=Mock(return_value='t');rehearsal.routine_runtime_privileges(q,self.plan,['zoeskoul_app'])
+        self.assertEqual(q.call_count,4)
+
+    def test_exact_coordinated_scope(self):
+        import application_update_activation as act
+        policy=auto.coordinated_policy(fixtures.prior_policy(),self.observed['images'],fixtures.shared(self.observed['images']),database_rollout=self.proof,retain_published_runtimes=True)
+        cfg=app.stage_arguments(REV,self.observed['images']['app_image'],self.observed['images']['runner_image'],policy=policy,post_schema=self.plan)
+        scope=act.routine_scope(f.M,cfg,f.PINS,'e'*64)
+        self.assertEqual(scope['web_plan'],f.PINS['web'])
+        # A plain post-schema preparation still cannot authorize a bind.
+        cfg['runtime_policy']['coordinated_release']=False
+        with self.assertRaisesRegex(RuntimeError,'NOT_BINDABLE'):act.routine_scope(f.M,cfg,f.PINS,'e'*64)
+
+
 if __name__ == '__main__':
     unittest.main()

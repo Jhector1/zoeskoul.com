@@ -1,3 +1,4 @@
+import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
 // src/app/api/ide/projects/route.ts
 import { genericCodeProjectWhere, saveCodeProject, ProjectCreationIntentConflictError } from "@/lib/projects/saveCodeProject";
 import { prisma } from "@/lib/prisma";
@@ -78,7 +79,7 @@ export async function POST(req: Request) {
 
         const body = parseSaveProjectRequest(await req.json());
         const access = toWorkspaceAccessFromProjectGate(gate);
-        const policy = resolveWorkspacePolicy(access, body.language);
+        const policy = resolveWorkspacePolicy(access, body.language, null, getIdeProductWorkspaceConfig("zoeskoul"));
         const issues = validateWorkspaceState(body.workspace, policy);
         const error = issues[0] ?? null;
 

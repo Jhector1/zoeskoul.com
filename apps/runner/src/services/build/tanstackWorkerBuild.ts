@@ -252,7 +252,7 @@ async function executeTanstackWorkerBuildCore<S extends StandaloneMigrationExecu
       ...(general ? {general: true as const} : {}),
       ...(verifyBrowser ? {verifyBrowser} : {}),
       ...(request.browserChecks ? {browserChecks:request.browserChecks} : {}),
-      ...(verificationRuntime?{databaseRuntime:{...verificationRuntime,...(verificationRuntime.debugNext?{debug:true as const}:{})}}:{}),
+      ...(verificationRuntime?{databaseRuntime:{...verificationRuntime,...(verificationRuntime.debugNext?{debug:true as const}:{}),...(verificationRuntime.capturePublicationBuild?{publicationRuntime:true as const}:{})}}:{}),
       ...(dependencyContext ? {dependencies:{immutableImageId:dependencyContext.immutableImageId,...dependencyMount}} : {}),
     })) : undefined;
     const attestRuntimeDependencies=async()=>{

@@ -1,12 +1,14 @@
 import "server-only";
+import { ZOEBUILD_MEDIA_LIMITS } from "@zoeskoul/build-application";
 import sharp from "sharp";
 import {assertBuildMediaImageSignature} from "@zoeskoul/build-application";
 import {ManagedBinaryRevisionError} from "./managedBinaryRevision";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {isManagedNativeRasterMime} from "./managedNativeRasterPolicy";
 
-const MAX_BYTES=5*1024*1024;
-const MAX_PIXELS=16_000_000;
-const MAX_DIMENSION=16_384;
+const MAX_BYTES=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
+const MAX_PIXELS=ZOEBUILD_MEDIA_LIMITS.rasterProcessingPixels;
+const MAX_DIMENSION=ZOEBUILD_MEDIA_LIMITS.imageDimension;
 function reject():never {throw new ManagedBinaryRevisionError("MANAGED_NATIVE_RASTER_DECODE_INVALID");}
 
 /** Full bounded pixel decode. Store the original validated bytes, not a conversion.

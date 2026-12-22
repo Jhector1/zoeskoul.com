@@ -279,6 +279,18 @@ AUTO_PREFIXES = ('apps/zoebuild/', 'apps/runner/', 'apps/web/', 'apps/admin/', '
                  'zoe-infra/', 'docs/', '.github/workflows/')
 AUTO_ROOT_FILES = {'package.json','pnpm-lock.yaml','pnpm-workspace.yaml',
                    'tsconfig.json','turbo.json','vitest.config.ts','README.md'}
+# Exact additional source owners for the shared IDE and resource-policy release.
+# Do not allow arbitrary scripts or unrelated Student source into automatic scope.
+AUTO_REVIEWED_FILES = {
+    'apps/student/src/components/learner-workspace/appAdapter.tsx',
+    'apps/student/src/legacy-web/lib/ide/workspacePolicy.test.ts',
+    'apps/student/src/legacy-web/lib/review/api/progress/schemas.ts',
+    'scripts/check-zoebuild-hosting-policy.mjs',
+    'scripts/check-zoebuild-hosting-policy.test.mjs',
+    'scripts/isolated-billing-cluster.mjs',
+    'scripts/isolated-billing-cluster.test.mjs',
+    'scripts/run-isolated-billing-postgres.mjs',
+}
 
 def automatic_path(name):
     path=PurePosixPath(name)
@@ -286,7 +298,7 @@ def automatic_path(name):
          not any(part in ('.git','..') or part.lower().startswith('.env') for part in path.parts)
          and not any(ord(ch)<32 or ord(ch)==127 for ch in name) and '\\' not in name,
          'RELEASE_AUTO_UNSAFE_PATH')
-    need(name in AUTO_ROOT_FILES or name.startswith(AUTO_PREFIXES),
+    need(name in AUTO_ROOT_FILES or name in AUTO_REVIEWED_FILES or name.startswith(AUTO_PREFIXES),
          'RELEASE_AUTO_UNREVIEWED_PATH:'+name)
     need(not any(part.lower() in ('secrets','credentials','node_modules','.next','.cache') for part in path.parts)
          and not re.search(r'(?i)(?:^|[./_-])(?:credentials?|secret|private[-_]key)(?:[./_-]|$)',path.name)
@@ -332,6 +344,16 @@ def automatic_regression(c):
     # The existing host-free gates are the authority. Never dispatch production
     # or provider writes merely to validate a candidate.
     for args in (
+        ['node','--experimental-strip-types','scripts/check-zoebuild-hosting-policy.mjs','--check'],
+        ['node','--experimental-strip-types','--test','scripts/check-zoebuild-hosting-policy.test.mjs'],
+        ['node','--test','scripts/isolated-billing-cluster.test.mjs'],
+        ['node','--experimental-strip-types','--test','apps/zoebuild/scripts/zoebuild-seo-image-autosave.test.mjs'],
+        ['pnpm','--filter','@zoeskoul/build-contracts','test'],
+        ['pnpm','--filter','@zoeskoul/build-executor-contracts','test'],
+        ['pnpm','--filter','@zoeskoul/build-application','test'],
+        ['pnpm','--filter','@zoeskoul/build-preparation','test'],
+        ['pnpm','exec','vitest','run','packages/learner-workspace/src/lib/ide/ideProductConfig.test.ts'],
+        ['pnpm','--dir','apps/student','typecheck'],
         ['pnpm','--dir','packages/platform-server','typecheck'],
         ['pnpm','--dir','apps/admin','exec','vitest','run','src'],
         ['pnpm','--dir','apps/admin','typecheck'],
@@ -358,17 +380,21 @@ def automatic_regression(c):
     print('AUTOMATIC_RELEASE_REGRESSION=PASS',flush=True)
 
 def automatic_review_migration(c,remote,changed):
-    from application_update import DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA
+    from application_update import (DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA,
+                                    MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA)
     prefix='packages/db/prisma/migrations/'
-    redirect=prefix+DOMAIN_REDIRECT_MIGRATION+'/migration.sql'
+    known={prefix+name+'/migration.sql':(name,digest) for name,digest in (
+        (DOMAIN_REDIRECT_MIGRATION,DOMAIN_REDIRECT_MIGRATION_SHA),
+        (MANAGED_BINARY_SIZE_MIGRATION,MANAGED_BINARY_SIZE_MIGRATION_SHA))}
     migrations={name for name in changed if name.startswith(prefix)}
     if not migrations:return []
-    need(migrations=={redirect},'RELEASE_AUTO_REVIEW_UNREVIEWED_MIGRATION_SCOPE')
-    path=c.root/redirect
-    need(not tree_entry(c,remote,redirect) and path.resolve()==path and path.is_file() and
-         not path.is_symlink() and sha(path.read_bytes())==DOMAIN_REDIRECT_MIGRATION_SHA,
+    need(len(migrations)==1 and migrations<=known.keys(),'RELEASE_AUTO_REVIEW_UNREVIEWED_MIGRATION_SCOPE')
+    relative=next(iter(migrations));name,digest=known[relative]
+    path=c.root/relative
+    need(not tree_entry(c,remote,relative) and path.resolve()==path and path.is_file() and
+         not path.is_symlink() and sha(path.read_bytes())==digest,
          'RELEASE_AUTO_REVIEW_MIGRATION_PIN')
-    return [{'name':DOMAIN_REDIRECT_MIGRATION,'sha256':DOMAIN_REDIRECT_MIGRATION_SHA}]
+    return [{'name':name,'sha256':digest}]
 
 
 def automatic_source(c,n,state_dir):
@@ -391,6 +417,11 @@ def automatic_source(c,n,state_dir):
     entries=automatic_entries(c,local)
     redirect_migration='packages/db/prisma/migrations/20261220130000_zoebuild_domain_redirects/migration.sql'
     changed_since_remote=set(entries)|c.paths('diff','--name-only','--no-renames','-z',remote,local,'--')
+    from application_update import MANAGED_BINARY_SIZE_MIGRATION
+    managed_binary_migration='packages/db/prisma/migrations/'+MANAGED_BINARY_SIZE_MIGRATION+'/migration.sql'
+    # Candidate-only builds all five images; never implicitly authorize activation.
+    need(review_only or candidate_only or managed_binary_migration not in changed_since_remote,
+         'RELEASE_AUTO_MANAGED_BINARY_MIGRATION_ROLLOUT_REQUIRED')
     reviewed_migrations=automatic_review_migration(c,remote,changed_since_remote) if review_only or candidate_only else []
     if not (review_only or candidate_only):need(redirect_migration not in changed_since_remote,'RELEASE_AUTO_DOMAIN_REDIRECT_ROLLOUT_REQUIRED')
     # Snapshot both the already-committed history and the dirty-file bytes

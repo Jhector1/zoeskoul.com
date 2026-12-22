@@ -5,14 +5,16 @@
  * does not follow redirects, accept browser cookies, or contact arbitrary
  * destinations. Not connected to any route in Phase 3B1.
  */
+import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import {DATABASE_PROBE_WORKER_MS,PUBLICATION_DATABASE_PROBE_WORKER_MS} from "./publicationRuntimeAuthorityBudget.js";
 import {STANDALONE_DATABASE_PROBE} from "./standaloneDatabaseRuntimeProbe.js";
 
 export const TANSTACK_PREVIEW_HTTP_WORKER = String.raw`
 import base64, binascii, concurrent.futures, http.client, http.cookiejar, json, os, re, socket, subprocess, sys, threading, time, urllib.request
 
-MAX_REQUEST = 256 * 1024
-MAX_RESPONSE = 6 * 1024 * 1024
-MAX_LINE = 400 * 1024
+MAX_REQUEST = ${ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestBytes}
+MAX_RESPONSE = ${ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes}
+MAX_LINE = ${ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestFrameBytes}
 LOCK = threading.Lock()
 POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
 
@@ -336,18 +338,19 @@ def perform(item):
                 sys.stdout.write(json.dumps({"id": ident, "listening": listening}, separators=(",", ":")) + "\n")
                 sys.stdout.flush()
             return
-        if item.get("operation") == "probe-application-database":
+        if item.get("operation") in ("probe-application-database", "probe-publication-database"):
+            publication = item["operation"] == "probe-publication-database"
             deadline = item.get("deadlineMs")
             if set(item) != {"id", "operation", "deadlineMs"} or type(deadline) is not int:
                 raise ValueError("invalid database probe")
             remaining = (deadline - time.time_ns() // 1000000) / 1000
-            if not 0 < remaining <= 7:
+            if not 0 < remaining <= (${PUBLICATION_DATABASE_PROBE_WORKER_MS} if publication else ${DATABASE_PROBE_WORKER_MS}) / 1000:
                 raise WorkerFailure("deadline")
             database_url = os.environ.get("DATABASE_URL", "")
             ready = False
             if database_url:
                 try:
-                    result = subprocess.run(["/usr/bin/node", "-e", ${JSON.stringify(STANDALONE_DATABASE_PROBE)}],
+                    result = subprocess.run(["/usr/bin/node", "-e", ${JSON.stringify(STANDALONE_DATABASE_PROBE)}] + (["publication"] if publication else []),
                         cwd="/workspace", env={"NODE_ENV": "production", "DATABASE_URL": database_url},
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=remaining)
                     ready = result.returncode == 0

@@ -128,7 +128,8 @@ def migration_delta(root, before, candidate):
 
 def reviewed_domain_redirect_plan(root,before,candidate,delta):
     from application_update import (DOMAIN_REDIRECT_MIGRATION,git_domain_redirect_migration_plan,
-                                    SUPPORT_SESSIONS_MIGRATION,git_support_sessions_migration_plan)
+                                    SUPPORT_SESSIONS_MIGRATION,git_support_sessions_migration_plan,
+                                    MANAGED_BINARY_SIZE_MIGRATION,git_managed_binary_size_migration_plan)
     if DOMAIN_REDIRECT_MIGRATION in delta['added']:
         need(delta=={'added':[DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},
              'PREFLIGHT_DOMAIN_REDIRECT_MIGRATION_SCOPE')
@@ -137,6 +138,10 @@ def reviewed_domain_redirect_plan(root,before,candidate,delta):
         need(delta=={'added':[SUPPORT_SESSIONS_MIGRATION],'removed':[],'modified':[]},
              'PREFLIGHT_SUPPORT_SESSIONS_MIGRATION_SCOPE')
         return git_support_sessions_migration_plan(root,before,candidate)
+    if MANAGED_BINARY_SIZE_MIGRATION in delta['added']:
+        need(delta=={'added':[MANAGED_BINARY_SIZE_MIGRATION],'removed':[],'modified':[]},
+             'PREFLIGHT_MANAGED_BINARY_SIZE_MIGRATION_SCOPE')
+        return git_managed_binary_size_migration_plan(root,before,candidate)
     return None
 
 

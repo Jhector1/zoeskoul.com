@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { parseFreshBillingArgs, freshBillingTests, freshHostedDomainTest, freshHostedRenewalTest, freshBillingEnv, loopbackPortFree,
+import { parseFreshBillingArgs, freshBillingTests, freshHostedDomainTest, freshHostedRenewalTest, freshManagedBinaryTests, managedBinaryTestEnv, verifyManagedBinaryReport, freshBillingEnv, loopbackPortFree,
   selectDisposablePort, prepareDisposableCluster, disposablePorts } from './isolated-billing-cluster.mjs';
 
 test('fresh mode selects the two canonical tests and strictly validates its options', () => {
@@ -44,7 +44,7 @@ test('actual loopback socket detects occupied port without connecting to it', as
 test('inherited database and marker settings are excluded', () => {
   assert.deepEqual(freshBillingEnv({ PATH: '/bin', NODE_ENV: 'development', DATABASE_URL: 'foreign', WEB_DATABASE_URL: 'foreign',
     ADMIN_DATABASE_URL: 'foreign', DIRECT_URL: 'foreign', SHADOW_DATABASE_URL: 'foreign', PGOPTIONS: 'foreign',
-    PGSERVICE: 'foreign', PGPASSWORD: 'foreign', RESOURCE_PG_TEST_NONCE: 'foreign' }), { PATH: '/bin', NODE_ENV: 'development' });
+    PGSERVICE: 'foreign', PGPASSWORD: 'foreign', RESOURCE_PG_TEST_NONCE: 'foreign', AI4B4E2E_TEST_NONCE: 'foreign', AI4B4E2E_CONFIRM: 'EPHEMERAL_ONLY' }), { PATH: '/bin', NODE_ENV: 'development' });
 });
 test('production environment refuses cluster preparation before commands', () => {
   assert.throws(() => prepareDisposableCluster({}, { NODE_ENV: 'production' }, () => assert.fail('must not spawn')), /PRODUCTION_ENV_REFUSED/);
@@ -94,4 +94,41 @@ test('bind/start failure never stops an unrelated process or claims success (moc
     assert.equal(existsSync(cluster.work), true);
     assert.equal(existsSync(`${cluster.work}/password`), false);
   } finally { rmSync(cluster.work, { recursive: true, force: true }); }
+});
+
+test('managed binary mode selects only both guarded suites without altering billing mode', () => {
+  const options = parseFreshBillingArgs(['--managed-binary', '--port=55433']);
+  assert.equal(options.managedBinary, true);
+  assert.deepEqual(options.testFiles, freshManagedBinaryTests);
+  assert.equal(parseFreshBillingArgs([]).managedBinary, false);
+  for (const args of [['--managed-binary', '--managed-binary'],
+    ['--managed-binary', freshBillingTests[1]], [freshManagedBinaryTests[0]],
+    ['--managed-binary', freshHostedDomainTest], ['--managed-binary', '--port=55432']]) {
+    assert.throws(() => parseFreshBillingArgs(args), /ISOLATED_BILLING_/);
+  }
+});
+test('managed binary environment requires the exact disposable database, port and nonce', () => {
+  const db = 'zoebuild_ai4b4e2e_test_abcdef012345';
+  const nonce = 'a'.repeat(32);
+  assert.deepEqual(managedBinaryTestEnv(db, '55433', nonce), {
+    AI4B4E2E_TEST_DATABASE_NAME: db, AI4B4E2E_TEST_PORT: '55433',
+    AI4B4E2E_TEST_NONCE: nonce, AI4B4E2E_CONFIRM: 'EPHEMERAL_ONLY',
+  });
+  for (const args of [['learnoir_db', '55433', nonce], [db, '55432', nonce], [db, '55433', 'invalid']]) {
+    assert.throws(() => managedBinaryTestEnv(...args), /GUARD_INVALID/);
+  }
+});
+test('managed binary report refuses skipped, absent or unexpected tests', () => {
+  const report = { success: true, numPendingTests: 0, numTodoTests: 0, numFailedTests: 0,
+    numPassedTests: 2, numTotalTests: 2, testResults: freshManagedBinaryTests.map(name => ({
+      name, status: 'passed', assertionResults: [{ status: 'passed' }],
+    })) };
+  assert.equal(verifyManagedBinaryReport(report, '/repo'), 2);
+  for (const mutate of [r => { r.numPendingTests = 1; }, r => { r.testResults.pop(); },
+    r => { r.testResults[0].assertionResults[0].status = 'pending'; },
+    r => { r.testResults[0].name = 'unrelated.test.ts'; }, r => { r.numPassedTests = 1; },
+    r => { r.testResults[0].assertionResults = []; }]) {
+    const invalid = structuredClone(report); mutate(invalid);
+    assert.throws(() => verifyManagedBinaryReport(invalid, '/repo'), /REPORT_INVALID/);
+  }
 });

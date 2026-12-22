@@ -1,10 +1,13 @@
 import "server-only";
 import {isNativeAvMime} from "@zoeskoul/build-executor-contracts";
+import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 /**
  * AI4B4E2C: private R2 ingress that writes a durable, owner-scoped upload
  * intent BEFORE issuing PUT. This is not a browser route or public gallery.
  * The existing staging bridge invokes upload() and, after it returns, journal().
- * Uncommitted intents remain private, and recovery is a separate future worker.
+ * Uncommitted intents remain private. Stale-upload reclamation is handled by
+ * managedBinaryReclamation; ambiguous pending PUTs remain charged until a
+ * reconciliation path can verify the remote object's existence or absence.
  */
 import {Prisma,type PrismaClient} from "@zoeskoul/db";
 import {initialWorkspaceOperationId,initialWorkspaceWhere} from "./initialWorkspaceAuthority";
@@ -24,7 +27,7 @@ import {
 import type {PrivateStagingUpload} from "./managedBinaryStaging";
 import {isManagedNativeRasterMime} from "./managedNativeRasterPolicy";
 
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_BYTES = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 function fail(code: string): never { throw new ManagedBinaryRevisionError(code); }
 
 async function sha256(bytes: Uint8Array): Promise<string> {

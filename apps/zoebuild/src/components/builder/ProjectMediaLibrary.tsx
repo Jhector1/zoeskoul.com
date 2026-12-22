@@ -1,5 +1,7 @@
 "use client";
 
+import {ZOEBUILD_PROJECT_LIMITS} from "@zoeskoul/build-executor-contracts";
+
 import {useCallback,useEffect,useRef,useState,type DragEvent} from "react";
 import {createPortal} from "react-dom";
 import {canCancelPendingProjectUpload,cancelMultipartProjectOriginal,purgeCompletedProjectOriginal,listPendingProjectUploads,type PendingProjectUpload,type ProjectUploadProgress} from "./projectMultipartClient";
@@ -328,7 +330,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
               {asset.kind==="video"?<span className={styles.cardMeta}>{asset.origin==="uploaded"?"Uploaded video":"Generated video"}</span>:null}
             </>}
             {!inline&&asset.kind!=="file"&&asset.mimeType!=="image/avif"?<button type="button" className={styles.button} disabled={publishing} onClick={()=>{setPublishAsset(asset.id);setPublishConfirmed(false);setPublishShop("");setStatus(null);setError(null);}}>Publish to Shopify</button>:null}
-            {!inline&&asset.kind==="image"&&asset.mimeType==="image/png" && asset.byteLength<=5*1024*1024 ? <div className={styles.toolbar}>
+            {!inline&&asset.kind==="image"&&asset.mimeType==="image/png" && asset.byteLength<=ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes ? <div className={styles.toolbar}>
               <button type="button" className={styles.button} disabled={publishing} onClick={()=>{
                 window.dispatchEvent(new CustomEvent(ZOE_MEDIA_IMPORT,{detail:{buildProjectId,assetId:asset.id,replaceSelected:false}}));
                 closeLibrary();

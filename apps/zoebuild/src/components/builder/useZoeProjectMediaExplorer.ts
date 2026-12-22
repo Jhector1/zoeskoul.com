@@ -59,7 +59,7 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
         seen.add(page.nextCursor);cursor=page.nextCursor;
       }
       if(!asset||asset.mimeType!=="image/png")throw Error("This PNG is not available in the current project library.");
-      if(asset.byteLength>MAX_APPLICATION_IMAGE_BYTES)throw Error("Application PNG images must be 5 MB or smaller.");
+      if(asset.byteLength>MAX_APPLICATION_IMAGE_BYTES)throw Error("Application PNG images must be 64 MiB or smaller.");
       if(!componentAliveRef.current||controller.signal.aborted)return;
       // Owner-authorized private media read; never expose an R2 key or public URL.
       const response = await fetch(privateMediaPath(buildProjectId,asset.id),{

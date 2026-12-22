@@ -468,7 +468,9 @@ def selftest():
 # The binding is intentionally read-only: a prepared receipt is not a fence.
 def routine_scope(m,cfg,pins,tool):
     import coordinator_peer as peer,application_update as app
-    need(not cfg.get('post_schema_plan') or bool(cfg.get('runtime_policy',{}).get('redirect_transition') and cfg.get('runtime_policy',{}).get('shared_web') and cfg.get('runtime_policy',{}).get('ingress_signer_image')),'ROUTINE_POST_SCHEMA_PREPARATION_NOT_BINDABLE')
+    policy=cfg.get('runtime_policy',{});post=cfg.get('post_schema_plan')
+    managed=bool(post and app.managed_binary_size_plan_matches(post) and policy.get('coordinated_release') and policy.get('shared_web') and policy.get('ingress_signer_image'))
+    need(not post or managed or bool(policy.get('redirect_transition') and policy.get('shared_web') and policy.get('ingress_signer_image')),'ROUTINE_POST_SCHEMA_PREPARATION_NOT_BINDABLE')
     need(cfg==app.stage_arguments(cfg['release'],cfg['app'],cfg['runner'],cfg.get('migration_plan'),cfg.get('runtime_policy'),cfg.get('hosting_plan'),cfg.get('post_schema_plan')),'ROUTINE_RELEASE_SCOPE')
     need(set(pins)=={'web','infra'} and all(isinstance(p,str) and HEX.fullmatch(p) for p in pins.values()) and isinstance(tool,str) and HEX.fullmatch(tool),'ROUTINE_PREPARE_PINS')
     mh=sha(canonical(m));identity={'kind':'routine-update-v1','manifest_sha256':mh,'release':cfg,'prepared':pins,'tool_sha256':tool}
@@ -652,15 +654,7 @@ def routine_hosted_binding(cfg,pins):
 def routine_schema_binding_value(cfg,pins,value):
     import application_update as app
     import activation as a
-    plan=app.migration_plan(cfg['migration_plan'],cfg['release'])
-    known={app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA,
-           app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA}
-    need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
-         plan['pending'][0]['sha256']==known[plan['pending'][0]['name']],'ROUTINE_SCHEMA_MIGRATION_SCOPE')
-    if plan['added_columns']:
-        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'ROUTINE_SCHEMA_MIGRATION_SCOPE')
-    else:
-        need(not plan['added_columns'] and bool(plan['created_tables']),'ROUTINE_SCHEMA_MIGRATION_SCOPE')
+    plan=app.reviewed_routine_schema_plan(cfg['migration_plan'],cfg['release'])
     policy=a.runtime_policy(cfg['runtime_policy']);renewal=policy.get('hosted_renewal',{})
     need(cfg['app'] is not None and cfg['runner'] is None and not cfg.get('hosting_plan') and policy.get('custom_domains') is True and renewal.get('paired_domains') is True and
          not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade') and not any(k in policy for k in ('shared_web','ingress_signer_image','preview_budget','cloudflare_pages_runner','ingress_maintenance_progress')),'ROUTINE_SCHEMA_RETAINED_SCOPE')

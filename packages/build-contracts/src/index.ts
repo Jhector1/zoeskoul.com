@@ -1173,3 +1173,6 @@ export * from "./mediaGeneration";
 export * from "./projectFileTypes";
 
 export * from "./mediaOptimization";
+
+/** Canonical ZoeBuild workspace, import, media, and transport limits. */
+export { ZOEBUILD_PROJECT_LIMITS, ZOEBUILD_HOSTING_LIMITS, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS, ZOEBUILD_MEDIA_LIMITS, isZoeBuildMediaByteLengthAllowed } from "./zoebuildResourcePolicy";
