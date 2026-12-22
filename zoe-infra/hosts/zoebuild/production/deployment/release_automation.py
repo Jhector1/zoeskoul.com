@@ -35,13 +35,20 @@ def read(path):
 
 
 def database_rollout_review(observed):
-    """Require observed independent coverage before any DB-bearing preparation."""
+    """Require observed independent coverage before any DB-bearing preparation.
+
+    The database-backed customer runtime retention is orthogonal to a platform
+    migration: a release may carry both. This returns the retention proof
+    regardless of the migration delta; routing to the migration flow is a
+    separate decision in `route()`.
+    """
     import activation as a
     review=observed['hosting_rollout']
     if 'DATABASE_LEASE_MAINTENANCE_REQUIRED' not in review['blockers']:return None
+    base=ROUTINE_BLOCKERS|{'DATABASE_LEASE_MAINTENANCE_REQUIRED'}
     need(review['blockers']==['DATABASE_LEASE_MAINTENANCE_REQUIRED'] and
-         set(observed['activation_blockers'])==ROUTINE_BLOCKERS|{'DATABASE_LEASE_MAINTENANCE_REQUIRED'} and
-         set(observed['images'])==ALL and not any(observed['source_migration_delta'].values()) and
+         set(observed['activation_blockers']) in (base, base|{'PLATFORM_MIGRATION_REVIEW_REQUIRED'}) and
+         set(observed['images'])==ALL and
          review['activationAuthorized'] is False and review['emptyExecutorScope'] is False and
          review['currentImage']!=observed['images']['hosted_runtime_image'] and
          observed['web_baseline']['revision']!=observed['revision'],'AUTO_DATABASE_ROLLOUT_SCOPE')
@@ -53,10 +60,10 @@ def database_rollout_review(observed):
 def route(observed):
     need(observed['phase']=='observed' and observed['activation_authorized'] is False,'AUTO_RELEASE_OBSERVATION')
     images=set(observed['images']);delta=observed['source_migration_delta']
-    if database_rollout_review(observed) is not None:return 'coordinated'
     if any(delta.values()):
         preparation.validate_migration_rehearsal_observation(observed)
         return 'redirect-migration'
+    if database_rollout_review(observed) is not None:return 'coordinated'
     if images=={'app_image','hosted_runtime_image'}:
         preparation.validate_observation(observed)
         return 'app-hosted'
@@ -207,7 +214,12 @@ def supersede_bound_for_retention(state,engine,m,revision,plan,*,allow_start,rea
     marker=archive/'intent.json'
     if old_plan_path.exists() and read(old_plan_path)==plan:return
     if not marker.exists():
-        need(allow_start and all(p.is_file() for p in paths.values()),'AUTO_RETAIN_PUBLISHED_RUNTIMES_REQUIRES_BOUND_RESUME')
+        if not all(p.is_file() for p in paths.values()):
+            # No prior bound exists to supersede. The first bind is created
+            # with retain_published_runtimes during prepare_release, so there
+            # is nothing to archive or re-bind here.
+            return
+        need(allow_start,'AUTO_RETAIN_PUBLISHED_RUNTIMES_REQUIRES_BOUND_RESUME')
         old_plan=read(old_plan_path)
         need(old_plan.get('activation_authorized') is False and old_plan.get('database_rollout')==plan.get('database_rollout') and
              not old_plan.get('retain_published_runtimes') and {k:v for k,v in plan.items() if k not in ('steps','retain_published_runtimes')}=={k:v for k,v in old_plan.items() if k!='steps'},'AUTO_RETAIN_PUBLISHED_RUNTIMES_PLAN_DRIFT')
@@ -256,6 +268,15 @@ def refresh_publication_plan(state,path,plan,*,resume):
     if old==plan:return
     changed=sorted(k for k in old.keys()|plan.keys() if old.get(k)!=plan.get(k) or (k in old)!=(k in plan))
     print('AUTO_RELEASE_PLAN_CHANGED_FIELDS='+json.dumps(changed),flush=True)
+    if changed==['retain_published_runtimes','steps']:
+        # Retaining published runtimes only adjusts the activation step
+        # sequence and the retention flag; every immutable input (build,
+        # baseline, database coverage, images, migration delta) is unchanged.
+        need(old.get('activation_authorized') is False and plan.get('activation_authorized') is False and
+             old.get('retain_published_runtimes') is not True and plan.get('retain_published_runtimes') is True and
+             old.get('database_rollout')==plan.get('database_rollout'),'AUTO_RELEASE_PLAN_DRIFT')
+        build.atomic_receipt(path,plan)
+        return
     need(resume and old.get('route')==plan.get('route')=='coordinated' and old.get('activation_authorized') is False and plan.get('activation_authorized') is False and changed==['hosting_rollout'],'AUTO_RELEASE_PLAN_DRIFT')
     before,after=old['hosting_rollout'],plan['hosting_rollout']
     need(set(before)==set(after) and {k:v for k,v in before.items() if k!='projects'}=={k:v for k,v in after.items() if k!='projects'},'AUTO_RELEASE_HOSTING_AUTHORITY_DRIFT')
@@ -326,16 +347,20 @@ def recover_coordinated_ingress(engine,m,observed,cfg,stage,dispatch,stable):
     print('AUTO_INGRESS_STEP=OPEN_VERIFIED_RESTAGE',flush=True)
 
 
-def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True,retain_published_runtimes=False):
+def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.discover_policy,shared=binding.discover_shared_web,dispatch=None,credit_funding_revision=None,recover_ingress=False,allow_tool_refresh=True,retain_published_runtimes=False,post_schema=None):
     """Five-image no-schema routine. Keep current renewal and control keys.
     Only receipt-pinned candidate images may change, under existing fencing.
+
+    `post_schema` is set for a pure-additive migration whose schema has already
+    been applied; it routes through the same coordinated bind while pinning the
+    applied migration plan so the update machinery treats it as post-schema.
     """
     import activation as a
     import application_update as app
     import application_update_activation as act
     import hosting_upgrade as hosting
     import renewal_coordinator as renewal
-    need(route(observed)=='coordinated','AUTO_COORDINATED_ROUTE')
+    need(post_schema is not None or route(observed)=='coordinated','AUTO_COORDINATED_ROUTE')
     def real_dispatch(engine,*args,**kwargs):
         if kwargs.get('prepare_pins') is not None:return recovery.classified_bind(app.stage_local,engine,*args,**kwargs)
         return app.stage_local(engine,*args,**kwargs)
@@ -344,7 +369,7 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
     prior,bundle=discover(engine,m,observed['web_baseline'])
     policy=coordinated_policy(prior['policy'],images,shared(engine,m,images['web_image']),credit_funding_revision,database_rollout=database_rollout_review(observed),retain_published_runtimes=retain_published_runtimes)
     need(build.sha(bundle)==policy['hosted_renewal']['bundle_sha256'] and build.sha(renewal.source_profile())==policy['hosted_renewal']['compose_sha256'],'AUTO_COORDINATED_RENEWAL_DRIFT')
-    cfg=app.stage_arguments(revision,images['app_image'],images['runner_image'],policy=policy)
+    cfg=app.stage_arguments(revision,images['app_image'],images['runner_image'],policy=policy,post_schema=post_schema)
     idem={'release':cfg,'manifest_sha256':act.sha(act.canonical(m)),'source_sha256':binding.source_pin(),
           'plan_sha256':act.sha(act.canonical(manifest_plan(observed,credit_funding_revision,retain_published_runtimes=retain_published_runtimes))),'prior_scope':prior['scope']}
     prepared_path=state/(revision+'.coordinated-preparation.json')
@@ -370,6 +395,9 @@ def _bind_coordinated_once(c,state,engine,m,observed,*,discover=preparation.disc
         try:
             os.environ[app.RETAINED_BUNDLE_ENV]=str(archive)
             args=(engine,m,revision,cfg['app'],cfg['runner']);opts={'policy':policy}
+            # Every stage must carry the same verified applied migration plan.
+            # Omitting it silently changes the remote configuration and pins.
+            if post_schema is not None:opts['post_schema']=cfg['post_schema_plan']
             # The old stage cannot be reused after changing the signer.
             # Tool-only upgrades may also invalidate its source pin.
             if recover_ingress and prepared_path.exists() and read(prepared_path)['phase']=='staged':
@@ -432,27 +460,61 @@ def prepare_release(c,state,engine,m,observed,authorized=False,credit_funding_re
     need(credit_funding_revision is None or mode=='coordinated','AUTO_CREDIT_FUNDING_SCOPE')
     need(not recover_ingress or mode=='coordinated','AUTO_INGRESS_RECOVERY_COORDINATED_ONLY')
     if mode=='coordinated':return bind_coordinated(c,state,engine,m,observed,credit_funding_revision=credit_funding_revision,recover_ingress=recover_ingress,allow_tool_refresh=not authorized,retain_published_runtimes=retain_published_runtimes)
-    cleanup_before_stage(engine,m,{},observed['images'])
+    if not retain_published_runtimes:cleanup_before_stage(engine,m,{},observed['images'])
     if mode=='app-hosted':
         preparation.prepare(c,state,engine,m,observed)
         cleanup_before_stage(engine,m,{},observed['images'])
         staging.stage(c,state,engine,m,observed)
         return binding.bind(c,state,engine,m,observed)
     schema=state/(revision+'.schema-preparation.json')
+    plan=preparation.validate_migration_rehearsal_observation(observed)
+    column_add=bool(plan['added_columns'])
     if not schema.exists():
         preparation.prepare(c,state,engine,m,observed,migration_rehearsal_only=True)
-        cleanup_before_stage(engine,m,{},observed['images'])
+        if not retain_published_runtimes:cleanup_before_stage(engine,m,{},observed['images'])
         staging.stage(c,state,engine,m,observed,migration_rehearsal_only=True)
-        preparation.review_redirect_contract(c,state,engine,m,observed)
+        if column_add:
+            preparation.review_redirect_contract(c,state,engine,m,observed)
         if not authorized:return None
         preparation.apply_schema_only(c,state,engine,m,observed)
     elif not authorized:return None
     if read(schema)['phase']!='schema-prepared':
-        # Never re-submit an ambiguous schema-only activation.
-        preparation.schema_status(state,engine,m,read(schema),wait=True)
+        value=read(schema)
+        if value['phase']=='bind-intent':
+            # A bind-intent was recorded before the read-only bind dispatch;
+            # no migration is applied until activation, so a bind interrupted
+            # before its result was pinned is re-run safely. The bind itself is
+            # idempotent (immutable package install plus read-only receipt and
+            # live validation), and the migration ledger still gates any apply.
+            preparation.apply_schema_only(c,state,engine,m,observed)
+        elif value['phase']=='activation-intent':
+            # A prior activation intent may have been interrupted before the
+            # approve+submit reached the hosts, or the detached activation may
+            # have blocked before applying the migration. Roll back a blocked
+            # partial maintenance first (restores the original services), then
+            # re-run the schema-only apply: the bind is idempotent and the
+            # migration ledger still gates any apply.
+            import application_update_activation as act
+            cfg,pins,tool,scope=preparation.schema_scope(m,value)
+            rows={role:binding.read_transaction_status(engine,m,scope,tool,role) for role in ('infra','web')}
+            restartable=('new','blocked','rolled-back','aborted-before-maintenance')
+            if all(row['status'] in restartable and not row['systemd_active'] for row in rows.values()):
+                if any(row['status']=='blocked' for row in rows.values()):
+                    act.routine_peer_local(engine,m,cfg,pins,tool,'rollback')
+                    need(engine.routine_wait_local(m,cfg,pins,tool,expected='rollback')=='rolled-back','RELEASE_SCHEMA_ROLLBACK_UNCONFIRMED')
+                preparation.apply_schema_only(c,state,engine,m,observed)
+            else:
+                preparation.schema_status(state,engine,m,value,wait=True)
+        else:
+            preparation.schema_status(state,engine,m,value,wait=True)
     need(read(schema)['phase']=='schema-prepared','AUTO_SCHEMA_UNCONFIRMED')
-    preparation.prepare_after_schema(c,state,engine,m,observed,redirect_coordination=True)
-    return binding.bind_full_redirect(c,state,engine,m,observed)
+    if column_add:
+        preparation.prepare_after_schema(c,state,engine,m,observed,redirect_coordination=True)
+        return binding.bind_full_redirect(c,state,engine,m,observed)
+    # Pure-additive migration: schema already applied. Reuse the coordinated
+    # bind (with database-backed retention when present) and pin the applied
+    # plan so the update machinery treats this as post-schema.
+    return bind_coordinated(c,state,engine,m,observed,allow_tool_refresh=not authorized,retain_published_runtimes=retain_published_runtimes,post_schema=plan)
 
 
 def cleanup_before_stage(engine,m,cfg,images):
@@ -609,6 +671,19 @@ def main():
                     c.run([sys.executable,'-B',str(HERE/'release_build.py'),'--revision',revision,*flags,*(['--run-id',rid] if rid else [])])
         with (state/'lock').open('a') as inner:
             fcntl.flock(inner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            # Recover a blocked schema-only apply before the preflight baseline
+            # check, which requires the original web container to be running.
+            # A detached activation that blocked before applying the migration
+            # left the original web service stopped; roll it back first.
+            schema_path=state/(revision+'.schema-preparation.json')
+            if schema_path.exists() and read(schema_path).get('phase')=='activation-intent':
+                import application_update_activation as act
+                v=read(schema_path);cfg,pins,tool,scope=preparation.schema_scope(m,v)
+                rows={role:binding.read_transaction_status(engine,m,scope,tool,role) for role in ('infra','web')}
+                if any(row['status']=='blocked' for row in rows.values()):
+                    act.routine_peer_local(engine,m,cfg,pins,tool,'rollback')
+                    need(engine.routine_wait_local(m,cfg,pins,tool,expected='rollback')=='rolled-back','RELEASE_SCHEMA_ROLLBACK_UNCONFIRMED')
+                    print('RELEASE_SCHEMA_BLOCKED_ROLLBACK=PASS ORIGINAL_SERVICES_RESTORED=YES',flush=True)
             observed=preflight.review_release(c,state);plan=manifest_plan(observed,n.credit_funding_revision,retain_published_runtimes=n.retain_published_runtimes)
             need(observed['revision']==revision,'AUTO_RELEASE_HEAD_DRIFT')
             need(not n.activate or 'database_rollout' not in plan or plan.get('retain_published_runtimes') is True,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')

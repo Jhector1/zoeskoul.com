@@ -56,13 +56,11 @@ def pending_aware_idle(counts,reviewed=None):
     return isinstance(counts,dict) and type(counts.get('pending_publications')) is int and counts['pending_publications']==len(reviewed) and idle(dict(counts,pending_publications=0))
 
 
-def pending_workload_sql(workload_sql):
-    # A single read-only statement observes counts and exact durable intents in
-    # the same PostgreSQL snapshot. No external identifiers are interpolated.
-    # updatedAt of the failed command is a probe heartbeat, not a mutation of
-    # its immutable operation identity; exclude ONLY that field from its hash.
-    return """WITH pending AS (
- SELECT o."buildProjectId" AS project_id,o.id AS operation_id,
+def pending_cte():
+    # Exact durable dormant publication intents: a failed command whose database
+    # migration succeeded, never activated and never admitted a runtime. updatedAt
+    # of the failed command is a probe heartbeat, excluded only from its hash.
+    return """SELECT o."buildProjectId" AS project_id,o.id AS operation_id,
  COALESCE(o."expectedGeneration"=0 AND o.action='publish' AND o."activationToken" IS NULL
  AND o."targetSourceVersion">0 AND o."targetDeploymentId" IS NOT NULL
  AND o."targetArtifactHash" ~ '^[a-f0-9]{64}$' AND o."targetObjectSha256" ~ '^[a-f0-9]{64}$'
@@ -88,8 +86,32 @@ def pending_workload_sql(workload_sql):
  LEFT JOIN public."BuildRun" b ON b.id='hosted-db:'||o.id
  LEFT JOIN public."BuildHostedActivation" h ON h."buildProjectId"=o."buildProjectId"
  LEFT JOIN public."BuildRun" q ON q.id='hosted-resume:'||o.id
- WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL ORDER BY o."buildProjectId",o.id LIMIT 129
-) SELECT json_build_object('workloads',("""+workload_sql+"""),'pending',COALESCE((SELECT json_agg(pending ORDER BY project_id,operation_id) FROM pending),'[]'::json))"""
+ WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL ORDER BY o."buildProjectId",o.id LIMIT 129"""
+
+
+def retained_cte():
+    # Exact committed selection identities in the same MVCC snapshot; never a
+    # route grant.
+    return """SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) || CASE WHEN ready.n=0 THEN '{}'::jsonb ELSE jsonb_build_object('customHostnames',ready.names,'redirectCustomHostname',CASE WHEN ready.n=2 AND COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' THEN CASE WHEN to_jsonb(p)->>'primaryCustomHostname' IS NULL THEN ready.default_primary WHEN ready.names ? (to_jsonb(p)->>'primaryCustomHostname') THEN to_jsonb(p)->>'primaryCustomHostname' ELSE NULL END ELSE NULL END) END || CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN jsonb_build_object('domainRedirects',redirects.rules) ELSE '{}'::jsonb END AS identity,
+ encode(sha256(convert_to((jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),CASE WHEN COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' AND to_jsonb(p)->>'primaryCustomHostname' IS NULL AND cd.n<=1 THEN cd.domains->0 ELSE jsonb_build_object('domains',cd.domains,'primary',to_jsonb(p)->>'primaryCustomHostname','redirect',COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')) END) || CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN jsonb_build_array(to_jsonb(p)->'domainRedirects') ELSE '[]'::jsonb END)::text,'UTF8')),'hex') AS fingerprint
+ FROM public."BuildHostedActivation" a
+ JOIN public."BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=a."buildProjectId"
+ JOIN public."BuildHostedPublicationOperation" o ON o."buildProjectId"=a."buildProjectId" AND o."expectedGeneration"=a.generation-1 AND o."completedAt" IS NOT NULL AND o.action IN ('publish','rollback') AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken"
+ JOIN public."BuildHostedHostname" h ON h."buildProjectId"=a."buildProjectId" AND h.hostname=d.hostname
+ JOIN public."BuildProject" p ON p.id=a."buildProjectId"
+ JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" AND cp."ownerId"=o."requestedByOwnerId"
+ LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.hostname),'[]'::jsonb) domains,COALESCE(bool_or(r."operationStatus"='pending'),false) pending FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id) cd ON true
+ LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(r.hostname ORDER BY r.hostname COLLATE "C"),'[]'::jsonb) names,COALESCE(min(r.hostname) FILTER (WHERE r.hostname LIKE 'www.%'),min(r.hostname)) default_primary FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id AND r."ownerId"=cp."ownerId" AND r."removedAt" IS NULL AND r."providerStatus"='active' AND r."sslStatus"='active' AND r."operationStatus"='succeeded' AND r."operationKind" IN ('create','reconcile')) ready ON true
+ LEFT JOIN LATERAL (SELECT COALESCE(jsonb_agg(r.value ORDER BY (r.value->>0) COLLATE "C"),'[]'::jsonb) rules FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN to_jsonb(p)->'domainRedirects' ELSE '[]'::jsonb END) r(value)
+  WHERE (r.value->>0=h.hostname OR ready.names ? (r.value->>0)) AND ((r.value->>2='project' AND (r.value->>1=h.hostname OR ready.names ? (r.value->>1))) OR (r.value->>2='external' AND r.value->>1<>h.hostname AND NOT (ready.names ? (r.value->>1))))) redirects ON true
+ WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND NOT cd.pending AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
+ ORDER BY a."buildProjectId" LIMIT 129"""
+
+
+def pending_workload_sql(workload_sql):
+    # A single read-only statement observes counts and exact durable intents in
+    # the same PostgreSQL snapshot. No external identifiers are interpolated.
+    return "WITH pending AS ("+pending_cte()+") SELECT json_build_object('workloads',("+workload_sql+"),'pending',COALESCE((SELECT json_agg(pending ORDER BY project_id,operation_id) FROM pending),'[]'::json))"
 
 
 def pending_workload_evidence(sample,reviewed):
@@ -108,31 +130,48 @@ def pending_workload_evidence(sample,reviewed):
 
 
 
+def retained_prebuild_cte():
+    # A terminal build failure is not a live publication writer. Require the
+    # exact command/owner/source, no retry, no activation or downstream claim,
+    # and no unreconciled isolated allocation. Do not change the original
+    # dormant-intent predicate used to authorize hosted-runtime replacement.
+    return """SELECT o.id AS operation_id
+ FROM public."BuildHostedPublicationOperation" o
+ JOIN public."BuildRun" r ON r.id='hosted-command:'||encode(sha256(convert_to(o."buildProjectId",'UTF8')),'hex')
+ JOIN public."BuildProject" p ON p.id=o."buildProjectId"
+ JOIN public."CodeProject" cp ON cp.id=p."codeProjectId"
+ LEFT JOIN public."BuildHostedActivation" h ON h."buildProjectId"=o."buildProjectId"
+ WHERE o."completedAt" IS NULL AND to_jsonb(o)->>'supersededBy' IS NULL
+ AND o.action='publish' AND o."activationToken" IS NULL AND o."targetSourceVersion">0
+ AND o."expectedGeneration"=COALESCE(h.generation,0) AND cp."ownerId"=o."requestedByOwnerId"
+ AND r."buildProjectId"=o."buildProjectId" AND r.provider='zoebuild-hosted-publication-command-v1' AND r.operation='deploy'
+ AND r.status='failed' AND r."completedAt" IS NOT NULL
+ AND r."errorCode"='HOSTED_PUBLICATION_PRODUCTION_BUILD_UNCONFIRMED'
+ AND r.summary='Publication requires reconciliation; no preparation replay'
+ AND r."sourceVersion"=o."targetSourceVersion" AND r.meta->>'kind'=r.provider
+ AND r.meta->>'projectId'=o."buildProjectId" AND r.meta->>'ownerId'=o."requestedByOwnerId"
+ AND r.meta->>'operationId'=o.id AND r.meta->>'expectedGeneration'=o."expectedGeneration"::text
+ AND r.meta->>'sourceVersion'=o."targetSourceVersion"::text AND r.meta->>'snapshotSha256' ~ '^[a-f0-9]{64}$'
+ AND NOT EXISTS(SELECT 1 FROM public."BuildRun" q WHERE q.id IN ('hosted-db:'||o.id,'hosted-runtime:'||o.id,'hosted-resume:'||o.id)
+     OR (q."buildProjectId"=o."buildProjectId" AND q.id<>r.id AND q.meta->>'operationId'=o.id AND q.status IN ('queued','running')))
+ AND NOT EXISTS(SELECT 1 FROM public."BuildResource" b WHERE b."buildProjectId"=o."buildProjectId"
+    AND b.provider='zoebuild-independent-postgres-v1' AND b.type::text='database' AND b.status<>'deleted'
+    AND b.config ? 'publicationOperationId')"""
+
+
 def retained_workload_sql(workload_sql):
-    # Observe exact committed selection identities and the workload counters in
-    # the same MVCC snapshot. This is preservation evidence, never a route grant.
-    return """WITH retained AS (
- SELECT a."buildProjectId" AS project_id, jsonb_build_object('operationId',o.id,'deploymentId',d.id,'fence',a.generation::text,'sourceVersion',d."sourceVersion",'artifactHash',d."artifactHash",'objectSha256',d."providerRef",'activatedAt',a."activationToken",'hostname',h.hostname) || CASE WHEN ready.n=0 THEN '{}'::jsonb ELSE jsonb_build_object('customHostnames',ready.names,'redirectCustomHostname',CASE WHEN ready.n=2 AND COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' THEN CASE WHEN to_jsonb(p)->>'primaryCustomHostname' IS NULL THEN ready.default_primary WHEN ready.names ? (to_jsonb(p)->>'primaryCustomHostname') THEN to_jsonb(p)->>'primaryCustomHostname' ELSE NULL END ELSE NULL END) END || CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN jsonb_build_object('domainRedirects',redirects.rules) ELSE '{}'::jsonb END AS identity,
- encode(sha256(convert_to((jsonb_build_array(to_jsonb(a),to_jsonb(d),to_jsonb(o),to_jsonb(h),CASE WHEN COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')='true' AND to_jsonb(p)->>'primaryCustomHostname' IS NULL AND cd.n<=1 THEN cd.domains->0 ELSE jsonb_build_object('domains',cd.domains,'primary',to_jsonb(p)->>'primaryCustomHostname','redirect',COALESCE(to_jsonb(p)->>'redirectCustomDomains','true')) END) || CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN jsonb_build_array(to_jsonb(p)->'domainRedirects') ELSE '[]'::jsonb END)::text,'UTF8')),'hex') AS fingerprint
- FROM public."BuildHostedActivation" a
- JOIN public."BuildDeployment" d ON d.id=a."deploymentId" AND d."buildProjectId"=a."buildProjectId"
- JOIN public."BuildHostedPublicationOperation" o ON o."buildProjectId"=a."buildProjectId" AND o."expectedGeneration"=a.generation-1 AND o."completedAt" IS NOT NULL AND o.action IN ('publish','rollback') AND o."targetDeploymentId"=d.id AND o."targetSourceVersion"=d."sourceVersion" AND o."targetArtifactHash"=d."artifactHash" AND o."targetObjectSha256"=d."providerRef" AND o."activationToken"=a."activationToken"
- JOIN public."BuildHostedHostname" h ON h."buildProjectId"=a."buildProjectId" AND h.hostname=d.hostname
- JOIN public."BuildProject" p ON p.id=a."buildProjectId"
- JOIN public."CodeProject" cp ON cp.id=p."codeProjectId" AND cp."ownerId"=o."requestedByOwnerId"
- LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.hostname),'[]'::jsonb) domains,COALESCE(bool_or(r."operationStatus"='pending'),false) pending FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id) cd ON true
- LEFT JOIN LATERAL (SELECT count(*) n,COALESCE(jsonb_agg(r.hostname ORDER BY r.hostname COLLATE "C"),'[]'::jsonb) names,COALESCE(min(r.hostname) FILTER (WHERE r.hostname LIKE 'www.%'),min(r.hostname)) default_primary FROM public."BuildCustomDomain" r WHERE r."buildProjectId"=p.id AND r."ownerId"=cp."ownerId" AND r."removedAt" IS NULL AND r."providerStatus"='active' AND r."sslStatus"='active' AND r."operationStatus"='succeeded' AND r."operationKind" IN ('create','reconcile')) ready ON true
- LEFT JOIN LATERAL (SELECT COALESCE(jsonb_agg(r.value ORDER BY (r.value->>0) COLLATE "C"),'[]'::jsonb) rules FROM jsonb_array_elements(CASE WHEN jsonb_typeof(to_jsonb(p)->'domainRedirects')='array' THEN to_jsonb(p)->'domainRedirects' ELSE '[]'::jsonb END) r(value)
-  WHERE (r.value->>0=h.hostname OR ready.names ? (r.value->>0)) AND ((r.value->>2='project' AND (r.value->>1=h.hostname OR ready.names ? (r.value->>1))) OR (r.value->>2='external' AND r.value->>1<>h.hostname AND NOT (ready.names ? (r.value->>1))))) redirects ON true
- WHERE p.status<>'archived' AND cp."archivedAt" IS NULL AND a.generation>0 AND NOT cd.pending AND d.environment='production' AND d.provider='zoebuild-hosted-runtime-v1' AND d.kind='tanstack-runtime-v1' AND d.status='ready'
- ORDER BY a."buildProjectId" LIMIT 129
-) SELECT json_build_object('workloads',("""+workload_sql+"""),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json))"""
+    # All counts and evidence come from one read-only MVCC statement.
+    # Retain committed selections; only subtract individually proved passive
+    # intents. Unknown pending operations remain visible as busy.
+    return "WITH retained AS ("+retained_cte()+"), pending AS ("+pending_cte()+"), prebuild AS ("+retained_prebuild_cte()+"), passive AS (SELECT operation_id FROM pending WHERE eligible UNION SELECT operation_id FROM prebuild) SELECT json_build_object('workloads',("+workload_sql+"),'retained',COALESCE((SELECT json_agg(retained ORDER BY project_id) FROM retained),'[]'::json),'passive_pending',(SELECT count(*) FROM passive))"
 
 
 def retained_workload_evidence(sample):
-    need(isinstance(sample,dict) and set(sample)=={'workloads','retained'},'ROUTINE_RETAINED_WORKLOAD_FORMAT')
+    need(isinstance(sample,dict) and set(sample)=={'workloads','retained','passive_pending'},'ROUTINE_RETAINED_WORKLOAD_FORMAT')
     counts=sample['workloads'];rows=sample['retained'];evidence={}
     need(isinstance(counts,dict) and set(counts)==COUNTS and all(type(n) is int and n>=0 for n in counts.values()),'ROUTINE_RETAINED_WORKLOAD_COUNTERS')
+    passive=sample['passive_pending']
+    need(type(passive) is int and 0<=passive<=counts['pending_publications'],'ROUTINE_RETAINED_PENDING_COUNT')
     need(isinstance(rows,list) and len(rows)==counts['active_hosted_selections']<=128,'ROUTINE_RETAINED_SELECTION_COUNT')
     for row in rows:
         need(isinstance(row,dict) and set(row)=={'project_id','identity','fingerprint'},'ROUTINE_RETAINED_SELECTION_FORMAT')
@@ -145,8 +184,13 @@ def retained_workload_evidence(sample):
     return counts,evidence
 
 
-def retained_aware_idle(counts,evidence):
-    return isinstance(evidence,dict) and type(counts.get('active_hosted_selections')) is int and counts['active_hosted_selections']==len(evidence) and idle(dict(counts,active_hosted_selections=0))
+def retained_aware_idle(counts,evidence,passive_pending=0):
+    # The original counts remain intact for audit. Only committed selections
+    # and freshly observed passive publications may be excluded from idle.
+    return (isinstance(evidence,dict) and type(counts.get('active_hosted_selections')) is int
+            and counts['active_hosted_selections']==len(evidence)
+            and type(passive_pending) is int and 0<=passive_pending<=counts['pending_publications']
+            and idle(dict(counts,active_hosted_selections=0,pending_publications=counts['pending_publications']-passive_pending)))
 
 
 def retained_active(evidence):return {k:v['identity'] for k,v in evidence.items()}
@@ -192,7 +236,9 @@ def routine_workload_idle(co,doc,*,fly_wait=False):
         need(evidence==doc['evidence']['pending_publication_evidence'],'ROUTINE_PENDING_PUBLICATION_JOURNAL_DRIFT')
     else:counts=sample
     if fly_policy(doc):counts=fly_adjusted_counts(counts,fly)
-    def acceptable(v):return retained_aware_idle(v,evidence) if retained else pending_aware_idle(v,reviewed)
+    def acceptable(v):
+        if retained:return retained_aware_idle(v,evidence,sample['passive_pending'])
+        return pending_aware_idle(v,reviewed)
     if not fly_wait:return acceptable(counts)
     if acceptable(counts):return 'idle'
     return 'fly-only' if counts['inflight_fly']>0 and acceptable(dict(counts,inflight_fly=0)) else 'busy'
@@ -607,8 +653,14 @@ def routine_schema_binding_value(cfg,pins,value):
     import application_update as app
     import activation as a
     plan=app.migration_plan(cfg['migration_plan'],cfg['release'])
-    need(plan['schema']==1 and plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
-         plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'ROUTINE_SCHEMA_MIGRATION_SCOPE')
+    known={app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA,
+           app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA}
+    need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
+         plan['pending'][0]['sha256']==known[plan['pending'][0]['name']],'ROUTINE_SCHEMA_MIGRATION_SCOPE')
+    if plan['added_columns']:
+        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'ROUTINE_SCHEMA_MIGRATION_SCOPE')
+    else:
+        need(not plan['added_columns'] and bool(plan['created_tables']),'ROUTINE_SCHEMA_MIGRATION_SCOPE')
     policy=a.runtime_policy(cfg['runtime_policy']);renewal=policy.get('hosted_renewal',{})
     need(cfg['app'] is not None and cfg['runner'] is None and not cfg.get('hosting_plan') and policy.get('custom_domains') is True and renewal.get('paired_domains') is True and
          not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade') and not any(k in policy for k in ('shared_web','ingress_signer_image','preview_budget','cloudflare_pages_runner','ingress_maintenance_progress')),'ROUTINE_SCHEMA_RETAINED_SCOPE')
@@ -942,11 +994,19 @@ def routine_record(d,v):
 def routine_approval(s,cfg=None):
     policy=(cfg or {}).get('runtime_policy',{})
     retained=policy.get('retain_published_runtimes') is True
-    need(not policy.get('database_rollout') or retained,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    # A schema-only migration apply never replaces a host or touches the
+    # retained published runtimes, so it is authorized even when a
+    # database-backed customer application is present. The actual coordinated
+    # activation still requires retain_published_runtimes.
+    schema_only=bool((cfg or {}).get('migration_plan'))
+    need(not policy.get('database_rollout') or retained or schema_only,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
     if retained:
         import activation
         activation.runtime_policy(policy)
-        need(not (cfg or {}).get('migration_plan') and not (cfg or {}).get('post_schema_plan') and not (cfg or {}).get('hosting_plan'),'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
+        # A pure-additive migration already applied is carried as post_schema;
+        # a pending migration_plan would apply during replacement and must not
+        # combine with retained published runtimes.
+        need(not (cfg or {}).get('migration_plan') and not (cfg or {}).get('hosting_plan'),'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
     return {'schema':1,'scope':s,'maintenance_authorized':True,'migration_authorized':bool((cfg or {}).get('migration_plan')),'automatic_rollback':False,**({'retain_published_runtimes':True} if retained else {})}
 
 
@@ -1809,7 +1869,10 @@ def routine_transaction_entry(mode,extra=''):
         v=routine_state(d,s,role);routine_assert_no_other(engine,d)
         binding=routine_hosted_binding(cfg,pins)
         if binding:need(mode!='transaction-rollback','ROUTINE_HOSTED_ROLLBACK_REVIEW_REQUIRED')
-        if routine_schema_binding(cfg,pins):need(mode!='transaction-rollback','ROUTINE_SCHEMA_ROLLBACK_REVIEW_REQUIRED')
+        # A schema-only migration apply may be rolled back only before the
+        # migration was actually applied; once applied it is additive and never
+        # reverted. A blocked maintenance before migration is safe to restore.
+        if routine_schema_binding(cfg,pins) and any(e['event']=='platform-migrations-applied' for e in v.get('events',[])):need(mode!='transaction-rollback','ROUTINE_SCHEMA_ROLLBACK_REVIEW_REQUIRED')
         if mode=='transaction-approve':
             need(not extra and v['status'] in ('new','aborted-before-maintenance'),'ROUTINE_APPROVAL_PRIOR_ATTEMPT');live=routine_live(m,cfg,role,doc)
             if role=='infra':
@@ -2530,19 +2593,36 @@ def retained_workload_selftest():
         raise AssertionError('retained evidence unexpectedly admitted')
     identity={'operationId':'operation-fixture','deploymentId':'deployment-fixture','fence':'1','sourceVersion':2,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T05:00:00.000000+00:00','hostname':'fixture.sites.zoebuild.test'}
     counts={k:0 for k in COUNTS};counts.update(active_hosted_selections=1,checkpoints=6)
-    row={'project_id':'project-fixture','identity':identity,'fingerprint':'c'*64};sample={'workloads':counts,'retained':[row]}
-    _,proof=retained_workload_evidence(sample);doc={'evidence':{'retained_publications':proof}}
+    row={'project_id':'project-fixture','identity':identity,'fingerprint':'c'*64}
+    retained_sample={'workloads':counts,'retained':[row],'passive_pending':0}
+    _,proof=retained_workload_evidence(retained_sample)
+    doc={'evidence':{'retained_publications':proof}}
     assert not idle(counts) and retained_aware_idle(counts,proof)
-    co=Mock();co.WORKLOAD_SQL='SELECT NULL';co.admin.return_value=json.dumps(sample)
+    co=Mock();co.WORKLOAD_SQL='SELECT NULL';co.admin.return_value=json.dumps(retained_sample)
     assert routine_workload_idle(co,doc);assert 'READ ONLY' in co.admin.call_args.args[0] and 'ROLLBACK;' in co.admin.call_args.args[0]
     require_retained_peer(proof,{'project-fixture':identity})
     paired_identity={**identity,'customHostnames':['example.net','www.example.net'],'redirectCustomHostname':'www.example.net'}
-    _,paired=retained_workload_evidence({**sample,'retained':[dict(row,identity=paired_identity)]});require_retained_peer(paired,{'project-fixture':paired_identity})
+    _,paired=retained_workload_evidence({**retained_sample,'retained':[dict(row,identity=paired_identity)]});require_retained_peer(paired,{'project-fixture':paired_identity})
     reject(lambda:require_retained_peer(paired,{'project-fixture':identity}));reject(lambda:require_retained_peer(paired,{'project-fixture':{**paired_identity,'redirectCustomHostname':'example.net'}}))
     assert 'ready.names' in retained_workload_sql('SELECT NULL') and 'r."ownerId"=cp."ownerId"' in retained_workload_sql('SELECT NULL')
-    for field in COUNTS-{'active_hosted_selections','checkpoints'}:
-        co.admin.return_value=json.dumps(dict(sample,workloads=dict(counts,**{field:1})));assert not routine_workload_idle(co,doc)
-    for bad in (dict(sample,retained=[]),dict(sample,retained=[row,row]),dict(sample,retained=[dict(row,fingerprint='d'*64)]),dict(sample,retained=[dict(row,identity=dict(identity,fence='2'))]),dict(sample,workloads=dict(counts,active_hosted_selections=0))):
+    # An open publication may survive platform maintenance only with a
+    # fresh positive passive count; the raw workload remains visible.
+    busy_publication=dict(counts,pending_publications=1)
+    assert not retained_aware_idle(busy_publication,proof)
+    assert retained_aware_idle(busy_publication,proof,1)
+    co.admin.return_value=json.dumps(dict(retained_sample,workloads=busy_publication))
+    assert not routine_workload_idle(co,doc)
+    co.admin.return_value=json.dumps(dict(retained_sample,workloads=busy_publication,passive_pending=1))
+    assert routine_workload_idle(co,doc)
+    for bad in (True,-1,2,None):
+        co.admin.return_value=json.dumps(dict(retained_sample,workloads=busy_publication,passive_pending=bad))
+        reject(lambda:routine_workload_idle(co,doc))
+    for field in COUNTS-{'active_hosted_selections','pending_publications','checkpoints'}:
+        co.admin.return_value=json.dumps(dict(retained_sample,workloads=dict(busy_publication,**{field:1}),passive_pending=1))
+        assert not routine_workload_idle(co,doc)
+    for field in COUNTS-{'active_hosted_selections','pending_publications','checkpoints'}:
+        co.admin.return_value=json.dumps(dict(retained_sample,workloads=dict(counts,**{field:1})));assert not routine_workload_idle(co,doc)
+    for bad in (dict(retained_sample,retained=[]),dict(retained_sample,retained=[row,row]),dict(retained_sample,retained=[dict(row,fingerprint='d'*64)]),dict(retained_sample,retained=[dict(row,identity=dict(identity,fence='2'))]),dict(retained_sample,workloads=dict(counts,active_hosted_selections=0))):
         co.admin.return_value=json.dumps(bad);reject(lambda:routine_workload_idle(co,doc))
     for bad in ({},{'other-project':identity},{'project-fixture':dict(identity,objectSha256='d'*64)}):reject(lambda:require_retained_peer(proof,bad))
     co.workloads.return_value=counts;assert not routine_workload_idle(co,{})
@@ -2552,7 +2632,7 @@ def retained_workload_selftest():
     with patch.object(h,'retained_platform_snapshot',return_value=snapshot) as inspect:
         routine_retained_hosting(None,co,{},doc);inspect.assert_called_once_with(None,{})
         inspect.return_value=dict(snapshot,projectsSha256='0'*64);reject(lambda:routine_retained_hosting(None,co,{},doc))
-    print('ROUTINE_RETAINED_WORKLOAD_SELF_TEST=PASS (exact committed DB evidence and peer identity, all busy counters and drift denied; mocked hosts)')
+    print('ROUTINE_RETAINED_WORKLOAD_SELF_TEST=PASS (exact committed DB evidence, peer identity, proved passive publication netting, all busy counters and drift denied; mocked hosts)')
 
 
 def routine_worker_shutdown_selftest():

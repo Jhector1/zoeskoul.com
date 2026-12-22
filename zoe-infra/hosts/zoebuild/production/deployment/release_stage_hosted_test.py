@@ -153,6 +153,32 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'RECORDED_PLAN_DRIFT'):
                     stage.stage(Mock(),root,Mock(),M,OBS,dispatch=calls)
 
+    def test_tool_only_drift_archives_and_accepts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);self.setup_preparation(root)
+            target=root/(REV+'.hosted-stage.json')
+            with patch.object(b,'remote_head',return_value=REV):
+                stage.stage(Mock(),root,Mock(),M,OBS,dispatch=Mock(return_value=RESULT))
+                # Re-dispatch after a source correction: the plan is identical,
+                # only the tool/receipt fingerprints moved.
+                drifted={**RESULT,'receipt_sha256':'4'*64,'tool_sha256':'5'*64}
+                second=stage.stage(Mock(),root,Mock(),M,OBS,dispatch=Mock(return_value=drifted))
+                self.assertEqual(second['result'],drifted)
+                self.assertEqual(json.loads(target.read_bytes())['result'],drifted)
+                archived=list(root.glob('hosted-stage-history-*'))
+                self.assertEqual(len(archived),1)
+                self.assertEqual(json.loads((archived[0]/target.name).read_bytes())['result'],RESULT)
+
+    def test_non_tool_drift_still_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);self.setup_preparation(root)
+            with patch.object(b,'remote_head',return_value=REV):
+                stage.stage(Mock(),root,Mock(),M,OBS,dispatch=Mock(return_value=RESULT))
+                # A receipt change without a tool change is a retained-snapshot
+                # drift, not tooling-only; the recorded plan must be enforced.
+                with self.assertRaisesRegex(RuntimeError,'RECORDED_PLAN_DRIFT'):
+                    stage.stage(Mock(),root,Mock(),M,OBS,dispatch=Mock(return_value={**RESULT,'receipt_sha256':'4'*64}))
+
     def test_uncertain_image_cache_is_rechecked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);self.setup_preparation(root)

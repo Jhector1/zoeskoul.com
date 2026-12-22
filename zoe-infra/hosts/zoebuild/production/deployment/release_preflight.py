@@ -127,11 +127,17 @@ def migration_delta(root, before, candidate):
 
 
 def reviewed_domain_redirect_plan(root,before,candidate,delta):
-    from application_update import DOMAIN_REDIRECT_MIGRATION,git_domain_redirect_migration_plan
-    if DOMAIN_REDIRECT_MIGRATION not in delta['added']:return None
-    need(delta=={'added':[DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},
-         'PREFLIGHT_DOMAIN_REDIRECT_MIGRATION_SCOPE')
-    return git_domain_redirect_migration_plan(root,before,candidate)
+    from application_update import (DOMAIN_REDIRECT_MIGRATION,git_domain_redirect_migration_plan,
+                                    SUPPORT_SESSIONS_MIGRATION,git_support_sessions_migration_plan)
+    if DOMAIN_REDIRECT_MIGRATION in delta['added']:
+        need(delta=={'added':[DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},
+             'PREFLIGHT_DOMAIN_REDIRECT_MIGRATION_SCOPE')
+        return git_domain_redirect_migration_plan(root,before,candidate)
+    if SUPPORT_SESSIONS_MIGRATION in delta['added']:
+        need(delta=={'added':[SUPPORT_SESSIONS_MIGRATION],'removed':[],'modified':[]},
+             'PREFLIGHT_SUPPORT_SESSIONS_MIGRATION_SCOPE')
+        return git_support_sessions_migration_plan(root,before,candidate)
+    return None
 
 
 def deployment_tooling_path(path):
@@ -186,7 +192,11 @@ def review_release(c, state, *, host_probe=collect_hosts, migrations=migration_d
         result['reviewed_source_migration_plan']=reviewed_plan
         # A source plan is not proof of database state, permission, renewal
         # compatibility or gateway activation. The existing guards remain.
-        result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
+        # Only a column-adding migration (the domain redirect) requires the
+        # separate redirect-coordination transition; a pure additive migration
+        # (created tables only) has no reader-compatibility or redirect concern.
+        if reviewed_plan.get('added_columns'):
+            result['activation_blockers'].append('DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED')
         result['activation_blockers'].sort()
     target = state/(revision+'.preflight.json')
     build.atomic_receipt(target,result)

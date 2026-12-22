@@ -1,0 +1,276 @@
+"""Pure-additive migration (created tables) + database-backed customer app.
+
+Covers the routine additive migration route: the release automation must route
+a release carrying a new-table-only migration together with an existing
+database-backed customer application, instead of raising
+AUTO_DATABASE_ROLLOUT_SCOPE.
+"""
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import activation as a
+import application_update as app
+import release_automation as auto
+import release_automation_test as fixtures
+import release_build as build
+import release_prepare as prep
+import release_prepare_test as ptest
+import release_stage_hosted_test as f
+import hosting_upgrade as h
+
+REV = ptest.REV  # 'a'*40
+OLD = ptest.OLD  # 'b'*40
+
+
+class AdditiveMigration(unittest.TestCase):
+    def setUp(self):
+        old_inv = {'20261219000000_fixture': 'a'*64}
+        new_inv = {**old_inv, app.SUPPORT_SESSIONS_MIGRATION: app.SUPPORT_SESSIONS_MIGRATION_SHA}
+        self.plan = app.support_sessions_migration_plan(OLD, REV, old_inv, new_inv)
+        self.observed = fixtures.fixture()
+        self.observed['source_migration_delta'] = {'added': [app.SUPPORT_SESSIONS_MIGRATION], 'removed': [], 'modified': []}
+        self.observed['reviewed_source_migration_plan'] = self.plan
+        self.observed['activation_blockers'] = sorted([
+            'CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED',
+            'DATABASE_LEASE_MAINTENANCE_REQUIRED',
+            'HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED',
+            'PLATFORM_MIGRATION_REVIEW_REQUIRED',
+        ])
+        self.observed['hosting_rollout'] = {**self.observed['hosting_rollout'],
+                                            'blockers': ['DATABASE_LEASE_MAINTENANCE_REQUIRED'],
+                                            'emptyExecutorScope': False,
+                                            'projects': [{'projectId': 'daymark', 'databaseRequired': True, 'retainedReleases': []}]}
+        self.proof = {'schema': 1, 'routes': 1, 'databaseCoverage': {'projects': ['daymark'], 'sha256': 'c'*64},
+                      'routeCoverage': 'd'*64, 'renewalImage': build.IMAGE+'@sha256:'+'f'*64,
+                      'renewalRevision': 'a'*40,
+                      'serviceIdentity': {'id': 'e'*64, 'image_id': 'sha256:'+'b'*64,
+                                          'started_at': '2026-12-21T01:00:00Z', 'restart_count': 0},
+                      'activationAuthorized': False, 'productionMutated': False}
+        self.observed['hosting_resources'] = {'databaseRenewalCompatibility': self.proof}
+
+    def test_plan_is_pure_additive(self):
+        self.assertEqual(self.plan['pending'], [{'name': app.SUPPORT_SESSIONS_MIGRATION, 'sha256': app.SUPPORT_SESSIONS_MIGRATION_SHA}])
+        self.assertEqual(self.plan['created_tables'], ['ZoeBuildSupportAudit', 'ZoeBuildSupportSession'])
+        self.assertEqual(self.plan['added_columns'], {})
+
+    def test_routes_to_migration_not_database_rollout_scope(self):
+        # Regression: this combination previously raised AUTO_DATABASE_ROLLOUT_SCOPE.
+        self.assertEqual(auto.route(self.observed), 'redirect-migration')
+
+    def test_database_rollout_proof_is_orthogonal_to_migration(self):
+        self.assertEqual(auto.database_rollout_review(self.observed), self.proof)
+
+    def test_migration_rehearsal_accepts_additive_and_db_app(self):
+        plan = prep.validate_migration_rehearsal_observation(self.observed)
+        self.assertEqual(plan['created_tables'], ['ZoeBuildSupportAudit', 'ZoeBuildSupportSession'])
+        self.assertFalse(plan['added_columns'])
+
+    def test_manifest_plan_combines_migration_and_retention(self):
+        plan = auto.manifest_plan(self.observed)
+        self.assertEqual(plan['route'], 'redirect-migration')
+        self.assertEqual(plan['database_rollout'], self.proof)
+
+    def test_unknown_migration_still_fails_closed(self):
+        o = copy.deepcopy(self.observed)
+        o['source_migration_delta'] = {'added': ['20261221999999_unknown_migration'], 'removed': [], 'modified': []}
+        with self.assertRaises(RuntimeError):
+            auto.route(o)
+
+    def test_migration_rehearsal_carries_database_rollout(self):
+        import renewal_coordinator
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            receipt = state/(ptest.REV+'.json')
+            build.atomic_receipt(receipt, {'fixture': True})
+            self.observed['build_receipt_sha256'] = build.sha(receipt.read_bytes())
+            captured = {}
+            def dispatch(*args, **kw):
+                self.assertEqual(kw['migrations'], self.plan)
+                captured['policy'] = kw['policy']
+                return {'pins': {'web': 'a'*64, 'infra': 'b'*64 if kw.get('stage_pins') else None}, 'tool_sha256': 'd'*64}
+            with patch.object(build, 'remote_head', return_value=ptest.REV), \
+                 patch.object(renewal_coordinator, 'source_profile', return_value=b'profile'), \
+                 patch.object(app, 'reviewed_hosting_bundle', return_value=ptest.BUNDLE):
+                prep.prepare(Mock(), state, Mock(), ptest.M, self.observed,
+                             discover=lambda *x: ({'policy': fixtures.prior_policy(), 'scope': {'run_id': '1'*64}, 'bundle_sha256': build.sha(ptest.BUNDLE)}, ptest.BUNDLE),
+                             stage=dispatch, migration_rehearsal_only=True)
+            self.assertIn('database_rollout', captured['policy'])
+            self.assertEqual(captured['policy']['database_rollout'], self.proof)
+
+    def test_hosted_stage_rehearsal_accepts_additive_db_app(self):
+        import hosting_database_stage_review_test as dbfixture
+        t = dbfixture.DatabaseStageReview(); t.setUp()
+        review = h.static_stage_plan_summary(t.plan)
+        proof = {'schema': 1, 'routes': 1, 'databaseCoverage': t.plan['databaseCoverage'],
+                 'routeCoverage': 'c'*64, 'renewalImage': build.IMAGE+'@sha256:'+'f'*64,
+                 'renewalRevision': 'a'*40,
+                 'serviceIdentity': {'id': 'e'*64, 'image_id': 'sha256:'+'b'*64,
+                                     'started_at': '2026-12-21T01:00:00Z', 'restart_count': 0},
+                 'activationAuthorized': False, 'productionMutated': False}
+        policy = prep.application_policy(fixtures.prior_policy())
+        policy['database_rollout'] = a.database_rollout_policy(proof)
+        cfg = app.stage_arguments(ptest.REV, ptest.APP, None, migrations=self.plan, policy=policy)
+        request = {'image': f.HOST, 'review': review, 'prepared': {'web': 'a'*64, 'infra': 'b'*64},
+                   'preparation_sha256': 'c'*64, 'build_receipt_sha256': 'd'*64, 'migration_rehearsal_only': True}
+        self.assertEqual(h.validate_static_stage_request(cfg, request, allow_rehearsal=True), request)
+
+    def test_coordinated_bind_with_post_schema_additive(self):
+        policy = auto.coordinated_policy(fixtures.prior_policy(), self.observed['images'],
+                                         fixtures.shared(self.observed['images']),
+                                         database_rollout=self.proof, retain_published_runtimes=True)
+        self.assertIn('database_rollout', policy)
+        self.assertTrue(policy['retain_published_runtimes'])
+        self.assertTrue(policy['coordinated_release'])
+        cfg = app.stage_arguments(ptest.REV, self.observed['images']['app_image'],
+                                  self.observed['images']['runner_image'], policy=policy, post_schema=self.plan)
+        self.assertEqual(cfg['post_schema_plan'], self.plan)
+
+    def test_post_schema_plan_reaches_every_coordinated_dispatch(self):
+        import application_update_activation as act
+        import renewal_coordinator as renewal
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            receipt = state/(REV+'.json')
+            build.atomic_receipt(receipt, {'fixture': True})
+            self.observed['build_receipt_sha256'] = build.sha(receipt.read_bytes())
+            images = self.observed['images']
+            engine = Mock()
+            def dispatch(*args, **kwargs):
+                self.assertEqual(kwargs['post_schema'], self.plan)
+                self.assertNotIn('migrations', kwargs)
+                self.assertTrue(kwargs['policy']['retain_published_runtimes'])
+                if 'static_runtime' in kwargs:
+                    return f.RESULT
+                return {'pins': f.PINS, 'tool_sha256': 'e'*64}
+            call = Mock(side_effect=dispatch)
+            with patch.object(build, 'remote_head', return_value=REV), \
+                 patch.object(renewal, 'source_profile', return_value=b'profile'), \
+                 patch.object(h, 'validate_static_stage_request'), \
+                 patch.object(act, 'routine_hosted_binding_value'):
+                result = auto._bind_coordinated_once(
+                    Mock(), state, engine, f.M, self.observed,
+                    discover=lambda *x: ({'policy': fixtures.prior_policy(), 'scope': {'run_id': '1'*64}}, ptest.BUNDLE),
+                    shared=lambda *x: fixtures.shared(images), dispatch=call,
+                    retain_published_runtimes=True, post_schema=self.plan)
+            self.assertEqual(result['phase'], 'bound')
+            self.assertEqual(call.call_count, 4)
+            engine.retention_local.assert_not_called()
+
+    def test_routine_approval_reconciles_additive_db_path(self):
+        import application_update_activation as act
+        # Schema-only apply: migration_plan + database_rollout, no retain.
+        policy = prep.rehearsal_runtime_policy(ptest.POLICY, self.observed)
+        self.assertIn('database_rollout', policy)
+        schema_cfg = app.stage_arguments(ptest.REV, ptest.APP, None, migrations=self.plan, policy=policy)
+        approval = act.routine_approval({}, schema_cfg)
+        self.assertTrue(approval['migration_authorized'])
+        self.assertNotIn('retain_published_runtimes', approval)
+        # Coordinated activation: post_schema_plan + database_rollout + retain.
+        coordinated = auto.coordinated_policy(fixtures.prior_policy(), self.observed['images'],
+                                              fixtures.shared(self.observed['images']),
+                                              database_rollout=self.proof, retain_published_runtimes=True)
+        coordinated_cfg = app.stage_arguments(ptest.REV, self.observed['images']['app_image'],
+                                              self.observed['images']['runner_image'], policy=coordinated,
+                                              post_schema=self.plan)
+        approval = act.routine_approval({}, coordinated_cfg)
+        self.assertTrue(approval['retain_published_runtimes'])
+        self.assertFalse(approval['migration_authorized'])
+
+    def test_prepare_release_rebinds_interrupted_schema_apply(self):
+        # When the schema apply was interrupted at activation-intent before the
+        # submit reached the hosts (both still 'new'), prepare_release must
+        # re-run apply_schema_only (re-binding the current coordinator), not
+        # merely wait for a transaction that was never submitted.
+        policy = prep.rehearsal_runtime_policy(ptest.POLICY, self.observed)
+        schema_cfg = app.stage_arguments(ptest.REV, ptest.APP, None, migrations=self.plan, policy=policy)
+        pins = {'web': 'a'*64, 'infra': 'b'*64}
+        binding = {'schema': 1, 'release': ptest.REV, 'prepared': pins,
+                   'migration_sha256': a.sha(a.canonical(self.plan)), 'phase': 'schema-only'}
+        value = {'schema': 1,
+                 'identity': {'release': schema_cfg, 'binding': binding,
+                              'manifest_sha256': a.sha(a.canonical(ptest.M)), 'source_sha256': 'e'*64},
+                 'phase': 'activation-intent', 'activation_authorized': True,
+                 'result': {'pins': pins, 'tool_sha256': '9'*64}}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            schema = state/(ptest.REV+'.schema-preparation.json')
+            build.atomic_receipt(schema, value)
+            def apply_side_effect(*args):
+                build.atomic_receipt(schema, {**value, 'phase': 'schema-prepared'})
+            with patch.object(prep, 'apply_schema_only', side_effect=apply_side_effect) as apply_schema, \
+                 patch.object(prep, 'schema_status') as status, \
+                 patch.object(auto.binding, 'read_transaction_status', return_value={'status': 'new', 'systemd_active': False}), \
+                 patch.object(auto, 'bind_coordinated', return_value={'phase': 'bound'}), \
+                 patch.object(auto, 'cleanup_before_stage') as cleanup:
+                result = auto.prepare_release(Mock(), state, Mock(), ptest.M, self.observed,
+                                              authorized=True, retain_published_runtimes=True)
+                apply_schema.assert_called_once()
+                cleanup.assert_not_called()
+                status.assert_not_called()
+                self.assertEqual(result, {'phase': 'bound'})
+
+    def test_prepare_release_rebinds_interrupted_bind(self):
+        # When the schema bind was interrupted at bind-intent before its result
+        # was pinned, prepare_release must re-run apply_schema_only (the bind is
+        # read-only and idempotent, and no migration is applied until
+        # activation), not fall through to schema_status/schema_scope which
+        # cannot reconstruct pins from a bind-intent receipt.
+        policy = prep.rehearsal_runtime_policy(ptest.POLICY, self.observed)
+        schema_cfg = app.stage_arguments(ptest.REV, ptest.APP, None, migrations=self.plan, policy=policy)
+        pins = {'web': 'a'*64, 'infra': 'b'*64}
+        binding = {'schema': 1, 'release': ptest.REV, 'prepared': pins,
+                   'migration_sha256': a.sha(a.canonical(self.plan)), 'phase': 'schema-only'}
+        value = {'schema': 1,
+                 'identity': {'release': schema_cfg, 'binding': binding,
+                              'manifest_sha256': a.sha(a.canonical(ptest.M)), 'source_sha256': 'e'*64},
+                 'phase': 'bind-intent', 'activation_authorized': False}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            schema = state/(ptest.REV+'.schema-preparation.json')
+            build.atomic_receipt(schema, value)
+            def apply_side_effect(*args):
+                build.atomic_receipt(schema, {**value, 'phase': 'schema-prepared'})
+            with patch.object(prep, 'apply_schema_only', side_effect=apply_side_effect) as apply_schema, \
+                 patch.object(prep, 'schema_status') as status, \
+                 patch.object(auto, 'bind_coordinated', return_value={'phase': 'bound'}), \
+                 patch.object(auto, 'cleanup_before_stage') as cleanup:
+                result = auto.prepare_release(Mock(), state, Mock(), ptest.M, self.observed,
+                                              authorized=True, retain_published_runtimes=True)
+                apply_schema.assert_called_once()
+                cleanup.assert_not_called()
+                status.assert_not_called()
+                self.assertEqual(result, {'phase': 'bound'})
+
+    def test_supersede_bound_is_noop_without_prior_bind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            rev = ptest.REV
+            old_plan = auto.manifest_plan(self.observed)
+            new_plan = auto.manifest_plan(self.observed, retain_published_runtimes=True)
+            build.atomic_receipt(state/(rev+'.automation-plan.json'), old_plan)
+            # No bound receipts exist, so supersede must be a no-op (the first
+            # bind is created with retention during prepare_release), not raise
+            # AUTO_RETAIN_PUBLISHED_RUNTIMES_REQUIRES_BOUND_RESUME.
+            auto.supersede_bound_for_retention(state, Mock(), ptest.M, rev, new_plan, allow_start=False)
+            self.assertEqual(auto.read(state/(rev+'.automation-plan.json')), old_plan)
+            self.assertFalse((state/(rev+'.retain-published-runtimes-superseded')).exists())
+
+    def test_refresh_publication_plan_allows_retention_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            rev = ptest.REV
+            path = state/(rev+'.automation-plan.json')
+            old_plan = auto.manifest_plan(self.observed)
+            new_plan = auto.manifest_plan(self.observed, retain_published_runtimes=True)
+            self.assertNotIn('retain_published_runtimes', old_plan)
+            self.assertTrue(new_plan['retain_published_runtimes'])
+            build.atomic_receipt(path, old_plan)
+            auto.refresh_publication_plan(state, path, new_plan, resume=False)
+            self.assertEqual(auto.read(path), new_plan)
+
+
+if __name__ == '__main__':
+    unittest.main()

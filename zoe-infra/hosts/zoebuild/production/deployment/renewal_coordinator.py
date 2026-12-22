@@ -638,7 +638,11 @@ def replace_retained_standby(d,m,cfg,doc,prior,expected,assert_fenced,record,dea
 
 def web_handoff(d,m,cfg,s,doc,expected,assert_fenced,record,preflight=False):
     """Called by the detached Web routine after editor/Runner fencing."""
-    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    # A schema-only migration apply never replaces a host or touches retained
+    # published runtimes, so it is authorized even with a database-backed
+    # customer application; the coordinated replacement still requires
+    # retain_published_runtimes (mirrors routine_approval).
+    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True or bool(cfg.get('migration_plan')),'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
     trace=diagnostics(d,'preflight' if preflight else 'handoff')
     trace('handoff-initial-proof-begin')
     try:
@@ -883,7 +887,10 @@ def redirect_static_selected(c,m,cfg,original,receipt,plan,policy_sha256):
 
 def infra_handoff(d,m,cfg,doc,q,server,assert_fenced,record,save):
     """Actual controller + owner transitions under the existing Infra lock."""
-    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True,'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
+    # A schema-only migration apply never replaces a host or touches retained
+    # published runtimes; the coordinated replacement still requires
+    # retain_published_runtimes (mirrors routine_approval).
+    need(not (cfg.get('runtime_policy') or {}).get('database_rollout') or (cfg.get('runtime_policy') or {}).get('retain_published_runtimes') is True or bool(cfg.get('migration_plan')),'ROUTINE_DATABASE_ACTIVATION_RECOVERY_REQUIRED')
     expected=doc['evidence']['retained_hosting'];mode=infra_mode(cfg,doc,q);validate_request(q,q['scope'],expected['active'],mode,cfg=cfg);policy=settings(cfg)
     need(policy is not None,'RENEWAL_HANDOFF_POLICY_REQUIRED')
     def fenced():assert_fenced();need(server.ask('fenced') is True,'RENEWAL_WEB_FENCE')

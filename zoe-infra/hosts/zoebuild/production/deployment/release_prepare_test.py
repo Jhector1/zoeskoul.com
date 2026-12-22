@@ -140,8 +140,14 @@ class Tests(unittest.TestCase):
             self.assertEqual(dispatch.call_args.kwargs['migrations'],plan)
             peer.assert_called_once();monitor.assert_called_once()
             value=json.loads(target.read_text());self.assertEqual(value['phase'],'activation-intent')
+            # Re-running an interrupted apply (activation-intent) re-binds; a
+            # completed apply (schema-prepared) is refused.
+            p.apply_schema_only(Mock(),state,engine,M,OBS,discover=lambda *_:(prior,BUNDLE),dispatch=dispatch,monitor=monitor)
+            self.assertEqual(dispatch.call_count,2)
+            b.atomic_receipt(target,{**value,'phase':'schema-prepared'})
             with self.assertRaisesRegex(RuntimeError,'ALREADY_REQUESTED'):
                 p.apply_schema_only(Mock(),state,engine,M,OBS,discover=lambda *_:(prior,BUNDLE),dispatch=dispatch,monitor=monitor)
+            b.atomic_receipt(target,value)  # reset to activation-intent for the status checks
             engine.routine_wait_local.return_value='deployed'
             events=[{'event':'platform-migrations-applied','details':{'count':1,'pending':plan['pending']}},{'event':'schema-preparation-completed','details':{'original_application_retained':True,'migration_sha256':binding['migration_sha256']}},{'event':'technical-health-passed','details':{}}]
             def status(e,m,s,t,role):return {'status':'passed' if role=='web' else 'opened','systemd_active':False,'events':events if role=='web' else []}
@@ -151,6 +157,38 @@ class Tests(unittest.TestCase):
             events.pop(1)
             p.schema_status(state,engine,M,value,wait=True,read_status=status)
             self.assertEqual(json.loads(target.read_text())['phase'],'schema-prepared')
+
+    def test_schema_only_reconciles_database_rollout_policy(self):
+        import application_update_activation as act
+        import release_stage_hosted as staging
+        old={'20261219000000_fixture':'a'*64}
+        plan=app.support_sessions_migration_plan(OLD,REV,old,{**old,app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA})
+        proof={'schema':1,'routes':1,'databaseCoverage':{'projects':['daymark'],'sha256':'c'*64},
+               'routeCoverage':'d'*64,'renewalImage':b.IMAGE+'@sha256:'+'f'*64,'renewalRevision':'a'*40,
+               'serviceIdentity':{'id':'e'*64,'image_id':'sha256:'+'b'*64,'started_at':'2026-12-21T01:00:00Z','restart_count':0},
+               'activationAuthorized':False,'productionMutated':False}
+        observed={**OBS,'hosting_resources':{'databaseRenewalCompatibility':proof}}
+        policy=p.rehearsal_runtime_policy(POLICY,observed)
+        self.assertEqual(policy['database_rollout'],a.database_rollout_policy(proof))
+        # application_policy deliberately strips database_rollout; only the
+        # rehearsal reconstructor may carry it, so the schema apply must use it.
+        self.assertNotIn('database_rollout',p.application_policy(POLICY))
+        self.assertEqual(p.rehearsal_runtime_policy(POLICY,OBS),p.application_policy(POLICY))
+        cfg=app.stage_arguments(REV,APP,None,migrations=plan,policy=policy)
+        pins={'web':'c'*64,'infra':'d'*64};request={'prepared':pins,'migration_rehearsal_only':True}
+        binding={'schema':1,'release':REV,'prepared':pins,'migration_sha256':act.sha(act.canonical(plan)),'phase':'schema-only'}
+        hosted={'schema':1,'phase':'staged','identity':{'release':cfg,'request':request},'activation_authorized':False,'result':{'receipt_sha256':'1'*64,'plan_sha256':'2'*64,'tool_sha256':'3'*64}}
+        prior={'scope':{'run_id':'1'*64},'policy':POLICY,'bundle_sha256':b.sha(BUNDLE)}
+        result={'pins':pins,'tool_sha256':'9'*64}
+        with tempfile.TemporaryDirectory() as tmp,patch.object(staging,'preparation_request',return_value=(cfg,request)),patch.object(b,'remote_head',return_value=REV),patch.object(act,'routine_peer_local') as peer:
+            state=Path(tmp);target=state/(REV+'.schema-preparation.json')
+            b.atomic_receipt(state/(REV+'.hosted-rehearsal-stage.json'),hosted)
+            engine=Mock();dispatch=Mock(return_value=result);monitor=Mock()
+            p.apply_schema_only(Mock(),state,engine,M,observed,discover=lambda *_:(prior,BUNDLE),dispatch=dispatch,monitor=monitor)
+            self.assertEqual(dispatch.call_args.kwargs['schema_binding'],binding)
+            self.assertEqual(dispatch.call_args.kwargs['migrations'],plan)
+            peer.assert_called_once();monitor.assert_called_once()
+            self.assertEqual(json.loads(target.read_text())['phase'],'activation-intent')
 
     def test_post_schema_prepare_is_nonbindable_and_never_replays_migration(self):
         import application_update_activation as act

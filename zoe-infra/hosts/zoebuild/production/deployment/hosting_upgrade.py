@@ -787,15 +787,23 @@ def validate_static_stage_request(cfg,request,*,allow_rehearsal=False):
         import application_update as app
         need(allow_rehearsal is True,'HOSTED_STAGE_REHEARSAL_NOT_BINDABLE')
         plan=app.migration_plan(cfg.get('migration_plan'),cfg['release'])
-        need(plan['schema']==1 and plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
-             plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],
+        known={app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA,
+               app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA}
+        need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
+             plan['pending'][0]['sha256']==known[plan['pending'][0]['name']] and
+             ((plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables']) or
+              (not plan['added_columns'] and bool(plan['created_tables']))),
              'HOSTED_STAGE_REHEARSAL_MIGRATION_SCOPE')
     else:need(not cfg.get('migration_plan'),'HOSTED_STAGE_RELEASE_SCOPE')
     renewal=cfg.get('runtime_policy',{}).get('hosted_renewal',{})
     need(cfg['runtime_policy'].get('custom_domains') is True and renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade'),'HOSTED_STAGE_RETAINED_RENEWAL_REQUIRED')
     def pin(ref):return isinstance(ref,str) and re.fullmatch(r'ghcr[.]io/jhector1/zoeskoul-publish-pilot@sha256:[a-f0-9]{64}',ref)
     review=request['review'];db=cfg['runtime_policy'].get('database_rollout')
-    if db is not None:activation.database_rollout_policy(db);need(not rehearsal,'HOSTED_STAGE_DATABASE_NO_MIGRATION')
+    # A pure-additive migration rehearsal may carry a database-backed customer
+    # runtime (the infra renewal coordinator verifies, never mutates, its lease).
+    # The read-only rehearsal does not transition the hosted runtime; activation
+    # still requires retain_published_runtimes.
+    if db is not None:activation.database_rollout_policy(db)
     need(isinstance(review,dict) and set(review)=={'currentImage','currentRevision','projects','blockers','emptyExecutorScope','activationAuthorized'} and review['blockers']==(['DATABASE_LEASE_MAINTENANCE_REQUIRED'] if db else []) and review['emptyExecutorScope'] is False and review['activationAuthorized'] is False,'HOSTED_STAGE_REVIEW_SCOPE')
     need(pin(request['image']) and pin(review['currentImage']) and request['image']!=review['currentImage'] and re.fullmatch('[a-f0-9]{40}',review['currentRevision']) and review['currentRevision']!=cfg['release'],'HOSTED_STAGE_IMAGE_SCOPE')
     need(isinstance(request['prepared'],dict) and set(request['prepared'])=={'web','infra'} and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in (*request['prepared'].values(),request['preparation_sha256'],request['build_receipt_sha256'])),'HOSTED_STAGE_PREPARATION_PIN')

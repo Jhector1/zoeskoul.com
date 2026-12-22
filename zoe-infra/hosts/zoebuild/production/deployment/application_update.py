@@ -251,6 +251,14 @@ def validate_migration_inventories(plan,old,new):
 DOMAIN_REDIRECT_MIGRATION='20261220130000_zoebuild_domain_redirects'
 DOMAIN_REDIRECT_MIGRATION_SHA='a80e09f93e339d3d876b874f3070e9300f97c652886cb6816faa42d14195c7d5'
 
+# Routine additive migration: only creates brand-new tables; it never alters an
+# existing table, adds a column, or requires reader-compatibility review. The
+# created-table names are reviewed and pinned here, exactly like the domain
+# redirect's added column. No SQL parsing or unreviewed inference is performed.
+SUPPORT_SESSIONS_MIGRATION='20261221133000_zoebuild_admin_support_sessions'
+SUPPORT_SESSIONS_MIGRATION_SHA='28fe24855bef534231eb3424addb6daa29bf4f3a4245ff456fb11b2d9acf1957'
+SUPPORT_SESSIONS_CREATED_TABLES=['ZoeBuildSupportAudit','ZoeBuildSupportSession']
+
 
 def domain_redirect_column_sql():
     return """SELECT count(*) FROM pg_catalog.pg_attribute
@@ -282,6 +290,30 @@ def git_domain_redirect_migration_plan(root,before,candidate):
     subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
     return domain_redirect_migration_plan(before,candidate,git_migration_inventory(root,before),
                                           git_migration_inventory(root,candidate))
+
+
+def support_sessions_migration_plan(baseline_revision,revision,old,new):
+    """Review exactly the additive support-session tables; no existing-table change."""
+    need(isinstance(old,dict) and isinstance(new,dict) and
+         SUPPORT_SESSIONS_MIGRATION not in old and
+         new=={**old,SUPPORT_SESSIONS_MIGRATION:SUPPORT_SESSIONS_MIGRATION_SHA},
+         'SUPPORT_SESSIONS_MIGRATION_INVENTORY_SCOPE')
+    plan=migration_plan({
+        'schema':1,'baseline_revision':baseline_revision,'release':revision,
+        'baseline_inventory_sha256':sha(canonical(old)),
+        'candidate_inventory_sha256':sha(canonical(new)),
+        'pending':[{'name':SUPPORT_SESSIONS_MIGRATION,'sha256':SUPPORT_SESSIONS_MIGRATION_SHA}],
+        'added_columns':{},'created_tables':SUPPORT_SESSIONS_CREATED_TABLES,
+        'reference_tables':[],
+    },revision)
+    validate_migration_inventories(plan,old,new)
+    return plan
+
+
+def git_support_sessions_migration_plan(root,before,candidate):
+    subprocess.run(['git','merge-base','--is-ancestor',before,candidate],cwd=root,check=True)
+    return support_sessions_migration_plan(before,candidate,git_migration_inventory(root,before),
+                                           git_migration_inventory(root,candidate))
 
 
 def git_migration_inventory(root,revision):
@@ -340,8 +372,14 @@ def reviewed_hosting_plan(value):
 
 def post_schema_plan(value,revision):
     plan=migration_plan(value,revision)
-    need(plan['schema']==1 and plan['pending']==[{'name':DOMAIN_REDIRECT_MIGRATION,'sha256':DOMAIN_REDIRECT_MIGRATION_SHA}] and
-         plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'UPDATE_POST_SCHEMA_PLAN_SCOPE')
+    known={DOMAIN_REDIRECT_MIGRATION:DOMAIN_REDIRECT_MIGRATION_SHA,
+           SUPPORT_SESSIONS_MIGRATION:SUPPORT_SESSIONS_MIGRATION_SHA}
+    need(plan['schema']==1 and len(plan['pending'])==1 and plan['pending'][0]['name'] in known and
+         plan['pending'][0]['sha256']==known[plan['pending'][0]['name']],'UPDATE_POST_SCHEMA_PLAN_SCOPE')
+    if plan['added_columns']:
+        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],'UPDATE_POST_SCHEMA_PLAN_SCOPE')
+    else:
+        need(not plan['added_columns'] and bool(plan['created_tables']),'UPDATE_POST_SCHEMA_PLAN_SCOPE')
     return plan
 
 
@@ -364,7 +402,11 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
     if hosting is not None:
         need(app is not None and runner is None,'UPDATE_HOSTING_APPLICATION_ONLY');result['hosting_plan']=reviewed_hosting_plan(hosting)
     if policy and policy.get('coordinated_release'):
-        need(app is not None and runner is not None and migrations is None and post_schema is None and hosting is None,'UPDATE_COORDINATED_RELEASE_SCOPE')
+        # A coordinated release may also carry a post_schema plan when a
+        # pure-additive migration was already applied; coordinated_release
+        # already forbids redirect_transition, which is the only post_schema
+        # shape that would be incompatible here.
+        need(app is not None and runner is not None and migrations is None and hosting is None,'UPDATE_COORDINATED_RELEASE_SCOPE')
     if policy and policy.get('hosted_renewal'):
         # Combined upgrades may only retain the enrolled paired renewal and
         # ingress signer. Host preparation and binding must still prove both
@@ -375,7 +417,8 @@ def stage_arguments(revision,app,runner,migrations=None,policy=None,hosting=None
         need(app is not None and hosting is None and (runner is None or retained_combined),'UPDATE_OCCUPIED_RENEWAL_SCOPE')
     if post_schema is not None:
         renewal=(policy or {}).get('hosted_renewal',{})
-        need(renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade') and (activation.retained_ingress_ref(policy) is not None or policy.get('redirect_transition') and activation.ingress_ref(policy) is not None),'UPDATE_POST_SCHEMA_RETAINED_SCOPE')
+        ingress_replaced=(policy.get('redirect_transition') or policy.get('coordinated_release')) and activation.ingress_ref(policy) is not None
+        need(renewal.get('paired_domains') is True and not renewal.get('refresh_service') and not renewal.get('billing_acl_upgrade') and (activation.retained_ingress_ref(policy) is not None or ingress_replaced),'UPDATE_POST_SCHEMA_RETAINED_SCOPE')
     if policy and 'redirect_transition' in policy:
         need(post_schema is not None,'UPDATE_REDIRECT_REQUIRES_POST_SCHEMA')
     return result
@@ -501,8 +544,8 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
     binding=prepare_pins is not None
     staging_hosted=static_runtime is not None
     need(sum((preparing,binding,retiring,staging_hosted))<=1,'UPDATE_PREPARE_OR_BIND')
-    full_redirect=bool(post_schema and (policy or {}).get('redirect_transition') and (policy or {}).get('shared_web') and (policy or {}).get('ingress_signer_image'))
-    need(post_schema is None or not (binding or retiring or staging_hosted) or full_redirect and not retiring and (not binding or hosted_binding is not None),'UPDATE_POST_SCHEMA_NOT_BINDABLE')
+    post_schema_full=bool(post_schema and (policy or {}).get('shared_web') and (policy or {}).get('ingress_signer_image') and ((policy or {}).get('redirect_transition') or (policy or {}).get('coordinated_release')))
+    need(post_schema is None or not (binding or retiring or staging_hosted) or post_schema_full and not retiring and (not binding or hosted_binding is not None),'UPDATE_POST_SCHEMA_NOT_BINDABLE')
     if staging_hosted:
         import hosting_upgrade as upgrade
         upgrade.validate_static_stage_request(cfg,static_runtime,allow_rehearsal=True)
@@ -539,9 +582,9 @@ def stage_local(engine,m,revision,app,runner,stage_pins=None,prepare_pins=None,m
     with io.BytesIO() as b:
         with zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:
             renewal=(policy or {}).get('hosted_renewal')
-            if (hosting is not None or renewal is not None) and (preparing or binding or staging_hosted and full_redirect):
+            if (hosting is not None or renewal is not None) and (preparing or binding or staging_hosted and post_schema_full):
                 data=reviewed_hosting_bundle(HERE.parent,hosting,renewal);info=zipfile.ZipInfo('hosting.tar.gz',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
-            if renewal is not None and (preparing or binding or staging_hosted and full_redirect):
+            if renewal is not None and (preparing or binding or staging_hosted and post_schema_full):
                 import renewal_coordinator
                 data=renewal_coordinator.source_profile();need(sha(data)==renewal['compose_sha256'],'UPDATE_RENEWAL_COMPOSE_PIN');info=zipfile.ZipInfo('renewal-compose.yml',date_time=(1980,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;z.writestr(info,data)
             if (preparing or binding or staging_hosted) and (policy or {}).get('redirect_transition'):
@@ -865,6 +908,8 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
     # Explicit read-only snapshot, bounded statement/lock time, no DDL or writes.
     pending=(cfg or {}).get('hosting_plan',{}).get('pendingPublications')
     retain=cfg is not None and not cfg.get('hosting_plan')
+    # Retain committed selections and subtract only proved passive publication
+    # intents in the same read-only snapshot.
     workload_sql=act.pending_workload_sql(co.WORKLOAD_SQL) if pending else act.retained_workload_sql(co.WORKLOAD_SQL) if retain else co.WORKLOAD_SQL
     if cfg is not None:workload_sql=act.fly_workload_sql(workload_sql)
     # PostgreSQL json_agg(composite) can insert literal newlines between rows.
@@ -901,7 +946,8 @@ def prepare_web(c,a,co,new,selected,configs,plans,cfg=None):
         commercial=co.engine.catalog.release_check_environment(configs[co.WEB],configs[co.WORKER],rows,new['LIVE_CATALOG_REVISION'])
         policy=(cfg or {}).get('runtime_policy')
         c.worker_check(*configs[co.WORKER],commercial_env=commercial,**({'runtime_policy':policy} if policy else {}));del commercial
-    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':act.retained_aware_idle(adjusted,proof) if retain else act.pending_aware_idle(adjusted,pending),'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
+    idle_sample=act.retained_aware_idle(adjusted,proof,sample['passive_pending']) if retain else act.pending_aware_idle(adjusted,pending)
+    return {'platform_system_id':new['PLATFORM_SYSTEM_ID'],'migration_manifest_sha256':sha(a.canonical(expected)),'ledger':ledger,'workloads_sample':counts,'idle_sample':idle_sample,'receiver_source_parity':True,'candidate_worker_release_check':'passed' if selected else 'not-selected',**extra}
 
 
 def ingress_evidence(a,c,configs,baseline):
@@ -1514,17 +1560,24 @@ def prepare_selftest():
         # Ordinary platform updates pin the exact committed selection instead
         # of interpreting an active published app as a running deployment.
         identity={'operationId':'operation-fixture','deploymentId':'deployment-fixture','fence':'1','sourceVersion':2,'artifactHash':'a'*64,'objectSha256':'b'*64,'activatedAt':'2026-12-15T05:00:00.000000+00:00','hostname':'fixture.sites.zoebuild.test'}
-        retained={'workloads':dict(counts,active_hosted_selections=1),'retained':[{'project_id':'project-fixture','identity':identity,'fingerprint':'e'*64}]}
+        retained={'workloads':dict(counts,active_hosted_selections=1),'retained':[{'project_id':'project-fixture','identity':identity,'fingerprint':'e'*64}],'passive_pending':0}
         query.return_value=result(values=retained)
         out=prepare_web(c,a,co,new,False,{},[],{});assert out['idle_sample'] is True and out['retained_publications']=={'project-fixture':{'identity':identity,'sha256':'e'*64}}
         assert 'BuildHostedActivation' in query.call_args.args[0][-1] and 'BuildCustomDomain' in query.call_args.args[0][-1]
         # Regression: two committed hosted selections, with multiline JSON.
         second_identity=dict(identity,operationId='operation-second',deploymentId='deployment-second')
-        multi={'workloads':dict(counts,active_hosted_selections=2),'retained':[retained['retained'][0],{'project_id':'project-second','identity':second_identity,'fingerprint':'f'*64}]}
+        multi={'workloads':dict(counts,active_hosted_selections=2),'retained':[retained['retained'][0],{'project_id':'project-second','identity':second_identity,'fingerprint':'f'*64}],'passive_pending':0}
         query.return_value=result(values=multi);out=prepare_web(c,a,co,new,False,{},[],{})
         assert out['idle_sample'] is True and len(out['retained_publications'])==2 and out['retained_publications']['project-second']['identity']==second_identity
         query.return_value=result(values=dict(multi,workloads=dict(counts,active_hosted_selections=1)));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
         query.return_value=result(values=dict(retained,retained=[]));reject(lambda:prepare_web(c,a,co,new,False,{},[],{}))
+        # A failed publication does not gate replacement once passive evidence
+        # has been observed. Unknown publication states remain busy.
+        busy={'workloads':dict(counts,active_hosted_selections=1,pending_publications=1),'retained':retained['retained'],'passive_pending':0}
+        query.return_value=result(values=busy);out=prepare_web(c,a,co,new,False,{},[],{})
+        assert out['idle_sample'] is False
+        query.return_value=result(values=dict(busy,passive_pending=1));out=prepare_web(c,a,co,new,False,{},[],{})
+        assert out['idle_sample'] is True and out['workloads_sample']['pending_publications']==1
         # New Web preparation binds a reviewed dormant operation using the
         # same atomic snapshot as the migration ledger and all other counts.
         reviewed={'project-fixture':'operation-fixture'}

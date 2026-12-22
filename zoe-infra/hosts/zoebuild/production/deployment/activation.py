@@ -373,7 +373,11 @@ def runtime_policy(value):
     if 'coordinated_release' in value:
         need(value['coordinated_release'] is True and 'shared_web' in value and 'ingress_signer_image' in value and 'redirect_transition' not in value and value.get('custom_domains') is True and renewal_handoff_settings(value) is not None and value['hosted_renewal'].get('paired_domains') is True and not value['hosted_renewal'].get('refresh_service') and not value['hosted_renewal'].get('billing_acl_upgrade'),'COORDINATED_RELEASE_POLICY')
     if 'database_rollout' in value:
-        need(value.get('coordinated_release') is True and not value.get('redirect_transition'),'DATABASE_ROLLOUT_COORDINATED_SCOPE')
+        # The reviewed database-rollout proof is a read-only coverage baseline.
+        # It is also carried by an app-only migration rehearsal so the infra
+        # renewal coordinator can verify (not deny) a retained DB customer
+        # runtime. Activation still requires retain_published_runtimes.
+        need(not value.get('redirect_transition'),'DATABASE_ROLLOUT_COORDINATED_SCOPE')
     if 'retain_published_runtimes' in value:
         need(value['retain_published_runtimes'] is True and 'database_rollout' in value and 'rpc_transport_transition' not in value,'RETAIN_PUBLISHED_RUNTIMES_SCOPE')
     if 'rpc_transport_transition' in value:

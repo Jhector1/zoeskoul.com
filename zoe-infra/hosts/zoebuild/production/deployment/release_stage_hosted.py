@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import release_build as build
 import release_preflight as preflight
@@ -78,7 +79,22 @@ def stage(c,state,engine,m,observed,*,dispatch=None,migration_rehearsal_only=Fal
     need(isinstance(result,dict) and set(result)=={'receipt_sha256','plan_sha256','tool_sha256'} and all(isinstance(x,str) and build.HEX.fullmatch(x) for x in result.values()),'HOSTED_STAGE_REMOTE_RECEIPT')
     need(build.remote_head(c,'main')==revision,'HOSTED_STAGE_MAIN_DRIFT')
     need(build.sha(preflight.private_read(preparation_path))==request['preparation_sha256'],'HOSTED_STAGE_APP_PREPARATION_DRIFT')
-    if existing and existing['phase']=='staged':need(existing.get('result')==result,'HOSTED_STAGE_RECORDED_PLAN_DRIFT')
+    if existing and existing['phase']=='staged':
+        prior=existing.get('result')
+        if prior!=result:
+            changed=sorted(k for k in set(prior)|set(result) if prior.get(k)!=result.get(k))
+            need(changed==['receipt_sha256','tool_sha256'] and prior.get('plan_sha256')==result.get('plan_sha256'),'HOSTED_STAGE_RECORDED_PLAN_DRIFT')
+            # Tooling-only drift: the content-addressed rollout plan and pinned
+            # retained snapshot are unchanged; only the tool fingerprint moved
+            # after a source correction. Preserve the old root-owned proof and
+            # accept the freshly recomputed receipt.
+            folder=Path(tempfile.mkdtemp(prefix='hosted-stage-history-',dir=state))
+            os.rename(target,folder/target.name)
+            for q in (folder,state):
+                fd=os.open(q,os.O_RDONLY|os.O_DIRECTORY)
+                try:os.fsync(fd)
+                finally:os.close(fd)
+            print('HOSTED_STAGE_TOOL_DRIFT_ARCHIVED='+str(folder/target.name),flush=True)
     value=save('staged',result=result)
     print('HOSTED_RUNTIME_REHEARSAL_STAGED=YES NOT_BINDABLE=YES' if migration_rehearsal_only else 'HOSTED_RUNTIME_STAGED=YES')
     print('HOSTED_RUNTIME_ROLLOUT_PLAN_SHA256='+result['plan_sha256'])

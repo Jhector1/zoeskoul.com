@@ -338,6 +338,11 @@ def pending_pins(base, role, host, images, live, routines, extra, *, provenance=
             for i in ids:provenance.setdefault(i,set()).add(source)
 
     pin(extra,'explicit-release')
+    # Images owned by a completed (terminal) routine that a different accepted
+    # pair has proved superseded are retired everywhere, not just from that
+    # routine's renewal handoff: a matching-baseline staging/prepared receipt
+    # must not re-pin a candidate the accepted pair already displaced.
+    retired_owned=set(retired_owned)
     # A routine must match every selected service's original container and
     # image. A partial match cannot authorize preparation or activation.
     def matches_baseline(doc):
@@ -356,10 +361,9 @@ def pending_pins(base, role, host, images, live, routines, extra, *, provenance=
             require(HEX.fullmatch(path.stem) and digest(doc)==path.stem and doc['role']==role
                     and doc['host']==host and doc['activation_authorized'] is False,'RETENTION_RECEIPT_SCOPE')
             if matches_baseline(doc):
-                pin(doc,stage_source(path))
+                pin(sorted(reference_ids(doc,images)-retired_owned),stage_source(path))
 
     accepted=set(accepted_runs)
-    retired_owned=set(retired_owned)
     for rid,doc,j in routines:
         if j is not None:
             # Historical terminal routine evidence may include images from a
@@ -806,6 +810,12 @@ def execution_selftest():
         pending=dict(svc,old_container_id=live[name]['Id'],old_image_id=ids[0],candidate_image_id=ids[3],candidate_image=repo+'@'+ids[3])
         stage=dict(d,services=[pending]);put(base/'update-staging'/(digest(stage)+'.json'),stage)
         assert ids[3] in pending_pins(base,'web','host',rows,live,routines,{})
+        # A matching-baseline staged receipt must not re-pin a candidate image
+        # the accepted pair has proved superseded, while its live baseline and
+        # rollback images remain protected.
+        assert ids[3] not in pending_pins(base,'web','host',rows,live,routines,{},accepted_runs=['e'*64],retired_owned={ids[3]})
+        assert ids[0] in pending_pins(base,'web','host',rows,live,routines,{},accepted_runs=['e'*64],retired_owned={ids[3]})
+        assert ids[1] in pending_pins(base,'web','host',rows,live,routines,{},accepted_runs=['e'*64],retired_owned={ids[3]})
         assert ids[1] in pending_pins(base,'web','host',rows,live,routines,{'manifest':repo+'@'+ids[1]})
         # A superseded multi-service stage cannot become active again merely
         # because one of its original services still exists.

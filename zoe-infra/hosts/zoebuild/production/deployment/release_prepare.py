@@ -83,6 +83,22 @@ def application_policy(prior):
     return p
 
 
+def rehearsal_runtime_policy(prior_policy,observed):
+    """Reconstruct the migration-rehearsal runtime policy from the live prior.
+
+    A pure-additive migration rehearsal may carry a database-backed customer
+    application, so the reviewed database_rollout proof is attached to the
+    runtime policy. Every consumer of the rehearsal receipt must reconstruct
+    this identical policy or the schema apply reports a false drift.
+    """
+    import activation as a
+    policy=application_policy(prior_policy)
+    db_proof=observed.get('hosting_resources',{}).get('databaseRenewalCompatibility')
+    if db_proof is not None:
+        policy['database_rollout']=a.database_rollout_policy(db_proof)
+    return policy
+
+
 def validate_observation(observed):
     # The retained-policy route must never activate an app which introduces a
     # new signed grant protocol without a coordinated migration/service/gateway.
@@ -99,24 +115,53 @@ def validate_observation(observed):
 
 
 def validate_migration_rehearsal_observation(observed):
-    """Only the reviewed five-image redirect release; never a binding receipt."""
+    """Only the reviewed five-image migration release; never a binding receipt.
+
+    A column-adding migration (the domain redirect) requires the separate
+    renewal-contract and redirect-coordination transition and is only valid
+    when no database-backed customer runtime is present. A pure additive
+    migration (created tables only) has no reader-compatibility or redirect
+    concern and may carry a database-backed customer application.
+    """
     import application_update as app
     need(observed['phase']=='observed' and observed['activation_authorized'] is False and
          set(observed['images'])=={'app_image','signer_image','web_image','runner_image','hosted_runtime_image'},
          'RELEASE_MIGRATION_REHEARSAL_SCOPE')
-    need(observed['source_migration_delta']=={'added':[app.DOMAIN_REDIRECT_MIGRATION],'removed':[],'modified':[]},
+    delta=observed['source_migration_delta']
+    need(not delta['removed'] and not delta['modified'] and len(delta['added'])==1,
          'RELEASE_MIGRATION_REHEARSAL_DELTA')
+    added=delta['added'][0]
+    known={app.DOMAIN_REDIRECT_MIGRATION:app.DOMAIN_REDIRECT_MIGRATION_SHA,
+           app.SUPPORT_SESSIONS_MIGRATION:app.SUPPORT_SESSIONS_MIGRATION_SHA}
+    need(added in known,'RELEASE_MIGRATION_REHEARSAL_DELTA')
     plan=app.migration_plan(observed['reviewed_source_migration_plan'],observed['revision'])
     need(plan['schema']==1 and plan['baseline_revision']==observed['web_baseline']['revision'] and
-         plan['pending']==[{'name':app.DOMAIN_REDIRECT_MIGRATION,'sha256':app.DOMAIN_REDIRECT_MIGRATION_SHA}] and
-         plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],
+         plan['pending']==[{'name':added,'sha256':known[added]}],
          'RELEASE_MIGRATION_REHEARSAL_PLAN')
+    column_add=bool(plan['added_columns'])
+    if column_add:
+        need(plan['added_columns']=={'BuildProject':['domainRedirects']} and not plan['created_tables'],
+             'RELEASE_MIGRATION_REHEARSAL_PLAN')
+    else:
+        need(not plan['added_columns'] and bool(plan['created_tables']),
+             'RELEASE_MIGRATION_REHEARSAL_PLAN')
     h=observed['hosting_rollout']
-    need(h['activationAuthorized'] is False and not h['blockers'] and not h['emptyExecutorScope'] and
+    need(h['activationAuthorized'] is False and not h['emptyExecutorScope'] and
          h['currentImage']!=observed['images']['hosted_runtime_image'],'RELEASE_MIGRATION_REHEARSAL_HOSTED_SCOPE')
-    need(set(observed['activation_blockers'])=={'CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED',
-        'DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED','HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED',
-        'PLATFORM_MIGRATION_REVIEW_REQUIRED'},'RELEASE_MIGRATION_REHEARSAL_BLOCKERS')
+    if column_add:
+        need(not h['blockers'],'RELEASE_MIGRATION_REHEARSAL_HOSTED_SCOPE')
+        expected={'CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED',
+                  'DOMAIN_REDIRECT_COORDINATOR_TRANSITION_REQUIRED',
+                  'HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED',
+                  'PLATFORM_MIGRATION_REVIEW_REQUIRED'}
+    else:
+        need(h['blockers'] in ([],['DATABASE_LEASE_MAINTENANCE_REQUIRED']),'RELEASE_MIGRATION_REHEARSAL_HOSTED_SCOPE')
+        expected={'CANONICAL_LIVE_PREPARATION_AND_BIND_REQUIRED',
+                  'HOSTED_RUNTIME_COORDINATOR_TRANSITION_REQUIRED',
+                  'PLATFORM_MIGRATION_REVIEW_REQUIRED'}
+        if h['blockers']:
+            expected.add('DATABASE_LEASE_MAINTENANCE_REQUIRED')
+    need(set(observed['activation_blockers'])==expected,'RELEASE_MIGRATION_REHEARSAL_BLOCKERS')
     return plan
 
 
@@ -144,7 +189,12 @@ def prepare(c,state,engine,m,observed,*,discover=discover_policy,stage=None,migr
         migration=None
     if stage is None:stage=app.stage_local
     prior,bundle=discover(engine,m,observed['web_baseline'])
-    policy=application_policy(prior['policy'])
+    # A migration rehearsal is part of a coordinated release that may carry a
+    # database-backed customer application. The infra renewal coordinator's
+    # retained-platform snapshot is database-aware only when the reviewed
+    # database_rollout proof is present; without it the legacy snapshot denies
+    # the DB runtime (HOSTING_RETAINED_DATABASE_LEASE_MAINTENANCE_REQUIRED).
+    policy=rehearsal_runtime_policy(prior['policy'],observed) if migration_rehearsal_only else application_policy(prior['policy'])
     need(build.sha(renewal.source_profile())==policy['hosted_renewal']['compose_sha256'],'RELEASE_PREPARE_RENEWAL_COMPOSE_DRIFT')
     revision=observed['revision'];image=observed['images']['app_image']
     cfg=app.stage_arguments(revision,image,None,migrations=migration,policy=policy)
@@ -268,21 +318,29 @@ def apply_schema_only(c,state,engine,m,observed,*,discover=discover_policy,dispa
     if dispatch is None:dispatch=app.stage_local
     cfg,request=staging.preparation_request(m,state,observed,migration_rehearsal_only=True)
     revision=cfg['release'];pins=request['prepared'];target=state/(revision+'.schema-preparation.json')
-    need(not target.exists(),'RELEASE_SCHEMA_ALREADY_REQUESTED_USE_STATUS_OR_WAIT')
-    # The rehearsal, staged hosted image and exact renewal contract must all
-    # refer to the same prepared baseline; none of them authorizes activation.
-    contract=json.loads(preflight.private_read(state/(revision+'.renewal-redirect-contract.json')))
-    result=contract['result']
-    need(contract['schema']==1 and contract['activation_authorized'] is False and contract['request']==request and
-         result['release']==revision and result['prepared']==pins['web'] and result['candidate_image']==cfg['app'] and
-         result['added_columns']=={'BuildProject':['domainRedirects']} and result['production_mutated'] is False and
-         all(build.HEX.fullmatch(result[k]) for k in ('before_sha256','after_sha256')) and result['before_sha256']!=result['after_sha256'],
-         'RELEASE_SCHEMA_RENEWAL_CONTRACT_REQUIRED')
+    # An interrupted schema apply (before schema-prepared) is safe to re-run:
+    # the coordinator is re-bound to the current source and the approve+submit
+    # is re-dispatched. A completed schema apply is never re-requested here.
+    if target.exists():
+        prior=json.loads(preflight.private_read(target))
+        need(prior.get('schema')==1 and prior.get('phase') in ('bind-intent','bound','activation-intent'),'RELEASE_SCHEMA_ALREADY_REQUESTED_USE_STATUS_OR_WAIT')
+    # The rehearsal and staged hosted image must refer to the same prepared
+    # baseline; none of them authorizes activation. Only a column-adding
+    # migration requires the reader-compatibility renewal contract; a pure
+    # additive migration changes no existing table.
+    if cfg['migration_plan'].get('added_columns'):
+        contract=json.loads(preflight.private_read(state/(revision+'.renewal-redirect-contract.json')))
+        result=contract['result']
+        need(contract['schema']==1 and contract['activation_authorized'] is False and contract['request']==request and
+             result['release']==revision and result['prepared']==pins['web'] and result['candidate_image']==cfg['app'] and
+             result['added_columns']=={'BuildProject':['domainRedirects']} and result['production_mutated'] is False and
+             all(build.HEX.fullmatch(result[k]) for k in ('before_sha256','after_sha256')) and result['before_sha256']!=result['after_sha256'],
+             'RELEASE_SCHEMA_RENEWAL_CONTRACT_REQUIRED')
     hosted=json.loads(preflight.private_read(state/(revision+'.hosted-rehearsal-stage.json')))
     need(hosted['schema']==1 and hosted['phase']=='staged' and hosted['activation_authorized'] is False and hosted['identity']=={'release':cfg,'request':request} and
          set(hosted['result'])=={'receipt_sha256','plan_sha256','tool_sha256'} and all(build.HEX.fullmatch(x) for x in hosted['result'].values()),'RELEASE_SCHEMA_HOSTED_REHEARSAL_REQUIRED')
     prior,bundle=discover(engine,m,observed['web_baseline'])
-    need(application_policy(prior['policy'])==cfg['runtime_policy'] and build.sha(bundle)==cfg['runtime_policy']['hosted_renewal']['bundle_sha256'],'RELEASE_SCHEMA_POLICY_DRIFT')
+    need(rehearsal_runtime_policy(prior['policy'],observed)==cfg['runtime_policy'] and build.sha(bundle)==cfg['runtime_policy']['hosted_renewal']['bundle_sha256'],'RELEASE_SCHEMA_POLICY_DRIFT')
     binding={'schema':1,'release':revision,'prepared':pins,'migration_sha256':act.sha(act.canonical(cfg['migration_plan'])),'phase':'schema-only'}
     act.routine_schema_binding_value(cfg,pins,binding)
     identity={'release':cfg,'binding':binding,'manifest_sha256':act.sha(act.canonical(m)),'source_sha256':coordinator.source_pin()}
