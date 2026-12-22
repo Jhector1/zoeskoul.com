@@ -17,7 +17,7 @@ beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("OPENAI_API_KEY","fixture");vi.stu
 afterEach(()=>vi.unstubAllEnvs());
 describe("canonical credit media admission",()=>{
   it("admits arbitrary eligible free owners without operator identities",async()=>{
-    for(const id of ["owner_a","owner_b"])expect(await authorizeLocalCreditMediaStart(actor(id),"image")).toBe("free_generation");
+    for(const id of ["owner_a","owner_b"])expect(await authorizeLocalCreditMediaStart(actor(id),"image")).toEqual({fundingScope:"free_generation"});
     expect(f.resolve).toHaveBeenCalledWith(expect.objectContaining({plan:"free",feature:"image"}));
   });
   it("checks the provider and delegates to the real private ownership boundary",async()=>{
@@ -34,10 +34,19 @@ describe("canonical credit media admission",()=>{
     f.resolve.mockReturnValue(false);await expect(authorizeLocalCreditMediaStart(actor("free"),"video")).rejects.toThrow("BUILDER_V1_FEATURE_NOT_INCLUDED");
   });
   it("requires verified paid funding and never falls back to Free on loss",async()=>{
-    const paid=actor("paid",["build_ai_edit"]);f.paid.mockResolvedValue({packageKey:"studio"});expect(await authorizeLocalCreditMediaStart(paid,"image")).toBeUndefined();
+    const paid=actor("paid",["build_ai_edit"]);f.paid.mockResolvedValue({packageKey:"studio"});expect(await authorizeLocalCreditMediaStart(paid,"image")).toEqual({});
     expect(f.resolve).toHaveBeenCalledWith(expect.objectContaining({plan:"studio",feature:"image"}));
     f.access.mockReturnValueOnce({canEditWithAi:false});await expect(authorizeLocalCreditMediaStart(paid,"image")).rejects.toThrow("BUILDER_V1_FEATURE_NOT_INCLUDED");
     f.paid.mockResolvedValue(null);await expect(authorizeLocalCreditMediaStart(paid,"image")).rejects.toThrow("BUILDER_V1_FEATURE_NOT_INCLUDED");expect(f.month).not.toHaveBeenCalled();
+  });
+  it("routes administrator support without customer plan or credit entitlement",async()=>{
+    const a=actor("customer");a.access.supportActor={userId:"admin-1",reason:"admin support reason",sessionHash:"ab".repeat(32),targetId:"customer"};
+    expect(await authorizeLocalCreditMediaStart(a,"image")).toEqual({fundingScope:"admin_support",adminSupportByUserId:"admin-1"});
+    expect(f.paid).not.toHaveBeenCalled();expect(f.month).not.toHaveBeenCalled();expect(f.resolve).not.toHaveBeenCalled();
+  });
+  it("rejects administrator support targeting a different customer",async()=>{
+    const a=actor("customer");a.access.supportActor={userId:"admin-1",reason:"admin support reason",sessionHash:"ab".repeat(32),targetId:"other"};
+    await expect(authorizeLocalCreditMediaStart(a,"image")).rejects.toThrow("BUILD_FORBIDDEN");
   });
   it("requires reviewed price before funding lookup",async()=>{f.price.mockReturnValue(false);await expect(authorizeLocalCreditMediaStart(actor("owner"),"image")).rejects.toThrow("MEDIA_BILLING_PRICE_NOT_REVIEWED");expect(f.paid).not.toHaveBeenCalled();});
   it("checks provider readiness on every deployment host",()=>{

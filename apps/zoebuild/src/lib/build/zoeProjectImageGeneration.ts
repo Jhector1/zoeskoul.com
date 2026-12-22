@@ -21,7 +21,7 @@ export async function generateZoeProjectImage(req:Request,projectId:string,readI
     const authorized=await authorizeLocalCreditMedia(req,projectId,"image");
     const {scope,bound,userId}=authorized;
     if(agent&&agent.userId!==userId)throw new MediaGenerationError("BUILD_FORBIDDEN",403);
-    const fundingScope=await authorizeLocalCreditMediaStart(authorized,"image");
+    const {fundingScope,adminSupportByUserId}=await authorizeLocalCreditMediaStart(authorized,"image");
     const input=parseMediaGenerationInput(await readInput());
     const provider=createZoeOpenAiImageProvider({apiKey:process.env.OPENAI_API_KEY!,model:ZOE_OPENAI_IMAGE_MODEL});
     const store=createZoeBuildPrivateR2ObjectStore();
@@ -39,7 +39,7 @@ export async function generateZoeProjectImage(req:Request,projectId:string,readI
       }
       reference={mimeType:mime,bytes:image.bytes};
     }
-    const port=createCreditMeteredImageJobPort({...scope,modelId:provider.model,request:input,fundingScope});
+    const port=createCreditMeteredImageJobPort({...scope,modelId:provider.model,request:input,fundingScope,...(adminSupportByUserId?{adminSupportByUserId}:{})});
     const job=await runMediaImageGeneration({...port,
       claim:async()=>{await agent?.checkExecution();return port.claim();},
       generate:async()=>{

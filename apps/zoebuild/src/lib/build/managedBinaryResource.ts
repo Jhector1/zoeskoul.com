@@ -25,11 +25,11 @@ export class ManagedBinaryCapacityRequired extends Error {
  * unique account key. Existing retained intents are conservatively counted,
  * including unresolved pending objects. Do not infer absence from a failed PUT.
  * All subsequent writers must use this resource lock; never reset usage on save. */
-export async function reserveManagedBinaryUpload(tx: Prisma.TransactionClient, input: {ownerId:string;assetId:string;byteLength:number}) {
+export async function reserveManagedBinaryUpload(tx: Prisma.TransactionClient, input: {ownerId:string;assetId:string;byteLength:number;admitBeyondCapacity?:boolean}) {
   const scope = {userId:input.ownerId, resource:MANAGED_BINARY_RESOURCE};
   if (!Number.isSafeInteger(input.byteLength) || input.byteLength <= 0) throw Error("MANAGED_BINARY_BYTES_INVALID");
   await ensureManagedBinaryResourceAccount(tx,input.ownerId);
-  const result = await reservePlatformResourceInTransaction(tx,{...scope,operationKey:input.assetId,maximumUnits:BigInt(input.byteLength)});
+  const result = await reservePlatformResourceInTransaction(tx,{...scope,operationKey:input.assetId,maximumUnits:BigInt(input.byteLength),...(input.admitBeyondCapacity===true?{admitBeyondCapacity:true as const}:{})});
   if (result.kind === "capacity_required") throw new ManagedBinaryCapacityRequired(result.shortfall,result.capacity);
   if (result.kind !== "reserved") throw Error("MANAGED_BINARY_RESERVATION_CONFLICT");
 }

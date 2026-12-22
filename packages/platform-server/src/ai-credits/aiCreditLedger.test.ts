@@ -205,6 +205,37 @@ describe("atomic AI credit ledger service", () => {
       .toMatchObject({created:false,settledUnits:"250000"});
     expect(inspect().caseEvents.size).toBe(1);
   });
+  it("reserves and settles administrator support without debiting the customer wallet", async () => {
+    const {client,inspect}=memoryClient();
+    const key="zb:admin-support:"+"a".repeat(64);
+    // No lots granted — administrator support must never require customer balance.
+    const reserved=await reserveAiCredits({client,userId:"user-1",idempotencyKey:key,
+      maximumUnits:"500000",pricingVersionId:"verified-price-1",conversion,now,
+      fundingScope:"admin_support",adminSupportByUserId:"admin-1"});
+    expect(reserved).toMatchObject({status:"reserved",created:true});
+    const reservation=[...inspect().reservations.values()][0]!;
+    expect(reservation).toMatchObject({userId:"user-1",adminSupportByUserId:"admin-1",maximumUnits:500000n});
+    expect(inspect().allocations.size).toBe(0);
+    expect(inspect().lots.size).toBe(0);
+    const settled=await client.$transaction(tx=>settleAiCreditsInTransaction(tx,{
+      userId:"user-1",idempotencyKey:key,now,
+      pricedUsage:{pricingVersionId:"verified-price-1",costUsdNano:"2500000"},
+    }));
+    expect(settled).toMatchObject({created:true,settledUnits:"250000"});
+    expect([...inspect().reservations.values()][0]).toMatchObject({
+      status:"settled",settledUnits:250000n,actualCostUsdNano:"2500000",adminSupportByUserId:"admin-1",
+    });
+    // The customer wallet holds no lots and is never debited by the support op.
+    expect(inspect().allocations.size).toBe(0);
+    expect(inspect().lots.size).toBe(0);
+  });
+  it("rejects administrator support without a distinct acting administrator", async () => {
+    const {client}=memoryClient();
+    await expect(reserveAiCredits({client,userId:"user-1",idempotencyKey:"zb:admin-support:"+"b".repeat(64),
+      maximumUnits:"500000",pricingVersionId:"verified-price-1",conversion,now,
+      fundingScope:"admin_support",adminSupportByUserId:"user-1"}))
+      .rejects.toThrow("RESERVATION_ADMIN_SUPPORT_INVALID");
+  });
   it("refuses recovery for a missing or incomplete original receipt", async () => {
     const {client,inspect}=memoryClient();
     await grant(client,"purchased","payment:missing","1000000",null);

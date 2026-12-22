@@ -303,7 +303,7 @@ export async function reservePlatformResource(client: PrismaClient, input: Opera
  * locks. Never perform external storage/provider I/O within this transaction.
  * The caller must create an intent only for a new reservation, and throw if
  * that intent cannot be created so the reservation is rolled back as well. */
-export async function reservePlatformResourceInTransaction(tx: Tx, input: Operation & { maximumUnits: bigint }) {
+export async function reservePlatformResourceInTransaction(tx: Tx, input: Operation & { maximumUnits: bigint; admitBeyondCapacity?: boolean }) {
   const key = operation(input);
   const maximumUnits = units(input.maximumUnits, true);
   const account = await lockPlatformResourceAccount(tx, key);
@@ -312,11 +312,18 @@ export async function reservePlatformResourceInTransaction(tx: Tx, input: Operat
     if (prior.maximumUnits !== maximumUnits) throw Error("RESOURCE_OPERATION_CONFLICT");
     return { kind: "existing" as const, state: prior.state };
   }
-  const capacity = await retainedAdmissionCapacity(tx,key,await capacityForAccount(tx, key, account));
-  const decision = evaluateResourceGrowth(capacity, maximumUnits);
-  if (decision.capacity.committed + maximumUnits > MAX && decision.allowed) throw Error("RESOURCE_ACCOUNTING_RANGE_EXCEEDED");
-  if (!decision.allowed)
-    return { kind: "capacity_required" as const, shortfall: decision.shortfall.toString(), capacity: projectResourceCapacity(capacity) };
+  // Authorized administrator support admission may exceed the customer's plan
+  // allowance, but never the physical accounting range. Only a trusted,
+  // server-side caller that has already verified the administrator role may set
+  // this flag; it records the same durable reservation so retained bytes and
+  // reconciliation still count the actual stored data.
+  if (input.admitBeyondCapacity !== true) {
+    const capacity = await retainedAdmissionCapacity(tx,key,await capacityForAccount(tx, key, account));
+    const decision = evaluateResourceGrowth(capacity, maximumUnits);
+    if (decision.capacity.committed + maximumUnits > MAX && decision.allowed) throw Error("RESOURCE_ACCOUNTING_RANGE_EXCEEDED");
+    if (!decision.allowed)
+      return { kind: "capacity_required" as const, shortfall: decision.shortfall.toString(), capacity: projectResourceCapacity(capacity) };
+  }
   await tx.platformResourceReservation.create({ data: { ...key, maximumUnits } });
   return { kind: "reserved" as const, state: "reserved" as const };
 }
@@ -389,10 +396,10 @@ function mediaOriginalOperation(input:{ownerId:string;jobId:string}) {
  * reject a concurrent snapshot rather than admitting a stale reservation;
  * never retry a provider dispatch on that error. No external provider or R2
  * I/O under database locks. */
-export async function reserveMeteredMediaOriginalInTransaction(tx:Tx,input:{ownerId:string;jobId:string}) {
+export async function reserveMeteredMediaOriginalInTransaction(tx:Tx,input:{ownerId:string;jobId:string;admitBeyondCapacity?:boolean}) {
   const operation=mediaOriginalOperation(input);
   await ensureManagedBinaryResourceAccount(tx,input.ownerId);
-  return reservePlatformResourceInTransaction(tx,{...operation,maximumUnits:METERED_MEDIA_ORIGINAL_MAX_BYTES});
+  return reservePlatformResourceInTransaction(tx,{...operation,maximumUnits:METERED_MEDIA_ORIGINAL_MAX_BYTES,...(input.admitBeyondCapacity===true?{admitBeyondCapacity:true as const}:{})});
 }
 /** A replay is never a new dispatch. Require its original resource hold rather
  * than silently creating one after the provider may have charged. */

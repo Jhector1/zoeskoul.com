@@ -56,6 +56,28 @@ migration application remain unverified.
 
 No new VPS or separate rootless Docker worker is introduced by this patch.
 
+## Admin workspace support sessions (permanent production gate)
+
+Administrator workspace support is permanently enabled in production with
+`ZOEBUILD_ADMIN_SUPPORT_ENABLED=1` in the existing Web `.env`. Keep this flag at
+`1`; it survives ordinary deploy, rollback, `docker compose` recreate and
+reconcile because it is read from the operator-provisioned env file, never from
+a deployment-generated artifact. It is a Web-side gate only: the ZoeBuild app
+does not read it. Actual session entry still requires the administrator's user
+ID in the comma-separated `ZOEBUILD_SUPPORT_ADMIN_IDS` allowlist on the ZoeBuild
+app (`zoe-infra/hosts/web/.env.zoebuild.app`); an empty allowlist means no
+administrator can enter, even with the Web gate on.
+
+Support sessions default to **120 minutes** and administrators may extend an
+active session by another 120 minutes repeatedly. The duration and extension are
+server-owned values read from the versioned `builder_operational` platform
+capability policy (`PlatformCapabilityPolicyRevision`/`Head`), not from client
+input or a mutable setting. Absence of a published revision falls back to the
+built-in 120-minute defaults. Every exchange, read, extension and revocation is
+audited to `ZoeBuildSupportAudit`, and each extension revalidates the
+administrator role and the still-active session server-side. No credential or
+allowlist is committed; populate these values through the existing operator
+procedure.
 
 ## Native editor release selection and Admin flag monitoring
 

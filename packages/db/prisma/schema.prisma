@@ -2796,6 +2796,10 @@ model AiCreditReservation {
   markupNumerator      BigInt
   markupDenominator    BigInt
   actualCostUsdNano    String?                         @db.VarChar(80)
+  // Administrator support operations are never debited to a customer wallet;
+  // the acting administrator is recorded here and the reservation carries zero
+  // allocations. This is the separate provider-cost record for support ops.
+  adminSupportByUserId String?
   createdAt            DateTime                        @default(now())
   settledAt            DateTime?
   wallet               AiCreditWallet                  @relation(fields: [userId], references: [userId], onDelete: Restrict)
@@ -2809,6 +2813,7 @@ model AiCreditReservation {
   @@unique([id, userId], map: "AiCreditReservation_id_userId_key")
 
   @@index([userId, status, createdAt])
+  @@index([adminSupportByUserId, createdAt])
 }
 
 // V12J.10A: encrypted, time-bounded provider RESULT journal. Its contents are

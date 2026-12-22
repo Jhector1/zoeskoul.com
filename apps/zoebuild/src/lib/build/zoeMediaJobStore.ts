@@ -23,13 +23,13 @@ const conflict=()=>new MediaGenerationError("MEDIA_REQUEST_CONFLICT",409);
 const missing=()=>new MediaGenerationError("BUILD_MEDIA_NOT_FOUND",404);
 function active(scope:Scope){return {id:scope.buildProjectId,status:{not:"archived" as const},
   codeProject:{ownerId:scope.ownerId,archivedAt:null}};}
-type MeteredClaim = Readonly<{quote:()=>ReturnType<typeof resolveReviewedMediaQuote>; fundingScope?:GenerationFundingScope}>;
+type MeteredClaim = Readonly<{quote:()=>ReturnType<typeof resolveReviewedMediaQuote>; fundingScope?:GenerationFundingScope; adminSupportByUserId?:string}>;
 /** Internal composition only. A caller must first enforce authenticated plan,
  * project, provider readiness and spend authorization. Not registered in a
  * dispatch route until durable provider evidence and settlement are integrated.
  * Price and fingerprint are derived server-side, never supplied by a browser. */
 export async function claimReviewedCreditMediaJob(input:Scope & Readonly<{
-  modelId:string;request:MediaGenerationInput|VideoGenerationInput;fundingScope?:GenerationFundingScope;
+  modelId:string;request:MediaGenerationInput|VideoGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;
 }>){
   const {request,modelId,ownerId,buildProjectId}=input;
   const common={ownerId,buildProjectId,id:request.requestId,modelId};
@@ -42,14 +42,14 @@ export async function claimReviewedCreditMediaJob(input:Scope & Readonly<{
       const quote=resolveReviewedMediaQuote(shape,occurredAt);
       resolveReviewedImageSettlementQuote({pricingVersionId:quote.pricingVersionId,shape,createdAt:occurredAt});
       return quote;
-    },fundingScope:input.fundingScope});
+    },fundingScope:input.fundingScope,adminSupportByUserId:input.adminSupportByUserId});
   return claimMediaJob({...common,kind:"video",providerId:"gemini",fingerprint:videoGenerationFingerprint(request,modelId),aspectRatio:request.aspectRatio,durationSeconds:request.durationSeconds,resolution:request.resolution},
     {quote:()=>{
       const occurredAt=new Date();
       const quote=resolveReviewedMediaQuote(mediaPricingShape(request,modelId),occurredAt);
       resolveReviewedVideoSettlementQuote({pricingVersionId:quote.pricingVersionId,model:modelId,aspectRatio:request.aspectRatio,durationSeconds:request.durationSeconds,resolution:request.resolution,createdAt:occurredAt});
       return quote;
-    },fundingScope:input.fundingScope});
+    },fundingScope:input.fundingScope,adminSupportByUserId:input.adminSupportByUserId});
 }
 
 async function claimMediaJob(input:Claim,metered:MeteredClaim){
@@ -57,12 +57,13 @@ async function claimMediaJob(input:Claim,metered:MeteredClaim){
     if(!await tx.buildProject.findFirst({where:active(input),select:{id:true}}))throw missing();
     const existing=await tx.buildMediaGenerationJob.findUnique({where:{id:input.id}});
     const funding="credit-metered";
+    const reservationScope=metered.adminSupportByUserId?("admin_support" as const):metered.fundingScope;
     if(existing){
       if(existing.funding!==funding || existing.ownerId!==input.ownerId || existing.buildProjectId!==input.buildProjectId ||
         existing.kind!==input.kind || existing.providerId!==input.providerId || existing.modelId!==input.modelId ||
         existing.requestSha256!==input.fingerprint || (input.kind==="video" && existing.videoResolution!==input.resolution))throw conflict();
       {
-        const key=generationReservationKey(input.ownerId,`zb:media:${input.id}`,metered.fundingScope);
+        const key=generationReservationKey(input.ownerId,`zb:media:${input.id}`,reservationScope);
         const reservation=await tx.aiCreditReservation.findUnique({where:{idempotencyKey:key}});
         if(!reservation || reservation.id!==existing.creditReservationId || reservation.userId!==input.ownerId)throw conflict();
         await requireMeteredMediaOriginalHold(tx,{ownerId:input.ownerId,jobId:existing.id,completed:existing.state==="completed"});
@@ -77,14 +78,15 @@ async function claimMediaJob(input:Claim,metered:MeteredClaim){
     const slots=await tx.buildMediaGenerationJob.findMany({where:{ownerId:input.ownerId,utcDay},select:{dailySlot:true,kind:true}});
     const dailySlot=nextMediaJournalSlot(slots);
     const hold=await reserveAiCreditsInTransaction(tx,{
-      userId:input.ownerId,idempotencyKey:generationReservationKey(input.ownerId,`zb:media:${input.id}`,metered.fundingScope),
+      userId:input.ownerId,idempotencyKey:generationReservationKey(input.ownerId,`zb:media:${input.id}`,reservationScope),
       maximumUnits:quote.maximumUnits,pricingVersionId:quote.pricingVersionId,
-      conversion:quote.conversion,fundingScope:metered.fundingScope,
+      conversion:quote.conversion,fundingScope:reservationScope,
+      ...(metered.adminSupportByUserId?{adminSupportByUserId:metered.adminSupportByUserId}:{}),
     });
     // An old/unbound hold never authorizes a second provider dispatch.
     if(!hold.created || hold.status!=="reserved")throw conflict();
     {
-      const storage=await reserveMeteredMediaOriginalInTransaction(tx,{ownerId:input.ownerId,jobId:input.id});
+      const storage=await reserveMeteredMediaOriginalInTransaction(tx,{ownerId:input.ownerId,jobId:input.id,...(metered.adminSupportByUserId?{admitBeyondCapacity:true}:{})});
       if(storage.kind==="capacity_required")throw new MediaGenerationError("MEDIA_STORAGE_CAPACITY_REQUIRED",409);
       if(storage.kind!=="reserved")throw conflict();
     }
@@ -100,7 +102,7 @@ async function claimMediaJob(input:Claim,metered:MeteredClaim){
 /** Server-internal only: caller authorizes entitlement, spend, reference and
  * provider readiness. Existing claim remains the exclusive dispatch gate. */
 export function createCreditMeteredImageJobPort(input:Scope & Readonly<{
-  modelId:string;request:MediaGenerationInput;fundingScope?:GenerationFundingScope;
+  modelId:string;request:MediaGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;
 }>){
   return {
     claim:()=>claimReviewedCreditMediaJob(input),
@@ -119,7 +121,7 @@ type VideoScope=Scope & Readonly<{providerId:string;modelId:string}>;
 /** Trusted internal dispatch port. Public routes must independently authorize
  * spend and provider readiness; the reviewed price registry still gates claim. */
 export function createCreditMeteredVideoJobPort(input:Scope & Readonly<{
-  modelId:string;request:VideoGenerationInput;fundingScope?:GenerationFundingScope;
+  modelId:string;request:VideoGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;
 }>):VideoJobPort {
   const {request,modelId,ownerId,buildProjectId}=input;
   const binding:VideoClaim={ownerId,buildProjectId,id:request.requestId,kind:"video",providerId:"gemini",modelId,

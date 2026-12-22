@@ -78,7 +78,7 @@ export function resolveBuilderCapability(input:{configuration:BuilderCapabilityC
 }
 /** Shared revision store for server-owned policy families. Callers select a
  * fixed product key and a strict parser, never a browser-controlled table or key. */
-export type BuilderPolicyProduct="builder_ai"|"builder_commercial"|"builder_credit_topup"|"builder_credit_review"|"builder_credit_sales"|"builder_live_catalog";
+export type BuilderPolicyProduct="builder_ai"|"builder_commercial"|"builder_credit_topup"|"builder_credit_review"|"builder_credit_sales"|"builder_live_catalog"|"builder_operational";
 export type PolicyRevision<T>=Readonly<{id:string;configuration:T}>;
 export type PolicyHistoryEntry<T>=PolicyRevision<T>&Readonly<{publishedBy:string;createdAt:string}>;
 export async function readOptionalPolicyRevision<T>(client:Pick<PrismaClient,"$queryRaw">,product:BuilderPolicyProduct,parse:(value:unknown)=>T):Promise<PolicyRevision<T>|null> {

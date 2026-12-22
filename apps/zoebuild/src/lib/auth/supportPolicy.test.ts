@@ -7,7 +7,7 @@ describe("delegated workspace route scope",()=>{
       ["GET","/en/projects"],["GET","/en/projects/project_1"],["POST","/api/build/projects/import"],
       ["PATCH",base+"/source"],["POST",base+"/preview/development/start"],
       ["POST",base+"/assistant/submissions"],["POST",base+"/publish"],
-      ["POST",base+"/custom-domain"],["POST","/api/auth/support/exit"],
+      ["POST",base+"/custom-domain"],["POST","/api/auth/support/exit"],["POST","/api/auth/support/extend"],
     ])expect(supportRouteAllowed(method!,path!)).toBe(true);
   });
   it("denies account/billing mutation, commerce credentials, arbitrary internal routes and history deletion",()=>{

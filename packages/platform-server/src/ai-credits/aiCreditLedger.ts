@@ -282,7 +282,9 @@ type CreditReservationInput = Omit<ClientInput, "client"> & Readonly<{
   pricingVersionId: string;
   conversion: AiCreditConversion;
   /** Trusted server-side scope only. Default paid path cannot consume Free lots. */
-  fundingScope?: "free_chat" | "free_generation";
+  fundingScope?: "free_chat" | "free_generation" | "admin_support";
+  /** Acting platform administrator for `admin_support`. Never the customer. */
+  adminSupportByUserId?: string;
   /** Trusted logical edit ordinal; mutually exclusive across funding lanes. */
   agentStepOperationKey?: string;
 }>;
@@ -306,9 +308,33 @@ export async function reserveAiCreditsInTransaction(tx: Tx, input: CreditReserva
   // No default paid reservation may spend Free lots or claim either namespace.
   const scope=input.fundingScope;
   const free=scope==="free_chat"||scope==="free_generation";
+  const admin=scope==="admin_support";
   const keyScope=idempotencyKey.startsWith("zb:free-chat:")?"free_chat":
-    idempotencyKey.startsWith("zb:free-generation:")?"free_generation":undefined;
-  if((scope!==undefined&&!free)||scope!==keyScope)throw new AiCreditError("RESERVATION_FUNDING_SCOPE_MISMATCH");
+    idempotencyKey.startsWith("zb:free-generation:")?"free_generation":
+    idempotencyKey.startsWith("zb:admin-support:")?"admin_support":undefined;
+  if((scope!==undefined&&!free&&!admin)||scope!==keyScope)throw new AiCreditError("RESERVATION_FUNDING_SCOPE_MISMATCH");
+  // Administrator support never debits the customer wallet. The acting admin is
+  // recorded, the wallet is only ensured to satisfy the reservation foreign
+  // key, and no lots are allocated. Settlement records the provider cost on the
+  // reservation itself rather than consuming customer credits.
+  if(admin){
+    const adminId=input.adminSupportByUserId;
+    if(typeof adminId!=="string"||!adminId.trim()||adminId.length>MAX_ID||adminId===userId)
+      throw new AiCreditError("RESERVATION_ADMIN_SUPPORT_INVALID");
+    await lockWallet(tx, userId);
+    const prior=await tx.aiCreditReservation.findUnique({ where: { idempotencyKey } });
+    if(prior){
+      if(prior.userId!==userId||prior.maximumUnits!==maximumUnits||prior.pricingVersionId!==pricingVersionId||
+        prior.conversionVersionId!==input.conversion.versionId||prior.adminSupportByUserId!==adminId)
+        throw new AiCreditError("RESERVATION_KEY_CONFLICT");
+      return { id: prior.id, status: prior.status, created: false };
+    }
+    const reservation=await tx.aiCreditReservation.create({ data: {
+      userId,idempotencyKey,maximumUnits,pricingVersionId,adminSupportByUserId:adminId,
+      conversionVersionId: input.conversion.versionId,...conversion,
+    }});
+    return { id: reservation.id, status: "reserved" as const, created: true };
+  }
   if(free) await lockEligibleFreeOwner(tx,userId,now);
   else await lockWallet(tx, userId);
   if (input.agentStepOperationKey !== undefined) {
@@ -459,6 +485,17 @@ async function finalizeInTransaction(tx: Tx, input: FinalizeInput) {
   const charge = measuredCharge > reservation.maximumUnits ? reservation.maximumUnits : measuredCharge;
   if (input.status === "released" && (charge !== 0n || costUsdNano !== "0"))
     throw new AiCreditError("NONZERO_RELEASE");
+  // Administrator support operations carry zero allocations and are never
+  // debited to any customer lot. The reservation itself is the separate
+  // provider-cost record: adminSupportByUserId, target userId, price and cost.
+  if (reservation.adminSupportByUserId != null) {
+    if (fromReceipt) throw new AiCreditError("ADMIN_SUPPORT_RECEIPT_UNSUPPORTED");
+    await tx.aiCreditReservation.update({ where: { id: reservation.id }, data: {
+      status: input.status, settledUnits: input.status === "settled" ? charge : 0n,
+      actualCostUsdNano: costUsdNano, settledAt: now,
+    }});
+    return { id: reservation.id, settledUnits: charge.toString(), created: true };
+  }
   let remaining = charge;
   const allocations = [...reservation.allocations].sort((a, b) => {
     if (a.lot.kind !== b.lot.kind) return a.lot.kind === "subscription" ? -1 : 1;

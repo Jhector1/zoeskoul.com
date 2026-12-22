@@ -26,18 +26,27 @@ export async function authorizeLocalCreditMedia(req:Request,projectId:string,kin
 }
 /** Only server-derived funding identity reaches the canonical job port. The
  * compiled reviewed price registry independently refuses every unapproved quote. */
-export async function authorizeLocalCreditMediaStart(authorized:Pick<Authorized,"userId"|"access">,kind:"image"|"video"):Promise<GenerationFundingScope|undefined>{
+export type CreditMediaFunding = Readonly<{fundingScope?: GenerationFundingScope; adminSupportByUserId?: string}>;
+export async function authorizeLocalCreditMediaStart(authorized:Pick<Authorized,"userId"|"access">,kind:"image"|"video"):Promise<CreditMediaFunding>{
   const {userId,access}=authorized;
   if (!userId || access.userId !== userId) throw new MediaGenerationError("BUILD_AUTH_REQUIRED",401);
   const model = kind==="image" ? ZOE_OPENAI_IMAGE_MODEL : ZOE_GEMINI_VIDEO_MODEL;
   if (!hasReviewedMediaPrice(kind,model)) throw new MediaGenerationError("MEDIA_BILLING_PRICE_NOT_REVIEWED",503);
+  // Administrator support bypasses the customer's plan and credit entitlement.
+  // The acting admin is recorded; the customer wallet is never debited and the
+  // provider cost is recorded separately on the reservation.
+  const supportActor=access.supportActor;
+  if(supportActor){
+    if(supportActor.targetId!==undefined&&supportActor.targetId!==userId)throw new MediaGenerationError("BUILD_FORBIDDEN",403);
+    return {fundingScope:"admin_support",adminSupportByUserId:supportActor.userId};
+  }
   const paid = await readBuilderPaidAccess({client:prisma,userId});
   const {configuration} = await readBuilderCapabilityRevision(prisma);
   if (paid) {
     if (!resolveBuildAccess(access).canEditWithAi ||
         !resolveBuilderCapability({configuration,plan:paid.packageKey,feature:kind,eligible:true,operationReady:true}))
       throw new MediaGenerationError("BUILDER_V1_FEATURE_NOT_INCLUDED",403);
-    return undefined;
+    return {};
   }
   if (access.entitlements.length!==0) throw new MediaGenerationError("BUILDER_V1_FEATURE_NOT_INCLUDED",403);
   const month = await readBuilderFreeMonth({client:prisma,userId}).catch(error=>{
@@ -48,7 +57,7 @@ export async function authorizeLocalCreditMediaStart(authorized:Pick<Authorized,
   if (month.kind!=="active") throw new MediaGenerationError("V1_FREE_ACTIVATION_REQUIRED",403);
   if (!resolveBuilderCapability({configuration,plan:"free",feature:kind,eligible:true,operationReady:true}))
     throw new MediaGenerationError("BUILDER_V1_FEATURE_NOT_INCLUDED",403);
-  return "free_generation";
+  return {fundingScope:"free_generation"};
 }
 /** Read-only routing hint after project ownership and metered intent admission.
  * The POST route independently verifies DB identity, ownership, funding, exact

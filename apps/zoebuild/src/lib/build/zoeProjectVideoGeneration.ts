@@ -28,7 +28,7 @@ export async function generateZoeProjectVideo(req:Request,projectId:string,body:
     const store=createZoeBuildPrivateR2ObjectStore();
     const storage={actorUserId:userId,buildProjectId:scope.buildProjectId,ownership:bound.ownership,catalog:bound.catalog,store};
     const input=parseVideoGenerationInput(body);
-    const fundingScope=await authorizeLocalCreditMediaStart(authorized,"video");
+    const {fundingScope,adminSupportByUserId}=await authorizeLocalCreditMediaStart(authorized,"video");
     let reference:ZoeMediaReference|undefined;
     if(input.referenceAssetId){
       const image=await readPrivateBuildMediaImage({...storage,assetId:input.referenceAssetId});
@@ -36,7 +36,7 @@ export async function generateZoeProjectVideo(req:Request,projectId:string,body:
       if(!image||image.bytes.length>5*1024*1024||image.bytes.length<12||(mime!=="image/png"&&mime!=="image/jpeg"&&mime!=="image/webp"))throw new MediaGenerationError("MEDIA_REFERENCE_INVALID",400);
       reference={mimeType:mime,bytes:image.bytes};
     }
-    const port=createCreditMeteredVideoJobPort({...scope,modelId:binding.modelId,request:input,fundingScope});
+    const port=createCreditMeteredVideoJobPort({...scope,modelId:binding.modelId,request:input,fundingScope,...(adminSupportByUserId?{adminSupportByUserId}:{})});
     return startDurableVideoJob({...port,claim:async()=>{await agent?.checkExecution();return port.claim();}},async()=>{
       await agent?.checkExecution();
       return provider.start({kind:"video",prompt:input.prompt,aspectRatio:input.aspectRatio,durationSeconds:input.durationSeconds,resolution:input.resolution,...(reference?{reference}:{})});

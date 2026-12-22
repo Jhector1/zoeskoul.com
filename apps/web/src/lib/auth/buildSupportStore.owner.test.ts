@@ -14,9 +14,17 @@ describe("delegated support central authority contract",()=>{
     expect(store).toContain('s."expiresAt">(clock_timestamp()');
     expect(store).toContain('ae.epoch=s."actorEpoch"');
     expect(store).toContain('te.epoch=s."targetEpoch"');
-    expect(store).toContain("interval '30 minutes'");
+    expect(store).toContain("readSupportSessionDurationMinutes");
     expect(store).toContain("readGenerationAuthority");
     expect(store).toContain('"ZoeBuildSupportAudit"');
     expect(store).toContain('await audit(tx,rows[0]!,"exited")');
+  });
+  it("renews sessions via a configurable, revalidated administrator extension",()=>{
+    expect(store).toContain("ZOEBUILD_ADMIN_SUPPORT_ENABLED!==\"1\"");
+    expect(store).toContain("extendSupportSession");
+    expect(store).toContain("readSupportSessionExtensionMinutes");
+    expect(store).toContain("'admin'::\"UserRole\"=ANY(actor.roles)");
+    expect(store).toContain("GREATEST(\"expiresAt\",(clock_timestamp()");
+    expect(store).toContain('audit(tx,rows[0],"extended:"+minutes+"m")');
   });
 });

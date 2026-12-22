@@ -54,7 +54,8 @@
     "./billing/platformBuilderInvoiceEvidence": "./src/billing/platformBuilderInvoiceEvidence.ts",
     "./billing/platformBuilderUpgradeSettlement": "./src/billing/platformBuilderUpgradeSettlement.ts",
     "./billing/platformBuilderUpgradeCommand": "./src/billing/platformBuilderUpgradeCommand.ts",
-    "./billing/platformBuilderLiveCatalog": "./src/billing/platformBuilderLiveCatalog.ts"
+    "./billing/platformBuilderLiveCatalog": "./src/billing/platformBuilderLiveCatalog.ts",
+    "./billing/platformOperationalPolicy": "./src/billing/platformOperationalPolicy.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"

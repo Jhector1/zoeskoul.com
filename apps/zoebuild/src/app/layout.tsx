@@ -27,6 +27,7 @@ import {
 } from "@/lib/appOrigins";
 
 import {ZOE_BUILD_LOGO_PATH} from "@/components/chrome/zoeBuildBrand";
+import {SupportSessionBar} from "@/components/support/SupportSessionBar";
 import Providers from "./providers";
 import "./globals.css";
 
@@ -81,10 +82,12 @@ export default async function RootLayout({
             initialPreferences
           }
         >
-          {supportPresent&&<div role="status" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"8px 16px",background:"#fef3c7",color:"#78350f"}}>
-            <span>{support?"Admin support · "+(support.session.user.email??support.targetId)+" · 30-minute maximum":"Support session expired or unavailable"}</span>
-            <form action="/api/auth/support/exit" method="POST"><button type="submit">Exit to Admin</button></form>
-          </div>}
+          {supportPresent&&(support
+            ?<SupportSessionBar email={support.session.user.email??support.targetId} expiresAt={support.expiresAt}/>
+            :<div role="status" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"8px 16px",background:"#fef3c7",color:"#78350f"}}>
+              <span>Support session expired or unavailable</span>
+              <form action="/api/auth/support/exit" method="POST"><button type="submit">Exit to Admin</button></form>
+            </div>)}
           <ZoeBuildHeader
             websiteOrigin={websiteOrigin}
             zoebuildOrigin={zoebuildOrigin}
