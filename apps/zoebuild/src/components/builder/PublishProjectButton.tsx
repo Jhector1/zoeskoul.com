@@ -78,6 +78,9 @@ function privatePublishMessage(code?: string): string {
     case "BUILD_HOSTING_UNAVAILABLE":
     case "BUILD_STANDALONE_HOSTING_NOT_READY": return "Production hosting is unavailable.";
     case "BUILD_FENCED_OPERATION_PENDING": return "Publication pending. Open Deployments to recover the existing operation.";
+    case "BUILD_PREPARATION_INVALID": return "Saved source contains an invalid or unsupported file. Check the saved revision before publishing.";
+    case "BUILD_DEPENDENCY_MANIFEST_UNSUPPORTED": return "The saved application has an unsupported dependency manifest.";
+    case "BUILD_DEPENDENCY_LOCK_INVALID": return "The saved dependencies need verification before publication.";
     case "BUILD_RATE_LIMITED": return "Too many publish attempts. Try again later.";
     default: return "Project could not be published.";
   }

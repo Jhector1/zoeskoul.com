@@ -13,6 +13,7 @@
  * staging callback currently records completed objects, so that earlier helper
  * is NOT suitable for live activation until its pre-PUT recovery gap is closed.
  */
+import type {WorkspaceBinaryReferences} from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
 import {
   ManagedBinaryRevisionError,
   validateManagedBinaryRevision,
@@ -88,6 +89,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
   previous: ManagedBinaryRevision;
   workspace: W;
   verifiedVariants?: readonly VerifiedManagedVariantNode[];
+  retainedReferences?:WorkspaceBinaryReferences;
   allowVerifiedOriginals?: boolean;
   allowNativeAvImports?: boolean;
   upload: PrivateStagingUpload;
@@ -103,6 +105,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
     baseVersion: input.baseVersion,
     nodes: input.workspace.nodes,
     verifiedVariants: input.verifiedVariants,
+    retainedReferences:input.retainedReferences,
     allowVerifiedOriginals: input.allowVerifiedOriginals,
     allowNativeAvImports:input.allowNativeAvImports,
     upload: input.upload,
@@ -114,6 +117,7 @@ export async function prepareAndCommitManagedBinaryRevision<W extends ManagedWor
     revision,
     sourceVersion: nextVersion,
     workspace: input.workspace,
+    retainedReferences:input.retainedReferences,
   });
   const commit: ManagedBinaryAtomicCommit<W> = {
     scope: { ...input.scope }, expectedBaseVersion: input.baseVersion,

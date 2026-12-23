@@ -73,6 +73,11 @@ describe("detached preparation uses the same signed dependency gate",()=>{
     expect(prepared.request.binaryManifest).toMatchObject([{path:"public/native-video.mp4",mimeType:"video/mp4",sizeBytes:3}]);
     expect(prepared.binaryFiles[0]?.data).toBe("YWJj");
     expect(()=>createRegisteredProductionBuildJob(input)).toThrow(BuildPreparationError);
+    const hosted=createRegisteredProductionBuildJob(input,{detachedTransport:true});
+    expect(hosted.binaryFiles).toEqual(prepared.binaryFiles);
+    expect(hosted.files).toEqual(prepared.request.files);
+    expect(()=>createRegisteredProductionBuildJob({...input,sourceVersion:0},{detachedTransport:true})).toThrow(BuildPreparationError);
+    expect(()=>createRegisteredProductionBuildJob({...input,workspace:withLock()},{detachedTransport:true})).toThrow(BuildPreparationError);
     expect(()=>createRegisteredDetachedProductionBuildJob({...input,buildProjectId:"other-project"})).toThrow(BuildPreparationError);
     // Detached media is canonical in V1. A retired environment flag must not
     // change the authorized Worker transport or its exact binary payload.

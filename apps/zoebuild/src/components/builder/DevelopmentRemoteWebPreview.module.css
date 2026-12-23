@@ -15,3 +15,6 @@
 .previewLoader { animation: zoePreviewSpin 1.8s linear infinite; }
 @keyframes zoePreviewSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .previewLoader { animation: none; } }
+
+/* No repeated blur animation when a previously verified session loads a new document. */
+.document[data-preview-revalidating="true"] { transition: none; }

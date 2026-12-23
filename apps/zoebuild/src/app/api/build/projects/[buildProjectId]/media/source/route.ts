@@ -4,7 +4,9 @@ import {requirePrivateMediaProject,requirePrivateMediaReadBudget,handleMediaErro
 import {readManagedBinaryRevisionInTransaction} from "@/lib/build/readManagedBinaryRevisionInTransaction";
 import {readManagedBinaryR2Object} from "@/lib/build/managedBinaryR2Read";
 import {parseSourceMediaSelection} from "@/lib/build/sourceMediaDelivery";
-import {readSourceMediaAsset} from "@/lib/build/readSourceMediaAsset";
+import {readSourceMediaAsset,resolveSourceMediaAsset} from "@/lib/build/readSourceMediaAsset";
+import {createZoeBuildManagedBinaryChunkReader} from "@/lib/build/cloudflareR2MediaServer";
+import {verifiedSourceMediaResponse} from "@/lib/build/verifiedSourceMediaStream";
 import {privateMediaBytesResponse} from "@/lib/build/privateMediaTransport";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
@@ -19,7 +21,15 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
     const record=await prisma.$transaction(tx=>readManagedBinaryRevisionInTransaction(tx,{scope,sourceVersion:selection.sourceVersion}),{isolationLevel:"RepeatableRead"});
     const missing=()=>new MediaHttpError(404,"BUILD_MEDIA_NOT_FOUND");
     if(!record)throw missing();
-    const asset=await readSourceMediaAsset({scope,record,sourceVersion:selection.sourceVersion,nodeId:selection.nodeId,readObject:readManagedBinaryR2Object});
+    const input={scope,record,sourceVersion:selection.sourceVersion,nodeId:selection.nodeId};
+    const selected=resolveSourceMediaAsset(input);
+    if(!selected)throw missing();
+    if(selected.kind==="managed"){
+      const {binding,mimeType,fileName}=selected;
+      return await verifiedSourceMediaResponse(req,{byteLength:binding.byteLength,mimeType,filenameStem:"source-media",requestId,sourceFile:{name:fileName,download:selection.download}},scope,binding,
+        (key,signal)=>createZoeBuildManagedBinaryChunkReader().readChunks(key,signal));
+    }
+    const asset=await readSourceMediaAsset({...input,readObject:readManagedBinaryR2Object});
     if(!asset)throw missing();
     return privateMediaBytesResponse(req,{bytes:asset.bytes,mimeType:asset.mimeType,filenameStem:"source-media",requestId,sourceFile:{name:asset.fileName,download:selection.download}});
   }catch(error){return handleMediaError(requestId,error);}

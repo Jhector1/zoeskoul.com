@@ -101,6 +101,8 @@ export type FullIDEProps = {
     servicePreset?: FullIDEServicePreset;
     services?: FullIDEServicesInput;
     initialWorkspace?: WorkspaceStateV2 | null;
+    /** Explicit server-owned media reference mode; only valid with native remote preview and host saves/exports. */
+    binaryReferences?: import("../lib/ide/workspacePolicy").WorkspaceBinaryReferences;
     /** Optional host-owned, acknowledged source snapshot. Never enables Runner or learner exports. */
     downloadSavedSourceSelection?: (selection: import("../fullide/workspaceDownloadV6Session").V6DownloadSelection) => void | Promise<void>;
     getSavedProjectDownloadWorkspace?: () => WorkspaceStateV2;

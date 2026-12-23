@@ -7,10 +7,14 @@
  * binary bytes must hydrate the snapshot before passing it to FullIDE or the
  * Runner. Never pass a stripped snapshot alone to either runtime.
  */
+import {EDITOR_REFERENCE_WORKSPACE_FORMAT} from "./editorReferenceWorkspaceFormat";
+import type {WorkspaceBinaryReferences} from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
+import {createHash} from "node:crypto";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
 import {
   ManagedBinaryRevisionError,
-  readVerifiedManagedBinary,
+  matchesManagedBinaryReference,
+  createVerifiedManagedBinaryReader,
   validateManagedBinaryRevision,
   type ManagedBinaryRevision,
   type ManagedBinaryScope,
@@ -47,7 +51,7 @@ export type ManagedBinaryStoredSnapshot<W extends ManagedWorkspace> = Readonly<{
 const MAX_BINARY_BYTES = ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes;
 const MAX_TOTAL_BINARY_BYTES = ZOEBUILD_PROJECT_LIMITS.maxWorkspaceBytes;
 const MAX_IMAGE_FILES = ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles;
-const HYDRATION_READ_CONCURRENCY = 3;
+export const MANAGED_BINARY_READ_CONCURRENCY = 3;
 const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/avif"]);
 
 
@@ -74,11 +78,13 @@ export function exactPathMap(nodes: readonly ManagedWorkspaceNode[]): Map<string
     byId.set(node.id, node);
   }
   const pathById = new Map<string, string>();
+  const depthById=new Map<string,number>();
   const visiting = new Set<string>();
   function visit(id: string): string {
     const cached = pathById.get(id);
     if (cached !== undefined) return cached;
     if (visiting.has(id)) fail("MANAGED_WORKSPACE_PARENT_CYCLE");
+    if(visiting.size>=ZOEBUILD_PROJECT_LIMITS.maxDepth)fail("MANAGED_WORKSPACE_DEPTH_LIMIT");
     const node = byId.get(id);
     if (!node) fail("MANAGED_WORKSPACE_PARENT_MISSING");
     visiting.add(id);
@@ -88,6 +94,9 @@ export function exactPathMap(nodes: readonly ManagedWorkspaceNode[]): Map<string
       return `${visit(upper.id)}/`;
     })();
     visiting.delete(id);
+    const depth=node.parentId===null?1:(depthById.get(node.parentId)??0)+1;
+    if(depth>ZOEBUILD_PROJECT_LIMITS.maxDepth)fail("MANAGED_WORKSPACE_DEPTH_LIMIT");
+    depthById.set(id,depth);
     const path = parent + node.name;
     pathById.set(id, path);
     return path;
@@ -100,6 +109,7 @@ function assertManifestMatchesWorkspace<W extends ManagedWorkspace>(
   workspace: W,
   revision: ManagedBinaryRevision,
   expectInline: boolean,
+  retainedReferences?:WorkspaceBinaryReferences,
 ): Map<string, string> {
   const paths = exactPathMap(workspace.nodes);
   const byId = new Map(workspace.nodes.map(node => [node.id, node]));
@@ -110,7 +120,7 @@ function assertManifestMatchesWorkspace<W extends ManagedWorkspace>(
       fail("MANAGED_WORKSPACE_BINDING_MISMATCH");
     }
     if (node.content !== "") fail("MANAGED_WORKSPACE_MANAGED_CONTENT_INVALID");
-    if (expectInline && !node.binary) fail("MANAGED_WORKSPACE_INLINE_BYTES_MISSING");
+    if (expectInline && !node.binary && !retainedReferences?.has(node.id)) fail("MANAGED_WORKSPACE_INLINE_BYTES_MISSING");
     if (!expectInline && node.binary !== undefined) fail("MANAGED_WORKSPACE_STRIPPED_BYTES_PRESENT");
     managed.add(binding.nodeId);
   }
@@ -125,10 +135,8 @@ function assertManifestMatchesWorkspace<W extends ManagedWorkspace>(
   return paths;
 }
 
-async function sha256(bytes: Uint8Array): Promise<string> {
-  const copy = Uint8Array.from(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
-  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+function sha256(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function decodeInline(binary: Binary, mimeType: string, byteLength: number): Uint8Array {
@@ -154,21 +162,32 @@ export async function stripVerifiedManagedBinaryWorkspace<W extends ManagedWorks
   revision: ManagedBinaryRevision;
   sourceVersion: number;
   workspace: W;
+  retainedReferences?:WorkspaceBinaryReferences;
 }>): Promise<ManagedBinaryStoredSnapshot<W>> {
   const revision = validateManagedBinaryRevision(input.revision, input.scope, input.sourceVersion);
-  assertManifestMatchesWorkspace(input.workspace, revision, true);
+  assertManifestMatchesWorkspace(input.workspace, revision, true,input.retainedReferences);
   const byId = new Map(input.workspace.nodes.map(node => [node.id, node]));
   let totalBytes = 0;
+  let retainedCount=0;
   for (const binding of revision.bindings) {
     const node = byId.get(binding.nodeId)!;
+    const reference=input.retainedReferences?.get(binding.nodeId);
+    if(reference){
+      if(node.binary!==undefined||!matchesManagedBinaryReference(binding,reference))fail("MANAGED_WORKSPACE_RETAINED_REFERENCE_INVALID");
+      retainedCount++;
+      totalBytes+=binding.byteLength;
+      if(totalBytes>MAX_TOTAL_BINARY_BYTES)fail("MANAGED_WORKSPACE_TOTAL_LIMIT");
+      continue;
+    }
     const bytes = decodeInline(node.binary!, binding.mimeType, binding.byteLength);
-    if (await sha256(bytes) !== binding.sha256) fail("MANAGED_WORKSPACE_INLINE_HASH_MISMATCH");
+    if (sha256(bytes) !== binding.sha256) fail("MANAGED_WORKSPACE_INLINE_HASH_MISMATCH");
     if (node.binary!.checksum && node.binary!.checksum !== `sha256:${binding.sha256}`) {
       fail("MANAGED_WORKSPACE_INLINE_CHECKSUM_INVALID");
     }
     totalBytes += bytes.length;
     if (totalBytes > MAX_TOTAL_BINARY_BYTES) fail("MANAGED_WORKSPACE_TOTAL_LIMIT");
   }
+  if(retainedCount!==(input.retainedReferences?.size??0))fail("MANAGED_WORKSPACE_RETAINED_REFERENCE_INVALID");
   const boundIds = new Set(revision.bindings.map(binding => binding.nodeId));
   const nodes = input.workspace.nodes.map(node => {
     if (!boundIds.has(node.id)) return { ...node };
@@ -209,7 +228,7 @@ export function projectVerifiedManagedBinaryWorkspace<W extends ManagedWorkspace
   scope:ManagedBinaryScope;revision:ManagedBinaryRevision;sourceVersion:number;stored:ManagedBinaryStoredSnapshot<W>;
 }>){
   const {revision}=validateStoredManagedBinaryWorkspace(input);
-  return {format:"zoebuild-editor-binary-references-v1" as const,sourceVersion:input.sourceVersion,
+  return {format:EDITOR_REFERENCE_WORKSPACE_FORMAT,sourceVersion:input.sourceVersion,
     workspace:input.stored.workspace,
     references:revision.bindings.map(({nodeId,path,mimeType,byteLength,sha256})=>({nodeId,path,mimeType,sizeBytes:byteLength,checksum:`sha256:${sha256}`}))};
 }
@@ -231,15 +250,13 @@ export async function hydrateVerifiedManagedBinaryWorkspace<W extends ManagedWor
   // failed batch before propagating its first error; never expose partial
   // hydration or start later batches after failure. No authorization caching.
   const loaded = new Map<string, Binary>();
-  for (let offset = 0; offset < revision.bindings.length; offset += HYDRATION_READ_CONCURRENCY) {
-    const batch = revision.bindings.slice(offset, offset + HYDRATION_READ_CONCURRENCY);
+  const readVerified=createVerifiedManagedBinaryReader({...input,revision});
+  for (let offset = 0; offset < revision.bindings.length; offset += MANAGED_BINARY_READ_CONCURRENCY) {
+    const batch = revision.bindings.slice(offset, offset + MANAGED_BINARY_READ_CONCURRENCY);
     const results = await Promise.allSettled(batch.map(async binding => {
-      const bytes = await readVerifiedManagedBinary({
-        scope: input.scope, revision, sourceVersion: input.sourceVersion,
-        nodeId: binding.nodeId, readObject: input.readObject,
-      });
+      const bytes = await readVerified(binding.nodeId);
       const binary: Binary = {
-        encoding:"base64", data:Buffer.from(bytes).toString("base64"),
+        encoding:"base64", data:Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength).toString("base64"),
         mimeType:binding.mimeType,sizeBytes:binding.byteLength,
         checksum:`sha256:${binding.sha256}`,
       };

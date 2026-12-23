@@ -45,7 +45,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
       response.headers.set("Retry-After",String(Math.max(1,Math.ceil((limited.resetMs-Date.now())/1000))));
       return response;
     }
-    const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true})});
+    const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true})});
     if(!project||project.status==="archived")return reply({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     const scope={client:prisma,userId:access.userId,buildProjectId};
     if(id!==null){
@@ -75,7 +75,10 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
       }
       if(query.get("review")==="1"){
         if(query.size!==3||req.headers.get("sec-fetch-site")!=="same-origin"||owned.sourceVersion!==project.sourceVersion||project.stackId!=="tanstack-start-v1"||state.sourceScope!==undefined||state.phase!=="proposal-ready"||query.get("checkpointSha256")!==owned.contentSha256||!state.proposalSummary||!state.stagedEdits.length||(await readZoeAgentExecution(scope)).state!=="idle")return reply({ok:false,code:"AGENT_CHECKPOINT_CONFLICT"},409);
-        const proposal=prepareTanstackReviewedEdit({workspace:project.workspace,baseVersion:project.sourceVersion,requestedPage:owned.draft.requestedPage,summary:state.proposalSummary,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths});
+        // Only the explicit proposal inspection needs the full saved source.
+        const full=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true})});
+        if(!full||full.status==="archived"||full.sourceVersion!==project.sourceVersion)return reply({ok:false,code:"AGENT_CHECKPOINT_CONFLICT"},409);
+        const proposal=prepareTanstackReviewedEdit({workspace:full.workspace,baseVersion:project.sourceVersion,requestedPage:owned.draft.requestedPage,summary:state.proposalSummary,drafts:state.stagedEdits,fullyInspectedPaths:state.fullyReadPaths});
         return reply({ok:true,proposal:{...proposal,savedTaskId:id}});
       }
       if(query.get("resumeMetadata")==="1"){

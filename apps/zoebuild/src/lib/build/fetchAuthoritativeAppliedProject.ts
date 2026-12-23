@@ -64,3 +64,25 @@ export async function fetchAuthoritativeCurrentBuildProject(input: Readonly<{
   }
   return project as BuildWorkspaceShellProject;
 }
+
+/** Explicit reference projection for readers that do not need original bytes.
+ * A stripped workspace is never returned through either full-source helper. */
+export async function fetchAuthoritativeEditorReferenceWorkspace(input:Readonly<{
+  buildProjectId:string;fetchImpl?:typeof fetch;signal?:AbortSignal;
+}>):Promise<{codeProjectId:string;editor:import("./editorReferenceWorkspace").EditorReferenceWorkspace;metadata:Partial<BuildWorkspaceShellProject>}> {
+  const response=await (input.fetchImpl??fetch)(`/api/build/projects/${encodeURIComponent(input.buildProjectId)}?editorReferences=1`,{
+    credentials:"same-origin",cache:"no-store",signal:input.signal?AbortSignal.any([input.signal,AbortSignal.timeout(20_000)]):AbortSignal.timeout(20_000),
+  });
+  const payload=await response.json().catch(()=>null) as {ok?:boolean;project?:Partial<BuildWorkspaceShellProject>;editor?:import("./editorReferenceWorkspace").EditorReferenceWorkspace}|null;
+  if(!response.ok||payload?.ok!==true||!payload.project||payload.project.buildProjectId!==input.buildProjectId||typeof payload.project.codeProjectId!=="string"||!payload.editor||payload.project.sourceVersion!==payload.editor.sourceVersion)throw Error("Could not verify the latest saved project source");
+  const {assertEditorReferenceWorkspace}=await import("./editorReferenceWorkspace");
+  assertEditorReferenceWorkspace(payload.editor);
+  return {codeProjectId:payload.project.codeProjectId,editor:payload.editor,metadata:payload.project};
+}
+
+/** Reference-aware shell read; the existing full-source functions stay byte-based. */
+export async function fetchAuthoritativeReferenceShellProject(input:Parameters<typeof fetchAuthoritativeEditorReferenceWorkspace>[0]):Promise<BuildWorkspaceShellProject>{
+  const {metadata,editor}=await fetchAuthoritativeEditorReferenceWorkspace(input);
+  if(typeof metadata.title!=="string"||typeof metadata.status!=="string"||metadata.language!==editor.workspace.language||metadata.stackId!=="tanstack-start-v1")throw Error("Invalid saved project metadata");
+  return {...metadata,workspace:editor.workspace,editorReferences:editor.references} as BuildWorkspaceShellProject;
+}

@@ -40,6 +40,8 @@ export type UseIdeWorkspaceOpts = {
   legacyDraftBaseStorageKeys?: readonly string[];
 
   policy?: IdeWorkspacePolicy;
+  /** Host-owned sidecar for the current acknowledged revision. */
+  binaryReferences?: import("./workspace.policy").WorkspaceBinaryReferences;
   fileActions?: IdeFileActionsConfig | null;
   productConfig: IdeProductWorkspaceConfig;
   /** V6 server-first filesystem actions cannot be undone by local tree snapshots. */

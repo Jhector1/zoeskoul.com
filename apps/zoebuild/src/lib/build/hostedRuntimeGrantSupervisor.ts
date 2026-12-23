@@ -20,7 +20,18 @@ export function startHostedRuntimeGrantSupervisor(client:PrismaClient){
  const health={database:initial(),routes:initial()};
  function loop(refresh:()=>Promise<Cycle>,warning:string,kind:keyof typeof health){
   let timer:ReturnType<typeof setTimeout>|undefined,inFlight:Promise<void>|undefined;
-  const tick=()=>{if(stopped)return;inFlight=refresh().then(cycle=>{if(!stopped){health[kind].lastCycle=Object.freeze(cycle);health[kind].lastSuccess=Date.now();}}).catch(()=>{health[kind].lastFailure=Date.now();console.warn(warning);}).finally(()=>{inFlight=undefined;if(!stopped)timer=setTimeout(tick,2000);});};
+  // Start-to-start cadence: a slow SSH acknowledgement must not add another
+  // full interval of idle time to a short lease. No overlapping cycles, no
+  // extension of the grant, and a floor prevents a tight retry loop.
+  const intervalMs=2000, minimumDelayMs=250;
+  const tick=()=>{
+   if(stopped)return;
+   const started=Date.now();
+   inFlight=refresh().then(cycle=>{if(!stopped){health[kind].lastCycle=Object.freeze(cycle);health[kind].lastSuccess=Date.now();}}).catch(()=>{health[kind].lastFailure=Date.now();console.warn(warning);}).finally(()=>{
+    inFlight=undefined;
+    if(!stopped)timer=setTimeout(tick,Math.max(minimumDelayMs,intervalMs-Math.max(0,Date.now()-started)));
+   });
+  };
   tick();return async()=>{if(timer)clearTimeout(timer);await inFlight;};
  }
  const database=loop(async()=>{

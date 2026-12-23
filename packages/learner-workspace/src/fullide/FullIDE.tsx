@@ -133,6 +133,7 @@ type FullIDEInnerProps = {
     getSavedProjectDownloadWorkspace?: FullIDEProps["getSavedProjectDownloadWorkspace"];
     getFileReplacementAction?: FullIDEProps["getFileReplacementAction"];
     getSavedBinaryFileDelivery?: FullIDEProps["getSavedBinaryFileDelivery"];
+    binaryReferences?: FullIDEProps["binaryReferences"];
     fileOpenRequest?: FullIDEProps["fileOpenRequest"];
     savedProjectDownloadBudget?: FullIDEProps["savedProjectDownloadBudget"];
     sqlInitialTableSnapshots?: FullIDEProps["sqlInitialTableSnapshots"];
@@ -275,6 +276,7 @@ function FullIDEInner({
                           getSavedProjectDownloadWorkspace,
                           getFileReplacementAction,
                           getSavedBinaryFileDelivery,
+                          binaryReferences,
                           fileOpenRequest,
                           savedProjectDownloadBudget,
                       }: FullIDEInnerProps) {
@@ -407,7 +409,7 @@ function FullIDEInner({
             const nextWorkspace: WorkspaceStateV2 = {
                 ...current,
                 nodes: current.nodes.map((node) => {
-                    if (node.kind !== "file" || node.id !== fileId || node.binary) {
+                    if (node.kind !== "file" || node.id !== fileId || node.binary || binaryReferences?.has(node.id)) {
                         return node;
                     }
 
@@ -432,7 +434,7 @@ function FullIDEInner({
             actions.replaceWorkspace(nextWorkspace);
             emitImmediateWorkspaceChange(nextWorkspace);
         },
-        [actions, emitImmediateWorkspaceChange, readOnly, unifiedEditing],
+        [actions, emitImmediateWorkspaceChange, readOnly, unifiedEditing,binaryReferences],
     );
     const handleChangeStdin = useCallback(
         (nextStdin: string) => {
@@ -1155,6 +1157,7 @@ function FullIDEInner({
             activeFileId={activeFileId}
             activeFile={activeFile}
             getSavedBinaryFileDelivery={getSavedBinaryFileDelivery}
+            binaryReferences={binaryReferences}
             splitFile={splitFile}
             splitPlacement={editorSplit?.placement ?? null}
             onOpenFileInSplit={handleOpenWorkspaceFileInSplit}
@@ -1517,6 +1520,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         getSavedProjectDownloadWorkspace,
         getFileReplacementAction,
         getSavedBinaryFileDelivery,
+        binaryReferences,
         fileOpenRequest,
         savedProjectDownloadBudget,
         onBeforeRun,
@@ -1640,6 +1644,9 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         [serviceOverrides, servicePreset, showTopLanguageButtons],
     );
 
+    // Reference mode may never fall through to a local runner, persistence or ZIP builder.
+    if(binaryReferences&&(requestedDraftStorageMode!=="off"||fileSyncMode!=="v5"||forcedLanguage!=="web"||!remoteWebPreview||services.runner.enableWorkspaceTerminal||services.runner.allowRun||access.canSaveCloud||access.canCreateProjects||!downloadSavedSourceSelection||!getSavedBinaryFileDelivery))throw Error("Invalid FullIDE reference host configuration.");
+
     const pendingUserWorkspaceMutationRef =
         useRef<PendingUserWorkspaceMutation | null>(null);
     const pendingUserWorkspaceMutationTokenRef = useRef(0);
@@ -1686,6 +1693,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         resetOnForcedLanguageChange,
         access,
         initialWorkspace,
+        binaryReferences,
         actorKey,
         projectId: effectiveDraftStorageMode === "local" ? null : initialProjectId,
         scopeKey,
@@ -1694,7 +1702,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
         localWorkspaceId,
         fileActions: services.explorer.fileActions,
         productConfig: getIdeProductWorkspaceConfig(getLearnerWorkspaceStaticConfig().productId),
-        disableHistoryRewind: !!props.unifiedTerminalOutput || fileSyncMode === "v6",
+        disableHistoryRewind: !!props.unifiedTerminalOutput || fileSyncMode === "v6" || (!!binaryReferences&&readOnly),
         onUserWorkspaceMutation: markNextWorkspaceChangeAsUser,
     });
 
@@ -2024,6 +2032,7 @@ function FullIDEContent(props: FullIDEProps & { unifiedTerminalOutput?: React.Re
                 getSavedProjectDownloadWorkspace={getSavedProjectDownloadWorkspace}
                 getFileReplacementAction={getFileReplacementAction}
                 getSavedBinaryFileDelivery={getSavedBinaryFileDelivery}
+                binaryReferences={binaryReferences}
                 fileOpenRequest={fileOpenRequest}
                 savedProjectDownloadBudget={savedProjectDownloadBudget}
             />

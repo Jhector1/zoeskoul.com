@@ -27,8 +27,9 @@ export type ZoeAssistantSourceEvidence = Readonly<{
 export function selectZoeAssistantSourceEvidence(
   workspace: WorkspaceStateV2,
   activePath: string | null,
+  referenceNodeIds?:ReadonlySet<string>,
 ): ZoeAssistantSourceEvidence {
-  const permitted = listZoeEditableFiles(workspace, activePath);
+  const permitted = listZoeEditableFiles(workspace, activePath,undefined,referenceNodeIds);
   const files: EvidenceFile[] = [];
   let remaining = MAX_EVIDENCE_TOTAL_CHARS;
   for (const file of permitted) {

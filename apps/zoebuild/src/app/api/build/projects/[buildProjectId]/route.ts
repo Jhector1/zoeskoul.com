@@ -51,6 +51,15 @@ export async function GET(
       const pending=await readOwnedProjectDeletion(prisma,access.userId,buildProjectId);
       return pending?json(requestId,{ok:true,...pending}):json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     }
+    // Explicit projection; existing FullIDE clients continue to receive their
+    // normal hydrated snapshot until their reference-aware adapter is enabled.
+    if(new URL(_req.url).searchParams.get("editorReferences")==="1"){
+      const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{metadataOnly:true})});
+      if(!project||project.status==="archived")return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
+      const {readOwnedEditorReferenceWorkspace}=await import("@/lib/build/prismaManagedBinaryRead");
+      const editor=await readOwnedEditorReferenceWorkspace({client:prisma,ownerId:access.userId,buildProjectId,sourceVersion:project.sourceVersion});
+      return json(requestId,{ok:true,project,editor});
+    }
     const project = await getBuildProjectCommand({
       access,
       buildProjectId,

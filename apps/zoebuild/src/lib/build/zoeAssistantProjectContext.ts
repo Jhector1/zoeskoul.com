@@ -1,7 +1,7 @@
-import type { BuildProjectDetailRecord } from "@zoeskoul/build-application";
+import type { BuildProjectMetadataRecord } from "@zoeskoul/build-application";
 
 /** Safe client-facing summary; the canonical workspace stays on the authorized server. */
-export function presentZoeAssistantProjectContext(project: BuildProjectDetailRecord) {
+export function presentZoeAssistantProjectContext(project: BuildProjectMetadataRecord) {
   return {
     buildProjectId: project.buildProjectId,
     title: project.title,

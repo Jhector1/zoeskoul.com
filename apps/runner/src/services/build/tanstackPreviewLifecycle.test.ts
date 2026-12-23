@@ -208,7 +208,7 @@ describe("P3B5D sanitized TanStack readiness telemetry", () => {
       throw new Error("Expected a sanitized TanStack readiness error.");
     }
     expect(error.diagnostic).toEqual({
-      result: "http_status", attempts: 2, lastHttpStatus: 503,
+      result: "http_status", attempts: 2, lastHttpStatus: 503, lastObservedHttpStatus: 503,
       transportStage: null, elapsedMs: 1600,
     });
   });

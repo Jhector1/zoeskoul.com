@@ -81,10 +81,10 @@ export function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-export function listZoeEditableFiles(workspace: WorkspaceStateV2, activePath: string | null, scope?:TanstackSourceScope) {
+export function listZoeEditableFiles(workspace: WorkspaceStateV2, activePath: string | null, scope?:TanstackSourceScope, referenceNodeIds?:ReadonlySet<string>) {
   const paths = sourcePaths(workspace);
   const files = workspace.nodes.flatMap((node) =>
-    node.kind === "file" && !node.binary
+    node.kind === "file" && !node.binary && !referenceNodeIds?.has(node.id)
       ? [{ path: paths.get(node.id)!, content: node.content }]
       : [],
   );

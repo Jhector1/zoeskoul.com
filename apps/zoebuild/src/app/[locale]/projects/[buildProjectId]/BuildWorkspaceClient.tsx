@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
@@ -13,12 +13,16 @@ import {useNativeStorageCapacity} from "@/lib/billing/useNativeStorageCapacity";
 import {nativeStorageWarning} from "@/lib/billing/nativeStorageDisplay";
 import actionStyles from "./ZoeAssistantActions.module.css";
 import ProjectImageReplacementPopup from "@/components/builder/ProjectImageReplacementPopup";
-import {pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
+import {firstInvalidImportedJson} from "@zoeskoul/build-executor-contracts";
+import {createWorkspacePathResolver,pathOf} from "@zoeskoul/learner-workspace/ide/fsTree";
 import {replacementMediaKind} from "@/lib/build/managedImageReplacementCommand";
 import {savedSourceMediaUrls} from "@/lib/build/sourceMediaDelivery";
-import {encodeRetainedBinarySource} from "@/lib/build/retainedBinarySourceTransport";
+import {encodeRetainedBinarySource,type RetainedBinarySourcePayload} from "@/lib/build/retainedBinarySourceTransport";
+import {assertEditorReferenceWorkspace,encodeEditorReferenceDraft,acknowledgeEditorReferenceDraft,EDITOR_REFERENCE_WORKSPACE_FORMAT,type EditorReferenceWorkspace} from "@/lib/build/editorReferenceWorkspace";
+import {workspaceFileBinaryMetadata} from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 import {reconcileSubmittedSource} from "@/lib/build/reconcileSubmittedSource";
 import {requestSavedSourceDownload} from "@/lib/build/requestSavedSourceDownload";
+import {mutateApplicationAssets,type ApplyApplicationAssetMutation} from "@/lib/build/applicationAssetMutation";
 import {resolveWorkspaceFileCapability} from "@zoeskoul/code-contracts";
 
 export type BuildWorkspaceShellProject = Readonly<{
@@ -31,6 +35,7 @@ export type BuildWorkspaceShellProject = Readonly<{
   sourceVersion: number;
   language: WorkspaceStateV2["language"];
   workspace: WorkspaceStateV2;
+  editorReferences?:EditorReferenceWorkspace["references"];
 }>;
 
 type SaveState =
@@ -51,6 +56,7 @@ export default function BuildWorkspaceClient({
   replacementBlocked=false,
   onManageStorage,
   fileOpenRequest,
+  applicationAssetMutationRef,
 }: {
   project: BuildWorkspaceShellProject;
   locale: string;
@@ -63,7 +69,15 @@ export default function BuildWorkspaceClient({
   replacementBlocked?: boolean;
   onManageStorage?:()=>void;
   fileOpenRequest?:Readonly<{nodeId:string;requestId:string}>;
+  applicationAssetMutationRef?:{current:ApplyApplicationAssetMutation|null};
 }) {
+  const [referenceBase,setReferenceBase]=useState<EditorReferenceWorkspace|undefined>(()=>{
+    if(!project.editorReferences)return undefined;
+    const value:EditorReferenceWorkspace={format:EDITOR_REFERENCE_WORKSPACE_FORMAT,sourceVersion:project.sourceVersion,workspace:project.workspace,references:project.editorReferences};
+    assertEditorReferenceWorkspace(value);return value;
+  });
+  const referenceBaseRef=useRef(referenceBase);
+  const binaryReferences=useMemo(()=>referenceBase?new Map(referenceBase.references.map(ref=>[ref.nodeId,ref])):undefined,[referenceBase]);
   const latestWorkspaceRef = useRef<WorkspaceStateV2>(project.workspace);
   const savedWorkspaceRef = useRef<WorkspaceStateV2>(project.workspace);
   const editRevisionRef = useRef(0);
@@ -85,7 +99,7 @@ export default function BuildWorkspaceClient({
   const replacementStateRef=useRef({blocked:replacementBlocked||dirty,version:sourceVersion});
   useLayoutEffect(()=>{replacementStateRef.current={blocked:replacementBlocked||dirty||saveState.kind==="saving",version:sourceVersion};},[replacementBlocked,dirty,saveState.kind,sourceVersion]);
   const replacementAllowed=(version:number)=>aliveRef.current&&!saveInFlightRef.current&&!replacementStateRef.current.blocked&&replacementStateRef.current.version===version&&
-    !hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current,latestWorkspaceRef.current);
+    !hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current,latestWorkspaceRef.current,binaryReferences);
 
   const capacityBlocked = saveState.kind === "error" && saveState.capacityRequired === true;
   const {snapshot:storageCapacity}=useNativeStorageCapacity(`${sourceVersion}:${capacityBlocked}`);
@@ -112,15 +126,15 @@ export default function BuildWorkspaceClient({
       latestWorkspaceRef.current = workspace;
       // FullIDE emits user-origin metadata events too. Only source differences
       // count as unsaved edits or require a live-preview synchronization.
-      if (!hasUnsavedZoeWorkspaceSource(previous, workspace)) return;
+      if (!hasUnsavedZoeWorkspaceSource(previous, workspace,binaryReferences)) return;
       onWorkspaceSnapshot?.(workspace);
       editRevisionRef.current += 1;
-      const nextDirty = hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, workspace);
+      const nextDirty = hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, workspace,binaryReferences);
       onDirtyChange?.(nextDirty||saveInFlightRef.current);
       setDirty(nextDirty);
       if(!saveInFlightRef.current)setSaveState({ kind: "idle", message: null });
     },
-    [onWorkspaceSnapshot, onWorkspaceViewChange, onDirtyChange],
+    [onWorkspaceSnapshot, onWorkspaceViewChange, onDirtyChange,binaryReferences],
   );
 
   // FullIDE receives a read-only *projection* of R2 media. Every event sent
@@ -131,8 +145,8 @@ export default function BuildWorkspaceClient({
     onCanonicalWorkspaceChange:handleWorkspaceChange,
   });
 
-  const saveSource = useCallback(async () => {
-    if (!dirty || saveInFlightRef.current || saveState.kind === "saving") return;
+  const saveSource = useCallback(async (explicitDraft?:WorkspaceStateV2):Promise<boolean> => {
+    if ((!dirty&&!explicitDraft) || saveInFlightRef.current || saveState.kind === "saving" || (explicitDraft && explicitDraft!==latestWorkspaceRef.current)) return false;
     saveInFlightRef.current=true;
 
     const workspace = latestWorkspaceRef.current;
@@ -141,16 +155,24 @@ export default function BuildWorkspaceClient({
 
     setSaveState({ kind: "saving", message: null });
 
-    let outcomeMayHaveCommitted=true;
+    let invalidJson:string|null=null;
+    let outcomeMayHaveCommitted=false;
+    let submittedPayload:RetainedBinarySourcePayload|undefined;
     const acknowledge=(nextVersion:number)=>{
       if(!aliveRef.current)return;
+      const base=referenceBaseRef.current;
+      if(base){const next=acknowledgeEditorReferenceDraft(base,workspace,nextVersion);referenceBaseRef.current=next;setReferenceBase(next);}
       savedWorkspaceRef.current=workspace;
       setSourceVersion(nextVersion);
-      const newerChangesRemain=editRevisionRef.current!==savingRevision&&hasUnsavedZoeWorkspaceSource(workspace,latestWorkspaceRef.current);
+      const newerChangesRemain=editRevisionRef.current!==savingRevision&&hasUnsavedZoeWorkspaceSource(workspace,latestWorkspaceRef.current,binaryReferences);
       setDirty(newerChangesRemain);
-      setSaveState(newerChangesRemain?{kind:"idle",message:`Source v${nextVersion} saved. Newer local edits remain unsaved.`}:{kind:"saved",message:`Saved as source v${nextVersion}.`});
+      setSaveState(newerChangesRemain?{kind:"idle",message:`Source v${nextVersion} saved. Newer local edits remain unsaved.`}:{kind:"saved",message:invalidJson?`Saved as source v${nextVersion}. Preview cannot start until invalid JSON is corrected: ${invalidJson}.`:`Saved as source v${nextVersion}.`});
     };
     try {
+      const resolvePath=createWorkspacePathResolver(workspace.nodes);
+      invalidJson=firstInvalidImportedJson(new Map(workspace.nodes.flatMap(node=>node.kind==="file"&&!node.binary?[[resolvePath(node.id),node.content] as const]:[])));
+      submittedPayload=referenceBaseRef.current?encodeEditorReferenceDraft(referenceBaseRef.current,workspace):encodeRetainedBinarySource(workspace,savedWorkspaceRef.current);
+      outcomeMayHaveCommitted=true;
       const response = await fetch(
         `/api/build/projects/${encodeURIComponent(project.buildProjectId)}/source`,
         {
@@ -158,7 +180,7 @@ export default function BuildWorkspaceClient({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             baseVersion,
-            ...encodeRetainedBinarySource(workspace,savedWorkspaceRef.current),
+            ...submittedPayload,
             clientInstanceId:
               clientInstanceIdRef.current ??
               (clientInstanceIdRef.current = crypto.randomUUID()),
@@ -188,7 +210,7 @@ export default function BuildWorkspaceClient({
           ? ` At least ${BigInt(payload.shortfall).toLocaleString("en-US")} more bytes are required.` : "";
         setSaveState({kind:"error",capacityRequired:true,
           message:`Native file storage capacity reached.${missing} Your unsaved edits remain in the editor. Review account storage in Manage before retrying.`});
-        return;
+        return false;
       }
 
       if (response.status === 409) throw new Error(typeof payload?.conflict?.serverVersion==="number" ? `A newer source version (${payload.conflict.serverVersion}) exists.` : "A newer source version exists.");
@@ -202,30 +224,45 @@ export default function BuildWorkspaceClient({
         throw new Error("The server returned an invalid source version.");
       }
       acknowledge(nextVersion);
+      return true;
     } catch (error) {
       // A 502/reset may occur after the transaction commits. Read once; never
       // replay PATCH or adopt a different source over unsaved editor changes.
       if(outcomeMayHaveCommitted){
         try{
-          const result=await reconcileSubmittedSource({buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId,baseVersion,submitted:workspace});
-          if(!aliveRef.current)return;
-          if(result.kind==="confirmed"){acknowledge(result.sourceVersion);return;}
+          const result=await reconcileSubmittedSource({buildProjectId:project.buildProjectId,codeProjectId:project.codeProjectId,baseVersion,submitted:workspace,retained:submittedPayload?.retainedBinaries});
+          if(!aliveRef.current)return false;
+          if(result.kind==="confirmed"){acknowledge(result.sourceVersion);return true;}
           setSaveState({kind:"error",message:result.kind==="conflict"?`A newer source version (${result.sourceVersion}) exists. Your local edits are preserved; reload after copying them.`:"Save was not confirmed. Your local edits are preserved. You may retry."});
-          return;
-        }catch{if(aliveRef.current)setSaveState({kind:"error",message:"Save outcome unknown. Your local edits are preserved. Verify the saved revision before retrying."});return;}
+          return false;
+        }catch{if(aliveRef.current)setSaveState({kind:"error",message:"Save outcome unknown. Your local edits are preserved. Verify the saved revision before retrying."});return false;}
       }
       if(aliveRef.current)setSaveState({kind:"error",message:error instanceof Error?error.message:"Source could not be saved."});
+      return false;
     } finally { saveInFlightRef.current=false; }
-  }, [dirty, project.buildProjectId, project.codeProjectId, saveState.kind, sourceVersion]);
+  }, [dirty, project.buildProjectId, project.codeProjectId, saveState.kind, sourceVersion,binaryReferences]);
 
+  useLayoutEffect(()=>{
+    if(!applicationAssetMutationRef)return;
+    const apply:ApplyApplicationAssetMutation=async(baseVersion,command)=>{
+      if(!replacementAllowed(baseVersion))throw Error("Save or reload Code and finish pending changes before organizing application assets.");
+      const before=latestWorkspaceRef.current;
+      const next=mutateApplicationAssets(before,command,Date.now(),()=>crypto.randomUUID(),binaryReferences);
+      if(!hasUnsavedZoeWorkspaceSource(before,next,binaryReferences))return true;
+      mediaExplorer.applyApplicationDraft(before,next);
+      return saveSource(next);
+    };
+    applicationAssetMutationRef.current=apply;
+    return ()=>{if(applicationAssetMutationRef.current===apply)applicationAssetMutationRef.current=null;};
+  });
   const replacementSnapshot=latestWorkspaceRef.current;
   const replacementNodes=new Map(replacementSnapshot.nodes.map(node=>[node.id,node]));
   const getFileReplacementAction=(nodeId:string)=>{
     if(sourceVersion<1||replacementBlocked||dirty||saveState.kind==="saving")return undefined;
     const snapshot=replacementSnapshot,node=replacementNodes.get(nodeId);
     if(node?.kind!=="file")return undefined;
-    const binary=!!node.binary;
-    if(binary?(!pathOf(snapshot.nodes,nodeId).startsWith("public/")||!replacementMediaKind(node.binary!.mimeType)):resolveWorkspaceFileCapability(node.name)?.storage!=="text")return undefined;
+    const binary=workspaceFileBinaryMetadata(node,binaryReferences);
+    if(binary?(!pathOf(snapshot.nodes,nodeId).startsWith("public/")||!replacementMediaKind(binary.mimeType)):resolveWorkspaceFileCapability(node.name)?.storage!=="text")return undefined;
     return ()=>{
       if(!replacementAllowed(sourceVersion)||latestWorkspaceRef.current!==snapshot)return;
       if(binary)setReplacementNode({nodeId,baseVersion:sourceVersion});
@@ -235,11 +272,11 @@ export default function BuildWorkspaceClient({
 
   const getSavedProjectDownloadWorkspace = useCallback(() => {
     if (sourceVersion < 1 || dirty || saveState.kind === "saving" || saveState.kind === "error" ||
-        replacementBlocked || hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, latestWorkspaceRef.current)) {
+        replacementBlocked || hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, latestWorkspaceRef.current,binaryReferences)) {
       throw new Error("Save the current project revision and finish pending changes before downloading.");
     }
     return savedWorkspaceRef.current;
-  }, [sourceVersion, dirty, saveState.kind, replacementBlocked]);
+  }, [sourceVersion, dirty, saveState.kind, replacementBlocked,binaryReferences]);
 
   return (
     <div className="zb-code-workspace">
@@ -308,9 +345,11 @@ export default function BuildWorkspaceClient({
                 projectTitle={project.title}
                 projectDescription={project.description}
                 initialWorkspace={project.workspace}
+                binaryReferences={binaryReferences}
+                readOnly={!!binaryReferences&&saveState.kind==="saving"}
                 downloadSavedSourceSelection={selection=>{getSavedProjectDownloadWorkspace();requestSavedSourceDownload(project.buildProjectId,sourceVersion,selection.kind==="project"?{kind:"project"}:selection);}}
                 getFileReplacementAction={getFileReplacementAction}
-                getSavedBinaryFileDelivery={file=>savedSourceMediaUrls(project.buildProjectId,sourceVersion,file,savedWorkspaceRef.current)}
+                getSavedBinaryFileDelivery={file=>savedSourceMediaUrls(project.buildProjectId,sourceVersion,file,savedWorkspaceRef.current,binaryReferences)}
                 fileOpenRequest={fileOpenRequest}
                 externalWorkspace={mediaExplorer.externalWorkspace}
                 externalWorkspaceRevision={mediaExplorer.externalWorkspaceRevision}

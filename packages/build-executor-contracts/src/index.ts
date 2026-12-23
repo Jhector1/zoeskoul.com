@@ -1,3 +1,4 @@
+export {firstInvalidImportedJson} from "@zoeskoul/build-contracts";
 export * from "./standaloneRenderSmoke";
 import {PROJECT_THUMBNAIL_MAX_BYTES,assertBrowserDebugJpeg} from "./projectThumbnail";
 import {parseBrowserFunctionalChecks,type BrowserFunctionalChecks,type BrowserFunctionalEvidence,type BrowserCheckStep,type BrowserFailureObservation,parseBrowserFailureObservation} from "./browserFunctionalChecks";

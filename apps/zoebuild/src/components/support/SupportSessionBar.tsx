@@ -10,17 +10,18 @@ function formatRemaining(ms:number){
   return `${minutes}m ${seconds.toString().padStart(2,"0")}s remaining`;
 }
 
-export function SupportSessionBar({email,expiresAt}:{email:string;expiresAt:string}){
+export function SupportSessionBar({email,expiresAt,customerFundedMedia=false}:{email:string;expiresAt:string;customerFundedMedia?:boolean}){
   const deadline=Date.parse(expiresAt);
-  const [now,setNow]=useState(()=>Date.now());
+  const [now,setNow]=useState<number|null>(null);
   const [busy,setBusy]=useState(false);
   const [failed,setFailed]=useState(false);
   useEffect(()=>{
+    setNow(Date.now());
     const timer=setInterval(()=>setNow(Date.now()),1000);
     return ()=>clearInterval(timer);
   },[]);
-  const remainingMs=deadline-now;
-  const expired=remainingMs<=0;
+  const remainingMs=now===null?null:deadline-now;
+  const expired=remainingMs!==null&&remainingMs<=0;
   async function extend(){
     setBusy(true);setFailed(false);
     try{
@@ -33,7 +34,7 @@ export function SupportSessionBar({email,expiresAt}:{email:string;expiresAt:stri
   }
   return (
     <div role="status" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"8px 16px",background:"#fef3c7",color:"#78350f"}}>
-      <span>Admin support · {email} · {formatRemaining(remainingMs)}</span>
+      <span>Admin support · {email} · {remainingMs===null?"Checking session…":formatRemaining(remainingMs)}{customerFundedMedia?" · AI media uses customer credits":""}</span>
       <div style={{display:"flex",gap:8,alignItems:"center"}}>
         {failed&&<span role="alert">Extension failed. Retry or exit.</span>}
         <button type="button" onClick={extend} disabled={busy||expired} style={{padding:"4px 10px",border:"1px solid #b45309",borderRadius:6,background:"#fff",color:"#78350f",cursor:expired||busy?"default":"pointer"}}>{busy?"Extending…":"Extend session"}</button>

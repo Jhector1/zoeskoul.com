@@ -183,7 +183,7 @@ export async function PATCH(
       if(!resolved)return json(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND",message:"Project not found."},404);
       workspaceValue=resolved.workspace;retainedBinaryBase=resolved.verifiedBase;
     }
-    const workspace = parseBuildWorkspaceMutation(workspaceValue);
+    const workspace = parseBuildWorkspaceMutation(workspaceValue,retainedBinaryBase?.references);
     const result = await saveBuildProjectSourceCommand({
       access,
       buildProjectId,

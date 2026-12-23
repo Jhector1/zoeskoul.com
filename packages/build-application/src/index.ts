@@ -372,20 +372,23 @@ export type BuildProjectSummaryRecord = Readonly<{
   updatedAt: string;
 }>;
 
-export type BuildProjectDetailRecord = BuildProjectSummaryRecord &
+/** A control-plane read deliberately has no workspace property. */
+export type BuildProjectMetadataRecord = BuildProjectSummaryRecord &
   Readonly<{
     entryPath: string | null;
     activePath: string | null;
-    workspace: WorkspaceStateV2;
     specification: BuildProjectSpecification | null;
   }>;
 
-export interface BuildProjectReadPort {
+export type BuildProjectDetailRecord = BuildProjectMetadataRecord &
+  Readonly<{workspace: WorkspaceStateV2}>;
+
+export interface BuildProjectReadPort<T extends BuildProjectMetadataRecord = BuildProjectDetailRecord> {
   listOwnedBuildProjects(ownerId: string): Promise<readonly BuildProjectSummaryRecord[]>;
   getOwnedBuildProject(
     ownerId: string,
     buildProjectId: string,
-  ): Promise<BuildProjectDetailRecord | null>;
+  ): Promise<T | null>;
 }
 
 export function assertAuthenticatedBuildUser(
@@ -403,17 +406,17 @@ export function assertAuthenticatedBuildUser(
 
 export async function listBuildProjectsCommand(input: Readonly<{
   access: BuildAccessSnapshot;
-  reader: BuildProjectReadPort;
+  reader: Pick<BuildProjectReadPort, "listOwnedBuildProjects">;
 }>): Promise<readonly BuildProjectSummaryRecord[]> {
   const ownerId = assertAuthenticatedBuildUser(input.access);
   return input.reader.listOwnedBuildProjects(ownerId);
 }
 
-export async function getBuildProjectCommand(input: Readonly<{
+export async function getBuildProjectCommand<T extends BuildProjectMetadataRecord = BuildProjectDetailRecord>(input: Readonly<{
   access: BuildAccessSnapshot;
   buildProjectId: string;
-  reader: BuildProjectReadPort;
-}>): Promise<BuildProjectDetailRecord | null> {
+  reader: BuildProjectReadPort<T>;
+}>): Promise<T | null> {
   const ownerId = assertAuthenticatedBuildUser(input.access);
   const buildProjectId =
     typeof input.buildProjectId === "string" ? input.buildProjectId.trim() : "";

@@ -65,7 +65,11 @@ it("clears retained backdrop on disable, project change or terminal preview erro
   expect(native).toContain("<PreviewAddressBar");
   expect(native).not.toContain("<select");
   expect(native).not.toContain('"Document loaded"');
-  expect(native).toContain('preview.hmrConnection === "live" && delivery === "delivered"');
+  expect(native).toContain('preview.state === "ready" && delivery === "delivered" && (preview.hmrConnection === "live" || hmrOff) ? "Live"');
+  expect(native).toContain('const hmrOff=preview.hmrConnection==="disabled"');
+  expect(native).toContain('connectionNotice ? "Reconnecting"');
+  expect(native).toContain('const interactionReady=revealReady');
+  expect(native).toContain('const revealReady=preview.state==="ready" && delivery==="delivered"');
   expect(hook).toContain("onConnectionState:state=>");
   expect(selector).toContain("useReactDevelopmentPreview({");
   expect(selector).not.toContain("NEXT_PUBLIC_ZOEBUILD_DEVELOPMENT_PREVIEW_EDITOR_ENABLED");

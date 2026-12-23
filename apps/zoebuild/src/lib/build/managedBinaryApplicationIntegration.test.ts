@@ -22,7 +22,7 @@ vi.mock("@/lib/server/runnerActorKey",()=>({requireRunnerActorKey:async()=>{thro
 vi.mock("@/lib/build/reactPreviewRunnerClient",()=>({drainTrustedReactProjectPreviewsAtRunner:async()=>{throw Error("UNEXPECTED_RUNNER_DRAIN");},releaseTrustedReactProjectPreviewDrainAtRunner:async()=>{throw Error("UNEXPECTED_RUNNER_DRAIN");}}));
 const mock = vi.hoisted(()=>({put:vi.fn<BuildMediaPrivateObjectStore["putIfAbsent"]>(),read:vi.fn<BuildMediaPrivateObjectStore["read"]>()}));
 // No R2 credentials are read, even when the application writer's gate is active.
-vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:()=>({putIfAbsent:mock.put,read:mock.read})}));
+vi.mock("./cloudflareR2MediaServer",()=>({createZoeBuildPrivateR2ObjectStore:()=>({putIfAbsent:mock.put,read:mock.read}),createZoeBuildManagedBinaryChunkReader:()=>({async *readChunks(key:string){const bytes=await mock.read(key);if(!bytes)throw Error("MISSING_TEST_OBJECT");yield bytes;}})}));
 const dbName = process.env.AI4B4E2E_TEST_DATABASE_NAME ?? "";
 const enabled = /^zoebuild_ai4b4e2e_test_[a-f0-9]{12}$/.test(dbName) && process.env.AI4B4E2E_CONFIRM === "EPHEMERAL_ONLY";
 const owner = "ai4b4e2g_owner_12345", other = "ai4b4e2g_other_12345", imageId = "ai4b4e2g_image_node";
@@ -408,6 +408,10 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     httpActor.userId=owner;expect((await retain(1)).status).toBe(409);expect(mock.read).not.toHaveBeenCalled();
     const retainedResult=await retain(2);expect(retainedResult.status).toBe(200);
     expect(await retainedResult.json()).toMatchObject({ok:true,source:{sourceVersion:3,changed:true}});
+    expect(mock.read).not.toHaveBeenCalled();
+    const noOp=await retain(3);expect(noOp.status).toBe(200);
+    expect(await noOp.json()).toMatchObject({ok:true,source:{sourceVersion:3,changed:false}});
+    expect(mock.read).not.toHaveBeenCalled();
     expect(mock.put).toHaveBeenCalledTimes(1);
     expect(imageData((await get(f.buildProjectId))?.workspace)).toBe(red);
     const {GET:media}=await import("../../app/api/build/projects/[buildProjectId]/media/source/route");
@@ -441,9 +445,11 @@ describe.skipIf(!enabled)("AI4B4E2G canonical application save and load rehearsa
     expect((await head(f.codeProjectId)).currentVersion).toBe(3);
     expect(mock.read).not.toHaveBeenCalled();
     const history=await list();expect(history.status).toBe(200);expect(await history.json()).toMatchObject({ok:true,currentVersion:3,activeVersion:3,revisions:[{version:3,restoreAvailable:false},{version:2,restoreAvailable:true},{version:1,restoreAvailable:false}]});
+    expect(mock.read).not.toHaveBeenCalled(); // Metadata listing must not hydrate the current revision.
     const comparison=await list("?compareFrom=2&compareTo=3&expectedSourceVersion=3");expect(comparison.status).toBe(200);
     const compared=await comparison.json();expect(compared.comparison.changes).toContainEqual({path:"public/hero.png",kind:"changed",group:"other"});expect(JSON.stringify(compared)).not.toContain(red);expect(JSON.stringify(compared)).not.toContain("project-media/");
     const detail=await list("?version=2");expect(detail.status).toBe(200);const preview=await detail.json();expect(JSON.stringify(preview)).not.toContain(red);expect(JSON.stringify(preview)).not.toContain("project-media/");
+    expect(mock.read).not.toHaveBeenCalled(); // Both read-only history inspections are metadata-only.
     expect((await restore(2,1)).status).toBe(409);
     const restored=await restore(3,2);expect(restored.status).toBe(200);expect(await restored.json()).toMatchObject({ok:true,sourceVersion:4,activeVersion:2,restoredFromVersion:2});
     const after=await list();expect(after.status).toBe(200);expect(await after.json()).toMatchObject({currentVersion:4,activeVersion:2,revisions:[{version:3,restoreAvailable:true},{version:2,restoreAvailable:true},{version:1,restoreAvailable:false}]});

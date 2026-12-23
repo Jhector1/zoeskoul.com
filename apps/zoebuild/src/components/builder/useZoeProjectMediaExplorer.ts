@@ -131,6 +131,13 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
     };
   },[buildProjectId,importIntoApplication]);
 
+  const applyApplicationDraft=useCallback((before:WorkspaceStateV2,next:WorkspaceStateV2)=>{
+    if(!componentAliveRef.current||pendingApplicationImportRef.current||sourceWorkspaceRef.current!==before)
+      throw Error("Another source operation is running or the saved source changed.");
+    emitCanonicalChange(next,{origin:"user"});
+    setOverlay({workspace:next,revision:++revisionRef.current});
+  },[emitCanonicalChange,sourceWorkspaceRef]);
+
   const onWorkspaceChange=useCallback<WorkspaceChange>((workspace,meta)=>{
     if(!workspace)return;
     if(hasRetiredPrivateMediaProjection(workspace)){
@@ -140,5 +147,5 @@ export function useZoeProjectMediaExplorer(args:Readonly<{
     emitCanonicalChange(workspace,meta);
   },[emitCanonicalChange]);
 
-  return {externalWorkspace:overlay?.workspace,externalWorkspaceRevision:overlay?.revision,onWorkspaceChange,replaceTextFile,status};
+  return {externalWorkspace:overlay?.workspace,externalWorkspaceRevision:overlay?.revision,onWorkspaceChange,replaceTextFile,applyApplicationDraft,status};
 }

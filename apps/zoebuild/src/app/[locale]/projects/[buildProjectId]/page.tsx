@@ -65,7 +65,9 @@ export default async function ZoeBuildWorkspacePage({
     );
   }
 
-  const project =
+  const referenceMetadata=process.env.ZOEBUILD_EDITOR_REFERENCE_MODE==="1"?await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{metadataOnly:true,allowUncommitted:true})}):null;
+  const editor=referenceMetadata&&referenceMetadata.sourceVersion>0&&referenceMetadata.language==="web"&&referenceMetadata.stackId==="tanstack-start-v1"?await (await import("@/lib/build/prismaManagedBinaryRead")).readOwnedEditorReferenceWorkspace({client:prisma,ownerId:access.userId,buildProjectId,sourceVersion:referenceMetadata.sourceVersion}):null;
+  const project = editor&&referenceMetadata?{...referenceMetadata,workspace:editor.workspace}:
     await getBuildProjectCommand({
       access,
       buildProjectId,
@@ -110,6 +112,7 @@ export default async function ZoeBuildWorkspacePage({
           project.sourceVersion,
         language: project.language,
         workspace: project.workspace,
+        ...(editor?{editorReferences:editor.references}:{}),
       }}
       thumbnailsEnabled={projectThumbnailEnabled() && project.stackId==="tanstack-start-v1"}
       commerceEnabled={hasReactCommerceCapability(project)}

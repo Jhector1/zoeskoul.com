@@ -1,7 +1,6 @@
-import { ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import { detachedNativeAvMime, ZOEBUILD_PREVIEW_TRANSPORT_LIMITS } from "@zoeskoul/build-executor-contracts";
 const METHODS=new Set(["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"]);
 const BODY_METHODS=new Set(["POST","PUT","PATCH","DELETE"]);
-const B64=/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const PRINTABLE=/^[\x20-\x7e]*$/;
 const MAX_BODY=ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.requestBytes,MAX_RESPONSE=ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes;
 const BROWSER_FETCH_SITES=new Set(["same-origin","same-site","cross-site","none"]);
@@ -35,6 +34,22 @@ export function normalizeNativeApplicationPath(value:unknown):string {
   return value;
 }
 
+/** Preserve the browser's requested start offset, but bound each single
+ * forward AV range to the existing private worker response budget. Do not
+ * rewrite non-media, suffix or multipart requests or synthesize a Range for a
+ * plain GET. The runtime remains responsible for status and Content-Range. */
+function boundedNativeMediaRange(path:string,method:string,range:string):string {
+  const pathname=path.split("?",1)[0]!;
+  if(method!=="GET"||!detachedNativeAvMime("public"+pathname.split("/").map(decodeURIComponent).join("/")))return range;
+  const match=/^bytes=(\d+)-(\d*)$/.exec(range);
+  if(!match)return range;
+  const start=Number(match[1]),end=match[2]?Number(match[2]):undefined;
+  if(!Number.isSafeInteger(start)||end!==undefined&&(!Number.isSafeInteger(end)||end<start)||start>Number.MAX_SAFE_INTEGER-MAX_RESPONSE)
+    throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
+  const boundedEnd=start+MAX_RESPONSE-1;
+  return end!==undefined&&end<=boundedEnd?range:`bytes=${start}-${boundedEnd}`;
+}
+
 export function parseNativeApplicationHttpRequest(value:unknown):NativeApplicationHttpRequest {
   if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
   const row=value as Record<string,unknown>;
@@ -43,16 +58,18 @@ export function parseNativeApplicationHttpRequest(value:unknown):NativeApplicati
       typeof row.serverFn!=="boolean"||row.operation!=="native-application-http"||typeof row.method!=="string"||!METHODS.has(row.method)||
       !printable(row.accept,256)||!printable(row.contentType,180)||!printable(row.cookie,8192)||!printable(row.range,180)||
       !printable(row.host,253)||!printable(row.origin,300)||!/^https:\/\/[a-z0-9.-]+$/.test(row.origin)||
-      row.host!==new URL(row.origin).hostname||!printable(row.bodyBase64,Math.ceil(MAX_BODY/3)*4+4)||!B64.test(row.bodyBase64))
+      row.host!==new URL(row.origin).hostname||!printable(row.bodyBase64,Math.ceil(MAX_BODY/3)*4+4))
     throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
   const path=normalizeNativeApplicationPath(row.path);
+  // Length bound above + canonical round trip below reject malformed input
+  // without a repeated-group regex that exhausts the stack on multi-MiB data.
   const body=Buffer.from(row.bodyBase64,"base64");
   if(body.length>MAX_BODY||body.toString("base64")!==row.bodyBase64||
       (!BODY_METHODS.has(row.method)&&body.length!==0)||
       row.range!==""&&!/^bytes=\d*-\d*(?:,\d*-\d*){0,3}$/.test(row.range)||
       row.contentType!==""&&!/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:\s*;\s*[A-Za-z0-9_-]+=(?:[A-Za-z0-9_.:+-]+|"[^"]{0,120}"))*$/.test(row.contentType))
     throw new Error("NATIVE_APPLICATION_REQUEST_DENIED");
-  return Object.freeze({...row,path} as NativeApplicationHttpRequest);
+  return Object.freeze({...row,path,range:boundedNativeMediaRange(path,row.method,row.range)} as NativeApplicationHttpRequest);
 }
 
 export function parseNativeApplicationHttpReply(value:unknown):NativeApplicationHttpReply {
@@ -60,9 +77,11 @@ export function parseNativeApplicationHttpReply(value:unknown):NativeApplication
   const row=value as Record<string,unknown>;
   if(Object.keys(row).sort().join(",")!=="bodyBase64,headers,id,setCookies,status"||
       typeof row.status!=="number"||!Number.isInteger(row.status)||row.status<200||row.status>599||
-      !printable(row.bodyBase64,Math.ceil(MAX_RESPONSE/3)*4+4)||!B64.test(row.bodyBase64)||
+      !printable(row.bodyBase64,Math.ceil(MAX_RESPONSE/3)*4+4)||
       !Array.isArray(row.setCookies)||row.setCookies.length>16||!row.setCookies.every(v=>printable(v,4096)&&v.length>0)||
       !row.headers||typeof row.headers!=="object"||Array.isArray(row.headers))throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  // Length bound above + canonical round trip below reject malformed input
+  // without a repeated-group regex that exhausts the stack on multi-MiB data.
   const body=Buffer.from(row.bodyBase64,"base64");
   if(body.length>MAX_RESPONSE||body.toString("base64")!==row.bodyBase64)throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
   const headers=row.headers as Record<string,unknown>;

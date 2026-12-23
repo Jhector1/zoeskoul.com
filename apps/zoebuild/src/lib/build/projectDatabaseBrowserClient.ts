@@ -16,11 +16,11 @@ export function requestProjectDatabaseBrowser(input:unknown,env:Readonly<Record<
  const transport=databaseBrowserTlsOptions(url,ca);
  return new Promise((resolve,reject)=>{
   const request=httpsRequest({...transport,method:"POST",headers:{...transport.headers,"content-type":"application/json","content-length":Buffer.byteLength(body),"x-zoebuild-database-browser-authority":secret},signal:AbortSignal.timeout(30_000)},response=>{
-   if(response.statusCode!==200||response.headers["x-zoe-runner-authority"]!=="standalone-v1"||response.headers["content-type"]!=="application/json"){response.destroy();reject(Error("DATABASE_BROWSER_UNAVAILABLE"));return;}
+   if(response.statusCode!==200||response.headers["x-zoe-runner-authority"]!=="standalone-v1"||response.headers["content-type"]!=="application/json"){console.warn("[zoebuild database browser transport]",{stage:"authority-response",status:response.statusCode??null});response.destroy();reject(Error("DATABASE_BROWSER_UNAVAILABLE"));return;}
    const chunks:Buffer[]=[];let bytes=0;
    response.on("data",(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>DATABASE_BROWSER_MAX_RESPONSE){response.destroy(Error("DATABASE_BROWSER_RESPONSE_LIMIT"));return;}chunks.push(chunk);});
    response.on("error",reject);response.on("aborted",()=>reject(Error("DATABASE_BROWSER_UNAVAILABLE")));
    response.on("end",()=>{try{const value=JSON.parse(Buffer.concat(chunks).toString("utf8"));if(value?.ok!==true||!value.result||value.result.kind!==scope.request.action||(scope.environment==="production"&&[...(scope.commandPreparation===true?[]:["target"]),...(scope.editMode===true?[]:["editing","inserting"])].some(key=>Object.hasOwn(value.result,key)))||(scope.request.action==="rows"&&(value.result.table!==scope.request.table||value.result.offset!==scope.request.offset))||(isDatabaseMutation(scope.request)&&typeof (scope.request.action==="update"?value.result.updated:value.result.changed)!=="boolean"))throw Error("DATABASE_BROWSER_UNAVAILABLE");resolve(value.result);}catch{reject(Error("DATABASE_BROWSER_UNAVAILABLE"));}});
-  });request.on("error",reject);request.end(body);
+  });request.on("error",error=>{console.warn("[zoebuild database browser transport]",{stage:"private-tls-request"});reject(error);});request.end(body);
  });
 }

@@ -1,14 +1,15 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-const f=vi.hoisted(()=>({transaction:vi.fn(),project:vi.fn(),existing:vi.fn(),active:vi.fn(),slots:vi.fn(),create:vi.fn(),reserve:vi.fn(),reservation:vi.fn(),quote:vi.fn(),settleQuote:vi.fn(),videoSettleQuote:vi.fn(),read:vi.fn(),update:vi.fn(),reserveStorage:vi.fn(),requireStorage:vi.fn()}));
+const f=vi.hoisted(()=>({transaction:vi.fn(),project:vi.fn(),existing:vi.fn(),active:vi.fn(),slots:vi.fn(),create:vi.fn(),reserve:vi.fn(),reservation:vi.fn(),quote:vi.fn(),settleQuote:vi.fn(),videoSettleQuote:vi.fn(),read:vi.fn(),update:vi.fn(),reserveStorage:vi.fn(),requireStorage:vi.fn(),support:vi.fn(),audit:vi.fn()}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{$transaction:f.transaction,buildProject:{findFirst:f.project},buildMediaGenerationJob:{findFirst:f.read,updateMany:f.update}}}));
 vi.mock("@zoeskoul/db",()=>({Prisma:{TransactionIsolationLevel:{Serializable:"Serializable"}}}));
 vi.mock("@zoeskoul/platform-server/ai-credits/ledger",()=>({reserveAiCreditsInTransaction:f.reserve}));
 vi.mock("@zoeskoul/platform-server/billing/platformResourceLedger",()=>({reserveMeteredMediaOriginalInTransaction:f.reserveStorage,requireMeteredMediaOriginalHold:f.requireStorage,settleMeteredMediaOriginalInTransaction:vi.fn()}));
 vi.mock("./reviewedMediaPricing",()=>({mediaPricingShape:vi.fn(),resolveReviewedMediaQuote:f.quote,resolveReviewedImageSettlementQuote:f.settleQuote,resolveReviewedVideoSettlementQuote:f.videoSettleQuote}));
+vi.mock("./quickSupport",()=>({customerFundedSupportMediaEnabled:()=>process.env.ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING==="1",assertQuickSupportActor:f.support,recordCustomerFundedSupportMedia:f.audit}));
 import {claimReviewedCreditMediaJob,createCreditMeteredVideoJobPort} from "./zoeMediaJobStore";
 const input={id:"a1234567-1234-4234-8234-123456789abc",ownerId:"owner",buildProjectId:"project",providerId:"gemini",modelId:"model",fingerprint:"fingerprint",kind:"video",aspectRatio:"16:9",durationSeconds:5,resolution:"720p"} as const;
 beforeEach(()=>{
-  vi.resetAllMocks();vi.stubEnv("ZOEBUILD_MEDIA_PILOT_DAILY_LIMIT","20");vi.stubEnv("ZOEBUILD_VIDEO_PILOT_DAILY_LIMIT","10");
+  vi.resetAllMocks();vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","");vi.stubEnv("ZOEBUILD_MEDIA_PILOT_DAILY_LIMIT","20");vi.stubEnv("ZOEBUILD_VIDEO_PILOT_DAILY_LIMIT","10");
   f.project.mockResolvedValue({id:input.buildProjectId});f.existing.mockResolvedValue(null);f.active.mockResolvedValue(null);
   f.slots.mockResolvedValue([{dailySlot:1,kind:"image"},{dailySlot:2,kind:"image"},{dailySlot:3,kind:"video"}]);
   f.create.mockImplementation(async({data})=>data);
@@ -44,6 +45,28 @@ describe("credit-funded media claims",()=>{
     expect(f.reserve.mock.invocationCallOrder[0]).toBeLessThan(f.reserveStorage.mock.invocationCallOrder[0]!);
     expect(f.reserveStorage.mock.invocationCallOrder[0]).toBeLessThan(f.create.mock.invocationCallOrder[0]!);
     expect(f.transaction).toHaveBeenCalledTimes(1);
+  });
+  it("audits customer-funded support in the same transaction without an operator subsidy",async()=>{
+    vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","1");
+    const actor={userId:"admin",targetId:input.ownerId,reason:"approved customer support",sessionHash:"ab".repeat(32)};
+    const supported={...metered,customerSupportActor:actor};
+    expect(await claimReviewedCreditMediaJob(supported)).toMatchObject({fresh:true,job:{creditReservationId:"hold"}});
+    expect(f.support).toHaveBeenCalledWith(expect.anything(),actor);
+    const [tx,reservation]=f.reserve.mock.calls[0]!;
+    expect(reservation).toMatchObject({userId:input.ownerId,fundingScope:"free_generation"});
+    expect(reservation).not.toHaveProperty("adminSupportByUserId");
+    expect(f.audit).toHaveBeenCalledWith(tx,actor,{kind:"image",jobId:input.id,reservationId:"hold"});
+    expect(f.audit.mock.invocationCallOrder[0]).toBeLessThan(f.create.mock.invocationCallOrder[0]!);
+    expect(f.reserveStorage).toHaveBeenCalledWith(tx,{ownerId:input.ownerId,jobId:input.id});
+  });
+  it("rejects foreign, revoked or disabled customer-funded support before reserving",async()=>{
+    const actor={userId:"admin",targetId:input.ownerId,reason:"approved customer support",sessionHash:"ab".repeat(32)};
+    await expect(claimReviewedCreditMediaJob({...metered,customerSupportActor:actor})).rejects.toMatchObject({code:"BUILD_FORBIDDEN"});
+    vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","1");
+    await expect(claimReviewedCreditMediaJob({...metered,customerSupportActor:{...actor,targetId:"foreign"}})).rejects.toMatchObject({code:"BUILD_FORBIDDEN"});
+    f.support.mockRejectedValueOnce(Error("SUPPORT_ACCESS_DENIED"));
+    await expect(claimReviewedCreditMediaJob({...metered,customerSupportActor:actor})).rejects.toThrow("SUPPORT_ACCESS_DENIED");
+    expect(f.reserve).not.toHaveBeenCalled();expect(f.create).not.toHaveBeenCalled();
   });
   it("denies insufficient storage and orphan holds before job creation",async()=>{
     f.reserveStorage.mockResolvedValueOnce({kind:"capacity_required"});

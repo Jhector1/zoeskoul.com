@@ -42,7 +42,7 @@ export async function GET(req:Request,ctx:{params:Promise<{buildProjectId:string
     bucket:"zoebuild-attempt-audit",limit:36,window:"1 h"}).catch(()=>null);
   if(!allowed)return reply({ok:false,code:"BUILD_SERVICE_UNAVAILABLE"},503);
   if(!allowed.ok)return reply({ok:false,code:"BUILD_RATE_LIMITED"},429);
-  const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true})});
+  const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true})});
   if(!project)return reply({ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
   // Owner-scoped cumulative ordinal; bound each evidence query, never dispatch.
   const checkpoint=await prisma.zoeBuildAgentCheckpoint.findFirst({

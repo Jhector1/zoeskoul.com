@@ -15,7 +15,7 @@ import {authorizeLocalCreditMedia,authorizeLocalCreditMediaStart,creditMediaRout
 import {ReviewedMediaPricingError} from "./reviewedMediaPricing";
 vi.mock("./reviewedMediaPricing",async(importOriginal)=>({...(await importOriginal<typeof import("./reviewedMediaPricing")>()),hasReviewedMediaPrice:f.price}));
 const actor=(userId:string,entitlements:readonly string[]=[])=>({userId,access:{userId,entitlements}} as Parameters<typeof authorizeLocalCreditMediaStart>[0]);
-beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("OPENAI_API_KEY","fixture");vi.stubEnv("GEMINI_API_KEY","fixture");f.paid.mockResolvedValue(null);f.month.mockResolvedValue({kind:"active"});f.revision.mockResolvedValue({configuration:{}});f.resolve.mockReturnValue(true);f.access.mockReturnValue({canEditWithAi:true});f.price.mockReturnValue(true);});
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","");vi.stubEnv("OPENAI_API_KEY","fixture");vi.stubEnv("GEMINI_API_KEY","fixture");f.paid.mockResolvedValue(null);f.month.mockResolvedValue({kind:"active"});f.revision.mockResolvedValue({configuration:{}});f.resolve.mockReturnValue(true);f.access.mockReturnValue({canEditWithAi:true});f.price.mockReturnValue(true);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("canonical credit media admission",()=>{
   it("admits arbitrary eligible free owners without operator identities",async()=>{
@@ -49,6 +49,21 @@ describe("canonical credit media admission",()=>{
   it("rejects administrator support targeting a different customer",async()=>{
     const a=actor("customer");a.access.supportActor={userId:"admin-1",reason:"admin support reason",sessionHash:"ab".repeat(32),targetId:"other"};
     await expect(authorizeLocalCreditMediaStart(a,"image")).rejects.toThrow("BUILD_FORBIDDEN");
+  });
+  it("uses the customer wallet only under the explicit support funding policy",async()=>{
+    vi.stubEnv("ZOEBUILD_SUPPORT_CUSTOMER_MEDIA_FUNDING","1");
+    const a=actor("customer",["build_ai_edit"]);
+    const support={userId:"admin-1",reason:"approved customer support",sessionHash:"ab".repeat(32),targetId:"customer"};
+    a.access.supportActor=support;
+    f.paid.mockResolvedValue({packageKey:"studio"});
+    expect(await authorizeLocalCreditMediaStart(a,"image")).toEqual({customerSupportActor:support});
+    f.resolve.mockReturnValueOnce(false);
+    await expect(authorizeLocalCreditMediaStart(a,"video")).rejects.toThrow("BUILDER_V1_FEATURE_NOT_INCLUDED");
+    f.paid.mockResolvedValue(null);
+    const free=actor("customer");free.access.supportActor=support;
+    expect(await authorizeLocalCreditMediaStart(free,"video")).toEqual({fundingScope:"free_generation",customerSupportActor:support});
+    free.access.supportActor={...support,sessionHash:undefined};
+    await expect(authorizeLocalCreditMediaStart(free,"video")).rejects.toThrow("BUILD_FORBIDDEN");
   });
   it("requires reviewed price before funding lookup",async()=>{f.price.mockReturnValue(false);await expect(authorizeLocalCreditMediaStart(actor("owner"),"image")).rejects.toThrow("MEDIA_BILLING_PRICE_NOT_REVIEWED");expect(f.paid).not.toHaveBeenCalled();});
   it("checks provider readiness on every deployment host",()=>{

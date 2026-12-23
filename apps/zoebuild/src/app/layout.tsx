@@ -27,6 +27,7 @@ import {
 } from "@/lib/appOrigins";
 
 import {ZOE_BUILD_LOGO_PATH} from "@/components/chrome/zoeBuildBrand";
+import {customerFundedSupportMediaEnabled} from "@/lib/build/quickSupport";
 import {SupportSessionBar} from "@/components/support/SupportSessionBar";
 import Providers from "./providers";
 import "./globals.css";
@@ -83,7 +84,7 @@ export default async function RootLayout({
           }
         >
           {supportPresent&&(support
-            ?<SupportSessionBar email={support.session.user.email??support.targetId} expiresAt={support.expiresAt}/>
+            ?<SupportSessionBar email={support.session.user.email??support.targetId} expiresAt={support.expiresAt} customerFundedMedia={customerFundedSupportMediaEnabled()}/>
             :<div role="status" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"8px 16px",background:"#fef3c7",color:"#78350f"}}>
               <span>Support session expired or unavailable</span>
               <form action="/api/auth/support/exit" method="POST"><button type="submit">Exit to Admin</button></form>

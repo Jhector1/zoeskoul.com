@@ -48,6 +48,7 @@ export type TanstackReadinessDiagnostic = Readonly<{
   result: "transport_error" | "http_status" | "invalid_html" | "no_probe";
   attempts: number;
   lastHttpStatus: number | null;
+  lastObservedHttpStatus?: number;
   transportStage: TanstackPreviewTransportFailureStage | "database_readiness" | "unclassified" | null;
   elapsedMs: number;
 }>;
@@ -102,6 +103,7 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
     let attempts = 0;
     let result: TanstackReadinessDiagnostic["result"] = "no_probe";
     let lastHttpStatus: number | null = null;
+    let lastObservedHttpStatus: number | undefined;
     let transportStage: TanstackReadinessDiagnostic["transportStage"] = null;
     while (driver.now() - startedAt < timeoutMs) {
       if (opts.signal?.aborted) throw new Error("Preview cancelled.");
@@ -130,6 +132,7 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
         if (opts.signal?.aborted || driver.now() - startedAt >= timeoutMs) break;
         const response = await driver.probe(containerId,
           Math.max(1, Math.floor(timeoutMs - (driver.now() - startedAt))));
+        if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) lastObservedHttpStatus=response.status;
         if (opts.signal?.aborted) throw new Error("Preview cancelled.");
         if (driver.now() - startedAt >= timeoutMs) {
           result = "transport_error"; transportStage = "deadline"; lastHttpStatus = null;
@@ -160,6 +163,7 @@ export async function startIsolatedTanstackPreview(driver: TanstackPreviewDriver
       result,
       attempts,
       lastHttpStatus,
+      ...(lastObservedHttpStatus!==undefined?{lastObservedHttpStatus}:{}),
       transportStage,
       elapsedMs: Math.max(0, Math.floor(driver.now() - startedAt)),
     };

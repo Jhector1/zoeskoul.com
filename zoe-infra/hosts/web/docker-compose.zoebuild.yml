@@ -1,6 +1,12 @@
 # WEB-HOST-ONLY opt-in overlay. Run with the existing web docker-compose.yml.
 # Never include this overlay in runner-host Compose commands.
 # Image tags are immutable Git SHAs selected separately from zoeskoul-web:prod.
+# All three application services share the hosting gates. The two public
+# origins continue to come from their common .env.zoebuild.app or the reviewed
+# activation overlay; never replace an env_file origin with an empty value.
+x-zoebuild-hosting-gates: &zoebuild_hosting_gates
+  ZOEBUILD_HOSTED_FENCED_PRODUCTION: ${ZOEBUILD_HOSTED_FENCED_PRODUCTION:-0}
+  ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY: ${ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:-0}
 services:
   zoebuild:
     image: ghcr.io/${GHCR_OWNER:?required}/zoeskoul-zoebuild:${ZOEBUILD_IMAGE_TAG:?required}${ZOEBUILD_APP_IMAGE_SUFFIX:-}
@@ -18,8 +24,7 @@ services:
       ZOEBUILD_SHOPIFY_ACCEPTANCE_RUNTIME_GATE: ""
       ZOEBUILD_PUBLISH_ENABLED: "false"
       # Hosted publishing is independently gated; first deployment stays dark.
-      ZOEBUILD_HOSTED_FENCED_PRODUCTION: ${ZOEBUILD_HOSTED_FENCED_PRODUCTION:-0}
-      ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY: ${ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:-0}
+      <<: *zoebuild_hosting_gates
     expose:
       - "3004"
     networks:
@@ -113,8 +118,7 @@ services:
       ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_DIR: /var/lib/zoebuild/recovery
       TMPDIR: /var/lib/zoebuild/scratch
       ZOEBUILD_PUBLISH_ENABLED: "false"
-      ZOEBUILD_HOSTED_FENCED_PRODUCTION: ${ZOEBUILD_HOSTED_FENCED_PRODUCTION:-0}
-      ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY: ${ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY:-0}
+      <<: *zoebuild_hosting_gates
     working_dir: /app/apps/zoebuild
     entrypoint: [node, scripts/zoebuild-generation-worker.cjs]
     command: [--run]
@@ -230,6 +234,7 @@ services:
       ZOEBUILD_APP_DB_COPY_BIN_DIR: /usr/lib/postgresql/18/bin
       ZOEBUILD_APP_DB_RECOVERY_ARCHIVE_DIR: /var/lib/zoebuild/recovery
       TMPDIR: /var/lib/zoebuild/scratch
+      <<: *zoebuild_hosting_gates
       ZOEBUILD_INTERNAL_AUTHORITY_HOST: ${ZOEBUILD_AUTHORITY_BIND_IP:-127.0.0.1}:33004
       ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET: ${ZOEBUILD_FLY_RECEIVER_AUTHORITY_SECRET:-}
     working_dir: /app/apps/zoebuild

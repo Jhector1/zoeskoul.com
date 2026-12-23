@@ -154,16 +154,21 @@ function nodeDepthMap(nodes: FSNode[]) {
     return memo;
 }
 
-export function estimateWorkspaceUsage(nodes: FSNode[]) {
+/** Optional trusted descriptor map, supplied out-of-band by a reference-aware
+ * consumer. Ordinary workspace validation never accepts missing binary bytes. */
+export type WorkspaceBinaryReferenceMetadata = Readonly<{mimeType:string;sizeBytes:number;checksum:string}>;
+export type WorkspaceBinaryReferences = ReadonlyMap<string,WorkspaceBinaryReferenceMetadata>;
+
+export function estimateWorkspaceUsage(nodes: FSNode[], references?: WorkspaceBinaryReferences) {
     const fileNodes = nodes.filter(
         (node): node is Extract<FSNode, { kind: "file" }> => node.kind === "file",
     );
     const totalBytes = fileNodes.reduce(
         (sum, file) =>
             sum +
-            (file.binary?.encoding === "base64"
+            (references?.get(file.id)?.sizeBytes ?? (file.binary?.encoding === "base64"
                 ? workspaceBase64DecodedByteLength(file.binary.data) ?? Number.POSITIVE_INFINITY
-                : bytesOfText(file.content ?? "")),
+                : bytesOfText(file.content ?? ""))),
         0,
     );
     const maxDepth = Math.max(0, ...Array.from(nodeDepthMap(nodes).values()));
@@ -179,8 +184,9 @@ export function estimateWorkspaceUsage(nodes: FSNode[]) {
 export function validateWorkspaceNodes(
     nodes: FSNode[],
     policy: IdeWorkspacePolicy,
+    references?: WorkspaceBinaryReferences,
 ): string | null {
-    const usage = estimateWorkspaceUsage(nodes);
+    const usage = estimateWorkspaceUsage(nodes,references);
 
     if (usage.nodeCount > policy.maxNodes) {
         return `Workspace limit reached: max ${policy.maxNodes} nodes.`;
@@ -202,6 +208,14 @@ export function validateWorkspaceNodes(
             return `${node.name} is not a supported workspace file type.`;
         }
 
+        const reference=references?.get(node.id);
+        if(reference){
+            if(node.binary!==undefined||node.content!==""||capability.storage!=="binary"||
+                reference.mimeType!==capability.mimeType||!Number.isSafeInteger(reference.sizeBytes)||reference.sizeBytes<1||
+                !/^sha256:[a-f0-9]{64}$/.test(reference.checksum))return `${node.name} contains an invalid binary reference.`;
+            if(reference.sizeBytes>policy.maxUploadFileBytes)return `${node.name} exceeds the binary-file limit.`;
+            continue;
+        }
         if (node.binary) {
             const binary = normalizeBinaryFileContent(node.binary, node.name);
             if (!binary || capability.storage !== "binary") {
@@ -228,6 +242,23 @@ export function validateWorkspaceNodes(
     }
 
     return null;
+}
+
+/** Select retained descriptors for this draft without counting deleted/replaced bytes.
+ * The saved map itself remains intact for pre-save Undo. */
+export function retainedWorkspaceDraftReferences(nodes:readonly FSNode[],base?:WorkspaceBinaryReferences):WorkspaceBinaryReferences|undefined {
+    if(!base)return undefined;
+    const retained=new Map<string,WorkspaceBinaryReferenceMetadata>();
+    for(const node of nodes){
+        const ref=base.get(node.id);
+        if(ref&&node.kind==="file"&&!node.binary)retained.set(node.id,ref);
+    }
+    return retained;
+}
+
+export function validateWorkspaceDraftNodes(nodes:FSNode[],policy:IdeWorkspacePolicy,base?:WorkspaceBinaryReferences):string|null {
+    if(base&&nodes.some(node=>node.kind!=="file"&&base.has(node.id)))return "A binary reference cannot change node kind.";
+    return validateWorkspaceNodes(nodes,policy,retainedWorkspaceDraftReferences(nodes,base));
 }
 
 export function validateImportedFiles(
@@ -292,6 +323,7 @@ export function validateImportedFiles(
 export function validateWorkspaceState(
     workspace: unknown,
     policy: IdeWorkspacePolicy,
+    references?: WorkspaceBinaryReferences,
 ): string[] {
     if (!isPlainObject(workspace)) {
         return ["Workspace must be an object."];
@@ -385,7 +417,10 @@ export function validateWorkspaceState(
                 return [`Workspace file "${id}" has an unsupported file type.`];
             }
 
-            if (typeof node.binary !== "undefined") {
+            if(references?.has(id)) {
+                // The shared node validator below checks MIME, checksum, bytes
+                // and mutually exclusive content. No reference from JSON is used.
+            } else if (typeof node.binary !== "undefined") {
                 const binary = normalizeBinaryFileContent(node.binary, String(node.name));
                 if (!binary || capability.storage !== "binary") {
                     return [`Workspace file "${id}" contains invalid binary data.`];
@@ -442,11 +477,12 @@ export function validateWorkspaceState(
     const entryNode = (workspace.nodes as Array<Record<string, unknown>>).find(
         (node) => node.id === workspace.entryFileId,
     );
-    if (entryNode?.binary) {
+    if (entryNode?.binary || references?.has(workspace.entryFileId)) {
         return ["Workspace entryFileId must reference a text file."];
     }
 
-    const limitError = validateWorkspaceNodes(workspace.nodes as FSNode[], policy);
+    if(references && [...references.keys()].some(id=>!fileIds.has(id)))return ["Workspace binary reference must target an existing file."];
+    const limitError = validateWorkspaceNodes(workspace.nodes as FSNode[], policy,references);
     if (limitError) return [limitError];
 
     return [];

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type {
     FileNode,
@@ -14,6 +14,7 @@ import type {
 import type { WorkspaceLanguage } from "@zoeskoul/learner-workspace/contracts/practiceTypes";
 import type { UseIdeWorkspaceOpts, UseIdeWorkspaceResult } from "@zoeskoul/learner-workspace/ide/workspaceHook/workspace.types";
 
+import { workspaceFileBinaryMetadata } from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 import { findFile, pathOf, createWorkspacePathResolver } from "@zoeskoul/learner-workspace/ide/fsTree";
 import {makeWorkspaceComparisonKey,workspaceComparisonKeysEqual,type WorkspaceComparisonKey} from "@zoeskoul/learner-workspace/ide/fullide/workspaceComparisonKey";
 import { shouldHydrateWorkspaceSnapshot } from "@zoeskoul/learner-workspace/ide/fullide/externalWorkspaceControl";
@@ -51,6 +52,7 @@ import {
     IdeWorkspacePolicy,
     ImportedWorkspaceFile,
     resolveWorkspacePolicy,
+    validateWorkspaceDraftNodes,
 } from "@zoeskoul/learner-workspace/ide/workspaceHook/workspace.policy";
 
 export {
@@ -259,6 +261,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
     const forcedLanguage = opts?.forcedLanguage;
     const resetOnForcedLanguageChange = !!opts?.resetOnForcedLanguageChange;
     const access = opts?.access ?? DEFAULT_ACCESS;
+    const binaryReferences=opts.binaryReferences;
     const disableHistoryRewind = opts?.disableHistoryRewind === true;
 
     const [language, setLanguageState] = useState<WorkspaceLanguage>(
@@ -478,6 +481,9 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
         setCanUndo(historyRef.current.past.length > 0);
         setCanRedo(historyRef.current.future.length > 0);
     }, []);
+    // A committed delete can no longer be retained from the new base revision.
+    // Undo/Redo is scoped to the current acknowledged reference revision.
+    useLayoutEffect(()=>{if(binaryReferences){historyRef.current={past:[],future:[]};syncHistoryFlags();}},[binaryReferences,syncHistoryFlags]);
 
     const takeHistorySnapshot = useCallback(
         (): WorkspaceHistorySnapshot => ({
@@ -526,6 +532,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
         if (disableHistoryRewind) return;
         const prev = historyRef.current.past.pop();
         if (!prev) return;
+        if(binaryReferences&&validateWorkspaceDraftNodes(prev.nodes,policy,binaryReferences)){syncHistoryFlags();return;}
 
         notifyUserWorkspaceMutation();
         const current = cloneSnapshot(takeHistorySnapshot());
@@ -537,12 +544,13 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
 
         restoreHistorySnapshot(prev);
         syncHistoryFlags();
-    }, [disableHistoryRewind, notifyUserWorkspaceMutation, takeHistorySnapshot, restoreHistorySnapshot, syncHistoryFlags]);
+    }, [disableHistoryRewind, notifyUserWorkspaceMutation, takeHistorySnapshot, restoreHistorySnapshot, syncHistoryFlags,binaryReferences,policy]);
 
     const redo = useCallback(() => {
         if (disableHistoryRewind) return;
         const next = historyRef.current.future.pop();
         if (!next) return;
+        if(binaryReferences&&validateWorkspaceDraftNodes(next.nodes,policy,binaryReferences)){syncHistoryFlags();return;}
 
         notifyUserWorkspaceMutation();
         const current = cloneSnapshot(takeHistorySnapshot());
@@ -554,7 +562,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
 
         restoreHistorySnapshot(next);
         syncHistoryFlags();
-    }, [disableHistoryRewind, notifyUserWorkspaceMutation, takeHistorySnapshot, restoreHistorySnapshot, syncHistoryFlags]);
+    }, [disableHistoryRewind, notifyUserWorkspaceMutation, takeHistorySnapshot, restoreHistorySnapshot, syncHistoryFlags,binaryReferences,policy]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
@@ -992,11 +1000,12 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
             notifyUserWorkspaceMutation();
             return onChangeCodeAction({
                 activeFile,
+                references:binaryReferences,
                 code,
                 setNodes,
             });
         },
-        [activeFile, notifyUserWorkspaceMutation],
+        [activeFile, notifyUserWorkspaceMutation,binaryReferences],
     );
 
     const toggleFolder = useCallback(
@@ -1014,6 +1023,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
             notifyUserWorkspaceMutation();
             pushUndoSnapshot();
             return importExternalFilesAction({
+                references:binaryReferences,
                 access,
                 policy,
                 nodes,
@@ -1026,7 +1036,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
                 setToast,
             });
         },
-        [notifyUserWorkspaceMutation, pushUndoSnapshot, access, policy, nodes, activeFileId],
+        [notifyUserWorkspaceMutation, pushUndoSnapshot, access, policy, nodes, activeFileId,binaryReferences],
     );
 
     const startNewFile = useCallback(
@@ -1074,6 +1084,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
         notifyUserWorkspaceMutation();
         pushUndoSnapshot();
         return commitInlineEditAction({
+                references:binaryReferences,
             access,
             policy,
             language,
@@ -1096,6 +1107,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
         inlineEdit,
         nodes,
         activeFileId,
+        binaryReferences,
     ]);
 
     const requestDelete = useCallback(
@@ -1117,6 +1129,7 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
             notifyUserWorkspaceMutation();
             pushUndoSnapshot();
             return moveNodeAction({
+                references:binaryReferences,
                 policy,
                 nodes,
                 id,
@@ -1126,18 +1139,18 @@ export function useIdeWorkspace(opts: UseIdeWorkspaceOpts): UseIdeWorkspaceResul
                 setToast,
             });
         },
-        [notifyUserWorkspaceMutation, pushUndoSnapshot, policy, nodes],
+        [notifyUserWorkspaceMutation, pushUndoSnapshot, policy, nodes,binaryReferences],
     );
 
     const cancelInlineEdit = useCallback(() => setInlineEdit(null), []);
     const setEntry = useCallback(
         (id: NodeId) => {
-            if (id === entryFileId) return;
+            if (id === entryFileId || workspaceFileBinaryMetadata(findFile(nodes,id),binaryReferences)) return;
             notifyUserWorkspaceMutation();
             pushUndoSnapshot();
             setEntryFileId(id);
         },
-        [entryFileId, notifyUserWorkspaceMutation, pushUndoSnapshot],
+        [entryFileId, notifyUserWorkspaceMutation, pushUndoSnapshot,nodes,binaryReferences],
     );
 
     const performDelete = useCallback(() => {

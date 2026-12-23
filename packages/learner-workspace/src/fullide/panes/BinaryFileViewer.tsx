@@ -16,41 +16,17 @@ import {
 } from "lucide-react";
 import { useLearnerWorkspaceTranslations as useTranslations } from "@zoeskoul/learner-workspace/runtime/appRuntime";
 import {
-    normalizeWorkspaceBase64,
     resolveWorkspaceFileCapability,
-    workspaceBase64DecodedByteLength,
 } from "@zoeskoul/code-contracts";
 import { PdfViewer } from "@zoeskoul/pdf-viewer";
 
+import {decodeWorkspaceBinaryBytes} from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 import type { BinaryFileContent, BinaryFileDelivery } from "@zoeskoul/learner-workspace/ide/types";
 
 export type BinaryFileViewerProps = {fileName:string;className?:string} & (
     {binary:BinaryFileContent;delivery?:BinaryFileDelivery} |
-    {binary:Omit<BinaryFileContent,"data"|"encoding">;delivery:BinaryFileDelivery}
+    {binary:Omit<BinaryFileContent,"data"|"encoding">;delivery?:BinaryFileDelivery}
 );
-
-function decodeBase64(data: string, expectedSize: number) {
-    const normalized = normalizeWorkspaceBase64(data);
-    const decodedSize = workspaceBase64DecodedByteLength(data);
-    if (normalized == null || decodedSize == null || decodedSize !== expectedSize) {
-        throw new Error("Invalid binary payload.");
-    }
-    if (!normalized) return new Uint8Array();
-
-    const bytes = new Uint8Array(decodedSize);
-    // Decode in aligned chunks instead of allocating another original-sized
-    // UTF-16 binary string before creating the viewer Blob.
-    const chunkSize = 64 * 1024;
-    let offset = 0;
-    for (let start = 0; start < normalized.length; start += chunkSize) {
-        const decoded = window.atob(normalized.slice(start, start + chunkSize));
-        for (let index = 0; index < decoded.length; index += 1) {
-            bytes[offset++] = decoded.charCodeAt(index);
-        }
-    }
-    if (offset !== decodedSize) throw new Error("Invalid binary payload.");
-    return bytes;
-}
 
 function formatBytes(size: number) {
     if (!Number.isFinite(size) || size <= 0) return "0 B";
@@ -82,7 +58,7 @@ function useBinaryObjectUrl(binary: BinaryFileViewerProps["binary"], delivery?: 
         if (remote !== undefined) return;
         try {
             if(data===undefined)throw Error("Missing local binary bytes");
-            const bytes = decodeBase64(data, binary.sizeBytes);
+            const bytes = decodeWorkspaceBinaryBytes(data, binary.sizeBytes);
             const blob = new Blob([bytes], {
                 type: binary.mimeType || "application/octet-stream",
             });

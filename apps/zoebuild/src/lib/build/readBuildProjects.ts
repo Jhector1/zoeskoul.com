@@ -6,6 +6,7 @@ import {
   isBuildProjectLifecycleStatus,
   parseProjectSpecification,
   type BuildProjectDetailRecord,
+  type BuildProjectMetadataRecord,
   type BuildProjectLifecycleStatus,
   type BuildProjectReadPort,
   type BuildProjectSummaryRecord,
@@ -55,10 +56,17 @@ function mapSummary(row: {
  * inherit generic CodeProject grants here; Build collaboration gets an explicit
  * policy in a later wave instead of becoming enabled accidentally.
  */
+type ReaderOptions = Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true; recentLimit?: 4}>;
+
+// A typed projection, not an empty workspace masquerading as a full read.
+export function createPrismaBuildProjectReader(client: PrismaClient,
+  options: ReaderOptions & {metadataOnly: true}): BuildProjectReadPort<BuildProjectMetadataRecord>;
+export function createPrismaBuildProjectReader(client: PrismaClient,
+  options?: ReaderOptions & {metadataOnly?: false}): BuildProjectReadPort;
 export function createPrismaBuildProjectReader(
   client: PrismaClient,
-  options?: Readonly<{readObject?: (key:string)=>Promise<Uint8Array|null>; allowUncommitted?: true; recentLimit?: 4}>,
-): BuildProjectReadPort {
+  options?: ReaderOptions & {metadataOnly?: boolean},
+): BuildProjectReadPort<BuildProjectMetadataRecord> {
   return {
     async listOwnedBuildProjects(ownerId) {
       const userId = ownerId.trim();
@@ -127,7 +135,7 @@ export function createPrismaBuildProjectReader(
               updatedAt: true,
               entryPath: true,
               activePath: true,
-              workspace: true,
+              workspace: !options?.metadataOnly,
             },
           },
         },
@@ -143,18 +151,31 @@ export function createPrismaBuildProjectReader(
 
       const initial = summary.sourceVersion === 0;
       if (initial && options?.allowUncommitted !== true) return null;
-      const initialWorkspace = initial ? await (await import("./prismaManagedBinaryRead")).readOwnedUncommittedBuildWorkspace({client,ownerId:userId,buildProjectId:projectId}) : null;
-      if (initial && !initialWorkspace) return null;
-      const detail: BuildProjectDetailRecord = {
+      const metadata: BuildProjectMetadataRecord = {
         ...summary,
         entryPath: row.codeProject.entryPath,
         activePath: row.codeProject.activePath,
+        specification,
+      };
+      if (options?.metadataOnly) {
+        // Version zero still needs the exact private initial-source authority.
+        // Checking identity does not require fetching or parsing draft bytes.
+        if (initial) {
+          const {initialWorkspaceWhere,initialWorkspaceOperationId}=await import("./initialWorkspaceAuthority");
+          const head=await client.codeProject.findFirst({where:initialWorkspaceWhere({ownerId:userId,buildProjectId:projectId,codeProjectId:summary.codeProjectId}),select:{creationRequestKey:true}});
+          if (!initialWorkspaceOperationId(head?.creationRequestKey)) return null;
+        }
+        return metadata;
+      }
+      const initialWorkspace = initial ? await (await import("./prismaManagedBinaryRead")).readOwnedUncommittedBuildWorkspace({client,ownerId:userId,buildProjectId:projectId}) : null;
+      if (initial && !initialWorkspace) return null;
+      const detail: BuildProjectDetailRecord = {
+        ...metadata,
         workspace: initialWorkspace ?? await (await import("./prismaManagedBinaryRead")).readCanonicalOwnedBuildWorkspace({
           client, ownerId: userId, buildProjectId: projectId,
           sourceVersion: summary.sourceVersion, legacyWorkspace: row.codeProject.workspace,
           ...(options?.readObject ? {readObject:options.readObject} : {}),
         }),
-        specification,
       };
 
       return detail;

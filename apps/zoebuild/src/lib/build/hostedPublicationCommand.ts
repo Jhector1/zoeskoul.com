@@ -59,7 +59,7 @@ async function savedRequest(client:PrismaClient,s:Scope,verificationOnly=false){
  need((verificationOnly||selected(s))&&!await checkV1Feature(s.ownerId,"publish"));
  const p=await createPrismaBuildProjectReader(client).getOwnedBuildProject(s.ownerId,s.projectId);
  need(p?.specification&&p.stackId==="tanstack-start-v1"&&p.status!=="archived"&&p.sourceVersion>0&&!hasUnpublishedZoeMediaReferences(p.workspace));
- const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion});
+ const request=createRegisteredProductionBuildJob({workspace:p.workspace,buildProjectId:s.projectId,specification:p.specification,sourceVersion:p.sourceVersion},{detachedTransport:true});
  const databaseRequired=hostedPublicationRequiresDatabase(p.specification.requirements.database,request.files);
  if(databaseRequired)need(!await checkV1Feature(s.ownerId,"database"));
  return {request,sourceVersion:p.sourceVersion,snapshotSha256:hash(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})),databaseRequired,commerceRequired:p.specification.requirements.commerce===true};

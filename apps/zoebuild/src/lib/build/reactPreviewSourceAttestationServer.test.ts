@@ -76,8 +76,9 @@ const detached = splitDetachedTanstackBuildRequest({...request,binaryFiles:[{
   path:"public/videos/example.mp4",mimeType:"video/mp4",encoding:"base64",
   sizeBytes:media.length,checksum:`sha256:${createHash("sha256").update(media).digest("hex")}`,data:media.toString("base64"),
 }]});
+const detachedSource=()=>({request:detached.request,readBinary:vi.fn(async()=>Uint8Array.from(media))});
 describe("Detached saved-source authority",()=>{
-  beforeEach(()=>{vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue(detached);});
+  beforeEach(()=>{vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValue(detachedSource());});
   it("returns exact bytes only for a current owner-scoped manifest",async()=>{
     const result=await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request});
     expect(result && Buffer.from(result).equals(media)).toBe(true);
@@ -85,7 +86,7 @@ describe("Detached saved-source authority",()=>{
   });
   it("verifies attestations without allocating an aggregate response, and still fails closed",async()=>{
     expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request,mode:"attest"})).toEqual(new Uint8Array(0));
-    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce({...detached,binaryFiles:detached.binaryFiles.map(f=>({...f,data:Buffer.alloc(media.length).toString("base64")}))});
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce({...detachedSource(),readBinary:async()=>Buffer.alloc(media.length)});
     expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request,mode:"attest"})).toBeNull();
   });
   it("rejects foreign actor, altered text, omitted media and wrong checksums",async()=>{
@@ -95,12 +96,19 @@ describe("Detached saved-source authority",()=>{
       {...detached.request,binaryManifest:[]},{...detached.request,binaryManifest:detached.request.binaryManifest.map(f=>({...f,checksum:`sha256:${"0".repeat(64)}`}))}])
       expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:variant})).toBeNull();
   });
+  it("rejects a changed descriptor without reading any object",async()=>{
+    const source=detachedSource();
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce(source);
+    const request={...detached.request,binaryManifest:detached.request.binaryManifest.map(file=>({...file,checksum:`sha256:${"0".repeat(64)}`}))};
+    expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request})).toBeNull();
+    expect(source.readBinary).not.toHaveBeenCalled();
+  });
   it("rejects stale head, approval failure and corrupt authoritative bytes",async()=>{
     vi.mocked(prisma.buildProject.findFirst).mockResolvedValueOnce({codeProject:{ownerId:"owner-1"}} as never).mockResolvedValueOnce(null);
     expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request})).toBeNull();
     vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockRejectedValueOnce(new Error("approval revoked"));
     expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request})).toBeNull();
-    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce({...detached,binaryFiles:detached.binaryFiles.map(f=>({...f,data:Buffer.alloc(media.length).toString("base64")}))});
+    vi.mocked(createOwnedDetachedReactPreviewSourceFromSavedSource).mockResolvedValueOnce({...detachedSource(),readBinary:async()=>Buffer.alloc(media.length)});
     expect(await readCurrentDetachedTanstackSavedPreviewMedia({actorKey,request:detached.request})).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 "use client";
 
+import {applicationAssetFolders,type ApplyApplicationAssetMutation} from "@/lib/build/applicationAssetMutation";
 import {retainZoeComposerAttachments,readZoeComposerImageAttachments,readZoeComposerFileAttachments} from "@/lib/build/zoeComposerImageAttachments";
 import {ZOE_MEDIA_REPLACEMENT_SAVED} from "@/components/builder/projectImageReplacementClient";
 import {privateMediaPath} from "@/components/builder/projectMediaClient";
@@ -17,6 +18,7 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -75,7 +77,7 @@ import { useZoeBuildMaintenancePreviewPause } from "@/components/builder/ZoeBuil
 import { ZoeFileGlyph } from "@/components/builder/ZoeFileAction";
 import { useProjectDevelopmentPreview } from "@/components/builder/useProjectDevelopmentPreview";
 import { PersistentReactPreviewSlot } from "@/components/builder/PersistentReactPreviewHost";
-import { fetchAuthoritativeAppliedProject, fetchAuthoritativeCurrentBuildProject } from "@/lib/build/fetchAuthoritativeAppliedProject";
+import { fetchAuthoritativeAppliedProject, fetchAuthoritativeCurrentBuildProject,fetchAuthoritativeReferenceShellProject } from "@/lib/build/fetchAuthoritativeAppliedProject";
 import { verifyAppliedZoeSource } from "@/lib/build/verifyAppliedZoeSource";
 import actionStyles from "./ZoeAssistantActions.module.css";
 import activityStyles from "./ZoeActivityText.module.css";
@@ -244,6 +246,8 @@ export default function ProjectBuilderShell(props: {
   const [editorProject, setEditorProject] = useState(props.project);
   // Editor path/tabs/splitter are UI state, never part of version source fidelity.
   const editorViewRef = useRef(props.project.workspace);
+  const applicationAssetMutationRef=useRef<ApplyApplicationAssetMutation|null>(null);
+  const applicationFolders=useMemo(()=>applicationAssetFolders(previewWorkspace),[previewWorkspace.nodes]);
   const [editorHydrationEpoch, setEditorHydrationEpoch] = useState(0);
   // The preview transition is independent of editor hydration. Only the preview
   // pane waits for runner acknowledgement; the editor/chat stay usable once
@@ -282,7 +286,11 @@ export default function ProjectBuilderShell(props: {
       return previewSourceTokenRef.current > attemptedSourceVersion;
     const task = (async () => {
       try {
-        const latest = await fetchAuthoritativeCurrentBuildProject({
+        const request={
+          buildProjectId: projectId,
+          ...(observedHead ? {signal:observedHead.signal} : {}),
+        };
+        const latest = props.project.editorReferences?await fetchAuthoritativeReferenceShellProject(request):await fetchAuthoritativeCurrentBuildProject({
           buildProjectId: projectId,
           ...(observedHead ? {signal:observedHead.signal} : {}),
         });
@@ -1298,15 +1306,22 @@ export default function ProjectBuilderShell(props: {
       void prefetchState.snapshot.promise.catch(() => {});
     }).catch(() => {});
     try {
-      const latest = await fetchAuthoritativeAppliedProject({
+      const useReferenceRead=!!props.project.editorReferences&&!options?.nativeMediaApplied&&!options?.placement;
+      let latest = useReferenceRead?await fetchAuthoritativeReferenceShellProject({buildProjectId:props.project.buildProjectId}):await fetchAuthoritativeAppliedProject({
         buildProjectId: props.project.buildProjectId,
         expectedSourceVersion: expectedVersion,
       });
+      if(latest.sourceVersion!==expectedVersion)throw Error("APPLIED_EDITOR_CHANGED");
       // A version match is insufficient: check each file actually matches the
       // approved proposal, before replacing any in-memory editor/preview state.
       const expectedEdits=approvedEdits&&options?.nativeMediaApplied?await verifyAppliedZoeNativeMediaEdits(latest.workspace,approvedEdits):approvedEdits;
       const verifiedPaths = expectedEdits ? verifyAppliedZoeSource(latest.workspace, expectedEdits) : [];
       if(options?.placement)await verifyZoeMediaPlacement(latest.workspace,options.placement);
+      if(props.project.editorReferences&&!useReferenceRead){
+        const projected=await fetchAuthoritativeReferenceShellProject({buildProjectId:props.project.buildProjectId});
+        if(projected.sourceVersion!==latest.sourceVersion||projected.codeProjectId!==latest.codeProjectId)throw Error("APPLIED_EDITOR_CHANGED");
+        latest=projected;
+      }
       // Do not overwrite manual edits that appeared while a server apply was running.
       if (codeDirtyRef.current) throw new Error("APPLIED_EDITOR_BECAME_DIRTY");
       if (currentChatProjectRef.current !== props.project.buildProjectId ||
@@ -2436,6 +2451,7 @@ export default function ProjectBuilderShell(props: {
             project={editorProject}
             locale={props.locale}
             fileOpenRequest={fileOpenRequest}
+            applicationAssetMutationRef={applicationAssetMutationRef}
             onWorkspaceViewChange={(workspace) => {
               if (activeEditorEpochRef.current === editorHydrationEpoch) editorViewRef.current=workspace;
             }}
@@ -2476,6 +2492,12 @@ export default function ProjectBuilderShell(props: {
             project={editorProject}
             sourceVersion={previewSourceVersion}
             sourceActionsReady={!codeDirty&&!historySwitch}
+            applicationFolders={applicationFolders}
+            onApplicationAssetMutation={async(version,command)=>{
+              const apply=applicationAssetMutationRef.current;
+              if(!apply||codeDirtyRef.current||previewSourceTokenRef.current!==version||assistantRequestInFlight.current||sourceApplyInFlightRef.current||historyRestoreInFlightRef.current)throw Error("Saved application source changed. Finish pending changes first.");
+              return apply(version,command);
+            }}
             onOpenSourceFile={nodeId=>{setFileOpenRequest({nodeId,requestId:crypto.randomUUID()});setSettingsOpen(false);setMode("code");}}
             candidateHostname={commerceCandidate}
             commerceEnabled={commerceEnabled}

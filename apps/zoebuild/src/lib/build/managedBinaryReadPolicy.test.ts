@@ -67,7 +67,7 @@ describe("AI4B4E2F opt-in canonical reads",()=>{
       await expect(call(true,port(async()=>({kind:"legacy",workspace:bad})))).rejects.toThrow(`invalid ${field}`);
     }
   });
-  it("uses the single hydrated project loader for previews and owner-scoped history reads",()=>{
+  it("uses the hydrated project loader for previews and the exact metadata inspection for read-only history",()=>{
     const dir=join(import.meta.dirname,"../../");
     const preview=readFileSync(join(import.meta.dirname,"reactPreviewServer.ts"),"utf8");
     const history=readFileSync(join(dir,"app/api/build/projects/[buildProjectId]/source-history/route.ts"),"utf8");
@@ -78,7 +78,7 @@ describe("AI4B4E2F opt-in canonical reads",()=>{
     expect(adapter).toContain("return true;");
     expect(preview).not.toContain("readCanonicalOwnedBuildWorkspace(");
     expect(preview.match(/parseBuildWorkspaceMutation\(project.workspace\)/g)).toHaveLength(2);
-    expect(history.match(/readCanonicalOwnedBuildWorkspace\(/g)).toHaveLength(2);
+    expect(history.match(/readOwnedBuildRevisionInspection\(/g)).toHaveLength(2);
     expect(history).toContain("BUILD_HISTORY_MANAGED_RESTORE_UNAVAILABLE");
     expect(history).toContain("hasManagedBinaryRevisionMarker(head?.meta)");
     expect(history).toContain("hasManagedBinaryRevisionMarker(revisionMetadata?.meta)");

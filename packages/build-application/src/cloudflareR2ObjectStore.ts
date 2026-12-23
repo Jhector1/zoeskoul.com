@@ -132,6 +132,16 @@ export function createCloudflareR2VariantStore(rawConfig: BuildMediaR2Configurat
   return createPrivateStore(rawConfig, options, VARIANT_KEY, IMAGE_BYTES_LIMIT, new Set(["image/jpeg","image/webp","video/mp4"])).store;
 }
 
+/** Read-only chunk transport for already-authorized managed revision bindings.
+ * Reuse the original and variant key policies and canonical object budget. */
+export function createCloudflareR2ManagedBinaryChunkReader(rawConfig:BuildMediaR2Configuration,options:R2Options={}) {
+  const original=createPrivateStore(rawConfig,options,KEY,IMAGE_BYTES_LIMIT,IMAGE_MIME);
+  const variant=createPrivateStore(rawConfig,options,VARIANT_KEY,IMAGE_BYTES_LIMIT,IMAGE_MIME);
+  return {readChunks(key:string,signal?:AbortSignal){
+    return (key.startsWith("project-media-variants/")?variant:original).readChunks(key,signal);
+  }};
+}
+
 /** Separate trusted publisher credentials/bucket; never widens the media store. */
 export type PublishBundleChunkUpload = Readonly<{
   key: string;
@@ -359,6 +369,8 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
     async read(key) {
       const response=await openRead(key);
       if(!response)return null;
+      const declared=response.headers.get("content-length");
+      if(declared!==null)return exactBody(response,maxBytes,Number(declared));
       const reader = response.body!.getReader();
       const chunks: Uint8Array[] = [];
       let total = 0;
@@ -373,7 +385,7 @@ function createPrivateStore(rawConfig: BuildMediaR2Configuration, options: R2Opt
           }
           chunks.push(Uint8Array.from(value));
         }
-      } finally { reader.releaseLock(); }
+      } finally { await reader.cancel().catch(()=>{}); reader.releaseLock(); }
       const result = new Uint8Array(total);
       let offset = 0;
       for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }

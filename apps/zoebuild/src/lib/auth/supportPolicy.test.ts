@@ -10,6 +10,23 @@ describe("delegated workspace route scope",()=>{
       ["POST",base+"/custom-domain"],["GET",base+"/database-status"],["GET",base+"/database-browser"],["POST",base+"/database-browser"],["GET",base+"/seo"],["PATCH",base+"/seo"],["POST","/api/auth/support/exit"],["POST","/api/auth/support/extend"],
     ])expect(supportRouteAllowed(method!,path!)).toBe(true);
   });
+  it("covers delegated AI, hosting, domain and database operations without granting billing or platform identity",()=>{
+    for(const [method,sub] of [["POST","assistant/submissions"],["PATCH","assistant/tasks"],["POST","assistant/verify-build"],["POST","media/generate"],["POST","media/video"],["POST","publish"],["GET","publish/manage"],["POST","publish/manage"],["GET","custom-domain"],["POST","custom-domain"],["GET","database-browser"],["POST","database-browser"]])
+      expect(supportRouteAllowed(method!,base+"/"+sub)).toBe(true);
+    expect(supportRouteAllowed("POST","/api/billing/checkout")).toBe(false);
+    expect(supportRouteAllowed("POST","/api/billing/credit-packs")).toBe(false);
+    expect(supportRouteAllowed("GET","/api/internal/admin/readiness")).toBe(false);
+  });
+  it("allows exact saved-source exports and media reads in support sessions",()=>{
+    expect(supportRouteAllowed("POST",base+"/media/source/archive")).toBe(true);
+    for(const method of ["GET","HEAD"])expect(supportRouteAllowed(method,base+"/media/source")).toBe(true);
+    for(const method of ["GET","HEAD","PATCH","DELETE","PUT","OPTIONS"])
+      expect(supportRouteAllowed(method,base+"/media/source/archive")).toBe(false);
+    for(const method of ["POST","PATCH","DELETE","PUT","OPTIONS"])
+      expect(supportRouteAllowed(method,base+"/media/source")).toBe(false);
+    for(const path of [base+"/media/source/archive/extra",base+"/media/source/%61rchive",base+"/media/source/../archive"])
+      expect(supportRouteAllowed("POST",path)).toBe(false);
+  });
   it("allows only read-only storage capacity in delegated sessions",()=>{
     for(const method of ["GET","HEAD"])expect(supportRouteAllowed(method,"/api/billing/native-storage")).toBe(true);
     for(const method of ["POST","PUT","PATCH","DELETE"])expect(supportRouteAllowed(method,"/api/billing/native-storage")).toBe(false);

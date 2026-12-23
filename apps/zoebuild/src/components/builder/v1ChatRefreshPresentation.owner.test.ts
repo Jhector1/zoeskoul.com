@@ -45,7 +45,8 @@ it("reveals native preview only after existing ready state and document delivery
   expect(preview).toContain('const revealReady=preview.state==="ready" && delivery==="delivered"');
   expect(preview).toContain('const interactionReady=revealReady;');
   expect(preview).not.toContain('interactionReady=revealReady&&(');
-  expect(preview).toContain('applicationRuntime === "hydrated" ? "Hydrated"');
+  expect(preview).toContain('connectionNotice ? "Reconnecting"');
+  expect(preview).toContain('data-preview-revalidating={verifiedOnce?"true":"false"}');
   expect(preview).toContain('data-preview-reveal-ready={revealReady?"true":"false"}');
   expect(preview).toContain('inert={!interactionReady}');
   expect(preview).toContain('aria-hidden={!revealReady}');

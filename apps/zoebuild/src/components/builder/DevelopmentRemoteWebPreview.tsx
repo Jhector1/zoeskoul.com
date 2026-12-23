@@ -54,6 +54,13 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
   const applicationRuntime=preview.applicationRuntime??"loading";
   const [refresh, setRefresh] = useState(0);
   const [delivery, setDelivery] = useState<Delivery>("loading");
+  const [verifiedOnce,setVerifiedOnce]=useState(false);
+  const [connectionNotice,setConnectionNotice]=useState(false);
+  useEffect(()=>{
+    if(preview.hmrConnection!=="reconnecting"){setConnectionNotice(false);return;}
+    const timer=setTimeout(()=>setConnectionNotice(true),1200);
+    return ()=>clearTimeout(timer);
+  },[preview.hmrConnection]);
   const unregisterFrame = useRef<(() => void) | null>(null);
   const activeFrame=useRef<HTMLIFrameElement|null>(null);
   const deliveryProbe=useRef<{nonce:string;source:Window;origin:string;timer:ReturnType<typeof setTimeout>}|null>(null);
@@ -65,7 +72,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     function accept(event:MessageEvent){
       const probe=deliveryProbe.current;
       if(!probe||!isDevelopmentPreviewDeliveryAck(event,probe))return;
-      cancelProbe();setDelivery("delivered");
+      cancelProbe();setDelivery("delivered");setVerifiedOnce(true);
     }
     window.addEventListener("message",accept);
     return ()=>{window.removeEventListener("message",accept);cancelProbe();};
@@ -158,11 +165,10 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
     !hmrOff && applicationRuntime === "loading" ? "Development document delivered. Client hydration has not yet been confirmed." :
     "Development document delivered.";
   const status = native.ownerControl?.kind==="limit" ? "Preview limit" : native.ownerControl?.kind==="paused" ? "Stopped" : native.ownerControl?.kind==="stopping" ? "Stopping…" : preview.waitingForCapacity ? "Waiting for capacity" : preview.state === "error" || delivery === "unavailable" ? "Preview error" :
-    preview.hmrConnection === "disabled" ? "HMR off" :
-    preview.hmrConnection === "reconnecting" ? "Reconnecting" :
-    preview.hmrConnection === "live" && delivery === "delivered" && applicationRuntime === "interactive" ? "Interactive" :
-    preview.hmrConnection === "live" && delivery === "delivered" && applicationRuntime === "hydrated" ? "Hydrated" :
-    preview.hmrConnection === "live" && delivery === "delivered" ? "HMR connected" : "Connecting";
+    connectionNotice ? "Reconnecting" :
+    preview.state === "syncing" ? "Updating" :
+    preview.state === "ready" && delivery === "delivered" && (preview.hmrConnection === "live" || hmrOff) ? "Live" :
+    verifiedOnce ? "Preview" : "Connecting";
 
   const retryReady = preview.state === "error" || delivery === "unavailable" || Boolean(preview.src && !root);
   const waitingForPreview = !retryReady && ((!documentUrl && !preview.src && (preview.state === "starting" || preview.state === "syncing")) || Boolean(documentUrl && delivery === "loading"));
@@ -192,7 +198,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         disabled={!root || (hmrOff?staticHistory.index>=staticHistory.routes.length-1:!navigation?.canGoForward)} onClick={()=>step("forward")}>→</button>
       <button type="button" className={buttonClass} aria-label="Refresh development preview"
         disabled={Boolean(native.ownerControl)||(!root && (!preview.onRetry || !retryReady))} onClick={reload}>↻</button>
-      <PreviewAddressBar routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
+      <PreviewAddressBar hideCatchAll routes={availableRoutes} path={page} disabled={!root || preview.state === "error" || (!navigation && preview.hmrConnection!=="disabled")} onNavigate={navigate}/>
       <form action={externalOpenReady?native.nativeOpenPreviewAction:undefined} method="post" target="_blank" rel="noopener" className="shrink-0"
         onSubmit={event=>{if(!externalOpenReady)event.preventDefault();}}>
         <input type="hidden" name="sourceVersion" value={native.confirmedSourceVersion??""}/>
@@ -206,7 +212,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         onClick={()=>preview.onStopPreview?.()}>Stop preview</button> : null}
       <span role="status" title={message}
         data-preview-runtime-status={status}
-        className={`flex shrink-0 items-center gap-1 text-[11px] font-medium ${status === "Hydrated" || status === "Interactive" ? "text-green-700 dark:text-green-400" : status === "Preview error" ? "text-red-600 dark:text-red-400" : status === "Reconnecting" || status === "HMR connected" ? "text-amber-700 dark:text-amber-400" : "text-neutral-500"}`}>
+        className={`flex shrink-0 items-center gap-1 text-[11px] font-medium ${status === "Live" ? "text-green-700 dark:text-green-400" : status === "Preview error" ? "text-red-600 dark:text-red-400" : status === "Reconnecting" ? "text-amber-700 dark:text-amber-400" : "text-neutral-500"}`}>
         <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current"/>{status}
       </span>
     </div>
@@ -226,6 +232,7 @@ function DevelopmentPreviewDocument({preview}: Readonly<{
         referrerPolicy="no-referrer"
         className={`h-full w-full border-0 bg-white ${revealStyles.document}`}
         data-preview-reveal-ready={revealReady?"true":"false"}
+        data-preview-revalidating={verifiedOnce?"true":"false"}
         inert={!interactionReady}
         aria-hidden={!revealReady}
         tabIndex={interactionReady?0:-1}

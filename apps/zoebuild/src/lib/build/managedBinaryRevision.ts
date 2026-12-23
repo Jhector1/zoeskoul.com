@@ -44,6 +44,11 @@ export type ManagedBinaryBinding = ServerVerifiedBinaryAsset & Readonly<{
   path: string;
 }>;
 
+/** Match only metadata of a previously authorized immutable binding. */
+export function matchesManagedBinaryReference(binding:ManagedBinaryBinding|undefined, reference:Readonly<{mimeType:string;sizeBytes:number;checksum:string}>):boolean {
+  return !!binding && binding.mimeType===reference.mimeType && binding.byteLength===reference.sizeBytes && `sha256:${binding.sha256}`===reference.checksum;
+}
+
 export type ManagedBinaryRevision = ManagedBinaryScope & Readonly<{
   sourceVersion: number;
   bindings: readonly ManagedBinaryBinding[];
@@ -281,8 +286,7 @@ export function createVerifiedManagedBinaryReader(input:Readonly<{
     const bytes=await input.readObject(binding.objectKey);
     if(!(bytes instanceof Uint8Array)||bytes.byteLength!==binding.byteLength)return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
     const copy=Uint8Array.from(bytes);
-    const digest=await crypto.subtle.digest("SHA-256",copy.buffer);
-    const actual=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+    const actual=createHash("sha256").update(copy).digest("hex");
     if(actual!==binding.sha256)return fail("MANAGED_BINARY_OBJECT_INTEGRITY_FAILURE");
     return copy;
   };

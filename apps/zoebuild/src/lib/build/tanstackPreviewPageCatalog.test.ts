@@ -107,6 +107,17 @@ describe("saved TanStack Start preview navigation", () => {
       expect(canNavigatePreviewRoute(catalog,path)).toBe(false);
   });
 
+  it("discovers real data-driven pages and menus only under registered route patterns",()=>{
+    const routes=registeredTanstackPreviewRoutes([file("src/routes/index.tsx",page("/")),file("src/routes/$.tsx",page("/$")),file("src/data/capture.json",JSON.stringify({pages:{"/pages/about-myriam":{title:"About Myriam"},"/api/private":{title:"No"},"/media/image":{title:"No"},"/_zoebuild/internal":{title:"No"}},menus:{main:[{label:"Shop",url:"/pages/shop"},{label:"External",url:"https://example.test"}]}})),file("src/components/Layout.tsx",'<a href="/pages/contact">Contact</a>')]);
+    expect(routes).toContainEqual({path:"/pages/about-myriam",label:"About Myriam"});
+    expect(routes).toContainEqual({path:"/pages/shop",label:"Shop"});
+    expect(routes).toContainEqual({path:"/pages/contact",label:"Contact"});
+    expect(routes.map(r=>r.path)).not.toContain("/api/private");
+    expect(routes.map(r=>r.path)).not.toContain("/_zoebuild/internal");
+    expect(routes.map(r=>r.path)).not.toContain("/media/image");
+    expect(registeredTanstackPreviewRoutes([file("src/routes/index.tsx",page("/")),file("src/data/capture.json",'{"pages":{"/other":{"title":"Other"}}}')])).toEqual([{path:"/",label:"Home"}]);
+  });
+
   it("does not silently drop pages after the old 32-entry cutoff", () => {
     const catalog = registeredTanstackPreviewRoutes(Array.from({length: 80}, (_,i) =>
       file(`src/routes/path/page-${i}.tsx`, page(`/path/page-${i}`))));
@@ -132,7 +143,7 @@ describe("saved TanStack Start preview navigation", () => {
   it("wires the browser preview directly to the TanStack page catalog", () => {
     const hook = readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts", import.meta.url), "utf8");
     expect(hook).toContain('from "@/lib/build/tanstackPreviewPageCatalog"');
-    expect(hook).toContain("registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes))");
+    expect(hook).toContain("registeredTanstackWorkspaceRoutes(input.workspace)");
     expect(hook).not.toContain("registeredReactPreviewRoutes");
   });
 });

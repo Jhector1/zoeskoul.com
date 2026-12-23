@@ -122,6 +122,7 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
     const route="/"+window.location.pathname.slice(navBase.length);
     return validRoute(route)?route:null;
   }
+  let knownPages=new Set();
   let navRoutes=[currentRoute()],navIndex=0,navPending=null,navFingerprint=null;
   function reportNavigation(failed=false,force=false) {
     const route=currentRoute();
@@ -318,7 +319,16 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
     let u;try{u=new URL(anchor.href,window.location.href);}catch{return;}
     if(u.origin===window.location.origin){
       const target=anchor.target.toLowerCase();
-      if(target&&target!=="_self"){event.preventDefault();window.location.assign(u.href);}
+      if(target&&target!=="_self"){event.preventDefault();window.location.assign(u.href);return;}
+      // Only ordinary page links on a hydrated router. Never intercept assets,
+      // endpoints, fragments, query navigation, downloads or modified clicks.
+      const route=u.pathname;
+      if(applicationHydrated&&channelOpen&&!retired&&navHistory&&navHistory.pushState!==bridgePush&&Number.isSafeInteger(navHistory.state?.__TSR_index)&&navPending===null&&
+          !event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&!u.search&&!u.hash&&
+          !anchor.rel?.split(/\s+/).includes("external")&&knownPages.has(route)&&validRoute(route)&&route!==currentRoute()&&
+          !/^\/(?:api|__[^/]*|_zoebuild[^/]*|media|assets|static)(?:\/|$)/i.test(route)){
+        event.preventDefault();navigateDocument({action:"navigate",route});
+      }
       return;
     }
     event.preventDefault();navigationApi.openExternal(u.href).catch(reportExternalFailure);
@@ -362,6 +372,8 @@ export const ZOEBUILD_IFRAME_HMR_SCRIPT = String.raw`(function () {
         const ownedChannel=channel,id=value.id,sourceVersion=value.sourceVersion;
         // A separate fixed HEAD probe; never replace fetch/XHR or replay app requests.
         void window.fetch(${JSON.stringify(NATIVE_PREVIEW_HEALTH_PATH)},{method:"HEAD",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)}).then(response=>response.status===204&&response.headers.get("X-ZoeBuild-Preview-Version")===String(sourceVersion)).catch(()=>false).then(ok=>{if(!retired&&channel===ownedChannel)ownedChannel.postMessage({kind:"health-result",id,sourceVersion,ok});});
+      } else if(value.kind==="navigation-routes"&&Array.isArray(value.routes)&&value.routes.length<=512){
+        knownPages=new Set(value.routes.filter(validRoute));
       } else if (value.kind==="navigation-command") {
         navigateDocument(value);
       } else if (value.kind==="retired") {

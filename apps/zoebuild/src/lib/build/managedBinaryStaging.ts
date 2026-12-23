@@ -9,10 +9,13 @@
  */
 import {isNativeAvMime,isWebsitePassiveAssetMime} from "@zoeskoul/build-executor-contracts";
 import { ZOEBUILD_PROJECT_LIMITS } from "@zoeskoul/build-executor-contracts";
+import type {WorkspaceBinaryReferences} from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
+import {exactPathMap} from "./managedBinaryWorkspace";
 import {assertWebsitePassiveAssetStructure} from "./websitePassiveAssetStructure";
 import {assertZipAvSignature} from "./quickImportAvSignature";
 import {
   planNextManagedBinaryRevision,
+  matchesManagedBinaryReference,
   validateManagedBinaryPath,
   validateManagedBinaryPrevious,
   validateServerVerifiedBinaryAsset,
@@ -157,6 +160,8 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
   baseVersion: number;
   nodes: readonly NativeBinaryNode[];
   verifiedVariants?: readonly VerifiedManagedVariantNode[];
+  /** Trusted, exact previous-revision descriptors; never raw request JSON. */
+  retainedReferences?: WorkspaceBinaryReferences;
   /** Only the trusted replacement writer may select an existing original. */
   allowVerifiedOriginals?: boolean;
   /** Trusted ZIP or ordinary eligible source ingress; existing AV retains its exact digest. */
@@ -174,11 +179,26 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
     if ((!asset.variant && !input.allowVerifiedOriginals) || selected.has(item.nodeId)) fail("MANAGED_BINARY_VARIANT_SELECTION_INVALID");
     selected.set(item.nodeId,asset);
   }
+  const retainedFiles:ManagedBinaryRevisionFile[]=[];
+  let retainedBytes=0;
+  if(input.retainedReferences?.size){
+    const paths=exactPathMap(input.nodes);
+    const byId=new Map(input.nodes.map(node=>[node.id,node]));
+    for(const [nodeId,ref] of input.retainedReferences){
+      const binding=prior.get(nodeId),node=byId.get(nodeId);
+      if(!binding||!matchesManagedBinaryReference(binding,ref)||!node||node.kind!=="file"||node.binary!==undefined||node.content!==""||selected.has(nodeId))fail("MANAGED_BINARY_RETAINED_REFERENCE_INVALID");
+      const path=validateManagedBinaryPath(paths.get(nodeId)!,binding.mimeType);
+      retainedFiles.push({nodeId,path,assetId:binding.assetId});
+      retainedBytes+=binding.byteLength;
+    }
+  }
   const managedAvIds=new Set([...prior.values()].filter(b=>isNativeAsset(b.mimeType)).map(b=>b.nodeId));
   for (const [id,a] of selected) if (isNativeAsset(a.mimeType)) managedAvIds.add(id);
   if(input.allowNativeAvImports)for(const n of input.nodes)if(n.kind==="file"&&n.binary&&isNativeAsset(n.binary.mimeType))managedAvIds.add(n.id);
   // Validate every eligible node and selected digest BEFORE any private upload.
   const files=extractImageNodes(input.nodes,managedAvIds);
+  if(files.length+retainedFiles.length>MAX_FILES)fail("MANAGED_BINARY_FILE_LIMIT");
+  if(files.reduce((total,file)=>total+file.bytes.length,retainedBytes)>MAX_TOTAL_BYTES)fail("MANAGED_BINARY_TOTAL_LIMIT");
   const hashes=new Map<string,string>();
   const seen=new Set<string>();
   for (const file of files) {
@@ -202,7 +222,7 @@ export async function stageCanonicalFullIDEImages(input: Readonly<{
   // unbound video or other binary when its data/type changes.
   for (const node of input.nodes) if ((prior.get(node.id)?.variant || isNativeAsset(prior.get(node.id)?.mimeType??"")) && node.kind==="file" && node.binary && !hashes.has(node.id)) fail("MANAGED_BINARY_VARIANT_REPLACEMENT_UNVERIFIED");
   if (seen.size!==selected.size) fail("MANAGED_BINARY_VARIANT_SELECTION_UNUSED");
-  const nextFiles: ManagedBinaryRevisionFile[]=[];
+  const nextFiles: ManagedBinaryRevisionFile[]=[...retainedFiles];
   const newlyStored: ServerVerifiedBinaryAsset[]=[];
   // Dedup is scoped to this one private project. Never reuse cross-project keys.
   const stagedByDigest=new Map<string,ServerVerifiedBinaryAsset>();

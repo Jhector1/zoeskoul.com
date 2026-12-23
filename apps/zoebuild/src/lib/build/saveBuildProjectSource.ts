@@ -49,7 +49,7 @@ export function createPrismaBuildProjectSourceWriter(
       }
       // An uncommitted workspace may only use the verified managed promotion.
       if (input.baseVersion === 0) throw new BuildSourceInputError("Initial source requires verified managed promotion.");
-      if (options.verifiedManagedVariants !== undefined) {
+      if (options.verifiedManagedVariants !== undefined || options.retainedBinaryBase) {
         throw new BuildSourceInputError("Managed catalog selection cannot fall back to inline source storage.");
       }
       return client.$transaction(async (tx) => {

@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { THUMBNAIL_INITIAL_DELAY_MS, THUMBNAIL_MAX_ATTEMPTS, thumbnailRetryDelay, thumbnailCaptureDelay, isThumbnailCaptureReceipt, type ThumbnailStatus } from "@/lib/build/projectThumbnailRetry";
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { externalPreviewOpenAction } from "@/lib/build/reactPreviewExternalTab";
-import { registeredTanstackPreviewRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
+import { registeredTanstackWorkspaceRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
 import type { PreviewOwnerControl } from "@/lib/build/previewOwnerSessions";
 import { developmentCapacityFailure, developmentFailureRequestId } from "@/lib/build/reactPreviewDevelopmentFailure";
 import { requestSavedPreviewDependencyPreparation } from "@/lib/build/sharedPreviewDependencyPreparation";
@@ -58,6 +57,9 @@ export function useReactDevelopmentPreview(input: Readonly<{
   onSourceConflict?: (version:number)=>Promise<boolean>;
   onDependencyPrepared?: (version:number)=>Promise<boolean>;
 }>): Preview | null {
+  const routes=useMemo(()=>registeredTanstackWorkspaceRoutes(input.workspace),[input.workspace.nodes]);
+  const routesRef=useRef(routes);
+  routesRef.current=routes;
   const activeRef = useRef<{ projectId: string; lifecycle: Active; recover: (reason?: string) => void } | null>(null);
   // The committed editor inputs fence the old lease before passive effects
   // can schedule the next update. Bind readiness to the exact document too.
@@ -442,6 +444,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       onConnectionState:state=>{if(!disposed&&activeRef.current===recoveryOwner)setHmrStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state});},
       canDeliverFrames:()=>readyVersion()!==null,
       getReadySourceVersion:readyVersion,
+      getNavigationRoutes:()=>routesRef.current.filter(route=>!route.parameterized).map(route=>route.path),
       onActivity:()=>{lastActivity=Date.now();void healthTick();},
       onBound:()=>{bound=true;healthBoundRef.current=true;lastActivity=Date.now();applicationHydrated=false;
         setApplicationStatus({projectId:input.buildProjectId,url:currentDocumentUrl,state:"loading"});
@@ -742,7 +745,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
         ? externalPreviewOpenAction(input.buildProjectId,resultForProject.previewId) : undefined,
       confirmedSourceVersion: ready ? resultForProject.confirmed : null,
       attemptedSourceVersion: resultForProject.attempted,
-      routes: registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes)),
+      routes,
       onCancelWaiting: preview.waitingForCapacity ? () => {
         const bound=activeRef.current;
         if(bound?.projectId===input.buildProjectId)bound.lifecycle.cancelCapacityWait();

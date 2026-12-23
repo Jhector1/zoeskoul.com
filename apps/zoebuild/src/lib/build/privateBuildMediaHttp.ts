@@ -3,6 +3,9 @@ export {MediaHttpError,publicMediaMetadata,readPrivateMediaUpload} from "./priva
 /** Shared, server-authorized private media HTTP boundary. Never returns R2 keys. */
 import {NextResponse} from "next/server";
 import {BuildMediaStorageError, authorizeBuildMediaOwner} from "@zoeskoul/build-application";
+import {prisma} from "@zoeskoul/platform-server/prisma";
+import {durableGenerationBinding} from "./zoeDurableGenerationGrant";
+import {customerFundedSupportMediaEnabled,readDurableSupportActor} from "./quickSupport";
 import {loadCurrentBuildAccessSnapshot} from "@/lib/build/currentBuildAccess";
 import {createPrismaBuildMediaCatalog} from "@/lib/build/prismaBuildMediaCatalog";
 import {rateLimit} from "@zoeskoul/platform-server/security/ratelimit";
@@ -20,13 +23,24 @@ export async function requirePrivateMediaProject(req:Request,buildProjectId:stri
   let access:Awaited<ReturnType<typeof loadCurrentBuildAccessSnapshot>>;
   try { access=await loadCurrentBuildAccessSnapshot(req,{requireAuthority:true}); }
   catch {throw new MediaHttpError(503,"SESSION_AUTHORITY_UNAVAILABLE");}
-  if (!access.userId)throw new MediaHttpError(401,"BUILD_AUTH_REQUIRED");
+  const userId=access.userId;
+  if (!userId)throw new MediaHttpError(401,"BUILD_AUTH_REQUIRED");
+  const generation=customerFundedSupportMediaEnabled()?durableGenerationBinding(req):null;
+  // Durable generation already authenticated the exact customer/session and
+  // funding lane above. Recover the delegated actor only at the media boundary,
+  // not on every model step or ordinary workspace read.
+  if(generation&&!access.supportActor){
+    if(generation.scope.userId!==userId||generation.scope.projectId!==buildProjectId)
+      throw new MediaHttpError(403,"BUILD_FORBIDDEN");
+    const supportActor=await readDurableSupportActor(prisma,userId,generation.grant.sessionHash);
+    if(supportActor)access={...access,supportActor};
+  }
   const bound=createPrismaBuildMediaCatalog();
   try {
     const scope=await authorizeBuildMediaOwner({
-      actorUserId:access.userId,buildProjectId,ownership:bound.ownership,
+      actorUserId:userId,buildProjectId,ownership:bound.ownership,
     });
-    return {scope,bound,userId:access.userId,access};
+    return {scope,bound,userId,access};
   } catch(error) {
     if(error instanceof BuildMediaStorageError && error.code==="BUILD_MEDIA_ACCESS_DENIED")
       throw new MediaHttpError(404,"BUILD_MEDIA_NOT_FOUND");

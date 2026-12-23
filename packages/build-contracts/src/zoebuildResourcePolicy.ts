@@ -44,6 +44,10 @@ export const ZOEBUILD_MEDIA_LIMITS = Object.freeze({
   editorMediaPageRows: 40,
   thumbnailPendingJobs: 4,
   thumbnailMinAvailableMemory: 192 * 1024 * 1024,
+  // Per-process delivery working-set bounds, not project admission limits.
+  sourceMediaConcurrentReads: 2,
+  sourceMediaChunkBytes: 64 * 1024,
+  sourceMediaDeadlineMs: 120_000,
   imageDimension: 16_384,
   rasterProcessingPixels: 16_000_000,
   pngInflatedBytes: 64 * 1024 * 1024 + 16_384,

@@ -1,9 +1,13 @@
+import {resolveWorkspaceFileCapability} from "@zoeskoul/code-contracts";
+import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
+import {createWorkspacePathResolver} from "@zoeskoul/learner-workspace/ide/fsTree";
 import type { WorkspaceSyncEntry } from "@zoeskoul/code-contracts";
-import type { RemoteWebPreviewRoute } from "@zoeskoul/learner-workspace/runner/remotePreview";
+import { canNavigatePreviewRoute, type RemoteWebPreviewRoute } from "@zoeskoul/learner-workspace/runner/remotePreview";
 
 /**
  * Public navigation hints for saved TanStack Start file routes. The live router
- * remains authoritative. Never infer concrete parameter values from source.
+ * remains authoritative. Concrete hints must be explicitly present in saved source
+ * and match a registered route pattern; never fabricate parameter values.
  */
 const PUBLIC_SEGMENT = /^[a-z][a-z0-9-]{0,47}$/;
 const PARAM_SEGMENT = /^\$[A-Za-z][A-Za-z0-9_]{0,47}$/;
@@ -44,7 +48,7 @@ function displayLabel(url: string): string {
   const slug = url.slice(url.lastIndexOf("/") + 1);
   if (slug === "*") return "Catch-all page";
   if (slug.startsWith(":")) return `Parameter ${slug.slice(1)}`;
-  return slug.split("-").map((part) => part[0]!.toUpperCase() + part.slice(1)).join(" ");
+  return slug.split("-").map((part) => part ? part[0]!.toUpperCase() + part.slice(1) : "").join(" ");
 }
 
 export function registeredTanstackPreviewRoutes(
@@ -81,6 +85,55 @@ export function registeredTanstackPreviewRoutes(
     pages.set(route.url, { route, explicitIndex, page: { path: route.url, label: displayLabel(route.url),
       ...(route.parameterized ? { parameterized: true as const } : {}) } });
   }
-  return [...pages.values()].map(item => item.page)
-    .sort((a, b) => a.path === "/" ? -1 : b.path === "/" ? 1 : a.path.localeCompare(b.path));
+  const registered = [...pages.values()].map(item => item.page);
+  const concrete = new Map(registered.map(item => [item.path, item]));
+  // Discovery is bounded presentation work, not a route or authorization grant.
+  // Data-driven pages and menu destinations are explicit source declarations.
+  const MAX_HINTS = 512;
+  const MAX_SCAN_CHARS = 4_000_000;
+  let scanned = 0;
+  function add(path: unknown, title?: unknown) {
+    if (typeof path !== "string" || concrete.size - registered.length >= MAX_HINTS ||
+        concrete.has(path) || ambiguous.has(path) || !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*)?$/.test(path) ||
+        /^\/(?:api|__[^/]*|_zoebuild[^/]*|media|assets|static)(?:\/|$)/i.test(path) ||
+        !canNavigatePreviewRoute(registered, path)) return;
+    const label = typeof title === "string" && title.trim() && title.length <= 120 && !/[<>\x00-\x1f]/.test(title)
+      ? title.trim() : displayLabel(path);
+    concrete.set(path, {path,label});
+  }
+  if (registered.some(item => item.parameterized)) {
+    for (const entry of entries) {
+      if (entry.kind !== "file" || !("content" in entry) || typeof entry.content !== "string" ||
+          !/^src\/.*\.(?:json|tsx|jsx|ts|js)$/.test(entry.path)) continue;
+      if (scanned + entry.content.length > MAX_SCAN_CHARS) continue;
+      scanned += entry.content.length;
+      if (entry.path.endsWith(".json")) {
+        try {
+          const value: unknown = JSON.parse(entry.content);
+          if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+          const data = value as Record<string,unknown>;
+          if (data.pages && typeof data.pages === "object" && !Array.isArray(data.pages)) {
+            for (const [path,page] of Object.entries(data.pages)) {
+              if (page && typeof page === "object" && !Array.isArray(page)) add(path,(page as Record<string,unknown>).title);
+            }
+          }
+          if (data.menus && typeof data.menus === "object" && !Array.isArray(data.menus)) {
+            for (const menu of Object.values(data.menus)) if (Array.isArray(menu)) for (const item of menu) {
+              if (item && typeof item === "object") add(item.url ?? item.href, item.label ?? item.title);
+            }
+          }
+        } catch { /* incomplete drafts are not navigation hints */ }
+      } else {
+        for (const match of entry.content.matchAll(/\b(?:href|to)\s*=\s*(["'])(\/[A-Za-z0-9_/-]{1,511})\1/g)) add(match[2]);
+      }
+    }
+  }
+  return [...concrete.values()].sort((a, b) => a.path === "/" ? -1 : b.path === "/" ? 1 : a.path.localeCompare(b.path));
+}
+
+/** Browser route discovery needs only actual text. Reference-backed media are
+ * not empty text files and never flow through the byte-oriented export path. */
+export function registeredTanstackWorkspaceRoutes(workspace:WorkspaceStateV2):readonly RemoteWebPreviewRoute[]{
+  const resolve=createWorkspacePathResolver(workspace.nodes);
+  return registeredTanstackPreviewRoutes(workspace.nodes.flatMap(node=>node.kind==="file"&&!node.binary&&resolveWorkspaceFileCapability(node.name)?.storage==="text"?[{kind:"file" as const,path:resolve(node.id),content:node.content}]:[]));
 }

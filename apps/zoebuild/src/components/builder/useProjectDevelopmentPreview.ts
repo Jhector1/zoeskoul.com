@@ -1,8 +1,7 @@
 "use client";
 
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { exportWorkspaceEntries } from "@zoeskoul/learner-workspace/ide/fsTree";
-import { registeredTanstackPreviewRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
+import { registeredTanstackWorkspaceRoutes } from "@/lib/build/tanstackPreviewPageCatalog";
 import { useReactDevelopmentPreview } from "./useReactDevelopmentPreview";
 import { useSharedPreviewDependencyPreparation } from "./useSharedPreviewDependencyPreparation";
 
@@ -43,7 +42,7 @@ export function useProjectDevelopmentPreview(input: Readonly<{
   });
   if (preparation.blocked) return {src:null,state:preparation.state,message:preparation.message,
     revision:0,confirmedSourceVersion:null,attemptedSourceVersion:input.sourceVersion,
-    runtimeMode:"native",routes:registeredTanstackPreviewRoutes(exportWorkspaceEntries(input.workspace.nodes)),
+    runtimeMode:"native",routes:registeredTanstackWorkspaceRoutes(input.workspace),
     onRetry:preparation.retry,retryLabel:preparation.retryLabel};
   return development;
 }

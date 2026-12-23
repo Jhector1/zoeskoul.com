@@ -1,3 +1,4 @@
+import { firstInvalidImportedJson } from "@zoeskoul/build-contracts";
 import type {
   BuildArtifactDefinition,
   BuildStackDefinition,
@@ -9,6 +10,8 @@ import {
   requiresDetachedWorkerTransport,
   parseTrustedBuildJobRequest,
   splitDetachedTanstackBuildRequest,
+  parseDetachedTanstackBuildRequest,
+  type DetachedTanstackBinaryDescriptor,
   type BuildExecutorBinaryFile,
   type DependencyLockBootstrapJobRequestV1,
   type DependencyLockBootstrapExecutionResponseV1,
@@ -221,9 +224,14 @@ function requireSafeArtifactDefinition(
   return artifact;
 }
 
+export type TrustedBuildBinaryReference = Omit<DetachedTanstackBinaryDescriptor,"mimeType"> & Readonly<{nodeId:string;mimeType:string}>;
 function workspaceBuildFiles(
   workspace: WorkspaceStateV2,
-): Readonly<{ text: ReadonlyMap<string, string>; binary: readonly BuildExecutorBinaryFile[] }> {
+  references:readonly TrustedBuildBinaryReference[] = [],
+): Readonly<{ text: ReadonlyMap<string, string>; binary: readonly BuildExecutorBinaryFile[]; manifest:readonly Omit<TrustedBuildBinaryReference,"nodeId">[] }> {
+  const byReference=new Map(references.map(ref=>[ref.nodeId,ref]));
+  if(byReference.size!==references.length)throw new BuildPreparationError("BUILD_PREPARATION_INVALID","Duplicate source reference.");
+  const manifest:Omit<TrustedBuildBinaryReference,"nodeId">[]=[];
   const byId = new Map<string, WorkspaceNode>();
 
   for (const node of workspace.nodes) {
@@ -304,6 +312,12 @@ function workspaceBuildFiles(
     allPaths.add(folded);
 
     const binaryValue = (node as WorkspaceNode & {binary?: unknown}).binary;
+    const reference=byReference.get(node.id);
+    if(reference){
+      if(reference.path!==path||binaryValue!==undefined||(node as WorkspaceNode & {content?:unknown}).content!=="")throw new BuildPreparationError("BUILD_PREPARATION_INVALID","Invalid source reference binding.");
+      const {nodeId:_nodeId,...descriptor}=reference;
+      manifest.push(descriptor);byReference.delete(node.id);continue;
+    }
     if (binaryValue !== undefined) {
       const value = binaryValue as Record<string, unknown>;
       if (!value || typeof value !== "object" || Array.isArray(value) ||
@@ -317,6 +331,8 @@ function workspaceBuildFiles(
       binary.push({path, encoding:"base64", data:value.data,
         mimeType:value.mimeType as BuildExecutorBinaryFile["mimeType"],
         sizeBytes:Number(value.sizeBytes), checksum:value.checksum});
+      const {data:_data,encoding:_encoding,...descriptor}=binary[binary.length-1]!;
+      manifest.push(descriptor);
       continue;
     }
     // Never materialize image data as an empty text file. Legacy binary data
@@ -335,7 +351,8 @@ function workspaceBuildFiles(
     files.set(path, content);
   }
 
-  return {text: files, binary};
+  if(byReference.size)throw new BuildPreparationError("BUILD_PREPARATION_INVALID","Missing source reference node.");
+  return {text: files, binary, manifest};
 }
 
 function workspaceTextFiles(workspace: WorkspaceStateV2): ReadonlyMap<string,string> {
@@ -586,6 +603,10 @@ export function prepareBuildArtifactPlan(
   }>,
   allowUncommitted = false,
 ): BuildArtifactPreparationPlan {
+  return prepareBuildArtifactPlanFromFiles(input,workspaceTextFiles(input.workspace),allowUncommitted);
+}
+
+function prepareBuildArtifactPlanFromFiles(input: Omit<PrepareBuildArtifactInput,"workspace"> & Readonly<{stack:BuildStackDefinition;template:BuildTemplateDefinition}>,files:ReadonlyMap<string,string>,allowUncommitted=false):BuildArtifactPreparationPlan {
   const sourceVersion = requirePositiveSourceVersion(input.sourceVersion, allowUncommitted);
 
   if (input.specification.stackId !== input.stack.id) {
@@ -605,7 +626,6 @@ export function prepareBuildArtifactPlan(
     );
   }
 
-  const files = workspaceTextFiles(input.workspace);
   const dependencyLock = dependencyPlan({
     stack: input.stack,
     template: input.template,
@@ -706,6 +726,12 @@ function prepareRegisteredProductionBuildSource(
   input: CreateProductionBuildJobInput,
   allowUncommitted = false,
 ): ProductionBuildJobRequestV1 {
+  const {text,binary}=workspaceBuildFiles(input.workspace);
+  return {...prepareRegisteredProductionTextSource(input,text,allowUncommitted),...(binary.length?{binaryFiles:binary}:{})};
+}
+
+/** Shared production/preview approval gate, independent of media storage. */
+function prepareRegisteredProductionTextSource(input:Omit<CreateProductionBuildJobInput,"workspace">,sourceFiles:ReadonlyMap<string,string>,allowUncommitted=false):Omit<ProductionBuildJobRequestV1,"binaryFiles"> {
   const buildProjectId =
     typeof input.buildProjectId === "string"
       ? input.buildProjectId.trim()
@@ -718,16 +744,10 @@ function prepareRegisteredProductionBuildSource(
     );
   }
 
-  const plan =
-    prepareRegisteredBuildArtifactPlan({
-      specification:
-        input.specification,
-      workspace:
-        input.workspace,
-      sourceVersion:
-        input.sourceVersion,
-      buildProjectId,
-    }, allowUncommitted);
+  const stack=requireBuildStack(input.specification.stackId);
+  const template=requireBuildTemplate(stack.templateId);
+  const plan=prepareBuildArtifactPlanFromFiles({...input,stack,template,buildProjectId},sourceFiles,allowUncommitted);
+  if(plan.dependencyLock.state==="bootstrap-required")throw new BuildPreparationError("BUILD_DEPENDENCY_LOCK_INVALID","TanStack preview requires one-time trusted dependency preparation.");
 
   if (
     !plan.buildReady ||
@@ -781,7 +801,8 @@ function prepareRegisteredProductionBuildSource(
     );
   }
 
-  const {text: sourceFiles, binary: binaryFiles} = workspaceBuildFiles(input.workspace);
+  const invalidJson=firstInvalidImportedJson(sourceFiles);
+  if(invalidJson)throw new BuildPreparationError("BUILD_PREPARATION_INVALID", `Invalid JSON module: ${invalidJson}. Correct or recover this file before starting the preview or verifying the build.`);
   if (!sourceFiles.has(PROJECT_DEPENDENCY_APPROVAL_PATH)) {
     throw new BuildPreparationError(
       "BUILD_DEPENDENCY_LOCK_INVALID",
@@ -826,23 +847,32 @@ function prepareRegisteredProductionBuildSource(
     operation: "production-build", buildProjectId,
     sourceVersion: plan.sourceVersion, stackId: plan.stackId,
     templateId: plan.templateId, files,
-    ...(binaryFiles.length ? {binaryFiles} : {}),
   };
 }
 
+/** Hosted publication may use the existing detached Worker transport. The
+ * legacy inline caller remains strict; committed versions are always required. */
 export function createRegisteredProductionBuildJob(
   input: CreateProductionBuildJobInput,
+  options?: Readonly<{detachedTransport:true}>,
 ): ProductionBuildJobRequestV1 {
   const source = prepareRegisteredProductionBuildSource(input);
+  return prepareTrustedProductionJob(source, false, options?.detachedTransport===true);
+}
+
+function prepareTrustedProductionJob(source:ProductionBuildJobRequestV1,allowUncommitted:boolean,allowDetached:boolean):ProductionBuildJobRequestV1 {
   try {
-    const parsed = parseTrustedBuildJobRequest(source);
-    if (parsed.operation !== "production-build") {
-      throw new Error("Invalid operation");
+    if (allowDetached && requiresDetachedWorkerTransport(source, allowUncommitted)) {
+      const {request,binaryFiles}=splitDetachedTanstackBuildRequest(source,allowUncommitted);
+      const {transport:_transport,binaryManifest:_manifest,...text}=request;
+      return {...text,binaryFiles};
     }
+    const parsed=parseTrustedBuildJobRequest(source,allowUncommitted);
+    if(parsed.operation!=="production-build")throw Error("Invalid operation");
     return parsed;
-  } catch {
-    throw new BuildPreparationError("BUILD_PREPARATION_INVALID",
-      "Trusted TanStack source contains unsupported or oversized image bytes.");
+  }catch(error){
+    if(allowDetached)throw detachedMediaPreparationError(error,"Worker");
+    throw new BuildPreparationError("BUILD_PREPARATION_INVALID","Trusted TanStack source contains unsupported or oversized image bytes.");
   }
 }
 
@@ -856,22 +886,23 @@ export function createRegisteredDetachedProductionBuildJob(input: CreateProducti
   catch (error) { throw detachedMediaPreparationError(error, "TanStack"); }
 }
 
+/** Trusted snapshot projection only; callers must authenticate and validate
+ * the exact stored manifest and workspace before calling. This emits metadata,
+ * not proof of object availability. Runner still independently verifies bytes. */
+export function createRegisteredDetachedProductionBuildManifest(input:CreateProductionBuildJobInput,references:readonly TrustedBuildBinaryReference[]) {
+  const {text,binary,manifest}=workspaceBuildFiles(input.workspace,references);
+  const source=prepareRegisteredProductionTextSource(input,text);
+  try {
+    const inline=splitDetachedTanstackBuildRequest({...source,binaryFiles:binary});
+    const request=parseDetachedTanstackBuildRequest({...inline.request,binaryManifest:manifest});
+    return {request,binaryFiles:inline.binaryFiles};
+  }catch(error){throw detachedMediaPreparationError(error,"TanStack");}
+}
+
 /** Server-owned Worker candidate preparation, using the same registered stack
  * and signed project dependency checks as the legacy build preparation. */
 export function createRegisteredWorkerVerificationJob(input: CreateProductionBuildJobInput): ProductionBuildJobRequestV1 {
-  const source = prepareRegisteredProductionBuildSource(input, true);
-  try {
-    if (!requiresDetachedWorkerTransport(source, true)) {
-      const parsed = parseTrustedBuildJobRequest(source, true);
-      if (parsed.operation !== "production-build") throw new Error("Invalid operation");
-      return parsed;
-    }
-    const {request,binaryFiles} = splitDetachedTanstackBuildRequest(source, true);
-    const {transport: _transport,binaryManifest: _manifest,...text} = request;
-    return {...text,binaryFiles};
-  } catch (error) {
-    throw detachedMediaPreparationError(error, "Worker");
-  }
+  return prepareTrustedProductionJob(prepareRegisteredProductionBuildSource(input,true),true,true);
 }
 
 export type ProductionBuildFile = Readonly<{

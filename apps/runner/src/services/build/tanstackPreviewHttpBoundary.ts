@@ -14,7 +14,6 @@ export const TANSTACK_PREVIEW_MAX_REQUEST_BYTES = ZOEBUILD_PREVIEW_TRANSPORT_LIM
 export const TANSTACK_PREVIEW_MAX_RESPONSE_BYTES = ZOEBUILD_PREVIEW_TRANSPORT_LIMITS.responseBytes;
 const MAX_URL_LENGTH = 4096;
 const CAPABILITY_BASE = /^\/api\/build\/projects\/[A-Za-z0-9_-]+\/preview\/[A-Za-z0-9_-]+\/content\/[A-Za-z0-9_-]{32}\/$/;
-const B64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const SAFE_VALUE = /^[\x20-\x7e]+$/;
 const CONTENT_TYPE = /^(?:application\/(?:json|octet-stream|x-www-form-urlencoded)|multipart\/form-data|text\/plain)(?:\s*;\s*[A-Za-z0-9_-]+=(?:[A-Za-z0-9_.:-]+|"[A-Za-z0-9_.:-]+"))*$/i;
 
@@ -112,7 +111,7 @@ export function assertTanstackJsonPostRpcPath(relative:string):void {
 function safeBody(body: unknown, method: TanstackPreviewMethod): string {
   if (body === undefined || body === null || body === "") return "";
   if (method !== "POST" || typeof body !== "string" ||
-      body.length > Math.ceil(TANSTACK_PREVIEW_MAX_REQUEST_BYTES / 3) * 4 || !B64.test(body))
+      body.length > Math.ceil(TANSTACK_PREVIEW_MAX_REQUEST_BYTES / 3) * 4)
     throw new Error("Invalid preview request body.");
   const decoded = Buffer.from(body, "base64");
   if (decoded.length > TANSTACK_PREVIEW_MAX_REQUEST_BYTES || decoded.toString("base64") !== body)
@@ -194,9 +193,10 @@ export function normalizeTanstackPreviewHttpResponse(input: unknown, application
   const record = input as Record<string, unknown>;
   if (typeof record.status !== "number" || !Number.isInteger(record.status) ||
       record.status < 200 || record.status > 599 || record.status >= 300 && record.status < 400 ||
-      typeof record.bodyBase64 !== "string" || !B64.test(record.bodyBase64) ||
+      typeof record.bodyBase64 !== "string" ||
       record.bodyBase64.length > Math.ceil(TANSTACK_PREVIEW_MAX_RESPONSE_BYTES / 3) * 4)
     throw new Error("Invalid full-stack preview response.");
+  // Bounded canonical round trip avoids recursive regex stack overflow.
   const data = Buffer.from(record.bodyBase64, "base64");
   if (data.length > TANSTACK_PREVIEW_MAX_RESPONSE_BYTES || data.toString("base64") !== record.bodyBase64)
     throw new Error("Invalid full-stack preview response.");

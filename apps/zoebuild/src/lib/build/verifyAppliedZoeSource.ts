@@ -1,5 +1,6 @@
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
-import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
+import { createWorkspacePathResolver } from "@zoeskoul/learner-workspace/ide/fsTree";
+import {resolveWorkspaceFileCapability} from "@zoeskoul/code-contracts";
 import type { ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
 import { ZOE_EDIT_MAX_FILES } from "./zoeSourceEditLimits";
 
@@ -14,9 +15,10 @@ export function verifyAppliedZoeSource(
     throw new Error("APPLIED_EDIT_EVIDENCE_INVALID");
   }
   const files = new Map<string, string>();
+  const resolvePath=createWorkspacePathResolver(workspace.nodes);
   for (const node of workspace.nodes) {
-    if (node.kind !== "file" || node.binary) continue;
-    const path = pathOf(workspace.nodes, node.id);
+    if (node.kind !== "file" || node.binary || resolveWorkspaceFileCapability(node.name)?.storage==="binary") continue;
+    const path = resolvePath(node.id);
     if (files.has(path)) throw new Error("APPLIED_EDIT_SNAPSHOT_AMBIGUOUS");
     files.set(path, node.content);
   }

@@ -1,3 +1,4 @@
+import type {WorkspaceBinaryReferences} from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
 import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {resolveWorkspaceFileCapability} from "@zoeskoul/code-contracts";
 import {detachedNativeAvMime,trustedInlineBinaryMime} from "@zoeskoul/build-executor-contracts";
@@ -21,9 +22,15 @@ export function parseSourceMediaSelection(url:string):{sourceVersion:number;node
   return {sourceVersion:Number(raw),nodeId,download:download==="1"};
 }
 /** A browser may only select the acknowledged bytes of this exact file. */
-export function savedSourceMediaUrls(projectId:string,sourceVersion:number,file:Extract<WorkspaceStateV2["nodes"][number],{kind:"file"}>,base:WorkspaceStateV2){
+export function savedSourceMediaUrls(projectId:string,sourceVersion:number,file:Extract<WorkspaceStateV2["nodes"][number],{kind:"file"}>,base:WorkspaceStateV2,references?:WorkspaceBinaryReferences){
   const previous=base.nodes.find(node=>node.id===file.id);
   const a=file.binary,b=previous?.kind==="file"?previous.binary:undefined;
+  const reference=references?.get(file.id);
+  if(!a&&reference){
+    if(sourceVersion<1||previous?.kind!=="file"||previous.binary||previous.content!==""||file.content!==""||!supportsSourceMediaDelivery(file.name,reference.mimeType))return undefined;
+    const path=createWorkspacePathResolver(base.nodes)(file.id);
+    return path&&(detachedNativeAvMime(path)??trustedInlineBinaryMime(path))===reference.mimeType?sourceMediaUrls(projectId,sourceVersion,file.id):undefined;
+  }
   if(sourceVersion<1||!a||!b||!supportsSourceMediaDelivery(file.name,a.mimeType)||previous?.name!==file.name||previous?.parentId!==file.parentId||a.encoding!==b.encoding||a.mimeType!==b.mimeType||a.sizeBytes!==b.sizeBytes||a.checksum!==b.checksum||a.data!==b.data)return undefined;
   const path=createWorkspacePathResolver(base.nodes)(file.id);
   if(!path||(detachedNativeAvMime(path)??trustedInlineBinaryMime(path))!==a.mimeType)return undefined;

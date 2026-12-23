@@ -17,6 +17,14 @@ describe("canonical bounded editor media derivatives",()=>{
     const info=await sharp(first).metadata();expect(info.format).toBe("webp");expect(info.width).toBe(profile.maxEdge);expect(info.height).toBeLessThanOrEqual(profile.maxEdge);expect(first.length).toBeLessThanOrEqual(ZOEBUILD_MEDIA_LIMITS.thumbnailOutputBytes);expect(sha(bytes)).toBe(original);
     await readEditorMediaThumbnail({...input,buildProjectId:"other_project"});expect(readVerified).toHaveBeenCalledTimes(2);
   });
+  it("reuses an authorized persistent derivative before decoding the original",async()=>{
+    const thumbnail=await sharp({create:{width:32,height:24,channels:3,background:"#447799"}}).webp().toBuffer();
+    const readExisting=vi.fn(async()=>thumbnail),readVerified=vi.fn();
+    const input={ownerId:"owner_test",buildProjectId:"persistent_test",sha256:"b".repeat(64),byteLength:ZOEBUILD_MEDIA_LIMITS.optimizationBytes+1,mimeType:"image/jpeg",readExisting,readVerified};
+    expect(await readEditorMediaThumbnail(input)).toEqual(thumbnail);
+    expect(readExisting).toHaveBeenCalledTimes(1);expect(readVerified).not.toHaveBeenCalled();
+    expect(await readEditorMediaThumbnail(input)).toEqual(thumbnail);expect(readExisting).toHaveBeenCalledTimes(1);
+  });
   it("rejects unsupported or oversized input before reading the original",async()=>{
     const readVerified=vi.fn();const input={ownerId:"owner_test",buildProjectId:"reject_test",sha256:"a".repeat(64),byteLength:3,mimeType:"application/pdf",readVerified};
     await expect(readEditorMediaThumbnail(input)).rejects.toMatchObject({status:404});

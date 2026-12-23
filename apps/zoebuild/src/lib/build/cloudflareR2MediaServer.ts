@@ -6,6 +6,7 @@ import {
   createCloudflareR2PrivateObjectStore,
   createCloudflareR2OriginalMultipartStore,
   createCloudflareR2MediaInventoryReader,
+  createCloudflareR2ManagedBinaryChunkReader,
   createCloudflareR2ThumbnailInventoryReader,
   createCloudflareR2ThumbnailReclamationStore,
   createCloudflareR2PublishInventoryReader,
@@ -29,6 +30,11 @@ export function createZoeBuildPrivateR2ObjectStore(): BuildMediaPrivateObjectSto
 /** Durable, quota-authorized multipart callers only. Never expose credentials or upload IDs to generated code. */
 export function createZoeBuildOriginalMultipartStore(){
   return createCloudflareR2OriginalMultipartStore(readPrivateR2Configuration(FILE_NAME));
+}
+
+/** Only trusted, revision-authorized managed media consumers use this port. */
+export function createZoeBuildManagedBinaryChunkReader(){
+  return createCloudflareR2ManagedBinaryChunkReader(readPrivateR2Configuration(FILE_NAME));
 }
 
 /** Read-only private media metadata; only trusted owner-scoped catalog callers. */

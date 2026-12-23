@@ -26,7 +26,7 @@ async function ownedProject(req: Request, buildProjectId: string) {
   const access = await loadCurrentBuildAccessSnapshot(req);
   if (!access.userId) return { kind: "unauthorized" as const };
   const project = await getBuildProjectCommand({
-    access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
+    access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true}),
   });
   if (!project || project.status === "archived") return { kind: "missing" as const };
   return { kind: "authorized" as const, codeProjectId: project.codeProjectId, userId: access.userId };

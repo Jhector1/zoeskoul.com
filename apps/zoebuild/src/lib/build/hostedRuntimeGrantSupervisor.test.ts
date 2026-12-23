@@ -89,3 +89,19 @@ it("binds committed DB acknowledgements to allocations and refuses pending cover
   expect(supervisor.observation().database.lastFailure).toBeGreaterThan(supervisor.observation().database.lastSuccess);
  }finally{await supervisor.stop();}
 });
+
+
+it("renews after slow cycles without another full idle interval or overlapping dispatch",async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+ m.scopes.mockResolvedValue([{projectId:"project-db"}]);
+ m.runtime.mockImplementation(async()=>({...dbFixture,expiresAtMs:Date.now()+10000}));
+ m.runtimeAck.mockImplementation(()=>new Promise<void>(resolve=>setTimeout(resolve,5500)));
+ m.routes.mockImplementation(async (_db,_env,selected)=>{selected(0);return [];});
+ const supervisor=startHostedRuntimeGrantSupervisor({} as PrismaClient);
+ try{
+  await vi.advanceTimersByTimeAsync(5500);
+  expect(m.runtimeAck).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(249);expect(m.runtimeAck).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);expect(m.runtimeAck).toHaveBeenCalledTimes(2);
+ }finally{const stop=supervisor.stop();await vi.advanceTimersByTimeAsync(5500);await stop;}
+});

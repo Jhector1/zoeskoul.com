@@ -3,6 +3,7 @@ import {describe,expect,it} from "vitest";
 import {
   stripVerifiedManagedBinaryWorkspace,
   hydrateVerifiedManagedBinaryWorkspace,
+  exactPathMap,
   projectVerifiedManagedBinaryWorkspace,
 } from "./managedBinaryWorkspace";
 import type {ManagedBinaryRevision} from "./managedBinaryRevision";
@@ -96,6 +97,12 @@ describe("AI4B4E2B1: private R2-backed source envelope",()=>{
     await expect(stripVerifiedManagedBinaryWorkspace({scope,revision,sourceVersion:7,workspace:w})).rejects.toThrow("MANAGED_WORKSPACE_PARENT_CYCLE");
     const d=workspace();d.nodes.push({id:"another_folder",kind:"folder",name:"PUBLIC",parentId:null});
     await expect(stripVerifiedManagedBinaryWorkspace({scope,revision,sourceVersion:7,workspace:d})).rejects.toThrow("MANAGED_WORKSPACE_SIBLING_CONFLICT");
+  });
+  it("rejects over-depth metadata before hydrating, in either traversal order",()=>{
+    const nodes:ManagedWorkspaceNode[]=Array.from({length:ZOEBUILD_PROJECT_LIMITS.maxDepth+1},(_,i)=>({id:`folder_${i}`,kind:"folder",name:`folder-${i}`,parentId:i===0?null:`folder_${i-1}`}));
+    expect(()=>exactPathMap(nodes)).toThrow("MANAGED_WORKSPACE_DEPTH_LIMIT");
+    expect(()=>exactPathMap([...nodes].reverse())).toThrow("MANAGED_WORKSPACE_DEPTH_LIMIT");
+    expect(exactPathMap(nodes.slice(0,-1)).size).toBe(ZOEBUILD_PROJECT_LIMITS.maxDepth);
   });
   it("supports historical revision no longer containing the former file",async()=>{
     const old=await stripVerifiedManagedBinaryWorkspace({scope,revision,sourceVersion:7,workspace:workspace()});

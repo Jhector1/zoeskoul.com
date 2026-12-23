@@ -62,7 +62,7 @@ function matchesRegisteredNavigation(frame:HTMLIFrameElement,url:string,navigati
 }
 const documents=new Map<string, Map<RegisteredDocument,symbol>>();
 const documentIdentity=new WeakMap<HTMLIFrameElement,RegisteredDocument>();
-const exactReloads=new WeakSet<RegisteredDocument>();
+const exactReloads=new WeakMap<RegisteredDocument,string>();
 const documentObservers=new Map<string,Set<()=>void>>();
 function notifyDocuments(root:string) {for(const notify of documentObservers.get(root)??[])notify();}
 export function registerDevelopmentHmrDocument(root:string, documentUrl:string, frame:HTMLIFrameElement,navigation:DocumentNavigation="src"):()=>void {
@@ -74,7 +74,7 @@ export function registerDevelopmentHmrDocument(root:string, documentUrl:string, 
   if (url.origin!==base.origin || url.username || url.password ||
       !url.pathname.startsWith(base.pathname) ||
       (navigation==="admission-post" && url.href!==base.href) ||
-      !matchesRegisteredNavigation(frame,url.href,exactReloads.has(entry)?"src":navigation)) return ()=>undefined;
+      !matchesRegisteredNavigation(frame,exactReloads.get(entry)??url.href,exactReloads.has(entry)?"src":navigation)) return ()=>undefined;
   documentIdentity.set(frame,entry);
   const entries=documents.get(root)??new Map<RegisteredDocument,symbol>();
   const generation=Symbol();entries.set(entry,generation);documents.set(root,entries);notifyDocuments(root);
@@ -87,7 +87,7 @@ function uniqueDocument(root:string):RegisteredDocument|null {
   const entries=documents.get(root);
   if(!entries || entries.size!==1)return null;
   const entry=entries.keys().next().value;
-  return entry && entry.frame.isConnected && matchesRegisteredNavigation(entry.frame,entry.url,exactReloads.has(entry)?"src":entry.navigation) ? entry : null;
+  return entry && entry.frame.isConnected && matchesRegisteredNavigation(entry.frame,exactReloads.get(entry)??entry.url,exactReloads.has(entry)?"src":entry.navigation) ? entry : null;
 }
 
 export function createDevelopmentHmrIframeBridge(input: Readonly<{
@@ -100,6 +100,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   onDeliveryFailure?:(reason:"document_rebind_timeout"|"document_reload_failed"|"frame_buffer_overflow")=>void;
   onResync?:(reason:"transport_gap"|"document_boot_revision")=>void;
   getReadySourceVersion?:()=>number|null;
+  getNavigationRoutes?:()=>readonly string[];
   canDeliverFrames?:()=>boolean;
 }>) {
   if (!PUBLIC_DOC.test(input.documentUrl)) throw new Error("Invalid HMR document grant.");
@@ -150,6 +151,8 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
   let lastConnectionState:"connecting"|"live"|"reconnecting"|undefined;
   let everLive=false;
   let navigationState:DevelopmentNavigationState|null=null;
+  let lastKnownRoute:{document:RegisteredDocument;route:string}|null=null;
+  let sentRoutes:string|null=null;
   function liveConnection() {
     return !closed && connected && clientReady && connectedDelivered && !needsResync &&
       !!boundDocument && uniqueDocument(input.documentUrl)===boundDocument &&
@@ -175,7 +178,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
     finishProbe(null);
     // Settle old iframe promises explicitly; never replay a sent operation.
     try {port?.postMessage({kind:"retired"});port?.close();} catch { /* iframe may have navigated */ }
-    port=null;boundDocument=null;boundNonce=null;navigationState=null;
+    port=null;boundDocument=null;boundNonce=null;navigationState=null;sentRoutes=null;
     notifyNavigation(input.documentUrl);
     clientReady=false;
     connectedDelivered=false;
@@ -201,7 +204,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
       // The gap may have lost arbitrary Vite updates. Do not synthesize a
       // Vite reconnect, replay RPCs, or deliver buffered updates to stale JS.
       // Reload only this exact authorized iframe, not the editor or runtime.
-      const target=document.url;
+      const target=lastKnownRoute?.document===document&&validNavigationRoute(lastKnownRoute.route)&&!/^\/(?:api|__[^/]*|_zoebuild[^/]*|media|assets|static)(?:\/|$)/i.test(lastKnownRoute.route)?new URL(lastKnownRoute.route,input.documentUrl).href:document.url;
       const reason=bootRevisionChanged?"document_boot_revision":"transport_gap";
       discard();
       buffered.length=0;
@@ -214,10 +217,18 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
       },15_000);
       // The bridge alone can turn a confirmed form navigation into an exact
       // src navigation. A replaced frame or different URL cannot inherit it.
-      exactReloads.add(document);
+      exactReloads.set(document,target);
       try { frame.src=target; }
       catch { exactReloads.delete(document);close();input.onDeliveryFailure?.("document_reload_failed"); }
       return;
+    }
+    if(input.getNavigationRoutes){
+      // Hints only: no permissions or transport credentials. Bound size and
+      // send only on change for the exact authenticated document port.
+      let routes=input.getNavigationRoutes().filter(validNavigationRoute).slice(0,512);
+      if(JSON.stringify(routes).length>FRAME_LIMIT)routes=[];
+      const serialized=JSON.stringify(routes);
+      if(serialized.length<=FRAME_LIMIT&&serialized!==sentRoutes){port.postMessage({kind:"navigation-routes",routes});sentRoutes=serialized;}
     }
     if (!clientReady) return;
     if (!connectedDelivered) {
@@ -299,6 +310,7 @@ export function createDevelopmentHmrIframeBridge(input: Readonly<{
       } else if(message.data?.kind==="navigation-state") {
         const value=message.data;
         if(!validNavigationRoute(value.route)||typeof value.canGoBack!=="boolean"||typeof value.canGoForward!=="boolean"||typeof value.failed!=="boolean")return;
+        if(!value.failed)lastKnownRoute={document,route:value.route};
         navigationState={route:value.route,canGoBack:value.canGoBack,canGoForward:value.canGoForward,failed:value.failed};
         notifyNavigation(input.documentUrl);
       }

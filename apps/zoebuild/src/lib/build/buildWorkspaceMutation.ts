@@ -2,6 +2,7 @@ import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { invalidZoeReactPageSource } from "./zoeReactPageGraphValidation";
 import {
   type IdeWorkspacePolicy,
+  type WorkspaceBinaryReferences,
   validateWorkspaceState,
 } from "@zoeskoul/learner-workspace/lib/ide/workspacePolicy";
 import { getIdeProductWorkspaceConfig } from "@zoeskoul/learner-workspace/lib/ide/ideProductConfig";
@@ -214,9 +215,15 @@ export function replaceSelectedApplicationTextFile(workspace:WorkspaceStateV2,no
   return parseBuildWorkspaceMutation({...workspace,nodes:workspace.nodes.map(node=>node.id===nodeId?{...target,content,updatedAt:timestamp}:node)});
 }
 
-export function parseBuildWorkspaceMutation(
-  value: unknown,
-): WorkspaceStateV2 {
+/** Reference-aware callers must retain the trusted descriptor map through commit. */
+export function parseBuildWorkspaceMutation(value:unknown,references?:WorkspaceBinaryReferences):WorkspaceStateV2 {
+  assertBuildWorkspaceShape(value,references);
+  return value as WorkspaceStateV2;
+}
+
+/** For an already owner-scoped immutable manifest only. Does not return a
+ * canonical WorkspaceStateV2: consumers must keep the references attached. */
+export function assertBuildWorkspaceShape(value:unknown,references?:WorkspaceBinaryReferences):void {
   const workspace = asRecord(value);
   if (!workspace) {
     throw new BuildWorkspaceMutationError(["Workspace must be an object."]);
@@ -261,6 +268,7 @@ export function parseBuildWorkspaceMutation(
   const sharedIssues = validateWorkspaceState(
     workspace,
     BUILD_SOURCE_WORKSPACE_POLICY,
+    references,
   );
   if (sharedIssues.length) {
     throw new BuildWorkspaceMutationError(sharedIssues);
@@ -277,5 +285,4 @@ export function parseBuildWorkspaceMutation(
     ]);
   }
 
-  return workspace as unknown as WorkspaceStateV2;
 }

@@ -86,7 +86,9 @@ export async function saveManagedBinarySource(
   if(options.imageReplacement && (!allowCatalogVariants||!options.verifiedManagedVariants?.length||trustedDependencyMode||initialPromotion||options.createRevision===false||!generalManagedProjectEligible(head)))throw new BuildSourceInputError("Managed image replacement requires an exact eligible managed source.");
   if (general && !generalManagedProjectEligible(head)) return undefined; // legacy writer independently rejects a managed head
   if (head.codeProject.visibility !== "private") throw new BuildSourceInputError("Managed source requires a private project.");
-  const parsed = parseBuildWorkspaceMutation(input.workspace);
+  if(options.retainedBinaryBase&&(initialPromotion||trustedDependencyMode||options.agentCommit||options.imageReplacement||options.verifiedManagedVariants!==undefined||options.createRevision===false))throw new BuildSourceInputError("Retained media requires an ordinary managed source save.");
+  const retainedReferences=options.retainedBinaryBase?.references;
+  const parsed = parseBuildWorkspaceMutation(input.workspace,retainedReferences);
   if(options.agentCommit?.standalonePromotion){
     if(trustedDependencyMode||options.createRevision===false||options.verifiedManagedVariants!==undefined)throw new BuildSourceInputError("Standalone promotion requires the exact verified source revision.");
     (await import("./standaloneVerifiedSourcePromotion")).assertStandalonePromotionWorkspace(options.agentCommit,parsed);
@@ -99,6 +101,7 @@ export async function saveManagedBinarySource(
   const initialWorkspace=initialPromotion?await readOwnedUncommittedBuildWorkspace({client,...scope}):null;
   const existing = initialPromotion ? (initialWorkspace ? {kind:"legacy" as const,workspace:initialWorkspace} : null) : await port.readOwnedRevision({scope,sourceVersion:input.baseVersion});
   if (!existing) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
+  if(options.retainedBinaryBase&&existing.kind!=="managed")throw new BuildSourceInputError("Retained media requires the exact managed source revision.");
   if(options.imageReplacement&&existing.kind!=="managed")throw new BuildSourceInputError("Managed image replacement requires a verified managed revision.");
   // Only an ordinary revision-producing save may introduce raw native media.
   // Do not change agent verification, catalog selections or dependency preparation.
@@ -175,7 +178,8 @@ export async function saveManagedBinarySource(
     : await hydrateVerifiedManagedBinaryWorkspace({scope,sourceVersion:input.baseVersion,
       revision:existing.revision,stored:existing.snapshot,readObject:readManagedBinaryR2Object});
   if (!before) throw Error("MANAGED_PILOT_BASE_NOT_FOUND");
-  const previousWorkspace = parseBuildWorkspaceMutation(before);
+  const previousReferences=options.retainedBinaryBase&&existing.kind==="managed"?new Map(existing.revision.bindings.map(binding=>[binding.nodeId,{mimeType:binding.mimeType,sizeBytes:binding.byteLength,checksum:`sha256:${binding.sha256}`}])):undefined;
+  const previousWorkspace = parseBuildWorkspaceMutation(before,previousReferences);
   if (trustedDependencyMode) {
     // Trusted preparation may only change root dependency controls. In particular it
     // may not write new image bytes, remove images, or change any application file.
@@ -203,7 +207,10 @@ export async function saveManagedBinarySource(
   }
   const workspace = (trustedDependencyMode||options.agentCommit?.standalonePromotion||options.agentCommit?.initialWorkerPromotion) ? parsed :
     invalidateManagedDependenciesOnManifestEdit(previousWorkspace,parsed);
-  if (existing.kind === "managed" && options.verifiedManagedVariants === undefined && isDeepStrictEqual(before, workspace)) {
+  // For a stripped base, equality is meaningful only when every prior binding
+  // is explicitly retained. Never treat an omitted or replaced binding as a no-op.
+  const sameBindings=!options.retainedBinaryBase||retainedReferences?.size===previousReferences?.size;
+  if (existing.kind === "managed" && options.verifiedManagedVariants === undefined && sameBindings && isDeepStrictEqual(before, workspace)) {
     if(options.agentCommit)throw new BuildSourceInputError("The verified proposal no longer changes source. No new revision was saved.");
     // Re-read head before returning a no-op, also refusing a concurrent replacement.
     const current = await readHead();
@@ -229,7 +236,7 @@ export async function saveManagedBinarySource(
   try {
     committed = await prepareAndCommitManagedBinaryRevision({scope,baseVersion:input.baseVersion,
       previous:existing.kind === "managed" ? existing.revision : {...scope,sourceVersion:input.baseVersion,bindings:[]},
-      workspace,verifiedVariants:options.verifiedManagedVariants,allowVerifiedOriginals:Boolean(options.imageReplacement),allowNativeAvImports:ordinarySourceImport,
+      workspace,retainedReferences,verifiedVariants:options.verifiedManagedVariants,allowVerifiedOriginals:Boolean(options.imageReplacement),allowNativeAvImports:ordinarySourceImport,
       upload:async request=>{
         if(supportImporter)await assertQuickSupportActor(client,supportImporter);
         return uploader.upload(request);

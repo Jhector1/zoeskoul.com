@@ -7,11 +7,11 @@ const css=read("../../app/[locale]/projects/[buildProjectId]/ZoeAssistantMessage
 describe("E17L auth, durable restore and scoped code styling",()=>{
   it("checks project authorization on both GET and POST before accessing messages",()=>{
     expect(api).toContain("getBuildProjectCommand(");
-    expect(api).toContain("createPrismaBuildProjectReader(prisma,{allowUncommitted:true})");
+    expect(api).toContain("createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true})");
     const auth=api.slice(api.indexOf("async function ownedProject("),api.indexOf("// GET and POST"));
     expect(auth).toContain("const access = await loadCurrentBuildAccessSnapshot(req)");
     expect(auth).toContain('if (!access.userId) return { kind: "unauthorized" as const }');
-    expect(auth).toContain("access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true})");
+    expect(auth).toContain("access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true})");
     expect(auth).toContain('if (!project || project.status === "archived")');
     expect(api).toContain("where:{id:projectId,ownerId,archivedAt:null}");
     const get=api.slice(api.indexOf("export async function GET("),api.indexOf("export async function POST("));

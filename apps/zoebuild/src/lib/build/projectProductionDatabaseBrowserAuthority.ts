@@ -51,7 +51,10 @@ async function withCommittedBrowser(input:Input,write:boolean):Promise<DatabaseB
  if(!parsed||isDatabaseMutation(parsed.request)!==write)throw Error("DATABASE_BROWSER_INVALID");
  const request=parsed.request,editing=write||parsed.editMode===true;
  if(editing&&!writesEnabled())throw Error("DATABASE_BROWSER_UNAVAILABLE");
+ let stage="committed-grant";
+ try{
  const grant=await activeGrant(ownerId,projectId);
+ stage="cluster-configuration";
  const admin=configuredStandaloneDatabaseAdmin(),transport=configuredStandaloneDatabaseTransport(process.env);
  if(!transport||grant.clusterSystemId!==admin.fence.applicationSystemId||!grant.activationToken)throw Error("DATABASE_BROWSER_UNAVAILABLE");
  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:grant.sourceVersion,environment:"production"};
@@ -61,14 +64,19 @@ async function withCommittedBrowser(input:Input,write:boolean):Promise<DatabaseB
   if(purpose!=="runtime"||candidate.ownerId!==ownerId||candidate.projectId!==projectId||candidate.sourceVersion!==scope.sourceVersion||!("environment" in candidate)||candidate.environment!=="production"||"attemptId" in candidate||"snapshotSha256" in candidate)return false;
   try{return (!editing||writesEnabled())&&identity(await activeGrant(ownerId,projectId))===identity(grant);}catch{return false;}
  };
+ stage="cluster-admission";
  await verifyStandaloneDatabaseAdmission(prisma,admin);
  need(await authorize(scope,"runtime"));
  const privilegeScope={projectId,environment:"production" as const,allocationId:grant.allocationId};
+ stage="runtime-fence";
  need((await observeProductionRuntimeFence(admin.connect,admin.fence,privilegeScope)).state==="open");
+ stage="runtime-privileges";
  await assertIndependentRuntimePrivileges(admin.connect,admin.fence,privilegeScope);
- return createStandaloneDatabaseCredentialResolver(prisma).withCommittedProductionBrowserCredential({scope,fence:admin.fence,resourceId:grant.resourceId,allocationId:grant.allocationId,selection:{operationId:grant.operationId,deploymentId:grant.deploymentId,generation:grant.fence,activationToken:grant.activationToken},authorize},async credential=>{
+ stage="runtime-credential";
+ return await createStandaloneDatabaseCredentialResolver(prisma).withCommittedProductionBrowserCredential({scope,fence:admin.fence,resourceId:grant.resourceId,allocationId:grant.allocationId,selection:{operationId:grant.operationId,deploymentId:grant.deploymentId,generation:grant.fence,activationToken:grant.activationToken},authorize},async credential=>{
   need(credential.purpose==="runtime"&&credential.resourceId===grant.resourceId&&credential.database===names.database&&credential.username===names.runtimeRole&&credential.allocationId===grant.allocationId&&credential.clusterSystemId===grant.clusterSystemId);
   need(await authorize(scope,"runtime"));
+  stage="runtime-query";
   const connect=createStandalonePostgresAdminConnect({...transport,username:credential.username,password:credential.password});
   // Capture before opening the customer SQL session. If a crash or checkpoint
   // intervenes, later cross-session recovery cannot accept the old proof.
@@ -127,4 +135,9 @@ async function withCommittedBrowser(input:Input,write:boolean):Promise<DatabaseB
   need(await authorize(scope,"runtime"));
   return result;
  });
+ }catch(error){
+  // Fixed stage names only: no SQL, record values, credentials or exception text.
+  console.warn("[zoebuild database browser]",{environment:"production",stage});
+  throw error;
+ }
 }

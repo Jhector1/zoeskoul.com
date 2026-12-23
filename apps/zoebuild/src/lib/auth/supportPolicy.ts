@@ -32,6 +32,11 @@ export function supportRouteAllowed(method:string,path:string):boolean{
   if(/^preview\/(?:start|development\/(?:start|progress)|operations\/[A-Za-z0-9_-]{1,128}(?:\/cancel)?|[A-Za-z0-9_-]{1,128}\/(?:cancel|sync|development\/(?:open|update|read-access|revoke-access|hmr-ticket|thumbnail)))$/.test(sub))return read||method==="POST"||method==="PATCH"||method==="DELETE";
   if(read&&/^preview\/[A-Za-z0-9_-]{1,128}\/content\/[A-Za-z0-9_-]{1,128}(?:\/[^%\\]*)?$/.test(sub))return true;
   if(/^thumbnail\/[0-9]+$/.test(sub))return read;
+  // Saved-source export is a read operation transported as POST with a bounded
+  // selection body. Reuse delegated identity, ownership and support audit.
+  // Do not grant mutation methods or arbitrary descendants of this route.
+  if(sub==="media/source/archive")return method==="POST";
+  if(sub==="media/source")return read;
   if(/^media(?:\/(?:organization|archive|replacement|multipart|generate|video|[A-Za-z0-9_-]{1,128}(?:\/document-preview|\/variants\/[A-Za-z0-9_-]{1,128})?))?$/.test(sub))return read||["POST","PATCH","DELETE"].includes(method);
   return false;
 }

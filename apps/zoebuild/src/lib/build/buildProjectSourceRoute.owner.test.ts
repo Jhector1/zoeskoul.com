@@ -23,7 +23,7 @@ describe("ZoeBuild source-save HTTP boundary", () => {
       "await readBoundedJson(req, MAX_BUILD_SOURCE_BODY_BYTES)",
       "if (!parsedBody.ok)",
       "await resolveRetainedBinarySource({",
-      "parseBuildWorkspaceMutation(workspaceValue)",
+      "parseBuildWorkspaceMutation(workspaceValue,retainedBinaryBase?.references)",
       "await saveBuildProjectSourceCommand({",
     ].map(marker => patch.indexOf(marker));
     expect(ordered.every((position, i) => position >= 0 && (i === 0 || position > ordered[i - 1]!))).toBe(true);
@@ -38,7 +38,7 @@ describe("ZoeBuild source-save HTTP boundary", () => {
     expect(source).toContain("exceedsContentLength(req, MAX_BUILD_SOURCE_BODY_BYTES)");
     expect(source).toContain("loadCurrentBuildAccessSnapshot(req,{requireAuthority:true})");
     expect(source).toContain('bucket: "zoebuild-source-save"');
-    expect(source).toContain("parseBuildWorkspaceMutation(workspaceValue)");
+    expect(source).toContain("parseBuildWorkspaceMutation(workspaceValue,retainedBinaryBase?.references)");
     expect(source).toContain("saveBuildProjectSourceCommand({");
     expect(source).toContain("createPrismaBuildProjectSourceWriter(prisma,{...(access.supportActor?{supportActor:access.supportActor}:{}),...(retainedBinaryBase?{retainedBinaryBase}:{})})");
 

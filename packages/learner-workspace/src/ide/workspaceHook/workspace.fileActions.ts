@@ -12,6 +12,7 @@ import type {
   NodeId,
   Toast,
 } from "@zoeskoul/learner-workspace/ide/types";
+import { workspaceFileBinaryMetadata } from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 import { uid } from "@zoeskoul/learner-workspace/ide/utils";
 import { defaultExt } from "@zoeskoul/learner-workspace/ide/languageDefaults";
 import { ensureUniqueSiblingName, findFile, subtreeIds } from "@zoeskoul/learner-workspace/ide/fsTree";
@@ -20,7 +21,8 @@ import type { IdeWorkspaceAccess } from "@zoeskoul/learner-workspace/ide/workspa
 import type { IdeWorkspacePolicy } from "@zoeskoul/learner-workspace/ide/workspaceHook/workspace.policy";
 import {
   validateImportedFiles,
-  validateWorkspaceNodes,
+  validateWorkspaceDraftNodes,
+  type WorkspaceBinaryReferences,
   type ImportedWorkspaceFile,
 } from "@zoeskoul/learner-workspace/ide/workspaceHook/workspace.policy";
 
@@ -151,15 +153,16 @@ export function closeTab(args: {
 
 export function onChangeCode(args: {
   activeFile: FileNode | undefined;
+  references?: WorkspaceBinaryReferences;
   code: string;
   setNodes: Setters["setNodes"];
 }) {
-  const { activeFile, code, setNodes } = args;
-  if (!activeFile || activeFile.binary) return;
+  const { activeFile, code, setNodes, references } = args;
+  if (!activeFile || workspaceFileBinaryMetadata(activeFile,references)) return;
 
   setNodes((prev) =>
       prev.map((n) =>
-          n.id === activeFile.id && n.kind === "file"
+          n.id === activeFile.id && n.kind === "file" && !workspaceFileBinaryMetadata(n,references) && (!references||resolveWorkspaceFileCapability(n.name)?.storage==="text")
               ? { ...n, content: code, updatedAt: Date.now() }
               : n,
       ),
@@ -398,6 +401,7 @@ export function performDelete(args: {
 }
 
 export function commitInlineEdit(args: {
+  references?: WorkspaceBinaryReferences;
   access: IdeWorkspaceAccess;
   policy: IdeWorkspacePolicy;
   inlineEdit: InlineEdit;
@@ -447,8 +451,9 @@ export function commitInlineEdit(args: {
     const current = nodes.find((node) => node.id === id);
     if (current?.kind === "file") {
       const capability = resolveWorkspaceFileCapability(raw);
-      const currentStorage = current.binary ? "binary" : "text";
-      if (!capability || capability.storage !== currentStorage) {
+      const binary=workspaceFileBinaryMetadata(current,args.references);
+      const currentStorage = binary ? "binary" : "text";
+      if (!capability || capability.storage !== currentStorage || (binary&&capability.mimeType!==binary.mimeType)) {
         setToast({
           kind: "error",
           text:
@@ -460,6 +465,8 @@ export function commitInlineEdit(args: {
       }
     }
 
+    const candidate = nodes.map(node=>node.id===id?{...node,name:ensureUniqueSiblingName(nodes.filter(x=>x.id!==id),node.parentId,raw)}:node);
+    if(args.references){const error=validateWorkspaceDraftNodes(candidate,policy,args.references);if(error){denyWithToast(setToast,error);return;}}
     setNodes((prev) => {
       const cur = prev.find((x) => x.id === id);
       if (!cur) return prev;
@@ -519,7 +526,7 @@ export function commitInlineEdit(args: {
       } as FolderNode,
     ];
 
-    const quotaError = validateWorkspaceNodes(nextNodes, policy);
+    const quotaError = validateWorkspaceDraftNodes(nextNodes, policy,args.references);
     if (quotaError) {
       setToast({ kind: "error", text: quotaError });
       return;
@@ -580,7 +587,7 @@ export function commitInlineEdit(args: {
       } as FileNode,
     ];
 
-    const quotaError = validateWorkspaceNodes(nextNodes, policy);
+    const quotaError = validateWorkspaceDraftNodes(nextNodes, policy,args.references);
     if (quotaError) {
       setToast({ kind: "error", text: quotaError });
       return;
@@ -632,7 +639,7 @@ export function commitInlineEdit(args: {
     } as FileNode,
   ];
 
-  const quotaError = validateWorkspaceNodes(nextNodes, policy);
+  const quotaError = validateWorkspaceDraftNodes(nextNodes, policy,args.references);
   if (quotaError) {
     setToast({ kind: "error", text: quotaError });
     return;
@@ -651,6 +658,7 @@ export function commitInlineEdit(args: {
 }
 
 export function moveNode(args: {
+  references?: WorkspaceBinaryReferences;
   policy: IdeWorkspacePolicy;
   nodes: FSNode[];
   id: NodeId;
@@ -678,6 +686,12 @@ export function moveNode(args: {
     }
   }
 
+  if(parentId!==null&&nodes.find(node=>node.id===parentId)?.kind!=="folder")return;
+  if(args.references){
+    const candidate=nodes.map(node=>node.id===id?{...node,parentId,name:ensureUniqueSiblingName(nodes.filter(n=>n.id!==id),parentId,node.name)}:node);
+    const error=validateWorkspaceDraftNodes(candidate,policy,args.references);
+    if(error){denyWithToast(setToast,error);return;}
+  }
   setNodes((prev) => {
     const target = prev.find((n) => n.id === id);
     if (!target) return prev;
@@ -706,6 +720,7 @@ export function moveNode(args: {
 }
 
 export function importExternalFiles(args: {
+  references?: WorkspaceBinaryReferences;
   access: IdeWorkspaceAccess;
   policy: IdeWorkspacePolicy;
   nodes: FSNode[];
@@ -768,7 +783,7 @@ export function importExternalFiles(args: {
       } as FileNode,
     ];
 
-    const quotaError = validateWorkspaceNodes(nextNodes, policy);
+    const quotaError = validateWorkspaceDraftNodes(nextNodes, policy,args.references);
     if (quotaError) {
       setToast({ kind: "error", text: quotaError });
       return;
@@ -838,7 +853,7 @@ export function importExternalFiles(args: {
     importedFileIds.push(fileId);
   }
 
-  const quotaError = validateWorkspaceNodes(next, policy);
+  const quotaError = validateWorkspaceDraftNodes(next, policy,args.references);
   if (quotaError) {
     setToast({ kind: "error", text: quotaError });
     return;

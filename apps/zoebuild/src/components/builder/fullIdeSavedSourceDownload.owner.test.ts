@@ -14,7 +14,7 @@ describe("ZoeBuild saved source download",()=>{
  it("uses the acknowledged canonical source rather than the media projection or unsaved editor content",()=>{
   expect(app).toContain("return savedWorkspaceRef.current;");
   expect(app).toContain('sourceVersion < 1 || dirty || saveState.kind === "saving" || saveState.kind === "error"');
-  expect(app).toContain("hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, latestWorkspaceRef.current)");
+  expect(app).toContain("hasUnsavedZoeWorkspaceSource(savedWorkspaceRef.current, latestWorkspaceRef.current,binaryReferences)");
   expect(ide).toContain("if (downloadSavedSourceSelection) { await downloadSavedSourceSelection(selection); return; }");
   expect(ide).toContain("exportWorkspaceEntries(saved.nodes)");
   expect(ide).toContain("entries.length !== saved.nodes.length");

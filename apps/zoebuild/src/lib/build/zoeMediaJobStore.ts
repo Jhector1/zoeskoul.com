@@ -6,6 +6,7 @@ import {MediaGenerationError,mediaGenerationFingerprint,type MediaGenerationInpu
 import {videoGenerationFingerprint,type VideoGenerationInput} from "./zoeVideoGenerationInput";
 import {reserveAiCreditsInTransaction} from "@zoeskoul/platform-server/ai-credits/ledger";
 import {reserveMeteredMediaOriginalInTransaction,requireMeteredMediaOriginalHold} from "@zoeskoul/platform-server/billing/platformResourceLedger";
+import {assertQuickSupportActor,customerFundedSupportMediaEnabled,recordCustomerFundedSupportMedia,type QuickSupportActor} from "./quickSupport";
 import {generationReservationKey,type GenerationFundingScope} from "./generationFundingIdentity";
 import {mediaPricingShape,resolveReviewedMediaQuote,resolveReviewedImageSettlementQuote,resolveReviewedVideoSettlementQuote} from "./reviewedMediaPricing";
 import {completeCreditMeteredImage} from "./creditMeteredImageCompletion";
@@ -23,13 +24,13 @@ const conflict=()=>new MediaGenerationError("MEDIA_REQUEST_CONFLICT",409);
 const missing=()=>new MediaGenerationError("BUILD_MEDIA_NOT_FOUND",404);
 function active(scope:Scope){return {id:scope.buildProjectId,status:{not:"archived" as const},
   codeProject:{ownerId:scope.ownerId,archivedAt:null}};}
-type MeteredClaim = Readonly<{quote:()=>ReturnType<typeof resolveReviewedMediaQuote>; fundingScope?:GenerationFundingScope; adminSupportByUserId?:string}>;
+type MeteredClaim = Readonly<{quote:()=>ReturnType<typeof resolveReviewedMediaQuote>; fundingScope?:GenerationFundingScope; adminSupportByUserId?:string;customerSupportActor?:QuickSupportActor}>;
 /** Internal composition only. A caller must first enforce authenticated plan,
  * project, provider readiness and spend authorization. Not registered in a
  * dispatch route until durable provider evidence and settlement are integrated.
  * Price and fingerprint are derived server-side, never supplied by a browser. */
 export async function claimReviewedCreditMediaJob(input:Scope & Readonly<{
-  modelId:string;request:MediaGenerationInput|VideoGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;
+  modelId:string;request:MediaGenerationInput|VideoGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;customerSupportActor?:QuickSupportActor;
 }>){
   const {request,modelId,ownerId,buildProjectId}=input;
   const common={ownerId,buildProjectId,id:request.requestId,modelId};
@@ -42,19 +43,25 @@ export async function claimReviewedCreditMediaJob(input:Scope & Readonly<{
       const quote=resolveReviewedMediaQuote(shape,occurredAt);
       resolveReviewedImageSettlementQuote({pricingVersionId:quote.pricingVersionId,shape,createdAt:occurredAt});
       return quote;
-    },fundingScope:input.fundingScope,adminSupportByUserId:input.adminSupportByUserId});
+    },fundingScope:input.fundingScope,adminSupportByUserId:input.adminSupportByUserId,customerSupportActor:input.customerSupportActor});
   return claimMediaJob({...common,kind:"video",providerId:"gemini",fingerprint:videoGenerationFingerprint(request,modelId),aspectRatio:request.aspectRatio,durationSeconds:request.durationSeconds,resolution:request.resolution},
     {quote:()=>{
       const occurredAt=new Date();
       const quote=resolveReviewedMediaQuote(mediaPricingShape(request,modelId),occurredAt);
       resolveReviewedVideoSettlementQuote({pricingVersionId:quote.pricingVersionId,model:modelId,aspectRatio:request.aspectRatio,durationSeconds:request.durationSeconds,resolution:request.resolution,createdAt:occurredAt});
       return quote;
-    },fundingScope:input.fundingScope,adminSupportByUserId:input.adminSupportByUserId});
+    },fundingScope:input.fundingScope,adminSupportByUserId:input.adminSupportByUserId,customerSupportActor:input.customerSupportActor});
 }
 
 async function claimMediaJob(input:Claim,metered:MeteredClaim){
   return prisma.$transaction(async tx=>{
     if(!await tx.buildProject.findFirst({where:active(input),select:{id:true}}))throw missing();
+    if(metered.customerSupportActor){
+      const actor=metered.customerSupportActor;
+      if(!customerFundedSupportMediaEnabled()||metered.adminSupportByUserId||metered.fundingScope==="admin_support"||actor.targetId!==input.ownerId||!actor.sessionHash)
+        throw new MediaGenerationError("BUILD_FORBIDDEN",403);
+      await assertQuickSupportActor(tx,actor);
+    }
     const existing=await tx.buildMediaGenerationJob.findUnique({where:{id:input.id}});
     const funding="credit-metered";
     const reservationScope=metered.adminSupportByUserId?("admin_support" as const):metered.fundingScope;
@@ -90,6 +97,7 @@ async function claimMediaJob(input:Claim,metered:MeteredClaim){
       if(storage.kind==="capacity_required")throw new MediaGenerationError("MEDIA_STORAGE_CAPACITY_REQUIRED",409);
       if(storage.kind!=="reserved")throw conflict();
     }
+    if(metered.customerSupportActor)await recordCustomerFundedSupportMedia(tx,metered.customerSupportActor,{kind:input.kind,jobId:input.id,reservationId:hold.id});
     const job=await tx.buildMediaGenerationJob.create({data:{id:input.id,ownerId:input.ownerId,
       buildProjectId:input.buildProjectId,kind:input.kind,providerId:input.providerId,modelId:input.modelId,
       requestSha256:input.fingerprint,assetId:`asset_${input.id.replaceAll("-","")}`,state:"dispatching",
@@ -102,7 +110,7 @@ async function claimMediaJob(input:Claim,metered:MeteredClaim){
 /** Server-internal only: caller authorizes entitlement, spend, reference and
  * provider readiness. Existing claim remains the exclusive dispatch gate. */
 export function createCreditMeteredImageJobPort(input:Scope & Readonly<{
-  modelId:string;request:MediaGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;
+  modelId:string;request:MediaGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;customerSupportActor?:QuickSupportActor;
 }>){
   return {
     claim:()=>claimReviewedCreditMediaJob(input),
@@ -121,7 +129,7 @@ type VideoScope=Scope & Readonly<{providerId:string;modelId:string}>;
 /** Trusted internal dispatch port. Public routes must independently authorize
  * spend and provider readiness; the reviewed price registry still gates claim. */
 export function createCreditMeteredVideoJobPort(input:Scope & Readonly<{
-  modelId:string;request:VideoGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;
+  modelId:string;request:VideoGenerationInput;fundingScope?:GenerationFundingScope;adminSupportByUserId?:string;customerSupportActor?:QuickSupportActor;
 }>):VideoJobPort {
   const {request,modelId,ownerId,buildProjectId}=input;
   const binding:VideoClaim={ownerId,buildProjectId,id:request.requestId,kind:"video",providerId:"gemini",modelId,

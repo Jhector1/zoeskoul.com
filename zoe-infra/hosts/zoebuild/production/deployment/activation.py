@@ -321,6 +321,20 @@ def verify_private_authority_hosting_peer(row):
     actual=row.get('Config',{}).get('Env',[])
     need(all([v for v in actual if v.startswith(k+'=')]==[k+'='+value] for k,value in PRIVATE_AUTHORITY_HOSTING_ENV.items()),'PRIVATE_AUTHORITY_HOSTING_PEER_DRIFT')
 
+def verify_private_authority_hosting_candidate(peers, service, required=False):
+    # Initial dark installations remain dark. Once either peer is hosting,
+    # an image-only plan must not lose the reviewed private-authority policy.
+    # Use the same canonical verifier as the explicit configuration rollout.
+    need(len(peers)==2,'PRIVATE_AUTHORITY_HOSTING_PEERS_MISSING')
+    active=any(any(v in ('ZOEBUILD_HOSTED_FENCED_PRODUCTION=1',
+                         'ZOEBUILD_HOSTED_PRODUCTION_HTTPS_READY=1')
+                   for v in row.get('Config',{}).get('Env',[])) for row in peers)
+    if not active and not required:return
+    for peer in peers:verify_private_authority_hosting_peer(peer)
+    env=service.get('environment',{})
+    need(isinstance(env,dict),'PRIVATE_AUTHORITY_HOSTING_CANDIDATE_INVALID')
+    verify_private_authority_hosting_peer({'Config':{'Env':[k+'='+str(v) for k,v in env.items()]}})
+
 def database_rollout_policy(proof):
     """Exact read-only two-host renewal baseline for a coordinated rollout."""
     fields={'schema','routes','databaseCoverage','routeCoverage','renewalImage','renewalRevision','serviceIdentity','activationAuthorized','productionMutated'}
@@ -1050,11 +1064,10 @@ def service_plan(c,m,name,work,media=False,policy=None):
     refs=[v for v in old.get('RepoDigests',[]) if v.startswith(repo+'@sha256:') and re.fullmatch(r'[a-f0-9]{64}',v.split(':')[-1])]
     need(len(refs)==1 and c.inspect(c.D,'image',refs[0])['Id']==row['Image'],'ROLLBACK_IMAGE_AMBIGUOUS:'+name)
     before=compose_json(c,cmd);need(before['services'][target]==service,'COMPOSE_CHANGED_DURING_PLAN')
-    if media and target=='zoebuild-private-authority' and (policy or {}).get('private_authority_hosting') is True:
-        # Copy only the four reviewed nonsecret hosting settings. Existing
-        # editor and worker must independently prove they already use them.
+    authority_peers=[]
+    if target=='zoebuild-private-authority':
         for peer in ('zoebuild-web-zoebuild-1','zoebuild-web-zoebuild-generation-worker-1'):
-            peer_row,_,_=c.checked_config(peer);verify_private_authority_hosting_peer(peer_row)
+            peer_row,_,_=c.checked_config(peer);authority_peers.append(peer_row)
     overlays={}
     for mode,im in (('candidate',ref),('rollback',refs[0])):
         with_media=media and mode=='candidate'
@@ -1080,6 +1093,9 @@ def service_plan(c,m,name,work,media=False,policy=None):
         elif with_media:check_media_overlay(before,resolved,target,im,policy)
         elif with_preview_budget:check_preview_runner_overlay(before,resolved,im,policy)
         else:check_overlay(before,resolved,target,im)
+        if mode=='candidate' and target=='zoebuild-private-authority':
+            verify_private_authority_hosting_candidate(authority_peers,resolved['services'][target],
+                required=(policy or {}).get('private_authority_hosting') is True)
         overlays[mode]=doc
     print('ACTIVATION_SERVICE_OVERLAYS=PASS '+name,flush=True)
     return {'name':name,'project':e['compose_project'],'service':target,'working_directory':e['compose_working_dir'],'compose_files':e['compose_config_files'].split(','),'old_container_id':row['Id'],'old_image_id':row['Image'],'rollback_image':refs[0],'candidate_image':ref,'candidate_image_id':image['Id'],'overlays':overlays}

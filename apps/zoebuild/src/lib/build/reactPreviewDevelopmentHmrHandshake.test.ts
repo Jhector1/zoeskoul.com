@@ -50,7 +50,7 @@ function setup(versioned=false,navigation=false,canonicalRoot=false,admissionMod
   const parentWindow={location:{href:editor+"/editor"},addEventListener(_kind:string,fn:(event:WireEvent)=>void){parentListener=fn;},removeEventListener(){parentListener=null;}};
   let documentPath=doc;
   let blank=admissionMode!=="src";
-  const frame={get src(){return blank?"":documentPath;},set src(value:string){assert.equal(value,documentPath);blank=false;reloads++;},contentWindow:child,isConnected:true,getAttribute:(name:string)=>name==="sandbox"?"allow-scripts allow-same-origin allow-forms":name==="src"&&!blank?documentPath:null};
+  const frame={get src(){return blank?"":documentPath;},set src(value:string){assert.equal(new URL(value).origin,new URL(doc).origin);documentPath=value;blank=false;reloads++;},contentWindow:child,isConnected:true,getAttribute:(name:string)=>name==="sandbox"?"allow-scripts allow-same-origin allow-forms":name==="src"&&!blank?documentPath:null};
   const parentDocument={querySelectorAll(){return [frame];}};
   class FakeChannel {port1=new FakePort(tasks);port2=new FakePort(tasks);constructor(){this.port1.peer=this.port2;this.port2.peer=this.port1;childPort=this.port2;}}
   for(const [key,value] of Object.entries({window:parentWindow,document:parentDocument,MessageChannel:FakeChannel}))Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});
@@ -87,7 +87,7 @@ function setup(versioned=false,navigation=false,canonicalRoot=false,admissionMod
       return {socket,events};
     };
   }
-  return {bridge,flush,newDocument,healthRequests,setHealthStatus:(status:number)=>{healthStatus=status;},connectionStates,applicationStates,websiteNavigate:(route:string)=>websiteNavigate(route),routerNotifications:()=>routerNotifications,unregister:()=>unregister(),navigate:(path:string)=>{unregister();documentPath=path;blank=false;unregister=registerDevelopmentHmrDocument(doc,path,frame as unknown as HTMLIFrameElement);},announce:(nonce:string)=>parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce}),setRevisionReady:(value:boolean)=>{revisionReady=value;},setRevision:(value:number)=>{revision=value;},load:()=>childLoad?.(),sendFromIframe:(data:WireMessage)=>childPort?.postMessage(data),counts:()=>({bound,ready,failures,reloads})};
+  return {bridge,flush,newDocument,documentPath:()=>documentPath,healthRequests,setHealthStatus:(status:number)=>{healthStatus=status;},connectionStates,applicationStates,websiteNavigate:(route:string)=>websiteNavigate(route),routerNotifications:()=>routerNotifications,unregister:()=>unregister(),navigate:(path:string)=>{unregister();documentPath=path;blank=false;unregister=registerDevelopmentHmrDocument(doc,path,frame as unknown as HTMLIFrameElement);},announce:(nonce:string)=>parent.postMessage({kind:"zoebuild-hmr-iframe-ready",nonce}),setRevisionReady:(value:boolean)=>{revisionReady=value;},setRevision:(value:number)=>{revision=value;},load:()=>childLoad?.(),sendFromIframe:(data:WireMessage)=>childPort?.postMessage(data),counts:()=>({bound,ready,failures,reloads})};
 }
 
 describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
@@ -162,6 +162,13 @@ describe("Phase 4F5H10F virtual Vite socket handshake",()=>{
       f.bridge.push(update);f.flush();assert.deepEqual(client.events,["open","connected","update"]);
       assert.equal(f.counts().bound,1);assert.equal(f.counts().reloads,0);assert.equal(f.connectionStates.at(-1),"live");
     }finally{off();}
+  },true,true));
+  it("recovers the last verified page on a real transport gap",()=>harness(f=>{
+    f.bridge.setConnected(true);f.bridge.push(connected);f.newDocument()();f.flush();f.load();f.flush();
+    assert.equal(sendDevelopmentNavigation(doc,{action:"navigate",route:"/about"}),true);f.flush();
+    f.bridge.setConnected(false);f.bridge.setConnected(true);f.bridge.push(connected);f.flush();
+    assert.equal(f.documentPath(),doc+"about");assert.equal(f.counts().reloads,1);
+    f.newDocument()();f.flush();f.load();f.flush();assert.equal(f.connectionStates.at(-1),"live");
   },true,true));
   it("initializes navigation after the registered root redirects to its slashless canonical URL",()=>harness(f=>{
     const states:(DevelopmentNavigationState|null)[]=[];

@@ -9,7 +9,7 @@ import { rateLimit } from "@zoeskoul/platform-server/security/ratelimit";
 import { loadCurrentBuildAccessSnapshot } from "@/lib/build/currentBuildAccess";
 import { createPrismaBuildProjectReader } from "@/lib/build/readBuildProjects";
 import { BuildWorkspaceMutationError, parseBuildWorkspaceMutation } from "@/lib/build/buildWorkspaceMutation";
-import {readCanonicalOwnedBuildWorkspace,isManagedBinaryReadCutoverEnabled} from "@/lib/build/prismaManagedBinaryRead";
+import {readOwnedBuildRevisionInspection,isManagedBinaryReadCutoverEnabled} from "@/lib/build/prismaManagedBinaryRead";
 import { verifyZoeReactCandidateAtRunner } from "@/lib/build/zoeReactIsolatedBuild";
 import { buildRevisionFilePreview, parseRevisionRestoreRequest } from "@/lib/build/sourceRevisionPolicy";
 import { restoreSavedReactVersion, restoreSavedBuildVersion, SavedReactRestoreError } from "@/lib/build/restoreSavedReactVersion";
@@ -40,7 +40,7 @@ async function owner(req: Request, ctx: Context) {
   if (!access.userId) return {access, project: null};
   const {buildProjectId} = await ctx.params;
   const project = await getBuildProjectCommand({
-    access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
+    access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true}),
   });
   return {access, project};
 }
@@ -79,18 +79,17 @@ export async function GET(req: Request, ctx: Context) {
         return reply(requestId,{ok:false,code:"BUILD_HISTORY_STALE",message:"The selected source changed. Refresh History."},409);
       const versions=[Number(compareFrom),Number(compareTo)];
       const snapshots=await prisma.codeProjectRevision.findMany({
-        where:{projectId:project.codeProjectId,version:{in:versions}},select:{version:true,snapshot:true,meta:true},
+        where:{projectId:project.codeProjectId,version:{in:versions}},select:{version:true,meta:true},
       });
       if (!isManagedBinaryReadCutoverEnabled() && snapshots.some(x=>hasManagedBinaryRevisionMarker(x.meta))) {
         return reply(requestId,{ok:false,code:"BUILD_HISTORY_MANAGED_READ_UNAVAILABLE"},503);
       }
-      const byVersion=new Map(snapshots.map(x=>[x.version,x.snapshot]));
+      const byVersion=new Set(snapshots.map(x=>x.version));
       if (!byVersion.has(versions[0])||!byVersion.has(versions[1]))
         return reply(requestId,{ok:false,code:"BUILD_REVISION_NOT_FOUND"},404);
       const [fromWorkspace,toWorkspace]=await Promise.all(versions.map(version =>
-        readCanonicalOwnedBuildWorkspace({client:prisma,ownerId:access.userId!,
-          buildProjectId:project.buildProjectId,sourceVersion:version,
-          legacyWorkspace:byVersion.get(version)})));
+        readOwnedBuildRevisionInspection({client:prisma,ownerId:access.userId!,
+          buildProjectId:project.buildProjectId,sourceVersion:version})));
       const comparison=compareSavedVersionSnapshots(fromWorkspace,toWorkspace);
       return reply(requestId,{ok:true,fromVersion:versions[0],toVersion:versions[1],
         currentVersion:currentSource.currentVersion,comparison});
@@ -101,15 +100,15 @@ export async function GET(req: Request, ctx: Context) {
       const version = Number(rawVersion);
       const revision = await prisma.codeProjectRevision.findFirst({
         where: {projectId:project.codeProjectId, version},
-        select: {version:true, snapshot:true, createdAt:true, note:true, meta:true},
+        select: {version:true, createdAt:true, note:true, meta:true},
       });
       if (!revision) return reply(requestId, {ok:false, code:"BUILD_REVISION_NOT_FOUND"}, 404);
       if (!isManagedBinaryReadCutoverEnabled() && hasManagedBinaryRevisionMarker(revision.meta)) {
         return reply(requestId,{ok:false,code:"BUILD_HISTORY_MANAGED_READ_UNAVAILABLE"},503);
       }
-      const workspace = await readCanonicalOwnedBuildWorkspace({client:prisma,
+      const workspace = await readOwnedBuildRevisionInspection({client:prisma,
         ownerId:access.userId,buildProjectId:project.buildProjectId,
-        sourceVersion:version,legacyWorkspace:revision.snapshot});
+        sourceVersion:version});
       const preview = buildRevisionFilePreview(workspace);
       return reply(requestId, {ok:true, version:revision.version, createdAt:revision.createdAt.toISOString(),
         note:revision.note, preview, currentVersion:currentSource.currentVersion, activeVersion});

@@ -53,3 +53,22 @@ test("accepts an adapter-wrapped empty POST but not any nonempty body",async()=>
  assert.equal((await handleHostedPublicationCommand(req(undefined,"x"),projectId)).status,403);
  assert.equal(h.enqueue.mock.calls.length,1);
 });
+
+test("reports only recognized preparation failures and keeps internal details private",async()=>{
+ h.enqueue.mockRejectedValue(Object.assign(Error("private source path"),{code:"BUILD_PREPARATION_INVALID"}));
+ const r=await handleHostedPublicationCommand(req(),projectId);
+ assert.equal(r.status,422);assert.deepEqual(await r.json(),{ok:false,code:"BUILD_PREPARATION_INVALID"});
+ h.enqueue.mockRejectedValue(Object.assign(Error("private error"),{code:"UNTRUSTED_ERROR"}));
+ const unknown=await handleHostedPublicationCommand(req(),projectId);
+ assert.equal(unknown.status,503);assert.deepEqual(await unknown.json(),{ok:false,code:"BUILD_HOSTED_PUBLICATION_COMMAND_UNAVAILABLE"});
+});
+
+
+test("support can publish an eligible customer's application without substituting the admin as owner",async()=>{
+ h.access.mockResolvedValue({userId:ownerId,entitlements:["build_ai_edit"],supportActor:{userId:"admin",targetId:ownerId,reason:"authorized support",sessionHash:"ab".repeat(32)}});
+ assert.equal((await handleHostedPublicationCommand(req(),projectId)).status,202);
+ assert.deepEqual(h.enqueue.mock.calls[0][1],{projectId,ownerId});
+ assert.deepEqual(h.feature.mock.calls[0],[ownerId,"publish"]);
+ assert.equal((await handleHostedPublicationCommand(req(),"foreign-project")).status,403);
+ assert.equal(h.enqueue.mock.calls.length,1);
+});

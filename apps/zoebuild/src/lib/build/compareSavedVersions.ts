@@ -9,8 +9,8 @@ function categorized(path:string): VersionFileChange["group"] {
   return "other";
 }
 
-/** Compare the complete validated snapshot bytes, not excerpts, node IDs or timestamps.
- * The response contains paths + kinds only; exclude binary/secret paths and values.
+/** Compare full text and immutable binary identities, not excerpts, node IDs or timestamps.
+ * The response contains paths + kinds only; never return binary or secret values.
  */
 export function compareSavedVersionSnapshots(before:Snapshot,after:Snapshot): Readonly<{
   changes:VersionFileChange[];counts:Record<VersionFileChange["group"],number>;scannedFiles:number;

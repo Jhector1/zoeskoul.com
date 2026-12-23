@@ -2,7 +2,7 @@ import {ZOEBUILD_PROJECT_LIMITS,WEBSITE_PASSIVE_ASSET_MIME_BY_EXTENSION} from "@
 /// <reference types="node" />
 import { createHmac, createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createCloudflareR2PrivateObjectStore, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, PUBLISH_UPLOAD_CHUNK_BYTES, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
+import { createCloudflareR2PrivateObjectStore, createCloudflareR2ManagedBinaryChunkReader, createCloudflareR2NativeReclamationStore, createCloudflareR2PublishBundleStore, PUBLISH_UPLOAD_CHUNK_BYTES, createCloudflareR2ThumbnailReclamationStore } from "./cloudflareR2ObjectStore";
 
 const accountId = "a".repeat(32);
 const config = {accountId, bucket: "zoebuild-media-dev", accessKeyId: "B".repeat(32), secretAccessKey: "C".repeat(64)};
@@ -111,6 +111,26 @@ describe("AI4B2 private Cloudflare R2 object-store adapter",()=>{
     const body = new ReadableStream<Uint8Array>({start(c){c.enqueue(new Uint8Array(ZOEBUILD_PROJECT_LIMITS.maxBinaryFileBytes+1));c.close();}});
     const h=fake(()=>new Response(body,{status:200}));
     await expect(h.store.read(key)).rejects.toThrow("BUILD_MEDIA_R2_READ_TOO_LARGE");
+  });
+  it("checks the exact declared length of buffered reads",async()=>{
+    for(const size of [png.length-1,png.length+1]){
+      const h=fake(()=>new Response(png,{status:200,headers:{"content-length":String(size)}}));
+      await expect(h.store.read(key)).rejects.toThrow("BUILD_MEDIA_R2_RESPONSE_LENGTH_INVALID");
+    }
+    expect(await fake(()=>new Response(png,{status:200,headers:{"content-length":String(png.length)}})).store.read(key)).toEqual(png);
+  });
+  it("uses the same private key and signing policy for chunk reads",async()=>{
+    const requests:string[]=[];
+    const reader=createCloudflareR2ManagedBinaryChunkReader(config,{now:()=>date,fetchImpl:(async(url,init)=>{
+      const path=new URL(String(url)).pathname;requests.push(path);
+      expect(new Headers(init?.headers).get("authorization")).toBe(independentSignature("GET",path,new Headers(init?.headers)));
+      return new Response(png,{headers:{"content-length":String(png.length)}});
+    }) as typeof fetch});
+    const variant=`project-media-variants/user_test1/build_test1/asset_test001/${digest}/image-thumb-v1/${digest}`;
+    for(const objectKey of [key,variant]){const parts:Uint8Array[]=[];for await(const part of reader.readChunks(objectKey))parts.push(part);expect(Buffer.concat(parts)).toEqual(Buffer.from(png));}
+    expect(requests).toHaveLength(2);
+    await expect((async()=>{for await(const _ of reader.readChunks("project-thumbnails/forbidden"))void _;})()).rejects.toThrow("BUILD_MEDIA_R2_KEY_INVALID");
+    expect(requests).toHaveLength(2);
   });
   it("fails closed on networking errors with no credential-bearing exception",async()=>{
     const h=fake(()=>{throw Error("SECRETKEY_IN_NETWORK_ERROR");});

@@ -71,7 +71,7 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
   try {
     const bound=durableGenerationBinding(req);
     if(bound?.scope.userId!==access.userId||bound.scope.projectId!==buildProjectId||bound.scope.sourceVersion!==baseVersion||typeof bound.grant.body.prompt!=="string"||bound.grant.body.prompt.trim()!==prompt)return result(requestId,{ok:false,code:"BUILD_ANSWER_EXECUTION_SCOPE_INVALID"},403);
-    const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,baseVersion===0?{allowUncommitted:true}:undefined)});
+    const project=await getBuildProjectCommand({access,buildProjectId,reader:createPrismaBuildProjectReader(prisma,{metadataOnly:true,...(baseVersion===0?{allowUncommitted:true as const}:{})})});
     if (!project) return result(requestId,{ok:false,code:"BUILD_PROJECT_NOT_FOUND"},404);
     if (project.status==="archived") return result(requestId,{ok:false,code:"BUILD_PROJECT_ARCHIVED"},409);
     if (project.sourceVersion!==baseVersion) return result(requestId,{ok:false,code:"BUILD_EDIT_STALE"},409);
@@ -122,9 +122,12 @@ export async function executeZoeAnswer(req:Request,ctx:{params:Promise<{buildPro
       }
     }
     const transport=createZoeConversationTransport();
-    const paths=project.sourceVersion===0?[]:project.workspace.nodes.filter(n=>n.kind==="file")
-      .map(n=>pathOf(project.workspace.nodes,n.id)).slice(0,75);
-    const evidence=project.sourceVersion===0?null:selectZoeAssistantSourceEvidence(project.workspace,project.activePath);
+    // Ordinary answers need text and paths, not original media. Explicit file
+    // evidence above continues to use its authorized, byte-verifying reader.
+    const {readOwnedEditorReferenceWorkspace}=await import("./prismaManagedBinaryRead");
+    const editor=project.sourceVersion===0?null:await readOwnedEditorReferenceWorkspace({client:prisma,ownerId:access.userId,buildProjectId,sourceVersion:project.sourceVersion});
+    const paths=editor?editor.workspace.nodes.filter(n=>n.kind==="file").map(n=>pathOf(editor.workspace.nodes,n.id)).slice(0,75):[];
+    const evidence=editor?selectZoeAssistantSourceEvidence(editor.workspace,project.activePath,new Set(editor.references.map(ref=>ref.nodeId))):null;
     const {creditMediaIntentAvailable,creditMediaIntentReadiness}=await import("@/lib/build/v1LocalCreditMediaAdmission");
     const mediaReady=async(kind:"image"|"video")=>creditMediaIntentAvailable({access,userId:access.userId!},kind).catch(()=>false);
     const [imageReady,videoReadiness]=await Promise.all([mediaReady("image"),creditMediaIntentReadiness({access,userId:access.userId!},"video").catch(()=>"access-unavailable" as const)]);

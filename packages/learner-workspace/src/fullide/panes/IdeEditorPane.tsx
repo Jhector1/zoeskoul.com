@@ -17,7 +17,7 @@ import type { EditorSplitPlacement } from "@zoeskoul/learner-workspace/runner/ty
 import type { RemoteWebPreviewDescriptor } from "@zoeskoul/learner-workspace/runner/remotePreview";
 import type { WorkspaceSyncEntry } from "@zoeskoul/code-contracts";
 import { resolveWorkspaceEditorLanguage } from "@zoeskoul/code-contracts";
-import { isBinaryFileNode } from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
+import { isBinaryFileNode,workspaceFileBinaryMetadata } from "@zoeskoul/learner-workspace/lib/ide/workspaceFileContent";
 
 import TabsBar from "@zoeskoul/learner-workspace/fullide/TabsBar";
 import MathMarkdown from "@zoeskoul/learner-workspace/ui/markdown/MathMarkdown";
@@ -34,6 +34,7 @@ type Props = {
     tabFiles: FileNode[];
     activeFileId: string | null;
     activeFile: FileNode | null;
+    binaryReferences?: import("../../lib/ide/workspacePolicy").WorkspaceBinaryReferences;
     getSavedBinaryFileDelivery?: import("@zoeskoul/learner-workspace/ide/types").FullIDEProps["getSavedBinaryFileDelivery"];
     splitFile?: FileNode | null;
     splitPlacement?: EditorSplitPlacement | null;
@@ -114,6 +115,7 @@ export default function IdeEditorPane({
     activeFileId,
     activeFile,
     getSavedBinaryFileDelivery,
+    binaryReferences,
     splitFile = null,
     splitPlacement = null,
     onOpenFileInSplit,
@@ -166,7 +168,9 @@ export default function IdeEditorPane({
     const t = useTranslations("ide.editor");
     const terminalT = useTranslations("ide.terminal");
     const isWeb = language === "web";
-    const isMarkdown = !unifiedTerminalOutput && !!activeFile && !isBinaryFileNode(activeFile) && /(?:\.md(?:own)?$|^readme$)/i.test(activeFile.name);
+    const activeBinary=workspaceFileBinaryMetadata(activeFile,binaryReferences);
+    const splitBinary=workspaceFileBinaryMetadata(splitFile,binaryReferences);
+    const isMarkdown = !unifiedTerminalOutput && !!activeFile && !Boolean(activeBinary) && /(?:\.md(?:own)?$|^readme$)/i.test(activeFile.name);
     const [markdownPreview, setMarkdownPreview] = React.useState(true);
     React.useEffect(() => { setMarkdownPreview(true); }, [activeFile?.id]);
     const terminalWorkspaceOnly =
@@ -196,8 +200,8 @@ export default function IdeEditorPane({
     }, [nodes, sqlSeedSql]);
 
     const workspaceEntries = React.useMemo(() => {
-        return exportWorkspaceEntries(nodes);
-    }, [nodes]);
+        return binaryReferences?[]:exportWorkspaceEntries(nodes);
+    }, [nodes,binaryReferences]);
     const terminalBootstrap = React.useMemo(
         () =>
             deriveManifestTerminalBootstrap({
@@ -221,7 +225,7 @@ export default function IdeEditorPane({
     );
     const handleBoundCodeChange = React.useCallback(
         (nextCode: string) => {
-            if (readOnly || isBinaryFileNode(activeFile)) return;
+            if (readOnly || Boolean(activeBinary)) return;
 
             const fileId = String(activeFile?.id ?? activeFileId ?? "");
 
@@ -231,7 +235,7 @@ export default function IdeEditorPane({
 
             onChangeFileCode(fileId, nextCode);
         },
-        [activeFile?.binary, activeFile?.id, activeFileId, onChangeFileCode, readOnly],
+        [activeBinary, activeFile?.id, activeFileId, onChangeFileCode, readOnly],
     );
     const terminalWorkspaceKey = React.useMemo(
         () =>
@@ -273,7 +277,7 @@ export default function IdeEditorPane({
             <div ref={panelRef} className="min-h-0 min-w-0 flex-1 overflow-hidden">
                 {getLearnerWorkspaceStaticConfig().nodeEnv !== "production" &&
                 activeFile &&
-                !isBinaryFileNode(activeFile) ? (
+                !Boolean(activeBinary) ? (
                     <textarea
                         data-testid="fullide-editor-e2e-input"
                         aria-label={t("e2eInputLabel")}
@@ -306,7 +310,7 @@ export default function IdeEditorPane({
                             editorLanguage={editorLanguage}
                             onChangeLanguage={onChangeLanguage}
                             code={
-                                isBinaryFileNode(activeFile)
+                                Boolean(activeBinary)
                                     ? ""
                                     : activeFile?.content ?? ""
                             }
@@ -344,10 +348,10 @@ export default function IdeEditorPane({
                                 </div>
                             ) : undefined}
                             activeBinaryFile={
-                                isBinaryFileNode(activeFile)
+                                activeBinary && activeFile
                                     ? {
                                           name: activeFile.name,
-                                          binary: activeFile.binary,
+                                          binary: activeBinary,
                                           delivery: getSavedBinaryFileDelivery?.(activeFile),
                                       }
                                     : null
@@ -362,15 +366,13 @@ export default function IdeEditorPane({
                                               splitFile.name,
                                               String(language),
                                           ),
-                                          code: isBinaryFileNode(splitFile)
+                                          code: Boolean(splitBinary)
                                               ? ""
                                               : splitFile.content ?? "",
-                                          binary: isBinaryFileNode(splitFile)
-                                              ? splitFile.binary
-                                              : null,
-                                          delivery: isBinaryFileNode(splitFile) ? getSavedBinaryFileDelivery?.(splitFile) : undefined,
+                                          binary: splitBinary ?? null,
+                                          delivery: Boolean(splitBinary) ? getSavedBinaryFileDelivery?.(splitFile) : undefined,
                                           onChangeCode: (nextCode: string) => {
-                                              if (readOnly || isBinaryFileNode(splitFile)) {
+                                              if (readOnly || Boolean(splitBinary)) {
                                                   return;
                                               }
                                               onChangeFileCode(splitFile.id, nextCode);
@@ -402,7 +404,7 @@ export default function IdeEditorPane({
                             allowRun={
                                 services.runner.allowRun &&
                                 !isWeb &&
-                                !isBinaryFileNode(activeFile)
+                                !Boolean(activeBinary)
                             }
                             runtime={runtime}
                             readOnly={readOnly}
@@ -419,7 +421,7 @@ export default function IdeEditorPane({
                             // }
                             resetTerminalOnRun={!terminalWorkspaceOnly}
                             exerciseStateKey={exerciseStateKey}
-                            workspace={workspace}
+                            workspace={binaryReferences?null:workspace}
                             workspaceReplacementRevision={
                                 workspaceReplacementRevision
                             }
@@ -454,7 +456,7 @@ export default function IdeEditorPane({
                             webPreviewCommerceRequest={webPreviewCommerceRequest}
                             webPreviewSessionKey={webPreviewSessionKey}
                             workspaceTerminal={
-                                !unifiedTerminalOutput && !isSql && !isWeb
+                                !binaryReferences && !unifiedTerminalOutput && !isSql && !isWeb
                                     ? {
                                         enabled: services.runner.enableWorkspaceTerminal,
                                         projectId: projectId ?? undefined,

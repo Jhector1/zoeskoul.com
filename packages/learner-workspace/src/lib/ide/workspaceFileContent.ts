@@ -19,6 +19,14 @@ export function isBinaryFileNode(
     return file?.binary?.encoding === "base64";
 }
 
+export type WorkspaceBinaryMetadata = Omit<BinaryFileContent,"encoding"|"data">;
+
+/** The host supplies the acknowledged reference map; local bytes take priority. */
+export function workspaceFileBinaryMetadata(file: FileNode|null|undefined,references?: import("./workspacePolicy").WorkspaceBinaryReferences): BinaryFileContent|WorkspaceBinaryMetadata|undefined {
+    if(!file)return undefined;
+    return file.binary ?? references?.get(file.id);
+}
+
 export function isBinaryWorkspaceEntry(
     entry: WorkspaceSyncEntry | null | undefined,
 ): entry is BinaryWorkspaceFileEntry {
@@ -88,6 +96,7 @@ export function workspaceFileToSyncEntry(args: {
         };
     }
 
+    if(resolveWorkspaceFileCapability(args.path)?.storage==="binary")throw Error("Binary file bytes unavailable for export.");
     return {
         kind: "file",
         path: args.path,
@@ -101,4 +110,23 @@ export function workspaceFileSemanticValue(
     return isBinaryFileNode(file)
         ? `binary:${file.binary.checksum ?? ""}:${file.binary.mimeType}:${file.binary.sizeBytes}:${file.binary.data}`
         : `text:${file.content ?? ""}`;
+}
+
+/** Shared bounded browser decoder for local viewers and source confirmation.
+ * It allocates one output buffer and never a full-size binary string. */
+export function decodeWorkspaceBinaryBytes(data:string,expectedSize:number,requireCanonical=false):Uint8Array<ArrayBuffer> {
+    const normalized=normalizeWorkspaceBase64(data);
+    const decodedSize=workspaceBase64DecodedByteLength(data);
+    if(normalized==null||decodedSize==null||decodedSize!==expectedSize||(requireCanonical&&normalized!==data))throw Error("Invalid binary payload.");
+    const bytes=new Uint8Array(decodedSize);
+    let offset=0;
+    const chunkSize=64*1024;
+    for(let start=0;start<normalized.length;start+=chunkSize){
+        const encoded=normalized.slice(start,start+chunkSize);
+        const decoded=atob(encoded);
+        if(requireCanonical&&btoa(decoded)!==encoded)throw Error("Invalid binary payload.");
+        for(let i=0;i<decoded.length;i++)bytes[offset++]=decoded.charCodeAt(i);
+    }
+    if(offset!==bytes.length)throw Error("Invalid binary payload.");
+    return bytes;
 }

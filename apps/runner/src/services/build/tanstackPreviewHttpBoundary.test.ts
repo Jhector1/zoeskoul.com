@@ -68,6 +68,12 @@ describe("TanStack full-stack HTTP preview security boundary", () => {
     expect(normalizeTanstackPreviewHttpResponse({status:200,headers:{},bodyBase64:"",
       upstreamDurationMs:20_001}).upstreamDurationMs).toBeNull();
   });
+  it("accepts canonical full-budget binary without a regex stack overflow",()=>{
+    const bodyBase64=Buffer.alloc(TANSTACK_PREVIEW_MAX_RESPONSE_BYTES,0xab).toString("base64");
+    expect(normalizeTanstackPreviewHttpResponse({status:200,headers:{},bodyBase64}).bodyBase64).toBe(bodyBase64);
+    for(const invalid of ["AB==","A A=","AAAA\n","AAAA=","A-_A"])
+      expect(()=>normalizeTanstackPreviewHttpResponse({status:200,headers:{},bodyBase64:invalid})).toThrow();
+  });
   it("limits response bytes", () => {
     expect(() => normalizeTanstackPreviewHttpResponse({status:200, headers:{},
       bodyBase64:Buffer.alloc(TANSTACK_PREVIEW_MAX_RESPONSE_BYTES+1).toString("base64")})).toThrow();

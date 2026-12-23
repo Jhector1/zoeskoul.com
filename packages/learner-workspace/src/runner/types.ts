@@ -19,7 +19,7 @@ export type SplitEditorPane = {
     fileName: string;
     editorLanguage: string;
     code: string;
-    binary?: BinaryFileContent | null;
+    binary?: BinaryFileContent | import("../lib/ide/workspaceFileContent").WorkspaceBinaryMetadata | null;
     delivery?: BinaryFileDelivery;
     onChangeCode: (code: string) => void;
     readOnly?: boolean;
@@ -126,7 +126,7 @@ export type CommonProps = {
     /** Binary files bypass Monaco and use a capability-specific read-only preview. */
     activeBinaryFile?: {
         name: string;
-        binary: BinaryFileContent;
+        binary: BinaryFileContent | import("../lib/ide/workspaceFileContent").WorkspaceBinaryMetadata;
         delivery?: BinaryFileDelivery;
     } | null;
     /** Optional second editor group opened from a file or tab context menu. */

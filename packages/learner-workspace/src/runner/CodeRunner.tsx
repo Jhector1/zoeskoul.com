@@ -3288,7 +3288,7 @@ function CodeRunnerContent(props: CodeRunnerWithStdinProps) {
         fileName: string;
         editorLanguage: string;
         code: string;
-        binary?: import("@zoeskoul/learner-workspace/ide/types").BinaryFileContent | null;
+        binary?: import("./types").SplitEditorPane["binary"];
         delivery?: import("@zoeskoul/learner-workspace/ide/types").BinaryFileDelivery;
         onChangeCode: (code: string) => void;
         modelKey: string;

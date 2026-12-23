@@ -41,9 +41,9 @@ function otherFrame(index: FrameIndex): FrameIndex {
 }
 
 /** Shared route-only browser chrome. The opaque transport URL never enters it. */
-export function PreviewAddressBar({routes,path,visibleUrl=path,disabled=false,onNavigate}: Readonly<{
+export function PreviewAddressBar({routes,path,visibleUrl=path,disabled=false,hideCatchAll=false,onNavigate}: Readonly<{
     routes:readonly RemoteWebPreviewRoute[]; path:string; visibleUrl?:string;
-    disabled?:boolean; onNavigate:(route:string)=>void;
+    disabled?:boolean; hideCatchAll?:boolean; onNavigate:(route:string)=>void;
 }>) {
     const id=useId();
     const [pickerOpen,setPickerOpen]=useState(false);
@@ -51,7 +51,7 @@ export function PreviewAddressBar({routes,path,visibleUrl=path,disabled=false,on
     const [highlight,setHighlight]=useState(-1);
     const query=pageSearch.trim().toLowerCase();
     const typedRoute=pageSearch.trim();
-    const availableRoutes=searchPreviewRoutes(routes,typedRoute);
+    const availableRoutes=searchPreviewRoutes(routes,typedRoute).filter(item=>!hideCatchAll || !item.parameterized || !item.path.endsWith("/*"));
     const index=highlight>=0 && highlight<availableRoutes.length ? highlight : -1;
     function select(item:RemoteWebPreviewRoute) {
         if(disabled)return;

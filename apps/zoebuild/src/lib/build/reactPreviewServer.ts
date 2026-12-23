@@ -7,11 +7,12 @@ import {
   assertAuthenticatedBuildUser,
   parseProjectSpecification,
   getBuildProjectCommand,
+  type BuildProjectMetadataRecord,
+  type BuildProjectReadPort,
 } from "@zoeskoul/build-application";
 import {
   BuildPreparationError,
   createRegisteredProductionBuildJob,
-  createRegisteredDetachedProductionBuildJob,
   prepareRegisteredBuildArtifactPlan,
 } from "@zoeskoul/build-preparation";
 import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
@@ -47,16 +48,22 @@ export function parseReactPreviewId(value: unknown) {
   return previewId;
 }
 
-export async function requireOwnedReactPreviewProject(args: Readonly<{
+type OwnedPreviewInput = Readonly<{
   access: Parameters<typeof getBuildProjectCommand>[0]["access"];
   buildProjectId: string;
-}>, readObject?: (key:string)=>Promise<Uint8Array|null>) {
+}>;
+
+export async function requireOwnedReactPreviewProject(args:OwnedPreviewInput,readObject?: (key:string)=>Promise<Uint8Array|null>) {
+  return requireOwnedPreviewProject(args,createPrismaBuildProjectReader(prisma,readObject?{readObject}:undefined));
+}
+
+async function requireOwnedPreviewProject<T extends BuildProjectMetadataRecord>(args:OwnedPreviewInput,reader:BuildProjectReadPort<T>) {
   let project;
   try {
     project = await getBuildProjectCommand({
       access: args.access,
       buildProjectId: args.buildProjectId,
-      reader: createPrismaBuildProjectReader(prisma, readObject ? {readObject} : undefined),
+      reader,
     });
   } catch (error) {
     if (error instanceof BuildAccessError) {
@@ -296,15 +303,23 @@ export async function createOwnedReactPreviewBuildRequestFromSavedSource(args: S
   }
 }
 
-/** Same persisted-source and dependency approval checks as the inline lane. */
+/** Metadata-only control plane. All raw binary delivery remains behind the
+ * authenticated authority endpoint and its exact manifest/head checks. */
 export async function createOwnedDetachedReactPreviewSourceFromSavedSource(args: SavedPreviewInput, readObject?: (key:string)=>Promise<Uint8Array|null>) {
-  const source = await prepareOwnedSavedPreviewSource(args,readObject);
+  const project=await requireOwnedPreviewProject(args,createPrismaBuildProjectReader(prisma,{metadataOnly:true}));
+  if(!Number.isSafeInteger(args.sourceVersion)||args.sourceVersion!==project.sourceVersion)
+    throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT",`Preview source is stale. Reload source v${project.sourceVersion}.`,409);
   try {
-    return createRegisteredDetachedProductionBuildJob(source);
-  } catch (error) {
-    if (error instanceof BuildPreparationError) {
-      throw new ReactPreviewRequestError(error.code, error.message, 409);
-    }
+    const scope={ownerId:assertAuthenticatedBuildUser(args.access),buildProjectId:project.buildProjectId};
+    const {createPrismaManagedBinaryPort}=await import("./prismaManagedBinaryPort");
+    const record=await createPrismaManagedBinaryPort(prisma).readOwnedRevision({scope,sourceVersion:project.sourceVersion});
+    if(!record)throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Saved preview source is unavailable.",409);
+    const {prepareDetachedSavedPreviewRevision}=await import("./prepareDetachedSavedPreviewRevision");
+    return prepareDetachedSavedPreviewRevision({scope,sourceVersion:project.sourceVersion,specification:project.specification,record,
+      readObject:readObject??(async key=>(await import("./managedBinaryR2Read")).readManagedBinaryR2Object(key))});
+  } catch(error) {
+    if(error instanceof BuildPreparationError)throw new ReactPreviewRequestError(error.code,error.message,409);
+    if(error instanceof BuildWorkspaceMutationError)throw new ReactPreviewRequestError("BUILD_PREVIEW_SOURCE_CONFLICT","Saved preview workspace is invalid.",409);
     throw error;
   }
 }

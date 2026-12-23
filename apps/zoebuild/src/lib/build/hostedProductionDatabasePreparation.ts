@@ -59,7 +59,7 @@ export async function prepareOwnedHostedProductionDatabase(client:PrismaClient,i
  need(await checkScope(false));
  const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
  need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===target.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1");
- const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:target.sourceVersion});
+ const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:target.sourceVersion},{detachedTransport:true});
  need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);
  // Never treat a missing Prisma configuration as a database-free application
  // when the saved specification or registered full-stack profile requires it.
@@ -235,7 +235,7 @@ export async function dispatchPreparedHostedDatabaseRuntime(client:PrismaClient,
  const scope:ProductionDatabaseScope={ownerId,projectId,sourceVersion:target.sourceVersion,environment:"production"};
  const saved=await createPrismaBuildProjectReader(client).getOwnedBuildProject(ownerId,projectId);
  need(saved?.specification&&saved.buildProjectId===projectId&&saved.sourceVersion===scope.sourceVersion&&saved.status!=="archived"&&saved.stackId==="tanstack-start-v1");
- const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:scope.sourceVersion});
+ const request=createRegisteredProductionBuildJob({workspace:saved.workspace,buildProjectId:projectId,specification:saved.specification,sourceVersion:scope.sourceVersion},{detachedTransport:true});
  need(createHash("sha256").update(JSON.stringify({files:request.files,binaryFiles:request.binaryFiles??[]})).digest("hex")===ref.snapshotSha256);
  const history=expectedStandaloneDevelopmentHistory(request.files).map(m=>({name:m.name,checksum:m.checksum}));
  need(history.length>0);

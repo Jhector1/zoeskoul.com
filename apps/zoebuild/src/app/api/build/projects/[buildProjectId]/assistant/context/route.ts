@@ -28,7 +28,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ buildProjectId:
   const { buildProjectId } = await ctx.params;
   try {
     const project = await getBuildProjectCommand({
-      access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true}),
+      access, buildProjectId, reader: createPrismaBuildProjectReader(prisma,{allowUncommitted:true,metadataOnly:true}),
     });
     if (!project) {
       return result(requestId, { ok: false, code: "BUILD_PROJECT_NOT_FOUND", message: "Project not found." }, 404);
