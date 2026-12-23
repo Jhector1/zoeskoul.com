@@ -260,6 +260,10 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
   let timer:ReturnType<typeof setTimeout>|undefined;
   const deadline=performance.now()+windowMs;
   let hostStage="engine-inspect";
+  let lastThumbnailPhase:string|null=null;
+  // Bounded, host-selected classification; never log frame data, URLs or errors.
+  let protocolFailure:string|null=null;
+  let thumbnailReads=0;
   try {
     // This policy was validated only for this dedicated daemon release and architecture.
     const engine=await docker.version();
@@ -277,20 +281,22 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     const stdout=new PassThrough(), stderr=new PassThrough();
     // Only fixed renderer-owned phase markers; never log arbitrary stderr.
     let stderrLine="",discardLine=false;
-    const phases=new Set(["python_started","ready_acknowledged","chromium_launch","context_create","route_registration","page_create","navigation_start","navigation_return","stylesheet_mime_rejected","websocket_callback_entered","websocket_closed","functional_checks_start","functional_checks_complete","relay_drain_start","relay_drain_complete","terminal_ready","renderer_failed"]);
+    const phases=new Set(["python_started","ready_acknowledged","chromium_launch","context_create","route_registration","page_create","navigation_start","navigation_return","stylesheet_mime_rejected","websocket_callback_entered","websocket_closed","functional_checks_start","functional_checks_complete","relay_drain_start","relay_drain_complete","screenshot_start","terminal_ready","renderer_failed"]);
     const seenPhases=new Set<string>();
     stderr.on("data",(chunk:Buffer)=>{
-      if(input.mode!=="verification")return;
       for(const character of chunk.toString("utf8")){
         if(character==="\n"){
-          if(!discardLine&&input.onBrowserProgress&&!input.debug){
+          if(input.mode==="verification"&&!discardLine&&input.onBrowserProgress&&!input.debug){
             const step=browserProgressMarker(stderrLine,input.browserChecks);
             if(step){try{input.onBrowserProgress(step);}catch{/* activity cannot change verification */}}
           }
           const phase=stderrLine.startsWith("ZOE_FIXTURE_STAGE=")?stderrLine.slice("ZOE_FIXTURE_STAGE=".length):"";
           if(!discardLine&&phases.has(phase)&&!seenPhases.has(phase)){
             seenPhases.add(phase);
-            console.info("[ZOE-WORKER-BROWSER-PHASE]",{containerId:container?.id,phase,elapsedMs:Math.round(windowMs-(deadline-performance.now()))});
+            if(input.mode==="thumbnail"){
+              // Keep the last actionable phase, not the generic terminal marker.
+              if(phase!=="terminal_ready"&&phase!=="renderer_failed")lastThumbnailPhase=phase;
+            }else console.info("[ZOE-WORKER-BROWSER-PHASE]",{containerId:container?.id,phase,elapsedMs:Math.round(windowMs-(deadline-performance.now()))});
           }
           stderrLine="";discardLine=false;
         }else if(!discardLine){if(stderrLine.length<128)stderrLine+=character;else discardLine=true;}
@@ -300,23 +306,24 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
       let buffer=Buffer.alloc(0),total=0,busy=false,finished=false;
       const debugProtocol=input.debug?createDebugCandidateBrowserProtocol():undefined;
       const accept=debugProtocol?.accept??(input.mode==="verification"?createCandidateBrowserProtocol({stateful:!!input.statefulRead,commerce:!!input.commerceRead}):createThumbnailProtocol());
-      const fail=(failure:RendererHostFailure|RendererReadPolicyError="BROWSER_RENDERER_UNAVAILABLE")=>{
-        if(!finished){finished=true;reject(typeof failure==="string"?new RendererHostError(failure):failure);}
+      const fail=(failure:RendererHostFailure|RendererReadPolicyError="BROWSER_RENDERER_UNAVAILABLE", reason="channel")=>{
+        if(!finished){protocolFailure=reason;finished=true;reject(typeof failure==="string"?new RendererHostError(failure):failure);}
       };
-      timer=setTimeout(()=>fail("BROWSER_VERIFICATION_DEADLINE"),Math.max(1,deadline-performance.now()));
-      channel.on("error",()=>fail());channel.on("close",()=>fail());stdout.on("error",()=>fail());stderr.on("error",()=>fail());
+      timer=setTimeout(()=>fail("BROWSER_VERIFICATION_DEADLINE","deadline"),Math.max(1,deadline-performance.now()));
+      channel.on("error",()=>fail());channel.on("close",()=>fail("BROWSER_RENDERER_UNAVAILABLE","channel-closed"));stdout.on("error",()=>fail());stderr.on("error",()=>fail());
       stdout.on("data",(chunk:Buffer)=>{
         if(finished)return;
-        if(busy||buffer.length+chunk.length>MAX_LINE){fail();return;}
+        if(busy||buffer.length+chunk.length>MAX_LINE){fail("BROWSER_RENDERER_UNAVAILABLE","frame-boundary");return;}
         buffer=Buffer.concat([buffer,chunk]);
         const newline=buffer.indexOf(10);if(newline<0)return;
-        if(newline!==buffer.length-1){fail();return;}
+        if(newline!==buffer.length-1){fail("BROWSER_RENDERER_UNAVAILABLE","frame-boundary");return;}
         const line=buffer.toString("utf8",0,newline);buffer=Buffer.alloc(0);busy=true;
         void (async()=>{
+          let operation="message-validation";
           try {
             if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
             const msg=accept(line);
-            if(msg.kind==="failed")throw new Error("Renderer failed.");
+            if(msg.kind==="failed"){operation="renderer-rejected";throw new Error("Renderer failed.");}
             if(msg.kind==="ready"){
               busy=false;
               channel.write(input.mode==="verification"?JSON.stringify({...(input.debug?{kind:"debug-stateful"}:input.statefulRead||input.commerceRead?{kind:"verify-direct",stateful:!!input.statefulRead,commerce:!!input.commerceRead}:{kind:"verify"}),...(input.browserChecks?{checks:input.browserChecks}:{})})+"\n":'{"kind":"start"}\n',(error?:Error|null)=>{if(error)fail();});
@@ -358,12 +365,16 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
               busy=false;channel.write(frame,(error?:Error|null)=>{if(error)fail();});return;
             }
             if(msg.kind!=="get"){
+              operation="terminal-verification";
               input.verifyTerminal(msg);
               if(!finished){finished=true;resolve(msg);}return;
             }
             if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
+            operation="preview-read";
             const response=await input.read(msg.path,msg.accept);
             if(finished)return;
+            if(input.mode==="thumbnail")thumbnailReads++;
+            operation="relay-response-budget";
             if(performance.now()>=deadline){fail("BROWSER_VERIFICATION_DEADLINE");return;}
             total+=Math.ceil(response.bodyBase64.length*3/4);
             if(total>MAX_TOTAL)throw new Error();
@@ -376,7 +387,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
           } catch(error) {
             // A valid but forbidden GET must never become a host availability
             // error. Abort the exchange; do not reply with data or retry it.
-            fail(input.mode==="verification"&&error instanceof RendererReadPolicyError?error:undefined);
+            fail(input.mode==="verification"&&error instanceof RendererReadPolicyError?error:undefined,operation);
           }
         })();
       });
@@ -388,7 +399,7 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
     hostStage="container-start";await container.start();
     hostStage="renderer-protocol";return await result;
   } catch(error){
-    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null});throw error;
+    console.info("[ZOE-RENDERER-HOST]",{mode:input.mode,stage:hostStage,code:rendererFailureCode(error),dockerStatus:dockerStatus(error)??null,...(input.mode==="thumbnail"?{lastPhase:lastThumbnailPhase,protocolFailure,completedReads:thumbnailReads}:{})});throw error;
   } finally {
     if(timer)clearTimeout(timer);
     try {(stream as (NodeJS.ReadWriteStream & {destroy?:()=>void})|undefined)?.destroy?.();}catch{/* Docker removal remains mandatory. */}
@@ -404,7 +415,9 @@ async function runIsolatedRenderer(input:RendererInput):Promise<RendererResult> 
 
 /** Existing owner/revision-fenced lease only. */
 export async function captureTanstackPreviewThumbnail(identity:Identity):Promise<string> {
-  const before=sharedFullStackPreviews.assertDevelopmentReadOpen(identity);
+  let before:ReturnType<typeof sharedFullStackPreviews.assertDevelopmentReadOpen>;
+  try{before=sharedFullStackPreviews.assertDevelopmentReadOpen(identity);}
+  catch(error){console.info("[ZOE-RENDERER-HOST]",{mode:"thumbnail",stage:"preview-authority",code:"BROWSER_RENDERER_UNAVAILABLE"});throw error;}
   const result=await runIsolatedRenderer({mode:"thumbnail",
     read:async(path,accept)=>(await readOwnedTanstackDevelopmentPreview({...identity,path,method:"GET",accept})).response,
     verifyTerminal:()=>{

@@ -283,6 +283,13 @@ def native_application_http(item):
             if values:
                 if len(values)!=1 or not printable(values[0],4096): raise WorkerFailure("vite_response")
                 safe[target]=values[0]
+        # HEAD must retain the representation length even though it has no
+        # body. Restrict this to native AV; HTML is transformed at the gateway.
+        if method in ("GET","HEAD") and reply.status in (200,206) and re.match(r"^(audio|video)/",safe.get("content-type", ""),re.I):
+            values=reply.headers.get_all("Content-Length",[])
+            if values:
+                if len(values)!=1 or not re.fullmatch(r"[0-9]{1,16}",values[0]): raise WorkerFailure("vite_response")
+                safe["content-length"]=values[0]
         if 300<=reply.status<400 and reply.status!=304 and "location" not in safe: raise WorkerFailure("vite_response")
         if time.time_ns()//1000000>=deadline: raise WorkerFailure("deadline")
         return {"id":item["id"],"status":reply.status,"headers":safe,"bodyBase64":base64.b64encode(data).decode("ascii"),"setCookies":cookies}

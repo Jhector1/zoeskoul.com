@@ -72,7 +72,7 @@ export function parseNativeApplicationHttpRequest(value:unknown):NativeApplicati
   return Object.freeze({...row,path,range:boundedNativeMediaRange(path,row.method,row.range)} as NativeApplicationHttpRequest);
 }
 
-export function parseNativeApplicationHttpReply(value:unknown):NativeApplicationHttpReply {
+export function parseNativeApplicationHttpReply(value:unknown,method:NativeApplicationHttpRequest["method"]="GET"):NativeApplicationHttpReply {
   if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
   const row=value as Record<string,unknown>;
   if(Object.keys(row).sort().join(",")!=="bodyBase64,headers,id,setCookies,status"||
@@ -84,9 +84,34 @@ export function parseNativeApplicationHttpReply(value:unknown):NativeApplication
   // without a repeated-group regex that exhausts the stack on multi-MiB data.
   const body=Buffer.from(row.bodyBase64,"base64");
   if(body.length>MAX_RESPONSE||body.toString("base64")!==row.bodyBase64)throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
-  const headers=row.headers as Record<string,unknown>;
-  const allowed=new Set(["content-type","location","content-range","accept-ranges","etag","last-modified","content-disposition","x-tss-serialized","x-tss-raw"]);
+  const headers={...row.headers} as Record<string,unknown>;
+  const allowed=new Set(["content-type","content-length","location","content-range","accept-ranges","etag","last-modified","content-disposition","x-tss-serialized","x-tss-raw"]);
   if(Object.entries(headers).some(([key,item])=>!allowed.has(key)||!printable(item,4096)))throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  // The worker carries representation length only for AV GET/HEAD. Validate
+  // it against the actual bytes (or the range span for HEAD), never against a
+  // client-supplied header. Do not forward a length for transformed HTML.
+  const media=(method==="GET"||method==="HEAD")&&(row.status===200||row.status===206)&&
+    typeof headers["content-type"]==="string"&&/^(audio|video)\//i.test(headers["content-type"]);
+  const length=headers["content-length"];
+  if(length!==undefined&&(!media||typeof length!=="string"||!/^\d{1,16}$/.test(length)||!Number.isSafeInteger(Number(length))))
+    throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+  if(media){
+    if(method==="HEAD"&&body.length!==0||method==="GET"&&length!==undefined&&Number(length)!==body.length)
+      throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+    if(row.status===206){
+      const range=typeof headers["content-range"]==="string"&&/^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(headers["content-range"]);
+      if(!range)throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+      const start=Number(range[1]),end=Number(range[2]),total=range[3]==="*"?undefined:Number(range[3]);
+      const span=end-start+1;
+      if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||!Number.isSafeInteger(span)||span<1||
+          total!==undefined&&(!Number.isSafeInteger(total)||end>=total)||
+          length!==undefined&&Number(length)!==span||method==="GET"&&body.length!==span)
+        throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");
+      // HEAD range metadata may describe a body larger than the transport
+      // budget; it carries no bytes. For GET the existing byte cap still holds.
+      headers["content-length"]=String(span);
+    }else if(method==="GET")headers["content-length"]=String(body.length);
+  }
   const location=headers.location;
   if(row.status>=300&&row.status<400&&row.status!==304&&(!printable(location,4096)||!location))
     throw new Error("NATIVE_APPLICATION_RESPONSE_DENIED");

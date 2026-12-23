@@ -618,15 +618,23 @@ export function useReactDevelopmentPreview(input: Readonly<{
 
   // Thumbnail work never participates in preview admission, save or HMR renewal.
   // Debounce edits, retry only transient errors, and stop on a changed revision.
-  const thumbnailReady = active && input.savedSourceReady && resultForProject?.confirmed === input.sourceVersion &&
+  const thumbnailEligible = active && input.savedSourceReady && resultForProject?.confirmed === input.sourceVersion;
+  const thumbnailReady = thumbnailEligible &&
     hmrStatus?.projectId === input.buildProjectId && hmrStatus.url === currentDocumentUrl && hmrStatus.state === "live" &&
     applicationStatus?.projectId===input.buildProjectId && applicationStatus.url===currentDocumentUrl &&
     applicationStatus.state!=="loading";
+  // A transient HMR transition pauses new work, not a capture already sent.
+  // The server still fences the exact preview, owner and saved revision.
+  const thumbnailReadyRef = useRef(false);
+  useLayoutEffect(() => {
+    thumbnailReadyRef.current = thumbnailReady;
+    return () => { thumbnailReadyRef.current = false; };
+  }, [thumbnailReady]);
   const thumbnailKey = `${input.buildProjectId}:${input.sourceVersion}`;
   const thumbnailAttempt = useRef<{key:string;attempts:number;finished:boolean;refresh:boolean}|null>(null);
   const [thumbnailState,setThumbnailState] = useState<{key:string;status:ThumbnailStatus}|null>(null);
   useEffect(() => {
-    if (input.thumbnailsEnabled !== true || !thumbnailReady || !currentPreviewId) return;
+    if (input.thumbnailsEnabled !== true || !thumbnailEligible || !currentPreviewId) return;
     const url=new URL(window.location.href);
     const refresh=url.searchParams.get("refreshThumbnail")===String(input.sourceVersion);
     if (refresh || thumbnailAttempt.current?.key!==thumbnailKey) {
@@ -642,6 +650,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
     let lastActivityAt=Date.now();
     let dueAt=lastActivityAt+THUMBNAIL_INITIAL_DELAY_MS;
     const quietDelay=()=>thumbnailCaptureDelay({refresh:attempt.refresh,
+      previewReady:thumbnailReadyRef.current,
       paused:admissionCallbacksRef.current.thumbnailPaused===true,idleMs:Date.now()-lastActivityAt});
     const isCurrent=()=>!abort.signal.aborted && thumbnailAttempt.current===attempt &&
       selectedRef.current.projectId===input.buildProjectId && selectedRef.current.sourceVersion===input.sourceVersion &&
@@ -696,7 +705,7 @@ export function useReactDevelopmentPreview(input: Readonly<{
       document.removeEventListener("keydown",onActivity,true);
       document.removeEventListener("input",onActivity,true);
     };
-  }, [thumbnailReady,currentPreviewId,input.buildProjectId,input.sourceVersion,thumbnailKey,input.thumbnailsEnabled]);
+  }, [thumbnailEligible,currentPreviewId,input.buildProjectId,input.sourceVersion,thumbnailKey,input.thumbnailsEnabled]);
 
   const preview = resultForProject?.preview;
   if (!input.enabled || !preview || !resultForProject) return null;

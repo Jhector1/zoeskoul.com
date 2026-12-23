@@ -152,3 +152,17 @@ it("offers a read-only project inventory only when the backend handler is availa
  expect(zoeSemanticIntentSchema().properties.action.enum).not.toContain("file_inventory");
  expect(()=>parseZoeSemanticIntent({...input,action:"trashAsset"},...args,true)).toThrow("BUILD_INTENT_INVALID");
 });
+
+// Real TanStack intent uses the same literal route boundary as reviewed edits.
+describe("registered TanStack semantic page selection",()=>{
+ const parse=(pagePath:unknown,action="edit")=>parseZoeSemanticIntent({...edit,pagePath,action},false,[],false,false,[],false,false,false,false,false,false,false,true);
+ it("accepts nested policy routes while retaining legacy behavior",()=>{
+  for(const route of ["/","/policies/terms-of-service","/policies/customer-information/returns-and-refunds","none"])expect(parse(route).pagePath).toBe(route);
+  expect(()=>parseZoeSemanticIntent({...edit,pagePath:"/policies/terms-of-service"})).toThrow("BUILD_INTENT_INVALID");
+  expect(zoeSemanticIntentSchema(false,false,false,false,false,false,false,false,false,false,true).properties.pagePath.maxLength).toBeGreaterThan(49);
+ });
+ it("rejects unsafe targets and scopes on non-edit actions",()=>{
+  for(const route of ["//evil","/api/orders","/policies/../auth","/policies/$id","/policies/terms?x=1","/policies/terms#x","/policies//terms","src/routes/index.tsx","terms.html","/policies/%2e%2e","/policies/terms/", "/"+Array(12).fill("long-valid-segment-name").join("/")])expect(()=>parse(route)).toThrow("BUILD_INTENT_INVALID");
+  expect(()=>parse("/policies/terms-of-service","answer")).toThrow("BUILD_INTENT_INVALID");
+ });
+});

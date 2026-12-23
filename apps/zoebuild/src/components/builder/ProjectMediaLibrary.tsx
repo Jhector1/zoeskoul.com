@@ -51,6 +51,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   const clearSelection=()=>setSelectedIds(new Set());
   const toggleSelected=(id:string)=>setSelectedIds(previous=>{const next=new Set(previous);if(next.has(id))next.delete(id);else next.add(id);return next;});
   const [trash,setTrash]=useState(false);
+  const [folderDestinationOpen,setFolderDestinationOpen]=useState(false);
   const [trail,setTrail]=useState<readonly ProjectFileFolder[]>([]);
   const parentId=trail.at(-1)?.id??"";
   const [folders,setFolders]=useState<readonly (ProjectFileFolder|TrashedProjectFileFolder)[]>([]);
@@ -323,7 +324,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
             aria-label={inline?"Choose project file":"Choose project image"} onChange={event=>{void upload(event.target.files?.[0]);}} />
           {inline?<>
             <ZoeFileAction label="Upload files" icon="upload" disabled={uploading||organizing||trash||multipartAvailable===null} onClick={()=>fileRef.current?.click()}>Upload</ZoeFileAction>
-            <ZoeFileAction label="New folder" icon="newFolder" disabled={organizing||uploading||trash} onClick={()=>{setDialogError(null);setFileDialog({type:"newFolder",name:""});}}>New folder</ZoeFileAction>
+            <ZoeFileAction label="New folder" icon="newFolder" disabled={organizing||uploading||trash} onClick={()=>{setDialogError(null);setFolderDestinationOpen(true);}}>New folder</ZoeFileAction>
             <span className={styles.toolbarSpacer}/>
             <ZoeFileAction label={trash?"Back to files":"Trash"} icon={trash?"folder":"trash"} aria-pressed={trash} disabled={organizing} onClick={toggleTrash}/>
             <ZoeFileAction label="Refresh files" icon="refresh" disabled={busy||organizing||folderBusy} onClick={()=>{void load(null,true);void loadFolders(null,true);void loadPending(null);}}/>
@@ -381,7 +382,6 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
           <p className={styles.note}>Manage saved application paths here. Private library folders and source folders are separate. Moving, renaming or deleting an application asset can break existing website references.</p>
           {applicationFolders.length>0?<div className={styles.toolbar}>
             <label className={styles.fieldLabel}>Application folder <select className={styles.search} value={applicationFolder} onChange={e=>setApplicationFolder(e.target.value)}><option value="">All application assets</option>{applicationFolders.map(folder=><option key={folder.nodeId} value={folder.path}>{folder.path}</option>)}</select></label>
-            <ZoeFileAction label="Create application folder" icon="newFolder" disabled={!applicationReady} onClick={()=>openApplicationDialog("createFolder",[])}>New folder</ZoeFileAction>
           </div>:null}
           {applicationFolders.length>0?<div className={styles.fileList} aria-label="Application folders">{applicationFolders.filter(folder=>applicationFolder?folder.path===applicationFolder||folder.path.slice(0,folder.path.lastIndexOf("/"))===applicationFolder:folder.path==="public"||folder.path.split("/").length===2).slice(0,40).map(folder=><div key={folder.nodeId} className={styles.fileRow}
             onDragOver={e=>{if(applicationReady&&applicationDrag.current?.version===sourceFiles.sourceVersion){e.preventDefault();e.dataTransfer.dropEffect="move";}}}
@@ -413,7 +413,7 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
                 {file.path.startsWith("public/")?<><ZoeFileAction label={`Move ${file.path}`} icon="move" disabled={!applicationReady||!applicationFolders.length} onClick={()=>openApplicationDialog("move",[file])}/><ZoeFileAction label={`Delete ${file.path}`} icon="trash" danger disabled={!applicationReady} onClick={()=>openApplicationDialog("delete",[file])}/></>:null}
                 <ZoeFileAction label={`Download ${file.path}`} icon="download" disabled={!binary} onClick={()=>downloadSourceFiles([file])}/>
                 {onOpenSourceFile?<ZoeFileAction label={`Open ${file.path} in Code`} tip="Open in Code" icon="file" disabled={!binary} onClick={()=>onOpenSourceFile(file.nodeId)}/>:null}
-                {file.path.startsWith("public/")&&supportsOriginalMediaReplacement(file.mimeType)?<ZoeFileAction label={`Replace ${file.path}`} tip="Replace asset in application" icon="replace" disabled={!binary||organizing||uploading||replacementBlocked} onClick={()=>setSourceReplacement({nodeId:file.nodeId,baseVersion:sourceFiles.sourceVersion})}/>:null}
+                {file.path.startsWith("public/")&&supportsOriginalMediaReplacement(file.mimeType)?<ZoeFileAction label={`Replace ${file.path}`} tip="Replace asset in application" icon="replace" disabled={!sourceSnapshotReady||!binary||organizing||uploading||replacementBlocked} onClick={()=>setSourceReplacement({nodeId:file.nodeId,baseVersion:sourceFiles.sourceVersion})}/>:null}
               </div>
             </div>;
           })}</div>
@@ -471,6 +471,15 @@ function ProjectMediaLibraryBody({buildProjectId,context,replacementBlocked=fals
   return <div className={styles.root} data-zoebuild-project-media={context}>
     {inline?<>{content}
       <ProjectImageReplacementActivity projectId={buildProjectId}/>
+      {folderDestinationOpen?<ZoeProjectPopup open title="New folder" onDismiss={()=>setFolderDestinationOpen(false)}>
+        <div className={styles.popupBody}>
+          <p>Choose where to create the folder.</p>
+          <button type="button" className={styles.button} disabled={organizing||uploading||trash} onClick={()=>{setFolderDestinationOpen(false);setFileDialog({type:"newFolder",name:""});}}>Private files · {trail.length?trail.map(folder=>folder.name).join(" / "):"Root"}</button>
+          <p className={styles.note}>Organizes private uploads; does not change website paths.</p>
+          <button type="button" className={styles.button} disabled={!applicationReady||!applicationFolders.length||trash||!!parentId} onClick={()=>{setFolderDestinationOpen(false);openApplicationDialog("createFolder",[]);}}>Application assets · {applicationFolder||"public/"}</button>
+          <p className={styles.note}>Creates a folder in saved application source. Return to private Root and finish editor changes if unavailable.</p>
+        </div>
+      </ZoeProjectPopup>:null}
       {applicationDialog?<ZoeProjectPopup open title={applicationDialog.action==="move"?"Move application assets":applicationDialog.action==="delete"?"Delete application assets":applicationDialog.action==="rename"?"Rename application asset":"Create application folder"} busy={applicationBusy} onDismiss={()=>{if(!applicationBusyRef.current)setApplicationDialog(null);}}>
         <form className={styles.popupBody} onSubmit={e=>{e.preventDefault();void submitApplicationDialog();}}>
           {applicationDialog.action!=="createFolder"?<p>{applicationDialog.files.length} selected file(s). Existing references may need updating. Previous revisions are retained.</p>:null}

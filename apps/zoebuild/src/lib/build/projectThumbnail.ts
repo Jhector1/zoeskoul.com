@@ -96,7 +96,9 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
       });
     }finally{pending.delete(key);}
   } catch (error) {
-    if (process.env.NODE_ENV === "development" || stage === "runner-capture" || stage === "r2-write" || stage === "jpeg-validation" || stage === "cache-validation") {
+    // Report fixed stage names even when configuration, authorization or cache reads fail.
+    // No source, URLs, owner identity or raw exception messages are logged.
+    {
       const e=error && typeof error === "object" ? error as {code?:unknown;status?:unknown;message?:unknown} : {};
       const allowed=new Set([
         "ENOENT","EACCES","ELOOP","EPERM","THUMBNAIL_UNAVAILABLE",
@@ -105,6 +107,7 @@ export async function captureProjectThumbnail(req:Request,buildProjectId:string,
         "BUILD_MEDIA_R2_CLOCK_INVALID","BUILD_MEDIA_R2_NETWORK_UNAVAILABLE","BUILD_MEDIA_R2_UPLOAD_INVALID",
         "BUILD_MEDIA_R2_UPLOAD_DIGEST_MISMATCH","BUILD_MEDIA_R2_WRITE_FAILED","BUILD_MEDIA_R2_READ_FAILED",
         "BUILD_MEDIA_R2_READ_TOO_LARGE","BUILD_MEDIA_R2_READ_EMPTY","BUILD_THUMBNAIL_BUSY",
+        "BUILD_THUMBNAIL_WRITE_DENIED","BUILD_THUMBNAIL_WRITE_UNCERTAIN","BUILDER_SESSION_AUTHORITY_UNAVAILABLE",
         "BUILD_AUTH_REQUIRED","BUILD_PROJECT_NOT_FOUND","BUILD_PREVIEW_SOURCE_CONFLICT",
       ]);
       const code=typeof e.code==="string"&&allowed.has(e.code)?e.code:

@@ -98,6 +98,7 @@ function buildFailureCode(error:unknown){
 }
 const publicationRetryableCodes=new Set([
  buildPrefix+"APP_DATABASE_PUBLICATION_AUTHORITY_TIMEOUT",
+ buildPrefix+"RUNNER_RATE_LIMITED",
  buildPrefix+"BUILD_RUNNER_STEP_TIMEOUT",
  buildPrefix+"INSTALL_TIMEOUT",buildPrefix+"BUILD_TIMEOUT",
  buildPrefix+"INSTALL_REGISTRY_NETWORK",buildPrefix+"BUILD_REGISTRY_NETWORK",

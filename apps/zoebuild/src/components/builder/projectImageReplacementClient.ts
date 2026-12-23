@@ -22,6 +22,7 @@ export function replacementMessage(code:unknown):string{
  switch(code){
  case "MANAGED_REPLACEMENT_LINKS_UNAVAILABLE":return "This asset has no eligible verified source link. No source files were changed.";
  case "MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":return "A newer source version is available. Reopen Replace after synchronization.";
+ case "MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED":case "MANAGED_DB_MANIFEST_INTEGRITY_FAILED":return "The saved media manifest could not be verified. No replacement was committed. Contact support.";
  case "MANAGED_REPLACEMENT_PROMOTION_ASSET_CHANGED":case "MANAGED_REPLACEMENT_ORGANIZATION_CHANGED":case "MANAGED_REPLACEMENT_JOURNAL_CONFLICT":return "The selected files changed. Reopen Replace to review the current files.";
  case "MANAGED_REPLACEMENT_PROCESSING_LIMIT":return "This original exceeds the current replacement processing envelope. It remains available in Manage.";
  case "MANAGED_REPLACEMENT_VARIANTS_INCOMPLETE":return "The required optimized image variants could not be prepared. The original application is unchanged.";

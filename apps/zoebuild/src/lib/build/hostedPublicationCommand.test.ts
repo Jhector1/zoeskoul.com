@@ -347,9 +347,12 @@ test("seals an abandoned production build without treating cleanup as publicatio
  await advanceHostedPublication(client);assert.equal(row!.status,"failed");assert.equal(row!.meta.operationId,original);assert.equal(h.compile.mock.calls.length,0);assert.equal(h.publish.mock.calls.length,0);
 });
 
-test("a classified timeout schedules one durable retry only after exact cleanup and quiescence",async()=>{
+test.each([
+ {label:"classified timeout",failure:{code:"BUILD_RUNNER_STEP_TIMEOUT"}},
+ {label:"Runner HTTP 429",failure:{status:429}},
+])("$label schedules one durable retry only after exact cleanup and quiescence",async({failure})=>{
  await enqueueHostedPublication(client,s);const old=row!.meta.operationId;
- h.compile.mockRejectedValueOnce(Object.assign(Error("timeout"),{code:"BUILD_RUNNER_STEP_TIMEOUT"}));
+ h.compile.mockRejectedValueOnce(Object.assign(Error("temporary build refusal"),failure));
  await advanceHostedPublication(client);
  assert.equal(row!.status,"failed");
  assert.equal((await readHostedPublicationCommand(client,s))?.status,"running");

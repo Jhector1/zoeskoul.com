@@ -9,6 +9,7 @@ import {ImageReplacementRequestError,listReplacementCandidates,listReplacementAc
 import {replacementMediaKind,type ImageReplacementCommand,type ImageReplacementStatus} from "@/lib/build/managedImageReplacementCommand";
 import {ZOE_MEDIA_UPDATED} from "./useZoeProjectMediaExplorer";
 import styles from "./ProjectMediaLibrary.module.css";
+import {EditorMediaThumbnail,editorThumbnailPath} from "./EditorMediaThumbnail";
 const pending=(s:ImageReplacementStatus)=>s.state==="queued"||s.state==="running";
 function notify(projectId:string,s:ImageReplacementStatus){
  if(s.state!=="succeeded")return;
@@ -21,6 +22,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
  const [page,setPage]=useState<ReplacementPage|null>(null),[selected,setSelected]=useState<{id:string;name:string}|null>(null);
  const [busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null),[operation,setOperation]=useState<ImageReplacementStatus|null>(null);
  const [command,setCommand]=useState<ImageReplacementCommand|null>(null);
+ const [choicesEpoch,setChoicesEpoch]=useState(0);
  const requestRef=useRef<AbortController|null>(null);
  const selectionRef=useRef(selection);
  const [libraryOnly,setLibraryOnly]=useState(Boolean(libraryAsset&&isOriginalOnlyImage(libraryAsset)));
@@ -32,7 +34,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
   const c=new AbortController();requestRef.current=c;setBusy(true);setError(null);
   void listReplacementCandidates(projectId,selectionRef.current,null,c.signal).then(p=>{if(!c.signal.aborted)setPage(p);},e=>{if(c.signal.aborted)return;if(libraryAsset?.kind==="image"&&e instanceof ImageReplacementRequestError&&e.code==="MANAGED_REPLACEMENT_LINKS_UNAVAILABLE"){setLinkedUnavailable(true);switchToLibrary();return;}setError(e instanceof Error?e.message:"Unable to list replacement assets.");}).finally(()=>{if(!c.signal.aborted){setBusy(false);if(requestRef.current===c)requestRef.current=null;}});
   return ()=>{c.abort();requestRef.current?.abort();};
- },[projectId,libraryOnly]);
+ },[projectId,libraryOnly,choicesEpoch]);
  useEffect(()=>{
   if(!operation||!pending(operation))return;
   const c=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
@@ -90,7 +92,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
    {libraryAsset?.kind==="image"&&!busy&&!command&&!operation?<button type="button" className={styles.button} disabled={blocked} onClick={switchToLibrary}>Replace library file only</button>:null}
    {page?<><p>Replace <strong>{page.sourceName}</strong> in saved source version {page.baseVersion}.</p><p className={styles.note}>All verified references to this original will change together. The previous asset and published site are retained. The replacement will be saved only after verification.</p></>:null}
    {!operation&&page&&!command?<>
-    <div className={styles.grid}>{page.items.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}>{replacementMediaKind(page.mimeType)==="image"?<img className={styles.thumbnail} src={privateMediaPath(projectId,item.id)} alt="" loading="lazy"/>:null}<span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>
+    <div className={styles.grid}>{page.items.map(item=><button key={item.id} type="button" className={styles.button} aria-pressed={selected?.id===item.id} disabled={busy||blocked} onClick={()=>setSelected(item)}>{replacementMediaKind(page.mimeType)==="image"?<EditorMediaThumbnail src={editorThumbnailPath(projectId,{assetId:item.id})} alt=""/>:null}<span className={styles.cardLabel} title={item.name}>{item.name}</span></button>)}</div>
     {!page.items.length?<p className={styles.note}>No compatible existing assets on this page.</p>:null}
     {page.nextCursor?<button type="button" className={styles.button} disabled={busy} onClick={()=>void more()}>Load more</button>:null}
     {page.canUpload?<label className={styles.fieldLabel}>Or upload a new asset<input type="file" accept={page.mimeType} disabled={busy||blocked} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void upload(file);}}/></label>:null}
@@ -98,6 +100,7 @@ export default function ProjectImageReplacementPopup({projectId,selection,onDism
    {selected&&!operation?<p>Selected: <strong>{selected.name}</strong></p>:null}
    {operation?<p role="status">{operation.state==="succeeded"?`Replacement saved as source version ${operation.sourceVersion}.` : operation.state==="failed"||operation.state==="canceled"?replacementMessage(operation.code):operation.state==="queued"?"Replacement queued. You can close this dialog.":"Verifying replacement. You can close this dialog."}</p>:null}
    {error?<p role="alert" className={styles.error}>{error}</p>:null}
+   {libraryAsset&&operation?.state==="failed"&&operation.code==="MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED"?<button type="button" className={styles.button} disabled={busy||blocked} onClick={()=>{setOperation(null);setCommand(null);setPage(null);setSelected(null);setError(null);setChoicesEpoch(n=>n+1);}}>Refresh current replacement choices</button>:null}
    {blocked&&!operation?<p role="status">Finish or save current editor work before submitting the replacement.</p>:null}
    <div className={styles.popupFooter}><button type="button" className={styles.button} disabled={busy} onClick={onDismiss}>{operation?"Close":"Cancel"}</button>{!operation?<button type="button" className={styles.primaryButton} disabled={!selected||busy||blocked} onClick={()=>void submit()}>{busy?"Working…":command?"Retry same request":"Replace"}</button>:null}</div>
   </div>

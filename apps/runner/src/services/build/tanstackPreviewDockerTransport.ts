@@ -430,7 +430,7 @@ export async function fetchNativeApplicationHttpInsideSandbox(containerId:string
     const remaining=remainingTransportMs(deadline,20_000);
     const deadlineMs=Date.now()+remaining;
     const reply=await requestWorker(worker,{...request,deadlineMs},remainingTransportMs(deadline,22_000));
-    const response=parseNativeApplicationHttpReply(reply);
+    const response=parseNativeApplicationHttpReply(reply,request.method);
     finish(null);
     return response;
   } catch(error) {

@@ -21,6 +21,23 @@ describe("native application HTTP boundary",()=>{
     for(const bodyBase64 of ["AB==","A A=","AAAA\n","AAAA=","A-_A",Buffer.alloc(limits.responseBytes+1).toString("base64")])
       expect(()=>parseNativeApplicationHttpReply({...reply,bodyBase64})).toThrow();
   });
+  it("preserves verified AV representation length for GET and HEAD",()=>{
+    const reply={id:1,status:200,headers:{"content-type":"audio/mp4","content-length":"4"},bodyBase64:"AQIDBA==",setCookies:[]};
+    expect(parseNativeApplicationHttpReply(reply).headers["content-length"]).toBe("4");
+    expect(parseNativeApplicationHttpReply({...reply,bodyBase64:""},"HEAD").headers["content-length"]).toBe("4");
+    expect(parseNativeApplicationHttpReply({...reply,headers:{"content-type":"audio/mp4"}}).headers["content-length"]).toBe("4");
+    expect(()=>parseNativeApplicationHttpReply({...reply,headers:{...reply.headers,"content-length":"5"}})).toThrow();
+    expect(()=>parseNativeApplicationHttpReply(reply,"HEAD")).toThrow();
+    expect(()=>parseNativeApplicationHttpReply({...reply,headers:{"content-type":"text/html","content-length":"4"}})).toThrow();
+  });
+  it("validates partial AV response metadata against the exact byte span",()=>{
+    const reply={id:1,status:206,headers:{"content-type":"video/mp4","content-range":"bytes 2-3/12"},bodyBase64:"AQI=",setCookies:[]};
+    expect(parseNativeApplicationHttpReply(reply).headers["content-length"]).toBe("2");
+    expect(parseNativeApplicationHttpReply({...reply,bodyBase64:""},"HEAD").headers["content-length"]).toBe("2");
+    for(const value of ["bytes 2-4/12","bytes 3-2/12","bytes 11-12/12","bytes 2-3/9007199254740992","invalid"])
+      expect(()=>parseNativeApplicationHttpReply({...reply,headers:{...reply.headers,"content-range":value}})).toThrow();
+    expect(()=>parseNativeApplicationHttpReply({...reply,headers:{...reply.headers,"content-length":"3"}})).toThrow();
+  });
   it("preserves normal root paths and methods",()=>{
     expect(parseNativeApplicationHttpRequest(request).path).toBe("/inventory?low=true");
     expect(parseNativeApplicationHttpRequest({...request,method:"POST",contentType:"application/x-www-form-urlencoded",bodyBase64:Buffer.from("a=1").toString("base64")}).method).toBe("POST");

@@ -7,6 +7,7 @@ import {assertManagedImageReplacementDelta,type ManagedImageReplacementPromotion
 import {IMAGE_REPLACEMENT_PROVIDER} from "./managedImageReplacementCommand";
 import type {ImageReplacementExecution} from "./managedImageReplacementJournal";
 import {createPrismaManagedBinaryPort} from "./prismaManagedBinaryPort";
+import {managedBinaryRevisionDigestMetadata} from "./managedBinaryRevisionDigest";
 vi.mock("server-only",()=>({}));
 vi.mock("@zoeskoul/db",()=>({Prisma:{JsonNull:null,TransactionIsolationLevel:{Serializable:"Serializable",RepeatableRead:"RepeatableRead"}}}));
 vi.mock("@zoeskoul/platform-server/prisma",()=>({prisma:{}}));
@@ -34,7 +35,9 @@ const rows=next.bindings.map(b=>({...scope,identity:b.objectKey.slice(0,-65),sou
 const prepared={scope,expectedBaseVersion:5,sourceVersion:6,revision:next,snapshot:{format:"zoebuild-r2-binary-snapshot-v1" as const,sourceVersion:6,workspace:after}};
 const operationId="12345678-1234-4234-8234-123456789abc";
 const execution:ImageReplacementExecution={runId:"media-replacement:"+sha(JSON.stringify([scope.ownerId,scope.buildProjectId,operationId])),record:{kind:IMAGE_REPLACEMENT_PROVIDER,ownerId:scope.ownerId,operationId,baseVersion:5,sourceAssetId:sourceId,replacementAssetId:replacementId,sourceSha256:source.sha256,replacementSha256:replacement.sha256,sourceUpdatedAt:ts.toISOString(),replacementUpdatedAt:ts.toISOString(),attemptId:"22345678-1234-4234-8234-123456789abc"}};
-function fixture(opts:{stale?:boolean;metadataChanged?:boolean;trashFails?:boolean;pinFails?:boolean;foreign?:boolean;durable?:boolean;lostAttempt?:boolean;receiptFails?:boolean}={}){
+// Simulates JSONB key order (length, then bytewise), including nested objects.
+const jsonb=<T>(value:T):T=>JSON.parse(JSON.stringify(value,(_key,v)=>v&&typeof v==="object"&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.length-b.length||(a<b?-1:a>b?1:0))):v));
+function fixture(opts:{jsonb?:boolean;canonical?:boolean;badDigest?:boolean;stale?:boolean;metadataChanged?:boolean;trashFails?:boolean;pinFails?:boolean;foreign?:boolean;durable?:boolean;lostAttempt?:boolean;receiptFails?:boolean}={}){
  let state={receipt:"running",version:opts.stale?6:5,workspace:structuredClone(before),history:[] as unknown[],manifests:[] as unknown[],newPins:[] as unknown[],assets:[{...source,...(opts.metadataChanged?{displayName:"renamed.png"}: {})},{...replacement,...(opts.foreign?{ownerId:"foreign_owner"}: {})}]};
  const events:string[]=[];
  // A transactional in-memory adapter. The real organization service runs
@@ -44,8 +47,8 @@ function fixture(opts:{stale?:boolean;metadataChanged?:boolean;trashFails?:boole
   const find=(where:Record<string,unknown>)=>working.assets.find(a=>Object.entries(where).every(([k,v])=>k==="kind"&&v&&typeof v==="object"&&"in" in v?Array.isArray(v.in)&&v.in.includes(a.kind):Object.is(a[k as keyof typeof a],v)));
   const tx={buildRun:{findFirst:async({where}:{where:{id:string;status:string;meta:{equals:unknown}}})=>{assert.equal(where.id,execution.runId);assert.equal(where.status,"running");assert.deepEqual(where.meta.equals,execution.record);return opts.lostAttempt?null:{id:execution.runId};},updateMany:async({where,data}:{where:{id:string;status:string;meta:{equals:unknown}};data:{status:string}})=>{assert.equal(where.id,execution.runId);assert.equal(where.status,"running");assert.deepEqual(where.meta.equals,execution.record);events.push("receipt");if(opts.receiptFails)return {count:0};working.receipt=data.status;return {count:1};}},buildProject:{findFirst:async()=>({id:scope.buildProjectId,stackId:"tanstack-start-v1",codeProject:{id:"code_test",ownerId:scope.ownerId,currentVersion:working.version,language:"web",title:"Test",settings:null,meta:null,visibility:"private",shareToken:null}})},
     codeProject:{findFirst:async()=>({workspace:working.workspace}),updateMany:async({data}:{data:{currentVersion:number;workspace:WorkspaceStateV2}})=>{events.push("cas");working.version=data.currentVersion;working.workspace=data.workspace;return {count:1};}},
-    codeProjectRevision:{findUnique:async()=>({snapshot:before,meta:{managedBinaryRevisionDigest:sha(JSON.stringify(previous))}}),create:async({data}:{data:unknown})=>{events.push("history");working.history.push(data);}},
-    buildManagedBinaryRevision:{findUnique:async()=>({ownerId:scope.ownerId,manifest:previous}),create:async({data}:{data:unknown})=>{events.push("manifest");working.manifests.push(data);}},
+    codeProjectRevision:{findUnique:async()=>({snapshot:before,meta:opts.badDigest?{managedBinaryRevisionDigest:"0".repeat(64),...(opts.canonical?{managedBinaryRevisionDigestVersion:2}:{})}:opts.canonical?managedBinaryRevisionDigestMetadata(previous):{managedBinaryRevisionDigest:sha(JSON.stringify(previous))}}),create:async({data}:{data:unknown})=>{events.push("history");working.history.push(data);}},
+    buildManagedBinaryRevision:{findUnique:async({where}:{where:{buildProjectId_sourceVersion:{sourceVersion:number}}})=>where.buildProjectId_sourceVersion.sourceVersion===5?({ownerId:scope.ownerId,manifest:opts.jsonb?jsonb(previous):previous}):null,create:async({data}:{data:unknown})=>{events.push("manifest");working.manifests.push(data);}},
     buildManagedBinaryVariantPin:{findMany:async()=>pins(previous),createMany:async({data}:{data:unknown[]})=>{events.push("pins");working.newPins.push(...data);return {count:opts.pinFails?0:data.length};}},
     buildMediaVariant:{findMany:async()=>rows},
     buildProjectFileFolder:{findFirst:async()=>({id:folderId})},
@@ -69,6 +72,13 @@ describe("atomic managed image and library replacement promotion",()=>{
  });
  it("rolls back both source and metadata when trash fails after moving the replacement",async()=>{const f=fixture({trashFails:true});const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared));assert.deepEqual(f.state(),old);assert.deepEqual(f.events,["cas","history","manifest","pins","organize","trash","rollback"]);});
  it("rolls back source and library on stale organization, foreign asset or failed pin insertion",async()=>{for(const opts of [{metadataChanged:true},{foreign:true},{pinFails:true}]){const f=fixture(opts);const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared));assert.deepEqual(f.state(),old);assert.ok(!f.events.includes("organize"));assert.equal(f.events.at(-1),"rollback");}});
+ it("promotes legacy and versioned manifests after JSONB reorders every object",async()=>{
+  assert.notEqual(sha(JSON.stringify(previous)),sha(JSON.stringify(jsonb(previous))));
+  for(const canonical of [false,true]){const f=fixture({jsonb:true,canonical});assert.deepEqual(await f.port.commitOwnedRevision(prepared),{kind:"committed",sourceVersion:6});assert.deepEqual((f.state().history[0] as {meta:unknown}).meta,{baseVersion:5,...managedBinaryRevisionDigestMetadata(next),managedImageReplacement:{operationId:promotion.operationId,sourceAssetId:sourceId,replacementAssetId:replacementId}});}
+ });
+ it("rejects unknown legacy and incorrect versioned digests without writing",async()=>{
+  for(const canonical of [false,true]){const f=fixture({jsonb:true,canonical,badDigest:true});const old=structuredClone(f.state());await assert.rejects(f.port.commitOwnedRevision(prepared),/MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED/);assert.deepEqual(f.state(),old);assert.deepEqual(f.events,["rollback"]);}
+ });
  it("rejects stale source before writing anything",async()=>{const f=fixture({stale:true});const old=structuredClone(f.state());assert.deepEqual(await f.port.commitOwnedRevision(prepared),{kind:"conflict"});assert.deepEqual(f.state(),old);assert.deepEqual(f.events,["commit"]);});
 });
 

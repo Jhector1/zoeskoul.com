@@ -21,16 +21,19 @@ export async function advanceDueManagedImageReplacements(){
   const lock=await acquireZoeGenerationOwnership(scope.buildProjectId);
   if(!lock)continue;
   let execution:ImageReplacementExecution|null=null;
+  let stage:"claim"|"check-base"|"prepare"|"verify"|"commit"="claim";
   try{
    execution=await claimOwnedImageReplacement(prisma,scope,row.id);
    if(!execution)continue;
    const admitted=execution;
    const m=admitted.record;
    const check=async()=>{await lock.check();await assertImageReplacementExecution(prisma,scope,admitted);if(!await prisma.buildProject.findFirst({where:{id:scope.buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null,currentVersion:m.baseVersion,visibility:"private",shareToken:null}},select:{id:true}}))throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");};
+   stage="check-base";
    await check();
    const project=await prisma.buildProject.findFirst({where:{id:scope.buildProjectId,status:{not:"archived"},stackId:"tanstack-start-v1",codeProject:{ownerId:scope.ownerId,archivedAt:null,currentVersion:m.baseVersion,visibility:"private",shareToken:null}},select:{specification:true}});
    if(!project?.specification)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
    const specification=parseProjectSpecification(project.specification);
+   stage="prepare";
    const prepared=await prepareOwnedManagedImageReplacement({scope,baseVersion:m.baseVersion,sourceAssetId:m.sourceAssetId,replacementAssetId:m.replacementAssetId,operationId:m.operationId,ensureVariant:async profileId=>{
     await check();
     const {readManagedReplacementAsset,readManagedReplacementSource}=await import("./managedImageReplacementOrganization");
@@ -43,11 +46,13 @@ export async function advanceDueManagedImageReplacements(){
    }});
    assertImageReplacementAdmission(prepared.promotion,scope,m.baseVersion,admitted);
    await check();
+   stage="verify";
    const verification=await verifyTanstackWorkerEditCandidate({userId:scope.ownerId,buildProjectId:scope.buildProjectId,workspace:prepared.before,edits:[],specification,sourceVersion:m.baseVersion,verificationId:m.attemptId,nativeCandidateWorkspace:prepared.workspace,requireRuntimeReceipt:true,beforeDispatch:check});
    if(verification.state!=="passed"||verification.reason!=="runner-passed"||verification.sourceVersion!==m.baseVersion||verification.verificationId!==m.attemptId||!verification.snapshotSha256||!/^[a-f0-9]{64}$/.test(verification.snapshotSha256)||!hasPassedZoeAgentRuntime(verification)){
     await check();await failOwnedImageReplacement(scope,admitted,verification.state==="failed"?"MANAGED_REPLACEMENT_VERIFICATION_REJECTED":"MANAGED_REPLACEMENT_VERIFICATION_UNAVAILABLE");return;
    }
    await check();
+   stage="commit";
    const writer=createPrismaBuildProjectSourceWriter(prisma,{verifiedManagedVariants:prepared.verifiedVariants,imageReplacement:{...prepared.promotion,execution:admitted}});
    const saved=await writer.saveOwnedBuildProjectSource({ownerId:scope.ownerId,buildProjectId:scope.buildProjectId,baseVersion:m.baseVersion,workspace:prepared.workspace});
    if(!saved||saved.sourceVersion!==m.baseVersion+1)throw new ManagedBinaryRevisionError("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
@@ -57,7 +62,9 @@ export async function advanceDueManagedImageReplacements(){
    if(execution){
     // An ambiguous commit response cannot overwrite a successful receipt.
     // Lost locks leave running work recoverable by the next worker.
-    try{await lock.check();await failOwnedImageReplacement(scope,execution,error instanceof BuildSourceConflictError?"MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":error instanceof ManagedBinaryRevisionError&&/^MANAGED_[A-Z0-9_]+$/.test(error.code)?error.code:"MANAGED_REPLACEMENT_UNAVAILABLE");}catch{/* durable receipt remains */}
+    const code=error instanceof BuildSourceConflictError?"MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED":error instanceof ManagedBinaryRevisionError&&/^MANAGED_[A-Z0-9_]+$/.test(error.code)?error.code:"MANAGED_REPLACEMENT_UNAVAILABLE";
+    console.warn("[ZOE-MEDIA-REPLACEMENT-FAILURE]",{stage,code,baseVersion:execution.record.baseVersion});
+    try{await lock.check();await failOwnedImageReplacement(scope,execution,code);}catch{/* durable receipt remains */}
    }
    return;
   }finally{await lock.close();}

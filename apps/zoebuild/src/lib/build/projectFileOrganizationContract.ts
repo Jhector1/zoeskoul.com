@@ -105,7 +105,7 @@ export type SourceBackedFileInventory=Readonly<{sourceVersion:number;files:reado
 export function parseSourceBackedFileInventory(value:unknown):SourceBackedFileInventory|null{
  if(!value||typeof value!=="object"||Array.isArray(value))return null;
  const row=value as Record<string,unknown>;
- if(!Number.isSafeInteger(row.sourceVersion)||Number(row.sourceVersion)<1||!Array.isArray(row.files)||row.files.length>ZOEBUILD_PROJECT_LIMITS.maxManagedBinaryFiles)return null;
+ if(!Number.isSafeInteger(row.sourceVersion)||Number(row.sourceVersion)<1||!Array.isArray(row.files)||row.files.length>ZOEBUILD_PROJECT_LIMITS.maxFiles)return null;
  const files:SourceBackedFileInventory["files"][number][]=[],ids=new Set<string>(),paths=new Set<string>();
  for(const item of row.files){
   if(!item||typeof item!=="object"||Array.isArray(item))return null;

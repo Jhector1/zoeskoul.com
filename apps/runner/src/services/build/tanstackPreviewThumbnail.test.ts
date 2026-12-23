@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { THUMBNAIL_SECCOMP_PROFILE } from "./thumbnailSeccompProfile.js";
 import { EventEmitter } from "node:events";
 import { browserVerificationWindowMs } from "./tanstackBrowserVerificationPolicy.js";
+const previewAuthority=vi.hoisted(()=>({assertDevelopmentReadOpen:vi.fn()}));
 const rendererDocker=vi.hoisted(()=>({version:vi.fn(),getImage:vi.fn(),createContainer:vi.fn(),modem:{demuxStream:vi.fn()}}));
 vi.mock("../docker/dockerClient.js",()=>({docker:rendererDocker}));
-vi.mock("./sharedPreviewRegistry.js",()=>({sharedFullStackPreviews:{}}));
+vi.mock("./sharedPreviewRegistry.js",()=>({sharedFullStackPreviews:previewAuthority}));
 vi.mock("./tanstackPreviewDockerTransport.js",()=>({fetchTanstackHttpInsideSandbox:vi.fn()}));
-import {parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader,verifyTanstackWorkerBrowser} from "./tanstackPreviewThumbnail.js";
+import {parseCandidateBrowserMessage,parseThumbnailMessage,thumbnailContainerOptions,createThumbnailProtocol,verifyThumbnailRemoval,createCandidateBrowserProtocol,createCandidateBrowserReader,verifyTanstackWorkerBrowser,captureTanstackPreviewThumbnail} from "./tanstackPreviewThumbnail.js";
 
 describe("private thumbnail worker boundary",()=>{
   it("requires an exact local image and a credential-free isolated worker",()=>{
@@ -323,5 +324,53 @@ describe("candidate renderer policy failure propagation",()=>{
     expect(()=>protocol('{"kind":"get","path":"../private","accept":"*/*"}')).toThrow();
     expect(()=>protocol('{"kind":"verification-rejected","code":"BROWSER_RENDERER_UNAVAILABLE"}')).toThrow();
     expect(()=>protocol('{"kind":"get","path":"api/private","accept":"*/*"}')).toThrow();
+  });
+});
+
+
+describe("thumbnail-only host failure diagnostics",()=>{
+  const identity={ownerKey:"u:"+"a".repeat(64),buildProjectId:"project_test",previewId:"preview_11111111-1111-4111-8111-111111111111",sourceVersion:1};
+  it("classifies denied preview access without exposing owner or source data",async()=>{
+    previewAuthority.assertDevelopmentReadOpen.mockImplementationOnce(()=>{throw Error("private fixture denial");});
+    const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+    try{
+      await expect(captureTanstackPreviewThumbnail(identity)).rejects.toThrow();
+      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",{mode:"thumbnail",stage:"preview-authority",code:"BROWSER_RENDERER_UNAVAILABLE"});
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture denial");
+      expect(JSON.stringify(log.mock.calls)).not.toContain(identity.ownerKey);
+    }finally{log.mockRestore();}
+  });
+  it.each(["renderer-rejected","preview-read"] as const)("classifies %s and retains only the last allowlisted renderer phase",async(protocolFailure)=>{
+    const image="sha256:"+"a".repeat(64);
+    const arch=Object.getOwnPropertyDescriptor(process,"arch")!;
+    Object.defineProperty(process,"arch",{...arch,value:"x64"});
+    vi.stubEnv("RUNNER_EXECUTION_POOL","zoebuild");
+    vi.stubEnv("ZOEBUILD_PROJECT_THUMBNAILS_ENABLED","true");
+    vi.stubEnv("ZOEBUILD_THUMBNAIL_RENDERER_IMAGE_ID",image);
+    const log=vi.spyOn(console,"info").mockImplementation(()=>{});
+    try{
+      previewAuthority.assertDevelopmentReadOpen.mockReturnValueOnce({containerId:"preview",identity:{fingerprint:"fixture"}});
+      if(protocolFailure==="preview-read")previewAuthority.assertDevelopmentReadOpen.mockImplementationOnce(()=>{throw Error("private fixture read denied");});
+      let stdout:NodeJS.WritableStream,stderr:NodeJS.WritableStream;
+      const channel=Object.assign(new EventEmitter(),{write:vi.fn(()=>{
+        if(protocolFailure==="preview-read")setImmediate(()=>stdout.write(Buffer.from('{"kind":"get","path":"","accept":"*/*"}\n')));
+        return true;
+      }),destroy:vi.fn()});
+      const container={id:"synthetic-thumbnail",attach:vi.fn(async()=>channel),start:vi.fn(async()=>{
+        setImmediate(()=>{
+          stderr.write(Buffer.from("ZOE_FIXTURE_STAGE=navigation_start\nZOE_FIXTURE_STAGE=private fixture payload\nZOE_FIXTURE_STAGE=renderer_failed\n"));
+          stdout.write(Buffer.from(protocolFailure==="preview-read"?'{"kind":"ready"}\n':'{"kind":"failed"}\n'));
+        });
+      }),inspect:vi.fn(async()=>{throw {statusCode:404};}),remove:vi.fn()};
+      rendererDocker.version.mockResolvedValue({Version:"29.5.3",Arch:"amd64"});
+      rendererDocker.getImage.mockReturnValue({inspect:async()=>({Id:image,Config:{Labels:{"com.zoeskoul.thumbnail-renderer.version":"17"}}})});
+      rendererDocker.createContainer.mockResolvedValue(container);
+      rendererDocker.modem.demuxStream.mockImplementation((_channel:unknown,out:NodeJS.WritableStream,err:NodeJS.WritableStream)=>{stdout=out;stderr=err;});
+      await expect(captureTanstackPreviewThumbnail(identity)).rejects.toThrow();
+      expect(log).toHaveBeenCalledWith("[ZOE-RENDERER-HOST]",{mode:"thumbnail",stage:"renderer-protocol",code:"BROWSER_RENDERER_UNAVAILABLE",dockerStatus:null,lastPhase:"navigation_start",protocolFailure,completedReads:0});
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture payload");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture read denied");
+      expect(container.inspect).toHaveBeenCalledOnce();
+    }finally{log.mockRestore();vi.unstubAllEnvs();Object.defineProperty(process,"arch",arch);}
   });
 });

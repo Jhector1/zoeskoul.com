@@ -34,15 +34,15 @@ export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cu
     const metadata=organizedProjectAssetMetadata(asset,scope,row);
     return {...metadata,...(asset.kind==="image"&&thumbById.has(asset.id)&&thumbById.get(asset.id)===asset.sha256?{thumbnailPath:`${metadata.previewPath}/variants/image-thumb-v1`}:{})};
   });
-  // Show committed native source files without making duplicate catalog rows,
+  // Show all committed application asset paths, including catalog-backed
+  // originals and variants, without making duplicate catalog rows,
   // charging storage again, or granting catalog-only mutation capabilities.
   // One root projection accompanies the first page, not every gallery page.
   const sourceFiles:SourceBackedFileInventory|undefined=(!input.trash&&input.cursor===null&&input.folderId==null)?await prisma.$transaction(async tx=>{
     const head=await readManagedBinaryRevisionInTransaction(tx,{scope});
     if(!head)throw new MediaHttpError(409,"BUILD_PROJECT_FILE_CONFLICT");
     if(head.kind!=="managed")return undefined;
-    const nativeIds=new Set(head.nativeAssetIds);
-    const files=head.revision.bindings.filter(b=>!b.variant&&nativeIds.has(b.assetId)).map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength}));
+    const files=head.revision.bindings.map(({nodeId,path,mimeType,byteLength})=>({nodeId,path,mimeType,byteLength}));
     // Legacy passive files (notably PDFs saved before admission was aligned)
     // may still have inline bytes. Expose their paths, never duplicate objects.
     const nodes=head.snapshot.workspace.nodes,paths=exactPathMap(nodes),bound=new Set(head.revision.bindings.map(b=>b.nodeId));
@@ -59,7 +59,7 @@ export async function listOwnedProjectFilePage(scope:OrganizationScope,input:{cu
 
 /** Deterministic output, not model-generated claims or instructions embedded in filenames. */
 export function formatOwnedProjectFileInventory(page:Awaited<ReturnType<typeof listOwnedProjectFilePage>>):string {
-  if(!page.items.length&&!page.sourceFiles?.files.length)return "There are no active files in this project's private file catalog or committed native source inventory. Source-code files are separate under Code.";
+  if(!page.items.length&&!page.sourceFiles?.files.length)return "There are no active files in this project's private file catalog or committed application asset inventory. Source-code files are separate under Code.";
   const rows=page.items.map(asset=>{
     const name=asset.organization.displayName??projectAssetDefaultName(asset);
     // Escape markdown syntax including links and raw HTML; filenames are untrusted text.
@@ -67,6 +67,6 @@ export function formatOwnedProjectFileInventory(page:Awaited<ReturnType<typeof l
     return `- ${safe} — ${asset.mimeType}, ${asset.byteLength.toLocaleString("en-US")} bytes`;
   });
   const native=page.sourceFiles;
-  const sourceRows=native?.files.length?["",`Saved native source files (source v${native.sourceVersion}, ${native.files.length} paths):`,...native.files.slice(0,40).map(file=>`- ${escapeProjectFileLabel(file.path)} — ${file.mimeType}, ${file.byteLength.toLocaleString("en-US")} bytes`),...(native.files.length>40?["Additional source paths are visible in Manage → Files."]:[]),"For saved PNG, JPEG or WebP images in public/, use Replace image \"source:public/path.jpg\" with \"Images/new.jpg\" to queue an exact-format verified replacement. For a saved MP4 use Replace video \"source:public/media/intro.mp4\" with \"Videos/new.mp4\". Other native files remain editable in Code. Do not claim a library-only change replaced saved source."]:[];
+  const sourceRows=native?.files.length?["",`Saved application asset paths (source v${native.sourceVersion}, ${native.files.length} paths):`,...native.files.slice(0,40).map(file=>`- ${escapeProjectFileLabel(file.path)} — ${file.mimeType}, ${file.byteLength.toLocaleString("en-US")} bytes`),...(native.files.length>40?["Additional source paths are visible in Manage → Files."]:[]),"For saved PNG, JPEG or WebP images in public/, use Replace image \"source:public/path.jpg\" with \"Images/new.jpg\" to queue an exact-format verified replacement. For a saved MP4 use Replace video \"source:public/media/intro.mp4\" with \"Videos/new.mp4\". Other native files remain editable in Code. Do not claim a library-only change replaced saved source."]:[];
   return ["Private project files (active assets, newest first):", "",...rows,...sourceRows,"",page.nextCursor?"More files are available in Manage → Files. This is the first page, not the complete inventory.":"This is the active private file inventory. Manage → Files also shows folders and trash.","No files were changed."].join("\n");
 }

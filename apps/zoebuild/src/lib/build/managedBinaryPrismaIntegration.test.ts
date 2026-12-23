@@ -172,6 +172,52 @@ describe.skipIf(!enabled)("AI4B4E2E actual Prisma transaction against isolated t
     await prisma.buildMediaAsset.update({where:{id:assetId},data:{state:"ready"}});
   },20000);
 
+  it("replaces a legacy JSONB catalog manifest and then replaces the new canonical head",async()=>{
+    const fixture=await addProject("replacement_digest");
+    await prisma.buildManagedBinaryUploadIntent.delete({where:{assetId:fixture.assetId}});
+    const {createPrismaManagedBinaryPort}=await import("./prismaManagedBinaryPort");
+    const {managedBinaryRevisionDigestMetadata}=await import("./managedBinaryRevisionDigest");
+    const {readManagedReplacementAsset}=await import("./managedImageReplacementOrganization");
+    const {validateManagedBinaryRevision}=await import("./managedBinaryRevision");
+    const catalogPort=createPrismaManagedBinaryPort(prisma,{general:true,allowCatalogVariants:true});
+    const assets=await Promise.all([0,1,2].map(async i=>{
+      const assetId="asset_"+createHash("sha256").update(fixture.scope.buildProjectId+":"+i).digest("hex").slice(0,32);
+      const checksum=i===0?sha:createHash("sha256").update("replacement:"+i).digest("hex");
+      const objectKey=`project-media/${owner}/${fixture.scope.buildProjectId}/${assetId}/${checksum}`;
+      await prisma.buildMediaAsset.create({data:{...fixture.scope,id:assetId,objectKey,sha256:checksum,mimeType:"image/png",byteLength:BigInt(png.length),kind:"image",origin:"uploaded",visibility:"private",state:"ready",width:1,height:1,originalFileName:`replacement-${i}.png`}});
+      return {...fixture.scope,assetId,objectKey,sha256:checksum,mimeType:"image/png",byteLength:png.length,nodeId:imageId,path:"public/assets/images/hero.png"};
+    }));
+    let revision=validateManagedBinaryRevision({...fixture.scope,sourceVersion:2,bindings:[assets[0]!] },fixture.scope,2);
+    let snapshot=await strip({scope:fixture.scope,revision,sourceVersion:2,workspace:workspace()});
+    expect(await catalogPort.commitOwnedRevision({...prepared(fixture),revision,snapshot})).toEqual({kind:"committed",sourceVersion:2});
+    // Recreate only this isolated fixture's pre-V15O history marker. The
+    // manifest itself already went through actual Prisma/PostgreSQL JSONB.
+    const legacyDigest=createHash("sha256").update(JSON.stringify(revision)).digest("hex");
+    await prisma.codeProjectRevision.update({where:{projectId_version:{projectId:fixture.codeProjectId,version:2}},data:{meta:{baseVersion:1,managedBinaryRevisionDigest:legacyDigest}}});
+    const persisted=await prisma.buildManagedBinaryRevision.findUniqueOrThrow({where:{buildProjectId_sourceVersion:{buildProjectId:fixture.scope.buildProjectId,sourceVersion:2}}});
+    expect(createHash("sha256").update(JSON.stringify(validateManagedBinaryRevision(persisted.manifest as unknown as ManagedBinaryRevision,fixture.scope,2))).digest("hex")).not.toBe(legacyDigest);
+    for(let i=1;i<=2;i++){
+      const baseVersion=i+1,sourceVersion=baseVersion+1;
+      const source=await readManagedReplacementAsset(prisma,fixture.scope,assets[i-1]!.assetId),replacement=await readManagedReplacementAsset(prisma,fixture.scope,assets[i]!.assetId);
+      const replacementPort=createPrismaManagedBinaryPort(prisma,{general:true,allowCatalogVariants:true,imageReplacement:{operationId:`replacement_digest_${i}`,source,replacement}});
+      revision=validateManagedBinaryRevision({...fixture.scope,sourceVersion,bindings:[assets[i]!] },fixture.scope,sourceVersion);
+      snapshot={...snapshot,sourceVersion,workspace:{...snapshot.workspace,nodes:snapshot.workspace.nodes.map(n=>n.id===imageId?{...n,updatedAt:sourceVersion}:n)}};
+      expect(await replacementPort.commitOwnedRevision({scope:fixture.scope,expectedBaseVersion:baseVersion,sourceVersion,revision,snapshot})).toEqual({kind:"committed",sourceVersion});
+      const history=await prisma.codeProjectRevision.findUniqueOrThrow({where:{projectId_version:{projectId:fixture.codeProjectId,version:sourceVersion}}});
+      expect(history.meta).toMatchObject(managedBinaryRevisionDigestMetadata(revision));
+      expect((await catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion}))?.kind).toBe("managed");
+      expect((await prisma.buildMediaAsset.findUniqueOrThrow({where:{id:source.id}})).trashedAt).not.toBeNull();
+    }
+    expect((await catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion:2}))?.kind).toBe("managed");
+    const currentKey={projectId_version:{projectId:fixture.codeProjectId,version:4}};
+    const currentHistory=await prisma.codeProjectRevision.findUniqueOrThrow({where:currentKey});
+    await prisma.codeProjectRevision.update({where:currentKey,data:{meta:{...managedBinaryRevisionDigestMetadata(revision),managedBinaryRevisionDigest:"0".repeat(64)}}});
+    await expect(catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion:4})).rejects.toThrow("MANAGED_DB_MANIFEST_INTEGRITY_FAILED");
+    // Restore only the ephemeral fixture marker, not any application history.
+    await prisma.codeProjectRevision.update({where:currentKey,data:{meta:JSON.parse(JSON.stringify(currentHistory.meta))}});
+    expect((await catalogPort.readOwnedRevision({scope:fixture.scope,sourceVersion:4}))?.kind).toBe("managed");
+  },20000);
+
   it("keeps historical inline revisions readable and denies cross-owner reads", async () => {
     const scope = { ownerId: owner, buildProjectId: "ai4b4e2e_build_success" };
     const legacy = await port.readOwnedRevision({ scope, sourceVersion: 1 });

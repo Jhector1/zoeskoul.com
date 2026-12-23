@@ -5,6 +5,7 @@ import type {WorkspaceStateV2} from "@zoeskoul/learner-workspace/ide/types";
 import {ManagedBinaryRevisionError,validateManagedBinaryRevision,type ManagedBinaryRevision,type ManagedBinaryScope} from "./managedBinaryRevision";
 import {readManagedOriginalAuthorityInTransaction} from "./managedOriginalAuthorityInTransaction";
 import {assertManagedVariantPins} from "./managedBinaryVariantPins";
+import {hasVersionedManagedBinaryRevisionDigest,matchesManagedBinaryRevisionDigest} from "./managedBinaryRevisionDigest";
 import type {ManagedBinaryCommittedRead,ManagedBinaryLegacyRead} from "./managedBinaryCommit";
 const fail=(code:string):never=>{throw new ManagedBinaryRevisionError(code);};
 
@@ -59,6 +60,7 @@ export async function readManagedBinaryRevisionInTransaction(tx:Prisma.Transacti
     managed.manifest as unknown as ManagedBinaryRevision,
     scope, sourceVersion,
   );
+  if(hasVersionedManagedBinaryRevisionDigest(metadata)&&!matchesManagedBinaryRevisionDigest(metadata,revision))return fail("MANAGED_DB_MANIFEST_INTEGRITY_FAILED");
   const {nativeIds}=await readManagedOriginalAuthorityInTransaction(tx,revision,"read",true);
   if (revision.bindings.some(item=>item.variant !== undefined)) {
     const pins = await tx.buildManagedBinaryVariantPin.findMany({where:{

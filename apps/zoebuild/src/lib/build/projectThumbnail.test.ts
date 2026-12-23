@@ -117,3 +117,18 @@ describe("authorized thumbnail cache misses",()=>{
     await expect(readProjectThumbnailDisplay(req,project,3)).rejects.toMatchObject({status:404});
   });
 });
+
+
+it("logs the sanitized cache-read stage in production without leaking raw storage errors",async()=>{
+  const log=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  vi.stubEnv("NODE_ENV","production");
+  try{
+    mocks.read.mockRejectedValueOnce(new Error("private fixture credential and storage URL"));
+    await expect(capture()).rejects.toThrow();
+    expect(mocks.runner).not.toHaveBeenCalled();
+    const call=log.mock.calls.find(([tag])=>tag==="[ZOE-THUMBNAIL-DIAG]");
+    expect(call).toBeDefined();
+    expect(JSON.parse(String(call?.[1]))).toMatchObject({stage:"r2-read",code:"UNCLASSIFIED",status:null});
+    expect(JSON.stringify(log.mock.calls)).not.toContain("private fixture credential");
+  }finally{log.mockRestore();vi.unstubAllEnvs();}
+});

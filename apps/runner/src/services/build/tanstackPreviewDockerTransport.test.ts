@@ -122,6 +122,18 @@ describe("TanStack Docker HTTP worker protocol diagnostics", () => {
 });
 
 describe("native readiness transport",()=>{
+  it("retains the media representation length for a HEAD worker response",async()=>{
+    const container="native-media-head";const stream=new FakeDockerStream();
+    const exec=vi.fn(async()=>({start:async()=>stream}));
+    vi.mocked(docker.getContainer).mockReturnValue({exec} as never);
+    try {
+      const p=fetchNativeApplicationHttpInsideSandbox(container,{operation:"native-application-http",method:"HEAD",path:"/media/clip.m4a",host:"p-test.localhost",origin:"https://p-test.localhost",accept:"*/*",contentType:"",cookie:"",range:"",serverFn:false,bodyBase64:""});
+      await vi.waitFor(()=>expect(stream.writes).toHaveLength(1));
+      expect(JSON.parse(stream.writes[0])).toMatchObject({id:1,method:"HEAD",path:"/media/clip.m4a"});
+      stream.reply({id:1,status:200,headers:{"content-type":"audio/mp4","content-length":"1048576"},bodyBase64:"",setCookies:[]});
+      await expect(p).resolves.toMatchObject({status:200,headers:{"content-length":"1048576"},bodyBase64:""});
+    }finally{await retireTanstackHttpWorker(container);}
+  });
   it("preserves redirects as HTTP responses on the existing worker",async()=>{
     const container="native-readiness-redirect";const stream=new FakeDockerStream();
     const exec=vi.fn(async()=>({start:async()=>stream}));

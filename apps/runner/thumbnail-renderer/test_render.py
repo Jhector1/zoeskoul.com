@@ -61,9 +61,19 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(verification_alarm_seconds([{}]*16),118)
         with self.assertRaises(ValueError): verification_alarm_seconds([{}]*17)
 
+    def test_thumbnail_playback_policy(self):
+        from render import skip_thumbnail_playback
+        self.assertTrue(skip_thumbnail_playback(False, "media"))
+        for resource in ("media", "document", "script", "stylesheet", "image", "font", "fetch", "xhr"):
+            self.assertFalse(skip_thumbnail_playback(True, resource))
+            if resource != "media":
+                self.assertFalse(skip_thumbnail_playback(False, resource))
+
     def capture(self, broken=False, wrong_css=False):
         html=f'''<!doctype html><html><head><link rel="stylesheet" href="{BASE}style.css"></head>
         <body><h1>Fixture homepage</h1><img src="{BASE}sample.png"><img src="https://external.invalid/never">
+        <video preload="auto" poster="{BASE}sample.png" src="{BASE}oversized.mp4"></video>
+        <audio preload="auto" src="{BASE}oversized.m4a"></audio>
         <script type="module" src="{BASE}app.js"></script></body></html>'''.encode()
         image=io.BytesIO(); Image.new("RGB",(100,80),(10,90,200)).save(image,format="PNG")
         replies={"":("text/html",html),"style.css":("text/css",b"@import \"nested.css\"; img{width:100px}"),"nested.css":("text/css",b"body{background:#ef8060;font-size:48px}"),"module.css?import":("application/javascript",b"export default true;"),"sample.png":("image/png",image.getvalue()),"app.js":("application/javascript",b"import './module.css?import'; document.querySelector('h1').textContent='Rendered homepage'" if not broken else b"throw Error('broken')")}
@@ -90,6 +100,8 @@ class RenderTest(unittest.TestCase):
             finally:
                 if p.poll() is None:p.kill()
         self.assertFalse(any("external.invalid" in p for p in seen))
+        self.assertNotIn("oversized.mp4", seen)
+        self.assertNotIn("oversized.m4a", seen)
         self.assertIn("",seen);self.assertIn("style.css",seen)
         if not wrong_css: self.assertIn("sample.png",seen);self.assertIn("app.js",seen)
         if not wrong_css and not broken:

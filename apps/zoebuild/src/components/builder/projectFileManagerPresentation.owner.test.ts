@@ -20,6 +20,10 @@ describe("compact private project file manager",()=>{
     expect(actions).toContain('children?styles.labeledAction');
     expect(manager).toMatch(/<ZoeFileAction label="New folder" icon="newFolder"[^\n]*>New folder<\/ZoeFileAction>/);
     expect(manager).toContain('label="Refresh files" icon="refresh"');
+    expect(manager.match(/>New folder<\/ZoeFileAction>/g)).toHaveLength(1);
+    expect(manager).toContain('Choose where to create the folder.');
+    expect(manager).toContain('setFileDialog({type:"newFolder",name:""})');
+    expect(manager).toContain('openApplicationDialog("createFolder",[])');
     const settings=read('../../app/[locale]/projects/[buildProjectId]/SiteSettingsWorkspacePanel.tsx');
     expect(settings).toContain('<NativeStoragePanel projectId={props.project.buildProjectId}');
     expect(read('../../app/[locale]/billing/NativeStoragePanel.tsx')).toContain('label="Refresh storage" icon="refresh"');

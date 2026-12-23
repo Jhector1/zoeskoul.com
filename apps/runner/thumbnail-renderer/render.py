@@ -294,6 +294,12 @@ def relay_path(url, method, is_navigation, verification=False, document_paths=No
     return relative if len(relative) <= 4096 else None
 
 
+def skip_thumbnail_playback(verification, resource_type):
+    # A still capture needs the poster/image, not the audio/video stream.
+    # Never omit resources from functional or publication verification.
+    return not verification and resource_type == "media"
+
+
 def relay_accept(resource_type):
     # Match the existing authenticated preview's two-value Accept contract.
     # CSS imported as a JS module must retain */*, not text/css.
@@ -501,6 +507,9 @@ async def render():
                 async def relay(route):
                     nonlocal failed, commerce_pending, commerce_success
                     req = route.request
+                    if skip_thumbnail_playback(verification, req.resource_type):
+                        await route.abort()
+                        return
                     if commerce:
                         u = urlsplit(req.url)
                         local = (u.scheme, u.netloc) == ("https", "preview.invalid")

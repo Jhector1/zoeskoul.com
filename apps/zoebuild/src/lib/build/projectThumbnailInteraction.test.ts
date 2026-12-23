@@ -1,4 +1,5 @@
 import {describe,expect,it} from "vitest";
+import {readFileSync} from "node:fs";
 import {thumbnailCaptureDelay, thumbnailRetryDelay, THUMBNAIL_MAX_ATTEMPTS} from "./projectThumbnailRetry";
 describe("interactive thumbnail priority",()=>{
   it("waits for thirty quiet seconds for automatic capture",()=>{
@@ -13,6 +14,15 @@ describe("interactive thumbnail priority",()=>{
   it("preserves the explicit refresh delay",()=>{
     expect(thumbnailCaptureDelay({refresh:true,paused:false,idleMs:0})).toBe(12_000);
     expect(thumbnailCaptureDelay({refresh:true,paused:false,idleMs:12_000})).toBe(0);
+  });
+  it("defers new captures while HMR is reconnecting without aborting the current capture effect",()=>{
+    expect(thumbnailCaptureDelay({refresh:false,paused:false,idleMs:120_000,previewReady:false})).toBe(30_000);
+    expect(thumbnailCaptureDelay({refresh:true,paused:false,idleMs:120_000,previewReady:false})).toBe(30_000);
+    expect(thumbnailCaptureDelay({refresh:false,paused:false,idleMs:120_000,previewReady:true})).toBe(0);
+    const hook=readFileSync(new URL("../../components/builder/useReactDevelopmentPreview.ts",import.meta.url),"utf8");
+    expect(hook).toContain("previewReady:thumbnailReadyRef.current");
+    expect(hook).toContain("[thumbnailEligible,currentPreviewId,input.buildProjectId,input.sourceVersion,thumbnailKey,input.thumbnailsEnabled]");
+    expect(hook).not.toContain("[thumbnailReady,currentPreviewId");
   });
   it("retains bounded transient retry and rejects stale/auth retries",()=>{
     expect(THUMBNAIL_MAX_ATTEMPTS).toBe(3);

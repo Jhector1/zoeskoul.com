@@ -88,6 +88,15 @@ describe("native application gateway ownership and revision fences",()=>{
    expect(fetch.mock.calls.at(-1)?.[0].request).not.toHaveProperty("fetchSite");
  });
  it("forwards native media range requests through the current fenced Runner",async()=>{vi.mocked(proxyNativeDevelopmentApplicationAtRunner).mockResolvedValueOnce({sourceVersion:8,response:{status:206,headers:{"content-type":"video/mp4","content-range":"bytes 0-1/4"},bodyBase64:"AQI=",setCookies:[]}} as never);const result=await read("/videos/demo.mp4",{headers:{range:"bytes=0-1"}});expect(result.status).toBe(206);expect(new Uint8Array(await result.arrayBuffer())).toEqual(new Uint8Array([1,2]));expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({request:expect.objectContaining({range:"bytes=0-1",path:"/videos/demo.mp4"})}));});
+ it("retains media representation length on HEAD and the verified range length on GET",async()=>{
+   const fetch=vi.mocked(proxyNativeDevelopmentApplicationAtRunner);
+   fetch.mockResolvedValueOnce({sourceVersion:8,response:{status:200,headers:{"content-type":"audio/mp4","content-length":"1048576","accept-ranges":"bytes"},bodyBase64:"",setCookies:[]}} as never);
+   const head=await read("/media/clip.m4a",{method:"HEAD"});
+   expect(head.status).toBe(200);expect(head.headers.get("content-length")).toBe("1048576");expect(await head.arrayBuffer()).toHaveProperty("byteLength",0);
+   fetch.mockResolvedValueOnce({sourceVersion:8,response:{status:206,headers:{"content-type":"audio/mp4","content-length":"2","content-range":"bytes 0-1/1048576","accept-ranges":"bytes"},bodyBase64:"AQI=",setCookies:[]}} as never);
+   const range=await read("/media/clip.m4a",{headers:{range:"bytes=0-1"}});
+   expect(range.status).toBe(206);expect(range.headers.get("content-length")).toBe("2");expect(range.headers.get("content-range")).toBe("bytes 0-1/1048576");expect(new Uint8Array(await range.arrayBuffer())).toEqual(new Uint8Array([1,2]));
+ });
  it("passes bare Vite flags through verbatim without using the rewritten URL",async()=>{
    expect((await read("/src/styles.css?url&import&t=7&ref=%2Finventory")).status).toBe(200);
    expect(proxyNativeDevelopmentApplicationAtRunner).toHaveBeenCalledWith(expect.objectContaining({

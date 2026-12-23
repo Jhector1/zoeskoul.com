@@ -32,6 +32,7 @@ import {activeSavedHistoryVersion} from "./activeSavedHistoryVersion";
 import type {ManagedImageReplacementPromotion} from "./managedImageReplacementPromotion";
 import {readManagedBinaryRevisionInTransaction} from "./readManagedBinaryRevisionInTransaction";
 import {initialGeneratedProjectTitle} from "./initialGeneratedProjectTitle";
+import {isLegacyManagedBinaryRevisionDigest,managedBinaryRevisionDigestMetadata,matchesManagedBinaryRevisionDigest} from "./managedBinaryRevisionDigest";
 
 // This is still an immutable source revision, not a user-visible saved version.
 export const MANAGED_DEPENDENCY_PREPARATION_NOTE = "ZoeBuild internal managed dependency preparation";
@@ -156,9 +157,20 @@ export function createPrismaManagedBinaryPort(
           const prior=await tx.buildManagedBinaryRevision.findUnique({where:{buildProjectId_sourceVersion:{buildProjectId:scope.buildProjectId,sourceVersion:prepared.expectedBaseVersion}}});
           const previous=await tx.codeProjectRevision.findUnique({where:{projectId_version:{projectId:project.codeProject.id,version:prepared.expectedBaseVersion}},select:{snapshot:true,meta:true}});
           const head=await tx.codeProject.findFirst({where:{id:project.codeProject.id,ownerId:scope.ownerId,archivedAt:null,currentVersion:prepared.expectedBaseVersion},select:{workspace:true}});
-          if(prior?.ownerId!==scope.ownerId||!previous||!head||!isDeepStrictEqual(previous.snapshot,head.workspace)||!Object.hasOwn(record(previous.meta),"managedBinaryRevisionDigest"))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          if(!head)return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          if(prior?.ownerId!==scope.ownerId||!previous||!isDeepStrictEqual(previous.snapshot,head.workspace)||!Object.hasOwn(record(previous.meta),"managedBinaryRevisionDigest"))return fail("MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED");
           const previousRevision=validateManagedBinaryRevision(prior.manifest as unknown as ManagedBinaryRevision,scope,prepared.expectedBaseVersion);
-          if(record(previous.meta).managedBinaryRevisionDigest!==digest(previousRevision))return fail("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED");
+          if(!matchesManagedBinaryRevisionDigest(previous.meta,previousRevision)){
+            // A mixed legacy save can contain freshly constructed bindings and
+            // bindings retained from the prior JSONB revision. Read that exact
+            // predecessor only when needed; never guess or repair its digest.
+            let preceding:ManagedBinaryRevision|undefined;
+            if(isLegacyManagedBinaryRevisionDigest(previous.meta)&&prepared.expectedBaseVersion>1){
+              const older=await tx.buildManagedBinaryRevision.findUnique({where:{buildProjectId_sourceVersion:{buildProjectId:scope.buildProjectId,sourceVersion:prepared.expectedBaseVersion-1}}});
+              if(older?.ownerId===scope.ownerId)preceding=validateManagedBinaryRevision(older.manifest as unknown as ManagedBinaryRevision,scope,prepared.expectedBaseVersion-1);
+            }
+            if(!matchesManagedBinaryRevisionDigest(previous.meta,previousRevision,preceding))return fail("MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED");
+          }
           const previousPins=await tx.buildManagedBinaryVariantPin.findMany({where:{...scope,sourceVersion:prepared.expectedBaseVersion}});
           assertManagedVariantPins(previousRevision,previousPins);
           const {assertManagedImageReplacementDelta}=await import("./managedImageReplacementPromotion");
@@ -251,7 +263,7 @@ export function createPrismaManagedBinaryPort(
           meta: json({
             ...record(project.codeProject.meta),
             baseVersion: prepared.expectedBaseVersion,
-            managedBinaryRevisionDigest: digest(revision),
+            ...managedBinaryRevisionDigestMetadata(revision),
             ...(options.imageReplacement?{managedImageReplacement:{operationId:options.imageReplacement.operationId,sourceAssetId:options.imageReplacement.source.id,replacementAssetId:options.imageReplacement.replacement.id}}:{}),
           }),
           createdById: options.supportActor?.userId ?? scope.ownerId,

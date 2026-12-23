@@ -3,15 +3,15 @@ import type { WorkspaceStateV2 } from "@zoeskoul/learner-workspace/ide/types";
 import { pathOf } from "@zoeskoul/learner-workspace/ide/fsTree";
 import { applyZoeEditsToWorkspace, listZoeEditableFiles, previewZoeEdits, sha256,
   validateZoeEdits, ZoeEditInputError, type ZoeSourceEditProposal } from "./zoeTargetedSourceEdit";
-import { isTanstackSourceWorkspace, isTanstackCreatableSource, tanstackPageUrl, type TanstackSourceScope } from "./zoeTanstackSourcePolicy";
+import { isTanstackSourceWorkspace, isTanstackCreatableSource, tanstackPageUrl, tanstackLiteralPageSourcePath, type TanstackSourceScope } from "./zoeTanstackSourcePolicy";
 
 /** Only literal public routes are selected by the model; the server resolves real files. */
-const PUBLIC_PAGE = /^\/(?:[a-z][a-z0-9-]{0,47})(?:\/[a-z][a-z0-9-]{0,47})*$/;
 
 export function resolveTanstackRequestedPage(workspace: WorkspaceStateV2, url: string): Readonly<{
   path: string; url: string; exists: boolean;
 }> {
-  if (url !== "/" && !PUBLIC_PAGE.test(url)) {
+  const candidate = tanstackLiteralPageSourcePath(url);
+  if (candidate === null) {
     throw new ZoeEditInputError("BUILD_EDIT_PAGE_UNSUPPORTED", "Only literal public TanStack page routes may be edited.");
   }
   const editable = listZoeEditableFiles(workspace, null);
@@ -20,10 +20,6 @@ export function resolveTanstackRequestedPage(workspace: WorkspaceStateV2, url: s
     throw new ZoeEditInputError("BUILD_EDIT_PAGE_AMBIGUOUS", "Multiple page files claim the same public route.");
   }
   if (matches.length === 1) return {path: matches[0]!.path, url, exists: true};
-  const candidate = url === "/" ? "src/routes/index.tsx" : `src/routes/${url.slice(1)}.tsx`;
-  if (tanstackPageUrl(candidate) !== url) {
-    throw new ZoeEditInputError("BUILD_EDIT_PAGE_UNSUPPORTED", "This public route cannot be created safely.");
-  }
   // Do not permit creation over a private, server-only, or otherwise non-editable file.
   const occupied = workspace.nodes.some(node => node.kind === "file" &&
     pathOf(workspace.nodes, node.id) === candidate);

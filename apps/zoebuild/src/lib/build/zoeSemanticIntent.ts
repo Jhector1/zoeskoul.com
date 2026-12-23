@@ -8,6 +8,7 @@ import {isZoeVideoPlacementUsage,isZoeImagePlacementUsage,type ZoeReferencePlace
 import {readZoeChatGeneratedImage} from "./zoeChatGeneratedImage";
 import {ZoeIntentContractError} from "./zoeIntentFailureDiagnostic";
 import {isZoeReactPageRoute} from "./zoeReactRouteEdits";
+import {MAX_TANSTACK_PUBLIC_PAGE_URL_LENGTH,tanstackLiteralPageSourcePath} from "./zoeTanstackSourcePolicy";
 export const ZOE_INTENT_PAGE_PATHS = ["none", "about.html", "privacy.html", "terms.html", "contact.html", "faq.html"] as const;
 
 export const ZOE_MEDIA_INTENT_ACTIONS = ["generate_image", "edit_image", "place_image", "generate_video"] as const;
@@ -55,14 +56,15 @@ function allowedIntentActions(imageEnabled:boolean,videoEnabled:boolean,videoPla
     ...(videoPlacementEnabled ? ["place_video"] as const : [])];
 }
 
-export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, referenceIds:readonly string[] = [], videoEnabled = false, videoPlacementEnabled = false, videoReferences:readonly string[] = [], imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false): ZoeSemanticIntent {
+export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, referenceIds:readonly string[] = [], videoEnabled = false, videoPlacementEnabled = false, videoReferences:readonly string[] = [], imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false, tanstackPages = false): ZoeSemanticIntent {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new ZoeIntentContractError("object");
   const value = input as Record<string, unknown>;
   if (!(allowedIntentActions(imageEnabled && mediaEnabled,videoEnabled,videoPlacementEnabled,creditMedia,standaloneDraftAvailable,imageReferencePlacementEnabled,projectFilesAvailable) as readonly unknown[]).includes(value.action))
     throw new ZoeIntentContractError("action");
-  // TanStack's authoritative page resolver already supports the literal root
-  // route. Do not widen the legacy React page-creation path grammar.
-  if (!(typeof value.pagePath === "string" && (value.pagePath === "/" || ZOE_INTENT_PAGE_PATHS.includes(value.pagePath as typeof ZOE_INTENT_PAGE_PATHS[number]) || isZoeReactPageRoute(value.pagePath))))
+  // Use the registered stack's route policy. Legacy routes stay unchanged.
+  if (!(typeof value.pagePath === "string" && (value.pagePath === "none" ||
+      (tanstackPages ? tanstackLiteralPageSourcePath(value.pagePath) !== null :
+        value.pagePath === "/" || ZOE_INTENT_PAGE_PATHS.includes(value.pagePath as typeof ZOE_INTENT_PAGE_PATHS[number]) || isZoeReactPageRoute(value.pagePath)))))
     throw new ZoeIntentContractError("page_path");
   if (typeof value.provider !== "string" || value.provider.length > 120)
     throw new ZoeIntentContractError("provider");
@@ -178,7 +180,7 @@ export function parseZoeSemanticIntent(input: unknown, mediaEnabled = false, ref
     provider: value.provider, reply: value.action === "clarify" ? value.reply : "", ...(choices.length?{clarificationChoices:choices}:{}), ...(value.action==="answer"&&value.publicResearch===true?{publicResearch:true as const}:{}) };
 }
 
-export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = false, videoPlacementEnabled = false, imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false) {
+export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = false, videoPlacementEnabled = false, imageReferencePlacementEnabled = false, imageEnabled = mediaEnabled, creditMedia = false, agentImageGenerationAvailable = false, standaloneDraftAvailable = false, projectFilesAvailable = false, databaseProposalAvailable = false, tanstackPages = false) {
   return {
     type: "object", additionalProperties: false,
     required: ["action", "pagePath", "provider", "reply", "runtimeSupport", "conversationMode", "clarificationChoices", "connectorRequirements", "publicResearch", ...(databaseProposalAvailable?["databaseRecordCommand","databaseRecordQuery"]:[]), ...(agentImageGenerationAvailable ? ["agentImageGenerationRequired"] : []), ...(mediaEnabled ? ["imagePrompt","imageAspectRatio","imageBackground","imageReferenceAssetId","imagePlacement"] : []), ...(videoEnabled ? ["videoPrompt","videoAspectRatio","videoDurationSeconds","videoReferenceAssetId",...(creditMedia?["videoResolution"]:[])] : []),...((videoEnabled||videoPlacementEnabled)?["videoPlacement"]:[]),...(videoPlacementEnabled?["videoPlacementAssetId","videoPlacementUsage"]:[]),...(mediaEnabled&&imageReferencePlacementEnabled?["imagePlacementUsage"]:[])],
@@ -188,7 +190,7 @@ export function zoeSemanticIntentSchema(mediaEnabled = false, videoEnabled = fal
       ...(agentImageGenerationAvailable ? {agentImageGenerationRequired:{type:"boolean"}} : {}),
       connectorRequirements:{type:"array",maxItems:8,items:{type:"object",additionalProperties:false,required:["connectorId","capabilities","resourceHint"],properties:{connectorId:{type:"string"},capabilities:{type:"array",items:{type:"string"},maxItems:32},resourceHint:{type:["string","null"]}}}},
       action: { type: "string", enum: allowedIntentActions(imageEnabled && mediaEnabled,videoEnabled,videoPlacementEnabled,creditMedia,standaloneDraftAvailable,imageReferencePlacementEnabled,projectFilesAvailable) },
-      pagePath: { type: "string", maxLength: 49 },
+      pagePath: { type: "string", maxLength: tanstackPages ? MAX_TANSTACK_PUBLIC_PAGE_URL_LENGTH : 49 },
       provider: { type: "string" },
       reply: { type: "string" },
       clarificationChoices:{type:"array",items:{type:"string",maxLength:160},maxItems:4},

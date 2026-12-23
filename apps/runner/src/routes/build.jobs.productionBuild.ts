@@ -42,6 +42,8 @@ import { classifyProductionBuildStepFailure, TrustedProductionBuildStepFailure }
 import {
   withZoeBuildBuildSlot,
   ZoeBuildBuildCapacityError,
+  zoeBuildBuildCapacitySnapshot,
+  zoeBuildBootstrapQueueSnapshot,
 } from "../services/build/zoeBuildBuildCapacity.js";
 
 /** Called after global service authentication, before route-scoped raw parsing. */
@@ -192,6 +194,9 @@ export const executeBuildProductionRoute:
           return res.status(503).json({ok:false,code:"PREVIEW_MAINTENANCE",...(verificationContext?{verificationDiagnostic:{format:1,...verificationContext,workerExecutionId,stage:failureStage,code:"RUNNER_MAINTENANCE",classification:"recoverable-infrastructure",retryable:true,elapsedMs:Math.round(performance.now()-verificationStartedAt),dependencyPreparation:failureStage.startsWith("dependency-")?"interrupted":"unknown",cleanup:"unknown"}}:{})});
         }
         if (error instanceof ZoeBuildBuildCapacityError) {
+          console.warn("[ZOE-RUNNER-BUILD-CAPACITY]", {
+            ...zoeBuildBuildCapacitySnapshot(), ...zoeBuildBootstrapQueueSnapshot(),
+          });
           return res.status(429).json({
             ok: false,
             error: error.message,

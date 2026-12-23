@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {describe,it} from "vitest";
-import {readReplacementPage,readReplacementStatus,submitImageReplacement,listReplacementCandidates} from "./projectImageReplacementClient";
+import {readReplacementPage,readReplacementStatus,submitImageReplacement,listReplacementCandidates,replacementMessage} from "./projectImageReplacementClient";
 const sourceAssetId=`asset_${"a".repeat(32)}`,replacementAssetId=`asset_${"b".repeat(32)}`;
 const command={operationId:"12345678-1234-4234-8234-123456789abc",baseVersion:5,sourceAssetId,replacementAssetId};
 const page={ok:true,sourceAssetId,sourceName:"hero.png",baseVersion:5,mimeType:"image/png",canUpload:true,items:[{id:replacementAssetId,name:"new.png"}],nextCursor:null};
@@ -21,4 +21,9 @@ describe("shared replacement client",()=>{
 it("accepts native library replacement choices via the existing receipt and rejects unsupported media",()=>{
  for(const mimeType of ["video/mp4","audio/mp4","video/webm","font/woff2"])assert.equal(readReplacementPage({...page,mimeType}).mimeType,mimeType);
  for(const mimeType of ["text/html","application/pdf","application/octet-stream"])assert.throws(()=>readReplacementPage({...page,mimeType}));
+});
+
+it("does not report manifest integrity failures as newer source versions",()=>{
+ for(const code of ["MANAGED_REPLACEMENT_MANIFEST_INTEGRITY_FAILED","MANAGED_DB_MANIFEST_INTEGRITY_FAILED"])assert.match(replacementMessage(code),/manifest could not be verified/);
+ assert.match(replacementMessage("MANAGED_REPLACEMENT_PROMOTION_BASE_CHANGED"),/newer source version/);
 });

@@ -55,6 +55,16 @@ export function tanstackPageUrl(path: string): string | null {
   return route && !route.dynamic ? route.url : null;
 }
 
+/** Bounded literal page selection shared by semantic routing and reviewed edits.
+ * The round trip through the existing source route policy rejects protected,
+ * dynamic, ambiguous and noncanonical URL syntax without a second grammar. */
+export const MAX_TANSTACK_PUBLIC_PAGE_URL_LENGTH = 256;
+export function tanstackLiteralPageSourcePath(url: unknown): string | null {
+  if (typeof url !== "string" || !url.startsWith("/") || url.length > MAX_TANSTACK_PUBLIC_PAGE_URL_LENGTH) return null;
+  const candidate = url === "/" ? "src/routes/index.tsx" : `src/routes/${url.slice(1)}.tsx`;
+  return tanstackPageUrl(candidate) === url ? candidate : null;
+}
+
 function safePageContent(path: string, content: string): boolean {
   const route = routePattern(path);
   if (!route || !/\bcomponent\s*:/.test(content) || /\bserver\s*:/.test(content)) return false;

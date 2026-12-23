@@ -39,6 +39,8 @@ describe("P3B7E4B1 trusted TanStack edit review assembly",()=>{
     expect(resolveTanstackRequestedPage(ws(),"/blog")).toEqual({path:"src/routes/blog/index.tsx",url:"/blog",exists:true});
     expect(resolveTanstackRequestedPage(ws(),"/contact")).toEqual({path:"src/routes/contact.tsx",url:"/contact",exists:false});
     expect(resolveTanstackRequestedPage(ws(),"/docs/getting-started")).toEqual({path:"src/routes/docs/getting-started.tsx",url:"/docs/getting-started",exists:false});
+    const nested=fixture({...files(),"src/routes/policies.terms-of-service.tsx":page("/policies/terms-of-service","Terms")});
+    expect(resolveTanstackRequestedPage(nested,"/policies/terms-of-service")).toEqual({path:"src/routes/policies.terms-of-service.tsx",url:"/policies/terms-of-service",exists:true});
     for (const route of ["/api/orders","/server","/auth","/$id","/BLOG","/blog?x=1","/blog//foo","/blog/../admin", "//evil"])
       expect(()=>resolveTanstackRequestedPage(ws(),route)).toThrow();
   });
